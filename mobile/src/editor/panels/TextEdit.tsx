@@ -6,7 +6,7 @@ import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { sameStyle } from '../../../../src/lib/presets';
 import { findClip } from '../../../../src/lib/project';
 import { restyleClip, titleCmds, type StylePatch } from '../../../../src/lib/textStyle';
-import { edit, message, useEngine } from '../../engine';
+import { edit, fail } from '../../engine';
 import { Glass } from '../../Glass';
 import { FIXED_TEXT, color, font, liquidGlass } from '../../theme';
 import type { Clip, Project } from '../../types';
@@ -16,7 +16,7 @@ import { openPanel, useEditorWidth, type Item } from '../state';
 import { passEntry } from '../steps';
 import { canvasUnit, changing, editNext, useDrawnTexts, useLock, usePresets, useSamples, type TextPreset, type TextStyle } from '../styles';
 import { Animations } from './Animation';
-import { PlaceRows, placingClip, useKeyedWhy, usePlace, type Place } from './TextPlace';
+import { ClipPlace, type Place } from './TextPlace';
 import { STYLE_PARTS, StyleRows, type StylePart } from './TextStyle';
 
 type Tab = StylePart | 'style' | 'animation' | 'position';
@@ -37,8 +37,6 @@ const PLACES = [
   { label: 'Bottom', y: 0.3 },
 ];
 const HOME: Place = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** The height of most tabs, so the preview above the panel seldom changes its size between them. */
 const TAB_BODY = 116;
@@ -90,25 +88,13 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
           ) : tab === 'animation' ? (
             <Animations project={project} clip={clip} />
           ) : tab === 'position' ? (
-            <PlaceTab clip={clip} />
+            <ClipPlace clip={clip} presets={PLACES} home={HOME} />
           ) : (
             <StyleRows part={tab} texts={texts} unit={canvasUnit(project.canvas)} {...restyle} />
           )}
         </PanelBody>
       </View>
     </WordsField>
-  );
-}
-
-function PlaceTab({ clip }: { clip: Clip }) {
-  const place = usePlace(clip);
-  const change = useMemo(() => placingClip(clip.id), [clip.id]);
-  const why = useKeyedWhy(clip);
-  return (
-    <>
-      <PlaceRows places={[place]} presets={PLACES} home={HOME} disabled={!!why} {...change} />
-      <LockNote reason={why} />
-    </>
   );
 }
 

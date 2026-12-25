@@ -2,17 +2,16 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Ellipse, Line, Path, Rect } from 'react-native-svg';
 
-import { findClip } from '../../../../src/lib/project';
 import { SHAPES, SHAPE_COLOR, isLine, shapeReach, thickestOutline, withFill } from '../../../../src/lib/shapes';
 import type { ShapeKind, ShapeStyle } from '../../../../src/lib/types';
-import { edit, isOpen } from '../../engine';
+import { edit, fail, playhead } from '../../engine';
 import { color } from '../../theme';
 import type { Project } from '../../types';
-import { changeClips, showChange, type Change } from '../clipActions';
-import { Slide, Switch, fail, playhead } from '../controls';
+import { changeClips, selectMade, showChange, type Change } from '../clipActions';
+import { Slide, Switch } from '../controls';
 import { ColorRow, PanelTabs } from '../parts';
 import { endEdits } from '../previewEdits';
-import { openPanel, select, useLock, type Item } from '../state';
+import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { COLORS } from './TextStyle';
 
@@ -41,10 +40,7 @@ function Drawing({ kind }: { kind: ShapeKind }) {
 /** Adds a shape in the middle of the frame at the playhead, selects it and opens its look. */
 async function addShape(kind: ShapeKind) {
   const added = await edit([{ type: 'addShape', startUs: Math.round(playhead()), durationUs: null, kind, style: null, transform: null }]);
-  const found = isOpen(added) && added.select[0] ? findClip(added.project, added.select[0]) : null;
-  if (!found) return;
-  select({ trackId: found.track.id, clipId: found.clip.id });
-  openPanel(SHAPE);
+  selectMade(added, SHAPE);
 }
 
 /** The shapes to add, in the Text tool. */

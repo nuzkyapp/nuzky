@@ -5,7 +5,7 @@ import { aiNews, learnedNews, learnedText } from '../../src/lib/styleText';
 import type { StyleAction, StylePairResult, StyleView } from '../../src/lib/types';
 import { listen } from '../modules/nuzky-engine';
 import { providerOf } from './ai';
-import { message, result, startJob, useEngine, waitJob } from './engine';
+import { fail, message, result, startJob, useEngine, waitJob } from './engine';
 import { say } from './Messages';
 import { allowModel, letGo, type Picked } from './picked';
 import { useSettings } from './settings';
@@ -52,7 +52,6 @@ export const useStyle = create<StyleState>(() => ({
 
 const set = useStyle.setState;
 const get = useStyle.getState;
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** Counts the readings and changes of the style, so an answer that comes after a later one is dropped. */
 let asked = 0;

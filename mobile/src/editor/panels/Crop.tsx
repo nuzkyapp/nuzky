@@ -1,9 +1,9 @@
 import { EDGES, isCropped, uncropEdits, withEdge } from '../../../../src/lib/crop';
 import { transformAtPlayhead } from '../../../../src/lib/keyframes';
 import { NO_CROP } from '../../../../src/lib/presets';
-import { edit } from '../../engine';
+import { edit, fail } from '../../engine';
 import type { Project } from '../../types';
-import { HeadButton, Slide, fail, useReadout } from '../controls';
+import { HeadButton, Slide, useReadout } from '../controls';
 import type { Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { placed, useKeyframeNote } from './Transform';

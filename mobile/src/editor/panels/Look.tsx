@@ -23,16 +23,16 @@ import { adjustmentName } from '../../../../src/lib/effects';
 import { COMMON_PROFILES, LOG_PROFILES, lookOf, lutEdit, lutOf, profileOf } from '../../../../src/lib/looks';
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, FILTERS, NO_ADJUST, NO_SHAPE, sameAdjust } from '../../../../src/lib/presets';
 import type { Adjust, EditCmd, LogProfile } from '../../../../src/lib/types';
-import { edit, isOpen, message, useEngine } from '../../engine';
+import { edit, fail, useEngine } from '../../engine';
 import { say, sayWhy } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import { changeClips, showChange, type Change } from '../clipActions';
+import { changeClips, selectMade, showChange, type Change } from '../clipActions';
 import { CompareButton, useCompareWhileOpen } from '../Compare';
 import { importLut, loadLuts, removeLut, useIssues, useLuts } from '../looks';
 import { Action, LockNote, Note, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
 import { endEdits, useShowing } from '../previewEdits';
-import { MAIN_TRACK, assetName, itemsOf, mainClips, openPanel, projectDuration, select, useEditor, useLock, type Item } from '../state';
+import { MAIN_TRACK, assetName, itemsOf, mainClips, projectDuration, useEditor, useLock, type Item } from '../state';
 import { TileRow, type Scene, type Tile } from '../Tiles';
 
 const ICONS: Record<keyof Adjust, LucideIcon> = {
@@ -153,7 +153,6 @@ const TABS: { id: Tab; label: string }[] = [
 
 const NOTHING: Look = { adjust: NO_ADJUST, lut: { type: 'none' }, log: 'none' };
 const lookIn = (clip: Clip) => lookOf(clip) ?? NOTHING;
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** What the tab sets, as its edit and its words. */
 function setIn(tab: Tab, { adjust, lut, log }: Look) {
@@ -509,10 +508,7 @@ async function addLayer(project: Project) {
   const end = projectDuration(project);
   const startUs = Math.round(Math.max(0, Math.min(useEngine.getState().transport.tUs, end - LAYER_US)));
   const done = await edit([{ type: 'addAdjustment', startUs, durationUs: Math.min(LAYER_US, end), adjust: null }]);
-  const [added] = isOpen(done) ? itemsOf(done.project, done.select) : [];
-  if (!added) return;
-  select({ trackId: added.track.id, clipId: added.clip.id });
-  openPanel(LOOK_TOOL);
+  selectMade(done, LOOK_TOOL);
 }
 
 const styles = StyleSheet.create({

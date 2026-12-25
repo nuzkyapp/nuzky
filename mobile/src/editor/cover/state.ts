@@ -15,11 +15,10 @@ import {
   thumbnailOf,
 } from '../../../../src/lib/coverParts';
 import type { CoverPick, Thumbnail, ThumbnailFormat, ThumbnailText, Transform } from '../../../../src/lib/types';
-import { message, runJob, sessionEpoch, useEngine } from '../../engine';
+import { fail, message, runJob, sessionEpoch, useEngine } from '../../engine';
 import { allowVision, useModels } from '../../models';
 import { onCellular } from '../../settings';
 import type { Project, Snapshot, VisionModels } from '../../types';
-import { fail } from '../controls';
 import { newAssets, type Asset } from '../panels/Media';
 import { AI_EDITING, editNext, sayWithUndo } from '../styles';
 
@@ -52,7 +51,7 @@ type CoverState = {
   kept: ThumbnailFormat | null;
 };
 
-export const useCover = create<CoverState>(() => ({
+const START: CoverState = {
   format: 'cover_9x16',
   tool: 'frame',
   selected: null,
@@ -61,23 +60,16 @@ export const useCover = create<CoverState>(() => ({
   typing: false,
   person: false,
   kept: null,
-}));
+};
+
+export const useCover = create<CoverState>(() => START);
 
 const set = useCover.setState;
 
 /** Starts the cover editor on the project's cover, or on one it would make at the playhead. */
 export function openCover() {
   const { snapshot, transport } = useEngine.getState();
-  set({
-    format: firstFormat(snapshot?.project),
-    tool: 'frame',
-    selected: null,
-    startUs: transport.tUs,
-    moving: null,
-    typing: false,
-    person: false,
-    kept: null,
-  });
+  set({ ...START, format: firstFormat(snapshot?.project), startUs: transport.tUs });
 }
 
 export const showFormat = (format: ThumbnailFormat) => set({ format, selected: null, moving: null });

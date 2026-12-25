@@ -3,12 +3,11 @@ import { create } from 'zustand';
 
 import { coverFormat, needsPerson, thumbnailOf } from '../../../../src/lib/coverParts';
 import { showActionSheet } from '../../ActionSheet';
-import { call, fileUri, latestJob, localPath, message, runJob, sessionEpoch, useEngine } from '../../engine';
+import { call, fail, fileUri, latestJob, localPath, message, runJob, sessionEpoch, useEngine } from '../../engine';
 import { fileName, plainAddress } from '../../files';
 import { say } from '../../Messages';
 import { allowVision } from '../../models';
 import { onCellular } from '../../settings';
-import { fail } from '../controls';
 import { fileSize } from '../export/size';
 import { saveToPhotos, type Exported } from '../ExportDone';
 import { makeOffered, useCover } from './state';

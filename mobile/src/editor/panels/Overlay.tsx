@@ -16,11 +16,12 @@ import { StyleSheet, View } from 'react-native';
 
 import { fillScale } from '../../../../src/lib/framing';
 import { masksOf, motionOf, ownTransform } from '../../../../src/lib/keyframes';
+import { pipBox } from '../../../../src/lib/presets';
 import { keyOf } from '../../../../src/lib/screenKey';
 import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitScreen';
-import { edit } from '../../engine';
+import { edit, fail } from '../../engine';
 import type { Clip, Project } from '../../types';
-import { fail, useInView } from '../controls';
+import { useInView } from '../controls';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
@@ -116,10 +117,8 @@ function placedBy(project: Project, item: Item, layout: Layout): Placed | null {
   const [w, h] = [asset.width * fit, asset.height * fit];
   if (layout === 'fill') return { x: 0, y: 0, scale: fillScale(asset, project.canvas) };
   if (layout === 'pictureInPicture') {
-    const scale = (0.45 * Math.min(cw, ch)) / Math.max(w, h);
-    const margin = 0.04 * Math.min(cw, ch);
-    const [right, top] = ch >= cw * 1.7 ? [cw - (cw * 180) / 1080, (ch * 250) / 1920] : [cw - margin, margin];
-    return { x: (right - (w * scale) / 2) / cw - 0.5, y: (top + (h * scale) / 2) / ch - 0.5, scale };
+    const { left, top, width, height } = pipBox(project.canvas, w, h);
+    return { x: (left + width / 2) / cw - 0.5, y: (top + height / 2) / ch - 0.5, scale: width / w };
   }
   return null;
 }

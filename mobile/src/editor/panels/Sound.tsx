@@ -1,7 +1,8 @@
 import { router } from 'expo-router';
 import { Activity, ChartNoAxesColumn, Gauge, Mic, Replace, Unlink } from 'lucide-react-native';
 
-import { call, edit, message, useEngine } from '../../engine';
+import { detachBlocker } from '../../../../src/lib/project';
+import { call, edit, fail } from '../../engine';
 import type { Clip, Project } from '../../types';
 import { isMusic, useBeats } from '../beats';
 import { SliderRow } from '../parts';
@@ -37,11 +38,7 @@ export function FadePanel({ item }: { project: Project; item: Item }) {
       step={FADE_STEP_US / 1e6}
       disabled={!!lock || longest === 0}
       format={(v) => `${v.toFixed(1)} s`}
-      onDone={(v, key) =>
-        edit([{ type: 'updateClip', clipId: item.clip.id, [field]: Math.round(v * 1e6) }], key).catch((e) =>
-          useEngine.setState({ error: message(e) }),
-        )
-      }
+      onDone={(v, key) => edit([{ type: 'updateClip', clipId: item.clip.id, [field]: Math.round(v * 1e6) }], key).catch(fail)}
     />
   );
   return (
@@ -50,13 +47,6 @@ export function FadePanel({ item }: { project: Project; item: Item }) {
       {row('Fade out', 'fadeOutUs')}
     </ToolPanel>
   );
-}
-
-/** Whether a video clip has its own sound to move to a sound track, as on the desktop. */
-function canDetach(project: Project, clip: Clip) {
-  const content = media(clip);
-  const asset = assetOf(project, clip);
-  return !!content && asset?.kind === 'video' && asset.hasAudio && content.speed > 0 && content.volume > 0;
 }
 
 export const SOUND_TOOLS: ItemTool[] = [{ id: 'soundFade', label: 'Fade', Icon: ChartNoAxesColumn, kinds: ['audio'], Panel: FadePanel }];
@@ -109,7 +99,7 @@ export const SOUND_ACTIONS: ItemTool[] = [
     label: 'Detach',
     Icon: Unlink,
     kinds: ['video', 'overlay'],
-    when: ({ clip }, project) => canDetach(project, clip),
+    when: ({ clip }, project) => !detachBlocker(project, clip),
     run: ({ clip }) => edit([{ type: 'detachAudio', clipId: clip.id }]).then(() => {}),
   },
 ];

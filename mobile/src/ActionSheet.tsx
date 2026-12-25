@@ -38,6 +38,12 @@ export function prompt(title: string, message: string | undefined, buttons: Aler
   else useOpen.setState({ open: { kind: 'prompt', title, message, buttons, value, keyboard } });
 }
 
+/** Asks for a line of text, with Cancel and `label`, and gives it to `take` without the spaces around it. */
+export function promptText(title: string, message: string | undefined, value: string, label: string, take: (text: string) => unknown) {
+  const onPress = (typed?: string) => void take((typed ?? '').trim());
+  prompt(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: label, isPreferred: true, onPress }], value);
+}
+
 type Numbers = { min: number; max: number; format: (value: number) => string };
 
 /** A typed number with or without its unit, or NaN. */

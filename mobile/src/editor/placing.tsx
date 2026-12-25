@@ -1,6 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 
-import type { Pt } from '../../../src/lib/hit';
+import { inQuad, type Pt } from '../../../src/lib/hit';
 import { centreOf, guidesOf, rotateAbout, snapBy, type Guides } from '../../../src/lib/layerBox';
 import type { Transform } from '../../../src/lib/types';
 import { color } from '../theme';
@@ -35,15 +35,7 @@ export function toSegment(p: Pt, a: Pt, b: Pt) {
 
 /** Whether `p` is inside the convex quad or within `slop` of its edges, so a finger finds a thin text. */
 export function nearQuad(p: Pt, q: Pt[], slop: number) {
-  let sign = 0;
-  let inside = true;
-  for (let i = 0; i < 4; i++) {
-    const [a, b] = [q[i], q[(i + 1) % 4]];
-    const cross = Math.sign((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]));
-    if (cross !== 0 && sign !== 0 && cross !== sign) inside = false;
-    if (cross !== 0) sign = cross;
-  }
-  return inside || q.some((a, i) => toSegment(p, a, q[(i + 1) % 4]) <= slop);
+  return inQuad(p, q) || q.some((a, i) => toSegment(p, a, q[(i + 1) % 4]) <= slop);
 }
 
 /** The box `q` with every side moved out by `by`. */

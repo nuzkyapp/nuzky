@@ -40,7 +40,7 @@ import {
   type Token,
 } from '../../../../src/lib/transcript';
 import type { TranscriptCutView, UnavailableKind, UnavailableTranscript } from '../../../../src/lib/types';
-import { prompt, showActionSheet } from '../../ActionSheet';
+import { promptText, showActionSheet } from '../../ActionSheet';
 import { useSpeechDownload } from '../../components/SpeechDownload';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { call, result, edit, message, seek, sessionEpoch, useEngine } from '../../engine';
@@ -453,27 +453,15 @@ function WordsEditor({
     const token = tokens[i];
     if (token?.kind !== 'word' || acting.current) return;
     if (lock) return sayWhy(lock);
-    prompt(
-      'Correct the word',
-      'It changes in the captions that show it too.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Correct',
-          isPreferred: true,
-          onPress: (typed?: string) => {
-            const text = (typed ?? '').replace(/\s+/g, ' ').trim();
-            if (!text || text === token.text) return;
-            act(async () => {
-              const done = await correctWord(view, token.i, text);
-              setName(nameToSave(text, token.text, names ?? []));
-              return done;
-            });
-          },
-        },
-      ],
-      token.text,
-    );
+    promptText('Correct the word', 'It changes in the captions that show it too.', token.text, 'Correct', (typed) => {
+      const text = typed.replace(/\s+/g, ' ');
+      if (!text || text === token.text) return;
+      act(async () => {
+        const done = await correctWord(view, token.i, text);
+        setName(nameToSave(text, token.text, names ?? []));
+        return done;
+      });
+    });
   };
   const keepName = async (word: string) => {
     setName(null);

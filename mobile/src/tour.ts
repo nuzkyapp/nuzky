@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 
-import { followProject, useAi, type ChatItem, type Step } from './ai';
+import { followProject, useAi, type Step } from './ai';
 import { isCaptionTrack, openPanel, projectDuration, select } from './editor/state';
-import { call, message, openProject, result, useEngine } from './engine';
+import { call, message, openProject, result, seek, useEngine } from './engine';
 import type { Project } from './types';
+import { settled } from '../../src/lib/agentSteps';
 import type { SampleRun } from '../../src/lib/types';
 
 /** The tour of the sample video, as on the desktop: the card names one part of the editor at a time, and the tour opens
@@ -89,10 +90,7 @@ function show(step: TourStep) {
   if (step === 'play' && snapshot) {
     // The first caption's frame, so the still preview already shows the edit.
     const tUs = Math.min(...snapshot.project.tracks.filter(isCaptionTrack).flatMap((t) => t.clips.map((c) => c.startUs)));
-    if (Number.isFinite(tUs)) {
-      useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-      call('seek', { tUs }).catch(() => {});
-    }
+    if (Number.isFinite(tUs)) seek(tUs);
   }
   if (step !== 'ask' && step !== 'watch') endDemo();
   useTour.setState({ step, stopped: false, undone: false });
@@ -194,11 +192,7 @@ export async function sendRequest() {
     useAi.setState({ items: [], turn: null });
     return useTour.getState().step === 'watch' ? show('ask') : endDemo();
   }
-  const status = ended.done ? 'done' : 'stopped';
-  const items = useAi.getState().items.map((item): ChatItem => {
-    if (item.kind !== 'steps') return item;
-    return { ...item, steps: item.steps.map((s) => (s.status === 'running' ? { ...s, status } : s)) };
-  });
+  const items = settled(useAi.getState().items, ended.done ? 'done' : 'stopped');
   items.push(ended.done ? { kind: 'agent', text: reply(ended.done) } : { kind: 'stopped' });
   useAi.setState({ items, turn: null });
   const project = useEngine.getState().snapshot!.project;

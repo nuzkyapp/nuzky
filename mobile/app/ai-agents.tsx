@@ -1,13 +1,11 @@
-import { useRouter } from 'expo-router';
 import { Check } from 'lucide-react-native';
 import { Fragment } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AT_ONCE, useAi } from '../src/ai';
 import { say } from '../src/Messages';
 import { color, font, liquidGlass } from '../src/theme';
-import { Segmented, SheetHeader } from '../src/ui';
+import { FitSheet, Segmented } from '../src/ui';
 import { MODE_LINES, MODE_NAMES, MOST_AGENTS, costOf, type TeamMode } from '../../src/lib/agentTeam';
 
 const COUNTS = Array.from({ length: MOST_AGENTS }, (_, i) => ({ value: i + 1, label: String(i + 1) }));
@@ -15,15 +13,11 @@ const MODES: TeamMode[] = ['split', 'looks'];
 
 /** How many agents the next message goes to, how they work when it is several, and what that costs. */
 export default function AiAgents() {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
   const agents = useAi((s) => s.agentCount);
   const mode = useAi((s) => s.teamMode);
   const several = agents > 1;
   return (
-    <View style={{ paddingBottom: liquidGlass ? 8 : insets.bottom + 16 }}>
-      <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
-      <SheetHeader title="Agents" grabber={false} onClose={() => router.back()} />
+    <FitSheet title="Agents">
       <View style={styles.content}>
         <Segmented
           label="How many agents"
@@ -68,15 +62,14 @@ export default function AiAgents() {
           </Text>
         </View>
       </View>
-    </View>
+    </FitSheet>
   );
 }
 
 const CHOOSE_MORE = 'Choose two or more agents first.';
 
 const styles = StyleSheet.create({
-  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
-  content: { paddingHorizontal: 16, gap: 14 },
+  content: { paddingHorizontal: 16, paddingBottom: liquidGlass ? 8 : 0, gap: 14 },
   count: { minHeight: 44 },
   countLabel: { fontSize: 16, fontVariant: ['tabular-nums'] },
   modes: { borderRadius: 20, backgroundColor: color.raised, overflow: 'hidden' },

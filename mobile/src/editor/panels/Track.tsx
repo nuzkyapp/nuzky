@@ -2,7 +2,7 @@ import { ChevronDown, ChevronUp, ListChecks, type LucideIcon } from 'lucide-reac
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { restackEdit } from '../../../../src/lib/project';
-import { edit, message, useEngine } from '../../engine';
+import { edit, fail } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project, Track } from '../../types';
@@ -10,8 +10,6 @@ import { Toggle } from '../../ui';
 import { pickTracks } from '../clipActions';
 import { useEditor, useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** The track the selected clip is on: whether it shows, plays and is cut with the video, its place among the layers, and all its clips. */
 export function TrackPanel({ project, item }: { project: Project; item: Item }) {

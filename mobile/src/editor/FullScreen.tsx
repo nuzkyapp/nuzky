@@ -10,7 +10,7 @@ import { color, font, time } from '../theme';
 import type { Project } from '../types';
 import { placeCanvas } from './layers';
 import { RunPill } from './panels/Ai';
-import { Slider } from './panels/Slider';
+import { PlayheadSlider } from './panels/Slider';
 import { togglePlay } from './playback';
 import { MuteButton, SafeZone, SafeZoneButton, SpeedButton } from './PreviewButtons';
 
@@ -26,11 +26,6 @@ export function FullScreen({ project, durationUs, onClose }: { project: Project;
     useAi.setState({ covered: true });
     return () => useAi.setState({ covered: false });
   }, []);
-  const seek = (fraction: number) => {
-    const tUs = Math.round(fraction * durationUs);
-    useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-    call('seek', { tUs }).catch(() => {});
-  };
   return (
     <View accessibilityViewIsModal style={styles.screen}>
       <View
@@ -72,21 +67,7 @@ export function FullScreen({ project, durationUs, onClose }: { project: Project;
         <View style={styles.bar}>
           <Text style={styles.time}>{time(transport.tUs)}</Text>
           <View style={styles.scrub}>
-            <Slider
-              label="Playhead"
-              knob={16}
-              value={durationUs ? transport.tUs / durationUs : 0}
-              text={time(transport.tUs)}
-              onChange={(v) => {
-                useEngine.setState({ scrubbing: true });
-                if (transport.playing) call('pause');
-                seek(v);
-              }}
-              onDone={(v) => {
-                seek(v);
-                useEngine.setState({ scrubbing: false });
-              }}
-            />
+            <PlayheadSlider durationUs={durationUs} />
           </View>
           <Text style={styles.time}>{time(durationUs)}</Text>
         </View>

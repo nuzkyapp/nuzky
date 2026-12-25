@@ -12,13 +12,11 @@ import {
   sideEdits,
   splitEdits,
 } from '../../../src/lib/project';
-import { edit, isOpen, message, undo, useEngine, seek, type Offer } from '../engine';
+import { edit, isOpen, message, playhead, undo, useEngine, seek, type Offer } from '../engine';
 import { say, sayDone, sayWhy } from '../Messages';
 import type { EditCmd, Project, Snapshot } from '../types';
 import { showEdits } from './previewEdits';
-import { clipKind, itemsOf, select, useEditor, type Item } from './state';
-
-const playhead = () => Math.round(useEngine.getState().transport.tUs);
+import { clipKind, itemsOf, openPanel, select, useEditor, type Item } from './state';
 
 const latest = () => {
   const project = useEngine.getState().snapshot?.project;
@@ -28,14 +26,16 @@ const latest = () => {
 
 const clips = (n: number) => (n === 1 ? '1 clip' : `${n} clips`);
 
-/** Selects the clips an edit made: the one alone, or all of them picked. */
-export function selectMade(done: Snapshot) {
+/** Selects the clips an edit made: the one alone, with `panel` open, or all of them picked. */
+export function selectMade(done: Snapshot, panel?: string) {
   if (!isOpen(done)) return;
   const { project, select: ids } = done;
   const made = ids.filter((id) => findClip(project, id));
   if (made.length > 1) return useEditor.setState({ picked: made, selection: null, panel: null, cut: null });
   const found = made[0] && findClip(project, made[0]);
-  if (found) select({ trackId: found.track.id, clipId: found.clip.id });
+  if (!found) return;
+  select({ trackId: found.track.id, clipId: found.clip.id });
+  if (panel) openPanel(panel);
 }
 
 /** Copies the clips for Paste and Paste look; it changes nothing, so it works while the AI edits. */

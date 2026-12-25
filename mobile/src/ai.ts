@@ -38,6 +38,7 @@ import {
   acceptLate,
   cacheDir,
   call,
+  fail as tell,
   latestJob,
   loadProjects,
   message,
@@ -218,7 +219,6 @@ export const useAi = create<AiState>(() => ({
 
 const set = useAi.setState;
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-const tell = (e: unknown) => useEngine.setState({ error: message(e) });
 
 export { AI_EDITING } from './editor/state';
 

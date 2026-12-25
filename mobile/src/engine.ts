@@ -94,7 +94,6 @@ export const useMic = create<{ level: MicLevel | null; lost: number }>(() => ({ 
 const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false }, saveFailed: false, previewError: null, skipped: [] };
 
 const set = useEngine.setState;
-const waiting = new Map<string, (job: Job) => void>();
 /** The export screen says itself why one of these stopped. */
 const EXPORTS = new Set(['export', 'exportSound', 'timelineFile']);
 
@@ -166,8 +165,6 @@ export async function startEngine() {
         if (nobody) set({ info: nobody, offer: null, infoStays: false });
         if ((value.kind === 'posters' && value.result?.drawn) || (jobs[value.id].lasting && projects)) loadProjects().catch(() => {});
         if (value.kind === 'audio' && !value.error) set((s) => ({ heard: s.heard + 1 }));
-        waiting.get(value.id)?.(useEngine.getState().jobs[value.id]);
-        waiting.delete(value.id);
       }
     }
   });
@@ -213,9 +210,7 @@ const forgetRecognition = () =>
 
 /** Starts a job and resolves when it ends, with its last state. */
 export async function runJob(method: string, args: object = {}): Promise<Job> {
-  const id = await startJob(method, args);
-  const job = useEngine.getState().jobs[id];
-  return job.done ? job : new Promise((resolve) => waiting.set(id, resolve));
+  return waitJob(await startJob(method, args));
 }
 
 /** Runs a job and resolves with its result; throws why it failed. Nothing else follows it, so the store forgets it. */
@@ -227,6 +222,12 @@ export async function result<T = void>(method: string, args: object = {}): Promi
 }
 
 export const sessionEpoch = () => useEngine.getState().snapshot?.sessionEpoch;
+
+/** Shows the person why something went wrong. */
+export const fail = (e: unknown) => set({ error: message(e) });
+
+/** The playhead's moment, for an edit made there. */
+export const playhead = () => Math.round(useEngine.getState().transport.tUs);
 
 /** Moves the playhead. */
 export function seek(tUs: number) {

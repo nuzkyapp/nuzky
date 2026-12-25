@@ -15,12 +15,12 @@ import {
 } from '../../../../src/lib/keyframes';
 import { findClip, resetEdits, transformEdit, type TransformPatch } from '../../../../src/lib/project';
 import type { Ease, Transform } from '../../../../src/lib/types';
-import { edit, seek, useEngine } from '../../engine';
+import { edit, fail, playhead, seek, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips, rotateClips, type Change } from '../clipActions';
-import { Dimmed, HeadButton, Slide, fail, playhead, useReadout } from '../controls';
+import { Dimmed, HeadButton, Slide, useReadout } from '../controls';
 import { ChipRow, PanelTabs } from '../parts';
 import { useLock, type Item } from '../state';
 import type { ItemTool } from '../tools';

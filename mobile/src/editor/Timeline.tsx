@@ -34,7 +34,7 @@ import {
 } from '../../../src/lib/moves';
 import { MIN_ZOOM, clipEdges, contentEnd, findClip } from '../../../src/lib/project';
 import { formatDuration, lastFrame, nearestFrame, tickStep } from '../../../src/lib/time';
-import { call, edit, holdPlayhead, message, sessionEpoch, useEngine } from '../engine';
+import { call, edit, holdPlayhead, message, playhead, sessionEpoch, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import type { Clip, Project, Track } from '../types';
 import { FIXED_TEXT, color, font, timecode, type } from '../theme';
@@ -130,8 +130,6 @@ function lanesOf(tracks: Track[], compact: boolean | undefined, chapters: boolea
   }
   return { rows, bottom: top };
 }
-
-const playhead = () => useEngine.getState().transport.tUs;
 
 /** How long Android takes to lay the timeline out anew. */
 const GROWN_MS = 120;

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, Clock, TriangleAlert, Undo2, Users } from 'lucide-react-native';
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, Clock, TriangleAlert, Users } from 'lucide-react-native';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
@@ -10,16 +10,14 @@ import {
   type MemberState,
   type TeamItem,
 } from '../../../../src/lib/agentTeam';
-import { stopMember, undoRun, useAi, type ChatItem } from '../../ai';
-import { message, sessionEpoch, useEngine } from '../../engine';
+import { stopMember, useAi, type ChatItem } from '../../ai';
+import { sessionEpoch, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
 import { useLock } from '../state';
 import { Answer } from './Answer';
-import { Card, CardButton, Changes, Spinner, Steps } from './Cards';
+import { Card, CardButton, Changes, Spinner, Steps, UndoRun } from './Cards';
 import { compareBlocked, loadStills, openVersions, stillKey, useVersions } from './versions';
-
-const tell = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** The team at work on the message being answered, or null. */
 export const teamAtWork = (s: { items: ChatItem[]; turn: string | null }): TeamItem | null => {
@@ -218,17 +216,9 @@ export function LooksCard({ item, past }: { item: LooksItem; past: boolean }) {
   const used = item.used?.undone ? null : item.used;
   const chosen = looks.find((l) => l.version === used?.version);
   const runId = used?.runId ?? null;
-  const newest = useEngine((s) => runId !== null && s.snapshot?.undoRun === runId);
-  const [undoing, setUndoing] = useState(false);
   useEffect(() => {
     if (!working && !lock) loadStills(looks, sessionEpoch());
   }, [looks, working, lock]);
-  const undo = async () => {
-    if (undoing || !runId) return;
-    setUndoing(true);
-    await undoRun(runId).catch(tell);
-    setUndoing(false);
-  };
   const others = looks.length - 1;
   const ready = looks.filter((l) => l.finished).length;
   const cut = looks.filter((l) => !l.finished).map((l) => l.name);
@@ -245,17 +235,7 @@ export function LooksCard({ item, past }: { item: LooksItem; past: boolean }) {
     <Card
       icon={chosen || ready ? <Check size={16} color={color.ok} strokeWidth={2.5} /> : <CircleStop size={16} color={color.muted} />}
       title={chosen ? chosen.name : ready ? versions(ready, 'ready') : versions(looks.length, 'not finished')}
-      right={
-        chosen && runId && !past ? (
-          <CardButton
-            label="Undo"
-            Icon={Undo2}
-            busy={undoing}
-            reason={lock ?? (newest ? null : 'Later changes are on top of this. Undo them first.')}
-            onPress={undo}
-          />
-        ) : undefined
-      }>
+      right={chosen && runId && !past ? <UndoRun runId={runId} /> : undefined}>
       {chosen && !!used?.changes?.length && <Changes changes={used.changes} past={past} />}
       {(!chosen || others > 0) && (
         <View style={styles.looks}>
