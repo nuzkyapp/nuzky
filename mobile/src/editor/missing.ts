@@ -15,7 +15,7 @@ import { undoOffer } from './clipActions';
 import { AI_EDITING } from './state';
 
 /** The assets whose files are gone; `used` leaves out those no clip shows or plays. */
-export function lostAssets({ project, missing }: Snapshot, used = false): Asset[] {
+export function lostAssets({ project, missing }: Pick<Snapshot, 'project' | 'missing'>, used = false): Asset[] {
   const shown = new Set(project.tracks.flatMap((t) => t.clips.flatMap(clipAssets)));
   return project.assets.filter((a) => missing.includes(a.id) && (!used || shown.has(a.id)));
 }

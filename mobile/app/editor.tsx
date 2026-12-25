@@ -104,7 +104,9 @@ export default function Editor() {
   const sideways = window.width > window.height;
   const roomOverAi = useRoomOverAi();
   const project = snapshot?.project ?? null;
-  const lost = useMemo(() => (snapshot ? lostAssets(snapshot, true) : []), [snapshot]);
+  const gone = snapshot?.missing;
+  const lost = useMemo(() => (project && gone ? lostAssets({ project, missing: gone }, true) : []), [project, gone]);
+  const lostIds = useMemo(() => lost.map((a) => a.id), [lost]);
   const missing = lost[0] ?? null;
   const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
@@ -343,7 +345,7 @@ export default function Editor() {
     <Timeline
       project={project}
       compact={sideways}
-      missing={lost.map((a) => a.id)}
+      missing={lostIds}
       onMissing={() => setSkipped(null)}
       bottomInset={!liquidGlass ? 0 : !sideways ? covered || dockBottom + DOCK : item || picking ? dockBottom + DOCK : 0}
       onScrubbing={(on) => {
