@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::effects::{decoded, mae, nuzky};
+use super::mcp_stdio::ffmpeg_frame;
 use nuzky_engine::edit::new_id;
 
 const PAUSE: Duration = Duration::from_secs(10);
@@ -72,34 +74,6 @@ fn frame_times(path: &Path) -> Vec<i64> {
     times
 }
 
-/// The upright frame at `t_us`, one of the file's frame times, as FFmpeg decodes it, at 360×640 in RGBA.
-fn ffmpeg_frame(path: &Path, t_us: i64) -> Vec<u8> {
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-ss", &format!("{:.6}", t_us as f64 / 1e6), "-i"])
-        .arg(path)
-        .args(["-frames:v", "1", "-vf", "scale=360:640:flags=area", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    out.stdout
-}
-
-fn png_rgba(path: &Path) -> Vec<u8> {
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    out.stdout
-}
-
-fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / a.len() as f64
-}
-
 /// Whether process `pid` has `path` open: the CLI opens the clip when it starts decoding it.
 fn has_open(pid: u32, path: &Path) -> bool {
     if cfg!(target_os = "linux") {
@@ -121,18 +95,6 @@ fn scratch() -> PathBuf {
     let dir = root.join(format!("tmp-test/slow-decoding-{}", new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-/// The CLI with Nuzky's data, cache and home of its own under `dir`.
-fn nuzky(dir: &Path, args: &[&str]) -> Command {
-    let mut cli = Command::new(env!("CARGO_BIN_EXE_nuzky"));
-    cli.env("HOME", dir.join("home"))
-        .env("NUZKY_DATA_DIR", dir.join("data"))
-        .env("XDG_DATA_HOME", dir.join("xdg-data"))
-        .env("XDG_CACHE_HOME", dir.join("xdg-cache"))
-        .env("XDG_RUNTIME_DIR", dir.join("run"))
-        .args(args);
-    cli
 }
 
 fn new_project(dir: &Path, clip: &Path) -> PathBuf {
@@ -179,9 +141,9 @@ fn a_frame_decoding_while_the_computer_sleeps_comes_out_exact() {
     assert!(finished.status.success(), "{}", String::from_utf8_lossy(&finished.stderr));
 
     // Each frame has grain of its own, so of the frames around it the one at `t` looks most like what was drawn.
-    let drawn = png_rgba(&out);
+    let drawn = decoded(&out);
     let near: Vec<(i64, f64)> =
-        times[times.len() - 4..].iter().map(|&at| (at, mean_difference(&drawn, &ffmpeg_frame(&clip, at)))).collect();
+        times[times.len() - 4..].iter().map(|&at| (at, mae(&drawn, &ffmpeg_frame(&clip, at, 360, 640)))).collect();
     let closest = near.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
     assert!(closest.0 == t && closest.1 < 10.0, "the frame at {t} µs drew as: {near:?}");
     std::fs::remove_dir_all(&dir).ok();

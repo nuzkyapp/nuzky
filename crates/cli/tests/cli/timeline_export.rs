@@ -1,41 +1,13 @@
 //! A cut exported for another editor through the CLI: OpenTimelineIO comes back into Nuzky as the same timeline,
 //! and Final Cut Pro XML and Premiere Pro XML name the same files at the same places, with the captions beside them.
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Command;
 
+use super::capcut_open::{cli, dir, run};
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::media::probe;
 use nuzky_engine::model::{ClipContent, Project, TrackKind};
 use serde_json::json;
-
-fn dir(name: &str) -> PathBuf {
-    let root = dunce::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
-    let dir = root.join("tmp-test").join("timeline-export").join(format!("{name}-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("runtime")).unwrap();
-    std::fs::create_dir_all(dir.join("home")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.join("runtime"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    dir
-}
-
-fn cli(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_nuzky"));
-    command
-        .env("HOME", dir.join("home"))
-        .env("XDG_DATA_HOME", dir.join("data"))
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .env("XDG_RUNTIME_DIR", dir.join("runtime"));
-    command
-}
-
-fn run(command: &mut Command) -> Output {
-    let out = command.output().expect("starting nuzky or ffmpeg");
-    assert!(out.status.success(), "{command:?}: {}", String::from_utf8_lossy(&out.stderr));
-    out
-}
 
 fn ffmpeg(args: &[&str], out: &Path) {
     run(Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).arg(out));

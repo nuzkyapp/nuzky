@@ -168,8 +168,7 @@ fn cut_to_beat(args: &Args, open: &Open, _: &Path) -> Result<Value> {
 fn match_gain(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     let (project, clip_id, cache) = (open.project()?, args.text("clipId")?, cache.to_path_buf());
     jobs::spawn("matchGain", move |_, _| {
-        let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
-        Ok(json!(clip.and_then(|clip| nuzky_engine::audio::match_gain_db(&cache, &project, clip))))
+        Ok(json!(project.clip(&clip_id).and_then(|clip| nuzky_engine::audio::match_gain_db(&cache, &project, clip))))
     })
 }
 

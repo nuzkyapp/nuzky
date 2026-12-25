@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-fn dir(name: &str) -> PathBuf {
+pub(crate) fn dir(name: &str) -> PathBuf {
     let root = dunce::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
     let dir = root.join("tmp-test").join("capcut-open").join(format!("{name}-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("runtime")).unwrap();
@@ -19,7 +19,7 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-fn cli(dir: &Path) -> Command {
+pub(crate) fn cli(dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_nuzky"));
     command
         .env("HOME", dir.join("home"))
@@ -29,7 +29,7 @@ fn cli(dir: &Path) -> Command {
     command
 }
 
-fn run(command: &mut Command) -> Output {
+pub(crate) fn run(command: &mut Command) -> Output {
     let out = command.output().expect("starting nuzky or ffmpeg");
     assert!(out.status.success(), "{command:?}: {}", String::from_utf8_lossy(&out.stderr));
     out
