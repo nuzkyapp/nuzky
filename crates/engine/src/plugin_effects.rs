@@ -1063,12 +1063,16 @@ static SLOW: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::defaul
 pub const BUILT_IN: &str = "nuzky";
 /// The built-in effects' definitions, shared with the app (`src/lib/plugins.ts`).
 pub const BUILT_IN_MANIFEST: &str = include_str!("../../../assets/effects/effects.json");
+
+macro_rules! effect_source {
+    ($($file:literal),+) => { concat!($(include_str!(concat!("../../../assets/effects/", $file, ".wgsl"))),+) };
+}
 const BUILT_IN_SOURCES: [(&str, &str); 17] = [
-    ("blur", include_str!("../../../assets/effects/blur.wgsl")),
-    ("zoom-blur", include_str!("../../../assets/effects/zoom-blur.wgsl")),
-    ("shake", include_str!("../../../assets/effects/shake.wgsl")),
-    ("glitch", include_str!("../../../assets/effects/glitch.wgsl")),
-    ("rgb-split", include_str!("../../../assets/effects/rgb-split.wgsl")),
+    ("blur", effect_source!("fade", "soft", "blur")),
+    ("zoom-blur", effect_source!("fade", "zoom-blur")),
+    ("shake", effect_source!("fade", "shake")),
+    ("glitch", effect_source!("fade", "glitch")),
+    ("rgb-split", effect_source!("fade", "rgb-split")),
     ("pixelate", include_str!("../../../assets/effects/pixelate.wgsl")),
     ("grain", include_str!("../../../assets/effects/grain.wgsl")),
     ("flash", include_str!("../../../assets/effects/flash.wgsl")),
@@ -1077,7 +1081,7 @@ const BUILT_IN_SOURCES: [(&str, &str); 17] = [
     ("vhs", include_str!("../../../assets/effects/vhs.wgsl")),
     ("old-film", include_str!("../../../assets/effects/old-film.wgsl")),
     ("glow", include_str!("../../../assets/effects/glow.wgsl")),
-    ("focus", include_str!("../../../assets/effects/focus.wgsl")),
+    ("focus", effect_source!("soft", "focus")),
     ("fisheye", include_str!("../../../assets/effects/fisheye.wgsl")),
     ("mirror", include_str!("../../../assets/effects/mirror.wgsl")),
     ("halftone", include_str!("../../../assets/effects/halftone.wgsl")),
@@ -1088,7 +1092,7 @@ const TRANSITION_SOURCES: [(&str, &str); 4] = [
     ("mosaic", include_str!("../../../assets/effects/mosaic.wgsl")),
     ("film-burn", include_str!("../../../assets/effects/film-burn.wgsl")),
     ("whip", include_str!("../../../assets/effects/whip.wgsl")),
-    ("glitch-cut", include_str!("../../../assets/effects/glitch.wgsl")),
+    ("glitch-cut", effect_source!("fade", "glitch")),
 ];
 
 static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {

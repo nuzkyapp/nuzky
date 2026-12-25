@@ -134,12 +134,6 @@ export function Waves({ height = 0.4, intensity = 1, swellAt, className = "" }: 
     const root = canvas.parentElement?.parentElement;
     const anchor = swellAt && root ? root.querySelector<HTMLElement>(swellAt) : null;
 
-    // GL counts y from the bottom; the anchor is measured from the top of the page.
-    const anchorY = (rect: DOMRect, fallback: number) => {
-      if (!anchor) return fallback;
-      const r = anchor.getBoundingClientRect();
-      return (rect.bottom - (r.top + r.height / 2)) * SCALE;
-    };
     const measure = () => {
       const w = Math.max(1, Math.round(canvas.clientWidth * SCALE));
       const h = Math.max(1, Math.round(canvas.clientHeight * SCALE));
@@ -151,9 +145,10 @@ export function Waves({ height = 0.4, intensity = 1, swellAt, className = "" }: 
       // sized canvas with a new program whose resolution would otherwise stay 0 and pin the light to the left edge.
       gl.viewport(0, 0, w, h);
       gl.uniform2f(uRes, w, h);
-      if (swellAt) {
-        const rect = canvas.getBoundingClientRect();
-        gl.uniform1f(uBase, anchorY(rect, h * height));
+      if (anchor) {
+        // GL counts y from the bottom; the anchor is measured from the top of the page.
+        const r = anchor.getBoundingClientRect();
+        gl.uniform1f(uBase, (canvas.getBoundingClientRect().bottom - (r.top + r.height / 2)) * SCALE);
         gl.uniform1f(uUnit, SPAN_UNIT * SCALE);
       } else {
         gl.uniform1f(uBase, h * height);

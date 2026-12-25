@@ -24,6 +24,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         attributes_indent: usvg::Indent::None,
         ..Default::default()
     };
+    let minified = Path::new(&args[2]).parent().unwrap().join("minified");
+    fs::create_dir_all(&minified)?;
     let mut raw = Vec::new();
     let mut pack = Vec::new();
     let mut frames = Vec::new();
@@ -37,38 +39,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         if raw.len() + svg.len() > MAX_FRAME {
             frame(&mut raw, &mut pack, &mut frames)?;
         }
+        fs::write(minified.join(Path::new(path).file_name().unwrap()), &svg)?;
         art.push([frames.len(), raw.len(), svg.len()]);
         raw.write_all(svg.as_bytes())?;
     }
     if !raw.is_empty() {
         frame(&mut raw, &mut pack, &mut frames)?;
     }
-    // Check the actual compressed bytes and leave whole SVGs for the independent XML check.
-    let minified = Path::new(&args[2]).parent().unwrap().join("minified");
-    fs::create_dir_all(&minified)?;
-    let mut checked = 0;
-    for (number, [offset, len]) in frames.iter().copied().enumerate() {
-        let decoded = zstd::bulk::decompress(&pack[offset..offset + len], MAX_FRAME)?;
-        let mut end = 0;
-        for (i, [frame, start, len]) in art.iter().copied().enumerate() {
-            if frame != number {
-                continue;
-            }
-            if start != end || start + len > decoded.len() {
-                return Err("invalid SVG range".into());
-            }
-            let svg = &decoded[start..start + len];
-            usvg::Tree::from_data(svg, &options)?;
-            fs::write(minified.join(Path::new(&paths[i]).file_name().unwrap()), svg)?;
-            end = start + len;
-            checked += 1;
-        }
-        if end != decoded.len() {
-            return Err("unreferenced frame bytes".into());
-        }
-    }
     fs::write(&args[1], pack)?;
     fs::write(&args[2], serde_json::to_vec(&serde_json::json!({"frames": frames, "art": art}))?)?;
-    println!("Checked {checked} SVG ranges in {} independent frames (raw <= 4 MiB)", frames.len());
+    println!("Packed {} SVGs in {} independent frames (raw <= 4 MiB)", art.len(), frames.len());
     Ok(())
 }

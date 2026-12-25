@@ -12,13 +12,7 @@ ARCHIVE="$ROOT/lame-$VERSION.tar.gz"
 WORK="$PREFIX.lame"
 
 mkdir -p "$ROOT"
-if [ ! -f "$ARCHIVE" ]; then
-  curl --fail --location --connect-timeout 15 --max-time 120 --retry 2 \
-    "https://downloads.sourceforge.net/project/lame/lame/$VERSION/lame-$VERSION.tar.gz" --output "$ARCHIVE.part"
-  echo "$SHA256  $ARCHIVE.part" | shasum -a 256 --check
-  mv "$ARCHIVE.part" "$ARCHIVE"
-fi
-echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
+bash scripts/fetch-archive.sh "https://downloads.sourceforge.net/project/lame/lame/$VERSION/lame-$VERSION.tar.gz" "$SHA256" "$ARCHIVE"
 
 rm -rf "$WORK"
 mkdir -p "$WORK" "$PREFIX/include/lame" "$PREFIX/lib" "$PREFIX/licenses/lame"

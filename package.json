@@ -10,7 +10,6 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "tauri": "tauri",
     "site:dev": "npm run dev -w site",

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Captions, Film, ImagePlus, Plus, Scissors, Upload } from "lucide-react";
 import { EditorMock, MOCK_H, MOCK_W, type EditorFocus } from "./EditorMock";
 import { Fit, type FitView } from "./Fit";
+import { SectionHeading } from "./SectionHeading";
 import { captionStyleCount } from "@/lib/content";
 import { usePlaying } from "@/lib/playing";
 
@@ -165,11 +166,7 @@ export function Showcase() {
   return (
     <section id="editor" ref={section} className="relative pb-10 pt-32 sm:pt-[180px]">
       <div className="relative z-10 mx-auto flex max-w-[1240px] flex-col items-center gap-7 px-5 text-center">
-        <h2 className="heading-lg">
-          Everything where you expect it.
-          <br />
-          <span className="text-subtle">From the first cut to the cover.</span>
-        </h2>
+        <SectionHeading first="Everything where you expect it." second="From the first cut to the cover." />
 
         <div role="tablist" aria-label="Editor tour" onKeyDown={arrows} className="glass flex h-12 max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-[5px] no-scrollbar">
           {tabs.map((t, i) => (
