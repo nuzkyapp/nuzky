@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp,
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
+import { amount } from './errors';
 import { Glass } from './Glass';
 import { sayWhy } from './Messages';
 import { FIXED_TEXT, LARGE_TEXT, color, font, liquidGlass } from './theme';
@@ -343,8 +344,7 @@ export function Progress({ value }: { value: number }) {
   );
 }
 
-export const megabytes = (bytes: number) =>
-  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}\u00a0GB` : `${Math.round(bytes / 1024 ** 2)}\u00a0MB`;
+export { amount as megabytes };
 
 const styles = StyleSheet.create({
   screenTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 34, letterSpacing: -0.8 },

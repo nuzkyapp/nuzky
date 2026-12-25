@@ -36,7 +36,7 @@ export function ProgressLine({ done, total, onCancel }: { done: number; total: n
     <View style={styles.progress}>
       <Progress value={total ? done / total : 0} />
       <Text style={styles.bytes}>
-        {Math.round(done / 1024 ** 2)} of {megabytes(total)}
+        {Math.ceil(done / 1e6)} of {megabytes(total)}
       </Text>
       <Pressable accessibilityRole="button" onPress={onCancel} hitSlop={8}>
         <Text style={styles.link}>Cancel</Text>
@@ -69,7 +69,7 @@ export function Stopped({
   bottom?: number;
 }) {
   const full = error.startsWith('NO_SPACE') || /os error 28\b/.test(error);
-  const at = `The ${what} stopped at ${Math.round(done / 1024 ** 2)} of ${megabytes(total)}.`;
+  const at = `The ${what} stopped at ${Math.ceil(done / 1e6)} of ${megabytes(total)}.`;
   return (
     <Notice
       Icon={full ? HardDrive : CloudOff}
