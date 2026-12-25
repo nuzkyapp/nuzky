@@ -862,15 +862,19 @@ fn alike(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    // "nikdy" and "někdy" are a letter apart and mean the opposite.
-    if numeric(a) || numeric(b) || negated(a, b) || NEGATIONS.contains(&a) || NEGATIONS.contains(&b) {
-        return false;
-    }
-    let allowed = match a.chars().count().min(b.chars().count()) {
+    let (long, short) = (a.chars().count(), b.chars().count());
+    let allowed = match long.min(short) {
         0..=3 => return false,
         4..=6 => 1,
         _ => 2,
     };
+    if long.abs_diff(short) > allowed {
+        return false;
+    }
+    // "nikdy" and "někdy" are a letter apart and mean the opposite.
+    if numeric(a) || numeric(b) || negated(a, b) || NEGATIONS.contains(&a) || NEGATIONS.contains(&b) {
+        return false;
+    }
     let letters = |word: &str| word.chars().collect::<Vec<_>>();
     crate::distance(&letters(a), &letters(b)) <= allowed
 }

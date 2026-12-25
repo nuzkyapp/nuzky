@@ -15,7 +15,7 @@ use nuzky_engine::{
     effects::source_time,
     model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, TrackKind, WordCorrection},
     retime::Retime,
-    speech::{TimelineWord, Word, is_heard, map_words},
+    speech::{ByMiddle, TimelineWord, Word, is_heard, map_words},
 };
 use nuzky_session::{
     jobs::check_cancel,
@@ -650,6 +650,7 @@ pub struct Derived {
     pub originals: HashMap<(String, i64, String), String>,
     /// The language recognised in each heard file.
     pub languages: HashMap<String, String>,
+    pub(crate) retakes: std::sync::OnceLock<nuzky_analysis::Retakes>,
 }
 
 impl Derived {
@@ -680,7 +681,12 @@ impl Derived {
             unavailable: Vec::new(),
             originals,
             languages: HashMap::new(),
+            retakes: Default::default(),
         }
+    }
+
+    pub fn retakes(&self) -> &nuzky_analysis::Retakes {
+        self.retakes.get_or_init(|| nuzky_analysis::retakes(&self.words, &self.languages))
     }
 
     /// What `word` was recognised as, when the user corrected it.
@@ -776,6 +782,8 @@ pub(crate) struct CutWord {
 /// The cuts that can come back, in timeline order, each with the words it took in the order they were said, once each.
 pub(crate) fn held_cuts(project: &Project, derived: &Derived) -> Vec<(CutView, Vec<CutWord>)> {
     let places = project.speech_cut_places();
+    let sources: HashMap<&str, ByMiddle> =
+        derived.sources.iter().map(|(asset, words)| (asset.as_str(), ByMiddle::new(words))).collect();
     let mut held: Vec<(CutView, Vec<CutWord>)> = project
         .speech_cuts
         .iter()
@@ -786,15 +794,14 @@ pub(crate) fn held_cuts(project: &Project, derived: &Derived) -> Vec<(CutView, V
             for taken in &cut.tracks {
                 for clip in taken.track.clips.iter().filter(|clip| is_heard(project, &taken.track, clip)) {
                     let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-                    let (Some(words), Some(map)) = (derived.sources.get(asset_id), Retime::of(clip)) else { continue };
+                    let (Some(words), Some(map)) = (sources.get(asset_id.as_str()), Retime::of(clip)) else { continue };
                     let (a, b) = (map.source_at(0.0), map.source_at(clip.duration_us as f64));
                     let (from, to) = (a.min(b), a.max(b));
                     let place =
                         |source: i64| clip.start_us - taken.lead_us + map.offset_of(source as f64).round() as i64;
-                    for word in words {
-                        let middle = (word.start_us + word.end_us) as f64 / 2.0;
+                    for word in words.within(from, to) {
                         let seen = said.iter().any(|w| w.asset_id == *asset_id && w.source_start_us == word.start_us);
-                        if from <= middle && middle < to && !seen {
+                        if !seen {
                             let (start, end) = (place(word.start_us), place(word.end_us));
                             said.push(CutWord {
                                 start_us: start.min(end),
@@ -836,7 +843,7 @@ pub(crate) fn held_cuts(project: &Project, derived: &Derived) -> Vec<(CutView, V
 
 /// What the retake analysis says each word is when deleted: an earlier attempt, a filler word, or neither.
 pub fn word_kinds(derived: &Derived) -> Vec<Option<CutKind>> {
-    let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
+    let found = derived.retakes();
     let mut kinds = vec![None; derived.words.len()];
     let mut mark = |[from, to]: [usize; 2], kind| kinds[from..=to.min(derived.words.len() - 1)].fill(Some(kind));
     for filler in &found.fillers {
@@ -966,6 +973,15 @@ struct WordFragment {
     owner: Option<usize>,
 }
 
+struct PlayedPart<'a> {
+    clip: &'a Clip,
+    retime: Retime<'a>,
+    from: f64,
+    to: f64,
+    furthest_to: f64,
+    timeline_order: usize,
+}
+
 /// Midpoint ownership numbers a word once; editing must also preserve its other audible pieces.
 /// Also returns where speech is: the clips playing part of a word. Cuts stay inside it, so
 /// B-roll and other clips without words are never cut.
@@ -979,35 +995,49 @@ fn editing_bounds(project: &Project, derived: &Derived) -> (Vec<TimelineWord>, V
         .enumerate()
         .map(|(i, w)| ((w.clip_id.as_str(), w.source_start_us, w.text.as_str()), i))
         .collect();
+    let mut playing: HashMap<&str, Vec<PlayedPart>> = HashMap::new();
+    for track in &project.tracks {
+        for clip in track.clips.iter().filter(|c| is_heard(project, track, c)) {
+            let ClipContent::Media { asset_id, source_in_us, speed, .. } = &clip.content else { continue };
+            // A clip played backwards says no words (`speech::map_words`).
+            let Some(retime) = Retime::of(clip).filter(|r| !r.reverse()) else { continue };
+            let from = *source_in_us as f64;
+            let to = from + clip.duration_us as f64 * f64::from(*speed);
+            let clips = playing.entry(asset_id).or_default();
+            clips.push(PlayedPart { clip, retime, from, to, furthest_to: to, timeline_order: clips.len() });
+        }
+    }
+    for clips in playing.values_mut() {
+        clips.sort_by(|a, b| a.from.total_cmp(&b.from));
+        for i in 1..clips.len() {
+            clips[i].furthest_to = clips[i].to.max(clips[i - 1].furthest_to);
+        }
+    }
     for (asset, words) in &derived.sources {
+        let Some(clips) = playing.get(asset.as_str()) else { continue };
         for word in words {
+            let before = clips.partition_point(|p| p.from < word.end_us as f64);
+            let mut heard: Vec<&PlayedPart> =
+                clips[..before].iter().rev().take_while(|p| p.furthest_to > word.start_us as f64).collect();
+            heard.sort_by_key(|p| p.timeline_order);
             let mut fragments = Vec::new();
-            for track in &project.tracks {
-                for clip in track.clips.iter().filter(|c| is_heard(project, track, c)) {
-                    let ClipContent::Media { asset_id, source_in_us, speed, .. } = &clip.content else { continue };
-                    if asset_id != asset {
-                        continue;
-                    }
-                    // A clip played backwards says no words (`speech::map_words`).
-                    let Some(retime) = Retime::of(clip).filter(|r| !r.reverse()) else { continue };
-                    let speed = f64::from(*speed);
-                    let source_start = (word.start_us as f64).max(*source_in_us as f64);
-                    let source_end = (word.end_us as f64).min(*source_in_us as f64 + clip.duration_us as f64 * speed);
-                    if source_end <= source_start {
-                        continue;
-                    }
-                    let map = |t: f64| clip.start_us + retime.offset_of(t).round() as i64;
-                    fragments.push(WordFragment {
-                        timeline: TimeRange {
-                            start_us: map(source_start).max(clip.start_us),
-                            end_us: map(source_end).min(clip.end_us()),
-                        },
-                        source_start,
-                        source_end,
-                        owner: owners.get(&(clip.id.as_str(), word.start_us, word.text.as_str())).copied(),
-                    });
-                    speech.push(TimeRange { start_us: clip.start_us, end_us: clip.end_us() });
+            for PlayedPart { clip, retime, from, to, .. } in heard {
+                let source_start = (word.start_us as f64).max(*from);
+                let source_end = (word.end_us as f64).min(*to);
+                if source_end <= source_start {
+                    continue;
                 }
+                let map = |t: f64| clip.start_us + retime.offset_of(t).round() as i64;
+                fragments.push(WordFragment {
+                    timeline: TimeRange {
+                        start_us: map(source_start).max(clip.start_us),
+                        end_us: map(source_end).min(clip.end_us()),
+                    },
+                    source_start,
+                    source_end,
+                    owner: owners.get(&(clip.id.as_str(), word.start_us, word.text.as_str())).copied(),
+                });
+                speech.push(TimeRange { start_us: clip.start_us, end_us: clip.end_us() });
             }
             fragments.sort_by_key(|f| (f.timeline.start_us, f.timeline.end_us));
             let mut from = 0;
@@ -1251,7 +1281,8 @@ fn without_slivers(
                 .collect::<Vec<_>>()
         })
         .collect();
-    let wordless = |from: i64, to: i64| words.iter().all(|w| w.end_us <= from || w.start_us >= to);
+    let spans = Spans::of(words);
+    let wordless = |from: i64, to: i64| !spans.touch(from, to);
     let silent = |from: i64, to: i64| {
         wordless(from, to) && sounds.iter().all(|sound| sound.end_us <= from || sound.start_us >= to)
     };
@@ -1298,6 +1329,31 @@ fn without_slivers(
     ranges
 }
 
+struct Spans(Vec<(i64, i64)>);
+
+impl Spans {
+    fn new(spans: impl Iterator<Item = (i64, i64)>) -> Self {
+        let mut spans: Vec<(i64, i64)> = spans.collect();
+        spans.sort_unstable();
+        for i in 1..spans.len() {
+            spans[i].1 = spans[i].1.max(spans[i - 1].1);
+        }
+        Self(spans)
+    }
+
+    fn of(words: &[TimelineWord]) -> Self {
+        Self::new(words.iter().map(|w| (w.start_us, w.end_us)))
+    }
+
+    fn touch(&self, from: i64, to: i64) -> bool {
+        self.0[..self.0.partition_point(|s| s.0 < to)].last().is_some_and(|s| s.1 > from)
+    }
+
+    fn hold(&self, from: i64, to: i64) -> bool {
+        self.0[..self.0.partition_point(|s| s.0 <= from)].last().is_some_and(|s| s.1 >= to)
+    }
+}
+
 /// A silence in speech longer than the pause length; shortening it cuts `start_us..end_us`
 /// out of the whole `gap_us`.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1318,13 +1374,17 @@ pub fn tight_pauses(project: &Project, derived: &Derived, tightness: Tightness) 
 
 fn pauses_shaped(project: &Project, derived: &Derived, pause: PauseCut, shape: Shape) -> Result<Vec<Pause>> {
     let (ranges, speech) = shaped_cut(project, derived, None, None, Some(pause), &[], [None, None], shape)?;
+    let (mut starts, mut ends): (Vec<i64>, Vec<i64>) = derived.words.iter().map(|w| (w.start_us, w.end_us)).unzip();
+    starts.sort_unstable();
+    ends.sort_unstable();
     Ok(ranges
         .into_iter()
         .map(|r| {
             let span = speech.iter().find(|s| s.start_us <= r.start_us && r.end_us <= s.end_us).copied().unwrap_or(r);
-            let from =
-                derived.words.iter().map(|w| w.end_us).filter(|&t| t <= r.start_us).fold(span.start_us, i64::max);
-            let to = derived.words.iter().map(|w| w.start_us).filter(|&t| t >= r.end_us).fold(span.end_us, i64::min);
+            let from = ends[..ends.partition_point(|&t| t <= r.start_us)]
+                .last()
+                .map_or(span.start_us, |&t| t.max(span.start_us));
+            let to = starts.get(starts.partition_point(|&t| t < r.end_us)).map_or(span.end_us, |&t| t.min(span.end_us));
             Pause { start_us: r.start_us, end_us: r.end_us, gap_us: to - from }
         })
         .collect())
@@ -1620,19 +1680,22 @@ fn deletion_ranges_with_padding(
         })
         .collect();
     // Simultaneous speakers cannot always be cut independently by a global ripple edit.
+    let all = Spans::of(words);
+    let retained = Spans::new(words.iter().zip(&kept).filter(|(_, keep)| **keep).map(|(w, _)| (w.start_us, w.end_us)));
     for range in &ranges {
         ensure!(
-            words.iter().all(|w| ![range.start_us, range.end_us].iter().any(|t| w.start_us < *t && *t < w.end_us)),
+            ![range.start_us, range.end_us].iter().any(|&t| all.touch(t, t)),
             "OVERLAPPING_SPEECH: requested cut would land inside a word"
         );
         ensure!(
-            words.iter().zip(&kept).all(|(w, keep)| !keep || w.end_us <= range.start_us || w.start_us >= range.end_us),
+            !retained.touch(range.start_us, range.end_us),
             "OVERLAPPING_SPEECH: requested cut would remove retained speech"
         );
     }
+    let cut = Spans::new(ranges.iter().map(|r| (r.start_us, r.end_us)));
     for (word, keep) in words.iter().zip(&kept) {
         ensure!(
-            *keep || ranges.iter().any(|r| r.start_us <= word.start_us && r.end_us >= word.end_us),
+            *keep || cut.hold(word.start_us, word.end_us),
             "OVERLAPPING_SPEECH: removed word overlaps retained speech"
         );
     }
