@@ -175,11 +175,6 @@ impl SongBeats {
                 .collect(),
         }
     }
-
-    /// Where each bar starts, in the file's own time.
-    pub fn bars_us(&self) -> Vec<i64> {
-        self.beats_us.iter().skip(self.first_bar).step_by(4).copied().collect()
-    }
 }
 
 /// The index of the beat from which it is steady.

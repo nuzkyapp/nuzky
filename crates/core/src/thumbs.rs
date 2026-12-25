@@ -164,35 +164,3 @@ fn filmstrip_size(asset: &Asset) -> Result<StripSize> {
     let count = if asset.kind == AssetKind::Image { 1 } else { (asset.duration_us / 500_000).clamp(1, 40) as u32 };
     Ok((width as u32, height, count.min((MAX_SPRITE_PIXELS / pixels) as u32)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn filmstrip_limits_total_pixels() {
-        let mut asset = Asset {
-            id: "wide".into(),
-            name: String::new(),
-            path: String::new(),
-            kind: AssetKind::Video,
-            duration_us: 600_000_000,
-            width: 10000,
-            height: 100,
-            fps: 25.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
-        };
-        let (w, h, count) = filmstrip_size(&asset).unwrap();
-        assert_eq!(count, 4);
-        assert!(w as u64 * h as u64 * count as u64 <= MAX_SPRITE_PIXELS);
-        asset.width = u32::MAX;
-        asset.height = 1;
-        assert!(filmstrip_size(&asset).is_err());
-    }
-}

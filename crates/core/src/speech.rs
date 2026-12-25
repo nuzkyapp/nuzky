@@ -159,9 +159,6 @@ pub struct CaptionRequest {
     /// else what suits the shape of the video.
     #[serde(default)]
     pub max_words: Option<u8>,
-    /// Most characters per caption; `None` follows the words.
-    #[serde(default)]
-    pub max_chars: Option<u8>,
     /// Makes captions only over these clips, keeping the other captions; `None` captions the whole video.
     #[serde(default)]
     pub clip_ids: Option<Vec<String>>,
@@ -194,10 +191,9 @@ impl CaptionScope {
     }
 }
 
-/// How Generate groups words into captions of `project`: at most `max_words` and `max_chars`, else as `CaptionRequest`
-/// says.
-pub fn grouping(project: &Project, max_words: Option<u8>, max_chars: Option<u8>) -> CaptionGrouping {
-    nuzky_mcp::caption_choices::grouping(project, max_words.map(usize::from), max_chars.map(usize::from))
+/// How Generate groups words into captions of `project`: at most `max_words`, else as `CaptionRequest` says.
+pub fn grouping(project: &Project, max_words: Option<u8>) -> CaptionGrouping {
+    nuzky_mcp::caption_choices::grouping(project, max_words.map(usize::from))
 }
 
 /// What a recognition job does; captions are built from the words once they are all there.
@@ -376,7 +372,7 @@ pub fn run_speech(
         &view,
         &derived,
         look,
-        grouping(&view.project, captions.max_words, captions.max_chars),
+        grouping(&view.project, captions.max_words),
         scope.ranges.as_deref(),
         cache,
         cancel,

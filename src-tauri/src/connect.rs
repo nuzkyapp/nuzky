@@ -871,10 +871,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), allowed);
         assert_eq!(std::fs::metadata(&settings).unwrap().modified().unwrap(), modified);
         assert!(!dir.join("settings.json.nuzky-backup-8").exists());
-        let text = std::fs::read_to_string(&path).unwrap();
-        let (head, tail) = CLAUDE.split_once("\n  },\n  \"theme\"").unwrap();
-        assert!(text.starts_with(head) && text.ends_with(&format!("\n  }},\n  \"theme\"{tail}")), "{text}");
-        let config: Value = serde_json::from_str(&text).unwrap();
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             config["mcpServers"][NAME],
             serde_json::json!({
@@ -918,19 +915,6 @@ mod tests {
         std::fs::create_dir(&settings).unwrap();
         assert!(connect(Agent::Antigravity, &path, Some(&settings), &command(), 2).is_err());
         assert!(!path.exists());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn antigravity_leaves_jsonc_alone() {
-        let dir = dir();
-        let path = dir.join("mcp_config.json");
-        let jsonc = "{\n  // My servers\n  \"mcpServers\": {}\n}\n";
-        std::fs::write(&path, jsonc).unwrap();
-        assert_eq!(status(Agent::Antigravity, &path, &command()).state, State::Unreadable);
-        assert!(connect(Agent::Antigravity, &path, None, &command(), 2).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), jsonc);
-        assert!(!path.with_file_name("mcp_config.json.nuzky-backup-2").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

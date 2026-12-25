@@ -185,7 +185,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
         &keys,
         &state.project,
         look,
-        crate::speech::grouping(&state.project, None, None),
+        crate::speech::grouping(&state.project, None),
     )?;
     let expect = state.unchanged();
     host.session.apply_edits(run_id, &new_id(), vec![captions], expect)?;

@@ -118,7 +118,7 @@ pub fn start_cover_pick(app: AppHandle, format: ThumbnailFormat, expected_epoch:
             let report = &mut |p, phase: Option<&str>| rep.progress(p, phase);
             let pick = nuzky_core::cover::pick(&project, format, (&cache, true), cancel, report, &mut jpeg_url)?;
             if let Some(best) = pick.candidates.first() {
-                nuzky_core::cover::mask_best(&project, best.time_us, &cache, cancel, report)?;
+                nuzky_core::cover::mask(&project, &MaskOf::Frame(best.time_us), (&cache, false), cancel, report)?;
             }
             Ok(Some(serde_json::to_string(&pick)?))
         },

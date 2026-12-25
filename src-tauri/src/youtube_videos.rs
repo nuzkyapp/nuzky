@@ -1,7 +1,6 @@
 //! The Video from YouTube dialog: look up a link, download the video, play it in a preview of its own while the
 //! user chooses a part, and add that part to the project. Downloading and joining live in `nuzky_mcp::videos`,
 //! shared with agents.
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -218,9 +217,4 @@ pub fn youtube_video_stop_add(state: State<'_, AppState>, add_id: String) {
     if let Some(cancel) = state.youtube.adding.lock().unwrap().get(&add_id) {
         cancel.store(true, Ordering::Relaxed);
     }
-}
-
-/// The downloads of the last session, which nothing needs any more.
-pub fn forget(cache_dir: &Path) {
-    videos::forget(cache_dir);
 }

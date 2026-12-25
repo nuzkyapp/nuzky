@@ -646,12 +646,6 @@ def pointer(kind, x, y, clicks=1):
     webdriver('POST', '/session/nuzky/nuzky/pointer', {'kind': kind, 'x': x, 'y': y, 'clicks': clicks})
 
 
-def swipe(phase, x, y, dx=0, dy=0):
-    """macOS: one step of two fingers on the trackpad at a point of the page, `began`, `changed` by the pixels they
-    moved, or `ended`. Only such a gesture lets WebKit stretch a scroller past its edge."""
-    webdriver('POST', '/session/nuzky/nuzky/swipe', {'phase': phase, 'x': x, 'y': y, 'dx': dx, 'dy': dy})
-
-
 def pinch(phase, x, y, magnification=0):
     """macOS: one step of two fingers pinching on the trackpad at a point of the page, `began`, `changed` by the
     magnification AppKit reports (0.1 spreads the fingers by a tenth, negative pinches them together), or `ended`."""
@@ -876,26 +870,6 @@ class win32:
         try:
             code = wintypes.DWORD()
             return bool(kernel32.GetExitCodeProcess(wintypes.HANDLE(process), ctypes.byref(code))) and code.value == 259
-        finally:
-            kernel32.CloseHandle(process)
-
-    @staticmethod
-    def memory_mb(pid):
-        """The process's resident memory, its working set, or None once it is gone."""
-        ctypes, wintypes, _, kernel32 = win32._api()
-
-        class Counters(ctypes.Structure):
-            _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD)] + [
-                (name, ctypes.c_size_t) for name in ('PeakWorkingSetSize', 'WorkingSetSize', 'QuotaPeakPagedPoolUsage',
-                                                     'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage', 'QuotaNonPagedPoolUsage',
-                                                     'PagefileUsage', 'PeakPagefileUsage')]
-        process = kernel32.OpenProcess(0x1000, False, pid)
-        if not process:
-            return None
-        try:
-            counters = Counters(cb=ctypes.sizeof(Counters))
-            ok = ctypes.WinDLL('psapi').GetProcessMemoryInfo(wintypes.HANDLE(process), ctypes.byref(counters), counters.cb)
-            return counters.WorkingSetSize / 1048576 if ok else None
         finally:
             kernel32.CloseHandle(process)
 

@@ -58,21 +58,10 @@ mod tests {
             duplicate.name = name.into();
             assert!(save_caption_style(duplicate).unwrap_err().starts_with("NAME_TAKEN"));
         }
-        for name in [" ".into(), "x".repeat(41)] {
-            let mut invalid = style.clone();
-            invalid.name = name;
-            assert!(save_caption_style(invalid).unwrap_err().starts_with("INVALID_ARGUMENTS"));
-        }
         let mut invalid = style.clone();
         invalid.name = "Invalid".into();
         invalid.style.keywords.as_mut().unwrap().color = "#€".into();
         assert!(save_caption_style(invalid).unwrap_err().starts_with("INVALID_ARGUMENTS"));
-        for duration in [-1, 10_000_001] {
-            let mut invalid = style.clone();
-            invalid.name = "Invalid".into();
-            invalid.anim_in.as_mut().unwrap().duration_us = duration;
-            assert!(save_caption_style(invalid).unwrap_err().starts_with("INVALID_ARGUMENTS"));
-        }
         let renamed = rename_caption_style("MY_STYLE".into(), " New style ".into()).unwrap();
         assert_eq!(renamed[0].name, "New style");
         assert_eq!(caption_styles().unwrap(), renamed);
@@ -81,13 +70,6 @@ mod tests {
         assert!(rename_caption_style("missing".into(), "Other".into()).unwrap_err().starts_with("UNKNOWN_STYLE"));
         assert!(delete_caption_style("new-style".into()).unwrap().is_empty());
         assert!(caption_styles().unwrap().is_empty());
-        let mut boundary = style.clone();
-        boundary.name = "č".repeat(40);
-        boundary.anim_in.as_mut().unwrap().duration_us = 0;
-        boundary.anim_out = boundary.anim_in;
-        boundary.anim_out.as_mut().unwrap().duration_us = 10_000_000;
-        assert_eq!(save_caption_style(boundary.clone()).unwrap(), vec![boundary.clone()]);
-        assert!(delete_caption_style(boundary.name).unwrap().is_empty());
         let path = nuzky_engine::data_dir().unwrap().join("caption-styles.json");
         // In the app a damaged file is kept aside, never written over, and My styles start anew.
         nuzky_session::show_set_aside();

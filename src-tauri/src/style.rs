@@ -10,7 +10,7 @@ use nuzky_mcp::style::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{AppState, CmdResult, err, jobs};
+use crate::{AppState, CmdResult, err};
 
 use nuzky_agent::AgentId;
 use nuzky_core::agent_panel::validate_model_effort;
@@ -68,11 +68,6 @@ pub async fn set_style_settings(settings: StyleSettings) -> CmdResult<StyleSetti
     .await
     .map_err(err)?
     .map_err(err)
-}
-
-#[tauri::command]
-pub fn start_style_learning(app: AppHandle, pairs: Vec<jobs::StylePair>) -> CmdResult<String> {
-    jobs::start_style_learning(&app, pairs)
 }
 
 /// What each timeline file offers to learn from, read at once.
@@ -133,11 +128,6 @@ pub async fn capcut_draft_cover(app: AppHandle, path: String) -> CmdResult<Optio
     .map_err(err)
 }
 
-#[tauri::command]
-pub fn start_timeline_learning(app: AppHandle, paths: Vec<String>) -> CmdResult<String> {
-    jobs::start_timeline_learning(&app, paths)
-}
-
 /// Makes what the timeline learning job `job_id` learned the style: EDIT.md as the job showed it,
 /// so only over the version it was shown over; a style changed since is never replaced unseen.
 /// What it learned is kept from then on, as learning from videos keeps it.
@@ -149,12 +139,6 @@ pub async fn style_use_learned(app: AppHandle, job_id: String) -> CmdResult<Styl
         .await
         .map_err(err)?
         .map_err(err)
-}
-
-/// Measures a finished video, a file on this computer or a YouTube link, as a template, as a job.
-#[tauri::command]
-pub fn start_template_learning(app: AppHandle, path: Option<String>, link: Option<String>) -> CmdResult<String> {
-    jobs::start_template_learning(&app, path, link)
 }
 
 /// What the template job `job_id` measured, once it is done.

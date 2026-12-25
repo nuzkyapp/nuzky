@@ -261,7 +261,7 @@ pub async fn restart_to_update(app: AppHandle, updates: State<'_, Updates>, note
             return Err("UPDATE_BUSY: The update isn't downloaded yet.".into());
         }
         if let Some(work) = busy(&app) {
-            return Err(format!("UPDATE_BUSY: {}", wait_for(work)));
+            return Err(format!("UPDATE_BUSY: Restart when {work} finishes."));
         }
         match std::mem::replace(&mut *stage, Stage::Installing) {
             Stage::Ready(ready) => Some(ready),
@@ -316,10 +316,6 @@ pub async fn restart_to_update(app: AppHandle, updates: State<'_, Updates>, note
 /// Whether an install is under way; the window then stays open, so quitting doesn't cut it short.
 pub fn installing(app: &AppHandle) -> bool {
     matches!(*app.state::<Updates>().0.lock().unwrap(), Stage::Installing)
-}
-
-fn wait_for(work: &str) -> String {
-    format!("Restart when {work} finishes.")
 }
 
 fn trusted(url: &str) -> bool {

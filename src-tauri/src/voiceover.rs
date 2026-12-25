@@ -1,13 +1,10 @@
 //! Record voiceover: the microphone into a WAV file in Nuzky's folder while the timeline plays from the playhead,
 //! added there as one undo step (`nuzky_core::voiceover`). The microphone is open only while the user has the voiceover
 //! panel open, and agents never record.
-use nuzky_core::voiceover::Recorder;
-pub use nuzky_core::voiceover::VoiceoverState;
+use nuzky_core::voiceover::VoiceoverState;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{AppState, CmdResult, Snapshot};
-
-pub type Voiceover = Recorder;
 
 /// Until the user answers, the system holds every call to the microphone, so Nuzky asks first and waits.
 #[cfg(target_os = "macos")]

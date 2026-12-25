@@ -470,8 +470,6 @@ pub fn start_export(
     Ok(id)
 }
 
-/// Saves only the captions, as `.srt` files beside `base` (`reel.srt`, or `reel.cs.srt` and `reel.en.srt`), and
-/// returns where. An existing file is replaced only with `replace_existing`.
 pub fn export_captions(
     app: &AppHandle,
     base: PathBuf,
@@ -842,12 +840,13 @@ pub use nuzky_core::style::StylePair;
 /// Learns the creator's style from 1 to 3 pairs the way `nuzky style learn` does, so the same
 /// files teach the same. A pair that does not match is skipped and says why; the style changes
 /// only when the creator accepts what was learned.
-pub fn start_style_learning(app: &AppHandle, pairs: Vec<StylePair>) -> Result<String, String> {
+#[tauri::command]
+pub fn start_style_learning(app: AppHandle, pairs: Vec<StylePair>) -> Result<String, String> {
     if !(1..=3).contains(&pairs.len()) {
         return Err("Choose 1 to 3 recordings, each with the video you cut from it.".into());
     }
     let id = format!("style:{}", new_id());
-    let cancel = register(app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
+    let cancel = register(&app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
     let (app, cache, job_id) = (app.clone(), app.state::<AppState>().cache_dir.clone(), id.clone());
     std::thread::Builder::new()
         .name("style".into())
@@ -877,12 +876,13 @@ pub fn start_style_learning(app: &AppHandle, pairs: Vec<StylePair>) -> Result<St
 /// Learns the creator's style from timelines they cut in another editor, the way
 /// `nuzky style learn --from` does, and ends with EDIT.md as it would be. Nothing of the style
 /// changes, not even what was learned before, until the creator uses it (`style_use_learned`).
-pub fn start_timeline_learning(app: &AppHandle, paths: Vec<String>) -> Result<String, String> {
+#[tauri::command]
+pub fn start_timeline_learning(app: AppHandle, paths: Vec<String>) -> Result<String, String> {
     if paths.is_empty() {
         return Err("Choose a project to learn from.".into());
     }
     let id = format!("style:{}", new_id());
-    let cancel = register(app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
+    let cancel = register(&app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
     let (app, cache, job_id) = (app.clone(), app.state::<AppState>().cache_dir.clone(), id.clone());
     std::thread::Builder::new()
         .name("style".into())
@@ -914,12 +914,13 @@ pub fn start_timeline_learning(app: &AppHandle, paths: Vec<String>) -> Result<St
 /// Measures a finished video as a template, the way `nuzky style template` does: a file on this computer, or a YouTube
 /// link downloaded into the cache and deleted once measured. Nothing of the style or the project changes until the
 /// creator uses what it measured.
-pub fn start_template_learning(app: &AppHandle, path: Option<String>, link: Option<String>) -> Result<String, String> {
+#[tauri::command]
+pub fn start_template_learning(app: AppHandle, path: Option<String>, link: Option<String>) -> Result<String, String> {
     if path.is_some() == link.is_some() {
         return Err("Choose a finished video or paste a link.".into());
     }
     let id = format!("style:{}", new_id());
-    let cancel = register(app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
+    let cancel = register(&app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
     let (app, cache, job_id) = (app.clone(), app.state::<AppState>().cache_dir.clone(), id.clone());
     let label = match &path {
         Some(path) => format!("Measuring {}", Path::new(path).file_name().unwrap_or_default().to_string_lossy()),

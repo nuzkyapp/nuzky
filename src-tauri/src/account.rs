@@ -7,7 +7,6 @@ use tauri::AppHandle;
 
 use crate::{CmdResult, err};
 
-/// The account; with `renew`, its tokens renewed when they are about to expire, and then synced.
 #[tauri::command]
 pub async fn account_status(renew: bool) -> CmdResult<Status> {
     tauri::async_runtime::spawn_blocking(move || account::status(renew).map_err(err)).await.map_err(err)?
