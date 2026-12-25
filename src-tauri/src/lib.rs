@@ -1769,6 +1769,8 @@ pub fn run() {
             };
             // Jobs look the state up from their threads, so it must be managed first.
             app.manage(state);
+            #[cfg(unix)]
+            diagnostics::APP.set(app.handle().clone()).ok();
             app.manage(agent_panel::AgentPanel::default());
             std::thread::spawn(nuzky_core::team::copies::sweep);
             app.manage(remote::Remote::default());

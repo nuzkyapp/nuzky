@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
+#[cfg(unix)]
+use std::{sync::OnceLock, time::Duration};
 
 use nuzky_core::diagnostics::{self as core, Computer, Report, logs_dir};
 use tauri::{AppHandle, Manager};
@@ -36,13 +38,40 @@ pub fn init() {
     core::init(&dir, Some(stderr));
 }
 
-/// Logging out, Ctrl+C in a terminal and `kill` end the app without a crash, so they remove its file too.
+/// The app once a project is open in it, whose last edits are saved when the system ends it.
+#[cfg(unix)]
+pub static APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// Saves the edits that still wait for the next one. On a thread of its own and for 2 s at most, as whoever holds the
+/// session may keep it, and the system ends by force what takes longer.
+#[cfg(unix)]
+fn save_open_project() {
+    let Some(app) = APP.get() else { return };
+    let (done, saved) = std::sync::mpsc::channel();
+    let save = move || {
+        let host = app.state::<AppState>().session.lock().unwrap().host.clone();
+        done.send(host.session.flush()).ok();
+    };
+    std::thread::Builder::new().spawn(save).ok();
+    match saved.recv_timeout(Duration::from_secs(2)) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => log::error!("Saving before the end failed: {error:#}"),
+        Err(error) => log::error!("Saving before the end did not finish: {error}"),
+    }
+}
+
+/// Logging out, Ctrl+C in a terminal and `kill` end the app without a crash, so they remove its file too, and save the
+/// project first. The same signal again ends the app at once, but for SIGHUP, which systemd sends right after SIGTERM
+/// when the person logs out and a shell may repeat when its terminal closes.
 #[cfg(unix)]
 fn quit_on_signals(path: &std::path::Path) {
-    use std::os::unix::ffi::OsStrExt;
-    static PATH: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
-    extern "C" fn on_signal(signal: libc::c_int) {
-        // Only calls a signal handler may make: the signal then ends the app as it did before.
+    use std::os::{fd::IntoRawFd, unix::ffi::OsStrExt};
+    use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+    static PATH: OnceLock<std::ffi::CString> = OnceLock::new();
+    static PIPE: AtomicI32 = AtomicI32::new(-1);
+    static SEEN: AtomicI32 = AtomicI32::new(0);
+    extern "C" fn end(signal: libc::c_int) {
+        // Only calls a signal handler may make: the signal then ends the app as it would without a handler.
         unsafe {
             if let Some(path) = PATH.get() {
                 libc::unlink(path.as_ptr());
@@ -51,11 +80,31 @@ fn quit_on_signals(path: &std::path::Path) {
             libc::raise(signal);
         }
     }
-    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
-    if PATH.set(path).is_ok() {
-        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
+    extern "C" fn on_signal(signal: libc::c_int) {
+        let again = SEEN.fetch_or(1 << signal, Relaxed) & (1 << signal) != 0 && signal != libc::SIGHUP;
+        // SAFETY: a signal handler may write, and the pipe stays open.
+        if again || unsafe { libc::write(PIPE.load(Relaxed), (&raw const signal).cast(), 4) } != 4 {
+            end(signal);
         }
+    }
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+    if PATH.set(path).is_err() {
+        return;
+    }
+    if let Ok((mut signals, pipe)) = std::io::pipe() {
+        PIPE.store(pipe.into_raw_fd(), Relaxed);
+        let wait = move || {
+            let mut signal = [0; 4];
+            if std::io::Read::read_exact(&mut signals, &mut signal).is_ok() {
+                quit();
+                save_open_project();
+                end(i32::from_ne_bytes(signal));
+            }
+        };
+        std::thread::Builder::new().spawn(wait).ok();
+    }
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
     }
 }
 
@@ -101,6 +150,7 @@ fn quit_with_the_desktop() {
             {
                 log::info!("The desktop ended before Nuzky: {}", message.trim());
                 quit();
+                save_open_project();
             }
             glib_sys::g_log_writer_default(level, fields, count, data)
         }
