@@ -12,7 +12,9 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # On main a run finishes, or a row of merges would leave none to save the build cache the pull requests start from.
+  # Of the merges that come meanwhile, only the newest waits.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

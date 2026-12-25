@@ -8,6 +8,11 @@ on:
   workflow_dispatch:
   workflow_call:
 
+# One run on main at a time: of the merges that come meanwhile, only the newest waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
