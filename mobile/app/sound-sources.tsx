@@ -78,9 +78,12 @@ export default function SoundSources() {
           </>
         )}
         {settings?.hasKey && (
-          <Pressable accessibilityRole="button" onPress={() => save(false, '')} style={styles.secondary}>
-            <Text style={styles.remove}>Remove key</Text>
-          </Pressable>
+          <>
+            {error && <Text style={styles.error}>{error}</Text>}
+            <Pressable accessibilityRole="button" onPress={() => save(false, '')} style={styles.secondary}>
+              <Text style={styles.remove}>Remove key</Text>
+            </Pressable>
+          </>
         )}
       </View>
     </FitSheet>
