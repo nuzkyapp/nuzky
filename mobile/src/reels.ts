@@ -1,4 +1,4 @@
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library/next';
 import { useMemo } from 'react';
 import { Platform, Share } from 'react-native';
@@ -8,7 +8,7 @@ import { FIND_REELS, candidateOf, leftOut, runsInto, whyNoReels } from '../../sr
 import { count as counted } from '../../src/lib/transcript';
 import type { MadeReel, ReelCandidate, ReelStatus } from '../../src/lib/types';
 import { share } from '../modules/nuzky-engine';
-import { request, stop } from './ai';
+import { exportedPath, request, stop } from './ai';
 import { offerCredits } from './credits';
 import { withoutText, type Without } from './editor/looks';
 import { mainClips, projectDuration, useLock } from './editor/state';
@@ -21,7 +21,6 @@ import {
   latestJob,
   leaveWork,
   loadProjects,
-  localPath,
   message,
   openProject,
   redo,
@@ -390,11 +389,10 @@ export async function exportReels(reels: { path: string; title: string }[]): Pro
   const toAlbum = useSettings.getState().saveToAlbum;
   if (toAlbum && !(await requestPermissionsAsync(true)).granted) return `Allow Nuzky to add to ${gallery} in Settings, then try again.`;
   const now = Date.now();
-  // Each in a folder of its own, as other apps get it by its file's name.
   const outs = reels.map((reel, i) => {
-    const dir = new Directory(Paths.cache, 'exports', String(now + i));
-    dir.create({ intermediates: true });
-    return `${localPath(dir.uri)}/${plainAddress(fileName(reel.title))}.mp4`;
+    const ownFolder = exportedPath(String(now + i));
+    new Directory(fileUri(ownFolder)).create({ intermediates: true });
+    return `${ownFolder}/${plainAddress(fileName(reel.title))}.mp4`;
   });
   const id = await startJob('exportReels', {
     reels: reels.map((reel, i) => ({ path: reel.path, out: outs[i] })),
