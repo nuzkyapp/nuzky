@@ -707,6 +707,9 @@ impl Maker<'_> {
             let body = Measured { shape, dims, sides };
             let first = body.at(&plain, false);
             if varied {
+                if let Shape::Extrude(d) = &body.shape {
+                    drawn(d, 2.0)?;
+                }
                 return Ok(Kind::Varied(Box::new(body)));
             }
             let mesh = first?;
@@ -1417,6 +1420,7 @@ impl Object {
         let m = &self.material;
         let opacity = m.opacity.at(vars).clamp(0.0, 1.0);
         if opacity <= 0.002
+            || mesh.indices.is_empty()
             || at.iter().all(flattened)
             || at.iter().flatten().flatten().any(|v| !v.is_finite())
             || !g.takes(mesh.indices.len() / 3)
@@ -1769,7 +1773,8 @@ mod tests {
         let scene = built(json!({"objects": [
             {"type": "group", "count": 200, "position": ["i", 0, 0], "children": [
                 {"type": "sphere", "radius": "0.5+0.5*rnd(1)"}]},
-            {"type": "cylinder", "radius": "1+t", "height": 2}]}))
+            {"type": "cylinder", "radius": "1+t", "height": 2},
+            {"type": "sphere", "radius": "max(0, t-2)"}]}))
         .unwrap();
         let mut fonts = Fonts::bundled();
         let frame = scene.frame(&mut fonts, 1.0);
