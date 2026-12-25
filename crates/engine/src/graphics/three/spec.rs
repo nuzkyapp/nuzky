@@ -167,13 +167,6 @@ pub struct PlaneFull {
     pub roughness: Option<f32>,
 }
 
-impl Default for PlaneFull {
-    fn default() -> Self {
-        let at = NumSpec::Anim(crate::graphics::scene::AnimSpec::Const(0.0));
-        PlaneFull { at, color: None, shadow: None, size: None, roughness: None }
-    }
-}
-
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct MotionSpec {

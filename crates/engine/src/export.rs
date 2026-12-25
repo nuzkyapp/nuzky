@@ -1062,29 +1062,12 @@ fn write_sound(
     };
     let mut octx =
         ff::format::output_as(out, format.muxer()).with_context(|| format!("Cannot create {}", out.display()))?;
-    let global_header = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
-    let mut enc = ff::codec::context::Context::new_with_codec(codec).encoder().audio()?;
-    enc.set_rate(SAMPLE_RATE as i32);
-    enc.set_channel_layout(ff::ChannelLayout::STEREO);
-    enc.set_format(format.sample());
-    enc.set_time_base((1, SAMPLE_RATE as i32));
-    match format {
+    let (mut enc, index) = add_sound(&mut octx, codec, format.sample(), |enc| match format {
         AudioFormat::M4a | AudioFormat::Mp3 => enc.set_bit_rate(LOSSY_BIT_RATE),
         // FFmpeg's FLAC encoder takes 24 bits of its 32-bit samples only when told.
         AudioFormat::Flac => unsafe { (*enc.as_mut_ptr()).bits_per_raw_sample = 24 },
         AudioFormat::Wav => {}
-    }
-    if global_header {
-        enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
-    }
-    let mut enc =
-        enc.open_with(ff::Dictionary::new()).with_context(|| format!("Opening the {} encoder failed", codec.name()))?;
-    let index = {
-        let mut st = octx.add_stream(codec)?;
-        st.set_parameters(&enc);
-        st.set_time_base((1, SAMPLE_RATE as i32));
-        st.index()
-    };
+    })?;
     let mut header = ff::Dictionary::new();
     match format {
         // RF64 once the file outgrows the 4 GB a WAV can say, after about four hours.
@@ -1093,16 +1076,6 @@ fn write_sound(
         AudioFormat::Flac | AudioFormat::Mp3 => {}
     }
     octx.write_header_with(header)?;
-    let drain = |enc: &mut ff::encoder::Audio, octx: &mut ff::format::context::Output| -> Result<()> {
-        let to = octx.stream(index).unwrap().time_base();
-        let mut packet = ff::Packet::empty();
-        while enc.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(index);
-            packet.rescale_ts((1, SAMPLE_RATE as i32), to);
-            packet.write_interleaved(octx)?;
-        }
-        Ok(())
-    };
     // The encoder's own frame size; PCM takes any.
     let step = match enc.frame_size() {
         0 => 4096,
@@ -1117,23 +1090,8 @@ fn write_sound(
         let mix = &mut mix[..frames * CHANNELS];
         sound.fill(project, first + pos, mix);
         watch.sound(pos, mix);
-        let mut frame = frame::Audio::new(format.sample(), frames, ff::ChannelLayout::STEREO);
-        frame.set_rate(SAMPLE_RATE);
-        let samples = mix.as_chunks::<CHANNELS>().0;
-        if format.sample().is_planar() {
-            for ch in 0..CHANNELS {
-                for (out, sample) in frame.plane_mut::<f32>(ch).iter_mut().zip(samples) {
-                    *out = sample[ch];
-                }
-            }
-        } else {
-            for (out, [l, r]) in frame.plane_mut::<(i32, i32)>(0).iter_mut().zip(samples) {
-                *out = (to_24_bits(*l), to_24_bits(*r));
-            }
-        }
-        frame.set_pts(Some(pos));
-        enc.send_frame(&frame)?;
-        drain(&mut enc, &mut octx)?;
+        encode_audio(&mut enc, pos, mix)?;
+        drain_audio(&mut enc, &mut octx, index)?;
         pos += frames as i64;
         if pos - reported >= MEASURE_CHUNK as i64 || pos >= total {
             reported = pos;
@@ -1146,7 +1104,7 @@ fn write_sound(
         }
     }
     enc.send_eof()?;
-    drain(&mut enc, &mut octx)?;
+    drain_audio(&mut enc, &mut octx, index)?;
     octx.write_trailer()?;
     Ok(watch.finish())
 }
@@ -1209,16 +1167,12 @@ pub(crate) struct VideoWriter {
     aenc: ff::encoder::Audio,
     vindex: usize,
     aindex: usize,
-    fps: u32,
-    w: u32,
-    h: u32,
     to_yuv: Scaler,
     rgba: frame::Video,
     yuv: frame::Video,
     target: Target,
     /// Set where a debug build breaks the hardware encoder, to see an export go on without it.
     breaks_at: Option<u64>,
-    aframe_size: usize,
     /// The next audio sample to write.
     audio_pos: i64,
     mix: Vec<f32>,
@@ -1247,28 +1201,17 @@ impl VideoWriter {
         // The native AAC encoder; libfdk_aac is not GPL compatible.
         let sound = if format.is_prores() { "pcm_s24le" } else { "aac" };
         let acodec = ff::encoder::find_by_name(sound).ok_or_else(|| anyhow!("No {sound} encoder available"))?;
-        let mut aenc = ff::codec::context::Context::new_with_codec(acodec).encoder().audio()?;
-        aenc.set_rate(SAMPLE_RATE as i32);
-        aenc.set_channel_layout(ff::ChannelLayout::STEREO);
-        if format.is_prores() {
-            aenc.set_format(ff::format::Sample::I32(ff::format::sample::Type::Packed));
+        let sample = if format.is_prores() {
+            ff::format::Sample::I32(ff::format::sample::Type::Packed)
         } else {
-            aenc.set_format(ff::format::Sample::F32(ff::format::sample::Type::Planar));
-            aenc.set_bit_rate(192_000);
-        }
-        aenc.set_time_base((1, SAMPLE_RATE as i32));
-        if global_header {
-            aenc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
-        }
-        let aenc =
-            aenc.open_with(ff::Dictionary::new()).with_context(|| format!("Opening the {sound} encoder failed"))?;
-        let aframe_size = (aenc.frame_size() as usize).max(1024);
-        let aindex = {
-            let mut st = octx.add_stream(acodec)?;
-            st.set_parameters(&aenc);
-            st.set_time_base((1, SAMPLE_RATE as i32));
-            st.index()
+            ff::format::Sample::F32(ff::format::sample::Type::Planar)
         };
+        let (aenc, aindex) = add_sound(&mut octx, acodec, sample, |enc| {
+            if !format.is_prores() {
+                enc.set_bit_rate(192_000);
+            }
+        })?;
+        let aframe_size = (aenc.frame_size() as usize).max(1024);
 
         let mut header_opts = ff::Dictionary::new();
         if !format.is_prores() {
@@ -1283,15 +1226,11 @@ impl VideoWriter {
             aenc,
             vindex,
             aindex,
-            fps,
-            w,
-            h,
             to_yuv: to_yuv(w, h, yuv, hdr)?,
             rgba: frame::Video::new(if hdr { Pixel::RGBA64LE } else { Pixel::RGBA }, w, h),
             yuv: tagged_frame(yuv, &video.target),
             target: video.target,
             breaks_at: breaks_at().filter(|_| video.hardware()),
-            aframe_size,
             audio_pos: 0,
             mix: vec![0f32; aframe_size * CHANNELS],
         })
@@ -1304,13 +1243,14 @@ impl VideoWriter {
             return Err(anyhow!("NUZKY_BREAK_HARDWARE_ENCODER").context(VideoEncoderFailed));
         }
         let stride = self.rgba.stride(0);
-        let row = self.w as usize * if self.target.hdr { 8 } else { 4 };
+        let (w, h, _) = self.target.size;
+        let row = w as usize * if self.target.hdr { 8 } else { 4 };
         let dst = self.rgba.data_mut(0);
-        for y in 0..self.h as usize {
+        for y in 0..h as usize {
             let dst = &mut dst[y * stride..y * stride + row];
             dst.copy_from_slice(&pixels[y * row..(y + 1) * row]);
             if self.target.codec.is_transparent() {
-                straighten(dst);
+                crate::graphics::straight_alpha(dst);
             }
         }
         // An encoder with frames in flight still reads the last one.
@@ -1329,8 +1269,8 @@ impl VideoWriter {
         while self.audio_pos < until {
             fill(self.audio_pos, &mut self.mix);
             encode_audio(&mut self.aenc, self.audio_pos, &self.mix)?;
-            self.audio_pos += self.aframe_size as i64;
-            self.drain_audio()?;
+            self.audio_pos += (self.mix.len() / CHANNELS) as i64;
+            drain_audio(&mut self.aenc, &mut self.octx, self.aindex)?;
         }
         Ok(())
     }
@@ -1339,7 +1279,7 @@ impl VideoWriter {
         self.venc.send_eof().context(VideoEncoderFailed)?;
         self.drain_video()?;
         self.aenc.send_eof()?;
-        self.drain_audio()?;
+        drain_audio(&mut self.aenc, &mut self.octx, self.aindex)?;
         self.octx.write_trailer()?;
         Ok(())
     }
@@ -1355,21 +1295,47 @@ impl VideoWriter {
             }
             packet.set_stream(self.vindex);
             packet.set_duration(1);
-            packet.rescale_ts((1, self.fps as i32), to);
+            packet.rescale_ts((1, self.target.size.2 as i32), to);
             packet.write_interleaved(&mut self.octx)?;
         }
     }
+}
 
-    fn drain_audio(&mut self) -> Result<()> {
-        let to = self.octx.stream(self.aindex).unwrap().time_base();
-        let mut packet = ff::Packet::empty();
-        while self.aenc.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(self.aindex);
-            packet.rescale_ts((1, SAMPLE_RATE as i32), to);
-            packet.write_interleaved(&mut self.octx)?;
-        }
-        Ok(())
+/// Adds 48 kHz stereo sound to the file: its encoder, opened after `set` made its own settings, and its stream's index.
+fn add_sound(
+    octx: &mut ff::format::context::Output,
+    codec: ff::Codec,
+    sample: ff::format::Sample,
+    set: impl FnOnce(&mut ff::codec::encoder::audio::Audio),
+) -> Result<(ff::encoder::Audio, usize)> {
+    let mut enc = ff::codec::context::Context::new_with_codec(codec).encoder().audio()?;
+    enc.set_rate(SAMPLE_RATE as i32);
+    enc.set_channel_layout(ff::ChannelLayout::STEREO);
+    enc.set_format(sample);
+    enc.set_time_base((1, SAMPLE_RATE as i32));
+    set(&mut enc);
+    if octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER) {
+        enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
     }
+    let enc =
+        enc.open_with(ff::Dictionary::new()).with_context(|| format!("Opening the {} encoder failed", codec.name()))?;
+    let mut st = octx.add_stream(codec)?;
+    st.set_parameters(&enc);
+    st.set_time_base((1, SAMPLE_RATE as i32));
+    let index = st.index();
+    Ok((enc, index))
+}
+
+/// Writes what the sound encoder has ready into the stream `index`.
+fn drain_audio(enc: &mut ff::encoder::Audio, octx: &mut ff::format::context::Output, index: usize) -> Result<()> {
+    let to = octx.stream(index).unwrap().time_base();
+    let mut packet = ff::Packet::empty();
+    while enc.receive_packet(&mut packet).is_ok() {
+        packet.set_stream(index);
+        packet.rescale_ts((1, SAMPLE_RATE as i32), to);
+        packet.write_interleaved(octx)?;
+    }
+    Ok(())
 }
 
 /// A frame for the encoder that says its colours itself: FFmpeg's ProRes encoder writes them into each picture from the
@@ -1391,18 +1357,6 @@ fn breaks_at() -> Option<u64> {
         return None;
     }
     std::env::var("NUZKY_BREAK_HARDWARE_ENCODER").ok()?.parse().ok()
-}
-
-/// 8-bit RGBA the GPU blended, its colour multiplied by its alpha, to the straight alpha of ProRes files.
-fn straighten(row: &mut [u8]) {
-    for pixel in row.as_chunks_mut::<4>().0 {
-        let alpha = u16::from(pixel[3]);
-        if alpha != 0 && alpha != 255 {
-            for channel in &mut pixel[..3] {
-                *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
-        }
-    }
 }
 
 /// From the renderer's RGBA to `yuv`: in BT.709, or for HDR from 16-bit RGBA in BT.2020.
