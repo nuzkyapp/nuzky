@@ -767,9 +767,12 @@ pub(crate) struct Chunk {
 }
 
 impl Chunk {
-    /// Every count, size and offset is checked: a damaged file reads as missing and is made again.
+    /// Every count, size and offset is checked: a damaged file reads as missing.
     pub(crate) fn read(path: &Path, magic: &[u8; 4]) -> Option<Chunk> {
-        let bytes = std::fs::read(path).ok()?;
+        Chunk::parsed(std::fs::read(path).ok()?, magic)
+    }
+
+    fn parsed(bytes: Vec<u8>, magic: &[u8; 4]) -> Option<Chunk> {
         let u32_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
         let size = (u32_at(4)?, u32_at(8)?);
         if bytes.get(..4)? != magic || size.0.max(size.1) > LONG_SIDE || size.0.min(size.1) < 2 {
@@ -865,7 +868,11 @@ impl Mattes {
         let chunk = match self.chunks.get(&path) {
             Some(chunk) => chunk.clone(),
             None => {
-                let chunk = Arc::new(Chunk::read(&path, MAGIC)?);
+                let Some(chunk) = Chunk::parsed(std::fs::read(&path).ok()?, MAGIC) else {
+                    std::fs::remove_file(&path).ok();
+                    return None;
+                };
+                let chunk = Arc::new(chunk);
                 self.chunks.insert(path.clone(), chunk.clone());
                 chunk
             }
