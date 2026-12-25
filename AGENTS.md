@@ -13,7 +13,7 @@ Nuzky is an open-source desktop video editor (GPL-3.0-or-later). The Rust worksp
 - Drive the app only through `scripts/repro.py`: it isolates the user's data and, except on Windows, keeps windows off their desktop. Runs of several checkouts go side by side on ports of their own, and one more waits for its turn by itself; stop only your own processes.
 - Use your checkout's own `target/`; never point two checkouts at one. `scripts/seed-target.sh` starts a new checkout's `target/` from another worktree's build; without it, the first build is a full one of several gigabytes.
 - A new network destination, or new data sent to one, is the maintainer's decision. `scripts/repo-rules.test.mjs` catches only a new Rust file that uses a known network library, not TypeScript or JavaScript, a new address or new data in a file it already lists.
-- Rebase before you open a pull request. After that only a conflict needs a rebase, clippy and the affected tests again; otherwise merge even when `main` changed the same files. GitHub runs the whole suite, so locally run only the affected tests.
+- Rebase before you open a pull request. After that only a conflict needs a rebase, clippy and the affected tests again; otherwise merge even when `main` changed the same files. GitHub runs the whole suite when a pull request changes something Rust reads, so locally run only the affected tests.
 
 ## Reach every surface
 
