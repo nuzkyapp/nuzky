@@ -34,9 +34,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - name: Install Rust
+      - name: Install the pinned Rust
         shell: bash
-        run: rustup update stable --no-self-update && rustup default stable
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt --no-self-update && rustup default 1.100.1
       # The root Cargo.toml with the build profiles is not in rust-cache's own key, and its version line stays out of
       # ours, or a release tag never finds main's cache (checks.yml).
       - name: Build profiles

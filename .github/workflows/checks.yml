@@ -32,8 +32,8 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - name: Install Rust
-        run: rustup update stable --no-self-update && rustup default stable
+      - name: Install the pinned Rust
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt --no-self-update && rustup default 1.100.1
       # rust-cache leaves the root Cargo.toml out of its key. Without its hash here, a change of the build profiles
       # kept restoring a build cargo threw away, so every run compiled all dependencies again and saved nothing. Its
       # version line stays out: with it, the first runs after a new version started from an empty cache.
