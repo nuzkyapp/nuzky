@@ -198,9 +198,40 @@ export async function setCutLevel(level: number) {
   }
 }
 
-// The Transcript tab and the inspector's project status ask at once; one request serves both. Only a request still
-// running is shared: a transcript can be written without an event (learning a style), so a later mount asks again.
-let fetching: { at: string; view: Promise<TranscriptView> } | null = null;
+type Answer = { view: TranscriptView | null; error: string | null };
+type ViewRequest = { at: string; epoch: string | undefined; level: number; speed: number | null; shows: Set<(answer: Answer) => void> };
+let running: ViewRequest | null = null;
+let waiting: ViewRequest | null = null;
+
+function run(request: ViewRequest) {
+  running = request;
+  const finish = (answer: Answer) => {
+    if (request.epoch === currentEpoch()) for (const show of request.shows) show(answer);
+    if (running !== request) return;
+    running = null;
+    const latest = waiting;
+    waiting = null;
+    if (latest && latest.epoch === currentEpoch()) run(latest);
+  };
+  api.transcriptView(request.level, request.speed).then(
+    (view) => finish({ view, error: null }),
+    (e) => finish({ view: null, error: plainError(errorText(e)) }),
+  );
+}
+
+function requestView(wanted: Omit<ViewRequest, "shows">, show: (answer: Answer) => void) {
+  const shared = [running, waiting].find((r) => r?.at === wanted.at);
+  const request = shared ?? { ...wanted, shows: new Set() };
+  request.shows.add(show);
+  if (!shared) {
+    if (running?.epoch === request.epoch) waiting = request;
+    else run(request);
+  }
+  return () => {
+    request.shows.delete(show);
+    if (waiting === request && request.shows.size === 0) waiting = null;
+  };
+}
 
 /**
  * The timeline's speech as it is now, fetched again after every edit, recognition or move of the
@@ -216,23 +247,10 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
   const [state, setState] = useState<{ epoch?: string; view: TranscriptView | null; error: string | null }>({ view: null, error: null });
   useEffect(() => {
     if (level === null) return;
-    let live = true;
     const at = `${epoch} ${revision} ${level} ${speed} ${stored} ${missing}`;
-    if (fetching?.at !== at) {
-      const request = { at, view: api.transcriptView(level, speed) };
-      fetching = request;
-      const done = () => {
-        if (fetching === request) fetching = null;
-      };
-      request.view.then(done, done);
-    }
-    fetching.view.then(
-      (view) => live && setState((s) => ({ epoch, view: s.epoch === epoch && s.view && sameView(s.view, view) ? s.view : view, error: null })),
-      (e) => live && setState({ epoch, view: null, error: plainError(errorText(e)) }),
+    return requestView({ at, epoch, level, speed }, ({ view, error }) =>
+      setState((s) => ({ epoch, view: s.epoch === epoch && s.view && view && sameView(s.view, view) ? s.view : view, error })),
     );
-    return () => {
-      live = false;
-    };
   }, [revision, epoch, level, speed, stored, missing]);
   // Another project's transcript never shows, not even until the new one arrives.
   return state.epoch === epoch ? state : { view: null, error: null };
