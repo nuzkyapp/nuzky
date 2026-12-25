@@ -29,8 +29,10 @@ jobs:
             echo 'Not rerunning: the limit of two automatic retries has been reached.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # The last step of Checks (checks.yml) only repeats that another job failed, and Checks runs again with it.
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" |
-            jq -s '[.[].jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")]')
+            jq -s '[.[].jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")
+              | select(all(.steps[]; .name != "Every other part passed" or .conclusion != "failure"))]')
           retry=true
           while IFS= read -r job; do
             name=$(jq -r '.name' <<< "$job")
