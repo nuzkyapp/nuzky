@@ -59,7 +59,7 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - name: Rust advisories and licences
         run: |
-          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/cargo-deny.tar.gz" \
+          curl --fail --location --silent --show-error --retry 5 --output "$RUNNER_TEMP/cargo-deny.tar.gz" \
             https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
           echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$HOME/.cargo/bin" --strip-components=1
@@ -79,14 +79,14 @@ jobs:
           models=tmp-test/xdg/data/nuzky/models
           mkdir -p "$models"
           while read -r file sha url; do
-            curl --fail --location --silent --show-error --output "$models/$file" "$url"
+            curl --fail --location --silent --show-error --retry 5 --output "$models/$file" "$url"
             echo "$sha  $models/$file" | sha256sum --check
           done <<'MODELS'
           yunet-2026may.onnx ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0 https://media.githubusercontent.com/media/opencv/opencv_zoo/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet/face_detection_yunet_2026may.onnx
           face-landmarks-v2.onnx 6fc4bae7e3e2c5c0870e8d1b764839c7dcefee7e96c874b454da8be514e19f47 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-landmarks-v2.onnx
           face-blendshapes-v2.onnx 74029fcef4076695dd1129d9c45a3d766532745868bd1eb3cc1deff87e7d6d66 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-blendshapes-v2.onnx
           MODELS
-          curl --fail --location --silent --show-error --range 0-10485759 --max-filesize 10485760 \
+          curl --fail --location --silent --show-error --retry 5 --range 0-10485759 --max-filesize 10485760 \
             --output tmp-test/.epps-2019-10-04.mp4 \
             https://images-assets.nasa.gov/video/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004~large.mp4
           echo "0ceeb3bc5a834bbbc470b876ef959cf364da57d36a34b2b288704914202af105  tmp-test/.epps-2019-10-04.mp4" | sha256sum --check
@@ -119,10 +119,10 @@ jobs:
         run: |
           ulimit -c 0
           models=tmp-test/xdg/data/nuzky/models
-          curl --fail --location --silent --show-error --output "$models/ggml-tiny.bin" \
+          curl --fail --location --silent --show-error --retry 5 --output "$models/ggml-tiny.bin" \
             https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin
           echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  $models/ggml-tiny.bin" | sha256sum --check
-          curl --fail --location --silent --show-error --output "$models/ggml-silero-v5.1.2.bin" \
+          curl --fail --location --silent --show-error --retry 5 --output "$models/ggml-silero-v5.1.2.bin" \
             https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin
           echo "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf  $models/ggml-silero-v5.1.2.bin" | sha256sum --check
           espeak-ng -v en-us -s 150 -w tmp-test/nehalem.wav "Nuzky cuts the video and writes the captions."

@@ -68,6 +68,21 @@ function unzip(zip, names) {
   return found;
 }
 
+/** Tries four times: a runner that could not connect to nuget.org for a moment failed a whole CI run. */
+async function download(url) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      if (attempt === 4) throw new Error(`Downloading ${url}: ${error.message}`, { cause: error });
+      console.error(`> attempt ${attempt} failed (${error.message}), trying again`);
+      await new Promise((resolve) => setTimeout(resolve, attempt * 5000));
+    }
+  }
+}
+
 /** The package, checked against its SHA-256; downloads only when the checked copy is missing. */
 async function fetchPackage(deps) {
   mkdirSync(deps, { recursive: true });
@@ -75,9 +90,7 @@ async function fetchPackage(deps) {
   let zip = existsSync(archive) ? readFileSync(archive) : null;
   if (!zip || sha256(zip) !== SHA256) {
     console.error(`> ${URL}`);
-    const response = await fetch(URL);
-    if (!response.ok) throw new Error(`Downloading ${URL}: HTTP ${response.status}`);
-    zip = Buffer.from(await response.arrayBuffer());
+    zip = await download(URL);
     if (sha256(zip) !== SHA256) throw new Error(`${URL} does not match its SHA-256`);
     writeFileSync(`${archive}.part`, zip);
     renameSync(`${archive}.part`, archive);
