@@ -422,7 +422,7 @@
           "output": "One line on the standard output.",
           "errors": "None.",
           "example": "nuzky version",
-          "result": "nuzky 0.1.21-alpha"
+          "result": "nuzky 0.1.22-alpha"
         },
         {
           "name": "command",
