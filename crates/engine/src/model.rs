@@ -483,7 +483,7 @@ impl Canvas {
     /// The app interface's free area on vertical videos; other formats have nothing over them.
     pub fn safe_area(&self) -> Option<SafeArea> {
         let (w, h) = (self.width as f32, self.height as f32);
-        (h >= w * VERTICAL_MIN_RATIO).then(|| SafeArea {
+        (h >= w * VERTICAL_MIN_RATIO).then_some(SafeArea {
             left: w * 60.0 / 1080.0,
             top: h * 250.0 / 1920.0,
             right: w - w * 180.0 / 1080.0,
