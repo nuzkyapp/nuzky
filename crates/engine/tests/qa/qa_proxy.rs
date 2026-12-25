@@ -97,11 +97,6 @@ fn worst_error(source: &Path, proxy: &Path, scale: &str, transfer: Transfer) -> 
     worst
 }
 
-/// Every frame of an export, as RGBA.
-fn frames(path: &Path) -> Vec<u8> {
-    raw(path, &[])
-}
-
 #[test]
 fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it() {
     let d = dir("proxy");
@@ -166,7 +161,7 @@ fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it
     let (with, without) = (d.join("with-proxy.mp4"), d.join("without-proxy.mp4"));
     export(&project, &cache, &with, &options, &AtomicBool::new(false), |_| {}).unwrap();
     export(&project, &d.join("cache-without"), &without, &options, &AtomicBool::new(false), |_| {}).unwrap();
-    assert!(frames(&with) == frames(&without), "export reads the original whether a proxy exists or not");
+    assert!(raw(&with, &[]) == raw(&without, &[]), "export reads the original whether a proxy exists or not");
 }
 
 /// The 8-bit video phones record beside HDR: H.264 and HEVC at a variable frame rate, turned upright, with B-frames.

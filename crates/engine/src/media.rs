@@ -982,7 +982,6 @@ pub struct VideoDecoder {
     /// A packet the hardware decoder had no room for yet.
     unsent: Option<ff::Packet>,
     scaler: Option<(ScalerKey, Scaler)>,
-    pub rotation: u32,
     pub frame_duration_us: i64,
     /// `convert` gives HDR frames in 16-bit floats, for an HDR export.
     pub deep: bool,
@@ -1052,7 +1051,6 @@ impl VideoDecoder {
         }
         .ok_or_else(|| anyhow!("{} has no video", path.display()))?;
         let stream_index = stream.index();
-        let rotation = grid.as_ref().map_or_else(|| display_orientation(&stream), |grid| grid.orientation).0;
         let time_base = stream.time_base();
         let steady = Steady::of(&stream);
         let rate = stream.avg_frame_rate();
@@ -1078,7 +1076,6 @@ impl VideoDecoder {
             hardware: None,
             unsent: None,
             scaler: None,
-            rotation,
             frame_duration_us: (1_000_000.0 / fps.clamp(1.0, 240.0)) as i64,
             deep: false,
             activity: Arc::default(),
@@ -1286,11 +1283,6 @@ impl VideoDecoder {
                     self.activity.step();
                     if let Some(picture) = &self.hardware {
                         f = picture.read(f, self.card.as_deref_mut())?;
-                    }
-                    if self.is_image
-                        && let Some((rotation, _)) = frame_orientation(&f)
-                    {
-                        self.rotation = rotation;
                     }
                     let t = self.micros(f.timestamp().or(f.pts()).unwrap_or(0));
                     if let Some(card) = &mut self.card {
@@ -1509,23 +1501,10 @@ pub fn decode_size(src: (u32, u32), rotation: u32, display: (f32, f32), max_side
 /// Decodes the whole audio stream to 48 kHz interleaved stereo f32 little-endian.
 /// The file starts at the container origin, padded with silence if audio starts late.
 /// An error from `progress` stops the extraction and removes the partial file.
-pub fn extract_pcm(path: &Path, out: &Path, progress: impl FnMut(f32) -> Result<()>) -> Result<u64> {
-    extract(path, out, None, progress)
-}
-
-/// Like `extract_pcm`, and writes the waveform peaks of the sound to `peaks` as it is decoded, so the
+/// Writes the waveform peaks of the sound to `peaks` as it is decoded, so the
 /// decoded part can be drawn while the rest of a long file is still decoding. They are complete once
 /// `out` exists; a stopped or failed extraction removes them.
-pub fn extract_pcm_with_peaks(
-    path: &Path,
-    out: &Path,
-    peaks: &Path,
-    progress: impl FnMut(f32) -> Result<()>,
-) -> Result<u64> {
-    extract(path, out, Some(peaks), progress)
-}
-
-fn extract(path: &Path, out: &Path, peaks: Option<&Path>, mut progress: impl FnMut(f32) -> Result<()>) -> Result<u64> {
+pub fn extract_pcm(path: &Path, out: &Path, peaks: &Path, mut progress: impl FnMut(f32) -> Result<()>) -> Result<u64> {
     let mut input = open_input(path)?;
     let stream = audio_stream(&input).ok_or_else(|| anyhow!(unplayable(&input).unwrap_or("No audio stream")))?;
     let stream_index = stream.index();
@@ -1552,7 +1531,7 @@ fn extract(path: &Path, out: &Path, peaks: Option<&Path>, mut progress: impl FnM
             skip: 0,
             audio: 0,
             gaps: 0,
-            peaks: peaks.map(PeakWriter::create).transpose()?,
+            peaks: PeakWriter::create(peaks)?,
         };
         let mut decoded = frame::Audio::empty();
         let mut last_progress = 0.0;
@@ -1602,7 +1581,7 @@ fn extract(path: &Path, out: &Path, peaks: Option<&Path>, mut progress: impl FnM
         let PcmSink { mut writer, written, peaks, .. } = sink;
         writer.flush()?;
         drop(writer);
-        peaks.map(PeakWriter::finish).transpose()?;
+        peaks.finish()?;
         std::fs::rename(&tmp, out)?;
         // The cache is complete and published; a late stop request has nothing left to stop.
         progress(1.0).ok();
@@ -1610,9 +1589,7 @@ fn extract(path: &Path, out: &Path, peaks: Option<&Path>, mut progress: impl FnM
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        if let Some(peaks) = peaks {
-            let _ = std::fs::remove_file(peaks);
-        }
+        let _ = std::fs::remove_file(peaks);
     }
     result
 }
@@ -1632,8 +1609,8 @@ struct PcmSink {
     /// Sample frames of decoded audio written, and of silence written for gaps after the first frame.
     audio: u64,
     gaps: u64,
-    /// The waveform of what is written, when the caller wants it.
-    peaks: Option<PeakWriter>,
+    /// The waveform of what is written.
+    peaks: PeakWriter,
 }
 
 fn us_to_frames(us: i64) -> i64 {
@@ -1658,15 +1635,11 @@ impl PcmSink {
                 buf.extend_from_slice(&s.to_le_bytes());
             }
             self.writer.write_all(&buf)?;
-            if let Some(peaks) = &mut self.peaks {
-                peaks.push(src, 1)?;
-            }
+            self.peaks.push(src, 1)?;
         } else {
             let bytes = &out.data(0)[dropped * CHANNELS * 4..n * CHANNELS * 4];
             self.writer.write_all(bytes)?;
-            if let Some(peaks) = &mut self.peaks {
-                peaks.push(bytemuck_slice(bytes), CHANNELS)?;
-            }
+            self.peaks.push(bytemuck_slice(bytes), CHANNELS)?;
         }
         self.written += (n - dropped) as u64;
         self.audio += (n - dropped) as u64;
@@ -1676,9 +1649,7 @@ impl PcmSink {
     fn silence(&mut self, frames: i64) -> Result<()> {
         let frames = frames.max(0) as u64;
         std::io::copy(&mut std::io::repeat(0).take(frames * (CHANNELS * 4) as u64), &mut self.writer)?;
-        if let Some(peaks) = &mut self.peaks {
-            peaks.silence(frames)?;
-        }
+        self.peaks.silence(frames)?;
         self.written += frames;
         Ok(())
     }
@@ -2078,7 +2049,7 @@ mod tests {
         }
         let pcm = |path: &Path| {
             let (out, peaks) = (path.with_extension("f32"), path.with_extension("peaks"));
-            extract_pcm_with_peaks(path, &out, &peaks, |_| Ok(())).unwrap();
+            extract_pcm(path, &out, &peaks, |_| Ok(())).unwrap();
             // Peaks written during the extraction are those of the finished samples, filled gaps and dropped
             // overlaps included.
             let finished = crate::audio::peaks(&crate::audio::Pcm::open(&out).unwrap(), 50);
@@ -2124,7 +2095,8 @@ mod tests {
             return;
         }
         let seconds = |path: &Path| {
-            extract_pcm(path, &path.with_extension("f32"), |_| Ok(())).unwrap() as f64 / SAMPLE_RATE as f64
+            let (out, peaks) = (path.with_extension("f32"), path.with_extension("peaks"));
+            extract_pcm(path, &out, &peaks, |_| Ok(())).unwrap() as f64 / SAMPLE_RATE as f64
         };
         assert!((seconds(&late) - 701.0).abs() < 0.2, "the pause at 660 s is kept");
         let samples: Vec<f32> = bytemuck::cast_slice(&std::fs::read(late.with_extension("f32")).unwrap()).to_vec();
@@ -2153,7 +2125,7 @@ mod tests {
             skip: 0,
             audio: 0,
             gaps: 0,
-            peaks: None,
+            peaks: PeakWriter::create(&path.with_extension("peaks")).unwrap(),
         };
         sink.place(0, None).unwrap();
         // One second of audio played.
@@ -2164,6 +2136,7 @@ mod tests {
         sink.place(200_000_000 * 1_000_000, None).unwrap();
         assert_eq!(sink.written, 48_000);
         drop(sink);
+        std::fs::remove_file(path.with_extension("peaks")).ok();
         std::fs::remove_file(path).ok();
     }
 }

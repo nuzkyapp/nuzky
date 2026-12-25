@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 
 use crate::audio::lock_cache;
 use crate::gpu::{Texels, texture_uv};
@@ -170,14 +170,6 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
             (!left.is_empty()).then_some((asset, left))
         })
         .collect()
-}
-
-/// Fails when a clip with eye contact shows a frame whose eyes are not measured yet, naming the file.
-pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
-    if let Some((asset, _)) = missing(cache_dir, project).first() {
-        bail!("EYES_MISSING: the eyes in {} are not measured yet", asset.name);
-    }
-    Ok(())
 }
 
 /// The face model: an upright RGBA frame with its width and height in, the 478 Face Mesh landmarks of its face in

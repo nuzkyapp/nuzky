@@ -967,9 +967,16 @@ pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
     if let Some((asset, _)) = crate::object::missing(cache_dir, project).first() {
         bail!("OBJECT_MISSING: the object in {} is not followed yet", asset.name);
     }
-    crate::eyes::check(cache_dir, project)?;
-    crate::stabilize::check(cache_dir, project)?;
-    crate::enhance::check(cache_dir, project)
+    if let Some((asset, _)) = crate::eyes::missing(cache_dir, project).first() {
+        bail!("EYES_MISSING: the eyes in {} are not measured yet", asset.name);
+    }
+    if let Some((asset, _)) = crate::stabilize::missing(cache_dir, project).first() {
+        bail!("MOTION_MISSING: the camera motion in {} is not measured yet", asset.name);
+    }
+    if let Some((asset, _)) = crate::enhance::missing(cache_dir, project).first() {
+        bail!("ENHANCE_MISSING: {} is not enhanced yet", asset.name);
+    }
+    Ok(())
 }
 
 /// Whether everything the person, object, eye and camera motion analyses and the enhanced clips of the project need is made, so

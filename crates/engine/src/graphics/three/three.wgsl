@@ -153,10 +153,6 @@ fn nuzky_lin(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
 
-fn nuzky_enc(c: vec3<f32>) -> vec3<f32> {
-    return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
-}
-
 fn nuzky_shadow(vp: mat4x4<f32>, map: f32, p: vec3<f32>, soft: f32) -> f32 {
     let c = vp * vec4<f32>(p, 1.0);
     let q = c.xyz / c.w;

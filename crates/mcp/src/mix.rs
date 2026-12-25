@@ -7,8 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{BandLevels, Beats, Hum, VoiceCheck, clarity, voice_check};
 use nuzky_engine::audio::{Chain, Mixer, Pcm, chains, has_audio, pcm_path, sound_only_in, us_to_samples};
 use nuzky_engine::edit::{CopiedClip, EditCmd, Editor, new_id};
-use nuzky_engine::level::{self, Block, integrated_lufs, power_lufs};
-use nuzky_engine::loudness::db_to_gain;
+use nuzky_engine::level::{self, Block, integrated_lufs};
+use nuzky_engine::loudness::{db_to_gain, lufs};
 use nuzky_engine::model::{
     AnimationKind, Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Stem, Track, TrackKind,
     TransitionKind,
@@ -295,7 +295,7 @@ fn tenth(db: f32) -> f64 {
 
 fn mean_lufs(blocks: &[Block], at: &[usize]) -> Option<f64> {
     let power = at.iter().filter_map(|&i| blocks.get(i)).map(|block| block[0] as f64).sum::<f64>();
-    Some(power_lufs(power / at.len() as f64)).filter(|lufs| lufs.is_finite())
+    Some(lufs(power / at.len() as f64)).filter(|lufs| lufs.is_finite())
 }
 
 /// How loud the place is `between` the words, by its usual level, which a word the transcript missed does not move; when
@@ -304,7 +304,7 @@ fn place_lufs(around: &[Block], words: &[TimelineWord], between: &[usize], spans
     let level = |at: &[usize], share: usize| {
         let mut powers: Vec<f32> = at.iter().filter_map(|&i| around.get(i)).map(|block| block[0]).collect();
         powers.sort_by(f32::total_cmp);
-        powers.get(powers.len() / share).map(|&power| power_lufs(power.into())).filter(|lufs| lufs.is_finite())
+        powers.get(powers.len() / share).map(|&power| lufs(power.into())).filter(|lufs| lufs.is_finite())
     };
     if words.is_empty() {
         None
@@ -966,8 +966,7 @@ fn blocks(pcm: &Path, going: Going) -> Result<Vec<Block>> {
 /// How loud the louder passages of 3 s are.
 fn loud_passages(blocks: &[Block]) -> Option<f64> {
     let mean = |part: &[Block]| part.iter().map(|b| b[0] as f64).sum::<f64>() / part.len() as f64;
-    let passages: Vec<f64> =
-        blocks.chunks(300).map(|part| power_lufs(mean(part))).filter(|lufs| *lufs > -60.0).collect();
+    let passages: Vec<f64> = blocks.chunks(300).map(|part| lufs(mean(part))).filter(|lufs| *lufs > -60.0).collect();
     (!passages.is_empty()).then(|| percentile(passages, 0.8))
 }
 
@@ -1266,7 +1265,7 @@ fn hit(blocks: &[Block]) -> Option<Hit> {
     let tenth = beginning.windows(10.min(beginning.len()).max(1));
     let power = tenth.map(|w| w.iter().map(|b| b[0] as f64).sum::<f64>() / w.len() as f64).fold(0.0, f64::max);
     let peak = beginning.iter().fold(0f32, |most, block| most.max(block[1]));
-    Some(Hit { at_us: at as i64 * 10_000 + 5_000, lufs: power_lufs(power), peak })
+    Some(Hit { at_us: at as i64 * 10_000 + 5_000, lufs: lufs(power), peak })
 }
 
 // ---------- Whether the words are understood ----------

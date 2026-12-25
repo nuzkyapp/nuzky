@@ -3639,9 +3639,9 @@ impl Project {
                 let Some(ci) = self.tracks[main].clips.iter().position(|c| c.id == id) else { continue };
                 let clips = &self.tracks[main].clips;
                 let clip = &clips[ci];
-                if !matches!(clip.content, ClipContent::Media { .. }) {
+                let ClipContent::Media { fade_in_us: fade_in, fade_out_us: fade_out, .. } = clip.content else {
                     continue;
-                }
+                };
                 if !clip.keyframes.is_empty() {
                     if !out.skipped.contains(&id) {
                         out.skipped.push(id);
@@ -3649,13 +3649,6 @@ impl Project {
                     continue;
                 }
                 let (c0, c1) = (clip.start_us, clip.end_us());
-                let (fade_in, fade_out) = match &clip.content {
-                    ClipContent::Media { fade_in_us, fade_out_us, .. } => (*fade_in_us, *fade_out_us),
-                    ClipContent::Text { .. }
-                    | ClipContent::Adjustment { .. }
-                    | ClipContent::Shape { .. }
-                    | ClipContent::Graphic { .. } => (0, 0),
-                };
                 let length = |a: Option<Animation>| a.map_or(0, |a| a.duration_us);
                 let transition =
                     |c: Option<&Clip>| c.and_then(|c| c.transition_in.as_ref()).map_or(0, |t| t.duration_us);
@@ -3876,12 +3869,8 @@ impl Project {
                 out.skipped.push(clip.id.clone());
                 continue;
             }
-            let base = match &clip.content {
-                ClipContent::Media { transform, .. }
-                | ClipContent::Text { transform, .. }
-                | ClipContent::Shape { transform, .. } => transform.clone(),
-                ClipContent::Adjustment { .. } | ClipContent::Graphic { .. } => continue,
-            };
+            let ClipContent::Media { transform, .. } = &clip.content else { continue };
+            let base = transform.clone();
             // Scaled about (fx, fy), so the picture there stays where it is.
             let (x, y) = (base.x + (zoom - 1.0) * (base.x - fx), base.y + (zoom - 1.0) * (base.y - fy));
             let zoomed = Transform { x, y, scale: base.scale * zoom, ..base.clone() };

@@ -12,7 +12,7 @@ use memmap2::Mmap;
 use crate::effects::transition_window;
 use crate::level::{self, Levels};
 use crate::loudness::db_to_gain;
-use crate::media::extract_pcm_with_peaks;
+use crate::media::extract_pcm;
 use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Mono, Project, SAMPLE_RATE, Stem, Track, TrackKind};
 use crate::retime::Retime;
 use crate::sound_effects::{Calibration, Effects, Frame, GRID, Rack, Resample, calibrate};
@@ -163,7 +163,7 @@ pub fn ensure_pcm(cache_dir: &Path, asset: &Asset, mut progress: impl FnMut(f32)
     }
     let _lock = lock_cache(&path, &mut progress)?;
     if !path.exists() {
-        extract_pcm_with_peaks(Path::new(&asset.path), &path, &peaks_for(&path), progress)?;
+        extract_pcm(Path::new(&asset.path), &path, &peaks_for(&path), progress)?;
         let [cache, blocks] = with_blocks(PCM_VERSION.into());
         remove_older_versions(&path, asset, &[cache, blocks, format!("{PCM_VERSION}.{PEAKS_VERSION}.peaks")]);
     }

@@ -895,14 +895,6 @@ fn hlg_and_pq_sources_are_tone_mapped_like_apples_hlg_conversion() {
     }
 }
 
-fn crop_and_shape(p: &mut Project, crop: Crop, shape: Option<Shape>) {
-    let ClipContent::Media { transform, shape: current, .. } = &mut p.tracks[0].clips[0].content else {
-        unreachable!()
-    };
-    transform.crop = Some(crop);
-    *current = shape;
-}
-
 fn masked(p: &mut Project, masks: Vec<Mask>) {
     let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
     transform.masks = Masks(masks);
@@ -1030,7 +1022,8 @@ fn crop_follows_the_picture_as_shown_after_exif_rotation_and_mirroring() {
         std::fs::write(&path, with_exif_orientation(&jpeg, orientation)).unwrap();
         let mut p = project(&path, 200_000);
         let (w, h) = (p.canvas.width, p.canvas.height);
-        crop_and_shape(&mut p, Crop { left: 0.25, top: 0.125, right: 0.125, bottom: 0.25 }, None);
+        let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
+        transform.crop = Some(Crop { left: 0.25, top: 0.125, right: 0.125, bottom: 0.25 });
         let got = renderer.render(&p, 0, w, h, Wait::Exact, false).unwrap();
         let (left, top) = (w / 4, h / 8);
         let filter = format!("crop={}:{}:{left}:{top},pad={w}:{h}:{left}:{top}:black", w * 5 / 8, h * 5 / 8);
