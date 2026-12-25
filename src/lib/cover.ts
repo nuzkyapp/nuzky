@@ -13,6 +13,7 @@ import {
   overlayPlace,
   thumbnailOf,
 } from "./coverParts";
+import { selectUntilTouched } from "./selectField";
 import { useSetup } from "./setup";
 import { aiLocked, currentEpoch, openExport, projectDuration, undoAction, useEditor, ifEnded } from "./store";
 import type { CoverCandidate, CoverPick, JobEvent, Project, Thumbnail, ThumbnailFormat, ThumbnailOverlay, ThumbnailText, VisionModels } from "./types";
@@ -219,7 +220,10 @@ export async function addText(format: ThumbnailFormat) {
   if (!snap || count === 0) return snap;
   useCover.setState({ selected: count - 1 });
   // The inspector shows the new text's field only now.
-  window.setTimeout(() => document.querySelector<HTMLTextAreaElement>("[data-cover-text]")?.select(), 0);
+  window.setTimeout(() => {
+    const field = document.querySelector<HTMLTextAreaElement>("[data-cover-text]");
+    if (field) selectUntilTouched(field);
+  }, 0);
   return snap;
 }
 
