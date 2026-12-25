@@ -112,8 +112,9 @@ fn app(method: &str, _: &Args, app: &mut App) -> Option<Result<Value>> {
     })
 }
 
-/// Work that may wait for the network or for a renewal of the sign-in on another thread.
-fn job(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Result<Value> {
+/// Work that may wait for the network or for a renewal of the sign-in on another thread. The app's calls run one after
+/// another, so in a call of its own playing, seeking and edits would wait for it too.
+pub fn job(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Result<Value> {
     jobs::spawn("account", move |_, _| work())
 }
 

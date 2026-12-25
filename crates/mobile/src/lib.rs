@@ -163,18 +163,24 @@ fn call(method: &str, args: &Value) -> Result<Value> {
     }
     match method {
         "cancel" => return jobs::cancel(&text("id")?),
-        "chatgptStatus" => return ai::status(given.flag("renew")),
+        "chatgptStatus" => {
+            let renew = given.flag("renew");
+            return account::job(move || ai::status(renew));
+        }
         "chatgptSignIn" => return ai::sign_in(given.flag("anotherAccount")),
-        "chatgptSignOut" => return ai::sign_out(),
+        "chatgptSignOut" => return account::job(ai::sign_out),
         "claudeStatus" => return ai::claude_status(),
-        "claudeSetKey" => return ai::claude_set_key(&text("key")?),
+        "claudeSetKey" => {
+            let key = text("key")?;
+            return account::job(move || ai::claude_set_key(&key));
+        }
         "claudeForget" => return ai::claude_forget(),
         "probe" => return Ok(media::probe(given.read("paths")?)),
         "stopSound" => {
             media::stop_preview();
             return Ok(Value::Null);
         }
-        "aiModels" => return ai::models(),
+        "aiModels" => return account::job(ai::models),
         "cutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::current()?)?),
         "setCutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::set(level()?)?)?),
         _ => {}
