@@ -69,7 +69,7 @@ jobs:
           if changed package.json package-lock.json site/package.json .github/workflows/checks.yml; then
             echo "npm=true" >> "$GITHUB_OUTPUT"
           fi
-          if changed Cargo.lock deny.toml '*Cargo.toml' .github/workflows/checks.yml; then
+          if changed Cargo.lock deny.toml '*Cargo.toml' scripts/setup-cargo-deny.sh .github/workflows/checks.yml; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.packages.outputs.npm == 'true'
@@ -171,7 +171,7 @@ jobs:
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-          if [[ -z $BASE ]] || ! git diff --quiet "$BASE" HEAD -- mobile/package.json mobile/package-lock.json; then
+          if [[ -z $BASE ]] || ! git diff --quiet "$BASE" HEAD -- mobile/package.json mobile/package-lock.json .github/workflows/checks.yml; then
             echo "packages=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -210,12 +210,12 @@ jobs:
         run: |
           if [[ -n $BASE && $BASE != 0000000000000000000000000000000000000000 ]] \
             && git fetch --quiet --no-tags --depth=1 origin "$BASE" \
-            && git diff --quiet "$BASE" HEAD -- account; then
+            && git diff --quiet "$BASE" HEAD -- account .github/workflows/checks.yml; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-          if [[ -z $BASE ]] || ! git diff --quiet "$BASE" HEAD -- account/package.json account/package-lock.json; then
+          if [[ -z $BASE ]] || ! git diff --quiet "$BASE" HEAD -- account/package.json account/package-lock.json .github/workflows/checks.yml; then
             echo "packages=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

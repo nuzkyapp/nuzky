@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Local gate before every release. GitHub runs the Linux checks, the dependency
-# audits and the check without AVX2 on every non-draft pull request and on main, where of the merges that come during a
+# Local gate before every release. GitHub runs the Linux checks, the audits of changed
+# dependencies and the check without AVX2 on every non-draft pull request and on main, where of the merges that come during a
 # run only the newest is checked (.github/workflows/checks.yml).
 # The full tests with media and models and the UI flows run here, on Linux and macOS.
 # Stops at the first failing step and names it. Needs the tools listed in scripts/repro.py.
