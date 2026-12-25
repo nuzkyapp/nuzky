@@ -2,10 +2,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
-use serde::{
-    Serialize,
-    de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor},
-};
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::UnixStream;
 use crate::limits::MAX_LINE_BYTES;
@@ -21,12 +18,7 @@ pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) struct Line {
-    pub bytes: Vec<u8>,
-    pub complete: bool,
-}
-
-pub(super) fn line(reader: &mut BufReader<UnixStream>, limit: usize, deadline: Option<Instant>) -> Result<Line> {
+pub(super) fn line(reader: &mut BufReader<UnixStream>, limit: usize, deadline: Option<Instant>) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     while bytes.len() < limit {
         if let Some(deadline) = deadline {
@@ -48,10 +40,10 @@ pub(super) fn line(reader: &mut BufReader<UnixStream>, limit: usize, deadline: O
         bytes.extend_from_slice(&buffered[..length]);
         reader.consume(length);
         if end.is_some() {
-            return Ok(Line { bytes, complete: true });
+            return Ok(bytes);
         }
     }
-    Ok(Line { bytes, complete: false })
+    anyhow::bail!("PROTOCOL_MISMATCH: message exceeds line limit")
 }
 
 pub(super) fn receive<T: DeserializeOwned>(
@@ -59,34 +51,7 @@ pub(super) fn receive<T: DeserializeOwned>(
     limit: usize,
     deadline: Option<Instant>,
 ) -> Result<T> {
-    let line = line(reader, limit, deadline)?;
-    ensure!(line.complete, "PROTOCOL_MISMATCH: message exceeds line limit");
-    serde_json::from_slice(&line.bytes).context("PROTOCOL_MISMATCH: invalid message")
-}
-
-/// An oversized JSON prefix can still contain its id before the truncated args.
-pub(super) fn request_id(bytes: &[u8]) -> Option<u64> {
-    struct Id<'a>(&'a std::cell::Cell<Option<u64>>);
-    impl<'de> Visitor<'de> for Id<'_> {
-        type Value = ();
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("request id")
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
-            while let Some(key) = map.next_key::<String>()? {
-                if key == "id" {
-                    self.0.set(Some(map.next_value()?));
-                    return Ok(());
-                }
-                map.next_value::<IgnoredAny>()?;
-            }
-            Ok(())
-        }
-    }
-    let found = std::cell::Cell::new(None);
-    // deserialize_map also checks the closing brace; the truncated tail is deliberately ignored.
-    let _ = serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_slice(bytes), Id(&found));
-    found.get()
+    serde_json::from_slice(&line(reader, limit, deadline)?).context("PROTOCOL_MISMATCH: invalid message")
 }
 
 #[cfg(test)]
@@ -117,16 +82,6 @@ mod tests {
         sender.write_all(b"{\"ok\":false}\n").unwrap();
         drop(sender);
         let line = line(&mut BufReader::new(reader), 4096, Some(Instant::now() + Duration::from_secs(1))).unwrap();
-        assert_eq!(line.bytes, b"{\"ok\":false}\n");
-    }
-
-    #[test]
-    fn oversized_line_retains_request_id_without_allocating_the_rest() {
-        let (reader, mut sender) = UnixStream::pair().unwrap();
-        sender.write_all(br#"{"id":37,"tool":"x","args":{"payload":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"#).unwrap();
-        let line = line(&mut BufReader::new(reader), 64, None).unwrap();
-        assert!(!line.complete);
-        assert_eq!(line.bytes.len(), 64);
-        assert_eq!(request_id(&line.bytes), Some(37));
+        assert_eq!(line, b"{\"ok\":false}\n");
     }
 }

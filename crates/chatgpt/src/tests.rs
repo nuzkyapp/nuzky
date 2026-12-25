@@ -435,6 +435,7 @@ fn chatgpt_access_token_fresh_expiring_and_forced_refresh() {
         assert_eq!(s.token_requests.len(), if refreshed { 2 } else { 1 });
         if refreshed {
             assert_eq!(f.tokens()["refresh_token"], s.current_refresh);
+            assert_eq!(f.tokens()["id_token"], s.last_response["id_token"]);
             assert_eq!(
                 f.tokens()["scopes"],
                 json!(s.last_response["scope"].as_str().unwrap().split_whitespace().collect::<Vec<_>>())
@@ -459,37 +460,6 @@ fn chatgpt_access_token_refusal_clears_tokens_and_invalid_client_registration() 
         assert_eq!(reg.subject.is_none(), code == "invalid_client");
         assert_eq!(f.server.state.lock().unwrap().token_requests.len(), 2);
     }
-}
-
-#[test]
-fn chatgpt_refresh_rotation_saves_the_whole_replacement() {
-    let f = Flow::new();
-    f.server.state.lock().unwrap().expires_in = 60;
-    f.sign_in().unwrap();
-    let original = f.tokens();
-    for generation in 2..=3 {
-        let before = now();
-        assert_eq!(f.app().status(true).unwrap(), signed_in(true));
-        let after = now();
-        let tokens = f.tokens();
-        let s = f.server.state.lock().unwrap();
-        for field in ["access_token", "refresh_token", "id_token"] {
-            assert_eq!(tokens[field], s.last_response[field]);
-        }
-        let expiry = tokens["expires_at"].as_u64().unwrap();
-        assert!((before + 60 + generation..=after + 60 + generation).contains(&expiry));
-        assert_ne!(tokens["expires_at"], original["expires_at"]);
-        assert_eq!(
-            tokens["scopes"],
-            json!(s.last_response["scope"].as_str().unwrap().split_whitespace().collect::<Vec<_>>())
-        );
-        assert_ne!(tokens["scopes"], original["scopes"]);
-        assert_eq!(s.token_requests.last().unwrap()["refresh_token"], format!("test-refresh-{}", generation - 1));
-    }
-    let s = f.server.state.lock().unwrap();
-    assert_eq!(s.token_requests.len(), 3);
-    assert_eq!(s.token_requests[1]["refresh_token"], "test-refresh-1");
-    assert_eq!(s.token_requests[2]["refresh_token"], "test-refresh-2");
 }
 
 #[test]

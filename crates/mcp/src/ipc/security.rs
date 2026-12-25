@@ -311,37 +311,13 @@ fn peer_uid(stream: &UnixStream) -> Result<u32> {
     Ok(cred.uid)
 }
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn peer_uid(stream: &UnixStream) -> Result<u32> {
     let (mut user, mut group) = (0, 0);
     // getpeereid writes into the two valid uid_t/gid_t outputs.
     let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut user, &mut group) };
     ensure!(rc == 0, "IPC_UNTRUSTED: cannot verify peer credentials");
     Ok(user)
-}
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))
-))]
-fn peer_uid(_: &UnixStream) -> Result<u32> {
-    anyhow::bail!("IPC_UNTRUSTED: peer credentials are unsupported on this platform")
 }
 
 #[cfg(windows)]
