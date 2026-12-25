@@ -6,11 +6,9 @@ the bridge's clicks carry no modifier keys."""
 import re, time
 
 from e2e.home import resize
-from e2e.harness import FIXTURES, LINUX, MODELS, WINDOWS, actions, flow, link_models, pointer, press, wait
+from e2e.harness import LINUX, WINDOWS, actions, flow, pointer, press, wait
+from e2e.transcript_cuts import LENGTH, LIST, open_transcript, setup
 
-TAKE = FIXTURES / 'reel-2.mp4'
-MODEL = 'large-v3-turbo-q5_0'
-LIST = '[role=listbox][aria-label=Transcript]'
 WORDS = f"""return [...document.querySelectorAll('{LIST} [role=option][data-t]')]
     .filter((e) => !e.hasAttribute('aria-label'))
     .map((e) => ({{t: Number(e.dataset.t), text: e.textContent, selected: e.getAttribute('aria-selected') === 'true'}}));"""
@@ -22,14 +20,6 @@ let panel = bar.parentElement; while (panel && getComputedStyle(panel).overflow 
 return {{bar: Math.round(bar.getBoundingClientRect().bottom), panel: Math.round(panel.getBoundingClientRect().bottom), list: Math.round(list.getBoundingClientRect().height)}};"""
 HINT = f"""const p = document.querySelector('{LIST}').nextElementSibling?.querySelector('p');
 return p && p.offsetParent && {{text: p.textContent, whole: p.scrollWidth <= p.clientWidth}};"""
-LENGTH = "return window.__nuzky.store.getState().snap.project.tracks[0].clips.reduce((s, c) => Math.max(s, c.startUs + c.durationUs), 0)"
-
-
-def setup(r):
-    missing = [str(p) for p in (TAKE, MODELS / f'ggml-{MODEL}.bin') if not p.exists()]
-    if missing:
-        raise RuntimeError(f'run scripts/fixtures.sh first, missing: {missing}')
-    link_models(r, ('ggml-silero-v5.1.2.bin', f'ggml-{MODEL}.bin'))
 
 
 def at(r, t, x=0.5):
@@ -145,16 +135,9 @@ def sentences(shown):
       'says how to select more; dragging across words, Shift-clicking or triple-clicking a word for its sentence selects '
       'them, and Delete cuts them all from the timeline as one undo step', before=setup)
 def transcript_range(r):
-    r.import_media(TAKE)
-    r.add_clip('reel-2.mp4')
-    r.s.run("window.__nuzky.speech.setState({model: arguments[0], language: 'cs'})", MODEL)
-    r.s.run("document.querySelector('[data-tab=transcript]').click()")
-    if not r.check('the Transcript tab offers to transcribe', wait(lambda: r.s.run("return !!document.querySelector('[data-transcribe]')"), 10)):
+    if not open_transcript(r, WORDS):
         return
-    r.s.run("document.querySelector('[data-transcribe]').click()")
     words = lambda: r.s.run(WORDS, retries=3) or []
-    if not r.check('the transcript shows the words', wait(lambda: len(words()) > 12, 600, 1), words()):
-        return
     shown = words()
     sentence = next((s for s in sentences(shown)[1:] if len(s) >= 4), None)
     if not r.check('the take has a sentence of four words or more after the first', sentence, [w['text'] for w in shown]):

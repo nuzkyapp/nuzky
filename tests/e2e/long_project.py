@@ -68,28 +68,22 @@ SENTENCES = (
 )
 
 
-def sweep(r, x=400, times=3):
-    """Zooms from the widest view to the closest and back with Ctrl + wheel, a notch per display frame, `times` times,
-    and says how long those frames took to show: the median p95 of the sweeps and the worst frame of all."""
+def sweep(r):
+    """Zooms from the widest view to the closest and back with Ctrl + wheel, a notch per display frame, twice, and says
+    how long those frames took to show."""
     sweeps = []
-    for _ in range(times):
+    for _ in range(2):
         r.s.run('window.__nuzky.store.getState().setZoom(4)')
         r.s.run(f'{SCROLLER}.scrollLeft = 0')
         time.sleep(1)
-        data = json.loads(r.s.call(SWEEP, x, [-1, 1])['value'])
+        data = json.loads(r.s.call(SWEEP, 400, [-1, 1])['value'])
         at = [s['at'] for s in data['steps']] + [data['end']]
-        took = [b - a for a, b in zip(at, at[1:])]
-        frames = sorted(took)
         zooms = [s['zoom'] for s in data['steps']]
-        sweeps.append({'steps': len(frames), 'refresh_ms': round(statistics.median(data['idle']), 1),
-                       'median_ms': round(statistics.median(frames), 1), 'p95_ms': round(frames[int(0.95 * (len(frames) - 1))], 1),
-                       'worst_ms': round(frames[-1], 1), 'over_50ms': sum(f > 50 for f in frames),
-                       'closest': round(max(zooms)), 'widest': round(min(zooms)),
-                       'frames_ms': [[round(s['zoom'], 1), round(t, 1)] for s, t in zip(data['steps'], took)]})
+        sweeps.append({'steps': len(zooms), 'refresh_ms': round(statistics.median(data['idle']), 1), 'closest': round(max(zooms)),
+                       'widest': round(min(zooms)), 'frames': [round(b - a, 1) for a, b in zip(at, at[1:])]})
     pick = lambda key, how: how(s[key] for s in sweeps)
-    return {'steps': pick('steps', min), 'refresh_ms': pick('refresh_ms', statistics.median), 'median_ms': pick('median_ms', statistics.median),
-            'p95_ms': pick('p95_ms', statistics.median), 'worst_ms': pick('worst_ms', max), 'over_50ms': pick('over_50ms', sum),
-            'closest': pick('closest', min), 'widest': pick('widest', max), 'sweeps': sweeps}
+    return {'steps': pick('steps', min), 'refresh_ms': pick('refresh_ms', statistics.median),
+            'frame_ms': stats([t for s in sweeps for t in s['frames']]), 'closest': pick('closest', min), 'widest': pick('widest', max)}
 
 
 def settle(r):
@@ -405,8 +399,7 @@ def long_project(r):
     settle(r)
 
     rng = random.Random(3)
-    end = r.s.run("return window.__nuzky.store.getState().snap.project.tracks[0].clips.reduce((s, c) => Math.max(s, c.startUs + c.durationUs), 0)")
-    targets = [rng.randrange(0, end - 1_000_000) for _ in range(24)]
+    targets = [rng.randrange(0, length - 1_000_000) for _ in range(24)]
     seeks = json.loads(r.s.call(SEEKS, targets)['value'])
     bench['seek_ms'] = stats([s['ms'] for s in seeks])
     bench['seek_worst_refresh_ms'] = stats([s['worst'] for s in seeks])
@@ -438,10 +431,8 @@ def long_project(r):
 
     r.seek(0)
     settle(r)
-    one = sweep(r, times=2)
-    frames = [t for sweep_ in one['sweeps'] for _, t in sweep_['frames_ms']]
-    bench['zoom'] = {'steps': one['steps'], 'refresh_ms': one['refresh_ms'], 'frame_ms': stats(frames), 'closest': one['closest'], 'widest': one['widest']}
-    r.check('the zoom sweeps went from the widest zoom to the closest and back', one['closest'] == 600 and one['steps'] >= 60, bench['zoom'])
+    bench['zoom'] = sweep(r)
+    r.check('the zoom sweeps went from the widest zoom to the closest and back', bench['zoom']['closest'] == 600 and bench['zoom']['steps'] >= 60, bench['zoom'])
 
     r.s.run('window.__nuzky.store.getState().setZoom(60)')
     r.s.run("document.querySelector('[data-tab=transcript]').click()")

@@ -2,12 +2,10 @@
 writes a hook, puts it behind the person, undoes and redoes that, lets the AI make both covers with one click and
 exports the cover as PNG and the YouTube thumbnail as JPEG. Checks the saved project, the pixels of the cover the
 editor draws and the exported files. The face and person models are linked from tmp-test, so nothing downloads."""
-import json, os, shutil, subprocess, time
-from pathlib import Path
+import json, subprocess, time
 
-from e2e.harness import CLI, FIXTURES, MODELS, changed_share, flow, wait, webdriver
+from e2e.harness import CLI, FIXTURES, STAND_INS, changed_share, flow, link_models, wait, webdriver
 
-FAKE = Path(__file__).resolve().parent / 'fake_agent'
 VISION = ('yunet-2026may.onnx', 'face-landmarks-v2.onnx', 'face-blendshapes-v2.onnx', 'selfie-segmenter.onnx',
           'birefnet-lite.onnx')
 CLICK = """const scope = arguments[1] ? document.querySelector(arguments[1]) : document;
@@ -45,17 +43,11 @@ setTimeout(() => { window.dispatchEvent(at('pointermove', x, y + arguments[2] / 
 
 
 def setup(r):
+    link_models(r, VISION)
     project = r.work / 'data/nuzky/projects/face.nuzky'
     subprocess.run([str(CLI), 'new', str(project), str(FIXTURES / 'face-thumb.mp4')], env=r.env, check=True,
                    capture_output=True)
-    models = r.work / 'data/nuzky/models'
-    models.mkdir(parents=True, exist_ok=True)
-    for name in VISION:
-        try:
-            os.link(MODELS / name, models / name)
-        except OSError:
-            shutil.copy(MODELS / name, models / name)
-    r.env.update(NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_AGENT_CODEX=str(r.work / 'no-codex'), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
+    r.env.update(NUZKY_AGENT_CLAUDE=str(STAND_INS), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
 
 
 def click(r, label, scope=None):

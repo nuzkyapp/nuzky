@@ -5,12 +5,7 @@ from pathlib import Path
 
 from e2e.ai_panel import CHIPS, agent, click, idle, new_chat, panel, runs, send, setup
 from e2e.harness import FIXTURES, flow, wait
-
-# The file dialog answers with the video, as a picked file; multiple: false answers one path.
-ANSWER_FILE_DIALOG = """const fetch = window.fetch, picked = arguments[0];
-window.fetch = (url, init) => decodeURIComponent(String(url)).includes('plugin:dialog|open')
-  ? Promise.resolve(new Response(JSON.stringify(picked), {headers: {'Content-Type': 'application/json', 'Tauri-Response': 'ok'}}))
-  : fetch(url, init);"""
+from e2e.relink import ANSWER_FILE_DIALOG
 
 # A picture of `w` × `h` pasted into the field as a screenshot is: a file on the clipboard, without a path.
 PASTE = """const [w, h, name] = arguments;

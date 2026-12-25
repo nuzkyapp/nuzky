@@ -5,12 +5,10 @@ panel's messages and answers; Settings › Privacy turns each off and deletes wh
 account server (account/, in its end-to-end mode) a proxy records what arrives."""
 import json, shutil, subprocess, threading, time, urllib.error, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, ROOT, Session, close_window, deny, flow, leave_editor, wait
+from e2e.harness import CLI, FIXTURES, ROOT, STAND_INS, Session, close_window, deny, flow, leave_editor, wait
 from e2e.home import resize
 
-FAKE = Path(__file__).resolve().parent / 'fake_agent'
 NAME = 'Svatba Jany'
 DIALOG = 'dialog[data-improve]'
 QUESTION = """const d = document.querySelector(arguments[0]);
@@ -65,7 +63,7 @@ def setup(r):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     r.env.update(NUZKY_TELEMETRY_URL=f'http://127.0.0.1:{server.server_port}/api/telemetry', NUZKY_TELEMETRY_ROUND_MS='1500',
-                 NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
+                 NUZKY_AGENT_CLAUDE=str(STAND_INS), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
 
 
 def events(r, kind=None):
