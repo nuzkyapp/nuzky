@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use nuzky_engine::audio::{Chain, ensure_pcm};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::export::ExportOptions;
-use nuzky_engine::model::{Asset, Project};
+use nuzky_engine::model::Project;
 use nuzky_engine::proxy;
 use nuzky_session::host::Host;
 use serde::Serialize;
@@ -129,10 +129,12 @@ pub fn prepare_media(state: &AppState, project: &Project) {
         let (app, cache) = (app.clone(), state.cache_dir.clone());
         std::thread::spawn(move || {
             let mut rep = Reporter::new(&app, &id, "audio", format!("Preparing audio for {}", asset.name));
-            let result = ensure_pcm(&cache, &asset, |p| {
-                check_cancelled(&flag)?;
-                rep.progress(p, None);
-                Ok(())
+            let result = catching(|| {
+                ensure_pcm(&cache, &asset, |p| {
+                    check_cancelled(&flag)?;
+                    rep.progress(p, None);
+                    Ok(())
+                })
             })
             .map(|_| None);
             let ok = result.is_ok();
@@ -145,20 +147,11 @@ pub fn prepare_media(state: &AppState, project: &Project) {
             if ok {
                 app.emit("audio-ready", asset.id.clone()).ok();
             }
-            // A project opened meanwhile can use this asset id for another file (a copy keeps the
-            // ids), or the project stopped for it opened again; its request found this job running and was skipped,
-            // so it is made now.
+            // The next file was waiting for this one, or its project opened again while this one was being stopped.
             let state = app.state::<AppState>();
             let quitting = state.session.lock().unwrap().stopped.load(Ordering::Acquire);
-            let again = |a: &Asset| {
-                a.id == asset.id && (cancelled && !quitting || nuzky_engine::audio::pcm_path(&cache, a) != path)
-            };
-            if let Ok(open) = state.project() {
-                if open.assets.iter().any(again) {
-                    prepare_media(&state, &open);
-                } else {
-                    ensure_sound(&state, &open);
-                }
+            if !quitting && let Ok(open) = state.project() {
+                prepare_media(&state, &open);
             }
         });
     }

@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nuzky_core::jobs::check_cancelled;
-use nuzky_core::prepare::{People, Sound, proxies_to_make, sound_to_decode};
+use nuzky_core::prepare::{People, Sound, placed, proxies_to_make, sound_to_decode};
 use nuzky_engine::audio::{Chain, ensure_pcm};
 use nuzky_engine::edit::new_id;
-use nuzky_engine::model::{AssetKind, ClipContent, Project};
+use nuzky_engine::model::{AssetKind, Project};
 use nuzky_engine::{hold, proxy};
 use nuzky_preview::{Engine, Msg};
 use serde_json::{Value, json};
@@ -30,7 +30,7 @@ pub struct Skipped {
 /// The disk space a copy for the preview leaves free: projects, exports and the phone itself need it more.
 const KEEP_FREE: u64 = 2_000_000_000;
 
-/// Starts what `project` lacks. Each kind takes one file at a time but for decoding sound, and looks at the open
+/// Starts what `project` lacks. Each kind takes one file at a time, decoding sound a few, and looks at the open
 /// project again when a job ends: the next file was waiting for it, or a clip changed meanwhile. Work no clip needs
 /// any more stops.
 pub fn start(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, cache: &Path) {
@@ -54,13 +54,7 @@ pub fn go_on() {
 /// Videos that are not on the timeline wait until they are, as their sound takes room on the phone.
 fn decode_sound(skipped: &Arc<Skipped>, project: &Project, cache: &Path) {
     let failed = skipped.sound.lock().unwrap().clone();
-    let clips = project.all_tracks().flat_map(|t| &t.clips);
-    let placed: HashSet<&str> = clips
-        .filter_map(|clip| match &clip.content {
-            ClipContent::Media { asset_id, .. } => Some(asset_id.as_str()),
-            _ => None,
-        })
-        .collect();
+    let placed = placed(project);
     for (asset, path) in sound_to_decode(project, cache, &failed) {
         if asset.kind != AssetKind::Audio && !placed.contains(asset.id.as_str()) {
             continue;
