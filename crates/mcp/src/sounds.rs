@@ -857,12 +857,12 @@ pub fn fetch(
         match rx.recv_timeout(POLL) {
             Ok(Step::Progress(p)) => progress(p),
             Ok(Step::Done(result)) => return *result,
-            Err(RecvTimeoutError::Timeout) if cancelled() => {
-                stop.store(true, Ordering::Relaxed);
-                bail!("CANCELLED: the download stopped");
-            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("SOURCE_FAILED: the download stopped unexpectedly"),
+        }
+        if cancelled() {
+            stop.store(true, Ordering::Relaxed);
+            bail!("CANCELLED: the download stopped");
         }
     }
 }
@@ -953,6 +953,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use sha2::{Digest, Sha256};
+    use std::io::Write;
 
     fn checksum(bytes: &[u8]) -> String {
         Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -1029,29 +1030,47 @@ mod tests {
         assert!(from_openverse(local, Kind::Music).is_none());
     }
 
-    /// A server that accepts and then says nothing never holds up a stop, and nothing is left behind.
+    /// Neither a server that accepts and then says nothing nor one that keeps sending holds up a stop, and nothing is
+    /// left behind.
     #[test]
-    fn a_silent_server_never_holds_up_a_stop() {
+    fn a_server_never_holds_up_a_stop() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            let _held: Vec<_> = listener.incoming().take(1).collect();
-            std::thread::sleep(Duration::from_secs(60));
+            for connection in listener.incoming() {
+                let mut connection = connection.unwrap();
+                std::thread::spawn(move || {
+                    let mut request = [0; 1024];
+                    let read = connection.read(&mut request).unwrap();
+                    if !request[..read].starts_with(b"GET /steady") {
+                        std::thread::sleep(Duration::from_secs(60));
+                        return;
+                    }
+                    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 1024000\r\n\r\n";
+                    let mut sent = connection.write_all(head);
+                    while sent.is_ok() {
+                        std::thread::sleep(Duration::from_millis(20));
+                        sent = connection.write_all(&[0; 1024]);
+                    }
+                });
+            }
         });
         // Only this module reads the test server's address.
         unsafe { std::env::set_var("NUZKY_OPENVERSE_URL", format!("http://127.0.0.1:{port}/v1/")) };
-        let mut silent = built_in("whoosh").remove(0);
-        (silent.id, silent.provider, silent.file) =
-            ("openverse:silent".into(), "Jamendo".into(), format!("http://127.0.0.1:{port}/song.mp3"));
-        remember(&[silent]);
-        let cache = std::env::temp_dir().join(format!("nuzky-silent-{}", new_id()));
-        let started = std::time::Instant::now();
-        let error =
-            fetch("openverse:silent", &cache, || started.elapsed() > Duration::from_millis(300), |_| {}).unwrap_err();
-        assert!(error.to_string().starts_with("CANCELLED"), "{error:#}");
-        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(std::fs::read_dir(cache.join("sounds")).map_or(true, |mut d| d.next().is_none()));
-        std::fs::remove_dir_all(cache).ok();
+        for name in ["silent", "steady"] {
+            let id = format!("openverse:{name}");
+            let mut sound = built_in("whoosh").remove(0);
+            (sound.id, sound.provider, sound.file) =
+                (id.clone(), "Jamendo".into(), format!("http://127.0.0.1:{port}/{name}.mp3"));
+            remember(&[sound]);
+            let cache = std::env::temp_dir().join(format!("nuzky-{name}-{}", new_id()));
+            let started = std::time::Instant::now();
+            let error = fetch(&id, &cache, || started.elapsed() > Duration::from_millis(300), |_| {}).unwrap_err();
+            assert!(error.to_string().starts_with("CANCELLED"), "{name}: {error:#}");
+            assert!(started.elapsed() < Duration::from_secs(1), "{name}: {:?}", started.elapsed());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(std::fs::read_dir(cache.join("sounds")).map_or(true, |mut d| d.next().is_none()), "{name}");
+            std::fs::remove_dir_all(cache).ok();
+        }
     }
 }
