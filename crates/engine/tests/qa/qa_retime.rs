@@ -199,6 +199,15 @@ fn backwards_playback_that_jumps_or_pauses_shows_the_frame_there() {
     ask(2_150_000, true);
     ask(2_600_000, false);
     ask(3_500_000, false);
+    for ahead in [1, 15] {
+        let mut worker = VideoWorker::spawn(source.clone());
+        for t in [pts[60], pts[60 + ahead]] {
+            let got = worker.get(t, (96, 64), true, until_decoded(), true).map(|frame| frame.map(|f| f.t_us));
+            if got != Ok(Some(t)) {
+                failures.push(format!("{ahead} frames after the first one, at {t} µs: {got:?}"));
+            }
+        }
+    }
     for speed in [5, 7, 10] {
         let mut worker = VideoWorker::spawn(source.clone());
         let back = (0..60 / speed).map(|i| (3_500_000 - i * speed * 33_333, true));
