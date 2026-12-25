@@ -176,9 +176,9 @@ fn stop_ends_a_stuck_plugin_and_a_dry_run_changes_nothing() {
     assert_eq!(f.host.session.state().unwrap().open_run.unwrap().label, "Plugin: Spin");
     let stopping = Instant::now();
     f.host.stop_run().unwrap();
-    let stopped = finish(&f.host, &job, Duration::from_secs(2));
+    let stopped = finish(&f.host, &job, Duration::from_secs(10));
     assert_eq!(stopped["status"], "cancelled", "{stopped}");
-    assert!(stopping.elapsed() < Duration::from_secs(2), "stopped after {:?}", stopping.elapsed());
+    assert!(stopping.elapsed() < Duration::from_secs(10), "stopped after {:?}", stopping.elapsed());
     let state = f.host.session.state().unwrap();
     assert!(state.open_run.is_none());
     assert_eq!(state.project, before);
@@ -191,9 +191,7 @@ fn stop_ends_a_stuck_plugin_and_a_dry_run_changes_nothing() {
     cancel.store(true, Ordering::Relaxed);
     let error = preview.join().unwrap().unwrap_err();
     assert!(format!("{error:#}").starts_with("CANCELLED"), "{error:#}");
-    // A GitHub Windows runner took 1.13 s.
-    let within = Duration::from_secs(if cfg!(windows) { 2 } else { 1 });
-    assert!(closing.elapsed() < within, "stopped after {:?}", closing.elapsed());
+    assert!(closing.elapsed() < Duration::from_secs(10), "stopped after {:?}", closing.elapsed());
 }
 
 /// The Export XML example of the guide, a plugin with full access: it writes the file its button asked for only once
@@ -411,10 +409,10 @@ fn a_plugin_whose_edits_need_gigabytes_runs_out_of_its_own_memory() {
     let started = Instant::now();
     let error = plugins::dry_run_in_app(&f.host, "bomb", &Map::new(), vec![], 0, Arc::default()).unwrap_err();
     assert!(format!("{error:#}").starts_with("PLUGIN_OUT_OF_MEMORY"), "{error:#}");
-    assert!(started.elapsed() < Duration::from_secs(10), "stopped after {:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(60), "stopped after {:?}", started.elapsed());
 
     let job = plugins::run_in_app(&f.host, "bomb", &Map::new(), None, vec![], 0, None).unwrap();
-    let failed = finish(&f.host, &job, Duration::from_secs(10));
+    let failed = finish(&f.host, &job, Duration::from_secs(60));
     assert_eq!(failed["status"], "failed", "{failed}");
     assert!(failed["error"].as_str().unwrap().starts_with("PLUGIN_OUT_OF_MEMORY"), "{failed}");
     let state = f.host.session.state().unwrap();

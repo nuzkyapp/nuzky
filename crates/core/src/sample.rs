@@ -207,6 +207,19 @@ mod tests {
         (dir, store, asset)
     }
 
+    /// A program another test starts holds a copy of the lock for a moment.
+    fn open_when_free(project: &std::path::Path) -> ProjectSession {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match ProjectSession::open(project, Mode::Write, None) {
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                opened => return opened.unwrap(),
+            }
+        }
+    }
+
     #[test]
     fn a_new_tour_removes_the_earlier_tours_projects_but_the_open_one() {
         let (dir, _, asset) = installed("again");
@@ -222,7 +235,7 @@ mod tests {
         assert!(!earlier.exists() && !history.exists() && !store::sidecar(&earlier, ".lock").exists());
         assert!(reel.exists() && !is_tour_project(&reel) && is_tour_project(&open));
         store::create(&open, &project).unwrap();
-        let session = ProjectSession::open(&open, Mode::Write, None).unwrap();
+        let session = open_when_free(&open);
         let next = tour_project(&tours);
         assert!(open.exists() && next != open);
         drop(session);

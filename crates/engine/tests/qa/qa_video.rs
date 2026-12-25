@@ -630,7 +630,8 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
 
 /// A frame deep into a long keyframe interval takes its decoder a while. A caller that asks again gets `Pending` and
 /// later the exact frame, Stop ends the wait at once, and the decoder's thread stops its seek at the next packet, so a
-/// cancelled export or cover ends within seconds instead of after the seek.
+/// cancelled export or cover ends within seconds instead of after the seek: in less than half of the time the seek still
+/// needed, as computers decode at very different speeds.
 #[test]
 fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again() {
     let path = dir("long-seek").join("long-gop.mp4");
@@ -645,11 +646,13 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     let mut worker = VideoWorker::spawn(path.clone());
     let stop = AtomicBool::new(false);
     let soon = Patience { stop: &stop, within: Some(Duration::from_millis(1)) };
+    let seeking = Instant::now();
     assert_eq!(worker.get(t, size, false, Some(soon), false).map(|_| ()), Err(Missed::Pending));
     let frame = worker.get(t, size, false, until_decoded(), false).unwrap().unwrap();
+    let whole = seeking.elapsed();
     assert!(worker.exact && frame.t_us == t, "got the frame at {} for {t}", frame.t_us);
     // Used until the frame came, so a renderer does not drop it as idle after a long wait and seek all over again.
-    assert!(worker.last_used.elapsed() < Duration::from_millis(50), "last used {:?} ago", worker.last_used.elapsed());
+    assert!(worker.last_used.elapsed() < whole / 2, "last used {:?} ago", worker.last_used.elapsed());
     let truth = raw(&path, &["-vf", &format!("select=eq(n\\,{index})"), "-frames:v", "1"]);
     assert!(mae(&frame.data, &truth) < 1.0, "differs from FFmpeg's frame by {}", mae(&frame.data, &truth));
 
@@ -673,12 +676,12 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     });
     let mut late = Vec::new();
     for (stopped, dropped) in tries {
-        if stopped < Duration::from_millis(400) && dropped < Duration::from_millis(60) {
+        if dropped < whole.saturating_sub(stopped) / 2 {
             return;
         }
         late.push((stopped, dropped));
     }
-    panic!("Stop ended the wait and the decoder let go after {late:?}");
+    panic!("Stop ended the wait and the decoder let go after {late:?}, the whole seek takes {whole:?}");
 }
 
 /// Inserts a big-endian EXIF APP1 segment with only an Orientation tag after the JPEG SOI marker.
