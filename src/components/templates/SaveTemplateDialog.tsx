@@ -31,6 +31,7 @@ function Dialog({ path, suggested }: { path: string; suggested: string }) {
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.current?.querySelector("input")?.focus();
     return () => opener?.focus();
   }, []);
   useEffect(() => {
@@ -94,7 +95,6 @@ function Dialog({ path, suggested }: { path: string; suggested: string }) {
         <label className="flex shrink-0 flex-col gap-1.5">
           <span className="text-[12px] text-muted">Name</span>
           <input
-            autoFocus
             value={name}
             maxLength={80}
             onFocus={(e) => e.currentTarget.select()}

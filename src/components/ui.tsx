@@ -1501,8 +1501,9 @@ type MenuItemEntry = Exclude<MenuEntry, "separator">;
 /**
  * A menu at a point: a context menu, or under the button that opened it (`align: "end"` puts its
  * right edge at `x`). ↑/↓ move, Enter or Space chooses, → opens a submenu and ← closes it, Esc closes,
- * and so do Tab and a click elsewhere. `onClose(chose)` says whether an item ran, so the caller can
- * return focus to what opened it. `keyboard` marks the first item at once, as when opened by a key.
+ * and so do Tab and a click elsewhere. Closed by a key it gives the focus back to what had it before.
+ * `onClose(chose)` says whether an item runs next, so the caller can move the focus elsewhere. `keyboard` marks the
+ * first item at once, as when opened by a key.
  */
 export function Menu({
   items,
@@ -1520,6 +1521,7 @@ export function Menu({
   minWidth?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [opener] = useState(() => document.activeElement);
   const id = useId();
   const choices = items.flatMap((item, i) => (item === "separator" ? [] : [i]));
   // From the keyboard it starts on the current choice among several, so Enter keeps it (a lone switch is not a choice), or on the first item that can be chosen.
@@ -1594,11 +1596,9 @@ export function Menu({
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       if (active >= 0 && (items[active] as MenuItemEntry).submenu) choose(active, true);
-    } else if (e.key === "Escape" || e.key === "ArrowLeft") {
+    } else if (e.key === "Escape" || e.key === "ArrowLeft" || e.key === "Tab") {
       e.preventDefault();
-      onClose(false);
-    } else if (e.key === "Tab") {
-      e.preventDefault();
+      if (opener instanceof HTMLElement && opener !== document.body) opener.focus({ preventScroll: true });
       onClose(false);
     } else if (e.key.length === 1) {
       // Type-ahead: the next item starting with that letter.
