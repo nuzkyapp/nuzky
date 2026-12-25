@@ -212,7 +212,8 @@ fn answer(args: &Args) -> Result<Value> {
     };
     let cancel = jobs::JOBS.lock().unwrap().get(&id).cloned().context("The download did not start")?;
     // Clips that show the person waited for these models too.
-    jobs::run(cancel, id.clone(), id, kind.job().0, work, prepare::go_on)
+    let label = (kind == ModelKind::Vision).then_some("Downloading face and person models");
+    jobs::run(cancel, id.clone(), id, kind.job().0, label, work, prepare::go_on)
         .inspect_err(|error| kind.not_started(&format!("{error:#}")))
 }
 
