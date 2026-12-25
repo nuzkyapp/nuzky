@@ -94,9 +94,6 @@ jobs:
         run: node scripts/fetch-onnxruntime.mjs
       - run: bash scripts/test-part.sh ${{ matrix.part }}
       # The rest of this job runs in the part that has built the tests of crates/vision.
-      - name: Install QEMU
-        if: matrix.part == 'rest'
-        run: sudo apt-get install -y qemu-user-static
       # The same files and checksums as scripts/fixtures.sh, only what the check without AVX2 needs.
       - name: Face models and stills
         if: matrix.part == 'rest'
@@ -145,8 +142,6 @@ jobs:
       - uses: ./.github/actions/linux-rust
         with:
           cache: checks
-      - name: Install QEMU and espeak-ng
-        run: sudo apt-get install -y qemu-user-static espeak-ng
       - name: ONNX Runtime
         run: node scripts/fetch-onnxruntime.mjs
       # Naming one small test has cargo resolve the features of `cargo test`, whose dependencies are in the cache.
