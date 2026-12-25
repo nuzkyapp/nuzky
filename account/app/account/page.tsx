@@ -1,19 +1,9 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import type { ReactNode } from "react";
 import { DeleteAccount, PasswordForm, SignOutButton } from "@/components/account-actions";
-import { Logo } from "@/components/ui";
+import { Logo, Panel } from "@/components/ui";
 import { fromPhone, nextPage, readSearch, type SearchParams } from "@/lib/oauth-query";
 import { getAuth } from "@/lib/server";
-
-function Section({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
-  return (
-    <section id={id} className="flex flex-col gap-3 rounded-xl bg-white/5.5 p-4 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
-      <h2 className="text-[13px] font-semibold">{title}</h2>
-      {children}
-    </section>
-  );
-}
 
 export default async function AccountPage({ searchParams }: { searchParams: SearchParams }) {
   const phone = fromPhone(await readSearch(searchParams));
@@ -43,15 +33,15 @@ export default async function AccountPage({ searchParams }: { searchParams: Sear
             </span>
           </div>
         </div>
-        <Section title={hasPassword ? "Change password" : "Password"}>
+        <Panel title={hasPassword ? "Change password" : "Password"}>
           <PasswordForm email={user.email} hasPassword={hasPassword} />
-        </Section>
-        <Section title={phone ? "This page" : "This browser"}>
+        </Panel>
+        <Panel title={phone ? "This page" : "This browser"}>
           <SignOutButton phone={phone} />
-        </Section>
-        <Section id="delete" title="Delete account">
+        </Panel>
+        <Panel id="delete" title="Delete account">
           <DeleteAccount phone={phone} />
-        </Section>
+        </Panel>
       </div>
     </main>
   );

@@ -1,22 +1,19 @@
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import { Panel } from "@/components/ui";
 import type { SearchParams } from "@/lib/oauth-query";
 import { getServer } from "@/lib/server";
 import { daysAgo, getTelemetry } from "@/lib/telemetry";
 
 type Row = Record<string, string | number | null>;
 
-function Panel({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="flex min-w-0 flex-col gap-3 rounded-xl bg-white/5.5 p-4 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
-      <h2 className="text-[13px] font-semibold">{title}</h2>
-      {children}
-    </section>
-  );
+function Empty() {
+  return <p className="text-xs text-muted">Nothing in this period.</p>;
 }
 
-function Table({ head, children }: { head: string[]; children: ReactNode }) {
+function Table({ head, children }: { head: string[]; children: ReactNode[] }) {
+  if (!children.length) return <Empty />;
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-[13px] tabular-nums">
@@ -33,10 +30,6 @@ function Table({ head, children }: { head: string[]; children: ReactNode }) {
       </table>
     </div>
   );
-}
-
-function Empty() {
-  return <p className="text-xs text-muted">Nothing in this period.</p>;
 }
 
 function Expand({ summary, children }: { summary: ReactNode; children: ReactNode }) {
@@ -104,13 +97,11 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
     "SELECT kind, count(*) AS events, count(DISTINCT install) AS installs FROM events WHERE received >= ? GROUP BY kind ORDER BY events DESC",
     since,
   );
-  const versions = all(
-    "SELECT version AS name, count(DISTINCT install) AS installs FROM events WHERE received >= ? GROUP BY version ORDER BY installs DESC LIMIT 20",
-    since,
-  );
-  const systems = all(
-    "SELECT system AS name, count(DISTINCT install) AS installs FROM events WHERE received >= ? GROUP BY system ORDER BY installs DESC LIMIT 20",
-    since,
+  const [versions, systems] = ["version", "system"].map((column) =>
+    all(
+      `SELECT ${column} AS name, count(DISTINCT install) AS installs FROM events WHERE received >= ? GROUP BY ${column} ORDER BY installs DESC LIMIT 20`,
+      since,
+    ),
   );
   const problems = all(
     `SELECT kind, CAST(CASE kind WHEN 'panic' THEN data ->> '$.location' ELSE data ->> '$.message' END AS TEXT) AS place,
@@ -174,96 +165,78 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
                 </tr>
               ))}
             </Table>
-            <Table head={["Version", "Installs"]}>
-              {versions.map((row) => (
-                <tr key={row.name}>
-                  <td className="wrap-anywhere">{row.name}</td>
-                  <td>{count(row.installs)}</td>
-                </tr>
-              ))}
-            </Table>
-            <Table head={["System", "Installs"]}>
-              {systems.map((row) => (
-                <tr key={row.name}>
-                  <td className="wrap-anywhere">{row.name}</td>
-                  <td>{count(row.installs)}</td>
-                </tr>
-              ))}
-            </Table>
+            {Object.entries({ Version: versions, System: systems }).map(([name, rows]) => (
+              <Table key={name} head={[name, "Installs"]}>
+                {rows.map((row) => (
+                  <tr key={row.name}>
+                    <td className="wrap-anywhere">{row.name}</td>
+                    <td>{count(row.installs)}</td>
+                  </tr>
+                ))}
+              </Table>
+            ))}
           </div>
         </Panel>
 
         <Panel title="Crashes and errors">
-          {problems.length ? (
-            <Table head={["Where", "Kind", "Events", "Installs", "Newest"]}>
-              {problems.map((row) => (
-                <tr key={`${row.kind} ${row.place}`}>
-                  <td className="w-full">
-                    <Expand summary={row.place ?? "(none)"}>
-                      <Block>{pretty(row.data)}</Block>
-                    </Expand>
-                  </td>
-                  <td>{row.kind}</td>
-                  <td>{count(row.events)}</td>
-                  <td>{count(row.installs)}</td>
-                  <td className="whitespace-nowrap">{time(row.newest)}</td>
-                </tr>
-              ))}
-            </Table>
-          ) : (
-            <Empty />
-          )}
+          <Table head={["Where", "Kind", "Events", "Installs", "Newest"]}>
+            {problems.map((row) => (
+              <tr key={`${row.kind} ${row.place}`}>
+                <td className="w-full">
+                  <Expand summary={row.place ?? "(none)"}>
+                    <Block>{pretty(row.data)}</Block>
+                  </Expand>
+                </td>
+                <td>{row.kind}</td>
+                <td>{count(row.events)}</td>
+                <td>{count(row.installs)}</td>
+                <td className="whitespace-nowrap">{time(row.newest)}</td>
+              </tr>
+            ))}
+          </Table>
         </Panel>
 
         <Panel title="Failed jobs">
-          {jobs.length ? (
-            <Table head={["Job", "Error", "Events", "Installs"]}>
-              {jobs.map((row) => (
-                <tr key={`${row.job} ${row.error}`}>
-                  <td className="whitespace-nowrap">{row.job ?? "(none)"}</td>
-                  <td className="w-full">
-                    <Expand summary={row.error ?? "(none)"}>
-                      <Field
-                        label="Files"
-                        value={(JSON.parse(String(row.files)) as (string | null)[]).filter((file) => file !== null).join("\n")}
-                      />
-                    </Expand>
-                  </td>
-                  <td>{count(row.events)}</td>
-                  <td>{count(row.installs)}</td>
-                </tr>
-              ))}
-            </Table>
-          ) : (
-            <Empty />
-          )}
+          <Table head={["Job", "Error", "Events", "Installs"]}>
+            {jobs.map((row) => (
+              <tr key={`${row.job} ${row.error}`}>
+                <td className="whitespace-nowrap">{row.job ?? "(none)"}</td>
+                <td className="w-full">
+                  <Expand summary={row.error ?? "(none)"}>
+                    <Field
+                      label="Files"
+                      value={(JSON.parse(String(row.files)) as (string | null)[]).filter((file) => file !== null).join("\n")}
+                    />
+                  </Expand>
+                </td>
+                <td>{count(row.events)}</td>
+                <td>{count(row.installs)}</td>
+              </tr>
+            ))}
+          </Table>
         </Panel>
 
         <Panel title="AI panel turns">
-          {turns.length ? (
-            <Table head={["Agent", "Model", "Turns", "Errors", "Median time", "Most failed tools"]}>
-              {turns.map((row) => {
-                const seconds = median((JSON.parse(String(row.seconds)) as (number | null)[]).filter((value) => value !== null));
-                const tools = failedTools
-                  .filter((tool) => tool.agent === row.agent && tool.model === row.model)
-                  .slice(0, 5)
-                  .map((tool) => `${tool.tool} ×${count(tool.failures)}`)
-                  .join(", ");
-                return (
-                  <tr key={`${row.agent} ${row.model}`}>
-                    <td className="whitespace-nowrap">{row.agent ?? "(none)"}</td>
-                    <td className="whitespace-nowrap">{row.model ?? "(none)"}</td>
-                    <td>{count(row.turns)}</td>
-                    <td>{count(row.errors)}</td>
-                    <td className="whitespace-nowrap">{seconds === null ? "" : `${seconds.toFixed(1)} s`}</td>
-                    <td className="w-full wrap-anywhere">{tools}</td>
-                  </tr>
-                );
-              })}
-            </Table>
-          ) : (
-            <Empty />
-          )}
+          <Table head={["Agent", "Model", "Turns", "Errors", "Median time", "Most failed tools"]}>
+            {turns.map((row) => {
+              const seconds = median((JSON.parse(String(row.seconds)) as (number | null)[]).filter((value) => value !== null));
+              const tools = failedTools
+                .filter((tool) => tool.agent === row.agent && tool.model === row.model)
+                .slice(0, 5)
+                .map((tool) => `${tool.tool} ×${count(tool.failures)}`)
+                .join(", ");
+              return (
+                <tr key={`${row.agent} ${row.model}`}>
+                  <td className="whitespace-nowrap">{row.agent ?? "(none)"}</td>
+                  <td className="whitespace-nowrap">{row.model ?? "(none)"}</td>
+                  <td>{count(row.turns)}</td>
+                  <td>{count(row.errors)}</td>
+                  <td className="whitespace-nowrap">{seconds === null ? "" : `${seconds.toFixed(1)} s`}</td>
+                  <td className="w-full wrap-anywhere">{tools}</td>
+                </tr>
+              );
+            })}
+          </Table>
         </Panel>
 
         <Panel title="Newest AI conversations and reports">

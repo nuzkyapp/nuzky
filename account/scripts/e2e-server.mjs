@@ -72,12 +72,8 @@ const env = {
   PWNED_PASSWORDS_URL: google.url,
   NEXT_TELEMETRY_DISABLED: "1",
 };
-if (values["access-token-seconds"]) env.ACCESS_TOKEN_SECONDS = values["access-token-seconds"];
-if (values["session-seconds"]) env.SESSION_SECONDS = values["session-seconds"];
-if (values["refresh-reuse-seconds"]) env.REFRESH_REUSE_SECONDS = values["refresh-reuse-seconds"];
-if (values["unverified-ttl-seconds"]) env.UNVERIFIED_TTL_SECONDS = values["unverified-ttl-seconds"];
-if (values["telemetry-retention-seconds"]) env.TELEMETRY_RETENTION_SECONDS = values["telemetry-retention-seconds"];
-if (values["admin-emails"]) env.ADMIN_EMAILS = values["admin-emails"];
+for (const [flag, value] of Object.entries(values))
+  if (flag !== "data" && flag !== "port") env[flag.toUpperCase().replaceAll("-", "_")] = value;
 
 const server = spawn(process.execPath, [serverScript], { cwd: path.dirname(serverScript), env, stdio: ["ignore", "pipe", "pipe"] });
 server.stdout.pipe(process.stderr);

@@ -202,7 +202,7 @@ describe("sync", () => {
   });
 
   test("the app keeps syncing after the browser's sign-in has ended", async () => {
-    const short = await startStack({ sessionSeconds: 2 });
+    const short = await startStack("--session-seconds", "2");
     try {
       const { refreshToken } = await signedUp(uniqueEmail("ended"), SCOPE, short);
       await new Promise((resolve) => setTimeout(resolve, 3000));

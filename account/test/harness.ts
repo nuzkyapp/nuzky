@@ -14,17 +14,10 @@ export const SCOPE = "openid email profile offline_access nuzky";
 
 export type Stack = { url: string; google: string; mail: string; stop: () => Promise<void> };
 
-export async function startStack(
-  options: { sessionSeconds?: number; refreshReuseSeconds?: number; unverifiedTtlSeconds?: number; telemetryRetentionSeconds?: number; adminEmails?: string[] } = {},
-): Promise<Stack> {
+export async function startStack(...flags: string[]): Promise<Stack> {
   mkdirSync(tmp, { recursive: true });
   const data = mkdtempSync(path.join(tmp, "account-test-"));
-  const args = [path.join(root, "scripts", "e2e-server.mjs"), "--data", data];
-  if (options.sessionSeconds) args.push("--session-seconds", String(options.sessionSeconds));
-  if (options.refreshReuseSeconds) args.push("--refresh-reuse-seconds", String(options.refreshReuseSeconds));
-  if (options.unverifiedTtlSeconds) args.push("--unverified-ttl-seconds", String(options.unverifiedTtlSeconds));
-  if (options.telemetryRetentionSeconds) args.push("--telemetry-retention-seconds", String(options.telemetryRetentionSeconds));
-  if (options.adminEmails) args.push("--admin-emails", options.adminEmails.join(","));
+  const args = [path.join(root, "scripts", "e2e-server.mjs"), "--data", data, ...flags];
   const child: ChildProcess = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
   const log: string[] = [];
   child.stderr!.on("data", (chunk) => log.push(String(chunk)));
@@ -60,11 +53,7 @@ export type Mail = { to: string; subject: string; text: string; html: string; co
 export async function waitForMail(dir: string, to: string, after = 0): Promise<Mail[]> {
   const deadline = Date.now() + 5000;
   for (;;) {
-    const messages = readdirSync(dir)
-      .filter((name) => name.endsWith(".json"))
-      .sort()
-      .map((name) => JSON.parse(readFileSync(path.join(dir, name), "utf8")) as Mail)
-      .filter((message) => message.to === to);
+    const messages = mailFor(dir, to);
     if (messages.length > after) return messages;
     if (Date.now() > deadline) throw new Error(`No new mail for ${to}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -74,6 +63,7 @@ export async function waitForMail(dir: string, to: string, after = 0): Promise<M
 export function mailFor(dir: string, to: string): Mail[] {
   return readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
+    .sort()
     .map((name) => JSON.parse(readFileSync(path.join(dir, name), "utf8")) as Mail)
     .filter((message) => message.to === to);
 }

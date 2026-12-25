@@ -1,3 +1,4 @@
+import { bodyWithin } from "@/lib/body";
 import { getAuth } from "@/lib/server";
 import { forbidden, isSameOrigin } from "@/lib/origin";
 import { fromPhone } from "@/lib/oauth-query";
@@ -33,21 +34,6 @@ function endpoint(request: Request): string {
 
 function notFound(): Response {
   return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-}
-
-/** The request with its body read whole, or null when the body is larger than `limit` bytes. */
-async function withinLimit(request: Request, limit: number): Promise<Request | null> {
-  if (Number(request.headers.get("content-length") ?? 0) > limit) return null;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  if (request.body) {
-    for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) {
-      size += chunk.byteLength;
-      if (size > limit) return null;
-      chunks.push(chunk);
-    }
-  }
-  return new Request(request.url, { method: request.method, headers: request.headers, body: Buffer.concat(chunks) });
 }
 
 /** An address without an account has no code, so a used up or expired code answers as a wrong one. */
@@ -91,7 +77,7 @@ export async function POST(request: Request) {
 export async function PUT(request: Request) {
   const path = endpoint(request);
   if (!path.startsWith("/sync/") || !isKind(path.slice("/sync/".length))) return notFound();
-  const whole = await withinLimit(request, MAX_BODY_BYTES);
-  if (!whole) return Response.json({ code: "TOO_LARGE" }, { status: 413 });
-  return (await getAuth()).handler(whole);
+  const body = await bodyWithin(request, MAX_BODY_BYTES);
+  if (!body) return Response.json({ code: "TOO_LARGE" }, { status: 413 });
+  return (await getAuth()).handler(new Request(request.url, { method: request.method, headers: request.headers, body }));
 }

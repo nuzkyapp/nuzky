@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { getIP } from "better-auth/api";
+import { bodyWithin } from "./body";
 import { getServer } from "./server";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -103,20 +104,10 @@ async function readJson(request: Request, telemetry: Telemetry, now: number): Pr
   if (wait) return tooMany(wait);
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json")
     return Response.json({ code: "UNSUPPORTED_MEDIA_TYPE" }, { status: 415 });
-  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) return tooLarge();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const reader = request.body?.getReader();
-  for (let chunk = await reader?.read(); chunk && !chunk.done; chunk = await reader!.read()) {
-    size += chunk.value.byteLength;
-    if (size > MAX_BODY_BYTES) {
-      await reader!.cancel();
-      return tooLarge();
-    }
-    chunks.push(chunk.value);
-  }
+  const body = await bodyWithin(request, MAX_BODY_BYTES);
+  if (!body) return tooLarge();
   try {
-    return { body: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+    return { body: JSON.parse(body.toString("utf8")) };
   } catch {
     return invalid();
   }
