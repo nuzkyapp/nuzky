@@ -8,7 +8,7 @@ export const asItIs = (...codes: string[]): ErrorWords => Object.fromEntries(cod
 
 /** An app's own words for a code come after these. */
 export const SHARED_WORDS: ErrorWords = {
-  ...asItIs("AGENT_BUSY", "SPLIT_UNAVAILABLE", "HDR_UNAVAILABLE", "FORMAT_UNAVAILABLE", "MODEL_IN_USE", "NEWER_FORMAT", "NEWER_PROJECT", "RATE_LIMITED", "SOURCE_REFUSED", "STORAGE_BUSY", "UNREADABLE"),
+  ...asItIs("AGENT_BUSY", "SPLIT_UNAVAILABLE", "HDR_UNAVAILABLE", "FORMAT_UNAVAILABLE", "MODEL_IN_USE", "NETWORK_MEDIA", "NEWER_FORMAT", "NEWER_PROJECT", "RATE_LIMITED", "SOURCE_REFUSED", "STORAGE_BUSY", "UNREADABLE"),
   RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
   RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",
   RUN_BUSY: "An AI edit is still open. Stop it first.",

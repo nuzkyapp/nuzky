@@ -80,6 +80,7 @@ fn make(which: &str, out: &Path, files: &[&str], beat: bool, cache: &Path) -> Re
     ensure!(files.len() <= shots.len(), "The template has {} shots and {} files were given", shots.len(), files.len());
     for (file, (clip_id, at)) in files.iter().zip(&shots) {
         let asset = nuzky_engine::media::probe(Path::new(file), new_id())?;
+        nuzky_session::network::allow_picked(std::slice::from_ref(&asset))?;
         let asset_id = asset.id.clone();
         project.apply(EditCmd::AddAssets { assets: vec![asset] })?;
         project

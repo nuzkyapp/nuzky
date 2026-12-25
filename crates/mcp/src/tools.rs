@@ -1373,6 +1373,7 @@ impl Backend {
                         probe(&kept(dunce::canonicalize(&path).context("Resolving media path")?)?, new_id())
                     })
                     .collect::<Result<Vec<_>>>()?;
+                nuzky_session::network::allow_picked(&assets)?;
                 entry.insert(PreparedImport { paths: args.paths, assets, expect: state.unchanged() })
             }
         };

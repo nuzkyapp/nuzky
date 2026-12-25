@@ -220,6 +220,7 @@ fn load(path: &str) -> Result<Project> {
 /// A project a newer Nuzky saved is read as far as this one understands it, and says so.
 fn read(path: &str) -> Result<Project> {
     let opened = nuzky_session::store::read_valid(Path::new(path)).with_context(|| format!("Cannot open {path}"))?;
+    nuzky_session::network::check(&opened.project)?;
     if opened.newer() {
         let by = opened.saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
         eprintln!(
@@ -1130,6 +1131,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             let mut project = Project::new("CLI project");
             for m in media {
                 let asset = probe(Path::new(m), new_id())?;
+                nuzky_session::network::allow_picked(std::slice::from_ref(&asset))?;
                 let id = asset.id.clone();
                 project.apply(EditCmd::AddAssets { assets: vec![asset] })?;
                 project.apply(EditCmd::AddClip { asset_id: id, start_us: None, track_id: None })?;

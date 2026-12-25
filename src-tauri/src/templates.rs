@@ -21,7 +21,12 @@ fn project_at(app: &AppHandle, path: &str) -> CmdResult<Project> {
         let current = state.session.lock().unwrap();
         key(&current.path) == key(Path::new(path))
     };
-    if open { state.project() } else { store::load(Path::new(path)).map_err(err) }
+    if open {
+        return state.project();
+    }
+    let project = store::load(Path::new(path)).map_err(err)?;
+    nuzky_session::network::check(&project).map_err(err)?;
+    Ok(project)
 }
 
 #[tauri::command]

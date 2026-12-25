@@ -20,12 +20,13 @@ export interface PendingSwitch {
   /** "open “Croatia day 3”" or "start a new project". */
   what: string;
   verb: "open" | "start";
-  run: () => Promise<Snapshot>;
+  /** `allowServers`: those the user has just agreed to connect to (`serversAsked`). */
+  run: (allowServers?: string[]) => Promise<Snapshot>;
   /** Where to put the playhead once it is open. */
   atUs?: number;
   /** What to show once it is open, such as Reels from a long video. */
   then?: () => void;
-  /** The project it opens, to offer looking at it or a copy when a newer Nuzky saved it (`newer`). */
+  /** The project it opens, to ask about it when a newer Nuzky saved it (`newer`) or its media is on a server (`serversAsked`). */
   project?: { path: string; name: string };
 }
 
@@ -51,6 +52,8 @@ interface LibraryState {
   posters: Record<string, { version: string | null; url: string | null; ratio: number | null }>;
   pendingSwitch: PendingSwitch | null;
   newer: NewerProject | null;
+  /** Opening the project `name` would connect to these servers, which the user has to allow first. */
+  serversAsked: { name: string; servers: string[]; pending: PendingSwitch } | null;
   /** A card to focus once it is listed, e.g. a duplicate. */
   focusPath: string | null;
   /** A project being renamed on its card. */
@@ -71,6 +74,7 @@ export const useLibrary = create<LibraryState>(() => ({
   posters: {},
   pendingSwitch: null,
   newer: null,
+  serversAsked: null,
   focusPath: null,
   renaming: null,
   loadError: null,
@@ -254,6 +258,7 @@ async function runSwitch(pending: PendingSwitch) {
   } catch (e) {
     const text = errorText(e);
     if (pending.project && text.startsWith("NEWER_PROJECT:")) useLibrary.setState({ newer: { ...pending.project, why: plainError(text) } });
+    else if (pending.project && text.startsWith("NETWORK_MEDIA:")) await askServers(pending, pending.project).catch(failed);
     else failed(e);
     void refreshLibrary();
     return;
@@ -280,7 +285,18 @@ export function openProject(p: Pick<LibraryProject, "path" | "name">, atUs?: num
     showEditor(atUs);
     return then?.();
   }
-  switchTo({ what: `open “${p.name}”`, verb: "open", run: () => api.openProject(p.path), atUs, then, project: { path: p.path, name: p.name } });
+  switchTo({ what: `open “${p.name}”`, verb: "open", run: (allow) => api.openProject(p.path, false, allow), atUs, then, project: { path: p.path, name: p.name } });
+}
+
+async function askServers(pending: PendingSwitch, { path, name }: NonNullable<PendingSwitch["project"]>) {
+  useLibrary.setState({ serversAsked: { name, servers: await api.projectServers(path), pending } });
+}
+
+/** The answer to `serversAsked`: connect, now and from now on, and open the project; or leave it closed. */
+export function resolveServers(connect: boolean) {
+  const asked = useLibrary.getState().serversAsked;
+  useLibrary.setState({ serversAsked: null });
+  if (asked && connect) switchTo({ ...asked.pending, run: () => asked.pending.run(asked.servers) });
 }
 
 /** The answer to `newer`: look at the project without changing it, edit a copy of it, or neither. */
@@ -288,7 +304,7 @@ export function resolveNewer(choice: "look" | "copy" | "cancel") {
   const newer = useLibrary.getState().newer;
   useLibrary.setState({ newer: null });
   if (!newer || choice === "cancel") return;
-  if (choice === "look") switchTo({ what: `open “${newer.name}”`, verb: "open", run: () => api.openProject(newer.path, true) });
+  if (choice === "look") switchTo({ what: `open “${newer.name}”`, verb: "open", run: (allow) => api.openProject(newer.path, true, allow), project: newer });
   else void editCopy(newer.path, newer.name);
 }
 
@@ -407,12 +423,12 @@ async function leaveOpen(paths: string[]) {
   const next = useLibrary.getState().projects?.filter((p) => !paths.includes(p.path) && !blocked(p)) ?? [];
   const { width, height } = useEditor.getState().snap!.project.canvas;
   await switchProject(async () => {
-    // One a newer Nuzky saved doesn't open to edit; the next one does.
+    // One a newer Nuzky saved doesn't open to edit, and one with media on a server asks first; the next one does.
     for (const p of next) {
       try {
         return await api.openProject(p.path);
       } catch (e) {
-        if (!errorText(e).startsWith("NEWER_PROJECT:")) throw e;
+        if (!/^(NEWER_PROJECT|NETWORK_MEDIA):/.test(errorText(e))) throw e;
       }
     }
     return api.newProject(width, height);

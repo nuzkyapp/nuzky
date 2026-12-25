@@ -788,6 +788,7 @@ impl ProjectSession {
 
 /// `project`, read from the kept version `json`, with its media where Nuzky's folder is now: iOS may have moved it since.
 fn with_moved_media(json: &str, project: Project, migrations: &[Migration]) -> Result<Project> {
+    crate::network::check(&project)?;
     match store::moved_media(&project) {
         Some((before, here)) => Ok(format::read_with(json.replace(&before, &here).as_bytes(), migrations)?.project),
         None => Ok(project),
