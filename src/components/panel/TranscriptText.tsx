@@ -2,6 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Gauge, RotateCcw, Trash2, ZoomIn } from "lucide-react";
 import { keyAsText, keyLine, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
+import { selectUntilTouched } from "../../lib/selectField";
 import { restoreCuts, useWordPick } from "../../lib/speech";
 import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
 import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
@@ -40,18 +41,7 @@ function WordField({ word, onDone }: { word: string; onDone: (text: string | nul
   const [value, setValue] = useState(word);
   const done = useRef(false);
   const field = useRef<HTMLInputElement>(null);
-  const touched = useRef(false);
-  // The word stays selected until the user types or clicks in the field. After the transcript had lost focus, WebKitGTK
-  // 2.54 moved the caret to the end a moment after a double-click opened the field, so typing appended; only a
-  // `selectionchange` tells of it, which React's onSelect missed.
-  useLayoutEffect(() => {
-    const keep = () => {
-      const f = field.current;
-      if (f && !touched.current && document.activeElement === f && (f.selectionStart !== 0 || f.selectionEnd !== f.value.length)) f.select();
-    };
-    document.addEventListener("selectionchange", keep, true);
-    return () => document.removeEventListener("selectionchange", keep, true);
-  }, []);
+  useLayoutEffect(() => (field.current ? selectUntilTouched(field.current) : undefined), []);
   const finish = (text: string | null) => {
     if (done.current) return;
     done.current = true;
@@ -66,10 +56,7 @@ function WordField({ word, onDone }: { word: string; onDone: (text: string | nul
       maxLength={MAX_WORD_CHARS}
       spellCheck={false}
       onChange={(e) => setValue(e.target.value)}
-      onFocus={(e) => e.currentTarget.select()}
-      onPointerDown={() => (touched.current = true)}
       onKeyDown={(e) => {
-        touched.current = true;
         // The field keeps its keys: arrows, Delete and Space edit the text, not the transcript.
         e.stopPropagation();
         if (e.key === "Enter" || e.key === "Escape") {
