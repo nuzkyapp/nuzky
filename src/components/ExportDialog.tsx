@@ -469,6 +469,7 @@ export function ExportDialog() {
     if (open) return;
     setError(null);
     setExists(null);
+    setExisting(null);
     setCreditsExist(null);
     setCaptionsExist(null);
     setSavedCaptions(null);
