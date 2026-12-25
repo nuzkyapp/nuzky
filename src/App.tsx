@@ -2,20 +2,23 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "./lib/folder";
 import { api, errorText, plainError } from "./lib/api";
 import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
+import { loadOwnSetup, OWN_DOWNLOAD, onOwnDownload, onOwnVoiceJob } from "./lib/ownVoice";
+import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
+import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
-import { canRetrySpeech, followDefaultModel, loadCutLevel, retrySpeech, useSpeech } from "./lib/speech";
+import { canRetrySpeech, followModel, forgetHeard, loadCutLevel, onSpeechHeard, retrySpeech, useSpeech } from "./lib/speech";
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
 import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, undoAction, useEditor } from "./lib/store";
 import { formatDuration } from "./lib/time";
-import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
-import type { Asset, JobEvent, ProjectSummary, Snapshot, ModelQuestion, Transport } from "./lib/types";
+import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_LOOKS, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
+import type { Asset, HeardWords, JobEvent, ProjectSummary, Snapshot, ModelQuestion, Transport } from "./lib/types";
 import { AGENT_VISION_MODELS } from "./components/ModelQuestionDialog";
 import { showsVisionDownload } from "./components/setup/steps/VisionStep";
 import { useYoutube } from "./lib/youtube";
@@ -23,7 +26,7 @@ import { importLutPaths, useLuts } from "./lib/color";
 import { MEDIA_EXTENSIONS, importPaths, mediaKind, refreshMissing, resolveDrop } from "./components/panel/assets";
 import { Toasts } from "./components/Toasts";
 import { Tour } from "./components/Tour";
-import { listenAgentEvents, panelRunEnded, useAgent } from "./lib/agent";
+import { listenAgentEvents, panelRunEnded, takeRunSummary, useAgent } from "./lib/agent";
 import { agentUsed, useAgentCursor } from "./lib/agentCursor";
 import { listenRemote, useRemote } from "./lib/remote";
 import { listenPreviewWindow, usePreviewWindow } from "./lib/previewWindow";
@@ -35,18 +38,21 @@ import { Button, DisabledHint, Tooltip } from "./components/ui";
 import { Home } from "./components/home/Home";
 import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
 import { newProjectFromMedia, openProject, refreshLibrary, showHome, trashProjects, useLibrary } from "./lib/library";
+import { useSandbox } from "./lib/system";
 import { checkForUpdates, startUpdates, useUpdates } from "./lib/updates";
 import { startWhatsNew } from "./lib/whatsNew";
 import { useSounds } from "./lib/sounds";
 import { useStickers } from "./lib/stickers";
 import { useGallery } from "./lib/gallery";
-import { listenEffects, listenPlugins, runPlugin, usePlugins, warnExported } from "./lib/plugins";
+import { listenEffects, listenPlugins, loadEffectIssues, runPlugin, usePlugins, warnExported } from "./lib/plugins";
 import { exportVideo } from "./components/ExportDialog";
 import { addProjects, findDrafts, listenStyle, loadStyle, useStyle } from "./lib/style";
 import { listenTemplate, measure, useTemplate } from "./lib/template";
+import { TEMPLATE_EXTENSION, importTemplate } from "./lib/templates";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
 import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./lib/exportFolder";
 import { candidateOf, closeReels, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
+import { closeLooks, stepLook, useLooks } from "./lib/compareLooks";
 import { useChapters } from "./lib/chapters";
 import { onBeatsFound } from "./lib/beats";
 import { onZoomsJob } from "./lib/zooms";
@@ -97,7 +103,7 @@ function useShortcuts() {
         togglePanel();
         return;
       }
-      if (action === "projects" && !typed && !document.querySelector("dialog[open]")) {
+      if (action === "projects" && !typed && !document.querySelector("dialog[open], [aria-modal='true']")) {
         e.preventDefault();
         useEditor.setState({ launcherOpen: true });
         return;
@@ -127,6 +133,15 @@ function useShortcuts() {
           e.preventDefault();
           return;
         }
+      }
+      // Comparing versions, the arrows switch them; playback keys work as ever, the clip keys rest.
+      if (s.comparing !== null) {
+        if (escape && !usePreview.getState().full) return closeLooks();
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          return stepLook(e.key === "ArrowLeft" ? -1 : 1);
+        }
+        if (action && !WORKS_IN_LOOKS.has(action)) return e.preventDefault();
       }
       // Choosing reels plays the current reel; undo, redo and frame steps work as in the editor, the clip keys rest.
       const reels = useReels.getState();
@@ -188,25 +203,49 @@ function useShortcuts() {
   }, []);
 }
 
+let speechAdvice = 0;
+/** What a speech job made. A sentence after the count says what to do next, so its toast waits to be read, until the next one. */
+function toastSpeech(text: string) {
+  const { toast, dismissToast } = useEditor.getState();
+  dismissToast(speechAdvice);
+  const sticky = text.includes(". ");
+  toast({ kind: "success", text, sticky });
+  if (sticky) speechAdvice = useEditor.getState().toasts.at(-1)?.id ?? 0;
+}
+
 function onJob(job: JobEvent) {
   if (leftBehind(job)) return;
   const { toast, exportOpen, exportJobId } = useEditor.getState();
   useEditor.setState({ jobs: { ...useEditor.getState().jobs, [job.id]: job } });
   if (job.kind === "cover" || job.kind === "vision-models") onCoverJob(job);
+  // Stopped or failed, a recognition keeps no words of the file it was in.
+  if ((job.kind === "captions" || job.kind === "transcript") && (job.status === "failed" || job.status === "cancelled")) forgetHeard();
   if (job.kind === "reframe") onReframeJob(job);
   if (job.kind === "follow") onFollowJob(job);
   if (job.kind === "faces") onFacesJob(job);
+  if (job.kind === "split-sound") onSplitSoundJob(job);
+  if (job.kind === "speech") onSpeechJob(job);
+  if (job.id === OWN_DOWNLOAD) void onOwnDownload(job);
+  else if (job.kind === "voice-model") {
+    void onVoiceJob(job);
+    if (job.status !== "running") void loadOwnSetup();
+  }
+  if (job.kind === "own-voice") void onOwnVoiceJob(job);
+  if (job.id.startsWith("split:") && job.status === "done") useEditor.getState().reloadWaveform(job.id.slice("split:".length));
   if (job.kind === "reels") onReelsJob(job);
   if (job.kind === "zooms") onZoomsJob(job);
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });
-  if (job.kind === "captions" && job.status === "done") toast({ kind: "success", text: `Added ${job.output ?? "captions"}` });
+  if (job.kind === "captions" && job.status === "done") toastSpeech(`Added ${job.output ?? "captions"}`);
   // The dialog closes once an export starts, so a toast says what it was drawn without, unless one already names it.
-  if (job.kind === "export" && job.status === "done" && job.message) warnExported(job.message);
+  const exported = job.kind === "export" || job.id.startsWith("cover-export:");
+  if (exported && job.status === "done" && job.message) warnExported(job.message);
+  // An effect the export gave up on is no longer only too slow for the preview.
+  if (exported && job.status === "done" && job.message) void loadEffectIssues();
   // The panel shows the failure too, with Open logs folder. In another project the toast goes.
   const retry = { label: "Try again", run: () => retrySpeech(job.id), valid: () => canRetrySpeech(job.id) };
   if (job.kind === "captions" && job.status === "failed") toast({ kind: "error", text: `Captions failed: ${plainError(job.message ?? "")}`, action: retry });
-  if (job.kind === "transcript" && job.status === "done") toast({ kind: "success", text: `Transcript ready: ${job.output ?? "words"}` });
+  if (job.kind === "transcript" && job.status === "done") toastSpeech(`Transcript ready: ${job.output ?? "words"}`);
   if (job.kind === "transcript" && job.status === "failed") toast({ kind: "error", text: `Transcript failed: ${plainError(job.message ?? "")}`, action: retry });
   if (job.kind === "audio" && job.status === "failed") toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   // Get set up's download finishes its step, also when the step was skipped or Get set up closed meanwhile.
@@ -219,14 +258,27 @@ function onJob(job: JobEvent) {
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The preview plays the original file, which can stutter.` });
   if (job.kind === "matte" && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; choose None for its background to export it.` });
+  if (job.kind === "matte" && job.output === "nobody") toast({ kind: "info", text: `No person was found in ${job.label.replace("Finding the person in ", "")}, so it shows and exports as recorded.` });
   if (job.kind === "eyes" && job.status === "failed")
     toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; turn Eye contact off to export it.` });
+  if (job.kind === "stabilize" && job.status === "failed")
+    toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows as recorded; turn Stabilization off to export it.` });
+  if (job.kind === "enhance" && job.status === "failed")
+    toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The clip shows the original; turn Enhance off to export it.` });
+  if (job.kind === "object" && job.status === "failed")
+    toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}. The rest of the clip shows as recorded; try again or clear Cut out object to export it.` });
   // The cover editor reports its own model downloads.
   if (job.kind === "vision-models" && job.label === "Person model" && job.status === "failed")
     toast({
       kind: "error",
       text: `${job.label} failed: ${plainError(job.message ?? "")}`,
       action: { label: "Try again", run: () => api.startVisionModels(false, "background").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
+    });
+  if (job.kind === "vision-models" && job.label === "Person models" && job.status === "failed")
+    toast({
+      kind: "error",
+      text: `${job.label} failed: ${plainError(job.message ?? "")}`,
+      action: { label: "Try again", run: () => api.startVisionModels(false, "person").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
     });
   if (job.kind === "vision-models" && job.label === "Face models" && job.status === "failed")
     toast({
@@ -238,7 +290,7 @@ function onJob(job: JobEvent) {
     toast({
       kind: "error",
       text: `${job.label} failed: ${plainError(job.message ?? "")}`,
-      action: { label: "Try again", run: () => api.startVisionModels(false, "reframe").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
+      action: { label: "Try again", run: () => api.startVisionModels(false, "face").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
     });
   // Get set up and the cover editor show their own download's failure while they are on screen.
   if (job.kind === "vision-models" && job.label === "Cover models" && job.status === "failed" && !showsVisionDownload(job.id) && !useCover.getState().open)
@@ -251,13 +303,15 @@ function onJob(job: JobEvent) {
       action: { label: "Get set up", run: () => (useSetup.getState().showStep("vision"), useSetup.getState().openSetup()) },
     });
   // The AI went on without it; it asks again with the next message.
+  if (((job.kind === "vision-models" && (job.label === "Voice separation model" || job.label === "Enhancing model" || job.label === "Object model")) || job.kind === "separation-model" || job.kind === "enhance-model" || job.kind === "object-model") && job.status === "failed")
+    toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   if (job.kind === "scene-model" && job.status === "failed") toast({ kind: "error", text: `Scene model failed: ${plainError(job.message ?? "")}` });
-  // A cover shows the background once the person behind whom it goes is found, and the eyes once they are measured.
-  if ((job.kind === "matte" || job.kind === "eyes") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
+  // A cover shows the background once the person behind whom it goes is found, and the eyes and a steady picture once they are measured.
+  if ((job.kind === "matte" || job.kind === "eyes" || job.kind === "stabilize" || job.kind === "enhance" || job.kind === "object") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
   if (job.kind === "export" || job.id.startsWith("cover-export:")) endExport(job);
   // The dialog closes once an export starts, so a toast reports the result; a failure the open dialog shows itself.
   if (job.kind === "export" && job.id === exportJobId) {
-    if (job.status === "done") toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => revealItemInDir(job.output!) } : undefined });
+    if (job.status === "done") toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });
     if (job.status === "done" || job.status === "cancelled") useEditor.setState({ exportJobId: null });
     if (job.status === "failed" && !exportOpen) toast({ kind: "error", text: `Export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
   }
@@ -274,7 +328,7 @@ function endExport(job: JobEvent) {
   }
   if (job.status !== "done" || !job.output) return;
   const path = job.output;
-  const name = path.split(/[\\/]/).pop() || path;
+  const name = started?.files ? started.name : path.split(/[\\/]/).pop() || path;
   const folder = path.replace(/[\\/][^\\/]*$/, "");
   const facts = started ?? { projectPath: null, w: 0, h: 0, fps: 0, durationUs: 0, startedAtMs: Date.now() };
   useEditor.setState({ lastExport: { ...facts, path, name, folder, finishedAtMs: Date.now(), bytes: null } });
@@ -307,10 +361,15 @@ function useBackendEvents() {
       }),
     );
     offs.push(listen<JobEvent>("job", (e) => onJob(e.payload)));
+    offs.push(listen<HeardWords>("speech-heard", (e) => onSpeechHeard(e.payload)));
     offs.push(listen<string>("agent-tool", (e) => agentUsed(e.payload)));
     offs.push(listen<ModelQuestion | null>("speech-model-question", (e) => useEditor.setState({ speechModelQuestion: e.payload })));
     offs.push(listen<ModelQuestion | null>("vision-model-question", (e) => useEditor.setState({ visionModelQuestion: e.payload })));
     offs.push(listen<ModelQuestion | null>("scene-model-question", (e) => useEditor.setState({ sceneModelQuestion: e.payload })));
+    offs.push(listen<ModelQuestion | null>("separation-model-question", (e) => useEditor.setState({ separationModelQuestion: e.payload })));
+    offs.push(listen<ModelQuestion | null>("enhance-model-question", (e) => useEditor.setState({ enhanceModelQuestion: e.payload })));
+    offs.push(listen<ModelQuestion | null>("object-model-question", (e) => useEditor.setState({ objectModelQuestion: e.payload })));
+    offs.push(listen<ModelQuestion | null>("voice-model-question", (e) => useEditor.setState({ voiceModelQuestion: e.payload })));
     // Whether Get set up still offers the face and person models.
     void loadVisionModels();
     const offStyle = listenStyle();
@@ -336,18 +395,13 @@ function useBackendEvents() {
     let several = false;
     // The run seen last, also one already open at boot; a snapshot can clear `aiRun` before this event.
     let lastRun: string | null = useEditor.getState().aiRun;
-    // The revision the run started from, unknown for a run already open at boot.
-    let runStart: number | null = null;
     const unwatch = useEditor.subscribe((s, prev) => {
       // A change to the timeline, choosing a clip on it or an AI run shows the timeline, so no edit happens unseen;
       // going home stops the media item, which would play on with no transport.
       if ((s.aiRun && !prev.aiRun) || s.snap?.revision !== prev.snap?.revision || (s.selection !== prev.selection && s.selection.length > 0) || (s.view === "home" && prev.view !== "home")) closeSource();
       if (s.aiRun) lastRun = s.aiRun;
-      if (s.aiRun && !prev.aiRun) {
-        runStart = prev.snap ? (s.snap?.revision ?? null) : null;
-        // A new run has nothing taken back yet, even if taking back an earlier one found no run.
-        runWasDiscarded();
-      }
+      // A new run has nothing taken back yet, even if taking back an earlier one found no run.
+      if (s.aiRun && !prev.aiRun) runWasDiscarded();
     });
     offs.push(
       listen<string | null>("run-changed", (e) => {
@@ -356,16 +410,15 @@ function useBackendEvents() {
         lastRun = e.payload;
         useEditor.setState({ aiRun: e.payload });
         // The run's last change arrived before this event, so Undo here removes the whole run; a run
-        // that changed nothing offers none, as it would undo the step before it.
-        const changed = !!snap && snap.revision !== runStart;
+        // that changed nothing, or whose changes were taken back, offers none, as it would undo the step before it.
+        const summary = takeRunSummary();
         // A plugin run from the Plugins tab says how it went itself; an agent's run of the same name does not.
         if (aiRun && !e.payload && !(aiRun.startsWith(PLUGIN_RUN) && usePlugins.getState().running)) {
           const discarded = runWasDiscarded();
           // A run the AI panel's agent made shows there, with what it changed and Undo; others get a toast.
-          // A run the user took back offers no Undo: it would take back the change before it.
-          if (!panelRunEnded(aiRun, snap && changed && !discarded ? snap : null)) {
+          if (!panelRunEnded(aiRun, summary)) {
             if (discarded) toast({ kind: "info", text: `Undid the AI edit: ${aiRun}` });
-            else toast({ kind: "success", text: `AI edit done: ${aiRun}`, action: snap && changed ? undoAction(snap) : undefined });
+            else toast({ kind: "success", text: `AI edit done: ${aiRun}`, action: snap && summary?.changed ? undoAction(snap) : undefined });
           }
         }
       }),
@@ -396,8 +449,13 @@ function useBackendEvents() {
     // Said once each, and kept until dismissed: a settings file Nuzky could not read and kept aside.
     const setAside = () => void api.settingsSetAside().then((said) => said.forEach((text) => useEditor.getState().toast({ kind: "warning", text })), () => {});
     offs.push(listen("settings-set-aside", setAside));
+    offs.push(
+      listen("sound-failed", () =>
+        useEditor.getState().toast({ kind: "error", text: "The sound output didn't open, so the preview plays without sound. Check the system's sound settings or restart the computer." }),
+      ),
+    );
     setAside();
-    offs.push(listen("close-while-installing", () => useEditor.getState().toast({ kind: "info", text: "Installing the update. Nuzky restarts in a moment." })));
+    offs.push(listen("close-while-installing", () => useEditor.getState().toast({ kind: "info", text: `Installing ${useUpdates.getState().back ? `Nuzky ${useUpdates.getState().back}` : "the update"}. Nuzky restarts in a moment.` })));
     offs.push(
       listen<string>("close-save-failed", (e) =>
         useEditor.getState().toast({ kind: "error", text: `Your last changes could not be saved: ${e.payload}. Free some disk space and close again, or close again to quit without them.` }),
@@ -418,6 +476,8 @@ function useBackendEvents() {
         if ((p.type === "enter" || p.type === "over") && hasMedia) useEditor.setState({ fileDrag: { x: p.position.x / dpr, y: p.position.y / dpr, kind: single, several } });
         if (p.type === "leave" || p.type === "drop") useEditor.setState({ fileDrag: null });
         if (p.type !== "drop" || useEditor.getState().snap?.recovery) return;
+        const template = p.paths.find((path) => path.toLowerCase().endsWith(`.${TEMPLATE_EXTENSION}`));
+        if (template) return void importTemplate(template);
         // On the home screen a dropped project opens, and dropped videos start a new project.
         if (useEditor.getState().view === "home") {
           const project = p.paths.find((path) => path.toLowerCase().endsWith(".nuzky"));
@@ -529,7 +589,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, account: useAccount, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, answerNextFolder, foldersAsked },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked },
   });
 
 async function startEditor() {
@@ -540,10 +600,12 @@ async function startEditor() {
   useEditor.getState().setSnap(boot.snapshot, true, true);
   useEditor.setState({ saveState: "saved" });
   startWhatsNew(boot.version);
-  startUpdates(boot.version, boot.updateChecks, boot.updateNote);
+  useSandbox.setState({ allowPrograms: boot.allowPrograms });
+  startUpdates(boot.version, boot.updateChecks, boot.updateWay, boot.updateNote);
   startTelemetry(boot.telemetry);
   void checkYtdlp();
-  void followDefaultModel();
+  void followModel();
+  void sayCardFailed();
   // A warning stays until dismissed, so the reason a different project opened is not missed.
   // Once per launch: StrictMode and Try again can start the editor more than once.
   if (boot.startupNotice && !startupNoticeShown) {
@@ -563,6 +625,16 @@ async function startEditor() {
       action: sends ? { label: "Report a bug…", run: reportBug } : { label: "Send crash report", run: () => void sendReport() },
     });
   }
+}
+
+/** Says once that a crash on the graphics card moved speech recognition to the processor, in this Nuzky, the CLI or an agent's server. */
+async function sayCardFailed() {
+  if (!(await api.speechCardNotice().catch(() => false))) return;
+  useEditor.getState().toast({
+    kind: "warning",
+    text: "Your graphics card closed Nuzky while it recognised speech, so the processor recognises it now, which takes longer. After you update the graphics driver, you can use the card again.",
+    action: { label: "Open Settings", run: () => openSettings("models", "speech") },
+  });
 }
 
 let startupNoticeShown = false;
@@ -663,7 +735,8 @@ export default function App() {
   // A column docked at either edge narrows the editor; sharing the inspector's column, the panel is the inspector's width.
   const side = dock.open && (dock.mode === "left" || dock.mode === "right");
   const column = side ? dock.width + MARGIN : 0;
-  const panes = paneLayout(usePanes(), win.w - column, win.h, dock.folded, side);
+  const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
+  const panes = paneLayout(usePanes(), win.w - column, win.h, dock.folded, side, tabs);
   useShortcuts();
   useBackendEvents();
   useUiContext();
@@ -698,7 +771,7 @@ export default function App() {
       <Toasts
         bottom={home || dock.folded ? 18 : panes.timeline + 18}
         left={home ? 268 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (dock.folded || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
-        width={home || dock.folded ? 336 : Math.min(336, panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24)}
+        room={home || dock.folded ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
       />
       <DisabledHint />
       <Tooltip />

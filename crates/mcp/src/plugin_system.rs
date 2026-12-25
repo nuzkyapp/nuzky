@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
@@ -60,6 +61,12 @@ pub(crate) fn allowed(id: &str, key: &str) -> bool {
     read_store().unwrap_or_default().get(id).is_some_and(|allowed| allowed == key)
 }
 
+/// Held from reading the store to writing it, so two changes at once both stay.
+fn changing_store() -> MutexGuard<'static, ()> {
+    static CHANGING: Mutex<()> = Mutex::new(());
+    CHANGING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Records that the user allowed plugin `id` as it is now, which `key` must still name.
 pub fn allow(id: &str, key: &str) -> Result<()> {
     let plugin =
@@ -68,12 +75,14 @@ pub fn allow(id: &str, key: &str) -> Result<()> {
         plugin.access_key.as_deref() == Some(key),
         "PLUGIN_CHANGED: The plugin changed since you looked at it. Check it again, then allow it."
     );
+    let _changing = changing_store();
     let mut allowed = read_store()?;
     allowed.insert(id.to_owned(), key.to_owned());
     write_store(&allowed)
 }
 
 pub fn forget(id: &str) -> Result<()> {
+    let _changing = changing_store();
     let mut allowed = read_store()?;
     if allowed.remove(id).is_some() {
         write_store(&allowed)?;
@@ -352,8 +361,8 @@ fn exec<'js>(
     let get = |key: &str| {
         options.as_ref().and_then(|o| o.get::<_, JsValue>(key).ok()).filter(|v| !v.is_undefined() && !v.is_null())
     };
-    let mut command = Command::new(program);
-    command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut command = nuzky_agent::user_command(program);
+    command.args(&args);
     if let Some(cwd) = get("cwd").and_then(|v| v.as_string().cloned()) {
         command.current_dir(cwd.to_string()?);
     }
@@ -364,6 +373,8 @@ fn exec<'js>(
             command.env(name, value);
         }
     }
+    let mut command = nuzky_agent::on_host(command);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     let input = match get("input") {
@@ -372,7 +383,17 @@ fn exec<'js>(
     };
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => return fail(ctx, "nuzky.exec", format!("{program}: {error}")),
+        Err(error) => {
+            let hint = match nuzky_agent::sandbox().filter(|sandbox| !sandbox.reaches_host) {
+                Some(sandbox) => format!(
+                    ". Flatpak keeps Nuzky from programs on the computer; to let it, run `{}` in a terminal and \
+                     reopen Nuzky",
+                    sandbox.allow_command()
+                ),
+                None => String::new(),
+            };
+            return fail(ctx, "nuzky.exec", format!("{program}: {error}{hint}"));
+        }
     };
     let mut stdin = child.stdin.take();
     // Written beside the reading, so a program that answers before it has read everything never waits on us.

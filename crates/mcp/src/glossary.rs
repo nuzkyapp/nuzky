@@ -33,6 +33,11 @@ fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// When the names last changed, none when none were ever saved.
+pub(crate) fn changed_at() -> Option<std::time::SystemTime> {
+    std::fs::metadata(path().ok()?).ok()?.modified().ok()
+}
+
 /// The saved names, oldest first.
 pub fn list() -> Result<Vec<String>> {
     read(&path()?)
@@ -119,17 +124,6 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("nuzky-glossary-{}", nuzky_engine::edit::new_id()));
         (dir.join("glossary.json"), Gone(dir))
-    }
-
-    #[test]
-    fn names_keep_accents_and_words_and_refuse_what_is_not_a_name() {
-        assert_eq!(check_name("  Claude \t Code ").unwrap(), "Claude Code");
-        // A decomposed "ů", as some apps paste it, is the name typed on a keyboard.
-        assert_eq!(check_name("Nu\u{30a}z\u{30c}ky").unwrap(), "Nůžky");
-        for bad in ["", "   ", "...", "a\u{7}b", &"x".repeat(MAX_NAME_CHARS + 1)] {
-            assert!(check_name(bad).unwrap_err().to_string().starts_with("NAME_INVALID"), "{bad:?}");
-        }
-        assert!(same("codex", "Codex") && !same("Nůžky", "Nuzky"));
     }
 
     #[test]

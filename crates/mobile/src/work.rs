@@ -1,64 +1,49 @@
-//! Projects on the phone and the slow work on them: the list, new projects, models, export, captions, thumbnails.
+//! Projects on the phone and the slow work on them: the list, new projects, export, pictures.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use anyhow::{Context, Result, bail, ensure};
-use nuzky_analysis::{CaptionGrouping, VAD_MODEL, align_model, models_dir};
-use nuzky_engine::edit::{CaptionPreset, EditCmd, caption_preset, new_id};
+use anyhow::{Context, Result, bail};
+use nuzky_analysis::models_dir;
+use nuzky_core::export::Export;
+use nuzky_core::library::{Library, Shell, UNTITLED, key, poster_time};
+use nuzky_core::storage;
+use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{
-    ExportOptions, Quality, VideoEncoderFailed, export as render_export, export_size, hardware_bits_per_pixel,
-    hardware_hevc, hardware_hevc_failed,
+    AudioFormat, ExportOptions, VideoCodec, export_fps, export_size, hardware_bits_per_pixel, sound_format, span,
 };
-use nuzky_engine::model::{Asset, Project, ThumbnailFormat};
-use nuzky_engine::recap::{Recap, RecapOptions};
+use nuzky_engine::model::{Asset, ClipContent, Project, ThumbnailFormat};
 use nuzky_engine::render::{Pending, Renderer, Wait};
-use nuzky_engine::thumbnail::{self, ImageKind};
-use nuzky_mcp::model_download::{self, Integrity, huggingface};
-use nuzky_mcp::{sample, transcript};
+use nuzky_mcp::phone::in_hardware;
 use nuzky_session::host::Host;
+use nuzky_session::jobs::wait_turn;
 use nuzky_session::store;
 use nuzky_session::transcripts::TranscriptStore;
+use nuzky_vision::frame::{Frame, exposure, sharpness};
 use serde_json::{Value, json};
 
+use crate::home::shown;
 use crate::jobs::{self, Report};
-use crate::vision;
+use crate::trash;
 
 /// A renderer for pictures the editor shows. A clip whose person is not found yet shows as recorded, as in the
 /// preview.
 pub fn renderer(cache: &Path) -> Result<Renderer> {
     let mut renderer = Renderer::new()?;
+    nuzky_core::diagnostics::set_graphics(renderer.adapter_name());
     renderer.use_mattes(cache.to_path_buf(), Pending::Original);
     Ok(renderer)
 }
 
-/// The language whose word timing model the phone offers; recognition itself detects the language.
-const TIMING_LANGUAGE: &str = "cs";
-const SAMPLE: &[u8] = include_bytes!("../../../assets/sample/spotlight-effect.mp4");
-const SAMPLE_FILE: &str = "The spotlight effect.mp4";
-
 /// Points a project at Nuzky's folder where iOS keeps it now. iOS moves an app's folder when the app is updated or
 /// installed again, so the media Nuzky keeps there, which projects name by full path, would look deleted.
 pub fn relocate(project: &Path) -> Result<()> {
-    let data = store::data_dir();
-    let here = format!("{}/", data.display());
-    let marker = format!(
-        "/{}/{}/",
-        data.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        data.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-    );
     let Ok(loaded) = store::load(project) else { return Ok(()) };
-    let Some(before) = loaded.assets.iter().find_map(|asset| {
-        let at = asset.path.find(&marker)?;
-        let prefix = &asset.path[..at + marker.len()];
-        (prefix != here && !Path::new(&asset.path).exists()).then(|| prefix.to_owned())
-    }) else {
-        return Ok(());
-    };
+    let Some((before, here)) = store::moved_media(&loaded) else { return Ok(()) };
     log::info!("moving {} from {before} to {here}", project.display());
     let _lock = nuzky_session::lock_project(project, true)?;
-    // The kept versions stay as they are: each is stored under the hash of its text, so a changed one would be dropped.
+    // The kept versions stay as they are, each stored under the hash of its text; restoring one moves its media.
     for file in [project.to_path_buf(), store::sidecar(project, ".checkpoint.json")] {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         let modified = std::fs::metadata(&file)?.modified()?;
@@ -70,72 +55,105 @@ pub fn relocate(project: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every project, newest first, with its shape and a picture of its first frame once one is made.
-pub fn projects(cache: &Path) -> Result<Value> {
-    let posters = cache.join("posters");
-    let mut missing = Vec::new();
-    let list: Vec<Value> = store::list()
-        .into_iter()
-        .filter_map(|summary| {
-            if let Err(error) = relocate(Path::new(&summary.path)) {
-                log::warn!("moving {}: {error:#}", summary.path);
-            }
-            let project = store::load(Path::new(&summary.path)).ok()?;
-            let poster = posters.join(format!("{}-{}.png", poster_key(&summary.path), summary.modified_ms));
-            if !poster.exists() && project.duration_us() > 0 {
-                missing.push((project.clone(), poster.clone()));
-            }
-            let mut value = serde_json::to_value(&summary).ok()?;
-            value["width"] = json!(project.canvas.width);
-            value["height"] = json!(project.canvas.height);
-            value["poster"] = if poster.exists() { json!(poster) } else { Value::Null };
-            value["missing"] = json!(project.assets.iter().any(|asset| !Path::new(&asset.path).exists()));
-            Some(value)
-        })
-        .collect();
-    if !missing.is_empty() {
-        let cache = cache.to_path_buf();
-        jobs::spawn("posters", move |cancel, _| {
-            std::fs::create_dir_all(missing[0].1.parent().context("poster folder")?)?;
-            let mut renderer = renderer(&cache)?;
-            for (project, path) in missing {
-                jobs::check(cancel)?;
-                let (w, h) = fit(&project, 480);
-                let rgba = renderer.render(&project, 0, w, h, Wait::Exact, false)?;
-                write_png(&path, w, h, &rgba)?;
-            }
-            Ok(Value::Null)
-        })?;
+/// The library of the phone, whose posters are kept in `cache`.
+pub fn library(cache: PathBuf) -> Library {
+    Library::new(Shell {
+        cache,
+        chats_dir: Some(nuzky_core::agent_panel::chats_dir),
+        to_trash: trash::take,
+        remove_empty: true,
+        forget_names: nuzky_core::telemetry::forget_names,
+    })
+}
+
+/// Every project, newest first, and the collections, as the computer's home screen lists them, each project with its
+/// picture once one is made: its cover, or a frame just after the start. `missing` says whether any of its media files
+/// are gone.
+pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
+    let dir = store::projects_dir();
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|x| x == store::EXTENSION)
+            && let Err(error) = relocate(&path)
+        {
+            log::warn!("moving {}: {error:#}", path.display());
+        }
     }
-    Ok(json!(list))
+    let mut undrawn = Vec::new();
+    let mut list = Vec::new();
+    let listing = library.list(&open.map(key).unwrap_or_default());
+    for mut entry in listing.projects {
+        let unreadable = matches!(entry.state, Some("broken" | "newer"));
+        if unreadable && let Ok(project) = store::load(Path::new(&entry.path)) {
+            entry.name = project.name;
+        }
+        let file = library.poster_file(&entry);
+        let draft = file.with_extension("draft.png");
+        let drawable = !unreadable && !file.exists() && entry.duration_us > 0 && !library.poster_failed(&entry);
+        if drawable && (entry.missing == 0 || starts_here(Path::new(&entry.path))) {
+            undrawn.push((PathBuf::from(&entry.path), draft.clone()));
+        }
+        let poster = [file, draft].into_iter().find(|f| !unreadable && f.exists());
+        let mut value = serde_json::to_value(&entry)?;
+        value["path"] = json!(shown(&entry.path));
+        value["poster"] = json!(poster);
+        value["missing"] = json!(entry.missing > 0);
+        list.push(value);
+    }
+    if !undrawn.is_empty() {
+        let library = library.clone();
+        let drawing = jobs::spawn("posters", move |cancel, _| {
+            let mut drawn = 0;
+            for (path, draft) in undrawn {
+                jobs::check(cancel)?;
+                match library.poster_picture(&path) {
+                    Ok(Some(picture)) if !picture.provisional => drawn += 1,
+                    Ok(Some(picture)) if std::fs::read(&draft).ok().as_ref() != Some(&picture.png) => {
+                        match write_draft(&draft, &picture.png) {
+                            Ok(()) => drawn += 1,
+                            Err(error) => log::warn!("no draft poster for {}: {error:#}", path.display()),
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::warn!("no poster for {}: {error:#}", path.display()),
+                }
+            }
+            Ok(json!({ "drawn": drawn }))
+        });
+        if let Err(error) = drawing {
+            log::info!("posters: {error:#}");
+        }
+    }
+    Ok(json!({ "projects": list, "collections": listing.collections, "notice": listing.notice }))
 }
 
-fn poster_key(path: &str) -> String {
-    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+/// Whether the clip a project's picture is of still has its file, in a project that lost others.
+fn starts_here(path: &Path) -> bool {
+    let Ok(project) = store::load(path) else { return false };
+    let at = poster_time(&project);
+    let main = project.tracks.iter().filter(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+    let clip = main.flat_map(|track| &track.clips).find(|clip| (clip.start_us..clip.end_us()).contains(&at));
+    clip.is_some_and(|clip| match &clip.content {
+        ClipContent::Media { asset_id, .. } => project.asset(asset_id).is_some_and(|a| Path::new(&a.path).exists()),
+        _ => true,
+    })
 }
 
-/// The size of a picture of `project` whose longer side is `side`, both even.
-fn fit(project: &Project, side: u32) -> (u32, u32) {
-    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
-    let k = side as f32 / w.max(h);
-    (((w * k) as u32).max(2) & !1, ((h * k) as u32).max(2) & !1)
+fn write_draft(file: &Path, png: &[u8]) -> Result<()> {
+    std::fs::create_dir_all(file.parent().context("poster folder")?)?;
+    Ok(nuzky_engine::replace::write_whole(file, png)?)
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.write_header()?.write_image_data(rgba)?;
+    std::fs::write(path, nuzky_engine::enhance::png(rgba, width, height)?)?;
     Ok(())
 }
 
-/// Makes a project of `media` in Nuzky's projects folder, in `format` (`9:16`, `16:9`, `1:1` or `original`).
+/// Makes a project of `media` in Nuzky's projects folder, in `format` (`9:16`, `16:9`, `1:1` or `original`). It starts
+/// untitled as on the desktop, so the AI may name it after what is said in it.
 pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
     let assets = media.iter().map(|path| nuzky_engine::media::probe(path, new_id())).collect::<Result<Vec<Asset>>>()?;
-    let name = media
-        .first()
-        .and_then(|m| m.file_stem())
-        .map_or_else(|| "Untitled".into(), |s| s.to_string_lossy().into_owned());
-    let mut project = store::project_from_media(&name, assets)?;
+    let mut project = store::project_from_media(UNTITLED, assets)?;
     let canvas = match format {
         "9:16" | "original" if media.is_empty() => Some((1080, 1920)),
         "9:16" => Some((1080, 1920)),
@@ -151,402 +169,116 @@ pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// A new project of the sample video, whose words are known, so captions work before any model is on the phone.
+/// A new project of the sample video, whose words are known, so captions work before any model is on the phone. As on
+/// the desktop it lies outside the projects folder, never shows among the projects, and the earlier ones go.
 pub fn sample_project() -> Result<PathBuf> {
+    log::info!(target: "action", "open the sample video");
     let data = store::data_dir();
-    let video = data.join("samples").join(SAMPLE_FILE);
-    if std::fs::read(&video).map_or(true, |bytes| bytes != SAMPLE) {
-        std::fs::create_dir_all(video.parent().context("sample folder")?)?;
-        nuzky_mcp::sounds::publish(&video, |file| Ok(std::io::Write::write_all(file, SAMPLE)?))?;
-    }
-    let mut asset = nuzky_engine::media::probe(&video, new_id())?;
-    asset.credit = Some(sample::manifest().credit.clone());
-    let transcripts = TranscriptStore::open()?;
-    if transcripts.get(&asset)?.is_none() {
-        transcripts.put(&asset, &sample::transcript())?;
-    }
-    let project = store::project_from_media("Sample video", vec![asset])?;
-    let path = store::new_project_path();
+    let asset = nuzky_core::sample::install(&data, &TranscriptStore::open()?)?;
+    let project = store::project_from_media(nuzky_core::sample::PROJECT, vec![asset])?;
+    let path = nuzky_core::sample::tour_project(&data.join("tour"));
     store::create(&path, &project)?;
     Ok(path)
 }
 
-fn installed(path: &Path, size: u64) -> bool {
-    std::fs::metadata(path).is_ok_and(|file| file.len() == size)
-}
-
-pub fn speech_models() -> Value {
-    let aligner = align_model(TIMING_LANGUAGE).expect("Czech has a word timing model");
-    let dir = models_dir();
-    json!({
-        "models": transcript::MODELS.iter().map(|(id, label, integrity)| json!({
-            "id": id, "label": label, "bytes": integrity.size,
-            "installed": installed(&transcript::model_path(id), integrity.size),
-        })).collect::<Vec<_>>(),
-        "voiceDetector": {
-            "bytes": transcript::VAD_INTEGRITY.size,
-            "installed": installed(&dir.join(VAD_MODEL), transcript::VAD_INTEGRITY.size),
-        },
-        "wordTiming": { "bytes": aligner.size, "installed": installed(&dir.join(aligner.file), aligner.size) },
-    })
-}
-
-/// Downloads the speech models `ids`, the voice detector and, with `word_timing`, the word timing model, each checked
-/// against its pinned SHA-256 and continuing a download that stopped.
-pub fn download_models(ids: Vec<String>, word_timing: bool) -> Result<Value> {
-    let dir = models_dir();
-    let mut files = vec![(
-        huggingface(&format!("https://huggingface.co/ggml-org/whisper-vad/resolve/main/{VAD_MODEL}")),
-        dir.join(VAD_MODEL),
-        transcript::VAD_INTEGRITY,
-    )];
-    if word_timing {
-        let aligner = align_model(TIMING_LANGUAGE).expect("Czech has a word timing model");
-        files.push((
-            huggingface(aligner.url),
-            dir.join(aligner.file),
-            Integrity { size: aligner.size, sha256: aligner.sha256 },
-        ));
-    }
-    for id in &ids {
-        let (_, _, integrity) =
-            transcript::MODELS.iter().find(|(model, ..)| model == id).context("Unknown speech model")?;
-        let url = huggingface(&format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{id}.bin"));
-        files.push((url, transcript::model_path(id), *integrity));
-    }
-    files.retain(|(_, path, integrity)| !installed(path, integrity.size));
-    jobs::spawn("models", move |cancel, report| {
-        let total: u64 = files.iter().map(|(_, _, integrity)| integrity.size).sum::<u64>().max(1);
-        let mut done = 0;
-        for (url, path, integrity) in &files {
-            let share = integrity.size as f32 / total as f32;
-            let before = done as f32 / total as f32;
-            model_download::download(url, path, *integrity, cancel, |part| {
-                report(before + part * share, "Downloading")
-            })
-            .map_err(|error| transcript::download_failed(error, "captions model"))?;
-            done += integrity.size;
-        }
-        Ok(speech_models())
-    })
-}
-
-pub fn folder_size(dir: &Path) -> u64 {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(kind) if kind.is_dir() => folder_size(&entry.path()),
-            _ => entry.metadata().map_or(0, |m| m.len()),
-        })
-        .sum()
-}
-
-/// Removes what Nuzky can make again from the videos; the log it is writing stays.
-pub fn clear_cache(cache: &Path) -> Result<()> {
-    for entry in std::fs::read_dir(cache)?.flatten() {
-        let path = entry.path();
-        if path.file_name().is_some_and(|name| name == "nuzky.log") {
-            continue;
-        }
-        if path.is_dir() { std::fs::remove_dir_all(&path)? } else { std::fs::remove_file(&path)? }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn free_bytes(dir: &Path) -> Option<u64> {
-    let path = std::ffi::CString::new(dir.as_os_str().to_string_lossy().as_bytes()).ok()?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `path` is NUL-terminated and `stats` points to writable storage of the required size.
-    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: statvfs initialized `stats` on success.
-    let stats = unsafe { stats.assume_init() };
-    #[allow(clippy::unnecessary_cast, reason = "statvfs field widths differ between Unix targets")]
-    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
-}
-
-/// The phone engine runs only on phones; elsewhere it is only compiled with the workspace.
-#[cfg(not(unix))]
-fn free_bytes(_: &Path) -> Option<u64> {
-    None
-}
-
-fn export_options(
-    project: &Project,
-    resolution: Option<u32>,
-    fps: Option<u32>,
-    quality: Quality,
-) -> Result<ExportOptions> {
-    let mut options = ExportOptions { resolution, fps, crf: quality.crf(), ..ExportOptions::default() };
-    let (w, h) = export_size(project, &options)?;
-    options.hevc = hardware_hevc((w, h, fps.unwrap_or(project.canvas.fps)));
-    Ok(options)
-}
-
-/// About how big an export gets: the video at the encoder's bit rate and the sound at 192 kb/s.
-fn export_bytes(project: &Project, options: &ExportOptions) -> Result<u64> {
-    let (w, h) = export_size(project, options)?;
-    let fps = options.fps.unwrap_or(project.canvas.fps);
-    let video = f64::from(w) * f64::from(h) * f64::from(fps) * hardware_bits_per_pixel(options.crf, options.hevc) / 8.0;
-    Ok(((video + 24_000.0) * project.duration_us() as f64 / 1e6) as u64)
-}
-
-fn codec(options: &ExportOptions) -> &'static str {
-    if options.hevc { "HEVC" } else { "H.264" }
-}
-
-/// The codec an export of the open project at `resolution` and `fps` writes, and about how big it gets at each quality.
-pub fn export_estimate(host: &Host, resolution: Option<u32>, fps: Option<u32>) -> Result<Value> {
-    let project = host.session.state()?.project;
-    let options = export_options(&project, resolution, fps, Quality::Recommended)?;
-    let bytes = |quality: Quality| export_bytes(&project, &ExportOptions { crf: quality.crf(), ..options.clone() });
-    Ok(json!({
-        "codec": codec(&options),
-        "bytes": {
-            "small": bytes(Quality::Small)?,
-            "recommended": bytes(Quality::Recommended)?,
-            "high": bytes(Quality::High)?,
-        },
-    }))
-}
-
-/// Exports the open project; once it is out, the style learns from it as the desktop's export teaches it.
-pub fn export(
-    host: &Host,
-    cache: PathBuf,
-    out: PathBuf,
-    resolution: Option<u32>,
-    fps: Option<u32>,
-    quality: Quality,
-) -> Result<Value> {
-    let state = host.session.state()?;
-    let project = state.project;
-    let options = export_options(&project, resolution, fps, quality)?;
-    let bytes = export_bytes(&project, &options)?;
-    let need = bytes + bytes / 5;
-    if let Some(free) = out.parent().and_then(free_bytes)
+/// Fails with `NO_SPACE: <needed> <free>` when what is left to download of `files`, each named with its size, does not
+/// fit on the phone.
+pub fn check_room(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Result<()> {
+    let need: u64 = files.into_iter().map(|(path, size)| nuzky_mcp::transcript::missing_model_bytes(&path, size)).sum();
+    if let Some(free) = nuzky_core::speech::free_bytes(&models_dir())
         && free < need
     {
         bail!("NO_SPACE: {need} {free}");
     }
-    let moment = nuzky_mcp::style::moment(&host.session, project.clone(), state.open_run.is_some(), false);
-    let transcripts = host.transcripts.clone();
-    let size = export_size(&project, &options)?;
-    let size = (size.0, size.1, fps.unwrap_or(project.canvas.fps));
-    jobs::spawn("export", move |cancel, report| {
-        vision::mattes(&project, &cache, cancel, report)?;
-        let mut options = options;
-        let rendered = render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()));
-        if let Err(error) = &rendered
-            && options.hevc
-            && error.downcast_ref::<VideoEncoderFailed>().is_some()
-        {
-            log::warn!("HEVC export failed partway, writing H.264 instead: {error:#}");
-            hardware_hevc_failed(size);
-            options.hevc = false;
-            render_export(&project, &cache, &out, &options, cancel, |p| report(p.fraction, p.phase.label()))?;
-        } else {
-            rendered?;
-        }
-        learn(moment, transcripts);
-        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "codec": codec(&options) }))
-    })
-}
-
-/// Keeps what an exported cut teaches on its own thread, so the export ends at once; a failure only loses a lesson.
-fn learn(moment: Result<Option<nuzky_mcp::style::Moment>>, transcripts: TranscriptStore) {
-    let learned = move || -> Result<()> {
-        let Some(moment) = moment? else { return Ok(()) };
-        if let Some(evidence) = moment.lesson(&transcripts)? {
-            nuzky_mcp::style::Store::default().keep_evidence(evidence)?;
-        }
-        Ok(())
-    };
-    let spawned = std::thread::Builder::new().name("style-learn".into()).spawn(move || {
-        if let Err(error) = learned() {
-            log::warn!("learning the style: {error:#}");
-        }
-    });
-    if let Err(error) = spawned {
-        log::warn!("learning the style: {error}");
-    }
-}
-
-/// Fails at once when a clip with sound has no words yet and `model` is not on the phone.
-fn check_speech_models(host: &Host, model: &str) -> Result<()> {
-    let view = host.session.state()?;
-    let heard = transcript::heard_assets(&view.project);
-    let unheard = view
-        .project
-        .assets
-        .iter()
-        .filter(|a| heard.contains(&a.id))
-        .any(|a| host.transcripts.get(a).ok().flatten().is_none());
-    if unheard && (!transcript::model_path(model).is_file() || !models_dir().join(VAD_MODEL).is_file()) {
-        bail!("MODEL_MISSING: Download the captions model first.");
-    }
     Ok(())
 }
 
-/// Recognises the speech of every clip with sound that has no words yet; answers the language heard first.
-fn hear(
-    host: &Host,
-    model: &str,
-    language: &str,
-    measure_words: bool,
-    cancel: &AtomicBool,
-    report: Report,
-) -> Result<Option<String>> {
-    let models = (transcript::model_path(model), models_dir().join(VAD_MODEL));
-    let view = host.session.state()?;
-    let heard = transcript::heard_assets(&view.project);
-    let assets: Vec<&Asset> = view.project.assets.iter().filter(|a| heard.contains(&a.id)).collect();
-    ensure!(!assets.is_empty(), "No clip has sound.");
-    let mut detected = None;
-    for (index, asset) in assets.iter().enumerate() {
-        let share = 1.0 / assets.len() as f32;
-        let at = index as f32 * share;
-        if let Some(record) = host.transcripts.get(asset)? {
-            detected.get_or_insert(record.language);
-            continue;
-        }
-        let record = recognise(host, asset, model, &models, language, measure_words, cancel, &mut |part, phase| {
-            report(at + part * share, phase)
-        })?;
-        detected.get_or_insert(record.language);
+/// Removes what Nuzky can make again from the videos, by the computer's rules: what the `open` project uses, files
+/// still being written, those whose lock another job holds, the log and the AI's exports stay, and nothing is removed while the AI edits
+/// or a job uses the cache.
+pub fn clear_cache(cache: PathBuf, open: Option<Arc<Host>>) -> Result<Value> {
+    let state = open.as_ref().map(|host| host.session.state()).transpose()?;
+    let editing = crate::ai::PANEL.working() || state.as_ref().is_some_and(|state| state.open_run.is_some());
+    let mut kinds = jobs::JOBS.kinds();
+    kinds.extend(open.iter().flat_map(|host| host.jobs.running()).map(str::to_owned));
+    let downloading_sound = kinds.iter().any(|kind| kind == "soundPreview");
+    kinds.retain(|kind| kind != "soundPreview");
+    let blocked = storage::blocked(&storage::Busy { editing, jobs: &kinds, downloading_sound, youtube_open: false });
+    let keep = state.map(|state| storage::kept(&cache, &state.project.assets)).unwrap_or_default();
+    jobs::spawn("library", move |_, _| {
+        storage::clear_whole(&cache, &blocked, &keep, &[crate::assistant::EXPORTS]).map_err(anyhow::Error::msg)?;
+        Ok(json!(storage::size(&cache)))
+    })
+}
+
+/// About how many bytes a second of an export takes: the video at the encoder's bit rate and the sound at 192 kb/s, or
+/// the sound alone, `sound`, in its format.
+pub fn bytes_per_second(project: &Project, options: &ExportOptions, sound: Option<AudioFormat>) -> Result<f64> {
+    let lossy = 24_000.0;
+    match sound {
+        Some(AudioFormat::Wav | AudioFormat::Flac) => return Ok(288_000.0),
+        Some(AudioFormat::M4a | AudioFormat::Mp3) => return Ok(lossy),
+        None => {}
     }
-    Ok(detected)
+    let (w, h) = export_size(project, options)?;
+    let bits = hardware_bits_per_pixel(options.crf, options.video_codec() == VideoCodec::Hevc);
+    Ok(f64::from(w) * f64::from(h) * f64::from(export_fps(project, options)) * bits / 8.0 + lossy)
 }
 
-/// Recognises the speech of every clip with sound that has no words yet, without changing the project.
-pub fn transcribe(host: Arc<Host>, model: String, language: String, measure_words: bool) -> Result<Value> {
-    check_speech_models(&host, &model)?;
-    jobs::spawn("transcribe", move |cancel, report| {
-        let language = hear(&host, &model, &language, measure_words, cancel, report)?;
-        Ok(json!({ "language": language }))
-    })
+/// `prepare` for a video with nothing beside it, `resolution` its short side; none is the project's own.
+pub fn prepare_export(host: &Host, out: PathBuf, resolution: Option<u32>) -> Result<(Export, u64)> {
+    prepare(host, out, ExportOptions { resolution, ..ExportOptions::default() }, false, false)
 }
 
-/// The project's cover in `format` as a JPEG at its full size, drawn as the desktop exports it.
-pub fn export_cover(project: Project, format: ThumbnailFormat, out: PathBuf, cache: PathBuf) -> Result<Value> {
-    let thumbnail = project.thumbnail(format).cloned().context("Make the cover first.")?;
-    jobs::spawn("cover-export", move |cancel, report| {
-        if thumbnail.image.is_none() {
-            vision::mattes(&project, &cache, cancel, report)?;
+/// An export of the project of `host` to `out`, checked as the desktop checks it, in HEVC where the phone's encoder has
+/// it, and the space it needs with a margin. `srt` and `chapters` go beside the video.
+pub fn prepare(host: &Host, out: PathBuf, options: ExportOptions, srt: bool, chapters: bool) -> Result<(Export, u64)> {
+    nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
+    let options = in_hardware(&host.session.state()?.project, options)?;
+    let export = nuzky_core::export::prepare(host, None, out, options, srt, chapters).map_err(anyhow::Error::msg)?;
+    let sound = sound_format(&export.out, &export.options)?;
+    let span = span(&export.project, &export.options)?;
+    let bytes = bytes_per_second(&export.project, &export.options, sound)? * (span.end - span.start) as f64 / 1e6;
+    Ok((export, (bytes * 1.2) as u64))
+}
+
+/// `NO_SPACE:` with what is needed and what is free, when `need` bytes do not fit beside `out`.
+pub fn check_space(out: &Path, need: u64) -> Result<()> {
+    match out.parent().and_then(nuzky_core::speech::free_bytes) {
+        Some(free) if free < need => bail!("NO_SPACE: {need} {free}"),
+        _ => Ok(()),
+    }
+}
+
+/// Phones have one hardware encoder, which the user's exports and the AI's take in turns.
+pub static ENCODER: LazyLock<Arc<Mutex<()>>> = LazyLock::new(Arc::default);
+
+/// The encoder for one export, once nothing else encodes.
+pub fn encoder(cancel: &AtomicBool, report: Report) -> Result<MutexGuard<'static, ()>> {
+    match ENCODER.try_lock() {
+        Ok(free) => Ok(free),
+        Err(_) => {
+            report(0.0, "Waiting for the other export");
+            wait_turn(&ENCODER, cancel)
         }
-        report(0.0, "Rendering");
-        let mut renderer = Renderer::new()?;
-        renderer.use_mattes(cache.clone(), Pending::Fail);
-        let frame = renderer.thumbnail_frame_until(&project, &thumbnail, cancel)?;
-        let mask = if thumbnail.needs_mask() { Some(vision::mask(&frame, &cache, cancel, report)?) } else { None };
-        jobs::check(cancel)?;
-        let rendered = renderer.render_thumbnail(&project, &thumbnail, &frame, mask.as_deref(), format.size().0)?;
-        let bytes = thumbnail::encode(&rendered, ImageKind::Jpeg)?;
-        thumbnail::save(&out, &bytes, false, cancel)?;
-        Ok(json!({ "path": out, "bytes": bytes.len(), "width": rendered.width, "height": rendered.height }))
-    })
+    }
 }
 
-fn recap(host: &Host) -> Result<Recap> {
-    let project = host.session.state()?.project;
-    let before = nuzky_mcp::recap::raw_import(&project, &host.session.kept_main_assets()?)?;
-    Ok(nuzky_mcp::recap::recap(before, project, &host.transcripts)?.0)
-}
-
-/// What the export's done screen offers besides the video: the project's cover, the one in the project's
-/// shape first, and whether a recap of the cut can be made, which needs a cut and no person outlines.
+/// What the export's done screen offers besides the video: the project's cover, the one in the project's shape first.
 pub fn export_extras(host: &Host) -> Result<Value> {
     let project = host.session.state()?.project;
     let tall = project.canvas.height >= project.canvas.width;
     let mut covers: Vec<_> = project.thumbnails.iter().map(|t| t.format).collect();
     covers.sort_by_key(|f| (*f == ThumbnailFormat::Cover9x16) != tall);
-    let recap =
-        recap(host).ok().filter(|r| !r.cuts.is_empty() && nuzky_engine::matte::prepared(&host.cache_dir, &r.after));
-    Ok(json!({ "cover": covers.first(), "recap": recap.is_some() }))
+    Ok(json!({ "cover": covers.first() }))
 }
 
-/// The recap of the cut with its end card, as the desktop's Recap export makes it.
-pub fn export_recap(host: Arc<Host>, cache: PathBuf, out: PathBuf) -> Result<Value> {
-    let mut recap = recap(&host)?;
-    ensure!(!recap.cuts.is_empty(), "Cut something first: a recap shows what the edit removed.");
-    jobs::spawn("recap", move |cancel, report| {
-        let sound = |id: &str| nuzky_mcp::sounds::asset(id, &cache, || cancel.load(Ordering::Relaxed), |_| {});
-        recap.swish = Some(sound("nuzky:swish-tiny")?);
-        recap.whoosh = Some(sound("nuzky:swish-short")?);
-        recap.land = Some(sound("nuzky:soft-hit")?);
-        let options = RecapOptions { end_card: true, replace_existing: false };
-        nuzky_engine::recap::render(&recap, &cache, &out, &options, cancel, |p| report(p, "Rendering recap"))?;
-        let duration_us = nuzky_engine::recap::duration_us(&recap, true);
-        Ok(json!({ "path": out, "bytes": std::fs::metadata(&out)?.len(), "durationUs": duration_us }))
-    })
-}
+static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
 
-/// Recognises the speech of every clip with sound that has no words yet, then makes captions over them in `look`, or
-/// else in `preset`, as one undo step: up to `max_words` words and 15 characters each like the computer's Generate,
-/// whole phrases with 0.
-pub fn captions(
-    host: Arc<Host>,
-    model: String,
-    language: String,
-    measure_words: bool,
-    preset: String,
-    look: Option<CaptionPreset>,
-    max_words: usize,
-) -> Result<Value> {
-    check_speech_models(&host, &model)?;
-    let look = match look {
-        Some(look) => look,
-        None => caption_preset(&preset).context("Unknown caption style")?.clone(),
-    };
-    jobs::spawn("captions", move |cancel, report| {
-        let detected =
-            hear(&host, &model, &language, measure_words, cancel, &mut |part, phase| report(part * 0.95, phase))?;
-        let view = host.session.state()?;
-        let derived = transcript::derive(&view.project, &host.transcripts)?;
-        ensure!(!derived.words.is_empty(), "No speech was recognised.");
-        report(0.97, "Grouping captions");
-        let (cmd, count) =
-            transcript::prepare_captions(&view, &derived, look, caption_grouping(max_words), None, &host.cache_dir)?;
-        transcript::apply_captions(&host.session, cmd, view.speech_layout_key)?;
-        Ok(json!({ "captions": count, "words": derived.words.len(), "language": detected }))
-    })
-}
-
-fn caption_grouping(max_words: usize) -> CaptionGrouping {
-    match max_words {
-        0 => CaptionGrouping { max_words: 12, max_chars: 42, ..CaptionGrouping::default() },
-        max_words => CaptionGrouping { max_words, max_chars: 15, ..CaptionGrouping::default() },
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn recognise(
-    host: &Host,
-    asset: &Asset,
-    model: &str,
-    models: &(PathBuf, PathBuf),
-    language: &str,
-    measure_words: bool,
-    cancel: &AtomicBool,
-    report: Report,
-) -> Result<nuzky_session::transcripts::Record> {
-    let mut stage = |stage| match stage {
-        transcript::Stage::Recognising(part) => {
-            report(if measure_words { part * 0.6 } else { part }, "Recognising speech")
-        }
-        transcript::Stage::Aligning(part) => report(0.6 + part * 0.4, "Measuring word times"),
-        transcript::Stage::DownloadingAligner(part) => report(0.6 + part * 0.1, "Getting the word timing model"),
-        transcript::Stage::Waiting => report(0.0, "Waiting for the other recognition"),
-    };
-    let store = &host.transcripts;
-    if measure_words {
-        transcript::recognise(store, asset, &host.cache_dir, model, models, language, cancel, &mut stage)
-    } else {
-        transcript::recognise_estimated(store, asset, &host.cache_dir, model, models, language, cancel, &mut stage)
+/// Gives back the memory of the renderer `frame` keeps, unless it draws right now; the next frame makes it again.
+pub fn forget_renderer() {
+    if let Ok(mut renderer) = RENDERER.try_lock() {
+        *renderer = None;
     }
 }
 
@@ -555,7 +287,6 @@ pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &P
     nuzky_session::validate(&project)?;
     let dir = cache.join("frames");
     std::fs::create_dir_all(&dir)?;
-    static RENDERER: std::sync::Mutex<Option<Renderer>> = std::sync::Mutex::new(None);
     let mut renderer = RENDERER.lock().unwrap();
     if renderer.is_none() {
         *renderer = Some(self::renderer(cache)?);
@@ -567,24 +298,69 @@ pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &P
     Ok(json!(path))
 }
 
-/// Pictures of `project` spread over its length, or one still a third in, for the timeline and the export screen.
-pub fn thumbs(
-    kind: &'static str,
-    mut project: Project,
-    cache: PathBuf,
-    count: usize,
-    (width, height): (u32, u32),
-) -> Result<Value> {
-    // The filmstrip shows the main track's own pictures, without the captions, texts and overlays above it.
-    if kind == "thumbs" {
-        project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+/// Deletes the pictures `frame` drew before the app started, which nothing shows any more. The first frames of media stay,
+/// as the editor asks for them again by name.
+pub fn forget_frames(cache: &Path) {
+    for file in std::fs::read_dir(cache.join("frames")).into_iter().flatten().flatten() {
+        if !file.file_name().to_string_lossy().starts_with("asset-") {
+            std::fs::remove_file(file.path()).ok();
+        }
     }
-    jobs::spawn(kind, move |cancel, report| {
+}
+
+const MOMENTS: i64 = 8;
+const MOMENT_SIDE: u32 = 320;
+
+/// The moment of the project at `path` that makes the best large picture: the sharpest and best lit of a few spread
+/// over it.
+pub fn best_moment(path: PathBuf, cache: PathBuf) -> Result<Value> {
+    jobs::spawn("moment", move |cancel, _| {
+        let mut project = store::load(&path)?;
+        nuzky_session::validate(&project)?;
+        if project.tracks.iter().any(|track| track.id == nuzky_engine::edit::MAIN_TRACK && !track.clips.is_empty()) {
+            project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+        }
+        let duration = project.duration_us();
+        let (w, h) = (project.canvas.width, project.canvas.height);
+        let side = |v: u32| (v * MOMENT_SIDE / w.max(h).max(1)).max(16) & !1;
+        let (width, height) = (side(w), side(h));
+        let mut renderer = renderer(&cache)?;
+        let mut drawn = Vec::new();
+        for t in (0..MOMENTS).map(|i| duration * (2 * i + 1) / (2 * MOMENTS)) {
+            jobs::check(cancel)?;
+            let rgba = renderer.render(&project, t, width, height, Wait::Exact, false)?;
+            drawn.push((t, Frame { width, height, rgba }.luma()));
+        }
+        let ever_lit = |i: &usize| drawn.iter().any(|(_, luma)| luma[*i] > 0.02);
+        let without_bars: Vec<usize> = (0..(width * height) as usize).filter(ever_lit).collect();
+        let looks: Vec<_> = drawn
+            .iter()
+            .map(|(t, luma)| {
+                let lit = exposure(&without_bars.iter().map(|&i| luma[i]).collect::<Vec<_>>());
+                (*t, sharpness(luma, width, height, [0.0, 0.0, width as f32, height as f32]), lit)
+            })
+            .collect();
+        Ok(json!(best_look(&looks)))
+    })
+}
+
+/// The time of the best of `looks`, each a time, a sharpness and an exposure; the earliest of equal ones.
+fn best_look(looks: &[(i64, f32, f32)]) -> Option<i64> {
+    let sharpest = looks.iter().map(|look| look.1).fold(1e-3, f32::max);
+    let score = |look: &(i64, f32, f32)| 0.5 * look.1 / sharpest + 0.5 * look.2;
+    looks.iter().rev().max_by(|a, b| score(a).total_cmp(&score(b))).map(|look| look.0)
+}
+
+/// Pictures of `project` spread over its length, for the cover's frames and the export screen.
+pub fn thumbs(mut project: Project, cache: PathBuf, count: usize, (width, height): (u32, u32)) -> Result<Value> {
+    // The filmstrip shows the main track's own pictures, without the captions, texts and overlays above it.
+    project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+    jobs::spawn("thumbs", move |cancel, report| {
         let mut renderer = renderer(&cache)?;
         let dir = cache.join("thumbs");
         std::fs::create_dir_all(&dir)?;
         for old in std::fs::read_dir(&dir)?.flatten() {
-            if old.file_name().to_string_lossy().starts_with(&format!("{kind}-")) {
+            if old.file_name().to_string_lossy().starts_with("thumbs-") {
                 std::fs::remove_file(old.path()).ok();
             }
         }
@@ -592,9 +368,9 @@ pub fn thumbs(
         let mut paths = Vec::new();
         for index in 0..count {
             jobs::check(cancel)?;
-            let t = if count == 1 { duration / 3 } else { duration * index as i64 / count as i64 };
+            let t = duration * index as i64 / count as i64;
             let rgba = renderer.render(&project, t, width, height, Wait::Exact, false)?;
-            let path = dir.join(format!("{kind}-{}-{index}.png", new_id()));
+            let path = dir.join(format!("thumbs-{}-{index}.png", new_id()));
             write_png(&path, width, height, &rgba)?;
             paths.push(path);
             report((index + 1) as f32 / count as f32, "Drawing thumbnails");

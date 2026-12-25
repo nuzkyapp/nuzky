@@ -81,11 +81,18 @@ fn preload(dir: &std::path::Path) -> Result<(), String> {
         fn LoadLibraryExW(name: *const u16, file: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
     }
     const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
+    const ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION: i32 = 4551;
     for library in ["ggml-base.dll", "ggml.dll", "whisper.dll"] {
         let path: Vec<u16> = dir.join(library).as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: path is NUL-terminated; the library stays loaded for the process.
         if unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) }.is_null() {
-            return Err(format!("{library} did not load ({}); reinstall Nuzky", std::io::Error::last_os_error()));
+            let error = std::io::Error::last_os_error();
+            return Err(match error.raw_os_error() {
+                Some(ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION) => format!(
+                    "Windows Smart App Control blocked {library}, because Nuzky is not signed yet; reinstalling will not help"
+                ),
+                _ => format!("{library} did not load ({error}); reinstall Nuzky"),
+            });
         }
     }
     Ok(())

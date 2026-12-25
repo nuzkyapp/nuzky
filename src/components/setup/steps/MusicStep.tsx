@@ -1,12 +1,12 @@
 import { useEffect } from "react";
-import { AlertCircle, Check, Loader2 } from "lucide-react";
+import { AlertCircle, Check } from "lucide-react";
 import { api, plainError } from "../../../lib/api";
 import { paneShown } from "../../../lib/settings";
 import { checkYtdlp, useSetup } from "../../../lib/setup";
 import { installYtdlp, useSounds } from "../../../lib/sounds";
 import { useEditor } from "../../../lib/store";
-import { AiLock, Button, LockReason, ProgressBar } from "../../ui";
-import { StepActions, useInSettings } from "../StepActions";
+import { AiLock, Button } from "../../ui";
+import { StepActions, StepDownload, useDownloadFocus, useInSettings } from "../StepActions";
 
 const STOP = "Stop downloading yt-dlp";
 
@@ -36,11 +36,7 @@ function Step() {
 
   useEffect(() => void checkYtdlp(), []);
 
-  // Starting, stopping or ending the download removes the button that was pressed; the focus goes to what took its place.
-  useEffect(() => {
-    if (document.activeElement !== document.body) return;
-    document.querySelector<HTMLElement>(installing ? `#setup-panel button[aria-label="${STOP}"]` : "#setup-panel footer button:not([data-sample])")?.focus();
-  }, [installing, done]);
+  useDownloadFocus(!!installing, STOP, done);
 
   return (
     <div className="flex flex-col gap-3 pt-3">
@@ -53,19 +49,7 @@ function Step() {
           <Check size={13} strokeWidth={3} className="shrink-0 text-ok" /> yt-dlp is downloaded.
         </p>
       ) : installing ? (
-        <LockReason.Provider value={null}>
-          <div className="flex flex-col gap-1.5" role="status">
-            <div className="flex items-center gap-2 text-[12px]">
-              <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-              <span className="min-w-0 flex-1 truncate text-fg">Downloading yt-dlp</span>
-              {progress > 0 && <span className="tabular text-muted">{Math.round(progress * 100)}%</span>}
-              <Button variant="ghost" className="h-7 px-2" aria-label={STOP} onClick={() => api.soundCancel("yt-dlp")}>
-                Stop
-              </Button>
-            </div>
-            <ProgressBar value={progress} label="Downloading yt-dlp" />
-          </div>
-        </LockReason.Provider>
+        <StepDownload text="Downloading yt-dlp" label="Downloading yt-dlp" progress={progress} stop={STOP} onStop={() => api.soundCancel("yt-dlp")} />
       ) : stopped ? (
         <p className="text-[12px] text-muted" role="status">
           Stopped. Resume download goes on where it stopped.

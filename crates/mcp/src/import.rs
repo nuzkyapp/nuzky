@@ -14,7 +14,7 @@ use nuzky_engine::model::{
     Asset, AssetKind, BOX_RADIUS, CAPTIONS_TRACK, Clip, ClipContent, Imported, Keyframe, MAX_LEFT_OUT, Project,
     TextAlign, TextStyle, Track, TrackKind, Transform, Transition, TransitionKind,
 };
-use nuzky_interchange::{self as timeline, MediaClip, Read, TextClip};
+use nuzky_interchange::{self as timeline, MediaClip, Read, Tally as Left, TextClip};
 
 /// Clips this close count as back to back, as editors round their times.
 const JOIN_US: i64 = 1_000;
@@ -70,6 +70,8 @@ pub fn project(read: Read, editor: &str, from: &Path, modified_ms: i64, fonts: &
     // Media that does not play leads the list: it is what a creator notices first.
     let mut missing = Left::default();
     let assets = assets(&timeline, &project, &mut missing);
+    // A timeline's media on a server is never read, but a drive's letter may stand for one the user connected.
+    nuzky_session::network::allow_picked(&assets.list)?;
     let mut tracks: Vec<Track> = Vec::new();
     let mut main: Option<(Vec<Clip>, &timeline::Track)> = None;
     let mut captions = false;
@@ -134,20 +136,6 @@ pub fn project(read: Read, editor: &str, from: &Path, modified_ms: i64, fonts: &
     Ok(project)
 }
 
-/// What did not come over, counted by kind.
-#[derive(Default)]
-struct Left(BTreeMap<String, usize>);
-
-impl Left {
-    fn add(&mut self, what: impl Into<String>) {
-        *self.0.entry(what.into()).or_default() += 1;
-    }
-
-    fn lines(self) -> Vec<String> {
-        self.0.into_iter().map(|(what, n)| if n == 1 { what } else { format!("{what} ({n} times)") }).collect()
-    }
-}
-
 /// The project's media by the file each clip names, one asset per file.
 struct Assets {
     list: Vec<Asset>,
@@ -166,7 +154,7 @@ impl Assets {
 }
 
 fn key(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    nuzky_engine::media::real_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Reads each local file the timeline plays. A file that is not on this computer, or that Nuzky
@@ -224,6 +212,8 @@ fn assets(timeline: &timeline::ImportedTimeline, project: &Project, left: &mut L
                     mirror: false,
                     credit: None,
                     part: None,
+                    empty_shot: false,
+                    speech: None,
                 }
             });
             out.by_path.insert(key, asset.id.clone());
@@ -312,7 +302,7 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
                 }
             }
         };
-        Some(Transition { kind, duration_us: (t.before_us + t.after_us).clamp(0, MAX_TRANSITION_US) })
+        Some(Transition::new(kind, (t.before_us + t.after_us).clamp(0, MAX_TRANSITION_US)))
     });
     let content = ClipContent::Media {
         asset_id: asset.id.clone(),
@@ -328,6 +318,9 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
         dereverb: 0.0,
         normalize: false,
         leveler: 0.0,
+        voice_effect: Default::default(),
+        equalizer: Default::default(),
+        room: Default::default(),
         shape: None,
         duck_db: 0.0,
         mono: Default::default(),
@@ -335,6 +328,11 @@ fn media(clip: &MediaClip, track: TrackKind, assets: &Assets, project: &Project,
         eye_contact: false,
         flip_horizontal: false,
         flip_vertical: false,
+        stabilize: Default::default(),
+        enhance: false,
+        chroma_key: Default::default(),
+        cutout: Default::default(),
+        stem: Default::default(),
         log: Default::default(),
         lut: Default::default(),
         reverse: false,
@@ -385,9 +383,11 @@ fn text(clip: &TextClip, project: &Project, fonts: &[String], left: &mut Left) -
             line_spacing: s.line_spacing,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
+            even_lines: false,
         },
         None => {
-            let mut style = crate::params::reel().style;
+            let mut style = crate::params::default_look().style;
             style.scale_pixels(project.canvas.unit());
             style
         }
@@ -470,30 +470,5 @@ fn lanes(
             clips,
             translation: None,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn imported_text_fallback_scales_to_canvas_pixels() {
-        let mut project = Project::new("4K import");
-        project
-            .apply(EditCmd::SetCanvas { width: 2160, height: 3840, background: None, background_blur: None, fps: None })
-            .unwrap();
-        let clip = TextClip {
-            text: "Title".into(),
-            start_us: 0,
-            duration_us: 1_000_000,
-            transform: None,
-            style: None,
-            caption: false,
-        };
-        let imported = text(&clip, &project, &[], &mut Left::default()).unwrap();
-        let ClipContent::Text { style, .. } = imported.content else { panic!() };
-        assert_eq!(style.font_size, crate::params::reel().style.font_size * 2.0);
-        assert_eq!(style.stroke_width, crate::params::reel().style.stroke_width * 2.0);
     }
 }

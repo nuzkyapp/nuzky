@@ -23,6 +23,8 @@ use crate::plugins::Need;
 const SILENCES: SilenceParams = SilenceParams { threshold_db: None, min_silence_us: 100_000, pad_us: 0 };
 /// Results of a few dozen files beyond the open project's; each is small next to the sound it was found in.
 const KEPT: usize = 64;
+/// The most levels of one file; a longer one gets wider windows than the usual 0.1 s.
+const MOST_LEVELS: i64 = 360_000;
 
 enum Found {
     Silences(Vec<Range>),
@@ -82,11 +84,10 @@ pub(crate) fn gather(
         .iter()
         .flat_map(|track| track.clips.iter().map(move |clip| (track.id.as_str(), clip)))
         .filter_map(|(track, clip)| {
-            let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
             if clip.is_freeze() {
                 return None;
             }
-            Some((track, clip, project.asset(asset_id).filter(|asset| has_audio(asset))?))
+            Some((track, clip, project.clip_asset(clip).filter(|asset| has_audio(asset))?))
         })
         .collect();
     let mut assets: Vec<&Asset> = Vec::new();
@@ -123,7 +124,7 @@ pub(crate) fn gather(
                             Found::Silences(nuzky_analysis::silences_cancellable(asset, cache, SILENCES, stopped)?)
                         }
                         Need::Loudness => {
-                            let window_us = crate::tools::loudness_window(asset.duration_us, None)?;
+                            let window_us = (asset.duration_us / MOST_LEVELS + 1).max(100_000);
                             let step_us = (window_us / 10).max(10_000);
                             let dbfs = nuzky_analysis::loudness_cancellable(asset, cache, step_us, stopped)?;
                             Found::Loudness { window_us, step_us, dbfs }

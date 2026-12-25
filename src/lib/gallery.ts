@@ -2,6 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { api, errorText } from "./api";
 import { loadPlugins, openPlugin, setAuto, usePlugins } from "./plugins";
+import type { EffectKind } from "./effects";
 import { useEditor } from "./store";
 
 /**
@@ -19,6 +20,11 @@ export interface GalleryPlugin {
   description: string;
   version: string;
   author: string;
+  /** The licence its author gives it, empty when they name none. */
+  license: string;
+  looks: { id: string; name: string; kind: EffectKind; preview: boolean }[];
+  /** It has no script, so one click installs it. */
+  onlyLooks: boolean;
   /** What it reads and does, in Nuzky's words from its manifest; `new` when the installed version could not do it. */
   summary: { text: string; new: boolean }[];
   /** `refused`: the file is why Nuzky won't install it. */
@@ -48,7 +54,7 @@ export const useGallery = create<Gallery>(() => ({ tab: "installed", list: null,
 let loads = 0;
 let loading: Promise<void> = Promise.resolve();
 
-/** Reads the gallery's list, only while the Gallery is open; `refresh: false` shows the list read last again. */
+/** Reads the gallery's list, only while the Gallery is open or once the user asks for its looks; `refresh: false` shows the list read last again. */
 export function loadGallery(refresh = true) {
   const mine = ++loads;
   if (refresh) useGallery.setState({ list: null, error: null });
@@ -82,9 +88,12 @@ useEditor.subscribe((s) => {
   if (useGallery.getState().open && s.panelTab !== "plugins") useGallery.setState({ open: null });
 });
 
-/** Installs or replaces it; `replacing` is the state the user agreed to replace, whose version goes to the Trash. */
-export async function installGalleryPlugin(p: GalleryPlugin, replacing: GalleryState | null) {
-  if (useGallery.getState().installing) return;
+/**
+ * Installs or replaces it and resolves whether it did; `replacing` is the state the user agreed to replace, whose
+ * version goes to the Trash. `quiet` leaves saying so to the caller.
+ */
+export async function installGalleryPlugin(p: GalleryPlugin, replacing: GalleryState | null, quiet = false): Promise<boolean> {
+  if (useGallery.getState().installing) return false;
   useGallery.setState({ installing: { id: p.id, percent: 0 }, failed: null });
   const progress = new Channel<number>();
   progress.onmessage = (percent) => useGallery.setState((s) => (s.installing?.id === p.id ? { installing: { id: p.id, percent } } : {}));
@@ -108,21 +117,24 @@ export async function installGalleryPlugin(p: GalleryPlugin, replacing: GalleryS
     // Open is offered while the plugin is in the list, so the list must know it first.
     await loadPlugins();
     // Opening it would run its preview, so only the user's Open does.
-    useEditor.getState().toast({
+    if (!quiet)
+      useEditor.getState().toast({
       kind: "success",
       text: `Installed “${p.name}”.`,
       action: { label: "Open", run: () => openPlugin(p.id), valid: () => usePlugins.getState().list?.some((q) => q.id === p.id) ?? true },
     });
+    return true;
   } catch (e) {
     // Nothing was installed, so the version the user turned them on for is still the one that runs.
     const { auto } = usePlugins.getState();
     for (const trigger of was) if (!auto[trigger].includes(p.id)) setAuto(p.id, trigger, true);
     const text = errorText(e);
     // Installed meanwhile, as the user wanted: its state says so.
-    const quiet = text.startsWith("CANCELLED") || text.startsWith("GALLERY_INSTALLED");
-    useGallery.setState({ installing: null, failed: quiet ? null : { id: p.id, text } });
+    const wanted = text.startsWith("CANCELLED") || text.startsWith("GALLERY_INSTALLED");
+    useGallery.setState({ installing: null, failed: wanted ? null : { id: p.id, text } });
     // What changed on this computer, or in the list read meanwhile, shows in its state.
     if (text.startsWith("GALLERY_CHANGED") || text.startsWith("GALLERY_INSTALLED") || text.startsWith("GALLERY_STALE")) void loadGallery(false);
+    return text.startsWith("GALLERY_INSTALLED");
   }
 }
 

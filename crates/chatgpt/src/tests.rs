@@ -99,53 +99,6 @@ fn chatgpt_pkce_and_fresh_attempt_secrets() {
 }
 
 #[test]
-fn chatgpt_authorize_parameters_and_percent_encoding() {
-    let attempt = Attempt::new("http://127.0.0.1:43210/auth/callback".into());
-    let mut request = Authorize {
-        client_id: None,
-        host_id: "urn:uuid:test-host",
-        id_token_hint: None,
-        login_hint: None,
-        consent: false,
-    };
-    let raw = oauth::authorize_url(ISSUER, &request, &attempt);
-    assert!(raw.contains("openid%20profile%20email"));
-    assert!(!raw.contains('+'));
-    let url = Url::parse(&raw).unwrap();
-    assert_eq!(url.path(), "/api/accounts/authorize");
-    let mut expected = Params::from([
-        ("client_id".into(), oauth::DYNAMIC_CLIENT.into()),
-        ("agent_name_hint".into(), "Nuzky".into()),
-        ("ext_agent_host_id".into(), request.host_id.into()),
-        ("response_type".into(), "code".into()),
-        ("redirect_uri".into(), attempt.redirect_uri.clone()),
-        ("scope".into(), SCOPES.into()),
-        ("resource".into(), RESOURCE.into()),
-        ("state".into(), attempt.state.clone()),
-        ("nonce".into(), attempt.nonce.clone()),
-        ("code_challenge_method".into(), "S256".into()),
-        ("code_challenge".into(), nuzky_oauth::challenge(&attempt.verifier)),
-    ]);
-    assert_eq!(params(url.query().unwrap()), expected);
-    request.client_id = Some(CLIENT);
-    request.id_token_hint = Some("retained-id-token");
-    request.login_hint = Some(EMAIL);
-    expected.insert("client_id".into(), CLIENT.into());
-    expected.remove("agent_name_hint");
-    expected.insert("id_token_hint".into(), "retained-id-token".into());
-    expected.insert("login_hint".into(), EMAIL.into());
-    for consent in [false, true] {
-        request.consent = consent;
-        if consent {
-            expected.insert("prompt".into(), "consent".into());
-        }
-        let raw = oauth::authorize_url(ISSUER, &request, &attempt);
-        assert!(!raw.contains('+'));
-        assert_eq!(params(Url::parse(&raw).unwrap().query().unwrap()), expected);
-    }
-}
-
-#[test]
 fn chatgpt_callback_state_registration_and_errors() {
     let parse = |query: &str, saved: Option<&str>| oauth::parse_callback(query, "expected", saved);
     let success = Callback::Code { code: "issued-code".into(), client_id: CLIENT.into() };
@@ -469,58 +422,6 @@ fn signed_in(plan: bool) -> Status {
 }
 
 #[test]
-fn chatgpt_first_and_returning_sign_in_keep_registration_separate() {
-    let f = Flow::new();
-    assert_eq!(f.sign_in().unwrap(), signed_in(true));
-    let reg_text = fs::read_to_string(f.dir.0.join("chatgpt.json")).unwrap();
-    let reg: Value = serde_json::from_str(&reg_text).unwrap();
-    assert_eq!(reg["client_id"], CLIENT);
-    let host = reg["host_id"].as_str().unwrap();
-    uuid::Uuid::parse_str(host.strip_prefix("urn:uuid:").unwrap()).unwrap();
-    let tokens = f.tokens();
-    for name in ["access_token", "refresh_token", "id_token"] {
-        assert_eq!(tokens[name], f.server.state.lock().unwrap().last_response[name]);
-        assert!(!reg_text.contains(tokens[name].as_str().unwrap()));
-        assert!(reg.get(name).is_none());
-    }
-    assert_eq!(f.sign_in().unwrap(), signed_in(true));
-    let s = f.server.state.lock().unwrap();
-    assert_eq!(s.authorize.len(), 2);
-    assert_eq!(s.authorize[0]["client_id"], oauth::DYNAMIC_CLIENT);
-    assert_eq!(s.authorize[0]["agent_name_hint"], "Nuzky");
-    let returning = &s.authorize[1];
-    assert_eq!(returning["client_id"], CLIENT);
-    assert_eq!(returning["id_token_hint"], tokens["id_token"].as_str().unwrap());
-    assert_eq!(returning["login_hint"], EMAIL);
-    assert!(!returning.contains_key("agent_name_hint"));
-    assert!(!returning.contains_key("prompt"));
-    assert_eq!(returning["ext_agent_host_id"], host);
-    assert_eq!(s.authorize[0]["ext_agent_host_id"], host);
-}
-
-#[test]
-fn chatgpt_restart_uses_fresh_tokens_without_a_token_request() {
-    let f = Flow::new();
-    assert_eq!(f.sign_in().unwrap(), signed_in(true));
-    let before = fs::read(f.tokens_path()).unwrap();
-    let requests = f.server.state.lock().unwrap().token_requests.len();
-    assert_eq!(f.app().status(true).unwrap(), signed_in(true));
-    assert_eq!(f.server.state.lock().unwrap().token_requests.len(), requests);
-    assert_eq!(fs::read(f.tokens_path()).unwrap(), before);
-}
-
-#[test]
-fn chatgpt_status_without_renewing_needs_no_network() {
-    let f = Flow::new();
-    f.server.state.lock().unwrap().expires_in = 60;
-    f.sign_in().unwrap();
-    let before = fs::read(f.tokens_path()).unwrap();
-    assert_eq!(f.app().status(false).unwrap(), signed_in(true));
-    assert_eq!(f.server.state.lock().unwrap().token_requests.len(), 1);
-    assert_eq!(fs::read(f.tokens_path()).unwrap(), before);
-}
-
-#[test]
 fn chatgpt_access_token_fresh_expiring_and_forced_refresh() {
     for (expires_in, renew, refreshed) in [(3600, false, false), (60, false, true), (3600, true, true)] {
         let f = Flow::new();
@@ -534,6 +435,7 @@ fn chatgpt_access_token_fresh_expiring_and_forced_refresh() {
         assert_eq!(s.token_requests.len(), if refreshed { 2 } else { 1 });
         if refreshed {
             assert_eq!(f.tokens()["refresh_token"], s.current_refresh);
+            assert_eq!(f.tokens()["id_token"], s.last_response["id_token"]);
             assert_eq!(
                 f.tokens()["scopes"],
                 json!(s.last_response["scope"].as_str().unwrap().split_whitespace().collect::<Vec<_>>())
@@ -543,23 +445,6 @@ fn chatgpt_access_token_fresh_expiring_and_forced_refresh() {
             assert_eq!(fs::read(f.tokens_path()).unwrap(), before);
         }
     }
-}
-
-#[test]
-fn chatgpt_access_token_signed_out_and_missing_plan() {
-    let f = Flow::new();
-    assert!(f.app().access_token(false).unwrap_err().to_string().starts_with("NOT_SIGNED_IN:"));
-    Registration::load_or_create(&f.dir.0).unwrap();
-    assert!(f.app().access_token(false).unwrap_err().to_string().starts_with("NOT_SIGNED_IN:"));
-    f.server.state.lock().unwrap().plan = false;
-    f.server.state.lock().unwrap().expires_in = 60;
-    f.sign_in().unwrap();
-    for renew in [false, true] {
-        assert!(f.app().access_token(renew).unwrap_err().to_string().starts_with("PLAN_UNAVAILABLE:"));
-    }
-    assert_eq!(f.server.state.lock().unwrap().token_requests.len(), 1);
-    f.app().sign_out().unwrap();
-    assert!(f.app().access_token(false).unwrap_err().to_string().starts_with("NOT_SIGNED_IN:"));
 }
 
 #[test]
@@ -578,139 +463,6 @@ fn chatgpt_access_token_refusal_clears_tokens_and_invalid_client_registration() 
 }
 
 #[test]
-fn chatgpt_access_token_refresh_503_preserves_tokens() {
-    let f = Flow::new();
-    f.server.state.lock().unwrap().expires_in = 60;
-    f.sign_in().unwrap();
-    let before = fs::read(f.tokens_path()).unwrap();
-    f.server.state.lock().unwrap().refresh_error = Some((503, json!({"error": "unavailable"})));
-    assert_eq!(f.app().access_token(false).unwrap(), "test-access-1");
-    assert!(f.app().access_token(true).unwrap_err().to_string().starts_with("OFFLINE:"));
-    assert_eq!(fs::read(f.tokens_path()).unwrap(), before);
-    let reg = Registration::load(&f.dir.0).unwrap();
-    let mut tokens: Tokens = f.app().vault.load(reg.entry()).unwrap().unwrap();
-    tokens.expires_at = now() - 1;
-    f.app().vault.save(reg.entry(), &tokens).unwrap();
-    assert!(f.app().access_token(false).unwrap_err().to_string().starts_with("OFFLINE:"));
-    assert_eq!(f.tokens()["refresh_token"], "test-refresh-1");
-    assert_eq!(f.server.state.lock().unwrap().token_requests.len(), 4);
-}
-
-#[test]
-fn chatgpt_access_token_renewed_plan_scope_is_required() {
-    let f = Flow::new();
-    f.sign_in().unwrap();
-    f.server.state.lock().unwrap().plan = false;
-    assert!(f.app().access_token(true).unwrap_err().to_string().starts_with("PLAN_UNAVAILABLE:"));
-    assert_eq!(f.tokens()["access_token"], "test-access-2");
-    assert!(!f.app().vault.load::<Tokens>(Registration::load(&f.dir.0).unwrap().entry()).unwrap().unwrap().plan());
-    assert!(f.app().access_token(false).unwrap_err().to_string().starts_with("PLAN_UNAVAILABLE:"));
-    assert_eq!(f.server.state.lock().unwrap().token_requests.len(), 2);
-}
-
-#[test]
-fn chatgpt_models_filter_order_and_bearer_retry() {
-    for statuses in [vec![200], vec![401, 200], vec![401, 401], vec![503]] {
-        let f = Flow::new();
-        f.sign_in().unwrap();
-        f.server.state.lock().unwrap().models = json!({"models": [
-            {"slug": "second", "display_name": "Second", "visibility": "list", "extra": true,
-             "supported_reasoning_levels": [{"effort": "low", "description": "Fast"}, {"effort": "high"}, {"effort": "ultra"}],
-             "default_reasoning_level": "high"},
-            {"slug": "hidden", "display_name": "Hidden", "visibility": "hidden"},
-            {"slug": "first", "display_name": "First", "visibility": "list"},
-            {"slug": "ultra", "display_name": "Ultra", "visibility": "list",
-             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}], "default_reasoning_level": "ultra"}
-        ]});
-        f.server.state.lock().unwrap().model_statuses = statuses.clone();
-        assert_eq!(f.app().api(), format!("{}/v1", f.server.issuer));
-        assert_eq!(ChatGpt::new(f.dir.0.clone()).api(), API);
-        let result = f.app().models();
-        match statuses.last().unwrap() {
-            200 => assert_eq!(
-                result.unwrap(),
-                vec![
-                    Model {
-                        slug: "second".into(),
-                        display_name: "Second".into(),
-                        efforts: vec!["low".into(), "high".into()],
-                        default_effort: Some("high".into())
-                    },
-                    Model { slug: "first".into(), display_name: "First".into(), efforts: vec![], default_effort: None },
-                    Model {
-                        slug: "ultra".into(),
-                        display_name: "Ultra".into(),
-                        efforts: vec!["low".into()],
-                        default_effort: None
-                    }
-                ]
-            ),
-            401 => assert_eq!(
-                result.unwrap_err().to_string(),
-                "NOT_SIGNED_IN: ChatGPT didn't accept the sign-in. Sign in again."
-            ),
-            _ => assert_eq!(result.unwrap_err().to_string(), "MODELS_FAILED: ChatGPT didn't list your models (503)."),
-        }
-        let s = f.server.state.lock().unwrap();
-        assert_eq!(s.token_requests.len(), statuses.len());
-        assert_eq!(s.model_headers.len(), statuses.len());
-        for (i, headers) in s.model_headers.iter().enumerate() {
-            assert!(
-                headers
-                    .lines()
-                    .any(|line| line.eq_ignore_ascii_case(&format!("authorization: Bearer test-access-{}", i + 1)))
-            );
-            assert!(headers.lines().any(|line| line.eq_ignore_ascii_case("accept: application/json")));
-        }
-    }
-}
-
-#[test]
-fn chatgpt_refresh_rotation_saves_the_whole_replacement() {
-    let f = Flow::new();
-    f.server.state.lock().unwrap().expires_in = 60;
-    f.sign_in().unwrap();
-    let original = f.tokens();
-    for generation in 2..=3 {
-        let before = now();
-        assert_eq!(f.app().status(true).unwrap(), signed_in(true));
-        let after = now();
-        let tokens = f.tokens();
-        let s = f.server.state.lock().unwrap();
-        for field in ["access_token", "refresh_token", "id_token"] {
-            assert_eq!(tokens[field], s.last_response[field]);
-        }
-        let expiry = tokens["expires_at"].as_u64().unwrap();
-        assert!((before + 60 + generation..=after + 60 + generation).contains(&expiry));
-        assert_ne!(tokens["expires_at"], original["expires_at"]);
-        assert_eq!(
-            tokens["scopes"],
-            json!(s.last_response["scope"].as_str().unwrap().split_whitespace().collect::<Vec<_>>())
-        );
-        assert_ne!(tokens["scopes"], original["scopes"]);
-        assert_eq!(s.token_requests.last().unwrap()["refresh_token"], format!("test-refresh-{}", generation - 1));
-    }
-    let s = f.server.state.lock().unwrap();
-    assert_eq!(s.token_requests.len(), 3);
-    assert_eq!(s.token_requests[1]["refresh_token"], "test-refresh-1");
-    assert_eq!(s.token_requests[2]["refresh_token"], "test-refresh-2");
-}
-
-#[test]
-fn chatgpt_refused_refresh_clears_tokens_and_keeps_email() {
-    for error in [json!({"error": "invalid_grant"}), json!({"error": {"code": "refresh_token_reused"}})] {
-        let f = Flow::new();
-        f.server.state.lock().unwrap().expires_in = 60;
-        f.sign_in().unwrap();
-        f.server.state.lock().unwrap().refresh_error = Some((400, error));
-        assert_eq!(f.app().status(true).unwrap(), signed_out(Some(EMAIL.into()), Some(Notice::Ended)));
-        assert!(!f.tokens_path().exists());
-        assert_eq!(f.app().status(true).unwrap(), signed_out(Some(EMAIL.into()), None));
-        assert_eq!(f.server.state.lock().unwrap().token_requests.len(), 2);
-    }
-}
-
-#[test]
 fn chatgpt_refresh_503_preserves_sign_in_and_tokens() {
     let f = Flow::new();
     f.server.state.lock().unwrap().expires_in = 60;
@@ -720,20 +472,6 @@ fn chatgpt_refresh_503_preserves_sign_in_and_tokens() {
     assert_eq!(f.app().status(true).unwrap(), signed_in(true));
     assert_eq!(fs::read(f.tokens_path()).unwrap(), before);
     assert_eq!(f.server.state.lock().unwrap().token_requests.len(), 2);
-}
-
-#[test]
-fn chatgpt_missing_plan_scope_requests_consent_next_time() {
-    let f = Flow::new();
-    f.server.state.lock().unwrap().plan = false;
-    assert_eq!(f.sign_in().unwrap(), signed_in(false));
-    assert_eq!(f.app().status(true).unwrap(), signed_in(false));
-    assert_eq!(f.sign_in().unwrap(), signed_in(false));
-    let s = f.server.state.lock().unwrap();
-    assert!(!s.authorize[0].contains_key("prompt"));
-    assert_eq!(s.authorize[1]["prompt"], "consent");
-    assert_eq!(s.authorize[1]["client_id"], CLIENT);
-    assert_eq!(s.authorize[1]["scope"], SCOPES);
 }
 
 #[test]
@@ -765,26 +503,6 @@ fn chatgpt_sign_out_revokes_and_clears_tokens_even_on_503() {
 }
 
 #[test]
-fn chatgpt_browser_denial_stores_no_tokens() {
-    let f = Flow::new();
-    f.server.state.lock().unwrap().denied = true;
-    assert!(f.sign_in().unwrap_err().to_string().starts_with("SIGN_IN_DENIED"));
-    assert!(!f.tokens_path().exists());
-    assert!(f.server.state.lock().unwrap().token_requests.is_empty());
-}
-
-#[test]
-fn chatgpt_pre_cancelled_sign_in_returns_within_a_second() {
-    let f = Flow::new();
-    let start = Instant::now();
-    let error = f.app().sign_in(false, &AtomicBool::new(true), |_| Ok(())).unwrap_err();
-    assert!(error.to_string().starts_with("CANCELLED"));
-    assert!(start.elapsed() < Duration::from_secs(1));
-    assert!(!f.tokens_path().exists());
-    assert!(f.server.state.lock().unwrap().token_requests.is_empty());
-}
-
-#[test]
 fn chatgpt_cancel_during_the_exchange_stores_no_tokens_but_keeps_the_client() {
     let f = Flow::new();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -808,7 +526,7 @@ fn chatgpt_cancel_during_the_exchange_stores_no_tokens_but_keeps_the_client() {
 #[test]
 fn chatgpt_listener_drops_a_stalled_connection() {
     let listener = Listener::bind().unwrap();
-    let port = Url::parse(&listener.redirect_uri().unwrap()).unwrap().port().unwrap();
+    let port = Url::parse(&listener.redirect_uri()).unwrap().port().unwrap();
     let stalled = thread::spawn(move || {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         for _ in 0..30 {

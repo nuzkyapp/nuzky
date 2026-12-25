@@ -2,15 +2,26 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
 import { closeSource, sourceOpen, toggleSourcePlay } from "./source";
-import { clipOffset, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "./keyframes";
+import { transformAtPlayhead } from "./keyframes";
+import { DEFAULT_TRANSITION_US, canvasUnit } from "./presets";
+import { cutsToMatch, mainCuts, onAllCuts, sameTransition, type Cut } from "./transitions";
+import { soundStart } from "./soundPlace";
+import { clipAssets } from "./usage";
+import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, Stabilize, ModelQuestion, Stem, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
+import { shownKey } from "./keys";
+import { share } from "./share";
+import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lockedClips, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
+import type { ExportOrigin } from "./exportOrigin";
 import { flipsOf, type FlipAxis } from "./flip";
-import { DEFAULT_TRANSITION_US, TRANSITIONS, canvasUnit, scaleStyle } from "./presets";
-import { LIMITS } from "./limits";
-import { US, lastFrame } from "./time";
-import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, ModelQuestion, TextStyle, TimeRange, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
-import type { CaptionLook } from "./speech";
-import { keysOf } from "./keys";
 import { usePreview } from "./preview";
+import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
+import { keyWordEdits, type CaptionWordRef } from "./keywords";
+import { leaveTimeline, openTimelineOf, sameTimeline, shownText, viewOf } from "./timelineViews";
+
+export * from "./project";
+export * from "./textStyle";
+export * from "./transitions";
+export { transformAtPlayhead };
 
 export interface Toast {
   id: number;
@@ -33,6 +44,10 @@ export interface ExportStarted {
   /** The file's name with its extension. */
   name: string;
   folder: string;
+  /** How many files it writes, when several timelines go out at once. */
+  files?: number;
+  /** The project and timeline a cover was of. */
+  origin?: ExportOrigin;
   /** The picture's size and frame rate; 0 for the sound alone. */
   w: number;
   h: number;
@@ -53,7 +68,7 @@ export interface AssetDrag {
   y: number;
 }
 
-export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "filters" | "plugins" | "tools";
+export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "effects" | "filters" | "plugins" | "tools";
 
 interface EditorState {
   snap: Snapshot | null;
@@ -63,6 +78,8 @@ interface EditorState {
   cut: string | null;
   /** Clips copied or cut in the open project, never the system's clipboard: their media belongs to the project. */
   clipboard: CopiedClip[] | null;
+  /** The `canvasUnit` of the canvas the clipboard's clips were copied from, whose pixels their texts and borders are in. */
+  clipboardUnit: number;
   playing: boolean;
   timeUs: number;
   /** How often the playhead was moved by hand or by a command, so a voiceover take knows when it no longer matches the picture. */
@@ -77,6 +94,8 @@ interface EditorState {
   toastLift: number;
   /** Label of the AI run editing the project right now, or null. */
   aiRun: string | null;
+  /** The version of the AI's the preview shows in place of the project, which takes no edits meanwhile. */
+  comparing: { version: number; durationUs: number } | null;
   /** Whether the lock of `aiRun` shows; a plugin's run shows it only once it takes a moment. */
   lockShown: boolean;
   saveState: "saved" | "saving" | "error";
@@ -117,12 +136,26 @@ interface EditorState {
   visionModelQuestion: ModelQuestion | null;
   /** An agent needs the scene model and Nuzky asks whether to download it. */
   sceneModelQuestion: ModelQuestion | null;
+  /** An agent needs the voice separation model and Nuzky asks whether to download it. */
+  separationModelQuestion: ModelQuestion | null;
+  /** An agent needs the enhancing model and Nuzky asks whether to download it. */
+  enhanceModelQuestion: ModelQuestion | null;
+  objectModelQuestion: ModelQuestion | null;
+  /** An agent needs a voice to read text aloud and Nuzky asks whether to download it. */
+  voiceModelQuestion: ModelQuestion | null;
   /** How many AI conversations are on screen; one asks for the face and person models instead of a dialog. */
   aiChats: number;
   /** The download of the face and person models the user agreed to for an agent. */
   visionModelJob: string | null;
   /** The download of the scene model the user agreed to for an agent. */
   sceneModelJob: string | null;
+  /** The download of the voice separation model the user agreed to for an agent. */
+  separationModelJob: string | null;
+  /** The download of the enhancing model the user agreed to for an agent. */
+  enhanceModelJob: string | null;
+  objectModelJob: string | null;
+  /** The download of the voice the user agreed to for an agent. */
+  voiceModelJob: string | null;
 
   /** `opened`: the snapshot of a project just opened, created or booted; others must belong to the open session. */
   setSnap: (snap: Snapshot, keepSelection?: boolean, opened?: boolean) => void;
@@ -130,9 +163,10 @@ interface EditorState {
    * Queues an edit. A function is called with the latest confirmed project right before
    * sending, so edits fired before the previous snapshot arrives build on it instead of
    * overwriting it. A list is applied all or nothing, as one undo step. Resolves to null
-   * when the edit failed or the builder had nothing to do.
+   * when the edit failed or the builder had nothing to do. Work that began on the timeline `on` and took a while
+   * lands there also once another one is open; a builder, which reads the open one, then does nothing.
    */
-  edit: (input: EditInput, coalesce?: string) => Promise<Snapshot | null>;
+  edit: (input: EditInput, coalesce?: string, on?: string) => Promise<Snapshot | null>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   select: (ids: string[]) => void;
@@ -218,6 +252,9 @@ function retryWaveform(assetId: string, grew: boolean) {
   waveformRetry.set(assetId, retry);
 }
 
+/** What the waveform of a clip's sound is kept under: its file, and which part of it the clip plays. */
+export const waveformKey = (assetId: string, stem: Stem = "full") => (stem === "full" ? assetId : `${assetId}#${stem}`);
+
 /** Asks for the shown blocks of an asset that are not loaded or still growing, in runs of neighbouring blocks. */
 function loadWaveform(assetId: string) {
   const epoch = useEditor.getState().snap?.sessionEpoch;
@@ -234,8 +271,9 @@ function loadWaveform(assetId: string) {
     i = j + 1;
     for (let b = first; b <= last; b++) pending.add(key(b));
     const current = () => useEditor.getState().snap?.sessionEpoch === epoch && (waveformGeneration.get(assetId) ?? 0) === generation;
+    const [file, stem] = assetId.split("#") as [string, Stem | undefined];
     api
-      .waveform(assetId, first * PEAKS_PER_BLOCK, (last + 1) * PEAKS_PER_BLOCK)
+      .waveform(file, stem, first * PEAKS_PER_BLOCK, (last + 1) * PEAKS_PER_BLOCK)
       .then((reply) => {
         if (!reply || !current()) return;
         const blocks = { ...useEditor.getState().waveforms[assetId] };
@@ -310,41 +348,47 @@ async function drain() {
   draining = false;
 }
 
+/** The revisions from `from` to `to` differ only in which timeline is open. */
+let onlyOpened = { epoch: "", from: 0, to: 0 };
+
+/** Notes that `after` is `before` with another timeline open, unless a change came between them. */
+export function notedOpening(before: Snapshot, after: Snapshot) {
+  const from = after.revision === before.revision + 1 ? editedAt(before) : after.revision;
+  onlyOpened = { epoch: after.sessionEpoch, from, to: after.revision };
+}
+
+/** The revision of the last change to `snap`, as opening another timeline makes a revision but changes nothing. */
+export const editedAt = ({ revision, sessionEpoch }: Snapshot) => (onlyOpened.epoch === sessionEpoch && onlyOpened.to === revision ? onlyOpened.from : revision);
+
+export const toast = (t: Omit<Toast, "id">) => useEditor.getState().toast(t);
+/** A toast with what went wrong, in plain words. */
+export const showError = (e: unknown) => toast({ kind: "error", text: plainError(errorText(e)) });
+
 /**
  * Undo for a toast about the step that produced `snap`. It undoes only while that step is still
  * the newest one, so a later edit is never undone in its place, and the toast hides it once the
- * history moved on.
+ * history moved on, or with `fromAnyTimeline` only once something changed.
  */
-export function undoAction(snap: Snapshot, steps = 1): NonNullable<Toast["action"]> {
-  return { label: "Undo", valid: () => isNewest(snap), run: () => void undoStep(snap, steps) };
+export function undoAction(snap: Snapshot, steps = 1, fromAnyTimeline = false): NonNullable<Toast["action"]> {
+  const newest = () => isNewest(snap, fromAnyTimeline);
+  return { label: "Undo", valid: newest, run: () => void undoSteps(newest, steps) };
 }
 
-function isNewest({ revision, sessionEpoch }: Snapshot) {
+function isNewest({ revision, sessionEpoch }: Snapshot, fromAnyTimeline: boolean) {
   const now = useEditor.getState().snap;
-  return !!now && now.revision === revision && now.sessionEpoch === sessionEpoch && now.canUndo;
+  return !!now && (fromAnyTimeline ? editedAt(now) : now.revision) === revision && now.sessionEpoch === sessionEpoch && now.canUndo;
 }
 
-/**
- * Undoes the step that produced `snap` if it is still the newest, and with `steps` the ones right before it too;
- * resolves whether it did.
- */
-export function undoStep(snap: Snapshot, steps = 1): Promise<boolean> {
-  if (aiLocked()) return Promise.resolve(false);
-  // Checked again when its turn in the queue comes, after any edit made before it.
-  return enqueue(async (epoch) => {
-    if (!isNewest(snap)) return null;
-    let done: Snapshot | null = null;
-    for (let i = 0; i < steps; i++) {
-      try {
-        done = await api.undo(epoch);
-      } catch (e) {
-        if (!done) throw e;
-        useEditor.getState().toast({ kind: "error", text: errorText(e) });
-        break;
-      }
-    }
-    return done;
-  }).then((done) => !!done);
+/** Undoes the newest steps, as many as `steps`, if `newest` still holds when their turn in the queue comes. */
+function undoSteps(newest: () => boolean, steps: number) {
+  if (aiLocked()) return;
+  void enqueue(async (epoch) => (newest() ? api.undo(epoch, steps) : null));
+}
+
+/** Undoes the step of the AI run `runId` while it is the newest one, so nothing else is ever undone in its place. */
+export function undoRun(runId: string) {
+  if (aiLocked()) return;
+  void enqueue(async (epoch) => (useEditor.getState().snap?.undoRun === runId ? api.undo(epoch) : null));
 }
 
 /** Restores a kept version as one undo step, after the edits queued before it; a toast offers Undo. */
@@ -356,6 +400,9 @@ export async function restoreVersion(version: ProjectVersion) {
 
 /** Why editing is locked while an agent's run is open. */
 export const AI_EDITING = "AI is editing. Stop it to edit yourself.";
+
+/** Why nothing can be edited while versions are compared: the preview shows one of them, not the project. */
+export const COMPARING = "Use a version or keep the project as it is, then edit.";
 
 /** Why a project a newer Nuzky saved, open to look at, takes no edits. */
 export const READ_ONLY = "This project is open to look at only. Edit a copy to change it.";
@@ -374,6 +421,10 @@ export function aiLocked(): boolean {
   const { aiRun, toasts, toast, snap } = useEditor.getState();
   if (snap?.readOnly) {
     if (!toasts.some((t) => t.text === READ_ONLY)) toast({ kind: "info", text: READ_ONLY });
+    return true;
+  }
+  if (useEditor.getState().comparing !== null) {
+    if (!toasts.some((t) => t.text === COMPARING)) toast({ kind: "info", text: COMPARING });
     return true;
   }
   if (!aiRun) return false;
@@ -403,10 +454,7 @@ export async function stopAiRun(discard = false) {
   }
 }
 
-/**
- * Whether the user took back the run that just ended, asked once per run. Its end then offers no
- * Undo: the run is no longer in the history, so Undo would take back the change before it.
- */
+/** Whether the user took back the run that just ended, asked once per run. */
 export function runWasDiscarded() {
   const discarded = discarding;
   discarding = false;
@@ -420,6 +468,23 @@ export function runWasDiscarded() {
 export async function switchProject(open: () => Promise<Snapshot>) {
   await whenIdle();
   useEditor.getState().setSnap(await open(), false, true);
+}
+
+/** Runs `open` once the video is paused: playing ends choosing in the preview, so a playing one pauses first. */
+export function whenPaused(open: () => void) {
+  if (!useEditor.getState().playing) return open();
+  const paused = useEditor.subscribe((s) => {
+    if (s.playing) return;
+    paused();
+    open();
+  });
+  useEditor.getState().togglePlay();
+}
+
+/** Hands the job `id` to `handler` when it has ended already, as one that fails at once can end before its id comes back. */
+export function ifEnded(id: string, handler: (job: JobEvent) => unknown) {
+  const job = useEditor.getState().jobs[id];
+  if (job && job.status !== "running") handler(job);
 }
 
 /** Resolves once every edit queued before it has been confirmed. */
@@ -453,9 +518,9 @@ export function blobUrl(url: string): string {
 function stopsFor(job: JobEvent, project: Project): boolean {
   const at = job.id.indexOf(":");
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
-  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "zooms"].includes(kind)) return true;
-  if (["audio", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
-  if (kind === "proxy" || kind === "matte" || kind === "eyes") return !project.assets.some((a) => a.path === key);
+  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound", "speech", "zooms"].includes(kind)) return true;
+  if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
+  if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize" || kind === "enhance" || kind === "object") return !project.assets.some((a) => a.path === key);
   return false;
 }
 
@@ -474,12 +539,49 @@ function revokePreviews(thumbs: (string | null)[], strips: (Filmstrip | null)[])
   for (const url of [...thumbs, ...strips.map((f) => f?.url ?? null)]) if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
 }
 
+/** Each thumbnail decodes a file of its own, so hundreds at once would take gigabytes of memory. */
+const THUMBS_AT_ONCE = 4;
+let drawing = 0;
+const undrawn: (() => Promise<void>)[] = [];
+
+function drawNext() {
+  while (drawing < THUMBS_AT_ONCE && undrawn.length > 0) {
+    drawing++;
+    void undrawn.shift()!().finally(() => {
+      drawing--;
+      drawNext();
+    });
+  }
+}
+
+/** Loads a picture of an asset once per project and file, null when there is none; one that arrives after another project opened is dropped. */
+function loadPicture<T>(kind: "thumbs" | "filmstrips", assetId: string, ask: () => Promise<T | null>) {
+  const epoch = currentEpoch();
+  const path = assetPath(assetId);
+  const key = `${kind}:${epoch}:${assetId}:${path}`;
+  if (assetId in useEditor.getState()[kind] || pending.has(key)) return;
+  pending.add(key);
+  const wanted = () => currentEpoch() === epoch && assetPath(assetId) === path;
+  const load = async () => {
+    try {
+      const picture = wanted() ? await ask().catch(() => null) : null;
+      if (wanted()) useEditor.setState((s) => ({ [kind]: { ...s[kind], [assetId]: picture } }) as Partial<EditorState>);
+    } finally {
+      pending.delete(key);
+    }
+  };
+  if (kind === "filmstrips") return void load();
+  undrawn.push(load);
+  drawNext();
+}
+
 export const useEditor = create<EditorState>((set, get) => ({
   snap: null,
   previewUrl: "",
   selection: [],
   cut: null,
   clipboard: null,
+  clipboardUnit: 1,
   playing: false,
   timeUs: 0,
   seeks: 0,
@@ -489,6 +591,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   toasts: [],
   toastLift: 0,
   aiRun: null,
+  comparing: null,
   lockShown: false,
   saveState: "saved",
   engineError: null,
@@ -513,15 +616,25 @@ export const useEditor = create<EditorState>((set, get) => ({
   speechModelQuestion: null,
   visionModelQuestion: null,
   sceneModelQuestion: null,
+  separationModelQuestion: null,
+  enhanceModelQuestion: null,
+  objectModelQuestion: null,
+  voiceModelQuestion: null,
   aiChats: 0,
   visionModelJob: null,
   sceneModelJob: null,
+  separationModelJob: null,
+  enhanceModelJob: null,
+  objectModelJob: null,
+  voiceModelJob: null,
 
   setSnap: (snap, keepSelection = true, opened = false) => {
     const previous = get().snap;
     if (previous?.sessionEpoch === snap.sessionEpoch && snap.revision < previous.revision) return;
     // A late reply from the project open before must not switch the editor back to it.
     if (previous && previous.sessionEpoch !== snap.sessionEpoch && !opened) return;
+    // Clips, tracks and media the change left alone stay the same objects, so only what changed is drawn again.
+    if (previous?.sessionEpoch === snap.sessionEpoch) snap.project = share(previous.project, snap.project);
     const ids = new Set(allClips(snap.project).map((c) => c.id));
     const fixed = lockedClips(snap.project);
     const kept = keepSelection ? get().selection.filter((id) => ids.has(id)) : [];
@@ -531,12 +644,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     const changed = !switched && snap.revision > prev.revision;
     // An asset id that now names another file, e.g. media an agent replaced, gets new previews.
     const rebound = switched ? [] : prev.project.assets.filter((a) => snap.project.assets.some((b) => b.id === a.id && b.path !== a.path)).map((a) => a.id);
-    const without = <T,>(cache: Record<string, T>) => Object.fromEntries(Object.entries(cache).filter(([id]) => !rebound.includes(id)));
+    const without = <T,>(cache: Record<string, T>) => Object.fromEntries(Object.entries(cache).filter(([id]) => !rebound.includes(id.split("#")[0])));
     const dropped = (id: string) => switched || rebound.includes(id);
     revokePreviews(
       Object.entries(get().thumbs).flatMap(([id, url]) => (dropped(id) ? [url] : [])),
       Object.entries(get().filmstrips).flatMap(([id, strip]) => (dropped(id) ? [strip] : [])),
     );
+    const moved = !switched && !sameTimeline(snap, prev);
+    if (moved) leaveTimeline(prev, { timeUs: get().timeUs, zoom: get().zoom });
+    const there = moved ? (viewOf(snap.path, openTimelineOf(snap)?.id ?? "") ?? { timeUs: 0, zoom: get().zoom, left: 0, top: 0 }) : null;
     const stops = (job: JobEvent) => switched && stopsFor(job, snap.project);
     for (const job of Object.values(get().jobs)) if (stops(job) && job.status === "running") stopping.add(job.id);
     set({
@@ -548,11 +664,19 @@ export const useEditor = create<EditorState>((set, get) => ({
       aiRun: snap.openRunLabel,
       // A copied project can reuse asset ids for other files, so media previews start over.
       // An agent's jobs end with their project, whose last events never arrive; its other work stops with it.
-      // Copied text and borders are in the pixels of the canvas they came from.
-      ...(!switched && canvasUnit(snap.project.canvas) !== canvasUnit(prev.project.canvas) ? { clipboard: null } : {}),
+      // Another timeline shows from where the user left it.
+      ...(there ? { timeUs: Math.min(there.timeUs, projectDuration(snap.project)), zoom: there.zoom, generation: Infinity, seeks: get().seeks + 1 } : {}),
       ...(switched ? { clipboard: null, thumbs: {}, filmstrips: {}, waveforms: {}, jobs: Object.fromEntries(Object.entries(get().jobs).filter(([, j]) => j.kind !== "agent" && !stops(j))) } : {}),
       ...(rebound.length > 0 ? { thumbs: without(get().thumbs), filmstrips: without(get().filmstrips), waveforms: without(get().waveforms) } : {}),
     });
+    if (there) {
+      if (get().playing) api.pause();
+      closeSource();
+      api.seek(get().timeUs);
+    }
+    // An undo can change what the user is not looking at, so it says where.
+    const said = !switched && changed ? shownText(snap.shown) : null;
+    if (said) get().toast({ kind: "info", text: said });
     if (switched) waveformUse.clear();
     for (const id of rebound) get().reloadWaveform(id);
     if (switched && snap.agentBridgeError) {
@@ -560,14 +684,16 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
   },
 
-  edit: (input, coalesce) => {
+  edit: (input, coalesce, on) => {
     if (aiLocked()) return Promise.resolve(null);
     // Keys are scoped to a gesture: one drag or one focus session is one undo step.
     const key = coalesce ? `${coalesce}#${gesture}` : null;
     return enqueue(async (epoch) => {
-      const project = get().snap?.project;
-      const cmd = typeof input === "function" ? (project ? input(project) : null) : input;
+      const { snap } = get();
+      const elsewhere = on && openTimelineOf(snap)?.id !== on ? on : undefined;
+      const cmd = typeof input === "function" ? (snap && !elsewhere ? input(snap.project) : null) : input;
       if (!cmd || (Array.isArray(cmd) && cmd.length === 0)) return null;
+      if (elsewhere) return api.applyEdits(Array.isArray(cmd) ? cmd : [cmd], key, epoch, elsewhere);
       return Array.isArray(cmd) ? api.applyEdits(cmd, key, epoch) : api.applyEdit(cmd, key, epoch);
     }, key);
   },
@@ -590,7 +716,7 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   seek: (tUs) => {
     const snap = get().snap;
-    const end = snap ? projectDuration(snap.project) : 0;
+    const end = get().comparing?.durationUs ?? (snap ? projectDuration(snap.project) : 0);
     const t = Math.max(0, Math.min(end, tUs));
     // Moving the playhead shows the timeline again.
     closeSource();
@@ -627,33 +753,8 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
 
-  // Loads are per project: a reply that arrives after another project opened is dropped.
-  loadThumb: (assetId) => {
-    const epoch = get().snap?.sessionEpoch;
-    const path = assetPath(assetId);
-    const key = `thumb:${epoch}:${assetId}:${path}`;
-    if (assetId in get().thumbs || pending.has(key)) return;
-    pending.add(key);
-    const keep = (url: string | null) => get().snap?.sessionEpoch === epoch && assetPath(assetId) === path && set({ thumbs: { ...get().thumbs, [assetId]: url } });
-    api
-      .thumbnail(assetId)
-      .then((url) => keep(url && blobUrl(url)), () => keep(null))
-      .finally(() => pending.delete(key));
-  },
-
-  loadFilmstrip: (assetId) => {
-    const epoch = get().snap?.sessionEpoch;
-    const path = assetPath(assetId);
-    const key = `strip:${epoch}:${assetId}:${path}`;
-    if (assetId in get().filmstrips || pending.has(key)) return;
-    pending.add(key);
-    const keep = (strip: Filmstrip | null) =>
-      get().snap?.sessionEpoch === epoch && assetPath(assetId) === path && set({ filmstrips: { ...get().filmstrips, [assetId]: strip } });
-    api
-      .filmstrip(assetId)
-      .then((strip) => keep(strip && { ...strip, url: blobUrl(strip.url) }), () => keep(null))
-      .finally(() => pending.delete(key));
-  },
+  loadThumb: (assetId) => loadPicture("thumbs", assetId, () => api.thumbnail(assetId).then((url) => url && blobUrl(url))),
+  loadFilmstrip: (assetId) => loadPicture("filmstrips", assetId, () => api.filmstrip(assetId).then((strip) => strip && { ...strip, url: blobUrl(strip.url) })),
 
   showWaveform: (assetId, first, last) => {
     const view = ++waveformView;
@@ -672,6 +773,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
 
   reloadWaveform: (assetId) => {
+    if (!assetId.includes("#")) for (const stem of ["voice", "background"] as const) get().reloadWaveform(waveformKey(assetId, stem));
     waveformGeneration.set(assetId, (waveformGeneration.get(assetId) ?? 0) + 1);
     const blocks = get().waveforms[assetId];
     // Kept on screen until the new ones arrive.
@@ -703,7 +805,7 @@ useEditor.subscribe((s, prev) => {
 /** The open canvas's `canvasUnit`. */
 export const useCanvasUnit = () => useEditor((s) => (s.snap ? canvasUnit(s.snap.project.canvas) : 1));
 /** While an agent's run is open the editing controls are locked. */
-export const useAiLocked = () => useEditor((s) => s.aiRun !== null && s.lockShown);
+export const useAiLocked = () => useEditor((s) => (s.aiRun !== null && s.lockShown) || s.comparing !== null);
 
 /**
  * The playhead for readouts that follow it, such as keyframed values in the inspector: in 0.1 s steps while
@@ -712,56 +814,10 @@ export const useAiLocked = () => useEditor((s) => s.aiRun !== null && s.lockShow
  */
 export const readoutTime = (s: { playing: boolean; timeUs: number }) => (s.playing ? Math.floor(s.timeUs / 100_000) * 100_000 : s.timeUs);
 
-/**
- * Caches a value derived from a project. Snapshots are never changed in place, so a new value means a new
- * project object. Selectors run on every playback frame (the store holds the playhead), so what they derive
- * from the whole project must not be rebuilt each time.
- */
-function perProject<T>(derive: (project: Project) => T): (project: Project) => T {
-  const cache = new WeakMap<Project, T>();
-  return (project) => {
-    if (!cache.has(project)) cache.set(project, derive(project));
-    return cache.get(project) as T;
-  };
-}
-
-export const allClips: (project: Project) => Clip[] = perProject((project) => project.tracks.flatMap((t) => t.clips));
-
-export const lockedClips: (project: Project) => Set<string> = perProject((project) => new Set(project.tracks.flatMap((t) => (t.locked ? t.clips.map((c) => c.id) : []))));
-
-const lockedMain = (project: Project) => project.tracks.find((t) => t.id === MAIN_TRACK && t.locked);
-
-/** The pictures a graphic's scene shows in its image nodes, in both of its layouts. */
-export function sceneImages(scene: unknown): string[] {
-  const found: string[] = [];
-  const walk = (node: unknown) => {
-    if (!node || typeof node !== "object") return;
-    const n = node as { type?: unknown; assetId?: unknown; children?: unknown };
-    if (n.type === "image" && typeof n.assetId === "string") found.push(n.assetId);
-    if (Array.isArray(n.children)) n.children.forEach(walk);
-  };
-  const s = scene as { root?: unknown; portrait?: { root?: unknown } } | null;
-  walk(s?.root);
-  walk(s?.portrait?.root);
-  return found;
-}
-/** The assets a clip shows: its media and the picture behind a person, or the pictures in a graphic. */
-const clipAssets = (c: Clip): string[] =>
-  c.content.type === "media" ? [c.content.assetId, ...(c.content.background?.type === "image" ? [c.content.background.assetId] : [])] : c.content.type === "graphic" ? sceneImages(c.content.scene) : [];
 /** Assets the timeline shows, as a clip, as the picture behind a person or in a graphic. */
 export const usedAssets: (project: Project) => Set<string> = perProject((project) => new Set(allClips(project).flatMap(clipAssets)));
 /** Ids of the project's pictures. */
 export const pictureAssets: (project: Project) => Set<string> = perProject((project) => new Set(project.assets.filter((a) => a.kind === "image").map((a) => a.id)));
-
-/**
- * Where the video ends: at the last picture or text, or at the last sound when there is no
- * picture. Music running past the picture is cut, like the engine's `Project::duration_us`.
- */
-export const projectDuration: (project: Project) => number = perProject((project) => {
-  const end = (audio: boolean) =>
-    project.tracks.filter((t) => (t.kind === "audio") === audio).reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
-  return end(false) || end(true);
-});
 
 /**
  * Where sound added at the playhead starts: at the playhead, or at the start of the video while the playhead stands
@@ -769,71 +825,9 @@ export const projectDuration: (project: Project) => number = perProject((project
  */
 export function soundStartUs(): number {
   const { snap, timeUs } = useEditor.getState();
-  if (!snap) return timeUs;
-  const pictureEnd = snap.project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
-  return pictureEnd > 0 && timeUs >= lastFrame(pictureEnd, snap.project.canvas.fps) ? 0 : timeUs;
+  return snap ? soundStart(snap.project, timeUs) : timeUs;
 }
 
-/**
- * Every start and end of a clip on any track, captions included, and the start of the video, in order. Music
- * running past the video's end has no edge there, as the playhead cannot go past it.
- */
-export const clipEdges: (project: Project) => number[] = perProject((project) =>
-  [...new Set([0, ...allClips(project).flatMap((c) => [c.startUs, c.startUs + c.durationUs])])]
-    .filter((e) => e <= projectDuration(project))
-    .sort((a, b) => a - b),
-);
-
-/** The edge of a clip before (`dir` -1) or after (1) `timeUs`, else null. */
-export function edgeBeside(project: Project, timeUs: number, dir: 1 | -1): number | null {
-  const edges = clipEdges(project);
-  return (dir > 0 ? edges.find((e) => e > timeUs) : edges.findLast((e) => e < timeUs)) ?? null;
-}
-
-/** The end of the last clip of any kind, so the timeline also shows music past the video's end. */
-export const contentEnd: (project: Project) => number = perProject((project) => allClips(project).reduce((m, c) => Math.max(m, c.startUs + c.durationUs), 0));
-
-export function findClip(project: Project, id: string): { clip: Clip; track: Track } | null {
-  for (const track of project.tracks) {
-    const clip = track.clips.find((c) => c.id === id);
-    if (clip) return { clip, track };
-  }
-  return null;
-}
-
-/** Display order: overlays and text above the main track, audio below. */
-export function displayTracks(project: Project): Track[] {
-  const visual = project.tracks.filter((t) => t.kind !== "audio").reverse();
-  const audio = project.tracks.filter((t) => t.kind === "audio");
-  return [...visual, ...audio];
-}
-
-export const MAIN_TRACK = "main";
-
-/** The widest zoom, in pixels per second: a two-hour video still fits the timeline. */
-export const MIN_ZOOM = 0.1;
-
-export function isCaptionTrack(track: Track) {
-  return track.kind === "text" && track.name === "Captions";
-}
-
-/** Captions made from the transcript, not a translation of them (`Track.translation`). */
-export function isSpeechCaptionTrack(track: Track) {
-  return isCaptionTrack(track) && !track.translation;
-}
-
-export function mainClips(project: Project): Clip[] {
-  return project.tracks.find((t) => t.id === MAIN_TRACK)?.clips ?? [];
-}
-
-/** Cuts between main-track clips; each belongs to the clip after it. */
-export const mainCuts: (project: Project) => { clipId: string; atUs: number; transition: Transition | null }[] = perProject((project) =>
-  mainClips(project)
-    .slice(1)
-    .map((c) => ({ clipId: c.id, atUs: c.startUs, transition: c.transitionIn })),
-);
-
-export type Cut = ReturnType<typeof mainCuts>[number];
 
 /**
  * Cut that transition presets apply to: the selected cut, else the cut before the selected
@@ -848,7 +842,16 @@ export function transitionTarget(project: Project, selection: string[], cut: str
   return cuts.reduce((best, c) => (Math.abs(c.atUs - timeUs) < Math.abs(best.atUs - timeUs) ? c : best));
 }
 
-export const transitionName = (kind: TransitionKind) => TRANSITIONS.find((t) => t.kind === kind)?.label ?? kind;
+/**
+ * The clip Whole clip in the Effects tab works on: the one selected video or picture, else the main-track clip at
+ * `timeUs`, else the last one before it. Never an adjustment layer: one just added as a hit is selected, and the next
+ * look is meant for the video.
+ */
+export function effectTarget(project: Project, selection: string[], timeUs: number): Clip | null {
+  const own = selection.length === 1 ? findClip(project, selection[0]) : null;
+  if (own?.clip.content.type === "media" && own.track.kind !== "audio") return own.clip;
+  return mainClips(project).findLast((c) => c.startUs <= timeUs) ?? null;
+}
 
 /** Selects the cut before `clipId` and opens the Transitions tab on it. */
 export function openCut(clipId: string) {
@@ -862,10 +865,10 @@ export function openLibrary(tab: PanelTab) {
 }
 
 /** Puts `kind` on the cut before `clipId`, at the length the cut has or the default one, then opens the cut. */
-export async function addTransition(clipId: string, kind: TransitionKind = "dissolve") {
+export async function addTransition(clipId: string, kind: TransitionKind = "dissolve", look?: Transition["look"]) {
   const snap = await useEditor.getState().edit((project) => {
     const cut = mainCuts(project).find((c) => c.clipId === clipId);
-    return cut ? { type: "setTransition", clipId, transition: { kind, durationUs: cut.transition?.durationUs ?? DEFAULT_TRANSITION_US } } : null;
+    return cut ? { type: "setTransition", clipId, transition: { kind, durationUs: cut.transition?.durationUs ?? DEFAULT_TRANSITION_US, look } } : null;
   });
   if (snap) openCut(clipId);
   return snap;
@@ -881,33 +884,11 @@ export function addTransitionHere() {
   else void addTransition(target.clipId);
 }
 
-/** The kinds on the project's cuts, each once, in the order of the cuts. */
-export function kindsInUse(project: Project): TransitionKind[] {
-  return [...new Set(mainCuts(project).flatMap((c) => (c.transition ? [c.transition.kind] : [])))];
-}
-
-/** The cuts that "Apply to all cuts" would change: every cut without this kind at this length, capped as the engine caps it. */
-function cutsToMatch(project: Project, clipId: string) {
-  const clips = mainClips(project);
-  const cuts = mainCuts(project);
-  const t = cuts.find((c) => c.clipId === clipId)?.transition;
-  if (!t) return { transition: null, cuts: [] };
-  const frame = Math.ceil(US / project.canvas.fps);
-  const differ = cuts.filter((c, i) => {
-    // As SetTransition caps it, then the engine's timing pass again to the shorter clip, even below a frame.
-    const shortest = Math.min(clips[i].durationUs, clips[i + 1].durationUs);
-    const capped = Math.min(Math.max(frame, Math.min(t.durationUs, LIMITS.maxTransitionUs, shortest)), shortest);
-    return c.transition?.kind !== t.kind || c.transition.durationUs !== capped;
-  });
-  return { transition: t, cuts: differ };
-}
-
-/** Why "Apply to all cuts" cannot change anything for the cut before `clipId`, or null. */
-export function applyToAllBlocker(project: Project, clipId: string): string | null {
-  if (mainCuts(project).length < 2) return "There is only one cut on the main track";
-  const { transition, cuts } = cutsToMatch(project, clipId);
-  if (!transition) return "Pick a transition for this cut first";
-  return cuts.length ? null : `Every cut already has ${transitionName(transition.kind)}`;
+/** The transitions on the project's cuts, each once, in the order of the cuts. */
+export function transitionsInUse(project: Project): Pick<Transition, "kind" | "look">[] {
+  const used: Pick<Transition, "kind" | "look">[] = [];
+  for (const { transition: t } of mainCuts(project)) if (t && !used.some((u) => sameTransition(t, u))) used.push(t);
+  return used;
 }
 
 /** Gives every cut on the main track the kind and length of the cut before `clipId`, as one step, and says so. */
@@ -917,21 +898,10 @@ export async function applyTransitionToAll(clipId: string) {
   const snap = await edit((project) => {
     const { transition, cuts } = cutsToMatch(project, clipId);
     if (!transition || cuts.length === 0) return null;
-    const count = mainCuts(project).length;
-    said = `${transitionName(transition.kind)} on ${count === 2 ? "both" : `all ${count}`} cuts`;
+    said = onAllCuts(project, transition);
     return cuts.map((c) => ({ type: "setTransition", clipId: c.clipId, transition }) satisfies EditCmd);
   });
   if (snap) toast({ kind: "info", text: said, action: undoAction(snap) });
-}
-
-/** Transform the renderer uses at the playhead, keyframes included. */
-export function transformAtPlayhead(clip: Clip, timeUs: number): Transform {
-  return transformAt(clip, ownTransform(clip), clipOffset(clip, timeUs));
-}
-
-/** How many times larger than its font size the renderer draws a text at the playhead. */
-export function textScale(clip: Clip, timeUs: number): number {
-  return transformAtPlayhead(clip, timeUs).scale;
 }
 
 /** `textScale` of each clip, following the playhead only while one of them has keyframes. */
@@ -962,22 +932,6 @@ export function editClips(ids: string[], build: (clip: Clip, track: Track, proje
   );
 }
 
-/**
- * Writes a transform the way CapCut does: a clip with keyframes gets a keyframe at the
- * playhead, a clip without keyframes changes its single transform. `patch` is merged into the
- * transform at the playhead as it is when the edit is sent, so quick edits never undo each other.
- */
-type TransformPatch = Partial<Transform> | ((current: Transform) => Partial<Transform>);
-
-/** The edit that changes the transform at `timeUs`: the clip's own, or once it has keyframes, the keyframe there. */
-export function transformEdit(clip: Clip, project: Project, timeUs: number, patch: TransformPatch): EditCmd {
-  const offset = clipOffset(clip, timeUs);
-  const current = transformAt(clip, ownTransform(clip), offset);
-  const transform = { ...current, ...(typeof patch === "function" ? patch(current) : patch) };
-  if (clip.keyframes.length === 0) return { type: "updateClip", clipId: clip.id, transform };
-  return { type: "setKeyframes", clipId: clip.id, keyframes: upsertKeyframe(clip, offset, transform, keyframeTolerance(project.canvas.fps)) };
-}
-
 export function setClipTransform(clipId: string, patch: TransformPatch, coalesce?: string) {
   const timeUs = useEditor.getState().timeUs;
   return editClip(clipId, (clip, _track, project) => transformEdit(clip, project, timeUs, patch), coalesce);
@@ -1002,34 +956,6 @@ export async function deleteSelection() {
   }
 }
 
-/** The playhead is inside the clip with at least one frame left on each side. */
-export function canSplitClip(clip: Clip, timeUs: number, fps: number) {
-  const min = US / fps;
-  return timeUs > clip.startUs + min && timeUs < clip.startUs + clip.durationUs - min;
-}
-
-/**
- * Selected clips under the playhead, or the main-track clip under it when no selected clip is.
- * A selected clip that the playhead only touches at its edge keeps the action on itself, so it
- * does nothing rather than cutting the main track instead.
- */
-export function splitTargets(project: Project, selection: string[], timeUs: number): Clip[] {
-  const touched = allClips(project).filter((c) => selection.includes(c.id) && timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
-  const under = (c: Clip) => canSplitClip(c, timeUs, project.canvas.fps);
-  return (touched.length > 0 ? touched : lockedMain(project) ? [] : mainClips(project)).filter(under);
-}
-
-/** Why `S`, `Q` and `W` have no clip to act on, as what to do next; null when they have one. */
-export function splitBlocker(project: Project, selection: string[], timeUs: number): string | null {
-  if (splitTargets(project, selection, timeUs).length > 0) return null;
-  const main = lockedMain(project);
-  const touched = allClips(project).some((c) => selection.includes(c.id) && timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
-  if (main && !touched && main.clips.some((c) => canSplitClip(c, timeUs, project.canvas.fps))) return `unlock the ${main.name || "Video"} track`;
-  const candidates = [...allClips(project).filter((c) => selection.includes(c.id)), ...mainClips(project)];
-  const atEdge = candidates.some((c) => timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
-  return atEdge ? "move the playhead at least a frame away from the clip's edge" : "move the playhead over a clip";
-}
-
 const sentence = (text: string) => text[0].toUpperCase() + text.slice(1);
 
 export async function splitAtPlayhead() {
@@ -1044,16 +970,8 @@ export async function splitAtPlayhead() {
   const ids = splitTargets(snap.project, selection, at).map((c) => c.id);
   // One batch: one undo step, and every second half stays selected. An earlier queued edit may
   // have removed a target; it is skipped rather than replaced by another clip.
-  await edit((project) =>
-    ids.flatMap((id): EditCmd[] => {
-      const found = findClip(project, id);
-      return found && canSplitClip(found.clip, at, project.canvas.fps) ? [{ type: "splitClip", clipId: id, atUs: at }] : [];
-    }),
-  );
+  await edit((project) => splitEdits(project, ids, at));
 }
-
-/** A video clip at speed 0: the frame at its source in, held for the whole clip, silent. */
-export const isFreeze = (clip: Clip) => clip.content.type === "media" && clip.content.speed === 0;
 
 /** The video clip whose frame Freeze holds: the topmost selected clip under the playhead, else the main-track one. */
 function freezeTarget(project: Project, selection: string[], timeUs: number): Clip | null {
@@ -1098,15 +1016,9 @@ export async function freezeAtPlayhead(clip?: Clip) {
 export async function duplicateSelection() {
   const { selection, edit } = useEditor.getState();
   if (selection.length === 0) return;
-  // One batch: one undo step, and the snapshot selects every copy. Main-track copies go first, as each pushes what
-  // follows it on the other tracks along, which must not take a copy made before it.
-  await edit((project) => {
-    const onMain = (id: string) => mainClips(project).some((c) => c.id === id);
-    return [...selection.filter(onMain), ...selection.filter((id) => !onMain(id))].map((id): EditCmd => ({ type: "duplicateClip", clipId: id }));
-  });
+  // One batch: one undo step, and the snapshot selects every copy.
+  await edit((project) => duplicateEdits(project, selection));
 }
-
-export const onVideoTrack = (project: Project, id: string) => findClip(project, id)?.track.kind === "video";
 
 /** Copies the selected clips of video tracks onto a new track right above their own, at the same time, as one undo step. */
 export async function duplicateAsLayer() {
@@ -1115,13 +1027,6 @@ export async function duplicateAsLayer() {
     const clipIds = selection.filter((id) => onVideoTrack(project, id));
     return clipIds.length ? { type: "duplicateAsLayer", clipIds } : null;
   });
-}
-
-/** The clips in `ids` as copied, with their tracks, earliest first. */
-function copiesOf(project: Project, ids: string[]): CopiedClip[] {
-  return project.tracks
-    .flatMap((t) => t.clips.filter((c) => ids.includes(c.id)).map((clip) => ({ clip, trackId: t.id, trackKind: t.kind, keepInPlace: t.keepInPlace })))
-    .sort((a, b) => a.clip.startUs - b.clip.startUs);
 }
 
 const clipCount = (n: number) => (n === 1 ? "1 clip" : `${n} clips`);
@@ -1144,7 +1049,7 @@ export function copySelection() {
     const snap = useEditor.getState().snap;
     const clips = snap ? copiesOf(snap.project, ids) : [];
     if (clips.length === 0) return null;
-    useEditor.setState({ clipboard: clips });
+    useEditor.setState({ clipboard: clips, clipboardUnit: canvasUnit(snap!.project.canvas) });
     sayCopied(clips.length, "copied");
     return null;
   });
@@ -1158,7 +1063,7 @@ export async function cutSelection() {
   const snap = await edit((project) => {
     clips = copiesOf(project, selection);
     // Filled at its turn in the queue, so a paste pressed right after gets these clips.
-    if (clips.length > 0) useEditor.setState({ clipboard: clips });
+    if (clips.length > 0) useEditor.setState({ clipboard: clips, clipboardUnit: canvasUnit(project.canvas) });
     return clips.length > 0 ? { type: "deleteClips", clipIds: clips.map((c) => c.clip.id) } : null;
   });
   if (!snap) return;
@@ -1166,40 +1071,23 @@ export async function cutSelection() {
   sayCopied(clips.length, "cut", undoAction(snap));
 }
 
-export const nothingCopied = () => `Nothing to paste. Copy clips${keysOf("copy")[0] ? ` with ${keysOf("copy")[0]}` : ""} first.`;
+export const nothingCopied = () => `Nothing to paste. Copy clips${shownKey("copy") ? ` with ${shownKey("copy")}` : ""} first.`;
 
 /** Pastes the copied clips at the playhead as one undo step; the pasted clips are selected. */
 export async function pasteClips() {
   const { timeUs, edit, toast } = useEditor.getState();
   await edit(() => {
-    const clips = useEditor.getState().clipboard;
+    const { clipboard: clips, clipboardUnit: unit } = useEditor.getState();
     if (!clips) toast({ kind: "info", text: nothingCopied() });
-    return clips && { type: "pasteClips", clips, atUs: Math.round(timeUs) };
+    return clips && { type: "pasteClips", clips, atUs: Math.round(timeUs), unit };
   });
-}
-
-/** Which clips share a look: those on a kind of track, but a shape, an adjustment layer or a graphic only with its own kind, as the engine pastes. */
-const lookOf = (trackKind: Track["kind"], content: Clip["content"]) => (content.type === "shape" || content.type === "adjustment" || content.type === "graphic" ? content.type : trackKind);
-
-/** Each selected clip with the copied clip it takes its attributes from: the earliest copied clip of its kind. */
-export function attributeTargets(project: Project, selection: string[], clipboard: CopiedClip[] | null): { source: CopiedClip; clipIds: string[] }[] {
-  const groups = new Map<string, { source: CopiedClip; clipIds: string[] }>();
-  for (const id of selection) {
-    const found = findClip(project, id);
-    const kind = found && lookOf(found.track.kind, found.clip.content);
-    const source = clipboard?.find((c) => lookOf(c.trackKind, c.clip.content) === kind);
-    if (!kind || !source) continue;
-    groups.set(kind, { source, clipIds: [...(groups.get(kind)?.clipIds ?? []), id] });
-  }
-  return [...groups.values()];
 }
 
 /** Why the copied attributes cannot go on the selection, or null when they can. */
 export function pasteAttributesBlocker(project: Project, selection: string[], clipboard: CopiedClip[] | null): string | null {
   if (!clipboard) return nothingCopied();
   if (attributeTargets(project, selection, clipboard).length > 0) return null;
-  const names = { text: "a text clip", video: "a video or image clip", audio: "an audio clip", shape: "a shape", adjustment: "an adjustment layer", graphic: "a graphic" };
-  return `Select ${[...new Set(clipboard.map((c) => names[lookOf(c.trackKind, c.clip.content)]))].join(" or ")} to paste the copied attributes onto.`;
+  return `Select ${lookNames(clipboard)} to paste the copied attributes onto.`;
 }
 
 /** Gives the selected clips the attributes of the copied clip of their kind, as one undo step; a toast offers Undo. */
@@ -1207,12 +1095,12 @@ export async function pasteAttributes() {
   const { selection, edit, toast } = useEditor.getState();
   let pasted = 0;
   const done = await edit((project) => {
-    const { clipboard } = useEditor.getState();
+    const { clipboard, clipboardUnit: unit } = useEditor.getState();
     const blocker = pasteAttributesBlocker(project, selection, clipboard);
     if (blocker) toast({ kind: "info", text: blocker });
     const groups = blocker ? [] : attributeTargets(project, selection, clipboard);
     pasted = groups.reduce((n, g) => n + g.clipIds.length, 0);
-    return groups.map(({ source, clipIds }): EditCmd => ({ type: "pasteAttributes", source, clipIds }));
+    return groups.map(({ source, clipIds }): EditCmd => ({ type: "pasteAttributes", source, clipIds, unit }));
   });
   if (!done) return;
   const left = selection.length - pasted;
@@ -1253,27 +1141,9 @@ export async function deleteSide(side: "left" | "right") {
   const ids = splitTargets(snap.project, selection, t).map((c) => c.id);
   let cutAt: number | null = null;
   const done = await edit((project) => {
-    const trims: EditCmd[] = [];
-    const ranges: TimeRange[] = [];
-    for (const id of ids) {
-      const found = findClip(project, id);
-      if (!found || !canSplitClip(found.clip, t, project.canvas.fps)) continue;
-      const { clip, track } = found;
-      const end = clip.startUs + clip.durationUs;
-      const c = clip.content;
-      if (track.id === MAIN_TRACK) {
-        ranges.push(side === "left" ? { startUs: clip.startUs, endUs: t } : { startUs: t, endUs: end });
-        if (side === "left") cutAt = Math.min(cutAt ?? clip.startUs, clip.startUs);
-      } else if (side === "right") {
-        trims.push({ type: "trimClip", clipId: id, startUs: clip.startUs, durationUs: t - clip.startUs, sourceInUs: null });
-      } else {
-        const sourceInUs = c.type === "media" ? c.sourceInUs + Math.round((t - clip.startUs) * c.speed) : null;
-        trims.push({ type: "trimClip", clipId: id, startUs: t, durationUs: end - t, sourceInUs });
-      }
-    }
-    // Trims first, at today's positions; the ripple then moves everything after the cut.
-    const keepTrackIds = project.unlinked ? project.tracks.filter((tr) => tr.id !== MAIN_TRACK).map((tr) => tr.id) : null;
-    return ranges.length > 0 ? [...trims, { type: "rippleDeleteRanges", ranges, keepTrackIds }] : trims;
+    const sides = sideEdits(project, ids, side, t);
+    cutAt = sides.cutAtUs;
+    return sides.cmds;
   });
   // What was right of the playhead now starts where the deleted part began.
   if (done && cutAt !== null) seek(cutAt);
@@ -1284,18 +1154,6 @@ export function selectTrack(clipId: string) {
   const { snap, select } = useEditor.getState();
   const found = snap && findClip(snap.project, clipId);
   if (found) select(found.track.clips.map((c) => c.id));
-}
-
-/** Why a clip's sound cannot be detached, or null when it can. */
-export function detachBlocker(project: Project, clip: Clip): string | null {
-  const c = clip.content;
-  if (c.type !== "media") return "Text clips have no sound";
-  const asset = project.assets.find((a) => a.id === c.assetId);
-  if (!asset || asset.kind !== "video" || findClip(project, clip.id)?.track.kind === "audio") return "Only video clips have sound to detach";
-  if (isFreeze(clip)) return "A freeze frame has no sound";
-  if (!asset.hasAudio) return "This video has no sound";
-  if (c.volume <= 0) return "Sound is already detached or muted";
-  return null;
 }
 
 /** Moves the sound of each clip to an audio track, as one undo step. */
@@ -1338,16 +1196,7 @@ export function rotateBlocker(project: Project, selection: string[]): string | n
 
 /** Turns the selected pictures and texts a quarter turn clockwise, keyframes by the same angle, as one undo step. */
 export function rotateSelection() {
-  return editClips(useEditor.getState().selection, (clip, track): EditCmd[] | null => {
-    if (track.kind === "audio" || clip.content.type === "adjustment") return null;
-    const { transform } = clip.content;
-    // Past 180° the clip's own angle goes the short way round; keyframes move by the same amount so their sweep stays.
-    const turn = transform.rotation + 90 > 180 ? -270 : 90;
-    const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: { ...transform, rotation: transform.rotation + turn } }];
-    if (clip.keyframes.length > 0)
-      cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: { ...k.transform, rotation: k.transform.rotation + turn } })) });
-    return cmds;
-  });
+  return editClips(useEditor.getState().selection, rotateEdits);
 }
 
 /** A video or image: media on a video track, which only takes pictures. */
@@ -1374,12 +1223,6 @@ export function flipClips(ids: string[], axis: FlipAxis) {
 
 export const flipSelection = (axis: FlipAxis) => flipClips(useEditor.getState().selection, axis);
 
-/** Sound fades move in steps of 0.1 s, in the inspector and on the timeline alike. */
-export const FADE_STEP_US = US / 10;
-
-/** The longest sound fade at each end of a clip: half its length, at most 10 s, on a whole step. */
-export const maxFadeUs = (durationUs: number) => Math.min(10 * US, Math.floor(durationUs / 2 / FADE_STEP_US) * FADE_STEP_US);
-
 export type VoiceChange = { cleanVoice?: boolean; dereverb?: number; normalize?: boolean; leveler?: number };
 
 /** Changes Voice settings of the media clips in `ids`, as one undo step. */
@@ -1401,6 +1244,45 @@ export function setEyeContact(ids: string[], eyeContact: boolean) {
   });
 }
 
+export const stabilizeOf = (clip: Clip): Stabilize => (clip.content.type === "media" ? (clip.content.stabilize ?? { type: "none" }) : { type: "none" });
+
+/** Steadies the camera of these video clips, or shows them as recorded again (`crates/engine/src/stabilize.rs`). */
+export function setStabilize(ids: string[], stabilize: Stabilize, coalesce?: string) {
+  return editClips(
+    ids,
+    (c, _track, project) => {
+      if (c.content.type !== "media") return null;
+      const assetId = c.content.assetId;
+      return project.assets.some((a) => a.id === assetId && a.kind === "video") ? { type: "updateClip", clipId: c.id, stabilize } : null;
+    },
+    coalesce,
+  );
+}
+
+/** Shows the enhanced copies of these video and image clips, or their originals again (`crates/engine/src/enhance.rs`). */
+export function setEnhance(ids: string[], enhance: boolean) {
+  return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, enhance } : null));
+}
+
+/** Stops the jobs `kind` of the files at `paths` once `off` took their clips that are `on` off the open timeline, as a closed one may need them too. */
+async function stopPreparing(kind: "enhance" | "stabilize", paths: string[], on: (clip: Clip) => boolean, off: (ids: string[]) => Promise<unknown>) {
+  const project = useEditor.getState().snap?.project;
+  if (!project) return;
+  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && on(c));
+  await off(clips.map((c) => c.id));
+  for (const path of paths) void api.cancelJob(`${kind}:${path}`);
+}
+
+/**
+ * Stops enhancing the files at `paths`: every clip of them on the open timeline shows its original again, as one undo step.
+ * What is made stays, and a closed timeline that shows them enhanced goes on once it opens.
+ */
+export const stopEnhancing = (paths: string[]) => void stopPreparing("enhance", paths, (c) => c.content.type === "media" && !!c.content.enhance, (ids) => setEnhance(ids, false));
+
+/** Stops measuring how the camera moved in the files at `paths`, as `stopEnhancing` stops enhancing them. */
+export const stopStabilizing = (paths: string[]) => void stopPreparing("stabilize", paths, (c) => stabilizeOf(c).type !== "none", (ids) => setStabilize(ids, { type: "none" }));
+
 /**
  * The jobs `${kind}:${key}` of these keys, such as finding the person in files for their clips' backgrounds (`matte`)
  * or preparing their sound for the Voice section (`voice`, `dereverb`, `level`): how far the least done running job
@@ -1415,42 +1297,6 @@ export function useJobs(kind: string, keys: string[]) {
       const failed = jobs.find((j) => j.status === "failed");
       return failed ? { progress: null, failed: failed.message ?? "" } : null;
     }),
-  );
-}
-
-/** A change to a style, or one worked out from the style as it is when the edit goes out. */
-export type StylePatch = Partial<TextStyle> | ((style: TextStyle, scale: number) => Partial<TextStyle>);
-
-/** A function patch also gets the text's `textScale`. */
-export function patched(style: TextStyle, patch: StylePatch, scale = 1): TextStyle {
-  return { ...style, ...(typeof patch === "function" ? patch(style, scale) : patch) };
-}
-
-/**
- * `preset` over `style`: a preset brings a whole look, but one without its own font or case keeps the text's,
- * so a font or capitals picked separately survive it. The text keeps where it wraps. `unit` is the canvas's `canvasUnit`.
- */
-export function presetOver(preset: TextStyle, style: TextStyle, unit: number): TextStyle {
-  return { ...scaleStyle(preset, unit), fontFamily: preset.fontFamily ?? style.fontFamily, letterCase: preset.letterCase ?? style.letterCase, maxWidth: style.maxWidth };
-}
-
-/** The captions track `trackId`, or the captions of the speech. */
-const captionTrack = (project: Project, trackId?: string) => (trackId ? project.tracks.find((t) => t.id === trackId) : project.tracks.find(isSpeechCaptionTrack));
-
-/**
- * The edits that give every caption of the track the look, made for 1080p, its style as `presetOver` puts it and its
- * animations; with `only`, the captions it keeps alone.
- */
-export function captionLookCmds(project: Project, look: CaptionLook, trackId?: string, only?: (clip: Clip) => boolean): EditCmd[] | null {
-  return (
-    captionTrack(project, trackId)?.clips.flatMap((c): EditCmd[] => {
-      if (c.content.type !== "text" || (only && !only(c))) return [];
-      return [
-        { type: "updateClip", clipId: c.id, style: presetOver(look.style, c.content.style, canvasUnit(project.canvas)) },
-        { type: "setAnimation", clipId: c.id, slot: "in", animation: look.animIn },
-        { type: "setAnimation", clipId: c.id, slot: "out", animation: look.animOut },
-      ];
-    }) ?? null
   );
 }
 
@@ -1504,6 +1350,12 @@ export function showEdit(cmds: EditCmd[]) {
   api.previewEdits(++previewId, cmds, snap.sessionEpoch).catch((e) => console.error("preview_edits", e));
 }
 
+/** Has the preview play and draw the project with `cmds` applied until it gets `null`, also while it plays, unlike `previewEdit`. */
+export function sendPreview(cmds: EditCmd[] | null) {
+  const epoch = useEditor.getState().snap?.sessionEpoch;
+  return api.previewEdits(++previewId, cmds, epoch).catch((e) => console.error("preview_edits", e));
+}
+
 /** Keeps what the preview draws but drops a preview still waiting: a tile's click applies the change it previews. */
 export function settlePreview() {
   window.clearTimeout(previewTimer);
@@ -1545,22 +1397,21 @@ export function showPastEntry(startUs: number, animIn: Animation | null | undefi
   if (animIn && timeUs >= startUs && timeUs < startUs + animIn.durationUs) seek(startUs + animIn.durationUs);
 }
 
-/**
- * Changes part of every caption's style, keeping the rest of each, as one undo step. A patch worked out from
- * the style is worked out for each caption, so one shadow setting leaves the rest of each caption's shadow.
- */
+/** Changes part of every caption's style, keeping the rest of each (`restyleCaptionEdits`), as one undo step. */
 export function restyleCaptions(patch: StylePatch, coalesce?: string, trackId?: string) {
-  return useEditor.getState().edit((project): EditCmd | EditCmd[] | null => {
+  return useEditor.getState().edit((project) => {
     const track = captionTrack(project, trackId);
-    if (!track) return null;
-    if (typeof patch !== "function") return { type: "restyleTrack", trackId: track.id, style: patch };
-    const timeUs = useEditor.getState().timeUs;
-    return track.clips.flatMap((c): EditCmd[] => (c.content.type === "text" ? [{ type: "updateClip", clipId: c.id, style: patched(c.content.style, patch, textScale(c, timeUs)) }] : []));
+    return track ? restyleCaptionEdits(track, patch, useEditor.getState().timeUs) : null;
   }, coalesce);
 }
 
+/** Makes the words key, or plain, as one undo step (`keyWordEdits`). */
+export function markKeyWords(words: CaptionWordRef[], key: boolean) {
+  if (words.length) void useEditor.getState().edit(keyWordEdits(words, key));
+}
+
 /** Moves, scales, turns or fades every caption the same way, as one undo step; captions with keyframes keep theirs. */
-export function placeCaptions(transform: Partial<Omit<Transform, "crop" | "mask">>, coalesce?: string, trackId?: string) {
+export function placeCaptions(transform: Partial<Omit<Transform, "crop" | "mask" | "masks">>, coalesce?: string, trackId?: string) {
   return useEditor.getState().edit((project) => {
     const track = captionTrack(project, trackId);
     return track ? { type: "restyleTrack", trackId: track.id, transform } : null;

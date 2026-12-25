@@ -14,6 +14,7 @@ from pathlib import Path
 
 MACOS, WINDOWS = sys.platform == 'darwin', sys.platform == 'win32'
 LINUX = not (MACOS or WINDOWS)
+TRASH = 'Recycle Bin' if WINDOWS else 'Trash'
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / 'tmp-test'
 MODELS = FIXTURES / 'xdg/data/nuzky/models'
@@ -52,17 +53,20 @@ DEBUG_PORT = 4445  # The webview's on Windows, which Edge WebDriver attaches to.
 DRIVER_PORT = int(os.environ.get('NUZKY_REPRO_DRIVER_PORT', '4444'))
 
 
-def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None, manual=False):
+def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None, manual=False, alone=False):
     """`home`: the flow starts on the home screen; others start in the editor of the restored project.
     `first_launch`: a fresh profile's first project asks which editor's keys to use; other flows start without it.
     `reuse_transcripts`: the flow only reads what was said, so it starts with what an earlier run recognised in the same
     media with the same model (`transcript_pool`); a flow that checks recognition itself must not set it.
     `needs`: what of this machine the flow needs, as a function that returns what is missing in plain words, or None;
     scripts/repro.py asks before it builds anything.
-    `manual`: only run when named, never by --all, as a flow that measures speed for many minutes."""
+    `manual`: only run when named, never by --all, as a flow that measures speed for many minutes.
+    `alone`: nothing else runs beside it on this machine, as one that measures how evenly frames come or that uses the
+    person's own clipboard."""
     def register(fn):
         fn.home = home
         fn.manual = manual
+        fn.alone = alone
         fn.first_launch = first_launch
         fn.reuse_transcripts = reuse_transcripts
         fn.needs = needs
@@ -165,8 +169,11 @@ class Session:
             stop(RUN.app)
 
 
-def wait(fn, timeout=30, step=0.2):
-    end = time.time() + timeout
+def wait(fn, timeout=30, step=None):
+    """What `fn` returns once it is true, or its last answer after `timeout`. Without a `step` it asks often at first, as
+    most answers come at once, and then five times a second."""
+    began = time.time()
+    end = began + timeout
     while True:
         try:
             value = fn()
@@ -177,7 +184,7 @@ def wait(fn, timeout=30, step=0.2):
             value = None
         if value or time.time() > end:
             return value
-        time.sleep(step)
+        time.sleep(step or (0.05 if time.time() - began < 2 else 0.2))
 
 
 # --- One flow: its directories, processes, checks and proof -------------------------------------------
@@ -193,13 +200,15 @@ return {
   toasts: st.toasts.map((t) => ({kind: t.kind, text: t.text})),
   jobs: Object.values(st.jobs).map((j) => ({kind: j.kind, status: j.status, message: j.message})),
 };"""
+AT_REST = """return document.getAnimations().every((a) => a.playState !== 'running'
+  || a.effect?.getComputedTiming().endTime === Infinity)"""
 KEY = """const target = document.activeElement || document.body;
 target.dispatchEvent(new KeyboardEvent('keydown', Object.assign({key: arguments[0], bubbles: true, cancelable: true}, arguments[1])));"""
 
 
 class Run:
     def __init__(self, name, runtime):
-        self.name, self.work = name, OUT / name
+        self.name, self.work, self.began = name, OUT / name, time.monotonic()
         shutil.rmtree(self.work, ignore_errors=True)
         (self.work / 'data/nuzky/projects').mkdir(parents=True)
         # Nor is it asked whether Nuzky may send its author anything; tests/e2e/telemetry.py asks.
@@ -220,6 +229,13 @@ class Run:
                         # Nor does it run the person's own agents; a flow that needs one puts a stand-in there.
                         NUZKY_AGENT_CLAUDE=str(self.work / 'no-agent'), NUZKY_AGENT_CODEX=str(self.work / 'no-agent'),
                         NUZKY_AGENT_AGY=str(self.work / 'no-agent'), NUZKY_AGENT_OPENCODE=str(self.work / 'no-agent'), PYTHONDONTWRITEBYTECODE='1')
+        if LINUX:
+            # Exports start in the person's Videos folder, which Linux names in this file.
+            videos, config = self.work / 'Videos', self.work / 'config'
+            videos.mkdir()
+            config.mkdir()
+            (config / 'user-dirs.dirs').write_text(f'XDG_VIDEOS_DIR="{videos}"\n')
+            self.env['XDG_CONFIG_HOME'] = str(config)
         # A data folder the person chose for their own work would win over XDG_DATA_HOME.
         self.env.pop('NUZKY_DATA_DIR', None)
         self.checks, self.shots, self.s, self.app, self.driver = [], [], None, None, None
@@ -259,7 +275,7 @@ class Run:
                 path = Path(env[variable])
                 if path.suffix:
                     continue
-                if path.parent == STAND_INS.parent and path.name in ('fake_agent', 'fake_codex', 'fake_agy', 'fake_opencode'):
+                if path.parent == STAND_INS.parent and path.name in ('fake_agent', 'fake_codex'):
                     path = windows_stand_in(self.work / 'stand-ins' / path.name, path.name)
                 elif path.is_file():
                     # A flow's copy of the stand-in, which it may take away.
@@ -272,11 +288,13 @@ class Run:
         return env
 
     def check(self, name, ok, detail=None):
-        self.checks.append({'check': name, 'ok': bool(ok), 'detail': detail})
+        self.checks.append({'check': name, 'ok': bool(ok), 'detail': detail, 'at': round(time.monotonic() - self.began, 1)})
         print(f"  {'ok  ' if ok else 'FAIL'} {name}" + ('' if ok or detail is None else f': {detail}'), flush=True)
         return bool(ok)
 
     def shot(self, name):
+        """A picture of the window once what slides or fades in has come to rest."""
+        wait(lambda: self.s.run(AT_REST, retries=3), 1)
         self.s.screenshot(self.work / f'{name}.png')
         if f'{name}.png' not in self.shots:
             self.shots.append(f'{name}.png')
@@ -291,8 +309,14 @@ class Run:
         self.s.run(KEY, key, modifiers)
 
     def focus_clip(self, clip_id):
-        self.s.run("document.querySelector(`[data-clip-id='${arguments[0]}']`).focus();"
-                   "window.__nuzky.store.getState().select([arguments[0]]);", clip_id)
+        # Only clips in view are drawn.
+        self.s.run("""const { snap, zoom } = window.__nuzky.store.getState();
+            const clip = snap.project.tracks.flatMap((t) => t.clips).find((c) => c.id === arguments[0]);
+            if (!document.querySelector(`[data-clip-id='${clip.id}']`))
+              document.querySelector('[data-ruler]').closest('.overflow-auto').scrollLeft = (clip.startUs / 1e6) * zoom - 40;""", clip_id)
+        wait(lambda: self.s.run("""const clip = document.querySelector(`[data-clip-id='${arguments[0]}']`);
+            clip?.focus(); return !!clip""", clip_id), 5)
+        self.s.run("window.__nuzky.store.getState().select([arguments[0]])", clip_id)
 
     def seek(self, us):
         self.s.run('window.__nuzky.store.getState().seek(arguments[0])', us)
@@ -313,6 +337,11 @@ class Run:
 
     def errors(self):
         return [t['text'] for t in self.state()['toasts'] if t['kind'] == 'error']
+
+    def wait_saved(self):
+        """Waits until the last edit is in the project file, which `nuzky frame` reads."""
+        if not wait(lambda: self.s.run('return window.__nuzky.store.getState().saveState') == 'saved', 10):
+            raise RuntimeError('the project was not saved')
 
     def saved_project(self):
         return next((self.work / 'data/nuzky/projects').glob('*.nuzky'))
@@ -405,6 +434,10 @@ def run_flow(name):
         r.s = Session()
         if not wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60):
             raise RuntimeError('the app did not load a project')
+        if MACOS:
+            # The menu bar and the Dock of a small display leave the window shorter than the flows count on.
+            webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+            wait(lambda: r.s.run('return window.innerHeight') == 900, 5)
         if not body.first_launch:
             # Nuzky's keys stay; it is not asked which editor's to use.
             r.s.run('window.__nuzky.keysQuestion.setState({due: false})')
@@ -468,22 +501,6 @@ def unfold(r, title):
 def preview_rect(r):
     return r.s.run("""const b = document.querySelector('section[aria-label=Preview] canvas').getBoundingClientRect();
         return {left: b.left, top: b.top, width: b.width, height: b.height, viewport: window.innerWidth};""")
-
-
-def title_place(r):
-    """How many px the project's name and Saved, taken together, lie off the middle of the window (None until Saved
-    shows), and the px between them and the right side of the top bar."""
-    return r.s.run("""const box = (e) => e.getBoundingClientRect();
-        const name = document.querySelector('header button[title="Rename project"], header button[aria-disabled]');
-        const saved = [...document.querySelectorAll('header [role=status]')].find((s) => s.textContent.trim() === 'Saved');
-        const centre = document.querySelector('header > div:nth-child(2) > div'), right = document.querySelector('header > div:nth-child(3) > *');
-        return {off: name && saved ? Math.round(Math.abs((box(name).left + box(saved).right) / 2 - window.innerWidth / 2)) : null,
-                room: centre && right ? Math.round(box(right).left - box(centre).right) : null};""")
-
-
-def title_centred(r):
-    """Whether the name and Saved sit in the middle of the window, waiting a few seconds for Saved."""
-    return wait(lambda: (lambda p: p['off'] is not None and p['off'] <= 1)(title_place(r)), 5)
 
 
 def preview_crop(screenshot, rect):
@@ -652,12 +669,6 @@ def pointer(kind, x, y, clicks=1):
             {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': round(x), 'y': round(y)}, button]})
         return
     webdriver('POST', '/session/nuzky/nuzky/pointer', {'kind': kind, 'x': x, 'y': y, 'clicks': clicks})
-
-
-def swipe(phase, x, y, dx=0, dy=0):
-    """macOS: one step of two fingers on the trackpad at a point of the page, `began`, `changed` by the pixels they
-    moved, or `ended`. Only such a gesture lets WebKit stretch a scroller past its edge."""
-    webdriver('POST', '/session/nuzky/nuzky/swipe', {'phase': phase, 'x': x, 'y': y, 'dx': dx, 'dy': dy})
 
 
 def pinch(phase, x, y, magnification=0):
@@ -887,25 +898,20 @@ class win32:
         finally:
             kernel32.CloseHandle(process)
 
-    @staticmethod
-    def memory_mb(pid):
-        """The process's resident memory, its working set, or None once it is gone."""
-        ctypes, wintypes, _, kernel32 = win32._api()
 
-        class Counters(ctypes.Structure):
-            _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD)] + [
-                (name, ctypes.c_size_t) for name in ('PeakWorkingSetSize', 'WorkingSetSize', 'QuotaPeakPagedPoolUsage',
-                                                     'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage', 'QuotaNonPagedPoolUsage',
-                                                     'PagefileUsage', 'PeakPagefileUsage')]
-        process = kernel32.OpenProcess(0x1000, False, pid)
-        if not process:
-            return None
-        try:
-            counters = Counters(cb=ctypes.sizeof(Counters))
-            ok = ctypes.WinDLL('psapi').GetProcessMemoryInfo(wintypes.HANDLE(process), ctypes.byref(counters), counters.cb)
-            return counters.WorkingSetSize / 1048576 if ok else None
-        finally:
-            kernel32.CloseHandle(process)
+def named(tool, result):
+    """get_transcript's words by name; an agent reads each as `i start_us-end_us?p text (pause N)` on its own line. The
+    clips apply_edits created by their id; an agent reads them as [id, track_id, startUs, durationUs, sourceInUs]."""
+    if tool == 'apply_edits':
+        result['created'] = [clip if isinstance(clip, str) else clip[0] for clip in result.get('created', [])]
+    if tool == 'get_transcript' and 'words' in result:
+        words = []
+        for line in '\n'.join(result['words']).split('\n') if result['words'] else []:
+            i, span, text = line.split(' ', 2)
+            start, end = span.split('?')[0].split('-')
+            words.append({'i': int(i), 'start_us': int(start), 'end_us': int(end), 'text': text.split(' (pause ')[0]})
+        result['words'] = words
+    return result
 
 
 class Bridge:
@@ -943,7 +949,7 @@ class Bridge:
         response = self.rpc('tools/call', {'name': tool, 'arguments': arguments})
         if 'error' in response or response['result'].get('isError'):
             raise RuntimeError(f'{tool} failed: {response}')
-        return response['result']['structuredContent']
+        return named(tool, response['result']['structuredContent'])
 
     def close(self):
         self.process.stdin.close()
@@ -1108,10 +1114,11 @@ def link_models(r, names=('ggml-small.bin', 'ggml-silero-v5.1.2.bin')):
 
 def share_recognition_lock(models):
     """The app recognises speech one file at a time on a computer, by a lock beside the models. One lock for every flow
-    keeps that true for the flows side by side, so a Stop still ends a recognition within seconds; a flow's recognition
-    may then wait its turn, so flows give it 600 s. The Rust tests keep their own, as their time limits do not allow
-    for the flows' turns."""
-    lock = OUT / '.recognition.lock'
+    of every checkout keeps that true for the flows side by side, so a Stop still ends a recognition within seconds; a
+    flow's recognition may then wait its turn, so flows give it 600 s. The Rust tests keep their own, as their time
+    limits do not allow for the flows' turns."""
+    lock = Path(os.environ.get('NUZKY_DEPS') or Path.home() / '.cache/nuzky/deps') / 'repro-recognition.lock'
+    lock.parent.mkdir(parents=True, exist_ok=True)
     lock.touch()
     try:
         os.link(lock, models / '.recognition.lock')

@@ -1,10 +1,12 @@
 import { create } from "zustand";
 import { agentName, useAgent } from "./agent";
 import { type Action, plan } from "./agentPlan";
+import { stepTitle } from "./agentSteps";
 import { usePreview } from "./preview";
 import { MAIN_TRACK, PLUGIN_RUN, type PanelTab, findClip, isCaptionTrack, useEditor } from "./store";
 import { US } from "./time";
 import type { Clip, Project } from "./types";
+import { sameTimeline } from "./timelineViews";
 
 /**
  * The agent's pointer: while an AI agent edits, a pointer with its name acts out each change on the timeline and
@@ -133,34 +135,21 @@ let generation = 0;
 /** Where in the window a tool's work belongs: a library tab, the preview, Export, the Cover tile, or the timeline itself. */
 type Place = PanelTab | "preview" | "export" | "cover" | "timeline";
 
-/** The tools whose work shows nowhere on the timeline, with what the label says meanwhile. A tool that edits it is acted out by its change. */
-const READS: Record<string, { step: string; place: Place }> = {
-  get_state: { step: "Reading the timeline", place: "timeline" },
-  get_transcript: { step: "Reading the transcript", place: "transcript" },
-  get_cuts: { step: "Reading the cuts", place: "timeline" },
-  transcribe: { step: "Transcribing", place: "transcript" },
-  analyze: { step: "Listening to the sound", place: "timeline" },
-  activity: { step: "Scanning picture and sound", place: "timeline" },
-  get_waveform: { step: "Listening to the sound", place: "timeline" },
-  quiet_point: { step: "Finding a quiet spot to cut", place: "timeline" },
-  audio_spectrum: { step: "Listening for hum and whine", place: "timeline" },
-  inspect_frames: { step: "Checking frames", place: "preview" },
-  frame_sheet: { step: "Looking through a clip", place: "preview" },
-  describe_clip: { step: "Describing a clip", place: "preview" },
-  track_object: { step: "Following an object", place: "preview" },
-  inspect_image: { step: "Looking at a picture", place: "preview" },
-  text_styles: { step: "Looking through text styles", place: "text" },
-  search_sounds: { step: "Looking for a sound", place: "audio" },
-  add_sound: { step: "Getting a sound", place: "audio" },
-  find_broll: { step: "Looking for B-roll", place: "media" },
-  import_media: { step: "Importing media", place: "media" },
-  relink_media: { step: "Relinking missing media", place: "media" },
-  import_web_image: { step: "Getting a picture from the web", place: "media" },
-  add_youtube_video: { step: "Getting a video from YouTube", place: "media" },
-  inspect_thumbnail: { step: "Checking the thumbnail", place: "cover" },
-  export_thumbnail: { step: "Exporting the thumbnail", place: "cover" },
-  export_video: { step: "Exporting", place: "export" },
-};
+/** The tools whose work shows nowhere on the timeline, by where it belongs. A tool that edits it is acted out by its change. */
+const READS = new Map<string, Place>(
+  Object.entries({
+    timeline: ["get_state", "get_cuts", "analyze", "activity", "get_waveform", "quiet_point", "mix_sound"],
+    transcript: ["get_transcript", "transcribe"],
+    preview: ["inspect_frames", "frame_sheet", "describe_clip", "track_object", "inspect_image"],
+    text: ["text_styles"],
+    audio: ["search_sounds", "add_sound"],
+    media: ["find_broll", "import_media", "relink_media", "import_web_image", "add_youtube_video"],
+    cover: ["inspect_thumbnail", "export_thumbnail"],
+    export: ["export_video"],
+  }).flatMap(([place, tools]) => tools.map((tool) => [tool, place as Place])),
+);
+/** What the panel names once it is done; the label says it meanwhile. */
+const READING: Record<string, string> = { get_state: "Reading the timeline", get_transcript: "Reading the transcript", get_cuts: "Reading the cuts" };
 /** Where the pointer only stays over a control: pressing Export or the Cover tile would open it over the agent's work. */
 const HOVERED: Partial<Record<Place, string>> = { export: '[data-tour="export"]', cover: '[data-testid="cover-tile"]' };
 /** The library tab the changes of a tool come from. */
@@ -208,6 +197,12 @@ function at(trackId: string, us: number) {
   if (!row) return null;
   const r = row.getBoundingClientRect();
   return { x: r.left + (us / US) * useEditor.getState().zoom, y: r.top + r.height / 2, top: r.top, bottom: r.bottom };
+}
+
+/** The part of a piece from `x`, `width` wide, that the timeline shows, or null when it shows none of it. */
+function visible(v: View, x: number, y: number, width: number) {
+  const [from, to] = [Math.max(x, v.left), Math.min(x + width, v.right)];
+  return to - from >= 1 && y >= v.top && y <= v.bottom ? { from, to } : null;
 }
 
 const inView = (v: View, x: number, y: number) => x >= v.left + 4 && x <= v.right - 4 && y >= v.top && y <= v.bottom;
@@ -431,43 +426,43 @@ async function cuts(actions: Cut[], before: Project, after: Project, view: View)
   const rows = [...document.querySelectorAll("[data-timeline] [data-track-id]")].map((row) => row.getBoundingClientRect());
   const lanesTop = Math.min(...rows.map((row) => row.top));
   const lanesBottom = Math.max(...rows.map((row) => row.bottom));
-  const marked: { el: HTMLElement; cut: Cut; x: number; y: number }[] = [];
+  const marked: { el: HTMLElement; cut: Cut; x: number; y: number; from: number; to: number }[] = [];
   const quick = actions.length > 2;
   for (const cut of actions) {
     const a = at(cut.trackId, cut.fromUs);
-    if (!a || !inView(view, a.x, a.y)) continue;
     const width = px(cut.toUs - cut.fromUs);
+    // A piece from the very start begins on the lanes' edge, and one may begin or end out of sight: its shown part is marked.
+    const part = a && visible(view, a.x, a.y, width);
+    if (!a || !part) continue;
     const [top, bottom] = cut.trackId === MAIN_TRACK ? [lanesTop, lanesBottom] : [a.top, a.bottom];
+    const el = () => band(view, a.x, top, bottom);
     if (marked.length >= 6) {
-      marked.push({ el: band(view, a.x, top, bottom), cut, x: a.x, y: a.y });
+      marked.push({ el: el(), cut, x: a.x, y: a.y, ...part });
       marked.at(-1)!.el.style.width = `${width}px`;
       continue;
     }
-    if (!marked.length) aim(a, a);
-    await glide({ x: a.x, y: a.y });
+    const start = { x: part.from, y: a.y };
+    if (!marked.length) aim(start, a);
+    await glide(start);
     await down();
-    const el = band(view, a.x, top, bottom);
-    marked.push({ el, cut, x: a.x, y: a.y });
-    const ms = quick ? 140 : Math.min(260, Math.max(120, width * 1.2));
-    await Promise.all([run(el, [{ width: "0px" }, { width: `${width}px` }], ms, SLIDE), drag({ x: a.x + width, y: a.y }, ms)]);
+    marked.push({ el: el(), cut, x: a.x, y: a.y, ...part });
+    const ms = quick ? 140 : Math.min(260, Math.max(120, (part.to - part.from) * 1.2));
+    await Promise.all([run(marked.at(-1)!.el, [{ width: `${part.from - a.x}px` }, { width: `${width}px` }], ms, SLIDE), drag({ x: part.to, y: a.y }, ms)]);
     await up();
   }
   if (!marked.length) return release(before, after, 0);
   const last = marked.at(-1)!;
   glyph("scissors");
-  await drag({ x: last.x + px(last.cut.toUs - last.cut.fromUs) / 2, y: last.y - 8 }, 120);
+  await drag({ x: (last.from + last.to) / 2, y: last.y - 8 }, 120);
   await press();
   const ms = 260;
   // On the main track the clips after a piece close its gap; elsewhere the piece only goes. The timeline moves the
   // bands in the frame it moves the clips, so they close together.
-  let closed = 0;
-  const bands = marked.map(({ el, cut }) => {
-    const left = cut.trackId === MAIN_TRACK ? parseFloat(el.style.left) - closed : null;
-    if (cut.trackId === MAIN_TRACK) closed += px(cut.toUs - cut.fromUs);
-    return { el, left };
-  });
+  // Pieces out of sight before one close their gaps too.
+  const closedBefore = (cut: Cut) => px(actions.reduce((sum, c) => (c.trackId === MAIN_TRACK && c.fromUs < cut.fromUs ? sum + c.toUs - c.fromUs : sum), 0));
+  const bands = marked.map(({ el, cut }) => ({ el, left: cut.trackId === MAIN_TRACK ? parseFloat(el.style.left) - closedBefore(cut) : null }));
   release(before, after, ms, { bands });
-  const joint = last.cut.trackId === MAIN_TRACK ? last.x - (closed - px(last.cut.toUs - last.cut.fromUs)) : pos.x;
+  const joint = last.cut.trackId === MAIN_TRACK ? Math.min(Math.max(last.x - closedBefore(last.cut), view.left), view.right) : pos.x;
   await Promise.all([drag({ x: joint, y: pos.y }, ms), pause(ms + 40)]);
   for (const { el } of marked) el.parentElement?.remove();
   glyph("arrow");
@@ -503,7 +498,8 @@ async function move(a: Extract<Action, { kind: "move" }>, before: Project, after
 async function trim(a: Extract<Action, { kind: "trim" }>, before: Project, after: Project, view: View) {
   const from = at(a.trackId, a.fromUs);
   const now = findClip(after, a.clipId)?.clip;
-  if (!from || !now || !inView(view, from.x, from.y)) return release(before, after, 200, { widths: true });
+  // The first clip's start lies on the lanes' edge.
+  if (!from || !now || !visible(view, from.x - 1, from.y, 2)) return release(before, after, 200, { widths: true });
   aim(from, from);
   await glide({ x: from.x, y: from.y });
   glyph("resize");
@@ -573,7 +569,7 @@ async function change(a: Extract<Action, { kind: "change" }>, before: Project, a
   if (was && now) follow = () => settings(was, now);
 }
 
-const AUDIO = ["volume", "fadeInUs", "fadeOutUs", "cleanVoice", "dereverb", "normalize", "leveler", "duckDb", "mono"];
+const AUDIO = ["volume", "fadeInUs", "fadeOutUs", "cleanVoice", "dereverb", "normalize", "leveler", "voiceEffect", "equalizer", "room", "duckDb", "mono"];
 const SPEED = ["speed", "keepPitch", "reverse", "ramp"];
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -581,7 +577,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 function settingsTab(a: Clip, b: Clip) {
   const [ca, cb] = [a.content as Record<string, unknown>, b.content as Record<string, unknown>];
   const differs = (keys: string[]) => keys.some((k) => !same(ca[k], cb[k]));
-  if (!same([a.animIn, a.animOut], [b.animIn, b.animOut])) return cb.type === "media" ? "video" : "animation";
+  if (!same([a.animIn, a.animOut, a.animLoop], [b.animIn, b.animOut, b.animLoop])) return cb.type === "media" ? "video" : "animation";
   if (differs(["text", "style"])) return cb.type === "shape" ? "shape" : "text";
   if (differs(AUDIO)) return "audio";
   if (differs(SPEED)) return "speed";
@@ -792,10 +788,11 @@ async function visit(tool: { step: string; place: Place }, view: View) {
 export function agentUsed(name: string) {
   if (!present || reducedMotion.matches || !agentRun(useEditor.getState().aiRun)) return;
   if (EDITS[name]) return void (editing = { tab: EDITS[name], at: performance.now() });
-  const tool = READS[name];
-  if (!tool) return;
-  if (visiting === tool.place) return say(tool.step);
-  reading = { ...tool, at: performance.now() };
+  const place = READS.get(name);
+  if (!place) return;
+  const step = READING[name] ?? stepTitle(name);
+  if (visiting === place) return say(step);
+  reading = { step, place, at: performance.now() };
   void pump();
 }
 
@@ -930,7 +927,7 @@ useEditor.subscribe((s, prev) => {
     useAgentCursor.setState({ inspected: null });
   }
   const started = agentRun(s.aiRun) && !agentRun(prev.aiRun);
-  if (s.snap && prev.snap && s.snap.sessionEpoch !== prev.snap.sessionEpoch) return flush();
+  if (s.snap && prev.snap && !sameTimeline(s.snap, prev.snap)) return flush();
   // Playing, moving the playhead or dragging media in needs the timeline as it is.
   const busy = (s.playing && !prev.playing) || s.seeks !== prev.seeks || (!!s.fileDrag && !prev.fileDrag) || (!!s.assetDrag && !prev.assetDrag);
   // Clips the pointer has yet to put in wait hidden even once the timeline holds nothing back.

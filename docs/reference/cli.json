@@ -1,0 +1,439 @@
+{
+  "groups": [
+    {
+      "title": "Projects",
+      "about": "A project is one JSON file. It names your media where they are; nothing is copied into it.",
+      "entries": [
+        {
+          "name": "new",
+          "summary": "Make a project: an empty one, one with clips in a row on the main track, or one from a CapCut draft or an OpenTimelineIO timeline.",
+          "writes": "The new project file. It never replaces one.",
+          "output": "Nothing. With `--from`, what did not come over goes to the standard error.",
+          "errors": "The project exists already, or a file cannot be read.",
+          "example": "nuzky new video.nuzky interview.mp4 desk.mp4",
+          "result": ""
+        },
+        {
+          "name": "timelines",
+          "summary": "List, add, copy, rename, delete or open the timelines of a project: several videos cut from the same media, each with its own size, length and clips.",
+          "writes": "The project, except when it only lists.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The timelines after the change as JSON, the open one marked.",
+          "errors": "No timeline has that name or id, or it is the only one and cannot be deleted.",
+          "example": "nuzky timelines video.nuzky duplicate \"Timeline 1\" Short --size 1080x1080",
+          "result": "[\n  {\n    \"id\": \"timeline-1\",\n    \"name\": \"Timeline 1\",\n    \"open\": true,\n    \"width\": 1080,\n    \"height\": 1920,\n    \"fps\": 30,\n    \"durationUs\": 6000000,\n    \"clips\": 2,\n    \"assetIds\": [\n      \"13a0aa8e3cc9\",\n      \"2c908d75bb43\"\n    ],\n    \"captions\": false,\n    \"chapters\": false\n  },\n  {\n    \"id\": \"0b231cb935fa\",\n    \"name\": \"Short\",\n    \"open\": false,\n    \"width\": 1080,\n    \"height\": 1080,\n    \"fps\": 30,\n    \"durationUs\": 6000000,\n    \"clips\": 2,\n    \"assetIds\": [\n      \"13a0aa8e3cc9\",\n      \"2c908d75bb43\"\n    ],\n    \"captions\": false,\n    \"chapters\": false\n  }\n]"
+        },
+        {
+          "name": "probe",
+          "summary": "What a video, sound or picture is: its size, length, frame rate and rotation.",
+          "writes": "Nothing.",
+          "output": "JSON on the standard output. `durationUs` is in microseconds.",
+          "errors": "The file is missing or is no media Nuzky reads.",
+          "example": "nuzky probe interview.mp4",
+          "result": "{\n  \"id\": \"8d5f388487ef\",\n  \"name\": \"interview.mp4\",\n  \"path\": \"/Users/me/Movies/interview.mp4\",\n  \"kind\": \"video\",\n  \"durationUs\": 43133333,\n  \"width\": 1080,\n  \"height\": 1920,\n  \"fps\": 30.0,\n  \"hasAudio\": true,\n  \"rotation\": 0\n}"
+        }
+      ]
+    },
+    {
+      "title": "Look and export",
+      "about": "These read the project and never change it.",
+      "entries": [
+        {
+          "name": "frame",
+          "summary": "One frame of the video as a PNG, drawn like the export. After the end of the video it is empty.",
+          "writes": "The picture. It replaces a file of that name. Downloads a model the first time, when a clip needs one.",
+          "output": "A line on the standard error with the size and the graphics card.",
+          "errors": "The width is outside 16 to 7680, or a file of the project is missing.",
+          "example": "nuzky frame video.nuzky 2.5 frame.png 540",
+          "result": "Rendered 540x960 at 2.5s in 86.421458ms on Apple M4 Pro (metal)"
+        },
+        {
+          "name": "render",
+          "summary": "Export the video. A new project is 1080x1920, so `--preset reels` fits it.",
+          "writes": "The video. It replaces a file of that name, but never the project or its media. Downloads a model the first time, when a clip needs one. With `--all-timelines`, one video for each timeline that has something on it, named after it.",
+          "output": "Progress and the codec on the standard error.",
+          "errors": "The preset needs another shape of video, a file of the project is missing, or template shots are still empty.",
+          "example": "nuzky render video.nuzky reel.mp4 --preset reels --range 0 5",
+          "result": "35%  Rendering (48/150 frames)\n…\n95%  Rendering (143/150 frames)\nExported reel.mp4 in 1.467222792s: H.264, software encoder"
+        },
+        {
+          "name": "timeline",
+          "summary": "Hand the cut over to Premiere Pro, Final Cut Pro, DaVinci Resolve or another editor.",
+          "writes": "The timeline, and an .srt file for each language of captions.",
+          "output": "What was written and what the other editor does not get, on the standard error. It holds one timeline of the project; the others are named there too.",
+          "errors": "The extension is none of the three, or a file of that name is there.",
+          "example": "nuzky timeline video.nuzky cut.fcpxml",
+          "result": "Wrote cut.fcpxml for Final Cut Pro XML"
+        },
+        {
+          "name": "bench",
+          "summary": "How fast this computer plays and scrubs the project.",
+          "writes": "Nothing of yours. In Nuzky's own folders, a model when a clip needs one and, with `--proxy`, smaller copies of heavy video.",
+          "unstable": "For people who work on Nuzky. Its output can change at any time.",
+          "output": "Two lines on the standard output.",
+          "errors": "The number of seconds is not above zero.",
+          "example": "nuzky bench video.nuzky 360 1",
+          "result": "Apple M4 Pro (metal): 360x640, 30 frames, avg 2.08 ms, p95 4.72 ms, 0 late layers, text laid out 0 times and painted 0 times\nscrub: 20 jumps, avg 87.67 ms, p95 174.35 ms"
+        }
+      ]
+    },
+    {
+      "title": "Change a clip",
+      "about": "Each changes one clip and saves the project.",
+      "entries": [
+        {
+          "name": "chroma-key",
+          "summary": "Take a green or blue screen out of a clip.",
+          "writes": "Saves the change in the project file.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The settings as JSON on the standard output.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it.",
+          "example": "nuzky chroma-key video.nuzky a8574acaf99c auto",
+          "result": "{\"type\":\"color\",\"color\":\"#00e7ff\",\"strength\":0.5,\"softness\":0.5,\"spill\":0.5}"
+        },
+        {
+          "name": "sound-effects",
+          "summary": "Change how a clip sounds: a voice, a room and an equalizer.",
+          "writes": "Saves the change in the project file. With `--listen`, only the two sound files, which replace files of those names.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The settings as JSON on the standard output.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it. An unknown voice or room fails too.",
+          "example": "nuzky sound-effects video.nuzky de81ce27a1a1 --voice telephone --strength 0.8",
+          "result": "{\"equalizer\":{\"bassDb\":0.0,\"midDb\":0.0,\"trebleDb\":0.0},\"room\":{\"kind\":\"none\",\"strength\":0.5},\"voiceEffect\":{\"kind\":\"telephone\",\"strength\":0.800000011920929}}"
+        },
+        {
+          "name": "cutout",
+          "summary": "Cut an object out of a clip by pointing at it in one frame.",
+          "writes": "Saves the change in the project file. Downloads a model the first time.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The marks as JSON, with the seconds where the outline is `unsure` or the object is `gone`. Progress goes to the standard error.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it.",
+          "example": "nuzky cutout video.nuzky a8574acaf99c keep --at 44 --object 0.5,0.5",
+          "result": "{\"cutout\":{\"marks\":[{\"add\":[[0.5,0.5]],\"atUs\":867667}],\"type\":\"object\"},\"report\":{\"gone\":[],\"unsure\":[]}}"
+        },
+        {
+          "name": "stabilize",
+          "summary": "Take the shake out of a clip.",
+          "writes": "Saves the change in the project file.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The settings as JSON, with the shake before and after and how much the picture is enlarged.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it.",
+          "example": "nuzky stabilize video.nuzky de81ce27a1a1 smooth --strength 0.5",
+          "result": "{\"result\":{\"shakeAfter\":0.003996673040091991,\"shakeBefore\":0.24714718759059906,\"still\":false,\"zoom\":1.0342390537261963},\"stabilize\":{\"strength\":0.5,\"type\":\"smooth\"}}"
+        },
+        {
+          "name": "enhance",
+          "summary": "Make a small or old clip twice as large and sharper. Compare one frame first.",
+          "writes": "Saves the change in the project file. With `--compare`, only the two pictures, which replace files of those names. Downloads a model the first time.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "JSON with how much `sharper` it is, whether it `helps` and, with `--compare`, about how many `seconds` the clip takes.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it.",
+          "example": "nuzky enhance video.nuzky a8574acaf99c --compare 44 before.png after.png",
+          "result": "{\"height\":2160,\"helps\":false,\"seconds\":191.0,\"sharper\":1.0390856266021729,\"width\":3840}"
+        },
+        {
+          "name": "clip-masks",
+          "summary": "Show a clip through shapes, each adding to the picture or taking away from it.",
+          "writes": "Saves the change in the project file. Without a list of masks, nothing.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The masks as JSON on the standard output, the first one applied first.",
+          "errors": "The project is open in Nuzky or used by an agent, the clip id is not in it, or it is not a video or an image. A list of more than 8 masks or a value out of range fails too.",
+          "example": "nuzky clip-masks video.nuzky dcc76ce50852 '[{\"kind\":\"heart\",\"width\":0.6,\"height\":0.4},{\"kind\":\"circle\",\"mode\":\"subtract\",\"feather\":0.1}]'",
+          "result": "{\"masks\":[{\"feather\":0.0,\"height\":0.4000000059604645,\"kind\":\"heart\",\"rotation\":0.0,\"width\":0.6000000238418579,\"x\":0.0,\"y\":0.0},{\"feather\":0.10000000149011612,\"height\":0.5,\"kind\":\"circle\",\"mode\":\"subtract\",\"rotation\":0.0,\"width\":0.5,\"x\":0.0,\"y\":0.0}]}"
+        },
+        {
+          "name": "curve",
+          "summary": "How a clip moves between two keyframes.",
+          "writes": "Saves the change in the project file.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The curves as JSON on the standard output.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it. A clip with fewer than two keyframes fails too.",
+          "example": "nuzky curve screen.nuzky d9c859e509d0 1 0.34,1.56,0.64,1",
+          "result": "{\"curves\":[{\"curve\":[0.3400000035762787,1.559999942779541,0.6399999856948853,1.0]},\"smooth\",\"smooth\"]}"
+        }
+      ]
+    },
+    {
+      "title": "Voice and sound",
+      "entries": [
+        {
+          "name": "split-voice",
+          "summary": "Split the sound of clips into the voice and everything else.",
+          "writes": "Saves the change in the project file. Downloads a model of 219 MB the first time.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The new clips as JSON. Progress goes to the standard error.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it.",
+          "example": "nuzky split-voice video.nuzky de81ce27a1a1",
+          "result": "[\n  {\n    \"background\": \"a4698762aa2d\",\n    \"clipId\": \"de81ce27a1a1\",\n    \"voice\": \"e67f611354e5\"\n  }\n]"
+        },
+        {
+          "name": "voices",
+          "summary": "The voices that can read a text aloud.",
+          "writes": "Nothing.",
+          "unstable": "Added after Nuzky 0.1.21. The voices can change.",
+          "output": "JSON on the standard output: each voice with its `id`, language, size, whether it is `downloaded`, whether it is `natural`, the memory it takes and, when it cannot run on this computer, why in `not_here`. A voice you made of your own in the app has `own` and comes first; no command makes one.",
+          "errors": "None.",
+          "example": "nuzky voices",
+          "result": "[\n  {\n    \"caution\": null,\n    \"download_mb\": 0,\n    \"downloaded\": true,\n    \"id\": \"en-heart\",\n    \"language\": \"en\",\n    \"name\": \"Heart\",\n    …\n  },\n  …\n]"
+        },
+        {
+          "name": "voices download",
+          "summary": "Download a voice.",
+          "writes": "The voice in Nuzky's data folder.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "Progress on the standard error, and the terms of a voice that has them.",
+          "errors": "The voice cannot run on this computer, it has terms and `--agree-to-terms` is missing, or there is no room on the disk.",
+          "example": "nuzky voices download en-heart",
+          "result": ""
+        },
+        {
+          "name": "speech-models",
+          "summary": "The models that recognise speech, how good each is and which fits this computer.",
+          "writes": "Nothing.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "JSON on the standard output.",
+          "errors": "A language Nuzky does not know.",
+          "example": "nuzky speech-models en",
+          "result": "{\n  \"language\": \"en\",\n  \"models\": [\n    {\n      \"download_mb\": 141,\n      \"downloaded\": false,\n      \"good_in\": [\n        \"en\",\n        \"es\"\n      ],\n      \"id\": \"base\",\n      \"name\": \"Fast\",\n      …\n    },\n    …\n  ],\n  …\n}"
+        },
+        {
+          "name": "speech-models download",
+          "summary": "Download one of those models. Needed once before anything that works with words. With `en` or `cs` it also downloads the model that times the words.",
+          "writes": "The model in Nuzky's data folder.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "Progress on the standard error.",
+          "errors": "There is no such model, no connection or no room on the disk.",
+          "example": "nuzky speech-models download base en",
+          "result": "10%  Downloading speech model\n…"
+        },
+        {
+          "name": "speech-models remove",
+          "summary": "Delete a downloaded model.",
+          "writes": "Removes the model from Nuzky's data folder. Transcripts and captions made with it stay.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "Nothing.",
+          "errors": "There is no model with this id.",
+          "example": "nuzky speech-models remove base",
+          "result": ""
+        },
+        {
+          "name": "read-aloud",
+          "summary": "Have a voice read a text into the project, with captions if you want them.",
+          "writes": "Saves the change in the project file. The speech is kept in Nuzky's data folder. Downloads an English voice the first time.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The new clip as JSON, with its times in microseconds.",
+          "errors": "The project is open in Nuzky or used by an agent, or the clip id is not in it. A text in a language the voice does not speak fails too, and `--voice own` when you have made no voice of your own.",
+          "example": "nuzky read-aloud video.nuzky \"Thanks for watching.\" --voice en-heart --at 40 --captions",
+          "result": "{\n  \"asset_id\": \"47320fb8663d\",\n  \"captions\": 1,\n  \"clip_id\": \"c73a844ed0d1\",\n  \"end_us\": 41385000,\n  \"past_the_picture_us\": 0,\n  \"start_us\": 40000000,\n  \"talks_over\": [],\n  \"track_id\": \"b7f12d32f33f\",\n  \"words\": 3\n}"
+        }
+      ]
+    },
+    {
+      "title": "Covers",
+      "entries": [
+        {
+          "name": "thumbnail-frames",
+          "summary": "Frames of the video worth a cover, best first.",
+          "writes": "Nothing. Downloads the face models the first time.",
+          "output": "JSON on the standard output, with `time_us`, `score` and what it is made of.",
+          "errors": "A file of the project is missing.",
+          "example": "nuzky thumbnail-frames video.nuzky --format 9:16",
+          "result": "[\n  {\n    \"time_us\": 6875000,\n    \"score\": 0.7483859,\n    \"parts\": {\n      \"exposure\": 0.9251306,\n      \"eyes_open\": 1.0,\n      …\n    },\n    …\n  },\n  …\n]"
+        },
+        {
+          "name": "mask",
+          "summary": "The outline of the person or main object in one frame, white on black.",
+          "writes": "The picture. It replaces a file of that name. Downloads the model the first time.",
+          "output": "JSON on the standard output: how much of the frame the subject fills and where.",
+          "errors": "A file of the project is missing.",
+          "example": "nuzky mask video.nuzky 2.5 mask.png",
+          "result": "{\n  \"path\": \"/Users/me/Library/Caches/nuzky/masks/mask-v1-eccc4252….png\",\n  \"width\": 1080,\n  \"height\": 1920,\n  \"subject_box\": [\n    0,\n    82,\n    1080,\n    1838\n  ],\n  \"subject_share\": 0.70542055,\n  \"person\": true,\n  \"cached\": false\n}"
+        },
+        {
+          "name": "thumbnail",
+          "summary": "Write the project's cover or YouTube thumbnail. The cover is made in the app or with the MCP tools.",
+          "writes": "The picture. It replaces a file of that name. Downloads a model the first time, when the cover needs one.",
+          "output": "JSON on the standard output with the size, and how much of each text the person hides.",
+          "errors": "The project has no cover of that format.",
+          "example": "nuzky thumbnail video.nuzky cover_9x16 cover.jpg",
+          "result": "{\n  \"bytes\": 154288,\n  \"height\": 1920,\n  \"texts\": [],\n  \"width\": 1080\n}"
+        },
+        {
+          "name": "vision-models",
+          "summary": "Download the models other commands need, ahead of time. Every command downloads its own when it is missing.",
+          "writes": "The models in Nuzky's data folder.",
+          "output": "Progress on the standard error; nothing when they are there.",
+          "errors": "There is no connection, or a file did not arrive whole.",
+          "example": "nuzky vision-models scene",
+          "result": ""
+        }
+      ]
+    },
+    {
+      "title": "Templates and style",
+      "entries": [
+        {
+          "name": "template list",
+          "summary": "The saved templates, yours and Nuzky's, with their shots.",
+          "writes": "Nothing.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "JSON on the standard output.",
+          "errors": "None.",
+          "example": "nuzky template list",
+          "result": "[\n  {\n    \"id\": \"nuzky-quick-cuts\",\n    \"name\": \"Quick cuts\",\n    \"builtIn\": true,\n    \"shots\": [\n      {\n        \"name\": \"The opening\",\n        \"startUs\": 0,\n        \"durationUs\": 2000000\n      },\n      …\n    ],\n    …\n  },\n  …\n]"
+        },
+        {
+          "name": "template save",
+          "summary": "Keep a project as a template.",
+          "writes": "The template in Nuzky's data folder. The project stays as it is.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The template as JSON. What does not go in is on the standard error. A project with several timelines gives its open one, or the one `--timeline` names.",
+          "errors": "There is a template of that name and `--replace` is missing.",
+          "example": "nuzky template save video.nuzky \"My format\"",
+          "result": "Not in the template: The words of the captions. New captions take their look.\nNot in the template: Sound detached from the shots.\n…"
+        },
+        {
+          "name": "template use",
+          "summary": "Make a project from a template with your clips in its shots.",
+          "writes": "The new project. It never replaces one.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The shots that are still empty, on the standard error. A project with empty shots does not export.",
+          "errors": "The project exists, there are more files than shots, or a clip is too short for its shot.",
+          "example": "nuzky template use \"Quick cuts\" from-template.nuzky desk.mp4 portrait.mp4",
+          "result": "…\nStill empty: the shot of 1.0 s at 8.0 s\nStill empty: the shot of 3.0 s at 9.0 s\nWrote from-template.nuzky"
+        },
+        {
+          "name": "template export",
+          "summary": "Save a template with its media as one file.",
+          "writes": "The file. It never replaces one.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "A line on the standard error.",
+          "errors": "The file exists, or there is no such template.",
+          "example": "nuzky template export \"My format\" my-format.nuzkytemplate",
+          "result": "Wrote my-format.nuzkytemplate"
+        },
+        {
+          "name": "template import",
+          "summary": "Add a template from a file. One of the same name gets a number.",
+          "writes": "The template in Nuzky's data folder.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The template as JSON, and what this computer lacks on the standard error.",
+          "errors": "The file is no template, or a newer Nuzky made it.",
+          "example": "nuzky template import my-format.nuzkytemplate",
+          "result": "{\n  \"id\": \"24bc9c304c7d\",\n  \"name\": \"My format 2\",\n  …\n}"
+        },
+        {
+          "name": "style learn",
+          "summary": "Learn how you edit from recordings and the videos you cut from them. Agents then follow it.",
+          "writes": "`EDIT.md` in Nuzky's data folder, or where `--out` says. It replaces one only with `--replace`. Transcripts, and the first time the model that times words, go into Nuzky's data folder.",
+          "output": "Progress on the standard error.",
+          "errors": "The cut does not come from the recording, or `EDIT.md` exists.",
+          "example": "nuzky style learn --out EDIT.md interview.mp4 reel.mp4",
+          "result": "Comparing reel.mp4 with interview.mp4\nWrote EDIT.md"
+        },
+        {
+          "name": "style compare",
+          "summary": "How much of your own cut a project keeps, word by word.",
+          "writes": "Nothing of yours. Transcripts, and the first time the model that times words, go into Nuzky's data folder.",
+          "output": "JSON on the standard output: `precision` and `recall` from 0 to 1, and the words that differ.",
+          "errors": "The cut does not come from the recording.",
+          "example": "nuzky style compare interview.mp4 reel.mp4 video.nuzky",
+          "result": "{\n  \"pieces\": [\n    …\n  ],\n  \"score\": {\n    \"both_kept\": 117,\n    \"creator_kept\": 117,\n    \"cut_kept\": 117,\n    \"extra\": [],\n    \"missed\": [],\n    \"precision\": 1.0,\n    \"recall\": 1.0,\n    \"words\": 124\n  }\n}"
+        },
+        {
+          "name": "style template",
+          "summary": "Measure how a finished video is edited, and cut others like it.",
+          "writes": "Nothing of yours, unless you add `--add` for your style or `--project` for that project. The first time it downloads the model that times words into Nuzky's data folder.",
+          "output": "What was measured, on the standard output; with `--json` as JSON.",
+          "errors": "The file is no video, or a link comes without `--rights-confirmed`.",
+          "example": "nuzky style template interview.mp4",
+          "result": "interview.mp4 (9:16, 0:43.1)\n  Pauses: Pauses at most 1000 ms\n  Cuts: The picture changes every 8.0 s\n  …\nNot measured:\n  …"
+        }
+      ]
+    },
+    {
+      "title": "The gallery",
+      "about": "Effects, transitions and colours other people shared. These commands read them from GitHub.",
+      "entries": [
+        {
+          "name": "gallery",
+          "summary": "List the gallery.",
+          "writes": "Nothing.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "JSON on the standard output. The gallery was empty when this was run.",
+          "errors": "There is no connection, or GitHub is busy.",
+          "example": "nuzky gallery",
+          "result": "[]"
+        },
+        {
+          "name": "gallery install",
+          "summary": "Add a plugin of the gallery to this computer.",
+          "writes": "The plugin in Nuzky's data folder.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The plugin as JSON.",
+          "errors": "The gallery has no plugin with this id, or only the app may install it.",
+          "example": "nuzky gallery install vhs",
+          "result": "Error: GALLERY_GONE: The gallery lists no plugin with this id."
+        },
+        {
+          "name": "gallery prepare",
+          "summary": "Check a plugin of yours before you share it, and draw its pictures.",
+          "writes": "A picture beside each effect of the plugin.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "What was written, on the standard output.",
+          "errors": "The plugin does not follow the gallery's rules. The message says which.",
+          "example": "nuzky gallery prepare dusk",
+          "result": "Wrote effects/dusk.jpg\nThe gallery takes this folder."
+        },
+        {
+          "name": "gallery index",
+          "summary": "Make the list of a gallery's repository. Only for the people who run one.",
+          "writes": "`index.json` in the repository.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "A line on the standard output.",
+          "errors": "A plugin does not follow the rules, or changed without a new version.",
+          "example": "nuzky gallery index nuzky-plugins 0123456789abcdef0123456789abcdef01234567",
+          "result": "Wrote index.json"
+        }
+      ]
+    },
+    {
+      "title": "Agents",
+      "entries": [
+        {
+          "name": "mcp",
+          "summary": "The MCP server an agent or a script starts. `--project` works on that file, or in the app when it has it open; `--current` works on whatever project is open in the app.",
+          "writes": "What the tools it is asked for change. Without `--allow-write`, nothing of yours: only what Nuzky prepares in its own folders.",
+          "output": "MCP messages on the standard output, one JSON a line. [MCP tools](MCP.md) has them all.",
+          "errors": "The project does not exist, or something else has it open for writing.",
+          "example": "nuzky mcp",
+          "result": "Error: INVALID_ARGUMENTS: mcp requires --project <path> or --current"
+        }
+      ]
+    },
+    {
+      "title": "The command itself",
+      "about": "How `nuzky` gets into your terminal with each installer: [Automate Nuzky](AUTOMATION.md#the-command-line).",
+      "entries": [
+        {
+          "name": "version",
+          "summary": "The version of Nuzky that `nuzky` runs.",
+          "writes": "Nothing.",
+          "output": "One line on the standard output.",
+          "errors": "None.",
+          "example": "nuzky version",
+          "result": "nuzky 0.1.22-alpha"
+        },
+        {
+          "name": "command",
+          "summary": "Put `nuzky` into your terminal, or take it out again. The first time you start it through the app itself, such as the AppImage with `cli` before the command. Settings › General › Terminal does the same with a click.",
+          "writes": "With `add`, a link in `/usr/local/bin` on macOS, after your password, a script in `~/.local/bin` for the AppImage and the Flatpak, and the folder of `nuzky.exe` in your `PATH` on Windows. `remove` takes only that away.",
+          "output": "A line on the standard output with where the command is, and what to do when your terminal does not look there.",
+          "errors": "Another program called `nuzky` is in that place, a package brought the command and has to remove it, Nuzky runs from its disk image, or it was built from source.",
+          "example": "~/Applications/Nuzky.AppImage cli command add",
+          "result": "nuzky runs this Nuzky, from /home/me/.local/bin/nuzky."
+        }
+      ]
+    }
+  ]
+}

@@ -7,7 +7,7 @@ import { Faq } from "@/components/Faq";
 import { Features } from "@/components/Features";
 import { Footer } from "@/components/Footer";
 import { Hero } from "@/components/Hero";
-import { JsonLd } from "@/components/JsonLd";
+import { JsonLd, faqPage } from "@/components/JsonLd";
 import { Maker } from "@/components/Maker";
 import { Nav } from "@/components/Nav";
 import { Showcase } from "@/components/Showcase";
@@ -45,10 +45,7 @@ const structuredData = (release: Release) => ({
       sameAs: [repo],
     },
     { "@type": "Person", "@id": `${url}/#maker`, name: maker.name, image: url + maker.photo, jobTitle: maker.role, nationality: "Czech" },
-    {
-      "@type": "FAQPage",
-      mainEntity: faq.map(({ q, a }) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })),
-    },
+    faqPage(faq),
   ],
 });
 

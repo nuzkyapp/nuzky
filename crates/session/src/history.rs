@@ -15,7 +15,7 @@ use nuzky_engine::{
     Project,
     edit::{EditCmd, SplitLayout},
     format::{self, Migration},
-    model::ReelStatus,
+    model::{ReelStatus, WordCorrection},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -78,6 +78,14 @@ struct Version {
     label: String,
     at_ms: u64,
     run_id: Option<String>,
+    /// The first run of the undo step its run joined, when that is another one.
+    since: Option<String>,
+    /// The project as Nuzky made it from another one (`keep_made`).
+    made: bool,
+    /// Kept beside the project, which never was it (`keep_beside`).
+    beside: bool,
+    /// The timeline a version kept beside the project is of; putting it in leaves the others as they are.
+    timeline: Option<String>,
     json: Arc<str>,
 }
 
@@ -97,13 +105,15 @@ impl Version {
 pub(crate) struct Tip {
     pub label: String,
     pub run_id: Option<String>,
+    /// The first run of the undo step its run joined, when that is another one.
+    pub since: Option<String>,
     /// When it last changed the project.
     pub at_ms: u64,
 }
 
 impl Tip {
     pub(crate) fn new(label: impl Into<String>, run_id: Option<String>) -> Self {
-        Self { label: label.into(), run_id, at_ms: now_ms() }
+        Self { label: label.into(), run_id, since: None, at_ms: now_ms() }
     }
 
     pub(crate) fn user(label: impl Into<String>) -> Self {
@@ -141,6 +151,14 @@ struct LineOut<'a> {
     at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    made: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    beside: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -151,8 +169,21 @@ struct Line<'a> {
     at_ms: u64,
     #[serde(default)]
     run_id: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    made: bool,
+    #[serde(default)]
+    beside: bool,
+    #[serde(default)]
+    timeline: Option<String>,
     #[serde(borrow, default)]
     project: Option<&'a RawValue>,
+}
+
+/// The project as a version keeps it, the same whichever of its timelines is open.
+fn kept_json(project: &Project) -> serde_json::Result<String> {
+    serde_json::to_string(project.settled().as_ref())
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -166,6 +197,10 @@ fn line(version: &Version, with_project: bool) -> String {
         label: &version.label,
         at_ms: version.at_ms,
         run_id: version.run_id.as_deref(),
+        since: version.since.as_deref(),
+        made: version.made,
+        beside: version.beside,
+        timeline: version.timeline.as_deref(),
     };
     let mut line = serde_json::to_string(&meta).expect("plain fields serialize");
     if with_project {
@@ -227,9 +262,15 @@ fn action_summary_omits_private_text_and_limits_fields_and_commands() {
     assert_eq!(action(&[]), "");
 }
 
+/// Whether the file is a voiceover Nuzky recorded, as `nuzky_core::voiceover` names it.
+pub fn is_voiceover(path: &Path) -> bool {
+    path.parent().is_some_and(|dir| dir.ends_with("recordings"))
+        && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("voiceover-"))
+}
+
 /// What a batch of the user's edits did, named by its first command.
 pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
-    let Some(cmd) = cmds.first() else { return "Edit" };
+    let Some(cmd) = cmds.iter().find(|c| !matches!(c, EditCmd::OpenTimeline { .. })) else { return "Edit" };
     // Motion from the inspector first clears the keyframes it replaces.
     if cmds.iter().any(|c| matches!(c, EditCmd::ApplyMotion { .. })) {
         return "Motion";
@@ -238,6 +279,10 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     if cmds.iter().any(|c| matches!(c, EditCmd::AddSticker { .. })) {
         return "Sticker";
     }
+    // A template goes in together with the shots that fill it.
+    if cmds.iter().any(|c| matches!(c, EditCmd::UseTemplate { .. })) {
+        return "Use a template";
+    }
     // So does media picked to replace a clip.
     if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceClip { .. })) {
         return "Replace clip";
@@ -245,6 +290,17 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     // A cut to the beat first keeps the song's track in place.
     if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceMainClips { .. })) {
         return "Cut to beat";
+    }
+    // Speech goes in with its file, and often with captions.
+    if cmds.iter().any(|c| matches!(c, EditCmd::AddAssets { assets } if assets.iter().any(|a| a.speech.is_some()))) {
+        return "Read aloud";
+    }
+    // A recorded take goes on the timeline together with its file.
+    if let [EditCmd::AddAssets { assets }, EditCmd::AddClip { .. }] = cmds
+        && let [asset] = &assets[..]
+        && is_voiceover(Path::new(&asset.path))
+    {
+        return "Voiceover";
     }
     // Choosing a take brings back the cuts holding it and cuts the other takes.
     if matches!(cmd, EditCmd::RestoreSpeechCuts { .. }) && cmds.iter().any(|c| matches!(c, EditCmd::CutSpeech { .. })) {
@@ -277,8 +333,14 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::SplitClip { .. } => "Split",
         EditCmd::FreezeFrame { .. } => "Freeze frame",
         EditCmd::DeleteClips { .. } => "Delete",
+        EditCmd::UpdateClip { speed, keep_pitch, reverse, ramp, .. }
+            if speed.is_some() || keep_pitch.is_some() || reverse.is_some() || ramp.is_some() =>
+        {
+            "Speed"
+        }
+        EditCmd::UpdateClip { volume: Some(_), .. } => "Volume",
         EditCmd::UpdateClip { .. } => "Change clip",
-        EditCmd::SetAnimation { .. } => "Animation",
+        EditCmd::SetAnimation { .. } | EditCmd::SetLoop { .. } => "Animation",
         EditCmd::SetTransition { .. } => "Transition",
         EditCmd::SetKeyframes { .. } => "Keyframes",
         EditCmd::SetEffects { .. } => "Effects",
@@ -290,7 +352,10 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::DetachAudio { .. } => "Detach audio",
         EditCmd::UpdateTrack { locked: Some(true), .. } => "Lock track",
         EditCmd::UpdateTrack { locked: Some(false), .. } => "Unlock track",
+        EditCmd::SplitSound { .. } => "Split voice and background",
+        EditCmd::ReplaceSpeech { .. } => "Change speech",
         EditCmd::UpdateTrack { .. } => "Change track",
+        EditCmd::RestyleTrack { style: None, .. } => "Move text",
         EditCmd::RestyleTrack { .. } => "Restyle text",
         EditCmd::SetCanvas { fps: Some(_), .. } => "Change quality",
         EditCmd::SetCanvas { .. } => "Change format",
@@ -305,6 +370,7 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::SetScript { .. } => "Voiceover script",
         EditCmd::SetTemplate { template: Some(_) } => "Cut like a template",
         EditCmd::SetTemplate { template: None } => "Stop using the template",
+        EditCmd::UseTemplate { .. } => "Use a template",
         EditCmd::LinkTracks { linked: true } => "Link tracks",
         EditCmd::LinkTracks { linked: false } => "Unlink tracks",
         EditCmd::CorrectWords { .. } => "Correct words",
@@ -317,6 +383,38 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
         EditCmd::UpdateReelCandidate { candidate } if candidate.status == ReelStatus::Made => "Make reels",
         EditCmd::UpdateReelCandidate { .. } => "Change reel",
         EditCmd::SetChapters { .. } => "Chapters",
+        EditCmd::AddTimeline { .. } => "New timeline",
+        EditCmd::DuplicateTimeline { .. } => "Duplicate timeline",
+        EditCmd::RenameTimeline { .. } => "Rename timeline",
+        EditCmd::MoveTimeline { .. } => "Move timeline",
+        EditCmd::DeleteTimeline { .. } => "Delete timeline",
+        EditCmd::OpenTimeline { .. } => "Open timeline",
+        EditCmd::CopyClipsToTimeline { .. } => "Copy to timeline",
+    }
+}
+
+/// The version in a line as `line` writes it, with its project last and unchanged. The hash alone vouches for the
+/// project, whose text makes up nearly all of a long file and takes most of the time to parse; `None` for any other line.
+fn as_written(text: &str) -> Option<Version> {
+    let (about, project) = text.split_once(",\"project\":")?;
+    let project = project.strip_suffix('}')?;
+    let about = format!("{about}}}");
+    let line: Line = serde_json::from_str(&about).ok()?;
+    (sha256(project.as_bytes()) == line.hash).then(|| version(line, Arc::from(project)))
+}
+
+fn version(line: Line, json: Arc<str>) -> Version {
+    Version {
+        index: line.index,
+        hash: line.hash,
+        label: line.label,
+        at_ms: line.at_ms,
+        run_id: line.run_id,
+        since: line.since,
+        made: line.made,
+        beside: line.beside,
+        timeline: line.timeline,
+        json,
     }
 }
 
@@ -343,6 +441,13 @@ impl History {
         let mut projects: HashMap<String, Arc<str>> = HashMap::new();
         for text in text.lines() {
             history.lines += 1;
+            if let Some(version) = as_written(text) {
+                projects.insert(version.hash.clone(), version.json.clone());
+                history.stored.insert(version.hash.clone());
+                history.next = history.next.max(version.index.saturating_add(1));
+                history.versions.push(version);
+                continue;
+            }
             let line = serde_json::from_str::<Line>(text).ok().filter(|line| {
                 line.hash.len() == 64 && line.hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             });
@@ -362,14 +467,7 @@ impl History {
                 continue;
             };
             history.next = history.next.max(line.index.saturating_add(1));
-            history.versions.push(Version {
-                index: line.index,
-                hash: line.hash,
-                label: line.label,
-                at_ms: line.at_ms,
-                run_id: line.run_id,
-                json,
-            });
+            history.versions.push(version(line, json));
         }
         history.bytes = text.len();
         history.evict();
@@ -379,16 +477,36 @@ impl History {
         history
     }
 
+    /// The run is a step of its own again, no longer part of the one it joined; the next write replaces the file.
+    pub(crate) fn split(&mut self, run_id: &str) {
+        if let Some(version) = self.versions.iter_mut().rfind(|v| v.run_id.as_deref() == Some(run_id)) {
+            version.since = None;
+            self.broken.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Keeps `project` as the newest version unless it already is; returns what the file needs.
     pub(crate) fn push(&mut self, project: &Project, tip: Tip) -> Option<Write> {
-        let json = serde_json::to_string(project).ok()?;
+        self.add(project, tip, false)
+    }
+
+    /// The project as it was after its newest step.
+    fn newest(&self) -> Option<&Version> {
+        self.versions.iter().rfind(|v| !v.beside)
+    }
+
+    fn add(&mut self, project: &Project, tip: Tip, beside: bool) -> Option<Write> {
+        let json = kept_json(project).ok()?;
         let hash = sha256(json.as_bytes());
-        if self.versions.last().is_some_and(|v| v.hash == hash) {
+        if !beside && self.newest().is_some_and(|v| v.hash == hash) {
             return None;
         }
         let json = self.versions.iter().find(|v| v.hash == hash).map_or_else(|| Arc::from(json), |v| v.json.clone());
         let label = tip.label.chars().take(200).collect();
-        self.versions.push(Version { index: self.next, hash, label, at_ms: tip.at_ms, run_id: tip.run_id, json });
+        let (at_ms, run_id, since) = (tip.at_ms, tip.run_id, tip.since);
+        let timeline = beside.then(|| project.open_timeline().0.to_owned());
+        let index = self.next;
+        self.versions.push(Version { index, hash, label, at_ms, run_id, since, made: false, beside, timeline, json });
         self.next += 1;
         self.evict();
         let version = self.versions.last().expect("just pushed");
@@ -423,20 +541,15 @@ impl History {
     /// With `tip`, the user's step that is not a version yet (a drag may still go on) leads the list
     /// under the index it will get, so reading never splits one step into several versions.
     pub(crate) fn list(&self, project: &Project, limit: usize, tip: Option<&Tip>) -> HistoryList {
-        let current: String = serde_json::to_string(project)
-            .map(|json| sha256(json.as_bytes()))
-            .unwrap_or_default()
-            .chars()
-            .take(SHORT)
-            .collect();
-        let tip =
-            tip.filter(|_| self.versions.last().is_none_or(|v| !v.hash.starts_with(&current))).map(|tip| VersionInfo {
-                index: self.next,
-                hash: current.clone(),
-                label: tip.label.clone(),
-                at_ms: tip.at_ms,
-                run_id: tip.run_id.clone(),
-            });
+        let current: String =
+            kept_json(project).map(|json| sha256(json.as_bytes())).unwrap_or_default().chars().take(SHORT).collect();
+        let tip = tip.filter(|_| self.newest().is_none_or(|v| !v.hash.starts_with(&current))).map(|tip| VersionInfo {
+            index: self.next,
+            hash: current.clone(),
+            label: tip.label.clone(),
+            at_ms: tip.at_ms,
+            run_id: tip.run_id.clone(),
+        });
         let versions: Vec<_> = tip.into_iter().chain(self.versions.iter().rev().map(Version::info)).collect();
         HistoryList {
             current_hash: current,
@@ -468,34 +581,74 @@ impl History {
         }
     }
 
-    /// The project after the newest kept AI run, and the version before that run.
-    fn run_versions(&self, migrations: &[Migration]) -> Result<Option<(Project, Option<Project>)>> {
-        let Some(at) = self.versions.iter().rposition(|v| v.run_id.is_some()) else { return Ok(None) };
+    /// The project after the newest kept AI run, and the version before that run, with the timeline `timeline_id` open;
+    /// none of a timeline that was not there yet.
+    fn run_versions(&self, timeline_id: &str, migrations: &[Migration]) -> Result<Option<(Project, Option<Project>)>> {
+        let Some(at) = self.versions.iter().rposition(|v| v.run_id.is_some() || v.made) else { return Ok(None) };
         let read = |v: &Version| {
             format::read_with(v.json.as_bytes(), migrations)
-                .map(|opened| opened.project)
+                .and_then(|opened| with_moved_media(&v.json, opened.project, migrations))
                 .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", v.index))
         };
-        let before = at.checked_sub(1).map(|i| read(&self.versions[i])).transpose()?;
-        Ok(Some((read(&self.versions[at])?, before)))
+        let before = self.versions[..at].iter().rfind(|v| !v.beside).map(read).transpose()?;
+        let there = |mut project: Project| project.open(timeline_id).is_ok().then_some(project);
+        Ok(there(read(&self.versions[at])?).map(|after| (after, before.and_then(there))))
+    }
+
+    /// The word corrections the kept AI runs made, each as the run left it. Only the corrections of each version are
+    /// read, so a long history stays cheap.
+    fn run_corrections(&self) -> Vec<WordCorrection> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Corrected {
+            #[serde(default)]
+            word_corrections: Vec<WordCorrection>,
+        }
+        let read =
+            |v: &Version| serde_json::from_str::<Corrected>(&v.json).map(|c| c.word_corrections).unwrap_or_default();
+        let mut made = Vec::new();
+        for (at, version) in self.versions.iter().enumerate().filter(|(_, v)| v.run_id.is_some()) {
+            let before = self.versions[..at].iter().rfind(|v| !v.beside).map(read).unwrap_or_default();
+            made.extend(read(version).into_iter().filter(|correction| !before.contains(correction)));
+        }
+        made
     }
 
     /// The label of the newest version a run made.
-    fn run_label(&self, run_id: &str) -> Option<&str> {
+    pub(crate) fn run_label(&self, run_id: &str) -> Option<&str> {
         self.versions.iter().rev().find(|v| v.run_id.as_deref() == Some(run_id)).map(|v| v.label.as_str())
     }
+}
+
+/// Keeps `project`, which Nuzky just wrote to `path` from the words of another one, as its first version, called
+/// `label`: like an AI run, it is no cut of the user's, which `run_versions` tells from what they change later.
+pub fn keep_made(path: &Path, project: &Project, label: &str) -> Result<()> {
+    let json = serde_json::to_string(project)?;
+    let version = Version {
+        index: 0,
+        hash: sha256(json.as_bytes()),
+        label: label.to_owned(),
+        at_ms: now_ms(),
+        run_id: None,
+        since: None,
+        made: true,
+        beside: false,
+        timeline: None,
+        json: Arc::from(json),
+    };
+    fs::write(storage::sidecar(path, HISTORY_SUFFIX), line(&version, true)).context("Keeping the first version")
 }
 
 /// Whether the versions beside `path` hold anything but `project`, or cannot all be read: then
 /// deleting them could lose work, even when the project itself is empty now.
 pub fn other_versions(path: &Path, project: &Project) -> bool {
     let history = History::load(&storage::sidecar(path, HISTORY_SUFFIX));
-    let current = serde_json::to_string(project).map(|json| sha256(json.as_bytes())).unwrap_or_default();
+    let current = kept_json(project).map(|json| sha256(json.as_bytes())).unwrap_or_default();
     // A version kept in an older format is the same project when it reads as this one.
     // One a newer Nuzky kept may hold what this one does not see.
     let other = |v: &Version| {
         v.hash != current
-            && format::read(v.json.as_bytes()).ok().filter(|o| !o.newer()).map(|o| o.project).as_ref() != Some(project)
+            && format::read(v.json.as_bytes()).ok().is_none_or(|o| o.newer() || !o.project.same_as(project))
     };
     history.broken.load(Ordering::Relaxed) || history.versions.iter().any(other)
 }
@@ -515,16 +668,28 @@ impl ProjectSession {
     }
 
     /// The project as the newest kept AI run left it and as it was just before that run; none
-    /// when no AI run was kept. Telling them from the project now shows what the user changed.
+    /// when no AI run was kept. A project Nuzky made from another one starts as an AI run would leave it, with
+    /// nothing before. Telling them from the project now shows what the user changed.
     pub fn run_versions(&self) -> Result<Option<(Project, Option<Project>)>> {
         let inner = self.inner.lock().unwrap();
+        let open = inner.editor.project.open_timeline().0;
         if inner.mode == Mode::ReadOnly {
-            return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_versions(inner.migrations);
+            return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_versions(open, inner.migrations);
         }
-        inner.history.run_versions(inner.migrations)
+        inner.history.run_versions(open, inner.migrations)
     }
 
-    /// The project just before an AI run and as the run left it, from the kept versions.
+    /// The word corrections AI runs made in the kept versions, which are no corrections of the creator's.
+    pub fn run_corrections(&self) -> Vec<WordCorrection> {
+        let inner = self.inner.lock().unwrap();
+        if inner.mode == Mode::ReadOnly {
+            return History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)).run_corrections();
+        }
+        inner.history.run_corrections()
+    }
+
+    /// The project just before an AI run and as the run left it, or the last run that joined it for the same message,
+    /// from the kept versions, with a timeline it changed open.
     pub fn run_pair(&self, run_id: &str) -> Result<(Project, Project)> {
         let (versions, migrations) = {
             let inner = self.inner.lock().unwrap();
@@ -532,8 +697,11 @@ impl ProjectSession {
                 (inner.mode == Mode::ReadOnly).then(|| History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)));
             let history = disk.as_ref().unwrap_or(&inner.history);
             let first = history.versions.iter().position(|v| v.run_id.as_deref() == Some(run_id));
-            let last = history.versions.iter().rposition(|v| v.run_id.as_deref() == Some(run_id));
-            let before = first.and_then(|i| i.checked_sub(1));
+            let last = history
+                .versions
+                .iter()
+                .rposition(|v| [&v.run_id, &v.since].iter().any(|id| id.as_deref() == Some(run_id)));
+            let before = first.and_then(|i| history.versions[..i].iter().rposition(|v| !v.beside));
             match (before, last) {
                 (Some(before), Some(after)) => {
                     ((history.versions[before].json.clone(), history.versions[after].json.clone()), inner.migrations)
@@ -543,32 +711,38 @@ impl ProjectSession {
         };
         let read = |json: &str| {
             format::read_with(json.as_bytes(), migrations)
-                .map(|opened| opened.project)
+                .and_then(|opened| with_moved_media(json, opened.project, migrations))
                 .context("RUN_UNAVAILABLE: the run's project cannot be read")
         };
-        Ok((read(&versions.0)?, read(&versions.1)?))
+        let (mut before, mut after) = (read(&versions.0)?, read(&versions.1)?);
+        after.show_change(&before);
+        // A timeline the run made has no before of its own; the one the user had then stands in for it.
+        let _ = before.open(after.open_timeline().0);
+        Ok((before, after))
     }
 
-    /// The files the main track plays in any kept version, in the order they first appear and as the newest of
+    /// The files the main track of the open timeline plays in any kept version, in the order they first appear and as the newest of
     /// those versions describes them, so a take dropped since the import, even from the library, is still known.
     pub fn kept_main_assets(&self) -> Result<Vec<nuzky_engine::model::Asset>> {
-        let (versions, migrations): (Vec<_>, _) = {
+        let (versions, open, migrations): (Vec<_>, _, _) = {
             let inner = self.inner.lock().unwrap();
             let disk =
                 (inner.mode == Mode::ReadOnly).then(|| History::load(&storage::sidecar(&inner.path, HISTORY_SUFFIX)));
             let history = disk.as_ref().unwrap_or(&inner.history);
-            (history.versions.iter().map(|v| v.json.clone()).collect(), inner.migrations)
+            let open = inner.editor.project.open_timeline().0.to_owned();
+            (history.versions.iter().map(|v| v.json.clone()).collect(), open, inner.migrations)
         };
         let mut assets: Vec<nuzky_engine::model::Asset> = Vec::new();
         for json in versions {
-            let project = format::read_with(json.as_bytes(), migrations)
-                .context("HISTORY_CORRUPT: a kept project cannot be read")?
-                .project;
+            let mut project = format::read_with(json.as_bytes(), migrations)
+                .and_then(|opened| with_moved_media(&json, opened.project, migrations))
+                .context("HISTORY_CORRUPT: a kept project cannot be read")?;
+            if project.open(&open).is_err() {
+                continue;
+            }
             for clip in project.tracks.iter().filter(|t| t.id == nuzky_engine::edit::MAIN_TRACK).flat_map(|t| &t.clips)
             {
-                if let nuzky_engine::model::ClipContent::Media { asset_id, .. } = &clip.content
-                    && let Some(asset) = project.asset(asset_id)
-                {
+                if let Some(asset) = project.clip_asset(clip) {
                     match assets.iter_mut().find(|a| a.id == asset.id) {
                         Some(known) => *known = asset.clone(),
                         None => assets.push(asset.clone()),
@@ -579,21 +753,41 @@ impl ProjectSession {
         Ok(assets)
     }
 
+    /// Keeps `project` as a version the project itself never was, such as a look an agent made on a copy, so it can be
+    /// put in later with `begin_version_run` or `undo_to`. The project and its undo steps stay as they are.
+    pub fn keep_beside(&self, project: &Project, label: &str) -> Result<VersionInfo> {
+        validate(project)?;
+        let mut inner = self.inner.lock().unwrap();
+        inner.writable()?;
+        inner.record();
+        let write = inner.history.add(project, Tip::user(label), true).context("SAVE_FAILED: keeping the version")?;
+        if let Some(writer) = &inner.writer {
+            writer.history(write);
+        }
+        let version = inner.history.versions.last().map(Version::info).context("SAVE_FAILED: keeping the version")?;
+        if let Some(message) = inner.run.as_ref().and_then(|run| run.message.clone()) {
+            inner.beside.insert(version.index, message);
+        }
+        Ok(version)
+    }
+
+    /// The project of a kept version, showing the timeline that restoring it would.
+    pub fn kept(&self, target: &Target) -> Result<Project> {
+        let inner = self.inner.lock().unwrap();
+        let (version, mut project) = inner.version(target)?;
+        if version.timeline.is_none() {
+            project.show_change(&inner.editor.project);
+        }
+        Ok(project)
+    }
+
     /// Restores a kept version as a new undo step. The project as it was stays a version too.
     pub fn undo_to(&self, target: Target) -> Result<Restored> {
         let mut inner = self.inner.lock().unwrap();
         inner.user_editable()?;
         inner.record();
-        let version = inner.history.find(&target)?.clone();
-        let opened = format::read_with(version.json.as_bytes(), inner.migrations)
-            .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", version.index))?;
-        if opened.newer() {
-            bail!(
-                "NEWER_PROJECT: version {} was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Update Nuzky to restore it.",
-                version.index
-            );
-        }
-        let project = opened.project;
+        let (version, mut project) = inner.version(&target)?;
+        let shown = project.show_change(&inner.editor.project);
         let revision = inner.editor.revision;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             inner.editor.replace_project_checked(project, None, validate)
@@ -603,6 +797,7 @@ impl ProjectSession {
         })??;
         let changed = inner.editor.revision != revision;
         if changed {
+            inner.shown = Some((inner.editor.revision, shown));
             inner.changed(Origin::Restore);
             let label = format!("Restore: {}", version.label.strip_prefix("Restore: ").unwrap_or(&version.label));
             inner.editor.name_step(&label);
@@ -614,7 +809,41 @@ impl ProjectSession {
     }
 }
 
+/// `project`, read from the kept version `json`, with its media where Nuzky's folder is now: iOS may have moved it since.
+fn with_moved_media(json: &str, project: Project, migrations: &[Migration]) -> Result<Project> {
+    crate::network::check(&project)?;
+    match store::moved_media(&project) {
+        Some((before, here)) => Ok(format::read_with(json.replace(&before, &here).as_bytes(), migrations)?.project),
+        None => Ok(project),
+    }
+}
+
 impl Inner {
+    fn version(&self, target: &Target) -> Result<(Version, Project)> {
+        let version = self.history.find(target)?.clone();
+        let opened = format::read_with(version.json.as_bytes(), self.migrations)
+            .with_context(|| format!("HISTORY_CORRUPT: version {} cannot be read", version.index))?;
+        if opened.newer() {
+            bail!(
+                "NEWER_PROJECT: version {} was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Update Nuzky to restore it.",
+                version.index
+            );
+        }
+        let project = with_moved_media(&version.json, opened.project, self.migrations)?;
+        let now = &self.editor.project;
+        let project = match &version.timeline {
+            Some(id) if project.has_timelines() || now.has_timelines() || now.open_timeline().0 != id => {
+                now.with_timeline(id, &project).map_err(|_| {
+                    anyhow::anyhow!(
+                        "TIMELINE_GONE: The timeline this version was made for is no longer in the project. Undo its deletion, then use the version."
+                    )
+                })?
+            }
+            _ => project,
+        };
+        Ok((version, project))
+    }
+
     /// Keeps the step that made the project as it is now as a version.
     pub(crate) fn record(&mut self) {
         let Some(tip) = self.history.tip.take() else { return };

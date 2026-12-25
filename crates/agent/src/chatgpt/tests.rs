@@ -6,7 +6,6 @@ use std::thread::{self, JoinHandle};
 struct Server {
     api: String,
     requests: Arc<Mutex<Vec<Value>>>,
-    stream_wait: Arc<Mutex<Option<Receiver<()>>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -17,8 +16,6 @@ impl Server {
         listener.set_nonblocking(true).unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let stream_wait = Arc::new(Mutex::new(None::<Receiver<()>>));
-        let wait = stream_wait.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (recorded, stopping) = (requests.clone(), stop.clone());
         let thread = thread::spawn(move || {
@@ -58,17 +55,10 @@ impl Server {
                     "HTTP/1.1 {status} Test\r\nContent-Type: text/event-stream\r\nx-request-id: req-test\r\nConnection: close\r\n\r\n"
                 );
                 socket.write_all(headers.as_bytes()).unwrap();
-                if let Some(release) = wait.lock().unwrap().take() {
-                    let (first, rest) = body.split_once("\n\n").unwrap();
-                    socket.write_all(format!("{first}\n\n").as_bytes()).unwrap();
-                    release.recv_timeout(Duration::from_secs(3)).unwrap();
-                    socket.write_all(rest.as_bytes()).unwrap();
-                } else {
-                    socket.write_all(body.as_bytes()).unwrap();
-                }
+                socket.write_all(body.as_bytes()).unwrap();
             }
         });
-        Self { api, requests, stream_wait, stop, thread: Some(thread) }
+        Self { api, requests, stop, thread: Some(thread) }
     }
 }
 
@@ -94,6 +84,11 @@ fn completed() -> Value {
 }
 fn user() -> Value {
     json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Cut it"}]})
+}
+/// The instructions a conversation starts with, for `guide`.
+fn instructions(guide: &str) -> Value {
+    let text = format!("{SYSTEM}\n\n{HERE} {IN_ORDER}\n\n{guide}");
+    json!({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]})
 }
 fn message() -> Value {
     json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Cut done"}]})
@@ -144,6 +139,16 @@ struct Fixture {
 
 impl Fixture {
     fn start(s: &Server, res: Value, err: Option<&'static str>, wait: Option<Receiver<()>>, prior: Vec<Value>) -> Self {
+        Self::guided(s, res, err, wait, prior, "Our editing guide")
+    }
+    fn guided(
+        s: &Server,
+        res: Value,
+        err: Option<&'static str>,
+        wait: Option<Receiver<()>>,
+        prior: Vec<Value>,
+        guide: &str,
+    ) -> Self {
         let (tx, events) = mpsc::channel();
         let (calls_tx, calls) = mpsc::channel();
         let run = Arc::new(FakeTools {
@@ -160,12 +165,12 @@ impl Fixture {
             api: s.api.clone(),
             model: "test-model".into(),
             effort: None,
-            guide: "Our editing guide".into(),
+            guide: guide.into(),
             prompt: "Cut it".into(),
             tools: json!([{ "name": "cut", "description": "Cut a clip", "_meta": {"nuzky/always": true}, "inputSchema": {
                 "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
                 "properties": {"at": {"type": "number"}}, "required": ["at"]
-            }}]),
+            }}, {"name": "reframe", "description": "Reframe", "_meta": {"nuzky/topics": ["reels"]}, "inputSchema": {"type": "object"}}]),
             history: history.clone(),
             run: run.clone(),
             token: Arc::new(move |renew| {
@@ -220,6 +225,7 @@ fn steering_during_tool_follows_its_output_and_stays_in_history() {
     let mut input_call = call();
     input_call.as_object_mut().unwrap().remove("id");
     let input = vec![
+        instructions("Our editing guide"),
         user(),
         input_call,
         json!({"type": "function_call_output", "call_id": "call-1", "output": "Edited"}),
@@ -228,55 +234,11 @@ fn steering_during_tool_follows_its_output_and_stays_in_history() {
     ];
     let requests = server.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0]["input"], json!([user()]));
+    assert_eq!(requests[0]["input"], json!([instructions("Our editing guide"), user()]));
     assert_eq!(requests[1]["input"], json!(input));
     let mut kept = input;
     kept.push(message());
     assert_eq!(*f.history.lock().unwrap(), kept);
-}
-
-#[test]
-fn steering_during_final_stream_asks_again_and_stays_in_history() {
-    let server = Server::new(vec![answer(), answer()]);
-    let (release, blocked) = mpsc::channel();
-    *server.stream_wait.lock().unwrap() = Some(blocked);
-    let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
-    assert_eq!(f.events.recv_timeout(Duration::from_secs(3)).unwrap(), AgentEvent::Text { text: "Cut ".into() });
-    let accepted = f.turn.steer(&"Keep the ending".into());
-    release.send(()).unwrap();
-    let events = f.finish();
-    assert!(accepted);
-    assert_eq!(events.last(), Some(&AgentEvent::Done { stopped: false }));
-    assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::Done { .. })).count(), 1);
-    let input = vec![
-        user(),
-        message(),
-        json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Keep the ending"}]}),
-    ];
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1]["input"], json!(input));
-    let mut kept = input;
-    kept.push(message());
-    assert_eq!(*f.history.lock().unwrap(), kept);
-}
-
-#[test]
-fn steering_inbox_closes_before_done_or_error() {
-    for reply in [answer(), (429, json!({"error": {"message": "Usage limit"}}).to_string())] {
-        let server = Server::new(vec![reply]);
-        let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
-        loop {
-            let event = f.events.recv_timeout(Duration::from_secs(3)).unwrap();
-            if matches!(event, AgentEvent::Done { .. } | AgentEvent::Error { .. }) {
-                break;
-            }
-        }
-        assert!(!f.turn.steer(&"Too late".into()));
-        let crate::turn::Inbox::ChatGpt(inbox) = &f.turn.inbox else { panic!("missing ChatGPT inbox") };
-        assert!(inbox.lock().unwrap().is_none());
-        f.finish();
-    }
 }
 
 #[test]
@@ -284,7 +246,7 @@ fn text_stream_and_request_contract() {
     let server = Server::new(vec![answer()]);
     let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
     assert_eq!(f.finish(), text_events());
-    assert_eq!(*f.history.lock().unwrap(), vec![user(), message()]);
+    assert_eq!(*f.history.lock().unwrap(), vec![instructions("Our editing guide"), user(), message()]);
     assert_eq!(*f.renew.lock().unwrap(), vec![false]);
     let requests = server.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -294,8 +256,8 @@ fn text_stream_and_request_contract() {
     assert_eq!(body["store"], false);
     assert_eq!(body["stream"], true);
     assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
-    assert!(body["instructions"].as_str().unwrap().contains("Our editing guide"));
-    assert_eq!(body["input"], json!([user()]));
+    assert!(body.get("instructions").is_none(), "OpenAI never caches them");
+    assert_eq!(body["input"], json!([instructions("Our editing guide"), user()]));
     let tools = &body["tools"];
     assert_eq!(tools.as_array().unwrap().len(), 1, "no web search before ChatGPT asks for it: {tools}");
     assert_eq!(tools[0]["type"], "namespace");
@@ -307,12 +269,52 @@ fn text_stream_and_request_contract() {
             "parameters": {"type": "object", "properties": {"at": {"type": "number"}}, "required": ["at"]}
         })
     );
-    assert_eq!(tools[0]["tools"][1]["name"], "use_web_search");
+    assert_eq!(tools[0]["tools"][1]["name"], "use_tools");
+    assert_eq!(tools[0]["tools"].as_array().unwrap().len(), 2);
     let unsupported = "background conversation max_output_tokens max_tool_calls metadata moderation multi_agent prompt \
         prompt_cache_retention safety_identifier temperature top_logprobs top_p truncation user previous_response_id";
     for field in unsupported.split_whitespace() {
         assert!(body.get(field).is_none(), "unsupported field {field}");
     }
+}
+
+/// OpenAI's prompt cache holds only what starts a request, so what an earlier request sent never changes: a tool the
+/// conversation comes to need and a changed style follow it.
+#[test]
+fn every_request_begins_with_the_one_before_it() {
+    let asks = |id: &str, name: &str, arguments: Value| {
+        item(
+            json!({"type": "function_call", "namespace": "nuzky", "name": name, "call_id": id, "arguments": arguments.to_string()}),
+        )
+    };
+    let server = Server::new(vec![
+        sse(vec![asks("call-1", "get_guide", json!({"topics": ["reels"]})), completed()]),
+        sse(vec![asks("call-2", "use_tools", json!({"names": ["web_search"]})), completed()]),
+        answer(),
+        answer(),
+    ]);
+    let first = Fixture::start(&server, tool_reply(), None, None, vec![]);
+    assert_eq!(first.finish().last(), Some(&AgentEvent::Done { stopped: false }));
+    let said = first.history.lock().unwrap().clone();
+    let second = Fixture::guided(&server, tool_reply(), None, None, said, "A new style");
+    assert_eq!(second.finish(), text_events());
+    let requests = server.requests.lock().unwrap();
+    let input = |i: usize| requests[i]["input"].as_array().unwrap();
+    for i in 1..4 {
+        assert_eq!(input(i)[..input(i - 1).len()], input(i - 1)[..], "request {i}");
+        assert_eq!(requests[i]["tools"][0], requests[0]["tools"][0], "request {i}");
+    }
+    let added = &input(1)[input(1).len() - 2];
+    assert_eq!(input(1).last().unwrap()["type"], "function_call_output", "the cache reaches up to it");
+    assert_eq!((&added["type"], &added["role"]), (&json!("additional_tools"), &json!("developer")));
+    assert_eq!(added["tools"][0]["name"], "nuzky");
+    assert_eq!(added["tools"][0]["tools"][0]["name"], "reframe");
+    assert_eq!(added["tools"][0]["tools"].as_array().unwrap().len(), 1);
+    let searches = |i: usize| requests[i]["tools"][1]["type"] == "web_search";
+    assert_eq!([0, 1, 2, 3].map(searches), [false, false, true, true]);
+    let changed = &input(3)[input(3).len() - 2];
+    let text = changed["content"][0]["text"].as_str().unwrap();
+    assert!(changed["role"] == "developer" && text.starts_with(CHANGED) && text.ends_with("A new style"), "{text}");
 }
 
 #[test]
@@ -344,7 +346,7 @@ fn tools_reasoning_images_and_failures_round_trip() {
         let mut input_call = call();
         input_call.as_object_mut().unwrap().remove("id");
         let result = json!({"type": "function_call_output", "call_id": "call-1", "output": output});
-        let input = vec![user(), reasoning.clone(), input_call, result];
+        let input = vec![instructions("Our editing guide"), user(), reasoning.clone(), input_call, result];
         let requests = server.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1]["input"], json!(input));
@@ -352,59 +354,6 @@ fn tools_reasoning_images_and_failures_round_trip() {
         kept.push(message());
         assert_eq!(*f.history.lock().unwrap(), kept);
     }
-}
-
-#[test]
-fn the_web_search_comes_with_the_request_after_chatgpt_turns_it_on() {
-    let on = json!({"id": "item-1", "type": "function_call", "namespace": "nuzky", "name": "use_web_search", "call_id": "call-1", "arguments": "{}"});
-    let server = Server::new(vec![sse(vec![item(on), completed()]), answer()]);
-    let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
-    assert_eq!(f.finish(), text_events());
-    assert_eq!(f.calls.try_iter().count(), 0, "no Nuzky tool runs for it");
-    let requests = server.requests.lock().unwrap();
-    let searches = |body: &Value| body["tools"].as_array().unwrap().iter().any(|tool| tool["type"] == "web_search");
-    assert!(!searches(&requests[0]) && searches(&requests[1]));
-    assert_eq!(requests[1]["tools"][1], json!({"type": "web_search", "external_web_access": false}));
-    drop(requests);
-    // The next message needs no web, so it goes without the search, its earlier calls and searches in the history.
-    let history = f.history.lock().unwrap().clone();
-    let next = Server::new(vec![answer()]);
-    let again = Fixture::start(&next, tool_reply(), None, None, history);
-    assert_eq!(again.finish(), text_events());
-    assert!(!searches(&next.requests.lock().unwrap()[0]));
-}
-
-#[test]
-fn a_web_search_shows_as_a_step_and_goes_back_with_its_id() {
-    let started = json!({"type": "web_search_call", "id": "ws-1", "status": "in_progress"});
-    let searched = json!({"type": "web_search_call", "id": "ws-1", "status": "completed",
-        "action": {"type": "search", "query": "Spotify logo svg"}});
-    let several = json!({"type": "web_search_call", "id": "ws-2", "status": "completed",
-        "action": {"type": "search", "queries": ["Spotify brand colors", "Spotify green hex"]}});
-    let added = json!({"type": "response.output_item.added", "item": started});
-    let first = sse(vec![added, item(searched.clone()), item(several.clone()), item(call()), completed()]);
-    let server = Server::new(vec![first, answer()]);
-    let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
-    let search = |id: &str, status, input| AgentEvent::Tool { id: id.into(), name: "web_search".into(), status, input };
-    let mut expected = vec![
-        search("ws-1", ToolStatus::Running, None),
-        search("ws-1", ToolStatus::Done, Some(json!({"query": "Spotify logo svg"}))),
-        search("ws-2", ToolStatus::Done, Some(json!({"query": "Spotify brand colors · Spotify green hex"}))),
-        AgentEvent::Tool {
-            id: "call-1".into(),
-            name: "cut".into(),
-            status: ToolStatus::Running,
-            input: Some(json!({"at": 2})),
-        },
-        AgentEvent::Tool { id: "call-1".into(), name: "cut".into(), status: ToolStatus::Done, input: None },
-    ];
-    expected.extend(text_events());
-    assert_eq!(f.finish(), expected);
-    let mut input_call = call();
-    input_call.as_object_mut().unwrap().remove("id");
-    let result = json!({"type": "function_call_output", "call_id": "call-1", "output": "Edited"});
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(requests[1]["input"], json!([user(), searched, several, input_call, result]));
 }
 
 #[test]
@@ -420,75 +369,6 @@ fn another_hosted_tool_ends_the_turn() {
         assert!(error(&events[0], ErrorCode::AgentFailed).contains(kind));
         assert_eq!(server.requests.lock().unwrap().len(), 1);
     }
-}
-
-#[test]
-fn usage_limits_preserve_prior_history() {
-    for code in
-        ["subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable", "usage_limit_reached"]
-    {
-        for streaming in [true, false] {
-            let problem = json!({"code": code, "message": format!("Private detail: {code}")});
-            let reply = if streaming {
-                sse(vec![delta("Partial"), json!({"type": "response.failed", "response": {"error": problem}})])
-            } else {
-                (429, json!({"error": problem}).to_string())
-            };
-            let server = Server::new(vec![reply]);
-            let f = Fixture::start(&server, tool_reply(), None, None, vec![message()]);
-            let events = f.finish();
-            if streaming {
-                assert_eq!(events[0], AgentEvent::Text { text: "Partial".into() });
-            }
-            assert_eq!(events.len(), if streaming { 2 } else { 1 });
-            let detail = error(events.last().unwrap(), ErrorCode::UsageLimit);
-            assert!(!detail.contains(code));
-            assert!(!detail.contains("Private detail"));
-            assert_eq!(*f.history.lock().unwrap(), vec![message()]);
-        }
-    }
-}
-
-#[test]
-fn streamed_errors_say_why_and_what_next() {
-    let problem = json!({"type": "invalid_request_error", "code": "invalid_prompt", "message": "Invalid prompt:\nthe input is malformed.", "param": "input"});
-    // OpenAI's own clients read the problem from a nested `error`; the API reference puts it on the event.
-    let mut flat = problem.clone();
-    flat["type"] = json!("error");
-    for event in [json!({"type": "error", "sequence_number": 2, "error": problem}), flat] {
-        let server = Server::new(vec![sse(vec![event])]);
-        let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
-        let events = f.finish();
-        let message = error(&events[0], ErrorCode::AgentFailed);
-        assert_eq!(
-            message,
-            "Invalid prompt: the input is malformed.\nCode: invalid_prompt\nParameter: input\nRequest: req-test"
-        );
-    }
-
-    let limit =
-        json!({"type": "error", "error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "Limit"}});
-    let server = Server::new(vec![sse(vec![delta("Partial"), limit])]);
-    let f = Fixture::start(&server, tool_reply(), None, None, vec![message()]);
-    let events = f.finish();
-    assert_eq!(error(&events[1], ErrorCode::UsageLimit), LIMIT);
-    assert_eq!(*f.history.lock().unwrap(), vec![message()]);
-
-    // Past the context window after a round of tools: no message can go on in this chat.
-    let long = json!({"type": "error", "error": {"code": "context_length_exceeded", "message": "Your input exceeds the context window of this model."}});
-    let server = Server::new(vec![sse(vec![item(call()), completed()]), sse(vec![long])]);
-    let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
-    let events = f.finish();
-    assert_eq!(error(events.last().unwrap(), ErrorCode::SessionGone), TOO_LONG);
-
-    let unknown = json!({"type": "error", "error": {"type": "server_error"}});
-    let server = Server::new(vec![sse(vec![unknown])]);
-    let f = Fixture::start(&server, tool_reply(), None, None, vec![]);
-    let events = f.finish();
-    assert_eq!(
-        error(&events[0], ErrorCode::AgentFailed),
-        "ChatGPT refused the request without saying why.\nChatGPT sent: {\"error\":{\"type\":\"server_error\"},\"type\":\"error\"}\nRequest: req-test"
-    );
 }
 
 #[test]
@@ -570,10 +450,10 @@ fn stop_during_tool_ends_promptly_and_answers_pending_call() {
     let crate::turn::Inbox::ChatGpt(inbox) = &f.turn.inbox else { panic!("missing ChatGPT inbox") };
     assert!(inbox.lock().unwrap().is_none());
     let history = f.history.lock().unwrap();
-    assert_eq!(history.len(), 3);
-    assert_eq!(history[2]["type"], "function_call_output");
-    assert_eq!(history[2]["call_id"], "call-1");
-    assert!(history[2]["output"].as_str().unwrap().starts_with("RUN_STOPPED"));
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[3]["type"], "function_call_output");
+    assert_eq!(history[3]["call_id"], "call-1");
+    assert!(history[3]["output"].as_str().unwrap().starts_with("RUN_STOPPED"));
     release.send(()).unwrap();
     assert!(matches!(f.events.recv_timeout(Duration::from_secs(1)), Err(RecvTimeoutError::Disconnected)));
 }

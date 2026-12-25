@@ -1,3 +1,5 @@
+use crate::flatpak::{on_host, sandbox};
+use crate::user_env::{user_command, user_var};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::Read;
@@ -70,7 +72,7 @@ fn known_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-fn executable(path: &Path) -> bool {
+pub fn executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -84,12 +86,16 @@ fn executable(path: &Path) -> bool {
 
 /// The `PATH` agents are looked for and run with. An app started from the Dock or Finder gets only
 /// launchd's `PATH`, which misses CLIs from version managers such as vite-plus or nvm, and a Node CLI
-/// found anyway could not start `node`. The login shell's `PATH` adds the folders the user's terminal has.
+/// found anyway could not start `node`. The login shell's `PATH` adds the folders the user's terminal has. In a Flatpak it is
+/// the login shell's outside the sandbox, where the agents run.
 pub fn agent_path() -> &'static OsString {
     static PATH: LazyLock<OsString> = LazyLock::new(|| {
-        let current = std::env::var_os("PATH").unwrap_or_default();
+        let current = user_var("PATH").unwrap_or_default();
+        if sandbox().is_some() {
+            return shell_path("-ilc").unwrap_or_else(|| "/usr/local/bin:/usr/bin".into());
+        }
         #[cfg(target_os = "macos")]
-        if let Some(shell) = login_shell_path() {
+        if let Some(shell) = shell_path("-ilc") {
             let mut dirs: Vec<PathBuf> = Vec::new();
             // The app's own come first, so a start from a terminal keeps the terminal's order.
             for dir in std::env::split_paths(&current).chain(std::env::split_paths(&shell)) {
@@ -106,13 +112,31 @@ pub fn agent_path() -> &'static OsString {
     &PATH
 }
 
-#[cfg(target_os = "macos")]
-fn login_shell_path() -> Option<OsString> {
-    let shell = std::env::var_os("SHELL")?;
+/// The `PATH` of a new terminal window, which starts a login shell on macOS only. In a terminal it is this process's own;
+/// there a second interactive shell would also stop until the time is up, as it may not take the terminal over.
+#[cfg(unix)]
+pub fn terminal_path() -> OsString {
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return user_var("PATH").unwrap_or_default();
+    }
+    let options = if cfg!(target_os = "macos") { "-ilc" } else { "-ic" };
+    shell_path(options).or_else(|| user_var("PATH")).unwrap_or_default()
+}
+
+fn shell_path(options: &str) -> Option<OsString> {
     // Between markers, since an interactive shell's startup files may print too; `printenv`, since fish
     // joins its "$PATH" with spaces.
     let script = "printf '<nuzky-path>'; printenv PATH; printf '</nuzky-path>'";
-    let output = run_in(Path::new(&shell), &["-ilc", script], &[], None, None, Duration::from_secs(5), None).ok()??;
+    let args: &[&str] = &[options, script];
+    let output = if sandbox().is_some() {
+        // The sandbox has a shell of its own; only the system outside knows the user's.
+        let shell = r#"shell=$(getent passwd "$(id -u)" | cut -d: -f7); exec "${shell:-/bin/sh}" "$@""#;
+        let args = [&["-c", shell, "sh"], args].concat();
+        run_in(Path::new("/bin/sh"), &args, &[], None, None, Duration::from_secs(5), None)
+    } else {
+        run_in(Path::new(&std::env::var_os("SHELL")?), args, &[], None, None, Duration::from_secs(5), None)
+    };
+    let output = output.ok()??;
     let text = String::from_utf8_lossy(&output.stdout);
     let (_, rest) = text.rsplit_once("<nuzky-path>")?;
     Some(rest.split_once("</nuzky-path>")?.0.trim_end().into())
@@ -120,6 +144,9 @@ fn login_shell_path() -> Option<OsString> {
 
 fn locate(id: AgentId) -> Option<PathBuf> {
     let (program, override_var) = id.program()?;
+    if sandbox().is_some_and(|sandbox| !sandbox.reaches_host) {
+        return None;
+    }
     if let Some(path) = std::env::var_os(override_var) {
         return Some(PathBuf::from(path)).filter(|p| executable(p));
     }
@@ -131,15 +158,27 @@ fn locate(id: AgentId) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     #[cfg(windows)]
     let home = std::env::home_dir();
-    path.into_iter()
+    let mut places = path
+        .into_iter()
         .chain(known_dirs(home.as_deref()))
-        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|p| executable(p))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)));
+    if sandbox().is_some() { first_on_host(places) } else { places.find(|p| executable(p)) }
 }
 
-/// The first version-looking word of `--version`: "2.1.292 (Claude Code)", "codex-cli 0.160.1".
+/// The first of `places` with a program, outside the Flatpak's sandbox, which does not show them.
+fn first_on_host(places: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let find = r#"for p; do if [ -f "$p" ] && [ -x "$p" ]; then printf %s "$p"; exit; fi; done"#;
+    let places: Vec<String> = places.filter_map(|place| place.into_os_string().into_string().ok()).collect();
+    let args: Vec<&str> = ["-c", find, "sh"].into_iter().chain(places.iter().map(String::as_str)).collect();
+    let output = run_in(Path::new("/bin/sh"), &args, &[], None, None, Duration::from_secs(5), None).ok()??;
+    let found = String::from_utf8(output.stdout).ok()?;
+    (!found.is_empty()).then(|| found.into())
+}
+
+/// The first version-looking word of `--version`: "2.1.292 (Claude Code)", "codex-cli 0.160.1", "opencode v2.6.6".
 fn version_of(text: &str) -> Option<String> {
     text.split_whitespace()
+        .map(|w| w.strip_prefix('v').unwrap_or(w))
         .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()) && w.contains('.'))
         .map(str::to_owned)
 }
@@ -181,7 +220,7 @@ fn run_in(
     timeout: Duration,
     path: Option<&OsString>,
 ) -> std::io::Result<Option<Output>> {
-    let mut command = Command::new(program);
+    let mut command = user_command(program);
     match path {
         Some(path) if path.is_empty() => {
             command.env_remove("PATH");
@@ -191,15 +230,20 @@ fn run_in(
         }
         None => {}
     }
-    command
-        .args(args)
-        .envs(env.iter().copied())
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.args(args).envs(env.iter().copied());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    finish(command, input, timeout)
+}
+
+/// Runs `command` to its end like `run`.
+pub(crate) fn finish(command: Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<Option<Output>> {
+    let mut command = on_host(command);
+    command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     #[cfg(windows)]
@@ -290,6 +334,57 @@ impl Job {
     }
 }
 
+/// The process groups, other than its own, of everything `pid` started, directly or through another process.
+#[cfg(unix)]
+pub(crate) fn process_groups(pid: u32) -> Vec<i32> {
+    let processes = processes();
+    let (mut tree, mut groups) = (vec![pid as i32], Vec::new());
+    let mut next = 0;
+    while let Some(&parent) = tree.get(next) {
+        next += 1;
+        for &(child, _, group) in processes.iter().filter(|(child, of, _)| *of == parent && *child != parent) {
+            if !tree.contains(&child) {
+                tree.push(child);
+            }
+            if group > 1 && group != pid as i32 && !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+    }
+    // A group led from outside the tree, such as Nuzky's own, is not the agent's to end.
+    groups.retain(|group| tree.contains(group));
+    groups
+}
+
+/// Every process as its id, its parent's and its group's.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<(i32, i32, i32)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .filter_map(|entry| {
+            let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // The program's name, in brackets, may hold spaces and brackets of its own.
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+            Some((pid, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn processes() -> Vec<(i32, i32, i32)> {
+    let Ok(output) = user_command("/bin/ps").args(["-axo", "pid=,ppid=,pgid="]).stdin(Stdio::null()).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(|field| field.parse().ok());
+            Some((fields.next()??, fields.next()??, fields.next()??))
+        })
+        .collect()
+}
+
 /// Ends a process with everything it started, as killing its process group does on Unix.
 #[cfg(windows)]
 pub fn kill_tree(pid: u32) {
@@ -313,22 +408,17 @@ pub enum SignIn {
 }
 
 pub fn signed_in(id: AgentId, path: &Path) -> SignIn {
-    let args: &[&str] = match id {
-        AgentId::Claude => &["auth", "status", "--json"],
-        AgentId::Codex => &["login", "status"],
-        AgentId::Opencode | AgentId::ChatGpt | AgentId::Antigravity => return SignIn::Unknown,
-    };
-    let Ok(Some(output)) = run(path, args, &[], None, Duration::from_secs(5)) else { return SignIn::Unknown };
+    let asked = |args: &[&str]| run(path, args, &[], None, Duration::from_secs(5)).ok().flatten();
     let logged_in = match id {
-        AgentId::Claude => serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            .ok()
+        AgentId::Claude => asked(&["auth", "status", "--json"])
+            .and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok())
             .and_then(|value| value["loggedIn"].as_bool()),
-        AgentId::Codex => match output.status.code() {
+        AgentId::Codex => match asked(&["login", "status"]).and_then(|output| output.status.code()) {
             Some(0) => Some(true),
             Some(1) => Some(false),
             _ => None,
         },
-        AgentId::ChatGpt | AgentId::Antigravity | AgentId::Opencode => None,
+        AgentId::Opencode | AgentId::ChatGpt | AgentId::Antigravity => None,
     };
     match logged_in {
         Some(true) => SignIn::SignedIn,
@@ -348,12 +438,29 @@ pub fn find(id: AgentId) -> AgentInfo {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
-    fn versions_come_from_both_agents_wording() {
-        assert_eq!(version_of("2.1.292 (Claude Code)\n").as_deref(), Some("2.1.292"));
-        assert_eq!(version_of("codex-cli 0.160.1\n").as_deref(), Some("0.160.1"));
-        assert_eq!(version_of("1.4.3\n").as_deref(), Some("1.4.3"));
-        assert_eq!(version_of("unknown"), None);
+    fn a_helper_in_a_group_of_its_own_is_found_through_what_started_it() {
+        use std::os::unix::process::CommandExt;
+        // As OpenCode 2 starts its server and that the bridge: `set -m` gives each background job its own
+        // group, in dash (Ubuntu's sh) only with a terminal.
+        let mut agent = user_command("bash")
+            .args(["-c", "set -m; bash -c 'set -m; sleep 30 & echo $!; wait' & echo $!; wait"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(agent.stdout.take().unwrap()));
+        let mut started: Vec<i32> = lines.take(2).map(|line| line.unwrap().parse().unwrap()).collect();
+        let mut groups = process_groups(agent.id());
+        for group in groups.iter().copied().chain([agent.id() as i32]) {
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        agent.wait().unwrap();
+        started.sort_unstable();
+        groups.sort_unstable();
+        assert_eq!(groups, started);
     }
 
     #[cfg(windows)]

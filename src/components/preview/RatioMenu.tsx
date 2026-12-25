@@ -3,7 +3,9 @@ import { Check, ChevronDown } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { FORMATS, canvasSize, formatLabel, sameRatio } from "../../lib/presets";
 import { useFollow } from "../../lib/follow";
-import { layOut, picturedClips, reframe, useReframe } from "../../lib/reframe";
+import { picturedClips } from "../../lib/framing";
+import { layOut, reframe, useReframe } from "../../lib/reframe";
+import { pickedFormat } from "../../lib/screen";
 import { AI_EDITING, useAiLocked, useEditor } from "../../lib/store";
 import { Button, PresetTile } from "../ui";
 
@@ -143,6 +145,7 @@ export function RatioMenu() {
                     onClick={(e) => {
                       chose(e.currentTarget);
                       if (!on) edit({ type: "setCanvas", ...size });
+                      pickedFormat();
                       closeToTrigger();
                     }}
                     className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left focus-visible:outline-offset-[-2px]"

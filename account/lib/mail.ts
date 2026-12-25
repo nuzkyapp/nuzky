@@ -71,32 +71,24 @@ function digits(code: string): string {
 }
 
 export function codeMessage(to: string, code: string, purpose: "verify" | "reset"): Message {
-  if (purpose === "verify") {
-    const subject = `${code} is your Nuzky code`;
-    return {
-      to,
-      code,
-      subject,
-      text: `Enter ${code} on the page where you are creating your Nuzky account. The code works for 10 minutes.\n\nIf you didn't try to create a Nuzky account, you can ignore this email.\n`,
-      html: page(
-        subject,
-        "Your code",
-        paragraph("Enter it on the page where you are creating your Nuzky account.") + digits(code) + paragraph("It works for 10 minutes."),
-        "If you didn't try to create a Nuzky account, you can ignore this email.",
-      ),
-    };
-  }
-  const subject = `${code} is your code to reset your Nuzky password`;
+  const [subject, doing, foot] =
+    purpose === "verify"
+      ? [`${code} is your Nuzky code`, "creating your Nuzky account", "If you didn't try to create a Nuzky account, you can ignore this email."]
+      : [
+          `${code} is your code to reset your Nuzky password`,
+          "resetting your Nuzky password",
+          "If you didn't ask for it, you can ignore this email. Your password stays the same.",
+        ];
   return {
     to,
     code,
     subject,
-    text: `Enter ${code} on the page where you are resetting your Nuzky password. The code works for 10 minutes.\n\nIf you didn't ask for it, you can ignore this email. Your password stays the same.\n`,
+    text: `Enter ${code} on the page where you are ${doing}. The code works for 10 minutes.\n\n${foot}\n`,
     html: page(
       subject,
       "Your code",
-      paragraph("Enter it on the page where you are resetting your Nuzky password.") + digits(code) + paragraph("It works for 10 minutes."),
-      "If you didn't ask for it, you can ignore this email. Your password stays the same.",
+      paragraph(`Enter it on the page where you are ${doing}.`) + digits(code) + paragraph("It works for 10 minutes."),
+      foot,
     ),
   };
 }
@@ -108,11 +100,11 @@ export function existingAccountMessage(to: string, baseURL: string): Message {
     to,
     code: null,
     subject,
-    text: `Someone, probably you, tried to create a Nuzky account with this address. It already has one.\n\nSign in with your password or with Google. If you don't remember the password, choose Forgot password at ${baseURL}/forgot-password to set a new one.\n\nIf it wasn't you, you can ignore this email.\n`,
+    text: `Someone, probably you, tried to create a Nuzky account with this address. It already has one.\n\nSign in with your password or with Google. The phone app takes only a password. If you have none or don't remember it, choose Forgot password at ${baseURL}/forgot-password to set a new one.\n\nIf it wasn't you, you can ignore this email.\n`,
     html: page(
       subject,
       "You already have an account",
-      paragraph("Someone, probably you, tried to create a Nuzky account with this address. Sign in with your password or with Google.") + button,
+      paragraph("Someone, probably you, tried to create a Nuzky account with this address. Sign in with your password or with Google. The phone app takes only a password, which you can set here if you have none.") + button,
       "If it wasn't you, you can ignore this email.",
     ),
   };

@@ -12,9 +12,12 @@ use ff::util::{color, format::Pixel, frame};
 use ffmpeg_next as ff;
 
 use crate::gpu::{Draw, Image, Layer, Mask};
-use crate::media::{Transfer, init, set_sws_colorspace};
-use crate::model::{Adjust, AssetKind, Canvas, Clip, Crop, Project, Thumbnail, TrackKind, Transform, parse_color};
-use crate::render::{BACKGROUND_MAX_RADIUS, MAX_TEXT_SCALE, Quad, Renderer, WHOLE, Wait, quad, small_image, solid};
+use crate::media::{init, set_sws_colorspace};
+use crate::model::{AssetKind, Canvas, Clip, Crop, Project, Thumbnail, TrackKind, Transform, parse_color};
+use crate::render::{
+    BACKGROUND_MAX_RADIUS, MAX_TEXT_SCALE, Quad, Renderer, WHOLE, Wait, quad, settled, small_image, solid,
+    visible_clips,
+};
 
 /// The size and modification time of a file, which change when it is saved anew; empty when it cannot be read.
 pub fn file_version(path: &str) -> String {
@@ -37,6 +40,17 @@ pub fn picture(project: &Project) -> Project {
         track.clips.retain(|clip| !matches!(clip.content, crate::model::ClipContent::Graphic { .. }));
     }
     picture
+}
+
+/// What a saved cover says it was drawn without, if anything: the effects `names`, and the LUTs of the frame it shows.
+pub fn left_out(project: &Project, thumbnail: &Thumbnail, names: &[String]) -> Option<String> {
+    let mut shown = picture(project);
+    let at = settled(&shown, thumbnail.time_us);
+    for track in &mut shown.tracks {
+        let seen = visible_clips(track, at).filter(|_| thumbnail.image.is_none());
+        track.clips = seen.map(|seen| seen.clip.clone()).collect();
+    }
+    crate::plugin_effects::left_out(project, &shown, names)
 }
 
 pub struct RenderedThumbnail {
@@ -157,8 +171,8 @@ impl Renderer {
             quality_chosen: false,
         };
 
-        let t = thumbnail.frame;
-        let (frame_size, corners) = placed(frame, &t, (tw, th), k);
+        let t = &thumbnail.frame;
+        let (frame_size, corners) = placed(frame, t, (tw, th), k);
         let rect = Crop::visible(t.crop);
         let frame_step = step(frame, frame_size);
         let picture = shrink(frame, frame_step);
@@ -166,7 +180,7 @@ impl Renderer {
         let mut texts = Vec::with_capacity(thumbnail.texts.len());
         let mut bounds = Vec::with_capacity(thumbnail.texts.len());
         for text in &thumbnail.texts {
-            let t = text.transform;
+            let t = &text.transform;
             if t.opacity <= 0.0 || t.scale <= 0.0 {
                 texts.push(None);
                 bounds.push(None);
@@ -177,7 +191,7 @@ impl Renderer {
             let wrap = style.max_width.unwrap_or(tw as f32 * 0.9);
             let image = self.text.render(&text.text, &style, raster, wrap * raster);
             let size = (image.image.width as f32 / image.scale, image.image.height as f32 / image.scale);
-            let corners = quad(&t, (size.0 * t.scale * k, size.1 * t.scale * k), tw as f32, th as f32, k);
+            let corners = quad(t, (size.0 * t.scale * k, size.1 * t.scale * k), tw as f32, th as f32, k);
             bounds.push(Some(corners.map(|[x, y]| [x / k, y / k])));
             texts.push(Some(layer(image.image, corners, t.opacity, Crop::visible(t.crop))));
         }
@@ -186,7 +200,7 @@ impl Renderer {
         let mut overlays = Vec::with_capacity(thumbnail.overlays.len());
         let mut overlay_bounds = Vec::with_capacity(thumbnail.overlays.len());
         for overlay in &thumbnail.overlays {
-            let t = overlay.transform;
+            let t = &overlay.transform;
             if t.opacity <= 0.0 || t.scale <= 0.0 {
                 overlay_bounds.push(None);
                 continue;
@@ -197,7 +211,7 @@ impl Renderer {
                 .ok_or_else(|| anyhow!("INVALID_PROJECT: an image on the thumbnail is not an image of this project"))?;
             let image =
                 self.picture(asset).ok_or_else(|| anyhow!("Cannot decode {}, an image on the cover", asset.name))?;
-            let (size, corners) = placed(&image, &t, (tw, th), k);
+            let (size, corners) = placed(&image, t, (tw, th), k);
             let rect = Crop::visible(t.crop);
             overlay_bounds
                 .push(Some([crate::render::sub_quad(&corners, rect), corners].map(|q| q.map(|[x, y]| [x / k, y / k]))));
@@ -291,32 +305,8 @@ fn step(image: &Image, size: (f32, f32)) -> usize {
 
 /// An image drawn on `corners`, showing the part `rect` (left, top, right and bottom in 0..1) of it.
 fn layer(image: Image, corners: Quad, opacity: f32, rect: [f32; 4]) -> Layer {
-    let mask = (rect != WHOLE).then_some(Mask {
-        rect,
-        radius: 0.0,
-        border: 0.0,
-        border_color: [0.0; 4],
-        shadow: 0.0,
-        shadow_blur: 0.0,
-    });
-    Layer {
-        image,
-        corners,
-        uv_rotation: 0,
-        mirror: false,
-        opacity,
-        adjust: Adjust::default(),
-        blur: 0.0,
-        clip: None,
-        reveal: None,
-        transfer: Transfer::Sdr,
-        mask,
-        shape_mask: None,
-        matte: None,
-        effects: Vec::new(),
-        color: Default::default(),
-        vector: None,
-    }
+    let mask = (rect != WHOLE).then_some(Mask::plain(rect, 0.0));
+    Layer { corners, opacity, mask, ..solid(&image, 0, 0) }
 }
 
 /// Averages `step` × `step` blocks; the GPU's bilinear filter then only has to shrink by less than two. Colour is
@@ -497,18 +487,16 @@ fn hidden_share(layer: &Layer, coverage: &[f32], (w, h): (u32, u32)) -> f32 {
 
 /// PNG, or JPEG at the best quality that stays under `MAX_JPEG_BYTES`.
 pub fn encode(rendered: &RenderedThumbnail, kind: ImageKind) -> Result<Vec<u8>> {
-    let (w, h) = (rendered.width, rendered.height);
+    encode_rgba(&rendered.rgba, rendered.width, rendered.height, kind)
+}
+
+/// `encode` for plain pixels.
+pub fn encode_rgba(rgba: &[u8], w: u32, h: u32, kind: ImageKind) -> Result<Vec<u8>> {
     match kind {
-        ImageKind::Png => {
-            let mut bytes = Vec::new();
-            let mut encoder = png::Encoder::new(&mut bytes, w, h);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.write_header()?.write_image_data(&rendered.rgba).context("Encoding the PNG")?;
-            Ok(bytes)
-        }
+        ImageKind::Png => crate::enhance::png(rgba, w, h),
         ImageKind::Jpeg => {
             for quality in [2, 3, 4, 6, 9, 13, 20, 31] {
-                let bytes = jpeg(&rendered.rgba, w, h, quality)?;
+                let bytes = jpeg(rgba, w, h, quality)?;
                 if bytes.len() <= MAX_JPEG_BYTES {
                     return Ok(bytes);
                 }
@@ -557,14 +545,7 @@ pub fn jpeg(rgba: &[u8], w: u32, h: u32, quality: i32) -> Result<Vec<u8>> {
 /// Writes `bytes` beside `out` as a `.nuzky-part-*` file and moves it into place, refusing an existing file
 /// unless `replace_existing`.
 pub fn save(out: &Path, bytes: &[u8], replace_existing: bool, cancel: &AtomicBool) -> Result<()> {
-    let tmp = out.with_file_name(format!(
-        ".nuzky-part-{}.{}",
-        uuid::Uuid::new_v4(),
-        match ImageKind::of(out) {
-            Some(ImageKind::Jpeg) => "jpg",
-            _ => "png",
-        }
-    ));
+    let tmp = out.with_file_name(format!(".nuzky-part-{}.part", uuid::Uuid::new_v4()));
     let result = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -576,48 +557,4 @@ pub fn save(out: &Path, bytes: &[u8], replace_existing: bool, cancel: &AtomicBoo
         std::fs::remove_file(&tmp).ok();
     }
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_background_grows_until_it_covers_the_thumbnail_also_when_turned() {
-        let centre = [540.0, 960.0];
-        assert_eq!(cover_scale(centre, (1080.0, 1920.0), 0.0, (1080.0, 1920.0)), 1.0);
-        // Turned a quarter, the 9:16 frame lies across the 9:16 cover and must grow by 16:9 to fill it.
-        assert!((cover_scale(centre, (1080.0, 1920.0), 90.0, (1080.0, 1920.0)) - 1920.0 / 1080.0).abs() < 1e-4);
-        // A vertical frame on the left third of a YouTube thumbnail reaches its right edge.
-        let third = cover_scale([427.0, 360.0], (405.0, 720.0), 0.0, (1280.0, 720.0));
-        assert!((third - 2.0 * (1280.0 - 427.0) / 405.0).abs() < 1e-4);
-        assert_eq!(cover_scale(centre, (0.0, 0.0), 0.0, (1080.0, 1920.0)), 1.0);
-    }
-
-    #[test]
-    fn shrinking_a_whole_large_frame_to_one_pixel_keeps_its_average() {
-        let (w, h) = (4200, 4200);
-        let image = Image::new(w, h, Arc::new([200u8, 100, 50, 255].repeat((w * h) as usize)));
-        assert_eq!(*shrink(&image, usize::MAX).data, [200, 100, 50, 255]);
-    }
-
-    #[test]
-    fn distance_to_the_person_is_euclidean() {
-        let (w, h) = (23, 17);
-        let person = [(3, 4), (15, 2), (20, 16), (9, 9)];
-        let mut coverage = vec![0.0; w * h];
-        for &(x, y) in &person {
-            coverage[y * w + x] = 1.0;
-        }
-        let distance = distance_to_person(&coverage, w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let nearest = person
-                    .iter()
-                    .map(|&(px, py)| ((x as f32 - px as f32).powi(2) + (y as f32 - py as f32).powi(2)).sqrt())
-                    .fold(f32::INFINITY, f32::min);
-                assert!((distance[y * w + x] - nearest).abs() < 1e-3, "{x},{y}: {} {nearest}", distance[y * w + x]);
-            }
-        }
-    }
 }

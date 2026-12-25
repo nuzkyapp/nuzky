@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use ort::session::{RunOptions, Session, SessionInputValue, builder::GraphOptimizationLevel};
+use ort::session::{RunOptions, Session, SessionInputValue, builder::GraphOptimizationLevel, builder::SessionBuilder};
 use ort::value::{DynValue, Tensor, TensorRef};
 
 use crate::frame::{Frame, Rect};
@@ -17,6 +17,15 @@ pub(crate) fn ort_error<E: std::fmt::Display>(error: E) -> anyhow::Error {
 /// `threads` 0 lets ONNX Runtime use every core; the small models run one thread each, beside
 /// other workers.
 pub(crate) fn session(path: &Path, threads: usize) -> Result<Session> {
+    builder(threads)?.commit_from_file(path).map_err(ort_error).with_context(|| format!("Loading {}", path.display()))
+}
+
+/// The session of a model whose file is in memory.
+pub(crate) fn session_of(model: &[u8]) -> Result<Session> {
+    builder(0)?.commit_from_memory(model).map_err(ort_error).context("Loading a model")
+}
+
+fn builder(threads: usize) -> Result<SessionBuilder> {
     crate::runtime::require()?;
     let mut builder = Session::builder()
         .map_err(ort_error)?
@@ -25,7 +34,8 @@ pub(crate) fn session(path: &Path, threads: usize) -> Result<Session> {
     if threads > 0 {
         builder = builder.with_intra_threads(threads).map_err(ort_error)?;
     }
-    builder.commit_from_file(path).map_err(ort_error).with_context(|| format!("Loading {}", path.display()))
+    // Threads that wait for each other in a loop take the processor from everything else, the most on a busy computer.
+    builder.with_intra_op_spinning(false).map_err(ort_error)
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -165,24 +175,39 @@ pub fn iou(a: Rect, b: Rect) -> f32 {
     if union <= 0.0 { 0.0 } else { both / union }
 }
 
+/// RGBA pixels as the planes of red, green and blue that models trained on ImageNet read.
+pub fn normalised(rgba: &[u8]) -> Vec<f32> {
+    const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+    const STD: [f32; 3] = [0.229, 0.224, 0.225];
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut planes = vec![0f32; 3 * pixels.len()];
+    for (c, plane) in planes.chunks_exact_mut(pixels.len()).enumerate() {
+        let table: [f32; 256] = std::array::from_fn(|v| (v as f32 / 255.0 - MEAN[c]) / STD[c]);
+        plane.iter_mut().zip(pixels).for_each(|(out, p)| *out = table[p[c] as usize]);
+    }
+    planes
+}
+
 /// BiRefNet_lite: the whole frame squeezed to 1024², ImageNet normalisation, one logit per pixel.
 pub struct BiRefNet(Session);
 
 pub const BIREFNET_SIDE: usize = 1024;
 
 impl BiRefNet {
-    /// Without ONNX Runtime's memory arena and preplanned buffers its peak stays near 1.8 GB
-    /// instead of 2.1 GB, for about a tenth more time; it runs inside the app.
+    /// Without ONNX Runtime's memory arena and preplanned buffers, and with its hungriest steps taken in parts
+    /// (`lean`), it needs about 1.25 GB at once instead of 2.1 GB; it runs inside the app.
     pub fn load(dir: &Path) -> Result<Self> {
         crate::runtime::require()?;
         let path = crate::models::BIREFNET.path(dir);
+        let file = std::fs::read(&path).with_context(|| format!("Loading {}", path.display()))?;
+        let model = crate::lean::lean(&file, BIREFNET_SIDE).unwrap_or(file);
         let session = Session::builder()
             .map_err(ort_error)?
             .with_memory_pattern(false)
             .map_err(ort_error)?
             .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
             .map_err(ort_error)?
-            .commit_from_file(&path)
+            .commit_from_memory(&model)
             .map_err(ort_error)
             .with_context(|| format!("Loading {}", path.display()))?;
         Ok(Self(session))
@@ -190,17 +215,9 @@ impl BiRefNet {
 
     /// Foreground probability per pixel of a 1024×1024 grid over the frame.
     pub fn segment(&mut self, frame: &Frame, cancel: &AtomicBool) -> Result<Vec<f32>> {
-        const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-        const STD: [f32; 3] = [0.229, 0.224, 0.225];
         let n = BIREFNET_SIDE;
         let small = frame.resized(n as u32, n as u32);
-        let mut input = vec![0f32; 3 * n * n];
-        for (i, p) in small.rgba.as_chunks::<4>().0.iter().enumerate() {
-            for c in 0..3 {
-                input[c * n * n + i] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
-            }
-        }
-        let outputs = run(&mut self.0, &[1, 3, n, n], &input, cancel)?;
+        let outputs = run(&mut self.0, &[1, 3, n, n], &normalised(&small.rgba), cancel)?;
         let logits = outputs.into_iter().next().context("Subject mask model gave no output")?;
         if logits.data.len() != n * n {
             bail!("Unexpected subject mask size {:?}", logits.shape);
@@ -215,6 +232,18 @@ pub struct Landmarks {
     pub crop: Frame,
     /// Angle of the eye line in the frame, radians.
     pub roll: f32,
+}
+
+impl Landmarks {
+    /// Head turn: the nose tip's offset from between the outer eye corners along the eye line, in eye widths; 0 faces
+    /// the camera.
+    pub fn yaw(&self) -> f32 {
+        let (nose, right, left) = (self.points[1], self.points[33], self.points[263]);
+        let (cos, sin) = (self.roll.cos(), self.roll.sin());
+        let along = |q: [f32; 3]| q[0] * cos + q[1] * sin;
+        let width = (along(left) - along(right)).abs().max(1e-3);
+        (along(nose) - (along(left) + along(right)) / 2.0) / width
+    }
 }
 
 /// MediaPipe Face Mesh V2 on a square crop around the face, turned so the eyes are level and
@@ -310,7 +339,7 @@ pub struct Expression {
     pub frown: f32,
     /// The eyes' strongest look away from straight ahead.
     pub look_away: f32,
-    /// Head turn: the nose tip's offset from between the eyes, in eye widths; 0 faces the camera.
+    /// Head turn, `Landmarks::yaw`.
     pub yaw: f32,
 }
 
@@ -331,13 +360,7 @@ impl Blendshapes {
         let smile = (s[MOUTH_SMILE_LEFT] + s[MOUTH_SMILE_RIGHT]) / 2.0;
         let looks = [EYE_LOOK_DOWN_LEFT, EYE_LOOK_IN_LEFT, EYE_LOOK_OUT_LEFT, EYE_LOOK_UP_LEFT];
         let look_away = looks.iter().flat_map(|&i| [s[i], s[i + 1]]).fold(0.0, f32::max);
-        // Nose tip against the outer eye corners, along the eye line.
         let p = &landmarks.points;
-        let (nose, right, left) = (p[1], p[33], p[263]);
-        let (cos, sin) = (landmarks.roll.cos(), landmarks.roll.sin());
-        let along = |q: [f32; 3]| q[0] * cos + q[1] * sin;
-        let width = (along(left) - along(right)).abs().max(1e-3);
-        let yaw = (along(nose) - (along(left) + along(right)) / 2.0) / width;
         let pair = |left: usize| (s[left] + s[left + 1]) / 2.0;
         let distance = |a: usize, b: usize| (p[a][0] - p[b][0]).hypot(p[a][1] - p[b][1]);
         let lips_apart =
@@ -352,7 +375,7 @@ impl Blendshapes {
                 .into_iter()
                 .fold(0.0, f32::max),
             look_away,
-            yaw,
+            yaw: landmarks.yaw(),
         })
     }
 }
@@ -514,6 +537,22 @@ mod tests {
         assert_eq!(info.color_type, png::ColorType::Rgb);
         let rgba = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
         Frame { width: info.width, height: info.height, rgba }
+    }
+
+    #[test]
+    #[ignore = "Requires tmp-test/face-open.png and the models; run with scripts/isolated.sh"]
+    fn the_subject_model_finds_the_same_in_less_memory() {
+        let dir = PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("run with scripts/isolated.sh"))
+            .join("nuzky/models");
+        let file = std::fs::read(crate::models::BIREFNET.path(&dir)).unwrap();
+        assert!(crate::lean::lean(&file, BIREFNET_SIDE).is_some());
+        crate::runtime::require().unwrap();
+        let (frame, cancel) = (still("face-open.png"), AtomicBool::new(false));
+        let as_it_comes = Session::builder().unwrap().commit_from_memory(&file).unwrap();
+        let expected = BiRefNet(as_it_comes).segment(&frame, &cancel).unwrap();
+        let found = BiRefNet::load(&dir).unwrap().segment(&frame, &cancel).unwrap();
+        let apart = expected.iter().zip(&found).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(apart < 0.002, "{apart}");
     }
 
     /// The face models on two stills, without the renderer, so it also runs under an emulated CPU

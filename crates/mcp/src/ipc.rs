@@ -59,10 +59,7 @@ fn endpoint_directory() -> PathBuf {
     // Windows' temp folder is already the user's own.
     #[cfg(windows)]
     let private = "nuzky-ipc";
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(|p| PathBuf::from(p).join("nuzky"))
-        .unwrap_or_else(|| std::env::temp_dir().join(private))
+    nuzky_agent::runtime_dir().map_or_else(|| std::env::temp_dir().join(private), |dir| dir.join("nuzky"))
 }
 
 pub fn socket_path(project: &Path) -> Result<PathBuf> {
@@ -135,6 +132,9 @@ struct Hello {
     /// The AI panel's conversation, which owns the jobs this connection starts, so they outlive the turn.
     #[serde(default)]
     conversation: Option<String>,
+    /// How long the panel's agent lets a tool take, for its waits for a job.
+    #[serde(default)]
+    wait_s: Option<u64>,
     /// Only says it reached this app, for the check that an agent's own command attaches; it edits nothing.
     #[serde(default)]
     verify: Option<String>,
@@ -154,6 +154,10 @@ struct Request {
     tool: String,
     args: Value,
 }
+#[derive(Deserialize)]
+struct RequestId {
+    id: u64,
+}
 #[derive(Deserialize, Serialize)]
 struct Response {
     id: u64,
@@ -168,7 +172,6 @@ pub struct Listener {
     project: PathBuf,
     stop: Arc<AtomicBool>,
     connections: Connections,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl Listener {
@@ -178,18 +181,27 @@ impl Listener {
         Self::at(host, path, agent_access)
     }
 
+    /// For a copy only the app's own agent works on: `--current` keeps naming the project the user has open.
+    pub fn for_copy(host: Arc<Host>) -> Result<Self> {
+        let path = socket_path(&host.session.locked_path()?)?;
+        Self::listen(host, path, Arc::default(), false)
+    }
+
     pub fn at(host: Arc<Host>, path: PathBuf, agent_access: Arc<AtomicBool>) -> Result<Self> {
+        Self::listen(host, path, agent_access, true)
+    }
+
+    fn listen(host: Arc<Host>, path: PathBuf, agent_access: Arc<AtomicBool>, current: bool) -> Result<Self> {
         let project = host.session.locked_path()?;
         private_directory(path.parent().context("IPC_UNAVAILABLE: no socket directory")?)?;
         remove(&path)?;
         remove(&path.with_extension("token"))?;
         // Dropping the owner on any error below removes both endpoint files.
-        let mut owner = Self {
+        let owner = Self {
             path,
             project: dunce::canonicalize(&project).context("PROJECT_MISSING: resolving IPC path")?,
             stop: Arc::default(),
             connections: Arc::default(),
-            worker: None,
         };
         let mut random = [0u8; 32];
         #[cfg(unix)]
@@ -204,7 +216,7 @@ impl Listener {
         // On Windows the socket takes the private folder's access list.
         #[cfg(unix)]
         fs::set_permissions(&owner.path, Permissions::from_mode(0o600))?;
-        if let Some(directory) = owner.path.parent() {
+        if let Some(directory) = owner.path.parent().filter(|_| current) {
             // Agents still attach by project path when the name cannot be written.
             if let Err(error) = write_current(directory, &owner.project) {
                 eprintln!("{error:#}");
@@ -213,71 +225,67 @@ impl Listener {
         listener.set_nonblocking(true)?;
         let stop = owner.stop.clone();
         let connections = owner.connections.clone();
-        owner.worker = Some(
-            std::thread::Builder::new()
-                .name("nuzky-ipc".into())
-                .spawn(move || {
-                    std::thread::scope(|scope| {
-                        while !stop.load(Ordering::Acquire) {
-                            if !agent_access.load(Ordering::Acquire) {
-                                for (stream, current) in connections.lock().unwrap().values() {
-                                    if current.load(Ordering::Acquire) {
-                                        let _ = stream.shutdown(Shutdown::Both);
-                                    }
-                                }
-                            }
-                            match listener.accept() {
-                                Ok((mut stream, _)) => {
-                                    // macOS hands the listener's non-blocking mode to accepted streams, so the
-                                    // first read without data would end the connection.
-                                    if let Err(error) = stream.set_nonblocking(false) {
-                                        eprintln!("IPC_UNAVAILABLE: preparing connection: {error}");
-                                        continue;
-                                    }
-                                    if connections.lock().unwrap().len() >= MAX_CONNECTIONS {
-                                        let _ = stream.set_write_timeout(Some(ACCEPT_INTERVAL));
-                                        let _ = send(
-                                            &mut stream,
-                                            &json!({"ok":false,"error":"IPC_BUSY: connection limit reached"}),
-                                        );
-                                        continue;
-                                    }
-                                    let id = new_id();
-                                    let copy = match stream.try_clone() {
-                                        Ok(copy) => copy,
-                                        Err(error) => {
-                                            eprintln!("IPC_UNAVAILABLE: tracking connection: {error}");
-                                            continue;
-                                        }
-                                    };
-                                    let current = Arc::new(AtomicBool::new(false));
-                                    connections.lock().unwrap().insert(id.clone(), (copy, current.clone()));
-                                    let connections = connections.clone();
-                                    let (host, project, token) = (host.clone(), project.clone(), token.clone());
-                                    let access = agent_access.clone();
-                                    scope.spawn(move || {
-                                        if let Err(e) = connection(stream, host, &project, &token, &access, &current) {
-                                            eprintln!("IPC_CLIENT: {e:#}");
-                                        }
-                                        connections.lock().unwrap().remove(&id);
-                                    });
-                                }
-                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                    std::thread::sleep(ACCEPT_INTERVAL)
-                                }
-                                Err(e) => {
-                                    eprintln!("IPC_UNAVAILABLE: {e}");
-                                    break;
+        std::thread::Builder::new()
+            .name("nuzky-ipc".into())
+            .spawn(move || {
+                std::thread::scope(|scope| {
+                    while !stop.load(Ordering::Acquire) {
+                        if !agent_access.load(Ordering::Acquire) {
+                            for (stream, current) in connections.lock().unwrap().values() {
+                                if current.load(Ordering::Acquire) {
+                                    let _ = stream.shutdown(Shutdown::Both);
                                 }
                             }
                         }
-                        for (stream, _) in connections.lock().unwrap().values() {
-                            let _ = stream.shutdown(Shutdown::Both);
+                        match listener.accept() {
+                            Ok((mut stream, _)) => {
+                                // macOS hands the listener's non-blocking mode to accepted streams, so the
+                                // first read without data would end the connection.
+                                if let Err(error) = stream.set_nonblocking(false) {
+                                    eprintln!("IPC_UNAVAILABLE: preparing connection: {error}");
+                                    continue;
+                                }
+                                if connections.lock().unwrap().len() >= MAX_CONNECTIONS {
+                                    let _ = stream.set_write_timeout(Some(ACCEPT_INTERVAL));
+                                    let _ = send(
+                                        &mut stream,
+                                        &json!({"ok":false,"error":"IPC_BUSY: connection limit reached"}),
+                                    );
+                                    continue;
+                                }
+                                let id = new_id();
+                                let copy = match stream.try_clone() {
+                                    Ok(copy) => copy,
+                                    Err(error) => {
+                                        eprintln!("IPC_UNAVAILABLE: tracking connection: {error}");
+                                        continue;
+                                    }
+                                };
+                                let current = Arc::new(AtomicBool::new(false));
+                                connections.lock().unwrap().insert(id.clone(), (copy, current.clone()));
+                                let connections = connections.clone();
+                                let (host, project, token) = (host.clone(), project.clone(), token.clone());
+                                let access = agent_access.clone();
+                                scope.spawn(move || {
+                                    if let Err(e) = connection(stream, host, &project, &token, &access, &current) {
+                                        eprintln!("IPC_CLIENT: {e:#}");
+                                    }
+                                    connections.lock().unwrap().remove(&id);
+                                });
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_INTERVAL),
+                            Err(e) => {
+                                eprintln!("IPC_UNAVAILABLE: {e}");
+                                break;
+                            }
                         }
-                    });
-                })
-                .context("IPC_UNAVAILABLE: starting listener")?,
-        );
+                    }
+                    for (stream, _) in connections.lock().unwrap().values() {
+                        let _ = stream.shutdown(Shutdown::Both);
+                    }
+                });
+            })
+            .context("IPC_UNAVAILABLE: starting listener")?;
         Ok(owner)
     }
 }
@@ -288,8 +296,6 @@ impl Drop for Listener {
         for (stream, _) in self.connections.lock().unwrap().values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        // The listener thread drains its scoped clients and retains the project lock off the UI thread.
-        self.worker.take();
         for path in [&self.path, &self.path.with_extension("token")] {
             if let Err(e) = remove(path) {
                 eprintln!("{e:#}");
@@ -344,32 +350,30 @@ fn connection(
         return send(&mut stream, &json!({"ok":true}));
     }
     // Only a conversation the app began: any other client's jobs end with its connection.
-    let id = hello.conversation.filter(|id| host.jobs.in_conversation(id)).unwrap_or_else(new_id);
-    let backend = Arc::new(Backend::shared(host, project, Client { id, access: hello.access })?);
+    let conversation = hello.conversation.filter(|id| host.jobs.in_conversation(id));
+    let of_the_panel = conversation.is_some();
+    let id = conversation.unwrap_or_else(new_id);
+    let backend = Backend::shared(host, project, Client { id, access: hello.access })?;
+    let backend = Arc::new(if of_the_panel { backend.answering_jobs().waiting(hello.wait_s) } else { backend });
     send(&mut stream, &json!({"ok":true,"session_epoch":backend.host.session.stamp().session_epoch}))?;
     // On the copy that reads: on Windows each copy of a socket keeps its own timeout.
     reader.get_ref().set_read_timeout(None)?;
-    serve_requests(&mut reader, backend, Arc::new(Mutex::new(stream)), MAX_LINE_BYTES)
+    serve_requests(&mut reader, backend, Arc::new(Mutex::new(stream)))
 }
 
 fn serve_requests(
     reader: &mut BufReader<UnixStream>,
     backend: Arc<Backend>,
     writer: Arc<Mutex<UnixStream>>,
-    line_limit: usize,
 ) -> Result<()> {
     let mut workers = Workers::default();
-    while let Ok(line) = wire::line(reader, line_limit, None) {
-        if !line.complete {
-            let result = tool_error(&backend, "REQUEST_TOO_LARGE: IPC line limit exceeded".into());
-            let _ = send(&mut writer.lock().unwrap(), &json!({"id":wire::request_id(&line.bytes),"result":result}));
-            break;
-        }
-        let request: Request = match serde_json::from_slice(&line.bytes) {
+    while let Ok(line) = wire::line(reader, MAX_LINE_BYTES, None) {
+        let request: Request = match serde_json::from_slice(&line) {
             Ok(request) => request,
             Err(error) => {
                 let result = tool_error(&backend, format!("PROTOCOL_MISMATCH: {error}"));
-                let _ = send(&mut writer.lock().unwrap(), &json!({"id":wire::request_id(&line.bytes),"result":result}));
+                let id = serde_json::from_slice::<RequestId>(&line).ok().map(|request| request.id);
+                let _ = send(&mut writer.lock().unwrap(), &json!({"id":id,"result":result}));
                 continue;
             }
         };
@@ -434,6 +438,7 @@ fn handshake(
             access,
             current,
             conversation: std::env::var(crate::bridge::CONVERSATION_VAR).ok(),
+            wait_s: crate::bridge::wait_s(),
             verify,
         },
     )?;
@@ -454,6 +459,7 @@ pub struct Remote {
     writer: Mutex<UnixStream>,
     pending: Pending,
     closed: Arc<AtomicBool>,
+    hung_up: AtomicBool,
     sequence: AtomicU64,
     reader: Option<JoinHandle<()>>,
 }
@@ -490,18 +496,25 @@ impl Remote {
             writer: Mutex::new(stream),
             pending,
             closed,
+            hung_up: AtomicBool::new(false),
             sequence: AtomicU64::new(0),
             reader: Some(worker),
         }))
     }
 
     pub fn close(&self) {
+        self.hung_up.store(true, Ordering::Release);
         let _ = self.writer.lock().unwrap().shutdown(Shutdown::Both);
     }
 
     /// The app closed the connection: it closed the project, quit, or turned Agent access off.
     pub fn closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// This side closed the connection, as when its agent is done.
+    pub fn hung_up(&self) -> bool {
+        self.hung_up.load(Ordering::Acquire)
     }
 
     pub fn call(&self, tool: String, args: Value) -> Result<CallToolResult> {

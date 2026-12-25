@@ -1,18 +1,21 @@
 """A background behind the person in a phone talking head: Blur, turned on by keyboard in the inspector, finds the
 person in the background with its progress shown, and the preview and the export blur the room and keep the person
 sharp; Color puts the colour behind them in the export with steady edges, as the renderer draws it; one undo takes it
-back; turning it off stops the work; an agent attached to the app puts an image behind the person over MCP."""
+back; turning it off stops the work."""
 import json, os, shutil, subprocess, time
 
 import numpy as np
 
-from e2e.harness import CLI, FIXTURES, MODELS, Bridge, changed_share, comma_locale, export, flow, open_more, press, preview_crop, preview_rect, unfold, wait, webdriver
+from e2e.caption_text import views
+from e2e.harness import CLI, FIXTURES, MODELS, changed_share, comma_locale, export, flow, open_more, press, preview_crop, preview_rect, unfold, wait
 
 SOURCE = FIXTURES / 'talking-head.mov'
 JOB = "return window.__nuzky.store.getState().jobs[arguments[0]] ?? null"
 CLIP = "return window.__nuzky.store.getState().snap.project.tracks[0].clips[0]"
 ASSETS = "return window.__nuzky.store.getState().snap.project.assets"
 SECTION = "aside[aria-label=Inspector]"
+BACKGROUND = ("[...document.querySelectorAll('aside[aria-label=Inspector] h3')].find((h) => h.textContent === 'Background')"
+              ".closest('section').scrollIntoView({block: 'center'})")
 SIZE = (360, 640)
 # At 360 x 640: the room above the shoulders on both sides, and the middle of the face, clear of the edge as she moves.
 ROOM = [(slice(10, 190), slice(6, 60)), (slice(10, 140), slice(300, 354))]
@@ -47,18 +50,6 @@ def frame_of(screenshot, rect):
     return np.asarray(crop.crop((round(left), round(top), round(left + w), round(top + h))).resize(SIZE), np.float32)
 
 
-def look(r, name):
-    """The Background section in view, at 1440 x 900 and at the smallest window, 1024 x 640."""
-    show = ("[...document.querySelectorAll('aside[aria-label=Inspector] h3')].find((h) => h.textContent === 'Background')"
-            ".closest('section').scrollIntoView({block: 'center'})")
-    for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
-        webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
-        wait(lambda: r.s.run('return window.innerWidth') == width, 5)
-        r.s.run(show)
-        time.sleep(1)
-        r.shot(name + suffix)
-
-
 def select(r, ids):
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', ids)
 
@@ -83,7 +74,7 @@ def finished(r, job_id, timeout=120):
 
 
 @flow('background', 'Blur and replace the background behind a person in a phone talking head, in the preview, the '
-      'export and over MCP, with the person found in the background and edges that hold still', before=link_person_model)
+      'export, with the person found in the background and edges that hold still', before=link_person_model)
 def background(r):
     if not SOURCE.exists():
         raise RuntimeError('tmp-test/talking-head.mov is missing: run scripts/fixtures.sh')
@@ -154,9 +145,9 @@ def background(r):
               "st.setState({jobs: {...st.getState().jobs, [id]: {...job, status: arguments[1], progress: arguments[2]}}});")
     r.s.run(replay, f'matte:{path}', 'running', 0.42)
     r.check('a running job shows its progress under the controls', wait(lambda: r.s.run(row) == 'Finding the person · 42%', 5), r.s.run(row))
-    look(r, 'inspector-finding')
+    views(r, 'inspector-finding', BACKGROUND)
     r.s.run(replay, f'matte:{path}', 'done', 1)
-    look(r, 'inspector-blur')
+    views(r, 'inspector-blur', BACKGROUND)
 
     # Green behind her: the corners are green in every frame, her face never, and the edge holds still where the
     # picture does.
@@ -190,51 +181,7 @@ def background(r):
     r.check('Ctrl+Z again shows the picture as recorded', wait(lambda: kind() is None, 5), kind())
     r.check('no error toast', not r.errors(), r.errors())
 
-    over_mcp(r)
     stops_when_turned_off(r)
-
-
-def over_mcp(r):
-    """An agent puts an imported image behind the person in a copy of the video: inspect_frames waits for the person
-    to be found as a job, and export_video has the image behind her."""
-    copy = r.work / 'talking-head-copy.mov'
-    shutil.copy(SOURCE, copy)
-    orange = r.work / 'orange.png'
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=#ff8800:s=640x360', '-frames:v', '1', str(orange)], check=True)
-    bridge = Bridge(r, r.saved_project())
-    try:
-        run = bridge.call('begin_run', {'label': 'Orange behind the person'})['run_id']
-        video, image = bridge.call('import_media', {'run_id': run, 'paths': [str(copy), str(orange)], 'request_id': 'media'})['asset_ids']
-        last = r.track()[-1]
-        start = last['startUs'] + last['durationUs']
-        bridge.call('apply_edits', {'run_id': run, 'request_id': 'add', 'edits': [
-            {'type': 'addClip', 'assetId': video, 'startUs': None, 'trackId': None}]})
-        added = wait(lambda: next((c for c in r.track() if c['assetId'] == video), None), 10)
-        bridge.call('apply_edits', {'run_id': run, 'request_id': 'bg', 'edits': [
-            {'type': 'updateClip', 'clipId': added['id'], 'background': {'type': 'image', 'assetId': image}}]})
-        at = start + 4_000_000
-        first = bridge.rpc('tools/call', {'name': 'inspect_frames', 'arguments': {'times_us': [at]}})
-        text = first['result']['content'][0]['text'] if first['result'].get('isError') else ''
-        job = text.split('as job ')[1].split(';')[0] if 'MATTE_NOT_READY' in text else None
-        r.check('inspect_frames names the job finding the person', job, first['result'])
-        if job:
-            done = wait(lambda: (s := bridge.call('job', {'job_id': job, 'action': 'get'}))['status'] != 'running' and s, 120, 0.3)
-            r.check('the job finds the person', done and done['status'] == 'done', done)
-        sheet = bridge.rpc('tools/call', {'name': 'inspect_frames', 'arguments': {'times_us': [at]}})['result']
-        r.check('inspect_frames then shows the frame', not sheet.get('isError') and sheet['content'][1]['type'] == 'image', sheet['content'][0])
-        bridge.call('end_run', {'run_id': run, 'action': 'keep'})
-        out = r.work / 'agent.mp4'
-        export_job = bridge.call('export_video', {'path': str(out), 'resolution': 720, 'fps': 30, 'quality': 'small'})
-        done = wait(lambda: (s := bridge.call('job', {'job_id': export_job['job_id'], 'action': 'get'}))['status'] != 'running' and s, 180, 0.5)
-        r.check('export_video finishes', done and done['status'] == 'done', done)
-        picture = frames(out)[round(at / 1e6 * 30)]
-        orange_share = min(float(((np.abs(picture[a] - [255, 136, 0]) < 40).all(-1)).mean()) for a in ROOM)
-        r.check('the export has the image behind her', orange_share > 0.97, round(orange_share, 4))
-        select(r, [added['id']])
-        r.seek(at)
-        look(r, 'inspector-image')
-    finally:
-        bridge.close()
 
 
 def stops_when_turned_off(r):

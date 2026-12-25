@@ -1,7 +1,7 @@
 use nuzky_engine::{
-    edit::{CaptionPreset, EditCmd, MotionKind, TimeRange, TransformPatch},
-    export::{AudioLoudness, Delivery, Quality},
-    model::{TextStyle, ThumbnailFormat, Transform, unit_of},
+    edit::{CaptionPreset, EditCmd, MotionKind, TextStylePatch, TimeRange, TransformPatch},
+    export::{AudioLoudness, Delivery, EncoderChoice, Quality, VideoCodec},
+    model::{Animation, TextStyle, ThumbnailFormat, Transform},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,9 +37,13 @@ pub struct Begin {
 pub struct Apply {
     pub run_id: String,
     pub request_id: String,
-    #[serde(deserialize_with = "deserialize_edits")]
+    #[serde(default, deserialize_with = "deserialize_edits")]
     #[schemars(with = "Vec<EditCmd>")]
     pub edits: Vec<EditCmd>,
+    /// Instead of edits, after a rejected batch: only what was wrong in it, by path (`edits[1].scene.three.fov`), and
+    /// the rest is applied as sent.
+    #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
+    pub fix: Option<serde_json::Value>,
     pub expected_revision: Option<u64>,
     pub expected_speech_layout_key: Option<String>,
 }
@@ -87,6 +91,59 @@ pub struct FollowObject {
     pub region: [f32; 4],
 }
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitVoice {
+    pub run_id: String,
+    /// Video clips with sound, or clips of audio tracks.
+    pub clip_ids: Vec<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnhanceClip {
+    pub run_id: Option<String>,
+    pub clip_id: String,
+    /// Timeline microseconds inside the clip.
+    pub compare_at_us: Option<i64>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarkObject {
+    pub run_id: Option<String>,
+    pub clip_id: String,
+    /// Timeline microseconds inside the clip.
+    pub at_us: i64,
+    /// Points on the object, [x, y] from the left and top of the clip's whole upright picture, 0 to 1.
+    #[serde(default)]
+    pub object: Vec<[f32; 2]>,
+    /// Points that are not the object.
+    #[serde(default)]
+    pub not_object: Vec<[f32; 2]>,
+    /// Keep the object, or remove it and keep the rest.
+    pub mode: Option<CutoutMode>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CutoutMode {
+    Keep,
+    Remove,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddSpeech {
+    pub run_id: String,
+    /// In English or Czech, at most 60000 characters.
+    pub text: String,
+    /// "en-heart", or "own", the user's; left out, the clip's, else the answer lists them.
+    pub voice: Option<String>,
+    pub start_us: Option<i64>,
+    pub clip_id: Option<String>,
+    /// Also make captions of its words.
+    #[serde(default)]
+    pub captions: bool,
+}
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EndAction {
     Keep,
@@ -123,18 +180,31 @@ pub struct ListHistory {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetStyle {}
+pub struct GetStyle {
+    /// Also what only changing the style needs.
+    pub whole: Option<bool>,
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct TextStyles {}
+pub struct TextStyles {
+    /// What they are for; both when left out.
+    pub kind: Option<StyleKind>,
+    /// Give these whole, field by field, instead of the list.
+    pub names: Option<Vec<String>>,
+}
+#[derive(Clone, Copy, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum StyleKind {
+    Titles,
+    Captions,
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetChapters {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeStyle {
-    /// The change, by its type: setOwn {text, index?}, accept {titles}, reject {title}, remove {title},
-    /// revert {title}, learnAgain {title}, setText {text, baseVersion} or restore {index}.
+    /// The change, by its type.
     pub action: crate::style::StyleAction,
 }
 #[derive(Deserialize, JsonSchema)]
@@ -161,15 +231,45 @@ pub enum TemplateTarget {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UseTemplate {
-    /// The measure_template job that measured it.
-    pub job_id: String,
-    /// Titles of its rules not to use, as measure_template names them.
+    /// A saved template's name or id.
+    pub template: Option<String>,
+    /// Footage for the empty shots.
+    pub shots: Option<Vec<ShotFill>>,
+    /// Move each cut to the nearest beat of the song, less than half a beat; true by default.
+    pub on_beat: Option<bool>,
+    /// The measure_template job.
+    pub job_id: Option<String>,
+    /// With job_id: titles of its rules not to use, as measure_template names them.
     #[serde(default)]
     pub leave_out: Vec<String>,
-    pub target: TemplateTarget,
-    /// Needed for target project.
+    /// Needed with job_id.
+    pub target: Option<TemplateTarget>,
+    /// Needed for everything but target style.
     pub run_id: Option<String>,
     pub request_id: Option<String>,
+}
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShotFill {
+    /// A video or picture of the project; import_media adds files first.
+    pub asset_id: String,
+    /// Where in the video the shot starts; its start when left out.
+    pub source_in_us: Option<i64>,
+    /// Which empty shot, from 1; the next one when left out.
+    pub shot: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListTemplates {}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveTemplate {
+    pub name: String,
+    /// The clips that become empty shots; the others stay in the template.
+    pub empty: Option<Vec<crate::templates::EmptyClip>>,
+    /// Replace the user's template of this name, once they agreed.
+    #[serde(default)]
+    pub replace: bool,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -185,15 +285,21 @@ pub struct ListPlugins {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct PluginGallery {
+    /// The id of a plugin of the gallery to add to this computer.
+    pub install: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SavePlugin {
     /// plugin.json: {nuzkyPlugin: 2, id, name, description, version, action? or actions?, needs?, inputs?, sections?,
-    /// files?, effects?}.
+    /// files?, effects?}; 4 with an effect's kind.
     pub manifest: serde_json::Value,
     /// plugin.js, which defines function run(ctx); left out keeps the plugin's own, and a plugin that only adds
     /// effects needs none.
     pub script: Option<String>,
-    /// WGSL of the manifest's effects by effect id, each defining fn effect(p: Pixel) -> vec4<f32>; one left out
-    /// keeps its file.
+    /// WGSL of the manifest's effects by effect id, each defining fn effect(p: Pixel) -> vec4<f32> (or fn transition);
+    /// one left out keeps its file.
     #[serde(default)]
     pub effects: std::collections::BTreeMap<String, String>,
     /// README.md; left out keeps the plugin's README.
@@ -269,6 +375,48 @@ pub struct AddSound {
     pub request_id: Option<String>,
     /// true only after the user agreed that the rights to music from YouTube links are theirs to check.
     pub rights_confirmed: Option<bool>,
+}
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceFix {
+    CleanVoice,
+    Dereverb,
+    Normalize,
+    Leveler,
+    Mono,
+}
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MixSound {
+    /// Your run; left out, it only listens.
+    pub run_id: Option<String>,
+    /// The only voice settings it may use; [] keeps the voice raw. Left out, all it needs.
+    pub voice: Option<Vec<VoiceFix>>,
+    /// "calm", "inspiring", "playful", "tense" or "upbeat", or a sound or asset id. Left out, only music already there is mixed.
+    pub music: Option<String>,
+    /// How far under the voice it plays where nobody speaks: 2 prominent, 8 usual, 15 barely heard.
+    pub music_under_db: Option<f64>,
+    /// How much further it goes down under speech: 0 stays, 10 usual.
+    pub duck_db: Option<f32>,
+    /// Where it starts and ends; left out, the whole video.
+    pub music_range_us: Option<[i64; 2]>,
+    #[serde(default)]
+    pub effects: Vec<EffectAt>,
+    /// Also at most this many a minute on what already moves (transitions, hits, graphics, pictures and titles coming in): 4 sparse, 10 usual, 25 many.
+    pub auto_effects: Option<f64>,
+    /// Only these kinds of auto_effects.
+    #[serde(default)]
+    pub effect_kinds: Vec<String>,
+    /// Louder or quieter than usual.
+    pub effects_db: Option<f64>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EffectAt {
+    /// When it happens in the picture, not when the file starts.
+    pub at_us: i64,
+    /// "whoosh", "swish", "pop", "click", "hit", "boom", "glitch" or "ding", or a sound id.
+    pub sound: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -393,6 +541,8 @@ pub enum AnalysisKind {
     CoveredFaces,
     /// Tempo, beats, bars, drops and sections of a song, as a job.
     Beats,
+    /// Where the picture of the main track stays the same, in timeline time, as a job.
+    Still,
 }
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -401,6 +551,8 @@ pub struct AnalysisParams {
     pub min_silence_us: Option<i64>,
     pub pad_us: Option<i64>,
     pub window_us: Option<i64>,
+    /// loudness, beats: a part of the file.
+    pub range_us: Option<[i64; 2]>,
     pub threshold: Option<f32>,
     pub min_gap_us: Option<i64>,
     /// thumbnail_frames: "9:16" (Reels, TikTok) or "16:9" (YouTube) framing counts in the score;
@@ -411,7 +563,7 @@ pub struct AnalysisParams {
 #[serde(deny_unknown_fields)]
 pub struct Analyze {
     pub kind: AnalysisKind,
-    /// Required for silences, loudness, scenes and beats; with fillers it reads that asset only. Omit for retakes, emphasis, thumbnail_frames and covered_faces.
+    /// The file, only for the kinds of one file.
     pub asset_id: Option<String>,
     #[serde(default)]
     pub params: AnalysisParams,
@@ -426,18 +578,27 @@ pub struct SegmentSubject {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ListSpeechModels {
+    /// Language spoken in the video, such as cs, which recommended depends on; auto when left out.
+    pub language: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Transcribe {
     pub asset_ids: Option<Vec<String>>,
     pub language: Option<String>,
-    /// Installed model name or absolute local .bin path. Defaults to best installed.
+    /// Id of an installed model from list_speech_models or absolute local .bin path. Defaults to the user's.
     pub model: Option<String>,
+    /// Recognise again with the same model and language, which gives the same; only when the user asks for it.
+    #[serde(default)]
+    pub again: bool,
 }
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetTranscript {
     /// Half-open timeline interval; word indices remain global.
     pub range_us: Option<[i64; 2]>,
-    /// sentences leaves out words and pauses, to read a long video cheaply.
+    /// sentences instead of words, to read a long video cheaply.
     pub detail: Option<TranscriptDetail>,
     /// Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
     pub limit: Option<usize>,
@@ -484,6 +645,7 @@ pub struct EditTranscript {
     pub keep: Option<Vec<[usize; 2]>>,
     /// after_word of hesitations from analyze fillers, cut as deleted words would be.
     pub delete_hesitations: Option<Vec<usize>>,
+    pub pace: Option<Pace>,
     pub shorten_pauses_us: Option<i64>,
     /// Speed pauses up this many times, more than 1 and up to 10, instead of cutting them: the silence over
     /// shorten_pauses_us between kept words, and before the first and after the last, plays faster, so the picture
@@ -493,9 +655,28 @@ pub struct EditTranscript {
     pub keep_before_word_us: Option<i64>,
     /// Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
     pub keep_after_word_us: Option<i64>,
+    /// Set by rough_cut when it reframes the footage to a vertical or square format; never an argument.
+    #[serde(skip)]
+    pub reel: bool,
     #[serde(default)]
     pub dry_run: bool,
 }
+/// How pauses go, as the user asks: fast leaves no breath, natural keeps each by what it does, calm cuts only dead ones.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    Fast,
+    Natural,
+    Calm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Jumps {
+    Hide,
+    Keep,
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChooseTake {
@@ -518,10 +699,10 @@ pub struct CorrectWords {
     pub transcript_key: String,
     pub corrections: Vec<WordFix>,
 }
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WordFix {
-    /// get_transcript word index.
+    /// get_transcript word index, or its sentence's first when expected is said once in it.
     pub i: usize,
     /// What the word should read, punctuation included: one line, at most 100 characters.
     pub text: String,
@@ -680,42 +861,57 @@ pub struct RoughCut {
     /// after_word of each hesitation from analyze fillers to cut.
     #[serde(default)]
     pub delete_hesitations: Vec<usize>,
-    /// "9:16", "4:5" or "1:1": footage of another shape is reframed to it, following the speaker's face, before the
-    /// captions. Left out, the canvas stays.
+    /// Misheard words to put right before the captions.
+    #[serde(default)]
+    pub corrections: Vec<WordFix>,
+    pub pace: Option<Pace>,
+    /// hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
+    pub jumps: Option<Jumps>,
+    /// "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas
+    /// wide, for footage not framed for another shape before. Left out, the canvas stays.
     pub format: Option<String>,
     /// Captions over the speech as build_captions makes them without arguments. Default true.
     pub captions: Option<bool>,
     /// A short title of the video in its language, at most 80 characters, as build_captions takes it.
     pub project_name: Option<String>,
-    /// A NEW file to export to once the run is kept, with preset; relative paths resolve beside the project.
+    /// Mixes the sound too, as mix_sound does, only when the user asked for it: "voice" for the voice alone, or the music.
+    pub sound: Option<String>,
+    /// A NEW file to export to once the run is kept, with preset; a relative path as in export_video.
     pub path: Option<String>,
     pub preset: Option<Delivery>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Captions {
     pub run_id: String,
-    /// Caption only over these clips, replacing only captions that start there and keeping the rest.
     pub clip_ids: Option<Vec<String>>,
-    /// A full caption style, including optional keywords {color, pick}; leave it out to use style_preset, the
-    /// creator's learned look or Reel.
-    pub style: Option<TextStyle>,
-    /// A built-in style package: reel, outline, yellow, box, clean, karaoke, green_box, hormozi,
-    /// hormozi_green, spotlight, impact, headline, punchline, neon, neon_blue, yellow_box,
-    /// white_box, minimal or typewriter; or a saved style from My styles by name.
-    /// A package brings its font when it has one, entry/exit animations for every caption
-    /// and its key word colour. Karaoke and green_box highlight the word being spoken.
+    /// What to change of the look, any fields, e.g. {"maxLines": 1}; null clears one. Sizes in canvas pixels.
+    pub style: Option<TextStylePatch>,
+    /// E.g. karaoke or green_box, which highlight the word being spoken, hormozi, box, minimal; text_styles lists all.
     pub style_preset: Option<String>,
     pub max_words: Option<usize>,
     pub max_chars: Option<usize>,
-    /// Where the captions go, only the fields to change, e.g. {"y": 0.3}: x and y offset the centre from the
-    /// canvas centre as a fraction of its width and height. Captions start at x 0, y 0.15, scale 1; rebuilt
-    /// captions start where the captions they replace were.
+    /// The silence that starts a new caption, 600000 by default.
+    pub pause_us: Option<i64>,
+    /// How long a caption stays after its last word, 400000 by default.
+    pub hold_us: Option<i64>,
+    /// Every caption's entry, null for none; by default the look's.
+    #[serde(default, deserialize_with = "given")]
+    pub anim_in: Option<Option<Animation>>,
+    #[serde(default, deserialize_with = "given")]
+    pub anim_out: Option<Option<Animation>>,
+    /// x and y offset the centre from the canvas centre as a fraction of its width and height.
     pub transform: Option<TransformPatch>,
-    /// A short title of the video from what is said in it, in its language, at most 80 characters. Nuzky names
-    /// the project so in the same step only while it is still called "Untitled project"; a name someone gave stays.
+    /// At most 80 characters.
     pub project_name: Option<String>,
+}
+
+impl Captions {
+    /// Captions over these clips with everything else as the project and the creator's style have it.
+    pub fn over(clip_ids: Vec<String>) -> Self {
+        Self { clip_ids: Some(clip_ids), ..Self::default() }
+    }
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -756,24 +952,41 @@ pub struct Export {
     /// "reels": 1080x1920, 30 fps, 9:16; "shorts": 1080x1920, project fps, 9:16;
     /// "youtube_1080p": 1920x1080, project fps, 16:9; "youtube_4k": 3840x2160, project fps, 16:9;
     /// "instagram_feed": 1080x1350, 30 fps, 4:5; "square": 1080x1080, 30 fps, 1:1.
-    /// Each needs the listed canvas ratio and levels sound to -14 LUFS with true peak <= -1 dBTP.
+    /// Each needs the listed canvas ratio and levels sound to -14 LUFS with true peak <= -1 dBTP, or stays under it
+    /// where more would bring quiet music up to loud speech.
     /// YouTube and Shorts keep project fps or the given fps, max 60; the others fix 30.
     pub preset: Option<Delivery>,
     /// Short side in pixels, e.g. 1080 for a 1080x1920 reel. Required without preset; with a
     /// preset leave it out or give the preset's own value.
     pub resolution: Option<u32>,
-    /// Required without preset. YouTube and Shorts keep project fps when omitted, or accept up to
+    /// 1 to 240, required without preset. YouTube and Shorts keep project fps when omitted, or accept up to
     /// 60; the other presets require 30 when given.
     pub fps: Option<u32>,
     /// Defaults to recommended.
     pub quality: Option<Quality>,
     /// true writes HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the brightness and colour of the
-    /// HDR footage (clip_metadata hdr: true); SDR clips, text and captions sit at HDR reference white. Only for a
-    /// video with HDR footage, which HDR_UNAVAILABLE says otherwise. Default false: H.264 in SDR, as the preview shows.
+    /// HDR footage (clip_metadata hdr: true); SDR clips, text and captions sit at HDR reference white. Only when the user
+    /// asks for HDR and the video has HDR footage, which HDR_UNAVAILABLE says otherwise; works with every preset.
+    /// Default false: H.264 in SDR, as the preview shows.
     #[serde(default)]
     pub hdr: bool,
+    /// The video's format, only when the user asks for one. "h264" (default) plays everywhere; "hevc" and "av1" are .mp4
+    /// for newer devices, smaller than h264 at the same quality with encoder "software"; "prores_422" is a large .mov
+    /// for another editor, its flavour set by quality (high HQ, recommended 422, small LT); "prores_4444" is that with a
+    /// transparent background, for titles or a cut-out person: the canvas background is left out. ProRes needs a path ending in .mov and has PCM sound.
+    /// Works with a preset, which then gives size, fps and loudness. Not with hdr, which is always HEVC.
+    /// FORMAT_UNAVAILABLE says why this computer cannot write it.
+    pub codec: Option<VideoCodec>,
+    /// "auto" (default): the hardware encoder for hevc, av1 and ProRes where the computer has one, software for h264 and
+    /// hdr. "software" makes much smaller hevc and av1 files, slower. One that is missing or fails partway is replaced by
+    /// software, which the result's warning says.
+    pub encoder: Option<EncoderChoice>,
+    /// Average bit rate of the picture in megabits per second, 0.1 to 500, av1 up to 100, in place of quality, when the user names a bit
+    /// rate or a file size (size in megabytes * 8 / seconds, less 0.2 for the sound). Not with ProRes.
+    pub bitrate_mbps: Option<f64>,
     /// Timeline ranges [start_us, end_us) left out of this file only, cut as rippleDeleteRanges cuts them, such
-    /// as the other hooks when exporting one variant per hook. The project does not change.
+    /// as the other hooks when exporting one variant per hook: captions lose the words inside, later ones move with the
+    /// picture, music kept in place stays.
     #[serde(default)]
     pub leave_out_us: Vec<[i64; 2]>,
     /// Only this timeline range [start_us, end_us) goes into the file, as the project shows and plays it there, such
@@ -785,11 +998,12 @@ pub struct Export {
     pub chapters: bool,
     /// true writes only the sound, as the timeline plays it and as long as it, 48 kHz stereo, in the format the path
     /// ends in: .wav (24-bit PCM) or .flac (24-bit lossless) to edit elsewhere, .m4a (AAC) or .mp3 at 192 kbps to share.
-    /// Takes no preset, resolution, fps, quality, hdr or chapters.
+    /// Its check finds only silence and lists no frames. Takes no preset, resolution, fps, quality, hdr, codec, encoder,
+    /// bitrate_mbps or chapters.
     #[serde(default)]
     pub audio_only: bool,
     /// With audio_only: "project" (default) keeps the project's levels, "podcast" levels to -16 LUFS and "social" to
-    /// -14 LUFS, both with true peak <= -1 dBTP.
+    /// -14 LUFS, both with true peak <= -1 dBTP, or under it where more would change the balance of speech and music.
     pub loudness: Option<AudioLoudness>,
 }
 
@@ -834,16 +1048,6 @@ pub struct QuietPoint {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AudioSpectrum {
-    /// A clip with sound; the part of its file it plays is read.
-    pub clip_id: Option<String>,
-    /// Instead of clip_id: a file of get_state assets.
-    pub asset_id: Option<String>,
-    /// Half-open range in the file's own microseconds, at least 0.5 s.
-    pub range_us: Option<[i64; 2]>,
-}
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct DescribeClip {
     /// A video or image clip of the timeline.
     pub clip_id: Option<String>,
@@ -883,98 +1087,23 @@ pub struct InspectThumbnail {
 #[serde(deny_unknown_fields)]
 pub struct ExportTimeline {
     /// A new file; its extension picks the editor: .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci
-    /// Resolve, .otio for OpenTimelineIO. Relative paths resolve beside the project.
+    /// Resolve, .otio for OpenTimelineIO. A relative path as in export_video.
     pub path: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportThumbnail {
     pub format: ThumbnailFormat,
-    /// A new .png, .jpg or .jpeg file; relative paths resolve beside the project.
+    /// A new .png, .jpg or .jpeg file; a relative path as in export_video.
     pub path: String,
 }
 
-impl Captions {
-    /// The style asked for: a full style or a preset with its animations; when neither is given, the
-    /// creator's learned look on a canvas of this size, else Reel.
-    pub fn look(&self, from: &mut crate::style::Defaults, canvas: (u32, u32)) -> anyhow::Result<CaptionPreset> {
-        let plain = |style| CaptionPreset { name: String::new(), style, anim_in: None, anim_out: None };
-        let scaled = |mut preset: CaptionPreset| {
-            preset.style.scale_pixels(unit_of(canvas.0, canvas.1));
-            preset
-        };
-        match (&self.style, &self.style_preset) {
-            (Some(_), Some(_)) => anyhow::bail!("INVALID_ARGUMENTS: give style or style_preset, not both"),
-            (Some(style), None) => Ok(plain(style.clone())),
-            (None, Some(name)) => crate::caption_styles::find(name).map(scaled),
-            (None, None) => Ok(from.caption_style(canvas).map_or_else(|| scaled(reel()), plain)),
-        }
-    }
-
-    /// The limits given, else the creator's, else Reel's.
-    pub fn grouping(&self, from: &mut crate::style::Defaults) -> nuzky_analysis::CaptionGrouping {
-        let defaults = nuzky_analysis::CaptionGrouping::default();
-        nuzky_analysis::CaptionGrouping {
-            max_words: self.max_words.or_else(|| from.max_words()).unwrap_or(defaults.max_words),
-            max_chars: self.max_chars.or_else(|| from.max_chars()).unwrap_or(defaults.max_chars),
-            ..defaults
-        }
-    }
+/// Tells a field given as null (`Some(None)`) from one left out (`None`).
+fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
-pub fn reel() -> CaptionPreset {
+/// The look captions get when nobody chose one: the first built-in style.
+pub fn default_look() -> CaptionPreset {
     nuzky_engine::edit::caption_presets()[0].clone()
-}
-
-#[cfg(test)]
-pub fn reel_style() -> nuzky_engine::model::TextStyle {
-    reel().style
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn captions_scale_presets_and_fallback_to_canvas_pixels() {
-        for preset in [Some("reel"), None] {
-            let args: Captions = serde_json::from_value(serde_json::json!({
-                "run_id": "run", "style_preset": preset
-            }))
-            .unwrap();
-            let style = args.look(&mut crate::style::Defaults::default(), (2160, 3840)).unwrap().style;
-            let reference = reel_style();
-            assert_eq!(style.font_size, reference.font_size * 2.0);
-            assert_eq!(style.stroke_width, reference.stroke_width * 2.0);
-        }
-        let reference = TextStyle { max_width: Some(800.0), ..reel_style() };
-        let args: Captions = serde_json::from_value(serde_json::json!({
-            "run_id": "run", "style": reference
-        }))
-        .unwrap();
-        assert_eq!(args.look(&mut crate::style::Defaults::default(), (2160, 3840)).unwrap().style, reference);
-    }
-
-    #[test]
-    fn captions_pick_a_preset_by_name() {
-        let captions = |value: serde_json::Value| {
-            let mut args = serde_json::json!({"run_id": "run"});
-            args.as_object_mut().unwrap().extend(value.as_object().unwrap().clone());
-            serde_json::from_value::<Captions>(args)
-                .unwrap()
-                .look(&mut crate::style::Defaults::default(), (1080, 1920))
-                .map(|look| look.style)
-        };
-        let karaoke = captions(serde_json::json!({"style_preset": "karaoke"})).unwrap();
-        assert_eq!(karaoke.highlight.as_deref(), Some("#ffe14d"));
-        assert_eq!(karaoke.font_size, reel_style().font_size);
-        let boxed = captions(serde_json::json!({"style_preset": "Green_Box"})).unwrap();
-        assert_eq!((boxed.highlight.as_deref(), boxed.background.is_some()), (Some("#4ade80"), true));
-        let unknown = captions(serde_json::json!({"style_preset": "unknown_caption_package"})).unwrap_err().to_string();
-        assert!(unknown.starts_with("INVALID_ARGUMENTS") && unknown.contains("karaoke, green_box"), "{unknown}");
-        let both = captions(
-            serde_json::json!({"style_preset": "karaoke", "style": serde_json::to_value(reel_style()).unwrap()}),
-        );
-        assert!(both.unwrap_err().to_string().starts_with("INVALID_ARGUMENTS"));
-    }
 }

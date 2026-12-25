@@ -4,8 +4,6 @@
 //! edits and on the project they left, within its memory limit and killed by Stop, and their edits join its batch.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
 
 use anyhow::{Result, anyhow, ensure};
 use nuzky_engine::{
@@ -65,7 +63,6 @@ const MAX_ARGS_BYTES: usize = 16 << 10;
 const MAX_ARG_CHARS: usize = 200;
 /// All the calls' edits together, which the app applies as one batch: an hour of captions is a few MB.
 pub(crate) const MAX_PLANNED_BYTES: usize = 16 << 20;
-static SLOW: Mutex<Option<(String, Duration)>> = Mutex::new(None);
 
 /// A call as `run` returns it in `tools`: the tool's name and its MCP arguments without `run_id` and `request_id`.
 #[derive(Clone, Serialize, Deserialize)]
@@ -76,7 +73,7 @@ pub struct Call {
     pub args: Map<String, Value>,
 }
 
-enum Checked {
+pub(crate) enum Checked {
     Captions(Box<Captions>),
     Zooms(ApplyZooms),
     Motion(ApplyMotion),
@@ -92,7 +89,7 @@ fn located(i: usize, tool: &str, error: anyhow::Error) -> anyhow::Error {
 }
 
 /// The calls checked against the manifest and against each tool's own arguments, as the MCP tool checks them.
-fn check(declared: &[String], calls: &[Call]) -> Result<Vec<Checked>> {
+pub(crate) fn check(declared: &[String], calls: &[Call]) -> Result<Vec<Checked>> {
     ensure!(
         calls.len() <= MAX_CALLS,
         "PLUGIN_TOO_MANY_TOOLS: the plugin asked for {} tool calls; at most {MAX_CALLS} run at once",
@@ -147,12 +144,6 @@ fn long_text(value: &Value) -> bool {
     }
 }
 
-/// The tools the calls name, in order, after checking them; a preview names them without running them.
-pub fn names(declared: &[String], calls: &[Call]) -> Result<Vec<String>> {
-    check(declared, calls)?;
-    Ok(calls.iter().map(|call| call.tool.clone()).collect())
-}
-
 /// Where the plugin's process finds what the tools read, and the tracks the project had before the plugin's edits: a
 /// track made in the batch gets a new id when the batch applies.
 #[derive(Serialize, Deserialize)]
@@ -164,15 +155,10 @@ pub(crate) struct Reach {
     pub tracks: HashSet<String>,
     pub plugin: String,
     pub declared: Vec<String>,
-    /// Set by `slow_tools_for_tests` only.
-    #[serde(default)]
-    pub slow: Duration,
 }
 
 impl Reach {
     pub(crate) fn new(host: &Host, plugin: &Manifest, dir: &Path, before: &Project) -> Self {
-        let slow =
-            SLOW.lock().unwrap().as_ref().filter(|(id, _)| *id == plugin.id).map_or(Duration::ZERO, |(_, each)| *each);
         Reach {
             transcripts: host.transcripts.directory().to_path_buf(),
             cache: host.cache_dir.clone(),
@@ -180,7 +166,6 @@ impl Reach {
             tracks: before.tracks.iter().map(|track| track.id.clone()).collect(),
             plugin: plugin.id.clone(),
             declared: plugin.tools.clone(),
-            slow,
         }
     }
 }
@@ -198,13 +183,9 @@ pub(crate) fn plan(
     let (mut edits, mut planned) = (Vec::new(), 0);
     for (i, (call, checked)) in calls.iter().zip(checked).enumerate() {
         progress(i as f32 / calls.len() as f32);
-        let mut media = project.clone();
-        for asset in &mut media.assets {
-            asset.path = reach.dir.join(&asset.path).to_string_lossy().into_owned();
-        }
+        let media = crate::tools::with_full_paths(&project, &reach.dir);
         let edit =
             edit((&transcripts, &reach.cache), checked, &project, &media).map_err(|e| located(i, &call.tool, e))?;
-        std::thread::sleep(reach.slow);
         if let EditCmd::ReplaceCaptions { track_id, .. } = &edit {
             ensure!(
                 reach.tracks.contains(track_id),
@@ -263,11 +244,4 @@ fn edit(
             strength: args.strength,
         },
     })
-}
-
-/// Makes every tool call of the plugin `id` take `each` in the plugin's process, so a test can stop a run while its
-/// tools are planned.
-#[doc(hidden)]
-pub fn slow_tools_for_tests(id: &str, each: Duration) {
-    *SLOW.lock().unwrap() = Some((id.to_owned(), each));
 }

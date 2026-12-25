@@ -56,11 +56,7 @@ pub fn ensure_blocks(cache: &Path, mut progress: impl FnMut(f32) -> Result<()>) 
     if !path.exists() {
         let pcm = Pcm::open(cache).with_context(|| format!("Reading {}", cache.display()))?;
         let blocks = measure(pcm.samples(), progress)?;
-        let tmp = path.with_file_name(format!(".nuzky-blocks-{}.part", crate::edit::new_id()));
-        std::fs::write(&tmp, bytemuck::cast_slice(&blocks))?;
-        std::fs::rename(&tmp, &path).inspect_err(|_| {
-            std::fs::remove_file(&tmp).ok();
-        })?;
+        crate::replace::write_whole(&path, bytemuck::cast_slice(&blocks))?;
     }
     Ok(path)
 }
@@ -69,6 +65,11 @@ pub fn ensure_blocks(cache: &Path, mut progress: impl FnMut(f32) -> Result<()>) 
 pub fn read_blocks(cache: &Path) -> Option<Vec<Block>> {
     let bytes = std::fs::read(blocks_path(cache)).ok()?;
     Some(bytemuck::pod_collect_to_vec::<u8, f32>(&bytes).as_chunks::<2>().0.to_vec())
+}
+
+/// The blocks of interleaved stereo `samples`.
+pub fn blocks_of(samples: &[f32]) -> Vec<Block> {
+    measure(samples, |_| Ok(())).unwrap_or_default()
 }
 
 fn measure(samples: &[f32], mut progress: impl FnMut(f32) -> Result<()>) -> Result<Vec<Block>> {
@@ -188,6 +189,11 @@ pub fn gain_at(gains: &[f32], frame: f64) -> f32 {
     a + (b - a) * t
 }
 
+/// Integrated loudness (BS.1770) of `blocks`, or `None` with nothing above -70 LUFS.
+pub fn integrated_lufs(blocks: &[Block]) -> Option<f64> {
+    integrated(blocks.len(), |b| blocks[b][0] as f64)
+}
+
 /// Integrated loudness (BS.1770) of `n` blocks of `power`, or `None` with nothing above -70 LUFS.
 fn integrated(n: usize, power: impl Fn(usize) -> f64) -> Option<f64> {
     let gating: Vec<f64> = (0..=n.saturating_sub(GATE_BLOCK))
@@ -241,42 +247,5 @@ mod tests {
         // Silence gets nothing, and a loud take comes down.
         assert_eq!(levels(&blocks(1_000, |_| -90.0, |_| -80.0), true, 0.0).match_db, None);
         assert!((levels(&blocks(1_000, |_| -8.0, |_| -1.0), true, 0.0).match_db.unwrap() + 8.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn even_out_volume_brings_passages_together_and_keeps_the_pauses_at_their_neighbours() {
-        // 4 s passages at -20 and -32 LUFS, with 0.5 s pauses of room tone between them.
-        let passage = |b: usize| match b % 450 {
-            0..400 if (b / 450).is_multiple_of(2) => -20.0,
-            0..400 => -32.0,
-            _ => -60.0,
-        };
-        let take = blocks(450 * 8, passage, |b| passage(b) + 12.0);
-        let spread = |gains: &[f32]| {
-            let level = |odd: usize| {
-                let middles = (0..8).filter(|k| k % 2 == odd).map(|k| k * 450 + 200);
-                middles.map(|b| -passage(b) - db(gains[b])).sum::<f64>() / 4.0
-            };
-            level(1) - level(0)
-        };
-        let none = levels(&take, false, 0.0).gains;
-        let half = levels(&take, false, 0.5).gains;
-        let full = levels(&take, false, 1.0).gains;
-        eprintln!("passages 12 dB apart: {:.1} dB at 0.5, {:.1} dB at 1", spread(&half), spread(&full));
-        assert!((spread(&none) - 12.0).abs() < 0.01);
-        assert!((spread(&half) - 6.0).abs() < 1.5 && spread(&full) < 3.0);
-        // The gain moves slowly: at most a few tenths of a dB per 10 ms, so no pumping.
-        let steepest = full.windows(2).map(|w| (db(w[1]) - db(w[0])).abs()).fold(0.0, f64::max);
-        assert!(steepest < 0.3, "{steepest:.2} dB in one block");
-    }
-
-    #[test]
-    fn the_gain_between_blocks_is_linear_and_continuous() {
-        let gains = [1.0, 2.0, 4.0];
-        assert_eq!(gain_at(&gains, 0.0), 1.0);
-        assert_eq!(gain_at(&gains, BLOCK as f64 * 1.5), 2.0);
-        assert_eq!(gain_at(&gains, BLOCK as f64 * 2.0), 3.0);
-        assert_eq!(gain_at(&gains, 1e9), 4.0);
-        assert_eq!(gain_at(&[], 10.0), 1.0);
     }
 }

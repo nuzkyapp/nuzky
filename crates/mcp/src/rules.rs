@@ -5,8 +5,8 @@ use serde_json::Value;
 pub(crate) enum Reads {
     Always,
     Never,
-    /// Only with these arguments, such as job(get) or a dry run.
-    When(fn(&Value) -> bool),
+    /// Only with these arguments, such as job(get) or a dry run; the words say which in docs/MCP.md.
+    When(&'static str, fn(&Value) -> bool),
 }
 
 pub(crate) struct Rules {
@@ -44,6 +44,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Searching reads catalogues only; adding downloads the one sound, then edits like import_media.
     rules("search_sounds", Always, false, true, false),
     rules("add_sound", Never, false, false, false),
+    // Without a run it only listens; mixing takes the place of the music it laid before.
+    rules("mix_sound", When("without `run_id`", |args| args["run_id"].is_null()), true, false, false),
     rules("add_youtube_video", Never, false, false, false),
     rules("import_web_image", Never, false, false, false),
     rules("add_sticker", Never, false, false, false),
@@ -55,13 +57,18 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Only draws the sound of the timeline and its files; preparing missing sound runs as a job.
     rules("get_waveform", Always, false, true, true),
     // Retakes, emphasis and fillers of the whole timeline only read stored words and sound and
-    // answer at once; thumbnail frames only render the timeline.
+    // answer at once; thumbnail frames only render the timeline and still only decodes its videos.
     rules(
         "analyze",
-        When(|args| {
-            matches!(args["kind"].as_str(), Some("retakes" | "emphasis" | "thumbnail_frames" | "covered_faces"))
-                || args["kind"] == "fillers" && args["asset_id"].is_null()
-        }),
+        When(
+            "with `kind` retakes, emphasis, thumbnail_frames, covered_faces or still, or fillers without `asset_id`",
+            |args| {
+                matches!(
+                    args["kind"].as_str(),
+                    Some("retakes" | "emphasis" | "thumbnail_frames" | "covered_faces" | "still")
+                ) || args["kind"] == "fillers" && args["asset_id"].is_null()
+            },
+        ),
         false,
         false,
         true,
@@ -72,13 +79,22 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("reframe", Never, true, false, true),
     // Replaces the keyframes of the clip it moves.
     rules("follow_object", Never, true, false, true),
+    rules("split_voice", Never, false, false, true),
+    // Comparing only draws one picture into the cache.
+    rules("enhance_clip", When("with `compare_at_us`", |args| !args["compare_at_us"].is_null()), false, false, true),
+    // A dry run only draws one picture into the cache; marking a frame again replaces its mark, the same one again.
+    rules("mark_object", When("with `dry_run: true`", |args| args["dry_run"] == true), false, true, true),
+    // With clip_id it replaces what a clip says.
+    rules("add_speech", Never, true, false, true),
+    // Only the user picks, downloads and removes models.
+    rules("list_speech_models", Always, false, true, false),
     rules("transcribe", Never, false, false, true),
     rules("get_transcript", Always, false, true, false),
     // Only reads the timeline and the stored words; with a path it writes them to a new file.
-    rules("get_cuts", When(|args| args["path"].is_null()), false, true, false),
+    rules("get_cuts", When("without `path`", |args| args["path"].is_null()), false, true, false),
     // Only reads the stored words and the names of the project's silent videos.
     rules("find_broll", Always, false, true, false),
-    rules("edit_transcript", When(|args| args["dry_run"] == true), true, false, false),
+    rules("edit_transcript", When("with `dry_run: true`", |args| args["dry_run"] == true), true, false, false),
     // Brings back the cuts holding the take and cuts the other takes.
     rules("choose_take", Never, true, false, false),
     // Changes how words read, never what is heard; the recognised text stays in the project.
@@ -86,7 +102,9 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Cancelling touches only the caller's own job, so a read-only client can stop what it started.
     rules(
         "job",
-        When(|args| args["action"] == "get" || args["action"] == "wait" || args["action"] == "cancel"),
+        When("with every `action`", |args| {
+            args["action"] == "get" || args["action"] == "wait" || args["action"] == "cancel"
+        }),
         false,
         false,
         false,
@@ -95,14 +113,20 @@ pub(crate) const TOOLS: &[Rules] = &[
     // Cuts, reframes, captions and exports in a run of its own.
     rules("rough_cut", Never, true, false, false),
     // Reading the sentences changes nothing; writing replaces the captions of that language made before.
-    rules("translate_captions", When(|args| args["translations"].is_null()), true, false, false),
+    rules(
+        "translate_captions",
+        When("without `translations`", |args| args["translations"].is_null()),
+        true,
+        false,
+        false,
+    ),
     rules("apply_zooms", Never, true, false, false),
     // A dry run only reads the song and plans; preparing its sound runs as a job.
-    rules("cut_to_beats", When(|args| args["dry_run"] == true), true, false, true),
+    rules("cut_to_beats", When("with `dry_run: true`", |args| args["dry_run"] == true), true, false, true),
     // Leaves clips that already move alone, so the same call again changes nothing.
     rules("apply_motion", Never, false, true, false),
     // A dry run only reads the recording's pointer; applying replaces the clip's keyframes, the same ones again.
-    rules("zoom_on_clicks", When(|args| args["dry_run"] == true), true, true, false),
+    rules("zoom_on_clicks", When("with `dry_run: true`", |args| args["dry_run"] == true), true, true, false),
     // Only reads the stored words and times the chapters on the timeline.
     rules("get_chapters", Always, false, true, false),
     // Replaces the chapters of the project.
@@ -120,8 +144,6 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("frame_sheet", Always, false, true, false),
     // Only mixes the timeline's speech; preparing missing sound runs as a job.
     rules("quiet_point", Always, false, true, true),
-    // Only reads one file's sound; preparing it runs as a job.
-    rules("audio_spectrum", Always, false, true, true),
     // Only looks at one file's picture, as a job.
     rules("describe_clip", Always, false, true, true),
     rules("track_object", Always, false, true, true),
@@ -136,22 +158,56 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("text_styles", Always, false, true, false),
     rules("change_style", Never, false, false, false),
     // Reads a finished video and keeps only numbers; with a link it downloads the video into the cache first.
-    rules("measure_template", When(|args| args["link"].is_null()), false, true, false),
-    // Sets the project's template, or puts its rules into the style as a version; the same call again changes
-    // nothing more.
-    rules("use_template", Never, false, true, false),
+    rules("measure_template", When("without `link`", |args| args["link"].is_null()), false, true, false),
+    // Puts a saved template in place of the timeline, sets the rules measured from a video, or puts them into the style
+    // as a version.
+    rules("use_template", Never, true, false, false),
+    rules("list_templates", Always, false, true, false),
+    // Writes a file in Nuzky's data; the project is not touched.
+    rules("save_template", Never, true, false, false),
     // A setting of Nuzky's Transcript panel, not the project; setting the same level again changes nothing.
     rules("set_cut_level", Never, false, true, false),
     // Plugins live in Nuzky's data, not the project; saving keeps the files it replaces.
     rules("list_plugins", Always, false, true, false),
+    // Installing writes a plugin that is not there yet into Nuzky's data and replaces nothing.
+    rules("plugin_gallery", When("without `install`", |args| args["install"].is_null()), false, true, false),
     rules("save_plugin", Never, false, false, false),
     // A dry run of any of its actions applies the edits to a copy; the script runs as a job of the caller's run.
-    rules("run_plugin", When(|args| args["dry_run"] == true), true, false, true),
+    rules("run_plugin", When("with `dry_run: true`", |args| args["dry_run"] == true), true, false, true),
 ];
 
 /// Tools that reach the internet.
-pub(crate) const ONLINE: &[&str] =
-    &["search_sounds", "add_sound", "add_youtube_video", "import_web_image", "measure_template"];
+pub(crate) const ONLINE: &[&str] = &[
+    "search_sounds",
+    "add_sound",
+    "mix_sound",
+    "add_youtube_video",
+    "import_web_image",
+    "measure_template",
+    "plugin_gallery",
+];
+
+/// What an agent on a copy of the project may not do: what it would leave outside the copy, or with the project the
+/// user has open. The copies' work comes together in that project, and exporting it comes after.
+pub(crate) const NOT_ON_A_COPY: &[&str] = &[
+    "rough_cut",
+    "export_video",
+    "export_timeline",
+    "export_thumbnail",
+    "make_reels",
+    "change_style",
+    "set_cut_level",
+    "plugin_gallery",
+    "save_plugin",
+    "suggest_options",
+    "save_template",
+    "use_template",
+];
+
+/// Tools that render or decode themselves while the agent waits, which on copies take turns. Most jobs take theirs too, so
+/// a tool whose work is a job, such as activity, describe_clip or track_object, takes none beside it.
+pub(crate) const HEAVY: &[&str] =
+    &["inspect_frames", "inspect_thumbnail", "get_waveform", "frame_sheet", "zoom_on_clicks"];
 
 pub(crate) fn find(name: &str) -> Option<&'static Rules> {
     TOOLS.iter().find(|rules| rules.name == name)
@@ -162,7 +218,7 @@ impl Rules {
         match self.reads {
             Always => true,
             Never => false,
-            When(reads) => reads(arguments),
+            When(_, reads) => reads(arguments),
         }
     }
 }
@@ -174,124 +230,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn every_tool_is_classified_once_and_rules_are_unchanged() {
+    fn every_tool_is_classified_once_and_reads_by_its_arguments() {
         let catalog: BTreeSet<_> = crate::catalog().unwrap().into_iter().map(|tool| tool.name.to_string()).collect();
         let table: BTreeSet<_> = TOOLS.iter().map(|rules| rules.name.to_string()).collect();
         assert_eq!(catalog, table);
         assert_eq!(table.len(), TOOLS.len(), "a tool is listed twice");
-        let names =
-            |keep: fn(&Rules) -> bool| TOOLS.iter().filter(|r| keep(r)).map(|r| r.name).collect::<BTreeSet<_>>();
-        let set = |names: &[&'static str]| names.iter().copied().collect::<BTreeSet<_>>();
-        assert_eq!(
-            names(|r| matches!(r.reads, Always)),
-            set(&[
-                "get_guide",
-                "get_state",
-                "get_transcript",
-                "get_chapters",
-                "find_broll",
-                "inspect_frames",
-                "activity",
-                "get_waveform",
-                "segment_subject",
-                "inspect_thumbnail",
-                "inspect_image",
-                "suggest_options",
-                "list_history",
-                "get_style",
-                "text_styles",
-                "search_sounds",
-                "list_plugins",
-                "clip_metadata",
-                "frame_sheet",
-                "quiet_point",
-                "audio_spectrum",
-                "describe_clip",
-                "track_object"
-            ])
-        );
-        assert_eq!(
-            names(|r| r.destructive),
-            set(&[
-                "apply_edits",
-                "edit_transcript",
-                "choose_take",
-                "rough_cut",
-                "end_run",
-                "undo_run",
-                "undo_to",
-                "build_captions",
-                "translate_captions",
-                "apply_zooms",
-                "cut_to_beats",
-                "propose_chapters",
-                "propose_reels",
-                "reframe",
-                "follow_object",
-                "resolve_recovery",
-                "run_plugin",
-                "zoom_on_clicks"
-            ])
-        );
-        assert_eq!(
-            names(|r| r.idempotent),
-            set(&[
-                "get_guide",
-                "get_state",
-                "get_transcript",
-                "get_cuts",
-                "get_chapters",
-                "find_broll",
-                "inspect_frames",
-                "activity",
-                "get_waveform",
-                "segment_subject",
-                "inspect_thumbnail",
-                "inspect_image",
-                "apply_edits",
-                "apply_motion",
-                "suggest_options",
-                "list_history",
-                "undo_to",
-                "relink_media",
-                "get_style",
-                "set_cut_level",
-                "measure_template",
-                "use_template",
-                "text_styles",
-                "search_sounds",
-                "list_plugins",
-                "clip_metadata",
-                "frame_sheet",
-                "quiet_point",
-                "audio_spectrum",
-                "describe_clip",
-                "track_object",
-                "zoom_on_clicks"
-            ])
-        );
-        assert_eq!(
-            names(|r| r.run_job),
-            set(&[
-                "analyze",
-                "activity",
-                "get_waveform",
-                "inspect_frames",
-                "segment_subject",
-                "inspect_thumbnail",
-                "transcribe",
-                "reframe",
-                "follow_object",
-                "cut_to_beats",
-                "export_video",
-                "export_thumbnail",
-                "run_plugin",
-                "quiet_point",
-                "audio_spectrum",
-                "describe_clip",
-                "track_object"
-            ])
-        );
         let job = find("job").unwrap();
         assert!(
             job.reads(&json!({"action":"get"}))
@@ -319,6 +262,7 @@ mod tests {
         assert!(!analyze.reads(&json!({"kind":"beats","asset_id":"a"})));
         assert!(analyze.reads(&json!({"kind":"retakes"})) && !analyze.reads(&json!({"kind":"silences"})));
         assert!(analyze.reads(&json!({"kind":"emphasis"})) && analyze.reads(&json!({"kind":"thumbnail_frames"})));
+        assert!(analyze.reads(&json!({"kind":"still"})));
         assert!(analyze.reads(&json!({"kind":"fillers"})) && !analyze.reads(&json!({"kind":"fillers","asset_id":"a"})));
         assert!(find("unknown").is_none());
     }

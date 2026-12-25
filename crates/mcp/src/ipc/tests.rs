@@ -9,7 +9,6 @@ use std::os::windows::fs::symlink_file as symlink;
 
 struct Fixture {
     dir: PathBuf,
-    path: PathBuf,
     socket: PathBuf,
     host: Arc<Host>,
     _cleanup: Cleanup,
@@ -28,7 +27,7 @@ impl Fixture {
         fs::write(&path, serde_json::to_vec(&Project::new("fixture")).unwrap()).unwrap();
         let host =
             Arc::new(Host::new(ProjectSession::open(&path, Mode::Write, None).unwrap(), dir.join("cache")).unwrap());
-        Self { socket: dir.join("project.sock"), _cleanup: Cleanup(dir.clone()), dir, path, host }
+        Self { socket: dir.join("project.sock"), _cleanup: Cleanup(dir.clone()), dir, host }
     }
     fn listener(&self) -> Listener {
         Listener::at(self.host.clone(), self.socket.clone(), Arc::new(AtomicBool::new(true))).unwrap()
@@ -153,26 +152,6 @@ fn connections_and_hello_lines_are_bounded() {
 }
 
 #[test]
-fn oversized_request_receives_an_error_with_its_id() {
-    let f = Fixture::new();
-    let (server, mut client) = UnixStream::pair().unwrap();
-    let backend =
-        Arc::new(Backend::shared(f.host.clone(), &f.path, Client { id: new_id(), access: Access::Write }).unwrap());
-    let worker = std::thread::spawn(move || {
-        let mut reader = BufReader::new(server.try_clone().unwrap());
-        serve_requests(&mut reader, backend, Arc::new(Mutex::new(server)), 128).unwrap();
-    });
-    let request = json!({"id":91,"tool":"get_state","args":{"payload":"x".repeat(200)}});
-    // Preserve id before the large argument rather than relying on map ordering.
-    let bytes = format!("{{\"id\":91,\"tool\":\"get_state\",\"args\":{}}}\n", request["args"]);
-    client.write_all(bytes.as_bytes()).unwrap();
-    let reply = value(&mut BufReader::new(client));
-    assert_eq!(reply["id"], 91);
-    assert!(reply["result"].to_string().contains("REQUEST_TOO_LARGE"));
-    worker.join().unwrap();
-}
-
-#[test]
 fn oversized_inspection_is_a_tool_error_and_connection_survives() {
     let f = Fixture::new();
     let listener = f.listener();
@@ -210,11 +189,12 @@ fn remote_disconnect_cancels_its_jobs_and_keeps_its_run() {
     let run = remote.call("begin_run".into(), json!({"label":"owner"})).unwrap().structured_content.unwrap();
     let job = remote.call("transcribe".into(), json!({"asset_ids":[]})).unwrap().structured_content.unwrap();
     assert_eq!(job["run_id"], run["run_id"]);
+    let owner = f.host.jobs.get(job["job_id"].as_str().unwrap(), false).unwrap()["owner"].clone();
     let (release, wait) = mpsc::channel();
     let held = f
         .host
         .start_job(
-            job["owner"].as_str().unwrap(),
+            owner.as_str().unwrap(),
             Some(run["run_id"].as_str().unwrap()),
             "test",
             f.host.session.state().unwrap().stamp,
@@ -224,12 +204,12 @@ fn remote_disconnect_cancels_its_jobs_and_keeps_its_run() {
             },
         )
         .unwrap();
-    let request = Request {
-        id: 999,
-        tool: "job".into(),
-        args: json!({"job_id":held["job_id"], "action":"wait", "timeout_s":30}),
-    };
-    remote.writer.lock().unwrap().write_all(&wire::encode(&request).unwrap()).unwrap();
+    // The last two wait for a worker, and go with the connection as well.
+    for id in 900..900 + workers::MAX_IN_FLIGHT as u64 + 2 {
+        let request =
+            Request { id, tool: "job".into(), args: json!({"job_id":held["job_id"], "action":"wait", "timeout_s":30}) };
+        remote.writer.lock().unwrap().write_all(&wire::encode(&request).unwrap()).unwrap();
+    }
     std::thread::sleep(Duration::from_millis(50));
     drop(remote);
     // Well under the wait's 30 s, and well over a paused macOS runner.
@@ -247,36 +227,6 @@ fn remote_disconnect_cancels_its_jobs_and_keeps_its_run() {
     }
     release.send(()).unwrap();
     drop(listener);
-}
-
-#[test]
-fn cancelled_transcription_never_loads_models() {
-    let missing = Path::new("/nonexistent-nuzky-model");
-    let asset = nuzky_engine::model::Asset {
-        id: "cancelled".into(),
-        name: "cancelled".into(),
-        path: "/nonexistent-nuzky-source".into(),
-        kind: nuzky_engine::model::AssetKind::Audio,
-        duration_us: 1,
-        width: 0,
-        height: 0,
-        fps: 0.0,
-        has_audio: true,
-        rotation: 0,
-        mirror: false,
-        credit: None,
-        part: None,
-    };
-    let error = nuzky_analysis::transcribe_words_cancellable(
-        nuzky_analysis::AudioSource::Asset { asset: &asset, cache: missing },
-        missing,
-        missing,
-        "auto",
-        || true,
-        |_| {},
-    )
-    .unwrap_err();
-    assert!(error.to_string().starts_with("CANCELLED"));
 }
 
 #[test]

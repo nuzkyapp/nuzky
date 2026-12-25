@@ -2,6 +2,7 @@ import { api, errorText, plainError } from "./api";
 import { useAgent, type ChatItem, type Step } from "./agent";
 import { currentEpoch, isCaptionTrack, projectDuration, stopAiRun, useEditor } from "./store";
 import type { Project, SampleRun } from "./types";
+import { until } from "./waiting";
 
 /**
  * The AI turn of the tour, on the sample video: no agent runs. Nuzky itself makes the edit as one real run
@@ -61,20 +62,6 @@ const stepStatus = (id: string) => {
   return last?.kind === "steps" ? last.steps.find((s) => s.id === id)?.status : undefined;
 };
 
-/** Resolves once `done` holds, or after `ms`. */
-function until(done: () => boolean, ms: number) {
-  return new Promise<void>((resolve) => {
-    if (done()) return resolve();
-    const timer = window.setTimeout(finish, ms);
-    const off = useEditor.subscribe(() => done() && finish());
-    function finish() {
-      window.clearTimeout(timer);
-      off();
-      resolve();
-    }
-  });
-}
-
 /** Sends the request in the field and plays the turn: the steps appear as the edit happens, then the reply and the run's card. */
 export async function sendDemo() {
   const s = useAgent.getState();
@@ -116,12 +103,12 @@ export async function sendDemo() {
   try {
     const result = await api.sampleRun(mine.epoch);
     // The run's card comes with its end; it is drawn from what the run changed.
-    await until(() => !useEditor.getState().aiRun, 3000);
+    await until(useEditor, () => !useEditor.getState().aiRun, 3000);
     if (live()) finish(mine, result);
   } catch (e) {
     const error = errorText(e);
     if (!live() || error.startsWith("EPOCH_CHANGED")) return;
-    await until(() => !useEditor.getState().aiRun, 3000);
+    await until(useEditor, () => !useEditor.getState().aiRun, 3000);
     if (mine.cancelled || error.startsWith("CANCELLED")) finish(mine, null);
     else fail(mine, text, plainError(error));
   } finally {

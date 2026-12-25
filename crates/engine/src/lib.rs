@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod capture;
+mod card;
 pub mod chapters;
 pub mod check;
 pub mod color;
@@ -10,35 +11,45 @@ pub mod credits;
 pub mod dereverb;
 pub mod edit;
 pub mod effects;
+mod encoder;
+pub mod enhance;
 pub mod export;
 pub mod eyes;
 pub mod format;
 pub mod gpu;
 pub mod graphics;
 mod hevc;
+pub mod hold;
 pub mod join;
+pub mod key;
 pub mod layout;
 pub mod level;
 pub mod loudness;
 pub mod matte;
 pub mod media;
 pub mod model;
+pub mod object;
 pub mod plugin_effects;
 pub mod pointer;
 pub mod proxy;
 pub mod recap;
 pub mod render;
+pub mod replace;
 pub mod retime;
+mod sound_effects;
 pub mod speech;
+pub mod stabilize;
+pub mod stems;
 mod stretch;
 pub mod subtitles;
 pub mod text;
 pub mod thumbnail;
+pub mod timelines;
 pub mod voice;
 pub mod worker;
 
 pub use model::Project;
-pub use render::{DecodeStalled, FramePending, Pending, Renderer, Wait};
+pub use render::{DecodeStalled, FramePending, Pending, Renderer, Wait, Whole};
 pub use stretch::Tempo;
 
 /// Nuzky's own data folder: projects, models, transcripts, styles and sounds. `NUZKY_DATA_DIR` moves it,

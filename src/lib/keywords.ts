@@ -1,17 +1,21 @@
+/** The key words of captions. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
 import { KEYWORD_COLOR } from "./presets";
-import { useEditor } from "./store";
 import type { CaptionWord, Clip, EditCmd, KeywordPick, TextStyle, Track } from "./types";
 
 const letters = (w: CaptionWord) => [...w.text].filter((c) => /[\p{Alphabetic}\p{N}]/u.test(c)).length;
 
-/** The engine colours a caption's words only while its text is them joined by single spaces. */
-export const wordsShown = (text: string, words: CaptionWord[]) => words.length > 0 && words.map((w) => w.text).join(" ") === text;
+const oneLine = (text: string) => text.replaceAll("\n", " ");
+
+/** The engine colours a caption's words only while its text is them joined by single spaces or line breaks, with any
+ * around them (`word_ranges` in crates/engine/src/model.rs). */
+export const wordsShown = (text: string, words: CaptionWord[]) =>
+  words.length > 0 && oneLine(words.map((w) => w.text).join(" ")) === oneLine(text).replace(/^ +| +$/g, "");
 
 /** Which words of a caption the pick alone makes key, as the engine does (`key_words` in crates/engine/src/model.rs). */
 function picks(words: CaptionWord[], pick: KeywordPick | null | undefined): boolean[] {
   const said = words.flatMap((w, i) => (letters(w) > 0 ? [i] : []));
   let picked: number[] = [];
-  if (pick === "emphasis") picked = said.filter((i) => words[i].key);
+  if (pick === "emphasis") picked = words.flatMap((w, i) => (w.key ? [i] : []));
   else if (pick === "first") picked = said.slice(0, 1);
   else if (pick === "last") picked = said.slice(-1);
   else if (pick === "longest") picked = said.length ? [said.reduce((a, b) => (letters(words[b]) > letters(words[a]) ? b : a))] : [];
@@ -64,13 +68,11 @@ export function captionWordsIn(tracks: Track[], spans: { startUs: number; endUs:
 }
 
 /**
- * Makes the words key, or plain, as one undo step. A word set to what its captions' pick gives anyway follows the pick
+ * The edits that make the words key, or plain. A word set to what its captions' pick gives anyway follows the pick
  * again, so trying a word and taking it back leaves nothing behind; otherwise the mark stays whatever the pick.
  */
-export function markKeyWords(words: CaptionWordRef[], key: boolean) {
-  const cmds: EditCmd[] = words.map((w) => ({ type: "markKeyWord", clipId: w.clipId, word: w.word, marked: key === w.picked ? null : key }));
-  if (cmds.length) void useEditor.getState().edit(cmds);
-}
+export const keyWordEdits = (words: CaptionWordRef[], key: boolean): EditCmd[] =>
+  words.map((w) => ({ type: "markKeyWord", clipId: w.clipId, word: w.word, marked: key === w.picked ? null : key }));
 
 /** Relative luminance of a `#rgb`, `#rrggbb` or `#rrggbbaa` colour, its alpha left out. */
 function luminance(color: string) {

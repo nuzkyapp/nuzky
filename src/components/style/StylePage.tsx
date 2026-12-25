@@ -1,23 +1,17 @@
+import { CAPSULE, PageHeader } from "../home/PageHeader";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AlertCircle, Check, ChevronDown, ChevronRight, FileText, History, MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
-import { useEditor } from "../../lib/store";
+import { systemKey } from "../../lib/keys";
 import { useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
-import { changeStyle, loadStyle, useStyle } from "../../lib/style";
+import { changeStyle, loadStyle, toastUndo, useStyle } from "../../lib/style";
+import { BY_YOU, LEVEL, REASON, RULE_STATE, changedRules, fromTemplate, momentClock, revertedText, ruleParts, seenIn, sourceText } from "../../lib/styleText";
+import { plural } from "../../lib/beatText";
 import { when } from "../../lib/time";
-import type { StyleConfidence, StyleFrozen, StyleRule, StyleSource, StyleView, Suggestion } from "../../lib/types";
-import { Bars, Button, IconButton, Menu, type MenuEntry } from "../ui";
+import type { StyleConfidence, StyleRule, StyleView, Suggestion } from "../../lib/types";
+import { Bars, Button, IconButton, Menu, trapTab, type MenuEntry } from "../ui";
+import { RewrittenCard } from "./RewrittenCard";
 import { SignInCard } from "./SignInCard";
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-/** A moment as learning quotes it: minutes, seconds and tenths. */
-function clock(us: number) {
-  const tenths = Math.floor(Math.max(0, us) / 100_000);
-  return `${Math.floor(tenths / 600)}:${String(Math.floor(tenths / 10) % 60).padStart(2, "0")}.${tenths % 10}`;
-}
-
-const LEVEL = { high: ["High", 3], medium: ["Medium", 2], low: ["Low", 1] } as const;
 
 function Confidence({ c }: { c: StyleConfidence }) {
   const [label, lit] = LEVEL[c.level];
@@ -29,9 +23,7 @@ function Confidence({ c }: { c: StyleConfidence }) {
       <Bars lit={lit} />
       <span className="text-fg/85">{label}</span>
       <span aria-hidden>·</span>
-      <span className="tabular">
-        in {c.videos} of {plural(c.of, "video")} · {plural(c.moments, "moment")}
-      </span>
+      <span className="tabular">{seenIn(c)}</span>
     </span>
   );
 }
@@ -88,7 +80,7 @@ function SuggestionCard({ s, busy }: { s: Suggestion; busy: boolean }) {
             {shown.map((m, i) => (
               <li key={i} className="contents">
                 <span className="truncate text-fg/85">{m.video}</span>
-                <span className="tabular text-muted">{clock(m.timeUs)}</span>
+                <span className="tabular text-muted">{momentClock(m.timeUs)}</span>
                 <span className="text-fg/85">{m.line}</span>
               </li>
             ))}
@@ -123,21 +115,12 @@ function useChanged(view: StyleView | null): Set<string> {
     const old = before.current;
     before.current = view;
     if (!old || !view || old.version === view.version) return;
-    const keys = new Set<string>();
-    for (const rule of view.own) if (!old.own.includes(rule)) keys.add(`own:${rule}`);
-    for (const rule of view.rules) {
-      const was = old.rules.find((r) => r.title === rule.title);
-      if (!was || was.summary !== rule.summary || was.byYou !== rule.byYou) keys.add(`rule:${rule.title}`);
-    }
-    setChanged(keys);
+    setChanged(changedRules(old, view));
     const id = window.setTimeout(() => setChanged(new Set()), 2400);
     return () => window.clearTimeout(id);
   }, [view]);
   return changed;
 }
-
-/** Puts back the version before a change the toast names. */
-const undoTo = (version: number) => ({ label: "Undo", run: () => void changeStyle({ type: "restore", index: version }) });
 
 function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) {
   const [draft, setDraft] = useState("");
@@ -167,7 +150,7 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
         <Plus size={15} className="shrink-0 text-muted" />
         <input
           value={draft}
-          maxLength={500}
+          maxLength={1200}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -193,7 +176,7 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
                 <input
                   autoFocus
                   value={edit}
-                  maxLength={500}
+                  maxLength={1200}
                   aria-label="Change your rule"
                   onChange={(e) => setEdit(e.target.value)}
                   onBlur={() => setEditing(null)}
@@ -229,7 +212,10 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
                 }}
                 className={`group/rule flex min-h-9 items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] text-fg outline-none hover:bg-white/[.05] focus-visible:bg-white/[.05] focus-visible:outline-2 focus-visible:outline-accent ${changed.has(`own:${rule}`) ? "changed" : ""}`}
               >
-                <span className="min-w-0 flex-1">{rule}</span>
+                <span className="min-w-0 flex-1">
+                  {ruleParts(rule).about && <span className="mr-1.5 font-semibold">{ruleParts(rule).about}</span>}
+                  {ruleParts(rule).text}
+                </span>
                 <span className="flex shrink-0 gap-0.5 opacity-0 group-focus-within/rule:opacity-100 group-hover/rule:opacity-100">
                   <IconButton
                     label="Change (F2)"
@@ -254,23 +240,11 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
   );
 }
 
-/** A toast for a change of the style, with Undo back to `version`. */
-function toastUndo(text: string, version: number) {
-  useEditor.getState().toast({ kind: "success", text, action: undoTo(version) });
-}
-
-/** What a learned rule's row says when the videos learned from do not back it as it is. */
-const RULE_STATE = {
-  changeSuggested: ["Change suggested", "What learning finds now differs from this rule. Accept or Reject the change under Suggestions."],
-  kept: ["Kept as you chose", "What learning finds now differs from this rule, and you kept it as it is. Learn again under Not learned suggests the change."],
-  notSeen: ["Not seen lately", "The videos learned from no longer show this rule."],
-} as const;
-
 function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string> }) {
   const [menu, setMenu] = useState<{ rule: StyleRule; at: { x: number; y: number; align: "end" }; keyboard: boolean; back: HTMLElement } | null>(null);
   if (view.rules.length === 0) return null;
   const items = (rule: StyleRule): MenuEntry[] => [
-    { label: "Revert", run: () => void changeStyle({ type: "revert", title: rule.title }).then((done) => done && toastUndo(`Put back ${rule.title} as it was`, view.version)) },
+    { label: "Revert", run: () => void changeStyle({ type: "revert", title: rule.title }).then((done) => done && toastUndo(revertedText(rule.title, useStyle.getState().view), view.version)) },
     { label: "Remove", danger: true, run: () => void changeStyle({ type: "remove", title: rule.title }).then((done) => done && toastUndo(`Removed ${rule.title}`, view.version)) },
   ];
   return (
@@ -288,7 +262,7 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
             <span className="flex min-w-0 items-center gap-2 text-[13px] text-fg/85">
               <span className="truncate">{rule.summary || "As written in your style"}</span>
               {rule.byYou && (
-                <span className="flex shrink-0 items-center gap-1 text-[12px] text-muted" title="You changed this rule by hand, so learning leaves it as it is">
+                <span className="flex shrink-0 items-center gap-1 text-[12px] text-muted" title={BY_YOU}>
                   <Pencil size={12} /> Changed by you
                 </span>
               )}
@@ -298,7 +272,7 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
             ) : rule.byYou || rule.state === "backed" ? (
               <span />
             ) : rule.state === "fromTemplate" ? (
-              <span className="max-w-[180px] truncate text-[12px] text-muted" title={`Taken from ${rule.template}, a video you like. Learning from your own videos can suggest changing it.`}>
+              <span className="max-w-[180px] truncate text-[12px] text-muted" title={fromTemplate(rule.template)}>
                 From {rule.template}
               </span>
             ) : (
@@ -336,8 +310,6 @@ function LearnedRules({ view, changed }: { view: StyleView; changed: Set<string>
   );
 }
 
-const REASON: Record<StyleFrozen, string> = { rejected: "Rejected", removed: "Removed", reverted: "Put back by you", edited: "Changed by you" };
-
 function NotLearned({ view }: { view: StyleView }) {
   const [open, setOpen] = useState(false);
   const rules = view.notLearned.filter((n) => n.reason !== "edited");
@@ -365,11 +337,6 @@ function NotLearned({ view }: { view: StyleView }) {
   );
 }
 
-function source(s: StyleSource) {
-  if (s.kind === "pair") return `Your recording and finished video · matched ${Math.round((s.matched ?? 0) * 100)}%`;
-  return s.kind === "timeline" ? `Your cut in another editor · ${when(s.atMs)}` : `Your edit of this project · ${when(s.atMs)}`;
-}
-
 function LearnedFrom({ view }: { view: StyleView }) {
   if (view.sources.length === 0) return null;
   return (
@@ -379,7 +346,7 @@ function LearnedFrom({ view }: { view: StyleView }) {
         {view.sources.map((s, i) => (
           <li key={i} className="flex min-h-10 flex-col justify-center rounded-lg px-3 py-1.5">
             <span className="truncate text-[13px] text-fg">{s.title}</span>
-            <span className="text-[12px] text-muted">{source(s)}</span>
+            <span className="text-[12px] text-muted">{sourceText(s)}</span>
           </li>
         ))}
       </ul>
@@ -444,6 +411,7 @@ function ResetDialog({ view, onClose }: { view: StyleView; onClose: () => void }
         aria-labelledby="reset-title"
         aria-describedby="reset-text"
         onKeyDown={(e) => {
+          trapTab(e);
           if (e.key !== "Escape") return;
           e.stopPropagation();
           onClose();
@@ -488,7 +456,7 @@ function TextEditor({ view, onDone }: { view: StyleView; onDone: () => void }) {
     if (await changeStyle({ type: "setText", text, baseVersion: opened.version }, "Saved your style")) onDone();
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 px-6 pb-6">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 pr-10 pb-6 pl-8">
       <textarea
         ref={area}
         value={text}
@@ -511,7 +479,7 @@ function TextEditor({ view, onDone }: { view: StyleView; onDone: () => void }) {
         <Button pill onClick={onDone}>
           Cancel
         </Button>
-        <Button pill variant="primary" onClick={() => void save()} title="Save (Ctrl+S)">
+        <Button pill variant="primary" onClick={() => void save()} title={`Save (${systemKey("Ctrl+S")})`}>
           Save
         </Button>
       </div>
@@ -548,22 +516,19 @@ export function StylePage() {
   const ruleCount = view ? view.rules.length + view.own.length : 0;
   return (
     <>
-      <div className="flex h-16 shrink-0 items-center gap-2 pl-6 pr-4">
-        <h1 className="shrink-0 text-[17px] font-semibold text-fg">Your style</h1>
-        {ruleCount > 0 && <span className="tabular shrink-0 text-[13px] text-muted">{plural(ruleCount, "rule")}</span>}
-        <div className="flex-1" />
+      <PageHeader title="Your style" detail={ruleCount > 0 && plural(ruleCount, "rule")}>
         {view && !editing && (
           <>
             <VersionsButton view={view} onReset={() => setResetting(true)} />
-            <Button variant="ghost" onClick={() => setEditing(true)} title="Read and change EDIT.md, the file the AI follows">
-              <FileText size={14} /> Edit as text
-            </Button>
-            <Button variant={empty ? "primary" : "secondary"} onClick={() => useStyle.setState({ learnOpen: true })}>
+            <button type="button" onClick={() => setEditing(true)} title="Read and change EDIT.md, the file the AI follows" className={`${CAPSULE} shrink-0 px-3.5`}>
+              <FileText size={15} className="text-muted" /> Edit as text
+            </button>
+            <Button variant={empty ? "primary" : "secondary"} pill className="h-[34px] shrink-0" onClick={() => useStyle.setState({ learnOpen: true })}>
               Learn my style…
             </Button>
           </>
         )}
-      </div>
+      </PageHeader>
       {error && !view ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center text-[13px] text-muted">
           <AlertCircle size={28} className="text-danger" />
@@ -575,8 +540,9 @@ export function StylePage() {
       ) : !view ? null : editing ? (
         <TextEditor view={view} onDone={() => setEditing(false)} />
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-24">
+        <div className="min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
           <div className="flex max-w-[920px] flex-col gap-8">
+            <RewrittenCard view={view} />
             {empty ? <Empty /> : <SignInCard />}
             {view.suggestions.length > 0 && (
               <section aria-label="Suggestions">

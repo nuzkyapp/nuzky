@@ -4,17 +4,19 @@ import { askKeysQuestion } from "../../lib/keysQuestion";
 import { closeSettings } from "../../lib/settings";
 import { SETUP_STEPS, useSetup } from "../../lib/setup";
 import { trySample } from "../../lib/tour";
-import { checkForUpdates, downloadUpdate, setAutoCheck, useUpdates } from "../../lib/updates";
+import { byHand, checkForUpdates, chooseEarlier, downloadUpdate, earlierVersions, setAutoCheck, useUpdates } from "../../lib/updates";
 import { hasNotes, openWhatsNew } from "../../lib/whatsNew";
 import { Button, Switch } from "../ui";
 import { UpdateNuzkyButton } from "../Updates";
 import { Group, Item } from "./parts";
+import { TerminalSection } from "./TerminalSection";
 
 /** Settings › General: which Nuzky this is and its updates, and the ways to get started again. */
 export function GeneralPane() {
-  const { version, enabled, auto, latest, checking, install } = useUpdates();
+  const { version, enabled, way, auto, latest, checking, install, back } = useUpdates();
   const done = useSetup((s) => SETUP_STEPS.filter((step) => s.states[step] === "done").length);
-  const busy = checking ? "Checking for updates…" : install ? "The update is on its way." : undefined;
+  const busy = checking ? "Checking for updates…" : install ? `${back ? `Nuzky ${back}` : "The update"} is on its way.` : undefined;
+  const earlier = earlierVersions().length > 0 && !install;
   const preset = useKeys((s) => PRESETS[s.preset].name);
 
   return (
@@ -23,14 +25,16 @@ export function GeneralPane() {
         <Item
           title={`Nuzky ${version}`}
           detail={
-            !enabled ? (
+            way === "flathub" ? (
+              "Flathub updates this copy, in your software app or with flatpak update."
+            ) : !enabled ? (
               "This copy doesn't update itself."
             ) : checking === "manual" ? (
               <span className="flex items-center gap-1">
                 <Loader2 size={12} className="shrink-0 animate-spin" /> Checking for updates…
               </span>
             ) : latest ? (
-              `Nuzky ${latest} is available.`
+              [`Nuzky ${latest} is available.`, byHand()].filter(Boolean).join(" ")
             ) : (
               <span className="flex items-center gap-1">
                 <Check size={12} strokeWidth={3} className="shrink-0 text-ok" /> Up to date
@@ -53,8 +57,8 @@ export function GeneralPane() {
             <Switch label="Check for updates automatically" checked={auto} onChange={setAutoCheck} />
           </Item>
         )}
-        {(hasNotes(version) || (enabled && latest)) && (
-          <div className="flex gap-4 border-t border-white/[.05] px-3.5 py-2">
+        {(hasNotes(version) || (enabled && latest) || earlier) && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-white/[.05] px-3.5 py-2">
             {hasNotes(version) && (
               <button
                 type="button"
@@ -70,6 +74,18 @@ export function GeneralPane() {
             {enabled && latest && (
               <button type="button" onClick={downloadUpdate} className="text-[12px] font-medium text-accent hover:underline">
                 What's new in Nuzky {latest}…
+              </button>
+            )}
+            {earlier && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeSettings();
+                  void chooseEarlier();
+                }}
+                className="text-[12px] font-medium text-accent hover:underline"
+              >
+                Go back to an earlier version…
               </button>
             )}
           </div>
@@ -110,6 +126,7 @@ export function GeneralPane() {
           </Button>
         </Item>
       </Group>
+      <TerminalSection />
     </div>
   );
 }

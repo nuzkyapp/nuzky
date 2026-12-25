@@ -4,18 +4,41 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 nuzky-engine.workspace = true
 anyhow.workspace = true
 dunce = "1.0.5"
+log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.0"
 png = "0.18.1"
+# Real FFT (MIT OR Apache-2.0) for the spectrum the voice separation reads; the engine already builds it.
+realfft = "3.5.0"
+# eSpeak NG's pronunciation rules (GPL-3.0-or-later) in Rust, with the languages of the voices in src/speak/voices.rs.
+espeak-ng = { version = "0.3.0", features = ["bundled-data-en"] }
+# Numbers, dates and abbreviations in words (MIT AND Apache-2.0 AND Unicode-3.0), for the voices that read letters.
+zyphra-textnorm = { version = "0.3.2", default-features = false, features = ["lang-cs", "lang-en", "prepass"] }
+unicode-normalization = "0.1.25"
+# The GGUF file and the matrix products of the Czech voice in src/speak/zonos; the versions nuzky-analysis has.
+candle-core = { version = "0.11.0", default-features = false }
+gemm = "0.19.0"
+rayon = "1"
+# Which language a text is in, so no voice reads one it does not speak (src/speak/language.rs).
+whatlang = "0.18.0"
 
 # Loaded at run time, never linked: see src/runtime.rs.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic"] }
+
+# Its build for the Mac runs the enlarging model on the graphics chip through Core ML.
+[target.'cfg(target_os = "macos")'.dependencies]
+# How much memory the Mac has (src/speak/natural.rs).
+libc = "0.2"
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["coreml"] }
 
 # Microsoft's build for iOS is a static library, so there it is linked into the app: scripts/ios/build-engine.sh.
 # On Android the engine links the shared library from Microsoft's AAR: scripts/android/build-engine.sh.

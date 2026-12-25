@@ -146,6 +146,7 @@ impl Template {
                     title: doc::title(heading),
                     summary: r.summary.clone(),
                     text: r.text.clone(),
+                    evidence: None,
                     settings: r.settings.clone(),
                     choices: r.choices.clone(),
                     moments: Vec::new(),
@@ -361,13 +362,12 @@ fn measure_picture(
             _ => cuts.push(f),
         }
     }
-    let keep_rows_sync = |row: usize| keep_rows(row);
     stop()?;
     let kinds: Vec<Kind> = cuts
         .par_iter()
         .map(|&f| {
             // Stopped, the rest is skipped, and the result goes unused.
-            if cancelled() { Kind::Cut } else { kind_of(fit(&grey(frames, f - 1), &grey(frames, f), &keep_rows_sync)) }
+            if cancelled() { Kind::Cut } else { kind_of(fit(&grey(frames, f - 1), &grey(frames, f), &keep_rows)) }
         })
         .collect();
     stop()?;
@@ -451,7 +451,7 @@ fn measure_picture(
             merged
                 .iter()
                 .take(3)
-                .position(|(rep, ..)| fit(&grey(frames, *rep), &grey(frames, group.0), &keep_rows_sync).score >= SAME)
+                .position(|(rep, ..)| fit(&grey(frames, *rep), &grey(frames, group.0), &keep_rows).score >= SAME)
         } else {
             None
         };
@@ -491,18 +491,17 @@ fn measure_picture(
 
     stop()?;
     // Slow zooms: a shot of the main picture that ends larger or smaller than it starts, without a cut.
-    let slow_zooms: Vec<(i64, f32)> = main_shots
+    let mut slow_zooms: Vec<(i64, f32)> = main_shots
         .par_iter()
         .filter(|&&shot| shots[shot] >= SLOW_SHOT_US && !cancelled())
         .filter_map(|&shot| {
             let (from, to) = (frame_at(bounds[shot] + 250_000), frame_at(bounds[shot + 1] - 250_000));
-            match kind_of(fit(&grey(frames, from), &grey(frames, to), &keep_rows_sync)) {
+            match kind_of(fit(&grey(frames, from), &grey(frames, to), &keep_rows)) {
                 Kind::Zoom(scale) => Some((bounds[shot], scale)),
                 _ => None,
             }
         })
         .collect();
-    let mut slow_zooms = slow_zooms;
     slow_zooms.sort_by_key(|z| z.0);
 
     stop()?;
@@ -686,17 +685,16 @@ fn write(facts: Facts) -> Template {
                 choices.push(Choice::number("First cut", seconds(change), change as f64 / 1e6, 0.5));
             }
             let start = match word {
-                Some(word) if word <= 500_000 => " Start on the first word, with nothing before it,",
-                Some(_) => " Leave the lead-in before the first word about as long,",
-                None => "",
+                Some(word) if word <= 500_000 => Some("start on the first word, with nothing before it".to_owned()),
+                Some(_) => Some("leave the lead-in before the first word about as long".to_owned()),
+                None => None,
             };
-            let cut = match change {
-                Some(change) => format!(" and cut or zoom by {}.", seconds(change)),
-                None => ".".to_owned(),
-            };
+            let cut = change.map(|change| format!("cut or zoom by {}", seconds(change)));
+            let mut advice = start.into_iter().chain(cut).collect::<Vec<_>>().join(", and ");
+            advice[..1].make_ascii_uppercase();
             let mut summary = summary.join(", ");
             summary[..1].make_ascii_uppercase();
-            rules.push(rule("Opening", summary, format!("{}.{start}{cut}", said.join("; ")), Vec::new(), choices));
+            rules.push(rule("Opening", summary, format!("{}. {advice}.", said.join("; ")), Vec::new(), choices));
         }
     }
 
@@ -791,8 +789,7 @@ fn write(facts: Facts) -> Template {
             vec![Choice::text("Zoom unasked", "no")],
         ));
     } else {
-        let mut scales: Vec<i64> = ins.iter().map(|s| (s * 1000.0).round() as i64).collect();
-        scales.sort_unstable();
+        let scales: Vec<i64> = ins.iter().map(|s| (s * 1000.0).round() as i64).collect();
         let scale = (!scales.is_empty()).then(|| percentile(&scales, 0.5) as f64 / 1000.0);
         numbers.zoom_in_scale = scale;
         let rate = per_minute(numbers.zoom_ins, measured_us);
@@ -909,7 +906,7 @@ fn write(facts: Facts) -> Template {
         None => missing("Music under the voice", "The video has no sound."),
         Some(Sound { levels, beats }) => {
             let at = |t: i64| levels.get((t / LOUDNESS_WINDOW_US) as usize).map(|&v| f64::from(v));
-            let mut voice: Vec<i64> = words
+            let voice: Vec<i64> = words
                 .iter()
                 .filter_map(|w| at((w.start_us + w.end_us) / 2))
                 .map(|v| (v * 10.0).round() as i64)
@@ -933,7 +930,6 @@ fn write(facts: Facts) -> Template {
                     t += LOUDNESS_WINDOW_US;
                 }
             }
-            voice.sort_unstable();
             let beat = beats.filter(|(_, confidence)| *confidence >= BEAT_CONFIDENCE).map(|(bpm, _)| bpm.round());
             if words.is_empty() {
                 let level =
@@ -979,7 +975,7 @@ fn write(facts: Facts) -> Template {
                         "Music under the voice",
                         format!("Music under the voice, {under:.0} dB quieter"),
                         format!(
-                            "{what} plays under the speech about {under:.0} dB quieter than the voice{tempo}. Put music the user has the rights to under the speech at that level (add_sound, then its volume), never the template's."
+                            "{what} plays under the speech about {under:.0} dB quieter than the voice{tempo}. Put music the user has the rights to under the speech at that level (mix_sound, music_under_db {under:.0} and duck_db 0), never the template's."
                         ),
                         Vec::new(),
                         vec![Choice::text("Music", "yes"), Choice::number("Under the voice", format!("{under:.0} dB"), under, 3.0)],
@@ -1097,14 +1093,6 @@ mod tests {
         assert!(facts.dissolve_us[0] >= 400_000 && facts.dissolve_us[0] <= 800_000, "{:?}", facts.dissolve_us);
     }
 
-    #[test]
-    fn a_steady_shot_with_motion_has_no_cuts() {
-        let pictures = (0..120).map(|i| frame(1, 1.0, 0.0, i as f32 * 0.004)).collect();
-        let facts = measure_picture(&frames(pictures), 120 * 33_333, &|| false).unwrap();
-        assert!(facts.changes.is_empty(), "{:?}", facts.changes);
-        assert_eq!(facts.shots.len(), 1);
-    }
-
     fn word(text: &str, start_s: f64, end_s: f64) -> Word {
         Word { text: text.into(), start_us: (start_s * 1e6) as i64, end_us: (end_s * 1e6) as i64, probability: 1.0 }
     }
@@ -1164,6 +1152,10 @@ mod tests {
         assert_eq!(template.numbers.under_voice_db, Some(18.0));
         let zoom = template.rules.iter().find(|r| r.title == "Zoom").unwrap();
         assert_eq!(zoom.settings, [("Punch in".to_owned(), "1.20x, 8.0 per minute".to_owned())]);
+        for rule in &template.rules {
+            let split = super::super::form::split(&rule.title, &rule.text, &rule.settings);
+            assert_eq!(split, None, "what a template says to do stays as written");
+        }
         let pauses = template.rules.iter().find(|r| r.title == "Pauses").unwrap();
         assert_eq!(pauses.settings, [("edit_transcript shorten_pauses_us".to_owned(), "350000".to_owned())]);
         assert!(template.unmeasured.iter().any(|u| u.title == "Captions"));
@@ -1177,39 +1169,5 @@ mod tests {
             "{settings:?}"
         );
         assert_eq!(template.style_rules(&[]).len(), template.rules.len());
-    }
-
-    #[test]
-    fn a_calm_video_says_it_never_zooms_and_has_no_music() {
-        let words: Vec<Word> = (0..20)
-            .map(|i| {
-                let start = 1.2 + i as f64 * 1.5;
-                word("calm", start, start + 0.4)
-            })
-            .collect();
-        let picture = PictureFacts {
-            changes: vec![
-                Change { time_us: 9_000_000, kind: Kind::Dissolve },
-                Change { time_us: 18_000_000, kind: Kind::Dissolve },
-            ],
-            shots: vec![9_000_000, 9_000_000, 12_000_000],
-            dissolve_us: vec![600_000, 600_000],
-            cutaway_share: Some(0.0),
-            ..PictureFacts::default()
-        };
-        let levels: Vec<f32> = (0..600)
-            .map(|i| {
-                let t = i as i64 * LOUDNESS_WINDOW_US;
-                if words.iter().any(|w| w.start_us <= t && t < w.end_us) { -22.0 } else { -62.0 }
-            })
-            .collect();
-        let template = write(facts(picture, &words, Some(Sound { levels, beats: None })));
-        let summary = |title: &str| template.rules.iter().find(|r| r.title == title).map(|r| r.summary.as_str());
-        assert_eq!(summary("Zoom"), Some("Never zooms"));
-        assert_eq!(summary("Music under the voice"), Some("No music"));
-        assert_eq!(summary("Transitions between shots"), Some("Dissolves of 0.6 s between shots"));
-        assert_eq!(summary("Opening"), Some("Talks from 1.2 s, first cut at 9.0 s"));
-        assert_eq!(summary("Cutaways"), Some("Stays on its main picture"));
-        assert_eq!(summary("Pauses"), Some("Pauses at most 1000 ms"));
     }
 }

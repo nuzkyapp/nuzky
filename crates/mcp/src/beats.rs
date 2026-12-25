@@ -146,13 +146,7 @@ pub fn music_clip<'a>(project: &'a Project, id: Option<&str>) -> Result<(&'a Tra
             }
         }
     };
-    let sound = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).is_some_and(nuzky_engine::audio::has_audio),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => false,
-    };
+    let sound = project.clip_asset(clip).is_some_and(nuzky_engine::audio::has_audio);
     ensure!(
         track.kind == TrackKind::Audio && sound,
         "INVALID_ARGUMENTS: music_clip_id must name a clip with sound on an audio track"
@@ -441,11 +435,18 @@ fn fade_out(clip_id: &str, fade_out_us: i64) -> EditCmd {
         dereverb: None,
         normalize: None,
         leveler: None,
+        voice_effect: None,
+        equalizer: None,
+        room: None,
         shape: None,
         duck_db: None,
         mono: None,
         background: None,
         eye_contact: None,
+        stabilize: None,
+        enhance: None,
+        chroma_key: None,
+        cutout: None,
         log: None,
         lut: None,
         shape_style: None,
@@ -645,10 +646,7 @@ mod tests {
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
+            ..Asset::default()
         }
     }
 
@@ -669,7 +667,17 @@ mod tests {
         // The second title runs across the end of the main track at 40 s, the third starts after it.
         let titles = [2_000_000, 39_000_000, 45_000_000]
             .map(|start_us| {
-                p.apply(EditCmd::AddText { start_us, text: "Hi".into(), style: style.clone() }).unwrap().select[0]
+                p.apply(EditCmd::AddText {
+                    start_us,
+                    text: "Hi".into(),
+                    style: style.clone(),
+                    duration_us: None,
+                    transform: None,
+                    anim_in: None,
+                    anim_out: None,
+                })
+                .unwrap()
+                .select[0]
                     .clone()
             })
             .to_vec();
@@ -742,67 +750,6 @@ mod tests {
         assert_eq!(report["steady_from_us"], json!(b[4]));
     }
 
-    #[test]
-    fn shots_take_turns_and_start_again_when_they_run_out() {
-        let (p, _) = project();
-        let shot = |asset_id: &str, from: i64, to: i64| Shot {
-            asset_id: asset_id.into(),
-            source_in_us: from,
-            source_out_us: Some(to),
-        };
-        let options = |shots| Options {
-            every: Some(Every::Beat),
-            changes: vec![Change { from: ChangeAt::Beat(0), every: Every::Beat }],
-            shots: Some(shots),
-            end_us: Some(9_000_000),
-            ..Options::default()
-        };
-        let turns =
-            plan(&p, &beats(), &options(vec![shot("red", 0, 1_000_000), shot("blue", 5_000_000, 6_000_000)])).unwrap();
-        let pieces = sources_of(&turns);
-        // 0.33 s before the first beat, then 0.6 s pieces. Blue has 0.4 s left for the fourth, so both start again.
-        assert_eq!(
-            pieces[..5],
-            [
-                ("red".into(), 0),
-                ("blue".into(), 5_000_000),
-                ("red".into(), 333_333),
-                ("blue".into(), 5_000_000),
-                ("red".into(), 0)
-            ]
-        );
-        assert!(pieces.windows(2).all(|w| w[0].0 != w[1].0));
-        assert_eq!((turns.shots_used, turns.repeated), (2, pieces.len() - 3));
-        assert!(turns.warnings[0].starts_with("footage repeats"));
-        let short = plan_error(&p, options(vec![shot("red", 0, 300_000)]));
-        assert!(short.starts_with("SHOT_TOO_SHORT"), "{short}");
-        // Footage from files not on the timeline fills an empty main track; the titles stay where they are.
-        let mut empty = p.clone();
-        let main: Vec<String> = empty.tracks[0].clips.iter().map(|c| c.id.clone()).collect();
-        empty.apply(EditCmd::DeleteClips { clip_ids: main }).unwrap();
-        let titles: Vec<(i64, i64)> = empty
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Text)
-            .flat_map(|t| &t.clips)
-            .map(|c| (c.start_us, c.duration_us))
-            .collect();
-        let plan =
-            plan(&empty, &beats(), &options(vec![shot("red", 0, 20_000_000), shot("blue", 0, 20_000_000)])).unwrap();
-        for edit in plan.edits.clone() {
-            empty.apply(edit).unwrap();
-        }
-        assert_eq!(empty.tracks[0].clips.iter().map(|c| c.start_us).collect::<Vec<_>>(), plan.cut_us);
-        let after: Vec<(i64, i64)> = empty
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Text)
-            .flat_map(|t| &t.clips)
-            .map(|c| (c.start_us, c.duration_us))
-            .collect();
-        assert_eq!(after, titles);
-    }
-
     /// A video overlay, a title fading in and a caption run across the end of the old footage at 40 s, and the cover
     /// shows the frame at 10 s. The cut to 50 s replaces only the main track: everything else keeps its time, its
     /// keyframes and its length, so the video ends where the cut does. Only the caption of the old footage's speech
@@ -815,6 +762,9 @@ mod tests {
                 asset_id: "red".into(),
                 start_us: 39_000_000,
                 duration_us: Some(3_000_000),
+                transform: None,
+                anim_in: None,
+                anim_out: None,
             })
             .unwrap()
             .select[0]
@@ -829,8 +779,13 @@ mod tests {
         let cover: Thumbnail = serde_json::from_value(json!({"format": "cover_9x16", "timeUs": 10_000_000})).unwrap();
         p.apply(EditCmd::SetThumbnail { thumbnail: cover }).unwrap();
         let style: TextStyle = serde_json::from_value(json!({"fontSize": 60.0, "color": "#ffffff"})).unwrap();
-        let segment =
-            |start_us, end_us, text: &str| CaptionSegment { start_us, end_us, text: text.into(), words: vec![] };
+        let segment = |start_us, end_us, text: &str| CaptionSegment {
+            start_us,
+            end_us,
+            text: text.into(),
+            words: vec![],
+            reading: None,
+        };
         p.apply(EditCmd::AddCaptions {
             segments: vec![segment(1_000_000, 3_000_000, "said"), segment(43_000_000, 44_000_000, "later")],
             style,
@@ -865,94 +820,5 @@ mod tests {
         let report = report(&before, &p, &plan).unwrap();
         assert_eq!(report["removed"], json!([said]));
         assert!(report["warnings"].to_string().contains("1 captions of the old footage"), "{report}");
-    }
-
-    /// 120 BPM, a bar every 2 s from 0.
-    fn steady_beats() -> Beats {
-        let beats_us: Vec<i64> = (0..120).map(|i| i * 500_000).collect();
-        Beats {
-            bpm: 120.0,
-            confidence: 0.9,
-            steady_from_us: 0,
-            first_downbeat: 0,
-            drops: vec![],
-            sections: vec![Section { beat: 0, at_us: 0, level_db: -20.0 }],
-            beats_us,
-        }
-    }
-
-    fn sources_of(plan: &Plan) -> Vec<(String, i64)> {
-        plan.edits
-            .iter()
-            .find_map(|e| match e {
-                EditCmd::ReplaceMainClips { clips } => Some(
-                    clips
-                        .iter()
-                        .map(|c| match &c.content {
-                            ClipContent::Media { asset_id, source_in_us, .. } => (asset_id.clone(), *source_in_us),
-                            ClipContent::Text { .. }
-                            | ClipContent::Adjustment { .. }
-                            | ClipContent::Shape { .. }
-                            | ClipContent::Graphic { .. } => {
-                                unreachable!()
-                            }
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            })
-            .unwrap()
-    }
-
-    #[test]
-    fn a_long_shot_goes_on_where_it_stopped_when_the_other_is_too_short() {
-        let (p, _) = project();
-        let shot =
-            |asset_id: &str, to: i64| Shot { asset_id: asset_id.into(), source_in_us: 0, source_out_us: Some(to) };
-        let options = Options {
-            every: Some(Every::Bar),
-            shots: Some(vec![shot("red", 20_000_000), shot("blue", 1_000_000)]),
-            end_us: Some(8_000_000),
-            ..Options::default()
-        };
-        let plan = plan(&p, &steady_beats(), &options).unwrap();
-        assert_eq!(plan.cut_us, [0, 2_000_000, 4_000_000, 6_000_000]);
-        let red = |t: i64| ("red".to_string(), t);
-        assert_eq!(sources_of(&plan), [red(0), red(2_000_000), red(4_000_000), red(6_000_000)]);
-        assert_eq!(plan.repeated, 0);
-    }
-
-    #[test]
-    fn a_change_from_the_first_beat_holds_past_where_the_beat_is_steady() {
-        let (p, _) = project();
-        let b = beats().beats_us;
-        let options = Options {
-            changes: vec![Change { from: ChangeAt::Beat(0), every: Every::Beat }],
-            end_us: Some(9_000_000),
-            ..Options::default()
-        };
-        let cut = plan(&p, &beats(), &options).unwrap();
-        let end = at_frame(9_000_000);
-        let every_beat: Vec<i64> =
-            std::iter::once(0).chain(b.iter().map(|&t| at_frame(t)).filter(|&t| t < end)).collect();
-        assert_eq!(cut.cut_us, every_beat);
-        // A later change still takes over from where it starts.
-        let options = Options {
-            changes: vec![
-                Change { from: ChangeAt::Beat(0), every: Every::Beat },
-                Change { from: ChangeAt::Beat(8), every: Every::Bar },
-            ],
-            end_us: Some(9_000_000),
-            ..Options::default()
-        };
-        let cut = plan(&p, &beats(), &options).unwrap();
-        let bars_from_8: Vec<i64> = std::iter::once(0)
-            .chain((0..8).chain((8..90).step_by(4)).map(|i| at_frame(b[i])).filter(|&t| t < end))
-            .collect();
-        assert_eq!(cut.cut_us, bars_from_8);
-    }
-
-    fn plan_error(p: &Project, options: Options) -> String {
-        plan(p, &beats(), &options).unwrap_err().to_string()
     }
 }

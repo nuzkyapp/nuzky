@@ -73,6 +73,46 @@ pub struct Model {
     pub default_effort: Option<String>,
 }
 
+/// The models a `catalog` lists to choose from, in its order or, as Codex shows its own, `by_priority`.
+pub fn listed_models(catalog: &[u8], by_priority: bool) -> serde_json::Result<Vec<Model>> {
+    #[derive(Deserialize)]
+    struct Level {
+        effort: String,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        slug: String,
+        display_name: String,
+        visibility: String,
+        priority: Option<i64>,
+        #[serde(default)]
+        supported_reasoning_levels: Vec<Level>,
+        default_reasoning_level: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Catalog {
+        models: Vec<Entry>,
+    }
+    let mut models = serde_json::from_slice::<Catalog>(catalog)?.models;
+    models.retain(|m| m.visibility == "list");
+    if by_priority {
+        models.sort_by_key(|m| m.priority);
+    }
+    Ok(models
+        .into_iter()
+        .map(|m| {
+            let efforts: Vec<String> = m
+                .supported_reasoning_levels
+                .into_iter()
+                .map(|level| level.effort)
+                .filter(|effort| EFFORTS.contains(&effort.as_str()))
+                .collect();
+            let default_effort = m.default_reasoning_level.filter(|effort| efforts.contains(effort));
+            Model { slug: m.slug, display_name: m.display_name, efforts, default_effort }
+        })
+        .collect())
+}
+
 pub struct ChatGpt {
     issuer: String,
     api: String,
@@ -168,23 +208,6 @@ impl ChatGpt {
 
     /// The selected account's models, in ChatGPT's display order.
     pub fn models(&self) -> Result<Vec<Model>> {
-        #[derive(Deserialize)]
-        struct Level {
-            effort: String,
-        }
-        #[derive(Deserialize)]
-        struct Entry {
-            slug: String,
-            display_name: String,
-            visibility: String,
-            #[serde(default)]
-            supported_reasoning_levels: Vec<Level>,
-            default_reasoning_level: Option<String>,
-        }
-        #[derive(Deserialize)]
-        struct Catalog {
-            models: Vec<Entry>,
-        }
         let http = self.http();
         let mut renew = false;
         loop {
@@ -206,23 +229,8 @@ impl ChatGpt {
                         .limit(MAX_BYTES)
                         .read_to_string()
                         .map_err(|_| anyhow!("MODELS_FAILED: Couldn't read ChatGPT's model list."))?;
-                    let catalog: Catalog = serde_json::from_str(&body)
-                        .map_err(|_| anyhow!("MODELS_FAILED: Couldn't read ChatGPT's model list."))?;
-                    return Ok(catalog
-                        .models
-                        .into_iter()
-                        .filter(|m| m.visibility == "list")
-                        .map(|m| {
-                            let efforts: Vec<String> = m
-                                .supported_reasoning_levels
-                                .into_iter()
-                                .map(|level| level.effort)
-                                .filter(|effort| EFFORTS.contains(&effort.as_str()))
-                                .collect();
-                            let default_effort = m.default_reasoning_level.filter(|effort| efforts.contains(effort));
-                            Model { slug: m.slug, display_name: m.display_name, efforts, default_effort }
-                        })
-                        .collect());
+                    return listed_models(body.as_bytes(), false)
+                        .map_err(|_| anyhow!("MODELS_FAILED: Couldn't read ChatGPT's model list."));
                 }
                 401 if !renew => renew = true,
                 401 => bail!("NOT_SIGNED_IN: ChatGPT didn't accept the sign-in. Sign in again."),
@@ -254,7 +262,7 @@ impl ChatGpt {
         };
         let saved_client = reg.client_id.as_deref().filter(|_| !another_account);
         let listener = Listener::bind()?;
-        let attempt = Attempt::new(listener.redirect_uri()?);
+        let attempt = Attempt::new(listener.redirect_uri());
         let request = Authorize {
             client_id: saved_client,
             host_id: &reg.host_id,

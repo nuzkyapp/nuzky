@@ -1,7 +1,7 @@
 import {
   ArrowLeftToLine,
   ArrowRightToLine,
-  AudioLines,
+  Aperture, AudioLines, AudioWaveform,
   Blend,
   Captions,
   ChevronLeft,
@@ -23,6 +23,7 @@ import {
   History,
   Image,
   Keyboard,
+  LayoutTemplate,
   Link2,
   ListChecks,
   Maximize2,
@@ -53,8 +54,10 @@ import {
   SlidersHorizontal,
   Snowflake,
   Square,
+  ScanSearch,
   Sparkles,
   SquareDashed,
+  Speech,
   SquareSplitHorizontal,
   Trash2,
   TrianglesCenterlineDashedHorizontal,
@@ -68,13 +71,19 @@ import {
   ZoomIn,
   ZoomOut,
   type LucideIcon,
+  Brush,
+  Rows3,
 } from "lucide-react";
+import { showObject } from "../components/inspector/Inspector";
+import { api } from "./api";
+import { startMarking } from "./object";
 import { RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_REELS, runAction } from "./actions";
 import { addDraftFolder } from "./capcut";
 import { openCover, useCover } from "./cover";
 import { ACTIONS, type ActionId } from "./keys";
 import { fold, newProject, openProjectFile, pickOneVideo, pickVideosForNewProject, showHome, useLibrary } from "./library";
 import { ANIMATIONS, DEFAULT_ANIMATION_US, FORMATS, TRANSITIONS } from "./presets";
+import { switchBlocked } from "./timelines";
 import { usePreview } from "./preview";
 import { openReelsToFind, useReels } from "./reels";
 import { chooseDeliverable, deliverableBlocker } from "./deliverable";
@@ -83,6 +92,8 @@ import { openSharing } from "./remote";
 import { useSource } from "./source";
 import { openSettings } from "./settings";
 import { useSetup } from "./setup";
+import { enhanceClips, isEnhanced } from "./enhance";
+import { SPLITTING, splitSound, useSplitSound } from "./splitSound";
 import { useSounds } from "./sounds";
 import { useStickers } from "./stickers";
 import { openStyle } from "./style";
@@ -103,15 +114,18 @@ import {
   runningExports,
   rotateSelection,
   splitBlocker,
+  splitSoundBlocker,
   transitionTarget,
   useEditor,
   type PanelTab,
 } from "./store";
 import { trySample } from "./tour";
 import type { AnimationKind, Clip, Project } from "./types";
-import { useVoiceover } from "./voiceover";
+import { setVoiceoverMode, useVoiceover } from "./voiceover";
+import { chooseEarlier, earlierVersions, useUpdates } from "./updates";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
 import { openTemplate } from "./template";
+import { openSaveTemplate, showTemplates } from "./templates";
 import { openYoutube } from "./youtube";
 
 /** Where a command lives, as the palette groups them: the one home each feature has, then Nuzky itself. */
@@ -190,6 +204,9 @@ function whyNot(action: ActionId): string | null {
     }
     case "addTransition":
       return mainCuts(project).length ? null : "Put two clips on the main track first.";
+    case "nextTimeline":
+    case "previousTimeline":
+      return s.snap.timelines.length > 1 ? (switchBlocked() ?? (s.aiRun && s.lockShown ? AI_EDITING : null)) : "This project has one timeline.";
     case "delete":
       return s.selection.length || s.cut ? null : "Select a clip first.";
     case "duplicate":
@@ -245,6 +262,8 @@ const KEYED: Partial<Record<ActionId, Keyed>> = {
   redo: { section: "Timeline", detail: "Timeline", icon: Redo2, terms: "znovu opakovat krok" },
   zoomIn: { section: "Timeline", detail: "View", icon: ZoomIn, terms: "přiblížit časovou osu zvětšit", label: "Zoom the timeline in" },
   zoomOut: { section: "Timeline", detail: "View", icon: ZoomOut, terms: "oddálit časovou osu zmenšit", label: "Zoom the timeline out" },
+  nextTimeline: { section: "Timeline", detail: "Timeline", icon: ArrowRightToLine, terms: "sequence tab switch další časová osa přepnout" },
+  previousTimeline: { section: "Timeline", detail: "Timeline", icon: ArrowLeftToLine, terms: "sequence tab switch předchozí časová osa přepnout" },
   import: { section: "Add", detail: "Media", icon: Upload, terms: "add files video photo importovat přidat soubory média video fotky" },
   export: { section: "Deliver", detail: "Top bar", icon: Download, terms: "render save video exportovat uložit vyrenderovat" },
   aiPanel: { section: "App", detail: "Top bar", icon: Sparkles, terms: "agent chat claude codex chatgpt umělá inteligence asistent" },
@@ -340,8 +359,10 @@ const COMMANDS: Command[] = [
   tab("music", "Add music", "audio", Music, "song audio hudba písnička skladba", "#library-panel-audio input", () => useSounds.setState({ tab: "music" })),
   tab("effects", "Add a sound effect", "audio", AudioLines, "sfx whoosh audio zvuk zvukový efekt", "#library-panel-audio input", () => useSounds.setState({ tab: "effects" })),
   tab("transitions", "Transitions", "transitions", Blend, "wipe slide zoom kinds přechody druhy", undefined),
+  tab("videoEffects", "Effects", "effects", Aperture, "vhs glitch glow blur shake flash fisheye look efekty vzhled záblesk rozmazání třes", undefined),
   tab("filters", "Filters and LUTs", "filters", Palette, "color colour log lut grade filtr barvy barevné korekce", undefined),
   tab("adjustment", "Add adjustment layer", "filters", SlidersHorizontal, "adjustment layer grade colour over all clips vrstva úprav barevná korekce přes všechny klipy", "[data-add-adjustment]"),
+  button("newTimeline", "New timeline", "Timeline", "Timeline", Rows3, "sequence second video vertical version duplicate nová časová osa druhé video na výšku kopie", "[data-new-timeline], [data-add-timeline]"),
   {
     id: "splitScreen",
     label: "Split screen",
@@ -360,6 +381,61 @@ const COMMANDS: Command[] = [
   tab("plugins", "Plugins", "plugins", Puzzle, "plugin rozšíření doplňky", undefined),
   tab("media", "Media", "media", Film, "library files média knihovna soubory", undefined),
   button("detach", "Detach audio", "Selected clip", "Timeline", Unlink, "separate sound oddělit zvuk odpojit", "[data-detach-audio]"),
+  {
+    id: "splitSound",
+    label: "Split voice and background",
+    section: "Selected clip",
+    detail: "Inspector",
+    icon: AudioWaveform,
+    terms: "separate isolate vocals music stems noise remove music oddělit hlas od hudby pozadí odstranit hudbu zpěv ruch",
+    why: () => {
+      const { snap, selection } = useEditor.getState();
+      if (locked()) return AI_EDITING;
+      if (useSplitSound.getState().job) return `${SPLITTING}.`;
+      const clips = snap ? selection.map((id) => findClip(snap.project, id)?.clip).filter((c) => !!c) : [];
+      if (!snap || clips.length === 0) return "Select a clip with sound first.";
+      const why = clips.map((c) => splitSoundBlocker(snap.project, c));
+      return why.some((w) => w === null) ? null : `${why[0]}.`;
+    },
+    run: () => void splitSound(useEditor.getState().selection),
+  },
+  {
+    id: "enhance",
+    label: "Enhance",
+    section: "Selected clip",
+    detail: "Inspector",
+    icon: ScanSearch,
+    terms: "upscale sharpen enlarge restore old small blurry vylepšit zvětšit doostřit rozmazané staré video kvalita",
+    why: () => {
+      const { snap, selection } = useEditor.getState();
+      if (locked()) return AI_EDITING;
+      const clips = snap ? selection.map((id) => findClip(snap.project, id)) : [];
+      const pictures = clips.filter((f) => f?.clip.content.type === "media" && f.track.kind === "video");
+      if (pictures.length === 0) return "Select a video or image clip first.";
+      return pictures.some((f) => !isEnhanced(f!.clip)) ? null : "This clip is enhanced already.";
+    },
+    run: () => void enhanceClips(useEditor.getState().selection),
+  },
+  {
+    id: "cut-out-object",
+    label: "Cut out object",
+    section: "Selected clip",
+    detail: "Inspector",
+    icon: Brush,
+    terms: "mask rotoscope brush remove background object vyříznout objekt štětec odstranit pozadí maska auto pes",
+    why: () => {
+      const { snap, selection } = useEditor.getState();
+      if (locked()) return AI_EDITING;
+      const found = snap && selection.length === 1 ? findClip(snap.project, selection[0]) : undefined;
+      return found?.clip.content.type === "media" && found.track.kind === "video" ? null : "Select one video or image clip first.";
+    },
+    run: () => {
+      const [clipId] = useEditor.getState().selection;
+      // Without its model the section says how large that is and offers the download.
+      showObject();
+      void api.visionModels("object").then((m) => m.downloaded && !m.unavailable && startMarking(clipId));
+    },
+  },
   {
     id: "rotate",
     label: "Rotate 90°",
@@ -411,6 +487,12 @@ const COMMANDS: Command[] = [
     ...button("voiceover", "Record voiceover", "Add", "Timeline", Mic, "microphone narration nahrát komentář mikrofon hlas", "[data-voiceover-button]"),
     // Its button closes the voiceover while it is open.
     why: () => (useVoiceover.getState().phase !== "closed" ? "The voiceover is open." : controlWhy("[data-voiceover-button]")),
+    run: () => void setVoiceoverMode("record"),
+  },
+  {
+    ...button("readAloud", "Read text aloud", "Add", "Timeline", Speech, "text to speech tts voice narration voiceover ai voice převod textu na řeč přečíst komentář hlas", "[data-voiceover-button]"),
+    why: () => (useVoiceover.getState().phase !== "closed" ? "The voiceover is open." : controlWhy("[data-voiceover-button]")),
+    run: () => void setVoiceoverMode("read"),
   },
   button("compare", "Compare before and after", "Preview", "Preview", SquareSplitHorizontal, "original colour porovnat před po originál barvy", "[data-compare]"),
   button("safeZone", "Safe zones for Reels and TikTok", "Preview", "Preview", SquareDashed, "safe area vertical bezpečná zóna reels tiktok", "[data-safe-zone]"),
@@ -472,6 +554,23 @@ const COMMANDS: Command[] = [
     run: openTemplate,
   },
   {
+    id: "saveTemplate",
+    label: "Save as a template…",
+    section: "App",
+    detail: "Templates",
+    icon: LayoutTemplate,
+    terms: "template preset reuse format slots šablona uložit formát znovu použít",
+    why: () => {
+      const { snap } = useEditor.getState();
+      return snap && projectDuration(snap.project) > 0 ? null : "Add a video or picture first.";
+    },
+    run: () => {
+      const { snap } = useEditor.getState();
+      if (snap) openSaveTemplate({ path: snap.path, name: snap.project.name });
+    },
+  },
+  { id: "templates", label: "New video from a template…", section: "App", detail: "Templates", home: true, icon: LayoutTemplate, terms: "template start preset šablona nové video začít", why: () => null, run: showTemplates },
+  {
     id: "share",
     label: "Edit from your phone",
     section: "App",
@@ -495,6 +594,20 @@ const COMMANDS: Command[] = [
     why: () => (hasNotes(useWhatsNew.getState().version) ? null : "This version has no notes."),
     run: openWhatsNew,
   },
+  {
+    id: "goBack",
+    label: "Go back to an earlier version…",
+    section: "App",
+    detail: "Settings",
+    home: true,
+    icon: Undo2,
+    terms: "downgrade rollback previous version older release vrátit starší předchozí verze",
+    why: () => {
+      const { install } = useUpdates.getState();
+      return earlierVersions().length === 0 ? "There is no earlier version." : install ? "Another version is on its way." : null;
+    },
+    run: () => void chooseEarlier(),
+  },
 ];
 
 /** What each entry animation does, after its name in the palette. */
@@ -508,6 +621,13 @@ const ANIMATION_DETAIL: Record<AnimationKind, string> = {
   slideRight: "slide in from the left",
   pop: "pop in with a bounce",
   typewriter: "type the text letter by letter",
+  blur: "come into focus",
+  rise: "rise from behind an edge",
+  wipe: "wipe in from one side",
+  bounce: "drop in and bounce",
+  swing: "swing in like a sign",
+  spin: "spin into place",
+  flip: "flip over into place",
 };
 
 /** Whether a clip has the Animation tab: a video, a picture, a text or a shape; not sound, adjustment layers or graphics, which move by their scene. */

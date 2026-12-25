@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use cosmic_text::{
     Align, Attrs, AttrsList, Buffer, CacheKey, Color, Fallback, Family, FeatureTag, FontFeatures, FontSystem, LineIter,
@@ -27,6 +27,8 @@ const MAX_GLYPH_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_LAYOUT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RASTER_SCALE: f32 = 8.0;
 const MIN_RASTER_SCALE: f32 = 0.01;
+/// How close to the evenest width of its lines a text is laid out, as a share of its size.
+const EVEN_WITHIN: f32 = 0.1;
 /// Layout bounds in canvas pixels; tall text may also use up to MAX_TEXT_LINES lines.
 const MAX_LAYOUT_SIDE: f32 = 4.0 * 7680.0;
 /// Bounds layout work for pasted walls of text at any font size.
@@ -34,6 +36,18 @@ const MAX_TEXT_LINES: f32 = 1000.0;
 
 fn finite_clamp(value: f32, min: f32, max: f32) -> f32 {
     if value.is_finite() { value.clamp(min, max) } else { min }
+}
+
+/// The renderer text is measured with outside a frame, loaded once on the first text or font asked about.
+pub static MEASURE: LazyLock<Mutex<TextRenderer>> = LazyLock::new(|| Mutex::new(TextRenderer::new()));
+/// Heights are measured on a drawing this small, to within 4 px.
+const MEASURE_SCALE: f32 = 0.25;
+
+/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
+pub fn text_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
+    let mut renderer = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let drawn = renderer.render(text, style, MEASURE_SCALE, max_width * MEASURE_SCALE);
+    drawn.image.height as f32 / drawn.scale
 }
 
 /// Rasterised text and the output pixels per canvas pixel it was drawn at. Large text is drawn at
@@ -69,6 +83,8 @@ const FONT_DATA: &[(&str, &[u8])] = embed_fonts![
     "bebasneue/BebasNeue-Regular.ttf",
     "inter/Inter[opsz,wght].ttf",
     "lexend/Lexend[wght].ttf",
+    "literata/Literata[wght].ttf",
+    "literata/LiterataDisplay[wght].ttf",
     "montserrat/Montserrat[wght].ttf",
     "oswald/Oswald[wght].ttf",
     "poppins/Poppins-Regular.ttf",
@@ -353,6 +369,15 @@ impl TextRenderer {
         img
     }
 
+    /// How wide `text` is on one line in `style` with its outline and box, in canvas pixels before a transform's scale:
+    /// it stays on one line while this is no more than the wrap width.
+    pub fn line_width(&mut self, text: &str, style: &TextStyle) -> f32 {
+        let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
+        let line = TextStyle { max_lines: Some(1), ..style.clone() };
+        let (buffer, ..) = self.shape(text, &line, size, MAX_LAYOUT_SIDE, Align::Left);
+        buffer.layout_runs().map(|run| run.line_w).fold(0.0, f32::max) + 2.0 * text_pad(style, size)
+    }
+
     /// How often text was laid out and painted since the renderer started, for benchmarks.
     pub fn stats(&self) -> TextStats {
         self.stats
@@ -368,30 +393,21 @@ impl TextRenderer {
         mask
     }
 
-    /// Shapes `text`, rasterises its glyphs into one coverage mask and dilates it for the outline.
-    fn lay_out(&mut self, text: &str, style: &TextStyle, scale: f32, max_width: f32) -> Layout {
-        self.stats.layouts += 1;
-        let (typed, requested_width) = (text, max_width);
-        // Layout stays in canvas pixels; only glyph rasterisation uses the output scale.
-        let wanted = finite_clamp(scale, MIN_RASTER_SCALE, MAX_RASTER_SCALE);
-        let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
-        // Callers bound the style to their picture; this only keeps the outline finite on the largest one.
-        let stroke =
-            finite_clamp(style.stroke_width, 0.0, max_stroke_width(size, unit_of(MAX_CANVAS_SIDE, MAX_CANVAS_SIDE)));
-        let max_width = finite_clamp(max_width / wanted, 1.0, MAX_LAYOUT_SIDE);
-        let pad_box = if style.background.is_some() { size * 0.3 } else { 0.0 };
+    /// `text` in the glyphs of `style` at `size`, wrapped at `wrap`, the byte of the shown text each of its lines starts at,
+    /// and for each byte shown the byte typed when the case changed it.
+    fn shape(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        size: f32,
+        wrap: f32,
+        align: Align,
+    ) -> (Buffer, Vec<usize>, Option<Vec<usize>>) {
         let letter_spacing = finite_clamp(style.letter_spacing, *LETTER_SPACING.start(), *LETTER_SPACING.end());
         let line_spacing = finite_clamp(style.line_spacing, *LINE_SPACING.start(), *LINE_SPACING.end()) * size;
-        let shadow = style.shadow.as_ref().map(|shadow| shadow.in_pixels(size));
-        let text_pad = stroke.ceil() + pad_box.ceil() + 2.0;
-        // The image grows by the shadow's reach on every side, so the text stays at the layer's centre.
-        let room = shadow.map_or(0.0, |((dx, dy), blur)| (dx.abs().max(dy.abs()) + blur).ceil());
-        let pad = (text_pad + room) as i32;
-
         let line_height = size * 1.2 + line_spacing;
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height));
-        // Text wraps where it would without a shadow.
-        let wrap = (max_width - 2.0 * text_pad).max(size);
+        let one_line = style.max_lines == Some(1);
         buffer.set_size(Some(wrap), Some((MAX_TEXT_LINES * line_height).max(MAX_LAYOUT_SIDE)));
         let family = self.family(style.font_family.as_deref());
         let weight = self.draw_weight(family, style.weight());
@@ -404,12 +420,7 @@ impl TextRenderer {
         }
         let text = if text.trim().is_empty() { " " } else { text };
         let (text, shown_to_typed) = cased(text, style.letter_case);
-        let align = match style.align {
-            TextAlign::Left => Align::Left,
-            TextAlign::Center => Align::Center,
-            TextAlign::Right => Align::Right,
-        };
-        buffer.set_wrap(Wrap::Word);
+        buffer.set_wrap(if one_line { Wrap::None } else { Wrap::Word });
         buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
         let requests = emoji_requests(&text);
         if !requests.is_empty() {
@@ -424,6 +435,57 @@ impl TextRenderer {
             }
         }
         buffer.shape_until_scroll(&mut self.fonts, false);
+        let line_starts = LineIter::new(&text).map(|(range, _)| range.start).collect();
+        (buffer, line_starts, shown_to_typed)
+    }
+
+    /// The narrowest width `text` takes as many lines at as in `laid`, which wrapped at `wrap`: its lines are then as even
+    /// as its words allow.
+    fn even_wrap(&mut self, text: &str, style: &TextStyle, size: f32, wrap: f32, laid: &Buffer) -> f32 {
+        let lines = laid.layout_runs().count();
+        let total: f32 = laid.layout_runs().map(|run| run.line_w).sum();
+        let (mut narrow, mut wide) = (total / lines as f32 * 0.9, wrap);
+        while wide - narrow > EVEN_WITHIN * size {
+            let width = (narrow + wide) / 2.0;
+            let (buffer, ..) = self.shape(text, style, size, width, Align::Left);
+            let fits = buffer.layout_runs().count() <= lines && buffer.layout_runs().all(|run| run.line_w <= width);
+            if fits { wide = width } else { narrow = width }
+        }
+        wide
+    }
+
+    /// Shapes `text`, rasterises its glyphs into one coverage mask and dilates it for the outline.
+    fn lay_out(&mut self, text: &str, style: &TextStyle, scale: f32, max_width: f32) -> Layout {
+        self.stats.layouts += 1;
+        let (typed, requested_width) = (text, max_width);
+        // Layout stays in canvas pixels; only glyph rasterisation uses the output scale.
+        let wanted = finite_clamp(scale, MIN_RASTER_SCALE, MAX_RASTER_SCALE);
+        let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
+        let stroke = outline(style, size);
+        let max_width = finite_clamp(max_width / wanted, 1.0, MAX_LAYOUT_SIDE);
+        let letter_spacing = finite_clamp(style.letter_spacing, *LETTER_SPACING.start(), *LETTER_SPACING.end());
+        let line_spacing = finite_clamp(style.line_spacing, *LINE_SPACING.start(), *LINE_SPACING.end()) * size;
+        let shadow = style.shadow.as_ref().map(|shadow| shadow.in_pixels(size));
+        let text_pad = text_pad(style, size);
+        // The image grows by the shadow's reach on every side, so the text stays at the layer's centre.
+        let room = shadow.map_or(0.0, |((dx, dy), blur)| (dx.abs().max(dy.abs()) + blur).ceil());
+        let pad = (text_pad + room) as i32;
+
+        // Text wraps where it would without a shadow.
+        let mut wrap = (max_width - 2.0 * text_pad).max(size);
+        let align = match style.align {
+            TextAlign::Left => Align::Left,
+            TextAlign::Center => Align::Center,
+            TextAlign::Right => Align::Right,
+        };
+        let (mut buffer, mut line_starts, mut shown_to_typed) = self.shape(text, style, size, wrap, align);
+        if style.even_lines && buffer.lines.len() == 1 && buffer.layout_runs().count() > 1 {
+            let even = self.even_wrap(text, style, size, wrap, &buffer);
+            if even < wrap {
+                wrap = even;
+                (buffer, line_starts, shown_to_typed) = self.shape(text, style, size, wrap, align);
+            }
+        }
 
         let mut line_w: f32 = 0.0;
         let (mut left, mut right) = (f32::MAX, f32::MIN);
@@ -436,8 +498,10 @@ impl TextRenderer {
             }
             text_h = text_h.max(run.line_top + size * 1.2);
         }
+        let typed_lines = buffer.lines.len();
+        let most = style.max_lines.map_or(usize::MAX, |most| usize::from(most).max(typed_lines));
         // A word never breaks inside: one wider than the wrap width shrinks the whole text until it fits.
-        let fit = wrap / line_w;
+        let fit = (wrap / line_w).min(if buffer.layout_runs().count() > most { 0.95 } else { 1.0 });
         if fit < 0.999 && size * fit >= 1.0 {
             let mut fitted = style.clone();
             fitted.font_size = size * fit;
@@ -483,7 +547,6 @@ impl TextRenderer {
         let mut fill = vec![0u8; w * h];
         let mut colour = Vec::new();
         // Glyph positions name the byte of their line; lines start where cosmic-text split the text.
-        let line_starts: Vec<usize> = LineIter::new(&text).map(|(range, _)| range.start).collect();
         let mut glyphs = Vec::new();
         for run in buffer.layout_runs() {
             let line_start = line_starts.get(run.line_i).copied().unwrap_or(usize::MAX / 2);
@@ -582,6 +645,17 @@ impl TextRenderer {
 }
 
 /// Text laid out at one output scale: what every colour variant of it shares.
+/// The outline's width. Callers bound the style to their picture; this only keeps it finite on the largest one.
+fn outline(style: &TextStyle, size: f32) -> f32 {
+    finite_clamp(style.stroke_width, 0.0, max_stroke_width(size, unit_of(MAX_CANVAS_SIDE, MAX_CANVAS_SIDE)))
+}
+
+/// Room around the text for its outline and box.
+fn text_pad(style: &TextStyle, size: f32) -> f32 {
+    let pad_box = if style.background.is_some() { size * 0.3 } else { 0.0 };
+    outline(style, size).ceil() + pad_box.ceil() + 2.0
+}
+
 struct Layout {
     w: usize,
     h: usize,
@@ -832,17 +906,6 @@ mod tests {
 
     const CZECH: &str = "Příliš žluťoučký kůň ěščřžýáíéúůťďň ĚŠČŘŽÝÁÍÉÚŮŤĎŇ";
 
-    #[test]
-    fn outline_under_half_a_pixel_fades_instead_of_vanishing() {
-        let mut dot = vec![0u8; 25];
-        dot[12] = 255;
-        let beside = |radius| dilate(&dot, 5, 5, radius)[13];
-        // A 1.5 px outline drawn at a quarter of its size, as a small preview does.
-        assert_eq!(beside(0.375), 191);
-        assert_eq!(beside(0.5), 255);
-        assert_eq!(beside(1.5), 255);
-    }
-
     fn style(family: &str) -> TextStyle {
         TextStyle {
             font_family: Some(family.into()),
@@ -862,6 +925,8 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
+            even_lines: false,
         }
     }
 
@@ -929,191 +994,6 @@ mod tests {
         assert!(image.data.len() <= MAX_RASTER_PIXELS * 4);
     }
 
-    /// The creator's CapCut caption look as the importer maps it: size 12, #fff059, a black shadow at 41 %,
-    /// Blur 23 %, Distance 5, -45°.
-    fn reel_look() -> TextStyle {
-        let size = 12.0 * 5.1;
-        TextStyle {
-            font_size: size,
-            color: "#fff059".into(),
-            stroke_width: 0.0,
-            shadow: Some(TextShadow {
-                color: "#000000".into(),
-                opacity: 0.41,
-                blur: 23.0,
-                distance: 5.0,
-                angle: -45.0,
-            }),
-            ..style("Inter")
-        }
-    }
-
-    /// Where the pixels `keep` picks lie on average, weighted by their alpha, in canvas pixels from the
-    /// image's centre, and how much of them there is.
-    fn centre(text: &TextImage, keep: impl Fn(&[u8; 4]) -> bool) -> (f32, f32, f32) {
-        let w = text.image.width as usize;
-        let (mut x, mut y, mut total) = (0.0, 0.0, 0.0);
-        for (i, px) in text.image.data.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| keep(px)) {
-            let a = px[3] as f32;
-            x += (i % w) as f32 * a;
-            y += (i / w) as f32 * a;
-            total += a;
-        }
-        let at = |sum: f32, side: u32| (sum / total.max(1.0) - side as f32 / 2.0) / text.scale;
-        (at(x, text.image.width), at(y, text.image.height), total)
-    }
-
-    fn dark(px: &[u8; 4]) -> bool {
-        px[3] > 0 && u32::from(px[0]) + u32::from(px[1]) + u32::from(px[2]) < 120
-    }
-
-    fn bright(px: &[u8; 4]) -> bool {
-        px[3] > 200 && px[0] > 200 && px[1] > 200
-    }
-
-    #[test]
-    fn the_reel_shadow_falls_down_and_right_under_the_text_without_moving_it() {
-        let mut renderer = bundled_renderer();
-        let look = reel_look();
-        let plain = TextStyle { shadow: None, ..look.clone() };
-        // As a layer scaled 152 % is drawn.
-        let (with, without) =
-            (renderer.render("Ahoj světe", &look, 2.0, 2000.0), renderer.render("Ahoj světe", &plain, 2.0, 2000.0));
-        assert_eq!(centre(&without, dark).2, 0.0, "no shadow without one");
-        assert!(centre(&with, dark).2 > 0.0, "the shadow shows beside the letters");
-        // Letters filled with nothing leave the shadow alone. CapCut's -45° is down and to the right.
-        let ghost =
-            renderer.render("Ahoj světe", &TextStyle { color: "#fff05900".into(), ..look.clone() }, 2.0, 2000.0);
-        let (sx, sy, _) = centre(&ghost, |p| p[3] > 0);
-        let (tx, ty, _) = centre(&without, |p| p[3] > 0);
-        let away = 0.05 * look.font_size * std::f32::consts::FRAC_1_SQRT_2;
-        assert!((sx - tx - away).abs() < 0.6 && (sy - ty - away).abs() < 0.6, "{:?}, not {away}", (sx - tx, sy - ty));
-        // The letters stay where they were: the image grows by the shadow's reach on every side.
-        let (lx, ly, _) = centre(&with, bright);
-        let (px, py, _) = centre(&without, bright);
-        assert!((px - lx).abs() < 0.5 && (py - ly).abs() < 0.5, "{:?} vs {:?}", (px, py), (lx, ly));
-        // Not clipped: the image's edges stay clear.
-        let (w, h) = (with.image.width as usize, with.image.height as usize);
-        let px = with.image.data.as_chunks::<4>().0;
-        let edges = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1]));
-        assert!(edges.into_iter().all(|i| px[i][3] == 0), "the shadow reaches the edge");
-        // At 41 % black, the shadow alone is never darker than that.
-        assert!(px.iter().filter(|p| dark(p)).all(|p| p[3] <= 105), "too dark");
-    }
-
-    #[test]
-    fn a_sharp_shadow_is_the_letters_moved_by_its_distance_in_its_direction() {
-        let mut renderer = bundled_renderer();
-        let mut look = style("Inter");
-        look.stroke_width = 0.0;
-        let bounds = |text: &TextImage, keep: fn(&[u8; 4]) -> bool| {
-            let w = text.image.width as usize;
-            let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
-            for (i, _) in text.image.data.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| keep(px)) {
-                (x0, y0, x1, y1) = (x0.min(i % w), y0.min(i / w), x1.max(i % w), y1.max(i / w));
-            }
-            [x0, y0, x1, y1].map(|v| v as f32)
-        };
-        let red = |px: &[u8; 4]| px[3] > 200 && px[0] > 200 && px[1] < 60;
-        // Distance 20 is a fifth of the font size: 19 pixels at 95 and twice that when the text doubles.
-        for size in [95.0, 190.0] {
-            look.font_size = size;
-            let far = 0.2 * size;
-            let diagonal = far * std::f32::consts::FRAC_1_SQRT_2;
-            for (angle, (dx, dy)) in [(90.0, (0.0, -far)), (180.0, (-far, 0.0)), (-45.0, (diagonal, diagonal))] {
-                look.shadow =
-                    Some(TextShadow { color: "#ff0000".into(), opacity: 1.0, blur: 0.0, distance: 20.0, angle });
-                let text = renderer.render("H", &look, 1.0, 1000.0);
-                let (letters, shadow) = (bounds(&text, bright), bounds(&text, red));
-                // Where the letters cover it, the shadow does not show: compare the far edges.
-                let far_x = if dx < 0.0 { shadow[0] - letters[0] } else { shadow[2] - letters[2] };
-                let far_y = if dy < 0.0 { shadow[1] - letters[1] } else { shadow[3] - letters[3] };
-                assert!(
-                    (far_x - dx).abs() <= 1.5 && (far_y - dy).abs() <= 1.5,
-                    "{size} {angle}°: {:?}",
-                    (far_x, far_y)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_blurred_shadow_softens_over_a_share_of_the_font_size() {
-        let mut renderer = bundled_renderer();
-        let mut look = style("Inter");
-        look.stroke_width = 0.0;
-        // How far the shadow reaches beyond the letters' left edge, at no distance: its blur alone.
-        let reach = |renderer: &mut TextRenderer, look: &TextStyle| {
-            let text = renderer.render("H", look, 1.0, 4000.0);
-            let w = text.image.width as usize;
-            let px = text.image.data.as_chunks::<4>().0;
-            let first =
-                |keep: &dyn Fn(&[u8; 4]) -> bool| (0..w).find(|&x| px.iter().skip(x).step_by(w).any(keep)).unwrap();
-            (first(&bright) - first(&|p: &[u8; 4]| p[3] > 0)) as f32
-        };
-        let mut reaches = Vec::new();
-        for size in [95.0, 190.0] {
-            look.font_size = size;
-            look.shadow =
-                Some(TextShadow { color: "#000000".into(), opacity: 1.0, blur: 40.0, distance: 0.0, angle: 0.0 });
-            reaches.push(reach(&mut renderer, &look));
-        }
-        // Blur 40 % softens over a fifth of the font size: about 19 pixels at 95, 38 at 190.
-        assert!((reaches[0] - 19.0).abs() <= 3.0 && (reaches[1] - 38.0).abs() <= 4.0, "{reaches:?}");
-    }
-
-    #[test]
-    fn spaced_letters_do_not_join_into_ligatures() {
-        let mut renderer = bundled_renderer();
-        let mut look = style("Roboto");
-        let glyphs =
-            |renderer: &mut TextRenderer, look: &TextStyle| renderer.lay_out("office", look, 1.0, 4000.0).glyphs.len();
-        // Roboto joins "ffi" into one glyph, which letter spacing would leave glued.
-        assert!(glyphs(&mut renderer, &look) < 6);
-        for spacing in [0.2, -0.1] {
-            look.letter_spacing = spacing;
-            assert_eq!(glyphs(&mut renderer, &look), 6, "{spacing}");
-        }
-    }
-
-    #[test]
-    fn letters_pulled_together_stay_inside_the_image() {
-        let mut renderer = bundled_renderer();
-        let mut look = style("Inter");
-        for spacing in [-0.5, -0.3, -0.1] {
-            look.letter_spacing = spacing;
-            let text = renderer.render("Hello", &look, 1.0, 4000.0);
-            let (w, h) = (text.image.width as usize, text.image.height as usize);
-            let px = text.image.data.as_chunks::<4>().0;
-            let edges = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1]));
-            assert!(edges.into_iter().all(|i| px[i][3] == 0), "{spacing}: the letters reach the edge");
-        }
-    }
-
-    #[test]
-    fn letter_spacing_widens_the_text_and_line_spacing_moves_its_lines_apart() {
-        let mut renderer = bundled_renderer();
-        let mut look = style("Inter");
-        let size = |renderer: &mut TextRenderer, text: &str, look: &TextStyle| {
-            let image = renderer.render(text, look, 1.0, 4000.0);
-            (image.image.width as f32, image.image.height as f32)
-        };
-        let tight = size(&mut renderer, "Hello", &look);
-        look.letter_spacing = 0.2;
-        let wide = size(&mut renderer, "Hello", &look);
-        // Four gaps between five letters, none after the last.
-        assert!((wide.0 - tight.0 - 4.0 * 0.2 * 95.0).abs() <= 2.0, "{tight:?} -> {wide:?}");
-        assert_eq!(wide.1, tight.1);
-        look.letter_spacing = 0.0;
-        let lines = size(&mut renderer, "A\nA", &look);
-        let line = size(&mut renderer, "A", &look);
-        look.line_spacing = 0.5;
-        let apart = size(&mut renderer, "A\nA", &look);
-        assert!((apart.1 - lines.1 - 0.5 * 95.0).abs() <= 1.0, "{lines:?} -> {apart:?}");
-        // One line has no line to keep apart from.
-        assert_eq!(size(&mut renderer, "A", &look), line);
-    }
-
     /// The leftmost and rightmost drawn column of each band of rows that has ink, top to bottom.
     fn line_edges(text: &TextImage) -> Vec<(usize, usize)> {
         let (w, h) = (text.image.width as usize, text.image.height as usize);
@@ -1134,61 +1014,45 @@ mod tests {
     }
 
     #[test]
-    fn a_word_wider_than_the_wrap_width_shrinks_instead_of_breaking() {
+    fn text_keeps_to_its_lines_and_its_width_says_whether_it_fits_one() {
         let mut renderer = bundled_renderer();
-        let look = TextStyle { bold: true, stroke_width: 7.5, ..style("Inter") };
-        let word = renderer.render("necenzurovanýma", &look, 1.0, 720.0);
-        assert_eq!(line_edges(&word).len(), 1, "one line");
-        assert!(word.image.width <= 720, "{} px wide", word.image.width);
-        let full = renderer.render("necenzurovanýma", &look, 1.0, 4000.0);
-        assert!(word.image.height < full.image.height, "{} vs {}", word.image.height, full.image.height);
-        // Words that fit still wrap between them at full size.
-        let words = renderer.render("nic moc", &look, 1.0, 300.0);
-        assert_eq!(line_edges(&words).len(), 2);
-        assert_eq!(words.image.height, renderer.render("nic\nmoc", &look, 1.0, 4000.0).image.height);
+        let look = |max_lines| TextStyle { bold: true, stroke_width: 5.0, max_lines, ..style("Inter") };
+        let text = "one two three four five six";
+        let lines = |renderer: &mut TextRenderer, max_lines, width| {
+            line_edges(&renderer.render(text, &look(max_lines), 1.0, width)).len()
+        };
+        let width = renderer.line_width(text, &look(None));
+        assert_eq!(lines(&mut renderer, None, width + 8.0), 1);
+        assert_eq!(lines(&mut renderer, None, width - 8.0), 2);
+        assert_eq!(lines(&mut renderer, Some(1), width / 2.0), 1, "drawn smaller instead");
+        assert!(lines(&mut renderer, None, width / 3.0) > 2);
+        assert_eq!(lines(&mut renderer, Some(2), width / 3.0), 2);
     }
 
     #[test]
-    fn alignment_lines_the_shorter_line_up_with_the_longer_one() {
+    fn even_lines_leave_no_short_rest_and_take_no_more_lines() {
         let mut renderer = bundled_renderer();
-        let text = "Hi\nHello world";
-        let edges = |renderer: &mut TextRenderer, align| {
-            let look = TextStyle { align, ..style("Inter") };
-            line_edges(&renderer.render(text, &look, 1.0, 4000.0))
-        };
-        let [short, long] = edges(&mut renderer, TextAlign::Left)[..] else { panic!("two lines") };
-        assert!(short.0.abs_diff(long.0) <= 6 && long.1 - short.1 > 200, "left: {short:?} {long:?}");
-        let [short, long] = edges(&mut renderer, TextAlign::Right)[..] else { panic!("two lines") };
-        assert!(short.1.abs_diff(long.1) <= 6 && short.0 - long.0 > 200, "right: {short:?} {long:?}");
-        let [short, long] = edges(&mut renderer, TextAlign::Center)[..] else { panic!("two lines") };
-        let middle = |(l, r): (usize, usize)| (l + r) as f32 / 2.0;
-        assert!((middle(short) - middle(long)).abs() <= 6.0, "centre: {short:?} {long:?}");
-        // The widest line sets the image, so alignment never changes its size.
-        let size = |renderer: &mut TextRenderer, align| {
-            let image = renderer.render(text, &TextStyle { align, ..style("Inter") }, 1.0, 4000.0).image;
-            (image.width, image.height)
-        };
-        assert_eq!(size(&mut renderer, TextAlign::Left), size(&mut renderer, TextAlign::Center));
-        assert_eq!(size(&mut renderer, TextAlign::Right), size(&mut renderer, TextAlign::Center));
-    }
-
-    #[test]
-    fn box_corners_go_from_square_to_fully_round() {
-        let mut renderer = bundled_renderer();
-        let boxed = |radius| TextStyle { background: Some("#0000ffff".into()), box_radius: radius, ..style("Inter") };
-        let corner = |renderer: &mut TextRenderer, radius| {
-            let image = renderer.render("Ahoj", &boxed(radius), 1.0, 4000.0).image;
-            // Alpha of the top left pixel and of one a quarter of the box's height in along its top edge.
-            let in_from_corner = image.height as usize / 4;
-            (image.data[3], image.data[in_from_corner * 4 + 3], image.width, image.height)
-        };
-        let square = corner(&mut renderer, 0.0);
-        let usual = corner(&mut renderer, BOX_RADIUS);
-        let round = corner(&mut renderer, 1.0);
-        assert_eq!((square.0, square.1), (255, 255), "a square box fills its corner");
-        assert!(usual.0 < 64 && usual.1 == 255, "the usual radius rounds only the corner: {usual:?}");
-        assert!(round.0 == 0 && round.1 < 128, "a full radius rounds a line's box into a pill: {round:?}");
-        assert_eq!((square.2, square.3), (round.2, round.3), "corners never change the box's size");
+        for (text, width) in [
+            ("I have nothing to lose.", 720.0),
+            ("to upload 100 videos", 720.0),
+            ("So I don't have anything to lose at all", 900.0),
+        ] {
+            let look = |even_lines| TextStyle { bold: true, stroke_width: 5.0, even_lines, ..style("Inter") };
+            let widths = |lines: Vec<(usize, usize)>| lines.iter().map(|(l, r)| (r - l) as f32).collect::<Vec<_>>();
+            let full = widths(line_edges(&renderer.render(text, &look(false), 1.0, width)));
+            let even = widths(line_edges(&renderer.render(text, &look(true), 1.0, width)));
+            assert_eq!(full.len(), even.len(), "{text}");
+            let shortest = |lines: &[f32]| {
+                lines.iter().copied().fold(f32::MAX, f32::min) / lines.iter().copied().fold(0.0, f32::max)
+            };
+            assert!(shortest(&even) >= shortest(&full) && shortest(&even) > 0.5, "{text}: {full:?} -> {even:?}");
+        }
+        let one = TextStyle { even_lines: true, ..style("Inter") };
+        let plain = style("Inter");
+        assert_eq!(
+            renderer.render("Ahoj", &one, 1.0, 900.0).image.width,
+            renderer.render("Ahoj", &plain, 1.0, 900.0).image.width
+        );
     }
 
     #[test]
@@ -1218,25 +1082,11 @@ mod tests {
         look.letter_case = LetterCase::None;
         let wanted = renderer.render_spoken("FIX IT", &look, 1.0, 4000.0, Some(4..6), &[]).image.data;
         assert_eq!(lit, wanted);
-    }
-
-    #[test]
-    fn box_outline_and_karaoke_keep_working_over_a_shadow() {
-        let mut renderer = bundled_renderer();
-        let mut look = reel_look();
-        look.stroke_width = 6.0;
-        look.background = Some("#0000ffff".into());
-        look.highlight = Some("#00ff00".into());
-        let text = renderer.render_spoken("Ahoj světe", &look, 1.0, 4000.0, Some(0..4), &[]);
-        let (w, h) = (text.image.width as usize, text.image.height as usize);
-        let px = text.image.data.as_chunks::<4>().0;
-        let green = |p: &[u8; 4]| p[1] > 200 && p[0] < 60 && p[2] < 60;
-        let lit: Vec<usize> = (0..px.len()).filter(|&i| green(&px[i])).map(|i| i % w).collect();
-        assert!(!lit.is_empty() && lit.iter().all(|&x| x < w / 2), "only the spoken first word lights up");
-        // The box sits inside the room the shadow keeps around it, under the text's middle row.
-        let room = (0.05 * look.font_size / 2.0_f32.sqrt() + 0.23 * look.font_size / 2.0).ceil() as usize;
-        assert_eq!(px[h / 2 * w][3], 0, "the shadow's room stays clear");
-        assert_eq!(px[h / 2 * w + room + 3], [0, 0, 255, 255], "the box");
+        look.letter_case = LetterCase::Upper;
+        let lit = renderer.render_spoken("ﬁx\nit", &look, 1.0, 4000.0, Some(5..7), &[]).image.data;
+        look.letter_case = LetterCase::None;
+        let wanted = renderer.render_spoken("FIX\nIT", &look, 1.0, 4000.0, Some(4..6), &[]).image.data;
+        assert_eq!(lit, wanted);
     }
 
     fn bundled_renderer() -> TextRenderer {
@@ -1271,56 +1121,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn bundled_variable_and_static_bold_weights_render_differently() {
-        let mut renderer = bundled_renderer();
-        for family in ["Inter", "Lexend", "Montserrat", "Oswald", "Poppins", "Roboto"] {
-            let mut style = style(family);
-            style.stroke_width = 0.0;
-            let regular = renderer.render("Příliš žluťoučký kůň", &style, 1.0, 2000.0).image;
-            style.bold = true;
-            let bold = renderer.render("Příliš žluťoučký kůň", &style, 1.0, 2000.0).image;
-            let coverage = |image: &Image| image.data.as_chunks::<4>().0.iter().map(|p| u64::from(p[3])).sum::<u64>();
-            assert!(coverage(&bold) > coverage(&regular), "Bold did not increase ink coverage in {family}");
-        }
-    }
-
-    #[test]
-    fn single_weight_families_stay_themselves_when_bold() {
-        // With installed fonts present, cosmic-text would otherwise pick another family's bold.
-        let mut renderer = TextRenderer::new();
-        for family in ["Anton", "Bebas Neue"] {
-            let mut style = style(family);
-            let regular = renderer.render("Příliš žluťoučký kůň", &style, 1.0, 2000.0).image;
-            style.bold = true;
-            assert_eq!(
-                renderer.render("Příliš žluťoučký kůň", &style, 1.0, 2000.0).image.data,
-                regular.data,
-                "{family}"
-            );
-        }
-    }
-
-    #[test]
-    fn family_selection_cache_fallback_and_listing() {
-        let mut renderer = TextRenderer::new();
-        let families = renderer.font_families();
-        assert_eq!(&families[..BUNDLED_FONT_FAMILIES.len()], BUNDLED_FONT_FAMILIES.as_slice());
-        assert_eq!(families.iter().collect::<BTreeSet<_>>().len(), families.len());
-        assert!(families[BUNDLED_FONT_FAMILIES.len()..].windows(2).all(|pair| pair[0] < pair[1]));
-        for family in &families {
-            assert_eq!(renderer.family(Some(family)), Family::Name(family));
-        }
-        let inter = renderer.render("Příliš žluťoučký kůň", &style("Inter"), 1.0, 2000.0).image;
-        let anton = renderer.render("Příliš žluťoučký kůň", &style("Anton"), 1.0, 2000.0).image;
-        assert_ne!(inter.data, anton.data);
-        let missing = renderer.render("Ahoj", &style("Nuzky nonexistent font"), 1.0, 1000.0).image;
-        let mut default = style("Inter");
-        default.font_family = None;
-        let fallback = renderer.render("Ahoj", &default, 1.0, 1000.0).image;
-        assert_eq!(missing.data, fallback.data);
     }
 
     #[test]

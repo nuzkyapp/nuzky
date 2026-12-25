@@ -1,4 +1,4 @@
-import { Blend, Captions, Clapperboard, Music2, Palette, Puzzle, ScrollText, Type, WandSparkles } from "lucide-react";
+import { Aperture, Blend, Captions, Clapperboard, Music2, Palette, Puzzle, ScrollText, Type, WandSparkles } from "lucide-react";
 import { Fragment, type Ref } from "react";
 import { RAIL } from "../../lib/layout";
 import type { PanelTab } from "../../lib/store";
@@ -12,6 +12,7 @@ export const LIBRARY_TABS: { id: PanelTab; label: string; icon: typeof Clapperbo
   { id: "captions", label: "Captions", icon: Captions },
   { id: "transcript", label: "Transcript", icon: ScrollText },
   { id: "transitions", label: "Transitions", icon: Blend },
+  { id: "effects", label: "Effects", icon: Aperture },
   { id: "filters", label: "Filters", icon: Palette },
   { id: "plugins", label: "Plugins", icon: Puzzle },
   { id: "tools", label: "Tools", icon: WandSparkles },
@@ -32,7 +33,7 @@ export function LibraryRail({ ref, value, folded, onChoose }: { ref: Ref<HTMLDiv
         aria-orientation="vertical"
         data-folded={folded || undefined}
         onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded })}
-        className="relative flex h-full flex-col items-center gap-0.5 overflow-x-hidden overflow-y-auto px-[2px] py-2 [@container(max-height:380px)]:gap-px [@container(max-height:380px)]:py-1"
+        className="relative flex h-full flex-col items-center gap-0.5 no-scrollbar overflow-x-hidden overflow-y-auto px-[2px] py-2 [@container(max-height:380px)]:gap-px [@container(max-height:380px)]:py-1 [@container(max-height:332px)]:gap-0"
       >
         <SegThumb value={value} className="rounded-[10px] bg-white/[.12]" />
         {LIBRARY_TABS.map((t) => {
@@ -50,7 +51,7 @@ export function LibraryRail({ ref, value, folded, onChoose }: { ref: Ref<HTMLDiv
                 aria-controls={on ? tabIds("library", t.id).panel : undefined}
                 tabIndex={(value ?? IDS[0]) === t.id ? 0 : -1}
                 onClick={(e) => onChoose(t.id, e.detail === 0)}
-                className={`group relative flex min-h-[31px] w-full flex-[0_1_47px] flex-col items-center justify-center gap-[5px] rounded-[10px] [@container(max-height:380px)]:gap-0.5 text-[11px] leading-[13px] font-medium tracking-[-0.045em] whitespace-nowrap transition-colors duration-[120ms] ease-out ${
+                className={`group relative flex min-h-[31px] w-full flex-[0_1_47px] [@container(max-height:332px)]:min-h-[30px] flex-col items-center justify-center gap-[5px] rounded-[10px] [@container(max-height:380px)]:gap-0.5 text-[11px] leading-[13px] font-medium tracking-[-0.045em] whitespace-nowrap transition-colors duration-[120ms] ease-out ${
                   on ? "text-fg" : "text-muted hover:text-fg"
                 }`}
               >

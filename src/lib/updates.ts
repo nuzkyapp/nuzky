@@ -6,8 +6,9 @@ import { reportBug } from "./diagnostics";
 import { showEditor } from "./library";
 import { useSounds } from "./sounds";
 import { useEditor, whenIdle } from "./store";
-import type { JobEvent } from "./types";
-import { hasNotes, openWhatsNew } from "./whatsNew";
+import { stored } from "./stored";
+import type { JobEvent, UpdateWay } from "./types";
+import { hasNotes, openWhatsNew, releasedOn, versionsBefore } from "./whatsNew";
 
 /**
  * Whether a newer Nuzky was released, and installing it. A check asks the backend, which reads only
@@ -15,13 +16,15 @@ import { hasNotes, openWhatsNew } from "./whatsNew";
  * once a day, also across launches, and say nothing when they fail; Check for updates always answers.
  * Only Update downloads anything: the backend keeps the package once its signature matches the key
  * built into Nuzky, and installs it and restarts once it is downloaded if the user left Nuzky alone meanwhile, otherwise
- * only when they choose Restart to update.
+ * only when they choose Restart to update. Going back to an earlier version takes the same way.
  */
 type Updates = {
   /** This Nuzky's version. */
   version: string;
   /** False when update checks are turned off for this installation; nothing is asked then. */
   enabled: boolean;
+  /** How this copy gets another version: Nuzky's own updater, with the .rpm or not, Flathub, or a newer .flatpak installed over it. */
+  way: UpdateWay;
   /** Check by itself, as the user chose; on unless turned off. */
   auto: boolean;
   /** A newer released version, or null. */
@@ -30,48 +33,54 @@ type Updates = {
   canInstall: boolean;
   /** A check in flight; one the user asked for shows until it answers. */
   checking: "auto" | "manual" | null;
-  /** Installing `latest`: downloading (the percentage, null until the size is known), downloaded and waiting for a restart, being installed, or installed and waiting for a restart. */
+  /** Installing `back ?? latest`: downloading (the percentage, null until the size is known), downloaded and waiting for a restart, being installed, or installed and waiting for a restart. */
   install: { stage: "downloading"; percent: number | null } | { stage: "ready" | "installing" | "installed" } | null;
+  /** The earlier version `install` goes back to; null for an update. */
+  back: string | null;
+  /** While Go back to an earlier version is open: the versions it offers, newest first, whether this copy can install them itself, and whether the terminal's `nuzky` would then open the window of one that has no command. */
+  choosing: { versions: { version: string; date: string | null }[]; canInstall: boolean; commandStays: boolean } | null;
 };
 
 type Saved = { auto: boolean; checkedAt: number; latest: string | null; canInstall: boolean; /** The version that checked; another one checks anew. */ by: string };
 
 /** What the restarted Nuzky gets from the one that installed the update (`take_note` in updates.rs). */
-type Note = { from: string; view: "home" | "editor"; draft: string };
+type Note = { /** The version it updated from; the restarted one itself after going back, as an older Nuzky would say it was updated. */ from: string; wentBack?: boolean; view: "home" | "editor"; draft: string };
 
 const KEY = "nuzky.updates";
 const FIRST_CHECK_MS = 10_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
+const VERSIONS_BACK = 3;
 
 function load(): Partial<Saved> {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    return v && typeof v === "object" ? v : {};
-  } catch {
-    return {};
-  }
+  const v = stored<Partial<Saved>>(KEY);
+  return v && typeof v === "object" ? v : {};
 }
 
 let checkedAt = 0;
 let started = false;
 
-export const useUpdates = create<Updates>(() => ({ version: "", enabled: false, auto: true, latest: null, canInstall: false, checking: null, install: null }));
+export const useUpdates = create<Updates>(() => ({ version: "", enabled: false, way: "nuzky", auto: true, latest: null, canInstall: false, checking: null, install: null, back: null, choosing: null }));
 
+/**
+ * While Nuzky goes back, the state is left as the earlier version's own check of this moment that found nothing newer:
+ * that version reads it at start, whatever its age, so its automatic check waits a day before it offers an update.
+ */
 function save() {
-  const { version, auto, latest, canInstall } = useUpdates.getState();
-  localStorage.setItem(KEY, JSON.stringify({ auto, checkedAt, latest, canInstall, by: version } satisfies Saved));
+  const { version, auto, latest, canInstall, back } = useUpdates.getState();
+  const saved: Saved = back ? { auto, checkedAt: Date.now(), latest: null, canInstall, by: back } : { auto, checkedAt, latest, canInstall, by: version };
+  localStorage.setItem(KEY, JSON.stringify(saved));
 }
 
 /** Once per launch, after boot. `note` comes from the Nuzky that restarted to update; only one boot gets it. */
-export function startUpdates(version: string, enabled: boolean, note: string | null) {
+export function startUpdates(version: string, enabled: boolean, way: UpdateWay, note: string | null) {
   if (note) restarted(version, note);
   if (started) return;
   started = true;
   const saved = load();
   const same = saved.by === version;
   checkedAt = same && Number.isFinite(saved.checkedAt) ? Number(saved.checkedAt) : 0;
-  useUpdates.setState({ version, enabled, auto: saved.auto !== false, latest: same && typeof saved.latest === "string" ? saved.latest : null, canInstall: same && saved.canInstall === true });
+  useUpdates.setState({ version, enabled, way, auto: saved.auto !== false, latest: same && typeof saved.latest === "string" ? saved.latest : null, canInstall: same && saved.canInstall === true });
   if (!enabled) return;
   window.setTimeout(checkIfDue, FIRST_CHECK_MS);
   window.setInterval(checkIfDue, HOUR_MS);
@@ -97,7 +106,7 @@ function announce() {
 
 const available = (latest: string, canInstall: boolean) => ({
   kind: "info" as const,
-  text: `Nuzky ${latest} is available.`,
+  text: `Nuzky ${latest} is available.${(!canInstall && byHand() && ` ${byHand()}`) || ""}`,
   action: canInstall ? { label: "Update", run: () => void installUpdate(), valid: () => !useUpdates.getState().install } : { label: "Download from GitHub…", run: downloadUpdate },
 });
 
@@ -109,7 +118,8 @@ function restarted(version: string, text: string) {
   } catch {
     return;
   }
-  if (note.from && note.from !== version)
+  if (note.wentBack) useEditor.getState().toast({ kind: "success", text: `Went back to Nuzky ${version.replaceAll("-", "\u2011")}.` });
+  else if (note.from && note.from !== version)
     useEditor.getState().toast({ kind: "success", text: `Updated to Nuzky ${version.replaceAll("-", "\u2011")}.`, action: hasNotes(version) ? { label: "What's new", run: openWhatsNew } : undefined });
   if (note.view === "editor") showEditor();
   if (note.draft && !useAgent.getState().draft) useAgent.setState({ draft: note.draft });
@@ -159,13 +169,13 @@ export function setAutoCheck(auto: boolean) {
   if (auto) checkIfDue();
 }
 
-/** The work restarting would cut short, in order, as the backend names it too (`work_of` in updates.rs). Preparing sound, a preview copy, a person outline or measured eyes starts again after the restart. */
+/** The work restarting would cut short, in order, as the backend names it too (`work_of` in updates.rs). Preparing sound, a preview copy, a person outline, measured eyes, a camera's motion or what an agent reads of the picture starts again after the restart. */
 const WORK: [string, (j: JobEvent) => boolean][] = [
   ["the export", (j) => j.kind === "export" || j.id.startsWith("cover-export:") || (j.kind === "agent" && j.label === "Exporting")],
   ["speech recognition", (j) => j.kind === "captions" || j.kind === "transcript" || (j.kind === "agent" && j.label === "Transcribing")],
-  ["the model download", (j) => j.kind === "speech-model" || j.kind === "vision-models" || j.kind === "scene-model"],
+  ["the model download", (j) => j.kind === "speech-model" || j.kind === "vision-models" || j.kind === "scene-model" || j.kind === "separation-model" || j.kind === "enhance-model" || j.kind === "object-model" || j.kind === "voice-model"],
   ["learning your style", (j) => j.kind === "style"],
-  ["the analysis", (j) => j.kind !== "audio" && j.kind !== "proxy" && j.kind !== "matte" && j.kind !== "eyes"],
+  ["the analysis", (j) => j.kind !== "audio" && j.kind !== "proxy" && j.kind !== "matte" && j.kind !== "eyes" && j.kind !== "stabilize" && j.kind !== "enhance" && j.kind !== "object" && !(j.kind === "agent" && j.label === "Looking at your videos")],
 ];
 
 function workOf(aiRun: string | null, jobs: Record<string, JobEvent>): string | null {
@@ -202,18 +212,78 @@ export async function installUpdate() {
   const { latest, install, canInstall } = useUpdates.getState();
   if (!latest || install) return;
   if (!canInstall) return downloadUpdate();
+  await download(latest, null);
+}
+
+/** Opens Go back to an earlier version. */
+export async function chooseEarlier() {
+  try {
+    const [canInstall, commandStays, versions] = await Promise.all([
+      api.canInstallUpdate(),
+      api.terminalCommandOutlives(),
+      Promise.all(earlierVersions().map(async (version) => ({ version, date: await releasedOn(version) }))),
+    ]);
+    if (versions.length && !useUpdates.getState().install) useUpdates.setState({ choosing: { versions, canInstall, commandStays } });
+  } catch (e) {
+    useEditor.getState().toast({ kind: "error", text: `Couldn't list the earlier versions: ${errorText(e)}` });
+  }
+}
+
+/** The last release without an .rpm and without the `nuzky` command. */
+const LAST_WITHOUT = "0.1.21-alpha";
+const upToLastWithout = () => [LAST_WITHOUT, ...versionsBefore(LAST_WITHOUT)];
+
+export const hasCommand = (version: string) => !upToLastWithout().includes(version);
+
+/** The versions Nuzky can go back to. The .rpm goes back only to releases that have one, and a Flatpak only from a terminal. */
+export function earlierVersions(): string[] {
+  const { version, way } = useUpdates.getState();
+  if (way === "flathub" || way === "flatpakFile") return [];
+  const versions = versionsBefore(version).slice(0, VERSIONS_BACK);
+  const without = way === "rpm" ? upToLastWithout() : [];
+  return versions.filter((v) => !without.includes(v));
+}
+
+/** What to do with a newer version this copy can't install itself, or null. */
+export const byHand = () => (useUpdates.getState().way === "flatpakFile" ? "Download its .flatpak and install it over this one." : null);
+
+export function closeEarlier() {
+  useUpdates.setState({ choosing: null });
+  focusUpdateButton();
+}
+
+/** Downloads the earlier `version` and restarts into it as `installUpdate` does. */
+export async function goBack(version: string) {
+  if (useUpdates.getState().install) return;
+  await download(version, version);
+}
+
+/** Drops the earlier version that waits for a restart. */
+export function stay() {
+  const { install, back } = useUpdates.getState();
+  if (!back || install?.stage !== "ready") return;
+  cancelUpdate();
+  useUpdates.setState({ install: null, back: null });
+  save();
+  focusUpdateButton();
+}
+
+async function download(version: string, back: string | null) {
   const progress = new Channel<number>();
   progress.onmessage = (percent) => useUpdates.getState().install?.stage === "downloading" && useUpdates.setState({ install: { stage: "downloading", percent } });
-  useUpdates.setState({ install: { stage: "downloading", percent: null } });
+  useUpdates.setState({ install: { stage: "downloading", percent: null }, back });
+  // Written early as well: on Windows the installer ends Nuzky at once, maybe before a later write reaches the disk.
+  if (back) save();
   let touched = false;
   const touch = () => (touched = true);
   addEventListener("keydown", touch, true);
   addEventListener("pointerdown", touch, true);
   try {
-    await api.downloadUpdate(progress);
+    await api.downloadUpdate(back, progress);
   } catch (e) {
-    useUpdates.setState({ install: null });
-    return failed(e, () => void installUpdate());
+    useUpdates.setState({ install: null, back: null });
+    if (back) save();
+    return failed(e, back, () => void (back ? goBack(back) : installUpdate()));
   } finally {
     removeEventListener("keydown", touch, true);
     removeEventListener("pointerdown", touch, true);
@@ -223,7 +293,7 @@ export async function installUpdate() {
   if (!touched && leftAlone()) return restartToUpdate();
   useEditor.getState().toast({
     kind: "info",
-    text: `Nuzky ${latest} is ready.`,
+    text: `Nuzky ${version} is ready.`,
     // Work that starts meanwhile takes the toast away, and Restart to update waits for it.
     action: { label: "Restart now", run: () => void restartToUpdate(), valid: () => useUpdates.getState().install?.stage === "ready" && !restartBlocker() },
   });
@@ -234,7 +304,7 @@ const leftAlone = () =>
 
 /** Saves the project, installs the downloaded update and restarts; work that started meanwhile postpones the restart. */
 export async function restartToUpdate() {
-  const { install, latest, version } = useUpdates.getState();
+  const { install, latest, version, back } = useUpdates.getState();
   if (install?.stage !== "ready" && install?.stage !== "installed") return;
   const toast = useEditor.getState().toast;
   const work = restartBlocker();
@@ -243,21 +313,22 @@ export async function restartToUpdate() {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   useUpdates.setState({ install: { stage: "installing" } });
   await whenIdle();
-  const note: Note = { from: version, view: useEditor.getState().view, draft: useAgent.getState().draft };
+  const note: Note = { from: back ?? version, ...(back && { wentBack: true }), view: useEditor.getState().view, draft: useAgent.getState().draft };
+  if (back) save();
   try {
     // Unless work started while it installed, Nuzky restarts and this page ends here.
     if (!(await api.restartToUpdate(JSON.stringify(note)))) return;
     // Restart to update waits for the work, then offers itself again.
     useUpdates.setState({ install: { stage: "installed" } });
-    toast({ kind: "info", text: `Nuzky ${latest} is installed and starts at the next restart.` });
+    toast({ kind: "info", text: `Nuzky ${back ?? latest} is installed and starts at the next restart.` });
   } catch (e) {
     useUpdates.setState({ install: { stage: install.stage } });
-    failed(e, () => void restartToUpdate());
+    failed(e, back, () => void restartToUpdate());
   }
 }
 
 /** Says what went wrong and offers what can help: trying again, the installers on GitHub, or for a bad signature a bug report. */
-function failed(e: unknown, retry: () => void) {
+function failed(e: unknown, back: string | null, retry: () => void) {
   focusUpdateButton();
   const error = errorText(e);
   const code = error.match(/^[A-Z_]+(?=:)/)?.[0] ?? "";
@@ -271,10 +342,10 @@ function failed(e: unknown, retry: () => void) {
     return toast({ kind: "info", text });
   }
   if (code === "UPDATE_BUSY") return toast({ kind: "warning", text });
-  const download = { label: "Download from GitHub…", run: downloadUpdate };
+  const download = { label: "Download from GitHub…", run: () => openRelease(back) };
   if (!FINAL.includes(code)) return toast({ kind: "error", text, action: { label: "Try again", run: retry }, secondary: download });
-  // This copy can't install this version; the menus offer the release page instead.
-  useUpdates.setState({ install: null, canInstall: false });
+  // This copy can't install this version; for an update the menus offer the release page instead.
+  useUpdates.setState(back ? { install: null, back: null } : { install: null, canInstall: false });
   save();
   toast({ kind: "error", text, action: code === "UPDATE_SIGNATURE" ? { label: "Report a bug…", run: reportBug } : download });
 }
@@ -283,7 +354,7 @@ export function cancelUpdate() {
   void api.cancelUpdate();
 }
 
-/** Where the keyboard goes on after the download's Stop or a failure took the focused control away. */
+/** Where the keyboard goes on after the download's Stop, a failure or a closed dialog took the focused control away. */
 function focusUpdateButton() {
   requestAnimationFrame(() => {
     if (document.activeElement && document.activeElement !== document.body) return;
@@ -292,6 +363,9 @@ function focusUpdateButton() {
 }
 
 /** Opens the latest release's page in the browser: what's new, and the installers. */
-export function downloadUpdate() {
-  api.openReleasePage().catch((e) => useEditor.getState().toast({ kind: "error", text: `Couldn't open the download page: ${errorText(e)}` }));
+export const downloadUpdate = () => openRelease(null);
+
+/** Opens the page of `version`'s release, or the latest one's. */
+export function openRelease(version: string | null) {
+  api.openReleasePage(version).catch((e) => useEditor.getState().toast({ kind: "error", text: `Couldn't open the download page: ${errorText(e)}` }));
 }

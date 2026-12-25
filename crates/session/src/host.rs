@@ -60,7 +60,20 @@ impl Host {
         Ok(())
     }
 
+    /// The host of a copy one of several agents works on, whose heavy work waits in `turns`.
+    pub fn copy(session: ProjectSession, cache_dir: PathBuf, turns: crate::turns::Turns) -> Result<Self> {
+        let mut host = Self::unrecorded(session, cache_dir)?;
+        host.jobs = std::mem::take(&mut host.jobs).taking_turns(turns);
+        Ok(host)
+    }
+
+    /// The host of a project of the user's, whose media is recorded as used (`used`).
     pub fn new(session: ProjectSession, cache_dir: PathBuf) -> Result<Self> {
+        session.record_media(&cache_dir);
+        Self::unrecorded(session, cache_dir)
+    }
+
+    fn unrecorded(session: ProjectSession, cache_dir: PathBuf) -> Result<Self> {
         let transcripts = TranscriptStore::open()?.with_events(session.inner.lock().unwrap().events.clone());
         let jobs = Jobs::default().with_events(session.inner.lock().unwrap().events.clone());
         Ok(Self { session, jobs, transcripts, cache_dir })
@@ -104,14 +117,8 @@ mod tests {
             path: source.to_string_lossy().into(),
             kind: AssetKind::Audio,
             duration_us: 1_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
+            ..Asset::default()
         };
         let store = host.transcripts.clone();
         let mut record = Record {
@@ -123,6 +130,7 @@ mod tests {
             words: vec![],
             segments: vec![],
             alignment: None,
+            heard: None,
         };
         for _ in 0..2 {
             store.put(&asset, &record).unwrap();

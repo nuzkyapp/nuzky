@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { SectionHeading } from "./SectionHeading";
 import { maker, makerNote } from "@/lib/content";
 
 // Why Nuzky exists, told by the person who builds it. The photo carries the section, so nothing around it decorates.
@@ -22,11 +23,7 @@ export function Maker() {
         </figure>
 
         <div className="flex max-w-[620px] flex-col">
-          <h2 className="heading-lg">
-            Two hours of captions and ums.
-            <br />
-            <span className="text-subtle">For every single video.</span>
-          </h2>
+          <SectionHeading first="Two hours of captions and ums." second="For every single video." />
           <div className="mt-8 flex flex-col gap-5 text-[17px] leading-[1.6] text-fg/75 sm:text-[19px]">
             {makerNote.map((p) => (
               <p key={p}>{p}</p>

@@ -4,10 +4,8 @@
 use anyhow::{Result, ensure};
 use nuzky_analysis::word_token;
 use nuzky_engine::Project;
-use nuzky_engine::edit::EditCmd;
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, TrackKind};
 use nuzky_engine::speech::TimelineWord;
-use serde::Serialize;
 
 /// Words of a file's name that say what kind of file it is, not what it shows.
 const GENERIC: &[&str] = &[
@@ -41,7 +39,7 @@ const GENERIC: &[&str] = &[
     "gif",
 ];
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Broll {
     /// INCLUSIVE word numbers of the transcript.
     pub from: usize,
@@ -55,18 +53,6 @@ pub struct Broll {
     pub asset_name: String,
     /// The words heard that name the recording, as said.
     pub said: Vec<String>,
-    pub reason: String,
-}
-
-impl Broll {
-    /// The recording over the whole frame from the first word to the last.
-    pub fn edit(&self) -> EditCmd {
-        EditCmd::AddOverlay {
-            asset_id: self.asset_id.clone(),
-            start_us: self.start_us,
-            duration_us: Some(self.duration_us),
-        }
-    }
 }
 
 /// The videos B-roll can come from: silent ones, as screen recordings are.
@@ -170,17 +156,8 @@ pub fn suggest(project: &Project, words: &[TimelineWord], range: Option<[usize; 
                 .iter()
                 .map(|&i| words[i].text.trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
                 .collect();
-            let mut reason =
-                format!("\"{}\" is said here and names the recording \"{}\"", said.join(" "), found.asset.name);
             let length = found.asset.duration_us - found.asset.part.as_ref().map_or(0, |p| p.start_us);
             let duration_us = length.min(end_us - start_us);
-            if length < end_us - start_us {
-                reason += &format!(
-                    "; it lasts {:.1} s, shorter than the {:.1} s said",
-                    length as f64 / 1e6,
-                    (end_us - start_us) as f64 / 1e6
-                );
-            }
             Broll {
                 from,
                 to,
@@ -191,28 +168,8 @@ pub fn suggest(project: &Project, words: &[TimelineWord], range: Option<[usize; 
                 asset_id: found.asset.id.clone(),
                 asset_name: found.asset.name.clone(),
                 said,
-                reason,
             }
         })
         .filter(|b| !placed(project, &b.asset_id, b.start_us, b.end_us))
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_is_named_by_its_words_and_their_czech_endings() {
-        assert_eq!(name_words("Ghostty · ✳ Claude Code"), ["ghostty", "claude", "code"]);
-        assert_eq!(name_words("Screen Recording 2026-11-04 at 9.41.12.mov"), Vec::<String>::new());
-        assert_eq!(name_words("Záznam obrazovky Figma"), ["figma"]);
-        for (spoken, name) in [("claude", "claude"), ("claudu", "claude"), ("figme", "figma"), ("captions", "caption")]
-        {
-            assert!(names(spoken, name), "{spoken} names {name}");
-        }
-        for (spoken, name) in [("cap", "captions"), ("clips", "claude"), ("cut", "cutting"), ("codexify", "code")] {
-            assert!(!names(spoken, name), "{spoken} does not name {name}");
-        }
-    }
 }

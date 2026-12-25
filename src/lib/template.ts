@@ -1,14 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
-import { useAgent } from "./agent";
-import { useDock } from "./dock";
+import { openAi } from "./plugins";
 import { changeStyle, loadStyle, useStyle } from "./style";
-import { undoAction, useEditor } from "./store";
+import { undoAction, useEditor, toast } from "./store";
+import { leftOut, type TemplateMode } from "./styleText";
 import type { JobEvent, TemplatePreview, TemplateView } from "./types";
-
-/** Where the panel was opened: the editor, for the open project and the style, or Your style, for the style alone. */
-export type TemplateMode = "project" | "style";
 
 type TemplateState = {
   /** The editor's Cut like a video dialog. */
@@ -49,7 +46,6 @@ export const useTemplate = create<TemplateState>(() => ({
   added: null,
 }));
 
-const toast = (...args: Parameters<ReturnType<typeof useEditor.getState>["toast"]>) => useEditor.getState().toast(...args);
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 export function openTemplate() {
@@ -87,26 +83,19 @@ export async function answerRights(agree: boolean) {
 /** Downloads Nuzky's own yt-dlp, then measures the link again. */
 export async function installYtdlp() {
   const { source, mode } = useTemplate.getState();
-  useTemplate.setState({ installing: 0, error: null });
+  useTemplate.setState({ installing: 0 });
   try {
     await api.installYtdlp();
-    useTemplate.setState({ installing: null });
+    useTemplate.setState({ installing: null, error: null });
     if (source?.link) await measure({ link: source.link }, mode);
   } catch (e) {
-    useTemplate.setState({ installing: null, error: errorText(e).startsWith("CANCELLED") ? null : errorText(e) });
+    const text = errorText(e);
+    useTemplate.setState(text.startsWith("CANCELLED") ? { installing: null } : { installing: null, error: text });
   }
 }
 
 export function chooseAnother() {
   useTemplate.setState({ jobId: null, view: null, source: null, error: null, preview: null, leaveOut: { project: null, style: null }, added: null });
-}
-
-/** One video's length is no rule for every video, so on Your style it starts turned off. */
-const FIRST_LEFT_OUT: Record<TemplateMode, string[]> = { project: [], style: ["Format and length"] };
-
-/** The rules turned off in the panel opened in `mode`: the user's choice there, else where that panel starts. */
-export function leftOut(state: Pick<TemplateState, "leaveOut" | "view">, mode: TemplateMode): string[] {
-  return state.leaveOut[mode] ?? FIRST_LEFT_OUT[mode].filter((title) => state.view?.rules.some((r) => r.title === title));
 }
 
 export function toggleRule(title: string, on: boolean, mode: TemplateMode) {
@@ -141,10 +130,7 @@ export async function cutProjectLikeIt(): Promise<boolean> {
     if (!snap || snap.sessionEpoch !== epoch) return false;
     useTemplate.setState({ open: false });
     toast({ kind: "success", text: `The AI will cut this project like ${view.name}`, action: snap.revision !== before ? undoAction(snap) : undefined });
-    useAgent.setState({ draft: `Cut this video like ${view.name}` });
-    useDock.setState({ open: true });
-    // The panel may only now be drawn.
-    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('aside[aria-label="AI"] textarea')?.focus(), 0);
+    openAi(`Cut this video like ${view.name}`);
     return true;
   } catch (e) {
     toast({ kind: "error", text: plainError(errorText(e)) });

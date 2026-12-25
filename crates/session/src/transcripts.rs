@@ -40,6 +40,17 @@ pub struct Record {
     /// aligned to pauses.
     #[serde(default)]
     pub alignment: Option<String>,
+    /// The language clearly heard in it when another one was asked for, or the one detection chose; None when it was not
+    /// clear or, as before 24 Dec 2026 and on a processor, not looked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
+}
+
+impl Record {
+    /// The language it is spoken in when it was recognised in another one, so its words are wrong.
+    pub fn mistaken_for(&self) -> Option<&str> {
+        self.heard.as_deref().filter(|heard| *heard != self.language)
+    }
 }
 
 struct CachedFingerprint {
@@ -131,6 +142,12 @@ impl TranscriptStore {
         Ok(Some(record))
     }
 
+    /// When the transcript of `asset` was stored.
+    pub fn stored_at(&self, asset: &Asset) -> Option<SystemTime> {
+        let path = self.directory.join(format!("{}.json", self.fingerprint(asset).ok()?));
+        fs::metadata(path).ok()?.modified().ok()
+    }
+
     pub fn put(&self, asset: &Asset, record: &Record) -> Result<()> {
         let fingerprint = self.fingerprint(asset)?;
         ensure!(
@@ -162,7 +179,7 @@ fn hash_chunk(file: &mut File, offset: u64, buffer: &mut [u8], hash: &mut u64) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuzky_engine::{edit::new_id, model::AssetKind};
+    use nuzky_engine::edit::new_id;
 
     #[test]
     fn fingerprint_survives_copy_move_and_invalidates_changed_content() {
@@ -174,16 +191,12 @@ mod tests {
             id: "a".into(),
             name: "a".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 1,
             width: 1,
             height: 1,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
+            ..Asset::default()
         };
         let fingerprint = store.fingerprint(&asset).unwrap();
         let record = Record {
@@ -195,6 +208,7 @@ mod tests {
             words: vec![],
             segments: vec![],
             alignment: None,
+            heard: None,
         };
         store.put(&asset, &record).unwrap();
         let copy = dir.join("copy");
@@ -229,16 +243,12 @@ mod tests {
             id: "a".into(),
             name: "a".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 1_000_000,
             width: 1,
             height: 1,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
+            ..Asset::default()
         };
         let fingerprint = store.fingerprint(&asset).unwrap();
         let record = Record {
@@ -250,6 +260,7 @@ mod tests {
             words: vec![],
             segments: vec![],
             alignment: None,
+            heard: None,
         };
         store.put(&asset, &record).unwrap();
         asset.path = copy.to_string_lossy().into();

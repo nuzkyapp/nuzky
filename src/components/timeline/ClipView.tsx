@@ -1,14 +1,15 @@
-import { memo, useEffect } from "react";
-import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Music2, Rewind, Shapes, SlidersHorizontal, Snowflake, TriangleAlert, Type } from "lucide-react";
+import { memo } from "react";
+import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Music2, Plus, Rewind, Shapes, SlidersHorizontal, Snowflake, TriangleAlert, Type } from "lucide-react";
 import { retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
-import { MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
+import { adjustmentName } from "../../lib/effects";
+import { MAIN_TRACK, isCaptionTrack, stemName, useEditor, waveformKey } from "../../lib/store";
 import { US, formatDuration, formatTime } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
 import { flipsOf } from "../../lib/flip";
 import { labelWidth } from "../../lib/textWidth";
-import type { Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
+import type { Animation, Asset, Clip, Filmstrip, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
 import { Waveform } from "./Waveform";
 
@@ -24,6 +25,8 @@ function fitWords(text: string, room: number) {
 }
 
 const EDGE = 9;
+/** The room the speed's chip takes on a clip with a picture. */
+const SPEED_CHIP_W = 60;
 export const CLIP_INSET = 1.5;
 /** Width of the trim handles, and of the zone at each end that trims instead of moving: a quarter of a short clip, so its middle still moves it. */
 export const trimZone = (width: number) => Math.min(EDGE, width / 4);
@@ -33,9 +36,38 @@ const WAVE_TOP = 18;
 const fadeCurve = (x: number, run: number, h: number) => `M${x} ${h}C${x + 0.278 * run} ${0.414 * h} ${x + 0.556 * run} ${0.069 * h} ${x + run} 0`;
 const fadeShade = (x: number, run: number, h: number) => `M${x} 0H${x + run}C${x + 0.556 * run} ${0.069 * h} ${x + 0.278 * run} ${0.414 * h} ${x} ${h}Z`;
 
-export function clipAsset(project: Project, clip: Clip): Asset | undefined {
+/** What a clip's look takes from its track, the same object while that stays, whatever happens to the other clips. */
+export type ClipTrack = { id: string; kind: Track["kind"]; hidden: boolean; captions: boolean; locked: boolean };
+
+const clipTracks = new Map<string, ClipTrack>();
+export function clipTrack(track: Track): ClipTrack {
+  const known = clipTracks.get(track.id);
+  const now = { id: track.id, kind: track.kind, hidden: track.hidden, captions: isCaptionTrack(track), locked: !!track.locked };
+  if (known && known.kind === now.kind && known.hidden === now.hidden && known.captions === now.captions && known.locked === now.locked) return known;
+  clipTracks.set(track.id, now);
+  return now;
+}
+
+const ends = new WeakMap<Track, Map<string, Clip[]>>();
+/** Whether a clip starting at `startUs` goes on from another of `track` cut from the same file, within a millisecond. */
+export function continuesOn(track: Track, clip: Clip, startUs: number): boolean {
   const c = clip.content;
-  return c.type === "media" ? project.assets.find((a) => a.id === c.assetId) : undefined;
+  if (c.type !== "media") return false;
+  let at = ends.get(track);
+  if (!at) {
+    at = new Map();
+    for (const o of track.clips) {
+      if (o.content.type !== "media") continue;
+      const key = `${o.content.assetId} ${Math.floor((o.startUs + o.durationUs) / 1000)}`;
+      const there = at.get(key);
+      if (there) there.push(o);
+      else at.set(key, [o]);
+    }
+    ends.set(track, at);
+  }
+  const slot = Math.floor(startUs / 1000);
+  for (const s of [slot, slot - 1, slot + 1]) if (at.get(`${c.assetId} ${s}`)?.some((o) => o !== clip && Math.abs(o.startUs + o.durationUs - startUs) < 1000)) return true;
+  return false;
 }
 
 /** Frames from the filmstrip sprite matching the source time under each tile. */
@@ -90,7 +122,11 @@ function FilmstripTiles({
 export const ClipView = memo(function ClipView({
   clip,
   track,
-  project,
+  asset,
+  missing,
+  follows,
+  nth,
+  of,
   zoom,
   height,
   selected,
@@ -109,8 +145,14 @@ export const ClipView = memo(function ClipView({
   onContextMenu,
 }: {
   clip: Clip;
-  track: Track;
-  project: Project;
+  track: ClipTrack;
+  asset: Asset | undefined;
+  missing: boolean;
+  /** Cut from the same file as the clip right before it. */
+  follows: boolean;
+  /** Which clip of its track it is, and of how many, as only those in view are drawn. */
+  nth?: number;
+  of?: number;
   zoom: number;
   height: number;
   selected: boolean;
@@ -134,44 +176,43 @@ export const ClipView = memo(function ClipView({
   /** While Undo or Redo is hovered: the clip stays as it is, so it steps back for the ones that change. */
   dimmed?: boolean;
   laneEnd?: number;
-  onPointerDown?: (e: React.PointerEvent, clip: Clip, track: Track) => void;
+  onPointerDown?: (e: React.PointerEvent, clip: Clip, trackId: string) => void;
   onContextMenu?: (e: React.MouseEvent, clip: Clip) => void;
 }) {
-  const asset = clipAsset(project, clip);
   // Detached sound keeps pointing at the video file; the audio track decides how it looks.
   const sound = track.kind === "audio" || asset?.kind === "audio";
-  const visual = !!asset && !sound;
+  const empty = !!asset?.emptyShot;
+  const visual = !!asset && !sound && !empty;
   const thumb = useEditor((s) => (visual ? s.thumbs[asset.id] : undefined));
   const strip = useEditor((s) => (visual && asset.kind === "video" ? s.filmstrips[asset.id] : undefined));
-  const missing = useEditor((s) => !!asset && !!s.snap?.missing.includes(asset.id));
-  useEffect(() => {
-    if (!visual) return;
-    useEditor.getState().loadThumb(asset.id);
-    if (asset.kind === "video") useEditor.getState().loadFilmstrip(asset.id);
-  }, [asset, visual]);
 
   const { startUs, durationUs } = timing ?? clip;
   const c = clip.content;
   const left = (startUs / US) * zoom + CLIP_INSET;
   const width = Math.max(2, (durationUs / US) * zoom - 2 * CLIP_INSET);
   const innerH = height;
-  const isCaption = c.type === "text" && isCaptionTrack(track);
+  const isCaption = c.type === "text" && track.captions;
   const title = c.type === "text" && !isCaption;
-  const tone = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? "bg-clip-captions" : selected ? "bg-clip-title-selected" : "bg-clip-title") : sound ? "bg-clip-audio" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
+  const tone = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? "bg-clip-captions" : selected ? "bg-clip-title-selected" : "bg-clip-title") : sound ? "bg-clip-audio" : empty ? "bg-panel" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
   const bg = isCaption && !selected ? "bg-clip-captions/55 caption-edge" : tone;
   const speed = c.type === "media" ? c.speed : 1;
   const Icon = c.type === "adjustment" ? SlidersHorizontal : c.type === "shape" ? Shapes : c.type === "graphic" ? Layers : c.type === "text" ? Type : sound ? (asset?.kind === "audio" ? Music2 : AudioLines) : asset?.kind === "image" ? ImageIcon : speed === 0 ? Snowflake : Film;
-  const label = c.type === "text" ? c.text : c.type === "adjustment" ? "Adjustment" : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : (asset?.name ?? "Missing media");
+  const stem = stemName(clip);
+  const label = c.type === "text" ? c.text : c.type === "adjustment" ? adjustmentName(clip) : c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : [stem, asset?.name ?? "Missing media"].filter(Boolean).join(" · ");
   // A caption shows the words that fit whole, else a small dot, never a cut word; every caption keeps the same fill and top
   // edge, so the row reads as one band whatever room a block has for its text.
   const shown = laneEnd === undefined ? width : Math.max(0, Math.min(width, laneEnd));
   const captionText = isCaption ? (fitWords(label, shown - 8) ?? "") : "";
-  const continues =
-    c.type === "media" && !selected && track.clips.some((o) => o !== clip && o.content.type === "media" && o.content.assetId === c.assetId && Math.abs(o.startUs + o.durationUs - startUs) < 1000);
+  // A piece cut from the same file as the clip right before it keeps only its length; the run's first piece, and a
+  // selected one, name the file, so a row of cuts does not repeat one name over every picture.
+  const continues = follows && !selected;
   const sourceInUs = timing?.sourceInUs ?? (c.type === "media" ? c.sourceInUs : 0);
   const soundStrip = visual && c.type === "media" && asset.kind === "video" && asset.hasAudio && c.volume > 0;
   const local: [number, number] = [visible[0] - left, visible[1] - left];
+  const onScreen = local[1] > 0 && local[0] < width;
   const fade = sound && c.type === "media" ? (fades ?? { inUs: c.fadeInUs, outUs: c.fadeOutUs }) : null;
+  /** The bar of an entry or exit animation, never past the clip's middle. */
+  const endBar = (animation: Animation | null | undefined) => (animation ? Math.min(width / 2, (animation.durationUs / US) * zoom) : 0);
   const fadeIn = fade ? Math.min(width, (fade.inUs / US) * zoom) : 0;
   const fadeOut = fade ? Math.min(width, (fade.outUs / US) * zoom) : 0;
   const fadeDots = !!fade && !ghost && width >= 3 * FADE_HANDLE;
@@ -181,7 +222,9 @@ export const ClipView = memo(function ClipView({
   const still = visual && !strip && thumb ? `url(${thumb})` : undefined;
   const handle = selected ? EDGE : 0;
   const nameLeft = fadeIn > 0 && fadeIn + 12 < width - 64 ? fadeIn + 12 : 9;
-  const retimed = c.type === "media" && (speed !== 1 || c.reverse || !!c.ramp?.length) && speed !== 0 && width > 40;
+  const retimed = c.type === "media" && (speed !== 1 || c.reverse || !!c.ramp?.length) && speed !== 0 && width > (sound ? 40 : SPEED_CHIP_W);
+  // A piece too narrow for the speed, such as a pause sped up, keeps the gauge alone.
+  const gaugeAlone = c.type === "media" && speed !== 1 && speed !== 0 && !c.ramp?.length && width > 14 && width <= (sound ? 40 : SPEED_CHIP_W);
   const speedChip = retimed && (
     <span className={`timecode flex shrink-0 items-center gap-1 font-semibold ${sound ? "ml-auto h-[15px]" : "h-5 rounded-[5px] bg-black/65 px-1.5"}`}>
       {c.reverse && <Rewind size={11} aria-label="Plays backwards" />}
@@ -196,10 +239,12 @@ export const ClipView = memo(function ClipView({
       data-peek={mark}
       role={ghost ? undefined : "option"}
       aria-selected={ghost ? undefined : selected}
+      aria-posinset={nth}
+      aria-setsize={of}
       tabIndex={ghost ? undefined : tabbable ? 0 : -1}
-      onPointerDown={onPointerDown ? (e) => onPointerDown(e, clip, track) : undefined}
+      onPointerDown={onPointerDown ? (e) => onPointerDown(e, clip, track.id) : undefined}
       onContextMenu={onContextMenu ? (e) => onContextMenu(e, clip) : undefined}
-      className={`group absolute inset-y-0 overflow-hidden rounded-[7px] ${bg} ${ghost ? "z-30 opacity-85 shadow-[0_4px_12px_rgb(0_0_0/.5)]" : `[content-visibility:auto] ${selected ? "z-10" : ""}`} ${
+      className={`group absolute inset-y-0 overflow-hidden rounded-[7px] ${bg} ${ghost ? "z-30 opacity-85 shadow-[0_4px_12px_rgb(0_0_0/.5)]" : `[contain:layout_paint_style] ${onScreen ? "" : "[content-visibility:hidden]"} ${selected ? "z-10" : ""}`} ${
         track.hidden ? "opacity-40" : dimmed ? "opacity-35" : ""
       } ${locked ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`}
       style={{
@@ -209,14 +254,15 @@ export const ClipView = memo(function ClipView({
         backgroundSize: "auto 100%",
         backgroundRepeat: "repeat-x",
       }}
-      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}${track.locked ? ", locked" : ""}`}
+      title={empty && !ghost ? `${label}, ${formatDuration(durationUs)}. Drop a video or picture here` : undefined}
+      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}${empty ? ", empty shot" : ""}${track.locked ? ", locked" : ""}`}
     >
       {mirror && still && <div className="pointer-events-none absolute inset-0" style={{ backgroundImage: still, backgroundSize: "auto 100%", backgroundRepeat: "repeat-x", transform: mirror }} />}
       {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={innerH} visible={local} mirror={mirror} />}
       {selected && !title && !isCaption && c.type !== "media" && <span aria-hidden className="pointer-events-none absolute inset-0 bg-white/[.08]" />}
       {sound && asset && c.type === "media" && (
         <div className="pointer-events-none absolute inset-x-0" style={{ top: WAVE_TOP, height: waveH }}>
-          <Waveform assetId={asset.id} sourceInUs={sourceInUs} durationUs={durationUs} speed={speed} reverse={c.reverse} ramp={c.ramp} gain={c.volume} width={width} visible={local} color="#4cc38a" className="absolute top-0 h-full" />
+          <Waveform assetId={waveformKey(asset.id, c.stem)} sourceInUs={sourceInUs} durationUs={durationUs} speed={speed} reverse={c.reverse} ramp={c.ramp} gain={c.volume} width={width} visible={local} color="#4cc38a" className="absolute top-0 h-full" />
           <BeatTicks path={asset.path} sourceInUs={sourceInUs} speed={speed} reverse={c.reverse} ramp={c.ramp} durationUs={durationUs} zoom={zoom} width={width} height={waveH} visible={local} />
         </div>
       )}
@@ -234,7 +280,15 @@ export const ClipView = memo(function ClipView({
         </div>
       )}
 
-      {isCaption ? (
+      {empty ? (
+        // An empty shot is a gap in the film: no picture, what belongs there and how long it is.
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-1.5 text-[11px] font-medium text-fg">
+          {/* The name goes last as the gap narrows: it ties the gap to its row in Media. */}
+          {(labelWidth(label, 500) + 30 <= width || labelWidth(label, 500) + 12 > width) && <Plus size={12} className="shrink-0 text-muted" />}
+          {labelWidth(label, 500) + 12 <= width && <span className="whitespace-nowrap">{label}</span>}
+          {labelWidth(label, 500) + 74 <= width && <span className="tabular shrink-0 font-normal text-muted">{formatDuration(durationUs)}</span>}
+        </div>
+      ) : isCaption ? (
         <div className="pointer-events-none absolute inset-0 flex items-center px-1 text-[11px] text-fg">
           {captionText ? <span className="whitespace-nowrap text-fg/90">{captionText}</span> : <span aria-hidden className="mx-auto size-[3px] shrink-0 rounded-full bg-fg/50" />}
         </div>
@@ -249,13 +303,13 @@ export const ClipView = memo(function ClipView({
         </div>
       ) : sound ? (
         <div className="pointer-events-none absolute top-[3px] flex h-[15px] items-center gap-1.5 text-[12px] font-medium text-clip-audio-fg" style={{ left: Math.max(nameLeft, handle + 4), right: Math.max(handle + 8, width - shown + 6) }}>
-          <Icon size={13} className="shrink-0 text-clip-audio-icon" />
-          <span className="truncate">{label}</span>
+          {shown >= 28 && <Icon size={13} className="shrink-0 text-clip-audio-icon" />}
+          {shown >= 56 && <span className="truncate">{label}</span>}
           {speedChip}
         </div>
       ) : (
         <div className="pointer-events-none absolute inset-x-0 top-[5px] flex items-center gap-1 text-[12px] font-semibold text-white" style={{ paddingLeft: handle + 5, paddingRight: Math.max(handle + 5, width - shown + 5) }}>
-          {!continues && shown >= 40 && (
+          {!continues && !gaugeAlone && shown - (speedChip ? SPEED_CHIP_W : 0) >= 40 && (
             <span className="flex h-5 min-w-0 items-center rounded-[5px] bg-black/65 px-1.5">
               <span className="truncate">{label}</span>
             </span>
@@ -263,10 +317,9 @@ export const ClipView = memo(function ClipView({
           {speedChip && <span className="ml-auto flex shrink-0">{speedChip}</span>}
         </div>
       )}
-      {/* A piece too narrow for the speed, such as a pause sped up, keeps the gauge alone. */}
-      {c.type === "media" && speed !== 1 && speed !== 0 && !c.ramp?.length && width > 14 && width <= 40 && (
+      {gaugeAlone && (
         <span className="pointer-events-none absolute top-1 left-1/2 flex h-[17px] -translate-x-1/2 items-center rounded-[3px] bg-black/60 px-px text-fg">
-          <Gauge size={11} aria-label={`Plays at ${Number(speed.toFixed(2))}x`} />
+          <Gauge size={11} aria-label={`Plays at ${Number(speed.toFixed(2))}×`} />
         </span>
       )}
 
@@ -282,7 +335,9 @@ export const ClipView = memo(function ClipView({
                   ? "inset-ring-2 inset-ring-accent"
                   : selected
                     ? "border-2 border-white"
-                    : "border border-white/[.08] group-hover:border-white/30"
+                    : empty
+                      ? "border border-dashed border-white/35 group-hover:border-white/60"
+                      : "border border-white/[.08] group-hover:border-white/30"
         }`}
       />
 
@@ -292,13 +347,13 @@ export const ClipView = memo(function ClipView({
         </span>
       )}
 
-      {(mark || replacing) && width > 56 && (
+      {(mark || replacing) && width > (empty ? 62 : 56) && (
         <span
           data-peek-word
-          className={`pointer-events-none absolute top-[5px] flex h-5 items-center rounded-[5px] px-1.5 text-[10px] font-semibold ${mark === "gone" || replacing === "short" ? "bg-black/75 text-danger" : "bg-accent-strong text-white"}`}
+          className={`pointer-events-none absolute top-[5px] flex h-5 items-center whitespace-nowrap rounded-[5px] px-1.5 text-[10px] font-semibold ${mark === "gone" || replacing === "short" ? "bg-black/75 text-danger" : "bg-accent-strong text-white"}`}
           style={{ right: handle + 5 }}
         >
-          {mark ? PEEK_WORDS[mark] : replacing === "short" ? "Too short" : "Replace"}
+          {mark ? PEEK_WORDS[mark] : replacing === "short" ? "Too short" : empty ? "Fill" : "Replace"}
         </span>
       )}
       {missing && !mark && !replacing && width > 56 && (
@@ -310,13 +365,20 @@ export const ClipView = memo(function ClipView({
       {clip.animIn && (
         <div
           className="pointer-events-none absolute left-0 top-0 h-[3px] rounded-br bg-fg/80"
-          style={{ width: Math.min(width / 2, (clip.animIn.durationUs / US) * zoom) }}
+          style={{ width: endBar(clip.animIn) }}
         />
       )}
       {clip.animOut && (
         <div
           className="pointer-events-none absolute right-0 top-0 h-[3px] rounded-bl bg-fg/80"
-          style={{ width: Math.min(width / 2, (clip.animOut.durationUs / US) * zoom) }}
+          style={{ width: endBar(clip.animOut) }}
+        />
+      )}
+      {clip.animLoop && (
+        <div
+          data-loop
+          className="pointer-events-none absolute top-0 border-t-[3px] border-dotted border-fg/60"
+          style={{ left: endBar(clip.animIn), right: endBar(clip.animOut) }}
         />
       )}
 

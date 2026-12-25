@@ -1,43 +1,32 @@
 import { useShallow } from "zustand/react/shallow";
 import { Copy, Layers, Repeat2, RotateCcw, Trash2 } from "lucide-react";
-import { cropAndMask, ownTransform } from "../../lib/keyframes";
-import { LIMITS } from "../../lib/limits";
-import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, SPLIT_LAYOUTS, pipBox, sameAdjust } from "../../lib/presets";
-import { deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useAiLocked, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
-import type { Adjust, Canvas, Clip, EditCmd, Project, Track, Transform } from "../../lib/types";
+import { cropAndMasks, transformEdits } from "../../lib/keyframes";
+import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, sameAdjust } from "../../lib/presets";
+import { UNDER_ALL, corner, cornerUnder, isPip, placedIn, rotated, splitsFor, topDown, type Cell, type Split } from "../../lib/splitScreen";
+import { captionPlace, clipFacts, deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useAiLocked, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
+import type { Adjust, Canvas, Clip, EditCmd, Track, Transform } from "../../lib/types";
 import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
 import { BODY, InspectorHeader, QUIET } from "./Header";
 import { BackgroundSection } from "./BackgroundSection";
+import { ChromaKeySection } from "./ChromaKeySection";
+import { EnhanceSection } from "./EnhanceSection";
 import { EyeContactSection } from "./EyeContactSection";
+import { SoundEffectSections } from "./SoundEffectSections";
+import { StabilizeSection } from "./StabilizeSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
 import { StyleSection } from "./TextSection";
+import { PositionRow, RotateRow } from "./TransformSection";
 import { useKeyLabels } from "../../lib/keys";
-import { byPart, overlapping, placeIn, useSavedLayouts } from "../../lib/savedLayouts";
+import { byPart, overlapping, placeIn, savedLayouts } from "../../lib/savedLayouts";
 import { MyLayouts } from "./MyLayouts";
+import { plural } from "../../lib/beatText";
 
 type Found = { clip: Clip; track: Track };
-
-/** What a clip offers to a shared edit. */
-function facts(project: Project, { clip, track }: Found) {
-  const c = clip.content;
-  const asset = c.type === "media" ? project.assets.find((a) => a.id === c.assetId) : undefined;
-  const onAudioTrack = track.kind === "audio";
-  return {
-    transform: !onAudioTrack && c.type !== "adjustment",
-    adjust: c.type === "media" && !onAudioTrack && asset?.kind !== "audio",
-    sound: c.type === "media" && c.speed !== 0 && (onAudioTrack || !!asset?.hasAudio),
-    speed: c.type === "media" && c.speed !== 0 && !c.ramp?.length && asset?.kind !== "image",
-    text: c.type === "text",
-    kind: c.type === "text" ? (isCaptionTrack(track) ? "caption" : "text") : c.type === "adjustment" || c.type === "shape" || c.type === "graphic" ? c.type : onAudioTrack ? "audio" : (asset?.kind ?? "video"),
-  };
-}
 
 /** The shared value, or mixed when the clips differ. */
 function shared(values: number[]) {
   return { value: values[0] ?? 0, mixed: values.some((v) => Math.abs(v - values[0]) > 1e-4) };
 }
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** Nouns for the selection summary: "2 videos · 3 captions · 1 audio clip". */
 const KIND_NOUNS: Record<string, string> = { video: "video", image: "image", caption: "caption", text: "text clip", audio: "audio clip", adjustment: "adjustment layer", shape: "shape", graphic: "graphic" };
@@ -61,11 +50,7 @@ function TransformRows({ found, coalesce }: { found: Found[]; coalesce: string }
   const set = (patch: Partial<Transform>, key: string) =>
     editClips(
       ids,
-      (clip): EditCmd[] => {
-        const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: { ...ownTransform(clip), ...patch } }];
-        if (clip.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: { ...k.transform, ...patch } })) });
-        return cmds;
-      },
+      (clip) => transformEdits(clip, (t) => ({ ...t, ...patch })),
       `${coalesce}:${key}`,
     );
   const reset = () =>
@@ -73,7 +58,7 @@ function TransformRows({ found, coalesce }: { found: Found[]; coalesce: string }
       {
         type: "updateClip",
         clipId: clip.id,
-        transform: { ...DEFAULT_TRANSFORM, y: isCaptionTrack(track) ? LIMITS.captionY : 0, ...cropAndMask(transformAtPlayhead(clip, useEditor.getState().timeUs)) },
+        transform: { ...DEFAULT_TRANSFORM, ...(isCaptionTrack(track) ? captionPlace(useEditor.getState().snap!.project.canvas) : {}), ...cropAndMasks(transformAtPlayhead(clip, useEditor.getState().timeUs)) },
       },
       { type: "setKeyframes", clipId: clip.id, keyframes: [] },
     ]);
@@ -83,44 +68,25 @@ function TransformRows({ found, coalesce }: { found: Found[]; coalesce: string }
   const rotation = field("rotation");
   const opacity = field("opacity");
   return (
-    <Section
-      title="Transform"
-      actions={
-        <IconButton label="Reset transform of all selected clips" className={QUIET} onClick={reset}>
-          <RotateCcw size={14} />
-        </IconButton>
-      }
-    >
-      {keyed > 0 && <p className="-mt-1 text-[12px] text-muted">{plural(keyed, "clip")} with keyframes: changes apply to every keyframe.</p>}
-      <Slider label="Scale" mixed={scale.mixed} value={scale.value * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
-      <Slider label="Position X" mixed={x.mixed} value={x.value * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ x: v / 100 }, "x")} />
-      <Slider label="Position Y" mixed={y.mixed} value={y.value * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ y: v / 100 }, "y")} />
-      <Slider label="Rotation" mixed={rotation.mixed} value={rotation.value} min={-180} max={180} step={1} unit="°" format={(v) => String(Math.round(v))} onChange={(v) => set({ rotation: v }, "rot")} />
-      <Slider label="Opacity" mixed={opacity.mixed} value={opacity.value * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
-    </Section>
+    <>
+      <Section
+        title="Transform"
+        actions={
+          <IconButton label="Reset transform of all selected clips" className={QUIET} onClick={reset}>
+            <RotateCcw size={14} />
+          </IconButton>
+        }
+      >
+        {keyed > 0 && <p className="-mt-1 text-[12px] text-muted">{plural(keyed, "clip")} with keyframes: changes apply to every keyframe.</p>}
+        <Slider label="Scale" mixed={scale.mixed} value={scale.value * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
+        <PositionRow x={x.value} y={y.value} mixed={{ x: x.mixed, y: y.mixed }} onChange={(axis, v) => set({ [axis]: v }, axis)} />
+        <RotateRow value={rotation.value} mixed={rotation.mixed} onChange={(v) => set({ rotation: v }, "rot")} />
+      </Section>
+      <Section>
+        <Slider label="Opacity" mixed={opacity.mixed} value={opacity.value * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
+      </Section>
+    </>
   );
-}
-
-type Split = (typeof SPLIT_LAYOUTS)[number];
-type Cell = Split["cells"][number];
-const near = (a: number, b: number) => Math.abs(a - b) < 1e-3;
-const isPip = (split: Split) => split.layout === "pictureInPicture";
-
-/** The corner window of a picture in picture of a w × h picture, in 0..1 of the frame. */
-function corner(canvas: Canvas, w: number, h: number): Cell {
-  const box = pipBox(canvas, w, h);
-  return [box.left / canvas.width, box.top / canvas.height, (box.left + box.width) / canvas.width, (box.top + box.height) / canvas.height];
-}
-
-/** The part of `split` the clip's centre is in the middle of, or -1. Picture in picture's part 1 is the clip's own corner window. */
-function cellOf(split: Split, clip: Clip, project: Project) {
-  const t = ownTransform(clip);
-  const c = clip.content;
-  const asset = c.type === "media" ? project.assets.find((a) => a.id === c.assetId) : undefined;
-  return split.cells.findIndex((cell, i) => {
-    const [l, top, r, b] = isPip(split) && i === 0 ? (asset ? corner(project.canvas, asset.width, asset.height) : [NaN, NaN, NaN, NaN]) : cell;
-    return near(t.x, (l + r) / 2 - 0.5) && near(t.y, (top + b) / 2 - 0.5);
-  });
 }
 
 /** The smallest a picture in picture's window is drawn, in px, so its number fits in it. */
@@ -161,8 +127,6 @@ function SplitDiagram({ split, canvas }: { split: Split; canvas: Canvas }) {
   );
 }
 
-const UNDER_ALL = "a main-track clip shows under every other track, so it can't go in the corner window";
-
 /**
  * 2 to 4 videos or images side by side: each layout puts them in its cells, the clip on the highest track in the first,
  * as the timeline lists them top down; the header's button moves each to the next cell.
@@ -170,29 +134,14 @@ const UNDER_ALL = "a main-track clip shows under every other track, so it can't 
 function SplitScreenRows({ found }: { found: Found[] }) {
   const project = useEditor((s) => s.snap!.project);
   const edit = useEditor((s) => s.edit);
-  const track = (f: Found) => project.tracks.findIndex((t) => t.id === f.track.id);
-  const ordered = [...found].sort((a, b) => track(b) - track(a) || a.clip.startUs - b.clip.startUs).map((f) => f.clip);
-  const trackOf = (clip: Clip) => track(found.find((f) => f.clip.id === clip.id)!);
-  const onMain = (clip: Clip) => found.some((f) => f.clip.id === clip.id && f.track.id === "main");
-  const splits = SPLIT_LAYOUTS.filter((s) => s.cells.length === ordered.length);
-  // The layout every clip sits in a cell of, one clip a cell, and the clips in the order of its cells. A picture in
-  // picture's window under the other clip is hidden, so that is no layout.
-  const placed = (split: Split) => {
-    const byCell: (Clip | null)[] = split.cells.map(() => null);
-    for (const clip of ordered) {
-      const cell = cellOf(split, clip, project);
-      if (cell < 0 || byCell[cell]) return null;
-      byCell[cell] = clip;
-    }
-    const clips = byCell as Clip[];
-    return isPip(split) && trackOf(clips[0]) < trackOf(clips[1]) ? null : clips;
-  };
+  const ordered = topDown(project, found.map((f) => f.clip));
+  const splits = splitsFor(ordered.length);
+  const placed = (split: Split) => placedIn(project, split, ordered);
   const current = splits.find((s) => placed(s));
   const chosen = current && placed(current);
-  const rotated = <T,>(all: T[]) => [all[all.length - 1], ...all.slice(0, -1)];
   const next = chosen && rotated(chosen);
-  const under = (split: Split, clips: Clip[]) => isPip(split) && onMain(clips[0]);
-  const layouts = useSavedLayouts((s) => s.layouts);
+  const under = (split: Split, clips: Clip[]) => cornerUnder(project, split, clips);
+  const layouts = savedLayouts.useItems();
   const own = layouts.map((l) => ({ parts: l.parts, clips: byPart(project, ordered, l.parts) })).find((o) => o.clips);
   const ownSwaps = !!own && !overlapping(own.parts);
   const apply = (split: Split, clips: Clip[]) => edit({ type: "splitScreen", clipIds: clips.map((c) => c.id), layout: split.layout });
@@ -281,7 +230,7 @@ function SpeedRows({ found, coalesce }: { found: Found[]; coalesce: string }) {
   const set = (v: number, key: string) =>
     edit((project) => {
       const now = ids.map((id) => findClip(project, id));
-      return now.every((f) => f && facts(project, f).speed) ? ids.map((clipId): EditCmd => ({ type: "updateClip", clipId, speed: speed(v) })) : null;
+      return now.every((f) => f && clipFacts(project, f).speed) ? ids.map((clipId): EditCmd => ({ type: "updateClip", clipId, speed: speed(v) })) : null;
     }, `${coalesce}:${key}`);
   return (
     <Section title="Speed">
@@ -336,7 +285,7 @@ export function MultiInspector({ ids }: { ids: string[] }) {
   const { withKey } = useKeyLabels();
   const project = useEditor((s) => s.snap!.project);
   const found = ids.map((id) => findClip(project, id)).filter((f): f is Found => !!f);
-  const info = found.map((f) => facts(project, f));
+  const info = found.map((f) => clipFacts(project, f));
   const all = (k: "transform" | "adjust" | "sound" | "speed" | "text") => found.length > 0 && info.every((i) => i[k]);
   const counts = new Map<string, number>();
   for (const i of info) counts.set(i.kind, (counts.get(i.kind) ?? 0) + 1);
@@ -359,12 +308,16 @@ export function MultiInspector({ ids }: { ids: string[] }) {
         {found.length >= 2 && found.length <= 4 && all("adjust") && found.every((f) => f.track.kind === "video") && <SplitScreenRows found={found} />}
         {all("transform") && <TransformRows found={found} coalesce={coalesce} />}
         {all("text") && <StyleRows found={found} coalesce={coalesce} />}
+        {info.every((i) => i.kind === "video") && <StabilizeSection clips={found.map((f) => f.clip)} />}
+        {all("adjust") && found.every((f) => f.clip.content.type === "media") && <EnhanceSection clips={found.map((f) => f.clip)} />}
         {all("adjust") && <BackgroundSection clips={found.map((f) => f.clip)} />}
+        {all("adjust") && <ChromaKeySection clips={found.map((f) => f.clip)} />}
         {info.every((i) => i.kind === "video") && <EyeContactSection clips={found.map((f) => f.clip)} />}
         {all("adjust") && <AdjustRows found={found} coalesce={coalesce} />}
         {all("speed") && <SpeedRows found={found} coalesce={coalesce} />}
         {all("sound") && <VolumeRow found={found} coalesce={coalesce} />}
-        {all("sound") && <VoiceSection clips={found.map((f) => f.clip)} coalesce={coalesce} />}
+        {all("sound") && found.every((f) => f.clip.content.type !== "media" || f.clip.content.stem !== "background") && <VoiceSection clips={found.map((f) => f.clip)} coalesce={coalesce} />}
+        {all("sound") && <SoundEffectSections clips={found.map((f) => f.clip)} coalesce={coalesce} />}
       </div>
     </>
   );

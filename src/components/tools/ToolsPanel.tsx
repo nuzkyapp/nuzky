@@ -49,7 +49,7 @@ function useToolInputs(): ToolInputs {
   const beatError = useBeats((s) => (music ? s.errors[music.clipId] : undefined));
   const reframeJob = useReframe((s) => s.job);
   const done = useReframe((s) => s.done);
-  const faceModels = useVisionModels("reframe");
+  const faceModels = useVisionModels("face");
   const recap = useRecapInfo();
   const clipId = music?.clipId;
   // The tempo shows without starting a search for it; Run then shows the song's Beats section, which finds it.

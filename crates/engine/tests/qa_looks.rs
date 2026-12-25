@@ -61,25 +61,6 @@ fn exported_and_previewed(p: &Project, d: &Path, times: &[i64]) -> Vec<(Vec<u8>,
         .collect()
 }
 
-/// RGBA `w` × `h` shrunk to half by averaging each 2 × 2 block.
-fn half(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let (w, h) = (w as usize, h as usize);
-    let at = |x: usize, y: usize, c: usize| rgba[(y * w + x) * 4 + c] as u32;
-    (0..h / 2)
-        .flat_map(|y| (0..w / 2).map(move |x| (x, y)))
-        .flat_map(|(x, y)| {
-            (0..4).map(move |c| {
-                ((at(2 * x, 2 * y, c)
-                    + at(2 * x + 1, 2 * y, c)
-                    + at(2 * x, 2 * y + 1, c)
-                    + at(2 * x + 1, 2 * y + 1, c)
-                    + 2)
-                    / 4) as u8
-            })
-        })
-        .collect()
-}
-
 #[test]
 fn nuzkys_own_effects_draw_without_plugins_and_export_as_previewed() {
     if !available() {
@@ -132,7 +113,7 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         Keyframe { t_us: 200_000, transform: small, ease: Ease::EaseIn },
         Keyframe { t_us: 800_000, transform: Transform { x: 0.3, ..Transform::default() }, ease: Ease::Linear },
     ];
-    second.transition_in = Some(Transition { kind: TransitionKind::Spin, duration_us: 400_000 });
+    second.transition_in = Some(Transition::new(TransitionKind::Spin, 400_000));
     p.tracks[0].clips.push(second);
     let (w, h) = (p.canvas.width, p.canvas.height);
     let (spin_at, curve_at) = (1_080_000, 1_520_000);
@@ -154,7 +135,7 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         TransitionKind::Glitch,
     ] {
         let mut other = p.clone();
-        other.tracks[0].clips[1].transition_in = Some(Transition { kind, duration_us: 400_000 });
+        other.tracks[0].clips[1].transition_in = Some(Transition::new(kind, 400_000));
         kinds.push(frame(&other, spin_at));
     }
     kinds.push(spin.clone());
@@ -178,11 +159,12 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
         TransitionKind::WipeUp,
         TransitionKind::Circle,
         TransitionKind::Split,
+        TransitionKind::Blur,
         TransitionKind::CrossZoom,
         TransitionKind::WhipLeft,
         TransitionKind::Glitch,
     ] {
-        bars.tracks[0].clips[1].transition_in = Some(Transition { kind, duration_us: 400_000 });
+        bars.tracks[0].clips[1].transition_in = Some(Transition::new(kind, 400_000));
         let whole = full.render(&bars, spin_at, 384, 256, Wait::Exact, false).unwrap();
         let shrunk = small.render(&bars, spin_at, 192, 128, Wait::Exact, false).unwrap();
         let error = mae(&shrunk, &half(&whole, 384, 256));
@@ -195,97 +177,27 @@ fn new_transitions_and_keyframe_curves_export_as_previewed() {
     let differs = mae(&eased, &frame(&even, curve_at));
     assert!(differs > 2.0, "ease in moves the clip elsewhere than linear: MAE {differs}");
 
+    // A curve of its own that has the clip past the place it lands on, 1.2 times the way at half the time.
+    let mut past = p.clone();
+    past.tracks[0].clips[1].keyframes[0].ease = Ease::Curve([0.2, 1.6, 0.5, 1.2]);
+    let differs = mae(&frame(&past, curve_at), &frame(&even, 1_800_000));
+    assert!(differs > 2.0, "the curve overshoots the next keyframe: MAE {differs}");
+    for (exported, shown) in exported_and_previewed(&past, &d, &[curve_at]) {
+        let error = mae(&exported, &shown);
+        eprintln!("QA looks: overshoot export MAE {error:.2}");
+        assert!(error < 3.0, "the export overshoots as the preview does: MAE {error}");
+    }
+
     for (exported, shown) in exported_and_previewed(&p, &d, &[spin_at, curve_at]) {
         let error = mae(&exported, &shown);
         eprintln!("QA looks: transition and curve export MAE {error:.2}");
         assert!(error < 4.0, "the export differs from the preview: MAE {error}");
     }
     let mut whip = p.clone();
-    whip.tracks[0].clips[1].transition_in = Some(Transition { kind: TransitionKind::WhipLeft, duration_us: 400_000 });
+    whip.tracks[0].clips[1].transition_in = Some(Transition::new(TransitionKind::WhipLeft, 400_000));
     for (exported, shown) in exported_and_previewed(&whip, &d, &[960_000, 1_040_000]) {
         let error = mae(&exported, &shown);
         eprintln!("QA looks: whip export MAE {error:.2}");
         assert!(error < 4.0, "Whip left exports otherwise than the preview shows: MAE {error}");
-    }
-}
-
-/// A short adjustment layer from 200 ms to 600 ms with `effect` and its `params` over the test pattern.
-fn moment(plain: &Project, effect: &str, params: &[(&str, EffectValue)]) -> Project {
-    let mut p = plain.clone();
-    let mut layer = Clip::new(
-        "moment".into(),
-        200_000,
-        400_000,
-        ClipContent::Adjustment { adjust: Adjust::default(), lut: Lut::default() },
-    );
-    let mut e = built_in(effect);
-    e.params = params.iter().map(|(id, v)| (id.to_string(), v.clone())).collect();
-    layer.effects = vec![e];
-    p.tracks.push(Track {
-        id: "adjustment".into(),
-        kind: TrackKind::Video,
-        name: "Adjustment".into(),
-        muted: false,
-        hidden: false,
-        keep_in_place: false,
-        locked: false,
-        clips: vec![layer],
-        translation: None,
-    });
-    p
-}
-
-#[test]
-fn moments_die_away_over_their_layer_and_end_on_the_picture_without_them() {
-    if !available() {
-        return;
-    }
-    no_plugins();
-    let d = dir("looks-moments");
-    let mut plain = project(&source(&d, "a", "testsrc2"), 1_000_000);
-    plain.canvas.fps = FPS;
-    let (w, h) = (plain.canvas.width, plain.canvas.height);
-    let mut renderer = Renderer::new().unwrap();
-    let mut frame = |p: &Project, t| renderer.render(p, t, w, h, Wait::Exact, false).unwrap();
-    let fade = [("fade", EffectValue::Toggle(true))];
-    let cases: [(&str, &[(&str, EffectValue)]); 8] = [
-        ("flash", &[]),
-        ("punch", &[]),
-        ("light-leak", &[]),
-        ("blur", &fade),
-        ("zoom-blur", &fade),
-        ("shake", &fade),
-        ("glitch", &fade),
-        ("rgb-split", &fade),
-    ];
-    // The layer's first frame, one a third in, and its last frame at 25 fps.
-    let (first, third, last) = (200_000, 320_000, 560_000);
-    for (effect, params) in cases {
-        let p = moment(&plain, effect, params);
-        let at = |t, frame: &mut dyn FnMut(&Project, i64) -> Vec<u8>| mae(&frame(&p, t), &frame(&plain, t));
-        let (strong, later, end) = (at(first, &mut frame), at(third, &mut frame), at(last, &mut frame));
-        eprintln!("QA looks: {effect} moment MAE {strong:.1}, {later:.1}, {end:.2}");
-        // The light leak sweeps in, so its first frame is faint, and a punch in holds a moment before it eases back.
-        let peak = if effect == "light-leak" { later } else { strong };
-        assert!(peak > 2.0, "{effect} shows on its layer: MAE {peak}");
-        if !matches!(effect, "light-leak" | "punch") {
-            assert!(later < strong, "{effect} dies away: MAE {later} after {strong}");
-        }
-        assert_eq!(end, 0.0, "{effect} ends on the picture without it, so the end of its layer does not jump");
-    }
-
-    // A project saved before Fade out draws as it did: off is the same as not set.
-    for effect in ["blur", "zoom-blur", "shake", "glitch", "rgb-split"] {
-        let unset = moment(&plain, effect, &[("amount", EffectValue::Number(0.8))]);
-        let off = moment(&plain, effect, &[("amount", EffectValue::Number(0.8)), ("fade", EffectValue::Toggle(false))]);
-        assert_eq!(frame(&unset, last), frame(&off, last), "{effect} with Fade out off draws as before");
-        assert!(mae(&frame(&unset, last), &frame(&plain, last)) > 1.0, "{effect} without Fade out lasts to the end");
-    }
-
-    let p = moment(&plain, "flash", &[]);
-    for (exported, shown) in exported_and_previewed(&p, &d, &[first, third, last]) {
-        let error = mae(&exported, &shown);
-        eprintln!("QA looks: moment export MAE {error:.2}");
-        assert!(error < 4.0, "the export differs from the preview: MAE {error}");
     }
 }

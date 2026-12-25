@@ -133,11 +133,96 @@ pub const FLORENCE_TOKENIZER: Model = Model {
 /// person models, and an agent asks for this one when it first needs it.
 pub const SCENE: &[Model] = &[FLORENCE_VISION, FLORENCE_EMBED, FLORENCE_ENCODER, FLORENCE_DECODER, FLORENCE_TOKENIZER];
 
+// A Mel-Band RoFormer that finds the voice in a recording, distilled by musetric from Aname's Duality model on openly
+// licensed songs; Apache-2.0. The graph names the file of its weights, so both keep their names.
+
+pub const SEPARATOR: Model = Model {
+    file: "duality_student_core_t1100.onnx",
+    label: "voice separation model",
+    url: "https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62/duality_student_core_t1100.onnx",
+    size: 5_539_495,
+    sha256: "0198c50e408bf040522aa1b12042628e3218c61c958f06fdc9bb1aad9465a594",
+};
+
+pub const SEPARATOR_WEIGHTS: Model = Model {
+    file: "duality_student_core_t1100.onnx.data",
+    label: "weights of the voice separation model",
+    url: "https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62/duality_student_core_t1100.onnx.data",
+    size: 213_244_940,
+    sha256: "d7bea7fae93748cbc210208b8b9728dc274e1cc9e0bdad852ad08294ee1c335b",
+};
+
+/// What splitting sound into voice and background reads. Not part of `ALL`, as `SCENE` is not.
+pub const SEPARATION: &[Model] = &[SEPARATOR, SEPARATOR_WEIGHTS];
+
+// Two enlarging networks by Philip Hofmann, CC-BY-4.0 as his model cards say of the weights themselves: one that stays
+// with the picture and one that also takes blur and compression out. They are mixed (`crate::enhance`). Real-ESRGAN's own
+// weights are not used: its authors have not said whether the licence of their code covers them.
+
+pub const ENLARGER: Model = Model {
+    file: "2x-nomosuni-compact-multijpg.safetensors",
+    label: "enhancing model",
+    url: "https://huggingface.co/Phips/2xNomosUni_compact_multijpg/resolve/4774921957bcbd222e7e4861728b02ebb3502c31/2xNomosUni_compact_multijpg.safetensors",
+    size: 1_205_456,
+    sha256: "ea51bc7aa05c801e42c85aa84007b8bb1dcd3f11d85d5979b26b29e4c8610401",
+};
+
+pub const RESTORER: Model = Model {
+    file: "2x-nomosuni-compact-otf-medium.safetensors",
+    label: "enhancing model for old footage",
+    url: "https://huggingface.co/Phips/2xNomosUni_compact_otf_medium/resolve/3241c877a6e09036f9e466c840822bb066f11c44/2xNomosUni_compact_otf_medium.safetensors",
+    size: 2_406_816,
+    sha256: "4082ee58d31c565e5790984cede8f896873de30db15f4418caab6b7a411fd537",
+};
+
+/// What enhancing a clip reads. Not part of `ALL`, as `SCENE` is not.
+pub const ENHANCE: &[Model] = &[ENLARGER, RESTORER, YUNET];
+
+// EdgeTAM, which follows a marked object through a video (Apache-2.0, Meta, code and weights), as jax-image-tools at the
+// Jackson Laboratory exported it to ONNX and ClickUp keeps it with a decoder that answers all its outlines.
+
+pub const OBJECT_ENCODER: Model = Model {
+    file: "edgetam-vision-encoder.onnx",
+    label: "object model, picture part",
+    url: "https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/vision_encoder.onnx",
+    size: 19_826_101,
+    sha256: "57fe1a2b3d500813fe4987c4209b856920f187ab0b7723d81586b607ea2cffc1",
+};
+
+pub const OBJECT_DECODER: Model = Model {
+    file: "edgetam-mask-decoder.onnx",
+    label: "object model, outline part",
+    url: "https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/mask_decoder_tokens.onnx",
+    size: 21_940_882,
+    sha256: "9fb0ecbc5d2183a3b4397dfa6de26fc4902136cc260ad15fe62016de1eb259f7",
+};
+
+pub const OBJECT_ATTENTION: Model = Model {
+    file: "edgetam-memory-attention.onnx",
+    label: "object model, recalling part",
+    url: "https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/memory_attention.onnx",
+    size: 20_914_958,
+    sha256: "6477d775639905945949508c08a2c652d01e5933c0eb00a02225ae5f6aa1602c",
+};
+
+pub const OBJECT_MEMORY: Model = Model {
+    file: "edgetam-memory-encoder.onnx",
+    label: "object model, remembering part",
+    url: "https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/memory_encoder.onnx",
+    size: 6_692_568,
+    sha256: "035b30f8fb1f7c99211ada6eb9d72f0819de819ef94310b14e8147dc97f120ec",
+};
+
+/// What cutting a marked object out of a clip reads. Not part of `ALL`, as `SCENE` is not.
+pub const OBJECT: &[Model] = &[OBJECT_ENCODER, OBJECT_DECODER, OBJECT_ATTENTION, OBJECT_MEMORY];
+
 /// What choosing thumbnail frames reads.
 pub const FRAMES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE];
 /// What cutting the person out of every frame for a clip's background reads.
 pub const BACKGROUND: &[Model] = &[MATTING];
-/// What measuring the eyes for a clip's eye contact reads.
+/// What putting the person of the footage, with what they hold, into a 3D scene reads.
+pub const PERSON: &[Model] = &[MATTING, YUNET, BIREFNET];
+/// What measuring the eyes for a clip's eye contact and foreseeing how a cut looks read.
 pub const EYES: &[Model] = &[YUNET, FACE_MESH];
 /// What following a face to reframe clips reads.
 pub const REFRAME: &[Model] = &[YUNET];
@@ -157,8 +242,37 @@ pub fn require(models: &[Model], dir: &Path) -> Result<()> {
     if !missing.is_empty() {
         let names: Vec<_> = missing.iter().map(|m| format!("{} ({})", m.label, m.file)).collect();
         let mb = missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000);
-        let command =
-            if missing.iter().all(|m| SCENE.contains(m)) { "nuzky vision-models scene" } else { "nuzky vision-models" };
+        if missing.contains(&crate::speak::MING) {
+            bail!(
+                "MODEL_MISSING: the model a voice of the person's own speaks with is not downloaded, and only they decide whether to: {mb} MB, in Nuzky's Voiceover › Read aloud or with `nuzky voices download own`. Tools never download it."
+            );
+        }
+        let part_of = || crate::speak::VOICES.iter().find(|v| missing.iter().all(|m| v.models().contains(m)));
+        if let Some(voice) = crate::speak::voice_of(models).or_else(part_of) {
+            if voice.optional {
+                bail!(
+                    "MODEL_MISSING: the voice {} is not downloaded, and only the user decides whether to: {mb} MB, in Nuzky's Voiceover › Read aloud or with `nuzky voices download {}`. Tools never download it.",
+                    voice.name,
+                    voice.id
+                );
+            }
+            bail!(
+                "MODEL_MISSING: the voice {} is not downloaded. Get it ({mb} MB) with `nuzky voices download {}`; tools never download models.",
+                voice.name,
+                voice.id
+            );
+        }
+        let command = if missing.iter().all(|m| SCENE.contains(m)) {
+            "nuzky vision-models scene"
+        } else if missing.iter().all(|m| SEPARATION.contains(m)) {
+            "nuzky vision-models separation"
+        } else if missing.iter().all(|m| OBJECT.contains(m)) {
+            "nuzky vision-models object"
+        } else if missing.contains(&ENLARGER) || missing.contains(&RESTORER) {
+            "nuzky vision-models enhance"
+        } else {
+            "nuzky vision-models"
+        };
         bail!(
             "MODEL_MISSING: {} not installed in {}. Install them ({mb} MB) with `{command}`; tools never download models.",
             names.join(", "),

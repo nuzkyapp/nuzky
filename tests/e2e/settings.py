@@ -105,7 +105,6 @@ def settings(r):
     r.check('the row says what it cleared and what it kept', cleared and 'kept for the open project' in cleared, cleared)
     after = usage(r)['sound']
     r.check("only the open project's sound is left", after['bytes'] == after['keptBytes'] and 0 < after['bytes'] < both, (after, both))
-    time.sleep(0.5)
     r.shot('storage-cleared')
     duration, codecs = ffprobe(export(r, 'after-clear.mp4'))
     r.check('an export after Clear has its picture and sound', duration > 1 and 'aac' in codecs and 'h264' in codecs, (duration, codecs))
@@ -119,7 +118,6 @@ def settings(r):
             wait(lambda: r.s.run(LEARN) == 'false' and saved.exists() and json.loads(saved.read_text()).get('learnFromEdits') is False, 5),
             saved.read_text() if saved.exists() else None)
     r.check('and the row says Your style now learns only when asked', 'learns only when you choose Learn my style' in r.s.run(TEXT, '[data-setting=learn]'))
-    time.sleep(0.5)
     r.shot('pane-ai')
 
     # Plugins: an allowed plugin with full access is revoked here and asks again; its run after import turns on.
@@ -129,7 +127,6 @@ def settings(r):
     r.s.call("window.__nuzky.api.allowPluginAccess('export-xml', arguments[0])", plugin.get('accessKey'))
     r.s.run(TAB, 'plugins')
     r.check('Plugins lists Export XML as allowed, with Revoke', wait(lambda: r.s.run(BUTTON, 'Revoke', '[data-setting=plugins-access]'), 10))
-    time.sleep(0.5)
     r.shot('pane-plugins')
     r.s.run(CLICK, 'Revoke', '[data-setting=plugins-access]')
     r.check('Revoke takes the access back: the plugin asks before its next run',
@@ -143,7 +140,6 @@ def settings(r):
 
     # Privacy names what goes online and leads to the setting a row names.
     r.s.run(TAB, 'privacy')
-    time.sleep(0.5)
     r.shot('pane-privacy')
     text = r.s.run(TEXT, '[data-settings] [data-setting=privacy]')
     r.check('Privacy names the update check, ChatGPT and Agent access', all(w in text for w in ('Update check', 'ChatGPT', 'Agent access')), text)

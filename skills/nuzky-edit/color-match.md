@@ -1,6 +1,6 @@
 ## Match colour across clips
 
-Clips from different cameras, rooms or times of day should look like one video. Matching evens out differences; it is not a new look nobody asked for. Adjust and LUTs are set as in Split screen and one look over several clips, log footage as in Log footage and what is behind a person.
+Clips from different cameras, rooms or times of day should look like one video. Matching evens out differences; it is not a new look nobody asked for. Adjust and LUTs are set as in Split screen and one look over several clips, log footage as in Log footage and LUTs.
 
 ### What to match
 

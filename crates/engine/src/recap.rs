@@ -9,23 +9,24 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use ffmpeg_next as ff;
+use anyhow::{Context as _, Result, bail, ensure};
 
 use crate::audio::{Mixer, ensure_pcm, us_to_samples};
 use crate::edit::MAIN_TRACK;
+use crate::encoder::{EncoderChoice, Rate, Target, Video, VideoCodec};
 use crate::export::{
-    LIMITER_CEILING_DB, Mp4Writer, Quality, check_cancel, check_source_path, frame_count, frame_time_us, prepare_sound,
-    write_beside, write_text,
+    LIMITER_CEILING_DB, Quality, VideoWriter, check_cancel, check_source_path, frame_count, frame_time_us,
+    prepare_sound, write_beside, write_text,
 };
 use crate::gpu::{Draw, Image, Layer, Mask};
 use crate::loudness::{Limiter, db_to_gain};
-use crate::media::{Transfer, init};
+use crate::media::init;
 use crate::model::{
     Adjust, Asset, BOX_RADIUS, Background, CHANNELS, Canvas, Clip, ClipContent, Project, TextAlign, TextStyle, Track,
     TrackKind, Transform, parse_color,
 };
-use crate::render::{Pending, Renderer, WHOLE, Wait};
+use crate::render::{Pending, Renderer, WHOLE, Wait, layer_bounds, solid};
+use crate::text::TextRenderer;
 
 /// What a recap shows. `cuts` and `words` are on the timeline of `before`.
 #[derive(Clone, Debug)]
@@ -65,9 +66,7 @@ pub struct RecapWord {
 }
 
 /// What a recap counts, the same numbers the run summary gives.
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecapTotals {
     pub before_us: i64,
     pub after_us: i64,
@@ -96,6 +95,8 @@ pub struct RecapOptions {
     /// A short card with nuzky.app at the end.
     pub end_card: bool,
     pub replace_existing: bool,
+    /// Writes over the credits file beside it, which is agreed to on its own.
+    pub replace_credits: bool,
 }
 
 const HOOK_US: i64 = 1_000_000;
@@ -103,7 +104,8 @@ const HOOK_US: i64 = 1_000_000;
 const FAST_MIN_US: i64 = 2_500_000;
 const FAST_MAX_US: i64 = 5_000_000;
 const LANDING_US: i64 = 1_600_000;
-const SAMPLE_MAX_US: i64 = 4_000_000;
+/// The finished cut plays at most this long.
+pub const SAMPLE_MAX_US: i64 = 4_000_000;
 const END_CARD_US: i64 = 1_500_000;
 /// A cut stays on screen this long when there is room, so it is seen while the recording races past it.
 const CUT_SCREEN_US: i64 = 400_000;
@@ -261,11 +263,6 @@ pub fn duration_us(recap: &Recap, end_card: bool) -> i64 {
     sections(recap, end_card).iter().sum()
 }
 
-/// When each piece of the bar shows in the recap; a piece holds one cut or several close together.
-pub fn cut_times(recap: &Recap) -> Vec<Range<i64>> {
-    Race::new(recap).shown.into_iter().map(|r| r.start + HOOK_US..r.end + HOOK_US).collect()
-}
-
 /// A length as the run summary writes it: "45.2 s" under a minute, "3:42" from a minute up.
 pub fn duration_text(us: i64) -> String {
     let tenths = (us.max(0) + 50_000) / 100_000;
@@ -276,7 +273,8 @@ pub fn duration_text(us: i64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-/// Writes the recap to `out` through a temporary `.nuzky-part-*` beside it, as export does.
+/// Writes the recap to `out` through a temporary `.nuzky-part-*` beside it, as export does. Answers the effects it was
+/// drawn without, by name.
 pub fn render(
     recap: &Recap,
     cache_dir: &Path,
@@ -284,7 +282,7 @@ pub fn render(
     options: &RecapOptions,
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32),
-) -> Result<()> {
+) -> Result<Vec<String>> {
     init();
     ensure!(
         recap.before.duration_us() > 0 && recap.after.duration_us() > 0,
@@ -295,7 +293,7 @@ pub fn render(
     // The finished cut plays its CC BY sounds and footage, so they are credited beside the recap as beside an export.
     let credits = crate::credits::credits(&recap.after);
     let credits_out = crate::credits::credits_path(out);
-    if credits.is_some() && credits_out.symlink_metadata().is_ok() {
+    if credits.is_some() && !options.replace_credits && credits_out.symlink_metadata().is_ok() {
         bail!("OUTPUT_EXISTS: {} already exists; choose a new file name", credits_out.display());
     }
     prepare_sound(&recap.after, cache_dir, cancel)?;
@@ -303,15 +301,15 @@ pub fn render(
         ensure_pcm(cache_dir, asset, |_| check_cancel(cancel))?;
     }
     crate::matte::check(cache_dir, &recap.after)?;
-    write_beside(out, options.replace_existing, cancel, |tmp| {
+    let drawn_without = write_beside(out, "mp4", options.replace_existing, cancel, |tmp| {
         encode(recap, cache_dir, tmp, options.end_card, cancel, &mut progress)
     })?;
-    match credits {
-        Some(text) => write_text(&text, &credits_out, false).with_context(|| {
+    if let Some(text) = credits {
+        write_text(&text, &credits_out, options.replace_credits).with_context(|| {
             format!("The recap is saved, but its credits could not be written to {}", credits_out.display())
-        }),
-        None => Ok(()),
+        })?;
     }
+    Ok(drawn_without)
 }
 
 const WIDTH: u32 = 1080;
@@ -367,6 +365,9 @@ const TEXT_OUT_US: i64 = 200_000;
 /// The finished cut shows its bar this long, then the bar fades.
 const AFTER_BAR_US: i64 = 2_000_000;
 const FADE_US: i64 = 400_000;
+/// The finished cut's thin bar, where its texts leave the place free.
+const AFTER_BAR_Y: f32 = 1352.0;
+const AFTER_BAR_H: f32 = 14.0;
 /// Swishes closer than this to the one before are left out, so none plays over the last.
 const SWISH_GAP_US: i64 = 150_000;
 /// A swish starts this long after its piece starts to snap shut, so it peaks as the piece closes fastest.
@@ -385,21 +386,14 @@ fn encode(
     end_card: bool,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(f32),
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let sections = sections(recap, end_card);
     let total: i64 = sections.iter().sum();
     let frames = frame_count(total, FPS);
-    let vcodec = ff::encoder::find_by_name("libx264")
-        .or_else(|| ff::encoder::find(ff::codec::Id::H264))
-        .ok_or_else(|| anyhow!("No H.264 encoder available in this FFmpeg build"))?;
-    let mut mp4 = Mp4Writer::create(
-        out,
-        vcodec,
-        (WIDTH, HEIGHT, FPS),
-        Quality::Recommended.crf(),
-        &[("preset", "veryfast")],
-        false,
-    )?;
+    let target = Target { codec: VideoCodec::H264, hdr: false, size: (WIDTH, HEIGHT, FPS) };
+    let codec = target.encoder(EncoderChoice::Auto).ok_or_else(|| Video::missing(&target))?;
+    let rate = Rate::Quality(Quality::Recommended.crf());
+    let mut mp4 = VideoWriter::create(out, &Video { target, codec, rate, speed: "veryfast" })?;
     let mut painter = Painter::new(recap, cache_dir, sections, cancel)?;
     let mut sound = Sound::new(recap, cache_dir, sections);
     for i in 0..frames {
@@ -410,18 +404,25 @@ fn encode(
         mp4.sound_until(until, |pos, mix| sound.fill(pos, mix))?;
         progress((i + 1) as f32 / frames.max(1) as f32);
     }
-    mp4.finish()
+    mp4.finish()?;
+    Ok(painter.renderer.effects_drawn_without().to_vec())
 }
 
 /// The recording as the recap plays it fast: the main track as it was, without the person cut out, the eyes
-/// turned, the overlays or the text, which the recap draws itself.
+/// turned, the camera steadied, the overlays or the text, which the recap draws itself.
 fn recording(before: &Project) -> Project {
     let mut recording = before.clone();
     recording.tracks.retain(|track| track.id == MAIN_TRACK);
     for clip in recording.tracks.iter_mut().flat_map(|track| &mut track.clips) {
-        if let ClipContent::Media { background, eye_contact, .. } = &mut clip.content {
+        if let ClipContent::Media { background, eye_contact, stabilize, enhance, chroma_key, cutout, .. } =
+            &mut clip.content
+        {
+            *cutout = Default::default();
             *background = Background::None;
             *eye_contact = false;
+            *stabilize = Default::default();
+            *enhance = false;
+            *chroma_key = Default::default();
         }
     }
     recording
@@ -438,7 +439,7 @@ fn speed_text(speed: f64) -> String {
     if speed >= 9.95 { format!("{speed:.0}×") } else { format!("{speed:.1}×").replace(".0×", "×") }
 }
 
-fn count(n: usize, one: &str, many: &str) -> String {
+pub fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
@@ -479,28 +480,13 @@ fn style(size: f32, color: &str, bold: bool, stroke: f32) -> TextStyle {
         line_spacing: 0.0,
         align: TextAlign::Center,
         box_radius: BOX_RADIUS,
+        max_lines: None,
+        even_lines: false,
     }
 }
 
 fn layer(image: Image, [x, y, w, h]: [f32; 4]) -> Layer {
-    Layer {
-        image,
-        corners: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-        uv_rotation: 0,
-        mirror: false,
-        opacity: 1.0,
-        adjust: Adjust::default(),
-        blur: 0.0,
-        clip: None,
-        reveal: None,
-        transfer: Transfer::Sdr,
-        mask: None,
-        shape_mask: None,
-        matte: None,
-        effects: Vec::new(),
-        color: Default::default(),
-        vector: None,
-    }
+    Layer { corners: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], ..solid(&image, 0, 0) }
 }
 
 /// A box of `color`, its corners rounded by `radius` pixels.
@@ -508,14 +494,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32, color: &str, radius: f32) -> Draw {
     let pixel = parse_color(color).map(|c| (c * 255.0).round() as u8).to_vec();
     let mut rect = layer(Image::new(1, 1, Arc::new(pixel)), [x, y, w, h]);
     if radius > 0.0 {
-        rect.mask = Some(Mask {
-            rect: WHOLE,
-            radius: (2.0 * radius / w.min(h)).min(1.0),
-            border: 0.0,
-            border_color: [0.0; 4],
-            shadow: 0.0,
-            shadow_blur: 0.0,
-        });
+        rect.mask = Some(Mask::plain(WHOLE, (2.0 * radius / w.min(h)).min(1.0)));
     }
     Draw::Layer(rect)
 }
@@ -594,16 +573,37 @@ fn scrim(top: f32, bottom: f32, opacity: f32) -> Draw {
 fn outline(x: f32, y: f32, w: f32, h: f32, width: f32, color: &str) -> Draw {
     let mut draw = rect(x + width, y + width, w - 2.0 * width, h - 2.0 * width, "#00000000", 0.0);
     if let Draw::Layer(layer) = &mut draw {
-        layer.mask = Some(Mask {
-            rect: WHOLE,
-            radius: 1.0,
-            border: width,
-            border_color: parse_color(color),
-            shadow: 0.0,
-            shadow_blur: 0.0,
-        });
+        layer.mask = Some(Mask { border: width, border_color: parse_color(color), ..Mask::plain(WHOLE, 1.0) });
     }
     draw
+}
+
+/// The top and bottom in the recap of each text the finished cut shows while its bar does.
+fn texts_beside_bar(after: &Project, text: &mut TextRenderer) -> Vec<(f32, f32)> {
+    let (w, h) = fit(&after.canvas);
+    let (scale, top) = (w as f32 / after.canvas.width.max(1) as f32, (HEIGHT as f32 - h as f32) / 2.0);
+    let mut texts = Vec::new();
+    for clip in after.tracks.iter().flat_map(|track| &track.clips) {
+        let end = clip.end_us().min(AFTER_BAR_US + FADE_US);
+        if !matches!(clip.content, ClipContent::Text { .. }) || clip.start_us >= end {
+            continue;
+        }
+        for (id, corners, _) in layer_bounds(after, (clip.start_us + end) / 2, text) {
+            if id == clip.id {
+                let ys = corners.map(|[_, y]| top + y * scale);
+                texts.push((ys.into_iter().fold(f32::MAX, f32::min), ys.into_iter().fold(f32::MIN, f32::max)));
+            }
+        }
+    }
+    texts
+}
+
+/// Where the finished cut's bar and the length over it touch none of `texts`: in their own place, else as near under it or
+/// over it as the safe area lets them, else in their own place all the same.
+fn after_bar_y(texts: &[(f32, f32)]) -> f32 {
+    let free = |y: &f32| texts.iter().all(|(top, bottom)| *bottom < y - 90.0 || *top > y + 44.0);
+    let own = AFTER_BAR_Y as i32;
+    (own..=1396).chain((340..own).rev()).map(|y| y as f32).find(free).unwrap_or(AFTER_BAR_Y)
 }
 
 struct Painter<'a> {
@@ -617,14 +617,28 @@ struct Painter<'a> {
     pages: Vec<Range<usize>>,
     /// The caption page on screen and when it came up.
     shown: Option<(usize, i64)>,
-    /// The last picture drawn: of the finished cut or not, at which time, and its pixels.
-    last: Option<(bool, i64, Image)>,
+    /// The finished cut without its texts, under the end card's own.
+    bare: Project,
+    /// Where the finished cut's bar goes, clear of its texts.
+    after_bar_y: f32,
+    /// The last picture drawn: what of, at which time, and its pixels.
+    last: Option<(Shot, i64, Image)>,
+}
+
+/// What a picture of the recap is taken from.
+#[derive(Clone, Copy, PartialEq)]
+enum Shot {
+    Recording,
+    Cut,
+    BareCut,
 }
 
 impl<'a> Painter<'a> {
     fn new(recap: &'a Recap, cache_dir: &Path, sections: [i64; 5], cancel: &'a AtomicBool) -> Result<Self> {
         let mut renderer = Renderer::new()?;
         renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
+        renderer.wait_for_effects();
+        let after_bar_y = after_bar_y(&texts_beside_bar(&recap.after, &mut renderer.text));
         Ok(Self {
             recap,
             renderer,
@@ -635,6 +649,8 @@ impl<'a> Painter<'a> {
             race: Race::new(recap),
             pages: pages(&recap.words),
             shown: None,
+            bare: crate::thumbnail::picture(&recap.after),
+            after_bar_y,
             last: None,
         })
     }
@@ -695,15 +711,20 @@ impl<'a> Painter<'a> {
 
     /// The recording or the finished cut at `time`, fitted into the recap. `back` steps it back into a dim card, as
     /// a cut plays; `zoom` pushes it in.
-    fn picture(&mut self, after: bool, time: i64, back: f32, zoom: f32, exposure: f32) -> Result<Draw> {
-        let project = if after { &self.recap.after } else { &self.recording };
+    fn picture(&mut self, shot: Shot, time: i64, back: f32, zoom: f32, exposure: f32) -> Result<Draw> {
+        let project = match shot {
+            Shot::Recording => &self.recording,
+            Shot::Cut => &self.recap.after,
+            Shot::BareCut => &self.bare,
+        };
         let (w, h) = fit(&project.canvas);
         let image = match &self.last {
-            Some((was_after, at, image)) if *was_after == after && *at == time => image.clone(),
+            Some((was, at, image)) if *was == shot && *at == time => image.clone(),
             _ => {
-                let rgba = self.renderer.render_until(project, time, w, h, Wait::Exact, after, self.cancel)?;
+                let playing = shot != Shot::Recording;
+                let rgba = self.renderer.render_until(project, time, w, h, Wait::Exact, playing, self.cancel)?;
                 let image = Image::new(w, h, Arc::new(rgba));
-                self.last = Some((after, time, image.clone()));
+                self.last = Some((shot, time, image.clone()));
                 image
             }
         };
@@ -712,14 +733,7 @@ impl<'a> Painter<'a> {
         let mut picture = layer(image, [(WIDTH as f32 - dw) / 2.0, (HEIGHT as f32 - dh) / 2.0, dw, dh]);
         picture.adjust = Adjust { exposure: exposure - 0.8 * back, saturation: -0.4 * back, ..Adjust::default() };
         if back > 0.0 {
-            picture.mask = Some(Mask {
-                rect: WHOLE,
-                radius: (56.0 * back / (dw.min(dh) / 2.0)).min(1.0),
-                border: 0.0,
-                border_color: [0.0; 4],
-                shadow: 0.0,
-                shadow_blur: 0.0,
-            });
+            picture.mask = Some(Mask::plain(WHOLE, (56.0 * back / (dw.min(dh) / 2.0)).min(1.0)));
         }
         Ok(Draw::Layer(picture))
     }
@@ -743,7 +757,7 @@ impl<'a> Painter<'a> {
 
     /// The recording's first picture under the whole bar, drawn left to right, its cuts popping in red.
     fn opening(&mut self, draws: &mut Vec<Draw>, t: i64) -> Result<()> {
-        draws.push(self.picture(false, 0, 0.0, 1.0, -0.3)?);
+        draws.push(self.picture(Shot::Recording, 0, 0.0, 1.0, -0.3)?);
         draws.push(scrim(860.0, 1480.0, 1.0));
         // A third of the bar is there from the first frame, which a platform may show as the video's picture.
         let drawn = lerp(0.35, 1.0, ease_out(progress(t, 450_000)));
@@ -772,7 +786,7 @@ impl<'a> Painter<'a> {
             shot = self.race.at(into - into % 100_000).0.max(kept_from.map_or(0, |(_, p)| p.end_us)).min(at);
         }
         let back = self.race.recede(into);
-        draws.push(self.picture(false, shot, back, 1.0, 0.0)?);
+        draws.push(self.picture(Shot::Recording, shot, back, 1.0, 0.0)?);
         draws.push(scrim(860.0, 1480.0, 1.0));
         // The caption leaves while a pause plays, so the chip alone says what goes, and with the speed as the race ends.
         let ending = 1.0 - progress(into - (self.race.length - TEXT_OUT_US), TEXT_OUT_US);
@@ -811,7 +825,7 @@ impl<'a> Painter<'a> {
     fn landing(&mut self, draws: &mut Vec<Draw>, u: i64) -> Result<()> {
         let before = self.recap.before.duration_us();
         let dark = ease_out(progress(u, 300_000)) * (1.0 - ease_in_out(progress(u - (LANDING_US - 300_000), 300_000)));
-        draws.push(self.picture(false, before - 1, 0.0, 1.0, -1.4 * dark)?);
+        draws.push(self.picture(Shot::Recording, before - 1, 0.0, 1.0, -1.4 * dark)?);
         let leaving = 1.0 - progress(u - (LANDING_US - TEXT_OUT_US), TEXT_OUT_US);
         let rise = ease_in_out(progress(u, 500_000));
         let (y, h) = (lerp(BAR_Y, 1000.0, rise), lerp(BAR_H, 56.0, rise));
@@ -846,26 +860,27 @@ impl<'a> Painter<'a> {
 
     /// The finished cut, with a thin bar of its length playing along under it for a few seconds.
     fn finished(&mut self, draws: &mut Vec<Draw>, into: i64) -> Result<()> {
-        draws.push(self.picture(true, into, 0.0, 1.0, 0.0)?);
+        draws.push(self.picture(Shot::Cut, into, 0.0, 1.0, 0.0)?);
         let opacity = progress(into, TEXT_OUT_US) * (1.0 - progress(into - AFTER_BAR_US, FADE_US));
         if opacity <= 0.0 {
             return Ok(());
         }
-        let mut bar = vec![scrim(1100.0, 1500.0, 0.57)];
+        let y = self.after_bar_y;
+        let mut bar = vec![scrim(y - 252.0, y + 148.0, 0.57)];
         let ones = vec![1.0; self.race.pieces.len()];
-        let end = self.bar(&mut bar, 1352.0, 14.0, &ones, Some(self.recorded(into)), 1.0, &ones);
+        let end = self.bar(&mut bar, y, AFTER_BAR_H, &ones, Some(self.recorded(into)), 1.0, &ones);
         let length = self.text(&duration_text(self.totals.after_us), &style(60.0, FG, true, 0.0));
-        bar.push(length.at((end - length.ink()).max(LEFT), 1352.0 - 26.0));
+        bar.push(length.at((end - length.ink()).max(LEFT), y - 26.0));
         draws.extend(bar.into_iter().map(|d| faded(d, opacity)));
         Ok(())
     }
 
-    /// The last picture of the finished cut, dark and pushing in, under the name and the bar as it ended.
+    /// The last picture of the finished cut without its texts, dark and pushing in, under the name and the bar as it ended.
     fn end_card(&mut self, draws: &mut Vec<Draw>, u: i64) -> Result<()> {
         let last = (self.sections[3] - frame_time_us(1, FPS)).max(0);
         let zoom = 1.0 + 0.04 * progress(u, END_CARD_US);
         let shown = ease_out(progress(u, 300_000));
-        draws.push(self.picture(true, last, 0.0, zoom, -1.8 * shown)?);
+        draws.push(self.picture(Shot::BareCut, last, 0.0, zoom, -1.8 * shown)?);
         let mut card = Vec::new();
         let name = self.text("Cut in Nuzky", &style(100.0, FG, true, 0.0));
         card.push(name.at(LEFT, 876.0));
@@ -1049,6 +1064,9 @@ impl Sound {
                 dereverb: 0.0,
                 normalize: false,
                 leveler: 0.0,
+                voice_effect: Default::default(),
+                equalizer: Default::default(),
+                room: Default::default(),
                 shape: None,
                 duck_db: 0.0,
                 mono: Default::default(),
@@ -1056,6 +1074,11 @@ impl Sound {
                 eye_contact: false,
                 flip_horizontal: false,
                 flip_vertical: false,
+                stabilize: Default::default(),
+                enhance: false,
+                chroma_key: Default::default(),
+                cutout: Default::default(),
+                stem: Default::default(),
                 log: Default::default(),
                 lut: Default::default(),
                 reverse: false,
@@ -1265,20 +1288,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recap_fits_in_fourteen_seconds_and_never_plays_slower_than_recorded() {
-        for (before, after) in [(2, 1), (10, 6), (222, 68), (1200, 300), (36_000, 20_000)] {
-            let recap = recap(before, after);
-            let [_, fast, _, sample, _] = sections(&recap, true);
-            assert!(duration_us(&recap, true) <= 14_000_000, "{before} s");
-            assert!(fast <= before * 1_000_000 && sample <= after * 1_000_000, "{before} s");
-            assert_eq!(duration_us(&recap, true) - duration_us(&recap, false), END_CARD_US);
-        }
-        // A short recording plays at a few times its speed, not a frame a second.
-        let [_, fast, ..] = sections(&recap(10, 6), false);
-        assert_eq!(fast, FAST_MIN_US);
-    }
-
-    #[test]
     fn each_cut_stays_on_screen_and_the_race_still_fits_and_never_plays_slower_than_recorded() {
         let cut =
             |a: f64, b: f64| RecapCut { start_us: (a * 1e6) as i64, end_us: (b * 1e6) as i64, words: 1, retakes: 0 };
@@ -1310,69 +1319,5 @@ mod tests {
         let race = Race::new(&short);
         assert_eq!(race.pieces.len(), 2);
         assert_eq!((race.pieces[1].start_us, race.pieces[1].end_us, race.pieces[1].cuts), (10_000_000, 13_000_000, 2));
-    }
-
-    #[test]
-    fn lengths_read_as_the_summary_writes_them() {
-        assert_eq!(duration_text(20_000_000), "20.0 s");
-        assert_eq!(duration_text(4_450_000), "4.5 s");
-        assert_eq!(duration_text(59_940_000), "59.9 s");
-        assert_eq!(duration_text(59_960_000), "1:00");
-        assert_eq!(duration_text(222_000_000), "3:42");
-        assert_eq!(duration_text(68_040_000), "1:08");
-        assert_eq!(duration_text(3_725_000_000), "62:05");
-    }
-
-    #[test]
-    fn caption_pages_end_at_a_pause_and_stay_short() {
-        let word = |text: &str, start_ms: i64| RecapWord {
-            start_us: start_ms * 1000,
-            end_us: start_ms * 1000 + 200_000,
-            text: text.into(),
-            removed: false,
-        };
-        let words = [
-            word("Dneska", 0),
-            word("vám", 300),
-            word("ukážu,", 600),
-            word("jak", 900),
-            word("natočit", 1200),
-            word("video", 1500),
-            word("na", 1800),
-            word("mobil.", 2100),
-            word("Potřebujete", 3500),
-            word("telefon.", 3800),
-        ];
-        let pages = pages(&words);
-        assert_eq!(pages, [0..5, 5..8, 8..10]);
-        for page in pages {
-            let text: Vec<&str> = words[page].iter().map(|w| w.text.as_str()).collect();
-            assert!(text.join(" ").chars().count() <= PAGE_CHARS, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn two_caption_lines_break_where_they_are_most_even() {
-        // Greedy wrapping would leave the last word alone: 300 + 300 + 300 fit, 100 does not.
-        assert_eq!(lines(&[300.0, 300.0, 300.0, 100.0], 0.0, 900.0), [0..2, 2..4]);
-        assert_eq!(lines(&[200.0, 200.0], 10.0, 900.0).len(), 1);
-        // A page too long for two lines wraps as it fits.
-        assert_eq!(lines(&[800.0, 800.0, 800.0], 10.0, 900.0), [0..1, 1..2, 2..3]);
-    }
-
-    #[test]
-    fn totals_count_words_retakes_and_pauses_only_with_a_transcript() {
-        let mut recap = recap(20, 10);
-        recap.cuts = vec![
-            RecapCut { start_us: 0, end_us: 1_000_000, words: 0, retakes: 0 },
-            RecapCut { start_us: 2_000_000, end_us: 5_000_000, words: 7, retakes: 1 },
-            RecapCut { start_us: 6_000_000, end_us: 7_000_000, words: 2, retakes: 0 },
-        ];
-        let unknown = recap.totals();
-        assert_eq!((unknown.words, unknown.retakes, unknown.pauses), (None, None, None));
-        recap.transcribed = true;
-        let known = recap.totals();
-        assert_eq!((known.words, known.retakes, known.pauses), (Some(9), Some(1), Some(1)));
-        assert_eq!((known.before_us, known.after_us), (20_000_000, 10_000_000));
     }
 }

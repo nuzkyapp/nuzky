@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertCircle, AlertTriangle, Check, ExternalLink, Loader2 } from "lucide-react";
 import { cancelSignIn, check, signIn, signOut, useChatGpt } from "../../lib/chatgpt";
 import { BrowserFailed, openWebPage } from "../WebPage";
 import { ChatGptLogo } from "../ChatGptLogo";
 import { Button } from "../ui";
+import { Waiting, useMainAction } from "./AccountPane";
 
 const CARD = "rounded-[10px] border border-white/[.05] bg-white/[.024]";
 
@@ -22,17 +23,7 @@ export function ContinueButton({ anotherAccount = false, onClick }: { anotherAcc
   );
 }
 
-function Waiting() {
-  return (
-    <div role="status" className="flex h-[45px] w-full items-center gap-2.5 text-[13px] text-fg">
-      <Loader2 size={16} className="shrink-0 animate-spin text-accent" />
-      <span className="flex-1">Sign in to ChatGPT in your browser…</span>
-      <Button pill data-autofocus onClick={cancelSignIn}>
-        Cancel
-      </Button>
-    </div>
-  );
-}
+const WAITING = <Waiting text="Sign in to ChatGPT in your browser…" height="h-[45px] w-full" onCancel={cancelSignIn} />;
 
 function SignedOut() {
   const status = useChatGpt((s) => s.status);
@@ -46,7 +37,7 @@ function SignedOut() {
           Sign in with ChatGPT, and AI in Nuzky can run on your ChatGPT plan. What it uses counts toward your plan's usage limits.
         </p>
       </div>
-      {waiting ? <Waiting /> : <ContinueButton />}
+      {waiting ? WAITING : <ContinueButton />}
       {email && !waiting && (
         <p className="text-[12px] text-muted">
           Last signed in as <span className="text-fg/85">{email}</span>.{" "}
@@ -90,7 +81,7 @@ function SignedIn({ email, plan, openUsage }: { email: string | null; plan: bool
         </div>
       </div>
       {plan && action === "signingIn" ? (
-        <Waiting />
+        WAITING
       ) : plan ? (
         <div className="flex gap-2">
           <Button pill onClick={openUsage}>
@@ -105,7 +96,7 @@ function SignedIn({ email, plan, openUsage }: { email: string | null; plan: bool
             account.
           </p>
           {action === "signingIn" ? (
-            <Waiting />
+            WAITING
           ) : (
             <div className="flex items-center gap-2">
               <ContinueButton />
@@ -129,14 +120,8 @@ export function ChatGptSection() {
     if (!useChatGpt.getState().action) void check();
   }, []);
 
-  // The main action takes the keyboard once it shows, and again when the state changes it, while the keyboard is here.
   const action = useChatGpt((s) => s.action);
-  const section = useRef<HTMLDivElement>(null);
-  const shown = `${checking && !status ? "checking" : status?.state}:${action}`;
-  useEffect(() => {
-    const at = document.activeElement;
-    if (at && (at === document.body || section.current?.contains(at) || at.matches("[data-settings-body]"))) section.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-  }, [shown]);
+  const section = useMainAction(`${checking && !status ? "checking" : status?.state}:${action}`);
 
   const notice = status?.state === "signedOut" ? status.notice : null;
   const [browserFailed, setBrowserFailed] = useState<string | null>(null);

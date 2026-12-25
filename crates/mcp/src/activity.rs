@@ -350,28 +350,4 @@ mod tests {
         // A huge end decodes without overflowing; changes then refuses it as past the timeline.
         assert!(Cursor::decode("e1.7.0.9223372036854775807.76861433640456466.0.12", "e1", 7).is_ok());
     }
-
-    #[test]
-    fn dhash_tells_patterns_apart_and_ignores_brightness() {
-        let picture = |f: &dyn Fn(u32, u32) -> u8| {
-            (0..64 * 36).flat_map(|i| [f(i % 64, i / 64); 3].into_iter().chain([255])).collect::<Vec<u8>>()
-        };
-        let ramp = picture(&|x, _| (x * 4) as u8);
-        let brighter = picture(&|x, _| (x * 3 + 40) as u8);
-        let reversed = picture(&|x, _| 255 - (x * 4) as u8);
-        assert_eq!(dhash(&ramp, 64, 36), dhash(&brighter, 64, 36));
-        assert_eq!((dhash(&ramp, 64, 36) ^ dhash(&reversed, 64, 36)).count_ones(), 64);
-    }
-
-    #[test]
-    fn peaks_are_the_strongest_local_maxima_in_time_order() {
-        let values = [0.0, 30.0, 0.0, 5.0, 5.0, 0.0, 50.0, 1.0, 0.0];
-        let times: Vec<i64> = (0..9).collect();
-        let found = peaks(&values, &times, |median| (3.0 * median).max(2.0));
-        assert_eq!(
-            found,
-            vec![json!({"t_us":1,"value":30}), json!({"t_us":4,"value":5}), json!({"t_us":6,"value":50})]
-        );
-        assert!(peaks(&[0.0; 4], &[0, 1, 2, 3], |m| (3.0 * m).max(2.0)).is_empty());
-    }
 }

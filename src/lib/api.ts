@@ -1,9 +1,12 @@
+import type { AgentId } from "./agent";
 import { invoke, type Channel } from "@tauri-apps/api/core";
+import { SHARED_WORDS, asItIs, sentence, type ErrorWords } from "./errorWords";
 import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, ExportModels, ExportRequest, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Sound, SoundKind, SoundPage, SoundSettings, StickerCatalog, StyleAction, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplatePreview, TemplateView, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, VoiceoverState } from "./types";
+import type { OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import { WINDOWS } from "./system";
 
 /**
  * The session a change was made for. Mutating commands carry it, so a change still in flight when
@@ -14,7 +17,7 @@ type Epoch = string | undefined;
 export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
 export type FeedbackKind = "idea" | "message";
-export type WebPage = "chatGptUsage" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup";
+export type WebPage = "chatGptUsage" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
 
 export const api = {
   setUiContext: (selection: string[], playheadUs: number) => invoke<void>("set_ui_context", { selection, playheadUs: Math.round(playheadUs) }),
@@ -23,15 +26,17 @@ export const api = {
   stopRun: (epoch: Epoch, discard = false) => invoke<Snapshot>("stop_run", { expectedEpoch: epoch, discard }),
   boot: () => invoke<Boot>("boot"),
   applyEdit: (cmd: EditCmd, coalesce: string | null, epoch: Epoch) => invoke<Snapshot>("apply_edit", { cmd, coalesce, expectedEpoch: epoch }),
-  /** All or nothing, as one undo step. */
-  applyEdits: (cmds: EditCmd[], coalesce: string | null, epoch: Epoch) => invoke<Snapshot>("apply_edits", { cmds, coalesce, expectedEpoch: epoch }),
+  /** All or nothing, as one undo step, on the timeline `timelineId` or else the open one. */
+  applyEdits: (cmds: EditCmd[], coalesce: string | null, epoch: Epoch, timelineId?: string) => invoke<Snapshot>("apply_edits", { cmds, coalesce, timelineId, expectedEpoch: epoch }),
+  /** Shows another timeline of the project from `atUs`, without an undo step. */
+  openTimeline: (timelineId: string, atUs: number, epoch: Epoch) => invoke<Snapshot>("open_timeline", { timelineId, atUs: Math.round(atUs), expectedEpoch: epoch }),
   /** Draws the project with `cmds` applied, or as it is for null, without an edit; `id` grows with every call. */
   previewEdits: (id: number, cmds: EditCmd[] | null, epoch: Epoch) => invoke<void>("preview_edits", { id, cmds, expectedEpoch: epoch }),
   /** Tiles' still pictures, drawn by the renderer the export uses; null for one that could not be drawn. */
   tileFrames: (requests: TileRequest[], epoch: Epoch) => invoke<(TileFrame | null)[]>("tile_frames", { requests, expectedEpoch: epoch }),
   /** The pictures a tile plays while pointed at, side by side. */
   tileMotion: (request: TileRequest, epoch: Epoch) => invoke<TileFrame | null>("tile_motion", { request, expectedEpoch: epoch }),
-  undo: (epoch: Epoch) => invoke<Snapshot>("undo", { expectedEpoch: epoch }),
+  undo: (epoch: Epoch, steps = 1) => invoke<Snapshot>("undo", { expectedEpoch: epoch, steps }),
   /** The project undo (or redo) would restore and the step's name, without changing anything. */
   peekHistory: (epoch: Epoch, redo: boolean) => invoke<HistoryPeek | null>("peek_history", { expectedEpoch: epoch, redo }),
   redo: (epoch: Epoch) => invoke<Snapshot>("redo", { expectedEpoch: epoch }),
@@ -39,9 +44,33 @@ export const api = {
   listVersions: (limit: number) => invoke<ProjectVersion[]>("list_versions", { limit }),
   /** Restores a kept version as one undo step. */
   restoreVersion: (index: number, epoch: Epoch) => invoke<Snapshot>("restore_version", { index, expectedEpoch: epoch }),
-  /** Paths of files whose clips with a background still wait for the person to be found. */
-  mattesMissing: () => invoke<string[]>("mattes_missing"),
+  /** The files that wait for their person, and those no person was found in. */
+  mattesMissing: () => invoke<[string[], string[]]>("mattes_missing"),
   eyesMissing: () => invoke<string[]>("eyes_missing"),
+  /** What enhancing these clips takes and came to, and the files whose copies wait to be made. */
+  enhancing: (clipIds: string[], epoch: Epoch) => invoke<Enhancing>("enhancing", { clipIds, expectedEpoch: epoch }),
+  /** The picture the clip shows at `atUs` before and after Enhance; `cancelJob("enhance-look:<job>")` stops it. */
+  lookAtEnhanced: async (job: string, clipId: string, atUs: number, epoch: Epoch) => {
+    const buffer = await invoke<ArrayBuffer>("look_at_enhanced", { job, clipId, atUs, expectedEpoch: epoch });
+    const length = new DataView(buffer).getUint32(0, true);
+    const look = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length))) as EnhanceLook;
+    const bytes = look.width * look.height * 4;
+    const picture = (at: number) => new ImageData(new Uint8ClampedArray(buffer, 4 + length + at * bytes, bytes), look.width, look.height);
+    return { look, before: picture(0), after: picture(1) };
+  },
+  /** How far following the objects cut out of these clips is and where they need a look. */
+  following: (clipIds: string[], epoch: Epoch) => invoke<Following>("following", { clipIds, expectedEpoch: epoch }),
+  followObjectAgain: (path: string) => invoke<void>("follow_object_again", { path }),
+  /** What `mark` selects in the clip's picture at `tUs`, or what the clip has there without one, with the outline's alpha over the whole upright picture. */
+  lookAtObject: async (clipId: string, tUs: number, mark: CutoutMark | null, epoch: Epoch) => {
+    const buffer = await invoke<ArrayBuffer>("look_at_object", { clipId, tUs, mark, expectedEpoch: epoch });
+    const length = new DataView(buffer).getUint32(0, true);
+    const look = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length))) as ObjectLook;
+    return { look, alpha: new Uint8Array(buffer, 4 + length) };
+  },
+  stopLookingAtObjects: () => invoke<void>("stop_looking_at_objects"),
+  /** What came of stabilizing these clips, and the files whose camera motion waits to be measured. */
+  stabilizing: (clipIds: string[], epoch: Epoch) => invoke<Stabilizing>("stabilizing", { clipIds, expectedEpoch: epoch }),
   importMedia: (paths: string[], epoch: Epoch) =>
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("import_media", { paths, expectedEpoch: epoch }),
   /** The media whose file is gone now, by id. */
@@ -56,7 +85,7 @@ export const api = {
   importLut: (path: string) => invoke<LutInfo>("import_lut", { path }),
   removeLut: (id: string) => invoke<void>("remove_lut", { id }),
   /** Waveform peaks `from..to`; while the sound is still being prepared, only the part decoded so far and `complete: false`. */
-  waveform: (assetId: string, from: number, to: number) => invoke<{ peaks: number[]; complete: boolean } | null>("waveform", { assetId, from, to }),
+  waveform: (assetId: string, stem: Stem | undefined, from: number, to: number) => invoke<{ peaks: number[]; complete: boolean } | null>("waveform", { assetId, stem, from, to }),
   /** The gain Match loudness gives the clip in dB, or null until its file's loudness is measured. */
   matchGain: (clipId: string) => invoke<number | null>("match_gain", { clipId }),
   /** The side of the file's sound that has it all when a microphone recorded on one side only, else null; null until its sound is prepared. */
@@ -68,6 +97,8 @@ export const api = {
   seek: (tUs: number) => invoke<void>("seek", { tUs: Math.round(tUs) }),
   setPreviewBox: (width: number, height: number) => invoke<void>("set_preview_box", { width, height }),
   setPreviewCompare: (split: number | null) => invoke<void>("set_preview_compare", { split }),
+  /** The clip the preview shows with its screen while its colour is picked. */
+  setPreviewUnkeyed: (clipId: string | null, steady = false) => invoke<void>("set_preview_unkeyed", { clipId, steady }),
   setPreviewMuted: (muted: boolean) => invoke<void>("set_preview_muted", { muted }),
   openPreviewWindow: () => invoke<void>("open_preview_window"),
   closePreviewWindow: () => invoke<void>("close_preview_window"),
@@ -75,6 +106,10 @@ export const api = {
   setPreviewWindowBox: (width: number, height: number) => invoke<void>("set_preview_window_box", { width, height }),
   previewWindowAction: (action: string) => invoke<void>("preview_window_action", { action }),
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
+  terminalCommand: () => invoke<TerminalCommand | null>("terminal_command"),
+  /** Whether `nuzky` in a terminal would open the window of an earlier version, from before the command, that took this one's place. */
+  terminalCommandOutlives: () => invoke<boolean>("terminal_command_outlives"),
+  setTerminalCommand: (on: boolean) => invoke<TerminalCommand | null>("set_terminal_command", { on }),
   agentConnections: () => invoke<AgentConnection[]>("agent_connections"),
   connectAgent: (agent: AgentKind) => invoke<AgentConnection>("connect_agent", { agent }),
   /** Whether the agent is installed, signed in and has Nuzky in its settings. */
@@ -120,7 +155,9 @@ export const api = {
   /** `readOnly` opens a project a newer Nuzky saved, which opening it to edit refuses with NEWER_PROJECT, to look at. */
   /** What was said about settings files Nuzky kept aside because they were not valid, once each. */
   settingsSetAside: () => invoke<string[]>("settings_set_aside"),
-  openProject: (path: string, readOnly?: boolean) => invoke<Snapshot>("open_project", { path, readOnly }),
+  openProject: (path: string, readOnly?: boolean, allowServers?: string[]) => invoke<Snapshot>("open_project", { path, readOnly, allowServers }),
+  /** The servers its media is on that the user has not allowed yet, which opening it refuses with NETWORK_MEDIA. */
+  projectServers: (path: string) => invoke<string[]>("project_servers", { path }),
   /** A new project with the media on its timeline, in the format of the first picture. */
   newProjectFromMedia: (paths: string[]) =>
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("new_project_from_media", { paths }),
@@ -129,6 +166,18 @@ export const api = {
   /** The tour's AI edit of the open sample, as one run; CANCELLED when Stop ended it. */
   sampleRun: (epoch: Epoch) => invoke<SampleRun>("sample_run", { expectedEpoch: epoch }),
   /** The CapCut draft in that folder as a new project, opened at once; the draft stays as it was. */
+  listTemplates: () => invoke<TemplateInfo[]>("list_templates"),
+  /** The picture of a template's card as a data URL; null when it cannot be drawn. */
+  templatePoster: (id: string) => invoke<string | null>("template_poster", { id }),
+  /** What saving the project at `path` as a template would keep and leave out. */
+  templatePlan: (path: string) => invoke<TemplatePlan>("template_plan", { path }),
+  /** `empty`: the clips that become empty shots, with what belongs there. */
+  saveTemplate: (path: string, name: string, empty: EmptyClip[], replace: boolean) => invoke<TemplateInfo>("save_template", { path, name, empty, replace }),
+  newProjectFromTemplate: (id: string) => invoke<Snapshot>("new_project_from_template", { id }),
+  importTemplate: (path: string) => invoke<TemplateInfo>("import_template", { path }),
+  exportTemplate: (id: string, path: string) => invoke<void>("export_template", { id, path }),
+  renameTemplate: (id: string, name: string) => invoke<TemplateInfo>("rename_template", { id, name }),
+  trashTemplate: (id: string) => invoke<void>("trash_template", { id }),
   openCapCutDraft: (path: string) => invoke<Snapshot>("open_capcut_draft", { path }),
   /** A PNG data URL of the picture CapCut keeps of a draft, or null. */
   capCutDraftCover: (path: string) => invoke<string | null>("capcut_draft_cover", { path }),
@@ -211,7 +260,10 @@ export const api = {
   /** CC BY sounds and footage bring `<name>.credits.txt`; without `replaceCredits` an existing one fails with CREDITS_EXIST. */
   /** With `options.srt` the captions go beside it as `.srt`; without `replaceCaptions` existing ones fail with CAPTIONS_EXIST. */
   startExport: (path: string, options: ExportRequest, epoch: Epoch, replaceExisting: boolean, replaceCredits = false, replaceCaptions = false, replaceChapters = false) =>
-    invoke<string>("start_export", { path, options, expectedEpoch: epoch, replaceExisting, replaceCredits, replaceCaptions, replaceChapters }),
+    invoke<string>("start_exports", { files: [{ path, options }], expectedEpoch: epoch, replaceExisting, replaceCredits, replaceCaptions, replaceChapters }),
+  /** Exports several timelines one after another as one job; each `replace` answers for all the files. */
+  startExports: (files: ExportFile[], epoch: Epoch, replaceExisting: boolean, replaceCredits = false, replaceCaptions = false, replaceChapters = false) =>
+    invoke<string>("start_exports", { files, expectedEpoch: epoch, replaceExisting, replaceCredits, replaceCaptions, replaceChapters }),
   /** Saves only the captions as `.srt` beside `path` (`reel.srt`, or `reel.cs.srt` and `reel.en.srt`) and returns the files. */
   exportCaptions: (path: string, replaceExisting: boolean, epoch: Epoch) =>
     invoke<string[]>("export_captions", { path, replaceExisting, expectedEpoch: epoch }),
@@ -225,6 +277,8 @@ export const api = {
    */
   exportTimeline: (format: TimelineFormat, path: string, replaceTimeline: boolean, replaceCaptions: boolean, epoch: Epoch) =>
     invoke<TimelineExport>("export_timeline", { format, path, replaceTimeline, replaceCaptions, expectedEpoch: epoch }),
+  /** What each format offers at the size and frame rate of `options`. */
+  exportFormats: (options: ExportRequest) => invoke<FormatOffer[]>("export_formats", { options }),
   /** Why the project cannot export in HDR, as a sentence; null when it can. */
   exportHdrUnavailable: () => invoke<string | null>("export_hdr_unavailable"),
   /** What is already at `path`, which an export would replace only when asked to; null when nothing is there. */
@@ -232,27 +286,74 @@ export const api = {
   /** Opens a file an export wrote in the system's app for it; any other file is refused. */
   openExport: (path: string) => invoke<void>("open_export", { path }),
   filmstrip: (assetId: string) => invoke<Filmstrip | null>("filmstrip", { assetId }),
+  /** The colour of the green or blue screen of each clip; null where none is found. */
+  findScreens: (clipIds: string[], epoch: Epoch) => invoke<(string | null)[]>("find_screens", { clipIds, expectedEpoch: epoch }),
+  /** The clip's colour as recorded at a point of its whole upright picture, 0..1 each way. */
+  pickScreenColor: (clipId: string, tUs: number, at: [number, number], epoch: Epoch) =>
+    invoke<string>("pick_screen_color", { clipId, tUs: Math.round(tUs), at, expectedEpoch: epoch }),
   layerBounds: (tUs: number) => invoke<LayerBounds[]>("layer_bounds", { tUs: Math.round(tUs) }),
   /** What a recap of an AI run, or with null of everything cut since the import, would count and how long it is. */
   recapInfo: (runId: string | null, epoch: Epoch) => invoke<RecapInfo>("recap_info", { runId, expectedEpoch: epoch }),
-  startRecap: (out: string, runId: string | null, endCard: boolean, epoch: Epoch, replaceExisting: boolean) =>
-    invoke<string>("start_recap", { out, runId, endCard, replaceExisting, expectedEpoch: epoch }),
+  startRecap: (out: string, runId: string | null, endCard: boolean, epoch: Epoch, replaceExisting: boolean, replaceCredits: boolean) =>
+    invoke<string>("start_recap", { out, runId, endCard, replaceExisting, replaceCredits, expectedEpoch: epoch }),
   cancelJob: (id: string) => invoke<void>("cancel_job", { id }),
   speechModels: () => invoke<SpeechModel[]>("speech_models"),
   /** What Get set up needs to know to offer the models for `language`: the GPU, the word timing model, what is missing and the free space. */
   speechSetup: (language: string) => invoke<SpeechSetup>("speech_setup", { language }),
+  /** Keeps the model the user picked, for agents too; the one Nuzky would use for `language` lets Nuzky choose again. */
+  pickSpeechModel: (model: string, language: string) => invoke<void>("pick_speech_model", { model, language }),
+  /** Whether to say now that a crash moved speech recognition to the processor; true once a crash. */
+  speechCardNotice: () => invoke<boolean>("speech_card_notice"),
+  /** Recognises speech on the graphics card again after it crashed Nuzky. */
+  useSpeechCard: () => invoke<void>("use_speech_card"),
   /** Downloads everything the first transcript of `language` with `model` needs, as the `speech-model:setup` job; refused with NO_SPACE when it does not fit. */
   startSpeechSetup: (model: string, language: string) => invoke<string>("start_speech_setup", { model, language }),
   /** Download starts the download an agent waits for, for the speech model of `model`; false tells the agent the user said not now. */
   answerModelQuestion: (id: string, download: boolean, model?: string) => invoke<void>("answer_model_question", { id, download, model }),
-  /** Whether the face and person models covers need, or with "background" the person model of clip backgrounds, with
-   * "eyes" the face models of eye contact and with "reframe" the face model Reframe follows, can run here, are installed
-   * and what is left to download. */
-  visionModels: (set?: "background" | "eyes" | "reframe") => invoke<VisionModels>("vision_models", { set }),
+  /** Whether the face and person models covers need, or with "background" the person model of clip backgrounds,
+   * can run here, are installed and what is left to download. */
+  visionModels: (set?: "background" | "person" | "eyes" | "face" | "separation" | "enhance" | "object") => invoke<VisionModels>("vision_models", { set }),
   /** The person and face models exporting the open project would download first, as its clip backgrounds and eye contact need them. */
   exportModels: (epoch: Epoch) => invoke<ExportModels>("export_models", { expectedEpoch: epoch }),
-  /** Downloads the missing cover models (or the "background", "eyes" or "reframe" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
-  startVisionModels: (repair = false, set?: "background" | "eyes" | "reframe") => invoke<string>("start_vision_models", { repair, set }),
+  /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
+  startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "face" | "separation" | "enhance" | "object") => invoke<string>("start_vision_models", { repair, set }),
+  /** The voices that read text aloud; fails when none can speak on this computer. */
+  voices: () => invoke<VoiceInfo[]>("voices"),
+  /** Has the voice say its sample, which comes with Nuzky, as `soundPreview` plays a sound under the name `id`. */
+  voiceSample: (voice: string, id: string) => invoke<PreviewStarted>("voice_sample", { voice, id }),
+  /** Keeps that the person agreed to the voice's terms, without which its download is refused. */
+  agreeToVoiceTerms: (voice: string) => invoke<void>("agree_to_voice_terms", { voice }),
+  /** Downloads the voice, going on where it stopped, as the job `voice-model:<voice>`; it fails with NO_SPACE when it does not fit. */
+  startVoiceDownload: (voice: string) => invoke<string>("start_voice_download", { voice }),
+  /** Another text for the person to read; only a recording of the last one becomes their voice. */
+  ownVoiceText: () => invoke<OwnVoiceText>("own_voice_text"),
+  /** What making a voice needs, and whether it can be made here. */
+  ownVoiceSetup: () => invoke<OwnVoiceSetup>("own_voice_setup"),
+  /** Downloads it as the job `voice-model:own`. */
+  startOwnVoiceDownload: () => invoke<string>("start_own_voice_download"),
+  /** Removes that model; the voices made with it stay and speak again once it is back. */
+  removeOwnVoiceModel: () => invoke<void>("remove_own_voice_model"),
+  /** Keeps what the open microphone hears, in memory alone, until `startOwnVoice` or `ownVoiceRecordDiscard`. */
+  ownVoiceRecordStart: () => invoke<void>("own_voice_record_start"),
+  ownVoiceRecordDiscard: () => invoke<void>("own_voice_record_discard"),
+  /** Ends the recording and makes a voice of it as an `own-voice` job, whose output is its `VoiceInfo`. */
+  startOwnVoice: () => invoke<string>("start_own_voice"),
+  /** Removes the voice and those that share its model, or a person's own alone, and answers what is left. */
+  removeVoice: (voice: string) => invoke<VoiceInfo[]>("remove_voice", { voice }),
+  /** Reads the text aloud as a `speech` job, getting the voice first; its output names the sound for `speechPlay`. */
+  startSpeechPreview: (text: string, voice: string) => invoke<string>("start_speech_preview", { text, voice }),
+  /** Why no voice may read the text, when it is in a language none speaks. */
+  noVoiceFor: (text: string, voice: string) => invoke<NoVoice | null>("no_voice_for", { text, voice }),
+  /** Whether reading the clip again changes captions too. */
+  speechCaptioned: (clipId: string) => invoke<boolean>("speech_captioned", { clipId }),
+  speechPlay: (sound: string, id: string) => invoke<PreviewStarted>("speech_play", { sound, id }),
+  /** Reads the text aloud onto the timeline at `startUs`, or in the place of `clipId`, as a `speech` job; its output says which step to undo. */
+  startSpeech: (text: string, voice: string, startUs: number, clipId: string | null, captions: boolean, epoch: Epoch) =>
+    invoke<string>("start_speech", { text, voice, startUs, clipId, captions, expectedEpoch: epoch }),
+  /** Splits the sound of the clips into voice and background as a `split-sound` job, getting the model first; its output says which step to undo. */
+  startSplitSound: (clipIds: string[], epoch: Epoch) => invoke<string>("start_split_sound", { clipIds, expectedEpoch: epoch }),
+  /** The files whose clips play the voice or the background alone and that are not split on this computer yet. */
+  stemsMissing: () => invoke<string[]>("stems_missing"),
   /** The cover of `format` `width` pixels wide, drawn as the export draws it, or `draft` in its place; `refreshMask` looks for a mask a job just made. */
   coverView: async (format: ThumbnailFormat, width: number, refreshMask: boolean, draft: Thumbnail | null) => {
     const buffer = await invoke<ArrayBuffer>("cover_view", { format, width: Math.round(width), refreshMask, draft });
@@ -276,17 +377,15 @@ export const api = {
   /** Without `replaceExisting` an existing file is kept and the export fails with DESTINATION_EXISTS. */
   startCoverExport: (format: ThumbnailFormat, path: string, replaceExisting: boolean, epoch: Epoch) =>
     invoke<string>("start_cover_export", { format, path, replaceExisting, expectedEpoch: epoch }),
-  /** `maxWords`/`maxChars` null group by phrase, capped at 12 words and 42 characters. */
-  /** Captions for the whole video, or only over `clipIds`, keeping the other captions. */
+  /** Captions for the whole video, or only over `clipIds`, keeping the other captions; `maxWords` null makes what the captions there have, else what suits the video's shape. */
   startCaptions: (
     model: string,
     language: string,
     look: { style: TextStyle; animIn: Animation | null; animOut: Animation | null },
     maxWords: number | null,
-    maxChars: number | null,
     clipIds: string[] | null,
     epoch: Epoch,
-  ) => invoke<string>("start_captions", { request: { model, language, ...look, maxWords, maxChars, clipIds }, expectedEpoch: epoch }),
+  ) => invoke<string>("start_captions", { request: { model, language, ...look, maxWords, clipIds }, expectedEpoch: epoch }),
   /** The user's own caption styles, kept beside the projects; each change returns the list. */
   captionStyles: () => invoke<CaptionPreset[]>("caption_styles"),
   saveCaptionStyle: (style: CaptionPreset) => invoke<CaptionPreset[]>("save_caption_style", { style }),
@@ -365,7 +464,8 @@ export const api = {
   /** Records the whole screen, or `window`, until `screenRecordStop`. */
   screenRecordStart: (window: ScreenWindow | null) => invoke<ScreenRecording>("screen_record_start", { window }),
   /** `keep` adds the recording to the project's media as one undo step; otherwise it is deleted. */
-  screenRecordStop: (keep: boolean, epoch: Epoch) => invoke<Snapshot | null>("screen_record_stop", { keep, expectedEpoch: epoch }),
+  screenRecordStop: (keep: boolean, takeShape: boolean, epoch: Epoch) =>
+    invoke<Snapshot | null>("screen_record_stop", { keep, takeShape, expectedEpoch: epoch }),
   /** Opens the microphone for the meter, which `voiceover-level` reports; resolves with its name. */
   voiceoverOpen: () => invoke<string>("voiceover_open"),
   /** Closes the microphone; a take still recording is deleted. */
@@ -389,13 +489,16 @@ export const api = {
     invoke<string>("start_make_reels", { ids, canvas, finish, expectedEpoch: epoch }),
   /** A newer released version and whether this copy can install it itself, or null when this one is the latest. */
   checkForUpdate: () => invoke<{ version: string; canInstall: boolean } | null>("check_for_update"),
-  /** Downloads the newer version and checks its signature; the backend keeps it for `restartToUpdate`. `progress` gets the percentage downloaded. */
-  downloadUpdate: (progress: Channel<number>) => invoke<string>("download_update", { progress }),
+  /** Downloads the newer version, or with `backTo` that earlier one, and checks its signature; the backend keeps it for `restartToUpdate`. `progress` gets the percentage downloaded. */
+  downloadUpdate: (backTo: string | null, progress: Channel<number>) => invoke<string>("download_update", { backTo, progress }),
+  /** Whether this copy can install another version itself; asks nothing on the network. */
+  canInstallUpdate: () => invoke<boolean>("can_install_update"),
   /** Saves the project, installs the downloaded update and restarts Nuzky; `note` goes to the restarted UI. True when work started meanwhile, which postpones the restart. */
   restartToUpdate: (note: string) => invoke<boolean>("restart_to_update", { note }),
-  /** Stops the download; `downloadUpdate` then fails with CANCELLED. */
+  /** Stops the download, which then fails with CANCELLED, or drops the earlier version that waits for a restart. */
   cancelUpdate: () => invoke<void>("cancel_update"),
-  openReleasePage: () => invoke<void>("open_release_page"),
+  /** The newest release's page in the browser, or `version`'s. */
+  openReleasePage: (version: string | null) => invoke<void>("open_release_page", { version }),
   /** The idea form with this version filled in, or the author's X profile, in the browser. */
   openFeedback: (kind: FeedbackKind) => invoke<void>("open_feedback", { kind }),
   /** Rejects with the page's address when the browser does not open. */
@@ -404,6 +507,8 @@ export const api = {
   diagnostics: () => invoke<string>("diagnostics"),
   /** Saves the report in the logs folder and opens the bug report form with `description` and a summary filled in; the saved file's name, and why the browser did not open. */
   reportBug: (description: string) => invoke<{ name: string; openError: string | null }>("report_bug", { description }),
+  /** Shows a file in the system's file manager; `showInFolder` in folder.ts says when it cannot. */
+  showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
   /** Shows the saved report in the file manager. */
   showBugReport: () => invoke<void>("show_bug_report"),
   openLogs: () => invoke<void>("open_logs"),
@@ -420,6 +525,12 @@ export const api = {
   /** Sends the bug report to Nuzky's author at once, whether or not Problems and usage is on. */
   sendReport: (description: string) => invoke<void>("send_report", { description }),
   styleView: () => invoke<StyleView>("style_view"),
+  /** EDIT.md as version `index` has it; null for one without a style. */
+  styleVersion: (index: number) => invoke<string | null>("style_version", { index }),
+  /** Whether the style is one an older Nuzky wrote, which `rewriteStyle` brings into today's form. */
+  styleIsOld: () => invoke<boolean>("style_is_old"),
+  /** Brings a style an older Nuzky wrote into today's form, with the agent the creator edits with; says how it ended. */
+  rewriteStyle: (agent: AgentId, model: string | null) => invoke<StyleFormEnd>("rewrite_style", { agent, model }),
   styleAct: (action: StyleAction) => invoke<StyleView>("style_act", { action }),
   /** Learns from 1 to 3 recordings, each with the video cut from it, as a `style` job. */
   startStyleLearning: (pairs: StylePair[]) => invoke<string>("start_style_learning", { pairs }),
@@ -455,6 +566,8 @@ export const api = {
   showPluginFolder: (id: string | null) => invoke<void>("show_plugin_folder", { id }),
   /** The plugin gallery's plugins and what installing each would do here; `refresh` reads its list from GitHub again. */
   galleryPlugins: (refresh: boolean) => invoke<GalleryPlugin[]>("gallery_plugins", { refresh }),
+  /** The picture of one of a gallery plugin's looks, as a data URL. */
+  galleryPreview: (id: string, look: string) => invoke<string>("gallery_preview", { id, look }),
   /** Installs it without running it; `replacing` is the state the user agreed to replace, whose folder goes to the Trash. */
   installGalleryPlugin: (id: string, key: string, replacing: GalleryState | null, progress: Channel<number>) =>
     invoke<GalleryPlugin[]>("install_gallery_plugin", { id, key, replacing, progress }),
@@ -462,12 +575,12 @@ export const api = {
   /** Disk use by group. Clear keeps what the open project uses (`keptBytes`); `blocked` says why Clear waits. */
   storageUsage: () => invoke<StorageUsage>("storage_usage"),
   /** Clears a group Nuzky makes again by itself and returns the usage after it; fails with STORAGE_BUSY: while it waits for work. */
-  clearStorage: (group: "sound" | "pictures" | "youtube") => invoke<StorageUsage>("clear_storage", { group }),
+  clearStorage: (group: "sound" | "pictures" | "youtube" | "enhanced") => invoke<StorageUsage>("clear_storage", { group }),
   styleSettings: () => invoke<StyleSettings>("style_settings"),
   setStyleSettings: (settings: StyleSettings) => invoke<StyleSettings>("set_style_settings", { settings }),
   /** The plugin must be allowed again before its next run; a run already going finishes. */
   revokePluginAccess: (id: string) => invoke<void>("revoke_plugin_access", { id }),
-  /** Deletes a downloaded speech model; fails with MODEL_IN_USE: while speech is recognised or a model downloads. */
+  /** Deletes a downloaded speech model, also the one in use, after which Nuzky chooses again; fails with MODEL_IN_USE: while speech is recognised or a model downloads. */
   removeSpeechModel: (id: string) => invoke<SpeechModel[]>("remove_speech_model", { id }),
 };
 
@@ -476,109 +589,76 @@ export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
 
-const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
 /** What the backend's error codes mean for someone editing, with what to do next. */
-const PLAIN: Record<string, string | ((detail: string) => string)> = {
+const PLAIN: ErrorWords = {
+  ...SHARED_WORDS,
+  ...asItIs(
+    "SCREEN_PERMISSION", "SCREEN_UNSUPPORTED", "MIC_MISSING", "MIC_PERMISSION", "VOICEOVER_BUSY", "SETTINGS_UNWRITABLE", "FLATPAK_FOLDER",
+    "VOICES_UNAVAILABLE", "TIMELINE_GONE", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "NOTHING_TO_SAY", "TEXT_TOO_LONG", "LANGUAGE_NOT_SPOKEN",
+    "VOICE_NOT_DOWNLOADED", "NOTHING_HEARD", "NOT_AGREED", "OTHER_TEXT", "OTHER_PERSON", "NOT_ALIKE", "TEXT_MISSING", "TERMS_NOT_AGREED",
+    "YTDLP_UNSUPPORTED", "YTDLP_CORRUPT", "NO_PICTURE",
+  ),
   READ_ONLY: "This project is open to look at only. Edit a copy to change it.",
-  NEWER_PROJECT: (detail) => detail,
   SETTINGS_UNREADABLE: (detail) => `${sentence(detail.split(":")[0])}. Check that Nuzky's data folder can be read, then try again.`,
-  NEWER_FORMAT: (detail) => detail,
-  RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
-  RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",
-  RUN_BUSY: "An AI edit is still open. Stop it first.",
-  SCREEN_PERMISSION: (detail) => detail,
-  SCREEN_UNSUPPORTED: (detail) => detail,
-  MIC_MISSING: (detail) => detail,
-  MIC_PERMISSION: (detail) => detail,
-  VOICEOVER_BUSY: (detail) => detail,
+  SPEECH_MODEL_UNWRITABLE: "The captions model you picked could not be saved, so it holds until you close Nuzky. Free up space on this computer, then pick it again.",
   RECORDING: "The screen is already being recorded.",
-  STORAGE_BUSY: (detail) => detail,
-  MODEL_IN_USE: (detail) => detail,
-  SETTINGS_UNWRITABLE: (detail) => detail,
-  EPOCH_CHANGED: "Another project was opened meanwhile, so this did not happen.",
   SYNC_FAILED: "Nuzky couldn't reach your account. Check the connection, then try again.",
   SIGNED_OUT: "Sign in to your Nuzky account in Settings › Account first.",
   NOT_KEPT: "That version is older than 90 days and is no longer kept.",
-  NEWER_NUZKY: "A newer Nuzky saved that version. Update Nuzky to see or restore it.",
   RESTORE_CHANGED: "It changed meanwhile. Check the preview, then restore again.",
-  EDIT_REJECTED: (detail) => {
-    const what = detail.replace(/; project unchanged$/, "").replace(/\.$/, "");
-    // A clip, track or media item that went away meanwhile, e.g. through Undo or an AI edit.
-    const gone = /^unknown (clip|track|asset|media)\b/i.exec(what);
-    if (gone) return `That ${gone[1] === "asset" ? "media item" : gone[1].toLowerCase()} was removed meanwhile, so nothing changed.`;
-    return `${sentence(what)}. The project is unchanged.`;
-  },
-  INVALID_PROJECT: (detail) => `That change would break the project (${detail}), so it was not made.`,
   SPEECH_CHANGED: "The speech on the timeline changed meanwhile. Select the words again and retry.",
   TRANSCRIPT_MISSING: "Transcribe the timeline first, then try again.",
-  AUDIO_NOT_READY: "The sound of the clips is still being prepared. Try again in a moment.",
   NO_WORDS: "Transcribe the timeline first, then try again.",
   OUTPUT_EXISTS: "A file with that name appeared while exporting. Export again to replace it or choose another name.",
-  DESTINATION_EXISTS: "A file with that name already exists.",
-  NOT_WRITABLE: "Nuzky isn't allowed to save in that folder. Export to another folder.",
-  HDR_UNAVAILABLE: (detail) => detail,
+  DESTINATION_IN_USE: (detail) => `${detail.split(/[\\/]/).pop()} is open in another app. Close it there or export under another name.`,
+  NOT_WRITABLE: `Nuzky isn't allowed to save in that folder. Export to another folder${WINDOWS ? ", or allow Nuzky in Windows Security › Ransomware protection" : ""}.`,
   UNKNOWN_VERSION: "That version is no longer kept. Open the list of versions again.",
   RUN_UNAVAILABLE: "The project as it was before or after this AI run is no longer kept, so its recap can't be made.",
-  HISTORY_CORRUPT: "That version could not be read, so the project is unchanged.",
   CANCELLED: "Cancelled.",
-  AGENT_BUSY: (detail) => detail,
   NOT_INSTALLED: (detail) => sentence(detail.replace(/\.$/, "")) + ". Install it and sign in from a terminal.",
   APP_CLOSED: "Nuzky is closing, so this stopped.",
   JOB_FAILED: "The task stopped unexpectedly. Try again.",
   CRASHED: "Nuzky hit a bug and stopped. Try again, and if it happens again, report it with Send feedback, the megaphone next to Projects.",
   DOWNLOAD_FAILED: (detail) => `The ${detail.split(":")[0]} could not be downloaded. Check the internet connection and free disk space, then try again.`,
-  MODEL_INVALID: "The model did not download completely. Try again to download it anew.",
+  DOWNLOAD_STALLED: "The download stopped. Check the internet connection, then try again.",
   NO_SPACE: (detail) => `There isn't enough free space for the download. Free up ${detail} more on this computer, then try again.`,
-  NO_ROOM: (detail) => sentence(detail),
+  OBJECT_MISSING: "The object cut out of a clip isn't followed all the way. Choose Continue in the clip's Cut out object section, then try again.",
   MEDIA_MISSING: (detail) => `${detail.split(/[\\/]/).pop()} is missing. Relink it in Media, then try again.`,
   VISION_UNAVAILABLE:
     "Faces and people can't be found on this computer. Covers still let you choose the frame and add text, and a clip's background stays None.",
   MODEL_MISSING: (detail) =>
     detail.startsWith("person outline (rvm-mobilenetv3.onnx) not installed")
       ? "The background needs the person model. Download it in the clip's Background section."
+      : detail.startsWith("object model")
+        ? "Cutting out an object needs its model. Download it in the clip's Cut out object section."
+      : /^the (voice|model a voice)/.test(detail)
+        ? "This voice isn't downloaded. Download it in Voiceover › Read aloud."
+      : detail.includes("ggml-")
+        ? "The model that recognises speech isn't downloaded. Download it in Settings › Models."
       : "The face and person models are not installed. Pick for me downloads them.",
-  THUMBNAIL_MISSING: "This project has no cover in that format yet.",
+  UNKNOWN_VOICE: "This Nuzky doesn't have that voice. Pick another one.",
+  NOT_READ_ALOUD: "That speech is no longer on the timeline. Add the text as a new one.",
   INVALID_RANGE: "The cover's frame is past the end of the video now. Choose its frame again.",
-  NAME_INVALID: (detail) => sentence(detail) + ".",
-  NAME_EXISTS: (detail) => sentence(detail) + ".",
   NAME_UNKNOWN: (detail) => sentence(detail) + ".",
-  NAMES_FULL: (detail) => sentence(detail) + ".",
   NAMES_UNREADABLE: "Your saved names could not be read. Transcription goes on without them; free up disk space or check that Nuzky's data folder is readable.",
   NAMES_UNWRITABLE: "Your names could not be saved. Free up disk space or check that Nuzky's data folder is writable, then try again.",
   STORE_UNREADABLE: "The saved transcripts could not be read. Transcribe the timeline again.",
   NO_MATCH: (detail) => `${sentence(detail.replace(/, so it was not cut from it$/, ""))}. Skipped.`,
   STYLE_CHANGED: "Your style changed in another window meanwhile. Copy your text, open the style again and redo your change.",
-  NOT_SUGGESTED: "That suggestion is gone; the style was learned again meanwhile.",
-  NOTHING_TO_REVERT: "That rule has not changed, so there is nothing to put back.",
-  UNKNOWN_RULE: "That rule is no longer in your style.",
-  TOO_LONG: (detail) => sentence(detail) + ".",
-  // The sound library's errors already say what happened; a technical reason in brackets is dropped.
-  OFFLINE: (detail) => detail.replace(/ \(.*\)$/, ""),
-  RATE_LIMITED: (detail) => detail,
-  SOURCE_REFUSED: (detail) => detail,
-  SOURCE_FAILED: (detail) => detail.replace(/ \(.*\)$/, ""),
-  SOUND_UNAVAILABLE: (detail) => detail.replace(/ \(.*\)$/, ""),
   UNLICENSED: (detail) => sentence(detail) + ".",
   KEY_REJECTED: (detail) => `${detail} Check it under Where to search, the sliders button beside the search field.`,
   KEY_MISSING: "Add your Freesound API key under Where to search, the sliders button beside the search field.",
-  INVALID_KEY: "A Freesound API key has only letters and digits. Copy it again from Freesound.",
   INVALID_LINK: "That isn't a link to a YouTube or YouTube Music video. Copy the link from the video's Share button.",
   PLAYLIST: "That's a link to a playlist. Open one song and copy its link instead.",
   YTDLP_MISSING: "Music from YouTube needs yt-dlp. Download it under the link field in the Music tab.",
-  YTDLP_UNSUPPORTED: (detail) => detail,
-  YTDLP_CORRUPT: (detail) => detail,
   YTDLP_DOWNLOAD_FAILED: (detail) => detail.replace(/ \(.*\)$/, ""),
   YTDLP_FAILED: "yt-dlp is installed but didn't start. Reinstall it, then try again.",
   YTDLP_OUTDATED: "The yt-dlp on this computer is out of date. Download Nuzky's own under the link field in the Music tab.",
   NOT_LEARNED: "What was learned is gone. Learn from the projects again.",
   NOT_MEASURED: "What was measured is gone. Measure the video again.",
   NOTHING_KEPT: "Turn on at least one thing the video teaches.",
-  NO_PICTURE: (detail) => detail,
-  UNREADABLE: (detail) => detail,
   SIGN_IN_DENIED: "Signing in was cancelled in the browser. Continue with ChatGPT to try again.",
   SIGN_IN_TIMEOUT: "Nuzky stopped waiting for the browser after 5 minutes. Continue with ChatGPT to try again.",
-  SIGN_IN_FAILED: (detail) => sentence(detail.replace(/\.$/, "")) + ".",
   WRONG_ACCOUNT: (detail) => `That's another ChatGPT account. ${detail}`,
   KEYCHAIN_UNAVAILABLE:
     "Nuzky keeps your ChatGPT sign-in in the system keychain and couldn't use it. Allow Nuzky when the system asks. On Linux, start GNOME Keyring or KWallet, then restart Nuzky.",

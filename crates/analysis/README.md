@@ -1,17 +1,21 @@
 # nuzky-analysis
 
-Local, synchronous analysis for editing proposals. All public results and parameter
-structs implement serde. Times are integer microseconds relative to the media's
+Local, synchronous analysis for editing proposals. All public results
+implement serde. Times are integer microseconds relative to the media's
 container origin; ranges are half-open.
 Functions return `anyhow::Result` except the lexical `filler_words` helper.
 
 ```rust,ignore
-loudness(asset: &Asset, cache: &Path, window_us: i64) -> Result<Vec<f32>>
-program_loudness(asset: &Asset, cache: &Path) -> Result<ProgramLoudness>
-silences(asset: &Asset, cache: &Path, params: SilenceParams) -> Result<Vec<Range>>
+loudness_cancellable(asset: &Asset, cache: &Path, window_us: i64, cancelled: impl Fn() -> bool)
+    -> Result<Vec<f32>>
+program_loudness_cancellable(asset: &Asset, cache: &Path, cancelled: impl Fn() -> bool)
+    -> Result<ProgramLoudness>
+silences_cancellable(asset: &Asset, cache: &Path, params: SilenceParams, cancelled: impl Fn() -> bool)
+    -> Result<Vec<Range>>
 scene_cuts(asset: &Asset, params: SceneParams) -> Result<Vec<SceneCut>>
-transcribe_words(source: AudioSource<'_>, model: &Path, vad: &Path, language: &str)
-    -> Result<Transcript>
+transcribe_by_region(source: AudioSource<'_>, model: &Path, vad: &Path, language: &str, names: &[String],
+    cancelled: impl Fn() -> bool, progress: impl FnMut(f32), recognised: impl FnMut(&Transcript, bool))
+    -> Result<(Transcript, Vec<(usize, usize)>)>
 align_to_sound(words: &mut [Word], asset: &Asset, cache: &Path, aligner: Option<&Aligner>,
     cancelled: impl Fn() -> bool, progress: impl FnMut(f32)) -> Result<bool>
 filler_words(transcript: &Transcript, language: &str) -> Vec<Range>
@@ -28,7 +32,7 @@ that preserves both size and mtime is not detected; this is not a content hash.
 ## Behaviour and limits
 
 - Loudness is non-overlapping RMS dBFS, including the final partial window. Channels
-  contribute equally; silence is a finite -120 dBFS. `program_loudness` is ITU-R
+  contribute equally; silence is a finite -120 dBFS. `program_loudness_cancellable` is ITU-R
   BS.1770-4 / EBU R128 from the engine's `loudness::Meter`, the one the Reels export levels
   with: `integrated_lufs` (K-weighted, gated; `None` when nothing passes the -70 LUFS gate)
   and `true_peak_dbtp` (4x oversampled; -120 for digital silence). It agrees with FFmpeg's
@@ -46,15 +50,20 @@ that preserves both size and mtime is not detected; this is not a content hash.
   be missed. Resolution changes within a stream depend on engine decoder support.
 - Transcription uses local Whisper and Silero files; no downloads or network calls.
   Silero regions have 120 ms padding and a 300 ms minimum silence. Each region is
-  compacted and decoded separately, then token ranges are mapped to source time.
+  decoded separately, then token ranges are mapped to source time.
   This prevents a token spanning a removed pause from being assigned to the wrong
-  side. The context is loaded once, with four CPU threads, greedy decoding and no
-  temperature fallback. Output is repeatable for a fixed model/build/hardware;
-  cross-platform floating-point bit identity is not promised. Region isolation
-  costs encoder runs and loses inter-region linguistic context. Decoding nearby
-  regions together was measured 1.7-3x faster with fewer word errors, but its word
-  boundaries were 3-5x further off, so regions stay separate. With `auto`, the
-  language is detected once on up to 30 s of speech and used for every region.
+  side. The context is loaded once, with greedy decoding and no temperature fallback;
+  on the processor it takes half of its threads, four to eight. Output is repeatable
+  for a fixed model/build/hardware; cross-platform floating-point bit identity is not
+  promised. With `auto`, the language is detected once on up to 30 s of speech and used
+  for every region.
+- Whisper's encoder always works on 30 s, so regions up to 28 s together share one run of
+  it (`windows.rs`), 2 s of silence between them, on the processor and with a model that
+  decodes with few layers (`large-v3-turbo`). The decoder still writes each region on its
+  own and does not hear the speech of the others (whisper.cpp is patched for it,
+  `docs/BUILDING.md`). A region's text counts once two of its decodings, which hear
+  different parts of the silence, agree in 94 % of their letters; one that loops, repeats
+  itself or gets no such agreement is recognised alone, with its own run of the encoder.
 - Subword bytes are joined before UTF-8 decoding, preserving Czech characters.
   Non-speech annotation spans and segments with high no-speech probability are
   omitted. Word probability is the mean of text-token probabilities. Token timing
@@ -77,7 +86,7 @@ that preserves both size and mtime is not detected; this is not a content hash.
   a pause ends where it ends and the room's echo is not the word; between two measured
   words with no quiet moment the cut is the middle of the gap the model left. Without a
   model the words keep `align_words`: Whisper's estimates moved into the nearest pause.
-  On 25 s of real Czech connected speech (`tests/alignment.rs`) the model's boundaries
+  On 25 s of real Czech connected speech (`tests/analysis/alignment.rs`) the model's boundaries
   land on average 4 ms and at most 30 ms past the hand-checked ranges; `align_words`
   alone missed by 85 ms on average and up to 270 ms. The Czech model measured those 25 s in
   3.0 s on a 16-thread Ryzen 7 5800X3D; a stop is noticed between its layers.
@@ -97,7 +106,7 @@ cargo run -p nuzky-analysis --bin nuzky-analyze -- clip.mp4 words --lang cs \
   --model /path/ggml-small.bin --vad-model /path/ggml-silero-v5.1.2.bin
 ```
 
-Commands: `loudness`, `silences`, `scenes`, `beats`, `words`, `fillers`. `words` prints Whisper's
+Commands: `loudness`, `silences`, `scenes`, `still`, `beats`, `words`, `fillers`. `words` prints Whisper's
 own estimates, before `align_to_sound`. Output is one compact
 JSON value on stdout; errors and native diagnostics go to stderr. Loudness reports
 100 ms RMS windows plus `integrated_lufs` (null for silence) and `true_peak_dbtp`. `--cache` selects

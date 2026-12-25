@@ -1,0 +1,113 @@
+import { useFocusEffect, useRouter } from 'expo-router';
+import { ChevronLeft } from 'lucide-react-native';
+import { useCallback, useState } from 'react';
+import { Alert, Linking, ScrollView, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { checkAccount, useAccount } from '../src/account';
+import { loadStatus, planReady, useAi } from '../src/ai';
+import { message, useEngine } from '../src/engine';
+import { SHARED, deleteTelemetry, refreshTelemetry, setTelemetry, useTelemetry } from '../src/telemetry';
+import { color } from '../src/theme';
+import { GlassButton, Group, NavBar, Row } from '../src/ui';
+
+const POLICY = 'https://nuzky.app/privacy';
+
+/** What Nuzky may send its author, everything else that leaves the phone, to whom and whether it does now, then what
+ * stays. Each new network destination of the phone's engine belongs here. */
+export default function Privacy() {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const status = useAi((s) => s.status);
+  const claude = useAi((s) => s.claude);
+  const account = useAccount((s) => s.status);
+  useFocusEffect(
+    useCallback(() => {
+      loadStatus().catch(() => {});
+      checkAccount().catch(() => {});
+      refreshTelemetry().catch(() => {});
+    }, []),
+  );
+  const ai = () => router.push('/ai-picker');
+  const signedIn = account?.state === 'signedIn';
+  return (
+    <View style={[styles.screen, { paddingTop: insets.top }]}>
+      <NavBar left={<GlassButton Icon={ChevronLeft} label="Back to Settings" onPress={() => router.back()} />} title="Privacy" />
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
+        <Improve />
+        <Group title="Goes online">
+          <Row
+            label="Claude"
+            detail="Anthropic gets your messages, the pictures you attach, your style, the transcript and the frames Claude checks, with your API key."
+            value={claude?.key ? 'On' : 'Off'}
+            onPress={ai}
+          />
+          <Row
+            label="ChatGPT"
+            detail="OpenAI gets your messages, the pictures you attach, your style, the transcript and the frames ChatGPT checks."
+            value={planReady(status) ? 'On' : 'Off'}
+            onPress={ai}
+          />
+          <Row
+            label="Nuzky account"
+            detail="account.nuzky.app gets your email, Your style and your caption styles, while you are signed in."
+            value={signedIn ? 'On' : 'Off'}
+            onPress={() => router.push('/account')}
+          />
+          <Row label="Pictures from the web" detail="When AI adds one, the site it names gets a request for it." />
+          <Row label="Model downloads" detail="Hugging Face or GitHub, when a feature needs a model." />
+          <Row
+            label="Sound library"
+            detail="Openverse, or Freesound with your key, gets the words you search for, and a sound's own site the request for it."
+          />
+          <Row
+            label="Reports you send"
+            detail="account.nuzky.app gets a crash report or an AI answer you report, when you send it. A problem report goes where you share it."
+          />
+        </Group>
+        <Group title="Stays on this phone">
+          <Row label="Videos, projects and transcripts" detail="Captions, faces, cutting and export all run here." />
+        </Group>
+        <Group>
+          <Row label="Privacy policy" onPress={() => Linking.openURL(POLICY).catch((e) => useEngine.setState({ error: message(e) }))} />
+        </Group>
+      </ScrollView>
+    </View>
+  );
+}
+
+/** Help improve Nuzky: the two switches, what was sent, and deleting it from the server. */
+function Improve() {
+  const router = useRouter();
+  const status = useTelemetry((s) => s.status);
+  const [deleting, setDeleting] = useState(false);
+  if (!status) return null;
+  const { problems, conversations, sent } = status;
+  const nothing = sent === 0 ? 'Nothing yet' : undefined;
+  const askDelete = () =>
+    Alert.alert('Delete everything this phone sent?', "It goes from Nuzky's server, and both choices turn off.", [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          setDeleting(true);
+          await deleteTelemetry();
+          setDeleting(false);
+        },
+      },
+    ]);
+  return (
+    <Group title="Help improve Nuzky">
+      <Row {...SHARED.problems} toggle={{ value: problems, onChange: (on) => setTelemetry(on, conversations) }} />
+      <Row {...SHARED.conversations} toggle={{ value: conversations, onChange: (on) => setTelemetry(problems, on) }} />
+      <Row label="What was sent" value={nothing} disabled={!!nothing} onPress={() => router.push('/sent')} />
+      <Row label="Delete what was sent" value={deleting ? 'Deleting…' : nothing} disabled={!!nothing || deleting} onPress={askDelete} />
+    </Group>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: color.bg },
+  content: { paddingTop: 8, paddingHorizontal: 20, gap: 20 },
+});

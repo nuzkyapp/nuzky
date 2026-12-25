@@ -135,6 +135,62 @@ pub struct ImageContent {
     pub src: [f32; 4],
     pub radius: f32,
     pub stroke: Option<([f32; 4], f32)>,
+    /// Pieces of the picture instead of `src`, each with its place in the node's box: left, top, right, bottom.
+    pub pieces: Vec<[[f32; 4]; 2]>,
+    pub mark: Option<Marker>,
+}
+
+/// A marker that runs over places of the node's box from scene second `from` for `dur` seconds.
+pub struct Marker {
+    pub over: Vec<[f32; 4]>,
+    pub from: f64,
+    pub dur: f64,
+    pub color: [f32; 4],
+}
+
+/// The pieces `parts` of a picture of `pw` by `ph` pixels, all as large as their median one is `line` u tall, one after
+/// another in rows at most `wide` u wide, so lines of text cut into them read whole; with the size they take.
+type Rows = (Vec<[[f32; 4]; 2]>, f32, f32);
+fn in_rows(parts: &[[f32; 4]], (pw, ph): (u32, u32), line: f32, wide: f32) -> Result<Rows, String> {
+    let whole = |p: &[f32; 4]| p.iter().all(|c| (0.0..=1.0).contains(c)) && p[0] < p[2] && p[1] < p[3];
+    if parts.is_empty() || parts.len() > 40 || !parts.iter().all(whole) {
+        return Err("parts is 1 to 40 pieces [left, top, right, bottom] of the picture, shares from 0 to 1".into());
+    }
+    let mut tall: Vec<f32> = parts.iter().map(|p| (p[3] - p[1]) * ph as f32).collect();
+    tall.sort_by(f32::total_cmp);
+    let scale = line / tall[tall.len() / 2];
+    let sizes: Vec<(f32, f32)> =
+        parts.iter().map(|p| ((p[2] - p[0]) * pw as f32 * scale, (p[3] - p[1]) * ph as f32 * scale)).collect();
+    if let Some(k) = sizes.iter().position(|s| s.0 > wide + 0.5) {
+        return Err(format!(
+            "parts[{k}] is {:.0} u wide at this h and the image {wide:.0} u: cut it in two between words, or lower h",
+            sizes[k].0
+        ));
+    }
+    let (between, under) = (line * 0.26, line * 0.12);
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut x = 0.0;
+    for (k, size) in sizes.iter().enumerate() {
+        if x > 0.0 && x + size.0 > wide + 0.5 {
+            rows.push(Vec::new());
+            x = 0.0;
+        }
+        rows.last_mut().unwrap().push(k);
+        x += size.0 + between;
+    }
+    let (mut pieces, mut widest, mut y) = (Vec::new(), 0.0f32, 0.0);
+    for row in rows {
+        let height = row.iter().map(|&k| sizes[k].1).fold(0.0, f32::max);
+        let mut x = 0.0;
+        for k in row {
+            let top = y + (height - sizes[k].1) / 2.0;
+            pieces.push([parts[k], [x, top, x + sizes[k].0, top + sizes[k].1]]);
+            widest = widest.max(x + sizes[k].0);
+            x += sizes[k].0 + between;
+        }
+        y += height + under;
+    }
+    Ok((pieces, widest, y - under))
 }
 
 impl ShapeData {
@@ -582,8 +638,10 @@ fn build(
     if spec.blend.is_some() && !matches!(spec.kind.as_str(), "box" | "ellipse" | "path") {
         return Err(err("blend works on a box, ellipse or path".into()));
     }
-    if (spec.asset_id.is_some() || spec.crop.is_some()) && spec.kind != "image" {
-        return Err(err("assetId and crop belong to an image".into()));
+    if (spec.asset_id.is_some() || spec.crop.is_some() || spec.parts.is_some() || spec.mark.is_some())
+        && spec.kind != "image"
+    {
+        return Err(err("assetId, crop, parts and mark belong to an image".into()));
     }
     if let Some(id) = &spec.id {
         if ctx.ids.contains(id) {
@@ -870,6 +928,29 @@ fn build(
                 .cloned()
                 .unwrap_or_else(|| Err(format!("assetId \"{id}\" names no media of the project")))
                 .map_err(err)?;
+            if spec.crop.is_some() && spec.parts.is_some() || spec.mark.is_some() && spec.parts.is_none() {
+                return Err(err("an image takes crop or parts, and mark runs over its parts".into()));
+            }
+            let (mut pieces, mut sized) = (Vec::new(), None);
+            if let Some(parts) = &spec.parts {
+                let wide = forced_w.or(w_spec).unwrap_or(avail);
+                let (placed, wide, high) = in_rows(parts, (pw, ph), h_spec.unwrap_or(56.0), wide).map_err(err)?;
+                pieces = placed;
+                sized = Some((wide, high));
+            }
+            let mark = match &spec.mark {
+                None => None,
+                Some(mark) => {
+                    let named = mark.parts.clone().unwrap_or_else(|| (0..pieces.len()).collect());
+                    let over = named.iter().map(|&k| pieces.get(k).map(|p| p[1])).collect::<Option<Vec<_>>>();
+                    Some(Marker {
+                        over: over.ok_or_else(|| err("mark names parts by their place, from 0".into()))?,
+                        from: mark.at.as_ref().map(|a| ctx.clock.resolve(a)).transpose().map_err(err)?.unwrap_or(0.0),
+                        dur: mark.dur.unwrap_or(0.5).clamp(0.01, 30.0),
+                        color: color_of(&mark.color, "#FFE45C").map_err(err)?,
+                    })
+                }
+            };
             let crop = spec.crop.unwrap_or([0.0; 4]);
             if !crop.iter().all(|c| (0.0..1.0).contains(c)) || crop[0] + crop[2] > 0.95 || crop[1] + crop[3] > 0.95 {
                 return Err(err(
@@ -880,11 +961,12 @@ fn build(
             let mut src = [crop[0], crop[1], 1.0 - crop[2], 1.0 - crop[3]];
             let ratio = (src[2] - src[0]) * pw as f32 / ((src[3] - src[1]) * ph as f32);
             let set_w = forced_w.or(w_spec).or(w_fill.then_some(avail));
-            (w, h) = match (set_w, forced_h.or(h_spec)) {
-                (Some(w), Some(h)) => (w, h),
-                (Some(w), None) => (w, w / ratio),
-                (None, Some(h)) => (h * ratio, h),
-                (None, None) => {
+            (w, h) = match (sized, set_w, forced_h.or(h_spec)) {
+                (Some(sized), ..) => sized,
+                (_, Some(w), Some(h)) => (w, h),
+                (_, Some(w), None) => (w, w / ratio),
+                (_, None, Some(h)) => (h * ratio, h),
+                (_, None, None) => {
                     return Err(err(
                         "image needs w or h (u, or \"fill\" inside a stack, row or group); the other follows its picture"
                             .into(),
@@ -901,7 +983,7 @@ fn build(
             let stroke = stroke_of(&spec.stroke, spec.stroke_width, 2.0, theme).map_err(err)?;
             shadow = drop_of(&spec.shadow, Some([0.0, 0.0, 0.0, 1.0]), theme).map_err(err)?;
             let radius = spec.radius.unwrap_or(0.0).clamp(0.0, MAX_SIDE);
-            content = Content::Image(Box::new(ImageContent { asset_id: id, src, radius, stroke }));
+            content = Content::Image(Box::new(ImageContent { asset_id: id, src, radius, stroke, pieces, mark }));
         }
         "path" => {
             let d = spec.d.clone().ok_or_else(|| err("path needs \"d\"".into()))?;
@@ -999,19 +1081,21 @@ fn build(
             let cpath = |i: usize| format!("{path}.children[{i}]");
             let cross = align_frac(spec.align.as_deref(), 0.0).map_err(err)?;
             let gaps = gap * n_flow.saturating_sub(1) as f32;
+            let child = |ctx: &mut Ctx, i: usize, avail: f32, forced_w: Option<f32>, forced_h: Option<f32>| {
+                build(ctx, child_specs[i], cpath(i), depth + 1, avail, forced_w, forced_h, inherit_for(i))
+            };
+            let (justify, between) = match spec.justify.as_deref() {
+                Some("center") => (0.5, false),
+                Some("end") => (1.0, false),
+                Some("between") => (0.0, true),
+                _ => (0.0, false),
+            };
+            let spread =
+                |room: f32| (room * justify, if between && n_flow > 1 { room / (n_flow - 1) as f32 } else { 0.0 });
             match kind.as_str() {
                 "stack" | "plate" => {
                     for &i in flow.iter().filter(|&&i| !flags[i].0) {
-                        built[i] = Some(build(
-                            ctx,
-                            child_specs[i],
-                            cpath(i),
-                            depth + 1,
-                            inner_avail,
-                            None,
-                            None,
-                            inherit_for(i),
-                        )?);
+                        built[i] = Some(child(ctx, i, inner_avail, None, None)?);
                     }
                     let content_w = built.iter().flatten().map(|n| n.w).fold(0.0f32, f32::max);
                     let inner_w = match outer_w {
@@ -1020,25 +1104,11 @@ fn build(
                         None => inner_avail,
                     };
                     for &i in flow.iter().filter(|&&i| flags[i].0) {
-                        built[i] = Some(build(
-                            ctx,
-                            child_specs[i],
-                            cpath(i),
-                            depth + 1,
-                            inner_w,
-                            Some(inner_w),
-                            None,
-                            inherit_for(i),
-                        )?);
+                        built[i] = Some(child(ctx, i, inner_w, Some(inner_w), None)?);
                     }
                     let total: f32 = flow.iter().filter_map(|&i| built[i].as_ref()).map(|n| n.h).sum::<f32>() + gaps;
                     let inner_h = outer_h.map_or(total, |oh| oh - pad[0] - pad[2]);
-                    let (mut cursor, extra) = match spec.justify.as_deref() {
-                        Some("center") => ((inner_h - total) / 2.0, 0.0),
-                        Some("end") => (inner_h - total, 0.0),
-                        Some("between") if n_flow > 1 => (0.0, (inner_h - total) / (n_flow - 1) as f32),
-                        _ => (0.0, 0.0),
-                    };
+                    let (mut cursor, extra) = spread(inner_h - total);
                     for &i in &flow {
                         if let Some(n) = built[i].as_mut() {
                             n.x = pad[3] + cross * (inner_w - n.w);
@@ -1061,7 +1131,7 @@ fn build(
                     let mut used = 0.0;
                     for &i in &items {
                         let a = (room - used).max(1.0);
-                        let n = build(ctx, child_specs[i], cpath(i), depth + 1, a, None, None, inherit_for(i))?;
+                        let n = child(ctx, i, a, None, None)?;
                         used += n.w;
                         built[i] = Some(n);
                     }
@@ -1078,16 +1148,7 @@ fn build(
                     let inner_h_fixed = outer_h.map(|oh| oh - pad[0] - pad[2]);
                     for &i in flow.iter().filter(|&&i| !flags[i].0 && flags[i].1) {
                         let fh = Some(inner_h_fixed.unwrap_or(content_h0));
-                        let n = build(
-                            ctx,
-                            child_specs[i],
-                            cpath(i),
-                            depth + 1,
-                            inner_avail - used,
-                            None,
-                            fh,
-                            inherit_for(i),
-                        )?;
+                        let n = child(ctx, i, inner_avail - used, None, fh)?;
                         used += n.w;
                         built[i] = Some(n);
                     }
@@ -1097,28 +1158,14 @@ fn build(
                         let rem = (inner_w_total.unwrap_or(inner_avail) - used - gaps).max(1.0) / n_fill as f32;
                         for &i in flow.iter().filter(|&&i| flags[i].0) {
                             let fh = flags[i].1.then_some(inner_h_fixed.unwrap_or(content_h0));
-                            built[i] = Some(build(
-                                ctx,
-                                child_specs[i],
-                                cpath(i),
-                                depth + 1,
-                                rem,
-                                Some(rem),
-                                fh,
-                                inherit_for(i),
-                            )?);
+                            built[i] = Some(child(ctx, i, rem, Some(rem), fh)?);
                         }
                     }
                     let total: f32 = flow.iter().filter_map(|&i| built[i].as_ref()).map(|n| n.w).sum::<f32>() + gaps;
                     let inner_w = inner_w_total.unwrap_or(total);
                     let content_h = flow.iter().filter_map(|&i| built[i].as_ref()).map(|n| n.h).fold(0.0f32, f32::max);
                     let inner_h = inner_h_fixed.unwrap_or(content_h);
-                    let (mut cursor, extra) = match spec.justify.as_deref() {
-                        Some("center") => ((inner_w - total) / 2.0, 0.0),
-                        Some("end") => (inner_w - total, 0.0),
-                        Some("between") if n_flow > 1 => (0.0, (inner_w - total) / (n_flow - 1) as f32),
-                        _ => (0.0, 0.0),
-                    };
+                    let (mut cursor, extra) = spread(inner_w - total);
                     for &i in &flow {
                         if let Some(n) = built[i].as_mut() {
                             n.x = pad[3] + cursor;
@@ -1131,16 +1178,7 @@ fn build(
                 }
                 _ => {
                     for &i in flow.iter().filter(|&&i| !flags[i].0 && !flags[i].1) {
-                        built[i] = Some(build(
-                            ctx,
-                            child_specs[i],
-                            cpath(i),
-                            depth + 1,
-                            inner_avail,
-                            None,
-                            None,
-                            inherit_for(i),
-                        )?);
+                        built[i] = Some(child(ctx, i, inner_avail, None, None)?);
                     }
                     let fit = |side: fn(&LNode) -> f32| built.iter().flatten().map(side).fold(0.0f32, f32::max);
                     let mut inner_w = outer_w.map(|ow| ow - pad[1] - pad[3]).unwrap_or_else(|| fit(|n| n.w));
@@ -1148,7 +1186,7 @@ fn build(
                     for &i in flow.iter().filter(|&&i| flags[i].0 || flags[i].1) {
                         let fw = flags[i].0.then_some(inner_w);
                         let fh = flags[i].1.then_some(inner_h);
-                        let node = build(ctx, child_specs[i], cpath(i), depth + 1, inner_w, fw, fh, inherit_for(i))?;
+                        let node = child(ctx, i, inner_w, fw, fh)?;
                         // What fills one side has a size of its own on the other, as a picture's follows its proportions,
                         // and the group holds it: a clipped card around a picture would otherwise be empty.
                         if outer_h.is_none() && !flags[i].1 {
@@ -1172,8 +1210,7 @@ fn build(
             }
             for (i, f) in flags.iter().enumerate() {
                 if f.2 {
-                    built[i] =
-                        Some(build(ctx, child_specs[i], cpath(i), depth + 1, inner_avail, None, None, inherit_for(i))?);
+                    built[i] = Some(child(ctx, i, inner_avail, None, None)?);
                 }
             }
             ctx.on_plate = was_on_plate;
@@ -1197,12 +1234,6 @@ fn build(
                 .then(|| ShapeData::new(rounded_rect(w, h, radius), bg_fill, stroke, dash, true));
             let grows = spec.grow == Some(true);
             if grows {
-                let (justify, between) = match spec.justify.as_deref() {
-                    Some("center") => (0.5, false),
-                    Some("end") => (1.0, false),
-                    Some("between") => (0.0, true),
-                    _ => (0.0, false),
-                };
                 let axis = match kind.as_str() {
                     "stack" | "plate" => Axis::Down,
                     "row" => Axis::Across,
@@ -1402,6 +1433,8 @@ pub struct Laid {
     pub portrait: bool,
     /// Room around the artboard that moves, shadows, blur and overshoot may reach, in u.
     pub margin: f32,
+    /// The artboard's anchor is in the middle of the safe area from side to side.
+    pub centred: bool,
 }
 
 /// Paths of the texts of the root `v` a reader takes for one list, each list sharing one size: texts of one kind,
@@ -1612,5 +1645,7 @@ pub fn lay_out_scene(
     let root = holder.children.pop().expect("the root went in");
     let portrait = portrait.is_some_and(|p| p.root.is_some());
     let margin = super::draw::MARGIN.max((depth::reach(&root) * fit).min(MAX_MARGIN).ceil());
-    Ok(Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: canvas.u_px(), fit, duration, portrait, margin })
+    let centred = fx == 0.5;
+    let artboard = [ax, ay, ax + aw, ay + ah];
+    Ok(Laid { root, artboard, u_px: canvas.u_px(), fit, duration, portrait, margin, centred })
 }

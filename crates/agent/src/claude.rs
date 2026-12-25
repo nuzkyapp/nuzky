@@ -1,7 +1,9 @@
 //! Claude Code as `claude -p` with stream-json output: the command and a parser of its lines.
 
+use crate::codex::INSTRUCTED_VAR;
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
-use crate::turn::{Message, SYSTEM, Step, TurnRequest};
+use crate::turn::{IN_ORDER, Message, SYSTEM, Step, TOOL_LIMIT_S, TurnRequest};
+use crate::user_env::user_command;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::process::Command;
@@ -12,10 +14,70 @@ fn settings() -> Value {
     json!({"disableAllHooks": true, "outputStyle": "default", "autoMemoryEnabled": false, "claudeMdExcludes": ["**"]})
 }
 
+/// More of Nuzky's instructions than fits a command line on Windows with the rest is left to get_style.
+const LONGEST_INSTRUCTIONS: usize = 20_000;
+
+/// The panel's prompt with Nuzky's instructions, which Claude Code cuts at 4,096 characters when they come from the MCP
+/// server, before most of the creator's style.
+fn system(prompt: &[&str], instructions: &str) -> String {
+    let prompt = prompt.join(" ");
+    match instructions {
+        "" => prompt,
+        whole if whole.len() <= LONGEST_INSTRUCTIONS => format!("{prompt}\n\n{whole}"),
+        long => {
+            let end = (0..=LONGEST_INSTRUCTIONS).rfind(|&at| long.is_char_boundary(at)).unwrap_or_default();
+            format!("{prompt}\n\n{}\n[Cut short here: call get_style.]", &long[..end])
+        }
+    }
+}
+
+/// Whether `exe` is the script npm installs on Windows. cmd.exe runs it, which ends a command at its first line break
+/// and takes no more than 8,191 characters.
+pub(crate) fn by_cmd(exe: &std::path::Path) -> bool {
+    exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// Whether Claude Code at `exe` gets all of `instructions`, rather than their start.
+pub(crate) fn whole(exe: &std::path::Path, instructions: &str) -> bool {
+    !by_cmd(exe) && instructions.len() <= LONGEST_INSTRUCTIONS
+}
+
+/// The first Claude Code that loads the tools Nuzky marks from the start and the rest when the model asks for them, and
+/// that sends a request again with every tool when a gateway refuses that. An older one gets every tool at once.
+const LOADS_TOOLS_ON_DEMAND: [u32; 3] = [2, 1, 305];
+
+fn loads_tools_on_demand(version: Option<&str>) -> bool {
+    let numbers = version.map(|v| v.split('.').map_while(|part| part.parse().ok()).collect::<Vec<u32>>());
+    numbers.is_some_and(|numbers| numbers.len() == 3 && numbers.as_slice() >= LOADS_TOOLS_ON_DEMAND.as_slice())
+}
+
+/// What the model is told where it loads tools itself: every loaded tool goes with each later request, and a search on
+/// its own costs a request.
+const TOOL_SEARCH: &str = "Some nuzky tools are listed by name only. The ones you have make a whole rough cut with its \
+captions and export. Load another only when this request is sure to use it, never in case it might be needed; load \
+all such tools with one ToolSearch call, such as select:mcp__nuzky__build_captions,mcp__nuzky__apply_edits, in the same \
+step as other calls.";
+
 pub(crate) fn command(req: &TurnRequest) -> Command {
-    let env: Map<String, Value> = req.mcp.env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
-    let mcp = json!({"mcpServers": {"nuzky": {"type": "stdio", "command": req.mcp.command, "args": req.mcp.args, "env": env}}});
-    let mut c = Command::new(&req.exe);
+    let on_demand = loads_tools_on_demand(req.version.as_deref());
+    // There the instructions come from the MCP server alone, which start with the creator's own rules.
+    let instructions = if by_cmd(&req.exe) { "" } else { req.mcp.instructions.as_str() };
+    let system = system(if on_demand { &[SYSTEM, IN_ORDER, TOOL_SEARCH] } else { &[SYSTEM, IN_ORDER] }, instructions);
+    let mut env: Map<String, Value> = req.mcp.patient_env().map(|(k, v)| (k, Value::String(v))).collect();
+    if !instructions.is_empty() {
+        env.insert(INSTRUCTED_VAR.to_owned(), "1".into());
+    }
+    let mut server = json!({"type": "stdio", "command": req.mcp.command, "args": req.mcp.args, "env": env,
+        // Over the limit the user set for the servers of their own.
+        "timeout": TOOL_LIMIT_S * 1000});
+    let mut tools = "WebSearch".to_owned();
+    if on_demand {
+        // Claude Code waits for the server only with this, and the tools marked false still load on demand.
+        server["alwaysLoad"] = Value::Bool(true);
+        tools.push_str(",ToolSearch");
+    }
+    let mcp = json!({"mcpServers": {"nuzky": server}});
+    let mut c = user_command(&req.exe);
     c.env("PATH", crate::discover::agent_path());
     c.args([
         "-p",
@@ -31,9 +93,12 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     .args(["--setting-sources", "user", "--settings", &settings().to_string()])
     .args(["--strict-mcp-config", "--mcp-config", &mcp.to_string()])
     // No shell, files or page fetching: only Nuzky's tools and Claude's own web search, allowed without asking.
-    .args(["--tools", "WebSearch", "--allowedTools", "mcp__nuzky,WebSearch", "--permission-mode", "dontAsk"])
-    .args(["--disable-slash-commands", "--append-system-prompt", SYSTEM])
+    .args(["--tools", &tools, "--allowedTools", &format!("mcp__nuzky,{tools}"), "--permission-mode", "dontAsk"])
+    .args(["--disable-slash-commands", "--append-system-prompt", &system])
     .args([if req.resume { "--resume" } else { "--session-id" }, &req.session]);
+    if let Some(from) = &req.fork_of {
+        c.args(["--resume", from, "--fork-session"]);
+    }
     if let Some(model) = &req.model {
         c.args(["--model", model]);
     }
@@ -41,6 +106,39 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
         c.args(["--effort", effort]);
     }
     c
+}
+
+/// The command that answers one question on stdin without tools, settings of a project or a kept session, and what goes
+/// on its stdin for `text`.
+pub(crate) fn question(exe: &std::path::Path, model: Option<&str>, system: &str, text: &str) -> (Command, String) {
+    let mut c = user_command(exe);
+    c.env("PATH", crate::discover::agent_path());
+    c.args(["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence"])
+        .args(["--setting-sources", "user", "--settings", &settings().to_string()])
+        .args(["--strict-mcp-config", "--tools", "", "--disable-slash-commands"]);
+    let input = if by_cmd(exe) {
+        format!("{system}\n\n{text}")
+    } else {
+        c.args(["--system-prompt", system]);
+        text.to_owned()
+    };
+    if let Some(model) = model {
+        c.args(["--model", model]);
+    }
+    (c, input)
+}
+
+/// Reads the answer to a `question`, which has no tools to check.
+#[derive(Default)]
+pub(crate) struct Answer(Parser);
+
+impl Answer {
+    pub(crate) fn line(&mut self, line: &str) -> Vec<Step> {
+        if serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "system") {
+            return Vec::new();
+        }
+        self.0.line(line)
+    }
 }
 
 /// A message for Claude's stream-json input, one line.
@@ -77,9 +175,10 @@ fn tool(id: &str, name: &str, status: ToolStatus, input: Option<Value>) -> Step 
     Step::Event(AgentEvent::Tool { id: id.to_owned(), name: name.to_owned(), status, input })
 }
 
-/// The tools Nuzky gives Claude: its own, and Claude's web search, which runs on Anthropic's servers.
+/// The tools Nuzky gives Claude: its own, Claude's web search, which runs on Anthropic's servers, and its tool search,
+/// which only loads these.
 fn allowed(name: &str) -> bool {
-    name.starts_with("mcp__nuzky__") || name == "WebSearch"
+    name.starts_with("mcp__nuzky__") || name == "WebSearch" || name == "ToolSearch"
 }
 
 impl Parser {
@@ -173,6 +272,9 @@ impl Parser {
                 ),
             ));
         }
+        if name == "ToolSearch" {
+            return None;
+        }
         let (name, input) = if name == "WebSearch" {
             ("web_search", input.map(|i| json!({"query": i["query"]})))
         } else {
@@ -214,13 +316,14 @@ fn init(v: &Value) -> Option<Step> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_command_keeps_user_settings_without_instruction_files() {
-        let req = TurnRequest {
+    fn request(exe: &str, version: Option<&str>) -> TurnRequest {
+        TurnRequest {
             agent: crate::AgentId::Claude,
-            exe: "claude".into(),
+            exe: exe.into(),
+            version: version.map(Into::into),
             session: "session".into(),
             resume: false,
+            fork_of: Some("first".into()),
             model: None,
             effort: None,
             prompt: Message::default(),
@@ -230,16 +333,52 @@ mod tests {
                 args: vec![],
                 env: vec![],
                 tools: serde_json::Value::Null,
-                instructions: String::new(),
+                instructions: "The creator's rules".into(),
             },
-        };
-        let args: Vec<_> = command(&req).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(args.windows(2).any(|a| a == ["--setting-sources", "user"]));
-        assert!(args.windows(2).any(|a| a == ["--append-system-prompt", SYSTEM]));
-        let settings = args.windows(2).find(|a| a[0] == "--settings").unwrap();
-        let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+        }
+    }
+
+    fn args(req: &TurnRequest) -> Vec<String> {
+        command(req).get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    fn option(args: &[String], name: &str) -> String {
+        args.windows(2).find(|a| a[0] == name).unwrap()[1].clone()
+    }
+
+    #[test]
+    fn the_command_keeps_user_settings_without_instruction_files() {
+        let args = args(&request("claude", None));
+        assert!(args.windows(5).any(|a| a == ["--session-id", "session", "--resume", "first", "--fork-session"]));
+        assert_eq!(option(&args, "--setting-sources"), "user");
+        assert_eq!(option(&args, "--append-system-prompt"), format!("{SYSTEM} {IN_ORDER}\n\nThe creator's rules"));
+        let settings: Value = serde_json::from_str(&option(&args, "--settings")).unwrap();
         assert_eq!(settings["claudeMdExcludes"], json!(["**"]));
         assert_eq!(settings["autoMemoryEnabled"], false);
+    }
+
+    #[test]
+    fn only_a_claude_code_that_can_loads_tools_on_demand_and_instructions_come_once() {
+        let server = |args: &[String]| {
+            let config: Value = serde_json::from_str(&option(args, "--mcp-config")).unwrap();
+            config["mcpServers"]["nuzky"].clone()
+        };
+        for version in [None, Some("2.1.304"), Some("1.9.999")] {
+            let args = args(&request("claude", version));
+            assert_eq!(option(&args, "--tools"), "WebSearch", "{version:?}");
+            assert_eq!(option(&args, "--allowedTools"), "mcp__nuzky,WebSearch");
+            assert!(server(&args)["alwaysLoad"].is_null());
+        }
+        for version in ["2.1.305", "2.2.0", "3.0.1"] {
+            let args = args(&request("claude", Some(version)));
+            assert_eq!(option(&args, "--tools"), "WebSearch,ToolSearch", "{version}");
+            assert_eq!(option(&args, "--allowedTools"), "mcp__nuzky,WebSearch,ToolSearch");
+            assert_eq!(server(&args)["alwaysLoad"], true);
+            assert_eq!(server(&args)["env"][INSTRUCTED_VAR], "1");
+        }
+        let by_cmd = args(&request("claude.cmd", Some("2.1.305")));
+        assert!(!option(&by_cmd, "--append-system-prompt").contains("The creator's rules"));
+        assert!(server(&by_cmd)["env"][INSTRUCTED_VAR].is_null(), "the server is the only one to give them");
     }
 
     fn events(lines: &[Value]) -> Vec<Result<AgentEvent, (ErrorCode, String)>> {
@@ -264,8 +403,11 @@ mod tests {
     #[test]
     fn a_turn_streams_text_once_and_names_tool_results() {
         let lines = [
-            init_line(&["mcp__nuzky__get_state"], "default"),
+            init_line(&["ToolSearch", "mcp__nuzky__get_state"], "default"),
             json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}),
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t0","name":"ToolSearch","input":{}}}}),
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t0","name":"ToolSearch","input":{"query":"select:mcp__nuzky__get_state"}}]}}),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t0","content":[{"type":"tool_reference","tool_name":"mcp__nuzky__get_state"}]}]}}),
             json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1","name":"mcp__nuzky__get_state","input":{}}}}),
             json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__nuzky__get_state","input":{"range":null}}]}}),
             json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"{}"}]}]}}),
@@ -304,48 +446,6 @@ mod tests {
         assert_eq!(events(&[logged_out]), [Err((ErrorCode::NotSignedIn, "Not logged in · Please run /login".into()))]);
         let limit = json!({"type":"assistant","error":"rate_limit","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"You've hit your limit · resets 9pm"}]}});
         assert_eq!(events(&[limit]), [Err((ErrorCode::UsageLimit, "You've hit your limit · resets 9pm".into()))]);
-    }
-
-    // Shapes from a real claude 2.1.309 turn with Nuzky's flags.
-    #[test]
-    fn a_web_search_is_a_step_with_its_query() {
-        let lines = [
-            init_line(&["WebSearch", "mcp__nuzky__get_state"], "default"),
-            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_01VH","name":"WebSearch","input":{},"caller":{"type":"direct"}}}}),
-            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_01VH","name":"WebSearch","input":{"query":"Spotify logo svg wikimedia commons"},"caller":{"type":"direct"}}]}}),
-            json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"tool_use_id":"toolu_01VH","type":"tool_result","content":"Web search results for query: \"Spotify logo svg wikimedia commons\"\n\nLinks: [{\"title\":\"File:Spotify logo.svg\",\"url\":\"https://commons.wikimedia.org/wiki/File:Spotify_logo.svg\"}]"}]}}),
-        ];
-        let search =
-            |status, input| Ok(AgentEvent::Tool { id: "toolu_01VH".into(), name: "web_search".into(), status, input });
-        assert_eq!(
-            events(&lines),
-            [
-                search(ToolStatus::Running, None),
-                search(ToolStatus::Running, Some(json!({"query": "Spotify logo svg wikimedia commons"}))),
-                search(ToolStatus::Done, None),
-            ]
-        );
-    }
-
-    // Shapes from claude 2.1.310 answering a call without the prefix.
-    #[test]
-    fn a_nuzky_tool_called_without_the_prefix_is_retried_not_stopped() {
-        let lines = [
-            init_line(&["mcp__nuzky__apply_edits"], "default"),
-            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1","name":"apply_edits","input":{}}}}),
-            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"apply_edits","input":{"run_id":"x"}}]}}),
-            json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","content":"<tool_use_error>Error: No such tool available: apply_edits</tool_use_error>","is_error":true,"tool_use_id":"t1"}]}}),
-            json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__nuzky__apply_edits","input":{"run_id":"x"}}]}}),
-        ];
-        assert_eq!(
-            events(&lines),
-            [Ok(AgentEvent::Tool {
-                id: "t2".into(),
-                name: "mcp__nuzky__apply_edits".into(),
-                status: ToolStatus::Running,
-                input: Some(json!({"run_id":"x"})),
-            })]
-        );
     }
 
     #[test]

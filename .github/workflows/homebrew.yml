@@ -42,6 +42,10 @@ jobs:
           sha256=$(sha256sum "$RUNNER_TEMP/nuzky.dmg" | cut -d ' ' -f 1)
           sed -e "s/^  version \".*\"$/  version \"$version\"/" -e "s/^  sha256 \".*\"$/  sha256 \"$sha256\"/" \
             packaging/homebrew/nuzky.rb > "$RUNNER_TEMP/nuzky.rb"
+          # A release taken back can put one from before 0.1.22 here again, whose app has no command to link.
+          if [ "$(printf '%s\n' 0.1.22 "$version" | sort -V | head -1)" != 0.1.22 ]; then
+            sed -i '/^  binary /d' "$RUNNER_TEMP/nuzky.rb"
+          fi
           grep -Fxq "  version \"$version\"" "$RUNNER_TEMP/nuzky.rb"
           grep -Fxq "  sha256 \"$sha256\"" "$RUNNER_TEMP/nuzky.rb"
           cat "$RUNNER_TEMP/nuzky.rb"

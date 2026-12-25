@@ -1,9 +1,11 @@
 import { Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { candidateOf, playEnding, toggleReelPlay, useReels } from "../../lib/reels";
+import { keptByCrop } from "../../lib/reelRules";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { IconButton } from "../ui";
 import { useKeyLabels } from "../../lib/keys";
+import { SafeZone } from "../preview/SafeZone";
 
 /** The playhead in the recording; the reel's span stands over its words. */
 function Where() {
@@ -49,21 +51,8 @@ export function ReelBar() {
  * dimmed as the safe zone dims. `picture` is its width over height.
  */
 export function CropGuide({ width, height, picture }: { width: number; height: number; picture: number }) {
-  const canvas = width / height;
-  const [pw, ph] = picture >= canvas ? [1, canvas / picture] : [picture / canvas, 1];
-  const kw = Math.min(pw, (ph * 9) / 16 / canvas);
-  const kh = Math.min(ph, (pw * canvas * 16) / 9);
-  if (kw > pw - 0.001 && kh > ph - 0.001) return null;
-  const pct = (v: number) => `${v * 100}%`;
-  const [left, top] = [(1 - kw) / 2, (1 - kh) / 2];
-  const band = "pointer-events-none absolute bg-black/45";
-  return (
-    <>
-      <div className={`${band} inset-x-0 top-0`} style={{ height: pct(top) }} />
-      <div className={`${band} inset-x-0 bottom-0`} style={{ height: pct(top) }} />
-      <div className={`${band} left-0`} style={{ top: pct(top), bottom: pct(top), width: pct(left) }} />
-      <div className={`${band} right-0`} style={{ top: pct(top), bottom: pct(top), width: pct(left) }} />
-      <div className="pointer-events-none absolute border border-dashed border-fg/50" style={{ left: pct(left), top: pct(top), width: pct(kw), height: pct(kh) }} />
-    </>
-  );
+  const kept = keptByCrop(width / height, picture);
+  if (!kept) return null;
+  const { left, top } = kept;
+  return <SafeZone area={{ left, top, right: left + kept.width, bottom: top + kept.height }} width={1} height={1} />;
 }

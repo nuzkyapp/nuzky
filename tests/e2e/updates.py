@@ -9,7 +9,8 @@ flow reloads the page where a release would restart."""
 import gzip, json, os, re, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from e2e.harness import FIXTURES, ROOT, WINDOWS, Bridge, close_window, flow, press, wait, webdriver
+from e2e import diagnostics
+from e2e.harness import FIXTURES, MACOS, ROOT, WINDOWS, Bridge, close_window, flow, leave_editor, press, wait, webdriver
 
 # npm puts a .cmd beside the script on Windows, which runs no script by its first line.
 TAURI = str(ROOT / 'node_modules/.bin' / ('tauri.cmd' if WINDOWS else 'tauri'))
@@ -85,7 +86,7 @@ OPEN_DOWNLOAD = "Download from GitHub…"
 LOADED = "return !window.__oldPage && !!window.__nuzky?.store.getState().snap"
 RELEASE_PAGE = 'https://github.com/nuzkyapp/nuzky/releases/latest'
 # The keys of the release pipeline's latest.json, and the one a build without a bundle looks for on Linux.
-RELEASE_KEYS = ['darwin-aarch64-app', 'darwin-aarch64', 'windows-x86_64-nsis', 'windows-x86_64', 'linux-x86_64-appimage',
+RELEASE_KEYS = ['darwin-aarch64-app', 'darwin-aarch64', 'windows-x86_64-nsis', 'windows-x86_64', 'linux-x86_64-appimage', 'linux-x86_64-rpm',
                 'linux-x86_64-deb']
 UNBUNDLED_KEY = 'linux-x86_64'
 CHUNK = 64 * 1024
@@ -96,12 +97,22 @@ class Server:
     def __init__(self):
         self.status, self.body, self.requests, self.gzip, self.delay = 200, b'', 0, False, 0
         self.package, self.package_status, self.pace, self.sent, self.package_requests = b'', 200, 0, 0, 0
+        # The latest.json of each earlier version's own release, by version.
+        self.earlier, self.earlier_requests = {}, []
         server = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path == '/package':
                     return server.send_package(self)
+                if version := re.fullmatch(r'/v(.+)/latest\.json', self.path):
+                    server.earlier_requests.append(version[1])
+                    body = server.earlier.get(version[1])
+                    self.send_response(200 if body else 404)
+                    self.send_header('Content-Length', str(len(body or b'')))
+                    self.end_headers()
+                    self.wfile.write(body or b'')
+                    return
                 server.requests += 1
                 time.sleep(server.delay)
                 self.send_response(server.status)
@@ -131,6 +142,11 @@ class Server:
             file['notes'] = 'x' * pad
         body = json.dumps(file).encode() if status == 200 else b'Not Found'
         self.body = gzip.compress(body) if packed else body
+
+    def serve_earlier(self, version, signature, named=None):
+        """The release of an earlier `version`, whose file names it, or `named`."""
+        platforms = {key: {'url': self.root + '/package', 'signature': signature} for key in RELEASE_KEYS + [UNBUNDLED_KEY]}
+        self.earlier[version] = json.dumps({'version': named or version, 'platforms': platforms}).encode()
 
     def send_package(self, handler):
         """In chunks `pace` seconds apart, so the download takes a moment; `sent` counts what the newest request got.
@@ -230,7 +246,7 @@ def updates(r):
         r.check("its menu offers to update to it, what's new, a check and the update settings",
                 menu == [{'label': 'Update to Nuzky 99.0.0', 'checked': None}, {'label': "What's new in Nuzky 99.0.0…", 'checked': None},
                          {'label': "What's new in this version…", 'checked': None}, {'label': 'Check for updates', 'checked': None},
-                         {'label': 'Update settings…', 'checked': None}], menu)
+                         {'label': 'Go back to an earlier version…', 'checked': None}, {'label': 'Update settings…', 'checked': None}], menu)
         r.check('opened from the keyboard, the menu has the focus', wait(lambda: r.s.run(IN_MENU), 3))
         # The menu fades in.
         time.sleep(0.5)
@@ -246,15 +262,15 @@ def updates(r):
                                return b.bottom <= window.innerHeight - 6 && b.top >= list.bottom && b.width > 180;"""))
             r.shot('update-available-small')
         webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
 
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
-        button = wait(lambda: r.s.run(EDITOR_BUTTON), 3)
+        button = wait(lambda: (b := r.s.run(EDITOR_BUTTON)) and b['width'] > 100 and b, 5) or r.s.run(EDITOR_BUTTON)
         r.check('in the editor an accent capsule next to Projects says Update available, naming the version to screen readers',
                 button and button['label'] == 'Update available: Nuzky 99.0.0' and button['text'] == 'Update available'
                 and accent_fill(button['fill']) and button['width'] > 100 and not button['focused'], button)
         r.check('and a toast offers the update once the editor shows',
                 wait(lambda: available_toasts(r) == [{'kind': 'info', 'text': AVAILABLE, 'choices': ['Update']}], 3), r.s.run(CHOICES))
-        time.sleep(0.5)
         r.shot('editor-update')
         r.s.run("const b = document.querySelector('[data-update-button]'); b.focus(); b.click();")
         menu = wait(lambda: r.s.run(MENU), 3)
@@ -312,7 +328,6 @@ def updates(r):
                 len(server.body) < 65_536 and (answer or {}).get('kind') == 'error' and row(r).get('text') == f'Nuzky {version}',
                 (len(server.body), answer, row(r)))
         # The menu fades out over the toast.
-        time.sleep(0.5)
         r.shot('check-failed')
 
         server.serve('99.0.0')
@@ -329,7 +344,6 @@ def updates(r):
         r.key('Enter')
         r.check('chosen from the keyboard, Update settings… opens Settings › General with the keyboard on Check automatically, which is on',
                 wait(lambda: r.s.run(AUTO_SWITCH) == {'on': True, 'focused': True}, 5), r.s.run(AUTO_SWITCH))
-        time.sleep(0.5)
         r.shot('update-settings')
         press('space')
         r.check('Space turns it off', wait(lambda: r.s.run('return window.__nuzky.updates.getState().auto') is False
@@ -561,7 +575,6 @@ def install(r, server, version):
         item = wait(lambda: r.s.run(FIRST_ITEM), 3)
         r.check('its menu says so in the item, which is disabled, and the keyboard starts on the next one',
                 item == {'label': 'Restart when an AI edit finishes', 'disabled': 'true', 'reason': 'Restart when an AI edit finishes.', 'active': False}, item)
-        time.sleep(0.5)
         r.shot('restart-waits-home')
         r.key('Escape')
         editor(r)
@@ -570,16 +583,6 @@ def install(r, server, version):
                 waiting and waiting['tag'] == 'SPAN' and waiting['role'] == 'status' and waiting['shown'] == ['Restart when an AI edit finishes']
                 and waiting['color'] == MUTED and waiting['opacity'] == '1' and not r.s.run(EDITOR_BUTTON), waiting)
         r.shot('restart-waits-editor')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-        if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
-            waiting, header = r.s.run(WAITING), r.s.run(HEADER)
-            r.check('in a 1024 px window it is a 34 px circle with the reason in its tooltip, and the AI run capsule stays in the timeline, not the top bar',
-                    waiting and waiting['width'] == 34 and waiting['shown'] == [] and waiting['title'] == 'Nuzky 99.0.0 is ready. Restart when an AI edit finishes.'
-                    and header['run'] is None and header['saved'] and header['update'][1] <= header['name'][0],
-                    (waiting, header))
-            r.shot('restart-waits-editor-small')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-        wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
         bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
         wait(lambda: not r.state()['aiRun'], 10)
     finally:
@@ -710,7 +713,6 @@ def install(r, server, version):
     r.check('the update finished downloading while the user typed in the dialog', typed == 'the sound is late' and stage == 'downloading' and ready, (typed, stage))
     for key in ' again':
         press('space' if key == ' ' else key)
-    time.sleep(0.5)
     r.shot('ready-dialog-open')
     time.sleep(10)
     r.check('ready while a dialog is open, 10 s later the dialog is still open with what was typed before and after, and nothing restarted',
@@ -793,9 +795,225 @@ def install(r, server, version):
     toast_layout(r)
 
 
+@flow('update_over_video_map', 'an update does not wait while Nuzky looks at the videos for an agent, and quitting stops that at once',
+      before=serve_releases)
+def update_over_video_map(r):
+    server, bridge = r.updates, None
+    looking = "return Object.values(window.__nuzky.store.getState().jobs).find((j) => j.label === 'Looking at your videos')?.status"
+    try:
+        r.import_media(FIXTURES / 'filmstrip-long.mp4')
+        r.add_clip('filmstrip-long.mp4')
+        server.serve('99.0.0', signature=r.signature, keys=RELEASE_KEYS + [UNBUNDLED_KEY])
+        server.pace = 0.05
+        r.s.call('window.__nuzky.checkForUpdates(true)')
+        r.s.run(TOAST_BUTTON, 'Update')
+        wait(lambda: (r.s.run(INSTALL) or {}).get('stage') == 'downloading', 3)
+        press('Escape')
+        wait(lambda: (r.s.run(INSTALL) or {}).get('stage') == 'ready', 30)
+
+        bridge = Bridge(r, r.saved_project())
+        bridge.call('get_state', {})
+        busy = wait(lambda: r.s.run(looking) == 'running', 10)
+        time.sleep(0.5)
+        button, waiting = r.s.run(EDITOR_BUTTON), r.s.run(WAITING)
+        r.check('while Nuzky looks at the videos for an agent, the top bar offers Restart to update',
+                busy and r.s.run(looking) == 'running' and button and button['label'] == 'Restart to update' and not button['disabled'] and not waiting,
+                (r.s.run(looking), button, waiting))
+        r.shot('restart-over-video-map')
+        package = r.installed / 'installed'
+        r.s.run("document.querySelector('[data-update-button]')?.click()")
+        r.check('which installs the update and restarts while it still looks',
+                wait(lambda: r.note.exists() and package.exists() and package.read_bytes() == server.package, 10) and r.s.run(looking) == 'running',
+                (r.s.run(INSTALL), r.s.run(looking), toasts(r)))
+
+        leave_editor(r)
+        close_window()
+        gone = wait(lambda: (r.app.poll() is not None) if MACOS else diagnostics.app_pid(r) is None, 10)
+        log = diagnostics.log_text(r)
+        r.check('Nuzky quits without asking, and stops looking first',
+                gone and 'Quitting before every cancelled job stopped' not in log, log[-600:])
+    finally:
+        if bridge:
+            bridge.close()
+        server.http.shutdown()
+
+
+GO_BACK = 'Go back to an earlier version'
+DIALOG = """const d = document.querySelector('[data-go-back]'); if (!d?.open) return null;
+return {text: d.innerText, versions: [...d.querySelectorAll('input')].map((i) => i.value), chosen: d.querySelector('input:checked').value,
+        focused: d.contains(document.activeElement), buttons: [...d.querySelectorAll('button')].map((b) => b.textContent),
+        fits: d.scrollHeight <= d.clientHeight};"""
+CONFIRM = "[...document.querySelectorAll('[data-go-back] button')].at(-1).click()"
+SAVED = "return JSON.parse(localStorage.getItem('nuzky.updates'))"
+
+
+def serve_with_command(r):
+    serve_releases(r)
+    # The nuzky command goes to a folder of this run, never where the user's own terminal looks.
+    (r.work / 'bin').mkdir()
+    r.env['NUZKY_COMMAND_DIRS'] = str(r.work / 'bin')
+
+
+def choose_earlier(r):
+    r.s.run('window.__nuzky.store.setState({toasts: []})')
+    from_row(r, GO_BACK)
+    return wait(lambda: r.s.run(DIALOG), 5) or {}
+
+
+@flow('go_back', 'the updates menu goes back to one of the last three versions, only with a valid signature, and is not offered an update at once',
+      before=serve_with_command, home=True)
+def go_back(r):
+    server = r.updates
+    try:
+        version = r.s.run('return window.__nuzky.updates.getState().version')
+        number = lambda v: [int(n) for n in v.split('-')[0].split('.')]
+        released = sorted((p.stem for p in (ROOT / 'src/whats-new').glob('*.md')), key=number, reverse=True)
+        three = [v for v in released if number(v) < number(version)][:3]
+        target = three[1]
+        keys = r.work / 'update-key'
+        signature = sign(r, keys / 'package', target)
+        swapped = sign(r, keys / 'other', target)
+        server.serve(version)
+        # A check at start answers before the flow counts what going back asks for.
+        wait(lambda: server.requests == 1, 20)
+
+        dialog = choose_earlier(r)
+        r.check('the updates menu opens a choice of the last three versions, the newest of them chosen, with the keyboard on it',
+                dialog.get('versions') == three and dialog['chosen'] == three[0] and dialog['focused'], (dialog, three))
+        r.check('it says which version this is, what happens to projects of this version and to updates, before anything is asked or downloaded',
+                all(said in dialog['text'] for said in (f'You have Nuzky {version}.', 'only to look at', 'Nothing in it is lost', 'waits a day'))
+                and dialog['buttons'] == ['Cancel', f'Go back to Nuzky {three[0]}'] and not server.earlier_requests and not server.package_requests,
+                (dialog, server.earlier_requests))
+        time.sleep(0.5)
+        r.shot('go-back')
+        webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
+        if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
+            r.check('all of it fits a 1024 x 640 window', (r.s.run(DIALOG) or {}).get('fits'), r.s.run(DIALOG))
+            r.shot('go-back-small')
+        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        press('Down')
+        r.check('the arrow keys choose another version', wait(lambda: (r.s.run(DIALOG) or {}).get('chosen') == target, 3), r.s.run(DIALOG))
+        press('Escape')
+        r.check('Esc closes it with nothing asked or downloaded, and the keyboard is back on the version row',
+                wait(lambda: not r.s.run(DIALOG) and row(r).get('focused'), 3) and not server.earlier_requests, (row(r), server.earlier_requests))
+
+        r.check('without the nuzky command in the terminal it says nothing of it', 'nuzky command' not in dialog['text'], dialog)
+        first = lambda version: f"Remove the nuzky command in Settings › General first, as it would only open Nuzky {version}'s window."
+        r.s.call('window.__nuzky.api.setTerminalCommand(true)')
+        r.check('with it there, it says to remove it first, as that version would open its window', first(three[0]) in choose_earlier(r).get('text', ''), r.s.run(DIALOG))
+        webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
+        wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
+        time.sleep(0.5)
+        r.check('which still fits a 1024 x 640 window', (r.s.run(DIALOG) or {}).get('fits'), r.s.run(DIALOG))
+        r.shot('go-back-command')
+        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        r.s.run("window.__nuzky.updates.setState((s) => ({choosing: {...s.choosing, versions: [{version: '0.1.22-alpha', date: null}, ...s.choosing.versions]}}))")
+        r.s.run("document.querySelector(`[data-go-back] input[value='0.1.22-alpha']`).click()")
+        r.check('and nothing for a version that has the command',
+                wait(lambda: (d := r.s.run(DIALOG)) and d['chosen'] == '0.1.22-alpha' and 'nuzky command' not in d['text'], 3), r.s.run(DIALOG))
+        press('Escape')
+        r.s.call('window.__nuzky.api.setTerminalCommand(false)')
+
+        def go(to=target):
+            choose_earlier(r)
+            r.s.run("document.querySelector(`[data-go-back] input[value='${arguments[0]}']`).click()", to)
+            r.s.run(CONFIRM)
+
+        refused = {'kind': 'error', 'text': f"Nuzky {target}'s signature doesn't match, so Nuzky didn't install it. Your copy is unchanged.",
+                   'choices': ['Report a bug…']}
+        unchanged = lambda: not (r.installed / 'installed').exists() and row(r).get('text') == f'Nuzky {version}'
+        for what, signed in (('of other bytes', swapped), ('of another version', r.signature)):
+            server.serve_earlier(target, signed)
+            go()
+            answer = wait(lambda: (r.s.run(CHOICES) or [None])[-1], 20)
+            r.check(f'a package with a signature {what} is not installed, and the toast says so', answer == refused and unchanged(), (answer, row(r)))
+        r.shot('go-back-bad-signature')
+
+        server.serve_earlier(target, signature, named='99.0.0')
+        asked = server.package_requests
+        go()
+        answer = wait(lambda: (r.s.run(CHOICES) or [None])[-1], 20)
+        r.check('a release whose file names another version downloads nothing',
+                answer == {'kind': 'error', 'text': f"Couldn't download Nuzky {target}. Try again later.", 'choices': [OPEN_DOWNLOAD, 'Try again']}
+                and server.package_requests == asked and unchanged(), (answer, server.package_requests))
+        r.s.run(TOAST_BUTTON, OPEN_DOWNLOAD)
+        page = f'https://github.com/nuzkyapp/nuzky/releases/tag/v{target}'
+        r.check("Download from GitHub… opens that version's release page", wait(lambda: opened(r) == [page], 5), opened(r))
+
+        r.installed.rmdir()
+        dialog = choose_earlier(r)
+        r.check('a copy that cannot replace itself says so and offers the release page instead',
+                "This copy can't replace itself" in dialog.get('text', '') and dialog['buttons'] == ['Cancel', 'Open release page…'], dialog)
+        time.sleep(0.5)
+        r.shot('go-back-cannot-install')
+        offers = 'its automatic check offers the newest version again'
+        r.s.run('window.__nuzky.updates.setState({auto: false})')
+        silent = wait(lambda: (d := r.s.run(DIALOG)) and 'Check automatically stays off' in d['text'] and d, 3)
+        r.check('it says that version offers the newest one again only while Check automatically is on',
+                offers in dialog['text'] and silent and offers not in silent['text'], (dialog, silent))
+        r.s.run('window.__nuzky.updates.setState({auto: true})')
+        r.s.run(CONFIRM)
+        first = f'https://github.com/nuzkyapp/nuzky/releases/tag/v{three[0]}'
+        r.check('which opens the page of the chosen version and downloads nothing',
+                wait(lambda: opened(r) == [page, first], 5) and server.package_requests == asked, opened(r))
+        r.installed.mkdir()
+
+        server.serve_earlier(target, signature)
+        server.pace = 0.05
+        go()
+        wait(lambda: (r.s.run(INSTALL) or {}).get('stage') == 'downloading', 5)
+        r.shot('go-back-downloading')
+        press('Tab')
+        ready = wait(lambda: next((t for t in r.s.run(SHOWN) or [] if t['text'] == f'Nuzky {target} is ready.'), None), 30)
+        r.check('touched while it downloads, it waits for the restart, naming the version it goes back to',
+                ready and ready['buttons'] == ['Restart now', 'Dismiss'] and row(r).get('text') == f'Nuzky {target} is ready', (ready, row(r)))
+        r.s.run(OPEN_MENU)
+        menu = [i['label'] for i in wait(lambda: r.s.run(MENU), 3) or []]
+        r.check('its menu restarts or stays on this version', menu[:2] == ['Restart to go back', f'Stay on Nuzky {version}'], menu)
+        time.sleep(0.4)
+        r.shot('go-back-ready-menu')
+        r.s.run(CHOOSE, 'Stay on')
+        r.check('Stay drops it and nothing was installed', wait(unchanged, 5) and r.s.run(SAVED)['by'] == version, (row(r), r.s.run(SAVED)))
+
+        r.s.run("window.__nuzky.store.setState({view: 'editor'})")
+        r.s.call(RENAME, 'Survives going back')
+        home(r)
+        # Slow enough that the dialog has faded out once it is downloaded.
+        server.pace, asked = 0.03, server.package_requests
+        go()
+        # The note is there before the install starts.
+        package = r.installed / 'installed'
+        installed = wait(lambda: package.exists() and package.read_bytes() == server.package, 30)
+        note = r.note.exists() and json.loads(r.note.read_text())
+        r.check('left alone, it installs the earlier version, whose signature matches, with the project saved',
+                installed and note and server.package_requests == asked + 1
+                and server.earlier_requests[-1] == target and json.loads(r.saved_project().read_text())['name'] == 'Survives going back', note)
+        saved = r.s.run(SAVED)
+        r.check('the earlier version finds its own check of this moment, which found nothing newer, and no word of an update',
+                saved['by'] == target and saved['latest'] is None and saved['auto'] and abs(saved['checkedAt'] - time.time() * 1000) < 60_000
+                and note['from'] == target, (saved, note))
+
+        # This debug build stays the version it is, so what it left for the earlier one is renamed to it.
+        r.note.unlink()
+        server.serve('99.0.0')
+        asked = server.requests
+        r.s.run("const s = JSON.parse(localStorage.getItem('nuzky.updates')); s.by = arguments[0];"
+                "localStorage.setItem('nuzky.updates', JSON.stringify(s));" + RELOAD, version)
+        wait(lambda: r.s.run(LOADED, retries=3), 30)
+        time.sleep(13)
+        r.check('after going back, the version it left is not offered again by itself',
+                server.requests == asked and row(r).get('text') == f'Nuzky {version}' and toasts(r) == [], (server.requests, asked, row(r), toasts(r)))
+        answer = manual_check(r)
+        r.check('but Check for updates offers it at once',
+                answer == {'kind': 'info', 'text': AVAILABLE} and row(r).get('text') == 'Nuzky 99.0.0 is available', (answer, row(r)))
+        r.check('no other error on the way', not r.errors(), r.errors())
+    finally:
+        server.http.shutdown()
+
+
 def toast_layout(r):
-    """Toasts with a short action keep it beside the text, as before; two actions sit under the text, clear of Dismiss;
-    Tab reaches actions before Dismiss."""
+    """Over a library narrower than a toast a long text keeps its width, so its action sits under it, clear of Dismiss, as
+    two always do; Tab reaches actions before Dismiss."""
     for width, height in ((1440, 900), (1024, 640)):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
@@ -807,9 +1025,9 @@ def toast_layout(r):
         time.sleep(0.5)
         place = r.s.run("""const t = document.querySelector('[data-toast]'), text = t.querySelector('span').getBoundingClientRect();
                            const b = [...t.querySelectorAll('button')].find((b) => b.textContent === 'Details').getBoundingClientRect();
-                           return {beside: b.left >= text.right && b.top < text.bottom, buttons: [...t.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)}""")
-        r.check(f'at {width} x {height} a failed export keeps Details beside its text, then Dismiss',
-                place == {'beside': True, 'buttons': ['Details', 'Dismiss']}, place)
+                           return {under: b.top >= text.bottom, buttons: [...t.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)}""")
+        r.check(f'at {width} x {height} a failed export has Details under its text, then Dismiss',
+                place == {'under': True, 'buttons': ['Details', 'Dismiss']}, place)
         gap = r.s.run("""const t = document.querySelectorAll('[data-toast]')[1], b = (l) => [...t.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === l).getBoundingClientRect();
                          return Math.round(b('Try again').top - b('Dismiss').bottom)""")
         r.check(f'at {width} x {height} two actions sit under the text, clear of Dismiss', gap is not None and gap >= 2, gap)

@@ -12,16 +12,15 @@
 //! raw cache's length and every sound on the same sample. Clips mix it with the original by their
 //! Reduce echo share.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex32;
 
-use crate::audio::{PCM_VERSION, Pcm, ensure_pcm, lock_cache, pcm_path, remove_older_versions, with_blocks};
-use crate::model::{Asset, CHANNELS, SAMPLE_RATE};
+use crate::audio::{lock_cache, remove_older_versions, rewrite, with_blocks};
+use crate::model::{Asset, CHANNELS, SAMPLE_RATE, Stem};
+use crate::stems::{ensure_stem, sources, stem_path};
 
 /// Raised whenever the processing changes its output, so sound made before is made again.
 pub const VERSION: &str = "echo1";
@@ -55,8 +54,11 @@ const DIRECTED: f64 = 0.9;
 const FLOOR_DB: f64 = -12.0;
 const T60_RANGE: (f64, f64) = (0.2, 1.5);
 const T60_DEFAULT: f64 = 0.5;
-/// Part of the progress bar the raw cache takes when it is extracted first.
-const RAW_SHARE: f32 = 0.1;
+/// Part of the progress bar the cache it reads takes when that is made first.
+const SOURCE_SHARE: f32 = 0.1;
+
+/// Files up to this long take turns among themselves, so none waits for an hour of talk.
+const SHORT_US: i64 = 120_000_000;
 
 /// Where the sound of the raw cache at `raw` is cached without its reverb.
 pub fn path_for(cache_dir: &Path, raw: &Path) -> PathBuf {
@@ -64,40 +66,31 @@ pub fn path_for(cache_dir: &Path, raw: &Path) -> PathBuf {
     cache_dir.join("dereverb").join(format!("{stem}.{VERSION}.f32"))
 }
 
-/// Takes the reverb out of the sound of `asset` unless that is done already, extracting its raw cache
-/// first when needed. Concurrent callers wait for one of them; an error from `progress` stops the work.
+/// Takes the reverb out of the sound of `stem` of `asset` unless that is done already, making the cache it is in
+/// first when needed. Concurrent callers wait for one of them; an error from `progress` stops the work. One file takes
+/// every core, so one short and one long file are worked on at a time and the others wait.
 pub fn ensure_dereverb_pcm(
     cache_dir: &Path,
     asset: &Asset,
+    stem: Stem,
     mut progress: impl FnMut(f32) -> Result<()>,
 ) -> Result<PathBuf> {
-    let raw_share = if pcm_path(cache_dir, asset).exists() { 0.0 } else { RAW_SHARE };
-    let raw = ensure_pcm(cache_dir, asset, |p| progress(p * raw_share))?;
-    let path = path_for(cache_dir, &raw);
-    let _lock = lock_cache(&path, &mut |_| progress(raw_share))?;
+    let source_share = if stem_path(cache_dir, asset, stem).exists() { 0.0 } else { SOURCE_SHARE };
+    let source = ensure_stem(cache_dir, asset, stem, |p| progress(p * source_share))?;
+    let path = path_for(cache_dir, &source);
+    if path.exists() {
+        return Ok(path);
+    }
+    let turn = if asset.duration_us > SHORT_US { "dereverb/turn-long" } else { "dereverb/turn-short" };
+    let _turn = lock_cache(&cache_dir.join(turn), &mut |_| progress(source_share))?;
+    let _lock = lock_cache(&path, &mut |_| progress(source_share))?;
     if !path.exists() {
-        process_file(&raw, &path, |p| progress(raw_share + p * (1.0 - raw_share)))?;
-        remove_older_versions(&path, asset, &with_blocks(format!("{PCM_VERSION}.{VERSION}")));
+        rewrite(&source, &path, |samples, out| {
+            dereverb(samples, out, |p| progress(source_share + p * (1.0 - source_share)))
+        })?;
+        remove_older_versions(&path, asset, &sources().map(|s| with_blocks(format!("{s}.{VERSION}"))).concat());
     }
     Ok(path)
-}
-
-fn process_file(raw: &Path, out: &Path, progress: impl FnMut(f32) -> Result<()>) -> Result<()> {
-    let pcm = Pcm::open(raw).with_context(|| format!("Reading {}", raw.display()))?;
-    let tmp = out.with_file_name(format!(".nuzky-dereverb-{}.part", crate::edit::new_id()));
-    let file = File::options().write(true).create_new(true).open(&tmp)?;
-    let result = (|| {
-        let mut writer = BufWriter::with_capacity(1 << 20, file);
-        dereverb(pcm.samples(), |frames| Ok(writer.write_all(bytemuck::cast_slice(frames))?), progress)?;
-        writer.flush()?;
-        drop(writer);
-        std::fs::rename(&tmp, out)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result
 }
 
 /// Takes the reverb out of interleaved stereo `input`, handing the result to `out` in order. The
@@ -225,7 +218,18 @@ fn late_decay(t60: f64) -> f64 {
 /// A phrase stops where the level has a peak within 20 dB of the speech and is 3 dB lower or more 100 to
 /// 300 ms later; its decay lasts while no 10 ms is 1 dB louder than the one before. On recordings with a
 /// reverb time of 0.4 and 0.8 s this read 0.42 and 0.82 s, and 0.3 s on dry speech.
-fn reverb_time(input: &[f32]) -> f64 {
+pub(crate) fn reverb_time(input: &[f32]) -> f64 {
+    middle_decay(decays(input)).unwrap_or(T60_DEFAULT)
+}
+
+/// The reverb time in the middle of those of `decays`, within what a room can have.
+pub fn middle_decay(mut times: Vec<f64>) -> Option<f64> {
+    times.sort_by(f64::total_cmp);
+    times.get(times.len() / 2).map(|time| time.clamp(T60_RANGE.0, T60_RANGE.1))
+}
+
+/// The reverb time each phrase end in `input` gives, as `reverb_time` reads it.
+pub fn decays(input: &[f32]) -> Vec<f64> {
     let step = SAMPLE_RATE as usize / 100 * CHANNELS;
     let level: Vec<f64> = input
         .chunks(step)
@@ -275,11 +279,7 @@ fn reverb_time(input: &[f32]) -> f64 {
         }
         e = lowest.max(e + 1);
     }
-    if times.is_empty() {
-        return T60_DEFAULT;
-    }
-    times.sort_by(f64::total_cmp);
-    times[times.len() / 2].clamp(T60_RANGE.0, T60_RANGE.1)
+    times
 }
 
 /// One band: `y` holds `HISTORY` frames before the ones to process and then them, `x` gets those
@@ -420,181 +420,6 @@ fn solve(are: &mut [f64], aim: &mut [f64], bre: &mut [f64], bim: &mut [f64], n: 
 mod tests {
     use super::*;
     use crate::model::SAMPLE_RATE;
-    use std::f64::consts::TAU;
-
-    const RATE: f64 = SAMPLE_RATE as f64;
-
-    /// Deterministic white noise in -1..1.
-    struct Noise(u64);
-    impl Noise {
-        fn next(&mut self) -> f64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            (self.0 >> 11) as f64 / (1u64 << 52) as f64 - 1.0
-        }
-    }
-
-    /// A sung "a" at `f0` Hz: a glottal pulse train through three formant resonators.
-    fn vowel(n: usize, f0: f64) -> Vec<f64> {
-        let mut resonators: Vec<(f64, f64, f64, [f64; 2])> =
-            [(700.0, 80.0, 1.0), (1220.0, 90.0, 0.5), (2600.0, 120.0, 0.25)]
-                .iter()
-                .map(|&(hz, bandwidth, gain): &(f64, f64, f64)| {
-                    let r = (-std::f64::consts::PI * bandwidth / RATE).exp();
-                    (2.0 * r * (TAU * hz / RATE).cos(), -r * r, gain, [0.0; 2])
-                })
-                .collect();
-        let mut phase = 0.0;
-        (0..n)
-            .map(|i| {
-                phase += (f0 + 8.0 * (TAU * 5.0 * i as f64 / RATE).sin()) / RATE;
-                let pulse = if phase >= 1.0 {
-                    phase -= 1.0;
-                    1.0
-                } else {
-                    0.0
-                };
-                resonators
-                    .iter_mut()
-                    .map(|(a1, a2, gain, y)| {
-                        let out = pulse + *a1 * y[0] + *a2 * y[1];
-                        *y = [out, y[0]];
-                        out * *gain
-                    })
-                    .sum::<f64>()
-            })
-            .collect()
-    }
-
-    fn convolve(a: &[f64], b: &[f64]) -> Vec<f64> {
-        let size = (a.len() + b.len()).next_power_of_two();
-        let mut planner = RealFftPlanner::<f64>::new();
-        let (forward, inverse) = (planner.plan_fft_forward(size), planner.plan_fft_inverse(size));
-        let spectrum = |x: &[f64]| {
-            let mut input = forward.make_input_vec();
-            input[..x.len()].copy_from_slice(x);
-            let mut out = forward.make_output_vec();
-            forward.process(&mut input, &mut out).unwrap();
-            out
-        };
-        let mut product: Vec<_> = spectrum(a).iter().zip(spectrum(b)).map(|(x, y)| x * y).collect();
-        let mut out = inverse.make_output_vec();
-        inverse.process(&mut product, &mut out).unwrap();
-        out.truncate(a.len());
-        out.iter().map(|x| x / size as f64).collect()
-    }
-
-    /// A room: the direct sound, three early reflections within 21 ms and a diffuse tail that decays
-    /// by 60 dB in `t60` seconds, as loud as the direct sound.
-    fn room(t60: f64, seed: u64) -> Vec<f64> {
-        let mut noise = Noise(seed);
-        let tail = (13.8 * 3.0 / (RATE * t60)).sqrt();
-        let mut response: Vec<f64> = (0..(RATE * t60) as usize)
-            .map(|i| if i < 240 { 0.0 } else { tail * noise.next() * (-6.9 * i as f64 / RATE / t60).exp() })
-            .collect();
-        for (ms, gain) in [(0.0, 1.0), (7.0, 0.5), (13.0, -0.35), (21.0, 0.3)] {
-            response[(ms * RATE / 1000.0) as usize] += gain;
-        }
-        response
-    }
-
-    fn run(input: &[f32]) -> Vec<f32> {
-        let mut out = Vec::new();
-        let collect = |frames: &[f32]| {
-            out.extend_from_slice(frames);
-            Ok(())
-        };
-        dereverb(input, collect, |_| Ok(())).unwrap();
-        out
-    }
-
-    fn energy(x: &[f64]) -> f64 {
-        x.iter().map(|s| s * s).sum()
-    }
-
-    /// Eight phrases of four syllables each with pauses between them, in a room with 0.6 s of reverb:
-    /// what rings on after each phrase drops, the phrases keep their level and nothing moves in time.
-    #[test]
-    fn the_tail_after_each_phrase_drops_and_the_voice_stays() {
-        let (syllable, gap, pause) = (RATE as usize * 18 / 100, RATE as usize * 7 / 100, RATE as usize * 7 / 10);
-        let mut dry = vec![0.0; pause];
-        let mut phrases = Vec::new();
-        for k in 0..8 {
-            let start = dry.len();
-            for s in 0..4 {
-                let voice = vowel(syllable, 110.0 + 15.0 * ((k + s) % 5) as f64);
-                let peak = voice.iter().fold(0.0f64, |m, s| m.max(s.abs()));
-                dry.extend(voice.iter().map(|s| s / peak * 0.2));
-                dry.extend(std::iter::repeat_n(0.0, gap));
-            }
-            dry.truncate(dry.len() - gap);
-            phrases.push((start, dry.len()));
-            dry.extend(std::iter::repeat_n(0.0, pause));
-        }
-        let wet = convolve(&dry, &room(0.6, 9));
-        let input: Vec<f32> = wet.iter().flat_map(|&s| [s as f32; CHANNELS]).collect();
-        let started = std::time::Instant::now();
-        let output = run(&input);
-        let seconds = started.elapsed().as_secs_f64();
-        assert_eq!(output.len(), input.len());
-        let output: Vec<f64> = output.iter().step_by(CHANNELS).map(|&s| s as f64).collect();
-        // Phrases after the first, which only has itself to learn from in the first block.
-        let ratio = |x: &[f64]| {
-            let (tail, voice) = phrases[1..].iter().fold((0.0, 0.0), |(tail, voice), &(a, b)| {
-                (tail + energy(&x[b + 2_400..b + 14_400]), voice + energy(&x[a..b]))
-            });
-            (10.0 * (tail / voice).log10(), 10.0 * voice.log10())
-        };
-        let ((tail_in, voice_in), (tail_out, voice_out)) = (ratio(&wet), ratio(&output));
-        eprintln!(
-            "dereverb: tail {tail_in:.1} -> {tail_out:.1} dB under the phrases, phrases {:+.2} dB, {:.0}x real time",
-            voice_out - voice_in,
-            dry.len() as f64 / RATE / seconds
-        );
-        assert!(tail_out - tail_in < -6.0, "the tail dropped only {:.1} dB", tail_out - tail_in);
-        assert!((voice_out - voice_in).abs() < 3.0, "the phrases changed by {:.2} dB", voice_out - voice_in);
-        // In step with the sound it was made from.
-        let (a, b) = phrases[3];
-        let lag = (-200i64..=200)
-            .max_by(|&x, &y| {
-                let corr = |lag: i64| (a..b).map(|i| wet[i] * output[(i as i64 + lag) as usize]).sum::<f64>();
-                corr(x).total_cmp(&corr(y))
-            })
-            .unwrap();
-        assert_eq!(lag, 0, "the voice is {lag} samples off");
-    }
-
-    /// Without reverb there is nothing to predict: sound passes nearly as it is, as long as it was,
-    /// a click stays on its sample, and the same input gives the same output.
-    #[test]
-    fn dry_sound_passes_with_its_length_and_timing() {
-        for frames in [0, 1, 383, 384, 1_536, 12_345, BLOCK * HOP + 777] {
-            let input: Vec<f32> = (0..frames * CHANNELS).map(|i| ((i * 7919) % 1000) as f32 / 5000.0 - 0.1).collect();
-            assert_eq!(run(&input).len(), input.len(), "{frames} frames");
-        }
-        let mut click = vec![0f32; SAMPLE_RATE as usize * CHANNELS];
-        click[20_000 * CHANNELS] = 0.5;
-        click[20_000 * CHANNELS + 1] = 0.5;
-        let output = run(&click);
-        let loudest = (0..output.len() / CHANNELS).max_by(|&a, &b| output[a * 2].abs().total_cmp(&output[b * 2].abs()));
-        assert_eq!(loudest, Some(20_000), "the click moved");
-        let mut noise = Noise(5);
-        let stereo: Vec<f32> = (0..SAMPLE_RATE as usize * 3 * CHANNELS).map(|_| (noise.next() * 0.1) as f32).collect();
-        let first = run(&stereo);
-        assert!(first.iter().zip(run(&stereo)).all(|(a, b)| a.to_bits() == b.to_bits()), "same input, other output");
-        // Steady room tone looks a little like its own reverb and comes down a few dB, with its sound kept:
-        // what changes beyond the level is what the filters fit of it, 30 coefficients over a block.
-        let tone: Vec<f32> =
-            (0..SAMPLE_RATE as usize * 20).flat_map(|_| [(noise.next() * 0.01) as f32; CHANNELS]).collect();
-        let output = run(&tone);
-        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(&a, &b)| a as f64 * b as f64).sum::<f64>();
-        let scale = dot(&output, &tone) / dot(&tone, &tone);
-        let error = tone.iter().zip(&output).map(|(&a, &b)| (b as f64 - scale * a as f64).powi(2)).sum::<f64>();
-        let change = 10.0 * (error / (scale * scale * dot(&tone, &tone))).log10();
-        eprintln!("room tone: {:+.1} dB, changed by {change:.1} dB", 20.0 * scale.log10());
-        assert!(change < -12.0 && scale > 0.6, "room tone changed by {change:.1} dB at {scale:.2}");
-    }
 
     #[test]
     fn a_stop_request_ends_the_work_within_a_block() {

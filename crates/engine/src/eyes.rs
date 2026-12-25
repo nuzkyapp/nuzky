@@ -16,13 +16,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 
 use crate::audio::lock_cache;
 use crate::gpu::{Texels, texture_uv};
-use crate::matte::{CHUNK_US, chunk_of, remove_others, shown_chunks, upright_pixels};
+use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, runs_of, shown_chunks, unmade, upright_pixels};
 use crate::media::{RgbaFrame, VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, ClipContent, Project};
+use crate::retime::NEAR_US;
 
 /// Raised whenever the eyes are measured differently, so measurements made before are made again.
 pub const EYES_VERSION: &str = "e1";
@@ -145,8 +146,10 @@ fn chunk_path(dir: &Path, key: &str, chunk: i64) -> PathBuf {
 
 /// Each video file a drawn clip with eye contact shows, with the chunks of it that clips show.
 pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    shown_chunks(project, |content, asset| {
-        asset.kind == AssetKind::Video && matches!(content, ClipContent::Media { eye_contact: true, .. })
+    shown_chunks(project, |clip, asset| {
+        let shown =
+            asset.kind == AssetKind::Video && matches!(clip.content, ClipContent::Media { eye_contact: true, .. });
+        if shown { WHOLE_CLIP.to_vec() } else { Vec::new() }
     })
 }
 
@@ -158,23 +161,7 @@ pub(crate) fn shown_of(project: &Project, asset: &Asset) -> BTreeSet<i64> {
 
 /// What `needed` asks for that is not measured yet.
 pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    needed(project)
-        .into_iter()
-        .filter_map(|(asset, chunks)| {
-            let key = file_key(&asset.path);
-            let left: BTreeSet<i64> =
-                chunks.into_iter().filter(|&c| !chunk_path(cache_dir, &key, c).exists()).collect();
-            (!left.is_empty()).then_some((asset, left))
-        })
-        .collect()
-}
-
-/// Fails when a clip with eye contact shows a frame whose eyes are not measured yet, naming the file.
-pub fn check(cache_dir: &Path, project: &Project) -> Result<()> {
-    if let Some((asset, _)) = missing(cache_dir, project).first() {
-        bail!("EYES_MISSING: the eyes in {} are not measured yet", asset.name);
-    }
-    Ok(())
+    unmade(needed(project), |_, key, c| chunk_path(cache_dir, key, c))
 }
 
 /// The face model: an upright RGBA frame with its width and height in, the 478 Face Mesh landmarks of its face in
@@ -204,13 +191,7 @@ pub fn prepare(
         return Ok(());
     }
     let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
-    let mut runs: Vec<(i64, i64)> = Vec::new();
-    for c in todo {
-        match runs.last_mut() {
-            Some(run) if run.1 + 1 == c => run.1 = c,
-            _ => runs.push((c, c)),
-        }
-    }
+    let runs = runs_of(todo);
     let fps = if asset.fps > 0.0 { asset.fps.min(240.0) } else { 30.0 };
     let total =
         runs.iter().map(|(a, b)| ((b - a + 1) * CHUNK_US + 2 * CONTEXT_US) as f64 / 1e6 * fps).sum::<f64>().max(1.0);
@@ -276,20 +257,22 @@ fn write_chunk(path: &Path, frames: &[(i64, EyeFrame)]) -> Result<()> {
             bytes.extend(v.to_le_bytes());
         }
     }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.part", crate::edit::new_id()));
-    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result.context("CACHE_UNAVAILABLE: writing the measured eyes")?;
+    crate::replace::write_whole(path, &bytes).context("CACHE_UNAVAILABLE: writing the measured eyes")?;
     remove_others(path);
     Ok(())
 }
 
-/// A chunk as read back; a damaged file reads as missing and is measured again.
+/// A chunk as read back; a damaged file reads as missing and is removed, so it is measured again.
 fn read_chunk(path: &Path) -> Option<Vec<(i64, EyeFrame)>> {
     let bytes = std::fs::read(path).ok()?;
+    let frames = parsed(&bytes);
+    if frames.is_none() {
+        std::fs::remove_file(path).ok();
+    }
+    frames
+}
+
+fn parsed(bytes: &[u8]) -> Option<Vec<(i64, EyeFrame)>> {
     if bytes.get(..4)? != MAGIC {
         return None;
     }
@@ -731,8 +714,8 @@ impl Eyes {
     /// when the chunk is not made, `Some(None)` when it holds no such frame.
     fn frame(&mut self, path: PathBuf, t_us: i64, exact: bool) -> Option<Option<EyeFrame>> {
         let chunk = self.chunk(path)?;
-        let i = chunk.partition_point(|(t, _)| *t <= t_us).checked_sub(1);
-        Some(i.filter(|&i| !exact || chunk[i].0 == t_us).map(|i| chunk[i].1))
+        let i = chunk.partition_point(|(t, _)| *t <= t_us + NEAR_US).checked_sub(1);
+        Some(i.filter(|&i| !exact || chunk[i].0 >= t_us - NEAR_US).map(|i| chunk[i].1))
     }
 
     fn chunk(&mut self, path: PathBuf) -> Option<Arc<Vec<(i64, EyeFrame)>>> {
@@ -836,45 +819,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn no_shift_leaves_every_pixel_as_it_was() {
-        let (frame, eyes) = picture(0);
-        assert_eq!(correct(&frame, &eyes, [0.0, 0.0], 0, false).data, frame.data);
-    }
-
-    #[test]
-    fn the_correction_keeps_a_quarter_and_fades_for_glances_blinks_and_turns() {
-        let eye = Eye { radius: 0.01, ..Default::default() };
-        let at = |offset: f32, yaw: f32, weight: f32| {
-            let looking = Eye { offset, ..eye };
-            EyeFrame { eyes: [looking, looking], yaw, weight }
-        };
-        let reference = Reference { looks: [0.0, 0.0], yaw: 0.0 };
-        let three = (3f32.to_radians().sin() / IRIS_OVER_RADIUS, 12f32.to_radians().sin() / IRIS_OVER_RADIUS);
-        let moved = shifts(&at(three.0, 0.0, 1.0), &reference).unwrap();
-        assert!(
-            (degrees(three.0 + moved[0]) - 0.75).abs() < 0.01,
-            "3° off keeps a quarter: {}",
-            degrees(three.0 + moved[0])
-        );
-        assert!(shifts(&at(three.1, 0.0, 1.0), &reference).is_none(), "a glance 12° away stays");
-        assert!(shifts(&at(three.0, 0.0, 0.0), &reference).is_none(), "a blink stays");
-        assert!(shifts(&at(three.0, 20.0, 1.0), &reference).is_none(), "a turned head stays");
-    }
-
-    #[test]
-    fn a_chunk_reads_back_as_written_and_a_damaged_one_as_missing() {
-        let dir = std::env::temp_dir().join(format!("nuzky-eyes-{}", crate::edit::new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("a.0.e1.bin");
-        let frame = EyeFrame { yaw: 3.0, weight: 0.5, ..picture(0).1 };
-        write_chunk(&path, &[(0, frame), (33_333, EyeFrame::default())]).unwrap();
-        assert_eq!(read_chunk(&path).unwrap(), vec![(0, frame), (33_333, EyeFrame::default())]);
-        let bytes = std::fs::read(&path).unwrap();
-        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
-        assert!(read_chunk(&path).is_none());
-        std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -1,23 +1,19 @@
-import { ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react-native';
+import { ChevronRight, X, type LucideIcon } from 'lucide-react-native';
 import { Children, Fragment, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 
-import { useEngine } from './engine';
+import { amount } from './errors';
 import { Glass } from './Glass';
-import { color, font } from './theme';
+import { sayWhy } from './Messages';
+import { FIXED_TEXT, LARGE_TEXT, color, font, liquidGlass } from './theme';
 
-const tellWhy = (reason: string) => useEngine.setState({ error: reason });
-
-export function ScreenTitle({ children, large }: { children: string; large?: boolean }) {
-  return <Text style={[styles.screenTitle, large && styles.screenTitleLarge]}>{children}</Text>;
-}
-
-export function BackLink({ label, onPress }: { label: string; onPress: () => void }) {
+export function ScreenTitle({ children }: { children: string }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`Back to ${label}`} onPress={onPress} hitSlop={10} style={styles.back}>
-      <ChevronLeft size={22} color={color.accent} />
-      <Text style={styles.backLabel}>{label}</Text>
-    </Pressable>
+    <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.screenTitle}>
+      {children}
+    </Text>
   );
 }
 
@@ -39,12 +35,12 @@ export function NavBar({
       <View style={styles.navSide}>{left}</View>
       <View style={styles.navTitles}>
         {title && (
-          <Text numberOfLines={1} accessibilityRole="header" style={styles.navTitle}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} accessibilityRole="header" style={styles.navTitle}>
             {title}
           </Text>
         )}
         {subtitle && (
-          <Text numberOfLines={1} style={styles.navSubtitle}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.navSubtitle}>
             {subtitle}
           </Text>
         )}
@@ -85,7 +81,7 @@ export function GlassButton({
         accessibilityState={{ disabled: off }}
         disabled={disabled && !reason}
         hitSlop={size < 44 ? (44 - size) / 2 : undefined}
-        onPress={() => (reason ? tellWhy(reason) : onPress())}
+        onPress={() => (reason ? sayWhy(reason) : onPress())}
         style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
         <Icon size={iconSize} color={iconColor} />
       </Pressable>
@@ -121,16 +117,27 @@ export function SheetHeader({
   );
 }
 
+/** A sheet as tall as `children`, with its title and Close, on the panel's colour down to the screen's edge. */
+export function FitSheet({ title, children }: { title: string; children: ReactNode }) {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
+      <View style={[styles.sheetBackdrop, { bottom: -insets.bottom }]} />
+      <SheetHeader title={title} grabber={false} onClose={() => router.back()} />
+      {children}
+    </View>
+  );
+}
+
 export function Group({
   title,
   children,
   style,
-  dividers = true,
 }: {
   title?: string;
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
-  dividers?: boolean;
 }) {
   const rows = Children.toArray(children).filter(Boolean);
   return (
@@ -139,7 +146,7 @@ export function Group({
       <View style={styles.rows}>
         {rows.map((row, i) => (
           <Fragment key={i}>
-            {i > 0 && dividers && <View style={styles.divider} />}
+            {i > 0 && <View style={styles.divider} />}
             {row}
           </Fragment>
         ))}
@@ -160,23 +167,43 @@ type RowProps = {
   style?: StyleProp<ViewStyle>;
 };
 
+/** A setting with its value beside it, or under it where the system's text is too large for both on a line. */
 export function Row({ Icon, label, detail, value, onPress, disabled, toggle, right, style }: RowProps) {
+  const stacked = useWindowDimensions().fontScale >= LARGE_TEXT;
+  const plain = !onPress && !toggle && !right;
+  const end = (
+    <>
+      {value !== undefined && (
+        <Text numberOfLines={stacked ? undefined : 1} style={[styles.rowValue, stacked && styles.rowValueUnder]}>
+          {value}
+        </Text>
+      )}
+      {right}
+    </>
+  );
   const body = (
-    <View style={[styles.row, detail ? styles.rowTall : null, disabled && styles.dimmed, style]}>
+    <View accessible={plain} style={[styles.row, detail || stacked ? styles.rowTall : null, disabled && styles.dimmed, style]}>
       {Icon && <Icon size={18} color={color.muted} />}
-      <View style={styles.rowText}>
+      <View style={[styles.rowText, stacked && styles.rowStacked]}>
         <Text style={styles.rowLabel}>{label}</Text>
         {detail && <Text style={styles.rowDetail}>{detail}</Text>}
+        {stacked && end}
       </View>
-      {value !== undefined && <Text style={styles.rowValue}>{value}</Text>}
-      {right}
+      {!stacked && end}
       {toggle && <Toggle value={toggle.value} onChange={toggle.onChange} disabled={disabled} label={label} />}
       {onPress && !toggle && <ChevronRight size={14} color={color.subtle} />}
     </View>
   );
   if (!onPress || toggle) return body;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityValue={value ? { text: value } : undefined}
+      accessibilityHint={detail}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}>
       {body}
     </Pressable>
   );
@@ -184,27 +211,29 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
 
 export function Toggle({
   value,
+  reason,
   onChange,
   disabled,
   label,
-  large,
 }: {
   value: boolean;
+  /** Why it is off now, which pressing it says. */
+  reason?: string | null;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label: string;
-  large?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="switch"
       accessibilityLabel={label}
-      accessibilityState={{ checked: value, disabled }}
+      accessibilityHint={reason ?? undefined}
+      accessibilityState={{ checked: value, disabled: disabled || !!reason }}
       disabled={disabled}
       hitSlop={8}
-      onPress={() => onChange(!value)}
-      style={[styles.switch, large && styles.switchLarge, value && styles.switchOn]}>
-      <View style={[styles.knob, large && styles.knobLarge, value && styles.knobOn]} />
+      onPress={() => (reason ? sayWhy(reason) : onChange(!value))}
+      style={[styles.switch, value && styles.switchOn]}>
+      <View style={[styles.knob, value && styles.knobOn]} />
     </Pressable>
   );
 }
@@ -246,7 +275,10 @@ export function Segmented<T extends string | number>({
             onPress={() => onChange(option.value)}
             style={[styles.segment, fill && styles.segmentFill, segmentStyle, on && [styles.segmentOn, onStyle]]}>
             {option.icon?.(on)}
-            <Text numberOfLines={1} style={[styles.segmentLabel, labelStyle, on && styles.segmentLabelOn]}>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={FIXED_TEXT}
+              style={[styles.segmentLabel, labelStyle, on && styles.segmentLabelOn]}>
               {option.label}
             </Text>
           </Pressable>
@@ -260,6 +292,7 @@ export function Button({
   label,
   onPress,
   kind = 'prominent',
+  danger,
   Icon,
   disabled,
   reason,
@@ -269,6 +302,8 @@ export function Button({
   label: string;
   onPress: () => void;
   kind?: 'prominent' | 'raised';
+  /** The label of a raised button that deletes. */
+  danger?: boolean;
   Icon?: LucideIcon;
   disabled?: boolean;
   reason?: string | null;
@@ -277,7 +312,7 @@ export function Button({
 }) {
   const off = disabled || !!reason;
   const quiet = off && kind === 'prominent';
-  const fg = quiet ? '#f2f2f580' : kind === 'raised' ? color.fg : '#fff';
+  const fg = quiet ? '#f2f2f580' : danger ? color.danger : kind === 'raised' ? color.fg : '#fff';
   return (
     <Pressable
       accessibilityRole="button"
@@ -285,10 +320,10 @@ export function Button({
       accessibilityHint={reason ?? undefined}
       accessibilityState={{ disabled: off }}
       disabled={disabled && !reason}
-      onPress={() => (reason ? tellWhy(reason) : onPress())}
+      onPress={() => (reason ? sayWhy(reason) : onPress())}
       style={({ pressed }) => [
         styles.button,
-        { height, borderRadius: height / 2 },
+        { minHeight: height, borderRadius: height / 2 },
         styles[kind],
         kind === 'prominent' && !quiet && styles.glow,
         quiet && styles.quiet,
@@ -298,7 +333,7 @@ export function Button({
       ]}>
       {kind === 'prominent' && !quiet && <View pointerEvents="none" style={[styles.highlight, { borderRadius: height / 2 }]} />}
       {Icon && <Icon size={18} color={fg} />}
-      <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.buttonLabel, { color: fg }]}>
+      <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={LARGE_TEXT} style={[styles.buttonLabel, { color: fg }]}>
         {label}
       </Text>
     </Pressable>
@@ -313,20 +348,17 @@ export function Progress({ value }: { value: number }) {
   );
 }
 
-export const megabytes = (bytes: number) =>
-  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}\u00a0GB` : `${Math.round(bytes / 1024 ** 2)}\u00a0MB`;
+export { amount as megabytes };
 
 const styles = StyleSheet.create({
-  screenTitle: { color: color.fg, fontFamily: font.bold, fontSize: 28, letterSpacing: -0.4 },
-  screenTitleLarge: { fontSize: 34, letterSpacing: -0.8 },
-  back: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', marginLeft: -6 },
-  backLabel: { color: color.accent, fontFamily: font.regular, fontSize: 17 },
-  navBar: { height: 52, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  screenTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 34, letterSpacing: -0.8 },
+  navBar: { minHeight: 52, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
   navSide: { minWidth: 44, flexDirection: 'row', alignItems: 'center' },
   navRight: { justifyContent: 'flex-end' },
   navTitles: { flex: 1, alignItems: 'center', gap: 1 },
   navTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   navSubtitle: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
+  sheetBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   sheetHeader: { paddingTop: 8, paddingRight: 16, paddingBottom: 12, paddingLeft: 20, gap: 10 },
   grabberRow: { alignItems: 'center' },
   grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
@@ -341,19 +373,19 @@ const styles = StyleSheet.create({
   row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16 },
   rowTall: { minHeight: 60, paddingVertical: 8 },
   rowText: { flex: 1, gap: 2 },
+  rowStacked: { alignItems: 'flex-start', gap: 6 },
   rowLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   rowDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  rowValue: { color: color.muted, fontFamily: font.regular, fontSize: 15 },
+  rowValue: { maxWidth: '70%', color: color.muted, fontFamily: font.regular, fontSize: 15 },
+  rowValueUnder: { maxWidth: '100%' },
   dimmed: { opacity: 0.4 },
   switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: color.raised, justifyContent: 'center' },
-  switchLarge: { width: 51, height: 31, borderRadius: 16 },
   switchOn: { backgroundColor: color.ok },
   knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#fff' },
-  knobLarge: { width: 27, height: 27, borderRadius: 14 },
   knobOn: { alignSelf: 'flex-end' },
   segmented: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 12, padding: 3, gap: 2 },
   segment: {
-    height: 30,
+    minHeight: 30,
     paddingHorizontal: 12,
     borderRadius: 9,
     borderWidth: 1,

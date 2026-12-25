@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMIT as ORT_COMMIT, VERSION as ORT_VERSION, fetchOnnxRuntime } from './fetch-onnxruntime.mjs';
+import { buildSpeaker, speakerRuns } from './build-speaker.mjs';
 import { createDmg } from './macos-signing.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,14 +25,19 @@ const hasCommand = (cmd) => {
 const { version } = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
 const config = { bundle: {} };
 let bundles;
+let fedoraRpm = false;
 let ffmpegSource;
 // ONNX Runtime ships beside the app and is opened only when covers run (crates/vision/src/runtime.rs).
 const ort = await fetchOnnxRuntime();
+// The program of the natural voices (crates/vision/src/speak/natural.rs).
+const speaker = speakerRuns() ? buildSpeaker() : null;
 // The emoji and stickers (assets/stickers), the CC BY sample video (assets/sample) and the fonts (assets/fonts) are
-// built into the binary; their licences, and the sample's attribution, go with it.
+// built into the binary; their licences, and the sample's attribution, go with it, and so do the credits of the voices
+// Read aloud downloads (assets/voices).
 const notices = Object.fromEntries([
   ...ort.notices.map((n) => [n, `licenses/onnxruntime/${path.basename(n)}`]),
-  ...['stickers', 'sample'].flatMap((dir) => readdirSync(`assets/${dir}`).filter((n) => n.endsWith('.txt'))
+  ...(speaker?.notices ?? []).map((n) => [n, `licenses/nuzky-speaker/${path.basename(n)}`]),
+  ...['stickers', 'sample', 'voices'].flatMap((dir) => readdirSync(`assets/${dir}`).filter((n) => n.endsWith('.txt'))
     .map((n) => [path.join(root, 'assets', dir, n), `licenses/${dir}/${n}`])),
   ...readdirSync('assets/fonts', { withFileTypes: true }).filter((d) => d.isDirectory())
     .map((d) => [path.join(root, 'assets', 'fonts', d.name, 'OFL.txt'), `licenses/fonts/${d.name}/OFL.txt`]),
@@ -39,19 +45,69 @@ const notices = Object.fromEntries([
 
 // A Linux host that is not Debian or Ubuntu but has rpm, such as Mageia 10, builds an .rpm against its own FFmpeg
 // instead. Its own dpkg, if installed, knows none of its libraries.
-const debianLike = () => {
+const systemIds = (keys) => {
   try {
     const release = readFileSync('/etc/os-release', 'utf8');
-    const ids = [...release.matchAll(/^(?:ID|ID_LIKE)="?([^"\n]*)"?$/gm)].flatMap((m) => m[1].split(' '));
-    return ids.some((id) => id === 'debian' || id === 'ubuntu');
+    return [...release.matchAll(new RegExp(`^(?:${keys})="?([^"\\n]*)"?$`, 'gm'))].flatMap((m) => m[1].split(' '));
   } catch {
-    return true;
+    return ['debian'];
   }
 };
-const rpmHost = process.platform === 'linux' && !debianLike() && hasCommand('rpm');
+const debianLike = () => systemIds('ID|ID_LIKE').some((id) => id === 'debian' || id === 'ubuntu');
+// packaging/flatpak/app.nuzky.Nuzky.yml runs `node scripts/build-bundles.mjs flatpak` in Flatpak's build sandbox.
+const flatpak = process.argv[2] === 'flatpak';
+const rpmHost = process.platform === 'linux' && !flatpak && !debianLike() && hasCommand('rpm');
+const FFMPEG = ['libavcodec', 'libavformat', 'libavutil', 'libswscale', 'libswresample'];
+const needed = (file) => [...output('objdump', ['-p', file]).matchAll(/^\s*NEEDED\s+(\S+)$/gm)].map((m) => m[1]);
 
+/**
+ * The FFmpeg of scripts/setup-fedora-deps.sh with x264 and x265, which Fedora does not have, copied to where the .rpm
+ * takes them from. Returns their paths, the sonames they need from Fedora and the packages that are not Fedora's.
+ */
+function carriedFFmpeg() {
+  const libdir = output('pkg-config', ['--variable=libdir', 'libavcodec']);
+  if (libdir.startsWith('/usr/')) throw new Error("Fedora's own FFmpeg can't read phone videos. Run scripts/setup-fedora-deps.sh and set PKG_CONFIG_PATH as docs/BUILDING.md says.");
+  const stage = path.join(target, 'bundle-ffmpeg');
+  rmSync(stage, { recursive: true, force: true });
+  mkdirSync(stage, { recursive: true });
+  const files = [];
+  const packages = new Set();
+  const outside = new Set();
+  const ours = FFMPEG.map((lib) => `${lib}.so.${output('pkg-config', ['--modversion', lib]).split('.')[0]}`);
+  const queue = [...ours];
+  const seen = new Set(queue);
+  while (queue.length) {
+    const name = queue.shift();
+    const file = realpathSync(path.join(ours.includes(name) ? libdir : '/usr/lib64', name));
+    if (!ours.includes(name)) {
+      if (output('rpm', ['-qf', '--qf', '%{VENDOR}', file]) === 'Fedora Project') {
+        outside.add(name);
+        continue;
+      }
+      packages.add(output('rpm', ['-qf', '--qf', '%{SOURCERPM}', file]));
+    }
+    const copy = path.join(stage, name);
+    copyFileSync(file, copy);
+    run('strip', ['--strip-unneeded', copy]);
+    run('patchelf', ['--set-rpath', '$ORIGIN', copy]);
+    files.push(copy);
+    for (const next of needed(file)) {
+      if (!seen.has(next)) queue.push(next);
+      seen.add(next);
+    }
+  }
+  return { files, outside: [...outside], packages: [...packages], licenses: path.join(libdir, '..', 'licenses') };
+}
+
+// The `nuzky` command starts the app itself, which costs the installers a few kilobytes (crates/cli/src/command.rs).
+const command = path.join(root, 'packaging', 'command', 'nuzky');
+const onPath = { '/usr/bin/nuzky': command };
 switch (process.platform) {
   case 'linux': {
+    if (flatpak) {
+      config.bundle.resources = { [ort.library]: path.basename(ort.library), ...notices };
+      break;
+    }
     if (rpmHost) {
       // `node scripts/build-bundles.mjs appimage` builds a local AppImage instead (docs/BUILDING.md).
       bundles = process.argv[2] === 'appimage' ? 'appimage' : 'rpm';
@@ -59,25 +115,36 @@ switch (process.platform) {
       // Requirements by SONAME, which rpm-based distributions provide whatever their packages are called, so the
       // package installs only where the FFmpeg it was linked against is present. Tauri adds WebKitGTK and GTK itself.
       const sonames = ['libasound.so.2', 'libvulkan.so.1'];
-      const ffmpegLibs = ['libavcodec', 'libavformat', 'libavutil', 'libswscale', 'libswresample'];
-      for (const lib of ffmpegLibs) {
+      // Resources land in usr/lib/Nuzky, where the app looks.
+      config.bundle.resources = { [ort.library]: path.basename(ort.library), ...notices };
+      fedoraRpm = bundles === 'rpm' && systemIds('ID').includes('fedora');
+      if (fedoraRpm) {
+        const carried = carriedFFmpeg();
+        for (const file of carried.files) config.bundle.resources[file] = path.basename(file);
+        for (const name of readdirSync(carried.licenses)) config.bundle.resources[path.join(carried.licenses, name)] = `licenses/ffmpeg/${name}`;
+        // gst-launch-1.0 with these records the screen (src-tauri/src/screen/linux.rs).
+        const recording = ['gstreamer1', 'gstreamer1-plugins-good', 'pipewire-gstreamer'];
+        config.bundle.linux = { rpm: { files: onPath, depends: [...sonames, ...carried.outside].map((name) => `${name}()(64bit)`), recommends: recording, compression: { type: 'none' } } };
+        ffmpegSource = `FFmpeg in the .rpm: https://ffmpeg.org/releases/ffmpeg-${output('pkg-config', ['--variable=prefix', 'libavcodec']).split('-').pop()}.tar.xz, built by scripts/setup-fedora-deps.sh, with ${carried.packages.join(' and ')} from RPM Fusion.`;
+        break;
+      }
+      for (const lib of FFMPEG) {
         sonames.push(`${lib}.so.${output('pkg-config', ['--modversion', lib]).split('.')[0]}`);
       }
-      config.bundle.linux = { rpm: { depends: sonames.map((name) => `${name}()(64bit)`) } };
+      config.bundle.linux = { rpm: { files: onPath, depends: sonames.map((name) => `${name}()(64bit)`) } };
       const libdir = output('pkg-config', ['--variable=libdir', 'libavcodec']);
       const avcodec = path.join(libdir, sonames.find((name) => name.startsWith('libavcodec')));
       const system = `${output('rpm', ['-qf', avcodec])} from ${output('rpm', ['-qf', '--qf', '%{SOURCERPM}', avcodec])}`;
       ffmpegSource = bundles === 'rpm' ? `The .rpm bundles no FFmpeg; it uses the system's, here ${system}.` : `FFmpeg in the AppImage: ${system}.`;
-      // Resources land in usr/lib/Nuzky, where the app looks.
-      config.bundle.resources = { [ort.library]: path.basename(ort.library), ...notices };
       break;
     }
     bundles = 'appimage,deb';
     const dependencies = ['libwebkit2gtk-4.1-0', 'libgtk-3-0t64', 'libasound2t64'];
-    for (const lib of ['libavcodec', 'libavformat', 'libavutil', 'libswscale', 'libswresample']) {
+    for (const lib of FFMPEG) {
       dependencies.push(lib + output('pkg-config', ['--modversion', lib]).split('.')[0]);
     }
-    config.bundle.linux = { deb: { depends: dependencies, section: 'video' } };
+    const recording = ['gstreamer1.0-tools', 'gstreamer1.0-plugins-good', 'gstreamer1.0-pipewire'];
+    config.bundle.linux = { deb: { files: onPath, depends: dependencies, recommends: recording, section: 'video' } };
     const avcodec = dependencies.find((name) => name.startsWith('libavcodec'));
     const [source, sourceVersion] = output('dpkg-query', ['-W', '-f=${source:Package} ${source:Version}', avcodec]).split(' ');
     ffmpegSource = `FFmpeg in the AppImage: Ubuntu's ${source} ${sourceVersion}, source https://launchpad.net/ubuntu/+source/${source}/${sourceVersion} (apt-get source ${source}=${sourceVersion}). The .deb uses the system's.`;
@@ -90,8 +157,10 @@ switch (process.platform) {
   case 'darwin':
     if (process.arch !== 'arm64') throw new Error('Use an Apple Silicon host.');
     bundles = 'app';
-    // The library itself goes to Contents/Frameworks through bundle-macos-libs.py below.
-    config.bundle.resources = notices;
+    // The library itself and nuzky-speaker go to Contents/Frameworks through bundle-macos-libs.py below.
+    // The command goes to Resources, where the app's signature covers a script; one beside the program would need a
+    // signature of its own, which archives lose.
+    config.bundle.resources = { ...notices, [command]: 'bin/nuzky' };
     break;
   case 'win32': {
     bundles = 'nsis';
@@ -104,6 +173,11 @@ switch (process.platform) {
     if (!dlls.some(name => name.startsWith('avcodec-'))) throw new Error('FFmpeg DLLs missing.');
     config.bundle.resources = Object.fromEntries(dlls.map(name => [path.join(ffmpeg, 'bin', name), name]));
     Object.assign(config.bundle.resources, { [ort.library]: path.basename(ort.library) }, notices);
+    // Linked with the C runtime, as the copy of it beside nuzky-app.exe is not where this one looks.
+    const launcher = path.join(target, 'launcher');
+    execFileSync('cargo', ['build', '--release', '--locked', '-p', 'nuzky-launcher', '--target-dir', launcher],
+      { stdio: 'inherit', env: { ...process.env, RUSTFLAGS: '-C target-feature=+crt-static' } });
+    config.bundle.resources[path.join(launcher, 'release', 'nuzky-launcher.exe')] = 'bin/nuzky.exe';
     for (const name of ['LICENSE.txt', 'LICENSE', 'README.txt']) {
       if (existsSync(path.join(ffmpeg, name))) config.bundle.resources[path.join(ffmpeg, name)] = `licenses/ffmpeg/${name}`;
     }
@@ -164,12 +238,56 @@ if (process.platform === 'darwin') {
     copyFileSync(from, copy);
     config.bundle.resources[path.relative('src-tauri', copy)] = to;
   }
+  if (flatpak) {
+    installFlatpak();
+    process.exit();
+  }
+  if (bundles === 'rpm') rmSync(path.join(bundle, 'rpm'), { recursive: true, force: true });
   tauri('bundle', '--bundles', bundles);
+  if (bundles === 'rpm') {
+    // GitHub changes some characters of an rpm's own name, and latest.json names the file.
+    const [built] = readdirSync(path.join(bundle, 'rpm')).filter((name) => name.endsWith('.rpm'));
+    const named = path.join(bundle, 'rpm', `Nuzky_${version}_x86_64.rpm`);
+    if (fedoraRpm) {
+      // Tauri's compression takes a time that grows with the square of the size, and it writes the version with a
+      // hyphen, which rpm's own tools refuse; with a tilde an alpha is older than its release.
+      const rebuilt = path.join(target, 'rpm-rebuilt');
+      rmSync(rebuilt, { recursive: true, force: true });
+      run('rpmrebuild', ['--batch', '--notest-install', '--define', '_binary_payload w19T0.zstdio', '--directory', rebuilt,
+        `--change-spec-preamble=sed -e 's/${version}/${version.replaceAll('-', '~')}/'`, '-p', path.join(bundle, 'rpm', built)]);
+      const [compressed] = readdirSync(path.join(rebuilt, 'x86_64'));
+      copyFileSync(path.join(rebuilt, 'x86_64', compressed), named);
+      rmSync(path.join(bundle, 'rpm', built));
+    } else {
+      renameSync(path.join(bundle, 'rpm', built), named);
+    }
+  }
+}
+
+/** Puts the app where the Flatpak's manifest builds it, with the files a desktop finds it by. */
+function installFlatpak() {
+  const { FLATPAK_ID: id, FLATPAK_DEST: dest } = process.env;
+  const put = (from, to, mode = '644') => run('install', [`-Dm${mode}`, from, path.join(dest, to)]);
+  put(path.join(target, 'release', 'nuzky-app'), 'bin/nuzky-app', '755');
+  put(command, 'bin/nuzky', '755');
+  for (const [from, to] of Object.entries(config.bundle.resources)) put(path.resolve('src-tauri', from), `lib/Nuzky/${to}`);
+  put('LICENSE', `share/licenses/${id}/LICENSE`);
+  put('src-tauri/icons/icon.png', `share/icons/hicolor/512x512/apps/${id}.png`);
+  put('src-tauri/icons/128x128@2x.png', `share/icons/hicolor/256x256/apps/${id}.png`);
+  put('src-tauri/icons/128x128.png', `share/icons/hicolor/128x128/apps/${id}.png`);
+  put(`packaging/flatpak/${id}.desktop`, `share/applications/${id}.desktop`);
+  // Software apps show the newest release from here; its day is the one What's new names.
+  const [, date] = readFileSync(`src/whats-new/${version}.md`, 'utf8').match(/^date: (\S+)$/m);
+  const metainfo = readFileSync(`packaging/flatpak/${id}.metainfo.xml`, 'utf8').replace('</component>',
+    `  <releases>\n    <release version="${version}" date="${date}" type="development">\n      <url>https://github.com/nuzkyapp/nuzky/releases/tag/v${version}</url>\n    </release>\n  </releases>\n</component>`);
+  const written = path.join(target, `${id}.metainfo.xml`);
+  writeFileSync(written, metainfo);
+  put(written, `share/metainfo/${id}.metainfo.xml`);
 }
 
 if (process.platform === 'darwin') {
   const app = path.join(bundle, 'macos', 'Nuzky.app');
-  run('python3', ['scripts/bundle-macos-libs.py', app, ort.library]);
+  run('python3', ['scripts/bundle-macos-libs.py', app, ort.library, speaker.program]);
   execFileSync('tar', ['--no-mac-metadata', '-czf', path.join(bundle, 'macos', `Nuzky_${version}_aarch64.app.tar.gz`), '-C', path.dirname(app), 'Nuzky.app'], { stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' } });
   // It lists where each copied library came from, so it names the exact Homebrew FFmpeg.
   const libs = readFileSync(path.join(app, 'Contents/Resources/bundled-libraries.txt'), 'utf8');
@@ -181,9 +299,11 @@ const info = [
   `Nuzky ${version}, commit ${output('git', ['rev-parse', 'HEAD'])}; its source is the Source code archive of the v${version} release`,
   `Platform: ${process.platform} ${process.arch}`,
   output('rustc', ['--version']),
-  output('ffmpeg', ['-version']),
+  // The .rpm's FFmpeg is built without its program.
+  ...(fedoraRpm ? [] : [output('ffmpeg', ['-version'])]),
   ffmpegSource,
   `ONNX Runtime ${ORT_VERSION} from ${ort.url} (SHA-256 ${ort.sha256}), source https://github.com/microsoft/onnxruntime/tree/${ORT_COMMIT} with the dependencies its cmake/deps.txt pins.`,
+  ...(speaker ? [`nuzky-speaker from ${speaker.source} with packaging/speaker/audio.cpp.patch.`] : []),
   'The rest of the corresponding source is collected by hand: docs/BUILDING.md, Redistribution.',
 ];
 if (process.platform === 'darwin') {
@@ -208,4 +328,4 @@ if (rpmHost) {
   info.push(`Ubuntu source packages of the libraries in the AppImage:\n${[...new Set(sources.split('\n'))].sort().join('\n')}`);
   info.push(output('dpkg-query', ['-W']));
 }
-writeFileSync(path.join(bundle, `build-info-${process.platform}.txt`), info.join('\n') + '\n');
+writeFileSync(path.join(bundle, `build-info-${fedoraRpm ? 'fedora' : process.platform}.txt`), info.join('\n') + '\n');

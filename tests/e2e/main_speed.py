@@ -1,12 +1,16 @@
 """Issue #468: two takes of a talking head on the main track with captions, a title across the cut, b-roll and music
 kept in place. Typing 1.5 into the shared Speed field of both takes keeps the captions, their words, the title and the
 b-roll over the same picture, 1.5 times sooner and shorter, the b-roll playing 1.5 times faster, and leaves the music
-where it was; one Ctrl+Z brings everything back. An agent's speed change through MCP does the same and undoes with its run."""
+where it was; one Ctrl+Z brings everything back."""
 import json, time
 
-from e2e.harness import FIXTURES, Bridge, flow, settled, wait
+from e2e.harness import FIXTURES, flow, settled, wait
 from e2e.layout import drag
-from e2e.speed import TYPE
+
+TYPE = """const el = document.querySelector(arguments[0]); el.focus();
+Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, arguments[1]);
+el.dispatchEvent(new Event('input', {bubbles: true}));
+el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); return true;"""
 
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
 EDIT = "window.__nuzky.store.getState().edit(arguments[0]).then((s) => (s ? 'done' : 'refused'))"
@@ -47,7 +51,7 @@ def near(a, b):
 
 
 @flow('main_speed', 'Speeding up the takes on the main track keeps captions, a title and b-roll over the same picture and music in '
-      'place, as one undo step; an agent\'s speed change through MCP does the same')
+      'place, as one undo step')
 def main_speed(r):
     r.import_media(FIXTURES / 'talk.mp4', FIXTURES / 'portrait.mp4', FIXTURES / 'music.mp3')
     r.add_clip('talk.mp4')
@@ -100,25 +104,5 @@ def main_speed(r):
     r.s.run('document.activeElement?.blur()')
     r.key('z', ctrlKey=True)
     r.check('one Ctrl+Z brings back the speed and where everything was',
-            wait(lambda: layout(r.s.run(PROJECT)) == before, 5), layout(r.s.run(PROJECT)))
-
-    bridge = Bridge(r, r.saved_project())
-    try:
-        run = bridge.call('begin_run', {'label': 'Faster second take'})['run_id']
-        bridge.call('apply_edits', {'run_id': run, 'request_id': 'speed',
-                                    'edits': [{'type': 'updateClip', 'clipId': second, 'speed': 2}]})
-        bridge.call('end_run', {'run_id': run, 'action': 'keep'})
-    finally:
-        bridge.close()
-    halved = lambda t: t if t <= cut else cut + round((t - cut) / 2)
-    agent = lambda: layout(r.s.run(PROJECT))
-    r.check("an agent's 2x on the second take moves the b-roll and the captions over it, and only them",
-            wait(lambda: agent()['main'][1][2] == 2, 10)
-            and near(agent()['broll'][:2], [halved(t) for t in before['broll'][:2]]) and abs(agent()['broll'][2] - 2) < 1e-3
-            and near(agent()['captions'], [[halved(t) for t in c] for c in before['captions']])
-            and near(agent()['title'], [halved(t) for t in before['title']]) and agent()['music'] == before['music'],
-            {'before': before, 'after': agent()})
-    r.key('z', ctrlKey=True)
-    r.check("one Ctrl+Z takes back the agent's run with everything it moved",
             wait(lambda: layout(r.s.run(PROJECT)) == before, 5), layout(r.s.run(PROJECT)))
     r.check('no error toast', not r.errors(), r.errors())

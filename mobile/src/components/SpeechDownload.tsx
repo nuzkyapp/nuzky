@@ -1,8 +1,8 @@
-import { CloudOff } from 'lucide-react-native';
+import { CloudOff, HardDrive } from 'lucide-react-native';
 import { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useEngine } from '../engine';
+import { message, useEngine } from '../engine';
 import { cancelDownload, choiceBytes, choiceLabel, downloadSpeech, refreshModels, useModels } from '../models';
 import { useOnline, useSettings } from '../settings';
 import { color, font } from '../theme';
@@ -23,10 +23,12 @@ export function useSpeechDownload() {
     if (job?.done) refreshModels().catch(() => {});
   }, [job?.done]);
 
-  return { running, failed, done: (job?.progress ?? 0) * total, total, label: describe(speechModel, exactTiming) };
+  const error = failed ? job.error! : null;
+  return { running, error, done: (job?.progress ?? 0) * total, total, label: describe(speechModel, exactTiming) };
 }
 
-export const describe = (model: string, exactTiming: boolean) => `${choiceLabel(model)}${exactTiming ? ', with exact word timing' : ''}`;
+export const describe = (model: string, exactTiming: boolean) =>
+  `${choiceLabel(model)}${exactTiming && useModels.getState().speech?.wordTiming ? ', with exact word timing' : ''}`;
 
 /** The progress line under a model: bytes so far and Cancel. */
 export function ProgressLine({ done, total, onCancel }: { done: number; total: number; onCancel: () => void }) {
@@ -34,7 +36,7 @@ export function ProgressLine({ done, total, onCancel }: { done: number; total: n
     <View style={styles.progress}>
       <Progress value={total ? done / total : 0} />
       <Text style={styles.bytes}>
-        {Math.round(done / 1024 ** 2)} of {megabytes(total)}
+        {Math.ceil(done / 1e6)} of {megabytes(total)}
       </Text>
       <Pressable accessibilityRole="button" onPress={onCancel} hitSlop={8}>
         <Text style={styles.link}>Cancel</Text>
@@ -48,19 +50,50 @@ export function DownloadProgress() {
   return <ProgressLine done={done} total={total} onCancel={cancelDownload} />;
 }
 
-/** Shows that a download stopped, and continues it where it stopped. */
-export function DownloadStopped() {
-  const { failed, done, total } = useSpeechDownload();
-  const { cellular } = useOnline();
-  const dismissed = useModels((s) => s.download === null);
-  if (!failed || dismissed) return null;
+/** That a download of `what` stopped and why, with a way to go on where it stopped. */
+export function Stopped({
+  what,
+  error,
+  done,
+  total,
+  onAgain,
+  onClose,
+  bottom,
+}: {
+  what: string;
+  error: string;
+  done: number;
+  total: number;
+  onAgain: () => void;
+  onClose: () => void;
+  bottom?: number;
+}) {
+  const full = error.startsWith('NO_SPACE') || /os error 28\b/.test(error);
+  const at = `The ${what} stopped at ${Math.ceil(done / 1e6)} of ${megabytes(total)}.`;
   return (
     <Notice
-      Icon={CloudOff}
-      title="Download stopped"
-      text={`The captions model stopped at ${Math.round(done / 1024 ** 2)} of ${megabytes(total)}. Check your connection, then continue where it stopped.`}
+      Icon={full ? HardDrive : CloudOff}
+      title={full ? 'Not enough space' : 'Download stopped'}
+      text={full ? message(error) : `${at} ${message(error)}`}
       action="Try again"
-      onAction={() => downloadSpeech(cellular)}
+      onAction={onAgain}
+      onClose={onClose}
+      bottom={bottom}
+    />
+  );
+}
+
+export function DownloadStopped() {
+  const { error, done, total } = useSpeechDownload();
+  const { cellular } = useOnline();
+  if (!error) return null;
+  return (
+    <Stopped
+      what="captions model"
+      error={error}
+      done={done}
+      total={total}
+      onAgain={() => downloadSpeech(cellular)}
       onClose={() => useModels.setState({ download: null })}
     />
   );

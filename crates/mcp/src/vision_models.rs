@@ -54,8 +54,9 @@ pub(crate) fn ensure(needed: &[Model], refused: &Refused, cancel: &AtomicBool, p
     })
 }
 
-/// Finds the person in the frames the project's clip backgrounds show and measures the eyes its clips with eye
-/// contact show, getting the person and face models first.
+/// Finds the person in the frames the project's clip backgrounds show, follows the objects cut out of clips and measures the eyes its clips with eye
+/// contact show and copies its enhanced clips, getting the models first; a person in a 3D scene does without the subject
+/// model.
 pub(crate) fn prepare_mattes(
     project: &Project,
     cache: &Path,
@@ -67,14 +68,27 @@ pub(crate) fn prepare_mattes(
         return Ok(());
     }
     if !nuzky_engine::matte::missing(cache, project).is_empty() {
-        ensure(models::BACKGROUND, refused, cancel, progress)?;
+        let held = nuzky_engine::matte::held_unseen(cache, project);
+        let asked = ensure(if held { models::PERSON } else { models::BACKGROUND }, refused, cancel, progress);
+        if asked.is_err() && !models::missing(models::BACKGROUND, &nuzky_analysis::models_dir()).is_empty() {
+            asked?;
+        }
+    }
+    let objects = !nuzky_engine::object::missing(cache, project).is_empty();
+    if objects {
+        ensure(models::OBJECT, refused, cancel, progress)?;
     }
     if !nuzky_engine::eyes::missing(cache, project).is_empty() {
         ensure(models::EYES, refused, cancel, progress)?;
     }
-    nuzky_vision::matte::prepare(project, cache, &nuzky_analysis::models_dir(), cancel, &mut |p| {
-        progress.set("finding_the_person", Some(p))
-    })
+    let models = nuzky_analysis::models_dir();
+    let rest = nuzky_engine::enhance::off(project);
+    let phase = if objects { "following_the_object" } else { "finding_the_person" };
+    nuzky_vision::matte::prepare(&rest, cache, &models, cancel, &mut |p| progress.set(phase, Some(p)))?;
+    if !nuzky_engine::enhance::missing(cache, project).is_empty() {
+        ensure(models::ENHANCE, refused, cancel, progress)?;
+    }
+    nuzky_vision::matte::prepare(project, cache, &models, cancel, &mut |p| progress.set("enhancing", Some(p)))
 }
 
 /// Downloads the models that are missing, each checked against its pinned SHA-256. `repair` checks the
@@ -92,6 +106,9 @@ pub fn download_models(
     let mut before = 0;
     for model in &missing {
         let integrity = crate::model_download::Integrity { size: model.size, sha256: model.sha256 };
+        if repair {
+            crate::model_download::doubt(&model.path(&dir));
+        }
         crate::model_download::download(
             &crate::model_download::huggingface(&crate::model_download::github(model.url)),
             &model.path(&dir),
@@ -101,5 +118,6 @@ pub fn download_models(
         )?;
         before += model.size;
     }
+    nuzky_engine::matte::look_again();
     Ok(())
 }

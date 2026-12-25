@@ -1,13 +1,12 @@
-import { useRef } from "react";
 import { AlertCircle, Check, ScanFace, Sparkles } from "lucide-react";
 import { coverAiBlocked, makeCoverWithAi, useAgent } from "../../lib/agent";
 import { api } from "../../lib/api";
-import { candidateReason, chooseFrame, downloadModels, pick, useCandidates, useCover } from "../../lib/cover";
+import { NO_FACE, candidateReason, chooseFrame, downloadModels, pick, useCandidates, useCover } from "../../lib/cover";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { CoverCandidate, ThumbnailFormat } from "../../lib/types";
 import { useShownCover } from "./CoverStage";
-import { AiLock, Button, FadeImg, ProgressBar, lockedProps, useLockReason } from "../ui";
+import { AiLock, Button, FadeImg, ProgressBar, gridKeys, lockedProps, useLockReason } from "../ui";
 
 /**
  * The library's place in the cover editor. Until there is a cover, Make it with AI leads: the agent picks the frame
@@ -79,25 +78,12 @@ function Frames({ format, made }: { format: ThumbnailFormat; made: boolean }) {
   const time = useShownCover(format)?.cover.timeUs ?? null;
   const fps = useEditor((s) => s.snap?.project.canvas.fps ?? 30);
   const lock = useLockReason();
-  const grid = useRef<HTMLDivElement>(null);
   const current = candidates.findIndex((c) => time !== null && Math.abs(c.timeUs - time) < 1e6 / fps / 2);
 
   const choose = (c: CoverCandidate) => {
     if (lock) return;
     void chooseFrame(format, c.timeUs);
     useEditor.getState().seek(c.timeUs);
-  };
-  // The grid is one tab stop: arrows move between the frames, Enter or Space chooses one.
-  const onKey = (e: React.KeyboardEvent) => {
-    const tiles = [...(grid.current?.querySelectorAll<HTMLButtonElement>("[data-candidate]") ?? [])];
-    const at = tiles.indexOf(document.activeElement as HTMLButtonElement);
-    const columns = Math.max(1, Math.round((grid.current?.clientWidth ?? 1) / (tiles[0]?.offsetWidth || 1)));
-    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[e.key];
-    const to = e.key === "Home" ? 0 : e.key === "End" ? tiles.length - 1 : step !== undefined ? at + step : -1;
-    if (to < 0 || to >= tiles.length || at < 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    tiles[to].focus();
   };
 
   return (
@@ -157,9 +143,9 @@ function Frames({ format, made }: { format: ThumbnailFormat; made: boolean }) {
       )}
       {candidates.length > 0 && (
         <>
-          {candidates.every((c) => !c.face) && <p className="text-[12px] text-muted">No face found in this video. These are the sharpest, best-lit frames.</p>}
+          {candidates.every((c) => !c.face) && <p className="text-[12px] text-muted">{NO_FACE}</p>}
           {kept === format && <p className="text-[12px] text-muted">Kept the frame you chose. The best one is first.</p>}
-          <div ref={grid} role="listbox" aria-label="Frames for the cover" className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-x-2 gap-y-3" onKeyDown={onKey}>
+          <div role="listbox" aria-label="Frames for the cover" className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-x-2 gap-y-3" onKeyDown={gridKeys("[data-candidate]")}>
             {candidates.map((c, i) => {
               const reason = candidateReason(c, format);
               const chosen = i === current;

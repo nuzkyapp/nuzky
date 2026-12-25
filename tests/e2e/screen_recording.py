@@ -1,10 +1,11 @@
-"""Record screen in Media on macOS, with a stand-in for `screencapture` that records nothing (fake_screencapture): nothing
-records until the user picks the whole screen or a window, the top bar shows the recording with Stop and Discard, Stop
+"""Record screen in Media on macOS and Linux, with a stand-in for `screencapture` and the Linux desktop's question that
+records nothing (fake_screencapture): nothing records until the user asks, on macOS by picking the whole screen or a
+window, the top bar shows the recording with Stop and Discard, Stop
 adds it to Media as one undo step, Discard leaves nothing behind, and a recording the system ends lands in Media too."""
 import json, subprocess, time
 from pathlib import Path
 
-from e2e.harness import MACOS, Bridge, flow, wait, webdriver
+from e2e.harness import MACOS, WINDOWS, Bridge, flow, wait, webdriver
 
 MENU = "document.querySelector('[role=menu][aria-label=\"Record screen\"]')"
 INDICATOR = "document.querySelector('[data-screen-recording]')"
@@ -43,13 +44,22 @@ def assets(r):
     return r.s.run('return window.__nuzky.store.getState().snap.project.assets', retries=3)
 
 
+def canvas(r):
+    return r.s.run('const c = window.__nuzky.store.getState().snap.project.canvas; return [c.width, c.height]', retries=3)
+
+
 def open_menu(r):
+    if not MACOS:
+        return None  # the desktop asks what to record, once the button is pressed
     r.s.run("document.querySelector('[data-record-screen]').click()")
     return wait(lambda: r.s.run(f"const m = {MENU}; return m && [...m.querySelectorAll('[role=menuitem]')].map((i) => i.textContent)"), 10)
 
 
 def choose(r, index):
-    r.s.run(f"{MENU}.querySelectorAll('[role=menuitem]')[arguments[0]].click()", index)
+    if not MACOS:
+        r.s.run("document.querySelector('[data-record-screen]').click()")
+    else:
+        r.s.run(f"{MENU}.querySelectorAll('[role=menuitem]')[arguments[0]].click()", index)
     return wait(lambda: r.s.run(f'return {INDICATOR}?.textContent ?? null'), 10)
 
 
@@ -61,9 +71,10 @@ def record_screen(r):
     r.shot('media')
 
     items = open_menu(r)
-    r.check('its menu offers the whole screen and the windows of other apps', items and items[0] == 'Whole screen', items)
-    time.sleep(0.3)
-    r.shot('menu')
+    if MACOS:
+        r.check('its menu offers the whole screen and the windows of other apps', items and items[0] == 'Whole screen', items)
+        time.sleep(0.3)
+        r.shot('menu')
     shown = choose(r, 0)
     r.check('the top bar shows the recording with Stop', shown and shown.startswith('Recording screen') and 'Stop' in shown, shown)
     started = runs(r)
@@ -78,9 +89,14 @@ def record_screen(r):
 
     count = len(assets(r))
     r.s.run(f"[...{INDICATOR}.querySelectorAll('button')].find((b) => b.textContent === 'Stop').click()")
+    stopped = time.monotonic()
     added = wait(lambda: (a := assets(r)) and len(a) == count + 1 and a[-1], 20)
+    took = round(time.monotonic() - stopped, 1)
+    r.check('Stop ends the recording at once', took < 5, f'{took} s')
     r.check('Stop adds the recording to Media as a silent video', added and added['kind'] == 'video' and not added['hasAudio']
             and Path(added['path']).resolve() == target.resolve() and target.is_file(), added)
+    r.check('the first recording gives the empty project its shape, and the toast says so', canvas(r) == [1920, 1080]
+            and r.s.run("return document.body.textContent.includes('is in Media, and the project has its shape')"), canvas(r))
     r.check('it is named after what it showed', added and added['name'].strip() != '', added and added['name'])
     r.check('the top bar no longer shows a recording', wait(lambda: not r.s.run(f'return !!{INDICATOR}'), 5))
     r.check('nothing is placed on the timeline', all(not t['clips'] for t in r.state()['tracks']), r.state()['tracks'])
@@ -88,12 +104,23 @@ def record_screen(r):
     r.shot('added')
     small_window(r, 'added-1024')
     r.key('z', ctrlKey=True)
-    r.check('one undo takes it out of Media', wait(lambda: len(assets(r)) == count, 5), [a['name'] for a in assets(r)])
+    r.check('one undo takes it out of Media and the shape back', wait(lambda: len(assets(r)) == count and canvas(r) == [1080, 1920], 5),
+            [[a['name'] for a in assets(r)], canvas(r)])
+
+    # A format picked in Ratio, also the one the project has, stays.
+    r.s.run("[...document.querySelectorAll('button')].find((b) => b.title === 'Canvas ratio').click()")
+    wait(lambda: r.s.run("const i = [...document.querySelectorAll('[role=menuitemradio]')].find((b) => b.textContent.startsWith('9:16')); i?.click(); return !!i"), 5)
+    open_menu(r)
+    choose(r, 0)
+    r.s.run(f"[...{INDICATOR}.querySelectorAll('button')].find((b) => b.textContent === 'Stop').click()")
+    r.check('a format the user picked stays', wait(lambda: len(assets(r)) == count + 1, 20) and canvas(r) == [1080, 1920], canvas(r))
+    r.key('z', ctrlKey=True)
+    wait(lambda: len(assets(r)) == count, 5)
 
     # A window, then Discard: nothing is added and the file is gone.
     items = open_menu(r)
     windows = items[2:] if items and len(items) > 2 else []
-    if r.check('the menu lists at least one window to record', windows, items):
+    if MACOS and r.check('the menu lists at least one window to record', windows, items):
         shown = choose(r, 2)
         args = runs(r)[-1]
         r.check('a window is recorded by its id', shown and any(a.startswith('-l') and a[2:].isdigit() for a in args), [shown, args])
@@ -136,7 +163,7 @@ def record_screen(r):
             and not r.s.run(f'return !!{INDICATOR}'), added)
 
 
-if MACOS:
-    flow('screen_recording', 'Record screen in Media records nothing until the user picks the whole screen or a window; the '
+if not WINDOWS:
+    flow('screen_recording', 'Record screen in Media records nothing until the user asks; the '
          'top bar shows it with Stop and Discard, Stop adds it to Media as one undo step, Discard leaves nothing, and a '
          'recording the system ends lands in Media', before=setup)(record_screen)

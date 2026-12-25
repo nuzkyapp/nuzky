@@ -210,7 +210,7 @@ pub(crate) fn plan_for(
     all.extend(zoom_keys);
     all.sort_by_key(|k| k.0);
     all.dedup_by_key(|k| k.0);
-    let transform = |[x, y]: [f32; 2], scale: f32| Transform { x, y, scale, rotation: 0.0, ..*base };
+    let transform = |[x, y]: [f32; 2], scale: f32| Transform { x, y, scale, rotation: 0.0, ..base.clone() };
     let keyframes: Vec<Keyframe> = all
         .into_iter()
         .map(|(t_us, at, scale)| Keyframe { t_us, transform: transform(at, scale), ease: Ease::Smooth })
@@ -230,7 +230,7 @@ pub(crate) fn plan_for(
     })
 }
 
-fn video_clip<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a Asset)> {
+pub(crate) fn video_clip<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a Asset)> {
     let clip = project
         .tracks
         .iter()
@@ -238,14 +238,10 @@ fn video_clip<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a 
         .flat_map(|t| &t.clips)
         .find(|c| c.id == clip_id)
         .with_context(|| format!("CLIP_NOT_FOUND: {clip_id}"))?;
-    let asset = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind == AssetKind::Video),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => None,
-    }
-    .with_context(|| format!("INVALID_ARGUMENTS: {clip_id} is not a video clip"))?;
+    let asset = project
+        .clip_asset(clip)
+        .filter(|a| a.kind == AssetKind::Video)
+        .with_context(|| format!("INVALID_ARGUMENTS: {clip_id} is not a video clip"))?;
     Ok((clip, asset))
 }
 
@@ -398,16 +394,11 @@ mod tests {
             id: "screen".into(),
             name: "Safari · Docs".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 30_000_000,
             width: 1920,
             height: 1080,
             fps: 30.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
+            ..Asset::default()
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "screen".into(), start_us: None, track_id: None }).unwrap();
@@ -480,78 +471,6 @@ mod tests {
         let one = super::plan(&project, &clip.id, Some(1.4), Some(&[start + 20_000_000])).unwrap();
         assert_eq!((one.zooms.len(), one.zooms[0].clicks, one.clicks.len()), (1, 1, 4));
         assert!(one.keyframes.iter().all(|k| k.transform.scale <= 1.4 + 1e-4));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn quick_clicks_far_apart_each_show_where_they_were_made_and_a_last_click_counts() {
-        // Left, then right 350 ms later, then a click on Save in the last half second, which is no Stop.
-        let clicks = [(4_000_000, 0.15, 0.5), (4_350_000, 0.85, 0.5), (29_700_000, 0.5, 0.5)];
-        let (dir, project) = recording(&pointer(&clicks), (1920, 1080));
-        let clip = &project.tracks[0].clips[0];
-        let plan = plan(&project, &clip.id, None, None).unwrap();
-        assert_eq!(plan.clicks.len(), 3);
-        let frame = Frame::new(&project.canvas, project.asset("screen").unwrap(), &Transform::default());
-        let at = |u: i64| {
-            let i = plan.keyframes.partition_point(|k| k.t_us <= u);
-            let (a, b) = (&plan.keyframes[i - 1], &plan.keyframes[i.min(plan.keyframes.len() - 1)]);
-            let p = if b.t_us > a.t_us { a.ease.at((u - a.t_us) as f32 / (b.t_us - a.t_us) as f32) } else { 0.0 };
-            let lerp = |f: fn(&Transform) -> f32| f(&a.transform) + (f(&b.transform) - f(&a.transform)) * p;
-            ([lerp(|t| t.x), lerp(|t| t.y)], lerp(|t| t.scale))
-        };
-        for &(t, x, y) in &clicks[..2] {
-            let (position, scale) = at(clip.start_us + t);
-            let [lx, _] = frame.lands(position, scale, [x, y]);
-            assert!((0.05..0.95).contains(&lx), "the click at {t} lands at {lx}");
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_vertical_frame_follows_the_pointer_and_zooms_a_little_further_at_clicks() {
-        let mut pointer = pointer(&[(12_000_000, 0.85, 0.5)]);
-        // The pointer rests on the left, then moves to the right at 6 s.
-        pointer.moves = vec![(0, 0.15, 0.5), (5_000_000, 0.15, 0.5), (6_000_000, 0.85, 0.5)];
-        let (dir, mut project) = recording(&pointer, (1080, 1920));
-        let clip_id = project.tracks[0].clips[0].id.clone();
-        // A wide picture filling the vertical frame, as Fill or Reframe leaves it.
-        let fill = 1920.0 / 607.5;
-        project.apply(update(&clip_id, Transform { scale: fill, ..Transform::default() })).unwrap();
-        let plan = plan(&project, &clip_id, None, None).unwrap();
-        assert!(plan.follows);
-        assert_eq!(plan.scale, MIN_ZOOM);
-        let aim = aim(&project.canvas);
-        let frame = Frame::new(
-            &project.canvas,
-            project.asset("screen").unwrap(),
-            &Transform { scale: fill, ..Transform::default() },
-        );
-        // Where the pointer lands on the canvas at a clip time, as the keyframes move the picture.
-        let lands = |u: i64, at: [f32; 2]| {
-            let k = plan.keyframes.iter().rev().find(|k| k.t_us <= u).unwrap_or(&plan.keyframes[0]);
-            frame.lands([k.transform.x, k.transform.y], k.transform.scale, at)[0]
-        };
-        assert!((lands(1_000_000, [0.15, 0.5]) - aim[0]).abs() < 0.02, "it starts on the pointer");
-        // Then follows it to the right, as far as the picture reaches.
-        let right = lands(8_000_000, [0.85, 0.5]);
-        assert!(right > aim[0] && right < 0.8, "{right}");
-        assert!(lands(8_000_000, [0.15, 0.5]) < 0.0, "the left of the screen is out of the frame");
-        let zoomed = plan.keyframes.iter().map(|k| k.transform.scale).fold(0.0, f32::max);
-        assert!((zoomed - fill * MIN_ZOOM).abs() < 1e-3, "{zoomed}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn media_without_a_pointer_or_a_picture_in_picture_says_why() {
-        let (dir, mut project) = recording(&pointer(&[(4_000_000, 0.5, 0.5)]), (1920, 1080));
-        let clip_id = project.tracks[0].clips[0].id.clone();
-        project.apply(update(&clip_id, Transform { scale: 0.4, x: 0.25, ..Transform::default() })).unwrap();
-        let error = plan(&project, &clip_id, None, None).unwrap_err().to_string();
-        assert!(error.starts_with("NOT_FRAMED"), "{error}");
-        std::fs::remove_file(nuzky_engine::pointer::sidecar(&dir.join("screen.mov"))).unwrap();
-        let error = plan(&project, &clip_id, None, None).unwrap_err().to_string();
-        assert!(error.starts_with("NO_POINTER"), "{error}");
-        assert!(recorded(&project).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

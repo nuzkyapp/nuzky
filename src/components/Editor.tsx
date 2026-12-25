@@ -9,6 +9,7 @@ import { AgentCursor } from "./AgentCursor";
 import { Inspector } from "./inspector/Inspector";
 import { LeftPanel } from "./panel/LeftPanel";
 import { Preview } from "./preview/Preview";
+import { LookList } from "./looks/LookList";
 import { ReelList } from "./reels/ReelList";
 import { Timeline } from "./timeline/Timeline";
 import { TopBar } from "./TopBar";
@@ -32,6 +33,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
   const launcherOpen = useEditor((s) => s.launcherOpen);
   // Choosing reels: the candidates in the timeline's place, the preview wide without the inspector.
   const reels = useReels((s) => s.open);
+  const looks = useEditor((s) => s.comparing !== null);
   const full = usePreview((s) => s.full);
   const sides = {
     paddingLeft: dock.open && dock.mode === "left" ? GAP : MARGIN,
@@ -95,7 +97,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
             className="relative -my-0.5"
           />
           <div className="shrink-0 pb-2" style={sides}>
-            {reels ? <ReelList height={panes.timeline} /> : <Timeline height={panes.timeline} />}
+            {reels ? <ReelList height={panes.timeline} /> : looks ? <LookList height={panes.timeline} /> : <Timeline height={panes.timeline} />}
           </div>
         </div>
         {dock.open && dock.mode === "right" && <DockedAiPanel side="right" width={dock.width} />}

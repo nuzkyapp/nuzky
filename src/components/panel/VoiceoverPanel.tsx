@@ -1,123 +1,30 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Mic, Square, TriangleAlert, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { ArrowLeft, Square, X } from "lucide-react";
 import { useEditor } from "../../lib/store";
+import { videoEndReason } from "../../lib/soundPlace";
 import { formatDuration, formatTime } from "../../lib/time";
-import type { MicWarning } from "../../lib/types";
 import {
   cancelCountdown,
   closeVoiceover,
-  reopenVoiceover,
+  setVoiceoverMode,
   startCountdown,
   stopVoiceover,
   useMicLevel,
   useVoiceover,
-  videoEndReason,
   voiceoverKeys,
 } from "../../lib/voiceover";
-import { Button, IconButton, LockReason, useLockReason } from "../ui";
-
-const MAC = navigator.userAgent.includes("Mac");
-
-/** While the creator reads, one line of fixed height, so the script never moves; the whole advice is its tooltip. */
-const SHORT: Record<MicWarning, string> = {
-  loud: "Too loud, move back a little",
-  quiet: "Too quiet, move closer",
-  silent: "Nuzky hears nothing",
-};
-
-const WARNINGS: Record<MicWarning, string> = {
-  loud: "Too loud, your voice may distort. Move back from the microphone or turn its input level down.",
-  quiet: "Too quiet. Move closer to the microphone or turn its input level up.",
-  silent: MAC
-    ? "Nuzky hears nothing. Check that the microphone is on and that Nuzky may use it in System Settings › Privacy & Security › Microphone."
-    : "Nuzky hears nothing. Check that the microphone is on and that Nuzky may use it in the system's privacy settings.",
-};
-
-/** The meter spans -60 to 0 dBFS; the mark at -12 dBFS is where a voice's loudest moments should land. */
-const share = (db: number) => Math.max(0, Math.min(1, (db + 60) / 60));
-const MARK = share(-12);
-
-/** The microphone's level, drawn on its own as it changes 20 times a second. */
-function Meter({ reading }: { reading: boolean }) {
-  const level = useMicLevel((s) => s.level);
-  const loud = level?.warning === "loud";
-  const low = level?.warning === "quiet" || level?.warning === "silent";
-  return (
-    <>
-      <div
-        role="meter"
-        aria-label="Microphone level"
-        aria-valuemin={-60}
-        aria-valuemax={0}
-        aria-valuenow={Math.round(level?.peakDb ?? -60)}
-        aria-valuetext={level ? `${Math.round(level.peakDb)} dB` : "No sound yet"}
-        title="Your voice's loudest moments should reach about the mark"
-        className="relative mt-2 h-1.5 overflow-hidden rounded-full bg-white/[.08]"
-      >
-        <div
-          data-meter-fill
-          className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-75 ease-out ${loud ? "bg-danger" : low ? "bg-warn" : "bg-ok"}`}
-          style={{ width: `${share(level?.peakDb ?? -60) * 100}%` }}
-        />
-        <div aria-hidden className="absolute -inset-y-px w-px bg-white/35" style={{ left: `${MARK * 100}%` }} />
-      </div>
-      {reading ? (
-        <p data-mic-warning={level?.warning ?? undefined} role="status" title={level?.warning ? WARNINGS[level.warning] : undefined} className="mt-2 flex h-4 items-center gap-1.5 text-[12px] leading-4 text-fg">
-          {level?.warning && (
-            <>
-              <TriangleAlert size={14} className={`shrink-0 ${loud ? "text-danger" : "text-warn"}`} />
-              <span className="truncate">{SHORT[level.warning]}</span>
-            </>
-          )}
-        </p>
-      ) : (
-        level?.warning && (
-          <p data-mic-warning={level.warning} role="status" className="mt-2 flex items-start gap-1.5 text-[12px] leading-4 text-fg">
-            <TriangleAlert size={14} className={`mt-px shrink-0 ${loud ? "text-danger" : "text-warn"}`} />
-            <span>{WARNINGS[level.warning]}</span>
-          </p>
-        )
-      )}
-    </>
-  );
-}
+import { leaveOwnVoice, useOwnVoice } from "../../lib/ownVoice";
+import { useToastsAbove } from "../Toasts";
+import { Button, IconButton, LockReason, Segmented, useLockReason } from "../ui";
+import { Microphone } from "./Microphone";
+import { OwnVoice } from "./OwnVoice";
+import { ReadAloud } from "./ReadAloud";
+import { ScriptField } from "./ScriptField";
 
 /** How long the take is, as its clip on the timeline says it. */
 function TakeLength() {
   const length = useMicLevel((s) => formatDuration(s.level?.recordedUs ?? 0));
   return <span className="tabular text-[13px] text-muted">{length}</span>;
-}
-
-/**
- * The project's script. While it has focus the field shows what was typed, not the confirmed project, which
- * arrives a moment later and would move the caret; each focus is one undo step.
- */
-function ScriptField({ disabled }: { disabled: string | null }) {
-  const script = useEditor((s) => s.snap?.project.script ?? "");
-  const edit = useEditor((s) => s.edit);
-  const [draft, setDraft] = useState<string | null>(null);
-  return (
-    <>
-      <label htmlFor="voiceover-script" className="mt-4 mb-1.5 text-[12px] leading-4 text-muted">
-        Script
-      </label>
-      <textarea
-        id="voiceover-script"
-        data-voiceover-script
-        value={draft ?? script}
-        disabled={!!disabled}
-        title={disabled ?? undefined}
-        placeholder="Paste or write what you'll say"
-        spellCheck
-        onChange={(e) => {
-          setDraft(e.target.value);
-          void edit({ type: "setScript", text: e.target.value }, "script");
-        }}
-        onBlur={() => setDraft(null)}
-        className="scroll-shown min-h-0 flex-1 resize-none rounded-lg border border-white/[.08] bg-white/[.055] px-3 py-2.5 text-[15px] leading-[22px] text-fg placeholder:text-muted focus:border-accent disabled:opacity-40"
-      />
-    </>
-  );
 }
 
 /**
@@ -141,13 +48,76 @@ function ReadingView() {
   );
 }
 
+const MODES = [
+  { id: "record" as const, label: "Record", title: "Say it yourself into the microphone" },
+  { id: "read" as const, label: "Read aloud", title: "A voice on this computer reads your text" },
+];
+
+/** The voiceover in the library's place: the creator records their own voice, or a voice reads their text, also one made of their own. */
+export function VoiceoverPanel() {
+  const { phase, mode } = useVoiceover();
+  const own = mode === "own";
+  const sampling = useOwnVoice((s) => s.recording) && own;
+  const recording = phase === "recording" || phase === "stopping" || sampling;
+  const counting = phase === "countdown";
+  const close = () => void closeVoiceover();
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col px-3.5"
+      data-voiceover={mode}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && phase === "ready" && !sampling) {
+          e.stopPropagation();
+          if (own) leaveOwnVoice();
+          else close();
+        }
+      }}
+    >
+      <div className="flex h-12 shrink-0 items-center gap-2">
+        {recording ? (
+          <>
+            <span aria-hidden className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-danger motion-reduce:animate-none" />
+            <h2 className="text-[13px] font-semibold text-fg">Recording</h2>
+            <TakeLength />
+          </>
+        ) : (
+          <>
+            {own && (
+              <LockReason.Provider value={null}>
+                <IconButton round label="Back to Read aloud" onClick={leaveOwnVoice} data-own-voice-back>
+                  <ArrowLeft size={16} />
+                </IconButton>
+              </LockReason.Provider>
+            )}
+            <h2 className="text-[13px] font-semibold text-fg">{own ? "Your own voice" : "Voiceover"}</h2>
+            <div className="flex-1" />
+            <LockReason.Provider value={null}>
+              <IconButton round label="Close voiceover" disabled={counting} onClick={close}>
+                <X size={16} />
+              </IconButton>
+            </LockReason.Provider>
+          </>
+        )}
+      </div>
+      {!recording && !counting && !own && (
+        <LockReason.Provider value={null}>
+          <div className="mb-3 shrink-0">
+            <Segmented label="Whose voice" options={MODES} value={mode} onChange={(id) => void setVoiceoverMode(id)} />
+          </div>
+        </LockReason.Provider>
+      )}
+      {own ? <OwnVoice /> : mode === "read" ? <ReadAloud /> : <Recorder />}
+    </div>
+  );
+}
+
 /**
- * Record voiceover, in the library's place: the microphone and its meter, the script, and Record, which counts down
+ * Recording: the microphone and its meter, the script, and Record, which counts down
  * 3, 2, 1 and records from the playhead while the video plays without its sound. Stop puts the take on the
  * timeline where it started, as one undo step.
  */
-export function VoiceoverPanel() {
-  const { phase, microphone, error, startUs, unsaved, asking } = useVoiceover();
+function Recorder() {
+  const { phase, microphone, startUs, unsaved } = useVoiceover();
   const playhead = useEditor((s) => s.timeUs);
   const atVideoEnd = useEditor((s) => videoEndReason(s.snap?.project, s.timeUs));
   const lock = useLockReason();
@@ -162,10 +132,7 @@ export function VoiceoverPanel() {
 
   // Toasts move above Record, Stop or Add while the voiceover shows, so an Undo toast never covers them.
   const footer = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    useEditor.setState({ toastLift: footer.current?.offsetHeight ?? 0 });
-  }, [phase, unsaved]);
-  useEffect(() => () => useEditor.setState({ toastLift: 0 }), []);
+  useToastsAbove(footer);
 
   const recordReason =
     lock ??
@@ -176,63 +143,9 @@ export function VoiceoverPanel() {
         : unsaved
           ? "Add or discard the last voiceover first"
           : atVideoEnd);
-  const close = () => void closeVoiceover();
   return (
-    <div
-      className="flex min-h-0 flex-1 flex-col px-3.5"
-      data-voiceover
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && phase === "ready") {
-          e.stopPropagation();
-          close();
-        }
-      }}
-    >
-      <div className="flex h-12 shrink-0 items-center gap-2">
-        {recording ? (
-          <>
-            <span aria-hidden className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-danger motion-reduce:animate-none" />
-            <h2 className="text-[13px] font-semibold text-fg">Recording</h2>
-            <TakeLength />
-          </>
-        ) : (
-          <>
-            <h2 className="text-[13px] font-semibold text-fg">Voiceover</h2>
-            <div className="flex-1" />
-            <LockReason.Provider value={null}>
-              <IconButton round label="Close voiceover" disabled={counting} onClick={close}>
-                <X size={16} />
-              </IconButton>
-            </LockReason.Provider>
-          </>
-        )}
-      </div>
-
-      <div className="flex items-start gap-1.5 text-[12px] leading-4 text-muted">
-        <Mic size={14} className="mt-px shrink-0" />
-        <span className={asking ? "" : "truncate"} data-microphone>
-          {microphone ?? (asking ? "Allow Nuzky to use the microphone in the window macOS shows" : phase === "opening" ? "Opening the microphone…" : "No microphone")}
-        </span>
-      </div>
-      {error ? (
-        <div className="mt-2 flex flex-col items-start gap-2">
-          <p role="alert" data-mic-error className="flex items-start gap-1.5 text-[12px] leading-4 text-fg">
-            <TriangleAlert size={14} className="mt-px shrink-0 text-danger" />
-            <span>{error}</span>
-          </p>
-          <LockReason.Provider value={null}>
-            <Button
-              variant="plain"
-              className="h-7 px-3 text-[12px]"
-              onClick={() => void reopenVoiceover()}
-            >
-              Try again
-            </Button>
-          </LockReason.Provider>
-        </div>
-      ) : (
-        <Meter reading={recording || counting} />
-      )}
+    <>
+      <Microphone reading={recording || counting} />
 
       {recording || counting ? <ReadingView /> : <ScriptField disabled={lock} />}
 
@@ -288,7 +201,7 @@ export function VoiceoverPanel() {
           </>
         )}
       </div>
-    </div>
+    </>
   );
 }
 

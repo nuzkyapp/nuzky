@@ -1,10 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
+import { loadAgents, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
+import { plural } from "./beatText";
 import { listDrafts, rememberDraftFolder } from "./capcut";
 import { showHome, useLibrary } from "./library";
+import { loadModels, resolved, useModels } from "./models";
 import { useEditor } from "./store";
-import type { CapCutDraft, JobEvent, StyleAction, StylePair, StylePairResult, StyleTimelineResult, StyleView, TimelinePlan } from "./types";
+import { aiNews, learnedNews, learnedText } from "./styleText";
+import type { CapCutDraft, JobEvent, StyleAction, StylePair, StylePairResult, StyleTimelineResult, StyleView, SyncStatus, TimelinePlan } from "./types";
 
 /** A job learning from videos: its pairs and how each ended, in order. */
 export type Learning = { jobId: string; pairs: StylePair[]; results: (StylePairResult | null)[] };
@@ -56,27 +60,17 @@ export const useStyle = create<StyleState>(() => ({
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
 export async function loadStyle() {
   try {
     const before = useStyle.getState().view;
     const view = await api.styleView();
     useStyle.setState({ view, error: null });
-    // A project Nuzky learned from by itself is news when it brought new suggestions.
-    const learned = view.sources[0];
-    if (before && learned?.kind === "project" && learned.atMs !== before.sources[0]?.atMs && view.suggestions.length > before.suggestions.length) {
-      const more = view.suggestions.length - before.suggestions.length;
-      useEditor.getState().toast({ kind: "info", text: `Learned from ${learned.title}: ${plural(more, "new suggestion")}`, action: { label: "Review", run: openStyle } });
-    }
-    // A change the AI made, in the panel or anywhere else, is news with Undo; the creator's own are not.
-    const newest = view.versions[0];
-    if (before && newest && newest.index > before.version && newest.label.startsWith("AI: ")) {
-      useEditor.getState().toast({
-        kind: "success",
-        text: `The AI changed your style: ${newest.label.slice(4)}`,
-        action: { label: "Undo", run: () => void changeStyle({ type: "restore", index: before.version }) },
-      });
+    const learned = learnedNews(before, view);
+    if (learned) useEditor.getState().toast({ kind: "info", text: learned, action: { label: "Review", run: openStyle } });
+    const changed = aiNews(before, view);
+    if (before && changed) {
+      const undo = () => void changeStyle({ type: "restore", index: before.version });
+      useEditor.getState().toast({ kind: "success", text: changed, action: { label: "Undo", run: undo } });
     }
   } catch (e) {
     useStyle.setState({ error: plainError(errorText(e)) });
@@ -93,6 +87,11 @@ export async function changeStyle(action: StyleAction, done?: string): Promise<b
     useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
     return false;
   }
+}
+
+/** A toast for a change of the style, with Undo back to `version`. */
+export function toastUndo(text: string, version: number) {
+  useEditor.getState().toast({ kind: "success", text, action: { label: "Undo", run: () => void changeStyle({ type: "restore", index: version }) } });
 }
 
 export async function startLearning(pairs: StylePair[]) {
@@ -196,10 +195,41 @@ export function openStyle() {
 }
 
 
+let rewriting = false;
+
+/**
+ * Has a style from an older Nuzky rewritten into today's form, once. It asks again when the account has synced or the
+ * style changed, as another computer may bring one; without anything to rewrite the answer costs two small reads.
+ */
+async function rewriteOld() {
+  if (rewriting) return;
+  rewriting = true;
+  try {
+    if (!(await api.styleIsOld())) return;
+    // Which agents are here decides who the panel's is, when the creator never chose one.
+    if (!useAgent.getState().agents) await loadAgents();
+    const { agent } = useAgent.getState();
+    if (agent !== "chatgpt" && !useModels.getState().lists[agent]) await loadModels(agent);
+    await api.rewriteStyle(agent, resolved(agent).model?.slug ?? null);
+  } catch (e) {
+    // The style stays as it was and works as before; Nuzky tries again when it starts anew.
+    console.warn("Rewriting the style:", errorText(e));
+  } finally {
+    rewriting = false;
+  }
+}
+
 /** Keeps the style current as learning finds things, and reports a learning job that ends with its dialog closed. */
 export function listenStyle() {
+  void rewriteOld();
   const offs = [
-    listen("style-changed", () => void loadStyle()),
+    listen("style-changed", () => {
+      void loadStyle();
+      void rewriteOld();
+    }),
+    listen<SyncStatus>("sync-changed", (e) => {
+      if (!e.payload.syncing) void rewriteOld();
+    }),
     listen<StylePairResult>("style-pair", (e) => {
       const learning = useStyle.getState().learning;
       if (learning?.jobId !== e.payload.jobId) return;
@@ -226,9 +256,7 @@ export function listenStyle() {
         const what = projectsLearning.tab === "capcut" ? "draft" : "project";
         toast({ kind: "success", text: `Learned from ${plural(learned, what)}`, action: { ...details, label: "Review" } });
       } else if (job.status === "done" && learning) {
-        const learned = learning.results.filter((r) => r && !r.error).length;
-        const found = view?.suggestions.length ?? 0;
-        toast({ kind: "success", text: `Learned from ${plural(learned, "video")}: ${plural(found, "suggestion")}`, action: { label: "Review", run: openStyle } });
+        toast({ kind: "success", text: learnedText(learning.results, view?.suggestions.length ?? 0), action: { label: "Review", run: openStyle } });
       }
       if (job.status === "failed") toast({ kind: "error", text: plainError(job.message ?? "Learning failed"), action: details });
     }),

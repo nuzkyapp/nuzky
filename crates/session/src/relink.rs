@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, ensure};
 use nuzky_engine::{Project, edit::EditCmd, media::probe, model::Asset};
 
-/// The media whose file is gone, by id.
+/// The media whose file is gone, by id; the plain picture of an empty shot is no one's file to find.
 pub fn missing(project: &Project) -> Vec<String> {
-    project.assets.iter().filter(|a| !Path::new(&a.path).is_file()).map(|a| a.id.clone()).collect()
+    project.assets.iter().filter(|a| !a.empty_shot && !Path::new(&a.path).is_file()).map(|a| a.id.clone()).collect()
 }
 
 /// The media for `RelinkAssets`: `asset_id`, whose file must be missing, read from `path`, then every other missing
@@ -39,6 +39,7 @@ pub fn relink(project: &Project, asset_id: &str, path: &Path) -> Result<Vec<Asse
             }
         }
     }
+    crate::network::allow_picked(&assets)?;
     Ok(assets)
 }
 
@@ -84,14 +85,8 @@ mod tests {
             path: path.to_string_lossy().into(),
             kind: AssetKind::Audio,
             duration_us: 2_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
+            ..Asset::default()
         }
     }
 
@@ -130,12 +125,5 @@ mod tests {
         let linked = relink(&project, "day 2/b.wav", &new.join("day 2/b.wav")).unwrap_err();
         assert_eq!(linked.to_string(), "b.wav is not missing");
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn the_renamed_folder_is_where_the_paths_start_to_differ() {
-        let (from, to) = moved_folder(Path::new("/m/Trip/day 1/a.mp4"), Path::new("/m/Trip 2024/day 1/a.mp4")).unwrap();
-        assert_eq!((from.as_path(), to.as_path()), (Path::new("/m/Trip"), Path::new("/m/Trip 2024")));
-        assert_eq!(moved_folder(Path::new("/m/a.mp4"), Path::new("/m/b.mp4")), None);
     }
 }

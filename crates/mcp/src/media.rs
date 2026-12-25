@@ -5,12 +5,14 @@ use nuzky_engine::{
     Pending, Project, Renderer, Wait,
     media::{DecodedFrame, VideoDecoder},
     model::{Background, ClipContent, ThumbnailFormat},
+    stabilize::Cameras,
 };
 use serde_json::{Value, json};
 
 const DEFAULT_WIDTH: u32 = 320;
 pub const MAX_FRAMES: usize = 16;
 const LABEL_HEIGHT: u32 = 24;
+const COLUMNS: usize = 4;
 use crate::limits::MAX_SHEET_PIXELS;
 
 pub fn check_media(project: &Project) -> Result<()> {
@@ -28,13 +30,71 @@ pub fn check_media(project: &Project) -> Result<()> {
     Ok(())
 }
 
+/// The enhanced clips of `project` that still show their original, as their copies are not made yet.
+pub fn not_enhanced_yet(project: &Project, cache_dir: &Path) -> Vec<String> {
+    let waiting = nuzky_engine::enhance::missing(cache_dir, project);
+    let clips = project.tracks.iter().flat_map(|t| &t.clips);
+    let waits = |clip: &&nuzky_engine::model::Clip| match &clip.content {
+        ClipContent::Media { enhance: true, asset_id, .. } => waiting.iter().any(|(asset, _)| asset.id == *asset_id),
+        _ => false,
+    };
+    clips.filter(waits).map(|clip| clip.id.clone()).collect()
+}
+
+/// One picture before and after enhancing side by side, as a PNG in the cache.
+pub fn before_after(made: &nuzky_vision::enhance::Compared, cache_dir: &Path) -> Result<std::path::PathBuf> {
+    let (w, h) = (made.size.0 as usize, made.size.1 as usize);
+    let rows = made.before.chunks(w * 4).zip(made.after.chunks(w * 4));
+    let both: Vec<u8> = rows.flat_map(|(before, after)| before.iter().chain(after).copied()).collect();
+    let dir = cache_dir.join("masks");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("enhanced-{}.png", nuzky_engine::edit::new_id()));
+    std::fs::write(&path, nuzky_engine::enhance::png(&both, 2 * w as u32, h as u32)?)?;
+    Ok(path)
+}
+
+/// The picture an object was marked in with what is selected in green, as a PNG in the cache.
+pub fn selection(
+    asset: &nuzky_engine::model::Asset,
+    look: &nuzky_vision::object::Look,
+    at_us: i64,
+    cache_dir: &Path,
+) -> Result<std::path::PathBuf> {
+    let mut picture = nuzky_vision::object::picture_at(asset, at_us, (look.width, look.height))?;
+    for (px, alpha) in picture.as_chunks_mut::<4>().0.iter_mut().zip(&look.alpha) {
+        let share = *alpha as f32 / 255.0 * 0.55;
+        for (value, green) in px.iter_mut().zip([40.0, 220.0, 90.0]) {
+            *value = (*value as f32 * (1.0 - share) + green * share) as u8;
+        }
+    }
+    let dir = cache_dir.join("masks");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("selection-{}.png", nuzky_engine::edit::new_id()));
+    std::fs::write(&path, nuzky_engine::enhance::png(&picture, look.width, look.height)?)?;
+    Ok(path)
+}
+
+/// What stabilizing came to for the clips of `project` whose camera motion is measured.
+pub fn stabilized(project: &Project, cache_dir: &Path) -> Vec<Value> {
+    let mut cameras = Cameras::new(cache_dir.to_owned());
+    let clips = project.tracks.iter().flat_map(|t| &t.clips);
+    let results = clips.filter_map(|clip| Some((clip, cameras.result(project, clip)?)));
+    results
+        .map(|(clip, result)| {
+            let round = |v: f32| (v as f64 * 1000.0).round() / 1000.0;
+            json!({"clip_id": clip.id, "zoom": round(result.zoom), "still": result.still,
+                "shake_before": round(result.shake_before), "shake_after": round(result.shake_after)})
+        })
+        .collect()
+}
+
 pub fn contact_sheet(
     project: &Project,
     times: &[i64],
     width: Option<u32>,
     safe_area: bool,
     cache_dir: &Path,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<Vec<u8>>> {
     ensure!(!times.is_empty() && times.len() <= MAX_FRAMES, "Provide 1..={MAX_FRAMES} frame times");
     ensure!(
         times.iter().all(|t| *t >= 0 && *t < project.duration_us()),
@@ -45,7 +105,7 @@ pub fn contact_sheet(
     ensure!((96..=1280).contains(&width), "Frame width must be 96..=1280 pixels");
     let height = (width as u64 * project.canvas.height as u64 / project.canvas.width as u64) as u32;
     let mut renderer = None;
-    sheet(times, width, height, |time| {
+    sheets(times, width, height, |time| {
         let renderer = match &mut renderer {
             Some(renderer) => renderer,
             None => {
@@ -86,7 +146,12 @@ const DECODE_ON_US: i64 = 2_000_000;
 
 /// The frames of the video file at `path` shown at `times`, decoded from the file itself, laid out as `contact_sheet`
 /// lays out the timeline. `cancelled` is checked on every decoded frame.
-pub fn file_sheet(path: &Path, times: &[i64], width: Option<u32>, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+pub fn file_sheet(
+    path: &Path,
+    times: &[i64],
+    width: Option<u32>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<u8>>> {
     ensure!(!times.is_empty() && times.len() <= MAX_FRAMES, "Provide 1..={MAX_FRAMES} frame times");
     let width = width.unwrap_or(DEFAULT_WIDTH);
     ensure!((96..=1280).contains(&width), "Frame width must be 96..=1280 pixels");
@@ -100,7 +165,7 @@ pub fn file_sheet(path: &Path, times: &[i64], width: Option<u32>, cancelled: &dy
     let (w, h) = decoder.source_size();
     let height = ((width as u64 * h as u64 / w.max(1) as u64) as u32).max(2);
     let (mut covering, mut next) = (None::<DecodedFrame>, None::<DecodedFrame>);
-    sheet(times, width, height, |time| {
+    sheets(times, width, height, |time| {
         let want = time + FRAME_SLACK_US;
         if !covering.as_ref().is_some_and(|(t, _)| *t <= want && want - *t <= DECODE_ON_US) {
             decoder.seek(want)?;
@@ -125,21 +190,31 @@ pub fn file_sheet(path: &Path, times: &[i64], width: Option<u32>, cancelled: &dy
     })
 }
 
-/// Lays out frames of `width` × `height`, four in a row, each labelled with its time, as one PNG. `frame` gives the
-/// straight RGBA of the frame at a time.
-pub(crate) fn sheet(
+/// Lays out frames of `width` × `height`, four in a row, each labelled with its time, as a PNG. A last row that is not
+/// full is a PNG of its own, as an agent pays for empty places as for frames. `frame` gives the straight RGBA of the
+/// frame at a time.
+pub(crate) fn sheets(
     times: &[i64],
     width: u32,
     height: u32,
     mut frame: impl FnMut(i64) -> Result<Vec<u8>>,
-) -> Result<Vec<u8>> {
-    let columns = (times.len() as u32).min(4);
-    let rows = (times.len() as u32).div_ceil(columns);
-    let (sheet_w, sheet_h) = (columns * width, rows * (height + LABEL_HEIGHT));
+) -> Result<Vec<Vec<u8>>> {
     ensure!(
-        sheet_w as u64 * sheet_h as u64 <= MAX_SHEET_PIXELS,
+        times.len() as u64 * width as u64 * (height + LABEL_HEIGHT) as u64 <= MAX_SHEET_PIXELS,
         "RESULT_TOO_LARGE: contact sheet exceeds transport budget; use a smaller width or fewer times"
     );
+    let (full, rest) = times.split_at(times.len() / COLUMNS * COLUMNS);
+    [full, rest]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| sheet(part, width, height, &mut frame))
+        .collect()
+}
+
+fn sheet(times: &[i64], width: u32, height: u32, frame: &mut impl FnMut(i64) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+    let columns = times.len().min(COLUMNS) as u32;
+    let rows = (times.len() as u32).div_ceil(columns);
+    let (sheet_w, sheet_h) = (columns * width, rows * (height + LABEL_HEIGHT));
     let mut pixels = vec![0u8; sheet_w as usize * sheet_h as usize * 4];
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
@@ -161,15 +236,7 @@ pub(crate) fn sheet(
             width - 12,
         );
     }
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, sheet_w, sheet_h);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder
-        .write_header()
-        .context("Writing PNG header")?
-        .write_image_data(&pixels)
-        .context("Encoding contact sheet")?;
-    Ok(png)
+    nuzky_engine::enhance::png(&pixels, sheet_w, sheet_h)
 }
 
 // A tiny fixed numeric font keeps timestamp labels independent of system fonts.
@@ -340,107 +407,4 @@ pub fn colors(rgba: &[u8], width: u32, height: u32) -> (f64, Vec<Value>) {
         })
         .collect();
     (round(visible as f64 / (w * h).max(1) as f64), list)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn safe_area_shades_only_unsafe_vertical_margins() {
-        let mut canvas = Project::new("safe area").canvas;
-        canvas.width = 1080;
-        canvas.height = 1920;
-        let mut pixels = vec![100; 108 * 192 * 4];
-        shade_unsafe(&mut pixels, 108, 192, &canvas);
-        assert_eq!(&pixels[(80 * 108 + 54) * 4..][..4], &[100; 4]);
-        assert_eq!(&pixels[..4], &[135, 95, 90, 100]);
-        canvas.width = 1920;
-        canvas.height = 1080;
-        let before = pixels.clone();
-        shade_unsafe(&mut pixels, 108, 192, &canvas);
-        assert_eq!(pixels, before);
-    }
-
-    fn image(w: usize, h: usize, pixel: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
-        (0..w * h).flat_map(|i| pixel(i % w, i / w)).collect()
-    }
-
-    const RED: [u8; 4] = [0xe5, 0x09, 0x14, 255];
-
-    /// A 20x20 red square in the middle of 40x40, half its pixels off by up to 6 as JPEG leaves them.
-    fn square(x: usize, y: usize, outside: [u8; 4]) -> [u8; 4] {
-        if !((10..30).contains(&x) && (10..30).contains(&y)) {
-            return outside;
-        }
-        let [r, g, b, a] = RED;
-        match (x + y * 3) % 6 {
-            3 => [r + 6, g - 6, b + 6, a],
-            4 => [r - 6, g + 6, b - 6, a],
-            5 => [r + 6, g + 6, b + 6, a],
-            _ => RED,
-        }
-    }
-
-    #[test]
-    fn colors_count_only_what_shows_and_name_a_noisy_colour_exactly() {
-        let logo = image(40, 40, |x, y| square(x, y, if x < 5 { [255, 255, 255, 127] } else { [0; 4] }));
-        let (visible, colors) = colors(&logo, 40, 40);
-        assert_eq!(visible, 0.25);
-        assert_eq!(colors, [json!({"hex": "#e50914", "share": 1.0})]);
-    }
-
-    #[test]
-    fn colors_keep_close_brand_blues_apart_and_leave_out_specks() {
-        let flag = image(40, 10, |x, y| match (x, y) {
-            (39, 9) => [0, 0, 0, 255],
-            (0..24, _) => [0x00, 0x57, 0xb8, 255],
-            _ => [0x00, 0x78, 0xd4, 255],
-        });
-        let (visible, colors) = colors(&flag, 40, 10);
-        assert_eq!(visible, 1.0);
-        // Neither blue is most of the border, so neither is a backdrop.
-        assert_eq!(colors, [json!({"hex": "#0057b8", "share": 0.6}), json!({"hex": "#0078d4", "share": 0.4})]);
-    }
-
-    #[test]
-    fn colors_mark_the_backdrop_only_along_a_mostly_shown_border() {
-        let white = [255; 4];
-        let card = image(40, 40, |x, y| square(x, y, white));
-        let (visible, colors) = colors(&card, 40, 40);
-        assert_eq!(visible, 1.0);
-        assert_eq!(
-            colors,
-            [json!({"hex": "#ffffff", "share": 0.75, "background": true}), json!({"hex": "#e50914", "share": 0.25})]
-        );
-        // With the left part of the border transparent, the white is not a backdrop any more.
-        let torn = image(40, 40, |x, y| square(x, y, if x < 12 { [0; 4] } else { white }));
-        let (_, torn) = super::colors(&torn, 40, 40);
-        assert!(torn.iter().all(|c| c.get("background").is_none()), "{torn:?}");
-        assert_eq!(torn[0]["hex"], "#ffffff");
-    }
-
-    #[test]
-    fn colors_of_a_faint_watermark() {
-        let faint = image(40, 40, |x, y| match square(x, y, [0; 4]) {
-            [r, g, b, 255] => [r, g, b, 96],
-            outside => outside,
-        });
-        assert_eq!(colors(&faint, 40, 40), (0.25, vec![json!({"hex": "#e50914", "share": 1.0})]));
-    }
-
-    #[test]
-    fn colors_count_a_sky_of_unique_shades_beside_many_flat_colours() {
-        // The top half is 2048 blues that each occur once, the bottom half 32 flat colours a row each.
-        let photo = image(64, 64, |x, y| {
-            let (k, i) = (y * 64 + x, y.saturating_sub(32));
-            let [r, g, b] = if y < 32 {
-                [k % 16, k / 16 % 16, 200 + k / 256]
-            } else {
-                [100 + 50 * (i % 4), 100 + 50 * (i / 4 % 4), 60 * (i / 16)]
-            };
-            [r as u8, g as u8, b as u8, 255]
-        });
-        assert_eq!(colors(&photo, 64, 64).1[0], json!({"hex": "#0000c8", "share": 0.5}));
-    }
 }

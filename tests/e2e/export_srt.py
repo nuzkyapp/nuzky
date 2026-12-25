@@ -161,7 +161,6 @@ def export_srt(r):
     r.shot('srt-two-languages')
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return [innerWidth, innerHeight]') == [1024, 640], 5)
-    time.sleep(1)
     r.shot('srt-two-languages-small')
     fits = "return (({top, bottom}) => top >= 0 && bottom <= innerHeight)(document.querySelector('[role=dialog]').getBoundingClientRect())"
     r.check('at the smallest window the whole dialog shows', r.s.run(fits))

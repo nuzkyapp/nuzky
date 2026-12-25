@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, ArrowUpRight, Check, HardDrive, Loader2, Mail, RefreshCw, Scissors } from "lucide-react";
+import { AlertCircle, AlertTriangle, ArrowUpRight, Check, HardDrive, Loader2, Mail, RefreshCw, Scissors, UserRound } from "lucide-react";
 import { cancelSignIn, check, initial, manage, signIn, signOut, syncNow, useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
-import { whenLabel } from "../../lib/library";
+import { syncedLabel } from "../../lib/revisions";
 import type { AccountStatus } from "../../lib/types";
 import { GoogleLogo } from "../GoogleLogo";
 import { Button } from "../ui";
@@ -26,16 +26,27 @@ export function GoogleButton({ size = "h-10 w-[236px] text-[14px]" }: { size?: s
   );
 }
 
-function Waiting() {
+/** The row while the browser signs in; `main` gives Cancel the focus of the main action. */
+export function Waiting({ text = "Continue in your browser…", height = "h-10 w-full", main = true, onCancel }: { text?: string; height?: string; main?: boolean; onCancel: () => void }) {
   return (
-    <div role="status" className="flex h-10 w-full items-center gap-2.5 text-[13px] text-fg">
+    <div role="status" className={`flex ${height} items-center gap-2.5 text-[13px] text-fg`}>
       <Loader2 size={16} className="shrink-0 animate-spin text-accent" />
-      <span className="flex-1">Continue in your browser…</span>
-      <Button pill data-autofocus onClick={cancelSignIn}>
+      <span className="flex-1">{text}</span>
+      <Button pill data-autofocus={main || undefined} onClick={onCancel}>
         Cancel
       </Button>
     </div>
   );
+}
+
+/** The main action takes the keyboard once it shows, and again when the state `shown` names changes it, while the keyboard is in the box or nowhere else. */
+export function useMainAction(shown: string) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const at = document.activeElement;
+    if (at && (at === document.body || box.current?.contains(at) || at.matches("[data-settings-body]"))) box.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+  }, [shown]);
+  return box;
 }
 
 function SignedOut({ email }: { email: string | null }) {
@@ -50,7 +61,7 @@ function SignedOut({ email }: { email: string | null }) {
           </p>
         </div>
         {waiting ? (
-          <Waiting />
+          <Waiting onCancel={cancelSignIn} />
         ) : (
           <>
             <GoogleButton />
@@ -81,9 +92,7 @@ export function useSyncedLabel(ms: number | null) {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
-  if (ms === null) return null;
-  const when = whenLabel(ms, Math.max(now, ms));
-  return `Synced ${when === "Just now" || when === "Yesterday" ? when.toLowerCase() : when}`;
+  return ms === null ? null : syncedLabel(ms, now);
 }
 
 /** Your style and caption styles: when they last synced, or why they didn't, History… and Sync now. */
@@ -149,7 +158,7 @@ function SignedIn({ status }: { status: Extract<AccountStatus, { state: "signedI
         <Item icon={<HardDrive size={15} />} title="Projects and footage" detail={`Stay on ${THIS_COMPUTER}. Only your style syncs.`} />
       </Group>
       <Group title="Account">
-        <Item title="Manage account" detail="Set or change your password, or delete your account">
+        <Item icon={<UserRound size={15} />} title="Manage account" detail="Set or change your password, or delete your account">
           <Button pill data-autofocus onClick={() => void manage()} className="gap-1.5">
             Open in browser <ArrowUpRight size={12} />
           </Button>
@@ -171,14 +180,7 @@ export function AccountPane() {
     if (!useAccount.getState().action) void check();
   }, []);
 
-  // The main action takes the keyboard once it shows, and again when the state changes it, while the keyboard is here.
-  const pane = useRef<HTMLDivElement>(null);
-  const shown = `${checking && !status ? "checking" : status?.state}:${action}`;
-  useEffect(() => {
-    const at = document.activeElement;
-    if (at && (at === document.body || pane.current?.contains(at) || at.matches("[data-settings-body]")))
-      pane.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-  }, [shown]);
+  const pane = useMainAction(`${checking && !status ? "checking" : status?.state}:${action}`);
 
   const notice = status?.state === "signedOut" ? status.notice : null;
   return (

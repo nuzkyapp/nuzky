@@ -1,12 +1,18 @@
 name: Build and test
 
-# macOS and Windows build and test on every push to main; all three systems build installers for release tags
-# (through release.yml) and on request. checks.yml runs Linux checks; scripts/check.sh adds the local gate.
+# macOS and Windows build and test on main, one run at a time: of the merges that come meanwhile, only the newest is
+# tested. All three systems build installers for release tags (through release.yml) and on request. checks.yml runs Linux
+# checks; scripts/check.sh adds the local gate.
 on:
   push:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+
+# A run on request has a group of its own, so it neither waits nor takes the place of a merge.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -20,8 +26,20 @@ jobs:
         # 49 minutes, while everything else had finished, and 0.1.5-alpha's Windows test failure showed only on its tag.
         os: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && fromJSON('["macos-15", "windows-2022"]') || fromJSON('["ubuntu-24.04", "macos-15", "windows-2022"]') }}
         # One after the other, clippy, the tests and the installers took 71 minutes on Windows, 33 on macOS and 27 on
-        # Linux. On machines of their own a release waits only for the longest of them.
-        part: [clippy, test, installers]
+        # Linux. On machines of their own a release waits only for the longest of them. The tests alone took 33 minutes
+        # on Windows, so there they run in the parts of scripts/test-part.sh. macOS and Linux keep them together: GitHub
+        # runs five macOS machines at once, and on Linux the installers take about as long.
+        part: [clippy, test, engine-1, engine-2, programs, rest, installers]
+        exclude:
+          - { os: windows-2022, part: test }
+          - { os: ubuntu-24.04, part: engine-1 }
+          - { os: ubuntu-24.04, part: engine-2 }
+          - { os: ubuntu-24.04, part: programs }
+          - { os: ubuntu-24.04, part: rest }
+          - { os: macos-15, part: engine-1 }
+          - { os: macos-15, part: engine-2 }
+          - { os: macos-15, part: programs }
+          - { os: macos-15, part: rest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -33,9 +51,11 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - name: Install Rust
+      # rust-cache's key names every installed toolchain, so the runner's own one goes: with it, the cache was missed and
+      # would be again whenever GitHub updates its image.
+      - name: Install the pinned Rust
         shell: bash
-        run: rustup update stable --no-self-update && rustup default stable
+        run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt --no-self-update && rustup default 1.101.0 && rustup toolchain uninstall stable
       # The root Cargo.toml with the build profiles is not in rust-cache's own key, and its version line stays out of
       # ours, or a release tag never finds main's cache (checks.yml).
       - name: Build profiles
@@ -58,9 +78,10 @@ jobs:
       # from its cache, which without that took 28 of a release's 29 minutes.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: ${{ runner.os == 'macOS' && format('{0}-{1}', matrix.os, steps.macos-deps.outputs.ffmpeg) || runner.os }}-${{ runner.arch }}-${{ matrix.part }}-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
+          key: ${{ runner.os == 'macOS' && format('{0}-{1}', matrix.os, steps.macos-deps.outputs.ffmpeg) || runner.os }}-${{ runner.arch }}-${{ contains(fromJSON('["clippy", "installers"]'), matrix.part) && matrix.part || 'test' }}-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
           shared-key: ${{ runner.os == 'Linux' && matrix.part != 'installers' && format('checks-ffmpeg-v1-{0}', steps.profiles.outputs.hash) || '' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Of the parts of the tests, `rest` builds every dependency. The Linux cache is checks.yml's to save.
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["engine-1", "engine-2", "programs"]'), matrix.part) && (runner.os != 'Linux' || matrix.part == 'installers') }}
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: bash scripts/setup-ubuntu-deps.sh
@@ -71,14 +92,13 @@ jobs:
       - run: npm ci
       - name: ONNX Runtime
         run: node scripts/fetch-onnxruntime.mjs
-      - run: npm run typecheck
-        if: matrix.part == 'clippy'
-      - run: cargo fmt --all --check
-        if: matrix.part == 'clippy'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: matrix.part == 'clippy'
       - run: cargo test --workspace --locked --no-fail-fast
         if: runner.os != 'macOS' && matrix.part == 'test'
+      - run: bash scripts/test-part.sh ${{ matrix.part }}
+        if: contains(fromJSON('["engine-1", "engine-2", "programs", "rest"]'), matrix.part)
+        shell: bash
       # The engine tests draw frame numbers with drawtext, which only Homebrew's keg-only ffmpeg-full has.
       # Nuzky itself builds against ffmpeg.
       - name: cargo test --workspace --locked --no-fail-fast
@@ -104,6 +124,35 @@ jobs:
             if (-not (Test-Path (Join-Path $dir $dll))) { throw "$dll is missing beside nuzky-app.exe" }
           }
           Get-ChildItem $dir -Filter *.dll | Select-Object Name, Length | Format-Table -AutoSize
+      # Every installer brings the `nuzky` command (docs/BUILDING.md, The nuzky command).
+      - name: Verify the command of the Windows installer
+        if: runner.os == 'Windows' && matrix.part == 'installers'
+        shell: pwsh
+        run: ./scripts/check-windows-command.ps1
+      - name: Verify the command of the .deb and the AppImage
+        if: runner.os == 'Linux' && matrix.part == 'installers'
+        run: |
+          image=$(realpath target/release/bundle/appimage/*.AppImage)
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          bash scripts/check-command.sh "$image" cli
+          home=$(mktemp -d)
+          HOME=$home PATH="$home/.local/bin:$PATH" "$image" cli command add
+          bash scripts/check-command.sh "$home/.local/bin/nuzky"
+          sudo apt-get install -y "$(realpath target/release/bundle/deb/*.deb)"
+          bash scripts/check-command.sh nuzky
+      - name: Verify the command of the macOS app
+        if: runner.os == 'macOS' && matrix.part == 'installers'
+        run: |
+          mount=$(mktemp -d) app=$(mktemp -d) bin=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" target/release/bundle/dmg/*.dmg
+          ditto "$mount/Nuzky.app" "$app/Nuzky.app"
+          hdiutil detach "$mount"
+          ln -s "$app/Nuzky.app/Contents/Resources/bin/nuzky" "$bin/nuzky"
+          PATH="$bin:$PATH" bash scripts/check-command.sh nuzky
+          mkdir "$app/unpacked"
+          tar -xzf target/release/bundle/macos/*.app.tar.gz -C "$app/unpacked"
+          bash scripts/check-command.sh "$app/unpacked/Nuzky.app/Contents/Resources/bin/nuzky"
+          codesign --verify --deep --strict "$app/unpacked/Nuzky.app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.part == 'installers'
         with:

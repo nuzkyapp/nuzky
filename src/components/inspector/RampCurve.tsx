@@ -1,33 +1,16 @@
 import { useRef, type KeyboardEvent, type PointerEvent } from "react";
 import { followPointer } from "../../lib/drag";
 import { LIMITS } from "../../lib/limits";
-import { rampSpeed } from "../../lib/retime";
+import { addPoint, besidePoint, movePoint, rampLine, removePoint, speedOfShare, speedShare } from "../../lib/ramp";
 import type { SpeedPoint } from "../../lib/types";
 import { useLockReason } from "../ui";
 
 const H = 112;
 /** Room above 10x and below 0.1x, so a point there stays whole. */
 const PAD = 8;
-/** The closest two points may come, as a share of the clip. */
-const GAP = 0.02;
-const MAX_POINTS = 16;
-const LOG_MIN = Math.log10(LIMITS.minSpeed);
-const LOG_SPAN = Math.log10(LIMITS.maxSpeed) - LOG_MIN;
-
-const toY = (speed: number) => PAD + (1 - (Math.log10(speed) - LOG_MIN) / LOG_SPAN) * (H - 2 * PAD);
-const fromY = (y: number) => 10 ** (LOG_MIN + (1 - (y - PAD) / (H - 2 * PAD)) * LOG_SPAN);
-export const roundSpeed = (s: number) => Math.round(Math.min(LIMITS.maxSpeed, Math.max(LIMITS.minSpeed, s)) * 100) / 100;
-const roundAt = (at: number) => Math.round(at * 1000) / 1000;
+const toY = (speed: number) => PAD + (1 - speedShare(speed)) * (H - 2 * PAD);
+const fromY = (y: number) => speedOfShare(1 - (y - PAD) / (H - 2 * PAD));
 const speedLabel = (s: number) => `${Number(s.toFixed(2))}×`;
-
-/** Point `i` moved to `at` and `speed`; the first and last stay at the clip's edges, the others between their neighbours. */
-export function movePoint(points: SpeedPoint[], i: number, at: number, speed: number): SpeedPoint[] {
-  const last = points.length - 1;
-  const lo = i === 0 ? 0 : points[i - 1].at + GAP;
-  const hi = i === last ? 1 : points[i + 1].at - GAP;
-  const placed = i === 0 ? 0 : i === last ? 1 : roundAt(Math.min(hi, Math.max(lo, at)));
-  return points.map((p, j) => (j === i ? { at: placed, speed: roundSpeed(speed) } : p));
-}
 
 /**
  * The speed of a ramp along the clip on a logarithmic scale from 0.1x to 10x, its points draggable: double-click adds
@@ -51,15 +34,16 @@ export function RampCurve({
   const plot = useRef<HTMLDivElement>(null);
   const chosen = Math.min(selected, points.length - 1);
   const add = (at: number) => {
-    if (points.length >= MAX_POINTS || points.some((p) => Math.abs(p.at - at) < GAP)) return;
-    const next = [...points, { at: roundAt(at), speed: roundSpeed(rampSpeed(points, at)) }].sort((a, b) => a.at - b.at);
-    onSelect(next.findIndex((p) => p.at === roundAt(at)));
-    onChange(next, `ramp-add:${Date.now()}`);
+    const added = addPoint(points, at);
+    if (!added) return;
+    onSelect(added.index);
+    onChange(added.points, `ramp-add:${Date.now()}`);
   };
   const remove = (i: number) => {
-    if (i === 0 || i === points.length - 1) return;
+    const left = removePoint(points, i);
+    if (!left) return;
     onSelect(i - 1);
-    onChange(points.filter((_, j) => j !== i), `ramp-remove:${Date.now()}`);
+    onChange(left, `ramp-remove:${Date.now()}`);
   };
   const startDrag = (e: PointerEvent, i: number) => {
     if (lock || e.button !== 0) return;
@@ -105,18 +89,15 @@ export function RampCurve({
     } else if (e.key === "Delete" || e.key === "Backspace") {
       remove(chosen);
     } else if (e.key === "Enter") {
-      const next = points[chosen + 1] ?? points[chosen - 1];
-      add((p.at + next.at) / 2);
+      add(besidePoint(points, chosen));
     } else {
       return;
     }
     e.preventDefault();
     e.stopPropagation();
   };
-  const line = Array.from({ length: 201 }, (_, k) => k / 200)
-    .concat(points.map((p) => p.at))
-    .sort((a, b) => a - b)
-    .map((x) => `${(x * 1000).toFixed(1)},${toY(rampSpeed(points, x)).toFixed(1)}`)
+  const line = rampLine(points, 200)
+    .map(([x, speed]) => `${(x * 1000).toFixed(1)},${toY(speed).toFixed(1)}`)
     .join(" ");
   const left = (at: number) => `${at * 100}%`;
   const sel = points[chosen];

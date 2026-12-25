@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleMinus, Sparkles, TriangleAlert } from "lucide-react";
 import { send, sendBlocked, useAgent } from "../../lib/agent";
-import { FINISH_DRAFT, leftOutLine, plural, useCapCut } from "../../lib/capcut";
+import { plural } from "../../lib/beatText";
+import { FINISH_DRAFT, useCapCut } from "../../lib/capcut";
+import { leftOutLine } from "../../lib/timelineFormats";
 import { useDock } from "../../lib/dock";
 import { isCaptionTrack, useEditor } from "../../lib/store";
 import type { Project } from "../../lib/types";

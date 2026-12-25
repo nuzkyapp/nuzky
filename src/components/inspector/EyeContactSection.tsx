@@ -6,6 +6,7 @@ import type { Clip } from "../../lib/types";
 import { Button, ProgressBar, Section, Switch } from "../ui";
 import { useVisionModels } from "../../lib/visionModels";
 import { useFold } from "./folds";
+import { JobRow } from "./MediaSections";
 
 const isOn = (clip: Clip) => clip.content.type === "media" && !!clip.content.eyeContact;
 
@@ -79,21 +80,10 @@ export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold
           )}
         </div>
       )}
-      {job?.progress != null && (
-        <div className="flex flex-col gap-1.5" role="status">
-          <span className="tabular text-[12px] text-muted">Measuring the eyes{job.progress > 0 && ` · ${Math.round(job.progress * 100)}%`}</span>
-          <ProgressBar value={job.progress} label="Measuring the eyes" />
-        </div>
-      )}
+      <JobRow kind="eyes" assetIds={paths} doing="Measuring the eyes" failed="The eyes could not be measured" meanwhile="The clip shows as recorded; turn Eye contact off to export." />
       {waiting && (
         <p role="status" className="text-[12px] text-muted">
           Waiting to measure the eyes
-        </p>
-      )}
-      {job?.failed != null && (
-        <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
-          <AlertTriangle size={14} className="mt-px shrink-0 text-danger" />
-          {`The eyes could not be measured: ${plainError(job.failed).split(": ").pop()}. The clip shows as recorded; turn Eye contact off to export.`}
         </p>
       )}
     </Section>

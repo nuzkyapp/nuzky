@@ -3,18 +3,25 @@ import {
   Blend,
   Captions,
   ChevronLeft,
+  ChevronRight,
+  ClipboardCopy,
   Copy,
-  Crop,
   Gauge,
   Layers,
   Layers2,
+  LayoutTemplate,
+  ListChecks,
+  Mic,
   Music2,
+  Paintbrush,
   PanelLeftClose,
   PanelRightClose,
   Replace,
+  Rows3,
   Scissors,
   SlidersHorizontal,
   Snowflake,
+  Sparkles,
   Trash2,
   Type,
   Volume2,
@@ -23,31 +30,47 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentType } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
+} from 'react-native';
 
-import { edit, message, useEngine } from '../engine';
-import { color, font, liquidGlass } from '../theme';
+import { askAi } from '../ai';
+import { edit, message, playhead, useEngine } from '../engine';
+import { sayWhy } from '../Messages';
+import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
 import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
-import { CropPanel } from './panels/Crop';
-import { OVERLAY_ACTIONS, OVERLAY_TOOLS } from './panels/Overlay';
+import { OVERLAY_ACTIONS, PICTURE_TOOLS } from './panels/Overlay';
 import { FADE_TOOL, SOUND_ACTIONS, SOUND_TOOLS, hasSound } from './panels/Sound';
-import { EditTool, deleteSide, duplicate, freezable, freezeFrame } from './panels/Edit';
+import { EditTool, deleteSide, freezable, freezeFrame } from './panels/Edit';
+import { EFFECTS_TOOL, EffectsPanel, EffectsTool } from './panels/Effects';
+import { GRAPHIC_TOOLS } from './panels/Graphic';
 import { SpeedPanel } from './panels/Speed';
+import { StatusTool } from './panels/Status';
+import { TrackPanel } from './panels/Track';
 import { TranscriptTool } from './panels/Transcript';
 import { TransitionTool } from './panels/Transition';
+import { VoiceoverTool } from './panels/Voiceover';
 import { VolumePanel } from './panels/Volume';
-import { FormatTool } from './panels/Format';
-import { LookTool } from './panels/Look';
+import { FormatTool, FramePanel, framed } from './panels/Format';
+import { LOOK_TOOL, LookPanel, LookTool, gradable } from './panels/Look';
 import { TextTool } from './panels/Text';
 import { TextEditPanel } from './panels/TextEdit';
 import { TRANSFORM_TOOLS } from './panels/Transform';
 import { ZoomTool } from './panels/Zoom';
-import { TEXT_EDIT, openPanel, select, useEditorWidth, useLock, type ClipKind, type Item } from './state';
+import { copyClips, duplicateAsLayer, duplicateClips, lookBlocker, pasteLook } from './clipActions';
+import { GRAPHIC_EDIT, TEXT_EDIT, openPanel, select, useEditor, useEditorWidth, useLock, type ClipKind, type Item } from './state';
+import { VOICEOVER } from './voiceover';
 
 export type { Item } from './state';
-export { ToolPanel } from './ToolPanel';
 
 /** A tool in the dock: its panel opens in the dock's place, or it `open`s a sheet. A `hidden` one opens from another
  * panel or the timeline; a `full` one takes the timeline's place too. */
@@ -59,6 +82,8 @@ export type DockTool = {
   open?: () => void;
   hidden?: boolean;
   full?: boolean;
+  /** Whether it opens while the AI edits, as what changes nothing does. */
+  always?: boolean;
 };
 
 /** A tool in a selected item's toolbar: it acts at once, or opens its panel above the toolbar. */
@@ -66,7 +91,8 @@ export type ItemTool = {
   id: string;
   label: string;
   Icon: LucideIcon;
-  kinds: ClipKind[];
+  /** The kinds of items it is for; without them, all. */
+  kinds?: ClipKind[];
   danger?: boolean;
   /** Whether the tool fits this item, beyond its kind. */
   when?: (item: Item, project: Project) => boolean;
@@ -76,14 +102,19 @@ export type ItemTool = {
   useWhy?: (item: Item, project: Project) => string | null;
   run?: (item: Item, project: Project) => Promise<unknown>;
   Panel?: ComponentType<{ project: Project; item: Item }>;
+  /** Whether it acts while the AI edits, as what changes nothing does. */
+  always?: boolean;
 };
 
 export const DOCK_TOOLS: DockTool[] = [
-  { id: 'ai', label: 'AI', Icon: WandSparkles, Panel: AiTool },
+  { id: 'ai', label: 'AI', Icon: WandSparkles, Panel: AiTool, always: true },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
-  { id: 'audio', label: 'Audio', Icon: Music2, open: () => router.push('/sounds') },
-  { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
+  { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
+  { id: 'audio', label: 'Audio', Icon: Music2, open: () => router.push('/sounds') },
+  { id: 'project', label: 'Project', Icon: ListChecks, Panel: StatusTool, always: true },
+  { id: VOICEOVER, label: 'Voiceover', Icon: Mic, Panel: VoiceoverTool },
+  { id: 'effects', label: 'Effects', Icon: Sparkles, Panel: EffectsTool },
   { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push({ pathname: '/add-media', params: { as: 'overlay' } }) },
   { id: 'adjust', label: 'Adjust', Icon: SlidersHorizontal, Panel: LookTool },
   { id: 'transcript', label: 'Transcript', Icon: Scissors, Panel: TranscriptTool, hidden: true, full: true },
@@ -98,8 +129,6 @@ const isVideo = ({ clip }: Item, project: Project) => {
   return !!content && content.speed > 0 && project.assets.find((a) => a.id === content.assetId)?.kind === 'video';
 };
 
-const playhead = () => useEngine.getState().transport.tUs;
-
 /** Whether the playhead is inside the clip, at least `marginUs` from its edges. */
 const usePlayheadIn = (clip: Clip, marginUs: number) =>
   useEngine((s) => s.transport.tUs > clip.startUs + marginUs && s.transport.tUs < clip.startUs + clip.durationUs - marginUs);
@@ -112,23 +141,46 @@ export const ITEM_TOOLS: ItemTool[] = [
   { id: 'soundVolume', label: 'Volume', Icon: Volume2, kinds: ['audio'], Panel: VolumePanel },
   ...SOUND_TOOLS,
   ...CAPTION_TOOLS,
-  ...OVERLAY_TOOLS,
+  ...PICTURE_TOOLS,
+  ...GRAPHIC_TOOLS,
+  {
+    id: LOOK_TOOL,
+    label: 'Adjust',
+    Icon: SlidersHorizontal,
+    kinds: ['video', 'overlay'],
+    when: (item, project) => gradable(project, item),
+    Panel: LookPanel,
+  },
+  {
+    id: EFFECTS_TOOL,
+    label: 'Effects',
+    Icon: Sparkles,
+    kinds: ['video', 'overlay'],
+    when: (item, project) => gradable(project, item),
+    useOn: ({ clip }) => !!clip.effects?.length,
+    Panel: EffectsPanel,
+  },
   ...TRANSFORM_TOOLS,
   {
     id: 'split',
     label: 'Split',
     Icon: Scissors,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     useWhy: ({ clip }) => (usePlayheadIn(clip, 0) ? null : 'Move the playhead inside the clip to split it.'),
     run: async ({ clip }) => {
       await edit([{ type: 'splitClip', clipId: clip.id, atUs: playhead() }]);
     },
   },
   {
+    id: 'ask',
+    label: 'Ask AI',
+    Icon: WandSparkles,
+    always: true,
+    run: async () => askAi(),
+  },
+  {
     id: 'deleteLeft',
     label: 'Delete left',
     Icon: PanelLeftClose,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     useWhy: useSideWhy,
     run: ({ clip }, project) => deleteSide(project, 'left', clip),
   },
@@ -136,16 +188,21 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'deleteRight',
     label: 'Delete right',
     Icon: PanelRightClose,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     useWhy: useSideWhy,
     run: ({ clip }, project) => deleteSide(project, 'right', clip),
   },
   ...SOUND_ACTIONS,
-  { id: 'speed', label: 'Speed', Icon: Gauge, kinds: ['video'], when: ({ clip }) => (media(clip)?.speed ?? 0) > 0, Panel: SpeedPanel },
-  { id: 'overlaySpeed', label: 'Speed', Icon: Gauge, kinds: ['overlay'], when: isVideo, Panel: SpeedPanel },
+  { id: 'speed', label: 'Speed', Icon: Gauge, kinds: ['video', 'overlay'], when: isVideo, Panel: SpeedPanel },
   { id: 'volume', label: 'Volume', Icon: Volume2, kinds: ['video', 'overlay'], when: hasSound, Panel: VolumePanel },
   FADE_TOOL,
-  { id: 'crop', label: 'Crop', Icon: Crop, kinds: ['video'], Panel: CropPanel },
+  {
+    id: 'frame',
+    label: 'Layout',
+    Icon: LayoutTemplate,
+    kinds: ['video'],
+    when: (item, project) => framed(project, [item]).length > 0,
+    Panel: FramePanel,
+  },
   {
     id: 'replace',
     label: 'Replace',
@@ -166,17 +223,36 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'duplicate',
     label: 'Duplicate',
     Icon: Copy,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
-    run: ({ clip }) => duplicate(clip),
+    run: ({ clip }) => duplicateClips([clip.id]),
   },
-  { id: 'layer', label: 'Duplicate as layer', Icon: Layers2, kinds: ['video', 'overlay'], run: ({ clip }) => duplicate(clip, true) },
+  { id: 'layer', label: 'Duplicate as layer', Icon: Layers2, kinds: ['video', 'overlay'], run: ({ clip }) => duplicateAsLayer([clip.id]) },
+  {
+    id: 'copy',
+    label: 'Copy',
+    Icon: ClipboardCopy,
+    always: true,
+    run: async ({ clip }) => copyClips([clip.id]),
+  },
+  {
+    id: 'pasteLook',
+    label: 'Paste look',
+    Icon: Paintbrush,
+    when: ({ clip }, project) => lookBlocker(project, [clip.id]) === null,
+    run: ({ clip }) => pasteLook([clip.id]),
+  },
+  {
+    id: 'track',
+    label: 'Track',
+    Icon: Rows3,
+    useOn: ({ track }) => track.hidden || track.muted,
+    Panel: TrackPanel,
+  },
   ...OVERLAY_ACTIONS,
   {
     id: 'delete',
     label: 'Delete',
     Icon: Trash2,
     danger: true,
-    kinds: ['video', 'overlay', 'audio', 'text', 'caption'],
     run: async ({ clip }) => {
       await edit([{ type: 'deleteClips', clipIds: [clip.id] }]);
       select(null);
@@ -188,24 +264,38 @@ export const ITEM_TOOLS: ItemTool[] = [
  * side and copying. Delete stays at the toolbar's end. */
 const ORDER = [
   TEXT_EDIT,
+  GRAPHIC_EDIT,
   'captionText',
+  'captionStyle',
+  'shape',
   'soundVolume',
   'speed',
-  'overlaySpeed',
+  'soundSpeed',
+  'split',
   'volume',
   'layout',
-  'look',
-  'split',
+  'frame',
+  'transform',
+  'ask',
   'crop',
-  'overlayCrop',
   'replace',
+  LOOK_TOOL,
+  EFFECTS_TOOL,
+  'soundReplace',
+  'captionClip',
+  'background',
+  'chromaKey',
+  'animation',
+  'motion',
+  'keyframes',
+  'follow',
+  'corners',
+  'mask',
   'soundFade',
   'fade',
-  'animation',
-  'cutOut',
-  'keyframes',
+  'eyes',
   'beats',
-  'cleanVoice',
+  'voice',
   'detach',
   'freeze',
   'deleteLeft',
@@ -213,13 +303,15 @@ const ORDER = [
   'toMain',
   'duplicate',
   'layer',
+  'copy',
+  'pasteLook',
+  'track',
 ];
-const rank = (tool: ItemTool) => {
-  const at = ORDER.indexOf(tool.id);
-  return at < 0 ? ORDER.indexOf('deleteLeft') - 0.5 : at;
-};
+const rank = (tool: ItemTool) => ORDER.indexOf(tool.id);
 
-function filling(widths: (number | undefined)[], room: number) {
+/** How many tools fit whole in a row `room` wide, and what each of them gets more to fill it; 0 while all fit or their
+ * widths are not known. */
+export function filling(widths: (number | undefined)[], room: number) {
   if (!room || widths.some((w) => w === undefined)) return { count: 0, extra: 0 };
   let count = 0;
   let sum = 0;
@@ -228,15 +320,33 @@ function filling(widths: (number | undefined)[], room: number) {
   return { count, extra: (room - sum) / count };
 }
 
+/** Whether a toolbar has more tools past its right end. */
+export function useMoreTools() {
+  const [on, setOn] = useState(true);
+  const onScroll = ({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) =>
+    setOn(contentOffset.x + layoutMeasurement.width < contentSize.width - 4);
+  return { on, onScroll };
+}
+
+/** The mark at the right end of a toolbar whose tools do not all fit, there while more of them follow. */
+export const MoreTools = ({ shown, on }: { shown: boolean; on: boolean }) =>
+  shown && (
+    <View pointerEvents="none" style={styles.more}>
+      {on && <ChevronRight size={14} color={color.muted} />}
+    </View>
+  );
+
 /** The selected item's tools, in place of the dock, with a chevron back to the dock and Delete at the end. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
   const lock = useLock();
+  useEditor((s) => s.clipboard);
   const width = useEditorWidth() - (liquidGlass ? 24 : 0);
   const scroll = useRef<ScrollViewInstance>(null);
   const view = useRef({ x: 0, width: 0, tools: new Map<string, { x: number; width: number }>() });
   const [room, setRoom] = useState(0);
   const [labels, setLabels] = useState<Record<string, number>>({});
-  const fits = ITEM_TOOLS.filter((tool) => tool.kinds.includes(item.kind) && (tool.when?.(item, project) ?? true));
+  const more = useMoreTools();
+  const fits = ITEM_TOOLS.filter((tool) => (tool.kinds?.includes(item.kind) ?? true) && (tool.when?.(item, project) ?? true));
   const tools = fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b));
   const remove = fits.find((t) => t.id === 'delete');
   const toolWidth = Math.max(52, (width - 2 * EDGE - BACK - 2) / 6);
@@ -259,7 +369,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
   useEffect(reveal, [active]);
   const press = (tool: ItemTool, why: string | null) => {
     if (tool.Panel) return openPanel(active === tool.id ? null : tool.id);
-    if (why) return useEngine.setState({ error: why });
+    if (why) return sayWhy(why);
     tool.run?.(item, project).catch((e) => useEngine.setState({ error: message(e) }));
   };
   const button = (tool: ItemTool, size?: number) => (
@@ -291,7 +401,10 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
           view.current.width = e.nativeEvent.layout.width;
           setRoom(e.nativeEvent.layout.width);
         }}
-        onScroll={(e) => (view.current.x = e.nativeEvent.contentOffset.x)}>
+        onScroll={(e) => {
+          view.current.x = e.nativeEvent.contentOffset.x;
+          more.onScroll(e);
+        }}>
         {tools.map((tool, i) => (
           <View
             key={tool.id}
@@ -303,6 +416,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
           </View>
         ))}
       </ScrollView>
+      <MoreTools shown={fill.count > 0} on={more.on} />
       {remove && (
         <>
           <View style={styles.divider} />
@@ -337,7 +451,7 @@ function ToolButton({
 }) {
   const on = tool.useOn?.(item, project) ?? false;
   const blocked = tool.useWhy?.(item, project) ?? null;
-  const why = (!tool.Panel && lock) || blocked;
+  const why = (!tool.Panel && !tool.always && lock) || blocked;
   const tint = tool.danger ? color.danger : open ? color.accent : color.fg;
   return (
     <Pressable
@@ -345,13 +459,16 @@ function ToolButton({
       accessibilityState={{ selected: open, checked: tool.useOn ? on : undefined, disabled: !!why }}
       accessibilityHint={why ?? undefined}
       onPress={() => onPress(why)}
-      style={[styles.tool, size === undefined ? { minWidth: width } : { width: size }, open && styles.toolOpen, !!why && styles.locked]}>
+      style={[styles.tool, { minWidth: size ?? width }, open && styles.toolOpen, !!why && styles.locked]}>
       <View style={styles.toolContent} onLayout={(e) => onMeasure(e.nativeEvent.layout.width)}>
         <View>
           <tool.Icon size={21} color={tint} />
           {on && <View style={styles.on} />}
         </View>
-        <Text numberOfLines={1} style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
+        <Text
+          numberOfLines={1}
+          maxFontSizeMultiplier={FIXED_TEXT}
+          style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
           {tool.label}
         </Text>
       </View>
@@ -368,6 +485,7 @@ const styles = StyleSheet.create({
   back: { width: BACK, height: 50, alignItems: 'center', justifyContent: 'center' },
   divider: { width: 1, height: 28, backgroundColor: '#ffffff1f' },
   scroll: { flex: 1 },
+  more: { width: 14, alignItems: 'center' },
   tool: { height: 50, borderRadius: 22, paddingHorizontal: TOOL_PAD, alignItems: 'center', justifyContent: 'center' },
   toolContent: { alignItems: 'center', gap: 4 },
   toolOpen: { backgroundColor: '#2997ff24' },

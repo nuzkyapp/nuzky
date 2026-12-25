@@ -355,6 +355,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "audio_thread_priority"
+version = "0.35.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b1b4a0adbf971420cca66a75361a1190f34a6762d66361e5cde03dda35d1ed3"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "log",
+ "mach2 0.4.3",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -987,13 +1000,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1"
 dependencies = [
  "alsa",
+ "alsa-sys",
+ "audio_thread_priority",
  "block2",
  "coreaudio-rs",
  "dasp_sample",
  "jni 0.22.4",
  "js-sys",
  "libc",
- "mach2",
+ "mach2 0.6.0",
  "ndk",
  "ndk-context",
  "num-derive",
@@ -1346,6 +1361,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "diffy"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e3dc2f773b6aaa63b1a7684b8589f670a8a0146a510b74d23a401c882364b49"
+dependencies = [
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1469,7 +1493,7 @@ checksum = "fac5fca71e65e94cc718a6e2af65d6e0f9c6027751c2aa562fbb5087fda639bc"
 dependencies = [
  "bit-set 0.8.0",
  "cssparser",
- "foldhash",
+ "foldhash 0.2.0",
  "html5ever",
  "precomputed-hash",
  "selectors",
@@ -1527,6 +1551,15 @@ name = "dyn-stack-macros"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
+
+[[package]]
+name = "earcut"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beecb4bee051769371e9fd229b2168782e484bd50fc5f48e9ccce4172a0037d7"
+dependencies = [
+ "num-traits",
+]
 
 [[package]]
 name = "easyfft"
@@ -1663,6 +1696,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
+name = "espeak-ng"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77cfecfb115abbc618f27c9b7f6d520d65e6a99f1f8d42e0f45f2b651fd32f01"
+dependencies = [
+ "bitflags 2.13.2",
+ "espeak-ng-data-dict-en",
+ "espeak-ng-data-phonemes",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "espeak-ng-data-dict-en"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e68c36e5f6fa31d0da74b66bd356478540ae87dba31a3f43fe24966797f5aa0f"
+
+[[package]]
+name = "espeak-ng-data-phonemes"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2316cb62b29064ff7cfdde58c1562630a85f9d0bdd44d5c07bfe5a07840a7553"
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1696,6 +1753,17 @@ name = "fancy-regex"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72cf461f865c862bb7dc573f643dd6a2b6842f7c30b07882b56bd148cc2761b8"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
 dependencies = [
  "bit-set 0.8.0",
  "regex-automata",
@@ -1802,6 +1870,12 @@ name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
+name = "foldhash"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "foldhash"
@@ -2498,13 +2572,24 @@ checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
 
 [[package]]
 name = "hashbrown"
+version = "0.15.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash 0.1.5",
+]
+
+[[package]]
+name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash",
+ "foldhash 0.2.0",
  "serde",
  "serde_core",
 ]
@@ -2517,7 +2602,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash",
+ "foldhash 0.2.0",
 ]
 
 [[package]]
@@ -2680,6 +2765,48 @@ dependencies = [
  "tracing",
  "windows-registry",
 ]
+
+[[package]]
+name = "i_float"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ecaff1ce29bcacd72cdf581ba6fce636ef4c4e0b2da7e7846dd0137d98141e2"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "i_key_sort"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14269ee362009550495e20650ff3c2bca14a8147fe251e216760381ffed90b6f"
+
+[[package]]
+name = "i_overlay"
+version = "9.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ffb12fa208a33ee7d5f02b46af34ee3d98518f11bd86cc10a842c8660970a25"
+dependencies = [
+ "i_float",
+ "i_key_sort",
+ "i_shape",
+ "i_tree",
+]
+
+[[package]]
+name = "i_shape"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa1878f91ef7921feaf1b2346253ebc5e661878b22d5715195c1d5dcf0f20ae5"
+dependencies = [
+ "i_float",
+]
+
+[[package]]
+name = "i_tree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048af31de955890c62a8506fec511335a5089e91e1c516537add16f96c507d84"
 
 [[package]]
 name = "iana-time-zone"
@@ -3297,6 +3424,15 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "mach2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
@@ -3700,7 +3836,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-account"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "jiff",
@@ -3715,10 +3851,11 @@ dependencies = [
 
 [[package]]
 name = "nuzky-agent"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "dirs 6.0.0",
  "dunce",
  "libc",
  "log",
@@ -3731,17 +3868,20 @@ dependencies = [
 
 [[package]]
 name = "nuzky-analysis"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "candle-core",
  "dunce",
  "gemm",
+ "libc",
  "libm",
+ "log",
  "nuzky-engine",
  "nuzky-interchange",
  "rayon",
  "realfft",
+ "schemars 1.2.2",
  "serde",
  "serde_json",
  "unicode-normalization",
@@ -3751,18 +3891,17 @@ dependencies = [
 
 [[package]]
 name = "nuzky-app"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "block2",
- "cpal",
  "dbus",
  "dirs 6.0.0",
  "dunce",
  "env_logger",
+ "glib-sys",
  "httparse",
- "jiff",
  "libc",
  "log",
  "minisign-verify",
@@ -3770,6 +3909,8 @@ dependencies = [
  "nuzky-agent",
  "nuzky-analysis",
  "nuzky-chatgpt",
+ "nuzky-cli",
+ "nuzky-core",
  "nuzky-engine",
  "nuzky-interchange",
  "nuzky-mcp",
@@ -3786,7 +3927,6 @@ dependencies = [
  "qrcode",
  "quick-xml",
  "roxmltree 0.21.1",
- "rtrb",
  "semver",
  "serde",
  "serde_json",
@@ -3800,7 +3940,6 @@ dependencies = [
  "trash",
  "ts-rs",
  "tungstenite",
- "unicode-normalization",
  "ureq",
  "uuid",
  "webview2-com",
@@ -3810,7 +3949,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-chatgpt"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3827,38 +3966,79 @@ dependencies = [
 
 [[package]]
 name = "nuzky-cli"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "dirs 6.0.0",
  "dunce",
+ "libc",
  "log",
  "nuzky-agent",
  "nuzky-analysis",
+ "nuzky-core",
  "nuzky-engine",
  "nuzky-mcp",
  "nuzky-session",
  "nuzky-vision",
  "png 0.18.1",
  "roxmltree 0.21.1",
+ "serde",
  "serde_json",
+ "ts-rs",
  "uds_windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nuzky-core"
+version = "0.1.22-alpha"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "dunce",
+ "env_logger",
+ "jiff",
+ "libc",
+ "log",
+ "nuzky-account",
+ "nuzky-agent",
+ "nuzky-analysis",
+ "nuzky-chatgpt",
+ "nuzky-engine",
+ "nuzky-mcp",
+ "nuzky-preview",
+ "nuzky-session",
+ "nuzky-vision",
+ "png 0.18.1",
+ "rtrb",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "ts-rs",
+ "unicode-normalization",
+ "ureq",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nuzky-engine"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "bytemuck",
  "cosmic-text",
  "dirs 6.0.0",
  "dunce",
+ "earcut",
  "ffmpeg-next",
  "ffmpeg-sys-next",
  "half",
+ "i_overlay",
  "kurbo",
+ "libc",
  "log",
  "memmap2",
  "naga",
@@ -3878,18 +4058,26 @@ dependencies = [
 
 [[package]]
 name = "nuzky-interchange"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "percent-encoding",
  "serde",
  "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "nuzky-launcher"
+version = "0.1.22-alpha"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nuzky-mcp"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3899,6 +4087,7 @@ dependencies = [
  "imagesize",
  "libc",
  "log",
+ "nuzky-agent",
  "nuzky-analysis",
  "nuzky-engine",
  "nuzky-interchange",
@@ -3922,32 +4111,36 @@ dependencies = [
  "ureq",
  "url",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
 name = "nuzky-mobile"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "libc",
  "log",
  "ndk-context",
+ "nuzky-account",
  "nuzky-agent",
  "nuzky-analysis",
  "nuzky-chatgpt",
+ "nuzky-core",
  "nuzky-engine",
  "nuzky-mcp",
  "nuzky-oauth",
  "nuzky-preview",
  "nuzky-session",
  "nuzky-vision",
- "png 0.18.1",
+ "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]
 name = "nuzky-oauth"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -3965,7 +4158,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-preview"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3973,12 +4166,13 @@ dependencies = [
  "nuzky-engine",
  "rtrb",
  "serde",
+ "serde_json",
  "ts-rs",
 ]
 
 [[package]]
 name = "nuzky-session"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
  "dunce",
@@ -3992,16 +4186,26 @@ dependencies = [
 
 [[package]]
 name = "nuzky-vision"
-version = "0.1.20-alpha"
+version = "0.1.22-alpha"
 dependencies = [
  "anyhow",
+ "candle-core",
  "dunce",
+ "espeak-ng",
+ "gemm",
+ "libc",
+ "log",
  "nuzky-engine",
  "ort",
  "png 0.18.1",
+ "rayon",
+ "realfft",
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "unicode-normalization",
+ "whatlang",
+ "zyphra-textnorm",
 ]
 
 [[package]]
@@ -5177,18 +5381,18 @@ dependencies = [
 
 [[package]]
 name = "rquickjs"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0a22bf72f515cc4189dd7c63d016f6de92a11eee98ddf7dd64794198f6eb34e"
+checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
 dependencies = [
  "rquickjs-core",
 ]
 
 [[package]]
 name = "rquickjs-core"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6657979a24d543e5fc66f32cef2f47ca82ce8eb55cec5f7d59a12b7b570bbf24"
+checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
 dependencies = [
  "hashbrown 0.17.1",
  "relative-path",
@@ -5197,9 +5401,9 @@ dependencies = [
 
 [[package]]
 name = "rquickjs-sys"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423"
+checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
 dependencies = [
  "cc",
 ]
@@ -6680,7 +6884,7 @@ dependencies = [
  "dary_heap",
  "derive_builder",
  "esaxx-rs",
- "fancy-regex",
+ "fancy-regex 0.17.0",
  "getrandom 0.3.4",
  "itertools 0.14.0",
  "log",
@@ -7684,9 +7888,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "whatlang"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e8f38b596e2a359b755342473520a99421e43658548c79489ee221b728c107"
+dependencies = [
+ "hashbrown 0.15.5",
+]
+
+[[package]]
 name = "whisper-rs"
 version = "0.16.0"
-source = "git+https://github.com/nuzkyapp/whisper-rs?rev=36c36405b3a65d480c2d2f1040a990be8c8da55f#36c36405b3a65d480c2d2f1040a990be8c8da55f"
+source = "git+https://github.com/nuzkyapp/whisper-rs?rev=a570901ab5dcc55d556ad4bd846e7c9c6b312611#a570901ab5dcc55d556ad4bd846e7c9c6b312611"
 dependencies = [
  "libc",
  "whisper-rs-sys",
@@ -7695,11 +7908,12 @@ dependencies = [
 [[package]]
 name = "whisper-rs-sys"
 version = "0.15.0"
-source = "git+https://github.com/nuzkyapp/whisper-rs?rev=36c36405b3a65d480c2d2f1040a990be8c8da55f#36c36405b3a65d480c2d2f1040a990be8c8da55f"
+source = "git+https://github.com/nuzkyapp/whisper-rs?rev=a570901ab5dcc55d556ad4bd846e7c9c6b312611#a570901ab5dcc55d556ad4bd846e7c9c6b312611"
 dependencies = [
  "bindgen 0.72.1",
  "cfg-if",
  "cmake",
+ "diffy",
  "fs_extra",
  "semver",
 ]
@@ -8509,4 +8723,14 @@ dependencies = [
  "serde",
  "syn 3.0.6",
  "winnow 1.0.4",
+]
+
+[[package]]
+name = "zyphra-textnorm"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b6b14874a81457eee6e6e51616e4aab7e4599a988f7f7eeab620055066970b2"
+dependencies = [
+ "fancy-regex 0.20.2",
+ "regex",
 ]

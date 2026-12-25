@@ -1,0 +1,93 @@
+[
+  {
+    "voice": "en-owen",
+    "file": "en-owen.ogg",
+    "says": "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing.",
+    "durationUs": 6330000,
+    "sha256": "b4286e8aff76beb0157aac4a8122239781f9fc0c1983bd4a24cfa15b862b71b1"
+  },
+  {
+    "voice": "en-grace",
+    "file": "en-grace.ogg",
+    "says": "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing.",
+    "durationUs": 6209979,
+    "sha256": "2ff9216e05315f9324b30919a885e8620def3f33b495ed99c45010c3eacb56e3"
+  },
+  {
+    "voice": "en-miles",
+    "file": "en-miles.ogg",
+    "says": "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing.",
+    "durationUs": 7280000,
+    "sha256": "e04460ab4b37b506eea5b95a3d0ebe56b2225f725b600f1a28abb1969a6234a7"
+  },
+  {
+    "voice": "en-nora",
+    "file": "en-nora.ogg",
+    "says": "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing.",
+    "durationUs": 6780000,
+    "sha256": "540214af575025e591e0838021325bc848f37a8902572a6de4237af4310c77cb"
+  },
+  {
+    "voice": "cs-jakub",
+    "file": "cs-jakub.ogg",
+    "says": "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc.",
+    "durationUs": 6610000,
+    "sha256": "402f456f63e2cde208ece9b2f408b0f7f146093251788b283ea3f1f6afc7c658"
+  },
+  {
+    "voice": "cs-eliska",
+    "file": "cs-eliska.ogg",
+    "says": "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc.",
+    "durationUs": 7760000,
+    "sha256": "f74a1481a619e358f407aaa45c536dce70a292b7aaf17c49e87df5ebb733c422"
+  },
+  {
+    "voice": "cs-ondrej",
+    "file": "cs-ondrej.ogg",
+    "says": "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc.",
+    "durationUs": 7600000,
+    "sha256": "ddf4f2df8e56d09ff3e41e02283a4b0985bb952d34cdf1121181b2ca82bedd3a"
+  },
+  {
+    "voice": "cs-tereza",
+    "file": "cs-tereza.ogg",
+    "says": "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc.",
+    "durationUs": 6970000,
+    "sha256": "217a33af817bc468c86573cca7eb52b5bad2b614706b78e507e48227094dc5d6"
+  },
+  {
+    "voice": "en-heart",
+    "file": "en-heart.ogg",
+    "says": "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing.",
+    "durationUs": 7010000,
+    "sha256": "1114536fedac49a5e3ab77eba97484caee9c4d8636c949f44f4ae02bbd00b7b4"
+  },
+  {
+    "voice": "en-michael",
+    "file": "en-michael.ogg",
+    "says": "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing.",
+    "durationUs": 7835000,
+    "sha256": "96980e97ecc820052b8b78efd58e2febe594fd44034de2a571903f8681b048c3"
+  },
+  {
+    "voice": "en-emma",
+    "file": "en-emma.ogg",
+    "says": "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing.",
+    "durationUs": 6435000,
+    "sha256": "ed71a3388de3f4e05e559ba505b82596c737d2daf35ae430ab9bd4521e728c7a"
+  },
+  {
+    "voice": "cs-klara",
+    "file": "cs-klara.ogg",
+    "says": "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc.",
+    "durationUs": 7960000,
+    "sha256": "ca53de875d3534646f288a1df10dc2d75b7a62910873f756cb67aa86bf9f61c0"
+  },
+  {
+    "voice": "cs-marek",
+    "file": "cs-marek.ogg",
+    "says": "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc.",
+    "durationUs": 8160000,
+    "sha256": "ef07fd40e63181a638f2453b44677101628820a26df39da8741fc94af38ee1db"
+  }
+]

@@ -1,22 +1,26 @@
-//! MP4 export: the preview renderer at canvas resolution, H.264 + AAC, on a phone also HEVC + AAC, or for HDR 10-bit HEVC in
-//! HLG + AAC. A delivery preset fixes the format a platform expects and levels the sound to its loudness. The sound alone
-//! goes out as WAV.
+//! Video export: the preview renderer at canvas resolution into MP4 (H.264, HEVC or AV1 with AAC, or for HDR 10-bit HEVC
+//! in HLG) or MOV (ProRes with PCM). A delivery preset fixes the size a platform expects and levels the sound to its
+//! loudness. The sound alone goes out as WAV.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use ff::software::scaling;
-use ff::util::{color, format::Pixel, frame};
+use ff::util::{format::Pixel, frame};
 use ffmpeg_next as ff;
 
-use crate::audio::{Chain, Mixer, chains, has_audio};
+use crate::audio::{Chain, Mixer, Mixers, chains, has_audio};
 use crate::check::{Measured, Watch};
 use crate::edit::TimeRange;
-use crate::loudness::{Limiter, Meter, db_to_gain};
+pub use crate::encoder::{EncoderChoice, FormatOffer, Target, VideoCodec, VideoEncoderFailed, hardware_bits_per_pixel};
+use crate::encoder::{Rate, Video, is_hardware};
+use crate::loudness::{Limiter, Meter, balance_change, db_to_gain};
 use crate::media::{Scaler, init};
-use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, TrackKind};
+use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
 use crate::render::{Pending, Renderer, Wait};
+use crate::replace::{in_use, remove, replace};
+use crate::retime::NEAR_US;
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -39,7 +43,8 @@ impl Quality {
 }
 
 /// A platform's delivery format, shared by the export dialog, MCP and the CLI. Every preset writes
-/// H.264 High, or 10-bit HEVC for HDR, and AAC 48 kHz stereo with the sound levelled to its loudness.
+/// H.264 High unless another codec is asked for, or 10-bit HEVC for HDR, and 48 kHz stereo with the sound levelled to
+/// its loudness.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -104,7 +109,8 @@ impl Delivery {
     }
 
     /// Integrated loudness of the file in LUFS, where YouTube, Instagram and TikTok all normalise
-    /// playback. Its true peak stays under -1 dBTP, which `LIMITER_CEILING_DB` keeps for every preset.
+    /// playback, or the most it is raised to (`BALANCE_LU`). Its true peak stays under -1 dBTP, which
+    /// `LIMITER_CEILING_DB` keeps for every preset.
     pub fn loudness(self) -> f64 {
         -14.0
     }
@@ -239,11 +245,14 @@ pub struct ExportOptions {
     /// Delivery preset; `resolution` and `fps` must then be `None` or the preset's own values.
     pub delivery: Option<Delivery>,
     /// HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the light and colour of HDR footage. The video
-    /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder.
+    /// needs HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder or VideoToolbox.
     pub hdr: bool,
-    /// SDR as HEVC (`hvc1`) from the phone's hardware encoder, which keeps the picture in a smaller file than H.264. Set it
-    /// only where `hardware_hevc` says the encoder opens; HDR and the delivery presets choose their own encoder.
-    pub hevc: bool,
+    /// The format of the video; HDR is always HEVC. Another one than H.264 takes only the size, the frame rate and the
+    /// loudness of a delivery preset.
+    pub codec: VideoCodec,
+    pub encoder: EncoderChoice,
+    /// Bits per second of the picture on average, in place of the quality; not with ProRes, which sets its own.
+    pub bitrate: Option<u32>,
     /// Only the sound, as the timeline plays it and as long as it, in the `AudioFormat` the path's extension names.
     /// Takes no delivery preset or HDR; the size, frame rate and quality are not used.
     pub audio_only: bool,
@@ -271,7 +280,9 @@ impl Default for ExportOptions {
             fps: None,
             delivery: None,
             hdr: false,
-            hevc: false,
+            codec: VideoCodec::H264,
+            encoder: EncoderChoice::Auto,
+            bitrate: None,
             audio_only: false,
             audio_loudness: AudioLoudness::Project,
             range: None,
@@ -279,12 +290,32 @@ impl Default for ExportOptions {
     }
 }
 
+impl ExportOptions {
+    /// The format the video goes out in.
+    pub fn video_codec(&self) -> VideoCodec {
+        if self.hdr { VideoCodec::Hevc } else { self.codec }
+    }
+
+    /// The video these options make of `project`, for its encoder.
+    pub fn target(&self, project: &Project) -> Result<Target> {
+        let (w, h) = export_size(project, self)?;
+        Ok(Target { codec: self.video_codec(), hdr: self.hdr, size: (w, h, export_fps(project, self)) })
+    }
+}
+
+/// The least and the most bits per second a video may be asked for.
+pub const BITRATES: std::ops::RangeInclusive<u32> = 100_000..=500_000_000;
+/// The most SVT-AV1 opens with.
+const AV1_BITRATE: u32 = 100_000_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportPhase {
     /// The passes that measure and level the sound, for a delivery preset or a loudness of the sound alone.
     Loudness,
     Rendering,
+    /// Rendering from the start again after the hardware encoder failed.
+    RenderingAgain,
 }
 
 impl ExportPhase {
@@ -292,6 +323,7 @@ impl ExportPhase {
         match self {
             Self::Loudness => "Measuring loudness",
             Self::Rendering => "Rendering",
+            Self::RenderingAgain => "Hardware encoder failed, rendering again",
         }
     }
 }
@@ -324,7 +356,13 @@ pub fn export(
     }
     check_options(project, options)?;
     let span = span(project, options)?;
+    check_extension(out, options)?;
     let sound = sound_format(out, options)?;
+    let empty = project.empty_shots().iter().filter(|c| c.start_us < span.end && c.end_us() > span.start).count();
+    if sound.is_none() && empty > 0 {
+        let shots = if empty == 1 { "1 shot is".to_owned() } else { format!("{empty} shots are") };
+        bail!("EMPTY_SHOTS: {shots} still empty. Put your footage in, or delete them.");
+    }
     check_source_path(project, out)?;
     // CC BY sounds and footage go out with their credits, beside the video and under the same consent.
     let credits = crate::credits::credits(project);
@@ -337,15 +375,17 @@ pub fn export(
     if let Some((path, _)) = captions.chain(chapters).find(|(path, _)| path.symlink_metadata().is_ok()) {
         bail!("OUTPUT_EXISTS: {} already exists; choose a new export path", path.display());
     }
+    check_writable(out, options.replace_existing)?;
+    remove_abandoned_parts(out);
     prepare_sound(project, cache_dir, cancel)?;
     let measured = if let Some(format) = sound {
-        write_beside_as(out, format.ext(), options.replace_existing, cancel, |tmp| {
+        write_beside(out, format.ext(), options.replace_existing, cancel, |tmp| {
             write_sound(project, cache_dir, tmp, format, options.audio_loudness, cancel, &mut progress, span)
         })?
     } else {
         // A clip with a background needs its person outlines made first (`nuzky_vision::matte::prepare`).
-        crate::matte::check(cache_dir, project)?;
-        write_beside(out, options.replace_existing, cancel, |tmp| {
+        crate::matte::check(cache_dir, &waited_for(project, options)?)?;
+        write_beside(out, options.video_codec().ext(), options.replace_existing, cancel, |tmp| {
             encode(project, cache_dir, tmp, options, cancel, &mut progress, span)
         })?
     };
@@ -362,6 +402,105 @@ pub fn export(
         })?;
     }
     Ok(measured)
+}
+
+/// The project as an export with `options` waits for it: a part of the timeline needs the enhanced copies of only the clips
+/// it shows, as each takes far longer to make than it plays.
+pub fn waited_for(project: &Project, options: &ExportOptions) -> Result<Project> {
+    if options.range.is_none() {
+        return Ok(project.clone());
+    }
+    let (span, fps) = (span(project, options)?, export_fps(project, options).max(1));
+    let first = frame_count(span.start, fps);
+    let last = frame_count(span.end, fps).max(first + 1) - 1;
+    let [from, to] = [first, last].map(|frame| crate::render::settled(project, frame_time_us(frame, fps)));
+    Ok(crate::enhance::within(project, from, to))
+}
+
+/// A finished export and how it was written.
+pub struct Exported {
+    pub measured: Measured,
+    /// The options the file went out with: `encoder` says which kind wrote it, `codec` H.264 where nothing else could.
+    pub options: ExportOptions,
+    /// What was asked for and did not work out, as a sentence for the user.
+    pub note: Option<String>,
+}
+
+/// `export` that does not end with a hardware encoder: one that fails partway is not used again and the video is written
+/// by the software encoder of its format, or in H.264 where there is none, as on a phone. An encoder the system took away
+/// while drawing was held (`hold`) starts again.
+pub fn export_again(
+    project: &Project,
+    cache_dir: &Path,
+    out: &Path,
+    mut options: ExportOptions,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(ExportProgress),
+) -> Result<Exported> {
+    let mut again = false;
+    let mut render = |options: &ExportOptions, again: bool| {
+        crate::hold::again_after_hold(cancel, || {
+            export(project, cache_dir, out, options, cancel, |p| {
+                let phase =
+                    if again && p.phase == ExportPhase::Rendering { ExportPhase::RenderingAgain } else { p.phase };
+                progress(ExportProgress { phase, ..p })
+            })
+        })
+    };
+    if options.audio_only {
+        return Ok(Exported { measured: render(&options, false)?, options, note: None });
+    }
+    let mut note = None;
+    loop {
+        let target = options.target(project)?;
+        let codec = target.encoder(options.encoder).ok_or_else(|| Video::missing(&target))?;
+        let hardware = is_hardware(&codec);
+        if options.encoder == EncoderChoice::Hardware && !hardware {
+            let label = target.codec.label();
+            note = Some(format!(
+                "This computer has no hardware {label} encoder that works at this size, so the video was encoded in software."
+            ));
+        }
+        let error = match render(&options, again) {
+            Ok(measured) => {
+                options.encoder = if hardware { EncoderChoice::Hardware } else { EncoderChoice::Software };
+                return Ok(Exported { measured, options, note });
+            }
+            Err(error) => error,
+        };
+        let in_mp4 = !options.hdr && matches!(options.codec, VideoCodec::Hevc | VideoCodec::Av1);
+        if !hardware
+            || error.downcast_ref::<VideoEncoderFailed>().is_none()
+            || !(target.codec.software().is_some() || in_mp4)
+        {
+            return Err(error);
+        }
+        log::warn!("The {} encoder failed partway: {error:#}", codec.name());
+        target.failed(codec);
+        again = true;
+        note = Some(if target.codec.software().is_some() {
+            options.encoder = EncoderChoice::Software;
+            "The hardware encoder failed, so the video was encoded in software. It is complete.".into()
+        } else {
+            options.encoder = EncoderChoice::Auto;
+            let label = std::mem::take(&mut options.codec).label();
+            format!(
+                "The hardware encoder failed, so the video was written in H.264 instead of {label}. It is complete."
+            )
+        });
+    }
+}
+
+/// Refuses a path another format's files end with: editors open ProRes only as MOV.
+pub fn check_extension(out: &Path, options: &ExportOptions) -> Result<()> {
+    let codec = options.video_codec();
+    if options.audio_only
+        || !codec.is_prores()
+        || out.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(codec.ext()))
+    {
+        return Ok(());
+    }
+    bail!("{} is saved as .{}; end the file name with it", codec.label(), codec.ext())
 }
 
 /// The format of the sound alone the path asks for, checked before any work starts; `None` for a video.
@@ -398,41 +537,16 @@ pub(crate) fn prepare_sound(project: &Project, cache_dir: &Path, cancel: &Atomic
     Ok(())
 }
 
-/// Writes `out` through a temporary `.nuzky-part-*` file beside it, so rename stays on the same filesystem and
-/// nothing half written ever has its name.
+/// Writes `out` through a temporary `.nuzky-part-*` file beside it with the extension `ext`, so rename stays on the same
+/// filesystem and nothing half written ever has its name.
 pub(crate) fn write_beside<T>(
-    out: &Path,
-    replace_existing: bool,
-    cancel: &AtomicBool,
-    write: impl FnOnce(&Path) -> Result<T>,
-) -> Result<T> {
-    write_beside_as(out, "mp4", replace_existing, cancel, write)
-}
-
-/// `write_beside` for a file of another kind, which the temporary file's extension `ext` names.
-fn write_beside_as<T>(
     out: &Path,
     ext: &str,
     replace_existing: bool,
     cancel: &AtomicBool,
     write: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
-    let tmp = loop {
-        let path = out.with_file_name(format!(".nuzky-part-{}.{ext}", uuid::Uuid::new_v4()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => break path,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
-                let why = if matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) {
-                    "NOT_WRITABLE: cannot write to the export folder"
-                } else {
-                    "Cannot reserve temporary export file"
-                };
-                return Err(e).context(why);
-            }
-        }
-    };
+    let tmp = reserve(out, ext)?;
     let result = write(&tmp).and_then(|written| publish(&tmp, out, replace_existing, cancel).map(|()| written));
     if result.is_err() {
         // Report why the export failed, not a secondary cleanup problem.
@@ -441,6 +555,57 @@ fn write_beside_as<T>(
         }
     }
     result
+}
+
+/// An empty file beside `out` under a name of its own.
+fn reserve(out: &Path, ext: &str) -> Result<PathBuf> {
+    loop {
+        let path = out.with_file_name(format!("{PART}{}.{ext}", uuid::Uuid::new_v4()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
+                // Windows' Controlled Folder Access answers that the file is not found.
+                let protected = cfg!(windows) && e.kind() == NotFound && out.parent().is_some_and(Path::is_dir);
+                let why = if protected || matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem) {
+                    "NOT_WRITABLE: cannot write to the export folder"
+                } else {
+                    "Cannot reserve temporary export file"
+                };
+                return Err(e).context(why);
+            }
+        }
+    }
+}
+
+/// Fails when `out`'s folder does not take new files or a program holds the file to replace, so an export finds out
+/// before its work.
+pub fn check_writable(out: &Path, replace_existing: bool) -> Result<()> {
+    if replace_existing && in_use(out) {
+        return Err(destination_in_use(out));
+    }
+    if let Err(error) = remove(&reserve(out, "tmp")?, std::time::Duration::from_millis(200)) {
+        log::warn!("Cannot remove the file that tried the export folder: {error}");
+    }
+    Ok(())
+}
+
+const PART: &str = ".nuzky-part-";
+const PART_ABANDONED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes what exports that crashed or lost power left in `out`'s folder a week ago or longer.
+fn remove_abandoned_parts(out: &Path) {
+    let files = out.parent().and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten();
+    for file in files.filter(|file| file.file_name().to_string_lossy().starts_with(PART)) {
+        let age =
+            file.metadata().ok().filter(|meta| meta.is_file()).and_then(|meta| meta.modified().ok()?.elapsed().ok());
+        if age.is_some_and(|age| age > PART_ABANDONED)
+            && let Err(error) = std::fs::remove_file(file.path())
+        {
+            log::warn!("Cannot remove an abandoned export: {error}");
+        }
+    }
 }
 
 /// Media clips whose sound is in the export: on a heard track, above zero volume, inside the timeline.
@@ -457,13 +622,9 @@ pub fn heard_clips(project: &Project) -> impl Iterator<Item = &Clip> {
 
 /// Writes `text` to `out` through a temporary file beside it, replacing a file there only with `replace_existing`.
 pub fn write_text(text: &str, out: &Path, replace_existing: bool) -> Result<()> {
-    let tmp = out.with_file_name(format!(".nuzky-part-{}.txt", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, text).with_context(|| format!("Cannot write {}", tmp.display()))?;
-    let result = publish(&tmp, out, replace_existing, &AtomicBool::new(false));
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result
+    write_beside(out, "txt", replace_existing, &AtomicBool::new(false), |tmp| {
+        std::fs::write(tmp, text).with_context(|| format!("Cannot write {}", tmp.display()))
+    })
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -473,7 +634,8 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a delivery preset the project cannot meet, or HDR without HDR footage or its encoder, before any work starts.
+/// Refuses a delivery preset the project cannot meet, HDR without HDR footage or its encoder, and a format nothing here
+/// writes, before any work starts.
 pub fn check_options(project: &Project, options: &ExportOptions) -> Result<()> {
     span(project, options)?;
     if options.audio_only {
@@ -486,7 +648,28 @@ pub fn check_options(project: &Project, options: &ExportOptions) -> Result<()> {
         bail!("Only the sound alone takes a loudness of its own; a video takes a delivery preset");
     }
     if options.hdr {
-        check_hdr(project)?;
+        if !matches!(options.codec, VideoCodec::H264 | VideoCodec::Hevc) {
+            bail!("HDR goes out as HEVC; leave the codec out or set it to hevc");
+        }
+        if let Some(why) = hdr_unavailable(project) {
+            bail!("HDR_UNAVAILABLE: {why} Export in SDR.");
+        }
+    }
+    if let Some(bitrate) = options.bitrate {
+        if options.codec.is_prores() {
+            bail!("ProRes sets its own bit rate; leave the bit rate out");
+        }
+        let most = if options.video_codec() == VideoCodec::Av1 { AV1_BITRATE } else { *BITRATES.end() };
+        if !(*BITRATES.start()..=most).contains(&bitrate) {
+            let label = options.video_codec().label();
+            bail!("The bit rate of {label} goes from {} to {} Mbps", *BITRATES.start() as f64 / 1e6, most / 1_000_000);
+        }
+    }
+    if options.video_codec() != VideoCodec::H264 && !options.hdr {
+        let target = options.target(project)?;
+        if target.encoder(options.encoder).is_none() {
+            return Err(Video::missing(&target));
+        }
     }
     let Some(delivery) = options.delivery else { return Ok(()) };
     let (w, h) = (project.canvas.width, project.canvas.height);
@@ -534,16 +717,23 @@ pub fn hdr_footage(project: &Project) -> Vec<String> {
     names
 }
 
-/// The HEVC encoder an HDR export writes with. Phones and platforms play 10-bit HEVC in HLG as HDR.
-fn hdr_encoder() -> Result<ff::Codec> {
+/// The HEVC encoder an HDR export writes with: libx265, or without it Apple's own, as on an iPhone. FFmpeg gives
+/// Android's encoders only 8-bit frames. Phones and platforms play 10-bit HEVC in HLG as HDR.
+fn hdr_encoder() -> Option<ff::Codec> {
     init();
-    ff::encoder::find_by_name("libx265").ok_or_else(|| anyhow!("HDR_UNAVAILABLE: this FFmpeg has no libx265 encoder"))
+    ["libx265", "hevc_videotoolbox"].into_iter().find_map(ff::encoder::find_by_name)
 }
+
+const NO_HDR_ENCODER: &str = if cfg!(target_os = "android") {
+    "Nuzky can't write HDR with Android's video encoder."
+} else {
+    "This copy of FFmpeg has no libx265 encoder, which HDR export needs."
+};
 
 /// Why this video cannot export in HDR, as a sentence for the user; `None` when it can.
 pub fn hdr_unavailable(project: &Project) -> Option<&'static str> {
-    if hdr_encoder().is_err() {
-        Some("This copy of FFmpeg has no libx265 encoder, which HDR export needs.")
+    if hdr_encoder().is_none() {
+        Some(NO_HDR_ENCODER)
     } else if hdr_footage(project).is_empty() {
         Some("No clip in this video was filmed in HDR.")
     } else {
@@ -551,14 +741,7 @@ pub fn hdr_unavailable(project: &Project) -> Option<&'static str> {
     }
 }
 
-fn check_hdr(project: &Project) -> Result<()> {
-    match hdr_unavailable(project) {
-        Some(why) => bail!("HDR_UNAVAILABLE: {why} Export in SDR."),
-        None => Ok(()),
-    }
-}
-
-fn export_fps(project: &Project, options: &ExportOptions) -> u32 {
+pub fn export_fps(project: &Project, options: &ExportOptions) -> u32 {
     options.fps.or(options.delivery.and_then(Delivery::fps)).unwrap_or(project.canvas.fps)
 }
 
@@ -602,8 +785,50 @@ pub fn check_source_path(project: &Project, path: &Path) -> Result<()> {
     Ok(())
 }
 
+const HELD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn destination_in_use(out: &Path) -> anyhow::Error {
+    anyhow!("DESTINATION_IN_USE: {}", out.display())
+}
+
+/// Where the user's other programs find `path`: Flatpak's document portal shows Nuzky a file picked outside the folders
+/// the Flatpak sees in a folder of its own, and says where it really is.
+pub fn outside_path(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(outside) = portal_path(&path) {
+        return outside;
+    }
+    path
+}
+
+#[cfg(target_os = "linux")]
+fn portal_path(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut value = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: both names end in NUL, and the call writes at most the length it is given.
+    let length = unsafe {
+        let name = c"user.document-portal.host-path".as_ptr();
+        libc::getxattr(path.as_ptr(), name, value.as_mut_ptr().cast(), value.len())
+    };
+    value.truncate(usize::try_from(length).ok()?);
+    while value.last() == Some(&0) {
+        value.pop();
+    }
+    (!value.is_empty()).then(|| std::ffi::OsString::from_vec(value).into())
+}
+
 pub(crate) fn publish(tmp: &Path, out: &Path, replace_existing: bool, cancel: &AtomicBool) -> Result<()> {
-    publish_with(tmp, out, replace_existing, cancel, |from, to| std::fs::hard_link(from, to))
+    publish_with(tmp, out, replace_existing, cancel, |from, to| std::fs::hard_link(from, to))?;
+    // Where a Flatpak may write only the file the user named, any other goes under a hidden name nobody would look for.
+    if outside_path(out.to_owned()).file_name() != out.file_name() {
+        std::fs::remove_file(out).ok();
+        bail!(
+            "FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there. Keep its name and ending as you \
+             chose them, or save in your Videos folder."
+        );
+    }
+    Ok(())
 }
 
 /// `link` is `hard_link`, replaceable in tests by a filesystem without hard links.
@@ -614,12 +839,11 @@ fn publish_with(
     cancel: &AtomicBool,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        bail!("CANCELLED: export cancelled");
-    }
+    check_cancel(cancel)?;
     let cannot_write = |error: std::io::Error| anyhow!(error).context(format!("Cannot write {}", out.display()));
     if replace_existing {
-        return std::fs::rename(tmp, out).map_err(cannot_write);
+        return replace(tmp, out, HELD_PATIENCE)
+            .map_err(|error| if in_use(out) { destination_in_use(out) } else { cannot_write(error) });
     }
     let exists = || anyhow!("OUTPUT_EXISTS: choose a new export path");
     // Linking on the same filesystem atomically refuses an existing destination.
@@ -643,6 +867,9 @@ fn publish_with(
     }
     Ok(())
 }
+
+/// FFmpeg for the phones is built without x264.
+const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
 /// The width and height of the video `options` export, both even.
 pub fn export_size(project: &Project, options: &ExportOptions) -> Result<(u32, u32)> {
@@ -674,8 +901,9 @@ pub fn frame_time_us(index: u64, fps: u32) -> i64 {
     ((2 * index as i128 * 1_000_000 + fps as i128) / (2 * fps as i128)) as i64
 }
 
-/// Number of frames that start before `duration_us`.
+/// Number of frames that start before `duration_us`, without one it leaves less than `NEAR_US` of.
 pub(crate) fn frame_count(duration_us: i64, fps: u32) -> u64 {
+    let duration_us = duration_us - NEAR_US;
     if duration_us <= 0 {
         return 0;
     }
@@ -699,23 +927,24 @@ fn encode(
     }
     let mut renderer = Renderer::with_range(options.hdr)?;
     renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
+    renderer.wait_for_effects();
     let (w, h) = output_size(project, options, renderer.max_texture_dimension())?;
     let first_frame = frame_count(span.start, fps);
-    let total_frames = frame_count(span.end, fps) - first_frame;
+    let total_frames = (frame_count(span.end, fps) - first_frame).max(1);
     let first_sample = crate::audio::us_to_samples(span.start);
     let total_samples = crate::audio::us_to_samples(span.end) - first_sample;
 
-    let vcodec = match delivery {
-        _ if options.hdr => hdr_encoder()?,
+    let target = Target { codec: options.video_codec(), hdr: options.hdr, size: (w, h, fps) };
+    let codec = target.encoder(options.encoder).ok_or_else(|| Video::missing(&target))?;
+    if let Some(delivery) = delivery
+        && target.codec == VideoCodec::H264
+        && !PHONE
+        && options.encoder != EncoderChoice::Hardware
+        && codec.name() != "libx264"
+    {
         // Another H.264 encoder would not promise the profile and settings the platforms expect.
-        Some(delivery) => ff::encoder::find_by_name("libx264").ok_or_else(|| {
-            anyhow!("{} needs the libx264 encoder, which this FFmpeg build does not have", delivery.label())
-        })?,
-        None if options.hevc => hardware_hevc_encoder().context("No hardware HEVC encoder in this FFmpeg build")?,
-        None => ff::encoder::find_by_name("libx264")
-            .or_else(|| ff::encoder::find(ff::codec::Id::H264))
-            .ok_or_else(|| anyhow!("No H.264 encoder available in this FFmpeg build"))?,
-    };
+        bail!("{} needs the libx264 encoder, which this FFmpeg build does not have", delivery.label());
+    }
     let render_start = if delivery.is_some() { LOUDNESS_SHARE } else { 0.0 };
     let mut sound = match delivery {
         Some(delivery) => {
@@ -729,19 +958,18 @@ fn encode(
             };
             let samples = first_sample..first_sample + total_samples;
             let gain = plan_gain(project, cache_dir, samples, delivery.loudness(), cancel, report)?;
-            Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain, first_sample)))
+            Sound::Leveled(Box::new(Leveled::new(Mixers::one(cache_dir), project, gain, first_sample)))
         }
-        None => Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf()))),
+        None => Sound::Leveled(Box::new(Leveled::held(Mixers::one(cache_dir), project, first_sample))),
     };
-    let mut mp4 = if options.hdr {
-        // x265 keeps the detail of x264 at a CRF about this much higher, in a smaller file.
-        let crf = options.crf.saturating_add(HEVC_CRF_OFFSET);
-        let x265 = [("preset", options.preset.as_str()), ("x265-params", "log-level=error")];
-        Mp4Writer::create(out, vcodec, (w, h, fps), crf, &x265, true)?
+    let rate = options.bitrate.map_or(Rate::Quality(options.crf), Rate::Bits);
+    let mut file = VideoWriter::create(out, &Video { target, codec, rate, speed: &options.preset })?;
+    let clear;
+    let project = if target.codec.is_transparent() {
+        clear = without_background(project);
+        &clear
     } else {
-        let profile = if delivery.is_some() { ("profile", "high") } else { ("", "") };
-        let x264 = [("preset", options.preset.as_str()), profile];
-        Mp4Writer::create(out, vcodec, (w, h, fps), options.crf, &x264, false)?
+        project
     };
     let mut watch = Watch::new(fps, span.start, span.end - span.start);
     let render = |i| {
@@ -757,9 +985,9 @@ fn encode(
     };
     let write = |i, pixels: Vec<u8>| {
         watch.frame(i, &pixels, w, h, options.hdr);
-        mp4.frame(i, &pixels)?;
+        file.frame(i, &pixels)?;
         let next = crate::audio::us_to_samples(frame_time_us(first_frame + i + 1, fps)) - first_sample;
-        mp4.sound_until(next.min(total_samples), |pos, mix| {
+        file.sound_until(next.min(total_samples), |pos, mix| {
             sound.fill(project, first_sample + pos, mix);
             let in_part = (total_samples - pos).clamp(0, (mix.len() / CHANNELS) as i64) as usize;
             mix[in_part * CHANNELS..].fill(0.0);
@@ -767,8 +995,20 @@ fn encode(
         })
     };
     overlap(total_frames, cancel, render, write)?;
-    mp4.finish()?;
-    Ok(Measured { drawn_without: renderer.effects_drawn_without().to_vec(), ..watch.finish() })
+    file.finish()?;
+    Ok(Measured {
+        drawn_without: renderer.effects_drawn_without().to_vec(),
+        transparent: target.codec.is_transparent(),
+        ..watch.finish()
+    })
+}
+
+/// `project` on a canvas that is see-through where no clip covers it.
+fn without_background(project: &Project) -> Project {
+    let mut project = project.clone();
+    project.canvas.background = "#00000000".into();
+    project.canvas.background_blur = 0.0;
+    project
 }
 
 /// The sound alone of `span` of the timeline, mixed as it plays, in `format`. With a target loudness it is
@@ -799,35 +1039,21 @@ fn write_sound(
                 })
             };
             let gain = plan_gain(project, cache_dir, first..first + total, target, cancel, report)?;
-            (SOUND_LOUDNESS_SHARE, Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain, first))))
+            (SOUND_LOUDNESS_SHARE, Sound::Leveled(Box::new(Leveled::new(Mixers::one(cache_dir), project, gain, first))))
+        }
+        None if matches!(format, AudioFormat::M4a | AudioFormat::Mp3) => {
+            (0.0, Sound::Leveled(Box::new(Leveled::held(Mixers::one(cache_dir), project, first))))
         }
         None => (0.0, Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf())))),
     };
     let mut octx =
         ff::format::output_as(out, format.muxer()).with_context(|| format!("Cannot create {}", out.display()))?;
-    let global_header = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
-    let mut enc = ff::codec::context::Context::new_with_codec(codec).encoder().audio()?;
-    enc.set_rate(SAMPLE_RATE as i32);
-    enc.set_channel_layout(ff::ChannelLayout::STEREO);
-    enc.set_format(format.sample());
-    enc.set_time_base((1, SAMPLE_RATE as i32));
-    match format {
+    let (mut enc, index) = add_sound(&mut octx, codec, format.sample(), |enc| match format {
         AudioFormat::M4a | AudioFormat::Mp3 => enc.set_bit_rate(LOSSY_BIT_RATE),
         // FFmpeg's FLAC encoder takes 24 bits of its 32-bit samples only when told.
         AudioFormat::Flac => unsafe { (*enc.as_mut_ptr()).bits_per_raw_sample = 24 },
         AudioFormat::Wav => {}
-    }
-    if global_header {
-        enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
-    }
-    let mut enc =
-        enc.open_with(ff::Dictionary::new()).with_context(|| format!("Opening the {} encoder failed", codec.name()))?;
-    let index = {
-        let mut st = octx.add_stream(codec)?;
-        st.set_parameters(&enc);
-        st.set_time_base((1, SAMPLE_RATE as i32));
-        st.index()
-    };
+    })?;
     let mut header = ff::Dictionary::new();
     match format {
         // RF64 once the file outgrows the 4 GB a WAV can say, after about four hours.
@@ -836,16 +1062,6 @@ fn write_sound(
         AudioFormat::Flac | AudioFormat::Mp3 => {}
     }
     octx.write_header_with(header)?;
-    let drain = |enc: &mut ff::encoder::Audio, octx: &mut ff::format::context::Output| -> Result<()> {
-        let to = octx.stream(index).unwrap().time_base();
-        let mut packet = ff::Packet::empty();
-        while enc.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(index);
-            packet.rescale_ts((1, SAMPLE_RATE as i32), to);
-            packet.write_interleaved(octx)?;
-        }
-        Ok(())
-    };
     // The encoder's own frame size; PCM takes any.
     let step = match enc.frame_size() {
         0 => 4096,
@@ -853,7 +1069,6 @@ fn write_sound(
     };
     let mut watch = Watch::new(project.canvas.fps, span.start, span.end - span.start);
     let mut mix = vec![0f32; step * CHANNELS];
-    let to_24_bits = |s: f32| ((s.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32) << 8;
     let (mut pos, mut reported) = (0, 0);
     while pos < total {
         check_cancel(cancel)?;
@@ -861,23 +1076,8 @@ fn write_sound(
         let mix = &mut mix[..frames * CHANNELS];
         sound.fill(project, first + pos, mix);
         watch.sound(pos, mix);
-        let mut frame = frame::Audio::new(format.sample(), frames, ff::ChannelLayout::STEREO);
-        frame.set_rate(SAMPLE_RATE);
-        let samples = mix.as_chunks::<CHANNELS>().0;
-        if format.sample().is_planar() {
-            for ch in 0..CHANNELS {
-                for (out, sample) in frame.plane_mut::<f32>(ch).iter_mut().zip(samples) {
-                    *out = sample[ch];
-                }
-            }
-        } else {
-            for (out, [l, r]) in frame.plane_mut::<(i32, i32)>(0).iter_mut().zip(samples) {
-                *out = (to_24_bits(*l), to_24_bits(*r));
-            }
-        }
-        frame.set_pts(Some(pos));
-        enc.send_frame(&frame)?;
-        drain(&mut enc, &mut octx)?;
+        encode_audio(&mut enc, pos, mix)?;
+        drain_audio(&mut enc, &mut octx, index)?;
         pos += frames as i64;
         if pos - reported >= MEASURE_CHUNK as i64 || pos >= total {
             reported = pos;
@@ -890,7 +1090,7 @@ fn write_sound(
         }
     }
     enc.send_eof()?;
-    drain(&mut enc, &mut octx)?;
+    drain_audio(&mut enc, &mut octx, index)?;
     octx.write_trailer()?;
     Ok(watch.finish())
 }
@@ -928,150 +1128,50 @@ fn overlap<T: Send>(
     })
 }
 
-/// The x265 CRF an HDR export uses above the x264 one of its quality.
-const HEVC_CRF_OFFSET: u8 = 2;
-
-/// The bits per pixel of each frame a phone's hardware encoder writes for the quality x264 keeps at `crf`, as hardware
-/// encoders take a bit rate and no CRF. Each gave Apple's encoders at least the VMAF of x264 at the CRF of each
-/// `Quality` on four 1080p clips, three of people talking and one of a slow screen.
-pub fn hardware_bits_per_pixel(crf: u8, hevc: bool) -> f64 {
-    let (best, balanced, smaller) = if hevc { (0.19, 0.11, 0.056) } else { (0.26, 0.15, 0.085) };
-    if crf <= Quality::High.crf() {
-        best
-    } else if crf <= Quality::Recommended.crf() {
-        balanced
-    } else {
-        smaller
-    }
-}
-
-fn hardware_hevc_encoder() -> Option<ff::Codec> {
-    init();
-    ["hevc_videotoolbox", "hevc_mediacodec"].into_iter().find_map(ff::encoder::find_by_name)
-}
-
-type HevcOpens = Vec<((u32, u32, u32), bool)>;
-static HEVC_OPENS: std::sync::Mutex<HevcOpens> = std::sync::Mutex::new(Vec::new());
-
 /// Whether the phone's hardware HEVC encoder, VideoToolbox or MediaCodec, opens for `w` × `h` at `fps`.
-pub fn hardware_hevc((w, h, fps): (u32, u32, u32)) -> bool {
-    let mut known = HEVC_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(&(_, opens)) = known.iter().find(|(size, _)| *size == (w, h, fps)) {
-        return opens;
-    }
-    let opens = hardware_hevc_encoder().is_some_and(|codec| {
-        open_video(codec, (w, h, fps), Quality::Recommended.crf(), &[], false, false)
-            .inspect_err(|error| log::info!("No HEVC export at {w}x{h} {fps} fps: {error:#}"))
-            .is_ok()
-    });
-    known.push(((w, h, fps), opens));
-    opens
+pub fn hardware_hevc(size: (u32, u32, u32)) -> bool {
+    Target { codec: VideoCodec::Hevc, hdr: false, size }.hardware().is_some()
 }
 
-/// The context of an error the video encoder gave while opening or taking frames, so a phone export can tell it from a
-/// source or disk failure and write H.264 after HEVC fails.
-#[derive(Debug)]
-pub struct VideoEncoderFailed;
-
-impl std::fmt::Display for VideoEncoderFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The video encoder failed")
-    }
+/// Whether the encoder of an HDR export opens for `w` × `h` at `fps`.
+pub fn hdr_opens(size: (u32, u32, u32)) -> bool {
+    Target { codec: VideoCodec::Hevc, hdr: true, size }.encoder(EncoderChoice::Auto).is_some()
 }
 
-/// Takes HEVC off for `w` × `h` at `fps` after an encoder that opened failed partway, so later exports and
-/// estimates there use H.264.
-pub fn hardware_hevc_failed(size: (u32, u32, u32)) {
-    let mut known = HEVC_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    known.retain(|(at, _)| *at != size);
-    known.push((size, false));
+/// What each format offers for the video `options` make of `project`, in the order the export dialog lists them.
+pub fn format_offers(project: &Project, options: &ExportOptions) -> Result<Vec<FormatOffer>> {
+    let target = ExportOptions { hdr: false, ..options.clone() }.target(project)?;
+    Ok(VideoCodec::ALL
+        .map(|codec| Target { codec, hdr: options.hdr && codec == VideoCodec::Hevc, ..target }.offer())
+        .to_vec())
 }
 
-fn open_video(
-    vcodec: ff::Codec,
-    (w, h, fps): (u32, u32, u32),
-    crf: u8,
-    options: &[(&str, &str)],
-    hdr: bool,
-    global_header: bool,
-) -> Result<ff::encoder::Video> {
-    let mut venc = ff::codec::context::Context::new_with_codec(vcodec).encoder().video()?;
-    let (yuv, space, primaries, trc) = if hdr {
-        use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT2020, AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67};
-        (Pixel::YUV420P10LE, color::Space::BT2020NCL, AVCOL_PRI_BT2020, AVCOL_TRC_ARIB_STD_B67)
-    } else {
-        use ff::ffi::{AVColorPrimaries::AVCOL_PRI_BT709, AVColorTransferCharacteristic::AVCOL_TRC_BT709};
-        (Pixel::YUV420P, color::Space::BT709, AVCOL_PRI_BT709, AVCOL_TRC_BT709)
-    };
-    venc.set_width(w);
-    venc.set_height(h);
-    venc.set_format(yuv);
-    venc.set_time_base((1, fps as i32));
-    venc.set_frame_rate(Some((fps as i32, 1)));
-    venc.set_colorspace(space);
-    venc.set_color_range(color::Range::MPEG);
-    unsafe {
-        let ctx = venc.as_mut_ptr();
-        (*ctx).color_primaries = primaries;
-        (*ctx).color_trc = trc;
-        if vcodec.id() == ff::codec::Id::HEVC && !hdr {
-            (*ctx).profile = ff::ffi::AV_PROFILE_HEVC_MAIN;
-        }
-    }
-    // For a global header FFmpeg's MediaCodec encoder encodes a frame, ends the stream and flushes, after which
-    // Android's own H.264 encoder takes no more frames; MP4 takes the parameter sets from the first packet instead.
-    if global_header && !vcodec.name().ends_with("_mediacodec") {
-        venc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
-    }
-    let mut vopts = ff::Dictionary::new();
-    for (name, value) in options.iter().filter(|(name, _)| !name.is_empty()) {
-        vopts.set(name, value);
-    }
-    if vcodec.name().ends_with("_videotoolbox") || vcodec.name().ends_with("_mediacodec") {
-        let bits = hardware_bits_per_pixel(crf, vcodec.id() == ff::codec::Id::HEVC);
-        venc.set_bit_rate((f64::from(w) * f64::from(h) * f64::from(fps) * bits) as usize);
-    } else {
-        vopts.set("crf", &crf.to_string());
-    }
-    venc.open_with(vopts).with_context(|| format!("Opening the {} encoder failed", vcodec.name()))
-}
-
-/// An MP4 of H.264 or HEVC video, or 10-bit HEVC in HLG for HDR, and AAC sound at 48 kHz stereo, written a frame at a
-/// time.
-pub(crate) struct Mp4Writer {
+/// A video file written a frame at a time: MP4 with AAC, or MOV of ProRes with 24-bit PCM, the sound at 48 kHz stereo.
+pub(crate) struct VideoWriter {
     octx: ff::format::context::Output,
     venc: ff::encoder::Video,
     aenc: ff::encoder::Audio,
     vindex: usize,
     aindex: usize,
-    fps: u32,
-    w: u32,
-    h: u32,
     to_yuv: Scaler,
     rgba: frame::Video,
     yuv: frame::Video,
-    /// Frames come as 16-bit RGBA in HLG BT.2020 and go out as 10-bit HEVC.
-    hdr: bool,
-    aframe_size: usize,
+    target: Target,
+    /// Set where a debug build breaks the hardware encoder, to see an export go on without it.
+    breaks_at: Option<u64>,
     /// The next audio sample to write.
     audio_pos: i64,
     mix: Vec<f32>,
 }
 
-impl Mp4Writer {
-    /// `options` are encoder options; an empty name is skipped. `hdr` takes 16-bit RGBA frames in HLG BT.2020 and
-    /// writes them as 10-bit HEVC, which `vcodec` must be.
-    pub(crate) fn create(
-        out: &Path,
-        vcodec: ff::Codec,
-        (w, h, fps): (u32, u32, u32),
-        crf: u8,
-        options: &[(&str, &str)],
-        hdr: bool,
-    ) -> Result<Self> {
-        let mut octx = ff::format::output(out).with_context(|| format!("Cannot create {}", out.display()))?;
+impl VideoWriter {
+    pub(crate) fn create(out: &Path, video: &Video) -> Result<Self> {
+        let Target { codec: format, hdr, size: (w, h, fps) } = video.target;
+        let vcodec = video.codec;
+        let mut octx =
+            ff::format::output_as(out, format.ext()).with_context(|| format!("Cannot create {}", out.display()))?;
         let global_header = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
-        let venc = open_video(vcodec, (w, h, fps), crf, options, hdr, global_header).context(VideoEncoderFailed)?;
+        let venc = video.open(global_header).context(VideoEncoderFailed)?;
         let yuv = venc.format();
         let vindex = {
             let mut st = octx.add_stream(vcodec)?;
@@ -1085,27 +1185,25 @@ impl Mp4Writer {
         };
 
         // The native AAC encoder; libfdk_aac is not GPL compatible.
-        let acodec = ff::encoder::find_by_name("aac").ok_or_else(|| anyhow!("No AAC encoder available"))?;
-        let mut aenc = ff::codec::context::Context::new_with_codec(acodec).encoder().audio()?;
-        aenc.set_rate(SAMPLE_RATE as i32);
-        aenc.set_channel_layout(ff::ChannelLayout::STEREO);
-        aenc.set_format(ff::format::Sample::F32(ff::format::sample::Type::Planar));
-        aenc.set_bit_rate(192_000);
-        aenc.set_time_base((1, SAMPLE_RATE as i32));
-        if global_header {
-            aenc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
-        }
-        let aenc = aenc.open_with(ff::Dictionary::new()).context("Opening the AAC encoder failed")?;
-        let aframe_size = (aenc.frame_size() as usize).max(1024);
-        let aindex = {
-            let mut st = octx.add_stream(acodec)?;
-            st.set_parameters(&aenc);
-            st.set_time_base((1, SAMPLE_RATE as i32));
-            st.index()
+        let sound = if format.is_prores() { "pcm_s24le" } else { "aac" };
+        let acodec = ff::encoder::find_by_name(sound).ok_or_else(|| anyhow!("No {sound} encoder available"))?;
+        let sample = if format.is_prores() {
+            ff::format::Sample::I32(ff::format::sample::Type::Packed)
+        } else {
+            ff::format::Sample::F32(ff::format::sample::Type::Planar)
         };
+        let (aenc, aindex) = add_sound(&mut octx, acodec, sample, |enc| {
+            if !format.is_prores() {
+                enc.set_bit_rate(192_000);
+            }
+        })?;
+        let aframe_size = (aenc.frame_size() as usize).max(1024);
 
         let mut header_opts = ff::Dictionary::new();
-        header_opts.set("movflags", "+faststart");
+        if !format.is_prores() {
+            // The index goes first, so a player online starts at once. It writes the file twice, too much for ProRes.
+            header_opts.set("movflags", "+faststart");
+        }
         octx.write_header_with(header_opts)?;
 
         Ok(Self {
@@ -1114,26 +1212,36 @@ impl Mp4Writer {
             aenc,
             vindex,
             aindex,
-            fps,
-            w,
-            h,
-            to_yuv: to_yuv(w, h, hdr)?,
+            to_yuv: to_yuv(w, h, yuv, hdr)?,
             rgba: frame::Video::new(if hdr { Pixel::RGBA64LE } else { Pixel::RGBA }, w, h),
-            yuv: frame::Video::new(yuv, w, h),
-            hdr,
-            aframe_size,
+            yuv: tagged_frame(yuv, &video.target),
+            target: video.target,
+            breaks_at: breaks_at().filter(|_| video.hardware()),
             audio_pos: 0,
             mix: vec![0f32; aframe_size * CHANNELS],
         })
     }
 
-    /// Frame `index`: straight RGBA, `w` × `h`, rows without padding; 16-bit little-endian for HDR.
+    /// Frame `index`: RGBA as the renderer draws it, `w` × `h`, rows without padding; 16-bit little-endian in HLG BT.2020
+    /// for HDR.
     pub(crate) fn frame(&mut self, index: u64, pixels: &[u8]) -> Result<()> {
+        if self.breaks_at == Some(index) {
+            return Err(anyhow!("NUZKY_BREAK_HARDWARE_ENCODER").context(VideoEncoderFailed));
+        }
         let stride = self.rgba.stride(0);
-        let row = self.w as usize * if self.hdr { 8 } else { 4 };
+        let (w, h, _) = self.target.size;
+        let row = w as usize * if self.target.hdr { 8 } else { 4 };
         let dst = self.rgba.data_mut(0);
-        for y in 0..self.h as usize {
-            dst[y * stride..y * stride + row].copy_from_slice(&pixels[y * row..(y + 1) * row]);
+        for y in 0..h as usize {
+            let dst = &mut dst[y * stride..y * stride + row];
+            dst.copy_from_slice(&pixels[y * row..(y + 1) * row]);
+            if self.target.codec.is_transparent() {
+                crate::graphics::straight_alpha(dst);
+            }
+        }
+        // An encoder with frames in flight still reads the last one.
+        if unsafe { ff::ffi::av_frame_is_writable(self.yuv.as_mut_ptr()) } == 0 {
+            self.yuv = tagged_frame(self.yuv.format(), &self.target);
         }
         self.to_yuv.run(&self.rgba, &mut self.yuv).context("Converting the frame to YUV failed")?;
         self.yuv.set_pts(Some(index as i64));
@@ -1146,9 +1254,9 @@ impl Mp4Writer {
     pub(crate) fn sound_until(&mut self, until: i64, mut fill: impl FnMut(i64, &mut [f32])) -> Result<()> {
         while self.audio_pos < until {
             fill(self.audio_pos, &mut self.mix);
-            encode_audio(&mut self.aenc, self.audio_pos, &self.mix, self.aframe_size)?;
-            self.audio_pos += self.aframe_size as i64;
-            self.drain_audio()?;
+            encode_audio(&mut self.aenc, self.audio_pos, &self.mix)?;
+            self.audio_pos += (self.mix.len() / CHANNELS) as i64;
+            drain_audio(&mut self.aenc, &mut self.octx, self.aindex)?;
         }
         Ok(())
     }
@@ -1157,7 +1265,7 @@ impl Mp4Writer {
         self.venc.send_eof().context(VideoEncoderFailed)?;
         self.drain_video()?;
         self.aenc.send_eof()?;
-        self.drain_audio()?;
+        drain_audio(&mut self.aenc, &mut self.octx, self.aindex)?;
         self.octx.write_trailer()?;
         Ok(())
     }
@@ -1165,45 +1273,102 @@ impl Mp4Writer {
     fn drain_video(&mut self) -> Result<()> {
         let to = self.octx.stream(self.vindex).unwrap().time_base();
         let mut packet = ff::Packet::empty();
-        while self.venc.receive_packet(&mut packet).is_ok() {
+        loop {
+            match self.venc.receive_packet(&mut packet) {
+                Ok(()) => {}
+                Err(ff::Error::Eof | ff::Error::Other { errno: ff::util::error::EAGAIN }) => return Ok(()),
+                Err(error) => return Err(error).context(VideoEncoderFailed),
+            }
             packet.set_stream(self.vindex);
             packet.set_duration(1);
-            packet.rescale_ts((1, self.fps as i32), to);
+            packet.rescale_ts((1, self.target.size.2 as i32), to);
             packet.write_interleaved(&mut self.octx)?;
         }
-        Ok(())
-    }
-
-    fn drain_audio(&mut self) -> Result<()> {
-        let to = self.octx.stream(self.aindex).unwrap().time_base();
-        let mut packet = ff::Packet::empty();
-        while self.aenc.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(self.aindex);
-            packet.rescale_ts((1, SAMPLE_RATE as i32), to);
-            packet.write_interleaved(&mut self.octx)?;
-        }
-        Ok(())
     }
 }
 
-fn to_yuv(w: u32, h: u32, hdr: bool) -> Result<Scaler> {
-    if hdr {
-        let colorspace = [(ff::ffi::SWS_CS_DEFAULT, true), (ff::ffi::SWS_CS_BT2020, false)];
-        return Scaler::new((Pixel::RGBA64LE, w, h), (Pixel::YUV420P10LE, w, h), scaling::Flags::BICUBIC, colorspace);
+/// Adds 48 kHz stereo sound to the file: its encoder, opened after `set` made its own settings, and its stream's index.
+fn add_sound(
+    octx: &mut ff::format::context::Output,
+    codec: ff::Codec,
+    sample: ff::format::Sample,
+    set: impl FnOnce(&mut ff::codec::encoder::audio::Audio),
+) -> Result<(ff::encoder::Audio, usize)> {
+    let mut enc = ff::codec::context::Context::new_with_codec(codec).encoder().audio()?;
+    enc.set_rate(SAMPLE_RATE as i32);
+    enc.set_channel_layout(ff::ChannelLayout::STEREO);
+    enc.set_format(sample);
+    enc.set_time_base((1, SAMPLE_RATE as i32));
+    set(&mut enc);
+    if octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER) {
+        enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
     }
-    let colorspace = [(ff::ffi::SWS_CS_DEFAULT, true), (ff::ffi::SWS_CS_ITU709, false)];
-    Scaler::new((Pixel::RGBA, w, h), (Pixel::YUV420P, w, h), scaling::Flags::BICUBIC, colorspace)
+    let enc =
+        enc.open_with(ff::Dictionary::new()).with_context(|| format!("Opening the {} encoder failed", codec.name()))?;
+    let mut st = octx.add_stream(codec)?;
+    st.set_parameters(&enc);
+    st.set_time_base((1, SAMPLE_RATE as i32));
+    let index = st.index();
+    Ok((enc, index))
+}
+
+/// Writes what the sound encoder has ready into the stream `index`.
+fn drain_audio(enc: &mut ff::encoder::Audio, octx: &mut ff::format::context::Output, index: usize) -> Result<()> {
+    let to = octx.stream(index).unwrap().time_base();
+    let mut packet = ff::Packet::empty();
+    while enc.receive_packet(&mut packet).is_ok() {
+        packet.set_stream(index);
+        packet.rescale_ts((1, SAMPLE_RATE as i32), to);
+        packet.write_interleaved(octx)?;
+    }
+    Ok(())
+}
+
+/// A frame for the encoder that says its colours itself: FFmpeg's ProRes encoder writes them into each picture from the
+/// frame alone, and players that read them there would show a picture without them in BT.601.
+fn tagged_frame(yuv: Pixel, target: &Target) -> frame::Video {
+    let (w, h, _) = target.size;
+    let mut frame = frame::Video::new(yuv, w, h);
+    let (space, primaries, transfer) = target.colors();
+    frame.set_color_space(space);
+    frame.set_color_primaries(primaries);
+    frame.set_color_transfer_characteristic(transfer);
+    frame.set_color_range(ff::color::Range::MPEG);
+    frame
+}
+
+/// The frame a debug build breaks the hardware encoder at, from `NUZKY_BREAK_HARDWARE_ENCODER`.
+fn breaks_at() -> Option<u64> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var("NUZKY_BREAK_HARDWARE_ENCODER").ok()?.parse().ok()
+}
+
+/// From the renderer's RGBA to `yuv`: in BT.709, or for HDR from 16-bit RGBA in BT.2020.
+fn to_yuv(w: u32, h: u32, yuv: Pixel, hdr: bool) -> Result<Scaler> {
+    let (rgba, matrix) =
+        if hdr { (Pixel::RGBA64LE, ff::ffi::SWS_CS_BT2020) } else { (Pixel::RGBA, ff::ffi::SWS_CS_ITU709) };
+    let colorspace = [(ff::ffi::SWS_CS_DEFAULT, true), (matrix, false)];
+    Scaler::new((rgba, w, h), (yuv, w, h), scaling::Flags::BICUBIC, colorspace)
 }
 
 /// Ceiling in dBTP the limiter holds the levelled mix under. The AAC encoder adds peaks of its
 /// own: decoded files measured 0.2 to 0.4 dB over the ceiling for speech, 0.8 dB for music and
-/// up to 1.6 dB for limited bursts of broadband noise such as claps (qa_export
-/// `reels_true_peak_survives_aac_on_hard_material`), so -3 keeps all of them under -1 dBTP.
+/// up to 1.6 dB for limited bursts of broadband noise such as claps, so -3 keeps
+/// all of them under -1 dBTP.
 pub(crate) const LIMITER_CEILING_DB: f64 = -3.0;
+/// Ceiling in dBTP of an export that keeps the project's levels: only peaks a lossy encoder would lift over full scale
+/// are held, such as those of a recording that is overdriven already.
+const KEPT_CEILING_DB: f64 = -1.0;
 /// The most a quiet timeline is raised, so near silence never turns into loud noise.
 const MAX_GAIN_DB: f64 = 24.0;
 /// Close enough to the target to stop measuring; AAC moves the level by about as much.
 const TOLERANCE_LU: f64 = 0.1;
+/// The most the limiter may move the tracks of the mix against each other, such as speech and the music between it. A
+/// mix whose loudest track has no room up to the target stays under it: more gain would only bring the rest up to it.
+/// Nobody hears 1 dB.
+const BALANCE_LU: f64 = 1.0;
 /// Levelled passes at most after the first measurement. Speech lands in one or two; sound
 /// whose loudness sits in the peaks the limiter holds takes more.
 const LEVELLING_PASSES: usize = 6;
@@ -1216,8 +1381,8 @@ const SOUND_LOUDNESS_SHARE: f32 = 0.5;
 /// Audio between cancellation checks in the loudness passes, in frames (one second).
 const MEASURE_CHUNK: usize = SAMPLE_RATE as usize;
 
-/// The sound that goes into the file: the project mix as it plays, or for a delivery preset that
-/// mix at the planned gain through the true-peak limiter.
+/// The sound that goes into the file: the project mix as it plays for a lossless file, else that mix through the
+/// true-peak limiter, for a delivery preset at the planned gain.
 enum Sound {
     Mix(Box<Mixer>),
     Leveled(Box<Leveled>),
@@ -1239,7 +1404,7 @@ impl Sound {
 /// The timeline mix at a fixed gain through the true-peak limiter, frame for frame in step with
 /// the timeline: the limiter's look-ahead is read before the first frame comes out.
 struct Leveled {
-    mixer: Mixer,
+    mixers: Mixers,
     gain: f32,
     limiter: Limiter,
     /// Timeline frame the mixer reads next.
@@ -1249,15 +1414,24 @@ struct Leveled {
 
 impl Leveled {
     /// Starting at timeline frame `from`.
-    fn new(cache_dir: &Path, project: &Project, gain_db: f64, from: i64) -> Self {
+    fn new(mixers: Mixers, project: &Project, gain_db: f64, from: i64) -> Self {
+        Self::under(LIMITER_CEILING_DB, mixers, project, gain_db, from)
+    }
+
+    /// The project's own levels, with only their peaks held.
+    fn held(mixers: Mixers, project: &Project, from: i64) -> Self {
+        Self::under(KEPT_CEILING_DB, mixers, project, 0.0, from)
+    }
+
+    fn under(ceiling_db: f64, mixers: Mixers, project: &Project, gain_db: f64, from: i64) -> Self {
         let mut leveled = Self {
-            mixer: Mixer::new(cache_dir.to_path_buf()),
+            mixers,
             gain: db_to_gain(gain_db),
-            limiter: Limiter::new(db_to_gain(LIMITER_CEILING_DB)),
+            limiter: Limiter::new(db_to_gain(ceiling_db)),
             read: from,
             input: vec![0.0; Limiter::latency() * CHANNELS],
         };
-        leveled.mixer.mix(project, from, &mut leveled.input);
+        leveled.mixers.mix_unclipped(project, from, &mut leveled.input);
         leveled.read = from + Limiter::latency() as i64;
         for frame in leveled.input.as_chunks::<CHANNELS>().0 {
             let early = leveled.limiter.push(std::array::from_fn(|c| frame[c] * leveled.gain));
@@ -1269,7 +1443,7 @@ impl Leveled {
     /// The next `out.len() / CHANNELS` frames of the timeline.
     fn fill(&mut self, project: &Project, out: &mut [f32]) {
         self.input.resize(out.len(), 0.0);
-        self.mixer.mix(project, self.read, &mut self.input);
+        self.mixers.mix_unclipped(project, self.read, &mut self.input);
         self.read += (out.len() / CHANNELS) as i64;
         for (out, frame) in out.as_chunks_mut::<CHANNELS>().0.iter_mut().zip(self.input.as_chunks::<CHANNELS>().0) {
             let gain = self.gain;
@@ -1279,13 +1453,13 @@ impl Leveled {
     }
 }
 
-/// Loudness of the timeline frames `samples`, read in one-second chunks from `fill`.
+/// Loudness of the timeline frames `samples` and of their blocks, read in one-second chunks from `fill`.
 fn measure(
     samples: std::ops::Range<i64>,
     cancel: &AtomicBool,
     mut fill: impl FnMut(i64, &mut [f32]),
     mut report: impl FnMut(f32),
-) -> Result<crate::loudness::Loudness> {
+) -> Result<(crate::loudness::Loudness, Vec<f64>)> {
     let mut meter = Meter::new();
     let mut chunk = vec![0f32; MEASURE_CHUNK * CHANNELS];
     let total = samples.end - samples.start;
@@ -1299,12 +1473,44 @@ fn measure(
         pos += frames as i64;
         report((pos - samples.start) as f32 / total as f32);
     }
-    Ok(meter.finish())
+    Ok(meter.finish_with_blocks())
 }
 
-/// Gain in dB that brings the timeline frames `samples` to `target` LUFS once the limiter has held its peaks,
-/// from audio-only passes: the mix as it plays, then the levelled mix until it lands on the
-/// target. Silence stays silence: with nothing above the -70 LUFS gate there is no gain.
+/// The blocks of each track that sounds in the timeline frames `samples`, by itself as it plays in the mix; none for a
+/// single track, whose levels are no balance anybody set, so the limiter may even them out.
+fn tracks_alone(
+    project: &Project,
+    cache_dir: &Path,
+    samples: &std::ops::Range<i64>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Vec<f64>>> {
+    let heard: std::collections::HashSet<&str> = heard_clips(project).map(|clip| clip.id.as_str()).collect();
+    let sounds = |track: &Track| track.clips.iter().any(|clip| heard.contains(clip.id.as_str()));
+    let places: Vec<usize> = (0..project.tracks.len()).filter(|&place| sounds(&project.tracks[place])).collect();
+    if places.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut mixers = Mixers::several(cache_dir, project);
+    places
+        .into_iter()
+        .map(|place| {
+            mixers.only(place);
+            Ok(measure(samples.clone(), cancel, |pos, out| mixers.mix(project, pos, out), |_| {})?.1)
+        })
+        .collect()
+}
+
+/// A gain tried for the mix, and how far under the target loudness and the balance's limit it left it.
+struct Pass {
+    gain: f64,
+    loudness: f64,
+    balance: f64,
+}
+
+/// Gain in dB that brings the timeline frames `samples` to `target` LUFS once the limiter has held its peaks, or as near
+/// as it gets without changing the balance of the mix by more than `BALANCE_LU`, from audio-only passes: the mix as it
+/// plays, then the levelled mix until it lands there. Silence stays silence: with nothing above the -70 LUFS gate
+/// there is no gain.
 fn plan_gain(
     project: &Project,
     cache_dir: &Path,
@@ -1314,8 +1520,9 @@ fn plan_gain(
     mut report: impl FnMut(f32),
 ) -> Result<f64> {
     let passes = (1 + LEVELLING_PASSES) as f32;
-    let mut mixer = Mixer::new(cache_dir.to_path_buf());
-    let source = measure(samples.clone(), cancel, |pos, out| mixer.mix(project, pos, out), |f| report(f / passes))?;
+    let mut mixers = Mixers::several(cache_dir, project);
+    let (source, blocks) =
+        measure(samples.clone(), cancel, |pos, out| mixers.mix(project, pos, out), |f| report(f / passes))?;
     let Some(lufs) = source.integrated else {
         log::info!("Loudness: nothing above -70 LUFS, exported as it is");
         return Ok(0.0);
@@ -1326,53 +1533,71 @@ fn plan_gain(
         // The limiter has nothing to hold, so the gain lands exactly.
         return Ok(gain);
     }
-    // The limiter takes away part of every step up, more the harder it works. The loudness still
-    // only grows with the gain, so the passes close in on the target from both sides.
-    let mut best = (f64::INFINITY, gain);
-    // Passes as (gain, loudness): the latest under and over the target, and the one before this.
-    type Pass = Option<(f64, f64)>;
-    let (mut below, mut above, mut previous): (Pass, Pass, Pass) = (None, None, None);
+    // The limiter takes away part of every step up, more the harder it works, and more of the loud passages. The
+    // loudness still only grows with the gain, and so does the change of the balance, so the passes close in on the
+    // most gain both have room for from both sides. The limiter holds nothing yet at the gain that takes the peaks to
+    // its ceiling.
+    let tracks = tracks_alone(project, cache_dir, &samples, cancel)?;
+    let free = LIMITER_CEILING_DB - source.true_peak_db();
+    let mut tried = vec![Pass { gain: free, loudness: target - lufs - free, balance: BALANCE_LU }];
+    let mut best = gain;
     for pass in 1..=LEVELLING_PASSES {
-        let mut leveled = Leveled::new(cache_dir, project, gain, samples.start);
+        let mut leveled = Leveled::new(Mixers::several(cache_dir, project), project, gain, samples.start);
         let at = pass as f32;
-        let result =
+        let (result, held) =
             measure(samples.clone(), cancel, |_, out| leveled.fill(project, out), |f| report((at + f) / passes))?;
         let Some(got) = result.integrated else { break };
-        let error = target - got;
-        log::info!("Loudness pass {pass}: gain {gain:+.2} dB gives {got:.2} LUFS, {:.2} dBTP", result.true_peak_db());
-        if error.abs() < best.0 {
-            best = (error.abs(), gain);
-        }
-        if error.abs() <= TOLERANCE_LU || (error > 0.0 && gain >= MAX_GAIN_DB) {
+        let balance = BALANCE_LU - balance_change(&blocks, &held, gain, &tracks);
+        log::info!(
+            "Loudness pass {pass}: gain {gain:+.2} dB gives {got:.2} LUFS, {:.2} dBTP, balance {:.2} LU off",
+            result.true_peak_db(),
+            BALANCE_LU - balance
+        );
+        let previous = tried.len() - 1;
+        tried.push(Pass { gain, loudness: target - got, balance });
+        // The balance counts only once a pass changed it too much; until then the loudness leads.
+        let unbalanced = tried.iter().any(|pass| pass.balance < 0.0);
+        let room = |pass: &Pass| if unbalanced { pass.loudness.min(pass.balance) } else { pass.loudness };
+        let closest = tried[1..].iter().min_by(|a, b| room(a).abs().total_cmp(&room(b).abs()));
+        best = closest.map_or(gain, |pass| pass.gain);
+        let left = room(&tried[previous + 1]);
+        if left.abs() <= TOLERANCE_LU || (left > 0.0 && gain >= MAX_GAIN_DB) {
             break;
         }
-        *(if error > 0.0 { &mut below } else { &mut above }) = Some((gain, got));
-        let slope = previous
-            .filter(|&(g, l)| (gain - g).abs() > 1e-6 && got != l)
-            .map_or(1.0, |(g, l)| ((got - l) / (gain - g)).clamp(0.1, 1.0));
-        previous = Some((gain, got));
-        gain += error / slope;
-        if let (Some(lo), Some(hi)) = (below, above)
-            && !(lo.0 < gain && gain < hi.0)
+        let nearest = |over: bool| {
+            let side = tried.iter().filter(|pass| (room(pass) <= 0.0) == over);
+            side.min_by(|a, b| room(a).abs().total_cmp(&room(b).abs()))
+        };
+        let last = &tried[previous];
+        let slope = if (gain - last.gain).abs() > 1e-6 && room(last) != left {
+            ((room(last) - left) / (gain - last.gain)).clamp(0.1, 1.0)
+        } else {
+            1.0
+        };
+        let mut next = gain + left / slope;
+        if let (Some(under), Some(over)) = (nearest(false), nearest(true))
+            && !(under.gain < next && next < over.gain)
         {
-            gain = lo.0 + (target - lo.1) * (hi.0 - lo.0) / (hi.1 - lo.1);
+            next = under.gain + room(under) * (over.gain - under.gain) / (room(under) - room(over));
         }
-        gain = gain.min(MAX_GAIN_DB);
+        gain = next.min(MAX_GAIN_DB);
     }
-    Ok(best.1)
+    Ok(best)
 }
 
-fn encode_audio(enc: &mut ff::encoder::Audio, pos: i64, mix: &[f32], frame_size: usize) -> Result<()> {
-    let mut f = frame::Audio::new(
-        ff::format::Sample::F32(ff::format::sample::Type::Planar),
-        frame_size,
-        ff::ChannelLayout::STEREO,
-    );
+fn encode_audio(enc: &mut ff::encoder::Audio, pos: i64, mix: &[f32]) -> Result<()> {
+    let mut f = frame::Audio::new(enc.format(), mix.len() / CHANNELS, ff::ChannelLayout::STEREO);
     f.set_rate(SAMPLE_RATE);
-    for ch in 0..CHANNELS {
-        let plane = f.plane_mut::<f32>(ch);
-        for (n, s) in plane.iter_mut().enumerate().take(frame_size) {
-            *s = mix[n * CHANNELS + ch];
+    let samples = mix.as_chunks::<CHANNELS>().0;
+    if enc.format().is_planar() {
+        for ch in 0..CHANNELS {
+            for (out, sample) in f.plane_mut::<f32>(ch).iter_mut().zip(samples) {
+                *out = sample[ch];
+            }
+        }
+    } else {
+        for (out, [l, r]) in f.plane_mut::<(i32, i32)>(0).iter_mut().zip(samples) {
+            *out = (to_24_bits(*l), to_24_bits(*r));
         }
     }
     f.set_pts(Some(pos));
@@ -1380,39 +1605,69 @@ fn encode_audio(enc: &mut ff::encoder::Audio, pos: i64, mix: &[f32], frame_size:
     Ok(())
 }
 
+/// A sample in the upper 24 of 32 bits, clipped at full scale.
+fn to_24_bits(sample: f32) -> i32 {
+    ((sample.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32) << 8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn hardware_bit_rates_grow_with_the_quality_and_hevc_takes_fewer() {
-        let rates = |hevc| {
-            [Quality::Small, Quality::Recommended, Quality::High].map(|q| hardware_bits_per_pixel(q.crf(), hevc))
-        };
-        for hevc in [false, true] {
-            let [smaller, balanced, best] = rates(hevc);
-            assert!(smaller < balanced && balanced < best, "hevc {hevc}: {smaller} {balanced} {best}");
+    fn an_export_removes_parts_left_long_ago_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("nuzky-parts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - PART_ABANDONED - std::time::Duration::from_secs(60);
+        for (name, age) in [(".nuzky-part-a.mp4", Some(old)), (".nuzky-part-b.mp4", None), ("holiday.mp4", Some(old))] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            if let Some(age) = age {
+                file.set_modified(age).unwrap();
+            }
         }
-        for (hevc, h264) in rates(true).into_iter().zip(rates(false)) {
-            assert!(hevc < h264, "HEVC {hevc} against H.264 {h264}");
-        }
+        remove_abandoned_parts(&dir.join("new.mp4"));
+        check_writable(&dir.join("new.mp4"), false).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".nuzky-part-b.mp4", "holiday.mp4"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The encoder of an iPhone, which takes 10 bits in another layout than libx265.
     #[test]
-    fn a_video_encoder_error_stays_recognisable_under_later_context() {
+    fn videotoolbox_writes_hdr_in_ten_bits() {
         init();
-        let Some(codec) = ff::encoder::find_by_name("libx264").or_else(|| ff::encoder::find(ff::codec::Id::H264))
-        else {
-            return;
-        };
-        let dir = std::env::temp_dir().join(format!("nuzky-encoder-{}", uuid::Uuid::new_v4()));
+        let Some(codec) = ff::encoder::find_by_name("hevc_videotoolbox") else { return };
+        let dir = std::env::temp_dir().join(format!("nuzky-hdr-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.mp4");
+        let target = Target { codec: VideoCodec::Hevc, hdr: true, size: (640, 360, 30) };
+        let rate = Rate::Quality(Quality::Recommended.crf());
         let mut mp4 =
-            Mp4Writer::create(&dir.join("out.mp4"), codec, (64, 64, 30), Quality::Recommended.crf(), &[], false)
-                .unwrap();
-        mp4.venc.send_eof().unwrap();
-        let error = mp4.frame(0, &[0; 64 * 64 * 4]).unwrap_err().context("Exporting failed");
-        assert!(error.downcast_ref::<VideoEncoderFailed>().is_some(), "{error:#}");
+            VideoWriter::create(&out, &Video { target, codec, rate, speed: "medium" }).expect("the encoder opens");
+        let white = [u16::MAX.to_le_bytes(); 4].concat().repeat(640 * 360);
+        (0..3).for_each(|i| mp4.frame(i, &white).unwrap());
+        mp4.finish().unwrap();
+        assert!(crate::media::is_hdr(&out).unwrap());
+        let mut input = crate::media::open_input(&out).unwrap();
+        let mut decoder = ff::codec::context::Context::from_parameters(input.stream(0).unwrap().parameters())
+            .unwrap()
+            .decoder()
+            .video()
+            .unwrap();
+        let mut frame = frame::Video::empty();
+        let mut shown = false;
+        for (_, packet) in input.packets().filter(|(stream, _)| stream.index() == 0) {
+            decoder.send_packet(&packet).unwrap();
+            shown |= decoder.receive_frame(&mut frame).is_ok();
+        }
+        decoder.send_eof().unwrap();
+        if !shown {
+            decoder.receive_frame(&mut frame).unwrap();
+        }
+        assert_eq!(frame.format(), Pixel::YUV420P10LE);
+        let luma = u16::from_le_bytes([frame.data(0)[0], frame.data(0)[1]]);
+        assert!((932..=948).contains(&luma), "white is 940 in 10 bits, not {luma}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1509,7 +1764,7 @@ mod tests {
         let mut expected = frame::Video::new(Pixel::YUV420P, w, h);
         one_pass.run(&rgba, &mut expected).unwrap();
 
-        let mut to_yuv = to_yuv(w, h, false).unwrap();
+        let mut to_yuv = to_yuv(w, h, Pixel::YUV420P, false).unwrap();
         // A machine with one core converts on one thread; the pixels must match either way.
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         assert!(to_yuv.threads() > 1 || cores == 1, "the conversion runs on {} thread", to_yuv.threads());
@@ -1586,38 +1841,15 @@ mod tests {
     #[test]
     fn frame_count_covers_frames_that_start_before_the_end() {
         assert_eq!(frame_count(0, 30), 0);
-        assert_eq!(frame_count(1, 30), 1);
+        assert_eq!(frame_count(1, 30), 0);
         assert_eq!(frame_count(91_900_000, 30), 2757);
-        // A timeline ending on a rounded-up frame time has no frame at the end itself.
+        // A timeline ending on a frame's time has no frame at the end itself, also where cuts rounded it up.
         assert_eq!(frame_count(4_466_667, 30), 134);
-        assert_eq!(frame_count(4_466_668, 30), 135);
-        for d in [1, 33_333, 33_334, 1_000_000, 4_466_666, 4_466_667, 91_900_000] {
+        assert_eq!(frame_count(4_466_668, 30), 134);
+        assert_eq!(frame_count(4_470_000, 30), 135);
+        for d in [33_333, 33_334, 1_000_000, 4_466_666, 4_466_667, 91_900_000] {
             let n = frame_count(d, 30);
-            assert!(frame_time_us(n - 1, 30) < d && frame_time_us(n, 30) >= d, "{d}");
+            assert!(frame_time_us(n - 1, 30) < d && frame_time_us(n, 30) >= d - NEAR_US, "{d}");
         }
-    }
-
-    #[test]
-    fn oversized_portrait_export_returns_error() {
-        let project = Project::new("oversized");
-        let options = ExportOptions { resolution: Some(7680), ..ExportOptions::default() };
-        let result = output_size(&project, &options, 8192);
-        assert!(result.is_err(), "7680 x 13654 exceeds the 8192 px device limit");
-        assert_eq!(result.unwrap_err().to_string(), "This resolution is larger than your GPU supports (max 8192 px)");
-    }
-
-    #[test]
-    fn output_resolution_keeps_aspect_and_even_dimensions() {
-        let mut project = Project::new("size");
-        let options = ExportOptions { resolution: Some(720), ..ExportOptions::default() };
-        assert_eq!(output_size(&project, &options, 8192).unwrap(), (720, 1280));
-        project.canvas.width = 1920;
-        project.canvas.height = 1080;
-        assert_eq!(output_size(&project, &options, 8192).unwrap(), (1280, 720));
-        project.canvas.width = 1001;
-        project.canvas.height = 777;
-        let (w, h) = output_size(&project, &options, 8192).unwrap();
-        assert_eq!((w % 2, h % 2, h), (0, 0, 720));
-        assert!((w as f64 / h as f64 - 1001.0 / 777.0).abs() < 0.002);
     }
 }

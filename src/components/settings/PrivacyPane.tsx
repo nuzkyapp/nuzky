@@ -100,6 +100,7 @@ function Improve() {
  */
 export function PrivacyPane() {
   const updates = useUpdates((s) => s.enabled);
+  const flathub = useUpdates((s) => s.way === "flathub");
   const auto = useUpdates((s) => s.enabled && s.auto);
   const chatgpt = useChatGpt((s) => s.status);
   const account = useAccount((s) => s.status);
@@ -111,7 +112,7 @@ export function PrivacyPane() {
   const online: Row[] = [
     updates
       ? { title: "Update check", detail: "GitHub, once a day. Nuzky reads only the newest version number.", state: auto ? "On" : "Off", on: auto, pane: "general", target: "auto-update" }
-      : { title: "Update check", detail: "This copy doesn't look for updates.", state: "Not in this copy" },
+      : { title: "Update check", detail: flathub ? "Flathub updates this copy, so Nuzky doesn't look for updates." : "This copy doesn't look for updates.", state: "Not in this copy" },
     { title: "Model downloads", detail: "Only when you click Download. Every file is checked before Nuzky uses it.", state: "When you ask", pane: "models", target: "speech" },
     { title: "Sound library", detail: "Openverse, or Freesound with your key, gets only the words you search for.", state: "When you search", pane: "sounds", target: "freesound" },
     { title: "YouTube", detail: "yt-dlp reaches YouTube only for a link you paste. Nuzky looks for a newer yt-dlp on GitHub once a week.", state: "When you paste a link", pane: "sounds", target: "ytdlp" },
@@ -131,8 +132,8 @@ export function PrivacyPane() {
       pane: "account" as const,
       target: "account",
     },
-    { title: "Claude Code, Codex, OpenCode and Gemini", detail: "In the AI panel they send the conversation to their own provider, as they do in a terminal.", state: "When you send" },
-    { title: "Plugin gallery", detail: "GitHub, only while the Gallery in the Plugins tab is open.", state: "When open" },
+    { title: "Claude Code, Codex, OpenCode and Gemini", detail: "In the AI panel they send the conversation to their own provider, as they do in a terminal. After an update that changes how your style is written, the one you edit with rewrites it once.", state: "When you send" },
+    { title: "Plugin gallery", detail: "GitHub, only while the Gallery in the Plugins tab is open or once you or your AI agent look for effects, transitions or colours in it.", state: "When open" },
     { title: "Edit from your phone", detail: "Only your local network, while sharing is on. Turn it on or off with the QR code button in the top bar.", state: sharing ? "On" : "Off", on: sharing },
   ];
   const local: Row[] = [

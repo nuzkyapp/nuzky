@@ -2,9 +2,12 @@
 pub mod hash;
 pub mod host;
 pub mod jobs;
+pub mod network;
 mod snapshot;
 pub mod store;
 pub mod summary;
+pub mod turns;
+pub mod used;
 pub use snapshot::{Snapshot, snapshot_project};
 pub mod transcripts;
 
@@ -18,13 +21,16 @@ mod types;
 mod validate;
 mod writer;
 
-pub use history::{HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, other_versions};
+pub use history::{
+    HISTORY_SUFFIX, HistoryList, MAX_VERSIONS, Restored, Target, VersionInfo, is_voiceover, keep_made, other_versions,
+};
 pub use relink::{missing, relink};
 pub use storage::{
     json_temp_path, lock_project, on_set_aside, publish_new, read_settings, save as write_json_atomic, save_project,
     show_set_aside, take_set_aside, vacant,
 };
 pub use types::*;
+use validate::validate_since;
 pub use validate::{local_media_path, text_style, validate};
 
 use std::collections::{HashMap, HashSet};
@@ -40,19 +46,22 @@ use nuzky_engine::{
     edit::{EditCmd, Editor, new_id},
     format::{self, Migration, Opened},
     speech::speech_layout_key,
+    timelines::Shown,
 };
 use serde_json::Value;
 
 use changes::changes;
 use history::{History, Tip};
-use run::Run;
+use run::{Answer, Run};
 use writer::Writer;
 
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Save user edits after 800 ms without another edit; explicit flushes and agent edits save immediately.
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Continuous editing still saves this long after the oldest unsaved edit.
 pub const SAVE_MAX_WAIT: Duration = Duration::from_secs(3);
+/// A save that failed is tried again this often, also without another edit.
+pub const SAVE_RETRY: Duration = Duration::from_secs(5);
 
 struct Request {
     content: Value,
@@ -75,11 +84,22 @@ struct Inner {
     editor: Editor,
     epoch: String,
     run: Option<Run>,
+    /// Counts the messages the user sent to the AI panel's agent.
+    message: u64,
+    /// The message each version kept beside the project was made for.
+    beside: HashMap<u64, run::Message>,
+    answer: Option<Answer>,
     history: History,
     stopped_runs: HashSet<String>,
     requests: HashMap<(String, String), Request>,
     recovery: Option<PathBuf>,
     ui: UiContext,
+    /// The timelines the newest undo, redo or restore went to or changed, at the revision it made.
+    shown: Option<(u64, Shown)>,
+    /// The first and the last of the newest revisions that differ only in which timeline is open.
+    only_opened: (u64, u64),
+    /// The timeline opened to look at in a read-only project, whose file says another.
+    looking_at: Option<String>,
     timeout: Duration,
     events: Option<Sender<SessionEvent>>,
     awake: Option<KeepAwake>,
@@ -88,12 +108,20 @@ struct Inner {
 }
 
 /// The project an undo or redo step would restore and what the step was called.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryPeek {
     pub label: String,
     /// The step is a whole AI run.
     pub ai: bool,
+    /// The revision the step was read at; it describes undo or redo only while the project is still there.
     pub revision: u64,
+    /// With the timeline open that the step would show.
+    #[serde(serialize_with = "snapshot_project")]
     pub project: Project,
+    /// The timelines it would go to or change besides the open one.
+    pub shown: Shown,
 }
 
 /// Keeps the computer awake while the value it gives lives. The app gives one, so the computer does not go to sleep
@@ -134,6 +162,7 @@ impl ProjectSession {
         let lock = if mode == Mode::Write { Some(lock_project(&path, true)?) } else { None };
         let bytes = fs::read(&path).context("Reading project")?;
         let opened = read(&bytes, migrations)?;
+        network::check(&opened.project)?;
         if mode == Mode::Write {
             if let Some(why) = opened.refusal() {
                 bail!("NEWER_PROJECT: {why}");
@@ -157,6 +186,13 @@ impl ProjectSession {
             history.tip = Some(Tip::user("Opened"));
             writer = Some(Writer::start(path.clone(), editor.revision, events.clone(), history.broken.clone())?);
         }
+        // A run that ended with the app before it changed anything leaves nothing to ask about.
+        if mode == Mode::Write
+            && checkpoint.exists()
+            && recovery::is_unchanged(&checkpoint, &editor.project, migrations)
+        {
+            fs::remove_file(&checkpoint).context("Removing run checkpoint")?;
+        }
         let mut inner = Inner {
             writer,
             _lock: lock,
@@ -165,11 +201,17 @@ impl ProjectSession {
             editor,
             epoch: format!("{}{}", new_id(), new_id()),
             run: None,
+            message: 0,
+            beside: HashMap::new(),
+            answer: None,
             history,
             stopped_runs: HashSet::new(),
             requests: HashMap::new(),
             recovery: checkpoint.exists().then_some(checkpoint),
             ui: UiContext::default(),
+            shown: None,
+            only_opened: (0, 0),
+            looking_at: None,
             timeout,
             events,
             awake: None,
@@ -194,9 +236,30 @@ impl ProjectSession {
             recovery_checkpoint: inner.recovery.clone(),
             selection: inner.ui.selection.clone(),
             playhead_us: inner.ui.playhead_us,
-            undo_run_id: inner.editor.last_key().and_then(|key| key.strip_prefix("run:")).map(str::to_owned),
+            shown: inner.shown.as_ref().filter(|(at, _)| *at == inner.editor.revision).map(|(_, shown)| shown.clone()),
+            undo_run_id: inner.newest_run().map(str::to_owned),
             read_only: inner.mode == Mode::ReadOnly,
         })
+    }
+
+    /// `state` with the timeline `timeline_id` open, whichever the user looks at now.
+    pub fn state_on(&self, timeline_id: &str) -> Result<SessionState> {
+        let mut state = self.state()?;
+        if state.project.open_timeline().0 != timeline_id {
+            state.project.open(timeline_id).context("This timeline was deleted")?;
+            state.speech_layout_key = speech_layout_key(&state.project);
+            (state.selection, state.playhead_us) = (Vec::new(), 0);
+        }
+        Ok(state)
+    }
+
+    /// Records from now on in `cache` which media the project uses (`used`), as long as it is open.
+    pub fn record_media(&self, cache: &Path) {
+        let inner = self.inner.lock().unwrap();
+        match &inner.writer {
+            Some(writer) => writer.record_media(cache, &inner.editor.project),
+            None => used::record(cache, &inner.path, &inner.editor.project),
+        }
     }
 
     pub fn keep_awake_with(&self, hook: KeepAwake) {
@@ -206,6 +269,13 @@ impl ProjectSession {
     pub(crate) fn awake(&self) -> Option<Box<dyn Send>> {
         let hook = self.inner.lock().unwrap().awake.clone();
         hook.map(|hook| hook())
+    }
+
+    /// The id and name of the open timeline.
+    pub fn timeline(&self) -> (String, String) {
+        let inner = self.inner.lock().unwrap();
+        let (id, name) = inner.editor.project.open_timeline();
+        (id.to_owned(), name.to_owned())
     }
 
     /// Revision and session epoch without copying the project.
@@ -228,16 +298,46 @@ impl ProjectSession {
     pub fn peek(&self, redo: bool) -> Option<HistoryPeek> {
         let inner = self.inner.lock().unwrap();
         let peek = inner.editor.peek(redo)?;
+        let mut project = peek.project.clone();
+        let shown = project.show_change(&inner.editor.project);
         Some(HistoryPeek {
             label: peek.label.into(),
             ai: peek.key.is_some_and(|key| key.starts_with("run:")),
             revision: inner.editor.revision,
-            project: peek.project.clone(),
+            project,
+            shown,
         })
+    }
+
+    /// The AI run undo (or with `redo`, redo) would take back or make again; None when that step is not one.
+    pub fn next_run(&self, redo: bool) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.editor.peek(redo)?.key?.strip_prefix("run:").map(str::to_owned)
     }
 
     pub fn set_ui_context(&self, selection: Vec<String>, playhead_us: i64) {
         self.inner.lock().unwrap().ui = UiContext { selection, playhead_us };
+    }
+
+    /// Opens a timeline for the user, which is no undo step and no version. An agent's run opens one with
+    /// `EditCmd::OpenTimeline`; a project open to look at shows it without saving which one is open.
+    pub fn open_timeline(&self, timeline_id: &str) -> Result<Stamp> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.mode == Mode::ReadOnly {
+            inner.editor.open(timeline_id)?;
+            inner.looking_at = Some(timeline_id.to_owned());
+            return Ok(inner.stamp());
+        }
+        inner.user_editable()?;
+        inner.record();
+        let revision = inner.editor.revision;
+        if inner.editor.open(timeline_id)? {
+            inner.only_opened_since(revision);
+            inner.ui = UiContext::default();
+            inner.changed(Origin::Opened);
+            inner.schedule()?;
+        }
+        Ok(inner.stamp())
     }
 
     pub fn edit(&self, cmds: Vec<EditCmd>, coalesce: Option<String>, expect: Expect) -> Result<EditResult> {
@@ -248,7 +348,8 @@ impl ProjectSession {
             "INVALID_REQUEST: run: coalesce keys are reserved"
         );
         inner.check_expect(&expect)?;
-        let result = inner.apply(cmds, coalesce, Origin::User)?;
+        let cmds = inner.on_timeline(cmds, &expect);
+        let result = inner.apply(cmds, coalesce, Origin::User, None)?;
         inner.schedule()?;
         Ok(result)
     }
@@ -265,15 +366,17 @@ impl ProjectSession {
             "STALE_REVISION: the newest step is no longer the one to replace"
         );
         let revision = inner.editor.revision;
+        let open = inner.editor.project.open_timeline().0.to_owned();
         inner.record();
         inner.editor.undo();
-        match inner.apply(cmds, None, Origin::User) {
+        match inner.apply(cmds, None, Origin::User, None) {
             Ok(result) => {
                 inner.schedule()?;
                 Ok(result)
             }
             Err(error) => {
                 inner.editor.redo();
+                inner.editor.project.open(&open)?;
                 inner.editor.revision = revision;
                 Err(error)
             }
@@ -281,19 +384,24 @@ impl ProjectSession {
     }
 
     pub fn undo(&self) -> Result<Stamp> {
-        self.history(false)
+        self.undo_steps(1)
+    }
+
+    /// Takes back the newest `steps` at once.
+    pub fn undo_steps(&self, steps: usize) -> Result<Stamp> {
+        self.history(false, steps)
     }
 
     pub fn redo(&self) -> Result<Stamp> {
-        self.history(true)
+        self.history(true, 1)
     }
 
-    fn history(&self, redo: bool) -> Result<Stamp> {
+    fn history(&self, redo: bool, steps: usize) -> Result<Stamp> {
         let mut inner = self.inner.lock().unwrap();
         inner.user_editable()?;
         inner.record();
-        let changed = if redo { inner.editor.redo() } else { inner.editor.undo() };
-        if changed {
+        if let Some(shown) = if redo { inner.editor.redo() } else { inner.editor.undo_steps(steps) } {
+            inner.shown = Some((inner.editor.revision, shown));
             inner.changed(if redo { Origin::Redo } else { Origin::Undo });
             inner.history.tip = Some(Tip::user(if redo { "Redo" } else { "Undo" }));
             inner.record();
@@ -369,7 +477,11 @@ impl Inner {
     /// A read-only session follows the project file another session writes.
     fn refresh(&mut self) -> Result<()> {
         if self.mode == Mode::ReadOnly {
-            let project = read(&fs::read(&self.path).context("Reading project")?, self.migrations)?.project;
+            let mut project = read(&fs::read(&self.path).context("Reading project")?, self.migrations)?.project;
+            // The timeline looked at may be gone from the file since.
+            if self.looking_at.as_deref().is_some_and(|id| project.open(id).is_err()) {
+                self.looking_at = None;
+            }
             if self.editor.project != project {
                 self.editor.project = project;
                 self.editor.revision += 1;
@@ -393,6 +505,12 @@ impl Inner {
         Ok(())
     }
 
+    /// The project differs from what it was at `revision` only in which timeline is open.
+    fn only_opened_since(&mut self, revision: u64) {
+        let first = if self.only_opened.1 == revision { self.only_opened.0 } else { revision };
+        self.only_opened = (first, self.editor.revision);
+    }
+
     fn user_editable(&mut self) -> Result<()> {
         self.expire()?;
         self.writable()?;
@@ -402,19 +520,41 @@ impl Inner {
 
     fn check_expect(&self, expect: &Expect) -> Result<()> {
         if let Some(expected) = expect.revision {
+            let (first, last) = self.only_opened;
+            let only_opened = expect.timeline.is_some() && last == self.editor.revision && expected >= first;
             ensure!(
-                expected == self.editor.revision,
+                expected == self.editor.revision || only_opened && expected <= last,
                 "STALE_REVISION: expected {expected}, current {}",
                 self.editor.revision
             );
         }
+        let project = match &expect.timeline {
+            Some(id) => &self.editor.project.viewing(id)?,
+            None => &self.editor.project,
+        };
         if let Some(expected) = &expect.speech_layout_key {
-            ensure!(expected == &speech_layout_key(&self.editor.project), "SPEECH_CHANGED: timeline speech changed");
+            ensure!(expected == &speech_layout_key(project), "SPEECH_CHANGED: timeline speech changed");
         }
         Ok(())
     }
 
-    fn apply(&mut self, cmds: Vec<EditCmd>, coalesce: Option<String>, origin: Origin) -> Result<EditResult> {
+    /// `cmds` for the timeline they were made for, which the user may have left since; the open one stays open.
+    fn on_timeline(&self, mut cmds: Vec<EditCmd>, expect: &Expect) -> Vec<EditCmd> {
+        let open = self.editor.project.open_timeline().0;
+        if let Some(id) = expect.timeline.as_deref().filter(|id| *id != open) {
+            cmds.insert(0, EditCmd::OpenTimeline { timeline_id: id.to_owned() });
+            cmds.push(EditCmd::OpenTimeline { timeline_id: open.to_owned() });
+        }
+        cmds
+    }
+
+    fn apply(
+        &mut self,
+        cmds: Vec<EditCmd>,
+        coalesce: Option<String>,
+        origin: Origin,
+        tell: Option<Tell>,
+    ) -> Result<EditResult> {
         // An edit that starts a new undo step ends the one before, which becomes a version.
         let continues = coalesce.is_some() && self.editor.coalescing() == coalesce.as_deref();
         let keyed = coalesce.is_some();
@@ -427,14 +567,21 @@ impl Inner {
         };
         let action = (!continues).then(|| history::action(&cmds));
         let before = self.editor.project.clone();
+        let revision = self.editor.revision;
         let mut outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.editor.apply_batch_checked(cmds, coalesce, validate)
+            self.editor.apply_batch_checked(cmds, coalesce, |project| validate_since(project, &before))
         }))
         .map_err(|_| anyhow::anyhow!("EDIT_REJECTED: engine failed while applying the batch; project unchanged"))?
         .map_err(|error| anyhow::anyhow!("EDIT_REJECTED: {error:#}"))?;
-        outcome.select.retain(|id| self.editor.project.tracks.iter().any(|t| t.clips.iter().any(|c| &c.id == id)));
+        outcome.select.retain(|id| self.editor.project.all_tracks().any(|t| t.clips.iter().any(|c| &c.id == id)));
         let (changed, clips) = changes(&before, &self.editor.project, &outcome);
-        if self.editor.project != before {
+        let told = tell.map(|tell| tell(&before, &self.editor.project, &outcome)).unwrap_or_default();
+        if self.editor.project.same_as(&before) {
+            if self.editor.project.open_timeline() != before.open_timeline() {
+                self.only_opened_since(revision);
+                self.changed(origin);
+            }
+        } else {
             if !continues {
                 self.editor.name_step(&tip.label);
                 let who = if matches!(origin, Origin::Run { .. }) { "ai" } else { "user" };
@@ -450,7 +597,7 @@ impl Inner {
                 self.record();
             }
         }
-        Ok(EditResult { stamp: self.stamp(), outcome, changed, clips, graphics: Vec::new() })
+        Ok(EditResult { stamp: self.stamp(), outcome, changed, clips, graphics: Vec::new(), told })
     }
 
     fn schedule(&self) -> Result<()> {
@@ -464,9 +611,7 @@ impl Inner {
 
 /// The project in `bytes` in this Nuzky's format, valid.
 fn read(bytes: &[u8], migrations: &[Migration]) -> Result<Opened> {
-    let opened = format::read_with(bytes, migrations)?;
-    validate(&opened.project)?;
-    Ok(opened)
+    format::read_with(bytes, migrations)?.checked(validate)
 }
 
 fn spawn_idle_worker(

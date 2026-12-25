@@ -45,31 +45,23 @@ The weights were uploaded on 2024-08-02 with code that stacked the image patches
 input blocks column by column (get_patches_batch). Since 2024-11 the repo's image2patches stacks them
 in another channel order, so the pinned code feeds four of those blocks permuted channels. Nuzky ships
 the order the weights were trained with, which the onnx-community file also reproduces, so masks stay
-as they were: out/birefnet-lite.onnx. `--patch-order pinned` follows the pinned code instead and
-writes out/birefnet-lite-pinned-order.onnx.
-
-`--bench` also measures session load time, run time and peak RSS of both files with the ONNX Runtime
-1.28.3 library the app ships, through a small C runner built with gcc, default session options.
+as they were: out/birefnet-lite.onnx.
 
 Run from the repository root (everything, including the uv cache, stays in the gitignored
 tmp-test/birefnet-export/):
 
-    UV_CACHE_DIR=tmp-test/birefnet-export/uv-cache uv run --python 3.12 --script scripts/convert-birefnet.py \
-        [--patch-order training|pinned] [--bench]
+    UV_CACHE_DIR=tmp-test/birefnet-export/uv-cache uv run --python 3.12 --script scripts/convert-birefnet.py
 
-Needs `ffmpeg` on PATH, `tmp-test/face-open.png` and `face-blink.png` from scripts/fixtures.sh,
-and gcc for --bench. Output: tmp-test/birefnet-export/out/birefnet-lite.onnx and report.json.
+Needs `ffmpeg` on PATH and `tmp-test/face-open.png` and `face-blink.png` from scripts/fixtures.sh.
+Output: tmp-test/birefnet-export/out/birefnet-lite.onnx and report.json.
 """
 
-import argparse
 import hashlib
 import json
 import os
 import shutil
-import statistics
 import subprocess
 import sys
-import tarfile
 import time
 import urllib.request
 from pathlib import Path
@@ -100,7 +92,6 @@ COMMUNITY_URL = (
     "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/"
     "de15b22ba131738a16dff04aab8bdf8dc32e3ac1/onnx/model.onnx"
 )
-ORT_VERSION = "1.28.3"
 COMMONS = "https://upload.wikimedia.org/wikipedia/commons/"
 
 # name -> (url, sha256)
@@ -127,11 +118,6 @@ SOURCES = {
     "parity/pam_sullivan.webm": (
         COMMONS + "4/42/NOAA_Interview_Opportunity-_Ready_to_GOES%21_NOAA%E2%80%99s_Latest_GOES_Weather_Satellite_Ready_To_Launch_Next_Week%21_%28SVS14602_-_GOES-U_Canned_Side_Interview_Pam_Sullivan%29.webm",
         "8074c56d64204ad9b44c0cde54ab6ea0ac04792f8a79f1b2b9bc8eccedf6facf",
-    ),
-    # The ONNX Runtime the app ships (scripts/fetch-onnxruntime.mjs), only for --bench.
-    f"onnxruntime-linux-x64-{ORT_VERSION}.tgz": (
-        f"https://github.com/microsoft/onnxruntime/releases/download/v{ORT_VERSION}/onnxruntime-linux-x64-{ORT_VERSION}.tgz",
-        "db14e4863bd37893fc59729d986ab2a0d043d10b7d44da1913c4982b7e3d009c",
     ),
 }
 # Seconds into the video: a white text card on black, the interviewee, the interviewee gesturing.
@@ -197,7 +183,7 @@ def use_training_patch_order(model):
     sys.modules[type(model).__module__].image2patches = image2patches
 
 
-def export(model, patch_order):
+def export(model):
     import onnx
     import torch
 
@@ -229,7 +215,7 @@ def export(model, patch_order):
         "source": f"https://huggingface.co/ZhengPeng7/BiRefNet_lite/tree/{REPO_COMMIT}",
         "source_sha256": SOURCES["BiRefNet_lite/model.safetensors"][1],
         "converter": "scripts/convert-birefnet.py (torch 2.14.1 dynamo export, DeformConv at opset 22)",
-        "patch_order": {"pinned": "image2patches of the pinned code", "training": "get_patches_batch of 2024-08-02"}[patch_order],
+        "patch_order": "get_patches_batch of 2024-08-02",
         "io": "input_image f32[1,3,1024,1024] RGB ImageNet-normalised NCHW -> output_image f32[1,1,1024,1024] logits",
     }
     del proto.metadata_props[:]
@@ -349,180 +335,23 @@ def run_parity(model, inputs, masks):
             "ours_vs_community": compare(o, c),
         }
         Image.fromarray((sigmoid(o)[0, 0] * 255).round().astype(np.uint8)).save(masks / f"{name}.png")
-    return rows, logits
-
-
-RUNNER_C = r"""
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include "onnxruntime_c_api.h"
-
-static const OrtApi *api;
-static void check(OrtStatus *s) {
-  if (s) { fprintf(stderr, "ONNX Runtime: %s\n", api->GetErrorMessage(s)); exit(1); }
-}
-static double now_ms(void) {
-  struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
-}
-static long hwm_kb(void) {
-  FILE *f = fopen("/proc/self/status", "r"); char line[256]; long kb = -1;
-  while (fgets(line, sizeof line, f)) if (!strncmp(line, "VmHWM:", 6)) kb = atol(line + 6);
-  fclose(f); return kb;
-}
-
-/* runner MODEL INPUT.f32 OUTPUT.f32|- RUNS default|lean: prints one JSON line. */
-int main(int argc, char **argv) {
-  if (argc != 6) { fprintf(stderr, "usage: runner MODEL INPUT OUTPUT|- RUNS default|lean\n"); return 2; }
-  const size_t n = 3 * 1024 * 1024, m = 1024 * 1024;
-  float *input = malloc(n * sizeof(float));
-  FILE *f = fopen(argv[2], "rb");
-  if (!f || fread(input, sizeof(float), n, f) != n) { fprintf(stderr, "cannot read %s\n", argv[2]); return 1; }
-  fclose(f);
-  api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
-  if (!api) { fprintf(stderr, "ONNX Runtime API %d unavailable\n", ORT_API_VERSION); return 1; }
-  OrtEnv *env; check(api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "bench", &env));
-  OrtSessionOptions *options; check(api->CreateSessionOptions(&options));
-  if (!strcmp(argv[5], "lean")) { check(api->DisableCpuMemArena(options)); check(api->DisableMemPattern(options)); }
-  long start = hwm_kb();
-  double t0 = now_ms();
-  OrtSession *session; check(api->CreateSession(env, argv[1], options, &session));
-  printf("{\"version\": \"%s\", \"load_ms\": %.1f, \"hwm_start_kb\": %ld, \"hwm_load_kb\": %ld, \"runs\": [",
-         OrtGetApiBase()->GetVersionString(), now_ms() - t0, start, hwm_kb());
-  OrtMemoryInfo *info; check(api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &info));
-  int64_t shape[4] = {1, 3, 1024, 1024};
-  OrtValue *x = NULL;
-  check(api->CreateTensorWithDataAsOrtValue(info, input, n * sizeof(float), shape, 4,
-                                            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &x));
-  const char *in_names[] = {"input_image"}, *out_names[] = {"output_image"};
-  for (int i = 0; i < atoi(argv[4]); i++) {
-    OrtValue *y = NULL;
-    t0 = now_ms();
-    check(api->Run(session, NULL, in_names, (const OrtValue *const *)&x, 1, out_names, 1, &y));
-    double ms = now_ms() - t0;
-    OrtTensorTypeAndShapeInfo *shape_info; size_t count;
-    check(api->GetTensorTypeAndShape(y, &shape_info)); check(api->GetTensorShapeElementCount(shape_info, &count));
-    api->ReleaseTensorTypeAndShapeInfo(shape_info);
-    if (count != m) { fprintf(stderr, "unexpected output size %zu\n", count); return 1; }
-    if (i == 0 && strcmp(argv[3], "-")) {
-      float *out; check(api->GetTensorMutableData(y, (void **)&out));
-      FILE *o = fopen(argv[3], "wb"); fwrite(out, sizeof(float), m, o); fclose(o);
-    }
-    api->ReleaseValue(y);
-    printf("%s{\"ms\": %.1f, \"hwm_kb\": %ld}", i ? ", " : "", ms, hwm_kb());
-    fflush(stdout);
-  }
-  printf("]}\n");
-  api->ReleaseValue(x); api->ReleaseMemoryInfo(info); api->ReleaseSession(session);
-  api->ReleaseSessionOptions(options); api->ReleaseEnv(env); free(input);
-  return 0;
-}
-"""
-
-
-def build_runner():
-    bench = WORK / "bench"
-    ort_dir = bench / f"onnxruntime-{ORT_VERSION}"
-    lib = ort_dir / "lib" / f"libonnxruntime.so.{ORT_VERSION}"
-    if not lib.exists():
-        prefix = f"onnxruntime-linux-x64-{ORT_VERSION}/"
-        with tarfile.open(fetch(f"onnxruntime-linux-x64-{ORT_VERSION}.tgz")) as tar:
-            members = [
-                m for m in tar.getmembers()
-                if m.name.startswith(prefix + "include/") or m.name in (prefix + "lib/" + lib.name, prefix + "lib/libonnxruntime.so.1")
-            ]
-            for m in members:
-                m.name = m.name[len(prefix):]
-            tar.extractall(ort_dir, members=members, filter="data")
-    source = bench / "runner.c"
-    source.write_text(RUNNER_C)
-    runner = bench / "runner"
-    subprocess.run(
-        ["gcc", "-O2", "-std=c11", "-D_POSIX_C_SOURCE=199309L", str(source), "-I", str(ort_dir / "include"),
-         "-L", str(lib.parent), f"-l:{lib.name}", f"-Wl,-rpath,{lib.parent}", "-o", str(runner)],
-        check=True,
-    )
-    return runner
-
-
-def run_bench(inputs, logits, reps):
-    """Fresh process per measurement: load, one run (what the app does per mask), peak RSS."""
-    runner = build_runner()
-    bench = WORK / "bench"
-    x = bench / "face-open.f32"
-    inputs["face-open"].astype(np.float32).tofile(x)
-    models = {"ours": OUTPUT, "community": fetch("onnx-community-model.onnx")}
-
-    def measure(model, mode, runs, out="-"):
-        rss = bench / "time.txt"
-        proc = subprocess.run(
-            ["/usr/bin/time", "-f", "%M", "-o", str(rss), str(runner), str(models[model]), str(x), out, str(runs), mode],
-            check=True, capture_output=True, text=True,
-        )
-        result = json.loads(proc.stdout)
-        result["max_rss_kb"] = int(rss.read_text().split()[-1])
-        return result
-
-    results = {"load_before": os.getloadavg(), "cpu": cpu_name(), "samples": {}}
-    for model in models:  # also checks that 1.28.3 gives the numbers 1.28.0 gave
-        out = bench / f"{model}.f32"
-        first = measure(model, "default", 1, str(out))
-        native = np.fromfile(out, np.float32).reshape(1, 1, SIDE, SIDE)
-        results[f"{model}_1.28.3_vs_1.28.0"] = compare(native, logits[model]["face-open"])
-        results["version"] = first["version"]
-    for mode in ("default", "lean"):
-        for _ in range(reps):
-            for model in models:  # interleaved, so load from other work hits both alike
-                results["samples"].setdefault(f"{model}/{mode}", []).append(measure(model, mode, 1))
-    for model in models:
-        results["samples"][f"{model}/default/3 runs"] = [measure(model, "default", 3)]
-    results["load_after"] = os.getloadavg()
-    summary = {}
-    for key, samples in results["samples"].items():
-        summary[key] = {
-            "load_ms": statistics.median(s["load_ms"] for s in samples),
-            "run_ms": [statistics.median(s["runs"][i]["ms"] for s in samples) for i in range(len(samples[0]["runs"]))],
-            "peak_rss_mb": statistics.median(s["max_rss_kb"] for s in samples) / 1024,
-            "rss_after_load_mb": statistics.median(s["hwm_load_kb"] for s in samples) / 1024,
-            "n": len(samples),
-        }
-    results["summary"] = summary
-    return results
-
-
-def cpu_name():
-    for line in Path("/proc/cpuinfo").read_text().splitlines():
-        if line.startswith("model name"):
-            return line.split(":", 1)[1].strip()
-    return "unknown"
+    return rows
 
 
 def main():
-    global OUTPUT
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--patch-order", choices=("training", "pinned"), default="training",
-                        help="channel order of the decoder's image patches (see the module docstring)")
-    parser.add_argument("--bench", action="store_true", help="also measure cost with ONNX Runtime 1.28.3")
-    parser.add_argument("--reps", type=int, default=5, help="processes per model and mode in --bench")
-    args = parser.parse_args()
-    suffix = "" if args.patch_order == "training" else "-pinned-order"
-    OUTPUT = OUT / f"birefnet-lite{suffix}.onnx"
-
     for name in SOURCES:
         if name.startswith("BiRefNet_lite/") or name == "LICENSE":
             fetch(name)
     started = time.time()
     model = load_model()
-    if args.patch_order == "training":
-        use_training_patch_order(model)
-    proto = export(model, args.patch_order)
+    use_training_patch_order(model)
+    proto = export(model)
     print(f"Exported {OUTPUT.relative_to(ROOT)} in {time.time() - started:.0f} s: {len(proto.graph.node)} nodes, "
           f"{[n.op_type for n in proto.graph.node].count('DeformConv')} DeformConv, opset {OPSET}, IR {proto.ir_version}")
     shutil.copyfile(DOWNLOADS / "LICENSE", OUT / "LICENSE-BiRefNet.txt")
 
     inputs = parity_inputs()
-    rows, logits = run_parity(model, inputs, OUT / f"masks{suffix}")
+    rows = run_parity(model, inputs, OUT / "masks")
     print(f"\n{'input':<14} {'fg':>5}  {'ours vs torch: max / mean / IoU':>34}  {'community vs torch':>30}  {'ours vs community':>30}")
     for name, row in rows.items():
         cells = [f"{r['max']:.2e} / {r['mean']:.1e} / {r['iou']:.5f}" for r in
@@ -532,17 +361,11 @@ def main():
         "output": {"path": str(OUTPUT.relative_to(ROOT)), "bytes": OUTPUT.stat().st_size, "sha256": sha256(OUTPUT)},
         "sources": {name: {"url": url, "sha256": digest} for name, (url, digest) in SOURCES.items()},
         "graph": {"nodes": len(proto.graph.node), "opset": OPSET, "ir_version": proto.ir_version},
-        "patch_order": args.patch_order,
+        "patch_order": "training",
         "parity": rows,
     }
     worst = max(row["ours_vs_torch"]["max"] for row in rows.values())
-    if args.bench:
-        report["bench"] = run_bench(inputs, logits, args.reps)
-        print(f"\nONNX Runtime {report['bench']['version']} on {report['bench']['cpu']}, medians:")
-        for key, s in report["bench"]["summary"].items():
-            runs = ", ".join(f"{ms / 1000:.2f} s" for ms in s["run_ms"])
-            print(f"  {key:<28} load {s['load_ms'] / 1000:.2f} s, run {runs}, peak RSS {s['peak_rss_mb'] / 1024:.2f} GB (n={s['n']})")
-    (OUT / f"report{suffix}.json").write_text(json.dumps(report, indent=2) + "\n")
+    (OUT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"\n{OUTPUT.relative_to(ROOT)}  {report['output']['bytes']} bytes  sha256 {report['output']['sha256']}")
     if worst > MAX_PROB_DIFF:
         sys.exit(f"FAIL: the export differs from PyTorch by {worst:.2e} in probability (limit {MAX_PROB_DIFF})")

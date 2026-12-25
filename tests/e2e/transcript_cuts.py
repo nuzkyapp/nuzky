@@ -2,7 +2,6 @@
 its cuts struck through with their kind, a click selects one and Restore (or R) brings it back as one undo step, a
 double-click brings one back at once, Show N cuts hides them, and Restore by kind brings back every cut of a kind. Once
 all came back, the timeline and its captions are as they were before the cut, as Undo would leave them."""
-import time
 
 from e2e.harness import FIXTURES, MODELS, flow, link_models, press, wait
 
@@ -53,18 +52,23 @@ def menu_item(r, start):
     return click(r, f"[...document.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.trim().startsWith({start!r}))")
 
 
-@flow('transcript-cuts', 'What a transcript cut takes out stays struck through in the text and comes back one by one, '
-      'by kind or all at once, each as one undo step, with the timeline and captions as they were', before=setup,
-      reuse_transcripts=True)
-def transcript_cuts(r):
+def open_transcript(r, words):
+    """The take on the timeline and its words, which the script `words` reads, in the Transcript tab."""
     r.import_media(TAKE)
     r.add_clip('reel-2.mp4')
     r.s.run("window.__nuzky.speech.setState({model: arguments[0], language: 'cs'})", MODEL)
     r.s.run("document.querySelector('[data-tab=transcript]').click()")
     if not r.check('the Transcript tab offers to transcribe', wait(lambda: r.s.run("return !!document.querySelector('[data-transcribe]')"), 10)):
-        return
+        return False
     r.s.run("document.querySelector('[data-transcribe]').click()")
-    if not r.check('the transcript shows the words', wait(lambda: len(r.s.run(WORDS, retries=3) or []) > 12, 600, 1)):
+    return r.check('the transcript shows the words', wait(lambda: len(r.s.run(words, retries=3) or []) > 12, 600, 1), r.s.run(words, retries=3))
+
+
+@flow('transcript-cuts', 'What a transcript cut takes out stays struck through in the text and comes back one by one, '
+      'by kind or all at once, each as one undo step, with the timeline and captions as they were', before=setup,
+      reuse_transcripts=True)
+def transcript_cuts(r):
+    if not open_transcript(r, WORDS):
         return
     r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions').click()")
     generate = "return [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Generate captions') && !b.disabled)"
@@ -119,7 +123,6 @@ def transcript_cuts(r):
     click(r, "[...document.querySelectorAll('button[aria-haspopup=menu]')].find((b) => b.textContent.trim() === 'Restore')")
     items = lambda: r.s.run("return [...document.querySelectorAll('[role=menuitem]')].map((m) => m.textContent.trim())") or []
     r.check('Restore lists each kind with its count and length', wait(lambda: len(items()) >= 1, 3), items())
-    time.sleep(0.5)
     r.shot('restore-menu')
     everything = next((i for i in items() if i.startswith('All ')), None) or items()[0]
     menu_item(r, everything)

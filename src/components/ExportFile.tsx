@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { sep } from "@tauri-apps/api/path";
 import { Folder } from "lucide-react";
+import { useEditor } from "../lib/store";
 import { api, type ExportDestination } from "../lib/api";
 import { chooseExportFolder, exportFolder, folderLabel, nameProblem, stemOf, watchDestination } from "../lib/exportFolder";
 import { formatBytes } from "./ExportDialog";
@@ -17,26 +18,33 @@ export const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
 /**
  * The file an export writes: its name, typed in the dialog without its extension, and the folder it goes to, with what
  * is already there. `defaultStem` names it until someone types; `restore` is the file an export asked for, which the
- * dialog shows again so Retry writes it again.
+ * dialog shows again so Retry writes it again, over one already there when `replaceAgreed`. The form keeps that file
+ * while the export starts again, until another `side` of the dialog or another project is another file.
  */
-export function useExportFile(open: boolean, defaultStem: string, ext: string, restore: string | null = null) {
+export function useExportFile(open: boolean, side: string, defaultStem: string, ext: string, restore: string | null = null, replaceAgreed = false) {
+  const project = useEditor((s) => s.snap?.path);
   const [typed, setTyped] = useState<string | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [found, setFound] = useState<{ path: string; at: ExportDestination | null } | null>(null);
   const [replaceFor, setReplaceFor] = useState<string | null>(null);
 
+  const filled = useRef<{ project: string | undefined; side: string; restored: boolean } | null>(null);
+  useEffect(() => {
+    if (open) return;
+    filled.current = null;
+    setFolder(null);
+  }, [open]);
   useEffect(() => {
     if (!open) return;
-    setReplaceFor(null);
+    const before = filled.current;
+    if (!restore && before && before.project === project && (!before.restored || before.side === side)) return;
+    const now = { project, side, restored: !!restore };
+    filled.current = now;
+    setReplaceFor(replaceAgreed ? restore : null);
     setTyped(restore && fileOf(restore).replace(/\.[^.]*$/, ""));
-    let live = true;
-    if (restore) setFolder(folderOf(restore));
-    else void exportFolder().then((f) => live && setFolder(f));
-    return () => {
-      live = false;
-      setFolder(null);
-    };
-  }, [open, restore]);
+    setFolder(restore && folderOf(restore));
+    if (!restore) void exportFolder().then((f) => filled.current === now && setFolder((chosen) => chosen ?? f));
+  }, [open, project, side, restore, replaceAgreed]);
 
   const stem = typed ?? defaultStem;
   const problem = nameProblem(stemOf(stem, ext)) ?? (folder ? null : "Choose a folder to save it in.");

@@ -66,9 +66,10 @@ export type AgentConnection = {
   path: string,
   /**
    * `connected`: the entry runs this app. `other`: a `nuzky` entry runs something else. `missing`: no
-   * `nuzky` entry. `unreadable`: the file is not valid, and connecting would not touch it.
+   * `nuzky` entry. `unreadable`: the file is not valid, and connecting would not touch it. `hidden`: Flatpak keeps
+   * the file from Nuzky.
    */
-  state: "connected" | "other" | "missing" | "unreadable",
+  state: "connected" | "other" | "missing" | "unreadable" | "hidden",
   /**
    * Why the file could not be read.
    */
@@ -77,6 +78,11 @@ export type AgentConnection = {
    * The copies made before the last change, in order.
    */
   backups: Array<string>,
+  /**
+   * What the user copies when the agent's settings are `hidden`: a command for a terminal, or for Gemini, which has
+   * none, the setup to paste.
+   */
+  byHand: string | null,
 };
 
 export type AgentKind = "claudeCode" | "codex" | "antigravity";
@@ -94,7 +100,7 @@ export type AgentModel = {
 /**
  * An agent Nuzky cannot connect itself, which gets the server and a first message to paste.
  */
-export type AgentSetup = "claude" | "cursor" | "opencode" | "other";
+export type AgentSetup = "claude" | "cursor" | "opencode" | "antigravity" | "other";
 
 export type AgentStatus = {
   installed: boolean,
@@ -112,7 +118,7 @@ export type Animation = {
   durationUs: number,
 };
 
-export type AnimationKind = "fade" | "zoomIn" | "zoomOut" | "slideUp" | "slideDown" | "slideLeft" | "slideRight" | "pop" | "typewriter";
+export type AnimationKind = "fade" | "zoomIn" | "zoomOut" | "slideUp" | "slideDown" | "slideLeft" | "slideRight" | "pop" | "typewriter" | "blur" | "spin" | "swing" | "bounce" | "flip" | "wipe" | "rise";
 
 export type AnimationSlot = "in" | "out";
 
@@ -150,6 +156,16 @@ export type Asset = {
    * the footage around it stays hidden until a clip's edge is dragged out over it.
    */
   part?: Part | null,
+  /**
+   * A place a template keeps for the user's own footage: a plain picture the size of the shot that was there, until
+   * `EditCmd::ReplaceClip` puts footage in its clip.
+   */
+  emptyShot?: boolean,
+  /**
+   * What a sound made from text says and who reads it, so the text can be changed and read again
+   * (`EditCmd::ReplaceSpeech`). None for every other file.
+   */
+  speech?: Speech | null,
 };
 
 export type AssetKind = "video" | "audio" | "image";
@@ -238,9 +254,15 @@ export type Boot = {
   startupNotice: string | null,
   version: string,
   /**
-   * False when `NUZKY_NO_UPDATE_CHECK=1`: Nuzky then never asks whether a newer version exists.
+   * False when `NUZKY_NO_UPDATE_CHECK=1` or Flathub updates this copy: Nuzky then never asks whether a newer version
+   * exists.
    */
   updateChecks: boolean,
+  updateWay: UpdateWay,
+  /**
+   * In a Flatpak that keeps the computer's programs from Nuzky, the command that lets it start them.
+   */
+  allowPrograms: string | null,
   /**
    * The Nuzky that ran before this one ended without quitting.
    */
@@ -327,6 +349,48 @@ export type CapCutDraft = {
 export type CaptionChange = "back" | "goes" | "changes" | "same";
 
 /**
+ * How captions are laid out for where a video of one shape is watched when nobody says otherwise: their place, size and
+ * how much one holds. `assets/presets/caption_layouts.json` has one for vertical videos (Reels, TikTok, Shorts), one
+ * for wide ones (YouTube) and one for the feed's square and 4:5.
+ */
+export type CaptionLayout = {
+  /**
+   * Offset of the captions' centre from the canvas centre, as a fraction of its height.
+   */
+  y: number,
+  /**
+   * The transform's scale, on top of the style's sizes.
+   */
+  scale: number,
+  maxWords: number,
+  maxChars: number,
+  /**
+   * The most lines a caption is made to wrap into; the style's `maxLines` wins.
+   */
+  maxLines: number,
+};
+
+export type CaptionLayouts = {
+  vertical: CaptionLayout,
+  wide: CaptionLayout,
+  other: CaptionLayout,
+};
+
+/**
+ * The look, place and length of captions, without their words.
+ */
+export type CaptionLook = {
+  style: TextStyle,
+  animIn?: Animation | null,
+  animOut?: Animation | null,
+  transform: Transform,
+  /**
+   * The most words a caption holds, for captions kept short.
+   */
+  maxWords?: number | null,
+};
+
+/**
  * A caption style: its look, a font when it brings its own, the entry and exit animation of every caption
  * and how it marks key words. The built-in ones are in `assets/presets/captions.json`; the user's own live
  * beside the projects.
@@ -350,6 +414,10 @@ export type CaptionSegment = {
    * must be `text`. The clip stores them relative to its start.
    */
   words: Array<CaptionWord>,
+  /**
+   * The reading aloud that says the words, kept as `Clip::reading`.
+   */
+  reading?: string | null,
 };
 
 /**
@@ -361,7 +429,7 @@ export type CaptionWord = {
   startUs: number,
   endUs: number,
   /**
-   * A key word of the speech, a number or a word said with emphasis, found when the caption was made.
+   * A key word of the speech, a number or a name, found when the caption was made.
    * `style.keywords` with `KeywordPick::Emphasis` colours it.
    */
   key?: boolean,
@@ -419,6 +487,29 @@ export type ChatGptStatus = {
   plan: boolean,
 };
 
+/**
+ * What a chroma key takes out of a video or image clip (`crate::key`).
+ */
+export type ChromaKey = {
+  "type": "none"
+} | {
+  "type": "color",
+  color: string,
+  /**
+   * How far from the colour still goes, 0 to 1: more clears shadows and folds of the screen, less keeps
+   * clothes and hair close to its colour.
+   */
+  strength: number,
+  /**
+   * How gradually the edge fades, 0 (hard) to 1.
+   */
+  softness: number,
+  /**
+   * How much of the screen's light on the subject goes, 0 (as recorded) to 1 (every trace of its hue).
+   */
+  spill: number,
+};
+
 export type Clip = {
   id: string,
   startUs: number,
@@ -432,6 +523,10 @@ export type Clip = {
    * Exit animation over the last `duration_us` of the clip.
    */
   animOut: Animation | null,
+  /**
+   * A movement that repeats for as long as the clip shows, under its entry and exit animations.
+   */
+  animLoop?: LoopAnimation | null,
   /**
    * Transform keyframes, `t_us` relative to the clip start. When present they replace
    * the content transform and are interpolated along each keyframe's `ease`; outside the
@@ -451,6 +546,12 @@ export type Clip = {
    * A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
    */
   layer?: boolean,
+  /**
+   * Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made
+   * from it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of
+   * its own, as a reading says every word of its file at most once. Speech that names none is the first of its file (`Clip::reading_id`).
+   */
+  reading?: string | null,
 };
 
 export type ClipContent = {
@@ -524,6 +625,19 @@ export type ClipContent = {
    */
   mono?: Mono,
   /**
+   * Voice changer: the clip sounds higher, lower or like another voice or device (`crate::sound_effects`), as
+   * long and as loud as before.
+   */
+  voiceEffect?: VoiceEffect,
+  /**
+   * Equalizer: more or less of the low, middle and high frequencies, after the voice changer.
+   */
+  equalizer?: Equalizer,
+  /**
+   * The echo or the room the clip sounds in, after its fades; it rings on past the clip's end.
+   */
+  room?: Room,
+  /**
    * Blur or replace what is behind the person (video and image clips).
    */
   background?: Background,
@@ -533,6 +647,16 @@ export type ClipContent = {
    * measured once per file in the background.
    */
   eyeContact?: boolean,
+  /**
+   * Stabilization (video clips): the camera's shake out of the picture (`crate::stabilize`). The camera's motion
+   * is measured once per file in the background.
+   */
+  stabilize?: Stabilize,
+  /**
+   * Enhance (video and image clips): the picture plays from an enlarged, sharper copy a model made of what the
+   * clip shows (`crate::enhance`), once it is made.
+   */
+  enhance?: boolean,
   /**
    * The log profile the camera recorded the clip in (video and image clips), turned into normal colour
    * before the LUT and the adjustments.
@@ -552,6 +676,21 @@ export type ClipContent = {
    * Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.
    */
   flipVertical?: boolean,
+  /**
+   * Chroma key: takes a green or blue screen out of the picture (video and image clips), so the tracks below
+   * show through, or the colour or image of `background`, which then needs no person's outline.
+   */
+  chromaKey?: ChromaKey,
+  /**
+   * An object marked in the picture (video and image clips), kept without its surroundings or taken out of them
+   * (`crate::object`). `background` then fills what is gone; without one the tracks below show through.
+   */
+  cutout?: Cutout,
+  /**
+   * The part of its file's sound the clip plays (clips on audio tracks): all of it, or after `SplitSound` the
+   * voice or what is left without it (`crate::stems`). The two add up to the whole sound.
+   */
+  stem?: Stem,
 } | {
   "type": "text",
   text: string,
@@ -559,8 +698,8 @@ export type ClipContent = {
   transform: Transform,
   /**
    * The spoken words of a generated caption, in order, so `style.highlight` can mark the one
-   * being said. They count only while `text` is exactly their texts joined by single spaces;
-   * after a manual edit of the text nothing is highlighted.
+   * being said. They count only while `text` is exactly their texts joined by single spaces
+   * or line breaks; after a manual edit of the text nothing is highlighted.
    */
   words?: Array<CaptionWord>,
 } | {
@@ -591,6 +730,8 @@ export type Collection = {
   id: string,
   name: string,
 };
+
+export type CommandState = "ready" | "missing" | "notOnPath" | "anotherNuzky" | "anotherProgram" | "byHand" | "inDiskImage";
 
 /**
  * A clip as it was copied, with the track it was on, which may be gone by the time it is pasted.
@@ -788,6 +929,42 @@ export type CutTrack = {
 };
 
 /**
+ * An object cut out of a video or image clip (`crate::object`): it is marked in one or more frames and followed through
+ * the others.
+ */
+export type Cutout = {
+  "type": "none"
+} | {
+  "type": "object",
+  /**
+   * The frames it is marked in, by time; every other frame follows the nearest of them.
+   */
+  marks: Array<CutoutMark>,
+  /**
+   * False keeps the object and takes out everything else, true takes the object out and keeps the rest.
+   */
+  remove?: boolean,
+};
+
+/**
+ * What is the object in one frame of a clip's file. A mark without `add` says that it is not in the picture there.
+ */
+export type CutoutMark = {
+  /**
+   * The time in the file, not on the timeline; 0 in an image.
+   */
+  atUs: number,
+  /**
+   * Points on the object, `[x, y]` from the left and the top of the clip's whole upright picture, 0 to 1.
+   */
+  add: Array<[number, number]>,
+  /**
+   * Points that are not the object.
+   */
+  remove?: Array<[number, number]>,
+};
+
+/**
  * What Undo needs to bring a deleted collection back.
  */
 export type DeletedCollection = {
@@ -801,11 +978,14 @@ export type DeletedCollection = {
 
 /**
  * A platform's delivery format, shared by the export dialog, MCP and the CLI. Every preset writes
- * H.264 High, or 10-bit HEVC for HDR, and AAC 48 kHz stereo with the sound levelled to its loudness.
+ * H.264 High unless another codec is asked for, or 10-bit HEVC for HDR, and 48 kHz stereo with the sound levelled to
+ * its loudness.
  */
 export type Delivery = "reels" | "shorts" | "youtube_1080p" | "youtube_4k" | "instagram_feed" | "square";
 
-export type Ease = "linear" | "smooth" | "easeIn" | "easeOut";
+export type Ease = "linear" | "smooth" | "easeIn" | "easeOut" | {
+  "curve": [number, number, number, number]
+};
 
 export type EditCmd = {
   "type": "addAssets",
@@ -823,11 +1003,17 @@ export type EditCmd = {
   assetId: string,
   startUs: number,
   durationUs?: number | null,
+  transform?: Transform | null,
+  animIn?: Animation | null,
+  animOut?: Animation | null,
 } | {
   "type": "addOverlay",
   assetId: string,
   startUs: number,
   durationUs?: number | null,
+  transform?: Transform | null,
+  animIn?: Animation | null,
+  animOut?: Animation | null,
 } | {
   "type": "addSticker",
   assetId: string,
@@ -837,8 +1023,12 @@ export type EditCmd = {
 } | {
   "type": "addText",
   startUs: number,
+  durationUs?: number | null,
   text: string,
   style: TextStyle,
+  transform?: Transform | null,
+  animIn?: Animation | null,
+  animOut?: Animation | null,
 } | {
   "type": "addShape",
   startUs: number,
@@ -860,6 +1050,9 @@ export type EditCmd = {
   "type": "updateGraphic",
   clipId: string,
   scene?: unknown,
+  set?: {
+    [key in string]: unknown
+  },
   values?: {
     [key in string]: GraphicValue
   } | null,
@@ -869,6 +1062,10 @@ export type EditCmd = {
   startUs: number,
   durationUs?: number | null,
   adjust?: Adjust | null,
+  /**
+   * As `setEffects` takes them, for a hit on one moment in one edit.
+   */
+  effects?: Array<Effect> | null,
 } | {
   "type": "splitScreen",
   clipIds: Array<string>,
@@ -970,6 +1167,22 @@ export type EditCmd = {
    */
   duckDb?: number | null,
   /**
+   * Clips with sound: a voice changer, `{"kind": "robot", "strength": 0.7}`, or `higher`, `lower`, `telephone`,
+   * `megaphone`, `radio`; `{"kind": "none"}` turns it off. The clip stays as long and as loud, and the words
+   * where they are.
+   */
+  voiceEffect?: VoiceEffect | null,
+  /**
+   * Clips with sound: more or less of the low, middle and high frequencies in dB from -12 to 12, `{"bassDb": -4,
+   * "midDb": 0, "trebleDb": 4}`; a band left out is 0, and `{}` turns it off.
+   */
+  equalizer?: Equalizer | null,
+  /**
+   * Clips with sound: the echo or room it sounds in, `{"kind": "hall", "strength": 0.5}`, or `echo`, `smallRoom`,
+   * `largeRoom`; `{"kind": "none"}` turns it off. It rings on over what follows the clip, up to the video's end.
+   */
+  room?: Room | null,
+  /**
    * Clips with sound: play one sound in both ears, from both sides of the file (`both`) or from
    * one (`left`, `right`) when the microphone recorded on one side only; `off` plays it as recorded.
    */
@@ -987,6 +1200,16 @@ export type EditCmd = {
    */
   eyeContact?: boolean | null,
   /**
+   * Video clips: takes the camera's shake out. `{"type": "smooth", "strength": 0.5}` keeps the camera's own
+   * moves, strength from 0 (only the jitter goes) to 1 (only slow moves stay, with the most cropped); `{"type":
+   * "tripod"}` holds the picture still; `{"type": "none"}` shows it as recorded.
+   */
+  stabilize?: Stabilize | null,
+  /**
+   * Video and image clips: plays a sharper copy, `false` the original. Turn it on with `enhance_clip`.
+   */
+  enhance?: boolean | null,
+  /**
    * Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple
    * Log, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded.
    */
@@ -996,6 +1219,17 @@ export type EditCmd = {
    * library over the clip at a strength from 0 to 1; `{"type": "none"}` removes it.
    */
   lut?: Lut | null,
+  /**
+   * Video and image clips: takes a green or blue screen out, `{"type": "color", "color": "#rrggbb"}`, or
+   * `"color": "auto"` to find the screen's colour in the footage; `{"type": "none"}` shows the picture as
+   * recorded. Send the whole key to change one of its values.
+   */
+  chromaKey?: ChromaKey | null,
+  /**
+   * Video and image clips: cuts out an object marked in the picture. Mark it with `mark_object`, which finds the
+   * times and points; `{"type": "none"}` shows the picture as recorded. Sent whole, with every mark.
+   */
+  cutout?: Cutout | null,
   /**
    * Shape clips: their size, fill, outline and corners, all at once.
    */
@@ -1015,6 +1249,10 @@ export type EditCmd = {
   clipId: string,
   slot: AnimationSlot,
   animation: Animation | null,
+} | {
+  "type": "setLoop",
+  clipId: string,
+  loop: LoopAnimation | null,
 } | {
   "type": "setTransition",
   clipId: string,
@@ -1037,6 +1275,11 @@ export type EditCmd = {
   "type": "pasteClips",
   clips: Array<CopiedClip>,
   atUs: number,
+  /**
+   * The size unit of the canvas they were copied from, its shorter side over 1080, so texts and outlines keep
+   * their size on the picture of a canvas of another resolution.
+   */
+  unit?: number | null,
 } | {
   "type": "replaceMainClips",
   clips: Array<Clip>,
@@ -1044,13 +1287,25 @@ export type EditCmd = {
   "type": "pasteAttributes",
   source: CopiedClip,
   clipIds: Array<string>,
+  /**
+   * As in `PasteClips`.
+   */
+  unit?: number | null,
 } | {
   "type": "detachAudio",
   clipId: string,
 } | {
+  "type": "splitSound",
+  clipId: string,
+} | {
+  "type": "replaceSpeech",
+  clipId: string,
+  asset: Asset,
+} | {
   "type": "replaceClip",
   clipId: string,
   assetId: string,
+  sourceInUs?: number | null,
 } | {
   "type": "relinkAssets",
   assets: Array<Asset>,
@@ -1119,6 +1374,9 @@ export type EditCmd = {
   "type": "setTemplate",
   template: ProjectTemplate | null,
 } | {
+  "type": "useTemplate",
+  timeline: TemplateTimeline,
+} | {
   "type": "correctWords",
   corrections: Array<WordCorrection>,
 } | {
@@ -1153,6 +1411,36 @@ export type EditCmd = {
 } | {
   "type": "setChapters",
   chapters: Array<Chapter>,
+} | {
+  "type": "addTimeline",
+  name?: string | null,
+  width?: number | null,
+  height?: number | null,
+} | {
+  "type": "duplicateTimeline",
+  timelineId: string,
+  name?: string | null,
+  width?: number | null,
+  height?: number | null,
+} | {
+  "type": "renameTimeline",
+  timelineId: string,
+  name: string,
+} | {
+  "type": "moveTimeline",
+  timelineId: string,
+  index: number,
+} | {
+  "type": "deleteTimeline",
+  timelineId: string,
+} | {
+  "type": "openTimeline",
+  timelineId: string,
+} | {
+  "type": "copyClipsToTimeline",
+  clipIds: Array<string>,
+  timelineId: string,
+  atUs?: number | null,
 };
 
 /**
@@ -1189,13 +1477,120 @@ export type Effect = {
 export type EffectValue = boolean | number | string;
 
 /**
+ * A clip that becomes an empty shot.
+ */
+export type EmptyClip = {
+  clipId: string,
+  /**
+   * What belongs there, such as "You: the hook"; "Shot 1" and so on without one.
+   */
+  name?: string | null,
+};
+
+/**
+ * What encodes the video.
+ */
+export type EncoderChoice = "auto" | "hardware" | "software";
+
+/**
+ * One picture of a clip before and after enhancing.
+ */
+export type EnhanceLook = {
+  width: number,
+  height: number,
+  gain: number,
+  helps: boolean,
+};
+
+export type EnhancedClip = {
+  width: number,
+  height: number,
+  /**
+   * The size of the copy.
+   */
+  toWidth: number,
+  toHeight: number,
+  /**
+   * About how long making what is not made yet takes here, in seconds; 0 once all is made.
+   */
+  seconds: number,
+  /**
+   * How many times steeper the edges became in what is made of it.
+   */
+  gain: number | null,
+  /**
+   * Whether that much reads as sharper.
+   */
+  helps: boolean | null,
+  /**
+   * Why this clip cannot be enhanced.
+   */
+  unfit: string | null,
+};
+
+/**
+ * How enhancing the clips of a project is getting on.
+ */
+export type Enhancing = {
+  /**
+   * Files whose copies wait to be made, whether or not a job works on them now.
+   */
+  waiting: Array<string>,
+  /**
+   * What enhancing each clip asked for takes and came to, whether or not it is on.
+   */
+  clips: {
+    [key in string]: EnhancedClip
+  },
+};
+
+/**
+ * How much louder or quieter the low, middle and high frequencies of a clip play, in dB from -12 to 12.
+ */
+export type Equalizer = {
+  /**
+   * Below about 200 Hz: the body of a voice, and its boom.
+   */
+  bassDb: number,
+  /**
+   * Around 1 kHz.
+   */
+  midDb: number,
+  /**
+   * Above about 4 kHz: the clarity of words, and air.
+   */
+  trebleDb: number,
+};
+
+/**
+ * One file of an export: the timeline that goes into it, the open one when `timeline_id` is left out.
+ */
+export type ExportFile = {
+  timelineId?: string | null,
+  path: string,
+  options: ExportRequest,
+};
+
+/**
  * The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the
- * face models of its eye contact and their size. Neither when ONNX Runtime cannot load, as the export then downloads
+ * face models of its eye contact, the model of its split sound and their size. Neither when ONNX Runtime cannot load, as the export then downloads
  * nothing and fails saying why.
  */
 export type ExportModels = {
   background: boolean,
   eyes: boolean,
+  /**
+   * The model that splits the sound of clips playing the voice or the background alone.
+   */
+  separation: boolean,
+  /**
+   * The model that makes the copies of enhanced clips.
+   */
+  enhance: boolean,
+  /**
+   * The model that follows the objects cut out of clips.
+   */
+  object: boolean,
   sizeMb: number,
 };
 
@@ -1226,6 +1621,15 @@ export type ExportRequest = {
    * HDR: 10-bit HEVC in HLG, keeping the light of HDR footage (`ExportOptions::hdr`).
    */
   hdr: boolean,
+  /**
+   * The format of the video; HDR is always HEVC. ProRes takes a path ending in `.mov`.
+   */
+  codec: VideoCodec,
+  encoder: EncoderChoice,
+  /**
+   * Bits per second of the picture in place of the quality; not with ProRes.
+   */
+  bitrate?: number | null,
   /**
    * Only the sound, in the format the path's extension names (`ExportOptions::audio_only`); the picture settings
    * are not used.
@@ -1258,6 +1662,34 @@ export type Filmstrip = {
   count: number,
 };
 
+export type FollowedClip = {
+  /**
+   * Parts of the timeline, from and to, where the model is not sure of the outline.
+   */
+  unsure: Array<[number, number]>,
+  /**
+   * Parts where it does not see the object.
+   */
+  gone: Array<[number, number]>,
+};
+
+/**
+ * How following the objects cut out of the clips of a project is getting on.
+ */
+export type Following = {
+  /**
+   * Files whose objects are not followed through all their clips show, whether or not a job works on them now.
+   */
+  waiting: Array<string>,
+  /**
+   * Those of them the user stopped, or that failed.
+   */
+  stopped: Array<string>,
+  clips: {
+    [key in string]: FollowedClip
+  },
+};
+
 /**
  * Families the engine can draw: bundled ones ship with Nuzky, system ones are installed on this computer.
  */
@@ -1267,12 +1699,41 @@ export type FontFamilies = {
 };
 
 /**
+ * What one format offers for a video of one size, for the export dialog.
+ */
+export type FormatOffer = {
+  codec: VideoCodec,
+  hardware: boolean,
+  software: boolean,
+  /**
+   * Why this computer cannot write it, as a sentence for the user; absent when it can.
+   */
+  unavailable?: string | null,
+};
+
+/**
  * The value of a graphic's input: a text or a number.
  */
 export type GraphicValue = number | string;
 
+export type HeardWord = {
+  startUs: number,
+  endUs: number,
+  text: string,
+};
+
 /**
- * The project an undo or redo step would restore, for the timeline to show before the click.
+ * Words the running job has just recognised, where the timeline plays them now, for the shell to show before the
+ * transcript is ready. Their times are estimates until then.
+ */
+export type HeardWords = {
+  sessionEpoch: string,
+  timelineId: string,
+  words: Array<HeardWord>,
+};
+
+/**
+ * The project an undo or redo step would restore and what the step was called.
  */
 export type HistoryPeek = {
   label: string,
@@ -1284,7 +1745,14 @@ export type HistoryPeek = {
    * The revision the step was read at; it describes undo or redo only while the project is still there.
    */
   revision: number,
+  /**
+   * With the timeline open that the step would show.
+   */
   project: Project,
+  /**
+   * The timelines it would go to or change besides the open one.
+   */
+  shown: Shown,
 };
 
 /**
@@ -1318,7 +1786,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats" | "zooms",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats" | "zooms",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -1416,13 +1884,13 @@ export type LibraryProject = {
   poster: string,
   collection: string | null,
   /**
-   * `broken`: the file cannot be read. `busy`: another Nuzky window or an agent has it open.
-   * `missing`: some of its media files are gone. `empty`: nothing on the timeline.
+   * `broken`: the file cannot be read. `newer`: only the newer Nuzky that saved it can read it. `busy`: another Nuzky
+   * window or an agent has it open. `missing`: some of its media files are gone. `empty`: nothing on the timeline.
    */
-  state: "broken" | "busy" | "missing" | "empty" | null,
+  state: "broken" | "newer" | "busy" | "missing" | "empty" | null,
   missing: number,
   /**
-   * Why a broken project cannot be read.
+   * Why a broken or newer project cannot be read.
    */
   error: string | null,
   /**
@@ -1433,6 +1901,10 @@ export type LibraryProject = {
    * When that draft was last saved before it was opened, in milliseconds since 1970.
    */
   draftModifiedMs: number | null,
+  /**
+   * How many timelines it has; the length and size are those of the open one.
+   */
+  timelines: number,
 };
 
 /**
@@ -1447,10 +1919,7 @@ export type Limits = {
   minSpeed: number,
   maxSpeed: number,
   maxTransitionUs: number,
-  /**
-   * Vertical offset of generated captions from the canvas centre, as a fraction of its height.
-   */
-  captionY: number,
+  captionLayouts: CaptionLayouts,
   maxDuckDb: number,
   minMotionStrength: number,
   maxMotionStrength: number,
@@ -1458,6 +1927,11 @@ export type Limits = {
    * The longest side of a shape, in the canvas's shorter sides.
    */
   maxShapeSide: number,
+  /**
+   * The most masks a clip takes and the most corners of one drawn by them.
+   */
+  maxMasks: number,
+  maxMaskPoints: number,
 };
 
 /**
@@ -1465,6 +1939,24 @@ export type Limits = {
  * (`crate::color`), which is what the camera makers' Log to Rec.709 conversions do.
  */
 export type LogProfile = "none" | "appleLog" | "appleLog2" | "xiaomiLog" | "sLog3Cine" | "sLog3" | "sLog2" | "canonLog3" | "canonLog2" | "vLog" | "fLog" | "fLog2" | "nLog" | "lLog" | "dLog" | "blackmagicFilm5" | "logC3" | "logC4";
+
+/**
+ * A movement repeated through the whole clip. A video or picture that fills the frame is enlarged just enough that a
+ * loop never shows what is behind its edges, apart from `spin`.
+ */
+export type LoopAnimation = {
+  kind: LoopKind,
+  /**
+   * How long one round takes, 200000 to 10000000.
+   */
+  durationUs: number,
+  /**
+   * How far into a round the clip starts. Nuzky sets it on the second half of a split clip, so the movement goes on.
+   */
+  offsetUs?: number,
+};
+
+export type LoopKind = "pulse" | "bounce" | "float" | "sway" | "shake" | "spin" | "blink" | "jelly";
 
 /**
  * A 3D LUT over a video or image clip.
@@ -1507,11 +1999,11 @@ export type Mask = {
   y: number,
   /**
    * The shape's width as a fraction of the layer's width; a circle with the same width and height in pixels is
-   * round. A linear mask has no size.
+   * round. A linear or mirror mask has no width.
    */
   width: number,
   /**
-   * The shape's height as a fraction of the layer's height.
+   * The shape's height as a fraction of the layer's height; how thick the band of a mirror mask is.
    */
   height: number,
   /**
@@ -1527,9 +2019,20 @@ export type Mask = {
    * Shows the layer outside the shape and hides it inside.
    */
   invert?: boolean,
+  /**
+   * Whether what the shape shows joins what the masks before it show or is taken out of it.
+   */
+  mode?: MaskMode,
+  /**
+   * The corners of a path in order, 3 to 64 of them: [x, y] from [0, 0], the top left of `width` × `height`, to
+   * [1, 1]. Only a path has them.
+   */
+  points?: Array<[number, number]>,
 };
 
-export type MaskKind = "circle" | "rectangle" | "linear";
+export type MaskKind = "circle" | "rectangle" | "linear" | "mirror" | "heart" | "star" | "path";
+
+export type MaskMode = "add" | "subtract";
 
 /**
  * The microphone as the meter shows it, 20 times a second.
@@ -1551,11 +2054,11 @@ export type MicLevel = {
  */
 export type MicWarning = "loud" | "quiet" | "silent";
 
-export type ModelKind = "speech" | "vision" | "scene";
+export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance" | "voice" | "object";
 
 /**
- * What the user is asked, sent as `speech-model-question`, `vision-model-question` or `scene-model-question`; null
- * closes it.
+ * What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question`,
+ * `separation-model-question`, `enhance-model-question`, `voice-model-question` or `object-model-question`; null closes it.
  */
 export type ModelQuestion = {
   id: string,
@@ -1564,6 +2067,10 @@ export type ModelQuestion = {
    * What the download adds up to; for the speech model the app says it, as it picks the model and the language.
    */
   sizeMb: number | null,
+  /**
+   * The voice asked for, with the terms the user has to agree to.
+   */
+  voice: VoiceInfo | null,
 };
 
 /**
@@ -1572,6 +2079,65 @@ export type ModelQuestion = {
 export type Mono = "off" | "both" | "left" | "right";
 
 export type MotionKind = "pushIn" | "pullOut" | "kenBurns";
+
+/**
+ * Why a voice may not read a text: it is in another language, and read as if it were its own it would be gibberish.
+ */
+export type NoVoice = {
+  why: string,
+  /**
+   * The voices that speak the text's language, or may when it is not known.
+   */
+  instead: Array<string>,
+};
+
+/**
+ * What a mark selects in a clip's picture, for the brush.
+ */
+export type ObjectLook = {
+  /**
+   * The mark in the frame at the playhead. Before the first stroke it is the one saved there, or one that selects
+   * again what following the object gave the frame; without points when there is neither.
+   */
+  mark: CutoutMark,
+  width: number,
+  height: number,
+  /**
+   * Whether the model is sure of the outline.
+   */
+  sure: boolean,
+};
+
+/**
+ * What making a voice and reading with it needs.
+ */
+export type OwnVoiceSetup = {
+  sizeMb: number,
+  downloadMb: number,
+  /**
+   * What of its model alone is here, which Settings removes.
+   */
+  modelMb: number,
+  /**
+   * The memory it takes while it reads.
+   */
+  memoryMb: number,
+  /**
+   * Why it cannot be made on this computer.
+   */
+  notHere: string | null,
+};
+
+/**
+ * The text a person reads to make their voice.
+ */
+export type OwnVoiceText = {
+  /**
+   * The sentence in which they agree, which comes first.
+   */
+  agrees: string,
+  reads: string,
+};
 
 /**
  * A span of a media file, in microseconds from its start.
@@ -1608,6 +2174,28 @@ export type PlacedChapter = {
    * Why YouTube would not take it, when it is left out of the list.
    */
   leftOut: string | null,
+};
+
+/**
+ * A video or picture of the project: an empty shot of the template, or part of it.
+ */
+export type PlannedClip = {
+  /**
+   * The clip, and the pieces of the same take and copies over it that go with it.
+   */
+  clipIds: Array<string>,
+  assetId: string,
+  name: string,
+  startUs: number,
+  durationUs: number,
+  /**
+   * What belongs there, for a shot that is still empty.
+   */
+  shotName: string | null,
+  /**
+   * Suggested as an empty shot: footage is, a picture laid over the video, such as a logo, stays.
+   */
+  empty: boolean,
 };
 
 export type PlannedRecording = {
@@ -1688,6 +2276,10 @@ export type Project = {
    * How another finished video is cut, which the AI follows in this project instead of the creator's style.
    */
   template?: ProjectTemplate | null,
+  /**
+   * How captions look while the project has none, as the template it was made from had them.
+   */
+  captionLook?: CaptionLook | null,
 };
 
 /**
@@ -1735,7 +2327,7 @@ export type ProjectTemplate = {
 };
 
 /**
- * A kept version of the open project, for the list of versions in the top bar.
+ * A kept version of the open project, for the editor's list of versions.
  */
 export type ProjectVersion = {
   /**
@@ -1760,7 +2352,6 @@ export type ProjectVersion = {
 export type Quality = "high" | "recommended" | "small";
 
 export type RecapInfo = {
-  totals: RecapTotals,
   /**
    * The lengths and what went, written as the run summary writes them.
    */
@@ -1779,23 +2370,6 @@ export type RecapInfo = {
    * Files a cut touches that have no transcript.
    */
   untranscribed: Array<string>,
-};
-
-/**
- * What a recap counts, the same numbers the run summary gives.
- */
-export type RecapTotals = {
-  beforeUs: number,
-  afterUs: number,
-  /**
-   * `None` while a file a cut touches has no transcript.
-   */
-  words: number | null,
-  retakes: number | null,
-  /**
-   * Cuts without a word.
-   */
-  pauses: number | null,
 };
 
 /**
@@ -1878,7 +2452,6 @@ export type ReelStatus = "proposed" | "picked" | "rejected" | "made";
  * A revision as the History dialog previews it.
  */
 export type RevisionView = {
-  revision: SyncRevision,
   /**
    * For Your style: EDIT.md in that revision and now; none without a style.
    */
@@ -1946,6 +2519,19 @@ export type RhythmPlan = {
    */
   error: string | null,
 };
+
+/**
+ * The echo or the room a clip sounds in, and how much of it.
+ */
+export type Room = {
+  kind: RoomKind,
+  /**
+   * 0 to 1: how loud the room is beside the sound itself.
+   */
+  strength: number,
+};
+
+export type RoomKind = "none" | "echo" | "smallRoom" | "largeRoom" | "hall";
 
 /**
  * Where Instagram Reels and TikTok draw nothing over a vertical video, in canvas pixels: clear of
@@ -2088,10 +2674,36 @@ export type ShapeStyle = {
   radius?: number,
 };
 
+/**
+ * What an undo, a redo or a restored version did to the timelines.
+ */
+export type Shown = {
+  /**
+   * The timeline it opened, since what it changed is there and not where the user was.
+   */
+  opened: string | null,
+  /**
+   * The timelines it changed that stay closed.
+   */
+  also: Array<string>,
+  /**
+   * The timelines it took away, other than the one the user was on.
+   */
+  gone: Array<string>,
+};
+
 export type SignIn = "signedIn" | "signedOut" | "unknown";
 
 export type Snapshot = {
   project: Project,
+  /**
+   * Every timeline of the project, in the user's order; the project's own tracks are the open one's.
+   */
+  timelines: Array<TimelineInfo>,
+  /**
+   * What the undo, redo or restore that made this revision did to timelines other than the open one.
+   */
+  shown: Shown | null,
   revision: number,
   sessionEpoch: string,
   /**
@@ -2105,6 +2717,14 @@ export type Snapshot = {
   recovery: boolean,
   canUndo: boolean,
   canRedo: boolean,
+  /**
+   * The first AI run of the step Undo would take back, when a run made it.
+   */
+  undoRun: string | null,
+  /**
+   * The first AI run of the step Redo would make again, when a run made it.
+   */
+  redoRun: string | null,
   path: string,
   select: Array<string>,
   /**
@@ -2177,6 +2797,10 @@ export type Sound = {
    * The group of a built-in sound, such as "Whoosh".
    */
   category?: string | null,
+  /**
+   * What a built-in song feels like, such as "calm".
+   */
+  mood?: string | null,
 };
 
 export type SoundKind = "music" | "effect";
@@ -2197,6 +2821,17 @@ export type SoundSettings = {
   freesound: boolean,
   hasKey: boolean,
   youtubeRights: boolean,
+};
+
+/**
+ * The text a voice read aloud into a file, and the voice.
+ */
+export type Speech = {
+  text: string,
+  /**
+   * The id of the voice, such as "en-heart".
+   */
+  voice: string,
 };
 
 /**
@@ -2251,12 +2886,33 @@ export type SpeechSetup = {
    */
   gpu: boolean,
   /**
+   * That card has little memory, so a smaller model is recommended, as on the processor.
+   */
+  smallCard: boolean,
+  /**
+   * The graphics card crashed Nuzky while it recognised speech, so the processor does until the person asks for the
+   * card again.
+   */
+  cardFailed: boolean,
+  /**
    * None when the language has no word timing model, so its word times are estimates.
    */
   wordTimingMb: number | null,
   wordTimingMissingMb: number,
   voiceDetectorMissingMb: number,
   models: Array<SpeechSetupModel>,
+  /**
+   * The model for this computer and the language.
+   */
+  recommended: string,
+  /**
+   * The model captions use until the user picks one.
+   */
+  automatic: string,
+  /**
+   * The model the user picked; None while Nuzky chooses.
+   */
+  picked: string | null,
 };
 
 export type SpeechSetupModel = {
@@ -2265,6 +2921,18 @@ export type SpeechSetupModel = {
    * What is left of the model's own file.
    */
   missingMb: number,
+  /**
+   * Words out of 100 it gets wrong in the language, as Nuzky measured; None for a language not measured.
+   */
+  wordsWrong: number | null,
+  /**
+   * How many times quicker than the most accurate model it is on this kind of computer; None for that model.
+   */
+  quicker: number | null,
+  /**
+   * Codes of the languages it is good in, as `speech_models::good_in`.
+   */
+  goodIn: Array<string>,
 };
 
 /**
@@ -2285,6 +2953,63 @@ export type SpeedPoint = {
  * How a split screen divides the picture.
  */
 export type SplitLayout = "sideBySide" | "topAndBottom" | "threeColumns" | "threeRows" | "oneOverTwo" | "grid" | "pictureInPicture";
+
+/**
+ * How a video clip's camera is steadied (`crate::stabilize`). The picture is enlarged as little as keeps its edges out
+ * of sight.
+ */
+export type Stabilize = {
+  "type": "none"
+} | {
+  "type": "smooth",
+  /**
+   * 0 takes only the jitter out, 1 leaves only slow moves and enlarges the picture the most, up to 1.25 times.
+   */
+  strength: number,
+} | {
+  "type": "tripod"
+};
+
+/**
+ * What stabilizing a clip came to.
+ */
+export type Stabilized = {
+  /**
+   * How much the picture is enlarged so no edge shows, 1 for not at all.
+   */
+  zoom: number,
+  /**
+   * Whether it stands still, as asked for with `tripod`; `false` where the camera moved too far for it and moves
+   * smoothly instead.
+   */
+  still: boolean,
+  /**
+   * How much the picture jerks from frame to frame as recorded and stabilized, in thousandths of its longer side.
+   */
+  shakeBefore: number,
+  shakeAfter: number,
+};
+
+/**
+ * How stabilizing the clips of a project is getting on.
+ */
+export type Stabilizing = {
+  /**
+   * Files whose camera motion waits to be measured, whether or not a job works on them now.
+   */
+  waiting: Array<string>,
+  /**
+   * What came of the clips asked for that are stabilized and measured, by clip.
+   */
+  clips: {
+    [key in string]: Stabilized
+  },
+};
+
+/**
+ * A part of a file's sound.
+ */
+export type Stem = "full" | "voice" | "background";
 
 export type StickerCatalog = {
   groups: Array<StickerGroup>,
@@ -2310,10 +3035,6 @@ export type StorageGroup = {
    */
   keptBytes: number,
   /**
-   * Nuzky makes the group again by itself, so Settings offers Clear; models and data are never cleared there.
-   */
-  clearable: boolean,
-  /**
    * Why Clear cannot run now, as a sentence that says what to do.
    */
   blocked: string | null,
@@ -2323,7 +3044,7 @@ export type StorageGroup = {
   path: string | null,
 };
 
-export type StorageGroupId = "sound" | "pictures" | "youtube" | "models" | "data";
+export type StorageGroupId = "sound" | "pictures" | "youtube" | "enhanced" | "models" | "data";
 
 export type StorageUsage = {
   groups: Array<StorageGroup>,
@@ -2353,6 +3074,29 @@ export type StyleAction = {
   index: number | null,
   text: string,
   was: string | null,
+  /**
+   * What the rule is about; left out, editing in general.
+   */
+  topic?: string,
+  /**
+   * The client, series or kind of video it is only for, such as "podcasts"; left out, every video.
+   */
+  onlyFor?: string,
+  /**
+   * Both this rule and the one SIMILAR_RULE named hold.
+   */
+  beside?: boolean,
+} | {
+  "type": "setValue",
+  /**
+   * edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
+   * build_captions max_words, build_captions max_chars or build_captions y.
+   */
+  name: string,
+  /**
+   * Microseconds, a count, or y as a fraction of the height from the middle.
+   */
+  value: string,
 } | {
   "type": "setText",
   text: string,
@@ -2383,6 +3127,11 @@ export type StyleConfidence = {
   of: number,
   moments: number,
 };
+
+/**
+ * How looking after the style's form ended.
+ */
+export type StyleFormEnd = "nothing" | "rewritten" | "later" | "needsAi";
 
 /**
  * Why learning leaves a rule alone.
@@ -2427,6 +3176,17 @@ export type StylePairResult = {
    * Why nothing was learned from the pair.
    */
   error: string | null,
+};
+
+/**
+ * A style Nuzky rewrote into a new form by itself, once after an update.
+ */
+export type StyleRewritten = {
+  version: number,
+  /**
+   * The version as it was before, which restoring puts back.
+   */
+  before: number,
 };
 
 export type StyleRule = {
@@ -2527,6 +3287,10 @@ export type StyleView = {
    * Newest first.
    */
   versions: Array<StyleVersion>,
+  /**
+   * The version Nuzky rewrote into a new form by itself, while the style builds on it.
+   */
+  rewritten: StyleRewritten | null,
 };
 
 export type SuggestedBroll = {
@@ -2544,10 +3308,6 @@ export type SuggestedBroll = {
   text: string,
   assetId: string,
   assetName: string,
-  /**
-   * The words heard that name the recording.
-   */
-  said: Array<string>,
 };
 
 /**
@@ -2562,7 +3322,6 @@ export type SuggestedZoom = {
   startUs: number,
   endUs: number,
   text: string,
-  score: number,
   scale: number,
 };
 
@@ -2708,9 +3467,56 @@ export type TemplateGap = {
   why: string,
 };
 
+/**
+ * A template as the app, the agents and the CLI list it.
+ */
+export type TemplateInfo = {
+  id: string,
+  name: string,
+  /**
+   * Made by Nuzky, so it cannot be renamed or removed.
+   */
+  builtIn: boolean,
+  /**
+   * The empty shots in the order they play.
+   */
+  shots: Array<TemplateShot>,
+  durationUs: number,
+  width: number,
+  height: number,
+  /**
+   * The song it plays, by name.
+   */
+  music: string | null,
+  /**
+   * What this computer lacks, one line each, and what happens without it.
+   */
+  missing: Array<string>,
+  /**
+   * Why it cannot be used, for a file that does not open.
+   */
+  error: string | null,
+  modifiedMs: number,
+};
+
 export type TemplateLesson = {
   title: string,
   summary: string,
+};
+
+/**
+ * What saving a project as a template would keep, for the user to change before it is saved.
+ */
+export type TemplatePlan = {
+  clips: Array<PlannedClip>,
+  /**
+   * What stays, in words: "3 texts", "Dancing".
+   */
+  stays: Array<string>,
+  /**
+   * What does not go into the template, in words.
+   */
+  leftOut: Array<string>,
 };
 
 /**
@@ -2731,6 +3537,25 @@ export type TemplatePreview = {
   replaces: Array<string>,
 };
 
+export type TemplateShot = {
+  name: string,
+  startUs: number,
+  durationUs: number,
+};
+
+/**
+ * What a template puts in place of a project's timeline. Its media has ids of its own.
+ */
+export type TemplateTimeline = {
+  canvas: Canvas,
+  assets: Array<Asset>,
+  tracks: Array<Track>,
+  thumbnails: Array<Thumbnail>,
+  template?: ProjectTemplate | null,
+  captionLook?: CaptionLook | null,
+  unlinked: boolean,
+};
+
 /**
  * A template as the app shows it: what it teaches, each in a line, and what it could not measure.
  */
@@ -2738,10 +3563,28 @@ export type TemplateView = {
   name: string,
   durationUs: number,
   measuredUs: number,
-  width: number,
-  height: number,
   rules: Array<TemplateLesson>,
   unmeasured: Array<TemplateGap>,
+};
+
+/**
+ * The `nuzky` command of the user's terminal.
+ */
+export type TerminalCommand = {
+  state: CommandState,
+  /**
+   * The command found, or where it would go, with `~/` for the home folder.
+   */
+  path: string | null,
+  /**
+   * Whether adding it would make `nuzky` run this copy.
+   */
+  addable: boolean,
+  removable: boolean,
+  /**
+   * What the user runs in a terminal, in parts.
+   */
+  byHand: Array<string> | null,
 };
 
 /**
@@ -2866,6 +3709,16 @@ export type TextStyle = {
    * Corner radius of the background box, as a share of the font size; 1 rounds a box of one line fully.
    */
   boxRadius?: number,
+  /**
+   * The most lines the text wraps into; one that needs more is drawn smaller until it fits, and captions made in the
+   * style hold as many words as fit at full size. 1 keeps everything on one line; `None` wraps freely.
+   */
+  maxLines?: number | null,
+  /**
+   * Lines of about the same length instead of full ones and a rest, so no word stays alone on the last. Captions are
+   * made with it.
+   */
+  evenLines?: boolean,
 };
 
 /**
@@ -2892,6 +3745,7 @@ export type TextStylePatch = {
   lineSpacing?: number,
   align?: TextAlign,
   boxRadius?: number,
+  maxLines?: number | null,
 };
 
 /**
@@ -3006,8 +3860,6 @@ export type Tightness = {
 export type TileFrame = {
   url: string,
   atUs: number,
-  width: number,
-  height: number,
   frames: number,
   fps: number,
 };
@@ -3043,7 +3895,6 @@ export type TileScene = {
   look: TileLook,
   atUs: number,
   maxWords?: number | null,
-  maxChars?: number | null,
   clipIds?: Array<string> | null,
 };
 
@@ -3061,19 +3912,48 @@ export type TimeRange = {
 export type TimelineExport = {
   path: string,
   /**
-   * The captions beside it, one `.srt` per language.
+   * The captions beside it, one file per language.
    */
   captions: Array<string>,
   /**
-   * What the other editor does not get, once per kind; media missing from this computer first.
+   * What the other editor does not get, once per kind with how often; missing media first.
    */
   leftOut: Array<string>,
 };
 
 /**
- * The editor the timeline is for, by the file it reads.
+ * The files other editors read a timeline from.
  */
-export type TimelineFormat = "xml" | "fcpxml" | "otio";
+export type TimelineFormat = "otio" | "fcpxml" | "xml";
+
+/**
+ * A timeline as a list of them shows it.
+ */
+export type TimelineInfo = {
+  id: string,
+  name: string,
+  /**
+   * The one the project's own tracks are, which edits change.
+   */
+  open: boolean,
+  width: number,
+  height: number,
+  fps: number,
+  durationUs: number,
+  /**
+   * The clips on its tracks.
+   */
+  clips: number,
+  /**
+   * The media it uses, by id.
+   */
+  assetIds: Array<string>,
+  /**
+   * Whether it has captions, and chapters, to save beside its export.
+   */
+  captions: boolean,
+  chapters: boolean,
+};
 
 /**
  * What an imported timeline offers to learn from, read at once: the recordings it hears and what
@@ -3165,6 +4045,10 @@ export type TranscriptPause = {
   startUs: number,
   endUs: number,
   gapUs: number,
+  /**
+   * How much of it Remove pauses takes out; 0 when a voice fills it, as it then stays unless the user picks it.
+   */
+  removesUs: number,
 };
 
 /**
@@ -3258,7 +4142,6 @@ export type TranscriptWord = {
   startUs: number,
   endUs: number,
   text: string,
-  p: number,
   /**
    * What recognition wrote, when the user corrected the word.
    */
@@ -3293,9 +4176,14 @@ export type Transform = {
    */
   crop?: Crop | null,
   /**
-   * A shape that shows only part of the layer. Part of the transform, so keyframes can animate it.
+   * A single mask; several go in `masks`.
    */
   mask?: Mask | null,
+  /**
+   * Up to 8 masks in the order they apply: each adds to what the ones before it show or takes away from it. Give
+   * either `mask` or `masks`.
+   */
+  masks?: Array<Mask>,
 };
 
 /**
@@ -3315,11 +4203,18 @@ export type TransformPatch = {
  * (holding its first frame), so the timeline length does not change. Audio crossfades.
  */
 export type Transition = {
+  /**
+   * With `look`, what a computer without it shows, such as `dissolve`.
+   */
   kind: TransitionKind,
   durationUs: number,
+  /**
+   * A plugin's transition, drawn in place of `kind`.
+   */
+  look?: Effect | null,
 };
 
-export type TransitionKind = "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin" | "circle" | "split" | "crossZoom" | "whipLeft" | "whipRight" | "glitch";
+export type TransitionKind = "dissolve" | "fadeBlack" | "fadeWhite" | "slideLeft" | "slideUp" | "zoomIn" | "wipeLeft" | "blur" | "slideRight" | "slideDown" | "wipeRight" | "wipeUp" | "wipeDown" | "zoomOut" | "spin" | "circle" | "split" | "crossZoom" | "whipLeft" | "whipRight" | "glitch" | "whipUp" | "whipDown" | "mosaic" | "filmBurn";
 
 export type Transport = {
   playing: boolean,
@@ -3352,6 +4247,16 @@ export type UnavailableTranscript = {
   reason: string,
 };
 
+/**
+ * How this copy gets another version, where that is not Nuzky's own updater or a build of the user's.
+ */
+export type UpdateWay = "nuzky" | "rpm" | "flathub" | "flatpakFile";
+
+/**
+ * The format of an exported video.
+ */
+export type VideoCodec = "h264" | "hevc" | "av1" | "prores_422" | "prores_4444";
+
 export type VideoPreview = {
   url: string,
   width: number,
@@ -3372,15 +4277,95 @@ export type VisionModels = {
   unavailable: string | null,
 };
 
+/**
+ * What the voice changer makes of a clip's sound, and how much of it.
+ */
+export type VoiceEffect = {
+  kind: VoiceEffectKind,
+  /**
+   * 0 to 1. For `higher` and `lower` how far the pitch moves, up to 8 semitones up and 7 down; for the others 0.7 has
+   * all of the character and more drives it harder.
+   */
+  strength: number,
+};
+
+export type VoiceEffectKind = "none" | "higher" | "lower" | "robot" | "telephone" | "megaphone" | "radio";
+
+/**
+ * A voice as the panel lists it.
+ */
+export type VoiceInfo = {
+  id: string,
+  name: string,
+  /**
+   * The language and accent as people read them.
+   */
+  speaks: string,
+  /**
+   * "Woman" or "Man".
+   */
+  sounds: string,
+  /**
+   * It sounds like a person, from a model only some computers run.
+   */
+  natural: boolean,
+  /**
+   * The memory it takes while it reads.
+   */
+  memoryMb: number,
+  /**
+   * Why it cannot speak on this computer.
+   */
+  notHere: string | null,
+  /**
+   * It is downloaded only once the person said yes, not as it first reads.
+   */
+  optional: boolean,
+  /**
+   * What to expect of a voice that is not as good as the others.
+   */
+  caution: string | null,
+  /**
+   * What the person agrees to before it is downloaded.
+   */
+  terms: VoiceTerms | null,
+  sizeMb: number,
+  /**
+   * What is left to download; 0 once it is here.
+   */
+  downloadMb: number,
+  /**
+   * A download of it stopped partway, so it goes on without another question.
+   */
+  started: boolean,
+  /**
+   * The voices with the same one share a model and are removed together, but for a person's own.
+   */
+  model: string,
+  /**
+   * The person made it from a recording of themselves.
+   */
+  own: boolean,
+};
+
+export type VoiceTerms = {
+  name: string,
+  /**
+   * What the person has to do.
+   */
+  duty: string,
+  /**
+   * What the voice must not be used for.
+   */
+  forbidden: Array<string>,
+  agreed: boolean,
+};
+
 export type VoiceoverState = {
   /**
    * The microphone listened to, or null while it is closed.
    */
   microphone: string | null,
-  /**
-   * Where on the timeline the take being recorded starts.
-   */
-  recordingFromUs: number | null,
   /**
    * A take the project refused, as while the AI edits, kept until it is added or deleted.
    */
@@ -3438,6 +4423,9 @@ export type ZoomSuggestions = {
    */
   key: string,
   zooms: Array<SuggestedZoom>,
+  /**
+   * The project the zooms are for, so an answer that comes after another one opened is not shown.
+   */
   sessionEpoch: string,
 };
 

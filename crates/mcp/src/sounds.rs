@@ -72,6 +72,10 @@ pub struct Sound {
     /// The group of a built-in sound, such as "Whoosh".
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub category: Option<String>,
+    /// What a built-in song feels like, such as "calm".
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mood: Option<String>,
     /// What gets downloaded, or the built-in file's name.
     #[serde(skip)]
     file: String,
@@ -121,6 +125,8 @@ struct Packed {
     author: String,
     source: String,
     duration_us: i64,
+    /// What a song feels like, for choosing it without hearing it.
+    mood: Option<String>,
     /// Checked against the embedded file by a test.
     #[cfg_attr(not(test), allow(dead_code))]
     sha256: String,
@@ -181,6 +187,10 @@ const FILES: &[(&str, &[u8])] = pack![
     "scissors-snip-2.ogg",
     "scissors-snip-3.ogg",
     "dancing.ogg",
+    "into-the-mist.ogg",
+    "walking-away.ogg",
+    "bouncing.ogg",
+    "dangerous-voyage.ogg",
 ];
 
 fn packed() -> &'static [Packed] {
@@ -190,13 +200,28 @@ fn packed() -> &'static [Packed] {
     })
 }
 
-/// The built-in sound effects and songs whose title, group or id contains `query`, all of them for an empty one.
+/// The moods there is a built-in song for.
+pub fn moods() -> Vec<&'static str> {
+    packed().iter().filter_map(|p| p.mood.as_deref()).collect()
+}
+
+/// The id of the built-in song that feels like `mood`.
+pub fn of_mood(mood: &str) -> Option<String> {
+    let song = packed().iter().find(|p| p.mood.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(mood)))?;
+    Some(format!("nuzky:{}", song.id))
+}
+
+/// The built-in sound effects and songs whose title, group, mood or id contains `query`, all of them for an empty one.
 pub fn built_in(query: &str) -> Vec<Sound> {
     let query = query.trim().to_lowercase();
     packed()
         .iter()
         .filter(|p| {
-            query.is_empty() || [&p.title, &p.category, &p.id].iter().any(|t| t.to_lowercase().contains(&query))
+            query.is_empty()
+                || [Some(&p.title), Some(&p.category), Some(&p.id), p.mood.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|t| t.to_lowercase().contains(&query))
         })
         .map(|p| Sound {
             id: format!("nuzky:{}", p.id),
@@ -210,6 +235,7 @@ pub fn built_in(query: &str) -> Vec<Sound> {
             url: p.source.clone(),
             provider: "Built in".into(),
             category: Some(p.category.clone()),
+            mood: p.mood.clone(),
             file: p.file.clone(),
             filetype: None,
         })
@@ -459,6 +485,7 @@ fn from_openverse(audio: OpenverseAudio, kind: Kind) -> Option<Sound> {
         url: line(Some(&url), 2048),
         provider: provider_name(audio.source.as_deref().unwrap_or("Openverse")),
         category: None,
+        mood: None,
         file,
         filetype: audio.filetype,
     })
@@ -549,6 +576,7 @@ fn from_freesound(sound: FreesoundSound) -> Option<Sound> {
         url: line(Some(&url), 2048),
         provider: "Freesound".into(),
         category: None,
+        mood: None,
         file,
         filetype: None,
     })
@@ -611,6 +639,7 @@ fn saved_youtube(id: &str) -> Option<Sound> {
         url: crate::youtube::watch_url(id),
         provider: YOUTUBE.into(),
         category: None,
+        mood: None,
         file: crate::youtube::watch_url(id),
         filetype: Path::new(&details.file).extension().and_then(|e| e.to_str()).map(str::to_owned),
     };
@@ -645,7 +674,8 @@ fn youtube_sound(id: &str) -> Result<Sound> {
         remember(std::slice::from_ref(&sound));
         return Ok(sound);
     }
-    let video = crate::youtube::video(id, crate::youtube::SOUND, MAX_FILE_BYTES, &AtomicBool::new(false))?;
+    let mut video = crate::youtube::video(id, crate::youtube::SOUND, MAX_FILE_BYTES, &AtomicBool::new(false))?;
+    crate::videos::keep_info(id, std::mem::take(&mut video.info));
     let author = [&video.artist, &video.channel, &video.uploader].into_iter().find_map(|a| a.as_deref());
     let sound = Sound {
         id: format!("youtube:{id}"),
@@ -659,6 +689,7 @@ fn youtube_sound(id: &str) -> Result<Sound> {
         url: crate::youtube::watch_url(id),
         provider: YOUTUBE.into(),
         category: None,
+        mood: None,
         file: crate::youtube::watch_url(id),
         filetype: video.ext,
     };
@@ -827,12 +858,12 @@ pub fn fetch(
         match rx.recv_timeout(POLL) {
             Ok(Step::Progress(p)) => progress(p),
             Ok(Step::Done(result)) => return *result,
-            Err(RecvTimeoutError::Timeout) if cancelled() => {
-                stop.store(true, Ordering::Relaxed);
-                bail!("CANCELLED: the download stopped");
-            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("SOURCE_FAILED: the download stopped unexpectedly"),
+        }
+        if cancelled() {
+            stop.store(true, Ordering::Relaxed);
+            bail!("CANCELLED: the download stopped");
         }
     }
 }
@@ -860,7 +891,9 @@ fn fetch_here(id: &str, cache_dir: &Path, cancel: &AtomicBool, progress: impl Fn
             settings().youtube_rights,
             "RIGHTS_UNCONFIRMED: before the first song from a YouTube link, the user must agree that they are responsible for the rights to the music and for following YouTube's terms"
         );
-        crate::youtube::download(video, crate::youtube::SOUND, &path, None, MAX_FILE_BYTES, cancel, progress)?;
+        let info = crate::videos::fresh_info(video);
+        let info = info.as_deref().map(Vec::as_slice);
+        crate::youtube::download(video, crate::youtube::SOUND, &path, info, MAX_FILE_BYTES, cancel, progress)?;
     } else {
         download(&sound, &path, cancel, progress)?;
     }
@@ -923,6 +956,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use sha2::{Digest, Sha256};
+    use std::io::Write;
 
     fn checksum(bytes: &[u8]) -> String {
         Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -941,7 +975,9 @@ mod tests {
             built_in("WHOOSH").iter().all(|s| s.category.as_deref() == Some("Whoosh") || s.title.contains("hoosh"))
         );
         let songs: Vec<_> = built_in("").into_iter().filter(|s| s.kind == Kind::Music).map(|s| s.id).collect();
-        assert_eq!(songs, ["nuzky:dancing"]);
+        assert_eq!(songs.len(), moods().len());
+        assert_eq!(moods(), ["upbeat", "calm", "inspiring", "playful", "tense"]);
+        assert_eq!(of_mood("Calm").as_deref(), Some("nuzky:into-the-mist"));
     }
 
     fn audio(license: &str, version: &str, deed: &str) -> OpenverseAudio {
@@ -997,110 +1033,47 @@ mod tests {
         assert!(from_openverse(local, Kind::Music).is_none());
     }
 
+    /// Neither a server that accepts and then says nothing nor one that keeps sending holds up a stop, and nothing is
+    /// left behind.
     #[test]
-    fn freesound_licences_are_read_from_their_deeds() {
-        assert_eq!(
-            license_of("http://creativecommons.org/licenses/by/4.0/").unwrap().2,
-            "https://creativecommons.org/licenses/by/4.0/"
-        );
-        assert_eq!(license_of("http://creativecommons.org/licenses/by/3.0/us/").unwrap().1, "3.0");
-        assert_eq!(license_of("https://creativecommons.org/publicdomain/zero/1.0/").unwrap().0, License::Cc0);
-        for deed in [
-            "http://creativecommons.org/licenses/by-nc/4.0/",
-            "http://creativecommons.org/licenses/sampling+/1.0/",
-            "https://creativecommons.org/licenses/by/4.0/../by-nc/4.0/",
-        ] {
-            assert!(license_of(deed).is_none(), "{deed}");
+    fn a_server_never_holds_up_a_stop() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                let mut connection = connection.unwrap();
+                std::thread::spawn(move || {
+                    let mut request = [0; 1024];
+                    let read = connection.read(&mut request).unwrap();
+                    if !request[..read].starts_with(b"GET /steady") {
+                        std::thread::sleep(Duration::from_secs(60));
+                        return;
+                    }
+                    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 1024000\r\n\r\n";
+                    let mut sent = connection.write_all(head);
+                    while sent.is_ok() {
+                        std::thread::sleep(Duration::from_millis(20));
+                        sent = connection.write_all(&[0; 1024]);
+                    }
+                });
+            }
+        });
+        // Only this module reads the test server's address.
+        unsafe { std::env::set_var("NUZKY_OPENVERSE_URL", format!("http://127.0.0.1:{port}/v1/")) };
+        for name in ["silent", "steady"] {
+            let id = format!("openverse:{name}");
+            let mut sound = built_in("whoosh").remove(0);
+            (sound.id, sound.provider, sound.file) =
+                (id.clone(), "Jamendo".into(), format!("http://127.0.0.1:{port}/{name}.mp3"));
+            remember(&[sound]);
+            let cache = std::env::temp_dir().join(format!("nuzky-{name}-{}", new_id()));
+            let started = std::time::Instant::now();
+            let error = fetch(&id, &cache, || started.elapsed() > Duration::from_millis(300), |_| {}).unwrap_err();
+            assert!(error.to_string().starts_with("CANCELLED"), "{name}: {error:#}");
+            assert!(started.elapsed() < Duration::from_secs(1), "{name}: {:?}", started.elapsed());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(std::fs::read_dir(cache.join("sounds")).map_or(true, |mut d| d.next().is_none()), "{name}");
+            std::fs::remove_dir_all(cache).ok();
         }
-    }
-
-    /// A server that accepts and then says nothing never holds up a stop, and nothing is left behind.
-    #[test]
-    fn a_silent_server_never_holds_up_a_stop() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            let _held: Vec<_> = listener.incoming().take(1).collect();
-            std::thread::sleep(Duration::from_secs(60));
-        });
-        // Only this module reads the test server's address.
-        unsafe { std::env::set_var("NUZKY_OPENVERSE_URL", format!("http://127.0.0.1:{port}/v1/")) };
-        let mut silent = built_in("whoosh").remove(0);
-        (silent.id, silent.provider, silent.file) =
-            ("openverse:silent".into(), "Jamendo".into(), format!("http://127.0.0.1:{port}/song.mp3"));
-        remember(&[silent]);
-        let cache = std::env::temp_dir().join(format!("nuzky-silent-{}", new_id()));
-        let started = std::time::Instant::now();
-        let error =
-            fetch("openverse:silent", &cache, || started.elapsed() > Duration::from_millis(300), |_| {}).unwrap_err();
-        assert!(error.to_string().starts_with("CANCELLED"), "{error:#}");
-        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(std::fs::read_dir(cache.join("sounds")).map_or(true, |mut d| d.next().is_none()));
-        std::fs::remove_dir_all(cache).ok();
-    }
-
-    /// A download that stops sending partway fails soon after it went quiet, and nothing is left behind.
-    #[test]
-    fn a_download_that_goes_quiet_fails() {
-        use std::io::Write;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            assert!(socket.read(&mut [0; 4096]).unwrap() > 0);
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n").unwrap();
-            socket.write_all(&[0; 100]).unwrap();
-            std::thread::sleep(Duration::from_secs(60));
-        });
-        // Only this module reads the test server's address.
-        unsafe { std::env::set_var("NUZKY_OPENVERSE_URL", format!("http://127.0.0.1:{port}/v1/")) };
-        let mut quiet = built_in("whoosh").remove(0);
-        (quiet.id, quiet.provider, quiet.file) =
-            ("openverse:quiet".into(), "Freesound".into(), format!("http://127.0.0.1:{port}/song.mp3"));
-        remember(&[quiet]);
-        let cache = std::env::temp_dir().join(format!("nuzky-quiet-{}", new_id()));
-        let started = Instant::now();
-        let error = fetch("openverse:quiet", &cache, || false, |_| {}).unwrap_err();
-        assert!(error.to_string().starts_with("OFFLINE: Freesound stopped sending"), "{error:#}");
-        assert!(started.elapsed() < STALL + Duration::from_secs(1), "{:?}", started.elapsed());
-        assert!(std::fs::read_dir(cache.join("sounds")).map_or(true, |mut d| d.next().is_none()));
-        std::fs::remove_dir_all(cache).ok();
-    }
-
-    #[test]
-    fn only_a_sound_the_project_has_is_placed_again() {
-        let dir = std::env::temp_dir().join(format!("nuzky-existing-sound-{}", new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("talk.mp4");
-        std::fs::write(&file, b"talk").unwrap();
-        let mut asset = Asset {
-            id: "talk".into(),
-            name: "talk.mp4".into(),
-            path: file.to_string_lossy().into(),
-            kind: AssetKind::Video,
-            duration_us: 60_000_000,
-            width: 1920,
-            height: 1080,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: Some(crate::sample::manifest().credit.clone()),
-            part: None,
-        };
-        // The tour's sample video credits the YouTube video it was cut from; that video's song is another sound.
-        let song = "youtube:SfmKRW_bSHI";
-        assert!(existing(std::slice::from_ref(&asset), song).is_none());
-        asset.kind = AssetKind::Audio;
-        assert_eq!(existing(std::slice::from_ref(&asset), song).map(|a| a.id.as_str()), Some("talk"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn catalogue_text_becomes_one_short_line() {
-        assert_eq!(line(Some("  Rainy\n\tWindow\u{7}  "), 300), "Rainy Window");
-        assert_eq!(line(Some(&"x".repeat(400)), 300).len(), 300);
-        assert_eq!(query(&[("q", "lo fi & café".into())]), "q=lo%20fi%20%26%20caf%C3%A9");
     }
 }

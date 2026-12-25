@@ -36,7 +36,7 @@ def screens_shell(r):
         labels = r.s.run("""return [...document.querySelectorAll('[role=tablist][aria-label=Library] [role=tab]')]
                             .map((t) => { const s = t.querySelector('span').getBoundingClientRect(), b = t.getBoundingClientRect();
                                           return [t.dataset.tab, s.left >= b.left && s.right <= b.right, t.offsetHeight]; })""")
-        r.check(f'{tag}: nine rail items, every label whole', len(labels) == 9 and all(ok for _, ok, _ in labels), labels)
+        r.check(f'{tag}: ten rail items, every label whole', len(labels) == 10 and all(ok for _, ok, _ in labels), labels)
         step(r, f'{tag}-rail-tools', lambda: click_tab(r, 'tools'))
 
         def keyboard():

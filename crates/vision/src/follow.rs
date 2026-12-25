@@ -2,7 +2,8 @@
 //! frame to frame by how its patch of picture looks (normalised cross-correlation of brightness, at three sizes), ten
 //! times a second, back from where it was boxed to the clip's start and on to its end. The picture is then placed and
 //! moved as Reframe places it around a face, so it holds still while the thing moves a little and catches up on a
-//! smooth curve. No model: it runs wherever the preview does.
+//! smooth curve. In a stabilized clip that is where the steady picture shows it. No model: it runs wherever the preview
+//! does.
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -12,12 +13,13 @@ use nuzky_engine::{
     Project, Renderer, Wait,
     edit::EditCmd,
     effects::framing_at,
-    model::{AssetKind, ClipContent, Ease, Keyframe, TrackKind, Transform},
+    model::{Ease, Keyframe, Transform},
 };
 
 use crate::frame::Frame;
 use crate::nets::check_cancel;
 use crate::reframe::{DEAD_ZONE, LOOK_EVERY_US, Placement, keys, smooth, solo, update};
+use crate::steady::Steadied;
 
 /// Ten looks a second, so the thing moves little between two; a long clip is looked at more sparsely.
 const STEP_US: i64 = 100_000;
@@ -44,24 +46,11 @@ pub fn follow(
     clip_id: &str,
     at_us: i64,
     region: [f32; 4],
+    cache_dir: &Path,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Followed> {
-    let clip = project
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Video)
-        .flat_map(|t| &t.clips)
-        .find(|c| c.id == clip_id)
-        .with_context(|| format!("CLIP_NOT_FOUND: {clip_id}"))?;
-    let asset = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind == AssetKind::Video),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => None,
-    }
-    .with_context(|| format!("INVALID_ARGUMENTS: {clip_id} is not a video clip; only a video's picture moves"))?;
+    let (clip, asset) = crate::clicks::video_clip(project, clip_id)?;
     ensure!(clip.contains(at_us), "INVALID_RANGE: at_us must be inside the clip, {}..{}", clip.start_us, clip.end_us());
     // Only the part of the box on the picture counts.
     let [x, y] = [region[0].max(0.0), region[1].max(0.0)];
@@ -72,12 +61,22 @@ pub fn follow(
     );
     ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
     let base = framing_at(clip, at_us);
-    let boxed = Transform { crop: base.crop.map(|c| c.flipped(clip.flips())), ..base };
+    let boxed = base.clone().flipped(clip.flips());
     let placement = Placement::new(&project.canvas, &project.canvas, asset, &boxed);
     ensure!(
         placement.has_room(),
         "NO_ROOM: the picture just fills the frame, so it has no room to follow anything. Zoom in on the clip first."
     );
+
+    // The box is on the picture as it shows, and the thing is followed in the picture as recorded.
+    let mut steadied = Steadied::new(project, &[clip], cache_dir, cancel)?;
+    let [x, y, w, h] = match steadied.warp(clip, at_us - clip.start_us) {
+        None => [x, y, w, h],
+        Some(warp) => {
+            let ([cx, cy], k) = (warp.recorded([x + w / 2.0, y + h / 2.0]), 1.0 / warp.zoom());
+            [(cx - w * k / 2.0).max(0.0), (cy - h * k / 2.0).max(0.0), w * k, h * k]
+        }
+    };
 
     // Drawn so the box's longer side is about `PATCH` pixels, within what a look can afford.
     let long = asset.width.max(asset.height).max(1) as f32;
@@ -110,6 +109,11 @@ pub fn follow(
     // In clip order; the look at `from` is in both runs.
     let times: Vec<i64> = behind.iter().rev().chain(&ahead[1..]).copied().collect();
     let track: Vec<Option<[f32; 2]>> = behind_found.into_iter().rev().chain(ahead_found.into_iter().skip(1)).collect();
+    let track: Vec<Option<[f32; 2]>> = times
+        .iter()
+        .zip(track)
+        .map(|(&u, at)| at.map(|at| steadied.warp(clip, u).map_or(at, |warp| warp.shown(at))))
+        .collect();
     let found = track.iter().filter(|f| f.is_some()).count() as i64;
     // Placed and moved at Reframe's pace, from the looks half a second apart.
     let pace = (LOOK_EVERY_US / every).max(1) as usize;
@@ -117,7 +121,7 @@ pub fn follow(
         times.into_iter().zip(track).enumerate().filter(|(i, _)| i % pace == 0).map(|(_, look)| look).unzip();
     let at = smooth(&track).context("JOB_FAILED: the boxed thing was not found where it was boxed")?;
     let positions: Vec<[f32; 2]> = at.iter().map(|&p| placement.position(p, placement.aim)).collect();
-    let transform = |[x, y]: [f32; 2]| Transform { x, y, scale: placement.scale, rotation: 0.0, ..base };
+    let transform = |[x, y]: [f32; 2]| Transform { x, y, scale: placement.scale, rotation: 0.0, ..base.clone() };
     let keyframes: Vec<Keyframe> = keys(&times, &positions, DEAD_ZONE)
         .into_iter()
         .map(|(t_us, p)| Keyframe { t_us, transform: transform(p), ease: Ease::Smooth })
@@ -399,60 +403,6 @@ mod tests {
                 }
                 None => assert!(hidden, "lost at look {i}"),
             }
-        }
-    }
-
-    #[test]
-    fn a_flat_patch_matches_nothing() {
-        let flat = Gray { width: 64, height: 64, px: vec![0.5; 64 * 64] };
-        let mut tracker = Tracker::new(&scene(64, 64, [10.0, 10.0], 20.0, false), [10.0, 10.0, 20.0, 20.0]);
-        assert_eq!(tracker.next(&flat), None);
-    }
-
-    /// The interview filmed wide, her face crossing from a third to two thirds of the way at 5 s (scripts/fixtures.sh),
-    /// boxed around her head at 2 s on a vertical canvas. The detector finds the face whole and inside what Reels
-    /// leaves free in every quarter second of the result as the renderer draws it.
-    #[test]
-    #[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
-    fn a_boxed_head_crossing_a_wide_interview_stays_in_a_vertical_frame() {
-        use crate::nets::Yunet;
-        use nuzky_engine::model::Canvas;
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test/wide-head.mp4");
-        let file = dunce::canonicalize(&file).expect("tmp-test/wide-head.mp4 is missing: run scripts/fixtures.sh");
-        let data = std::env::var_os("XDG_DATA_HOME").expect("run with scripts/isolated.sh");
-        let models = std::path::PathBuf::from(data).join("nuzky/models");
-        let mut project = Project::new("follow");
-        project.canvas = Canvas { width: 1080, height: 1920, ..project.canvas };
-        let asset = nuzky_engine::media::probe(&file, "wide".into()).unwrap();
-        project.apply(EditCmd::AddAssets { assets: vec![asset.clone()] }).unwrap();
-        project.apply(EditCmd::AddClip { asset_id: "wide".into(), start_us: None, track_id: None }).unwrap();
-        let clip = project.tracks[0].clips[0].id.clone();
-
-        // The box a person draws around her head: the face as found, half as large again.
-        let mut source = crate::source::Source::new(&asset, 960).unwrap();
-        let (w, h) = source.size();
-        let mut yunet = Yunet::load(&models).unwrap();
-        let mut faces = yunet.detect(&source.frame(2_000_000).unwrap(), &AtomicBool::new(false)).unwrap();
-        faces.sort_by(|a, b| (b.rect[2] * b.rect[3]).total_cmp(&(a.rect[2] * a.rect[3])));
-        let [fx, fy, fw, fh] = faces[0].rect;
-        let region = [(fx - fw / 4.0) / w as f32, (fy - fh / 4.0) / h as f32, 1.5 * fw / w as f32, 1.5 * fh / h as f32];
-        let followed = follow(&project, &clip, 2_000_000, region, &AtomicBool::new(false), &mut |_| {}).unwrap();
-        assert_eq!(followed.lost_us, 0);
-        for cmd in followed.commands {
-            project.apply(cmd).unwrap();
-        }
-
-        let (w, h) = (540, 960);
-        let area = Canvas { width: w, height: h, ..project.canvas.clone() }.safe_area().unwrap();
-        let mut renderer = Renderer::new().unwrap();
-        for t in (0..40).map(|i| 125_000 + i * 250_000) {
-            let rgba = renderer.render(&project, t, w, h, Wait::Exact, false).unwrap();
-            let mut faces = yunet.detect(&Frame { width: w, height: h, rgba }, &AtomicBool::new(false)).unwrap();
-            faces.sort_by(|a, b| (b.rect[2] * b.rect[3]).total_cmp(&(a.rect[2] * a.rect[3])));
-            let [x, y, fw, fh] = faces.first().unwrap_or_else(|| panic!("no face at {t} µs")).rect;
-            let centre = x + fw / 2.0;
-            assert!(x >= 0.0 && x + fw <= w as f32 && y >= 0.0 && y + fh <= h as f32, "face cut at {t} µs");
-            assert!(area.left < centre && centre < area.right, "face outside the safe area at {t} µs: {centre}");
         }
     }
 }

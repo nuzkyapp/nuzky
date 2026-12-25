@@ -21,7 +21,7 @@ const PICTURE_SHARE: f32 = 0.9;
 /// How long a lookup's addresses are used to download; YouTube keeps them working for hours.
 const INFO_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
-/// What yt-dlp printed for the latest video looked up, so `fetch` downloads without asking YouTube again. It stays
+/// What yt-dlp printed for the latest video looked up, so its download need not ask YouTube again. It stays
 /// in memory: yt-dlp gets it on stdin, never from a file someone else could change.
 static LOOKUP: Mutex<Option<Lookup>> = Mutex::new(None);
 
@@ -45,10 +45,7 @@ pub struct Video {
 pub fn link(url: &str, cancel: &AtomicBool) -> Result<Video> {
     let id = crate::youtube::video_id(url)?;
     let mut video = crate::youtube::video(&id, PICTURE, MAX_BYTES, cancel)?;
-    if !video.info.is_empty() {
-        let info = Arc::new(std::mem::take(&mut video.info));
-        *LOOKUP.lock().unwrap() = Some(Lookup { id: id.clone(), at: Instant::now(), info });
-    }
+    keep_info(&id, std::mem::take(&mut video.info));
     let text =
         |t: Option<&str>| t.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
     let channel = [&video.channel, &video.uploader, &video.artist].into_iter().find_map(|a| text(a.as_deref()));
@@ -70,8 +67,15 @@ fn cache(cache_dir: &Path) -> PathBuf {
     cache_dir.join("youtube")
 }
 
-/// What `link` found for the video, while its addresses still work.
-fn fresh_info(id: &str) -> Option<Arc<Vec<u8>>> {
+/// Keeps what yt-dlp printed for a video just looked up, for the download that may follow.
+pub(crate) fn keep_info(id: &str, info: Vec<u8>) {
+    if !info.is_empty() {
+        *LOOKUP.lock().unwrap() = Some(Lookup { id: id.to_owned(), at: Instant::now(), info: Arc::new(info) });
+    }
+}
+
+/// What the last lookup found for the video, while its addresses still work.
+pub(crate) fn fresh_info(id: &str) -> Option<Arc<Vec<u8>>> {
     let lookup = LOOKUP.lock().unwrap();
     let lookup = lookup.as_ref()?;
     (lookup.id == id && lookup.at.elapsed() < INFO_LIFETIME).then(|| lookup.info.clone())

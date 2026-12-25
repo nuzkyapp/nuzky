@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "./api";
+import { plural } from "./beatText";
 import { aiLocked, enqueue, findClip, undoAction, useEditor } from "./store";
 import type { Snapshot, ZoomedOnClicks } from "./types";
 
@@ -9,8 +10,9 @@ export const useClicks = create<{ byAsset: Record<string, number> }>(() => ({ by
 let asked = "";
 // Asked for again whenever the project's media changes.
 useEditor.subscribe((s, prev) => {
-  if (!s.snap || s.snap.project.assets === prev.snap?.project.assets) return;
-  const key = `${s.snap.sessionEpoch}:${s.snap.project.assets.map((a) => `${a.id}=${a.path}`).join("|")}`;
+  const assets = s.snap?.project?.assets;
+  if (!s.snap || !assets || assets === prev.snap?.project?.assets) return;
+  const key = `${s.snap.sessionEpoch}:${assets.map((a) => `${a.id}=${a.path}`).join("|")}`;
   if (key === asked) return;
   asked = key;
   void api.recordedClicks().then(
@@ -19,8 +21,6 @@ useEditor.subscribe((s, prev) => {
   );
 });
 
-const clicks = (n: number) => `${n} click${n === 1 ? "" : "s"}`;
-
 async function zoom(clipIds: string[], fresh: boolean) {
   if (aiLocked()) return;
   const out: { done?: ZoomedOnClicks } = {};
@@ -28,7 +28,7 @@ async function zoom(clipIds: string[], fresh: boolean) {
   const done = out.done;
   const { toast } = useEditor.getState();
   if (!done) return;
-  if (done.snapshot) toast({ kind: "info", text: `Zoomed in on ${clicks(done.clicks)}`, action: undoAction(done.snapshot) });
+  if (done.snapshot) toast({ kind: "info", text: `Zoomed in on ${plural(done.clicks, "click")}`, action: undoAction(done.snapshot) });
   else if (!fresh) toast({ kind: "info", text: done.zooms > 0 ? "It already zooms in on its clicks" : "No clicks in this clip to zoom on" });
 }
 

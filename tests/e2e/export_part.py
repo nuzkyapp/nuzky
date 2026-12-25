@@ -2,7 +2,7 @@ import json
 import subprocess
 import time
 
-from e2e.export import export_now, save_as, sound_of
+from e2e.export import EXPORT, export_now, save_as, sound_of
 from e2e.harness import CLI, FIXTURES, changed_share, flow, wait
 
 DIALOG = "return document.querySelector('[role=dialog]')?.textContent ?? ''"
@@ -100,14 +100,12 @@ def export_part(r):
     r.check('typed times set the part, its length and the size line in the footer',
             typed and value(r, 'Start of the part') == '0:11.50' and value(r, 'End of the part') == '0:15.00' and '3.5 s video' in typed,
             [value(r, 'Start of the part'), value(r, 'End of the part'), (typed or '')[:200]])
-    time.sleep(0.3)
     r.shot('export-part-typed')
 
     target = r.work / 'part.mp4'
     offered, job = export_to(r, target)
     r.check('File name names the file after the project and the part', offered and offered.endswith('0m11s-0m15s'), offered)
     r.check('the part exports', job and job['status'] == 'done' and target.exists(), job)
-    time.sleep(0.4)
     r.shot('export-part-done')
     probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames,duration,r_frame_rate',
                                        '-of', 'json', str(target)], capture_output=True, text=True, check=True).stdout)['streams']
@@ -143,7 +141,6 @@ def export_part(r):
     type_time(r, 'Start of the part', '4.1')
     type_time(r, 'End of the part', '7.6')
     wait(lambda: '3.5 s' in r.s.run(DIALOG), 5)
-    time.sleep(0.3)
     r.shot('export-part-audio')
     part_wav = r.work / 'part.wav'
     offered, part_job = export_to(r, part_wav)

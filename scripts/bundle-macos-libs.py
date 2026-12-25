@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Copy the Mach-O dependency closure into a Tauri .app and ad-hoc sign it.
 
-Further arguments are libraries the app opens at run time instead of linking, such as ONNX Runtime;
-they are copied under their own name, which must match their install name.
+Further arguments are what the app opens or starts at run time instead of linking, such as ONNX Runtime and
+nuzky-speaker; they are copied under their own name, which must match a library's install name.
 """
 import os
 from pathlib import Path
@@ -84,7 +84,7 @@ for extra in map(Path, sys.argv[2:]):
     os.chmod(target, 0o755)
     copied[target.name] = extra.resolve()
 
-for file in [*frameworks.glob('*.dylib'), binary]:
+for file in [*(f for f in frameworks.iterdir() if f.is_file()), binary]:
     for dep in dependencies(file):
         if not system_lib(dep) and not dep.startswith(('@executable_path/../Frameworks/', '@loader_path/', '@rpath/' + file.name)):
             raise RuntimeError(f'Unbundled dependency in {file}: {dep}')

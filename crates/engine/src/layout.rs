@@ -34,13 +34,7 @@ pub fn targets<'a>(project: &'a Project, clip_ids: Option<&[String]>) -> Result<
         .filter(|(_, t)| t.kind == TrackKind::Video)
         .flat_map(|(ti, t)| t.clips.iter().map(move |c| (ti, c)))
         .collect();
-    let pictured = |clip: &'a Clip| match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => None,
-    };
+    let pictured = |clip: &'a Clip| project.clip_asset(clip).filter(|a| a.kind != AssetKind::Audio);
     let chosen: Vec<&Clip> = match clip_ids {
         Some(ids) => {
             for id in ids {
@@ -141,17 +135,7 @@ pub(crate) fn is_copy(copy: &Clip, of: &Clip) -> bool {
 
 /// The clip's own framing: its first keyframe when it has keyframes, which replace its transform.
 pub fn base(clip: &Clip) -> Transform {
-    match (&clip.content, clip.keyframes.first()) {
-        (_, Some(key)) => key.transform,
-        (
-            ClipContent::Media { transform, .. }
-            | ClipContent::Text { transform, .. }
-            | ClipContent::Shape { transform, .. }
-            | ClipContent::Graphic { transform, .. },
-            None,
-        ) => *transform,
-        (ClipContent::Adjustment { .. }, None) => Transform::default(),
-    }
+    clip.keyframes.first().map(|k| &k.transform).or(clip.own_transform()).cloned().unwrap_or_default()
 }
 
 /// `base`, with the crop where the clip's box shows it once its picture is flipped (`Crop::flipped`).

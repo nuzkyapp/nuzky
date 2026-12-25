@@ -2,12 +2,21 @@ import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
 import { PanResponder, StyleSheet, Text, View } from 'react-native';
 
-import { edit, message, useEngine } from '../../engine';
+import { RAMP_PRESETS } from '../../../../src/lib/presets';
+import { samePoints } from '../../../../src/lib/ramp';
+import { speaks } from '../../../../src/lib/transcript';
+import type { EditCmd, SpeedPoint } from '../../../../src/lib/types';
+import { fail } from '../../engine';
+import { say, sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
-import type { Project } from '../../types';
-import { Toggle } from '../../ui';
-import { useLock, type Item } from '../state';
+import type { Clip, Project } from '../../types';
+import { changeClips, showChange, type Change } from '../clipActions';
+import { Dimmed, Switch, differ } from '../controls';
+import { PanelTabs } from '../parts';
+import { endEdits } from '../previewEdits';
+import { MAIN_TRACK, useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
+import { Ramp, times } from './Ramp';
 
 const [MIN, MAX] = [0.1, 10];
 const [LOG_MIN, LOG_MAX] = [Math.log2(MIN), Math.log2(MAX)];
@@ -30,36 +39,103 @@ const rounded = (speed: number) => {
   const step = speed >= 4 ? 0.1 : 0.05;
   return Math.min(MAX, Math.max(MIN, Math.round(speed / step) * step));
 };
-const times = (speed: number) => `${speed.toFixed(3).replace(/\.?0+$/, '')}×`;
 const seconds = (us: number) => `${(us / 1e6).toFixed(1)} s`;
 
-export function SpeedPanel({ project, item }: { project: Project; item: Item }) {
-  const lock = useLock();
-  const content = item.clip.content.type === 'media' ? item.clip.content : null;
-  const saved = content?.speed ?? 1;
-  const [speed, setSpeed] = useState(saved);
-  useEffect(() => setSpeed(saved), [saved, item.clip.id]);
-  if (!content) return null;
-  const sourceUs = item.clip.durationUs * saved;
-  const hasSound = project.assets.find((a) => a.id === content.assetId)?.hasAudio;
-  const run = (cmd: object) =>
-    edit([{ type: 'updateClip', clipId: item.clip.id, ...cmd }]).catch((e) => useEngine.setState({ error: message(e) }));
+const mediaOf = (clip: Clip) => (clip.content.type === 'media' ? clip.content : null);
 
+/** Whether a clip plays at a speed that can change: a video or a sound, not a picture or a frozen frame. */
+export function hasPace(project: Project, { clip }: Item) {
+  const content = mediaOf(clip);
+  return !!content && content.speed !== 0 && project.assets.find((a) => a.id === content.assetId)?.kind !== 'image';
+}
+
+type Patch = Omit<Extract<EditCmd, { type: 'updateClip' }>, 'type' | 'clipId'>;
+
+export const SpeedPanel = ({ project, item }: { project: Project; item: Item }) => <SpeedOf project={project} items={[item]} />;
+
+const NO_WORDS = 'Played backwards, a clip says no words: it gets no captions and the transcript leaves it out.';
+
+/** How fast clips play, at one speed or along a ramp, and whether backwards. */
+export function SpeedOf({ project, items }: { project: Project; items: Item[] }) {
+  const lock = useLock();
+  // Main-track clips first: the clips over them follow their speed, then take the one set here.
+  const ordered = [...items].sort((a, b) => Number(b.track.id === MAIN_TRACK) - Number(a.track.id === MAIN_TRACK));
+  const ids = ordered.map((i) => i.clip.id);
+  const all = ordered.flatMap(({ clip }) => mediaOf(clip) ?? []);
+  const speeds = all.map((c) => c.speed);
+  const ramps = all.map((c) => c.ramp ?? []);
+  const ramped = ramps.filter((r) => r.length > 0).length;
+  const mode = ramped === 0 ? 'steady' : ramped === ramps.length ? 'ramp' : 'mixed';
+  const mixed = differ(speeds);
+  const saved = speeds[0];
+  const [speed, setSpeed] = useState(saved);
+  const chosen = ids.join();
+  useEffect(() => setSpeed(saved), [saved, chosen]);
+  const files = all.map((c) => project.assets.find((a) => a.id === c.assetId));
+
+  /** Resolves whether it was changed. */
+  const change = (to: (content: NonNullable<ReturnType<typeof mediaOf>>) => Patch | null, key?: string) => {
+    const each: Change = ({ clip }) => {
+      const content = mediaOf(clip);
+      const patch = content && to(content);
+      return patch ? { type: 'updateClip', clipId: clip.id, ...patch } : null;
+    };
+    return changeClips(ids, each, key).then(
+      () => true,
+      (e) => {
+        setSpeed(saved);
+        fail(e);
+        return false;
+      },
+    );
+  };
+  const setRamp = (ramp: SpeedPoint[], key?: string) => change(() => ({ ramp }), key);
+  const reverse = (on: boolean) =>
+    change((c) => (!!c.reverse === on ? null : { reverse: on })).then((done) => {
+      if (done && on && files.some((a) => a && speaks(a))) say(NO_WORDS);
+    });
+
+  const now = ordered.reduce((sum, { clip }) => sum + clip.durationUs, 0);
+  const source = ordered.reduce((sum, { clip }, i) => sum + clip.durationUs * speeds[i], 0);
+  const moved = speed !== saved;
+  const after = mode === 'steady' && (moved || !mixed) ? source / speed : now;
+  const detail = mixed && !moved ? 'Mixed' : Math.abs(after - source) < 1000 ? seconds(source) : `${seconds(source)} → ${seconds(after)}`;
+  const same = ramps.every((r) => samePoints(r, ramps[0]));
+  const pitched = mode === 'steady' && files.every((a) => a?.hasAudio) && all.every((c) => c.speed !== 1 && !c.reverse);
   return (
-    <ToolPanel title="Speed" mono detail={speed === 1 ? seconds(sourceUs) : `${seconds(sourceUs)} → ${seconds(sourceUs / speed)}`}>
-      <SpeedDial
-        key={item.clip.id}
-        value={speed}
-        lock={lock}
-        onChange={setSpeed}
-        onDone={(next) => (next !== saved ? run({ speed: next }) : setSpeed(saved))}
-      />
-      {hasSound && saved !== 1 && !content.reverse && (
-        <View style={styles.row}>
-          <Text style={styles.label}>Keep pitch</Text>
-          <Toggle label="Keep pitch" value={content.keepPitch ?? false} disabled={!!lock} onChange={(on) => run({ keepPitch: on })} />
-        </View>
+    <ToolPanel title="Speed" mono detail={detail}>
+      <Dimmed why={lock}>
+        <PanelTabs<'steady' | 'ramp' | 'mixed'>
+          label="Speed mode"
+          value={mode}
+          onChange={(to) => to !== mode && setRamp(to === 'ramp' ? RAMP_PRESETS[0].points : [])}
+          tabs={[
+            { id: 'steady', label: 'Steady' },
+            { id: 'ramp', label: 'Ramp' },
+          ]}
+        />
+      </Dimmed>
+      {mode === 'steady' && (
+        <SpeedDial
+          key={chosen}
+          value={speed}
+          lock={lock}
+          onChange={setSpeed}
+          onDone={(next) => (next === saved && !mixed ? setSpeed(saved) : change(() => ({ speed: next })))}
+        />
       )}
+      {mode === 'ramp' && (
+        <Dimmed why={lock}>
+          <Ramp
+            key={chosen}
+            points={same ? ramps[0] : null}
+            onMove={(ramp) => showChange(ids, ({ clip }) => ({ type: 'updateClip', clipId: clip.id, ramp }))}
+            onChange={(ramp, key) => setRamp(ramp, key).finally(endEdits)}
+          />
+        </Dimmed>
+      )}
+      {pitched && <Switch label="Keep pitch" on={all.map((c) => !!c.keepPitch)} onChange={(keepPitch) => change(() => ({ keepPitch }))} />}
+      <Switch label="Play backwards" on={all.map((c) => !!c.reverse)} onChange={reverse} />
     </ToolPanel>
   );
 }
@@ -96,7 +172,7 @@ function SpeedDial({
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (e) => {
         if (live.current.lock) {
-          useEngine.setState({ error: live.current.lock });
+          sayWhy(live.current.lock);
           return;
         }
         drag.current.active = true;
@@ -154,7 +230,7 @@ function SpeedDial({
   }
 
   const step = (dir: 1 | -1) => {
-    if (lock) return useEngine.setState({ error: lock });
+    if (lock) return sayWhy(lock);
     const next = dir > 0 ? STEPS.find((s) => s > value + 1e-6) : [...STEPS].reverse().find((s) => s < value - 1e-6);
     if (next !== undefined) onDone(next);
   };
@@ -236,6 +312,4 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bubbleLabel: { color: '#000', fontFamily: font.bold, fontSize: 12 },
-  row: { height: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  label: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
 });

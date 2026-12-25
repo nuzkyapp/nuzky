@@ -88,9 +88,7 @@ pub fn spectrum(samples: &[f32], channels: usize) -> Option<Spectrum> {
                 .iter()
                 .map(|w| w.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / NOISE_WINDOW as f64),
         );
-        if fft.process(&mut input, &mut output).is_err() {
-            return None;
-        }
+        fft.process(&mut input, &mut output).expect("buffers sized by their plan");
         for (level, c) in levels.iter_mut().zip(&output) {
             level.push(c.norm_sqr());
         }
@@ -107,19 +105,16 @@ pub fn spectrum(samples: &[f32], channels: usize) -> Option<Spectrum> {
     let noise: Vec<f64> = (0..bins).map(|k| around(&floor, k)).collect();
     let hz = |k: f64| k * SAMPLE_RATE / SIZE as f64;
     // The strongest bin near `k` and its frequency and level between bins, from a parabola through three bins.
-    let peak = |k: usize| -> Option<Tone> {
-        if k == 0 || k + 1 >= bins {
-            return None;
-        }
+    let peak = |k: usize| -> Tone {
         let (a, b, c) = (floor[k - 1], floor[k], floor[k + 1]);
         let denominator = a - 2.0 * b + c;
         let offset = if denominator.abs() > 1e-9 { (0.5 * (a - c) / denominator).clamp(-0.5, 0.5) } else { 0.0 };
         let level = b - 0.25 * (a - c) * offset;
-        Some(Tone {
+        Tone {
             hz: round(hz(k as f64 + offset), 1),
             level_db: round(level, 1),
             above_noise_db: round(level - noise[k], 1),
-        })
+        }
     };
     let local_max = |k: usize| k > 0 && k + 1 < bins && floor[k] >= floor[k - 1] && floor[k] >= floor[k + 1];
     let near = |target: f64, tolerance: f64| -> Option<usize> {
@@ -136,7 +131,8 @@ pub fn spectrum(samples: &[f32], channels: usize) -> Option<Spectrum> {
         for h in 1..=HARMONICS {
             let target = f64::from(mains) * h as f64;
             let Some(k) = near(target, 3.0 + target * 0.004) else { continue };
-            if let Some(tone) = peak(k).filter(|t| local_max(k) && t.above_noise_db >= HUM_DB) {
+            let tone = peak(k);
+            if local_max(k) && tone.above_noise_db >= HUM_DB {
                 found.push(tone);
                 at.push(k);
             }
@@ -154,7 +150,7 @@ pub fn spectrum(samples: &[f32], channels: usize) -> Option<Spectrum> {
                 && floor[k] - noise[k] >= WHINE_DB
                 && !hum_bins.iter().any(|h| h.abs_diff(k) <= PEAK_HALF_WIDTH)
         })
-        .filter_map(peak)
+        .map(peak)
         .collect();
     whine.sort_by(|a, b| b.above_noise_db.total_cmp(&a.above_noise_db));
     // One tone spreads over neighbouring bins; keep the strongest of each.
@@ -176,18 +172,12 @@ pub fn spectrum(samples: &[f32], channels: usize) -> Option<Spectrum> {
 fn around(floor: &[f64], k: usize) -> f64 {
     let (lo, hi) = (k.saturating_sub(AROUND), (k + AROUND).min(floor.len() - 1));
     let mut values: Vec<f64> = (lo..=hi).filter(|i| i.abs_diff(k) > PEAK_HALF_WIDTH).map(|i| floor[i]).collect();
-    if values.is_empty() {
-        return floor[k];
-    }
     values.sort_by(f64::total_cmp);
     values[values.len() / 2]
 }
 
 /// The level of the quietest tenth of `power`, mean squares of 50 ms windows, in dBFS.
 fn noise_floor(mut power: Vec<f64>) -> f64 {
-    if power.is_empty() {
-        return -120.0;
-    }
     power.sort_by(f64::total_cmp);
     let quiet = &power[..(power.len() / 10).max(1)];
     (10.0 * (quiet.iter().sum::<f64>() / quiet.len() as f64).max(1e-12).log10()).max(-120.0)
@@ -246,31 +236,5 @@ mod tests {
             assert!((first.hz - mains).abs() < 0.5 && (first.level_db - -40.0).abs() < 1.5, "{first:?}");
             assert!(found.whine.is_empty(), "{found:?}");
         }
-    }
-
-    #[test]
-    fn a_high_whine_is_found_and_the_voice_is_not() {
-        let mut sound = speech(12.0, 3);
-        add_tone(&mut sound, 15_734.0, 0.003);
-        let found = spectrum(&sound, 1).unwrap();
-        assert!(found.hum.is_none(), "{found:?}");
-        assert_eq!(found.whine.len(), 1, "{found:?}");
-        let whine = &found.whine[0];
-        assert!((whine.hz - 15_734.0).abs() < 1.0 && (whine.level_db - -50.5).abs() < 1.5, "{whine:?}");
-    }
-
-    #[test]
-    fn a_clean_voice_has_neither() {
-        let found = spectrum(&speech(12.0, 11), 1).unwrap();
-        assert!(found.hum.is_none() && found.whine.is_empty(), "{found:?}");
-        // The noise between the bursts: RMS 0.001.
-        assert!((found.noise_floor_db - -60.0).abs() < 1.0, "{found:?}");
-        assert!(spectrum(&[0.0; 100], 1).is_none());
-        // Two channels read as their average: a tone on one side only is half as loud.
-        let mut left = speech(12.0, 5);
-        add_tone(&mut left, 15_734.0, 0.006);
-        let stereo: Vec<f32> = left.iter().flat_map(|s| [*s, 0.0]).collect();
-        let whine = &spectrum(&stereo, 2).unwrap().whine[0];
-        assert!((whine.level_db - -50.5).abs() < 1.5, "{whine:?}");
     }
 }

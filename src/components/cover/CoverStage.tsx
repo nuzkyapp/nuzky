@@ -1,16 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
-import { COVER_FORMATS, frameAt, chooseFrame, coverFormat, downloadModels, draftCover, editCover, editOverlay, editText, mask, selectOverlay, selectText, switchFormat, thumbnailOf, useCover } from "../../lib/cover";
+import { COVER_FORMATS, frameAt, chooseFrame, coverFormat, downloadModels, draftCover, editCover, editOverlay, editText, mask, selectPart, switchFormat, thumbnailOf, useCover } from "../../lib/cover";
 import { useEffectsVersion } from "../../lib/plugins";
 import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { CoverView, LayerBounds, Snapshot, Thumbnail, ThumbnailFormat, Transform } from "../../lib/types";
 import { LayerBox, type LayerSource } from "../preview/LayerOverlay";
 import { Button, Segmented } from "../ui";
-
-/** A text the person covers more of than this gets a warning: the hook should still read at a glance. */
-export const COVERED_TOO_MUCH = 0.3;
 
 /** The cover being edited: the project's, or the one the editor offers at the playhead before there is any. */
 export function useShownCover(format: ThumbnailFormat): { cover: Thumbnail; draft: boolean } | null {
@@ -145,8 +142,8 @@ export function CoverStage({ format, box }: { format: ThumbnailFormat; box: { w:
       id === null || id === "frame"
         ? useCover.setState({ selected: id })
         : id.startsWith(OVERLAY)
-          ? void selectOverlay(format, Number(id.slice(OVERLAY.length)))
-          : void selectText(format, Number(id)),
+          ? void selectPart(format, `overlay:${Number(id.slice(OVERLAY.length))}`)
+          : void selectPart(format, Number(id)),
     transform: (id) => {
       const c = cover();
       if (id.startsWith(OVERLAY)) return c?.overlays?.[Number(id.slice(OVERLAY.length))]?.transform ?? null;

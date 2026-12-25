@@ -8,6 +8,9 @@ rust-version = "1.94"
 # Tells the binaries that link this crate where whisper.cpp's libraries are (build.rs).
 links = "nuzky-ggml"
 
+[lib]
+doctest = false
+
 [features]
 gpu = ["whisper-rs/vulkan"]
 
@@ -17,12 +20,14 @@ nuzky-interchange.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+log.workspace = true
 dunce = "1.0.5"
 # raw-api names whisper.cpp's types, which the progress callback takes.
 whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 candle-core = { version = "0.11.0", default-features = false }
 # The matrix products of the word timing model; the version candle-core builds.
 gemm = "0.19.0"
+schemars.workspace = true
 unicode-normalization = "0.1.25"
 rayon = "1"
 libm = "0.2"
@@ -35,6 +40,10 @@ whisper-rs = { version = "0.16.0", features = ["dynamic-backends"] }
 # Only for DEP_WHISPER_LIB_DIR in build.rs, which whisper-rs-sys gives the crates that depend on it directly.
 whisper-rs-sys = "0.15.0"
 
+# The crash handler that notes a crash on the graphics card (src/card.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.190"
+
 # Speech recognition on the GPU through Metal. whisper.cpp embeds its shaders in the binary.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 whisper-rs = { version = "0.16.0", features = ["metal"] }
@@ -42,3 +51,4 @@ whisper-rs = { version = "0.16.0", features = ["metal"] }
 [[bin]]
 name = "nuzky-analyze"
 path = "src/main.rs"
+test = false

@@ -19,6 +19,7 @@ cask "nuzky" do
   depends_on macos: :sequoia
 
   app "Nuzky.app"
+  binary "#{appdir}/Nuzky.app/Contents/Resources/bin/nuzky"
 
   zap trash: [
     "~/Library/Caches/app.nuzky",

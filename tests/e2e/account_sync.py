@@ -7,7 +7,7 @@ import base64, hashlib, json, secrets, time, urllib.error, urllib.parse, urllib.
 from e2e.account import EMAIL, PASSWORD, browse, click, close_settings, needs, open_account, setup, shot, view
 from e2e.harness import ROOT, flow, wait
 from e2e.home import resize
-from e2e.style import answer
+from e2e.style import OLD, answer
 
 PRESET = json.loads((ROOT / 'assets/presets/captions.json').read_text())[0]
 MINE = '# How I edit\n\n## Your rules\n- Keep every laugh.\n'
@@ -111,17 +111,30 @@ def account_sync(r):
         r.check('signing up signs Nuzky in', wait(lambda: EMAIL in view(r).get('text', '') and 'Sign out' in view(r)['text'], 20), view(r))
         other = OtherComputer(r.endpoints['url'])
         r.check("signing in sends this computer's style and caption style to the account",
-                wait(lambda: other.style() == MINE and other.captions() == ['Mine'], 15), other.read())
+                wait(lambda: other.style() == MINE and other.captions() == ['Mine'], 15, 1), other.read())
         r.check('Settings › Account says they synced just now', wait(lambda: synced_line(r), 10), view(r))
         shot(r, 'synced')
+
+        # An older Nuzky there sends a learned style in the form of before: this computer rewrites it and sends it back once.
+        accepted = {'Pauses': {'summary': 'Shorten pauses longer than 200 ms', 'choices': []}}
+        changed = int(time.time() * 1000)
+        other.write('style', {'text': OLD.read_text(), 'accepted': accepted, 'frozen': {}, 'atMs': changed})
+        click(r, 'Sync now')
+        r.check('a style from an older Nuzky is rewritten here and reaches the account',
+                wait(lambda: '### Evidence: Pauses' in edit_md(r), 20) and wait(lambda: other.style() == edit_md(r), 20, 2), edit_md(r))
+        there = other.read()['style']
+        r.check('as old as the change it rewrites, so one made since on any computer is newer', there['body']['atMs'] == changed + 1, there['body']['atMs'] - changed)
+        revision = there['revision']
+        time.sleep(6)
+        r.check('and then both leave it alone', other.read()['style']['revision'] == revision and edit_md(r) == other.style())
 
         other.write('style', {'text': THEIRS, 'accepted': {}, 'frozen': {}, 'atMs': int(time.time() * 1000)})
         other.write('caption-styles', {'styles': [caption('Mine'), caption('Team yellow', '#ffd400')]})
         click(r, 'Sync now')
         r.check("Sync now brings the other computer's style into EDIT.md", wait(lambda: edit_md(r) == THEIRS, 15), edit_md(r))
         versions = answer(r, 'window.__nuzky.api.styleView()')['versions']
-        r.check('the style it replaced stays in Versions under the one from another computer',
-                [v['label'] for v in versions[:2]] == ['From another computer', 'Edited by hand'], versions[:3])
+        r.check('the style it replaced stays in Versions under the one from another device',
+                [v['label'] for v in versions[:2]] == ['From another device', 'Rewrote the file so it reads better'], versions[:3])
         r.check("and the other computer's caption style joins this computer's", wait(lambda: mine(r) == ['Mine', 'Team yellow'], 10), mine(r))
         close_settings(r)
         r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions')?.click()")
@@ -136,7 +149,7 @@ def account_sync(r):
         other.write('caption-styles', {'styles': [caption('Mine'), caption('Team yellow', '#ffd400'), caption('Theirs 2')]})
         r.check("and one saved on the other computer meanwhile both end up on both computers",
                 wait(lambda: sorted(other.captions()) == ['Mine', 'Mine 2', 'Team yellow', 'Theirs 2']
-                     and sorted(mine(r)) == ['Mine', 'Mine 2', 'Team yellow', 'Theirs 2'], 20), {'here': mine(r), 'there': other.captions()})
+                     and sorted(mine(r)) == ['Mine', 'Mine 2', 'Team yellow', 'Theirs 2'], 20, 1), {'here': mine(r), 'there': other.captions()})
 
         # A damaged file here is kept aside and My styles start anew; a style saved before the next sync must not make
         # syncing take the others as deleted here.
@@ -151,7 +164,7 @@ def account_sync(r):
         other.write('style', {'text': THEIRS + '- An older change.\n', 'accepted': {}, 'frozen': {}, 'atMs': int(time.time() * 1000) - 60_000})
         set_style(r, NEWER_HERE)
         r.check('when both changed the style, the newer change here wins on both computers',
-                wait(lambda: other.style() == NEWER_HERE, 15) and edit_md(r) == NEWER_HERE, {'here': edit_md(r), 'there': other.style()})
+                wait(lambda: other.style() == NEWER_HERE, 15, 1) and edit_md(r) == NEWER_HERE, {'here': edit_md(r), 'there': other.style()})
 
         open_account(r)
         click(r, 'Sign out')

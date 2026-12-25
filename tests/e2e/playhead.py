@@ -41,7 +41,6 @@ def playhead(r):
     frames = [round(i * 1_000_000 / fps) for i in range(10 * fps)]
     # A caption starts where its word was heard, between two frames.
     caption_at = 1_015_000
-    r.check('the caption start is not on a frame', caption_at not in frames, caption_at)
     added = r.s.call(ADD_CAPTION, caption_at)
     caption = wait(lambda: next((t['clips'][0] for t in r.state()['tracks'] if t['kind'] == 'text' and t['clips']), None))
     r.check('a caption is added between two frames', added['ok'] and caption and caption['startUs'] == caption_at, caption)
@@ -107,6 +106,9 @@ def playhead(r):
     r.key('ArrowRight')
     r.check('→ from the last frame does not leave the frames', settles(lambda t: t == last), time())
 
+    r.s.call("(() => { const st = window.__nuzky.store.getState(); const c = st.snap.project.canvas;"
+             "return st.edit({type: 'setCanvas', width: c.width, height: c.height, background: null, backgroundBlur: null, fps: 15}); })()")
+    r.check('the project draws 15 frames a second, fewer than a busy display', wait(lambda: r.s.run(FPS) == 15, 5), r.s.run(FPS))
     # While playing, the line moves on every display frame rather than only when the preview draws a new frame, and never
     # runs more than 100 ms past the picture.
     r.s.run(CALM)

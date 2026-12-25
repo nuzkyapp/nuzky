@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { TOP_CAPSULE } from "../lib/layout";
+import { FRAME_RATES, RESOLUTIONS, bitrateFor, estimateBytes, outputSize, resolutionName } from "../lib/exportOptions";
 import { canvasSize } from "../lib/presets";
 import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../lib/store";
 import { formatLength } from "../lib/time";
-import { FRAME_RATES, QUALITIES, RESOLUTIONS, estimateBytes, formatBytes, loadOptions, outputSize } from "./ExportDialog";
+import { QUALITIES, formatBytes, loadOptions, savedFormatHere, useFormatOffer } from "./ExportDialog";
 import { AiLock, Button, Segmented } from "./ui";
-
-const NAMES: Record<number, string> = { 720: "HD", 1080: "FHD", 1440: "2K", 2160: "4K" };
-export const resolutionName = (short: number) => NAMES[short] ?? `${short}p`;
 
 /**
  * The video's quality, as the export starts from it: its resolution and frame rate ("FHD 30"). Its popover changes the
@@ -51,14 +49,16 @@ export function QualityChip() {
     };
   }, [open]);
 
-  if (!canvas) return null;
-  const options = loadOptions(canvas, null);
+  const options = canvas ? { ...loadOptions(canvas, null), ...savedFormatHere() } : null;
+  const { offer } = useFormatOffer(!!open, options);
+  if (!canvas || !options) return null;
   const size = outputSize(canvas, options.resolution);
   const name = resolutionName(options.resolution);
-  const bitrate = QUALITIES.find((q) => q.id === options.quality)!.label;
+  const byHand = bitrateFor(options.codec, options.bitrate);
+  const quality = QUALITIES.find((q) => q.id === options.quality)!.label;
   const fileSize = (resolution: number, fps: number) => {
     const { w, h } = outputSize(canvas, resolution);
-    return formatBytes(estimateBytes(w, h, fps, options.quality, duration));
+    return formatBytes(estimateBytes(w, h, { ...options, fps, ...(offer?.unavailable && { codec: "h264", encoder: "software" }) }, duration, offer));
   };
   // Each option's tooltip says what it would make, so trying one is not needed to compare them.
   const would = (resolution: number, fps: number) => (duration > 0 ? `, about ${fileSize(resolution, fps)}` : "");
@@ -77,7 +77,7 @@ export function QualityChip() {
         aria-haspopup="dialog"
         aria-expanded={!!open}
         aria-label={`Quality: ${name}, ${options.fps} fps`}
-        title={`Exports at ${size.w}×${size.h}, ${options.fps} fps`}
+        title={`Exports at ${size.w} × ${size.h}, ${options.fps} fps`}
         disabled={locked}
         disabledReason={AI_EDITING}
         // A click has a pointer position; Enter and Space have none.
@@ -101,7 +101,7 @@ export function QualityChip() {
             <div className="flex items-baseline justify-between text-[12px] text-muted">
               <span>Resolution</span>
               <span className="tabular">
-                {size.w}×{size.h}
+                {size.w} × {size.h}
               </span>
             </div>
             <Segmented
@@ -110,7 +110,7 @@ export function QualityChip() {
               onChange={(resolution) => choose(resolution, options.fps)}
               options={RESOLUTIONS.map((r) => {
                 const { w, h } = outputSize(canvas, r.id);
-                return { id: r.id, label: resolutionName(r.id), title: `${r.label}: ${w}×${h}${would(r.id, options.fps)}` };
+                return { id: r.id, label: resolutionName(r.id), title: `${r.label}: ${w} × ${h}${would(r.id, options.fps)}` };
               })}
             />
             <span className="mt-1 text-[12px] text-muted">Frame rate</span>
@@ -125,7 +125,7 @@ export function QualityChip() {
           <div
             className="tabular mt-1 flex items-baseline justify-between gap-3 border-t border-white/[.08] pt-3 text-[12px] text-muted"
             aria-live="polite"
-            title={duration > 0 ? `Estimate at ${bitrate} quality; scenes with a lot of motion come out larger` : undefined}
+            title={duration > 0 ? byHand ? `Estimate at ${byHand / 1e6} Mbps` : `Estimate at ${quality} quality; scenes with a lot of motion come out larger` : undefined}
           >
             {duration > 0 ? (
               <>

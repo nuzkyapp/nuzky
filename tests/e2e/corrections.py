@@ -210,7 +210,7 @@ def alive(r):
 
 
 @flow('corrections', 'A misheard word typed right in the transcript changes its caption, and regenerating captions, '
-      'reopening the app and undo keep word and caption together; an agent does the same over MCP', before=setup)
+      'reopening the app and undo keep word and caption together; an agent does the same over MCP', before=setup, reuse_transcripts=True)
 def corrections(r):
     r.import_media(TAKE)
     r.add_clip('reel-2.mp4')
@@ -220,10 +220,12 @@ def corrections(r):
     tab(r, 'transcript')
     r.check('the transcript shows the words', wait(lambda: len(shown(r)) > 10, 30), shown(r))
     words = shown(r)
-    wrong = misheard([w['text'] for w in words])
-    if not r.check('recognition misheard a word to correct', wrong, [w['text'] for w in words]):
-        return
-    (index, word, right), *rest = wrong
+    texts = [w['text'] for w in words]
+    # Where recognition heard everything right, the person changes words all the same.
+    wrong = misheard(texts)
+    changed = lambda word: word.rstrip('.,!?;:…') + 'x' + word[len(word.rstrip('.,!?;:…')):]
+    spare = [(i, w, changed(w)) for i, w in enumerate(texts) if len(w) > 4 and w.isascii() and texts.count(w) == 1 and i not in {x[0] for x in wrong}]
+    (index, word, right), *rest = wrong + spare
     target = words[index]['t']
     caption = caption_with(r, word)
     if not r.check(f'a caption shows the misheard "{word}"', caption, caption_texts(r)):
@@ -333,10 +335,12 @@ def agent(r, first, rest):
         stale = bridge.rpc('tools/call', {'name': 'correct_words', 'arguments': {
             'run_id': run, 'transcript_key': 'stale', 'corrections': [{'i': i, 'text': right}]}})
         r.check('a stale transcript key is refused', 'SPEECH_CHANGED' in json.dumps(stale), stale)
-        # Off by one: the word before reads something else, so nothing may change.
+        words = transcript['words']
+        inside_a_sentence = [n for n in (i - 1, i + 1)
+                             if 0 < n < len(words) and not words[n - 1]['text'].strip().endswith(('.', '?', '!', '…'))]
         shifted = bridge.rpc('tools/call', {'name': 'correct_words', 'arguments': {
             'run_id': run, 'transcript_key': transcript['transcript_key'],
-            'corrections': [{'i': i - 1 if i > 0 else i + 1, 'text': right, 'expected': word}]}})
+            'corrections': [{'i': inside_a_sentence[0], 'text': right, 'expected': word}]}})
         r.check('a shifted word index is refused', 'WORD_MISMATCH' in json.dumps(shifted), shifted)
         r.check('and changes nothing', bridge.call('get_transcript', {})['transcript_key'] == transcript['transcript_key'])
         fixed = bridge.call('correct_words', {'run_id': run, 'request_id': 'fix', 'transcript_key': transcript['transcript_key'],

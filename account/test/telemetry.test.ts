@@ -12,7 +12,7 @@ const ADMIN = uniqueEmail("admin");
 let stack: Stack;
 
 before(async () => {
-  stack = await startStack({ adminEmails: [ADMIN] });
+  stack = await startStack("--admin-emails", ADMIN);
 });
 after(async () => {
   await stack?.stop();
@@ -49,7 +49,7 @@ function streamed(endpoint: string, body: string): Promise<number | "reset"> {
   return new Promise((resolve, reject) => {
     const request = httpRequest(
       new URL(endpoint, stack.url),
-      { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": uniqueIp() } },
+      { agent: false, method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": uniqueIp() } },
       (response) => {
         response.resume();
         resolve(response.statusCode!);
@@ -246,7 +246,7 @@ describe("admin page", () => {
 describe("retention", () => {
   let short: Stack;
   before(async () => {
-    short = await startStack({ telemetryRetentionSeconds: 1 });
+    short = await startStack("--telemetry-retention-seconds", "1");
   });
   after(async () => {
     await short?.stop();

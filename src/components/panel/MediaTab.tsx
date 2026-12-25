@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { closeSource, openSource, useSource } from "../../lib/source";
 import { usedAssets, useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
@@ -10,8 +11,10 @@ import type { ScreenWindow } from "../../lib/types";
 import type { Asset } from "../../lib/types";
 import { FadeImg, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
 import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
+import { EmptyShots, useEmptyShots } from "./EmptyShots";
 import { ariaKeys, useKeyLabels } from "../../lib/keys";
 import { BrandIcon, brandColor } from "../BrandIcons";
+import { MAC, WINDOWS } from "../../lib/system";
 
 /** Round action on a media tile; no blur, so a grid of them stays cheap to paint. */
 const ACTION = "flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40";
@@ -30,6 +33,7 @@ function MediaItem({ asset }: { asset: Asset }) {
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
   useEffect(() => useEditor.getState().loadThumb(asset.id), [asset.id, asset.path, epoch]);
   const used = useEditor((s) => !!s.snap && usedAssets(s.snap.project).has(asset.id));
+  const elsewhere = useEditor((s) => (s.snap?.timelines ?? []).filter((t) => !t.open && t.assetIds.includes(asset.id)).map((t) => `“${t.name}”`).join(", "));
   const missing = useEditor((s) => !!s.snap?.missing.includes(asset.id));
   const preparing = job?.status === "running";
   const shown = useSource((s) => s.asset?.id === asset.id);
@@ -63,7 +67,7 @@ function MediaItem({ asset }: { asset: Asset }) {
         title={
           missing
             ? `${asset.name}\nMissing from ${asset.path}\nRelink shows Nuzky where the file is now`
-            : `${asset.name}${credit(asset)}${used ? "\nIn the timeline" : ""}\nClick to play it in the preview. ${visual ? "Drag onto the timeline, + adds it at the playhead, Overlay puts it over the video" : "Drag onto the timeline, or press + to add at the playhead"}`
+            : `${asset.name}${credit(asset)}${used ? "\nIn the timeline" : ""}${elsewhere ? `\n${used ? "Also on" : "On"} ${elsewhere}` : ""}\nClick to play it in the preview. ${visual ? "Drag onto the timeline, + adds it at the playhead, Overlay puts it over the video" : "Drag onto the timeline, or press + to add at the playhead"}`
         }
       >
         {/* The hairline is an outline, so it draws over the thumbnail rather than under it. */}
@@ -101,16 +105,18 @@ function MediaItem({ asset }: { asset: Asset }) {
               <Check size={10} strokeWidth={3} />
             </span>
           )}
-          <button
-            type="button"
-            aria-label={`Remove ${asset.name}`}
-            title="Remove from project, with its clips"
-            onClick={() => removeAsset(asset)}
-            {...lockedProps(lock)}
-            className={`absolute top-1.5 right-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-danger aria-disabled:hover:text-white ${QUIET_ACTION}`}
-          >
-            <Trash2 size={14} />
-          </button>
+          <span className="absolute top-1.5 right-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+            <button
+              type="button"
+              aria-label={`Remove ${asset.name}`}
+              title="Remove from project, with its clips"
+              onClick={() => removeAsset(asset)}
+              {...lockedProps(lock)}
+              className={`hover:text-danger aria-disabled:hover:text-white ${QUIET_ACTION}`}
+            >
+              <Trash2 size={14} />
+            </button>
+          </span>
           {missing ? (
             <div className="absolute inset-x-0 bottom-0 p-1.5">
               <button
@@ -200,21 +206,21 @@ function YoutubeTile({ compact = false, className = "" }: { compact?: boolean; c
   );
 }
 
-const MAC = navigator.userAgent.includes("Mac");
 const TILE = "flex h-9 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-white/[.055] px-4 text-[13px] font-semibold text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] transition-colors duration-[120ms] ease-out hover:bg-white/[.09] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-white/[.055]";
 
 const windowLabel = (w: ScreenWindow) => (w.title && w.title !== w.app ? `${w.app} · ${w.title}` : w.app);
 
 /**
  * Record screen: a menu of the whole screen and the other apps' windows; the recording then runs until Stop in the top
- * bar, and lands in Media. Only on macOS for now. Beside Import media and From YouTube it is an icon.
+ * bar, and lands in Media. On Linux the desktop's own question takes the menu's place; Windows has neither yet. Beside Import media and From YouTube it is an icon.
  */
 function RecordTile({ compact = false, className = "" }: { compact?: boolean; className?: string }) {
   const lock = useLockReason();
   const recording = useScreen((s) => s.recording);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; windows: ScreenWindow[]; opener: HTMLElement } | null>(null);
-  const reason = !MAC ? "Nuzky records the screen, and its clicks for zooms, on macOS for now" : (lock ?? (recording ? "Stop the recording in the top bar first" : null));
+  const reason = WINDOWS ? "Nuzky records the screen on macOS and Linux for now" : (lock ?? (recording ? "Stop the recording in the top bar first" : null));
   const open = async (opener: HTMLElement, keyboard: boolean) => {
+    if (!MAC) return startRecording(null);
     let windows: ScreenWindow[] = [];
     try {
       windows = await api.screenWindows();
@@ -230,7 +236,7 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
       <button
         type="button"
         aria-label="Record screen"
-        aria-haspopup="menu"
+        aria-haspopup={MAC ? "menu" : undefined}
         title={reason ?? "Record the whole screen or one window, to show an app over what you say"}
         onClick={(e) => void open(e.currentTarget, e.detail === 0)}
         {...lockedProps(reason)}
@@ -263,10 +269,14 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
 
 export function MediaTab() {
   const { key } = useKeyLabels();
-  const assets = useEditor((s) => s.snap?.project.assets ?? []);
+  const assets = useEditor(useShallow((s) => s.snap?.project.assets.filter((a) => !a.emptyShot) ?? []));
   const importing = useEditor((s) => s.importing);
+  // While shots wait for footage, the videos and pictures to drag there come before the template's music.
+  const filling = useEmptyShots().length > 0;
+  const listed = filling ? [...assets].sort((a, b) => Number(a.kind === "audio") - Number(b.kind === "audio")) : assets;
   return (
     <div className="@container flex min-h-0 flex-1 flex-col gap-3.5 pt-3.5">
+      <EmptyShots />
       {assets.length === 0 && importing.length === 0 ? (
         // Empty: one invitation in the middle, rather than an import tile above a second frame saying the same.
         <div className="mx-3.5 mb-3.5 flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
@@ -285,7 +295,7 @@ export function MediaTab() {
             <RecordTile compact />
           </div>
           <div className="scroll-shown grid min-h-0 grid-cols-[repeat(auto-fill,minmax(106px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pb-6">
-            {assets.map((a) => (
+            {listed.map((a) => (
               <MediaItem key={a.id} asset={a} />
             ))}
             {importing.map((i) => (

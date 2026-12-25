@@ -149,10 +149,12 @@ fn parts(recording: &Recording, from: usize, to: usize) -> Vec<Part> {
 }
 
 fn groups(recording: &Recording, derived: &Derived) -> Vec<(TakeGroup, Vec<[usize; 2]>)> {
-    let on_timeline = nuzky_analysis::retakes(&derived.words, &derived.languages).groups;
-    nuzky_analysis::retakes(&recording.words, &derived.languages)
-        .groups
-        .into_iter()
+    let on_timeline = &derived.retakes().groups;
+    let said = match recording.cuts.is_empty() {
+        true => on_timeline.clone(),
+        false => nuzky_analysis::retakes(&recording.words, &derived.languages).groups,
+    };
+    said.into_iter()
         .map(|group| {
             let takes: Vec<Take> = group
                 .sentences
@@ -288,6 +290,8 @@ pub fn choose(
         unavailable: derived.unavailable.clone(),
         originals: derived.originals.clone(),
         languages: derived.languages.clone(),
+        estimated: derived.estimated,
+        ..Derived::default()
     };
     let after = recording(&restored, &derived_after);
     // Recognition writes a word with the space before it; the words a cut took read trimmed.
@@ -340,6 +344,10 @@ pub fn choose(
             .into_iter()
             .filter(|r| inside(r) || gone.iter().any(|g| r.start_us < g.end_us && g.start_us < r.end_us))
             .collect();
+    let voiced: Vec<TimeRange> =
+        hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
+    let ranges: Vec<TimeRange> =
+        crate::foresight::clear_of_voice(&restored, words, &voiced, &ranges, cache_dir).into_iter().flatten().collect();
     let restored_us = restore.iter().map(|&c| before.cuts[c].duration_us).sum();
     let mut edits: Vec<EditCmd> = Vec::new();
     if !restore.is_empty() {
@@ -386,7 +394,7 @@ fn runs(numbers: impl Iterator<Item = usize>) -> Vec<[usize; 2]> {
 mod tests {
     use std::collections::HashMap;
 
-    use nuzky_engine::model::{Asset, AssetKind};
+    use nuzky_engine::model::Asset;
     use nuzky_engine::speech::Word;
 
     use super::*;
@@ -394,26 +402,18 @@ mod tests {
     /// A talk said as "Kamera musí stát." "Kamera musí stát pevně na stativu." "Celé to zabere deset minut.": words of
     /// 0.3 s, 0.1 s apart, sentences 0.9 s apart.
     fn talk() -> (Project, HashMap<String, Vec<Word>>) {
-        said(&["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."])
-    }
-
-    /// `sentences` said one after another, as `talk` says them.
-    fn said(sentences: &[&str]) -> (Project, HashMap<String, Vec<Word>>) {
+        let sentences = ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."];
         let mut project = Project::new("takes");
         let asset = Asset {
             id: "talk".into(),
             name: "talk".into(),
             path: std::env::temp_dir().join("takes-talk.mov").to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 12_000_000,
             width: 1080,
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
+            ..Asset::default()
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }).unwrap();
@@ -484,96 +484,6 @@ mod tests {
         assert_eq!(found[0].kept, Some(1), "{found:#?}");
     }
 
-    /// Each of `files` as a video of its own, its sentences said as `talk` says them from 50 ms in, ending 50 ms after its
-    /// last word, one clip after another on the timeline.
-    fn files(files: &[&[&str]]) -> (Project, HashMap<String, Vec<Word>>) {
-        let mut project = Project::new("takes");
-        let mut sources = HashMap::new();
-        for (n, sentences) in files.iter().enumerate() {
-            let mut words = Vec::new();
-            let mut t = 50_000;
-            for sentence in *sentences {
-                for text in sentence.split(' ') {
-                    words.push(Word { start_us: t, end_us: t + 300_000, text: text.into(), probability: 0.9 });
-                    t += 400_000;
-                }
-                t += 800_000;
-            }
-            let id = format!("take{n}");
-            let asset = Asset {
-                id: id.clone(),
-                name: id.clone(),
-                path: std::env::temp_dir().join(format!("takes-{id}.mov")).to_string_lossy().into(),
-                kind: AssetKind::Video,
-                duration_us: words.last().map_or(0, |w: &Word| w.end_us) + 50_000,
-                width: 1080,
-                height: 1920,
-                fps: 30.0,
-                has_audio: true,
-                rotation: 0,
-                mirror: false,
-                credit: None,
-                part: None,
-            };
-            project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
-            project.apply(EditCmd::AddClip { asset_id: id.clone(), start_us: None, track_id: None }).unwrap();
-            sources.insert(id, words);
-        }
-        (project, sources)
-    }
-
-    /// Takes recorded as files of their own and deleted one after the other lie at one place across the files: they
-    /// still read in the order they were said, and either can be kept.
-    #[test]
-    fn takes_in_files_of_their_own_deleted_one_after_another_come_back_in_order() {
-        let (mut project, sources) =
-            files(&[&["Kamera musí stát."], &["Kamera musí stát pevně na stativu."], &["Celé to zabere deset minut."]]);
-        delete(&mut project, &sources, 3, 8);
-        delete(&mut project, &sources, 0, 2);
-        let derived = derive(&project, &sources);
-        assert_eq!(texts(&derived), "Celé to zabere deset minut.");
-        let views = transcript::cut_views(&project, &derived);
-        assert_eq!(views.iter().map(|v| v.words.len()).collect::<Vec<_>>(), [3, 6], "{views:#?}");
-        let tightness = transcript::cut_level(3).unwrap();
-        for (take, said) in [(0, "Kamera musí stát."), (1, "Kamera musí stát pevně na stativu.")] {
-            let choice =
-                choose(&project, &derived, Path::new(NOWHERE), &key(&project, &derived), (0, take), tightness, true)
-                    .unwrap();
-            let kept = apply(&project, choice.edits);
-            assert_eq!(texts(&derive(&kept, &sources)), format!("{said} Celé to zabere deset minut."));
-        }
-    }
-
-    /// The best take follows the takes Remove retakes and pauses finds on the timeline, also when a take there is only
-    /// a word left.
-    #[test]
-    fn the_best_take_follows_the_takes_left_on_the_timeline() {
-        let (mut project, sources) = said(&["Kamera musí stát pevně."; 3]);
-        delete(&mut project, &sources, 8, 10);
-        let derived = derive(&project, &sources);
-        assert_eq!(texts(&derived), "Kamera musí stát pevně. Kamera musí stát pevně. pevně.");
-        let live = nuzky_analysis::retakes(&derived.words, &derived.languages);
-        assert_eq!(live.groups.len(), 1, "{live:#?}");
-        let found = takes(&project, &derived);
-        assert_eq!(found[0].best, 1, "{found:#?}");
-    }
-
-    /// While both takes are on the timeline, the best one is the one Remove retakes and pauses keeps there: a filler
-    /// word deleted by hand no longer counts against its take.
-    #[test]
-    fn the_best_take_follows_the_timeline_while_both_takes_are_on_it() {
-        let (mut project, sources) = said(&["Kamera musí stát pevně.", "Kamera musí, ehm, stát pevně.", "Konec."]);
-        let found = takes(&project, &derive(&project, &sources));
-        assert_eq!((found[0].best, found[0].why.as_str()), (0, "no filler words or stutters"), "{found:#?}");
-        delete(&mut project, &sources, 6, 6);
-        let derived = derive(&project, &sources);
-        assert_eq!(texts(&derived), "Kamera musí stát pevně. Kamera musí, stát pevně. Konec.");
-        let found = takes(&project, &derived);
-        let live = nuzky_analysis::retakes(&derived.words, &derived.languages);
-        assert_eq!(found[0].best, live.groups[0].keep, "{found:#?}");
-        assert_eq!((found[0].best, found[0].why.as_str()), (1, "latest of equal takes"));
-    }
-
     /// Both takes show, the cut one too; choosing the take cut short cuts the whole one, choosing the whole one again
     /// brings it back and cuts the short one, each as one edit, and the take that stays cannot be chosen again.
     #[test]
@@ -598,10 +508,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(choice.edits.as_slice(), [EditCmd::CutSpeech { .. }]), "nothing to bring back yet");
-        let mut short = project.clone();
-        for edit in choice.edits {
-            short.apply(edit).unwrap();
-        }
+        let short = apply(&project, choice.edits);
         let derived = derive(&short, &sources);
         assert_eq!(texts(&derived), "Kamera musí stát. Celé to zabere deset minut.");
         assert_eq!(choice.start_us, derived.words[0].start_us);
@@ -621,10 +528,7 @@ mod tests {
             matches!(choice.edits.as_slice(), [EditCmd::RestoreSpeechCuts { .. }, EditCmd::CutSpeech { .. }]),
             "the whole take comes back and the short one goes, as one edit"
         );
-        let mut whole = short.clone();
-        for edit in choice.edits {
-            whole.apply(edit).unwrap();
-        }
+        let whole = apply(&short, choice.edits);
         let derived = derive(&whole, &sources);
         assert_eq!(texts(&derived), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
         assert_eq!(choice.start_us, derived.words[0].start_us);

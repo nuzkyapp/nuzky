@@ -12,6 +12,7 @@ import { ToolsPanel } from "../tools/ToolsPanel";
 import { AiLock, IconButton, Splitter, TabPanel } from "../ui";
 import { AudioTab } from "./AudioTab";
 import { CaptionsTab } from "./CaptionsTab";
+import { EffectsTab } from "./EffectsTab";
 import { FiltersTab } from "./FiltersTab";
 import { LIBRARY_TABS, LibraryRail } from "./LibraryRail";
 import { MediaTab } from "./MediaTab";
@@ -154,6 +155,7 @@ export function LeftPanel({ width, max, folded, onResize, onReset }: { width: nu
               {tab === "captions" && <CaptionsTab />}
               {tab === "transcript" && <TranscriptTab />}
               {tab === "transitions" && <TransitionsTab />}
+              {tab === "effects" && <EffectsTab />}
               {tab === "filters" && <FiltersTab />}
               {tab === "plugins" && <PluginsTab />}
               {tab === "tools" && <ToolsPanel />}

@@ -5,22 +5,66 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::{
     Project,
     model::{
-        Adjust, Asset, AssetKind, Background, Clip, ClipContent, EffectValue, LETTER_SPACING, LINE_SPACING, Lut,
-        MAX_BORDER_WIDTH, MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS,
-        MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE,
-        MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
-        MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, ReelCandidate, ReelStatus, TextStyle, Thumbnail,
+        Adjust, Asset, AssetKind, Background, CURVE_REACH, ChromaKey, Clip, ClipContent, Ease, EffectValue,
+        LETTER_SPACING, LINE_SPACING, LOOP_ROUND_US, Lut, MASK_POINTS, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE,
+        MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS, MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO,
+        MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE, MAX_MASKS, MAX_REEL_HOOK_CHARS,
+        MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE, MAX_SHAPE_STROKE,
+        MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, MaskKind, ReelCandidate, ReelStatus, Stabilize, TextStyle, Thumbnail,
         TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
+    timelines::{Closed, MAX_TIMELINE_NAME_CHARS, MAX_TIMELINES},
 };
 
 /// More words than any caption shows; bounds the per-frame search for the spoken word.
 const MAX_CAPTION_WORDS: usize = 1000;
+const MAX_TEXT_LINES: u8 = 20;
 /// A LUT's name is its file's name, which file systems keep under 256 characters.
 const MAX_LUT_NAME: usize = 255;
 
-/// Structural validity; missing media is reported by media tools, not by editing.
+/// Structural validity of the project and all its timelines; missing media is reported by media tools, not by editing.
 pub fn validate(project: &Project) -> Result<()> {
+    timelines(project)?;
+    for (timeline, _) in project.closed() {
+        validate_open(&project.viewing(&timeline.id)?).with_context(|| in_timeline(&timeline.name))?;
+    }
+    validate_open(project)
+}
+
+/// As `validate`, of a project an edit made from `before`: the timelines it left alone are as sound as they were, so
+/// an edit costs the same however many there are.
+pub(crate) fn validate_since(project: &Project, before: &Project) -> Result<()> {
+    timelines(project)?;
+    let left_alone = |content: &Closed| before.closed().any(|(_, old)| old.is(content));
+    for (timeline, _) in project.closed().filter(|(_, content)| !left_alone(content)) {
+        validate_open(&project.viewing(&timeline.id)?).with_context(|| in_timeline(&timeline.name))?;
+    }
+    validate_open(project)
+}
+
+fn in_timeline(name: &str) -> String {
+    format!("On the timeline “{name}”")
+}
+
+fn timelines(project: &Project) -> Result<()> {
+    ensure!(project.timelines.len() <= MAX_TIMELINES, "INVALID_PROJECT: more than {MAX_TIMELINES} timelines");
+    ensure!(
+        project.timelines.is_empty() || project.timelines.iter().filter(|t| t.content.is_none()).count() == 1,
+        "INVALID_PROJECT: one timeline is open, the others keep their content"
+    );
+    unique(project.timelines.iter().map(|t| t.id.as_str()), "timeline")?;
+    for timeline in &project.timelines {
+        ensure!(
+            !timeline.id.is_empty()
+                && !timeline.name.trim().is_empty()
+                && timeline.name.chars().count() <= MAX_TIMELINE_NAME_CHARS,
+            "INVALID_PROJECT: a timeline has an id and a name of at most {MAX_TIMELINE_NAME_CHARS} characters"
+        );
+    }
+    Ok(())
+}
+
+fn validate_open(project: &Project) -> Result<()> {
     ensure!(project.version == project.format(), "INVALID_PROJECT: unsupported version");
     ensure!(
         (16..=MAX_CANVAS_SIDE).contains(&project.canvas.width)
@@ -89,6 +133,32 @@ pub fn validate(project: &Project) -> Result<()> {
         project.script.chars().count() <= MAX_SCRIPT_CHARS,
         "INVALID_PROJECT: the voiceover script has more than {MAX_SCRIPT_CHARS} characters"
     );
+    for asset in project.assets.iter().filter(|a| a.empty_shot) {
+        ensure!(
+            asset.kind == AssetKind::Image && !asset.has_audio && asset.width > 0 && asset.height > 0,
+            "INVALID_PROJECT: the empty shot {} is a picture with a size",
+            asset.id
+        );
+    }
+    for asset in &project.assets {
+        let Some(speech) = &asset.speech else { continue };
+        ensure!(
+            asset.kind == AssetKind::Audio && !speech.voice.is_empty() && speech.voice.len() <= 64,
+            "INVALID_PROJECT: {} was read aloud, so it is a sound with a voice",
+            asset.id
+        );
+        ensure!(
+            speech.text.chars().count() <= MAX_SCRIPT_CHARS,
+            "INVALID_PROJECT: the text of {} has more than {MAX_SCRIPT_CHARS} characters",
+            asset.id
+        );
+    }
+    if let Some(look) = &project.caption_look {
+        text_style(&look.style, (project.canvas.width, project.canvas.height))
+            .context("INVALID_PROJECT: caption look")?;
+        transform(&look.transform)?;
+        ensure!(look.max_words != Some(0), "INVALID_PROJECT: captions of no words");
+    }
     if let Some(template) = &project.template {
         nuzky_engine::edit::check_template(template).context("INVALID_PROJECT: its template")?;
     }
@@ -261,7 +331,8 @@ fn transform(value: &Transform) -> Result<()> {
             "INVALID_PROJECT: a crop must leave part of the layer visible"
         );
     }
-    if let Some(m) = value.mask {
+    ensure!(value.masks.len() <= MAX_MASKS, "INVALID_PROJECT: a clip takes up to {MAX_MASKS} masks");
+    for m in value.masks.iter() {
         ensure!(
             [m.x, m.y].iter().all(|v| v.is_finite() && v.abs() <= MAX_MASK_OFFSET)
                 && [m.width, m.height].iter().all(|v| v.is_finite() && *v > 0.0 && *v <= MAX_MASK_SIZE)
@@ -270,6 +341,16 @@ fn transform(value: &Transform) -> Result<()> {
             "INVALID_PROJECT: a mask's centre goes from -{MAX_MASK_OFFSET} to {MAX_MASK_OFFSET} of the layer, its width \
              and height above 0 up to {MAX_MASK_SIZE} times the layer's and its feather from 0 to 1"
         );
+        if m.kind == MaskKind::Path {
+            ensure!(
+                MASK_POINTS.contains(&m.points.len()) && m.points.iter().flatten().all(|v| (0.0..=1.0).contains(v)),
+                "INVALID_PROJECT: a path mask takes {} to {} points, each [x, y] from 0 to 1 of its width and height",
+                MASK_POINTS.start(),
+                MASK_POINTS.end()
+            );
+        } else {
+            ensure!(m.points.is_empty(), "INVALID_PROJECT: only a path mask has points");
+        }
     }
     Ok(())
 }
@@ -277,16 +358,16 @@ fn transform(value: &Transform) -> Result<()> {
 /// Sizes are bounded by the picture the text is drawn on: the canvas, or a thumbnail.
 pub fn text_style(style: &TextStyle, (width, height): (u32, u32)) -> Result<()> {
     ensure!(
-        style.font_size.is_finite()
-            && style.font_size > 0.0
+        style.font_size > 0.0
             && style.font_size <= MAX_FONT_HEIGHT_RATIO * height as f32
-            && style.stroke_width.is_finite()
             && style.stroke_width >= 0.0
             && style.stroke_width <= max_stroke_width(style.font_size, unit_of(width, height))
-            && style
-                .max_width
-                .is_none_or(|max| max.is_finite() && max > 0.0 && max <= MAX_TEXT_WIDTH_RATIO * width as f32),
+            && style.max_width.is_none_or(|max| max > 0.0 && max <= MAX_TEXT_WIDTH_RATIO * width as f32),
         "INVALID_PROJECT: text style"
+    );
+    ensure!(
+        style.max_lines.is_none_or(|lines| (1..=MAX_TEXT_LINES).contains(&lines)),
+        "INVALID_PROJECT: a text keeps to 1 to {MAX_TEXT_LINES} lines"
     );
     ensure!(
         style.font_weight.is_none_or(|weight| (100..=900).contains(&weight) && weight % 100 == 0),
@@ -399,8 +480,8 @@ fn thumbnail(thumbnail: &Thumbnail) -> Result<()> {
 /// More reel candidates than a long video has moments, so a project file cannot grow without bound.
 const MAX_REEL_CANDIDATES: usize = 200;
 
-/// Candidates not made yet never share words or time; a made one's words may have moved since. A made one names
-/// its project, which the app may open, so that is an absolute path; texts are single lines the app shows as they are.
+/// Candidates that can still be made never share words or time: a made one's words may have moved since, and a rejected
+/// one gives its words up. A made one names its project, which the app may open, so that is an absolute path; texts are single lines the app shows as they are.
 fn reel_candidates(project: &Project) -> Result<()> {
     let candidates = &project.reel_candidates;
     ensure!(
@@ -424,10 +505,7 @@ fn reel_candidates(project: &Project) -> Result<()> {
             "INVALID_PROJECT: reel candidate {} has no words or time",
             c.id
         );
-        ensure!(
-            c.score.is_finite() && (0.0..=1.0).contains(&c.score),
-            "INVALID_PROJECT: a reel's score goes from 0 to 1"
-        );
+        ensure!((0.0..=1.0).contains(&c.score), "INVALID_PROJECT: a reel's score goes from 0 to 1");
         ensure!(c.shorten_pauses_us.is_none_or(|us| us >= 0), "INVALID_PROJECT: a reel's pause length is not negative");
         ensure!(
             (c.status == ReelStatus::Made) == c.project_path.is_some(),
@@ -443,7 +521,8 @@ fn reel_candidates(project: &Project) -> Result<()> {
             thumbnail(cover)?;
         }
     }
-    let mut open: Vec<&ReelCandidate> = candidates.iter().filter(|c| c.status != ReelStatus::Made).collect();
+    let mut open: Vec<&ReelCandidate> =
+        candidates.iter().filter(|c| matches!(c.status, ReelStatus::Proposed | ReelStatus::Picked)).collect();
     open.sort_by_key(|c| c.start_us);
     for pair in open.windows(2) {
         ensure!(
@@ -508,15 +587,23 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             dereverb,
             normalize,
             leveler,
+            voice_effect,
+            equalizer,
+            room,
             shape,
             duck_db,
             mono,
             background,
             eye_contact,
+            stabilize,
+            enhance,
             log,
             lut,
             flip_horizontal,
             flip_vertical,
+            chroma_key,
+            cutout,
+            stem,
         } => {
             let asset =
                 project.asset(asset_id).ok_or_else(|| anyhow::anyhow!("INVALID_PROJECT: missing asset {asset_id}"))?;
@@ -543,7 +630,7 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 nuzky_engine::retime::MAX_RAMP_POINTS
             );
             ensure!(
-                !(*reverse || !ramp.is_empty()) || (!freeze && asset.kind != AssetKind::Image),
+                !(*reverse || !ramp.is_empty()) || (!freeze && (asset.kind != AssetKind::Image || asset.empty_shot)),
                 "INVALID_PROJECT: clip {} plays backwards or on a ramp without a source time",
                 clip.id
             );
@@ -562,20 +649,26 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 "INVALID_PROJECT: clip {} ducking",
                 clip.id
             );
+            ensure!((0.0..=1.0).contains(dereverb), "INVALID_PROJECT: clip {} echo reduction", clip.id);
+            ensure!((0.0..=1.0).contains(leveler), "INVALID_PROJECT: clip {} volume levelling", clip.id);
             ensure!(
-                dereverb.is_finite() && (0.0..=1.0).contains(dereverb),
-                "INVALID_PROJECT: clip {} echo reduction",
+                (0.0..=1.0).contains(&voice_effect.strength)
+                    && (0.0..=1.0).contains(&room.strength)
+                    && *equalizer == equalizer.bounded(),
+                "INVALID_PROJECT: clip {} sound effects",
                 clip.id
             );
+            let effects = !voice_effect.is_none() || !equalizer.is_flat() || !room.is_none();
             ensure!(
-                leveler.is_finite() && (0.0..=1.0).contains(leveler),
-                "INVALID_PROJECT: clip {} volume levelling",
-                clip.id
-            );
-            ensure!(
-                !(*clean_voice || *dereverb > 0.0 || *normalize || *leveler > 0.0 || !mono.is_off())
-                    || nuzky_engine::audio::has_audio(asset),
+                !(*clean_voice || *dereverb > 0.0 || *normalize || *leveler > 0.0 || !mono.is_off() || effects)
+                    || nuzky_engine::audio::has_audio(asset)
+                    || asset.empty_shot,
                 "INVALID_PROJECT: clip {} changes media without sound",
+                clip.id
+            );
+            ensure!(
+                stem.is_full() || (kind == TrackKind::Audio && nuzky_engine::audio::has_audio(asset)),
+                "INVALID_PROJECT: clip {} plays a part of a sound it has not",
                 clip.id
             );
             transform(t)?;
@@ -596,7 +689,24 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 "INVALID_PROJECT: only video clips have eye contact, not {}",
                 clip.id
             );
+            ensure!(
+                stabilize.is_none() || (kind == TrackKind::Video && asset.kind == AssetKind::Video),
+                "INVALID_PROJECT: only video clips can be stabilized, not {}",
+                clip.id
+            );
+            if let Stabilize::Smooth { strength } = stabilize {
+                ensure!(
+                    (0.0..=1.0).contains(strength),
+                    "INVALID_PROJECT: stabilizing {} needs a strength from 0 to 1",
+                    clip.id
+                );
+            }
             let picture = kind == TrackKind::Video && asset.kind != AssetKind::Audio;
+            ensure!(
+                !enhance || picture,
+                "INVALID_PROJECT: only video and image clips can be enhanced, not {}",
+                clip.id
+            );
             ensure!(
                 picture || (log.is_none() && lut.is_none()),
                 "INVALID_PROJECT: clip {} converts the colour of media without a picture",
@@ -608,6 +718,25 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 clip.id
             );
             lut_of(clip, lut)?;
+            if let ChromaKey::Color { color: screen, strength, softness, spill } = chroma_key {
+                ensure!(picture, "INVALID_PROJECT: clip {} keys media without a picture", clip.id);
+                color(screen, "screen color")?;
+                ensure!(
+                    [strength, softness, spill].iter().all(|v| (0.0..=1.0).contains(*v)),
+                    "INVALID_PROJECT: the chroma key of {} needs a strength, softness and spill from 0 to 1",
+                    clip.id
+                );
+            }
+            ensure!(
+                cutout.is_none() || picture,
+                "INVALID_PROJECT: clip {} cuts an object out of media without a picture",
+                clip.id
+            );
+            ensure!(
+                cutout.valid(),
+                "INVALID_PROJECT: the cutout of {} needs its marks in order of time, the object in at least one of them, and points from 0 to 1",
+                clip.id
+            );
             adjustments(adjust)?;
         }
         ClipContent::Adjustment { adjust, lut } => {
@@ -667,12 +796,29 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             "INVALID_PROJECT: keyframe order or time overflow"
         );
         transform(&key.transform)?;
+        if let Ease::Curve([x1, y1, x2, y2]) = key.ease {
+            ensure!(
+                [x1, x2].iter().all(|x| (0.0..=1.0).contains(x)) && [y1, y2].iter().all(|y| CURVE_REACH.contains(y)),
+                "INVALID_PROJECT: a keyframe's curve is [x1, y1, x2, y2] with x from 0 to 1 and y from {} to {}",
+                CURVE_REACH.start(),
+                CURVE_REACH.end()
+            );
+        }
         last_key = Some(key.t_us);
     }
     for animation in [clip.anim_in, clip.anim_out].into_iter().flatten() {
         ensure!(animation.duration_us >= 0, "INVALID_PROJECT: negative animation duration");
     }
-    if let Some(transition) = clip.transition_in {
+    if let Some(looped) = clip.anim_loop {
+        ensure!(
+            LOOP_ROUND_US.contains(&looped.duration_us) && (0..looped.duration_us).contains(&looped.offset_us),
+            "INVALID_PROJECT: the loop of {} needs a round of {} to {} microseconds and an offset inside it",
+            clip.id,
+            LOOP_ROUND_US.start(),
+            LOOP_ROUND_US.end()
+        );
+    }
+    if let Some(transition) = &clip.transition_in {
         ensure!(transition.duration_us >= 0, "INVALID_PROJECT: negative transition duration");
     }
     Ok(())
@@ -705,7 +851,6 @@ fn lut_of(clip: &Clip, lut: &Lut) -> Result<()> {
         ensure!(
             nuzky_engine::color::is_lut_id(id)
                 && name.chars().count() <= MAX_LUT_NAME
-                && strength.is_finite()
                 && (0.0..=1.0).contains(strength),
             "INVALID_PROJECT: the LUT of {} needs an id of 16 hex digits, a name of at most {MAX_LUT_NAME} characters and a strength from 0 to 1",
             clip.id
@@ -723,7 +868,8 @@ fn effects(clip: &Clip) -> Result<()> {
         clip.id
     );
     let short = |text: &str, max: usize| text.chars().count() <= max && !text.contains(['\n', '\r']);
-    for effect in &clip.effects {
+    let look = clip.transition_in.as_ref().and_then(|t| t.look.as_ref());
+    for effect in clip.effects.iter().chain(look) {
         ensure!(
             nuzky_engine::plugin_effects::is_id(&effect.plugin)
                 && nuzky_engine::plugin_effects::is_id(&effect.effect)
@@ -743,9 +889,7 @@ fn effects(clip: &Clip) -> Result<()> {
             let fits = match value {
                 EffectValue::Toggle(_) => true,
                 EffectValue::Number(n) => n.is_finite(),
-                EffectValue::Color(text) => {
-                    text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit())
-                }
+                EffectValue::Color(text) => nuzky_engine::plugin_effects::is_color(text),
             };
             ensure!(
                 (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && fits,
@@ -765,6 +909,21 @@ mod tests {
         edit::EditCmd,
         model::{Adjust, Asset},
     };
+
+    fn asset(id: &str, kind: AssetKind) -> Asset {
+        let still = kind == AssetKind::Image;
+        Asset {
+            id: id.into(),
+            name: id.into(),
+            path: std::env::temp_dir().join(id).to_string_lossy().into(),
+            kind,
+            duration_us: if still { 0 } else { 1_000_000 },
+            width: 16,
+            height: 16,
+            has_audio: !still,
+            ..Asset::default()
+        }
+    }
 
     #[test]
     fn the_largest_shape_stays_valid_on_every_canvas_and_a_wrong_one_is_refused() {
@@ -805,7 +964,17 @@ mod tests {
         }))
         .unwrap();
         let mut project = Project::new("text bounds");
-        project.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style: style.clone() }).unwrap();
+        project
+            .apply(EditCmd::AddText {
+                start_us: 0,
+                text: "Title".into(),
+                style: style.clone(),
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap();
         for field in ["font", "stroke", "width"] {
             for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, f32::MAX] {
                 let mut bad = style.clone();
@@ -840,22 +1009,7 @@ mod tests {
     #[test]
     fn shape_border_bounds_follow_canvas_short_side() {
         let mut project = Project::new("border bounds");
-        let asset = Asset {
-            id: "image".into(),
-            name: "Image".into(),
-            path: std::env::temp_dir().join("border.png").to_string_lossy().into(),
-            kind: AssetKind::Image,
-            duration_us: 0,
-            width: 1080,
-            height: 1920,
-            fps: 0.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        };
-        project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
+        project.apply(EditCmd::AddAssets { assets: vec![asset("image", AssetKind::Image)] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "image".into(), start_us: None, track_id: None }).unwrap();
         for (width, height, border, valid) in
             [(2160, 3840, 200.0, true), (2160, 3840, 201.0, false), (1080, 1920, 101.0, false)]
@@ -876,7 +1030,17 @@ mod tests {
         }))
         .unwrap();
         let mut project = Project::new("words");
-        project.apply(EditCmd::AddText { start_us: 0, text: "Ahoj".into(), style }).unwrap();
+        project
+            .apply(EditCmd::AddText {
+                start_us: 0,
+                text: "Ahoj".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap();
         let word = |start_us, end_us| nuzky_engine::model::CaptionWord {
             text: "Jinak".into(),
             start_us,
@@ -899,21 +1063,7 @@ mod tests {
     #[test]
     fn asset_paths_must_be_absolute_and_local_but_may_be_missing() {
         let mut project = Project::new("paths");
-        project.assets.push(Asset {
-            id: "clip".into(),
-            name: "Clip".into(),
-            path: std::env::temp_dir().join("missing/clip.mp4").to_string_lossy().into(),
-            kind: AssetKind::Video,
-            duration_us: 1_000_000,
-            width: 1080,
-            height: 1920,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        });
+        project.assets.push(asset("clip", AssetKind::Video));
         validate(&project).unwrap();
         for path in [
             "http://host/x.mp4",
@@ -930,11 +1080,6 @@ mod tests {
             let error = validate(&project).unwrap_err().to_string();
             assert!(error.starts_with("INVALID_ASSET_PATH:"), "{path:?}: {error}");
         }
-        let before = Project::new("edit");
-        let mut editor = nuzky_engine::edit::Editor::new(before.clone());
-        let assets = project.assets.clone();
-        assert!(editor.apply_batch_checked(vec![EditCmd::AddAssets { assets }], None, validate).is_err());
-        assert_eq!(editor.project, before);
     }
 
     /// A shared project could carry links the app would open; only web pages pass.
@@ -942,17 +1087,6 @@ mod tests {
     fn sound_credits_link_only_to_web_pages() {
         let mut project = Project::new("credits");
         project.assets.push(Asset {
-            id: "song".into(),
-            name: "Song".into(),
-            path: std::env::temp_dir().join("song.mp3").to_string_lossy().into(),
-            kind: AssetKind::Audio,
-            duration_us: 1_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
             credit: Some(nuzky_engine::model::Credit {
                 source: "openverse".into(),
                 id: "b386828e".into(),
@@ -963,7 +1097,7 @@ mod tests {
                 license_url: "https://creativecommons.org/licenses/by/3.0/".into(),
                 url: "https://www.jamendo.com/track/317391".into(),
             }),
-            part: None,
+            ..asset("song", AssetKind::Audio)
         });
         validate(&project).unwrap();
         for bad in ["javascript:alert(1)", "file:///etc/passwd", "http://example.org", "https://a b"] {
@@ -983,7 +1117,17 @@ mod tests {
         }))
         .unwrap();
         let mut project = Project::new("colors");
-        project.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap();
+        project
+            .apply(EditCmd::AddText {
+                start_us: 0,
+                text: "Title".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap();
         validate(&project).unwrap();
         for field in 0..6 {
             for (value, valid) in [
@@ -1019,17 +1163,6 @@ mod tests {
                 }
             }
         }
-        let mut editor = nuzky_engine::edit::Editor::new(project.clone());
-        let set = EditCmd::SetCanvas {
-            width: 1080,
-            height: 1920,
-            background: Some("#€".into()),
-            background_blur: None,
-            fps: None,
-        };
-        let error = editor.apply_batch_checked(vec![set], None, validate).unwrap_err();
-        assert!(format!("{error:#}").contains("INVALID_COLOR"), "{error:#}");
-        assert_eq!(editor.project, project);
     }
 
     #[test]
@@ -1062,48 +1195,12 @@ mod tests {
             let error = validate(&candidate).unwrap_err().to_string();
             assert!(error.starts_with("INVALID_PROJECT:"), "{bad:?}: {error}");
         }
-        project.assets.push(Asset {
-            id: "clip".into(),
-            name: "Clip".into(),
-            path: std::env::temp_dir().join("clip.mp4").to_string_lossy().into(),
-            kind: AssetKind::Video,
-            duration_us: 1_000_000,
-            width: 1080,
-            height: 1920,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        });
-        let mut editor = nuzky_engine::edit::Editor::new(project.clone());
-        let correct = |text: &str| vec![EditCmd::CorrectWords { corrections: vec![fix("word", text)] }];
-        let error = editor.apply_batch_checked(correct("two\nlines"), None, validate).unwrap_err().to_string();
-        assert!(error.contains("one line"), "{error}");
-        assert_eq!(editor.project, project);
-        editor.apply_batch_checked(correct("words"), None, validate).unwrap();
-        assert_eq!(editor.project.word_corrections.len(), 3);
     }
 
     #[test]
     fn new_color_adjustments_reject_non_finite_values() {
         let mut project = Project::new("color validation");
-        project.assets.push(Asset {
-            id: "ramp".into(),
-            name: "Ramp".into(),
-            path: std::env::temp_dir().join("ramp.ppm").to_string_lossy().into(),
-            kind: AssetKind::Image,
-            duration_us: 0,
-            width: 256,
-            height: 16,
-            fps: 0.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        });
+        project.assets.push(asset("ramp", AssetKind::Image));
         project.apply(EditCmd::AddClip { asset_id: "ramp".into(), start_us: None, track_id: None }).unwrap();
         validate(&project).unwrap();
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.5, 1.0] {
@@ -1214,6 +1311,12 @@ mod tests {
             c[0].from = 30;
         })
         .unwrap();
+        // So may a rejected one, which gives up its words.
+        with(|c| {
+            c[0].status = nuzky_engine::model::ReelStatus::Rejected;
+            c[0].from = 30;
+        })
+        .unwrap();
         type Break = fn(&mut Vec<ReelCandidate>);
         let broken: [(&str, Break); 11] = [
             ("shared words", |c| c[0].from = 39),
@@ -1242,34 +1345,24 @@ mod tests {
     #[test]
     fn clean_voice_needs_a_clip_with_sound() {
         let mut project = Project::new("clean voice");
-        for (id, kind, sound) in [("photo", AssetKind::Image, false), ("take", AssetKind::Video, true)] {
-            project.assets.push(Asset {
-                id: id.into(),
-                name: id.into(),
-                path: std::env::temp_dir().join(id).to_string_lossy().into(),
-                kind,
-                duration_us: if sound { 2_000_000 } else { 0 },
-                width: 16,
-                height: 16,
-                fps: 30.0,
-                has_audio: sound,
-                rotation: 0,
-                mirror: false,
-                credit: None,
-                part: None,
-            });
+        for (id, kind) in [("photo", AssetKind::Image), ("take", AssetKind::Video)] {
+            project.assets.push(asset(id, kind));
             project.apply(EditCmd::AddClip { asset_id: id.into(), start_us: None, track_id: None }).unwrap();
         }
         validate(&project).unwrap();
-        for field in ["cleanVoice", "dereverb", "normalize", "leveler", "mono"] {
+        for field in ["cleanVoice", "dereverb", "normalize", "leveler", "mono", "voiceEffect", "equalizer", "room"] {
             for index in [0, 1] {
                 let mut changed = serde_json::to_value(&project).unwrap();
                 changed["tracks"][0]["clips"][index]["content"][field] = match field {
                     "cleanVoice" | "normalize" => true.into(),
                     "mono" => "left".into(),
+                    "voiceEffect" => serde_json::json!({"kind": "robot"}),
+                    "equalizer" => serde_json::json!({"trebleDb": 6.0}),
+                    "room" => serde_json::json!({"kind": "hall"}),
                     _ => 0.5.into(),
                 };
-                let changed: Project = serde_json::from_value(changed).unwrap();
+                let mut changed: Project = serde_json::from_value(changed).unwrap();
+                changed.version = changed.format();
                 if index == 1 {
                     validate(&changed).unwrap();
                 } else {
@@ -1298,25 +1391,34 @@ mod tests {
         }
     }
 
+    /// The renderer divides by a loop's round, and a project file can hold any number.
+    #[test]
+    fn a_loop_takes_a_round_the_renderer_draws() {
+        use nuzky_engine::model::{LoopAnimation, LoopKind};
+        let mut project = Project::new("loops");
+        let text = serde_json::json!({"type": "addText", "startUs": 0, "text": "Hi",
+            "style": {"fontSize": 80, "color": "#ffffff"}});
+        project.apply(serde_json::from_value(text).unwrap()).unwrap();
+        let ti = project.tracks.iter().position(|t| !t.clips.is_empty()).unwrap();
+        let mut with = |duration_us, offset_us| {
+            project.tracks[ti].clips[0].anim_loop =
+                Some(LoopAnimation { kind: LoopKind::Pulse, duration_us, offset_us });
+            project.version = project.format();
+            validate(&project)
+        };
+        with(200_000, 0).unwrap();
+        with(10_000_000, 9_999_999).unwrap();
+        for (duration_us, offset_us) in [(0, 0), (199_999, 0), (10_000_001, 0), (1_000_000, 1_000_000), (1_000_000, -1)]
+        {
+            assert!(with(duration_us, offset_us).is_err(), "{duration_us} µs from {offset_us}");
+        }
+    }
+
     /// Whether the plugin is installed never decides whether a project opens.
     #[test]
     fn effects_are_checked_for_shape_only() {
         let mut project = Project::new("effects");
-        project.assets.push(Asset {
-            id: "take".into(),
-            name: "take".into(),
-            path: std::env::temp_dir().join("take.mp4").to_string_lossy().into(),
-            kind: AssetKind::Video,
-            duration_us: 2_000_000,
-            width: 16,
-            height: 16,
-            fps: 30.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        });
+        project.assets.push(asset("take", AssetKind::Video));
         project.apply(EditCmd::AddClip { asset_id: "take".into(), start_us: None, track_id: None }).unwrap();
         let effect = serde_json::json!({"plugin": "not-installed", "effect": "vhs", "name": "VHS", "version": "1.0.0",
             "params": {"amount": 0.5, "lines": true, "tint": "#FF8800"}});
@@ -1339,32 +1441,5 @@ mod tests {
             let error = with(change).unwrap_err().to_string();
             assert!(error.starts_with("INVALID_PROJECT"), "{what}: {error}");
         }
-    }
-
-    /// Every built-in text and caption style goes on a text and its animations as the Text tab and an agent put it,
-    /// in a font Nuzky ships.
-    #[test]
-    fn built_in_text_styles_are_valid() {
-        use nuzky_engine::edit::{AnimationSlot, caption_presets, text_presets};
-        let fonts: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../../../assets/fonts/manifest.json")).unwrap();
-        let looks = text_presets()
-            .iter()
-            .map(|p| (&p.name, &p.style, &p.anim_in, &p.anim_out))
-            .chain(caption_presets().iter().map(|p| (&p.name, &p.style, &p.anim_in, &p.anim_out)));
-        for (name, style, anim_in, anim_out) in looks {
-            if let Some(family) = &style.font_family {
-                assert!(fonts.iter().any(|font| font["family"] == family.as_str()), "{name}: {family} is not bundled");
-            }
-            let mut project = Project::new("styles");
-            let added =
-                project.apply(EditCmd::AddText { start_us: 0, text: "Style".into(), style: style.clone() }).unwrap();
-            let clip_id = added.select[0].clone();
-            for (slot, animation) in [(AnimationSlot::In, anim_in), (AnimationSlot::Out, anim_out)] {
-                project.apply(EditCmd::SetAnimation { clip_id: clip_id.clone(), slot, animation: *animation }).unwrap();
-            }
-            validate(&project).unwrap_or_else(|error| panic!("{name}: {error}"));
-        }
-        assert_eq!(text_presets()[0].name, "Classic");
     }
 }

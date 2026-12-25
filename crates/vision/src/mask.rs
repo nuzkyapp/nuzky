@@ -93,7 +93,7 @@ fn segment(
     let size = (frame.width, frame.height);
     let person = !Yunet::load(models_dir)?.detect(&frame.fit(640), cancel)?.is_empty();
     let path = mask_path(&frame.rgba, size, cache_dir);
-    let (alpha, cached) = alpha_of(frame, &path, models_dir, cancel, progress)?;
+    let (alpha, cached) = alpha_of(frame, &path, models_dir, &mut None, cancel, progress)?;
     let (subject_box, subject_share) = measure(&alpha, size);
     Ok(Mask { path, width: size.0, height: size.1, subject_box, subject_share, person, cached })
 }
@@ -115,7 +115,30 @@ pub fn subject_alpha(
 ) -> Result<(Vec<u8>, bool)> {
     models::require(models::MASK, models_dir)?;
     let path = mask_path(rgba, (width, height), cache_dir);
-    alpha_of(Frame { width, height, rgba: rgba.to_vec() }, &path, models_dir, cancel, progress)
+    alpha_of(Frame { width, height, rgba: rgba.to_vec() }, &path, models_dir, &mut None, cancel, progress)
+}
+
+/// The subject's alpha over several pictures in turn, for which the model loads once.
+#[derive(Default)]
+pub(crate) struct Subjects(Option<BiRefNet>);
+
+impl Subjects {
+    pub(crate) fn loaded(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn alpha(
+        &mut self,
+        rgba: &[u8],
+        (width, height): (u32, u32),
+        models_dir: &Path,
+        cache_dir: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>> {
+        let path = mask_path(rgba, (width, height), cache_dir);
+        let frame = Frame { width, height, rgba: rgba.to_vec() };
+        alpha_of(frame, &path, models_dir, &mut self.0, cancel, &mut |_| {}).map(|(alpha, _)| alpha)
+    }
 }
 
 /// The file the subject's alpha over such a frame is cached in, made yet or not. The cache key is the rendered frame
@@ -132,6 +155,7 @@ fn alpha_of(
     frame: Frame,
     path: &Path,
     models_dir: &Path,
+    model: &mut Option<BiRefNet>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Phase),
 ) -> Result<(Vec<u8>, bool)> {
@@ -150,8 +174,15 @@ fn alpha_of(
             }
         }
     };
+    // Made while this one waited.
+    if let Some(alpha) = read_png(path, size) {
+        return Ok((alpha, true));
+    }
     progress(Phase::Loading);
-    let mut model = BiRefNet::load(models_dir)?;
+    let model = match model {
+        Some(model) => model,
+        None => model.insert(BiRefNet::load(models_dir)?),
+    };
     progress(Phase::Segmenting);
     let grid = model.segment(&frame, cancel)?;
     let alpha = upsample(&grid, size);
@@ -213,11 +244,5 @@ fn write_png(path: &Path, (width, height): (u32, u32), alpha: &[u8]) -> Result<(
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Grayscale);
     encoder.write_header()?.write_image_data(alpha).context("Encoding the mask")?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.{}.part", nuzky_engine::edit::new_id()));
-    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.context("Writing the mask")
+    nuzky_engine::replace::write_whole(path, &bytes).context("Writing the mask")
 }

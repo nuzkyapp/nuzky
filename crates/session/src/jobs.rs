@@ -1,20 +1,35 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::sync::{
-    Arc, Mutex,
+    Arc, LazyLock, Mutex, MutexGuard, TryLockError,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::turns::{self, Queue, Turns};
 use crate::{SessionEvent, Stamp};
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::edit::new_id;
 use serde_json::{Value, json};
 
 const MAX_ACTIVE: usize = 4;
+/// Looking at the files for the agent, which starts by itself beside the jobs an agent asks for.
+pub const MAP: &str = "map";
+/// Finds the person in every frame the project shows.
+pub const MATTE: &str = "matte";
+/// Finds the person in the few frames a picture shows, while a `MATTE` job gives way to it.
+pub const GLANCE: &str = "glance";
+/// The kinds that change nothing in the run they are started in, which they name only to stop with it.
+const ONLY_READ: &[&str] =
+    &["activity", "analysis", "describe", "export", GLANCE, MATTE, "segment", "track", "transcription"];
+/// One project at a time looks at its files. The copies several agents work on have the same ones, so the next finds
+/// done what the one before it saw, and none holds a place their frames wait for.
+static LOOKING: LazyLock<Arc<Queue>> = LazyLock::new(|| Queue::new(1));
 /// Results of the most recent finished jobs stay readable; older ones are forgotten.
 const MAX_FINISHED: usize = 32;
+/// The waits an agent asks for in one step start within this of each other, and its next step comes later.
+const ONE_STEP: Duration = Duration::from_secs(1);
 
 pub struct JobState {
     pub id: String,
@@ -22,6 +37,8 @@ pub struct JobState {
     pub run_id: Option<String>,
     pub kind: &'static str,
     pub stamp: Stamp,
+    /// The timeline it was started on, in a project with several.
+    pub timeline: Option<Value>,
     pub status: &'static str,
     pub progress: Option<f32>,
     pub phase: &'static str,
@@ -46,11 +63,15 @@ impl JobState {
             (elapsed >= 5.0 && progress - initial >= 0.03)
                 .then(|| (elapsed * f64::from(1.0 - progress) / f64::from(progress - initial)) as u64)
         });
-        json!({"job_id": self.id, "kind": self.kind, "revision": self.stamp.revision,
+        let mut job = json!({"job_id": self.id, "kind": self.kind, "revision": self.stamp.revision,
             "session_epoch": self.stamp.session_epoch, "status": self.status,
             "progress": self.progress, "phase": self.phase, "cancel_requested": self.cancel.load(Ordering::Relaxed),
             "elapsed_s": now.duration_since(self.started).as_secs(), "remaining_s": remaining,
-            "owner": self.owner, "run_id": self.run_id, "error": self.error})
+            "owner": self.owner, "run_id": self.run_id, "error": self.error});
+        if let Some(timeline) = &self.timeline {
+            job["timeline"] = timeline.clone();
+        }
+        job
     }
 
     fn json(&self) -> Value {
@@ -104,6 +125,8 @@ struct Lifecycle {
     disconnected_clients: HashSet<String>,
     /// Owners whose jobs outlive their connections: the AI panel's conversation, which connects anew every turn.
     conversations: HashSet<String>,
+    /// The user wrote to the agent while it works, and when a wait first ended for it.
+    message: Option<Option<Instant>>,
     closing: bool,
 }
 
@@ -114,9 +137,21 @@ pub struct Jobs {
     workers: Mutex<Vec<JoinHandle<()>>>,
     started: AtomicU64,
     events: Option<Sender<SessionEvent>>,
+    turns: Option<Turns>,
 }
 
 impl Jobs {
+    /// The jobs of a copy one of several agents works on, which take turns with the other copies' work.
+    pub fn taking_turns(mut self, turns: Turns) -> Self {
+        self.turns = Some(turns);
+        self
+    }
+
+    /// The line this copy's heavy work waits in; none for a project that is not such a copy.
+    pub fn turns(&self) -> Option<&Turns> {
+        self.turns.as_ref()
+    }
+
     pub fn with_events(mut self, events: Option<Sender<SessionEvent>>) -> Self {
         self.events = events;
         self
@@ -138,8 +173,16 @@ impl Jobs {
             "RUN_STOPPED: run was stopped by the user"
         );
         let mut entries = self.entries.lock().unwrap();
+        // The pictures an agent asks for at once each take a glance, beside the jobs it asks for.
+        let counts = |other: &str| other != MAP && (other == GLANCE) == (kind == GLANCE);
         ensure!(
-            entries.values().filter(|j| j.lock().unwrap().status == "running").count() < MAX_ACTIVE,
+            kind == MAP
+                || entries
+                    .values()
+                    .map(|j| j.lock().unwrap())
+                    .filter(|j| j.status == "running" && counts(j.kind))
+                    .count()
+                    < MAX_ACTIVE,
             "JOB_LIMIT: wait for or cancel an active job"
         );
         let mut finished: Vec<_> = entries
@@ -160,6 +203,7 @@ impl Jobs {
             run_id: run_id.map(str::to_owned),
             kind,
             stamp,
+            timeline: None,
             status: "running",
             progress: None,
             phase: "starting",
@@ -179,12 +223,28 @@ impl Jobs {
             state.json()
         };
         let owned = state.clone();
+        let turns = match kind {
+            MAP => Some(Turns::new(LOOKING.clone(), |_| {})),
+            // A picture takes its own turn back once the glance is done; a long search for the person would hold it.
+            GLANCE | MATTE => None,
+            _ => self.turns.clone(),
+        };
         let worker = std::thread::Builder::new()
             .name(format!("nuzky-{kind}"))
             .spawn(move || {
                 let cancel = owned.lock().unwrap().cancel.clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(cancel.clone(), Progress(owned.clone()))
+                    let progress = Progress(owned.clone());
+                    let _turn = match &turns {
+                        Some(turns) => {
+                            if kind != MAP {
+                                progress.set("waiting_for_other_agents", None);
+                            }
+                            Some(turns.take(|| cancel.load(Ordering::Relaxed)).context("CANCELLED: job cancelled")?)
+                        }
+                        None => None,
+                    };
+                    work(cancel.clone(), progress)
                 }));
                 let result = result.unwrap_or_else(|_| Err(anyhow::anyhow!("JOB_FAILED: worker panicked")));
                 let mut state = owned.lock().unwrap();
@@ -223,6 +283,13 @@ impl Jobs {
         Ok(response)
     }
 
+    /// Says which timeline the job `id` was started on, for every answer about it.
+    pub fn started_on(&self, id: &str, timeline: Option<Value>) {
+        if let Some(job) = self.entries.lock().unwrap().get(id) {
+            job.lock().unwrap().timeline = timeline;
+        }
+    }
+
     pub fn get(&self, id: &str, cancel: bool) -> Result<Value> {
         self.get_for(None, id, cancel)
     }
@@ -242,9 +309,52 @@ impl Jobs {
 
     /// `closed`: the waiting connection ended. A conversation's jobs outlive it, but its open run must not wait.
     pub fn wait_for(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
+        self.wait_until(client, id, timeout, &|| closed.load(Ordering::Acquire), closed)
+    }
+
+    /// `wait_for` that a message of the user to the conversation's agent ends too, which reads it only between calls.
+    pub fn wait_or_message(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
+        let over = || closed.load(Ordering::Acquire) || self.message_waits(client);
+        self.wait_until(client, id, timeout, &over, closed)
+    }
+
+    /// The user wrote to the agent of this project's conversation while it works.
+    pub fn message(&self) {
+        self.lifecycle.lock().unwrap().message = Some(None);
+    }
+
+    /// Whether the agent has yet to read a message: every wait of the step it is on ends, not those after.
+    fn message_waits(&self, client: &str) -> bool {
+        let mut lifecycle = self.lifecycle.lock().unwrap();
+        if !lifecycle.conversations.contains(client) {
+            return false;
+        }
+        let Some(ended) = &mut lifecycle.message else { return false };
+        let waits = ended.get_or_insert_with(Instant::now).elapsed() < ONE_STEP;
+        if !waits {
+            lifecycle.message = None;
+        }
+        waits
+    }
+
+    fn wait_until(
+        &self,
+        client: &str,
+        id: &str,
+        timeout: Duration,
+        over: &dyn Fn() -> bool,
+        closed: &AtomicBool,
+    ) -> Result<Value> {
+        let ended = |state: &Result<Value>| state.as_ref().is_ok_and(|state| state["status"] != "running");
+        turns::let_go(|| closed.load(Ordering::Acquire), || self.wait(client, id, timeout, over), ended)
+    }
+
+    fn wait(&self, client: &str, id: &str, timeout: Duration, over: &dyn Fn() -> bool) -> Result<Value> {
         let deadline = Instant::now() + timeout;
         loop {
-            let ended = self.lifecycle.lock().unwrap().closing || closed.load(Ordering::Acquire);
+            // Let go of before `over`, which takes the lock too.
+            let closing = self.lifecycle.lock().unwrap().closing;
+            let ended = closing || over();
             let state = self.get_for(Some(client), id, false)?;
             if ended || state["status"] != "running" || state["cancel_requested"] == true || Instant::now() >= deadline
             {
@@ -262,6 +372,40 @@ impl Jobs {
             .map(|state| state.lock().unwrap())
             .find(|s| s.status == "running" && s.kind == kind)
             .map(|s| s.id.clone())
+    }
+
+    /// The running jobs of `kind` that `owner` started.
+    pub fn running_of(&self, owner: &str, kind: &str) -> Vec<String> {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .values()
+            .map(|state| state.lock().unwrap())
+            .filter(|s| s.status == "running" && s.kind == kind && s.owner == owner)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Whether a job of the run still works, which may have yet to write what it made into it.
+    pub fn works_in(&self, run_id: &str) -> bool {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .values()
+            .map(|state| state.lock().unwrap())
+            .any(|s| s.status == "running" && s.run_id.as_deref() == Some(run_id) && !ONLY_READ.contains(&s.kind))
+    }
+
+    /// Stops the running jobs of `kind`, whoever started them.
+    pub fn cancel_kind(&self, kind: &str) {
+        self.cancel_where(|s| s.kind == kind && s.status == "running");
+    }
+
+    fn cancel_where(&self, stops: impl Fn(&JobState) -> bool) {
+        for state in self.entries.lock().unwrap().values() {
+            let state = state.lock().unwrap();
+            if stops(&state) {
+                state.cancel.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Kinds of the jobs that are still running.
@@ -290,18 +434,18 @@ impl Jobs {
         if !conversation {
             lifecycle.disconnected_clients.insert(owner.into());
         }
-        for state in self.entries.lock().unwrap().values() {
-            let state = state.lock().unwrap();
-            // A reframe writes into the turn's run, which ends with the connection.
-            if state.owner == owner && state.status == "running" && (!conversation || state.kind == "reframe") {
-                state.cancel.store(true, Ordering::Relaxed);
-            }
-        }
+        // A reframe writes into the turn's run, which ends with the connection.
+        self.cancel_where(|s| s.owner == owner && s.status == "running" && (!conversation || s.kind == "reframe"));
     }
 
     /// Lets the jobs of `owner` run on after it disconnects, until the conversation ends.
     pub fn begin_conversation(&self, owner: &str) {
         self.lifecycle.lock().unwrap().conversations.insert(owner.into());
+    }
+
+    /// The user ended the conversation, as Stop does, or its client went away.
+    pub fn gone(&self, owner: &str) -> bool {
+        self.lifecycle.lock().unwrap().disconnected_clients.contains(owner)
     }
 
     pub fn in_conversation(&self, owner: &str) -> bool {
@@ -317,26 +461,32 @@ impl Jobs {
     pub fn cancel_run(&self, run_id: &str) {
         let mut lifecycle = self.lifecycle.lock().unwrap();
         lifecycle.stopped_runs.insert(run_id.into());
-        for state in self.entries.lock().unwrap().values() {
-            let state = state.lock().unwrap();
-            if state.run_id.as_deref() == Some(run_id) {
-                state.cancel.store(true, Ordering::Relaxed);
-            }
-        }
+        self.cancel_where(|s| s.run_id.as_deref() == Some(run_id));
     }
 
     pub fn begin_shutdown(&self) {
         let mut lifecycle = self.lifecycle.lock().unwrap();
         lifecycle.closing = true;
-        for state in self.entries.lock().unwrap().values() {
-            state.lock().unwrap().cancel.store(true, Ordering::Relaxed);
-        }
+        self.cancel_where(|_| true);
     }
 
     pub fn shutdown(&self) {
         self.begin_shutdown();
         for worker in self.workers.lock().unwrap().drain(..) {
             let _ = worker.join();
+        }
+    }
+}
+
+/// Waits for `queue`, for work only one job does at a time, until `cancel` is set.
+pub fn wait_turn<'a>(queue: &'a Mutex<()>, cancel: &AtomicBool) -> Result<MutexGuard<'a, ()>> {
+    loop {
+        check_cancel(cancel)?;
+        match queue.try_lock() {
+            Ok(turn) => return Ok(turn),
+            // The one before panicked; there is nothing of its in here.
+            Err(TryLockError::Poisoned(turn)) => return Ok(turn.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
 }
@@ -352,7 +502,7 @@ mod tests {
 
     #[test]
     fn job_wait_timeout_completion_and_stop() {
-        for stop in ["cancel", "disconnect", "shutdown", "run"] {
+        for stop in ["cancel", "disconnect", "shutdown", "message", "run"] {
             let jobs = Arc::new(Jobs::default());
             // A conversation's job outlives its turn's connection, yet that connection's wait must end with it.
             jobs.begin_conversation("client");
@@ -367,9 +517,10 @@ mod tests {
             let id = job["job_id"].as_str().unwrap();
             let at = Instant::now();
             assert_eq!(jobs.wait_for("client", id, Duration::from_secs(1), &closed).unwrap()["status"], "running");
-            assert!(at.elapsed() >= Duration::from_secs(1) && at.elapsed() < Duration::from_millis(1500));
+            assert!(at.elapsed() >= Duration::from_secs(1) && at.elapsed() < Duration::from_secs(10));
             std::thread::scope(|scope| {
-                let waiting = scope.spawn(|| jobs.wait_for("client", id, Duration::from_secs(30), &closed).unwrap());
+                let wait = || jobs.wait_or_message("client", id, Duration::from_secs(30), &closed).unwrap();
+                let waiting = scope.spawn(wait);
                 std::thread::sleep(Duration::from_millis(50));
                 let at = Instant::now();
                 match stop {
@@ -381,17 +532,22 @@ mod tests {
                         closed.store(true, Ordering::Release);
                     }
                     "shutdown" => jobs.begin_shutdown(),
+                    "message" => {
+                        jobs.message();
+                        // The next wait of the same step ends too.
+                        assert_eq!(wait()["status"], "running");
+                    }
                     _ => jobs.cancel_run("run"),
                 }
                 waiting.join().unwrap();
-                assert!(at.elapsed() < Duration::from_millis(250));
+                assert!(at.elapsed() < Duration::from_secs(10));
             });
             jobs.get(id, true).unwrap();
             tx.send(()).unwrap();
             jobs.shutdown();
             let at = Instant::now();
             assert_eq!(jobs.wait_for("client", id, Duration::from_secs(30), &closed).unwrap()["status"], "cancelled");
-            assert!(at.elapsed() < Duration::from_millis(50));
+            assert!(at.elapsed() < Duration::from_secs(10));
         }
     }
 

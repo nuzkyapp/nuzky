@@ -2,18 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ownTransform } from "../../lib/keyframes";
 import { create } from "zustand";
 import { AlignCenter, AlignLeft, AlignRight, CircleSlash, RotateCcw } from "lucide-react";
-import { LIMITS } from "../../lib/limits";
+import { parseNumber } from "../../lib/numbers";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
-import { languageName } from "../../lib/speech";
-import { applyCaptionLook, captionLookCmds, editClip, endPreview, showPastEntry, isCaptionTrack, patched, placeCaptions, presetOver, previewHandlers, restyleCaptions, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
-import type { Animation, CaptionPreset, Clip, EditCmd, LetterCase, Project, TextAlign, TextPreset, TextShadow, TextStyle, Track, Transform } from "../../lib/types";
+import { ALL_WEIGHTS, BOX, CASES, DEFAULT_FONT, HIGHLIGHT, SHADOW, WEIGHT_NAMES, across, boxColorPatch, boxOpacity, boxOpacityPatch, builtInStyles, captionLookEdits, forTrack, keyColorPatch, keyPickPatch, markedByHand, shadowPatch, sizeRange, titleCmds, unlitReason } from "../../lib/textStyle";
+import { languageName } from "../../lib/transcript";
+import { applyCaptionLook, captionLookCmds, captionPlace, editClip, endPreview, isCaptionTrack, markKeyWords, patched, placeCaptions, previewHandlers, restyleCaptions, showPastEntry, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
+import type { CaptionPreset, Clip, EditCmd, Project, TextAlign, TextPreset, TextShadow, TextStyle, Track, Transform } from "../../lib/types";
 import { FontPicker } from "../FontPicker";
 import { useSpeechLanguage } from "../panel/CaptionLanguages";
-import { MyStyles, StyleTile, builtInStyles, forTrack, useMyStyles, useRestyleSource, type Tile } from "./CaptionStyles";
-import { ALL_WEIGHTS, DEFAULT_FONT, WEIGHT_NAMES, useFontWeights } from "../../lib/fonts";
-import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, ROW_LABEL, Section, Segmented, Slider, TextSwatch, lockedProps, parseNumber, useLockReason } from "../ui";
+import { MyStyles, StyleTile, useMyStyles, useRestyleSource, type Tile } from "./CaptionStyles";
+import { useFontWeights } from "../../lib/fonts";
+import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, ROW_LABEL, Section, Segmented, Slider, TextSwatch, lockedProps, useLockReason } from "../ui";
+import { captionKeys, keyAsText } from "../../lib/keywords";
 import { MoreFold } from "./More";
-import { captionKeys, keyAsText, markKeyWords } from "../../lib/keywords";
 
 /** Which text folds are open and whether a caption's inspector styles every caption, for this session, wherever they show. */
 export const useStyleUi = create<{ more: boolean; position: boolean; allCaptions: boolean; allTitleStyles: boolean; style: boolean }>(() => ({
@@ -69,17 +70,6 @@ function TextField({ clipId, text }: { clipId: string; text: string }) {
       className="min-h-[52px] shrink-0 resize-none rounded-lg border border-white/[.07] bg-well px-3 pt-2.5 pb-5 text-[16px] leading-5 font-bold tracking-[0.03em] text-fg outline-offset-0 focus:border-accent disabled:opacity-40"
     />
   );
-}
-
-/**
- * Why no word of a karaoke caption lights up, or null when they do: the engine highlights words only
- * while the text is exactly them joined by single spaces.
- */
-function unlitReason(clip: Clip, text: string) {
-  const words = clip.content.type === "text" ? (clip.content.words ?? []) : [];
-  if (words.length === 0) return "This caption has no word timing. Regenerate captions to add it.";
-  if (words.map((w) => w.text).join(" ") !== text) return "Words were added or removed, so none lights up. Regenerate captions to bring it back.";
-  return null;
 }
 
 const SCOPES = [
@@ -173,13 +163,6 @@ const MORE_SUMMARY = ["Outline", "box", "shadow", "spacing", "alignment"];
 function styleSummary(style: TextStyle) {
   return `${style.fontFamily || DEFAULT_FONT} ${WEIGHT_NAMES[weightOf(style)] ?? ""}`.trim();
 }
-
-/** A text's style: its look, with the animations the style brings; the text keeps its own font when the style has none. */
-function titleCmds(p: TextPreset, clip: Clip, style: TextStyle, unit: number): EditCmd[] {
-  const animate = (slot: "in" | "out", animation: Animation | null | undefined): EditCmd[] => (animation ? [{ type: "setAnimation", clipId: clip.id, slot, animation }] : []);
-  return [{ type: "updateClip", clipId: clip.id, style: presetOver(p.style, style, unit) }, ...animate("in", p.animIn), ...animate("out", p.animOut)];
-}
-
 /**
  * The Text tab's styles for a text that is not a caption: the first group, and the text's own style when it is in
  * another, until Show all lists every group. Pointing at a tile draws the text in it in the preview.
@@ -264,8 +247,7 @@ function CaptionLooks({
   const mine = useMyStyles();
   useEffect(() => endPreview, []);
   const captionLook = (look: CaptionPreset) => ({ style: look.style, animIn: look.animIn ?? null, animOut: look.animOut ?? null });
-  const animate = (slot: "in" | "out", animation: Animation | null | undefined): EditCmd => ({ type: "setAnimation", clipId: clip.id, slot, animation: animation ?? null });
-  const thisCaption = (look: CaptionPreset): EditCmd[] => [{ type: "updateClip", clipId: clip.id, style: presetOver(look.style, style, unit) }, animate("in", look.animIn), animate("out", look.animOut)];
+  const thisCaption = (look: CaptionPreset) => captionLookEdits(clip, captionLook(look), unit);
   const apply = (look: CaptionPreset) => (everyCaption ? void applyCaptionLook(captionLook(look), look.name, trackId) : edit(thisCaption(look)));
   // What a tile under the pointer draws in the preview: the edits its click makes.
   const preview = (look: CaptionPreset) => (everyCaption ? (project: Project) => captionLookCmds(project, captionLook(look), trackId) : thisCaption(look));
@@ -344,15 +326,6 @@ export type SetStyle = (patch: StylePatch, key: string) => void;
 /** `scale` is the shown text's `textScale` and `scales` those of `styles`, so Size shows and sets the size each text is drawn at. */
 type StyleProps = { style: TextStyle; styles?: TextStyle[]; setStyle: SetStyle; unit?: number; scale?: number; scales?: number[] };
 
-function across(style: TextStyle, styles: TextStyle[] = [style]) {
-  const json = (v: unknown) => JSON.stringify(v ?? null);
-  return {
-    differ: (get: (s: TextStyle) => unknown) => styles.some((s) => json(get(s)) !== json(get(style))),
-    all: (has: (s: TextStyle) => boolean) => styles.every(has),
-    on: (has: (s: TextStyle) => boolean) => ({ checked: styles.every(has), mixed: styles.some(has) && !styles.every(has) }),
-  };
-}
-
 /** What a text needs most, then the rest folded under More style. */
 export function StyleSection({ style, styles, setStyle, unit, scale, scales, maxSize = 300 }: StyleProps & { maxSize?: number }) {
   return (
@@ -365,32 +338,23 @@ export function StyleSection({ style, styles, setStyle, unit, scale, scales, max
   );
 }
 
-const CASES: { id: LetterCase; label: React.ReactNode; title: string }[] = [
-  {
-    id: "none",
-    label: (
-      <span className="flex items-center justify-center">
-        <CircleSlash size={14} aria-hidden />
-        <span className="sr-only">As typed</span>
-      </span>
-    ),
-    title: "As typed",
-  },
-  { id: "upper", label: "AB", title: "All caps" },
-  { id: "lower", label: "ab", title: "All small letters" },
-  { id: "title", label: "Ab", title: "Each word capitalised" },
-];
+const CASE_LABELS = CASES.map(({ id, short, title }) => ({
+  id,
+  title,
+  label: short || (
+    <span className="flex items-center justify-center">
+      <CircleSlash size={14} aria-hidden />
+      <span className="sr-only">{title}</span>
+    </span>
+  ),
+}));
 
 /** Font, size, colour and case: what a text needs most. */
 export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales, maxSize = 300 }: StyleProps & { maxSize?: number }) {
   const { differ } = across(style, styles);
   const drawn = (s: TextStyle, k: number) => Math.round(s.fontSize * k * 100);
   const sizeMixed = scales ? (styles ?? [style]).some((s, i) => drawn(s, scales[i]) !== drawn(style, scale)) : differ((s) => s.fontSize);
-  // Sizes every edited text can draw at while its font size stays in the range it always had.
-  const ks = [scale, ...(scales ?? [])];
-  const sizeMax = maxSize * unit * Math.min(...ks);
-  const sizeMin = Math.min(12 * unit * Math.max(...ks), sizeMax);
-  const setSize = (v: number) => setStyle(ks.every((k) => k === scale) ? { fontSize: v / scale } : (_, k) => ({ fontSize: v / k }), "size");
+  const size = sizeRange(scale, scales ?? [], unit, maxSize);
   const fonts = differ((s) => s.fontFamily);
   const own = useFontWeights(style.fontFamily);
   return (
@@ -406,14 +370,14 @@ export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales
           onWeight={(fontWeight) => setStyle({ fontWeight, bold: fontWeight >= 600 }, "weight")}
         />
       </FieldRow>
-      <Slider label="Size" stacked mixed={sizeMixed} value={style.fontSize * scale} min={sizeMin} max={sizeMax} step={1} format={(v) => String(Math.round(v))} onChange={setSize} />
+      <Slider label="Size" stacked mixed={sizeMixed} value={style.fontSize * scale} min={size.min} max={size.max} step={1} format={(v) => String(Math.round(v))} onChange={(v) => setStyle(size.patch(v), "size")} />
       <ColorInput label="Color" mixed={differ((s) => s.color)} value={style.color} onChange={(v) => setStyle({ color: v }, "color")} />
       <div className="flex min-h-[26px] items-center gap-2">
         <span data-row-label className={`${ROW_LABEL} text-muted`}>
           Case
         </span>
         <div className="min-w-0 flex-1">
-          <Segmented label="Case" value={differ((s) => s.letterCase ?? "none") ? null : (style.letterCase ?? "none")} onChange={(letterCase) => setStyle({ letterCase }, "case")} options={CASES} />
+          <Segmented label="Case" value={differ((s) => s.letterCase ?? "none") ? null : (style.letterCase ?? "none")} onChange={(letterCase) => setStyle({ letterCase }, "case")} options={CASE_LABELS} />
         </div>
       </div>
     </>
@@ -425,8 +389,8 @@ export function HighlightRows({ style, styles, setStyle }: StyleProps) {
   const { differ, all, on } = across(style, styles);
   return (
     <>
-      <Checkbox toggle label="Highlight spoken word" {...on((s) => !!s.highlight)} onChange={(v) => setStyle((s) => ({ highlight: v ? (s.highlight ?? "#ffe14d") : null }), "highlight")} />
-      {all((s) => !!s.highlight) && <ColorInput label="Highlight color" mixed={differ((s) => s.highlight)} value={style.highlight ?? "#ffe14d"} onChange={(highlight) => setStyle({ highlight }, "highlightColor")} />}
+      <Checkbox toggle label="Highlight spoken word" {...on((s) => !!s.highlight)} onChange={(v) => setStyle((s) => ({ highlight: v ? (s.highlight ?? HIGHLIGHT) : null }), "highlight")} />
+      {all((s) => !!s.highlight) && <ColorInput label="Highlight color" mixed={differ((s) => s.highlight)} value={style.highlight ?? HIGHLIGHT} onChange={(highlight) => setStyle({ highlight }, "highlightColor")} />}
     </>
   );
 }
@@ -438,14 +402,13 @@ export function HighlightRows({ style, styles, setStyle }: StyleProps) {
 export function KeywordRows({ style, styles, setStyle, clips }: StyleProps & { clips?: Clip[] }) {
   const { differ, all } = across(style, styles);
   const pick = differ((s) => s.keywords?.pick ?? "off") ? null : (style.keywords?.pick ?? "off");
-  const marked = !!clips?.some((c) => c.content.type === "text" && c.content.words?.some((w) => w.marked));
-  const manual = (s: TextStyle) => (!s.keywords || s.keywords.color.toLowerCase() === KEYWORD_COLOR ? null : { ...s.keywords, pick: null });
+  const marked = markedByHand(clips ?? []);
   return (
     <>
       <Segmented
         label="Key words"
         value={pick}
-        onChange={(id) => setStyle((s) => ({ keywords: id === "off" ? manual(s) : { color: s.keywords?.color ?? KEYWORD_COLOR, pick: id } }), "keywords")}
+        onChange={(id) => setStyle(keyPickPatch(id === "off" ? null : id), "keywords")}
         options={KEYWORD_PICKS}
         compact
       />
@@ -454,7 +417,7 @@ export function KeywordRows({ style, styles, setStyle, clips }: StyleProps & { c
           label="Key word color"
           mixed={differ((s) => s.keywords?.color ?? KEYWORD_COLOR)}
           value={style.keywords?.color ?? KEYWORD_COLOR}
-          onChange={(color) => setStyle((s) => ({ keywords: { color, pick: s.keywords ? s.keywords.pick : null } }), "keywordColor")}
+          onChange={(color) => setStyle(keyColorPatch(color), "keywordColor")}
         />
       )}
     </>
@@ -516,22 +479,13 @@ function AlignIcon({ icon: Icon, name }: { icon: typeof AlignLeft; name: string 
   );
 }
 
-/** CapCut's own shadow, as it starts when turned on. */
-const SHADOW: TextShadow = { color: "#000000", opacity: 0.9, blur: 15, distance: 5, angle: -45 };
-/** A box as it starts when turned on: black at 70 %. */
-const BOX = "#000000b3";
-
 const percent = (v: number) => String(Math.round(v));
 const degrees = (s: string) => ((((parseNumber(s) + 180) % 360) + 360) % 360) - 180;
-/** The opacity of a `#rrggbbaa` box, 1 for `#rrggbb`. */
-const boxOpacity = (box: string) => (box.length >= 9 ? parseInt(box.slice(7, 9), 16) / 255 : 1);
-const withOpacity = (box: string, opacity: number) => box.slice(0, 7) + Math.round(opacity * 255).toString(16).padStart(2, "0");
 
 export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
   const { differ, all, on } = across(style, styles);
   const shadow = all((s) => !!s.shadow) ? style.shadow : null;
-  // Merged into each shadow as it is when the edit goes out, so quick changes to two of its settings both stick.
-  const setShadow = (patch: Partial<TextShadow>, key: string) => setStyle((s) => (s.shadow ? { shadow: { ...s.shadow, ...patch } } : {}), key);
+  const setShadow = (patch: Partial<TextShadow>, key: string) => setStyle(shadowPatch(patch), key);
   const shadowDiffers = (k: keyof TextShadow) => differ((s) => s.shadow?.[k]);
   const box = all((s) => s.background !== null) ? (style.background ?? BOX) : null;
   return (
@@ -548,10 +502,10 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
       <Checkbox toggle label="Background box" {...on((s) => s.background !== null)} onChange={(v) => setStyle((s) => ({ background: v ? (s.background ?? BOX) : null }), "bg")} />
       {box && (
         <>
-          <ColorInput label="Box color" mixed={differ((s) => s.background?.slice(0, 7))} value={box} onChange={(v) => setStyle((s) => ({ background: v.slice(0, 7) + (s.background ?? "").slice(7) }), "bgColor")} />
+          <ColorInput label="Box color" mixed={differ((s) => s.background?.slice(0, 7))} value={box} onChange={(v) => setStyle(boxColorPatch(v), "bgColor")} />
           <div className="grid grid-cols-2 gap-2">
             <div className="min-w-0">
-              <Slider label="Box opacity" narrow mixed={differ((s) => s.background && Math.round(boxOpacity(s.background) * 100))} value={boxOpacity(box) * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setStyle((s) => (s.background ? { background: withOpacity(s.background, v / 100) } : {}), "bgOpacity")} />
+              <Slider label="Box opacity" narrow mixed={differ((s) => s.background && Math.round(boxOpacity(s.background) * 100))} value={boxOpacity(box) * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setStyle(boxOpacityPatch(v / 100), "bgOpacity")} />
             </div>
             <div className="min-w-0">
               <Slider label="Corners" name="Box corners" narrow mixed={differ((s) => s.boxRadius ?? BOX_RADIUS)} value={(style.boxRadius ?? BOX_RADIUS) * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setStyle({ boxRadius: v / 100 }, "boxRadius")} />
@@ -598,7 +552,7 @@ export function CaptionPosition({ clips, trackId, title = "Position", flush }: {
     const values = free.map((c) => ownTransform(c)[k]);
     return { value: values[0] ?? 0, mixed: values.some((v) => Math.abs(v - values[0]) > 1e-4) };
   };
-  const set = (patch: Partial<Omit<Transform, "crop" | "mask">>, key: string) => placeCaptions(patch, `captions:place:${key}`, trackId);
+  const set = (patch: Partial<Omit<Transform, "crop" | "mask" | "masks">>, key: string) => placeCaptions(patch, `captions:place:${key}`, trackId);
   const none = free.length === 0;
   const why = none ? "Every caption has keyframes, which decide where it is" : undefined;
   const [x, y, scale, rotation, opacity] = PLACE.map(field);
@@ -616,7 +570,7 @@ export function CaptionPosition({ clips, trackId, title = "Position", flush }: {
       <Slider label="Position Y" disabled={none} title={why} mixed={y.mixed} value={y.value * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ y: v / 100 }, "y")} />
       <Slider label="Rotation" disabled={none} title={why} mixed={rotation.mixed} value={rotation.value} min={-180} max={180} step={1} unit="°" format={percent} onChange={(v) => set({ rotation: v }, "rotation")} />
       <Slider label="Opacity" disabled={none} title={why} mixed={opacity.mixed} value={opacity.value * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
-      <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" disabled={none} disabledReason={why} onClick={() => set({ x: 0, y: LIMITS.captionY, scale: 1, rotation: 0, opacity: 1 }, "reset")}>
+      <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" disabled={none} disabledReason={why} onClick={() => set({ x: 0, ...captionPlace(useEditor.getState().snap!.project.canvas), rotation: 0, opacity: 1 }, "reset")}>
         <RotateCcw size={13} /> Reset
       </Button>
     </Disclosure>

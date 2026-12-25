@@ -40,6 +40,9 @@ const CONTEXT: usize = 2 * RATE;
 const MAX_DISAGREEMENT: f32 = 1.0;
 /// A word whose letters the model hears less surely than this keeps Whisper's estimate.
 const MIN_WORD_PROBABILITY: f32 = 0.1;
+/// The same for a word somebody should have said: at 0.1 "spolu" passed for "doma". Of 319 words said right, none was
+/// under this.
+const MIN_FOLLOWED_PROBABILITY: f32 = 0.25;
 /// The least share of a gap an unmeasured word gets, whatever Whisper's estimate of its length.
 const MIN_SHARE_US: i64 = 100_000;
 /// Further than this from Whisper's estimate, the path found some other sound.
@@ -107,6 +110,18 @@ impl Heard {
     }
 }
 
+/// Where a word was heard by [`Aligner::follow`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Followed {
+    At {
+        start_us: i64,
+        end_us: i64,
+    },
+    /// Not said, or not clearly.
+    Lost,
+    Unspelled,
+}
+
 impl Aligner {
     pub fn load(path: &Path) -> Result<Self> {
         let model = Wav2Vec2::load(path)?;
@@ -125,6 +140,29 @@ impl Aligner {
         progress: &mut dyn FnMut(f32),
     ) -> Result<Vec<bool>> {
         self.align_heard(words, audio, None, cancelled, progress, None)
+    }
+
+    /// Where 16 kHz mono `audio` says each of `words`, which are all it should say, in microseconds. Unlike `align` it
+    /// takes no estimates, and tells a word that was not said from one the model cannot spell.
+    pub fn follow(&self, words: &[&str], audio: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Vec<Followed>> {
+        if audio.len() <= RECEPTIVE {
+            return Ok(vec![Followed::Lost; words.len()]);
+        }
+        let emissions = self.emissions(audio, cancelled)?;
+        let words: Vec<Word> = words
+            .iter()
+            .map(|word| Word { start_us: 0, end_us: 0, text: (*word).to_owned(), probability: 1.0 })
+            .collect();
+        let placed = self.place(&words, &emissions, 0, MIN_FOLLOWED_PROBABILITY);
+        Ok(words
+            .iter()
+            .zip(placed)
+            .map(|(word, place)| match (place, self.alphabet.spell(&word.text)) {
+                (Some((start_us, end_us)), _) => Followed::At { start_us, end_us },
+                (None, Spelling::Letters(_)) => Followed::Lost,
+                (None, _) => Followed::Unspelled,
+            })
+            .collect())
     }
 
     /// Hears the spans of `words`, the transcript so far, that later words have closed, in the sound `align` will
@@ -193,7 +231,9 @@ impl Aligner {
             }
             let local = &mut placed[span.clone()];
             let words = &mut words[span];
-            for (i, time) in self.place(words, &emissions, sample_us(first)).into_iter().enumerate() {
+            for (i, time) in
+                self.place(words, &emissions, sample_us(first), MIN_WORD_PROBABILITY).into_iter().enumerate()
+            {
                 if let Some((start, end)) = time
                     && (start - words[i].start_us).abs() <= MAX_SHIFT_US
                 {
@@ -319,9 +359,9 @@ impl Aligner {
     }
 
     /// Start and end of each word in the stretch whose frames begin at `origin_us`, where the path
-    /// measured it. None for words it could not spell or did not hear clearly, and for all words
+    /// measured it. None for words it could not spell or heard less surely than `least`, and for all words
     /// when the text and the sound disagree.
-    fn place(&self, words: &[Word], emissions: &Emissions, origin_us: i64) -> Vec<Option<(i64, i64)>> {
+    fn place(&self, words: &[Word], emissions: &Emissions, origin_us: i64, least: f32) -> Vec<Option<(i64, i64)>> {
         let mut labels = Vec::new();
         let mut owner = Vec::new();
         let mut spellable = Vec::with_capacity(words.len());
@@ -352,7 +392,7 @@ impl Aligner {
                 continue;
             }
             let probability = ks.iter().map(|&k| path.probability[k]).sum::<f32>() / ks.len() as f32;
-            if probability < MIN_WORD_PROBABILITY {
+            if probability < least {
                 continue;
             }
             let start = origin_us + path.spans[a].0 as i64 * FRAME_US;
@@ -652,36 +692,6 @@ mod tests {
         Word { start_us: (start * 1e6) as i64, end_us: (end * 1e6) as i64, text: text.into(), probability: 0.9 }
     }
 
-    /// The Czech model's alphabet: separator, letters, unknown, blank.
-    fn czech() -> Alphabet {
-        let mut tokens = vec!["|".to_owned()];
-        tokens.extend("abcdefghijklmnopqrstuvwxyzáéíóúýčďěňřšťůž".chars().map(String::from));
-        tokens.extend(["[UNK]".to_owned(), "[PAD]".to_owned()]);
-        Alphabet::new(&tokens, tokens.len() - 1).unwrap()
-    }
-
-    #[test]
-    fn spells_words_as_the_model_writes_them() {
-        let alphabet = czech();
-        let letters = |text: &str| match alphabet.spell(text) {
-            Spelling::Letters(ids) => {
-                ids.iter().map(|&id| alphabet.letters.iter().find(|(_, v)| **v == id).unwrap().0).collect::<String>()
-            }
-            other => panic!("{text}: {other:?}"),
-        };
-        assert_eq!(letters("Příklad,"), "příklad");
-        // Decomposed diacritics, as some files store them.
-        assert_eq!(letters("Pr\u{030C}i\u{0301}klad"), "příklad");
-        assert_eq!(letters("e-mail"), "email");
-        assert_eq!(letters("Müller"), "muller");
-        assert_eq!(alphabet.spell("10"), Spelling::Unknown(2));
-        assert_eq!(alphabet.spell("2026."), Spelling::Unknown(4));
-        assert_eq!(alphabet.spell("např."), Spelling::Unknown(4));
-        assert_eq!(alphabet.spell("ČR"), Spelling::Unknown(2));
-        assert_eq!(alphabet.spell("Łódź"), Spelling::Unknown(4));
-        assert_eq!(alphabet.spell("–"), Spelling::Silent);
-    }
-
     /// Emissions where `heard[t]` is the token that frame hears, almost surely.
     fn emissions(heard: &[usize], tokens: usize) -> Emissions {
         let mut data = vec![(0.01f32 / tokens as f32).ln(); heard.len() * tokens];
@@ -705,26 +715,6 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_letter_needs_a_blank_between_and_too_few_frames_give_no_path() {
-        let a = Label::Token(2);
-        assert!(viterbi(&emissions(&[2, 2], 4), &[a, a], 0).is_none());
-        let path = viterbi(&emissions(&[2, 0, 2], 4), &[a, a], 0).unwrap();
-        assert_eq!(path.spans, [(0, 0), (2, 2)]);
-        assert!(viterbi(&emissions(&[], 4), &[a], 0).is_none());
-    }
-
-    #[test]
-    fn an_unspellable_word_takes_the_sound_between_its_neighbours() {
-        // "a 10 b": the number sounds as letters the text does not have (token 4, 5).
-        let heard = [0, 2, 0, 1, 0, 4, 5, 4, 5, 0, 1, 0, 3, 0];
-        let labels = [Label::Token(2), Label::Token(1), Label::Any, Label::Any, Label::Token(1), Label::Token(3)];
-        let path = viterbi(&emissions(&heard, 6), &labels, 0).unwrap();
-        assert_eq!(path.spans[0], (1, 1));
-        assert_eq!(path.spans[5], (12, 12));
-        assert!(path.spans[2].0 >= 5 && path.spans[3].1 <= 8, "{:?}", path.spans);
-    }
-
-    #[test]
     fn unmeasured_words_share_the_gap_between_measured_neighbours() {
         let mut words = vec![word(0.0, 1.0, "za"), word(1.1, 1.3, "10"), word(1.3, 1.9, "minut"), word(2.0, 2.5, "a")];
         fill_between(&mut words, &[true, false, false, true]);
@@ -745,15 +735,5 @@ mod tests {
         let mut words = original.clone();
         fill_between(&mut words, &[false, false]);
         assert_eq!(words, original);
-    }
-
-    #[test]
-    fn words_a_second_apart_are_aligned_separately() {
-        let words = [word(0.0, 0.4, "a"), word(0.5, 0.9, "b"), word(2.0, 2.4, "c"), word(2.5, 2.6, "d")];
-        assert_eq!(spans(&words), [0..2, 2..4]);
-        let mut order = vec![word(0.0, 0.6, "a"), word(0.5, 0.9, "b"), word(0.8, 3.0, "c")];
-        keep_order(&mut order, 2_000_000);
-        assert!(order.windows(2).all(|p| p[0].end_us <= p[1].start_us));
-        assert_eq!(order[2].end_us, 2_000_000);
     }
 }

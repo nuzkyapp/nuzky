@@ -6,12 +6,17 @@ import { check as checkChatGpt, planReady, useChatGpt } from "./chatgpt";
 import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels } from "./models";
 import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
-import { languageName } from "./speech";
-import { formatTime } from "./time";
+import { languageName } from "./transcript";
+import { HIDDEN, OFFER, chatTitle, jobTitle, offered, settled, toolName, withCall, type AiTask, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
+import { isTeamEvent, teamContext, withTeam, withTeamsEnded, type LooksItem, type TeamAsk, type TeamEvent, type TeamItem, type TeamMode } from "./agentTeam";
 import { useEditor } from "./store";
 import { graphicName } from "./graphics";
+import { formatTime } from "./time";
 import { shapeName } from "./shapes";
+import { useSandbox } from "./system";
 import type { Clip, Project, Snapshot } from "./types";
+
+export type { AiTask, Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
 /**
  * An agent the panel can run: the user's own installed Claude Code, Codex, OpenCode or Gemini (Google's Antigravity CLI, `antigravity`), or ChatGPT
@@ -35,31 +40,19 @@ export type AgentErrorCode = "NOT_INSTALLED" | "NOT_SIGNED_IN" | "USAGE_LIMIT" |
 export type AgentEvent =
   | { chat: string; type: "text"; text: string }
   | { chat: string; type: "tool"; id: string; name: string; status: "running" | "done" | "failed"; input?: unknown }
+  | ({ chat: string } & TeamEvent)
   | { chat: string; type: "done"; stopped: boolean }
   | { chat: string; type: "error"; code: AgentErrorCode; message: string };
 
-/** One line of what a run changed, from comparing the project before and after it. */
-export interface RunChange {
-  text: string;
-  /** Clips the line is about, to select them. */
-  clipIds: string[];
-  /** Where on the timeline to look. */
-  atUs: number | null;
-}
-
-/** What a run that ended changed: sent just before it ends, and again with what the cut removed once counted. */
+/** What a run that ended changed: sent just before it ends, and again with what the cut removed once counted or once the agent took back part of it. */
 interface RunSummary {
+  /** The run, or the first one that answered the same message, whose undo step it joined; `changes` count them all. */
   runId: string;
   changes: RunChange[];
+  /** The project differs from before that step, so Undo has something to take back. */
+  changed: boolean;
   /** It cut something out of the video, so a recap can show it. */
   cut: boolean;
-}
-
-export interface Step {
-  id: string;
-  title: string;
-  status: "running" | "done" | "failed" | "stopped" | "interrupted";
-  detail: string | null;
 }
 
 /** A job the agent started that runs on after its turn, as the backend reports it. */
@@ -72,23 +65,9 @@ export interface AgentJob {
   error: string | null;
 }
 
-export interface Choice {
-  label: string;
-  detail: string | null;
-}
-
-/** A picture or video the user attached to a message; the panel's own copy when it was pasted. */
-export interface Attachment {
-  path: string;
-  kind: "image" | "video";
-  name: string;
-  /** A small PNG data URL. */
-  preview: string | null;
-}
-
 export type ChatItem =
   /** `at`: when it was sent, in ms. */
-  | { kind: "user"; text: string; context: string | null; at?: number; attachments?: Attachment[] }
+  | { kind: "user"; text: string; context: string | null; at?: number; attachments?: Attachment[]; task?: AiTask }
   /** `ended`: a tool call the panel does not show came after it, so the agent's next words are a new message. */
   | { kind: "agent"; text: string; ended?: boolean }
   | { kind: "steps"; steps: Step[] }
@@ -96,37 +75,24 @@ export type ChatItem =
   | {
       kind: "run";
       label: string;
-      snap: Snapshot | null;
+      /** It changed the project, so Undo has something to take back. */
+      changed: boolean;
       stopped: boolean;
       changes: RunChange[] | null;
       runId: string | null;
       /** It cut something a recap can show. */
       cut: boolean;
+      /** It was taken back, here, with the editor's Undo or by the agent, and not made again since. */
       undone?: boolean;
     }
   | { kind: "stopped" }
+  | TeamItem
+  | LooksItem
   /** `retry`: the message that failed after the agent had begun answering, for Try again, with what was attached to it. */
-  | { kind: "error"; code: AgentErrorCode; message: string; retry?: string; retryAttachments?: Attachment[] };
+  | { kind: "error"; code: AgentErrorCode; message: string; retry?: string; retryAttachments?: Attachment[]; retryTask?: AiTask };
 
 /** A chat this project keeps, as the list of past chats shows it. */
-export interface ChatSummary {
-  id: string;
-  agent: AgentId;
-  title: string;
-  updatedMs: number;
-}
-
-export interface PromptContext {
-  /** Selected clips at send time, or null when the user removed the chip or nothing is selected. */
-  selection: string[] | null;
-  playheadUs: number | null;
-  frame: boolean;
-  /** Sent from the Your style page: about the creator's style, not the open project. */
-  style: boolean;
-  /** Make a thumbnail: the agent gets the MCP prompt `thumbnail`, with the text as the user's wishes. */
-  thumbnail: boolean;
-  attachments: Attachment[];
-}
+export type ChatSummary = Summary<AgentId>;
 
 /** What the panel is about: the open project, or the creator's style on the Your style page. */
 export type AiAbout = "project" | "style";
@@ -161,6 +127,13 @@ interface AgentState {
   frame: boolean;
   /** Make a thumbnail is in the field: the message asks for a cover and a YouTube thumbnail, the text is an optional note. */
   thumbnail: boolean;
+  /** How many agents the next message goes to, and how they work when it is several. */
+  agentCount: number;
+  teamMode: TeamMode;
+  /** The team the last message asked for. */
+  sentTeam: TeamAsk | null;
+  /** The agent of the team whose work the panel shows. */
+  member: number;
   /** Sent while the agent worked, but it could not take it in that turn: it goes as the next message once the turn ends. `stopped`: Codex stopped for it. */
   next: { text: string; context: PromptContext; stopped: boolean } | null;
   /** The tour's sample: the panel plays a scripted edit instead of running an agent (src/lib/demo.ts). */
@@ -172,6 +145,7 @@ interface AgentState {
 }
 
 const AGENT_KEY = "nuzky.aiAgent";
+const TEAM_KEY = "nuzky.aiTeamMode";
 
 const AGENTS: AgentId[] = ["claude", "codex", "opencode", "chatgpt", "antigravity"];
 const usable = (a: AgentInfo) => !!a.path;
@@ -207,6 +181,10 @@ export const useAgent = create<AgentState>(() => ({
   dropPlayhead: false,
   frame: false,
   thumbnail: false,
+  agentCount: 1,
+  teamMode: localStorage.getItem(TEAM_KEY) === "split" ? "split" : "looks",
+  sentTeam: null,
+  member: 0,
   next: null,
   demo: false,
   demoItems: false,
@@ -215,8 +193,9 @@ export const useAgent = create<AgentState>(() => ({
 
 const agentApi = {
   list: () => invoke<AgentInfo[]>("agent_list"),
-  send: (agent: AgentId, chat: string, turn: string, text: string, context: PromptContext, model: string | null, effort: string | null) =>
-    invoke<void>("agent_send", { agent, chat, turn, text, context, model, effort }),
+  send: (agent: AgentId, chat: string, turn: string, text: string, context: PromptContext, model: string | null, effort: string | null, team: TeamAsk | null) =>
+    invoke<void>("agent_send", { agent, chat, turn, text, context, model, effort, team }),
+  stopMember: (member: number) => invoke<void>("agent_stop_member", { member }),
   stop: (turn: string) => invoke<void>("agent_stop", { turn }),
   /** Whether the working agent took the message in this turn, it goes next, or Codex stopped for it to go next. */
   steer: (turn: string, text: string, context: PromptContext) => invoke<"taken" | "next" | "stopped">("agent_steer", { turn, text, context }),
@@ -226,119 +205,29 @@ const agentApi = {
   save: (chat: string, title: string, items: ChatItem[]) => invoke<void>("agent_chat_save", { chat, title, items }),
 };
 
-/** Tool names as the agent reports them: `mcp__nuzky__get_state` (Claude) or `nuzky.get_state` (Codex, OpenCode and Gemini). */
-const toolName = (raw: string) => raw.replace(/^mcp__nuzky__/, "").replace(/^nuzky[./]/, "");
-
-/** Bookkeeping calls the user does not need to see as steps. */
-const HIDDEN = new Set(["begin_run", "end_run", "job"]);
-/** The tool an agent offers choices with; the panel shows them as buttons, not as a step. */
-const OFFER = "suggest_options";
-export const SEARCHING = "Searching the web";
-
-const TITLES: Record<string, string> = {
-  get_guide: "Reading the guide",
-  get_state: "Read the project",
-  get_transcript: "Read the transcript",
-  get_cuts: "Read the cuts",
-  transcribe: "Transcribing",
-  apply_edits: "Editing",
-  edit_transcript: "Cutting by the transcript",
-  rough_cut: "Making the rough cut",
-  correct_words: "Correcting words",
-  apply_zooms: "Adding zooms",
-  apply_motion: "Adding motion",
-  cut_to_beats: "Cutting to the beat",
-  build_captions: "Adding captions",
-  text_styles: "Looking through text styles",
-  translate_captions: "Translating the captions",
-  get_chapters: "Reading the chapters",
-  propose_chapters: "Suggesting chapters",
-  inspect_frames: "Checking frames",
-  activity: "Scanning picture and sound",
-  import_media: "Importing media",
-  relink_media: "Relinking missing media",
-  add_sticker: "Adding a sticker",
-  export_video: "Exporting",
-  undo_run: "Undoing its changes",
-  web_search: SEARCHING,
-  import_web_image: "Getting a picture from the web",
-  inspect_image: "Looking at a picture",
-  clip_metadata: "Reading when and where clips were shot",
-  frame_sheet: "Looking through a clip",
-  quiet_point: "Finding a quiet spot to cut",
-  audio_spectrum: "Listening for hum and whine",
-  describe_clip: "Describing a clip",
-  track_object: "Following an object",
-};
-
-const ANALYSES: Record<string, string> = {
-  silences: "Finding pauses",
-  loudness: "Measuring loudness",
-  scenes: "Finding scene changes",
-  fillers: "Finding filler words",
-  retakes: "Finding retakes",
-  emphasis: "Finding sentences to zoom",
-  beats: "Finding the beat",
-};
-
-const JOBS: Record<string, string> = {
-  transcription: "Transcribing",
-  export: "Exporting",
-  activity: "Scanning picture and sound",
-  analysis: "Analysing",
-  reframe: "Following the face",
-  matte: "Finding the person",
-  segment: "Finding the person",
-  describe: "Describing a clip",
-  track: "Following an object",
-};
-
 /** What a job the agent left running is doing, with its percentage once known, or why it failed. */
 export function jobText(job: AgentJob): string {
-  const title = JOBS[job.kind] ?? "Working";
+  const title = jobTitle(job.kind);
   if (job.status === "failed") return `${title} failed. ${plainError(job.error ?? "")}`;
   if (job.cancel_requested) return "Stopping…";
   return job.progress === null ? `${title}…` : `${title} ${Math.round(job.progress * 100)}%`;
 }
 
-const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
-
-/** A short step title for a tool call, from what it was asked; tools from elsewhere keep their own name. */
-function stepTitle(raw: string, input?: unknown): string {
-  const name = toolName(raw);
-  if (name === "analyze") return ANALYSES[String(obj(input).kind)] ?? "Analysing the sound";
-  return TITLES[name] ?? name;
+/** Why several agents cannot work on the next message, or null. Only Claude Code lets another agent go on from what the first one read. */
+export function teamBlocked(agent = useAgent.getState().agent): string | null {
+  return agent === "claude" ? null : `Several agents work only with Claude Code for now, not with ${agentName(agent)}`;
 }
 
-const host = (url: unknown): string | null => {
-  try {
-    return new URL(String(url)).host || null;
-  } catch {
-    return null;
-  }
-};
+export const chooseCount = (agentCount: number) => useAgent.setState({ agentCount });
 
-/** The detail worth showing next to a step: which frames, which file, what it searched for. */
-function stepDetail(raw: string, input?: unknown): string | null {
-  const args = obj(input);
-  const name = toolName(raw);
-  if (name === "web_search") return typeof args.query === "string" ? args.query : host(args.url);
-  if (name === "import_web_image") return host(args.url);
-  if (name === "track_object" && typeof args.words === "string") return args.words;
-  if (name === "inspect_frames" && Array.isArray(args.times_us)) return args.times_us.slice(0, 4).map((t) => formatTime(Number(t), false)).join(" · ") + (args.times_us.length > 4 ? " …" : "");
-  if (name === "export_video" && typeof args.path === "string") return args.path.split(/[\\/]/).pop() ?? null;
-  if (name === "apply_edits" && Array.isArray(args.edits)) return args.edits.length === 1 ? "1 change" : `${args.edits.length} changes`;
-  if (name === "import_media" && Array.isArray(args.paths)) return args.paths.length === 1 ? String(args.paths[0]).split(/[\\/]/).pop()! : `${args.paths.length} files`;
-  return null;
+export function chooseTeamMode(teamMode: TeamMode) {
+  localStorage.setItem(TEAM_KEY, teamMode);
+  useAgent.setState({ teamMode });
 }
 
-function offered(input: unknown): Omit<Extract<ChatItem, { kind: "options" }>, "id" | "kind" | "chosen"> | null {
-  const args = obj(input);
-  if (!Array.isArray(args.options)) return null;
-  const options = args.options
-    .map((o) => (typeof o === "string" ? { label: o, detail: null } : { label: String(obj(o).label ?? ""), detail: typeof obj(o).detail === "string" ? (obj(o).detail as string) : null }))
-    .filter((o) => o.label.trim());
-  return options.length ? { question: typeof args.question === "string" ? args.question : null, options } : null;
+/** Stops one agent of the team; what it did so far stays, and the others go on. */
+export function stopMember(member: number) {
+  void agentApi.stopMember(member).catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
 }
 
 export async function loadAgents() {
@@ -390,9 +279,6 @@ export async function loadChats() {
 /** What was typed in each chat of this session, so a draft stays with its own chat. */
 const drafts = new Map<string | null, { draft: string; attachments: Attachment[] }>();
 
-const interrupted = (items: ChatItem[]) =>
-  items.map((it): ChatItem => (it.kind === "steps" ? { ...it, steps: it.steps.map((x) => (x.status === "running" ? { ...x, status: "interrupted" } : x)) } : it));
-
 /** Opens a chat the project keeps, to read and continue it; it stops what the current one left running. */
 export async function openChat(id: string) {
   const s = useAgent.getState();
@@ -402,7 +288,7 @@ export async function openChat(id: string) {
     const opened = await agentApi.open(id);
     if (useAgent.getState().status !== "idle" || useEditor.getState().snap?.sessionEpoch !== epoch) return;
     // What was still running when Nuzky closed did not finish.
-    const items = interrupted(opened.items ?? []);
+    const items = withTeamsEnded(settled(opened.items ?? [], "interrupted"), Date.now(), "interrupted");
     const { chat, draft, attachments } = useAgent.getState();
     drafts.set(chat, { draft, attachments });
     useAgent.setState({ ...endChat(), agent: opened.agent, chat: opened.id, items, pastCount: items.length, draft: "", attachments: [], ...drafts.get(opened.id) });
@@ -416,19 +302,16 @@ export async function openChat(id: string) {
 
 /** Keeps the chat with its project: after each turn, and when something in it changes between turns. */
 async function saveChat(chat: string, items: ChatItem[]) {
-  // A run's snapshot is the whole project, and only undoes it while this session lasts. A problem is about that moment:
-  // reopened, its Try again or "Your message is still here" would no longer be true. What was said on the Your style
-  // page, which shares the conversation, is about every project.
+  // A problem is about that moment: reopened, its Try again or "Your message is still here" would no longer be true.
+  // What was said on the Your style page, which shares the conversation, is about every project.
   let style = false;
-  const kept = items
-    .filter((it) => {
-      if (it.kind === "user") style = it.context === "Your style";
-      return !style && it.kind !== "error";
-    })
-    .map((it) => (it.kind === "run" ? { ...it, snap: null } : it));
+  const kept = items.filter((it) => {
+    if (it.kind === "user") style = it.context === "Your style";
+    return !style && it.kind !== "error";
+  });
   const first = kept.find((i) => i.kind === "user");
   if (first?.kind !== "user") return;
-  const title = (first.text || (first.attachments ?? []).map((a) => a.name).join(", ")).replace(/\s+/g, " ").trim().slice(0, 120);
+  const title = chatTitle(first);
   try {
     await agentApi.save(chat, title, kept);
   } catch (e) {
@@ -510,7 +393,8 @@ export function clipName(clip: Clip, project: Project): string {
   return c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : "Adjustment layer";
 }
 
-function describeContext(c: PromptContext): string | null {
+/** What went with a message, in the words under it; one selected clip by its name. */
+function contextLine(c: PromptContext): string | null {
   if (c.style) return "Your style";
   const parts: string[] = c.thumbnail ? ["Make a thumbnail"] : [];
   const project = useEditor.getState().snap?.project;
@@ -519,6 +403,9 @@ function describeContext(c: PromptContext): string | null {
   if (c.playheadUs !== null) parts.push(`${c.frame ? "Frame" : "Playhead"} ${formatTime(c.playheadUs)}`);
   return parts.length ? parts.join("  ·  ") : null;
 }
+
+/** Why the panel can't run an agent that has no path. */
+export const missingAgent = (id: AgentId) => (useSandbox.getState().allowPrograms ? `Flatpak keeps Nuzky from starting ${agentName(id)}` : `${agentName(id)} is not installed`);
 
 /** Why a message cannot be sent right now, or null; `thumbnail`: whether it asks for one. */
 export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string | null {
@@ -530,9 +417,10 @@ export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string |
     if (status?.state !== "signedIn") return "Sign in to ChatGPT first";
     if (!status.plan) return "Allow Nuzky to use your ChatGPT plan first";
     if (!resolved("chatgpt").model) return error ? `Your ChatGPT models didn't load. ${error}` : "Loading your ChatGPT models…";
-  } else if (s.agents && !s.agents.find((a) => a.id === s.agent)?.path) return `${agentName(s.agent)} is not installed`;
+  } else if (s.agents && !s.agents.find((a) => a.id === s.agent)?.path) return missingAgent(s.agent);
   if (!seesPictures(s.agent) && s.attachments.length) return `${agentName(s.agent)} can't see pictures here. Remove them to send`;
   if (s.status !== "idle") return "Wait for the answer, or stop it";
+  if (useEditor.getState().comparing !== null) return "Use a version or keep the project as it is first";
   const last = s.items[s.items.length - 1];
   if (last?.kind === "error" && last.code === "SESSION_GONE") return "Start a new chat to send this";
   if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the timeline";
@@ -588,7 +476,7 @@ export function translateBlocked(): string | null {
 export function translateCaptions(language: string) {
   if (translateBlocked()) return;
   useDock.setState({ open: true });
-  void send(`Translate the captions into ${languageName(language)}.`, "project", []);
+  void send(`Translate the captions into ${languageName(language)}.`, "project", [], { type: "translate", language });
   // After send, which starts the turn; it ends when the turn does.
   if (useAgent.getState().status === "working") useAgent.setState({ translating: language });
 }
@@ -612,20 +500,26 @@ export async function askAgent(text: string) {
   window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('aside[aria-label="AI"] textarea')?.focus(), 0);
 }
 
-/** `attachments`: what goes with it; by default the draft's, when it sends the draft. */
-export async function send(text = useAgent.getState().draft.trim(), about: AiAbout = useAgent.getState().about, attachments?: Attachment[]) {
+/** `attachments`: what goes with it; by default the draft's, when it sends the draft. `task`: the button that asks. */
+export async function send(text = useAgent.getState().draft.trim(), about: AiAbout = useAgent.getState().about, attachments?: Attachment[], task?: AiTask) {
   const s = useAgent.getState();
   const fromDraft = text === s.draft.trim();
   const attached = attachments ?? (fromDraft ? s.attachments : []);
   if ((!text && !attached.length && !(s.thumbnail && about === "project")) || sendBlocked()) return;
-  const context = promptContext(about, attached);
+  const context = { ...promptContext(about, attached), ...(task ? { task } : {}) };
   const thumbnailOnly = !text && context.thumbnail;
+  // A cover, or a talk about the style, is one agent's work.
+  const team = s.agentCount > 1 && !teamBlocked(s.agent) && about === "project" && !context.thumbnail ? { agents: s.agentCount, mode: s.teamMode } : null;
+  const under = [contextLine(thumbnailOnly ? { ...context, thumbnail: false } : context), team && teamContext(team)].filter(Boolean).join(" · ");
   useAgent.setState({
     // Earlier problems are over once a new message goes; their Try again would send this one.
     items: [
       ...(s.demoItems ? [] : s.items.filter((i) => i.kind !== "error")),
-      { kind: "user", text: thumbnailOnly ? "Make a thumbnail" : text, context: describeContext(thumbnailOnly ? { ...context, thumbnail: false } : context), at: Date.now(), ...(attached.length ? { attachments: attached } : {}) },
+      { kind: "user", text: thumbnailOnly ? "Make a thumbnail" : text, context: under || null, at: Date.now(), ...(attached.length ? { attachments: attached } : {}), ...(task ? { task } : {}) },
     ],
+    agentCount: 1,
+    sentTeam: team,
+    member: 0,
     about,
     draft: fromDraft ? "" : s.draft,
     attachments: attachments === undefined && fromDraft ? [] : s.attachments,
@@ -635,7 +529,7 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
     thumbnail: false,
     demoItems: false,
   });
-  await start(text, context);
+  await start(text, context, team);
 }
 
 /** Why a message cannot go to the agent while it works, or null. */
@@ -659,7 +553,7 @@ export async function steer(text = useAgent.getState().draft.trim()) {
   const attached = fromDraft ? s.attachments : [];
   if ((!text && !attached.length) || s.status !== "working" || !s.turn || steerBlocked()) return;
   const context = promptContext(s.about, attached);
-  const shown = { kind: "user" as const, text, context: describeContext(context), at: Date.now(), ...(attached.length ? { attachments: attached } : {}) };
+  const shown = { kind: "user" as const, text, context: contextLine(context), at: Date.now(), ...(attached.length ? { attachments: attached } : {}) };
   useAgent.setState({
     items: [...s.items, shown],
     draft: fromDraft ? "" : s.draft,
@@ -686,7 +580,7 @@ export async function steer(text = useAgent.getState().draft.trim()) {
 }
 
 /** Starts a turn for a message the conversation already shows. */
-async function start(text: string, context: PromptContext) {
+async function start(text: string, context: PromptContext, team: TeamAsk | null = null) {
   const s = useAgent.getState();
   // The chat is named here, before sending, so even an agent that fails at once is heard.
   const chat = s.chat ?? crypto.randomUUID();
@@ -694,19 +588,15 @@ async function start(text: string, context: PromptContext) {
   useAgent.setState({ chat, turn, jobs: [], status: "working", startedAt: Date.now() });
   try {
     const { model, effort } = resolved(s.agent);
-    await agentApi.send(s.agent, chat, turn, text, context, model?.slug ?? null, effort);
+    await agentApi.send(s.agent, chat, turn, text, context, model?.slug ?? null, effort, team);
     // Kept from its first message, so a crash during the answer does not lose the chat.
     if (useAgent.getState().chat === chat) void saveChat(chat, useAgent.getState().items);
   } catch (e) {
     const text = errorText(e);
-    fail(text.startsWith("NOT_INSTALLED") ? "NOT_INSTALLED" : "AGENT_FAILED", plainError(text));
+    const code = (["NOT_INSTALLED", "SESSION_GONE"] as const).find((code) => text.startsWith(code));
+    fail(code ?? "AGENT_FAILED", plainError(text));
     void watchJobs();
   }
-}
-
-/** The run card's own Undo ran and undid the run: it says so instead of offering Undo again. */
-export function markUndone(index: number) {
-  useAgent.setState((s) => ({ items: s.items.map((it, i) => (i === index && it.kind === "run" ? { ...it, undone: true } : it)) }));
 }
 
 /** Answers the agent's question with the option picked. */
@@ -736,11 +626,12 @@ export async function stop() {
  */
 function fail(code: AgentErrorCode, message: string) {
   const s = useAgent.getState();
-  let items = interrupted(s.items);
+  let items = withTeamsEnded(settled(s.items, "interrupted"), Date.now(), "interrupted");
   let draft = s.draft;
   let attachments = s.attachments;
   let retry: string | undefined;
   let retryAttachments: Attachment[] | undefined;
+  let retryTask: AiTask | undefined;
   const last = items[items.length - 1];
   // A message waiting for the next turn goes back to the field; it is the last one shown when nothing came after it.
   if (s.next && last?.kind !== "user") {
@@ -757,19 +648,48 @@ function fail(code: AgentErrorCode, message: string) {
     const asked = [...items].reverse().find((i) => i.kind === "user");
     retry = asked?.kind === "user" ? asked.text : undefined;
     retryAttachments = asked?.kind === "user" ? asked.attachments : undefined;
+    retryTask = asked?.kind === "user" ? asked.task : undefined;
   }
-  useAgent.setState({ items: [...items, { kind: "error", code, message, retry, retryAttachments }], draft, attachments, status: "idle", next: null, translating: null });
+  useAgent.setState({ items: [...items, { kind: "error", code, message, retry, retryAttachments, retryTask }], draft, attachments, status: "idle", next: null, translating: null });
   // The sign-in ended or lost the plan meanwhile: the panel stops saying it uses the plan.
   if (s.agent === "chatgpt" && (code === "NOT_SIGNED_IN" || code === "PLAN_UNAVAILABLE")) void checkChatGpt(false);
+}
+
+/** A turn's last event waits for the news that the project is unlocked. */
+let unlocking = false;
+
+/** Resolves once `panelRunEnded` has heard of the open run's end; news that got lost holds nothing up for long. */
+function lockGone(): Promise<void> {
+  return new Promise((resolve) => {
+    const late = window.setTimeout(done, 3000);
+    const off = useEditor.subscribe((now) => !now.aiRun && done());
+    function done() {
+      window.clearTimeout(late);
+      off();
+      // A snapshot can say so just before the run's own news.
+      window.setTimeout(resolve, 100);
+    }
+  });
 }
 
 function onEvent(e: AgentEvent) {
   const s = useAgent.getState();
   if (e.chat !== s.chat) return;
   if ((e.type === "done" || e.type === "error") && steering) return void steering.then(() => onEvent(e));
+  // Nuzky keeps the agent's run as its turn ends, which says so on another way here: its card belongs to this message,
+  // and the next one is refused while a run is open.
+  if ((e.type === "done" || e.type === "error") && useEditor.getState().aiRun && !unlocking) {
+    unlocking = true;
+    return void lockGone().then(() => {
+      onEvent(e);
+      unlocking = false;
+    });
+  }
   const items = [...s.items];
   const last = items[items.length - 1];
-  if (e.type === "text") {
+  if (isTeamEvent(e)) {
+    useAgent.setState({ items: withTeam(items, e, Date.now(), (tool) => HIDDEN.has(toolName(tool))) });
+  } else if (e.type === "text") {
     if (last?.kind === "agent" && !last.ended) items[items.length - 1] = { kind: "agent", text: last.text + e.text };
     else items.push({ kind: "agent", text: e.text });
     useAgent.setState({ items });
@@ -787,14 +707,7 @@ function onEvent(e: AgentEvent) {
       if (offer && !items.some((it) => it.kind === "options" && it.id === e.id)) useAgent.setState({ items: [...items, { kind: "options", id: e.id, chosen: null, ...offer }] });
       return;
     }
-    const step: Step = { id: e.id, title: stepTitle(e.name, e.input), status: e.status, detail: stepDetail(e.name, e.input) };
-    if (last?.kind === "steps") {
-      const known = last.steps.find((x) => x.id === e.id);
-      // Updates may come without the input; keep what the first one said.
-      const steps = known ? last.steps.map((x) => (x.id === e.id ? { ...x, status: e.status, detail: step.detail ?? x.detail } : x)) : [...last.steps, step];
-      items[items.length - 1] = { kind: "steps", steps };
-    } else items.push({ kind: "steps", steps: [step] });
-    useAgent.setState({ items });
+    useAgent.setState({ items: withCall(items, e, s.status === "stopping") });
   } else if (e.type === "error") {
     fail(e.code, e.message);
     void watchJobs();
@@ -803,43 +716,79 @@ function onEvent(e: AgentEvent) {
     const next = s.status === "working" && (!e.stopped || s.next?.stopped) ? s.next : null;
     const stopped = e.stopped && !next;
     // A stopped turn marks the step it was on; one that changed nothing says so.
-    const marked = items.map((it) => (it.kind === "steps" ? { ...it, steps: it.steps.map((x) => (x.status === "running" ? { ...x, status: e.stopped ? ("stopped" as const) : ("done" as const) } : x)) } : it));
+    const marked = withTeamsEnded(settled(items, e.stopped ? "stopped" : "done"), Date.now(), "stopped");
     const turnStart = marked.map((it) => it.kind).lastIndexOf("user") + 1;
     const turn = marked.slice(turnStart);
     // What the turn changed comes last, after the agent's closing words.
     // A run of a stopped turn was stopped, whether by the panel's Stop or the one in the timeline.
     const runs = turn.filter((it) => it.kind === "run").map((it) => (stopped ? { ...it, stopped: true } : it));
-    const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run"), ...runs];
+    const looks = turn.filter((it) => it.kind === "looks");
+    const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run" && it.kind !== "looks"), ...runs, ...looks];
+    // The first agent asked something before the others started, so the answer goes to as many.
+    const asked = !e.stopped && s.sentTeam && !turn.some((it) => it.kind === "team") && turn.some((it) => it.kind === "options" && it.chosen === null);
     const draft = s.next && !next ? (s.draft ? `${s.next.text}\n${s.draft}` : s.next.text) : s.draft;
     const attachments = s.next && !next ? [...s.next.context.attachments, ...s.attachments] : s.attachments;
-    useAgent.setState({ items: stopped && !runs.length ? [...ordered, { kind: "stopped" }] : ordered, status: "idle", next: null, draft, attachments, translating: null });
+    useAgent.setState({ items: stopped && !runs.length && !looks.length ? [...ordered, { kind: "stopped" }] : ordered, status: "idle", sentTeam: next ? null : s.sentTeam, agentCount: asked ? s.sentTeam!.agents : s.agentCount, next: null, draft, attachments, translating: null });
     if (next) void start(next.text, next.context);
     else void watchJobs();
+  }
+}
+
+/** The version being put in the project now, whose run its card shows once it ends. */
+let puttingIn: number | null = null;
+
+/** Puts a version an agent made in the project, as one undo step; the chat goes on with the agent that made it. */
+export async function putLook(look: { version: number; session: string }): Promise<boolean> {
+  const { chat } = useAgent.getState();
+  if (!chat) return false;
+  puttingIn = look.version;
+  try {
+    const snap = await invoke<Snapshot>("agent_use_look", { chat, version: look.version, session: look.session, expectedEpoch: useEditor.getState().snap?.sessionEpoch });
+    useEditor.getState().setSnap(snap);
+    return true;
+  } catch (e) {
+    puttingIn = null;
+    useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
+    return false;
   }
 }
 
 /** What the run ending next changed; it arrives just before the run ends. */
 let pendingSummary: RunSummary | null = null;
 
+export function takeRunSummary(): RunSummary | null {
+  const summary = pendingSummary;
+  pendingSummary = null;
+  return summary;
+}
+
 /**
  * The run the panel's agent opened has ended. Returns true when the panel shows it (with Undo),
  * so the editor does not also toast it; a run from an agent in a terminal is not the panel's.
  */
-export function panelRunEnded(label: string, snap: Snapshot | null): boolean {
+export function panelRunEnded(label: string, summary: RunSummary | null): boolean {
   const s = useAgent.getState();
-  const summary = pendingSummary;
-  pendingSummary = null;
+  if (puttingIn !== null) {
+    const used = { version: puttingIn, changes: summary?.changes ?? null, runId: summary?.runId ?? null };
+    puttingIn = null;
+    useAgent.setState({ items: s.items.map((it) => (it.kind === "looks" && it.looks.some((l) => l.version === used.version) ? { ...it, used } : it)) });
+    return true;
+  }
   if (s.status === "idle") return false;
+  // The run that only kept the project locked while the agents worked on copies.
+  if (s.sentTeam && !summary?.changed && s.items.some((it) => it.kind === "team")) return true;
+  // Another run for the same message is one undo step with the first, so its card takes the place of the first one's.
+  const first = s.items.find((it) => it.kind === "run" && it.runId !== null && it.runId === summary?.runId);
   const run = {
     kind: "run" as const,
-    label,
-    snap,
+    label: first?.kind === "run" ? first.label : label,
+    changed: summary?.changed ?? false,
     stopped: s.status === "stopping",
     changes: summary?.changes ?? null,
     runId: summary?.runId ?? null,
     cut: summary?.cut ?? false,
   };
-  useAgent.setState({ items: [...s.items, run] });
+  useAgent.setState({ items: [...s.items.filter((it) => it !== first), run] });
   return true;
 }
 
@@ -854,6 +803,19 @@ useEditor.subscribe((s, prev) => {
     const { chats, chat, items, status } = useAgent.getState();
     if (chats?.length && chat === null && !items.length && status === "idle") void openChat(chats[0].id);
   });
+});
+
+// Undo and Redo, wherever pressed, and the agent's own undo take a run back and make it again.
+useEditor.subscribe(({ snap }, prev) => {
+  if (!snap || snap === prev.snap) return;
+  const turned = (it: { runId: string | null; undone?: boolean }) => it.runId !== null && it.runId === (it.undone ? snap.undoRun : snap.redoRun);
+  const { items } = useAgent.getState();
+  const next = items.map((it) => {
+    if (it.kind === "run" && turned(it)) return { ...it, undone: !it.undone };
+    if (it.kind === "looks" && it.used && turned(it.used)) return { ...it, used: { ...it.used, undone: !it.used.undone } };
+    return it;
+  });
+  if (next.some((it, i) => it !== items[i])) useAgent.setState({ items: next });
 });
 
 // Between turns, a change such as a chosen option or an undone run is kept too.
@@ -884,10 +846,19 @@ export function listenAgentEvents() {
   listening = true;
   void listen<AgentEvent>("agent", (e) => onEvent(e.payload));
   void listen<RunSummary>("run-summary", ({ payload }) => {
-    // The counts arrive after the run's card when they took longer than ending the run.
+    // The counts arrive after the run's card when they took longer than ending the run. Another run for the same message
+    // comes under the first one's id, so what it changed is both news of that card and the next card's.
+    pendingSummary = payload;
     const { items } = useAgent.getState();
-    if (!items.some((it) => it.kind === "run" && it.runId === payload.runId)) return void (pendingSummary = payload);
-    const next = items.map((it) => (it.kind === "run" && it.runId === payload.runId ? { ...it, changes: payload.changes, cut: payload.cut } : it));
+    // A version of an agent's joined the first agent's step, so its card says what the message changed, not the first one's.
+    if (puttingIn !== null) return;
+    const version = items.findLastIndex((it) => it.kind === "looks" && it.used?.runId === payload.runId);
+    if (version >= 0) {
+      useAgent.setState({ items: items.map((it, i) => (i === version && it.kind === "looks" && it.used ? { ...it, used: { ...it.used, changes: payload.changes } } : it)) });
+      return;
+    }
+    if (!items.some((it) => it.kind === "run" && it.runId === payload.runId)) return;
+    const next = items.map((it) => (it.kind === "run" && it.runId === payload.runId ? { ...it, changes: payload.changes, changed: payload.changed, cut: payload.cut } : it));
     useAgent.setState({ items: next });
   });
 }

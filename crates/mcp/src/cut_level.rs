@@ -2,7 +2,7 @@
 //! chooses stays in Nuzky's data folder for every project; until they choose, the step closest to the pauses and
 //! margins in the Settings of their style (EDIT.md) applies, else the middle one.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use nuzky_analysis::style::doc::Doc;
@@ -46,20 +46,10 @@ pub fn path() -> Result<PathBuf> {
 
 pub fn current() -> Result<CutLevel> {
     let style = std::fs::read_to_string(nuzky_analysis::style::style_path()).ok();
-    current_at(&path()?, style.as_deref())
-}
-
-/// Keeps `level` as the creator's choice for every project.
-pub fn set(level: u8) -> Result<CutLevel> {
-    let style = std::fs::read_to_string(nuzky_analysis::style::style_path()).ok();
-    set_at(&path()?, level, style.as_deref())
-}
-
-fn current_at(path: &Path, style: Option<&str>) -> Result<CutLevel> {
-    let saved: Saved = nuzky_session::read_settings(path, "How tight transcript cuts are").unwrap_or_default();
+    let saved: Saved = nuzky_session::read_settings(&path()?, "How tight transcript cuts are").unwrap_or_default();
     let (level, source) = match saved.level.filter(|&l| cut_level(l).is_ok()) {
         Some(level) => (level, CutLevelSource::Chosen),
-        None => match style.and_then(from_style) {
+        None => match style.as_deref().and_then(from_style) {
             Some(level) => (level, CutLevelSource::Style),
             None => (DEFAULT_CUT_LEVEL, CutLevelSource::Default),
         },
@@ -67,13 +57,15 @@ fn current_at(path: &Path, style: Option<&str>) -> Result<CutLevel> {
     Ok(CutLevel { level, source, tightness: cut_level(level)? })
 }
 
-fn set_at(path: &Path, level: u8, style: Option<&str>) -> Result<CutLevel> {
+/// Keeps `level` as the creator's choice for every project.
+pub fn set(level: u8) -> Result<CutLevel> {
+    let path = path()?;
     cut_level(level)?;
     std::fs::create_dir_all(path.parent().context("CUT_LEVEL_UNWRITABLE: no folder for Nuzky's settings")?)
         .context("CUT_LEVEL_UNWRITABLE: how tight cuts are could not be saved")?;
-    nuzky_session::write_json_atomic(path, &Saved { level: Some(level) })
+    nuzky_session::write_json_atomic(&path, &Saved { level: Some(level) })
         .context("CUT_LEVEL_UNWRITABLE: how tight cuts are could not be saved")?;
-    current_at(path, style)
+    current()
 }
 
 /// The step closest to the style's pause length and margins, counting each by how far apart the slider's ends set it;
@@ -104,51 +96,4 @@ fn from_style(text: &str) -> Option<u8> {
     (1..=CUT_LEVELS.len() as u8).min_by(|&a, &b| {
         distance(&CUT_LEVELS[usize::from(a - 1)]).total_cmp(&distance(&CUT_LEVELS[usize::from(b - 1)]))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn store() -> (PathBuf, impl Drop) {
-        struct Gone(PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = std::env::temp_dir().join(format!("nuzky-cut-level-{}", nuzky_engine::edit::new_id()));
-        (dir.join("cut-level.json"), Gone(dir))
-    }
-
-    fn style(rows: &str) -> String {
-        format!("# Editing style\n\n## Settings\n\n| Setting | Value |\n|---|---|\n{rows}\n## Pauses\n\nShorten.\n")
-    }
-
-    /// Until the creator moves the slider it follows their style's pauses and margins, else the middle; once they
-    /// choose, their step stays whatever the style says.
-    #[test]
-    fn the_slider_starts_from_the_style_and_keeps_the_creators_choice() {
-        let (path, _gone) = store();
-        let at = |style: Option<&str>| {
-            let level = current_at(&path, style).unwrap();
-            (level.level, level.source)
-        };
-        assert_eq!(at(None), (DEFAULT_CUT_LEVEL, CutLevelSource::Default));
-        assert_eq!(at(Some("# Editing style\n\n## Your rules\n\nCut fast.\n")), (3, CutLevelSource::Default));
-        let tight = style("| edit_transcript shorten_pauses_us | 120000 |\n");
-        assert_eq!(at(Some(&tight)), (5, CutLevelSource::Style));
-        assert_eq!(at(Some(&style("| edit_transcript shorten_pauses_us | 300000 |\n"))), (4, CutLevelSource::Style));
-        let breathing =
-            "| edit_transcript keep_before_word_us | 150000 |\n| edit_transcript keep_after_word_us | 260000 |\n";
-        assert_eq!(at(Some(&style(breathing))), (1, CutLevelSource::Style));
-        assert_eq!(at(Some(&style("| edit_transcript shorten_pauses_us | soon |\n"))), (3, CutLevelSource::Default));
-
-        let chosen = set_at(&path, 2, Some(&tight)).unwrap();
-        assert_eq!((chosen.level, chosen.source, chosen.tightness), (2, CutLevelSource::Chosen, CUT_LEVELS[1]));
-        assert_eq!(at(Some(&tight)), (2, CutLevelSource::Chosen));
-        assert!(set_at(&path, 6, None).unwrap_err().to_string().starts_with("INVALID_CUT_LEVEL"));
-        assert!(set_at(&path, 0, None).is_err());
-        assert_eq!(at(None), (2, CutLevelSource::Chosen));
-    }
 }

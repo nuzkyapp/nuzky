@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, Loader2 } from "lucide-react";
+import { AlertTriangle, Check } from "lucide-react";
 import { api, errorText, plainError } from "../../../lib/api";
 import { useSetup } from "../../../lib/setup";
-import { SPEECH_LANGUAGES, SPEECH_MODEL_IDS, SPEECH_WER, defaultSpeechModel, recommendSpeechModel, setSpeechLanguage, setSpeechModel, speechModelPicked, useSpeech } from "../../../lib/speech";
+import { followModel, setSpeechLanguage, setSpeechModel, useSpeech } from "../../../lib/speech";
+import { SPEECH_LANGUAGES, languageName } from "../../../lib/transcript";
 import { useEditor } from "../../../lib/store";
 import type { SpeechModel, SpeechSetup } from "../../../lib/types";
 import { JobError, Select } from "../../panel/SpeechControls";
-import { AiLock, Button, Field, LockReason, ProgressBar, useLockReason } from "../../ui";
-import { StepActions, useInSettings } from "../StepActions";
+import { AiLock, Button, Field, useLockReason } from "../../ui";
+import { StepActions, StepDownload, useDownloadFocus, useInSettings } from "../StepActions";
 
 const JOB = "speech-model:setup";
 const STOP = "Stop downloading the speech model";
@@ -17,26 +18,24 @@ let asked: { model: string; language: string } | null = null;
 
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
-const languageName = (id: string) => SPEECH_LANGUAGES.find(([code]) => code === id)?.[1] ?? id;
+type Facts = SpeechSetup["models"][number];
 
-/**
- * How many times quicker base and small recognise speech than large-v3-turbo-q5_0, on the GPU and on the processor.
- * Measured 2026-10-17 on an Apple M4 Pro with Nuzky's recognition (`nuzky-analyze words`, release build, 4 threads)
- * on 3 minutes of Czech and of English speech: Metal 8.2–8.6× and 3.6–3.7×, processor 11.4–11.6× and 4.0–4.2×.
- */
-const QUICKER = { gpu: [8, 4], cpu: [11, 4] };
+const readSetup = async (language: string) => ({ ...(await api.speechSetup(language)), spoken: language });
 
-/** How many words a model gets wrong in `language` and how much quicker than Most accurate it is, as far as known. */
-function note(model: string, language: string, gpu: boolean) {
-  const i = SPEECH_MODEL_IDS.indexOf(model);
-  const wer = SPEECH_WER[language]?.[i];
-  const times = QUICKER[gpu ? "gpu" : "cpu"][i];
-  return [wer !== undefined && `${Math.round(wer)}% of words wrong`, times && `${times}× quicker`].filter(Boolean).join(" · ");
-}
+/** How many words the model gets wrong in `language` and how much quicker than Most accurate it is, as Nuzky measured. */
+const note = ({ wordsWrong, quicker }: Facts) => [wordsWrong !== null && `${Math.round(wordsWrong)}% of words wrong`, quicker && `${quicker}× quicker`].filter(Boolean).join(" · ");
+
+/** The same with room for whole phrases, in Settings. */
+const wholeNote = ({ wordsWrong, quicker }: Facts, language: string) =>
+  [wordsWrong !== null && `${Math.round(wordsWrong)}% of words wrong in ${languageName(language)}`, quicker && `${quicker}× quicker than Most accurate`].filter(Boolean).join(" · ");
+
+/** The languages the model is good in. */
+const goodIn = ({ goodIn }: Facts) =>
+  goodIn.length === SPEECH_LANGUAGES.length - 1 ? "Good in every language here" : `Good in ${LIST.format(goodIn.map(languageName))}`;
 
 /**
  * Captions model: the spoken language, the model, and Download for everything the first transcript needs. In Settings
- * (`manage`) a downloaded model not in use also offers Remove.
+ * (`manage`) a downloaded model also offers Remove.
  */
 export function CaptionsStep({ manage = false }: { manage?: boolean }) {
   return (
@@ -61,18 +60,26 @@ function Step({ manage }: { manage: boolean }) {
   );
   const done = useSetup((s) => s.states.captions === "done");
   const [models, setModels] = useState<SpeechModel[] | null>(null);
-  const [setup, setSetup] = useState<SpeechSetup | null>(null);
+  // With the language it was read for, so while another is read no number stands beside the wrong one.
+  const [setup, setSetup] = useState<(SpeechSetup & { spoken: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [removed, setRemoved] = useState<string | null>(null);
   const running = job?.status === "running";
+
+  // An answer for a language changed meanwhile would put its numbers back.
+  const keep = (read: SpeechSetup & { spoken: string }) => {
+    if (read.spoken === useSpeech.getState().language) setSetup(read);
+  };
 
   // Again when a download starts and ends, so the cards say what is downloaded and what is left.
   useEffect(() => {
     let live = true;
-    Promise.all([api.speechModels(), api.speechSetup(language)]).then(
+    Promise.all([api.speechModels(), readSetup(language)]).then(
       ([models, setup]) => {
         if (!live) return;
         setModels(models);
         setSetup(setup);
+        void followModel();
       },
       (e) => live && setError(plainError(errorText(e))),
     );
@@ -81,22 +88,12 @@ function Step({ manage }: { manage: boolean }) {
     };
   }, [language, downloads]);
 
-  const recommended = setup && recommendSpeechModel(language, setup.gpu);
-  // Until a model is picked anywhere, the step starts on the one Captions and Transcript use.
-  useEffect(() => {
-    if (setup && !speechModelPicked()) setSpeechModel(defaultSpeechModel(setup, language));
-  }, [setup, language]);
-
   const downloaded = !!models?.find((m) => m.id === model)?.downloaded;
   useEffect(() => {
     if (downloaded && !done) useSetup.getState().finishStep("captions");
   }, [downloaded, done]);
 
-  // Starting, stopping or ending a download removes the button that was pressed; the focus goes to what took its place.
-  useEffect(() => {
-    if (document.activeElement !== document.body) return;
-    document.querySelector<HTMLElement>(running ? `#setup-panel button[aria-label="${STOP}"]` : "#setup-panel footer button:not([data-sample])")?.focus();
-  }, [running, job?.status]);
+  useDownloadFocus(running, STOP, job?.status);
 
   if (!models || !setup)
     return error ? (
@@ -120,18 +117,42 @@ function Step({ manage }: { manage: boolean }) {
   ).filter(([, left]) => left > 0);
   const missing = parts.reduce((sum, [, left]) => sum + left, 0);
   const contents = LIST.format(parts.map(([what, left, size]) => `${left < size ? "the rest of " : ""}${what} (${left} MB)`));
-  // On the processor the recommendation depends on the language; a model picked over it stays, and so does a downloaded
-  // one at least as big, since a bigger model gets fewer words wrong in every language in WER.
-  const changeLanguage = (next: string) => {
-    const to = recommendSpeechModel(next, setup.gpu);
-    if (model === recommended && !(downloaded && SPEECH_MODEL_IDS.indexOf(model) >= SPEECH_MODEL_IDS.indexOf(to))) setSpeechModel(to);
-    setSpeechLanguage(next);
+  const label = (id: string) => models.find((m) => m.id === id)?.label ?? id;
+  const chosen =
+    setup.picked !== null && model !== setup.automatic
+      ? `You picked this model; pick ${label(setup.automatic)} to let Nuzky choose again. Transcripts and captions you already have stay as they are until you choose Transcribe again.`
+      : model === setup.recommended
+        ? "Nuzky chose this model for this computer and language."
+        : "Nuzky uses the most accurate model you have downloaded.";
+  const pick = async (id: string) => {
+    setRemoved(null);
+    await setSpeechModel(id);
+    keep(await readSetup(language).catch(() => setup));
   };
   const remove = async (m: SpeechModel) => {
     setError(null);
+    setRemoved(null);
     try {
       setModels(await api.removeSpeechModel(m.id));
-      setSetup(await api.speechSetup(language));
+      asked = null;
+      const left = await readSetup(language);
+      keep(left);
+      await followModel();
+      const next = left.models.find((l) => l.id === left.automatic);
+      const now = m.id !== model ? "" : next?.missingMb === 0 ? ` Captions now use ${label(left.automatic)}.` : ` The next captions download ${label(left.automatic)} first.`;
+      setRemoved(`${m.label} is removed.${now}`);
+      document.querySelector<HTMLElement>(`input[name=captions-model][value="${m.id}"]`)?.focus();
+    } catch (e) {
+      asked = { model, language };
+      setError(plainError(errorText(e)));
+    }
+  };
+  const returnToCard = async () => {
+    setError(null);
+    try {
+      await api.useSpeechCard();
+      keep(await readSetup(language));
+      document.querySelector<HTMLElement>("input[name=captions-model]:checked")?.focus();
     } catch (e) {
       asked = { model, language };
       setError(plainError(errorText(e)));
@@ -156,7 +177,10 @@ function Step({ manage }: { manage: boolean }) {
                 : `${name} has a word timing model, so cuts land between words.`
           }
         >
-          <Select value={language} disabled={!!(lock ?? busy)} title={lock ?? busy ?? undefined} onChange={(e) => changeLanguage(e.target.value)}>
+          <Select value={language} disabled={!!(lock ?? busy)} title={lock ?? busy ?? undefined} onChange={(e) => {
+              setRemoved(null);
+              setSpeechLanguage(e.target.value);
+            }}>
             {SPEECH_LANGUAGES.map(([id, name]) => (
               <option key={id} value={id}>
                 {name}
@@ -167,7 +191,9 @@ function Step({ manage }: { manage: boolean }) {
         <div role="radiogroup" aria-label="Model" className="flex flex-col gap-1.5">
           {models.map((m) => {
             const on = m.id === model;
-            const removable = manage && m.downloaded && !on;
+            const facts = setup.models.find((s) => s.id === m.id)!;
+            const partial = !m.downloaded && facts.missingMb < m.sizeMb;
+            const removable = manage && (m.downloaded || partial);
             return (
               <div key={m.id} className="relative">
                 <label
@@ -183,7 +209,7 @@ function Step({ manage }: { manage: boolean }) {
                       value={m.id}
                       checked={on}
                       disabled={!!(lock ?? busy)}
-                      onChange={() => setSpeechModel(m.id)}
+                      onChange={() => void pick(m.id)}
                       className="peer absolute inset-0 m-0 h-full w-full cursor-[inherit] opacity-0"
                     />
                     <span
@@ -196,17 +222,18 @@ function Step({ manage }: { manage: boolean }) {
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-2 leading-5">
                       <span className="text-[13px] font-medium text-fg">{m.label}</span>
-                      {m.id === recommended && <span className="text-[12px] font-medium text-fg/70">Recommended</span>}
+                      {m.id === setup.recommended && <span className="text-[12px] font-medium text-fg/70">Recommended</span>}
                       <span className="tabular ml-auto text-[12px] text-muted">{m.sizeMb} MB</span>
                     </span>
+                    {manage && <span className="tabular mb-0.5 block text-[12px] leading-4 text-fg/85 empty:hidden">{wholeNote(facts, setup.spoken)}</span>}
                     <span className="flex items-center gap-2 text-[12px] leading-4 text-muted">
-                      <span className="tabular min-w-0 flex-1">{note(m.id, language, setup.gpu)}</span>
+                      <span className="tabular min-w-0 flex-1">{manage ? goodIn(facts) : note(facts)}</span>
                       {m.downloaded ? (
                         <span className="flex shrink-0 items-center gap-1 text-fg">
                           <Check size={12} strokeWidth={3} className="text-ok" /> Downloaded
                         </span>
                       ) : (
-                        <span className="shrink-0">Not downloaded</span>
+                        <span className="tabular shrink-0">{partial ? `${m.sizeMb - facts.missingMb} MB downloaded` : "Not downloaded"}</span>
                       )}
                       {removable && <span className="w-[68px] shrink-0" />}
                     </span>
@@ -217,7 +244,7 @@ function Step({ manage }: { manage: boolean }) {
                     variant="ghost"
                     disabled={!!busy}
                     disabledReason={busy ?? undefined}
-                    aria-label={`Remove the ${m.label} model, ${m.sizeMb} MB`}
+                    aria-label={`Remove the ${m.label} model, ${m.sizeMb - facts.missingMb} MB`}
                     onClick={() => void remove(m)}
                     className="absolute right-2 bottom-1 h-6 px-2 text-[12px] text-accent! hover:text-accent!"
                   >
@@ -228,24 +255,28 @@ function Step({ manage }: { manage: boolean }) {
             );
           })}
         </div>
-        <p className="text-[12px] text-muted">
-          {setup.gpu ? "This computer recognises speech on its graphics card." : "This computer recognises speech on its processor, so smaller models are much quicker."}
-        </p>
+        {manage && <p className="text-[12px] text-muted">{chosen}</p>}
+        {setup.cardFailed ? (
+          <div className="flex items-center gap-3">
+            <p className="min-w-0 flex-1 text-[12px] text-muted">
+              The graphics card closed Nuzky while it recognised speech, so the processor does it now and smaller models are much quicker. Update the graphics driver before you use the card again.
+            </p>
+            <Button disabled={!!(lock ?? busy)} disabledReason={lock ?? busy ?? undefined} onClick={() => void returnToCard()} className="shrink-0">
+              Use the graphics card
+            </Button>
+          </div>
+        ) : (
+          <p className="text-[12px] text-muted">
+            {!setup.gpu
+              ? "This computer recognises speech on its processor, so smaller models are much quicker."
+              : setup.smallCard
+                ? "This computer recognises speech on its graphics card, which has little memory for the largest model."
+                : "This computer recognises speech on its graphics card."}
+          </p>
+        )}
       </div>
       {running ? (
-        <LockReason.Provider value={null}>
-          <div className="mt-3 flex flex-col gap-1.5" role="status">
-            <div className="flex items-center gap-2 text-[12px]">
-              <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-              <span className="min-w-0 flex-1 truncate text-fg">{job.phase ?? "Starting"}</span>
-              {job.progress > 0 && <span className="tabular text-muted">{Math.round(job.progress * 100)}%</span>}
-              <Button variant="ghost" className="h-7 px-2" aria-label={STOP} onClick={() => void api.cancelJob(JOB)}>
-                Stop
-              </Button>
-            </div>
-            <ProgressBar value={job.progress} label="Downloading the speech model" />
-          </div>
-        </LockReason.Provider>
+        <StepDownload className="mt-3" text={job.phase ?? "Starting"} label="Downloading the speech model" progress={job.progress} stop={STOP} onStop={() => void api.cancelJob(JOB)} />
       ) : error && askedNow ? (
         <p className="mt-3 flex gap-1.5 text-[12px] text-fg" role="alert">
           <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
@@ -258,6 +289,10 @@ function Step({ manage }: { manage: boolean }) {
       ) : again === "cancelled" ? (
         <p className="mt-3 text-[12px] text-muted" role="status">
           Stopped. Resume download goes on where it stopped.
+        </p>
+      ) : removed ? (
+        <p className="mt-3 text-[12px] text-fg" role="status">
+          {removed}
         </p>
       ) : missing > 0 ? (
         <p className="tabular mt-3 text-[12px] text-muted">Download gets {contents}.</p>

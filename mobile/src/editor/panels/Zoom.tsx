@@ -1,14 +1,16 @@
-import { Check, ZoomIn } from 'lucide-react-native';
+import { ZoomIn } from 'lucide-react-native';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { acceptSnapshot, call, edit, message, useEngine } from '../../engine';
+import { acceptSnapshot, call, edit, message, playhead, seek, sessionEpoch, useEngine } from '../../engine';
+import { sayWhy } from '../../Messages';
 import { color, font, time } from '../../theme';
+import { readTranscript } from '../../transcript';
 import type { Project, Snapshot } from '../../types';
+import { Button } from '../../ui';
 import { mainClips, useLock } from '../state';
-import { Chip } from '../parts';
+import { Chip, TickRow } from '../parts';
 import { ToolPanel } from '../ToolPanel';
-import { PAUSE_US, type TranscriptView } from './Edit';
 
 type Suggested = { from: number; to: number; startUs: number; endUs: number; text: string; scale: number };
 type Suggestions = { key: string; epoch?: string; zooms: Suggested[] };
@@ -18,12 +20,10 @@ const SCALES = [1.1, 1.25, 1.5];
 const EDGE_US = 150_000;
 
 const label = (scale: number) => `${scale.toFixed(2).replace(/0$/, '')}×`;
-const playhead = () => Math.round(useEngine.getState().transport.tUs);
-const epoch = () => useEngine.getState().snapshot?.sessionEpoch;
 
 /** Where the sentence at `atUs` ends, a little after its last word, or null without words there. */
 async function sentenceEnd(atUs: number) {
-  const view = await call<TranscriptView>('transcript', { pauseUs: PAUSE_US });
+  const view = await readTranscript();
   const last = view.words.filter((w) => w.endUs > atUs).find((w) => /[.!?…]["'”»]?$/.test(w.text));
   return last ? last.endUs + EDGE_US : null;
 }
@@ -48,7 +48,7 @@ export function ZoomTool({ project }: { project: Project }) {
   const [busy, setBusy] = useState<'punch' | 'suggest' | 'apply' | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const run = (id: NonNullable<typeof busy>, work: () => Promise<string | void>) => async () => {
-    if (lock && id !== 'suggest') return useEngine.setState({ error: lock });
+    if (lock && id !== 'suggest') return sayWhy(lock);
     setBusy(id);
     try {
       setSaid((await work()) || null);
@@ -59,16 +59,16 @@ export function ZoomTool({ project }: { project: Project }) {
     }
   };
   const suggest = async () => {
-    const asked = epoch();
+    const asked = sessionEpoch();
     const next = await call<Suggestions>('suggestZooms');
-    if (asked !== epoch()) return;
+    if (asked !== sessionEpoch()) return;
     if (next.zooms.length === 0) return 'No sentence stands out enough for a zoom';
     setSkipped([]);
     setFound({ ...next, epoch: asked });
   };
   const chosen = found?.zooms.filter((_, i) => !skipped.includes(i)) ?? [];
   const apply = async () => {
-    if (!found || found.epoch !== epoch()) return setFound(null);
+    if (!found || found.epoch !== sessionEpoch()) return setFound(null);
     const done = await call<{ snapshot: Snapshot; changed: boolean; skipped: number }>('applyZooms', {
       key: found.key,
       zooms: chosen.map(({ from, to, scale }) => ({ from, to, scale })),
@@ -79,10 +79,6 @@ export function ZoomTool({ project }: { project: Project }) {
     if (!done.changed) return 'Nothing zoomed: those clips have keyframes';
     return `${chosen.length} zoomed${done.skipped ? ` · ${done.skipped} kept keyframes` : ''}`;
   };
-  const seek = (tUs: number) => {
-    useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-    call('seek', { tUs }).catch(() => {});
-  };
 
   if (found) {
     const n = chosen.length;
@@ -92,48 +88,27 @@ export function ZoomTool({ project }: { project: Project }) {
           {found.zooms.map((zoom, i) => {
             const on = !skipped.includes(i);
             return (
-              <View key={zoom.from} style={styles.row}>
-                <Pressable
-                  accessibilityRole="checkbox"
-                  accessibilityLabel={zoom.text}
-                  accessibilityState={{ checked: on }}
-                  hitSlop={8}
-                  onPress={() => setSkipped((s) => (on ? [...s, i] : s.filter((j) => j !== i)))}
-                  style={[styles.check, on && styles.checkOn]}>
-                  {on && <Check size={14} color="#000" strokeWidth={3} />}
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityHint="Shows this sentence"
-                  onPress={() => seek(zoom.startUs)}
-                  style={styles.sentence}>
-                  <Text numberOfLines={2} style={[styles.text, !on && styles.textOff]}>
-                    {zoom.text}
-                  </Text>
-                  <Text style={styles.meta}>
-                    {time(zoom.startUs)} · {label(zoom.scale)}
-                  </Text>
-                </Pressable>
-              </View>
+              <TickRow
+                key={zoom.from}
+                text={zoom.text}
+                detail={`${time(zoom.startUs)} · ${label(zoom.scale)}`}
+                on={on}
+                onToggle={() => setSkipped((s) => (on ? [...s, i] : s.filter((j) => j !== i)))}
+                onPress={() => seek(zoom.startUs)}
+              />
             );
           })}
         </ScrollView>
         <View style={styles.buttons}>
-          <Pressable accessibilityRole="button" onPress={() => setFound(null)} style={styles.secondary}>
-            <Text style={styles.secondaryLabel}>Dismiss</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: n === 0 || !!lock || !!busy }}
+          <Button label="Dismiss" kind="raised" height={44} onPress={() => setFound(null)} />
+          <Button
+            label={busy === 'apply' ? 'Zooming…' : n === 0 ? 'Pick a sentence' : `Apply ${n} ${n === 1 ? 'zoom' : 'zooms'}`}
+            height={44}
             disabled={n === 0 || !!busy}
+            reason={lock}
             onPress={run('apply', apply)}
-            style={[styles.primary, (n === 0 || lock) && styles.off]}>
-            {busy === 'apply' ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.primaryLabel}>{n === 0 ? 'Pick a sentence' : `Apply ${n} ${n === 1 ? 'zoom' : 'zooms'}`}</Text>
-            )}
-          </Pressable>
+            style={styles.apply}
+          />
         </View>
       </ToolPanel>
     );
@@ -147,14 +122,14 @@ export function ZoomTool({ project }: { project: Project }) {
             <Chip key={s} label={label(s)} on={s === scale} onPress={() => setScale(s)} style={styles.scale} />
           ))}
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ disabled: !!lock || !!busy }}
+        <Button
+          label={busy === 'punch' ? 'Zooming…' : 'Zoom in here'}
+          height={44}
           disabled={!!busy}
+          reason={lock}
           onPress={run('punch', () => punchIn(project, scale))}
-          style={[styles.primary, styles.punchButton, lock && styles.off]}>
-          {busy === 'punch' ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryLabel}>Zoom in here</Text>}
-        </Pressable>
+          style={styles.punchButton}
+        />
       </View>
       <Pressable
         accessibilityRole="button"
@@ -173,7 +148,7 @@ const styles = StyleSheet.create({
   punch: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   scales: { flex: 1, flexDirection: 'row', gap: 6 },
   scale: { flex: 1, alignItems: 'center' },
-  punchButton: { flex: 0, paddingHorizontal: 16 },
+  punchButton: { paddingHorizontal: 12 },
   suggest: {
     height: 44,
     borderRadius: 22,
@@ -186,25 +161,6 @@ const styles = StyleSheet.create({
   suggestLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
   list: { maxHeight: 220 },
   listItems: { gap: 4 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 6 },
-  check: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: color.muted,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkOn: { backgroundColor: color.fg, borderColor: color.fg },
-  sentence: { flex: 1, gap: 2 },
-  text: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
-  textOff: { color: color.muted },
-  meta: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   buttons: { flexDirection: 'row', gap: 10 },
-  secondary: { height: 44, borderRadius: 22, paddingHorizontal: 18, backgroundColor: color.raised, justifyContent: 'center' },
-  secondaryLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
-  primary: { flex: 1, height: 44, borderRadius: 22, backgroundColor: color.accentStrong, alignItems: 'center', justifyContent: 'center' },
-  primaryLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 14 },
-  off: { opacity: 0.4 },
+  apply: { flex: 1 },
 });

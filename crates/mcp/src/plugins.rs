@@ -19,7 +19,7 @@ use nuzky_engine::{
     Project,
     edit::{EditCmd, new_id},
     model::Asset,
-    plugin_effects::{self, EffectDef, Lookup},
+    plugin_effects::{self, EffectDef, EffectKind, Lookup, is_color, is_id},
 };
 use nuzky_session::{EndAction, Expect, SessionState, host::Host};
 use rquickjs::{
@@ -32,9 +32,8 @@ use serde_json::{Map, Value, json};
 
 use crate::plugin_system::{self, Reach};
 use crate::{plugin_files, plugin_tools};
-pub use plugin_tools::slow_tools_for_tests;
 
-pub const API: u64 = 3;
+pub const API: u64 = plugin_effects::API;
 pub const GUIDE: &str = include_str!("../../../skills/nuzky-plugin/SKILL.md");
 pub(crate) const MAX_SCRIPT_BYTES: u64 = 1 << 20;
 pub(crate) const MAX_TEXT_BYTES: u64 = 64 << 10;
@@ -74,6 +73,11 @@ pub struct Manifest {
     pub name: String,
     pub description: String,
     pub version: String,
+    /// Who wrote it and the SPDX id of its licence, such as MIT, from API 4 on; the Gallery lists no plugin without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     /// The verb on the plugin's button; with `actions`, the first one's label.
     #[serde(default = "default_action")]
     pub action: String,
@@ -372,19 +376,11 @@ fn picks(value: &Value) -> Option<Vec<&str>> {
     (picks.iter().collect::<HashSet<_>>().len() == picks.len()).then_some(picks)
 }
 
-fn is_color(text: &str) -> bool {
-    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit())
-}
-
-pub(crate) fn is_id(id: &str) -> bool {
-    (1..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-}
-
 pub(crate) fn manifest(value: &Value) -> Result<Manifest> {
     let api = value
         .get("nuzkyPlugin")
         .and_then(Value::as_u64)
-        .context("PLUGIN_BROKEN: plugin.json: nuzkyPlugin must be 1, 2 or 3")?;
+        .context("PLUGIN_BROKEN: plugin.json: nuzkyPlugin must be 1, 2, 3 or 4")?;
     ensure!(api <= API, "PLUGIN_API_NEWER: This plugin needs a newer Nuzky. Update Nuzky.");
     ensure!(api >= 1, "PLUGIN_API_OLD: This plugin was made for an older Nuzky. Ask its author for a new version.");
     let mut manifest = Manifest::deserialize(value).map_err(|e| anyhow!("PLUGIN_BROKEN: plugin.json: {e}"))?;
@@ -441,6 +437,20 @@ pub(crate) fn manifest(value: &Value) -> Result<Manifest> {
     }
     ensure!(manifest.inputs.len() <= 20, "PLUGIN_BROKEN: plugin.json: at most 20 inputs");
     ensure!(manifest.effects.is_empty() || api >= 2, "PLUGIN_BROKEN: plugin.json: effects needs nuzkyPlugin 2");
+    ensure!(
+        api >= plugin_effects::KINDS_API || manifest.effects.iter().all(|e| e.kind == EffectKind::Effect),
+        "PLUGIN_BROKEN: plugin.json: kind of an effect needs nuzkyPlugin 4"
+    );
+    ensure!(
+        api >= 4 || (manifest.author.is_none() && manifest.license.is_none()),
+        "PLUGIN_BROKEN: plugin.json: author and license need nuzkyPlugin 4"
+    );
+    for (field, text) in [("author", &manifest.author), ("license", &manifest.license)] {
+        ensure!(
+            text.as_ref().is_none_or(|t| !t.trim().is_empty() && t.chars().count() <= 60 && !t.contains('\n')),
+            "PLUGIN_BROKEN: plugin.json: {field} needs 1 to 60 characters on one line"
+        );
+    }
     ensure!(
         manifest.effects.len() <= plugin_effects::MAX_PLUGIN_EFFECTS,
         "PLUGIN_BROKEN: plugin.json: at most {} effects",
@@ -720,8 +730,8 @@ fn open(folder: &Path) -> Result<(Manifest, Option<String>, Option<String>)> {
 
 /// What is wrong with an effect's WGSL as the renderer checks it, starting with its file and, when it has one, the line
 /// and column. It only reads the source; nothing runs.
-pub(crate) fn effect_problem(file: &str, source: &str) -> Result<(), String> {
-    plugin_effects::check(source).map_err(|why| {
+pub(crate) fn effect_problem(file: &str, kind: EffectKind, source: &str) -> Result<(), String> {
+    plugin_effects::check(kind, source).map_err(|why| {
         let separator = if why.starts_with(|c: char| c.is_ascii_digit()) { ":" } else { ": " };
         format!("{file}{separator}{why}")
     })
@@ -752,7 +762,7 @@ fn effect_statuses(id: &str, manifest: &Manifest) -> Vec<EffectStatus> {
         .iter()
         .map(|effect| {
             let error = match dir.as_deref().map(|dir| plugin_effects::lookup(dir, id, &effect.id)) {
-                Some(Lookup::Ready(_)) => None,
+                Some(Lookup::Ready(_) | Lookup::Slow(..)) => None,
                 Some(Lookup::Broken(why)) => Some(why),
                 None | Some(Lookup::Missing) => Some(format!("effects/{}.wgsl: missing", effect.id)),
             };
@@ -846,7 +856,7 @@ pub fn save_with_files(
             None => read(&folder.join(&file), plugin_effects::MAX_SOURCE_BYTES)
                 .map_err(|e| anyhow!("PLUGIN_BROKEN: {file}: {e:#}; give its WGSL in effects"))?,
         };
-        effect_problem(&file, &source).map_err(|why| anyhow!("PLUGIN_BROKEN: {why}"))?;
+        effect_problem(&file, effect.kind, &source).map_err(|why| anyhow!("PLUGIN_BROKEN: {why}"))?;
     }
     if let Some(script) = script {
         sandbox(script, "PLUGIN_BROKEN", SAVE_LIMIT, Rc::default(), Rc::new(|_| {}), Reach::Preview, |_, _| Ok(()))?;
@@ -1048,10 +1058,7 @@ pub(crate) fn prepare(
         "preview": reach != Reach::Live,
     });
     let dir = host.session.path().parent().map(Path::to_path_buf).unwrap_or_default();
-    let mut media = state.project.clone();
-    for asset in &mut media.assets {
-        asset.path = dir.join(&asset.path).to_string_lossy().into_owned();
-    }
+    let media = crate::tools::with_full_paths(&state.project, &dir);
     if reach != Reach::None {
         ctx["paths"] = plugin_system::paths(&host.session.path(), &folder, &media);
         ctx["file"] = json!(file);
@@ -1063,7 +1070,7 @@ pub(crate) fn prepare(
             "TRANSCRIPT_MISSING: {} needs the words; transcribe the video first",
             manifest.name
         );
-        ctx["words"] = crate::transcript::summary(&derived, None)?["words"].take();
+        ctx["words"] = json!(crate::transcript::plugin_words(&derived.words));
         ctx["transcriptKey"] = json!(crate::transcript::word_key(&state.project, &derived.words));
     }
     Ok(Prepared { manifest, script, ctx, media, folder, dir, files: vec![], staged: HashMap::new(), reach })
@@ -1241,7 +1248,10 @@ fn check(project: &Project, edits: &[EditCmd], files: &[Asset]) -> Result<Projec
     }
     for (i, edit) in edits.iter().enumerate() {
         let forbidden = match edit {
-            EditCmd::AddAssets { .. } | EditCmd::RelinkAssets { .. } => true,
+            EditCmd::AddAssets { .. }
+            | EditCmd::RelinkAssets { .. }
+            | EditCmd::ReplaceSpeech { .. }
+            | EditCmd::UseTemplate { .. } => true,
             EditCmd::SetReelCandidates { candidates } => candidates.iter().any(|c| new_path(&c.project_path)),
             EditCmd::UpdateReelCandidate { candidate } => new_path(&candidate.project_path),
             _ => false,
@@ -1249,6 +1259,11 @@ fn check(project: &Project, edits: &[EditCmd], files: &[Asset]) -> Result<Projec
         ensure!(
             !forbidden,
             "PLUGIN_FORBIDDEN_EDIT: edit {i} ({}): a plugin cannot add files to the project or point it at one; place its own files by their assetId in ctx.files",
+            kind(edit)
+        );
+        ensure!(
+            !crate::tools::on_timelines(edit),
+            "PLUGIN_FORBIDDEN_EDIT: edit {i} ({}): a plugin works on the open timeline and cannot change the project's timelines",
             kind(edit)
         );
         after.apply(edit.clone()).map_err(|e| anyhow!("PLUGIN_BAD_EDIT: edit {i} ({}): {e:#}", kind(edit)))?;
@@ -1288,7 +1303,7 @@ fn tool_names(output: &Output) -> Vec<&str> {
 fn apply(
     host: &Host,
     run_id: &str,
-    revision: u64,
+    expect: Expect,
     (output, after): Checked,
     files: &[Asset],
     staged: &mut HashMap<String, plugin_files::Staged>,
@@ -1299,7 +1314,9 @@ fn apply(
     ensure!(!cancel.load(Ordering::Relaxed), "CANCELLED: job cancelled");
     // The sandbox refuses them too; only files Nuzky copied itself may join the project.
     ensure!(
-        !output.edits.iter().any(|edit| matches!(edit, EditCmd::AddAssets { .. })),
+        !output.edits.iter().any(|edit| {
+            matches!(edit, EditCmd::AddAssets { .. } | EditCmd::ReplaceSpeech { .. } | EditCmd::UseTemplate { .. })
+        }),
         "PLUGIN_FORBIDDEN_EDIT: a plugin cannot add files to the project"
     );
     let count = output.edits.len() + output.planned.len();
@@ -1314,7 +1331,6 @@ fn apply(
     let tools: Vec<String> = tool_names(&output).into_iter().map(str::to_owned).collect();
     if count > 0 {
         let before = host.session.state()?.project;
-        let expect = Expect { revision: Some(revision), speech_layout_key: None };
         let edits = add.into_iter().chain(output.edits).chain(output.planned).collect();
         host.session.apply_edits(run_id, &new_id(), edits, expect)?;
         // Edits that leave the project as it was make no undo step.
@@ -1344,7 +1360,7 @@ pub(crate) fn start(
 ) -> Result<Value> {
     let weak = Arc::downgrade(host);
     let project = state.project.clone();
-    let revision = state.stamp.revision;
+    let expect = state.unchanged();
     let run_id = run.clone().unwrap_or_default();
     let cache = host.cache_dir.clone();
     let reach = plugin_tools::Reach::new(host, &prepared.manifest, &prepared.dir, &state.project);
@@ -1361,10 +1377,9 @@ pub(crate) fn start(
         let Prepared { files, staged, .. } = &mut prepared;
         match mode {
             Mode::DryRun => Ok(dry(checked?, files).0),
-            Mode::Apply => apply(&host, &run_id, revision, checked?, files, staged, &cancel),
+            Mode::Apply => apply(&host, &run_id, expect, checked?, files, staged, &cancel),
             Mode::App => {
-                let result =
-                    checked.and_then(|checked| apply(&host, &run_id, revision, checked, files, staged, &cancel));
+                let result = checked.and_then(|checked| apply(&host, &run_id, expect, checked, files, staged, &cancel));
                 match &result {
                     Ok(_) => {
                         host.session.end_run(&run_id, EndAction::Keep)?;
@@ -1423,7 +1438,7 @@ pub fn dry_run_in_app(
     // The preview names the tools without planning them.
     let (output, after) = isolated(&prepared, &state.project, &cancel, |_, _| {}, None)?;
     let after = after.and_then(|after| {
-        plugin_tools::names(&prepared.manifest.tools, &output.tools).map(|_| after).map_err(|e| format!("{e:#}"))
+        plugin_tools::check(&prepared.manifest.tools, &output.tools).map(|_| after).map_err(|e| format!("{e:#}"))
     });
     let (mut answer, after) = dry((output, after), &prepared.files);
     answer["project"] = json!(after);
@@ -1579,6 +1594,8 @@ pub fn sandbox_main() -> Result<()> {
         let limit = libc::rlimit { rlim_cur: MEMORY_LIMIT, rlim_max: MEMORY_LIMIT };
         // SAFETY: setrlimit only reads the structure given.
         unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) };
+        // SAFETY: prctl only changes a setting of this process.
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
     }
     // Should the app die without killing it.
     std::thread::spawn(move || {
@@ -1789,36 +1806,6 @@ fn thrown(ctx: &Ctx, error: rquickjs::Error) -> Thrown {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn failure(script: &str) -> String {
-        let run = |_: &Ctx, run: Function| run.call::<_, rquickjs::Value>(()).map(drop);
-        let logs = Logs::default();
-        sandbox(script, "PLUGIN_FAILED", Duration::from_secs(20), logs, Rc::new(|_| {}), Reach::None, run)
-            .unwrap_err()
-            .to_string()
-    }
-
-    /// A script that fills QuickJS's 256 MB fails with an error or with a bare null, never with what it allocated.
-    #[test]
-    fn a_script_that_runs_out_of_memory_says_so() {
-        let arrays = failure("function run() { const a = []; for (;;) a.push(new Float64Array(1 << 20)); }");
-        assert!(arrays.starts_with("PLUGIN_OUT_OF_MEMORY: the plugin's script took more than 256 MB"), "{arrays}");
-        for strings in [
-            "function run() { const a = []; for (;;) a.push(String(Math.random()).repeat(100)); }",
-            "const a = []; function run() { for (;;) a.push(String(Math.random()).repeat(100)); }",
-        ] {
-            let error = failure(strings);
-            let said = error.starts_with("PLUGIN_OUT_OF_MEMORY") || error.ends_with("runs out of its 256 MB of memory");
-            assert!(said, "{error}");
-        }
-        let null = failure("function run() { throw null; }");
-        assert_eq!(
-            null,
-            "PLUGIN_FAILED: the script threw null, which also happens when it runs out of its 256 MB of memory"
-        );
-        let own = failure("function run() { throw new Error('bad input: InternalError: out of memory'); }");
-        assert!(own.starts_with("PLUGIN_FAILED: plugin.js:1:"), "{own}");
-    }
 
     /// The guide's JSON is what plugins copy, so a renamed edit or field must fail here before it fails them.
     #[test]

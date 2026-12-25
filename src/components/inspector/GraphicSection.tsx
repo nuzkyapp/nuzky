@@ -1,18 +1,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { GraphicInput } from "../../lib/graphics";
+import { AlertTriangle } from "lucide-react";
+import { plainError } from "../../lib/api";
+import { LARGEST_INPUT, inputLabel, readInput, type GraphicInput } from "../../lib/graphics";
 import { editClip } from "../../lib/store";
 import type { GraphicValue } from "../../lib/types";
-import { NumberInput, Section, parseNumber, useLockReason } from "../ui";
+import { NumberInput, Section, useLockReason } from "../ui";
+import { GetPersonModel, usePersonModel } from "./BackgroundSection";
 import { FieldRow } from "./TextSection";
 
-const ENGINE_LARGEST_NUMBER = 1e15 - 1;
 const TALLEST_FIELD = 104;
-const GROUPED_THOUSANDS = /^\s*-?\d{1,3}([,\s]\d{3})+\s*$/;
-
-const labelOf = (name: string) => {
-  const words = name.replace(/[_-]+/g, " ").replace(/([a-z\d])([A-Z])(?=[a-z])/g, (_, end: string, start: string) => `${end} ${start.toLowerCase()}`);
-  return words.charAt(0).toUpperCase() + words.slice(1);
-};
 
 type Save = (name: string, value: GraphicValue) => Promise<unknown>;
 
@@ -28,7 +24,7 @@ function TextInput({ input, save }: { input: Extract<GraphicInput, { kind: "text
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight + 2, TALLEST_FIELD)}px`;
   }, [shown]);
-  const label = labelOf(input.name);
+  const label = inputLabel(input.name);
   return (
     <FieldRow label={label}>
       <textarea
@@ -66,14 +62,31 @@ function TextInput({ input, save }: { input: Extract<GraphicInput, { kind: "text
 
 function NumberRow({ input, save }: { input: Extract<GraphicInput, { kind: "number" }>; save: Save }) {
   const lock = useLockReason();
-  const label = labelOf(input.name);
+  const label = inputLabel(input.name);
   const format = (v: number) => v.toFixed(input.decimals);
-  const parse = (typed: string) => parseNumber(input.decimals === 0 && GROUPED_THOUSANDS.test(typed) ? typed.replace(/[,\s]/g, "") : typed);
   return (
     <div className="flex min-h-7 items-center gap-2" title={lock ?? undefined}>
       <span className="min-w-0 flex-1 truncate text-[12px] leading-4 text-muted">{label}</span>
-      <NumberInput label={label} value={input.value} min={-ENGINE_LARGEST_NUMBER} max={ENGINE_LARGEST_NUMBER} step={10 ** -input.decimals} format={format} parse={parse} onChange={(v) => void save(input.name, v)} className="w-24" />
+      <NumberInput label={label} value={input.value} min={-LARGEST_INPUT} max={LARGEST_INPUT} step={10 ** -input.decimals} format={format} parse={(typed) => readInput(typed, input.decimals)} onChange={(v) => void save(input.name, v)} className="w-24" />
     </div>
+  );
+}
+
+/** What the person in the graphic still needs before they show as they will be exported. */
+export function PersonNeeds({ set }: { set: "background" | "person" }) {
+  const models = usePersonModel(set);
+  if (!models || models.downloaded) return null;
+  if (!models.unavailable)
+    return (
+      <div className="px-4 pb-3">
+        <GetPersonModel models={models} what={set === "person" ? "the person models" : "the person model"} set={set} />
+      </div>
+    );
+  return (
+    <p role="status" className="flex items-start gap-1.5 px-4 pb-3 text-[12px] text-muted">
+      <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
+      {plainError(models.unavailable)}
+    </p>
   );
 }
 
@@ -83,6 +96,7 @@ export function GraphicSection({ clipId, inputs }: { clipId: string; inputs: Gra
     editClip(clipId, (c) => (c.content.type === "graphic" ? { type: "updateGraphic", clipId: c.id, values: { [name]: value } } : null), `${clipId}:input:${name}`);
   return (
     <Section>
+      {inputs.length === 0 && <p className="text-[12px] text-muted">This graphic has no words or numbers to change.</p>}
       {inputs.map((input) => (input.kind === "text" ? <TextInput key={input.name} input={input} save={save} /> : <NumberRow key={input.name} input={input} save={save} />))}
     </Section>
   );

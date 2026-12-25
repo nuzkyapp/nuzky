@@ -14,12 +14,13 @@ import {
   showHome,
   useLibrary,
   useSaidSearch,
-  whenLabel,
+  unreadable,
+  unreadableLabel,
 } from "../../lib/library";
 import { loadPlugins, openPlugin, plainDetail, usePlugins } from "../../lib/plugins";
 import { FORMATS, formatLabel } from "../../lib/presets";
 import { findClip, useEditor } from "../../lib/store";
-import { formatLength } from "../../lib/time";
+import { formatLength, whenLabel } from "../../lib/time";
 import type { LibraryProject, Project, SaidHit } from "../../lib/types";
 import { PluginMark } from "../panel/PluginsTab";
 import { Button, trapTab } from "../ui";
@@ -84,14 +85,14 @@ function detail(p: LibraryProject, collection: string | undefined): ReactNode {
         <Lock size={12} className="shrink-0" /> In use elsewhere
       </>
     );
-  if (p.state === "broken") return <span className="text-danger">Damaged file</span>;
+  if (unreadable(p)) return <span className={p.state === "broken" ? "text-danger" : ""}>{unreadableLabel(p)}</span>;
   if (p.state === "missing")
     return (
       <>
         <TriangleAlert size={12} className="shrink-0 text-warn" /> {p.missing} {p.missing === 1 ? "file" : "files"} missing
       </>
     );
-  const parts = [collection, formatLabel(p.width, p.height), p.state === "empty" ? "Empty" : formatLength(p.durationUs)].filter(Boolean);
+  const parts = [collection, formatLabel(p.width, p.height), p.state === "empty" ? "Empty" : formatLength(p.durationUs), p.timelines > 1 && `${p.timelines} timelines`].filter(Boolean);
   return <span className="tabular">{parts.join(" · ")}</span>;
 }
 

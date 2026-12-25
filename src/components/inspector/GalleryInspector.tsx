@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, WifiOff, X } from "lucide-react";
 import { galleryError, installGalleryPlugin, openGalleryPlugin, REFUSED, size, stopInstall, useGallery, type GalleryPlugin } from "../../lib/gallery";
 import { openPlugin, usePlugins } from "../../lib/plugins";
 import { PluginMark } from "../panel/PluginsTab";
 import { UpdateNuzkyButton } from "../Updates";
 import { Button, IconButton, ProgressBar, Section } from "../ui";
+import { TRASH } from "../../lib/system";
+import { AskFirst } from "./PluginInspector";
 
 /** The plugin whose button the user just used, so the button that takes its place also takes the focus. */
 let refocus: string | null = null;
@@ -16,11 +18,6 @@ function Action({ plugin: p }: { plugin: GalleryPlugin }) {
   const own = usePlugins((s) => s.list?.find((q) => q.id === p.id)?.name) ?? p.name;
   const [confirming, setConfirming] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const choice = useRef<HTMLDivElement>(null);
-  // The safe answer has the focus, so Enter keeps the user's version.
-  useEffect(() => {
-    if (confirming) choice.current?.querySelector("button")?.focus();
-  }, [confirming]);
   // Install, Stop and Cancel take their own button away, and a new state remounts this; the keyboard goes on from the button in its place.
   useEffect(() => {
     if (refocus !== p.id || confirming) return;
@@ -80,28 +77,16 @@ function Action({ plugin: p }: { plugin: GalleryPlugin }) {
     const label = clash ? "Replace your plugin" : p.state === "changed" ? "Replace your edited copy" : p.state === "update" ? "Update" : "Install";
     const problem = failed ? galleryError(failed, true) : null;
     const busy = installing ? "Another plugin is installing. Wait for it to finish." : undefined;
-    const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-      if (e.key !== "Escape") return;
-      e.stopPropagation();
-      cancel();
-    };
     body = (
       <div className="flex flex-col gap-2.5">
         {note && <p className="text-[12px] text-muted">{note}</p>}
         {confirming ? (
-          <>
-            <p className="text-[12px] text-fg" role="alert">
-              {clash ? `Your plugin “${own}” goes to the Trash. You can put it back from there.` : "Your edited copy goes to the Trash, with your changes."}
-            </p>
-            <div ref={choice} className="flex gap-2" onKeyDown={onKeyDown}>
-              <Button pill className="h-8 flex-1" onClick={cancel}>
-                Cancel
-              </Button>
-              <Button variant="primary" pill className="h-8 flex-1 px-3" onClick={install}>
-                {label}
-              </Button>
-            </div>
-          </>
+          <AskFirst
+            text={clash ? `Your plugin “${own}” goes to the ${TRASH}. You can put it back from there.` : `Your edited copy goes to the ${TRASH}, with your changes.`}
+            go={label}
+            onCancel={cancel}
+            onGo={install}
+          />
         ) : p.state === "installed" ? (
           <Button data-gallery-main pill className="h-8 w-full" onClick={() => openPlugin(p.id)}>
             Open
@@ -136,6 +121,7 @@ export function GalleryInspector({ plugin: p }: { plugin: GalleryPlugin }) {
           <div className="mt-[3px] truncate text-[12px] text-muted">
             {p.author ? `By ${p.author}` : "From the gallery"}
             {p.version && ` · ${p.version}`}
+            {p.license && ` · ${p.license}`}
           </div>
         </div>
         <IconButton label="Close plugin" className="size-7 shrink-0" onClick={() => openGalleryPlugin(null)}>

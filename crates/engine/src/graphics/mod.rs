@@ -13,11 +13,13 @@ mod anim;
 pub mod check;
 mod depth;
 mod draw;
+pub mod fields;
 mod grow;
 mod image;
 mod layout;
 pub mod scene;
 mod text;
+pub mod three;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -30,7 +32,9 @@ use crate::model::{Clip, ClipContent, Cue, GraphicValue, Project};
 use crate::retime::Retime;
 
 /// The scene format this Nuzky draws; a scene with a higher `api` draws nothing and says so.
-pub const API: u32 = 1;
+pub const API: u32 = 3;
+/// The first format with a 3D part.
+pub(crate) const THREE_API: u32 = 2;
 /// The largest scene, as JSON.
 pub const MAX_SCENE_BYTES: usize = 64 << 10;
 pub const MAX_CUES: usize = 32;
@@ -40,6 +44,9 @@ const MAX_LAYOUTS: usize = 64;
 struct State {
     fonts: text::Fonts,
     layouts: HashMap<u64, Arc<Result<layout::Laid, String>>>,
+    threes: HashMap<u64, Arc<three::Built>>,
+    fields: HashMap<u64, Arc<fields::Built>>,
+    words: fields::Cache,
     texts: draw::TextCache,
     pictures: HashMap<(u64, u64, u32), Image>,
     picture_bytes: usize,
@@ -49,6 +56,9 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
     Mutex::new(State {
         fonts: text::Fonts::bundled(),
         layouts: HashMap::new(),
+        threes: HashMap::new(),
+        fields: HashMap::new(),
+        words: fields::Cache::default(),
         texts: draw::TextCache::default(),
         pictures: HashMap::new(),
         picture_bytes: 0,
@@ -161,14 +171,32 @@ pub fn settle_cues(project: &Project, clip: &mut Clip) {
 }
 
 /// The scene with the user's values in it.
-fn spec(parts: Parts) -> Result<(scene::SceneSpec, scene::SpanMoves), String> {
+fn spec(parts: Parts, vertical: bool) -> Result<(scene::SceneSpec, scene::SpanMoves), String> {
     let mut spec: scene::SceneSpec = serde_json::from_value(parts.scene.clone()).map_err(|e| format!("scene: {e}"))?;
     if spec.api.unwrap_or(API) > API {
         return Err(format!("the graphic needs a newer Nuzky (scene format {})", spec.api.unwrap_or(API)));
     }
-    let mut moves = scene::apply_values(&mut spec.root, &spec.inputs, parts.values, true)?;
+    if spec.root.is_null() {
+        if spec.three.is_none() && spec.fields.is_none() {
+            return Err("scene: missing field `root`".into());
+        }
+        spec.root = serde_json::json!({"type": "group"});
+    }
+    if vertical
+        && let (Some(Value::Object(three)), Some(own)) =
+            (&mut spec.three, spec.portrait.as_mut().and_then(|p| p.three.take()))
+    {
+        three.extend(own);
+    }
+    if let Some(fields) = &mut spec.fields {
+        fields::apply_values(fields, parts.values)?;
+        return Ok((spec, scene::SpanMoves::new()));
+    }
+    let left = spec.three.as_mut().map(|three| scene::apply_to_three(three, &spec.inputs, parts.values)).transpose()?;
+    let values = left.as_ref().unwrap_or(parts.values);
+    let mut moves = scene::apply_values(&mut spec.root, &spec.inputs, values, true)?;
     if let Some(root) = spec.portrait.as_mut().and_then(|p| p.root.as_mut()) {
-        moves.extend(scene::apply_values(root, &spec.inputs, parts.values, false)?);
+        moves.extend(scene::apply_values(root, &spec.inputs, values, false)?);
     }
     Ok((spec, moves))
 }
@@ -196,13 +224,31 @@ fn laid_in(
     if let Some(laid) = state.layouts.get(&key) {
         return (key, laid.clone());
     }
-    let laid = spec(parts).and_then(|(spec, moves)| {
+    let made = spec(parts, project.canvas.height > project.canvas.width).and_then(|(spec, moves)| {
         let duration = parts.scene_us as f64 / 1e6;
-        layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, duration, &images)
+        let laid = layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, cues, duration, &images)?;
+        let built = spec
+            .three
+            .as_ref()
+            .map(|t| three::build(t, &spec.theme, cues, duration, canvas_size(project), &mut state.fonts));
+        let fields =
+            spec.fields.as_ref().map(|f| fields::build(f, cues, duration, canvas_size(project), &mut state.fonts));
+        Ok((laid, built.transpose()?, fields.transpose()?))
     });
     if state.layouts.len() >= MAX_LAYOUTS {
         state.layouts.clear();
+        state.threes.clear();
+        state.fields.clear();
     }
+    let laid = made.map(|(laid, built, fields)| {
+        if let Some(fields) = fields {
+            state.fields.insert(key, Arc::new(fields));
+        }
+        if let Some(built) = built {
+            state.threes.insert(key, Arc::new(built));
+        }
+        laid
+    });
     let laid = Arc::new(laid);
     state.layouts.insert(key, laid.clone());
     (key, laid)
@@ -267,8 +313,179 @@ pub struct Frame {
     pub margin: f32,
 }
 
-/// Where the graphic's picture goes, artboard and margin; `None` when it cannot be drawn.
+/// Where the graphic goes; `None` when it cannot be drawn. One with a 3D part takes the whole canvas.
 pub fn frame(project: &Project, clip: &Clip) -> Option<Frame> {
+    let board = board(project, clip)?;
+    if !has_three(clip) && !has_fields(clip) {
+        return Some(board);
+    }
+    let size = (project.canvas.width as f32, project.canvas.height as f32);
+    Some(Frame { centre: [size.0 / 2.0, size.1 / 2.0], size, margin: 0.0 })
+}
+
+pub fn has_three(clip: &Clip) -> bool {
+    Parts::of(clip).is_some_and(|parts| parts.scene.get("three").is_some_and(|t| !t.is_null()))
+}
+
+fn canvas_size(project: &Project) -> [f32; 2] {
+    [project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32]
+}
+
+pub fn has_fields(clip: &Clip) -> bool {
+    Parts::of(clip).is_some_and(|parts| parts.scene.get("fields").is_some_and(|f| !f.is_null()))
+}
+
+/// Whether the scene has colour fields, which are laid out by where the speaker's head is.
+pub fn wants_head(scene: &Value) -> bool {
+    scene.get("fields").is_some_and(Value::is_object)
+}
+
+/// Gives colour fields written anew the speaker's head that was measured for the ones before.
+pub(crate) fn keep_head(was: &Value, scene: &mut Value) {
+    if wants_head(scene)
+        && let Some(were) = was.get("fields")
+    {
+        for key in ["head", "shots"] {
+            if let Some(kept) = were.get(key) {
+                scene["fields"][key] = kept.clone();
+            }
+        }
+    }
+}
+
+/// Settles what the user typed into colour fields before `scene` takes their place: their words belong to a beat by its
+/// number, which would put them over newer words or into another beat.
+pub(crate) fn settle_values(was: &Value, scene: &mut Value, values: &mut BTreeMap<String, GraphicValue>) {
+    let (Some(were), Some(now)) = (was.get("fields"), scene.get_mut("fields")) else { return };
+    fields::carry_values(were, now, values);
+    values.clear();
+}
+
+fn fields_of(project: &Project, clip: &Clip) -> Option<Arc<fields::Built>> {
+    let parts = Parts::of(clip).filter(|_| has_fields(clip))?;
+    let cues = cue_times(project, clip);
+    let mut state = state();
+    let (key, _) = laid_in(&mut state, project, parts, &cues);
+    state.fields.get(&key).cloned()
+}
+
+/// The graphic's colour fields at timeline time `t_us`, their pictures at `px` pixels per canvas pixel; `None` while the
+/// video has the whole frame.
+pub fn fields_at(project: &Project, clip: &Clip, t_us: i64, px: f32) -> Option<fields::Frame> {
+    let built = fields_of(project, clip)?;
+    let t = scene_time(clip, Parts::of(clip)?.offset_us, t_us);
+    let mut state = state();
+    let State { fonts, words, .. } = &mut *state;
+    let mut frame = built.frame(fonts, words, t, px)?;
+    let main = project.tracks.iter().find(|t| t.id == crate::edit::MAIN_TRACK);
+    let shown = main.and_then(|t| t.clips.iter().find(|c| c.contains(t_us)));
+    frame.faceless = shown.is_some_and(|clip| match shot_of(&built, clip, t_us) {
+        Some(Some([_, top, _])) => fields::cut_off(top, 1.0),
+        head => head == Some(None),
+    });
+    Some(frame)
+}
+
+/// The speaker's head in the shot `clip` shows at `t_us`, as shares of the footage (`fields::Built::shot`).
+fn shot_of(built: &fields::Built, clip: &Clip, t_us: i64) -> Option<Option<[f32; 3]>> {
+    let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+    built.shot(asset_id, crate::retime::source_time(clip, t_us))
+}
+
+/// The graphics with colour fields shown at `t_us` on the tracks above the one of `clip`.
+fn fields_above<'a>(project: &'a Project, clip: &'a Clip, t_us: i64) -> impl Iterator<Item = &'a Clip> {
+    let above = project.tracks.iter().skip_while(|track| !track.clips.iter().any(|c| c.id == clip.id)).skip(1);
+    above.filter(|t| !t.hidden).flat_map(|t| &t.clips).filter(move |c| c.contains(t_us) && has_fields(c))
+}
+
+/// How the colour fields above `clip` move it at `t_us`: by how many canvas pixels, after drawing the whole canvas that
+/// many times as large. `whole` is where all of its picture is on its own, `shown` the part of that left by its crop.
+pub fn pushed(project: &Project, clip: &Clip, t_us: i64, whole: [f32; 4], shown: [f32; 4]) -> Option<[f32; 3]> {
+    fields_above(project, clip, t_us).next().and_then(|graphic| {
+        let built = fields_of(project, graphic)?;
+        let t = scene_time(graphic, Parts::of(graphic)?.offset_us, t_us);
+        let [left, top, right, bottom] = whole;
+        let (w, h) = (right - left, bottom - top);
+        let on_canvas = |[x, y, high]: [f32; 3]| [left + x * w, top + y * h, high * h];
+        let shot = shot_of(&built, clip, t_us).map(|head| head.map(on_canvas));
+        Some(built.push(t, whole, shown, shot))
+    })
+}
+
+/// How far to the side the caption `clip` goes at `t_us` to stay under the video, and how wide the video is there, in
+/// canvas pixels; `None` for another text and without colour fields.
+pub fn caption_aside(project: &Project, clip: &Clip, t_us: i64) -> Option<(f32, f32)> {
+    let mut graphics = project.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips).filter(|c| has_fields(c));
+    let graphic = graphics.find(|c| c.contains(t_us))?;
+    if !project.tracks.iter().any(|t| t.is_captions() && t.clips.iter().any(|c| c.id == clip.id)) {
+        return None;
+    }
+    let built = fields_of(project, graphic)?;
+    Some(built.aside(scene_time(graphic, Parts::of(graphic)?.offset_us, t_us)))
+}
+
+/// Whether the person in the main footage stands in front of the graphic's fields or 3D part.
+pub fn behind_person(clip: &Clip) -> bool {
+    let front = |scene: &Value| scene.pointer("/three/front").and_then(Value::as_str) == Some("person");
+    has_fields(clip) || matches!(&clip.content, ClipContent::Graphic { scene, .. } if front(scene))
+}
+
+/// Takes the person out of the objects of a 3D part, for a look at it that waits for no outline.
+pub fn without_person(objects: &mut Value) {
+    for object in objects.as_array_mut().into_iter().flatten() {
+        if object.get("type").and_then(Value::as_str) == Some("person") {
+            *object = serde_json::json!({"type": "group"});
+        } else if let Some(children) = object.get_mut("children") {
+            without_person(children);
+        }
+    }
+}
+
+/// Whether the graphic's 3D part has the person in the main footage standing in it.
+pub fn holds_person(clip: &Clip) -> bool {
+    fn any(objects: Option<&Value>) -> bool {
+        objects
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|o| o.get("type").and_then(Value::as_str) == Some("person") || any(o.get("children")))
+    }
+    matches!(&clip.content, ClipContent::Graphic { scene, .. } if any(scene.pointer("/three/objects")))
+}
+
+/// The graphic's 3D part at timeline time `t_us` with its flat picture over it; `None` for a graphic without one.
+pub fn three_at(project: &Project, clip: &Clip, t_us: i64, scale: f32, samples: u32) -> Option<three::Frame> {
+    let parts = Parts::of(clip).filter(|_| has_three(clip))?;
+    let cues = cue_times(project, clip);
+    let mut frame = {
+        let mut state = state();
+        let (key, _) = laid_in(&mut state, project, parts, &cues);
+        let built = state.threes.get(&key)?.clone();
+        built.frame(&mut state.fonts, scene_time(clip, parts.offset_us, t_us))
+    };
+    frame.samples = samples;
+    if frame.batches.iter().any(|b| b.picture.is_some()) {
+        frame.pictures = image::load_all(project, &image::versions(project, parts.scene));
+    }
+    if parts.scene.get("root").is_some_and(|root| !root.is_null())
+        && let (Some(image), Some(board)) = (picture(project, clip, t_us, scale), board(project, clip))
+    {
+        let canvas = [project.canvas.width as f32, project.canvas.height as f32];
+        frame.overlay = Some((
+            image,
+            [
+                (board.centre[0] - board.size.0 / 2.0) / canvas[0],
+                (board.centre[1] - board.size.1 / 2.0) / canvas[1],
+                board.size.0 / canvas[0],
+                board.size.1 / canvas[1],
+            ],
+        ));
+    }
+    Some(frame)
+}
+
+/// Where the graphic's flat picture goes, artboard and margin; `None` when it cannot be drawn.
+pub fn board(project: &Project, clip: &Clip) -> Option<Frame> {
     let parts = Parts::of(clip)?;
     let cues = cue_times(project, clip);
     let (_, laid) = laid_in(&mut state(), project, parts, &cues);
@@ -327,8 +544,8 @@ pub fn picture(project: &Project, clip: &Clip, t_us: i64, scale: f32) -> Option<
     Some(image)
 }
 
-/// Turns tiny-skia's premultiplied pixels into the straight alpha layers hold, in place; most are clear or opaque.
-fn straight_alpha(rgba: &mut [u8]) {
+/// Turns premultiplied pixels into the straight alpha layers and ProRes files hold, in place; most are clear or opaque.
+pub(crate) fn straight_alpha(rgba: &mut [u8]) {
     for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a != 0 && a != 255 {
@@ -360,11 +577,20 @@ pub fn check(project: &Project, parts: Parts, duration_us: i64) -> Result<(), St
         return Err("the clip shows a part of its scene".into());
     }
     let cues = parts.cues.iter().map(|c| (c.name.clone(), c.at_us as f64 / 1e6)).collect();
-    let (spec, moves) = spec(parts)?;
+    let (spec, moves) = spec(parts, project.canvas.height > project.canvas.width)?;
     let images = image::sizes(project, parts.scene);
     let mut state = state();
     let duration = parts.scene_us as f64 / 1e6;
     layout::lay_out_scene(&mut state.fonts, &spec, &moves, &project.canvas, &cues, duration, &images)?;
+    if let Some(three) = &spec.three {
+        three::build(three, &spec.theme, &cues, duration, canvas_size(project), &mut state.fonts)?;
+    }
+    if let Some(fields) = &spec.fields {
+        if spec.three.is_some() || parts.scene.get("root").is_some_and(|root| !root.is_null()) {
+            return Err("fields take the whole picture: put root and three in another graphic".into());
+        }
+        fields::build(fields, &cues, duration, canvas_size(project), &mut state.fonts)?;
+    }
     if images.len() > image::MAX_PICTURES {
         return Err(format!("a scene shows at most {} pictures", image::MAX_PICTURES));
     }
@@ -417,6 +643,9 @@ fn shift_times(scene: &mut Value, from: f64, by: f64) {
     match scene {
         Value::Object(map) => {
             for (key, value) in map.iter_mut() {
+                if key == "three" {
+                    three::shift_expressions(value, &shift);
+                }
                 if key == "at" {
                     match value {
                         Value::Number(n) => {

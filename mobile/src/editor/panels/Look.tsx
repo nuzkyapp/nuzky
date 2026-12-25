@@ -1,91 +1,74 @@
-import { Image } from 'expo-image';
 import {
   Aperture,
+  Ban,
   Blend,
   CircleDashed,
   Contrast,
+  CopyCheck,
   Droplet,
+  Ellipsis,
   Moon,
   Palette,
+  Plus,
+  RotateCcw,
   Sun,
   SunDim,
   Thermometer,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { call, edit, message, useEngine } from '../../engine';
-import { color, font } from '../../theme';
+import { adjustmentName } from '../../../../src/lib/effects';
+import { COMMON_PROFILES, LOG_PROFILES, lookOf, lutEdit, lutOf, profileOf } from '../../../../src/lib/looks';
+import { ADJUST_ROWS, DEFAULT_TRANSFORM, FILTERS, NO_ADJUST, NO_SHAPE, sameAdjust } from '../../../../src/lib/presets';
+import type { Adjust, EditCmd, LogProfile } from '../../../../src/lib/types';
+import { edit, fail, useEngine } from '../../engine';
+import { say, sayWhy } from '../../Messages';
+import { FIXED_TEXT, color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
-import type { Adjust } from '../../../../src/lib/types';
-import { LockNote, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
-import { MAIN_TRACK, mainClips, useEditor } from '../state';
-import { peek, useLock } from '../styles';
+import { changeClips, selectMade, showChange, type Change } from '../clipActions';
+import { CompareButton, useCompareWhileOpen } from '../Compare';
+import { importLut, loadLuts, removeLut, useIssues, useLuts } from '../looks';
+import { Action, LockNote, Note, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
+import { endEdits, useShowing } from '../previewEdits';
+import { MAIN_TRACK, assetName, itemsOf, mainClips, projectDuration, useEditor, useLock, type Item } from '../state';
+import { TileRow, type Scene, type Tile } from '../Tiles';
 
-const NO_ADJUST: Adjust = {
-  exposure: 0,
-  tint: 0,
-  highlights: 0,
-  shadows: 0,
-  fade: 0,
-  brightness: 0,
-  contrast: 0,
-  saturation: 0,
-  temperature: 0,
-  vignette: 0,
+const ICONS: Record<keyof Adjust, LucideIcon> = {
+  brightness: Sun,
+  contrast: Contrast,
+  saturation: Droplet,
+  temperature: Thermometer,
+  vignette: CircleDashed,
+  exposure: Aperture,
+  highlights: SunDim,
+  shadows: Moon,
+  tint: Palette,
+  fade: Blend,
 };
+const KEYS = Object.keys(ICONS) as (keyof Adjust)[];
+const rowOf = (key: keyof Adjust) => ADJUST_ROWS.find((r) => r.key === key)!;
 
-/** The desktop's filters (src/lib/presets.ts): each is a set of adjustments the engine grades with. */
-const FILTERS: { id: string; label: string; adjust: Adjust }[] = [
-  { id: 'none', label: 'None', adjust: NO_ADJUST },
-  { id: 'vivid', label: 'Vivid', adjust: { ...NO_ADJUST, brightness: 0.03, contrast: 0.15, saturation: 0.35 } },
-  { id: 'warm', label: 'Warm', adjust: { ...NO_ADJUST, saturation: 0.1, temperature: 0.35 } },
-  { id: 'cool', label: 'Cool', adjust: { ...NO_ADJUST, brightness: 0.02, temperature: -0.35 } },
-  { id: 'mono', label: 'Mono', adjust: { ...NO_ADJUST, contrast: 0.2, saturation: -1 } },
-  { id: 'fade', label: 'Fade', adjust: { ...NO_ADJUST, fade: 0.6, contrast: -0.1, saturation: -0.2 } },
-  {
-    id: 'moody',
-    label: 'Moody',
-    adjust: { ...NO_ADJUST, shadows: -0.5, brightness: -0.05, contrast: 0.3, saturation: -0.2, temperature: -0.1, vignette: 0.45 },
-  },
-  { id: 'punch', label: 'Punch', adjust: { ...NO_ADJUST, contrast: 0.5, saturation: 0.1, vignette: 0.25 } },
-];
-
-const ADJUSTS: { key: keyof Adjust; label: string; min: number; Icon: LucideIcon }[] = [
-  { key: 'brightness', label: 'Brightness', min: -100, Icon: Sun },
-  { key: 'contrast', label: 'Contrast', min: -100, Icon: Contrast },
-  { key: 'saturation', label: 'Saturation', min: -100, Icon: Droplet },
-  { key: 'temperature', label: 'Temperature', min: -100, Icon: Thermometer },
-  { key: 'vignette', label: 'Vignette', min: 0, Icon: CircleDashed },
-  { key: 'exposure', label: 'Exposure', min: -100, Icon: Aperture },
-  { key: 'highlights', label: 'Highlights', min: -100, Icon: SunDim },
-  { key: 'shadows', label: 'Shadows', min: -100, Icon: Moon },
-  { key: 'tint', label: 'Tint', min: -100, Icon: Palette },
-  { key: 'fade', label: 'Fade', min: 0, Icon: Blend },
-];
-
-const KEYS = Object.keys(NO_ADJUST) as (keyof Adjust)[];
 const scaled = (a: Adjust, k: number) => Object.fromEntries(KEYS.map((key) => [key, a[key] * k])) as Adjust;
-const same = (a: Adjust, b: Adjust) => KEYS.every((k) => Math.abs(a[k] - b[k]) < 0.005);
 
 /** The filter `adjust` is and at what strength, 0 to 1, if it is one. */
 function filterOf(adjust: Adjust): { id: string; k: number } | null {
   for (const f of FILTERS) {
     const key = KEYS.find((k) => f.adjust[k] !== 0);
     if (!key) {
-      if (same(adjust, NO_ADJUST)) return { id: f.id, k: 1 };
+      if (sameAdjust(adjust, NO_ADJUST)) return { id: f.id, k: 1 };
       continue;
     }
     const k = adjust[key] / f.adjust[key];
-    if (k > 0.004 && k <= 1.001 && same(adjust, scaled(f.adjust, k))) return { id: f.id, k };
+    if (k > 0.004 && k <= 1.001 && sameAdjust(adjust, scaled(f.adjust, k))) return { id: f.id, k };
   }
   return null;
 }
 
 /** The main track's picture clip at `tUs`, or the nearest before it. */
 function clipAt(project: Project, tUs: number): Clip | null {
-  const clips = project.tracks.find((t) => t.id === MAIN_TRACK)?.clips.filter((c) => c.content.type === 'media') ?? [];
+  const clips = mainClips(project).filter((c) => c.content.type === 'media');
   return (
     clips.find((c) => c.startUs <= tUs && tUs < c.startUs + c.durationUs) ??
     clips.filter((c) => c.startUs <= tUs).at(-1) ??
@@ -94,230 +77,444 @@ function clipAt(project: Project, tUs: number): Clip | null {
   );
 }
 
-/** `project` with `clipId` graded by `adjust`. */
-function withAdjust(project: Project, clipId: string, adjust: Adjust): Project {
-  return {
-    ...project,
-    tracks: project.tracks.map((t) => ({
-      ...t,
-      clips: t.clips.map((c) => (c.id === clipId && c.content.type === 'media' ? { ...c, content: { ...c.content, adjust } } : c)),
-    })),
-  };
-}
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
-
-export function LookTool({ project }: { project: Project }) {
-  const clipId = useEngine((s) => clipAt(project, s.transport.tUs)?.id ?? null);
-  const lock = useLock();
-  const [tab, setTab] = useState<'filters' | 'adjust'>('filters');
-  const [key, setKey] = useState<keyof Adjust>('brightness');
-  const clip = mainClips(project).find((c) => c.id === clipId) ?? null;
-  const content = clip?.content.type === 'media' ? clip.content : null;
-  const asset = content ? project.assets.find((a) => a.id === content.assetId) : undefined;
-  useEffect(() => () => void peek(), []);
+/** The main video's clip under the playhead, which a panel of the dock changes; the timeline marks it meanwhile. While a
+ * control is being moved it stays the one the finger began with, though the video plays on to the next. */
+export function useMainItem(project: Project): Item | null {
+  const at = useEngine((s) => clipAt(project, s.transport.tUs)?.id ?? null);
+  const moving = useShowing((s) => s.on);
+  const [clipId, setClipId] = useState(at);
+  if (!moving && clipId !== at) setClipId(at);
   useEffect(() => {
     useEditor.setState({ marked: clipId });
     return () => useEditor.setState({ marked: null });
   }, [clipId]);
+  return clipId === null ? null : (itemsOf(project, [clipId])[0] ?? null);
+}
 
-  if (!clip || !content) {
-    return (
-      <PanelFrame>
-        <PanelHead title="Look" />
-        <Text style={styles.note}>Add a video first.</Text>
-      </PanelFrame>
-    );
-  }
-  const adjust = content.adjust;
-  const apply = (next: Adjust, key?: string) => edit([{ type: 'updateClip', clipId: clip.id, adjust: next }], key).catch(fail);
-  const others = mainClips(project).filter((c) => c.content.type === 'media' && !same(c.content.adjust, adjust));
-  const applyToAll = () => edit(others.map((c) => ({ type: 'updateClip', clipId: c.id, adjust }))).catch(fail);
-  const show = (next: Adjust) => peek(withAdjust(project, clip.id, next));
+/** How far the playhead moves before the tiles show another moment. */
+const MOMENT_US = 500_000;
+
+/** Where the playhead rests, for tiles that show what is there. */
+export function useRested(): number {
+  const at = useEngine((s) => (s.transport.playing || s.scrubbing ? null : s.transport.tUs));
+  const [rested, setRested] = useState(at ?? 0);
+  useEffect(() => {
+    if (at !== null) setRested((was) => (Math.abs(at - was) < MOMENT_US ? was : at));
+  }, [at]);
+  return rested;
+}
+
+/** The moment of the clip its tiles show: the playhead where it rests in the clip, else a third into it. */
+export function useMoment(clip: Clip): number {
+  const rested = useRested();
+  const inside = rested >= clip.startUs && rested < clip.startUs + clip.durationUs;
+  return inside ? rested : Math.round(clip.startUs + clip.durationUs / 3);
+}
+
+/**
+ * The edits that leave a tile only the picture its look goes over: the main video without what is over it, an overlay
+ * alone and as large as the frame, and for an adjustment layer everything under it.
+ */
+export function pictureOnly(project: Project, { clip, track }: Item): EditCmd[] {
+  const layer = clip.content.type === 'adjustment';
+  const from = project.tracks.indexOf(track);
+  const hidden = project.tracks.filter((t, i) => t !== track && t.kind !== 'audio' && !t.hidden && (!layer || i > from));
+  const hide = hidden.map((t): EditCmd => ({ type: 'updateTrack', trackId: t.id, hidden: true }));
+  if (layer || track.id === MAIN_TRACK || clip.content.type !== 'media') return hide;
+  const { assetId } = clip.content;
+  const asset = project.assets.find((a) => a.id === assetId);
+  const [sx, sy] = asset?.width && asset.height ? [project.canvas.width / asset.width, project.canvas.height / asset.height] : [1, 1];
+  const transform = { ...DEFAULT_TRANSFORM, scale: Math.max(sx, sy) / Math.min(sx, sy) };
+  return [
+    ...hide,
+    { type: 'setKeyframes', clipId: clip.id, keyframes: [] },
+    { type: 'updateClip', clipId: clip.id, transform, shape: NO_SHAPE },
+  ];
+}
+
+/** Whether the clip has colour of its own to change: a video, a picture or an adjustment layer. */
+export function gradable(project: Project, { clip }: Item) {
+  const { content } = clip;
+  return (
+    content.type === 'adjustment' ||
+    (content.type === 'media' && project.assets.some((a) => a.id === content.assetId && a.kind !== 'audio'))
+  );
+}
+
+type Tab = 'filters' | 'adjust' | 'luts' | 'log';
+type Look = NonNullable<ReturnType<typeof lookOf>>;
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'filters', label: 'Filters' },
+  { id: 'adjust', label: 'Adjust' },
+  { id: 'luts', label: 'LUTs' },
+  { id: 'log', label: 'Log' },
+];
+
+const NOTHING: Look = { adjust: NO_ADJUST, lut: { type: 'none' }, log: 'none' };
+const lookIn = (clip: Clip) => lookOf(clip) ?? NOTHING;
+
+/** What the tab sets, as its edit and its words. */
+function setIn(tab: Tab, { adjust, lut, log }: Look) {
+  if (tab === 'luts') return { change: { lut }, name: lut.type === 'file' ? `“${lut.name}”` : 'No LUT' };
+  if (tab === 'log') return { change: { log }, name: profileOf(log)?.name ?? 'No log profile' };
   const filter = filterOf(adjust);
-  const chosen = FILTERS.find((f) => f.id === filter?.id);
-  const open = (k: keyof Adjust) => {
-    setKey(k);
-    setTab('adjust');
-  };
-  const row = ADJUSTS.find((a) => a.key === key)!;
+  const name = filter ? (filter.id === 'none' ? 'No filter' : FILTERS.find((f) => f.id === filter.id)!.label) : 'The adjustments';
+  return { change: { adjust }, name };
+}
 
+function sameIn(tab: Tab, a: Look, b: Look) {
+  if (tab === 'luts') return lutOf(a.lut)?.id === lutOf(b.lut)?.id && lutOf(a.lut)?.strength === lutOf(b.lut)?.strength;
+  return tab === 'log' ? a.log === b.log : sameAdjust(a.adjust, b.adjust);
+}
+
+/** The look of the main video under the playhead, from the dock. */
+export function LookTool({ project }: { project: Project }) {
+  const item = useMainItem(project);
+  if (item) return <LookPanels project={project} items={[item]} dock />;
   return (
     <PanelFrame>
-      <PanelHead
-        title="Look"
-        detail={asset?.path.split('/').pop()}
-        right={
-          others.length > 0 && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityHint={`Gives the ${others.length} other main-track clips this clip's look`}
-              disabled={!!lock}
-              onPress={applyToAll}
-              style={[styles.all, lock && styles.off]}>
-              <Text style={styles.allLabel}>Apply to all</Text>
-            </Pressable>
-          )
-        }
-      />
-      <PanelTabs
-        tabs={[
-          { id: 'filters', label: 'Filters' },
-          { id: 'adjust', label: 'Adjust' },
-        ]}
-        value={tab}
-        onChange={setTab}
-        label="Look"
-      />
-      <LockNote reason={lock} />
-      <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
-        {tab === 'filters' ? (
-          <>
-            <FilterRow
-              project={project}
-              clip={clip}
-              tUs={useEngine.getState().transport.tUs}
-              chosen={filter?.id ?? CUSTOM}
-              custom={filter ? null : adjust}
-              onPick={(f) => f.id !== CUSTOM && apply(f.adjust)}
-            />
-            {chosen && chosen.id !== 'none' && (
-              <SliderRow
-                label="Intensity"
-                value={Math.round((filter?.k ?? 1) * 100)}
-                min={1}
-                max={100}
-                onMove={(v) => show(scaled(chosen.adjust, v / 100))}
-                onDone={(v, key) => apply(scaled(chosen.adjust, v / 100), key)}
-              />
-            )}
-            <Chips current={null} onPick={open} />
-          </>
-        ) : (
-          <>
-            <Chips current={key} onPick={setKey} />
-            <SliderRow
-              label={row.label}
-              value={Math.round(adjust[key] * 100)}
-              min={row.min}
-              max={100}
-              onMove={(v) => show({ ...adjust, [key]: v / 100 })}
-              onDone={(v, drag) => apply({ ...adjust, [key]: v / 100 }, drag)}
-            />
-          </>
-        )}
-      </View>
+      <PanelHead title="Look" />
+      <Text style={styles.note}>Add a video first.</Text>
     </PanelFrame>
   );
 }
 
-function Chips({ current, onPick }: { current: keyof Adjust | null; onPick: (key: keyof Adjust) => void }) {
+/** The look of the selected video, picture or adjustment layer. */
+export const LookPanel = ({ project, item }: { project: Project; item: Item }) => <LookPanels project={project} items={[item]} />;
+
+/**
+ * Filters, adjustments, LUTs and log profiles of one clip or several. Each tile shows the first clip under the playhead as
+ * pressing it would leave it; a choice several clips differ in shows none chosen.
+ */
+export function LookPanels({ project, items, dock }: { project: Project; items: Item[]; dock?: boolean }) {
+  const lock = useLock();
+  const [chosenTab, setTab] = useState<Tab>('filters');
+  useCompareWhileOpen();
+  useEffect(() => endEdits, []);
+  const [first] = items;
+  const layer = items.some((i) => i.clip.content.type === 'adjustment');
+  const tabs = layer ? TABS.filter((t) => t.id !== 'log') : TABS;
+  const tab = tabs.some((t) => t.id === chosenTab) ? chosenTab : 'filters';
+  const named = layer && adjustmentName(first.clip) !== 'Adjustment' ? adjustmentName(first.clip) : 'Adjustment layer';
+  const title = items.length > 1 ? `${items.length} clips` : layer ? named : assetName(project, first.clip);
   return (
-    <SideRow>
-      {(reveal) =>
-        ADJUSTS.map(({ key, label, Icon }) => {
-          const on = key === current;
-          return (
-            <Pressable
-              key={key}
-              accessibilityRole="button"
-              accessibilityState={{ selected: on }}
-              hitSlop={{ top: 4, bottom: 4 }}
-              onPress={() => onPick(key)}
-              onLayout={on ? reveal : undefined}
-              style={[styles.chip, on && styles.chipOn]}>
-              <Icon size={14} color={on ? color.accent : color.muted} />
-              <Text style={[styles.chipLabel, on && { color: color.accent }]}>{label}</Text>
-            </Pressable>
-          );
-        })
-      }
-    </SideRow>
+    <PanelFrame above={!dock} gap={10}>
+      <PanelHead title="Look" detail={title} right={<CompareButton project={project} />} />
+      <PanelTabs tabs={tabs} value={tab} onChange={setTab} label="Look" />
+      <LockNote reason={lock} />
+      {tab === 'filters' && <Filters project={project} items={items} />}
+      {tab === 'adjust' && <Adjustments items={items} />}
+      {tab === 'luts' && <Luts project={project} items={items} />}
+      {tab === 'log' && <Log project={project} items={items} />}
+      <LookActions project={project} items={items} tab={tab} dock={dock} />
+    </PanelFrame>
   );
 }
 
-const TILE = { width: 58, height: 76 };
-const CUSTOM = 'custom';
+type Props = { project: Project; items: Item[] };
+type Patch = Omit<Extract<EditCmd, { type: 'updateClip' }>, 'type' | 'clipId'>;
 
-/**
- * Each filter on the clip's own frame, drawn by the engine from a changed copy of the project, after the clip's own
- * grade first when it is no filter.
- */
-function FilterRow({
-  project,
-  clip,
-  tUs,
-  chosen,
-  custom,
-  onPick,
-}: {
-  project: Project;
-  clip: Clip;
-  tUs: number;
-  chosen: string;
-  custom: Adjust | null;
-  onPick: (f: (typeof FILTERS)[number]) => void;
-}) {
-  const tiles = custom ? [{ id: CUSTOM, label: 'Custom', adjust: custom }, ...FILTERS] : FILTERS;
-  const customKey = custom ? JSON.stringify(custom) : '';
-  const [drawn, setDrawn] = useState<Record<string, string>>({});
-  const at = tUs >= clip.startUs && tUs < clip.startUs + clip.durationUs ? tUs : clip.startUs + clip.durationUs / 3;
-  const scrubbing = useEngine((s) => s.transport.playing || s.scrubbing);
-  const moment = Math.round(at / 500_000);
-  const draw = useEffectEvent(async (live: () => boolean) => {
-    const pictures: Project = { ...project, tracks: project.tracks.filter((t) => t.kind === 'video') };
-    const k = Math.max((TILE.width * 3) / project.canvas.width, (TILE.height * 3) / project.canvas.height);
-    const size = { width: Math.round(project.canvas.width * k) & ~1, height: Math.round(project.canvas.height * k) & ~1 };
-    for (const f of tiles) {
-      const path = await call<string>('frame', { ...size, tUs: Math.round(at), project: withAdjust(pictures, clip.id, f.adjust) });
-      if (!live()) return;
-      setDrawn((t) => ({ ...t, [f.id]: `file://${path}` }));
-    }
-  });
-  useEffect(() => {
-    if (scrubbing) return;
-    let live = true;
-    draw(() => live).catch(() => {});
-    return () => {
-      live = false;
+/** Changes the look of every clip from what each has now; `show` does it in the preview while a slider still moves, whose
+ * `key` the edit then has. */
+function useLooks(items: Item[]) {
+  const ids = items.map((i) => i.clip.id);
+  const change =
+    (to: (look: Look) => Patch): Change =>
+    ({ clip }) => {
+      const look = lookOf(clip);
+      return look && { type: 'updateClip', clipId: clip.id, ...to(look) };
     };
-  }, [clip.id, moment, scrubbing, customKey]);
+  return {
+    looks: items.map((i) => lookIn(i.clip)),
+    apply: (to: (look: Look) => Patch, key?: string) =>
+      changeClips(ids, change(to), key)
+        .catch(fail)
+        .finally(() => key && endEdits()),
+    show: (to: (look: Look) => Patch) => showChange(ids, change(to)),
+  };
+}
+
+/** The scene of a tile that shows `set` on the first clip. */
+function useScene({ project, items: [first] }: Props) {
+  const atUs = useMoment(first.clip);
+  const only = pictureOnly(project, first);
+  return (set: Patch): Scene => ({ cmds: [...only, { type: 'updateClip', clipId: first.clip.id, ...set }], atUs });
+}
+
+function Filters({ project, items }: Props) {
+  const lock = useLock();
+  const { looks, apply, show } = useLooks(items);
+  const scene = useScene({ project, items });
+  const { adjust } = looks[0];
+  const filters = looks.map((l) => filterOf(l.adjust));
+  const chosen = filters.every((f) => f?.id === filters[0]?.id) ? filters[0] : undefined;
+  const preset = FILTERS.find((f) => f.id === chosen?.id);
+  const tiles: Tile[] = FILTERS.map((f) => ({
+    id: f.id,
+    label: f.label,
+    scene: scene({ adjust: f.adjust }),
+    on: f.id === chosen?.id,
+    why: lock,
+    onPress: () => !(f.id === chosen?.id && chosen.k > 0.999) && apply(() => ({ adjust: f.adjust })),
+  }));
+  if (chosen === null) tiles.unshift({ id: 'custom', label: 'Custom', scene: scene({ adjust }), on: true, why: lock, onPress: () => {} });
   return (
-    <SideRow>
-      {(reveal) =>
-        tiles.map((f) => {
-          const on = f.id === chosen;
-          return (
-            <Pressable
-              key={f.id}
-              accessibilityRole="button"
-              accessibilityLabel={f.label}
-              accessibilityState={{ selected: on }}
-              onPress={() => onPick(f)}
-              onLayout={on ? reveal : undefined}
-              style={styles.filter}>
-              <View style={[styles.thumb, on && styles.thumbOn]}>
-                {drawn[f.id] && <Image source={{ uri: drawn[f.id] }} contentFit="cover" style={StyleSheet.absoluteFill} />}
-              </View>
-              <Text style={[styles.filterLabel, on && { color: color.fg }]}>{f.label}</Text>
-            </Pressable>
-          );
-        })
-      }
-    </SideRow>
+    <>
+      <TileRow label="Filters" project={project} tiles={tiles} />
+      {preset && preset.id !== 'none' && (
+        <SliderRow
+          label="Intensity"
+          value={Math.round(chosen!.k * 100)}
+          mixed={filters.some((f) => Math.abs((f?.k ?? 0) - chosen!.k) > 0.004)}
+          min={1}
+          max={100}
+          disabled={!!lock}
+          onMove={(v) => show(() => ({ adjust: scaled(preset.adjust, v / 100) }))}
+          onDone={(v, key) => apply(() => ({ adjust: scaled(preset.adjust, v / 100) }), key)}
+        />
+      )}
+    </>
   );
+}
+
+function Adjustments({ items }: { items: Item[] }) {
+  const lock = useLock();
+  const { looks, apply, show } = useLooks(items);
+  const [key, setKey] = useState<keyof Adjust>('brightness');
+  const { label, min } = rowOf(key);
+  const changed = KEYS.filter((k) => looks.some((l) => Math.round(l.adjust[k] * 100) !== 0));
+  const set =
+    (v: number) =>
+    ({ adjust }: Look) => ({ adjust: { ...adjust, [key]: v / 100 } });
+  return (
+    <>
+      <SideRow>
+        {(reveal) =>
+          KEYS.map((k) => {
+            const on = k === key;
+            const Icon = ICONS[k];
+            return (
+              <Pressable
+                key={k}
+                accessibilityRole="button"
+                accessibilityLabel={changed.includes(k) ? `${rowOf(k).label}, changed` : rowOf(k).label}
+                accessibilityState={{ selected: on }}
+                hitSlop={{ top: 4, bottom: 4 }}
+                onPress={() => setKey(k)}
+                onLayout={on ? reveal : undefined}
+                style={[styles.chip, on && styles.chipOn]}>
+                <Icon size={14} color={on ? color.accent : color.muted} />
+                <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && { color: color.accent }]}>
+                  {rowOf(k).label}
+                </Text>
+                {changed.includes(k) && <View style={styles.dot} />}
+              </Pressable>
+            );
+          })
+        }
+      </SideRow>
+      <SliderRow
+        key={key}
+        label={label}
+        value={Math.round(looks[0].adjust[key] * 100)}
+        mixed={looks.some((l) => Math.abs(l.adjust[key] - looks[0].adjust[key]) > 1e-4)}
+        min={min}
+        max={100}
+        disabled={!!lock}
+        onMove={(v) => show(set(v))}
+        onDone={(v, drag) => apply(set(v), drag)}
+      />
+    </>
+  );
+}
+
+function Luts({ project, items }: Props) {
+  const lock = useLock();
+  const { list, importing } = useLuts();
+  const missing = useIssues((s) => s.luts);
+  const { looks, apply, show } = useLooks(items);
+  const scene = useScene({ project, items });
+  useEffect(() => {
+    if (!list) loadLuts();
+  }, [list]);
+  const luts = looks.map((l) => lutOf(l.lut));
+  const same = luts.every((l) => l?.id === luts[0]?.id);
+  const chosen = same ? luts[0] : null;
+  const lost = chosen && list && !list.some((l) => l.id === chosen.id) && missing.includes(chosen.name);
+  const off = () => apply(() => ({ lut: { type: 'none' } }));
+  const add = () => (lock ? sayWhy(lock) : importLut(items.map((i) => i.clip.id)));
+  const strength =
+    (v: number) =>
+    ({ lut }: Look): Patch =>
+      lut.type === 'file' ? { lut: { ...lut, strength: v / 100 } } : {};
+  const tiles: Tile[] = [
+    {
+      id: 'none',
+      label: 'None',
+      scene: scene({ lut: { type: 'none' } }),
+      on: same && !chosen,
+      why: lock,
+      onPress: () => !(same && !chosen) && off(),
+    },
+    ...(list ?? []).map((lut): Tile => {
+      const on = chosen?.id === lut.id;
+      return {
+        id: lut.id,
+        label: lut.name,
+        scene: scene({ lut: { type: 'file', ...lut, strength: 1 } }),
+        on,
+        why: lock,
+        onPress: () =>
+          on
+            ? off()
+            : changeClips(
+                items.map((i) => i.clip.id),
+                ({ clip }) => lookOf(clip) && lutEdit(clip, lut),
+              ).catch(fail),
+        hold: { label: 'Delete', run: () => removeLut(lut) },
+      };
+    }),
+    {
+      id: 'import',
+      label: 'Import',
+      name: 'Import a LUT from Files',
+      Icon: Plus,
+      on: false,
+      adds: true,
+      busy: importing,
+      why: lock,
+      onPress: add,
+    },
+  ];
+  return (
+    <>
+      <TileRow label="LUTs" project={project} tiles={tiles} />
+      {lost ? (
+        <Note text={`“${chosen.name}” isn't on this phone, so the clip plays and exports without it.`} action="Import" onAction={add} />
+      ) : (
+        chosen && (
+          <SliderRow
+            label="Strength"
+            value={Math.round(chosen.strength * 100)}
+            mixed={luts.some((l) => l?.strength !== chosen.strength)}
+            min={0}
+            max={100}
+            disabled={!!lock}
+            format={(v) => `${v} %`}
+            onMove={(v) => show(strength(v))}
+            onDone={(v, key) => apply(strength(v), key)}
+          />
+        )
+      )}
+    </>
+  );
+}
+
+/** The profiles a camera records in, which turn grey footage into normal colour: the common ones first, all by maker once asked. */
+function Log({ project, items }: Props) {
+  const lock = useLock();
+  const [all, setAll] = useState(false);
+  const { looks, apply } = useLooks(items);
+  const scene = useScene({ project, items });
+  const chosen = looks.every((l) => l.log === looks[0].log) ? looks[0].log : null;
+  const shown = all ? LOG_PROFILES : LOG_PROFILES.filter((p) => COMMON_PROFILES.includes(p.id) || p.id === chosen);
+  const pick = (log: LogProfile) => apply(() => ({ log }));
+  const tiles: Tile[] = [
+    {
+      id: 'none',
+      label: 'None',
+      scene: scene({ log: 'none' }),
+      on: chosen === 'none',
+      why: lock,
+      onPress: () => chosen !== 'none' && pick('none'),
+    },
+    ...shown.map((p): Tile => {
+      const on = p.id === chosen;
+      const name = p.recordedOn ? `${p.name}, ${p.recordedOn}` : p.name;
+      return { id: p.id, label: p.label, name, scene: scene({ log: p.id }), on, why: lock, onPress: () => pick(on ? 'none' : p.id) };
+    }),
+  ];
+  if (!all)
+    tiles.push({
+      id: 'all',
+      label: `All ${LOG_PROFILES.length}`,
+      name: `Show all ${LOG_PROFILES.length} log profiles`,
+      Icon: Ellipsis,
+      on: false,
+      adds: true,
+      onPress: () => setAll(true),
+    });
+  return <TileRow label="Log footage" project={project} tiles={tiles} />;
+}
+
+/** What the tab does beyond its clip: the same for every clip of the main video, back to nothing, and a layer over them all. */
+function LookActions({ project, items, tab, dock }: Props & { tab: Tab; dock?: boolean }) {
+  const lock = useLock();
+  const { looks, apply } = useLooks(items);
+  const [first] = items;
+  const main =
+    items.length === 1 && first.track.id === MAIN_TRACK
+      ? itemsOf(
+          project,
+          mainClips(project).map((c) => c.id),
+        )
+      : [];
+  const graded = main.filter((i) => gradable(project, i));
+  const others = graded.filter((i) => !sameIn(tab, lookIn(i.clip), looks[0]));
+  const { change, name } = setIn(tab, looks[0]);
+  const applyToAll = () =>
+    changeClips(
+      others.map((i) => i.clip.id),
+      ({ clip }) => ({ type: 'updateClip', clipId: clip.id, ...change }),
+    )
+      .then(() => say(`${name} on ${graded.length === 2 ? 'both' : `all ${graded.length}`} clips`))
+      .catch(fail);
+  const adjusted = looks.some((l) => !sameAdjust(l.adjust, NO_ADJUST));
+  const actions = [
+    tab === 'adjust' && (
+      <Action
+        key="reset"
+        label="Reset"
+        Icon={RotateCcw}
+        why={lock ?? (adjusted ? null : 'There are no adjustments to reset.')}
+        onPress={() => apply(() => ({ adjust: NO_ADJUST }))}
+      />
+    ),
+    graded.length > 1 && (
+      <Action
+        key="all"
+        label="Apply to all clips"
+        Icon={CopyCheck}
+        why={lock ?? (others.length > 0 ? null : 'Every clip already has it.')}
+        onPress={applyToAll}
+      />
+    ),
+    dock && tab === 'filters' && (
+      <Action key="layer" label="Adjustment layer" Icon={Plus} why={lock} onPress={() => addLayer(project).catch(fail)} />
+    ),
+  ].filter(Boolean);
+  return actions.length > 0 ? <SideRow>{() => actions}</SideRow> : null;
+}
+
+/** The tool that opens the look of the selected clip. */
+export const LOOK_TOOL = 'clipLook';
+
+const LAYER_US = 3_000_000;
+
+/** Adds an adjustment layer at the playhead, selects it and opens its look. Near the video's end it covers the last seconds
+ * instead, as a layer past the end would make the video longer. */
+async function addLayer(project: Project) {
+  const end = projectDuration(project);
+  const startUs = Math.round(Math.max(0, Math.min(useEngine.getState().transport.tUs, end - LAYER_US)));
+  const done = await edit([{ type: 'addAdjustment', startUs, durationUs: Math.min(LAYER_US, end), adjust: null }]);
+  selectMade(done, LOOK_TOOL);
 }
 
 const styles = StyleSheet.create({
-  body: { gap: 14 },
-  off: { opacity: 0.4 },
   note: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  filter: { alignItems: 'center', gap: 6 },
-  thumb: { ...TILE, borderRadius: 8, overflow: 'hidden', backgroundColor: color.raised, borderWidth: 2, borderColor: 'transparent' },
-  thumbOn: { borderColor: color.accent },
-  filterLabel: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
   chip: {
-    height: 36,
+    minHeight: 36,
     paddingHorizontal: 12,
     gap: 6,
     borderRadius: 18,
@@ -327,6 +524,5 @@ const styles = StyleSheet.create({
   },
   chipOn: { backgroundColor: '#2997ff26' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  all: { height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: color.raised, justifyContent: 'center' },
-  allLabel: { color: color.accent, fontFamily: font.medium, fontSize: 12 },
+  dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: color.accent },
 });

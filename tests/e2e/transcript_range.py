@@ -6,11 +6,9 @@ the bridge's clicks carry no modifier keys."""
 import re, time
 
 from e2e.home import resize
-from e2e.harness import FIXTURES, LINUX, MODELS, WINDOWS, actions, flow, link_models, pointer, press, wait
+from e2e.harness import LINUX, WINDOWS, actions, flow, pointer, press, wait
+from e2e.transcript_cuts import LENGTH, LIST, open_transcript, setup
 
-TAKE = FIXTURES / 'reel-2.mp4'
-MODEL = 'large-v3-turbo-q5_0'
-LIST = '[role=listbox][aria-label=Transcript]'
 WORDS = f"""return [...document.querySelectorAll('{LIST} [role=option][data-t]')]
     .filter((e) => !e.hasAttribute('aria-label'))
     .map((e) => ({{t: Number(e.dataset.t), text: e.textContent, selected: e.getAttribute('aria-selected') === 'true'}}));"""
@@ -20,19 +18,8 @@ FITS = f"""const bar = document.querySelector('{LIST}').nextElementSibling, list
 if (!bar) return null;
 let panel = bar.parentElement; while (panel && getComputedStyle(panel).overflow === 'visible') panel = panel.parentElement;
 return {{bar: Math.round(bar.getBoundingClientRect().bottom), panel: Math.round(panel.getBoundingClientRect().bottom), list: Math.round(list.getBoundingClientRect().height)}};"""
-OPEN_CHAPTERS = """const b = document.querySelector('[data-chapters-toggle]');
-if (b?.getAttribute('aria-expanded') === 'false') b.click();
-return b?.getAttribute('aria-expanded') === 'true' && !!document.querySelector('[data-chapters]');"""
 HINT = f"""const p = document.querySelector('{LIST}').nextElementSibling?.querySelector('p');
 return p && p.offsetParent && {{text: p.textContent, whole: p.scrollWidth <= p.clientWidth}};"""
-LENGTH = "return window.__nuzky.store.getState().snap.project.tracks[0].clips.reduce((s, c) => Math.max(s, c.startUs + c.durationUs), 0)"
-
-
-def setup(r):
-    missing = [str(p) for p in (TAKE, MODELS / f'ggml-{MODEL}.bin') if not p.exists()]
-    if missing:
-        raise RuntimeError(f'run scripts/fixtures.sh first, missing: {missing}')
-    link_models(r, ('ggml-silero-v5.1.2.bin', f'ggml-{MODEL}.bin'))
 
 
 def at(r, t, x=0.5):
@@ -148,16 +135,9 @@ def sentences(shown):
       'says how to select more; dragging across words, Shift-clicking or triple-clicking a word for its sentence selects '
       'them, and Delete cuts them all from the timeline as one undo step', before=setup)
 def transcript_range(r):
-    r.import_media(TAKE)
-    r.add_clip('reel-2.mp4')
-    r.s.run("window.__nuzky.speech.setState({model: arguments[0], language: 'cs'})", MODEL)
-    r.s.run("document.querySelector('[data-tab=transcript]').click()")
-    if not r.check('the Transcript tab offers to transcribe', wait(lambda: r.s.run("return !!document.querySelector('[data-transcribe]')"), 10)):
+    if not open_transcript(r, WORDS):
         return
-    r.s.run("document.querySelector('[data-transcribe]').click()")
     words = lambda: r.s.run(WORDS, retries=3) or []
-    if not r.check('the transcript shows the words', wait(lambda: len(words()) > 12, 600, 1), words()):
-        return
     shown = words()
     sentence = next((s for s in sentences(shown)[1:] if len(s) >= 4), None)
     if not r.check('the take has a sentence of four words or more after the first', sentence, [w['text'] for w in shown]):
@@ -185,9 +165,9 @@ def transcript_range(r):
     r.shot('sentence')
     press('Delete')
     cut = wait(lambda: r.s.run(LENGTH) < length - 500_000, 5)
-    after = ' '.join(w['text'] for w in words())
-    r.check('Delete cuts the whole sentence from the timeline and the transcript', cut and text not in after,
-            {'before': length, 'after': r.s.run(LENGTH), 'transcript': after})
+    left = lambda: ' '.join(w['text'] for w in words())
+    r.check('Delete cuts the whole sentence from the timeline and the transcript', cut and wait(lambda: text not in left(), 5),
+            {'before': length, 'after': r.s.run(LENGTH), 'transcript': left()})
     r.shot('sentence-cut')
     r.s.run("window.__nuzky.store.getState().undo()")
     r.check('one undo brings the whole sentence back', wait(lambda: r.s.run(LENGTH) == length and text in ' '.join(w['text'] for w in words()), 5),
@@ -238,16 +218,4 @@ def transcript_range(r):
                 fits['bar'] <= fits['panel'] and not hint(), {**fits, 'hint': hint()})
         r.shot('one-word-1024')
 
-    # Open chapters take the tab's height too: in a 1024 × 780 window with four of them the text is short again.
-    asset = r.state()['assets'][0]['id']
-    chapters = [{'title': t, 'assetId': asset, 'sourceUs': us} for t, us in (('Úvod', 0), ('Kamera', 4_000_000), ('Start', 8_000_000), ('Stativ', 11_000_000))]
-    r.s.run('return window.__nuzky.store.getState().edit(arguments[0]).then((s) => !!s)', {'type': 'setChapters', 'chapters': chapters})
-    if r.check('the window is 1024 × 780', resize(r, 1024, 780)) and r.check(
-            'Chapters opens above the text', wait(lambda: r.s.run(OPEN_CHAPTERS), 5, 0.5)):
-        time.sleep(0.5)
-        mouse.click(at(r, first['t']))
-        fits = wait(lambda: (lambda f: f if f and f['bar'] <= f['panel'] else None)(r.s.run(FITS)), 3) or r.s.run(FITS)
-        r.check('with chapters open a word is still there to select, and the bar with Delete stays inside the panel',
-                fits and fits['bar'] <= fits['panel'], {'fits': fits, 'hint': hint(), 'selected': r.s.run(SELECTED)})
-        r.shot('one-word-chapters')
     resize(r, 1440, 900)

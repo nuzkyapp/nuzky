@@ -2,7 +2,7 @@ name: Retry runner failures
 
 on:
   workflow_run:
-    workflows: [Checks, Build and test, Draft release]
+    workflows: [Checks, Build and test, Linux packages, Draft release]
     types: [completed]
 
 permissions:
@@ -29,8 +29,10 @@ jobs:
             echo 'Not rerunning: the limit of two automatic retries has been reached.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # Checks (checks.yml) only repeats that another job failed, and runs again with it.
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" |
-            jq -s '[.[].jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")]')
+            jq -s '[.[].jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")
+              | select(all(.steps[]; .name != "Every part passed" or .conclusion != "failure"))]')
           retry=true
           while IFS= read -r job; do
             name=$(jq -r '.name' <<< "$job")

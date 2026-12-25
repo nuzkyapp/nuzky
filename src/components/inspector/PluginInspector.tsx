@@ -1,42 +1,24 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { Eye, MoreHorizontal, Sparkles, X } from "lucide-react";
 import { describePeek } from "../../lib/peek";
-import { ADD_EFFECTS, allowPlugin, fixable, fixWithAi, own, plainDetail, pluginBlocked, previewPlugin, runPlugin, setAuto, setValue, shownInputs, toolsLine, usePlugins, valuesFor, type Plugin, type PluginInput, type PluginRow, type PluginValue, type Trigger } from "../../lib/plugins";
+import { whereAdded, allowPlugin, fixable, fixWithAi, own, plainDetail, pluginBlocked, previewPlugin, runPlugin, setAuto, setValue, shownInputs, toolsLine, usePlugins, valuesFor, type Plugin, type PluginInput, type PluginRow, type PluginValue, type Trigger } from "../../lib/plugins";
 import { useSpeech, useTranscriptView } from "../../lib/speech";
 import { errorText, plainError } from "../../lib/api";
 import { useEditor } from "../../lib/store";
 import { Select } from "../panel/SpeechControls";
 import { PluginMark, pluginMenu } from "../panel/PluginsTab";
 import { AiLock, Button, Checkbox, ColorInput, IconButton, LockReason, Menu, Section, Segmented, Slider, Switch, useLockReason } from "../ui";
+import { ariaKeys, systemKey } from "../../lib/keys";
 
 /** How long the settings rest before the plugin runs again without changing anything, so dragging a slider does not run it per pixel. */
 const PREVIEW_DELAY_MS = 300;
 
-const MAC = navigator.userAgent.includes("Mac");
 
 const LOOKING = <span className="text-[12px] text-muted">Looking…</span>;
 
 /** `rows`: what a dynamic list offers, undefined while the plugin is still looking. */
 export function Control({ input, value, rows, onChange }: { input: PluginInput; value: PluginValue; rows?: PluginRow[]; onChange: (v: PluginValue) => void }) {
   const lock = useLockReason();
-  if (input.type === "choice" && input.options === "dynamic")
-    return (
-      <div className="flex flex-col gap-1.5">
-        <span className="text-[12px] text-muted">{input.label}</span>
-        {rows === undefined ? (
-          LOOKING
-        ) : (
-          <Select aria-label={input.label} disabled={!!lock || !rows.length} title={lock ?? (rows.length ? undefined : "None found.")} value={value as string} onChange={(e) => onChange(e.target.value)}>
-            <option value="">{rows.length ? "Choose…" : "None found."}</option>
-            {rows.map((r) => (
-              <option key={r.value} value={r.value}>
-                {r.label}
-              </option>
-            ))}
-          </Select>
-        )}
-      </div>
-    );
   switch (input.type) {
     case "number":
       return <Slider label={input.label} value={value as number} min={input.min} max={input.max} step={input.step} unit={input.unit} onChange={onChange} />;
@@ -48,14 +30,18 @@ export function Control({ input, value, rows, onChange }: { input: PluginInput; 
         </div>
       );
     case "choice": {
-      const options = input.options as PluginRow[];
+      const looked = input.options === "dynamic";
+      const options = input.options === "dynamic" ? rows : input.options;
       return (
         <div className="flex flex-col gap-1.5">
           <span className="text-[12px] text-muted">{input.label}</span>
-          {options.length <= 4 ? (
+          {options === undefined ? (
+            LOOKING
+          ) : !looked && options.length <= 4 ? (
             <Segmented label={input.label} options={options.map((o) => ({ id: o.value, label: o.label }))} value={value as string} onChange={onChange} />
           ) : (
-            <Select aria-label={input.label} disabled={!!lock} title={lock ?? undefined} value={value as string} onChange={(e) => onChange(e.target.value)}>
+            <Select aria-label={input.label} disabled={!!lock || !options.length} title={lock ?? (options.length ? undefined : "None found.")} value={value as string} onChange={(e) => onChange(e.target.value)}>
+              {looked && <option value="">{options.length ? "Choose…" : "None found."}</option>}
               {options.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -140,8 +126,8 @@ function useOutcome(p: Plugin, key: string, running: boolean) {
 
 const OUTSIDE = "Works outside the project, so the preview can’t show it";
 
-/** Asking the person to allow full access before its first run, with Cancel focused so Enter keeps it off. */
-function AllowAccess({ plugin: p, label, onCancel, onAllow }: { plugin: Plugin; label: string; onCancel: () => void; onAllow: () => void }) {
+/** A question before something happens, with Cancel focused so Enter keeps it from happening. */
+export function AskFirst({ text, go, onCancel, onGo }: { text: string; go: ReactNode; onCancel: () => void; onGo: () => void }) {
   const choice = useRef<HTMLDivElement>(null);
   useEffect(() => choice.current?.querySelector("button")?.focus(), []);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -150,18 +136,31 @@ function AllowAccess({ plugin: p, label, onCancel, onAllow }: { plugin: Plugin; 
     onCancel();
   };
   return (
-    <div className="flex flex-col gap-2.5" data-plugin-allow>
+    <>
       <p className="text-[12px] text-fg" role="alert">
-        {p.name} gets full access to your computer: it can read, change and delete your files, use the internet and run other apps. Allow it only if you trust it. Nuzky asks again if it changes.
+        {text}
       </p>
       <div ref={choice} className="flex gap-2" onKeyDown={onKeyDown}>
         <Button pill className="h-8 flex-1" onClick={onCancel}>
           Cancel
         </Button>
-        <Button variant="primary" pill className="h-8 flex-1 px-3" onClick={onAllow}>
-          <span className="truncate">Allow and {label.charAt(0).toLowerCase() + label.slice(1)}</span>
+        <Button variant="primary" pill className="h-8 flex-1 px-3" onClick={onGo}>
+          {go}
         </Button>
       </div>
+    </>
+  );
+}
+
+function AllowAccess({ plugin: p, label, onCancel, onAllow }: { plugin: Plugin; label: string; onCancel: () => void; onAllow: () => void }) {
+  return (
+    <div className="flex flex-col gap-2.5" data-plugin-allow>
+      <AskFirst
+        text={`${p.name} gets full access to your computer: it can read, change and delete your files, use the internet and run other apps. Allow it only if you trust it. Nuzky asks again if it changes.`}
+        go={<span className="truncate">Allow and {label.charAt(0).toLowerCase() + label.slice(1)}</span>}
+        onCancel={onCancel}
+        onGo={onAllow}
+      />
     </div>
   );
 }
@@ -268,8 +267,8 @@ function PluginBody({ plugin: p, primary }: { plugin: Plugin; primary: RefObject
             pill
             className="h-8 w-full"
             data-plugin-action={first.id}
-            title={`${first.label} (${MAC ? "Cmd" : "Ctrl"}+Enter)`}
-            aria-keyshortcuts={MAC ? "Meta+Enter" : "Control+Enter"}
+            title={`${first.label} (${systemKey("Ctrl+Enter")})`}
+            aria-keyshortcuts={ariaKeys(systemKey("Ctrl+Enter"))}
             disabled={primaryOff}
             disabledReason={running ? "Running…" : (outcome.blocked ?? undefined)}
             onClick={() => press(first.id)}
@@ -325,7 +324,7 @@ function AutoSwitches({ plugin: p }: { plugin: Plugin }) {
 /** The looks the plugin adds, each saying when it can't draw, and where they are added. */
 function PluginEffects({ plugin: p }: { plugin: Plugin }) {
   return (
-    <Section title="Effects">
+    <Section title="Looks">
       {p.effects.map((e) => (
         <div key={e.id} data-plugin-effect={e.id} className="flex flex-col items-start gap-1">
           <span className="text-[12px] font-medium text-fg/80">{e.name}</span>
@@ -339,7 +338,7 @@ function PluginEffects({ plugin: p }: { plugin: Plugin }) {
           )}
         </div>
       ))}
-      <p className="text-[12px] text-muted">{p.runs ? ADD_EFFECTS : pluginBlocked(p, false)}</p>
+      <p className="text-[12px] text-muted">{whereAdded(p)}</p>
     </Section>
   );
 }

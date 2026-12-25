@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, Check, ChevronRight, Loader2 } from "lucide-react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "../../lib/folder";
 import { api, errorText, plainError } from "../../lib/api";
 import { useSettings } from "../../lib/settings";
 import { useEditor } from "../../lib/store";
@@ -12,11 +12,12 @@ const GROUPS: Record<StorageGroupId, { title: string; detail: string }> = {
   sound: { title: "Prepared sound of your videos", detail: "Made again when a video plays or exports" },
   pictures: { title: "Preview copies, cut-outs and project pictures", detail: "Made again as you work" },
   youtube: { title: "Videos from YouTube", detail: "What Nuzky downloaded to cut a part from" },
+  enhanced: { title: "Enhanced copies of clips", detail: "Take a while to make again" },
   models: { title: "Models", detail: "Remove one in Models" },
   data: { title: "Projects, sounds, plugins and your style", detail: "Never cleared here" },
 };
 
-const CLEARABLE = ["sound", "pictures", "youtube"] as const;
+const CLEARABLE = ["sound", "pictures", "youtube", "enhanced"] as const;
 type Clearable = (typeof CLEARABLE)[number];
 
 /** Settings › Storage: how much of the disk Nuzky takes, and Clear for what it makes again by itself. */
@@ -110,7 +111,7 @@ function Row({ group: g, clearing, cleared, onClear }: { group: StorageGroup; cl
           <span className="text-[12px] text-muted">{detail}</span>
         </span>
         {size}
-        <span className="flex w-[60px] shrink-0 justify-end">
+        <span className="flex w-[108px] shrink-0 justify-end">
           <ChevronRight size={15} className="text-muted" />
         </span>
       </button>
@@ -133,22 +134,24 @@ function Row({ group: g, clearing, cleared, onClear }: { group: StorageGroup; cl
         {id && g.blocked && <span className="text-[12px] text-fg">{g.blocked}</span>}
       </div>
       {size}
-      {id ? (
-        <Button
-          pill
-          disabled={!!g.blocked || clearing !== null || g.bytes - g.keptBytes <= 0}
-          disabledReason={g.blocked ?? (clearing ? "Clearing…" : "Nothing to clear")}
-          onClick={() => onClear(id, g.bytes)}
-        >
-          {clearing === id ? "Clearing…" : "Clear"}
-        </Button>
-      ) : (
-        g.path && (
-          <Button pill onClick={() => void revealItemInDir(g.path!)}>
-            Show in folder
+      <span className="flex w-[108px] shrink-0 justify-end">
+        {id ? (
+          <Button
+            pill
+            disabled={!!g.blocked || clearing !== null || g.bytes - g.keptBytes <= 0}
+            disabledReason={g.blocked ?? (clearing ? "Clearing…" : "Nothing to clear")}
+            onClick={() => onClear(id, g.bytes)}
+          >
+            {clearing === id ? "Clearing…" : "Clear"}
           </Button>
-        )
-      )}
+        ) : (
+          g.path && (
+            <Button pill onClick={() => void showInFolder(g.path!)}>
+              Show in folder
+            </Button>
+          )
+        )}
+      </span>
     </div>
   );
 }

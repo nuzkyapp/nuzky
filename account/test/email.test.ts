@@ -22,7 +22,7 @@ const PASSWORD = "correct horse battery";
 let stack: Stack;
 
 before(async () => {
-  stack = await startStack({ refreshReuseSeconds: 2 });
+  stack = await startStack("--refresh-reuse-seconds", "2");
 });
 after(async () => {
   await stack?.stop();

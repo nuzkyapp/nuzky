@@ -10,7 +10,8 @@ use anyhow::{Context, Result};
 use nuzky_engine::Project;
 
 use crate::history::{HISTORY_SUFFIX, Write};
-use crate::{SAVE_DEBOUNCE, SAVE_MAX_WAIT, SessionEvent, storage};
+use crate::used::Recorder;
+use crate::{SAVE_DEBOUNCE, SAVE_MAX_WAIT, SAVE_RETRY, SessionEvent, storage};
 
 struct Snapshot {
     project: Project,
@@ -23,6 +24,8 @@ enum Message {
     Checkpoint(serde_json::Value, Sender<Result<()>>),
     History(Write),
     MarkOpened(Sender<Result<()>>),
+    /// Records the project's media in this cache from now on (`used`).
+    RecordMedia(PathBuf, Box<Project>),
     Stop,
 }
 
@@ -66,6 +69,10 @@ impl Writer {
             .context("SAVE_FAILED: project writer stopped")
     }
 
+    pub(crate) fn record_media(&self, cache: &Path, project: &Project) {
+        let _ = self.tx.send(Message::RecordMedia(cache.to_owned(), Box::new(project.clone())));
+    }
+
     pub(crate) fn mark_opened(&self) -> Result<()> {
         let (tx, rx) = mpsc::channel();
         self.tx.send(Message::MarkOpened(tx)).context("project writer stopped")?;
@@ -92,24 +99,30 @@ fn write_loop(
 ) {
     let mut pending: Option<Snapshot> = None;
     let mut oldest = Instant::now();
+    let mut failed = false;
     // `saved`: the revision on disk, with the file it is in. Flushing it again while the file is
     // unchanged would only move its modification time, which the home screen reads as when the project
     // was last opened: the project Nuzky reopens on start would jump to Today every time it is closed.
     // Why the versions could not be written, shown as the save state until a write succeeds.
     let mut versions_error: Option<String> = None;
     let mut latest = 0;
+    let mut recorder: Option<Recorder> = None;
     loop {
         let message = if pending.is_some() {
             // A steady stream of edits must not postpone the save past the maximum wait.
-            let wait = SAVE_DEBOUNCE.min(SAVE_MAX_WAIT.saturating_sub(oldest.elapsed()));
+            let wait =
+                if failed { SAVE_RETRY } else { SAVE_DEBOUNCE.min(SAVE_MAX_WAIT.saturating_sub(oldest.elapsed())) };
             let received = if wait.is_zero() { Err(RecvTimeoutError::Timeout) } else { rx.recv_timeout(wait) };
             match received {
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some(snapshot) = pending.take() {
-                        let revision = snapshot.revision;
-                        if save(&path, &events, snapshot, &versions_error).is_ok() {
-                            saved = on_disk(&path).map(|file| (revision, file));
+                        failed = save(&path, &events, &snapshot, &versions_error).is_err();
+                        if failed {
+                            pending = Some(snapshot);
+                        } else {
+                            saved = on_disk(&path).map(|file| (snapshot.revision, file));
+                            recorder.iter_mut().for_each(|recorder| recorder.see(&snapshot.project));
                         }
                     }
                     continue;
@@ -122,9 +135,10 @@ fn write_loop(
         match message {
             Some(Message::Schedule(snapshot)) => {
                 latest = snapshot.revision;
-                if pending.is_none() {
+                if pending.is_none() || failed {
                     oldest = Instant::now();
                 }
+                failed = false;
                 pending = Some(snapshot);
             }
             Some(Message::Flush(snapshot, reply)) => {
@@ -136,11 +150,18 @@ fn write_loop(
                     let _ = reply.send(Ok(()));
                     continue;
                 }
-                let result = save(&path, &events, snapshot, &versions_error);
-                if result.is_ok() {
+                let result = save(&path, &events, &snapshot, &versions_error);
+                recorder.iter_mut().for_each(|recorder| recorder.see(&snapshot.project));
+                failed = result.is_err();
+                if failed {
+                    pending = Some(snapshot);
+                } else {
                     saved = on_disk(&path).map(|file| (revision, file));
                 }
                 let _ = reply.send(result);
+            }
+            Some(Message::RecordMedia(cache, project)) => {
+                recorder.insert(Recorder::new(&cache, &path)).see(&project);
             }
             Some(Message::MarkOpened(reply)) => {
                 let unchanged = saved.is_some_and(|(_, file)| on_disk(&path) == Some(file));
@@ -157,6 +178,10 @@ fn write_loop(
             }
             Some(Message::History(write)) => {
                 let file = storage::sidecar(&path, HISTORY_SUFFIX);
+                if let Some(recorder) = &mut recorder {
+                    let (Write::Append(versions) | Write::Replace(versions)) = &write;
+                    recorder.see_versions(versions);
+                }
                 let result = match write {
                     Write::Append(line) => append(&file, &line),
                     Write::Replace(text) => storage::save_bytes(&file, text.as_bytes(), true),
@@ -170,7 +195,8 @@ fn write_loop(
             }
             Some(Message::Stop) | None => {
                 if let Some(snapshot) = pending {
-                    let _ = save(&path, &events, snapshot, &versions_error);
+                    let _ = save(&path, &events, &snapshot, &versions_error);
+                    recorder.iter_mut().for_each(|recorder| recorder.see(&snapshot.project));
                 }
                 break;
             }
@@ -182,7 +208,7 @@ fn write_loop(
 fn save(
     path: &std::path::Path,
     events: &Option<Sender<SessionEvent>>,
-    snapshot: Snapshot,
+    snapshot: &Snapshot,
     versions_error: &Option<String>,
 ) -> Result<()> {
     let result = storage::save_waiting(path, &nuzky_engine::format::Saved::new(&snapshot.project))

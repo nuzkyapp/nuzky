@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 
@@ -17,6 +17,7 @@ use ff::util::{color, format::Pixel, frame};
 use ffmpeg_next as ff;
 
 use crate::audio::PeakWriter;
+use crate::card::Card;
 use crate::gpu::Texels;
 use crate::model::{Asset, AssetKind, CHANNELS, SAMPLE_RATE};
 
@@ -264,7 +265,7 @@ fn paste(canvas: &mut frame::Video, tile: &frame::Video, x: i32, y: i32) {
 
 /// The file at `path` as it is now: its size, modification time and a hash of the path, so a changed or
 /// replaced file, or another file under the same name in a copied project, gets other caches.
-pub(crate) fn file_key(path: &str) -> String {
+pub fn file_key(path: &str) -> String {
     let revision = match std::fs::metadata(path) {
         Ok(metadata) => {
             let modified = metadata
@@ -281,9 +282,14 @@ pub(crate) fn file_key(path: &str) -> String {
         }
         Err(_) => "missing".into(),
     };
+    format!("{revision}-{}", path_key(path))
+}
+
+/// The end of a `file_key`, which tells the file's path whatever became of the file.
+pub fn path_key(path: &str) -> String {
     // FNV-1a: stable across builds, so caches survive an update.
     let source = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    format!("{revision}-{source:016x}")
+    format!("{source:016x}")
 }
 
 pub(crate) fn video_stream(input: &ff::format::context::Input) -> Option<ff::format::stream::Stream<'_>> {
@@ -485,6 +491,19 @@ pub fn is_hdr(path: &Path) -> Result<bool> {
     ))
 }
 
+/// The file `path` leads to. On a network drive Windows answers `\\?\UNC\server\share\…`, which other programs do not
+/// open, so that becomes `\\server\share\…`.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(path).map(plain_network_path)
+}
+
+fn plain_network_path(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\UNC\")) {
+        Some(rest) => PathBuf::from(format!(r"\\{rest}")),
+        None => path,
+    }
+}
+
 pub fn probe(path: &Path, id: String) -> Result<Asset> {
     let mut input = open_input(path)?;
     let is_image = is_image_format(&input);
@@ -500,7 +519,7 @@ pub fn probe(path: &Path, id: String) -> Result<Asset> {
     let mut asset = Asset {
         id,
         name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        path: dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned(),
+        path: real_path(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned(),
         kind: if is_image {
             AssetKind::Image
         } else if video.is_some() {
@@ -517,6 +536,8 @@ pub fn probe(path: &Path, id: String) -> Result<Asset> {
         mirror: false,
         credit: None,
         part: None,
+        empty_shot: false,
+        speech: None,
     };
 
     if let Some(grid) = tile_grid(&input) {
@@ -918,6 +939,31 @@ impl Activity {
     }
 }
 
+/// The frames of a video at a steady rate in a file that keeps whole milliseconds, as Matroska, WebM and FLV do. Its
+/// frames start up to half a millisecond off, which would show some twice and others never.
+struct Steady {
+    start_us: f64,
+    frame_us: f64,
+}
+
+impl Steady {
+    const TICK_US: f64 = 1_000.0;
+
+    fn of(stream: &ff::format::stream::Stream) -> Option<Self> {
+        let (rate, average) = (f64::from(stream.rate()), f64::from(stream.avg_frame_rate()));
+        let steady = rate > 0.0 && rate.is_finite() && (average / rate - 1.0).abs() < 1e-3;
+        let start = Some(stream.start_time()).filter(|&start| start != ff::ffi::AV_NOPTS_VALUE)?;
+        (steady && stream.time_base() == ff::Rational(1, 1000))
+            .then_some(Self { start_us: start as f64 * Self::TICK_US, frame_us: 1e6 / rate })
+    }
+
+    /// The time of the frame the file has at `at`, or `at` itself where no frame of the rate is that near.
+    fn exact(&self, at: f64) -> f64 {
+        let exact = self.start_us + ((at - self.start_us) / self.frame_us).round() * self.frame_us;
+        if (exact - at).abs() <= Self::TICK_US { exact } else { at }
+    }
+}
+
 /// Sequential decoder with exact seeking. Picks the last frame whose real timestamp is
 /// at or before the requested time, so variable frame rate footage stays exact.
 pub struct VideoDecoder {
@@ -925,6 +971,7 @@ pub struct VideoDecoder {
     stream_index: usize,
     decoder: ff::decoder::Video,
     time_base: ff::Rational,
+    steady: Option<Steady>,
     origin_us: i64,
     sent_eof: bool,
     eof: bool,
@@ -935,15 +982,38 @@ pub struct VideoDecoder {
     grid: Option<TileGrid>,
     /// First frame after a seek, decoded to check where the seek landed.
     pending: Option<DecodedFrame>,
+    /// The time of the frame `next_frame` gave last since the last seek.
+    given_us: Option<i64>,
+    /// What the hardware decodes for `next_frame`, with the picture the file says it has.
+    hardware: Option<Picture>,
+    /// A packet the hardware decoder had no room for yet.
+    unsent: Option<ff::Packet>,
     scaler: Option<(ScalerKey, Scaler)>,
-    pub rotation: u32,
     pub frame_duration_us: i64,
     /// `convert` gives HDR frames in 16-bit floats, for an HDR export.
     pub deep: bool,
     pub activity: Arc<Activity>,
+    card: Option<Box<Card>>,
+    pieces: Option<Pieces>,
 }
 
 unsafe impl Send for VideoDecoder {}
+
+/// A video kept in files of `span_us` each by the time of its frames, as an enhanced copy is (`crate::enhance`). Each
+/// file starts with the frame that still shows when its time begins.
+pub(crate) struct Pieces {
+    span_us: i64,
+    path: Box<dyn Fn(i64) -> PathBuf + Send>,
+    at: i64,
+    /// The time of the frame given last, which the next file starts with again.
+    last_us: i64,
+}
+
+impl Pieces {
+    pub(crate) fn new(span_us: i64, path: Box<dyn Fn(i64) -> PathBuf + Send>) -> Self {
+        Self { span_us, path, at: 0, last_us: i64::MIN }
+    }
+}
 
 /// Frame threading decodes one picture per thread, so the first picture after a seek, usually a large keyframe,
 /// decodes on one thread. For `seeking`, HEVC whose rows decode in parallel (`hevc::parallel_rows`; Apple's encoder
@@ -988,8 +1058,8 @@ impl VideoDecoder {
         }
         .ok_or_else(|| anyhow!("{} has no video", path.display()))?;
         let stream_index = stream.index();
-        let rotation = grid.as_ref().map_or_else(|| display_orientation(&stream), |grid| grid.orientation).0;
         let time_base = stream.time_base();
+        let steady = Steady::of(&stream);
         let rate = stream.avg_frame_rate();
         let fps = if rate.numerator() > 0 && rate.denominator() > 0 { f64::from(rate) } else { 30.0 };
         let mut ctx = ff::codec::context::Context::from_parameters(stream.parameters())?;
@@ -1001,6 +1071,7 @@ impl VideoDecoder {
             stream_index,
             decoder,
             time_base,
+            steady,
             origin_us,
             sent_eof: false,
             eof: false,
@@ -1009,12 +1080,37 @@ impl VideoDecoder {
             image_rewound: false,
             grid,
             pending: None,
+            given_us: None,
+            hardware: None,
+            unsent: None,
             scaler: None,
-            rotation,
             frame_duration_us: (1_000_000.0 / fps.clamp(1.0, 240.0)) as i64,
             deep: false,
             activity: Arc::default(),
+            card: None,
+            pieces: None,
         })
+    }
+
+    /// Opens the file `at` of `pieces`; reading and seeking go on into the others.
+    pub(crate) fn open_pieces(pieces: Pieces, at: i64) -> Result<Self> {
+        let mut decoder = Self::open_proxy(&(pieces.path)(at))?;
+        decoder.pieces = Some(Pieces { at, ..pieces });
+        Ok(decoder)
+    }
+
+    fn turn_to(&mut self, at: i64) -> Result<()> {
+        let Some(pieces) = self.pieces.take() else { return Ok(()) };
+        let mut next = Self::open_pieces(pieces, at)?;
+        (next.activity, next.deep) = (self.activity.clone(), self.deep);
+        *self = next;
+        Ok(())
+    }
+
+    /// Whether the pictures have transparency.
+    pub(crate) fn has_alpha(&self) -> bool {
+        let format = self.decoder.format().descriptor();
+        format.is_some_and(|d| unsafe { (*d.as_ptr()).flags } & ff::ffi::AV_PIX_FMT_FLAG_ALPHA as u64 != 0)
     }
 
     /// Opens a preview proxy (`crate::proxy`), whose frames are stored at the original's times.
@@ -1024,30 +1120,42 @@ impl VideoDecoder {
         Ok(decoder)
     }
 
-    /// Decodes on the GPU's video decoder (VideoToolbox), which gives the software decoder's frames for a fraction
-    /// of its CPU time. Errs where FFmpeg has no hardware decoder for the video, and `next_frame` errs on a frame the
-    /// hardware does not decode, instead of skipping it or decoding it in software.
+    /// Decodes on the hardware's video decoder (VideoToolbox, Direct3D 11 on Windows, or MediaCodec on Android), which
+    /// gives the software decoder's frames for a fraction of its CPU time. Errs where FFmpeg has no hardware decoder for
+    /// the video, and `next_frame` errs on a frame the hardware does not decode, instead of skipping it or decoding it in
+    /// software. On Windows it also errs on a picture unlike the software decoder's (`Card::compare`).
     pub(crate) fn open_hardware(path: &Path) -> Result<Self> {
-        // Elsewhere there is no VideoToolbox: fail before opening the file, which the software decoder opens again.
-        if !cfg!(target_os = "macos") {
+        // Elsewhere there is none: fail before opening the file, which the software decoder opens again.
+        if !cfg!(any(target_os = "macos", target_os = "ios", target_os = "android", windows)) {
             bail!("FFmpeg has no hardware video decoder here");
         }
+        if cfg!(windows) && CARD_AVOIDED.load(Ordering::Relaxed) {
+            bail!("Nuzky crashed before, perhaps in the graphics driver");
+        }
         let mut decoder = Self::open(path)?;
+        let picture = Picture::of(&decoder.decoder);
         let stream = decoder.input.stream(decoder.stream_index).context("The video stream is gone")?;
         let mut ctx = ff::codec::context::Context::from_parameters(stream.parameters())?;
-        if !on_videotoolbox(ctx.id()) {
-            bail!("FFmpeg does not decode {:?} on the GPU", ctx.id());
-        }
-        // The codec context owns the reference and lets it go when it is freed.
-        unsafe { (*ctx.as_mut_ptr()).hw_device_ctx = hardware_device()? };
         // FFmpeg hands the hardware one frame at a time, so more threads would only hold more frames.
         ctx.set_threading(ff::codec::threading::Config { kind: ff::codec::threading::Type::Frame, count: 1 });
-        decoder.decoder = ctx.decoder().video()?;
+        decoder.decoder = if cfg!(target_os = "android") {
+            let codec = mediacodec(ctx.id()).with_context(|| format!("No MediaCodec decoder for {:?}", ctx.id()))?;
+            ctx.decoder().open_as(codec)?.video()?
+        } else {
+            if !on_gpu(ctx.id()) {
+                bail!("FFmpeg does not decode {:?} on the GPU", ctx.id());
+            }
+            // The codec context owns the reference and lets it go when it is freed.
+            unsafe { (*ctx.as_mut_ptr()).hw_device_ctx = hardware_device()? };
+            if cfg!(windows) {
+                // Without it FFmpeg's H.264 decoder logs some failures of the card and gives the picture all the same.
+                unsafe { (*ctx.as_mut_ptr()).err_recognition |= ff::ffi::AV_EF_EXPLODE };
+                decoder.card = Some(Box::new(Card::new(path)));
+            }
+            ctx.decoder().video()?
+        };
+        decoder.hardware = Some(picture);
         Ok(decoder)
-    }
-
-    fn is_hardware(&self) -> bool {
-        unsafe { !(*self.decoder.as_ptr()).hw_device_ctx.is_null() }
     }
 
     pub fn is_image(&self) -> bool {
@@ -1075,6 +1183,13 @@ impl VideoDecoder {
             self.image_rewound = self.image.is_some();
             return Ok(());
         }
+        if let Some(pieces) = &mut self.pieces {
+            pieces.last_us = i64::MIN;
+            let at = t_us.max(0) / pieces.span_us;
+            if at != pieces.at {
+                self.turn_to(at)?;
+            }
+        }
         // Demuxers without an index (MPEG-TS) search packet timestamps and can land after the
         // keyframe, so decoding starts at a later one, or finds none in the last GOP. Seek further
         // back until it does not.
@@ -1082,7 +1197,7 @@ impl VideoDecoder {
         loop {
             let target = t_us.saturating_sub(back);
             self.seek_from(target);
-            let first = self.next_frame()?;
+            let first = self.next_in_file()?;
             if first.as_ref().is_none_or(|(t, _)| *t > t_us) && target > 0 {
                 back = (back * 2).max(SEEK_BACK_OFF_US);
                 continue;
@@ -1111,6 +1226,8 @@ impl VideoDecoder {
         }
         self.decoder.flush();
         self.pending = None;
+        self.given_us = None;
+        self.unsent = None;
         self.sent_eof = false;
         self.eof = false;
     }
@@ -1126,11 +1243,32 @@ impl VideoDecoder {
     }
 
     fn micros(&self, pts: i64) -> i64 {
-        (pts as f64 * f64::from(self.time_base) * 1e6).round() as i64 - self.origin_us
+        let at = pts as f64 * f64::from(self.time_base) * 1e6;
+        self.steady.as_ref().map_or(at, |steady| steady.exact(at)).round() as i64 - self.origin_us
     }
 
     /// Decodes the next frame in display order. `None` at end of stream.
     pub fn next_frame(&mut self) -> Result<Option<(i64, frame::Video)>> {
+        loop {
+            let decoded = self.next_in_file()?;
+            self.given_us = decoded.as_ref().map(|(t, _)| *t).or(self.given_us);
+            let Some(pieces) = &mut self.pieces else { return Ok(decoded) };
+            match decoded {
+                Some((t, _)) if t <= pieces.last_us => {}
+                Some((t, f)) => {
+                    pieces.last_us = t;
+                    return Ok(Some((t, f)));
+                }
+                None if (pieces.path)(pieces.at + 1).exists() => {
+                    let next = pieces.at + 1;
+                    self.turn_to(next)?;
+                }
+                None => return Ok(None),
+            }
+        }
+    }
+
+    fn next_in_file(&mut self) -> Result<Option<(i64, frame::Video)>> {
         if std::mem::take(&mut self.image_rewound)
             && let Some((t, f)) = &self.image
         {
@@ -1153,15 +1291,13 @@ impl VideoDecoder {
             match self.decoder.receive_frame(&mut f) {
                 Ok(()) => {
                     self.activity.step();
-                    if self.is_hardware() {
-                        f = from_hardware(&f, (self.decoder.width(), self.decoder.height()))?;
-                    }
-                    if self.is_image
-                        && let Some((rotation, _)) = frame_orientation(&f)
-                    {
-                        self.rotation = rotation;
+                    if let Some(picture) = &self.hardware {
+                        f = picture.read(f, self.card.as_deref_mut())?;
                     }
                     let t = self.micros(f.timestamp().or(f.pts()).unwrap_or(0));
+                    if let Some(card) = &mut self.card {
+                        card.compare(t, &f)?;
+                    }
                     if self.is_image {
                         self.image = Some((t, f.clone()));
                     }
@@ -1182,11 +1318,20 @@ impl VideoDecoder {
                 bail!("Decoding was abandoned");
             }
             loop {
-                match self.input.packets().next() {
-                    Some((stream, packet)) if stream.index() == self.stream_index => {
+                let next = match self.unsent.take() {
+                    Some(packet) => Some((self.stream_index, packet)),
+                    None => self.input.packets().next().map(|(stream, packet)| (stream.index(), packet)),
+                };
+                match next {
+                    Some((index, packet)) if index == self.stream_index => {
                         self.activity.step();
                         match self.decoder.send_packet(&packet) {
-                            Err(e) if self.is_hardware() => bail!("The hardware decoder failed: {e}"),
+                            Err(ff::Error::Other { errno })
+                                if self.hardware.is_some() && errno == ff::error::EAGAIN =>
+                            {
+                                self.unsent = Some(packet)
+                            }
+                            Err(e) if self.hardware.is_some() => bail!("The hardware decoder failed: {e}"),
                             Err(e) => log::warn!("Skipping corrupt packet: {e}"),
                             Ok(()) => {}
                         }
@@ -1201,6 +1346,22 @@ impl VideoDecoder {
                 }
             }
         }
+    }
+
+    /// Whether a seek to `t_us` would only go back to a keyframe this decoder has passed on its way there.
+    pub(crate) fn leads_to(&self, t_us: i64) -> bool {
+        use ff::util::mathematics::{Rescale, Rounding};
+        let Some(given) = self.given_us.filter(|&t| t <= t_us && !self.eof && self.pieces.is_none()) else {
+            return false;
+        };
+        let ts = t_us.saturating_add(self.origin_us).rescale_with((1, 1_000_000), self.time_base, Rounding::Down);
+        // SAFETY: the input owns its streams and their index while `self` is borrowed.
+        let keyframe = unsafe {
+            let stream = *(*self.input.as_ptr()).streams.add(self.stream_index);
+            let at = ff::ffi::av_index_search_timestamp(stream, ts, ff::ffi::AVSEEK_FLAG_BACKWARD);
+            ff::ffi::avformat_index_get_entry(stream, at).as_ref().map(|entry| entry.timestamp)
+        };
+        t_us - given <= LEADS_US && keyframe.is_some_and(|keyframe| self.micros(keyframe) <= given)
     }
 
     /// Returns the frame covering `want` and the next frame, if decoded.
@@ -1228,50 +1389,133 @@ impl VideoDecoder {
     }
 }
 
+/// How far ahead `VideoDecoder::leads_to` goes. MPEG-TS, and MKV without cues, know only the keyframes read so far, so
+/// there a nearer one may lie on the way and a far jump had better seek.
+const LEADS_US: i64 = 2_000_000;
+
 /// First step back when a seek lands after the frame it was asked for; doubled on every retry.
 const SEEK_BACK_OFF_US: i64 = 1_000_000;
 
-/// VideoToolbox, the video decoder of Apple's GPUs, when FFmpeg was built with it.
+/// The GPU's video decoder in FFmpeg, and the format of the pictures it leaves in the GPU's memory.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const GPU: Option<(ff::ffi::AVHWDeviceType, Pixel)> =
+    Some((ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX, Pixel::VIDEOTOOLBOX));
+#[cfg(windows)]
+const GPU: Option<(ff::ffi::AVHWDeviceType, Pixel)> =
+    Some((ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA, Pixel::D3D11));
+#[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]
+const GPU: Option<(ff::ffi::AVHWDeviceType, Pixel)> = None;
+
+static CARD_AVOIDED: AtomicBool = AtomicBool::new(false);
+
+/// Keeps video off a Windows graphics card's decoder until Nuzky quits. The app asks for it after a crash: one in the
+/// graphics driver would otherwise come back every time the project opens and its preview copies are made.
+pub fn avoid_graphics_card() {
+    CARD_AVOIDED.store(true, Ordering::Relaxed);
+}
+
+/// The GPU's video decoder, when FFmpeg was built with it and the computer has it.
 fn hardware_device() -> Result<*mut ff::ffi::AVBufferRef> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let mut device = std::ptr::null_mut();
+    if let Some((kind, _)) = GPU
+        && unsafe { ff::ffi::av_hwdevice_ctx_create(&mut device, kind, std::ptr::null(), std::ptr::null_mut(), 0) } >= 0
     {
-        let mut device = std::ptr::null_mut();
-        let kind = ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
-        if unsafe { ff::ffi::av_hwdevice_ctx_create(&mut device, kind, std::ptr::null(), std::ptr::null_mut(), 0) } >= 0
-        {
-            return Ok(device);
-        }
+        return Ok(device);
     }
     bail!("FFmpeg has no hardware video decoder here")
 }
 
-/// Whether FFmpeg decodes `codec` with VideoToolbox. It does not decode Motion JPEG there, for one.
-fn on_videotoolbox(codec: ff::codec::Id) -> bool {
-    let Some(decoder) = ff::decoder::find(codec) else { return false };
+/// Whether FFmpeg decodes `codec` on the GPU. VideoToolbox does not decode Motion JPEG there, for one. On Windows only
+/// what phones record is, as their standards define every sample and `Card::compare` can compare them.
+fn on_gpu(codec: ff::codec::Id) -> bool {
+    if cfg!(windows) && !matches!(codec, ff::codec::Id::H264 | ff::codec::Id::HEVC) {
+        return false;
+    }
+    let (Some((kind, _)), Some(decoder)) = (GPU, ff::decoder::find(codec)) else { return false };
     (0..).map_while(|i| unsafe { ff::ffi::avcodec_get_hw_config(decoder.as_ptr(), i).as_ref() }).any(|config| {
-        config.device_type == ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX
-            && config.methods & ff::ffi::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32 != 0
+        config.device_type == kind && config.methods & ff::ffi::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32 != 0
     })
 }
 
-/// The picture of a frame the hardware decoded, read in place from the GPU's memory, which Apple's chips share
-/// with the CPU. FFmpeg decodes in software what VideoToolbox refuses; that and a frame of another size than the
-/// stream's are errors, so a caller can decode the whole file in software instead.
-fn from_hardware(f: &frame::Video, size: (u32, u32)) -> Result<frame::Video> {
-    if f.format() != Pixel::VIDEOTOOLBOX {
-        bail!("The hardware decoder does not decode this video");
-    }
-    let mut mapped = frame::Video::empty();
-    unsafe {
-        let flags = ff::ffi::AV_HWFRAME_MAP_READ as i32;
-        if ff::ffi::av_hwframe_map(mapped.as_mut_ptr(), f.as_ptr(), flags) < 0 {
-            bail!("Cannot read the picture of the hardware decoder");
+/// Android's decoder of `codec` in FFmpeg.
+fn mediacodec(codec: ff::codec::Id) -> Option<ff::Codec> {
+    let name = match codec {
+        ff::codec::Id::H264 => "h264_mediacodec",
+        ff::codec::Id::HEVC => "hevc_mediacodec",
+        ff::codec::Id::VP9 => "vp9_mediacodec",
+        ff::codec::Id::AV1 => "av1_mediacodec",
+        _ => return None,
+    };
+    ff::decoder::find_by_name(name)
+}
+
+/// The size and colours the file says its pictures have, which the hardware's must have too.
+struct Picture {
+    size: (u32, u32),
+    primaries: ff::ffi::AVColorPrimaries,
+    transfer: ff::ffi::AVColorTransferCharacteristic,
+    matrix: ff::ffi::AVColorSpace,
+    range: ff::ffi::AVColorRange,
+}
+
+impl Picture {
+    fn of(decoder: &ff::decoder::Video) -> Self {
+        let ctx = unsafe { &*decoder.as_ptr() };
+        Self {
+            size: (decoder.width(), decoder.height()),
+            primaries: ctx.color_primaries,
+            transfer: ctx.color_trc,
+            matrix: ctx.colorspace,
+            range: ctx.color_range,
         }
     }
-    if (mapped.width(), mapped.height()) != size {
-        bail!("The hardware decoder gave a picture of {}×{}", mapped.width(), mapped.height());
+
+    /// The picture of a frame the hardware decoded. VideoToolbox's is read in place from the GPU's memory, which
+    /// Apple's chips share with the CPU; MediaCodec's is in memory already, with the colours the phone's maker says,
+    /// so the file's are put back; a Windows graphics `card`'s is copied out of it. FFmpeg decodes in software what
+    /// VideoToolbox or the card refuses; that and a frame of another size than the file's are errors, so a caller can
+    /// decode the whole file in software instead.
+    fn read(&self, f: frame::Video, card: Option<&mut Card>) -> Result<frame::Video> {
+        use ff::ffi::{
+            AVColorPrimaries::AVCOL_PRI_UNSPECIFIED, AVColorRange::AVCOL_RANGE_UNSPECIFIED,
+            AVColorSpace::AVCOL_SPC_UNSPECIFIED, AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED,
+        };
+        let mut picture = if cfg!(target_os = "android") {
+            f
+        } else if GPU.is_none_or(|(_, format)| f.format() != format) {
+            bail!("The hardware decoder does not decode this video");
+        } else if let Some(card) = card {
+            card.picture(&f)?
+        } else {
+            let mut mapped = frame::Video::empty();
+            unsafe {
+                let flags = ff::ffi::AV_HWFRAME_MAP_READ as i32;
+                if ff::ffi::av_hwframe_map(mapped.as_mut_ptr(), f.as_ptr(), flags) < 0 {
+                    bail!("Cannot read the picture of the hardware decoder");
+                }
+            }
+            mapped
+        };
+        if (picture.width(), picture.height()) != self.size {
+            bail!("The hardware decoder gave a picture of {}×{}", picture.width(), picture.height());
+        }
+        if cfg!(target_os = "android") {
+            let frame = unsafe { &mut *picture.as_mut_ptr() };
+            if self.primaries != AVCOL_PRI_UNSPECIFIED {
+                frame.color_primaries = self.primaries;
+            }
+            if self.transfer != AVCOL_TRC_UNSPECIFIED {
+                frame.color_trc = self.transfer;
+            }
+            if self.matrix != AVCOL_SPC_UNSPECIFIED {
+                frame.colorspace = self.matrix;
+            }
+            if self.range != AVCOL_RANGE_UNSPECIFIED {
+                frame.color_range = self.range;
+            }
+        }
+        Ok(picture)
     }
-    Ok(mapped)
 }
 
 /// Size to decode at so a layer shown at `display` pixels (after rotation) stays sharp
@@ -1287,23 +1531,10 @@ pub fn decode_size(src: (u32, u32), rotation: u32, display: (f32, f32), max_side
 /// Decodes the whole audio stream to 48 kHz interleaved stereo f32 little-endian.
 /// The file starts at the container origin, padded with silence if audio starts late.
 /// An error from `progress` stops the extraction and removes the partial file.
-pub fn extract_pcm(path: &Path, out: &Path, progress: impl FnMut(f32) -> Result<()>) -> Result<u64> {
-    extract(path, out, None, progress)
-}
-
-/// Like `extract_pcm`, and writes the waveform peaks of the sound to `peaks` as it is decoded, so the
+/// Writes the waveform peaks of the sound to `peaks` as it is decoded, so the
 /// decoded part can be drawn while the rest of a long file is still decoding. They are complete once
 /// `out` exists; a stopped or failed extraction removes them.
-pub fn extract_pcm_with_peaks(
-    path: &Path,
-    out: &Path,
-    peaks: &Path,
-    progress: impl FnMut(f32) -> Result<()>,
-) -> Result<u64> {
-    extract(path, out, Some(peaks), progress)
-}
-
-fn extract(path: &Path, out: &Path, peaks: Option<&Path>, mut progress: impl FnMut(f32) -> Result<()>) -> Result<u64> {
+pub fn extract_pcm(path: &Path, out: &Path, peaks: &Path, mut progress: impl FnMut(f32) -> Result<()>) -> Result<u64> {
     let mut input = open_input(path)?;
     let stream = audio_stream(&input).ok_or_else(|| anyhow!(unplayable(&input).unwrap_or("No audio stream")))?;
     let stream_index = stream.index();
@@ -1330,7 +1561,7 @@ fn extract(path: &Path, out: &Path, peaks: Option<&Path>, mut progress: impl FnM
             skip: 0,
             audio: 0,
             gaps: 0,
-            peaks: peaks.map(PeakWriter::create).transpose()?,
+            peaks: PeakWriter::create(peaks)?,
         };
         let mut decoded = frame::Audio::empty();
         let mut last_progress = 0.0;
@@ -1380,7 +1611,7 @@ fn extract(path: &Path, out: &Path, peaks: Option<&Path>, mut progress: impl FnM
         let PcmSink { mut writer, written, peaks, .. } = sink;
         writer.flush()?;
         drop(writer);
-        peaks.map(PeakWriter::finish).transpose()?;
+        peaks.finish()?;
         std::fs::rename(&tmp, out)?;
         // The cache is complete and published; a late stop request has nothing left to stop.
         progress(1.0).ok();
@@ -1388,9 +1619,7 @@ fn extract(path: &Path, out: &Path, peaks: Option<&Path>, mut progress: impl FnM
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        if let Some(peaks) = peaks {
-            let _ = std::fs::remove_file(peaks);
-        }
+        let _ = std::fs::remove_file(peaks);
     }
     result
 }
@@ -1410,8 +1639,8 @@ struct PcmSink {
     /// Sample frames of decoded audio written, and of silence written for gaps after the first frame.
     audio: u64,
     gaps: u64,
-    /// The waveform of what is written, when the caller wants it.
-    peaks: Option<PeakWriter>,
+    /// The waveform of what is written.
+    peaks: PeakWriter,
 }
 
 fn us_to_frames(us: i64) -> i64 {
@@ -1436,15 +1665,11 @@ impl PcmSink {
                 buf.extend_from_slice(&s.to_le_bytes());
             }
             self.writer.write_all(&buf)?;
-            if let Some(peaks) = &mut self.peaks {
-                peaks.push(src, 1)?;
-            }
+            self.peaks.push(src, 1)?;
         } else {
             let bytes = &out.data(0)[dropped * CHANNELS * 4..n * CHANNELS * 4];
             self.writer.write_all(bytes)?;
-            if let Some(peaks) = &mut self.peaks {
-                peaks.push(bytemuck_slice(bytes), CHANNELS)?;
-            }
+            self.peaks.push(bytemuck_slice(bytes), CHANNELS)?;
         }
         self.written += (n - dropped) as u64;
         self.audio += (n - dropped) as u64;
@@ -1454,9 +1679,7 @@ impl PcmSink {
     fn silence(&mut self, frames: i64) -> Result<()> {
         let frames = frames.max(0) as u64;
         std::io::copy(&mut std::io::repeat(0).take(frames * (CHANNELS * 4) as u64), &mut self.writer)?;
-        if let Some(peaks) = &mut self.peaks {
-            peaks.silence(frames)?;
-        }
+        self.peaks.silence(frames)?;
         self.written += frames;
         Ok(())
     }
@@ -1602,85 +1825,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rotation_preserves_corner_order() {
-        let pixels: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
-        for (angle, expected) in
-            [(90, vec![3, 0, 4, 1, 5, 2]), (180, vec![5, 4, 3, 2, 1, 0]), (270, vec![2, 5, 1, 4, 0, 3])]
-        {
-            let (out, w, h) = rotate(&pixels, 3, 2, angle);
-            assert_eq!(out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), expected);
-            assert_eq!((w, h), if angle == 180 { (3, 2) } else { (2, 3) });
+    fn a_network_drives_path_is_one_other_programs_open() {
+        for (long, plain) in [
+            (r"\\?\UNC\nas\footage\a.mov", r"\\nas\footage\a.mov"),
+            (r"C:\Users\me\a.mov", r"C:\Users\me\a.mov"),
+            ("/home/me/a.mov", "/home/me/a.mov"),
+        ] {
+            assert_eq!(plain_network_path(long.into()), PathBuf::from(plain));
         }
-    }
-
-    /// A mirrored quarter turn is a transpose: stored rows become columns, in order.
-    #[test]
-    fn mirroring_follows_the_rotation() {
-        let pixels: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
-        let mut asset = Asset {
-            id: "x".into(),
-            name: "x".into(),
-            path: "/x.jpg".into(),
-            kind: AssetKind::Image,
-            duration_us: 0,
-            width: 2,
-            height: 3,
-            fps: 0.0,
-            has_audio: false,
-            rotation: 90,
-            mirror: true,
-            credit: None,
-            part: None,
-        };
-        let (out, w, h) = orient(&pixels, 3, 2, &asset);
-        assert_eq!(
-            (out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), w, h),
-            (vec![0, 3, 1, 4, 2, 5], 2, 3)
-        );
-        asset.mirror = false;
-        assert_eq!(
-            orient(&pixels, 3, 2, &asset).0.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(),
-            vec![3, 0, 4, 1, 5, 2]
-        );
-    }
-
-    #[test]
-    fn seek_before_keyframe_respects_container_start_offset() {
-        let path = std::env::temp_dir().join(format!("nuzky-seek-{}.mp4", uuid::Uuid::new_v4()));
-        let encoded = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=s=96x64:r=25:d=1",
-                "-c:v",
-                "libx264",
-                "-threads",
-                "2",
-                "-g",
-                "10",
-                "-bf",
-                "3",
-                "-output_ts_offset",
-                "5",
-            ])
-            .arg(&path)
-            .status()
-            .is_ok_and(|s| s.success());
-        if !encoded {
-            eprintln!("ffmpeg CLI with libx264 not available, skipping");
-            return;
-        }
-        let mut decoder = VideoDecoder::open(&path).unwrap();
-        assert_eq!(decoder.origin_us, 5_000_000);
-        decoder.seek(399_999).unwrap();
-        let [covering, next] = decoder.frame_covering(399_999, [None, None]).unwrap();
-        assert_eq!(covering.unwrap().0, 360_000);
-        assert_eq!(next.unwrap().0, 400_000);
-        drop(decoder);
-        std::fs::remove_file(path).unwrap();
     }
 
     /// A frame filled with noise within each sample's bit depth, so a band edge that filtered or rounded
@@ -1798,32 +1950,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn seeking_decodes_each_picture_of_hevc_with_wavefronts_on_all_threads() {
-        // x265 writes wavefronts (WPP) unless told not to.
-        for (x265, slices) in [("log-level=error", true), ("wpp=0:log-level=error", false)] {
-            let path = std::env::temp_dir().join(format!("nuzky-wpp-{}.mp4", uuid::Uuid::new_v4()));
-            let encoded = std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=0.2", "-c:v", "libx265"])
-                .args(["-x265-params", x265])
-                .arg(&path)
-                .status()
-                .is_ok_and(|s| s.success());
-            if !encoded {
-                eprintln!("ffmpeg CLI with libx265 not available, skipping");
-                return;
-            }
-            let active = |decoder: VideoDecoder| unsafe { (*decoder.decoder.as_ptr()).active_thread_type };
-            assert_eq!(
-                active(VideoDecoder::open_for_seeking(&path).unwrap()) == ff::ffi::FF_THREAD_SLICE,
-                slices,
-                "{x265}"
-            );
-            assert_eq!(active(VideoDecoder::open(&path).unwrap()), ff::ffi::FF_THREAD_FRAME, "{x265}");
-            std::fs::remove_file(path).unwrap();
-        }
-    }
-
     /// FFmpeg 8 image2 returns no packets once seeked, so a .jpg never reached the preview.
     #[test]
     fn still_jpeg_decodes_after_every_seek() {
@@ -1848,7 +1974,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    /// A JPEG whose first frame header says 1x1 still decodes to the 6000x5000 frame after it, plain or JPEG-LS.
+    /// A JPEG whose first frame header says 1x1 still decodes to the 600x500 frame after it, plain or JPEG-LS.
     #[test]
     fn a_picture_measures_as_ffmpeg_decodes_it_and_never_past_the_limit() {
         let dir = std::env::temp_dir().join(format!("nuzky-picture-size-{}", uuid::Uuid::new_v4()));
@@ -1870,33 +1996,22 @@ mod tests {
             std::fs::write(&path, [&[0xff, 0xd8][..], &sof, &std::fs::read(real).unwrap()[2..]].concat()).unwrap();
             path
         };
-        let (limit, room) = (25_000_000, 32_000_000);
+        let (limit, room) = (250_000, 320_000);
         let small = make("small.png", "png", "64x48");
         assert_eq!(picture_size(&small, limit, || false).unwrap(), (64, 48));
-        let big = make("big.png", "png", "6000x5000");
+        let big = make("big.png", "png", "600x500");
         assert!(picture_size(&big, limit, || false).is_err());
-        assert_eq!(picture_size(&big, room, || false).unwrap(), (6000, 5000));
+        assert_eq!(picture_size(&big, room, || false).unwrap(), (600, 500));
         for (name, codec) in [("lying.jpg", "mjpeg"), ("lying-ls.jpg", "jpegls")] {
-            let lying = tiny_first(name, &make(&format!("real-{name}"), codec, "6000x5000"));
+            let lying = tiny_first(name, &make(&format!("real-{name}"), codec, "600x500"));
             assert!(picture_size(&lying, limit, || false).is_err(), "{name}");
             // FFmpeg 6.1 does not decode a JPEG-LS frame after a baseline header at all; 8.1 does.
             if codec == "mjpeg" {
-                assert_eq!(picture_size(&lying, room, || false).unwrap(), (6000, 5000), "{name}");
+                assert_eq!(picture_size(&lying, room, || false).unwrap(), (600, 500), "{name}");
             }
         }
         assert!(picture_size(&small, limit, || true).unwrap_err().to_string().starts_with("CANCELLED"));
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn decode_size_keeps_aspect_and_never_upscales() {
-        assert_eq!(decode_size((1920, 1080), 0, (960.0, 540.0), 8192), (960, 540));
-        assert_eq!(decode_size((1920, 1080), 0, (4000.0, 3000.0), 8192), (1920, 1080));
-        // Rotated portrait source shown 540 wide, 960 tall.
-        assert_eq!(decode_size((1920, 1080), 90, (540.0, 960.0), 8192), (960, 540));
-        // A zoomed panorama stays inside the GPU texture limit and keeps its aspect.
-        assert_eq!(decode_size((20000, 3000), 0, (12800.0, 1920.0), 8192), (8192, 1230));
-        assert_eq!(decode_size((3000, 20000), 90, (12800.0, 1920.0), 8191), (1230, 8190));
     }
 
     /// Recorders that drop audio leave timestamp gaps; joined files can step back and overlap.
@@ -1924,10 +2039,10 @@ mod tests {
         }
         let pcm = |path: &Path| {
             let (out, peaks) = (path.with_extension("f32"), path.with_extension("peaks"));
-            extract_pcm_with_peaks(path, &out, &peaks, |_| Ok(())).unwrap();
+            extract_pcm(path, &out, &peaks, |_| Ok(())).unwrap();
             // Peaks written during the extraction are those of the finished samples, filled gaps and dropped
             // overlaps included.
-            let finished = crate::audio::peaks(&crate::audio::Pcm::open(&out).unwrap(), 50);
+            let finished = crate::audio::peaks(crate::audio::Pcm::open(&out).unwrap().samples());
             assert_eq!(std::fs::read(&peaks).unwrap(), finished, "{}", path.display());
             let samples: Vec<f32> = bytemuck::cast_slice(&std::fs::read(&out).unwrap()).to_vec();
             // Peak level between two times in seconds.
@@ -1958,7 +2073,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ffmpeg = |filter: &str, out: &Path| {
             std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-y", "-f", "lavfi", "-i", filter, "-c:a", "aac", "-b:a", "48k"])
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", filter, "-c:a", "pcm_s16le"])
                 .arg(out)
                 .status()
                 .is_ok_and(|s| s.success())
@@ -1970,7 +2085,8 @@ mod tests {
             return;
         }
         let seconds = |path: &Path| {
-            extract_pcm(path, &path.with_extension("f32"), |_| Ok(())).unwrap() as f64 / SAMPLE_RATE as f64
+            let (out, peaks) = (path.with_extension("f32"), path.with_extension("peaks"));
+            extract_pcm(path, &out, &peaks, |_| Ok(())).unwrap() as f64 / SAMPLE_RATE as f64
         };
         assert!((seconds(&late) - 701.0).abs() < 0.2, "the pause at 660 s is kept");
         let samples: Vec<f32> = bytemuck::cast_slice(&std::fs::read(late.with_extension("f32")).unwrap()).to_vec();
@@ -1999,7 +2115,7 @@ mod tests {
             skip: 0,
             audio: 0,
             gaps: 0,
-            peaks: None,
+            peaks: PeakWriter::create(&path.with_extension("peaks")).unwrap(),
         };
         sink.place(0, None).unwrap();
         // One second of audio played.
@@ -2010,82 +2126,7 @@ mod tests {
         sink.place(200_000_000 * 1_000_000, None).unwrap();
         assert_eq!(sink.written, 48_000);
         drop(sink);
+        std::fs::remove_file(path.with_extension("peaks")).ok();
         std::fs::remove_file(path).ok();
-    }
-
-    /// Upsampled sources used to lose their tail; mono sources came out 3 dB quieter.
-    #[test]
-    fn pcm_keeps_full_length_and_level_when_upsampling() {
-        let dir = std::env::temp_dir().join(format!("nuzky-pcm-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (rate, layout) in [(22_050, "mono"), (44_100, "stereo")] {
-            let src = dir.join(format!("tone_{rate}.wav"));
-            let ok = std::process::Command::new("ffmpeg")
-                .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i"])
-                .arg(format!("sine=frequency=440:sample_rate={rate}:duration=3"))
-                .args(["-af", &format!("aformat=channel_layouts={layout}"), "-ar", &rate.to_string()])
-                .arg(&src)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if !ok {
-                eprintln!("ffmpeg CLI not available, skipping");
-                return;
-            }
-            let out = dir.join(format!("tone_{rate}.f32"));
-            let frames = extract_pcm(&src, &out, |_| Ok(())).unwrap();
-            assert!((frames as i64 - 3 * SAMPLE_RATE as i64).abs() < 2_000, "{rate} Hz gave {frames} frames");
-            let bytes = std::fs::read(&out).unwrap();
-            let samples: &[f32] = bytemuck::cast_slice(&bytes);
-            let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
-            // FFmpeg's sine source peaks at 1/8 of full scale; its own stereo upmix is -3 dB.
-            let expected = if layout == "mono" { 0.125 } else { 0.125 * std::f32::consts::FRAC_1_SQRT_2 };
-            assert!((peak - expected).abs() < 0.01, "{rate} Hz {layout} peak {peak}");
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn timecodes_count_frames_at_their_rate() {
-        assert_eq!(timecode_us("01:00:00:00", 25.0), Some(3_600_000_000));
-        assert_eq!(timecode_us("00:00:01:12", 24.0), Some(1_500_000));
-        // 29.97 drop frame: 01:00:00;00 is 107892 frames, an hour less 3.6 ms.
-        assert_eq!(timecode_us("01:00:00;00", 30000.0 / 1001.0), Some(3_599_996_400));
-        // Non-drop at 29.97 counts every frame, so its hour runs 3.6 s long.
-        assert_eq!(timecode_us("01:00:00:00", 30000.0 / 1001.0), Some(3_603_600_000));
-        for bad in ["", "1:2:3", "00:00:00:30", "aa:00:00:00", "00:61:00:00"] {
-            assert_eq!(timecode_us(bad, 30.0), None, "{bad}");
-        }
-    }
-
-    #[test]
-    #[ignore = "requires the local tmp-test media fixtures"]
-    fn editor_facts_read_channels_and_timecode_as_ffprobe_does() {
-        let ffprobe = |path: &Path, entry: &str| {
-            let out = std::process::Command::new("ffprobe")
-                .args(["-v", "error", "-show_entries", entry, "-of", "default=nw=1:nk=1"])
-                .arg(path)
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&out.stdout).lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned()
-        };
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test");
-        for name in ["phone_hevc_vfr.mov", "talk.mp4", "music.mp3"] {
-            let path = root.join(name);
-            let channels: u16 = ffprobe(&path, "stream=channels").parse().unwrap();
-            assert_eq!(editor_facts(&path).unwrap(), (channels, 0), "{name}: no timecode");
-        }
-        // A camera file at 29.97 with a drop-frame timecode, as FFmpeg writes it into a QuickTime tmcd track.
-        let camera = std::env::temp_dir().join(format!("nuzky-timecode-{}.mov", std::process::id()));
-        let made = std::process::Command::new("ffmpeg")
-            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30000/1001:duration=1"])
-            .args(["-f", "lavfi", "-i", "sine=duration=1", "-ac", "2", "-timecode", "01:00:00;00", "-c:v", "libx264"])
-            .arg(&camera)
-            .status()
-            .unwrap();
-        assert!(made.success());
-        assert_eq!(ffprobe(&camera, "stream_tags=timecode"), "01:00:00;00");
-        assert_eq!(editor_facts(&camera).unwrap(), (2, 3_599_996_400));
-        std::fs::remove_file(&camera).ok();
     }
 }

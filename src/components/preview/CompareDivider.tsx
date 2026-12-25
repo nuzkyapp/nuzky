@@ -13,15 +13,21 @@ const CHIP = "absolute top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] fo
  */
 export function CompareDivider({ width }: { width: number }) {
   const split = usePreview((s) => s.compare) ?? 0.5;
-  const ref = useRef<HTMLDivElement>(null);
   // At most one frame a display frame however fast the pointer moves, the last position always included.
   useEffect(() => {
     const raf = requestAnimationFrame(() => void api.setPreviewCompare(split));
     return () => cancelAnimationFrame(raf);
   }, [split]);
   useEffect(() => () => void api.setPreviewCompare(null), []);
+  return <BeforeAfterLine width={width} split={split} onSplit={(compare) => usePreview.setState({ compare })} title="Drag to compare the picture before and after its adjustments" />;
+}
 
-  const set = (value: number) => usePreview.setState({ compare: Math.min(1, Math.max(0, value)) });
+/** The line at `split`, from 0 to 1, of a picture `width` px wide, with the handle that moves it. */
+export function BeforeAfterLine({ width, split, onSplit, title }: { width: number; split: number; onSplit: (split: number) => void; title: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const stopDrag = useRef<() => void>(undefined);
+  useEffect(() => () => stopDrag.current?.(), []);
+  const set = (value: number) => onSplit(Math.min(1, Math.max(0, value)));
   const at = (clientX: number) => {
     const r = ref.current!.getBoundingClientRect();
     return (clientX - r.left) / Math.max(r.width, 1);
@@ -32,7 +38,7 @@ export function CompareDivider({ width }: { width: number }) {
     e.stopPropagation();
     // The line moves with the pointer from where it was grabbed, without jumping under it.
     const offset = at(e.clientX) - split;
-    followPointer({ move: (m) => set(at(m.clientX) - offset) });
+    stopDrag.current = followPointer({ move: (m) => set(at(m.clientX) - offset) });
   };
   const keys = (e: KeyboardEvent) => {
     const next = e.key === "ArrowLeft" ? split - STEP : e.key === "ArrowRight" ? split + STEP : e.key === "Home" ? 0 : e.key === "End" ? 1 : null;
@@ -57,7 +63,7 @@ export function CompareDivider({ width }: { width: number }) {
         aria-valuemax={100}
         aria-valuenow={percent}
         aria-valuetext={`${percent} % before`}
-        title="Drag to compare the picture before and after its adjustments"
+        title={title}
         className="pointer-events-auto absolute top-[calc(50%-16px)] flex h-8 w-8 cursor-ew-resize touch-none items-center justify-center rounded-full bg-fg text-black shadow-[0_1px_3px_rgb(0_0_0/.4)] focus-visible:outline-offset-2"
         style={{ left: x - 16 }}
         onPointerDown={grab}

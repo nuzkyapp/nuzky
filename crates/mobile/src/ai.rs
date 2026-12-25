@@ -1,41 +1,46 @@
 //! The AI panel on the phone: Claude on the user's Anthropic API key, or ChatGPT on the user's plan, signed in with
-//! `crates/chatgpt`, editing the open project with Nuzky's tools in the engine, as the desktop's AI panel runs it
-//! (`src-tauri/src/agent_panel.rs`). Its turns stream to the shell as `agent` events; the shell gets the status, never a
+//! `crates/chatgpt`, editing the open project with Nuzky's tools in the engine through the desktop's AI panel
+//! (`nuzky_core::agent_panel`). Its turns stream to the shell as `agent` events; the shell gets the status, never a
 //! token or the key once it is kept in the keychain.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
-use nuzky_agent::{ANTHROPIC_API, AgentEvent, ChatGptRequest, ClaudeRequest, Message, Tools, Turn, check_claude_key};
+use nuzky_agent::{
+    ANTHROPIC_API, AgentEvent, AgentId, Asked, ChatGptRequest, ClaudeRequest, Message, Tools, Turn, check_claude_key,
+};
 use nuzky_chatgpt::ChatGpt;
-use nuzky_engine::edit::new_id;
-use nuzky_mcp::{Access, Backend, Client};
+use nuzky_core::agent_panel::{
+    AgentPanel, PromptContext, Reader, for_claude, forget_saved, in_app_tools, message, project_to_edit,
+    validate_chat_id, validate_model_effort,
+};
+use nuzky_core::team::{self, Team, TeamEvent};
+use nuzky_core::telemetry::AiTurn;
+use nuzky_mcp::known::Known;
 use nuzky_oauth::{Entry, Vault};
 use nuzky_session::host::Host;
 use serde_json::{Value, json};
 
-use crate::{emit, jobs};
+use crate::{assistant, emit, jobs, trash};
 
-/// Tools that cannot work on the phone: plugins are compiled out and there is no yt-dlp.
-const LEFT_OUT: [&str; 4] = ["list_plugins", "save_plugin", "run_plugin", "add_youtube_video"];
+/// Tools that cannot work on the phone: plugins are compiled out, there is no yt-dlp, and a timeline for another editor
+/// names media by paths no other app can open.
+const LEFT_OUT: [&str; 6] =
+    ["list_plugins", "plugin_gallery", "save_plugin", "run_plugin", "add_youtube_video", "export_timeline"];
 
-/// As the desktop's AI panel says it beside Your style (`src-tauri/src/agent_panel.rs`).
-const STYLE: &str = "[Nuzky] The user writes from the Your style page: this is about how you edit all their videos, not the open project. Read their style with get_style. Agree on the exact change with them first, then make it with change_style (their words as setOwn) and say in a sentence what changed; the page shows it at once.";
+/// What the guide, written for a computer, does not know.
+const HERE: &str = "This Nuzky is the app on the user's phone. There is no terminal, no desktop window and no folder \
+the user can open. Give export_video and export_thumbnail only a file name as path: when the file is done, Nuzky shows it \
+under your answer with Save and Share, so say that it is there and never name a path. A preset sets the size, the frame \
+rate and the loudness, and the phone's encoder writes HEVC or H.264. Leave chapters out of an export: the user shares \
+them from Transcript, Chapters. Where the guide sends the user to Get set up or the Transcript tab for a model, say \
+Settings. Settings downloads only the face models, which reframe and analyze kind thumbnail_frames read; the larger person \
+model comes from the cover editor or when you ask again after the user's next message, so without it leave out only what \
+cuts out a person.";
 
-/// The conversation with the open project, the message ChatGPT works on, and the owner its jobs run under.
-struct Panel {
-    project: PathBuf,
-    host: Weak<Host>,
-    owner: String,
-    history: Arc<Mutex<Vec<Value>>>,
-    model: Option<String>,
-    active: Option<(String, Turn)>,
-    /// A message the user stopped while it was still starting.
-    cancelled: Option<String>,
-}
-
-static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
+pub static PANEL: LazyLock<AgentPanel> = LazyLock::new(AgentPanel::default);
 
 fn chatgpt() -> ChatGpt {
     ChatGpt::new(nuzky_session::store::data_dir())
@@ -57,8 +62,9 @@ pub fn sign_in(another_account: bool) -> Result<Value> {
     })
 }
 
+/// The chats stay to read and go on with once someone is signed in again.
 pub fn sign_out() -> Result<Value> {
-    stop_all();
+    leave();
     Ok(serde_json::to_value(chatgpt().sign_out()?)?)
 }
 
@@ -69,8 +75,20 @@ const CLAUDE_KEY: Entry = Entry { name: "Claude", host_id: "api key" };
 const CLAUDE_MODELS: [(&str, &str); 2] =
     [("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")];
 
+/// Anthropic and where its key is kept. Debug builds can talk to a test server on 127.0.0.1 (`NUZKY_ANTHROPIC_API`) with
+/// the key in a file (`NUZKY_TEST_KEYCHAIN`), as the desktop's can to one for ChatGPT.
+fn anthropic() -> (String, Vault) {
+    #[cfg(debug_assertions)]
+    if let (Ok(api), Some(keys)) = (std::env::var("NUZKY_ANTHROPIC_API"), std::env::var_os("NUZKY_TEST_KEYCHAIN"))
+        && api.starts_with("http://127.0.0.1:")
+    {
+        return (api, Vault::File(keys.into()));
+    }
+    (ANTHROPIC_API.to_owned(), Vault::Keychain)
+}
+
 fn claude_key() -> Result<Option<String>> {
-    Vault::Keychain.load(CLAUDE_KEY)
+    anthropic().1.load(CLAUDE_KEY)
 }
 
 /// Whether a key is kept, with its last characters so the user can tell which one.
@@ -87,27 +105,25 @@ pub fn claude_set_key(key: &str) -> Result<Value> {
         key.starts_with("sk-ant-") && key.is_ascii(),
         "That isn't an Anthropic API key. It starts with sk-ant-."
     );
-    check_claude_key(ANTHROPIC_API, key).map_err(anyhow::Error::msg)?;
-    let ended = end_claude();
-    Vault::Keychain.save(CLAUDE_KEY, &key)?;
+    let (api, vault) = anthropic();
+    check_claude_key(&api, key).map_err(anyhow::Error::msg)?;
+    let ended = end_claude()?;
+    vault.save(CLAUDE_KEY, &key)?;
     Ok(json!({ "status": claude_status()?, "ended": ended }))
 }
 
 pub fn claude_forget() -> Result<Value> {
-    let ended = end_claude();
-    Vault::Keychain.delete(CLAUDE_KEY)?;
+    let ended = end_claude()?;
+    anthropic().1.delete(CLAUDE_KEY)?;
     Ok(json!({ "status": claude_status()?, "ended": ended }))
 }
 
-/// Ends the conversation when it is Claude's, as one begun under a key is never sent on under another or none;
-/// says whether it did. A ChatGPT conversation goes on.
-fn end_claude() -> bool {
-    let mut panel = PANEL.lock().unwrap();
-    let claude = panel.as_ref().is_some_and(|p| p.model.as_deref().is_some_and(is_claude));
-    if claude {
-        end_conversation(panel.take());
-    }
-    claude
+/// Ends Claude's conversations, the saved ones too, as one begun under a key is never sent on under another or none;
+/// says whether one was going on. What they show stays to read, and ChatGPT's go on.
+fn end_claude() -> Result<bool> {
+    let ended = PANEL.end(|agent| agent == AgentId::Claude);
+    forget_saved(trash::chats(&nuzky_session::store::data_dir()), AgentId::Claude)?;
+    Ok(ended)
 }
 
 /// Claude's models when a key is kept, then ChatGPT's when signed in.
@@ -130,170 +146,277 @@ fn is_claude(model: &str) -> bool {
     model.starts_with("claude-")
 }
 
-/// Nuzky's tools for ChatGPT: a client of the project's session like a client of the MCP bridge.
-struct InApp(Backend);
-
-impl Tools for InApp {
-    fn call(&self, name: &str, arguments: Value) -> Value {
-        serde_json::to_value(self.0.answer(name, arguments)).unwrap_or_default()
+/// The AI behind `model` for a question outside the panel; none when it has no key or is signed out.
+pub fn asked(model: String) -> Option<Asked> {
+    if is_claude(&model) {
+        let key = claude_key().ok()??;
+        return Some(Asked::ClaudeApi { api: anthropic().0, key, model });
     }
-
-    fn end(&self) -> Result<()> {
-        self.0.disconnect()
-    }
+    chatgpt().access_token(false).ok()?;
+    let token = Arc::new(|renew| chatgpt().access_token(renew));
+    Some(Asked::ChatGpt { api: chatgpt().api().to_owned(), model, token })
 }
 
 pub struct Send {
     pub turn: String,
+    pub chat: String,
     pub text: String,
     pub model: String,
     pub effort: Option<String>,
-    pub playhead_us: Option<i64>,
-    pub selection: Vec<String>,
-    /// Sent from Your style: the message is about how the AI edits every video, not the open project.
-    pub style: bool,
+    pub context: PromptContext,
+    /// Several agents on the message, when the user chose more than one.
+    pub team: Option<team::Ask>,
 }
 
-/// Sends a message about the open project under the id the shell gave it; the answer arrives as `agent` events
-/// with that id.
-pub fn send(host: &Arc<Host>, path: &Path, send: Send) -> Result<Value> {
-    if let Some(run) = host.session.state()?.open_run {
-        anyhow::bail!("AGENT_BUSY: Another agent is editing ({}). Wait for it, or stop it.", run.label);
-    }
-    let mut panel = PANEL.lock().unwrap();
-    if panel.as_ref().is_some_and(|p| p.active.as_ref().is_some_and(|(_, turn)| turn.running())) {
-        anyhow::bail!("AGENT_BUSY: The AI is still answering. Wait for it, or stop it.");
-    }
-    if panel.as_ref().is_none_or(|p| p.project != path || !p.host.ptr_eq(&Arc::downgrade(host))) {
-        end_conversation(panel.take());
-        let owner = new_id();
-        host.jobs.begin_conversation(&owner);
-        *panel = Some(Panel {
-            project: path.to_owned(),
-            host: Arc::downgrade(host),
-            owner,
-            history: Arc::default(),
-            model: None,
-            active: None,
-            cancelled: None,
-        });
-    }
-    let panel = panel.as_mut().context("No conversation")?;
-    if panel.cancelled.as_deref() == Some(send.turn.as_str()) {
+/// How many agents of a team work at once on a phone; the others start as those end. Each holds its conversation with
+/// the pictures it looked at, and what they render takes turns anyway.
+const AT_ONCE: usize = 2;
+
+/// Sends a message about the open project in the chat and under the id the shell gave it; the answer arrives as `agent`
+/// events with that id.
+pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<Value> {
+    validate_model_effort(Some(&send.model), send.effort.as_deref()).map_err(anyhow::Error::msg)?;
+    validate_chat_id(&send.chat).map_err(anyhow::Error::msg)?;
+    let stops = PANEL.begin().map_err(anyhow::Error::msg)?;
+    let project = project_to_edit(host, "").map_err(anyhow::Error::msg)?;
+    // Claude and ChatGPT keep a conversation in different shapes, so another of the two starts it afresh.
+    let agent = if is_claude(&send.model) { AgentId::Claude } else { AgentId::ChatGpt };
+    let conversation = PANEL.conversation(host, path, &send.chat, agent, Some(&send.model), true);
+    let guide = format!("{}\n\n{HERE}", nuzky_mcp::instructions());
+    PANEL.guided(&send.chat, &guide);
+    if PANEL.cancelled(&send.turn) {
         emit("agent", &json!({ "turn": send.turn, "type": "done", "stopped": true }), &[]);
         return Ok(Value::Null);
-    }
-    if panel.model.as_deref() != Some(send.model.as_str()) {
-        let mut history = panel.history.lock().unwrap();
-        if panel.model.as_deref().is_some_and(|model| is_claude(model) != is_claude(&send.model)) {
-            // Claude and ChatGPT keep a conversation in different shapes.
-            history.clear();
-        } else {
-            // ChatGPT's reasoning goes back only to the model that wrote it; the Messages API drops what a model
-            // cannot read by itself.
-            history.retain(|item| item["type"] != "reasoning");
-        }
-        drop(history);
-        panel.model = Some(send.model.clone());
     }
     let mut tools = nuzky_mcp::tool_list()?;
     if let Some(list) = tools.as_array_mut() {
         list.retain(|tool| !LEFT_OUT.contains(&tool["name"].as_str().unwrap_or_default()));
     }
-    let client = Client { id: panel.owner.clone(), access: Access::Write };
-    let turn = send.turn.clone();
-    let emit = move |event: AgentEvent| {
-        if matches!(event, AgentEvent::Session { .. }) {
-            return;
+    let reader = Reader { known: Known::new(host, path, &conversation.owner).ok(), styled: true };
+    let mut prompt = message(cache, &send.text, &send.context, &project, &reader).map_err(anyhow::Error::msg)?;
+    let run = in_app_tools(host.clone(), path, conversation.owner.clone(), Some(assistant::phone(cache)))?;
+    let using = Using { agent, model: send.model.clone(), effort: send.effort, guide, tools };
+    let team = match send.team {
+        Some(ask) => {
+            anyhow::ensure!(
+                agent == AgentId::Claude,
+                "Several agents work only with Claude, not with {}.",
+                agent.name()
+            );
+            prompt.text.push_str(&format!("\n\n{}", team::plan::first_prompt(ask)));
+            let pocket = Pocket {
+                host: Arc::downgrade(host),
+                path: path.to_owned(),
+                cache: cache.to_owned(),
+                chat: send.chat.clone(),
+                turn: send.turn.clone(),
+                owner: conversation.owner.clone(),
+                using: using.clone(),
+                stops,
+            };
+            Some(Team::new(ask, Box::new(pocket)).map_err(anyhow::Error::msg)?)
         }
-        let mut value = serde_json::to_value(&event).unwrap_or_default();
-        value["turn"] = json!(turn);
-        emit("agent", &value, &[]);
+        None => None,
     };
-    let prompt =
-        Message { text: prompt(&send.text, send.playhead_us, &send.selection, send.style), images: Vec::new() };
-    let run: Arc<dyn Tools> = Arc::new(InApp(Backend::shared(host.clone(), path, client)?.answering_jobs()));
-    if is_claude(&send.model) {
-        let key = claude_key()?.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing.")?;
-        let request = ClaudeRequest {
-            api: ANTHROPIC_API.to_owned(),
-            key,
-            model: send.model,
-            effort: send.effort,
-            guide: nuzky_mcp::instructions(),
-            tools,
-            prompt,
-            history: panel.history.clone(),
-            run,
-        };
-        panel.active = Some((send.turn, Turn::claude_api(request, emit)?));
-        return Ok(Value::Null);
-    }
-    let request = ChatGptRequest {
-        api: chatgpt().api().to_owned(),
-        model: send.model,
-        effort: send.effort,
-        guide: nuzky_mcp::instructions(),
-        tools,
-        prompt,
-        history: panel.history.clone(),
-        token: Arc::new(|renew| chatgpt().access_token(renew)),
-        run,
+    PANEL.set_team(team.clone());
+    let turn = send.turn.clone();
+    let (chat, events) = (send.chat, turn.clone());
+    // Claude on the user's key, which is not Claude Code as on the computer.
+    let name = if agent == AgentId::Claude { "Claude" } else { agent.name() };
+    let mut telemetry = AiTurn::new(name, Some(&send.model), &chat, &send.text);
+    let not_started = telemetry.clone();
+    let (working, host, owner) = (team.clone(), Arc::downgrade(host), conversation.owner);
+    let emit = move |event: AgentEvent| {
+        if let Some(turn) = &mut telemetry {
+            turn.see(&event);
+        }
+        let Some(team) = &working else { return show(&chat, &events, event) };
+        let copies = |plan| work_on_copies(team, &host, &chat, &owner, plan);
+        for event in team.see(event, copies) {
+            show(&chat, &events, event);
+        }
     };
-    panel.active = Some((send.turn, Turn::chatgpt(request, emit)?));
+    jobs::ai_started(&turn);
+    let started = using.start(prompt, conversation.history, run, emit);
+    let started = started.inspect_err(|error| {
+        jobs::ai_ended(&turn, false);
+        if let Some(team) = &team {
+            team.over();
+        }
+        if let Some(turn) = &not_started {
+            turn.not_started(&format!("{error:#}"));
+        }
+    })?;
+    PANEL.started(send.turn, started, stops);
     Ok(Value::Null)
 }
 
-/// The message as the AI gets it: the user's words, then where the playhead was and what was selected.
-fn prompt(text: &str, playhead_us: Option<i64>, selection: &[String], style: bool) -> String {
-    let mut lines = Vec::new();
-    if style {
-        lines.push(STYLE.to_owned());
-    }
-    if !selection.is_empty() {
-        lines.push(format!("[Nuzky] Selected clips: {}.", selection.join(", ")));
-    }
-    if let Some(at) = playhead_us {
-        let s = at.max(0) as f64 / 1e6;
-        lines.push(format!("[Nuzky] Playhead: {:02}:{:05.2} ({at} µs).", (s / 60.0).floor() as i64, s % 60.0));
-    }
-    if lines.is_empty() { text.to_owned() } else { format!("{text}\n\n{}", lines.join("\n")) }
+/// The AI the user chose, for each agent on a message.
+#[derive(Clone)]
+struct Using {
+    agent: AgentId,
+    model: String,
+    effort: Option<String>,
+    guide: String,
+    tools: Value,
 }
 
-/// Stops ChatGPT, also a message still starting, which then stops as soon as it runs: Nuzky ends the open run first,
-/// so the editor unlocks at once whatever ChatGPT does, and the jobs it started stop.
-pub fn stop(host: &Host, turn: Option<&str>) -> Result<Value> {
-    let mut panel = PANEL.lock().unwrap();
-    let ended = host.stop_run();
-    if let Some(panel) = panel.as_mut() {
-        host.jobs.end_conversation(&panel.owner);
-        panel.owner = new_id();
-        host.jobs.begin_conversation(&panel.owner);
-        match &panel.active {
-            Some((id, started)) if started.running() => {
-                started.stop();
-                panel.cancelled = turn.filter(|turn| turn != id).map(str::to_owned);
-            }
-            _ => panel.cancelled = turn.map(str::to_owned),
+impl Using {
+    fn start(
+        &self,
+        prompt: Message,
+        history: Arc<Mutex<Vec<Value>>>,
+        run: Arc<dyn Tools>,
+        emit: impl FnMut(AgentEvent) + std::marker::Send + 'static,
+    ) -> Result<Turn> {
+        let Using { agent, model, effort, guide, tools } = self.clone();
+        if agent == AgentId::Claude {
+            let key =
+                claude_key()?.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing.")?;
+            let api = anthropic().0;
+            return Turn::claude_api(
+                ClaudeRequest { api, key, model, effort, guide, tools, prompt, history, run: for_claude(run) },
+                emit,
+            );
         }
-    }
-    match ended {
-        Err(error) if !error.to_string().starts_with("INVALID_RUN") => Err(error),
-        _ => Ok(Value::Null),
+        let api = chatgpt().api().to_owned();
+        let token = Arc::new(|renew| chatgpt().access_token(renew));
+        Turn::chatgpt(ChatGptRequest { api, model, effort, guide, tools, prompt, history, token, run }, emit)
     }
 }
 
-/// Ends the conversation, e.g. when its project closes: its message and its jobs stop.
-pub fn stop_all() {
-    end_conversation(PANEL.lock().unwrap().take());
+/// Shows an event of the message `turn`, once its chat has noted it.
+fn show(chat: &str, turn: &str, event: AgentEvent) {
+    if PANEL.on_event(chat, &event) {
+        let mut value = serde_json::to_value(&event).unwrap_or_default();
+        value["turn"] = json!(turn);
+        emit("agent", &value, &[]);
+    }
+    match event {
+        AgentEvent::Done { stopped } => ended(turn.to_owned(), stopped),
+        AgentEvent::Error { .. } => ended(turn.to_owned(), false),
+        _ => {}
+    }
 }
 
-fn end_conversation(panel: Option<Panel>) {
-    let Some(panel) = panel else { return };
-    if let Some((_, turn)) = panel.active.as_ref().filter(|(_, turn)| turn.running()) {
-        turn.stop();
+fn work_on_copies(team: &Arc<Team>, host: &Weak<Host>, chat: &str, owner: &str, plan: Option<String>) {
+    // Its project closed as the first agent ended, which stopped the team.
+    let Some(host) = host.upgrade() else { return team.over() };
+    let (team, chat, owner) = (team.clone(), chat.to_owned(), owner.to_owned());
+    std::thread::spawn(move || team.work(host, owner, chat, plan));
+}
+
+/// The phone's app for several agents on one message.
+struct Pocket {
+    host: Weak<Host>,
+    path: PathBuf,
+    cache: PathBuf,
+    chat: String,
+    turn: String,
+    owner: String,
+    using: Using,
+    /// The stops before the message: one that came at any time since stops the first agent as it goes on.
+    stops: u64,
+}
+
+impl team::Shell for Pocket {
+    fn at_once(&self) -> usize {
+        AT_ONCE
     }
-    if let Some(host) = panel.host.upgrade() {
-        host.jobs.end_conversation(&panel.owner);
+
+    fn start(
+        &self,
+        start: team::Start,
+        emit: Box<dyn FnMut(AgentEvent) + std::marker::Send>,
+    ) -> Result<team::Started, String> {
+        let run = in_app_tools(start.host, &start.project, start.owner, Some(assistant::phone(&self.cache)));
+        let history = PANEL.fork(&self.chat, &start.session);
+        let turn = run.and_then(|run| self.using.start(start.prompt, history, run, emit));
+        Ok(team::Started { turn: turn.map_err(|error| format!("{error:#}"))?, with: None })
     }
+
+    fn go_on(&self, prompt: Message) -> Result<(), String> {
+        let host = self.host.upgrade().filter(crate::is_open).ok_or("Another project is open.")?;
+        let now = PANEL.conversation_now(&self.chat, &self.owner).ok_or("The chat is gone.")?;
+        let (chat, turn) = (self.chat.clone(), self.turn.clone());
+        let emit = move |event: AgentEvent| {
+            if matches!(event, AgentEvent::Done { .. } | AgentEvent::Error { .. }) {
+                PANEL.set_team(None);
+            }
+            show(&chat, &turn, event);
+        };
+        let run = in_app_tools(host, &self.path, now.owner, Some(assistant::phone(&self.cache)));
+        let started = run.and_then(|run| self.using.start(prompt, now.history, run, emit));
+        PANEL.started(self.turn.clone(), started.map_err(|error| format!("{error:#}"))?, self.stops);
+        Ok(())
+    }
+
+    fn emit(&self, event: TeamEvent) {
+        let mut value = serde_json::to_value(&event).unwrap_or_default();
+        value["turn"] = json!(self.turn);
+        emit("agent", &value, &[]);
+    }
+
+    fn end(&self, event: AgentEvent) {
+        show(&self.chat, &self.turn, event);
+    }
+}
+
+/// Puts a version an agent made in place of the project; the chat goes on with that agent.
+pub fn use_look(host: &Arc<Host>, chat: &str, version: u64, session: Option<&str>) -> Result<()> {
+    validate_chat_id(chat).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(!PANEL.working(), "Wait for the answer, or stop it");
+    team::use_look(host, &PANEL, version)?;
+    if let Some(session) = session {
+        PANEL.follow(chat, session);
+    }
+    Ok(())
+}
+
+/// The answer to the message `turn` ended. A job it left running, such as an export, goes on, and to the system the AI's
+/// work ends with the last of those, as the user may leave the phone to it too.
+fn ended(turn: String, stopped: bool) {
+    // Looking at the videos helps only an answer; what it saw is kept, and the next message goes on from there.
+    PANEL.stop_kind(nuzky_session::jobs::MAP);
+    let left = || {
+        PANEL
+            .jobs()
+            .into_iter()
+            .find(|job| job["status"] == "running" && job["kind"] != nuzky_session::jobs::MAP)
+            .filter(|_| !PANEL.working())
+    };
+    if stopped || left().is_none() {
+        return jobs::ai_ended(&turn, stopped);
+    }
+    std::thread::spawn(move || {
+        while let Some(job) = left() {
+            jobs::ai_left(&turn, job["kind"].as_str().unwrap_or_default(), &job["progress"]);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        jobs::ai_ended(&turn, false);
+    });
+}
+
+/// Stops the AI, also a message still starting, which then stops as soon as it runs: Nuzky ends the open run first,
+/// so the editor unlocks at once whatever the AI does, and the jobs it started stop.
+pub fn stop(host: &Arc<Host>, turn: Option<&str>) -> Result<Value> {
+    PANEL.stop_turn(|| host.clone(), turn).map_err(anyhow::Error::msg)?;
+    if turn.is_none()
+        && let Err(error) = host.stop_run()
+        && !error.to_string().starts_with("INVALID_RUN")
+    {
+        return Err(error);
+    }
+    Ok(Value::Null)
+}
+
+/// `stop` for the open project, as the system asks while Nuzky is in the background.
+pub fn stop_open(turn: &str) -> Result<Value> {
+    crate::with_open(|open, _| open.host.clone()).map_or(Ok(Value::Null), |host| stop(&host, Some(turn)))
+}
+
+/// Stops the message the AI works on and the jobs it started, as when its project closes; its chats stay.
+pub fn leave() {
+    PANEL.stop();
+    PANEL.stop_jobs();
 }

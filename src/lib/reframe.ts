@@ -1,13 +1,14 @@
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { useFollow } from "./follow";
-import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
+import { picturedClips, reframedText } from "./framing";
+import { aiLocked, currentEpoch, useEditor, whenIdle, ifEnded } from "./store";
 import type { JobEvent, Layout, Project, Snapshot } from "./types";
 
 interface ReframeState {
   job: string | null;
-  /** What the last reframe did, offered for Undo while it is the newest step. */
-  done: { snap: Snapshot; text: string } | null;
+  /** What the last reframe or layout did, offered for Undo while it is the newest step; `follow` after Fill. */
+  done: { snap: Snapshot; text: string; follow?: boolean } | null;
 }
 
 export const useReframe = create<ReframeState>(() => ({ job: null, done: null }));
@@ -17,15 +18,6 @@ useEditor.subscribe((s, prev) => {
   if (prev.snap && s.snap?.sessionEpoch !== prev.snap.sessionEpoch) useReframe.setState({ job: null });
 });
 
-/** The video and image clips among `ids` that a layout places: layer copies keep the framing they were given. */
-export function picturedClips(project: Project, ids: string[]): string[] {
-  return project.tracks
-    .filter((t) => t.kind === "video")
-    .flatMap((t) => t.clips)
-    .filter((c) => c.content.type === "media" && !c.layer && ids.includes(c.id))
-    .map((c) => c.id);
-}
-
 /** Why Reframe cannot start now, or null, in the ratio menu's words. */
 export function whyNotReframe(project: Project): string | null {
   if (!project.tracks.some((t) => t.kind === "video" && t.clips.some((c) => c.content.type === "media"))) return "Add a video to the timeline first";
@@ -33,7 +25,6 @@ export function whyNotReframe(project: Project): string | null {
   if (useFollow.getState().job) return "Already following a clip. Stop it in the preview.";
   return null;
 }
-
 /**
  * Changes the canvas to `width`×`height` and places the selected video and image clips, or every one when none is
  * selected or with `whole`, to follow the face. The job applies it as one undo step; the preview then offers Undo.
@@ -50,9 +41,7 @@ export async function reframe(width: number, height: number, { whole = false }: 
   try {
     const id = await api.startReframe(width, height, ids.length > 0 ? ids : null, currentEpoch());
     useReframe.setState({ job: id });
-    // A job that failed at once may have ended before its id came back.
-    const ended = useEditor.getState().jobs[id];
-    if (ended && ended.status !== "running") onReframeJob(ended);
+    ifEnded(id, onReframeJob);
   } catch (e) {
     toast({ kind: "error", text: plainError(errorText(e)) });
   }
@@ -86,10 +75,9 @@ export function onReframeJob(job: JobEvent) {
       toast({ kind: "info", text: "Nothing to change: the clips already follow the face." });
       return;
     }
-    const clips = out.followed + out.centred;
-    const text = `Reframed ${clips} clip${clips === 1 ? "" : "s"}` + (out.centred > 0 ? `, ${out.centred} had no face` : "");
+    const text = reframedText(out);
     // The project-changed event of the edit came before the job's end; a later edit already moved past it.
-    if (snap && snap.revision === out.revision && snap.sessionEpoch === out.sessionEpoch) useReframe.setState({ done: { snap, text } });
+    if (snap && snap.revision === out.revision && snap.sessionEpoch === out.sessionEpoch) useReframe.setState({ done: { snap, text, follow: true } });
   }
   if (job.status === "failed") {
     const message = job.message ?? "";

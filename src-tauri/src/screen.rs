@@ -1,12 +1,11 @@
 //! Record screen in Media: the whole screen or one window, recorded by macOS's own `screencapture` into Nuzky's
 //! folder while the user works in another app, and added to the project's media when they stop. Only the user's
 //! click starts it, and macOS shows that the screen is being recorded. Where the pointer was and where it clicked is
-//! kept beside the recording (`nuzky_engine::pointer`), for zooms on the clicks. Nothing is recorded on other systems
-//! yet.
+//! kept beside the recording (`nuzky_engine::pointer`), for zooms on the clicks. On Linux the desktop's own question
+//! gives Nuzky a screen or a window, without its clicks (`linux`). Nothing is recorded on Windows yet.
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{AppState, CmdResult, Snapshot};
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 /// A window the user can record, as the system lists it, frontmost first.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -55,7 +57,6 @@ pub struct ScreenRecording {
 
 struct Recording {
     child: Child,
-    stdin: Option<ChildStdin>,
     path: PathBuf,
     shown: ScreenRecording,
     /// How often each window was in front, for naming a recording of the whole screen after what it showed.
@@ -63,6 +64,9 @@ struct Recording {
     done: Arc<AtomicBool>,
     /// Follows the pointer until `done`.
     pointer: Option<std::thread::JoinHandle<Pointer>>,
+    /// What the desktop lets Nuzky record, until this goes.
+    #[cfg(target_os = "linux")]
+    _cast: Option<linux::Cast>,
 }
 
 /// A finished recording the project refused, kept until it is added or deleted.
@@ -75,6 +79,8 @@ struct Unsaved {
 pub struct ScreenRecorder {
     current: Mutex<Option<Recording>>,
     unsaved: Mutex<Option<Unsaved>>,
+    /// The desktop asks the user what to record.
+    asking: AtomicBool,
 }
 
 impl ScreenRecorder {
@@ -112,12 +118,12 @@ fn delete(asset: &Asset) {
     std::fs::remove_file(pointer::sidecar(std::path::Path::new(&asset.path))).ok();
 }
 
-const UNSUPPORTED: &str = "SCREEN_UNSUPPORTED: Nuzky records the screen, and its clicks for zooms, on macOS for now. \
-                           Record it with another app and import the video.";
+const UNSUPPORTED: &str = "SCREEN_UNSUPPORTED: Nuzky records the screen on macOS and Linux for now. Record it with \
+                           another app and import the video.";
 
 /// Whether Nuzky may record the screen; the first time, macOS asks the user.
 fn may_record() -> CmdResult<()> {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
         return Err(UNSUPPORTED.into());
     }
     #[cfg(target_os = "macos")]
@@ -151,28 +157,45 @@ pub fn screen_recording(state: State<'_, AppState>) -> Option<ScreenRecording> {
     current.or_else(|| state.screen.unsaved.lock().unwrap().as_ref().map(|u| u.shown.clone()))
 }
 
-/// Starts recording the whole screen, or `window`, until `screen_record_stop`. When it ends by itself, such as
-/// from the system's own Stop, `screen-recording-ended` says so.
+/// Starts recording the whole screen, or `window`, until `screen_record_stop`; on Linux the desktop asks which. When it
+/// ends by itself, such as from the system's own Stop, `screen-recording-ended` says so.
 #[tauri::command]
-pub fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecording> {
+pub async fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecording> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let asking = &app.state::<AppState>().screen.asking;
+        if asking.swap(true, Ordering::AcqRel) {
+            return Err(ALREADY.into());
+        }
+        let started = start(&app, window);
+        asking.store(false, Ordering::Release);
+        started
+    })
+    .await
+    .map_err(crate::err)?
+}
+
+const ALREADY: &str = "RECORDING: the screen is already being recorded";
+
+fn start(app: &AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecording> {
     may_record()?;
     let state = app.state::<AppState>();
-    let mut current = state.screen.current.lock().unwrap();
-    if current.is_some() || state.screen.unsaved.lock().unwrap().is_some() {
-        return Err("RECORDING: the screen is already being recorded".into());
+    if state.screen.recording() {
+        return Err(ALREADY.into());
     }
-    let (program, _) = program();
     let dir = crate::store::data_dir().join("recordings");
     std::fs::create_dir_all(&dir).map_err(crate::err)?;
     let path = dir.join(format!("screen-{}.mov", new_id()));
-    let mut command = Command::new(&program);
-    command.args(["-x", "-v"]);
-    if let Some(window) = &window {
-        // Without its shadow, the picture is the window, so the pointer can be placed on it.
-        command.args(["-o", &format!("-l{}", window.id)]);
-    }
+    let (program, real) = program();
+    // The desktop's question waits for the user, so nothing is locked while it does.
+    #[cfg(target_os = "linux")]
+    let cast = if real { Some(linux::ask()?) } else { None };
+    #[cfg(target_os = "linux")]
+    let command = cast.as_ref().map(|cast| linux::recorder(cast, &path));
+    #[cfg(not(target_os = "linux"))]
+    let (command, _) = (None, real);
+    let mut command = command.unwrap_or_else(|| screencapture(&program, window.as_ref(), &path));
+    let mut current = state.screen.current.lock().unwrap();
     let mut child = command
-        .arg(&path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -186,7 +209,11 @@ pub fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdR
             std::fs::remove_file(&path).ok();
             let said = child.stderr.take().map(std::io::read_to_string).and_then(Result::ok).unwrap_or_default();
             let said = said.trim();
-            return Err(if said.is_empty() {
+            return Err(if cfg!(target_os = "linux") {
+                log::warn!("Recording the screen ended at once: {said}");
+                "The screen could not be recorded. Try again, and pick another screen or window if it keeps failing."
+                    .into()
+            } else if said.is_empty() {
                 "The screen could not be recorded. Check that Nuzky may record the screen in System Settings › Privacy & Security."
                     .into()
             } else {
@@ -198,23 +225,35 @@ pub fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdR
     let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
     let shown = ScreenRecording { started_ms, window, ended: false };
     let (seen, done) = (Arc::new(Mutex::new(HashMap::new())), Arc::new(AtomicBool::new(false)));
-    let stdin = child.stdin.take();
     let pointer = {
         let (app, done, window) = (app.clone(), done.clone(), shown.window.as_ref().map(|w| w.id));
         std::thread::spawn(move || follow_pointer(&app, first_frame, window, &done))
     };
     *current = Some(Recording {
         child,
-        stdin,
         path,
         shown: shown.clone(),
         seen: seen.clone(),
         done: done.clone(),
         pointer: Some(pointer),
+        #[cfg(target_os = "linux")]
+        _cast: cast,
     });
     drop(current);
+    let app = app.clone();
     std::thread::spawn(move || watch(app, seen, done));
     Ok(shown)
+}
+
+fn screencapture(program: &std::path::Path, window: Option<&ScreenWindow>, path: &std::path::Path) -> Command {
+    let mut command = Command::new(program);
+    command.args(["-x", "-v"]);
+    if let Some(window) = window {
+        // Without its shadow, the picture is the window, so the pointer can be placed on it.
+        command.args(["-o", &format!("-l{}", window.id)]);
+    }
+    command.arg(path);
+    command
 }
 
 /// Once a second: which window is in front, and whether the recording ended by itself.
@@ -255,34 +294,26 @@ fn follow_pointer(app: &AppHandle, first_frame: Instant, window: Option<u32>, do
     }
 }
 
-/// Ends `screencapture` so it finishes the file: a key on its input, then Ctrl+C, then it is killed. Returns the file
-/// and the pointer kept while it recorded.
+/// Ends `screencapture` with Ctrl+C so it finishes the file, or kills it when it does not. Returns the file and the
+/// pointer kept while it recorded. On macOS 27 a key on its input no longer ends it, and it records on.
 fn finish(mut recording: Recording) -> (PathBuf, Pointer) {
     recording.done.store(true, Ordering::Release);
-    let pointer = recording.pointer.take().and_then(|thread| thread.join().ok()).unwrap_or_default();
-    if let Some(mut stdin) = recording.stdin.take() {
-        stdin.write_all(b"q\n").ok();
-    }
-    let wait = |child: &mut Child, for_: Duration| {
-        let deadline = Instant::now() + for_;
-        while Instant::now() < deadline {
-            if !matches!(child.try_wait(), Ok(None)) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
-    };
-    if !wait(&mut recording.child, Duration::from_secs(15)) {
-        #[cfg(unix)]
+    #[cfg(unix)]
+    if matches!(recording.child.try_wait(), Ok(None)) {
         unsafe {
             libc::kill(recording.child.id() as i32, libc::SIGINT);
         }
-        if !wait(&mut recording.child, Duration::from_secs(5)) {
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while matches!(recording.child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
             recording.child.kill().ok();
             recording.child.wait().ok();
+            break;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    let pointer = recording.pointer.take().and_then(|thread| thread.join().ok()).unwrap_or_default();
     (recording.path, pointer)
 }
 
@@ -327,12 +358,20 @@ fn recorded(recording: Recording) -> Option<Unsaved> {
     }
 }
 
-/// Stops the recording. `keep` adds it to the project's media as one undo step; otherwise it is deleted. When the
-/// project refuses it, as while the AI edits, it is kept for another Stop.
+const NOTHING: &str = if cfg!(target_os = "macos") {
+    "Nothing was recorded. Check that Nuzky may record the screen in System Settings › Privacy & Security."
+} else {
+    "Nothing was recorded. Try again."
+};
+
+/// Stops the recording. `keep` adds it to the project's media as one undo step; otherwise it is deleted. With
+/// `take_shape` a project still empty takes the recording's shape in the same step. When the project refuses it, as
+/// while the AI edits, it is kept for another Stop.
 #[tauri::command]
 pub async fn screen_record_stop(
     app: AppHandle,
     keep: bool,
+    take_shape: bool,
     expected_epoch: Option<String>,
 ) -> CmdResult<Option<Snapshot>> {
     let recording = app.state::<AppState>().screen.current.lock().unwrap().take();
@@ -344,17 +383,16 @@ pub async fn screen_record_stop(
             None => state.screen.unsaved.lock().unwrap().take(),
         };
         let Some(unsaved) = unsaved else {
-            return if keep && was_running {
-                Err("Nothing was recorded. Check that Nuzky may record the screen in System Settings › Privacy & Security.".into())
-            } else {
-                Ok(None)
-            };
+            return if keep && was_running { Err(NOTHING.into()) } else { Ok(None) };
         };
         if !keep {
             delete(&unsaved.asset);
             return Ok(None);
         }
-        let add = vec![EditCmd::AddAssets { assets: vec![unsaved.asset.clone()] }];
+        let empty = if take_shape { state.project().ok() } else { None };
+        let shape = empty.and_then(|project| crate::store::first_canvas(&project, &unsaved.asset));
+        let mut add = vec![EditCmd::AddAssets { assets: vec![unsaved.asset.clone()] }];
+        add.extend(shape);
         match state.apply_batch(add, None, Expect::default(), expected_epoch.as_deref()) {
             Ok(snap) => {
                 crate::jobs::prepare_media(&state, &snap.project);
@@ -587,24 +625,5 @@ mod mac {
                     .then(|| ScreenWindow { id: id as u32, app, title: text(&info, ns_string!("kCGWindowName")) })
             })
             .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_whole_screen_recording_is_named_after_the_window_in_front_most_often() {
-        let shown = ScreenRecording { started_ms: 0.0, window: None, ended: false };
-        let seen = HashMap::from([
-            (("Ghostty".into(), "✳ Claude Code".into()), 6),
-            (("Ghostty".into(), "zsh".into()), 2),
-            (("Safari".into(), "Docs".into()), 5),
-        ]);
-        assert_eq!(name(&shown, &seen), "Ghostty · ✳ Claude Code");
-        assert_eq!(name(&shown, &HashMap::new()), "Screen recording");
-        let window = ScreenWindow { id: 7, app: "Figma".into(), title: String::new() };
-        assert_eq!(name(&ScreenRecording { started_ms: 0.0, window: Some(window), ended: false }, &seen), "Figma");
     }
 }

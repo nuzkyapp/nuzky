@@ -2,11 +2,11 @@
 with their size, state and the recommended one, and Download gets everything the first transcript in that language
 needs, with the percentage, Stop and resuming, Try again after a network failure and a free space check. The choice
 and the step stay after a restart, and the first captions download nothing more. On the processor, where the recommended
-model depends on the language, the chosen model follows the language while it is the recommended one, unless it is
-downloaded and at least as big. Czech is only the test's system language here."""
-import json, time
+model depends on the language, a model picked stays when the language changes. Settings › Models removes the model in use:
+Nuzky chooses again and the captions made with it stay. Czech is only the test's system language here."""
+import json, os, subprocess, time
 
-from e2e.harness import FIXTURES, MODELS, flow, missing_locale, press, share_recognition_lock, system_locale, wait
+from e2e.harness import CLI, FIXTURES, MODELS, flow, missing_locale, press, share_recognition_lock, system_locale, wait
 from e2e.home import focus_card, make, resize, wait_library
 from e2e.setup import BOX, CLICK, FOCUS_TEXT, relaunch
 from e2e.speech_model import TIMING as CS_TIMING, TIMING_PATH as CS_TIMING_PATH, Models
@@ -22,7 +22,6 @@ PATHS = {SMALL_PATH: MODELS / SMALL,
          CS_TIMING_PATH: MODELS / CS_TIMING,
          EN_TIMING_PATH: MODELS / EN_TIMING}
 FREE_MB = 100
-STOP = 'Stop downloading the speech model'
 STEP = """const d = document.querySelector('[aria-labelledby=setup-title]');
 if (!d) return null;
 const panel = d.querySelector('[role=tabpanel]'), f = document.activeElement;
@@ -108,7 +107,8 @@ def open_setup(r, first_start):
 
 
 @flow('setup_captions', "Get set up's Captions model step downloads what the first transcript needs, with Stop, resuming, "
-      'Try again and a free space check, and keeps the choice after a restart; the first captions download nothing',
+      'Try again and a free space check, and keeps the choice after a restart; the first captions download nothing; '
+      'Settings removes the model in use and the captions stay',
       before=before, home=True, needs=lambda: missing_locale('cs_CZ'))
 def setup_captions(r):
     try:
@@ -135,16 +135,17 @@ def run(r):
             marked == [recommended] and card(d, recommended)['checked']
             and r.s.run("return window.__nuzky.speech.getState().model") == recommended, {'gpu': gpu, 'cards': d['cards']})
     r.check('the step says where speech is recognised', ('graphics card' if gpu else 'processor') in d['text'], d['text'])
-    lines = {c['id']: c['lines'] for c in d['cards']}
+    lines = {c['id']: ' '.join(c['lines']) for c in d['cards']}
+    facts = {m['id']: m for m in json.loads(r.s.call(SETUP, 'cs')['value'])['models']}
     r.check('each model says how many words it gets wrong in Czech, and the smaller ones how much quicker they are',
-            f'66% of words wrong · {8 if gpu else 11}× quicker' in lines['base'] and '38% of words wrong · 4× quicker' in lines['small']
-            and '11% of words wrong' in lines['large-v3-turbo-q5_0'], lines)
+            all(f"{int(m['wordsWrong'] + 0.5)}% of words wrong" in lines[id] for id, m in facts.items())
+            and all(f"{facts[id]['quicker']}× quicker" in lines[id] for id in ('base', 'small')), lines)
+    r.check('opening the step picks no model', json.loads(r.s.call(SETUP, 'cs')['value'])['picked'] is None)
     file, label = (TURBO, 'Most accurate') if recommended == 'large-v3-turbo-q5_0' else (SMALL, 'Balanced')
     full = mb(file, VAD, CS_TIMING)
     r.check(f'in Czech Download gets the word timing model too, {full} MB, and the line above it adds up to that size',
             d['buttons'] == [f'Download {full} MB', 'Skip'] and 'Czech has a word timing model, so cuts land between words.' in d['text']
             and f'Download gets the {label} model ({mb(file)} MB), the Czech word timing model ({mb(CS_TIMING)} MB), and the voice detector (1 MB).' in d['text'], d)
-    time.sleep(0.4)
     r.shot('captions-step')
     out = small_window(r, 'captions-step-1024')
     r.check('in a 1024 x 640 window the chosen model and the footer stay in the dialog', out == [], out)
@@ -302,9 +303,8 @@ def run(r):
 
 
 def on_processor(r):
-    """Recognition on the processor, as on a computer without a graphics card Nuzky can use: Recommended moves with the language, and the choice with it while it
-    is the recommended one, so English on Fast becomes Czech on Balanced. A downloaded Balanced stays in English, where
-    it is better than Fast, and a model picked over the recommended one stays."""
+    """Recognition on the processor, as on a computer without a graphics card Nuzky can use: Recommended moves with the
+    language. A downloaded Balanced stays in English, where it is better than Fast, and a picked model stays."""
     r.env['NUZKY_TEST_SPEECH_CPU'] = '1'
     relaunch(r)
     wait_library(r)
@@ -341,6 +341,57 @@ def on_processor(r):
     r.s.run(SET_LANGUAGE, 'cs')
     d = wait(lambda: (d := step(r)) and d['language'] == 'cs' and marked(d) == ['small'] and d, 5)
     time.sleep(0.4)
-    r.check('in Czech the choice moves to Balanced with Recommended, and Captions and Transcript use it',
-            d and card(step(r), 'small')['checked'] and r.s.run(CHOSEN) == 'small', step(r))
+    r.check('in Czech Recommended moves to Balanced, and Fast stays picked',
+            d and card(step(r), 'base')['checked'] and r.s.run(CHOSEN) == 'base', step(r))
     r.shot('processor-czech')
+    in_settings(r)
+
+
+PANE = "return document.querySelector('[data-setting=speech]')?.innerText ?? ''"
+REMOVE = """const b = document.querySelector(`[data-setting=speech] button[aria-label^="Remove the ${arguments[0]} model"]`);
+if (!b) return false; b.focus(); return true;"""
+CAPTIONS = """return window.__nuzky.store.getState().snap.project.tracks.filter((t) => t.kind === 'text')
+    .flatMap((t) => t.clips.map((c) => [c.startUs, c.durationUs, c.content.text]));"""
+
+
+def listed(r):
+    """The models as the command line lists them for the same data folder."""
+    done = subprocess.run([str(CLI), 'speech-models', 'cs'], env={**os.environ, **r.env}, capture_output=True, text=True)
+    return json.loads(done.stdout) if done.returncode == 0 else {'error': done.stderr}
+
+
+def in_settings(r):
+    """Most accurate and Balanced are downloaded, Balanced is picked and made the captions of First reel; removing it
+    from Settings leaves the captions and gives the choice back to Nuzky."""
+    os.link(MODELS / TURBO, r.work / 'data/nuzky/models' / TURBO)
+    relaunch(r)
+    wait_library(r)
+    focus_card(r, 'First reel')
+    press('Return')
+    r.check('the project opens again', wait(lambda: r.s.run("return window.__nuzky.store.getState().view") == 'editor', 20))
+    made = r.s.run(CAPTIONS)
+    r.s.run("document.querySelector('header button[aria-label^=\"Settings\"]').click()")
+    wait(lambda: r.s.run("return !!document.querySelector('#settings-tab-models')"), 5)
+    r.s.run("document.querySelector('#settings-tab-models').click()")
+    wait(lambda: 'Most accurate' in r.s.run(PANE), 10)
+    pick = lambda model: r.s.run(f"document.querySelector('[data-setting=speech] input[value=\"{model}\"]').closest('label').click()")
+    pick('small')
+    text = wait(lambda: (t := r.s.run(PANE)) and 'You picked this model; pick Most accurate' in t and t, 5)
+    r.check('Settings says for Czech how the models compare and where each is good',
+            all(x in r.s.run(PANE) for x in ('words wrong in Czech · 6× quicker than Most accurate', 'Good in English and Spanish', 'Good in every language here')), r.s.run(PANE))
+    r.check('Settings says that Balanced was picked and that captions stay as they are', text and 'you already have stay as they are' in text, r.s.run(PANE))
+    r.shot('settings-picked')
+    seen = listed(r)
+    r.check('the command line sees the same: Balanced picked, both downloaded', seen.get('picked_by_user') == 'small' and seen['used_without_model'] == 'small'
+            and [m['downloaded'] for m in seen['models']] == [False, True, True], seen)
+    r.check('Remove is offered on the model in use', r.s.run(REMOVE, 'Balanced'))
+    press('Return')
+    text = wait(lambda: (t := r.s.run(PANE)) and 'Balanced is removed. Captions now use Most accurate.' in t and t, 10)
+    r.check('Enter removes it, and Captions use the other downloaded model', text and r.s.run(CHOSEN) == 'large-v3-turbo-q5_0', r.s.run(PANE))
+    r.check('the keyboard goes to the row it was on', r.s.run("return document.activeElement?.value") == 'small', r.s.run("return document.activeElement?.outerHTML"))
+    r.shot('settings-removed')
+    seen = listed(r)
+    r.check('its file is gone, and Nuzky chooses again', SMALL not in files(r) and seen.get('picked_by_user') is None and seen['used_without_model'] == 'large-v3-turbo-q5_0', seen)
+    r.check('the captions made with it are the same', made and r.s.run(CAPTIONS) == made, r.s.run(CAPTIONS))
+    press('Escape')
+    r.check('no error toast at the end', not r.errors(), r.errors())

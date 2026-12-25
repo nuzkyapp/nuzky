@@ -15,7 +15,7 @@ use crate::graphics::anim::Dir;
 use crate::graphics::depth;
 use crate::graphics::grow::{self, Shift};
 use crate::graphics::image::Picture;
-use crate::graphics::layout::{Blend, Content, ImageContent, LNode, Laid, ShapeData, rounded_rect};
+use crate::graphics::layout::{Blend, Content, LNode, Laid, Marker, ShapeData, rounded_rect};
 use crate::graphics::text::{Fonts, Run, Shadow, TextLayout, TextRaster, lay_out, raster};
 
 /// Room around the artboard that moves, shadows and overshoot may reach, in u.
@@ -35,7 +35,7 @@ pub struct TextCache {
     shade_bytes: usize,
 }
 
-const MAX_TEXT_CACHE_BYTES: usize = 64 << 20;
+pub(super) const MAX_TEXT_CACHE_BYTES: usize = 64 << 20;
 const MAX_LAYER_CACHE_BYTES: usize = 64 << 20;
 const MAX_SHADE_CACHE_BYTES: usize = 64 << 20;
 const MAX_NUMBER_LAYOUTS: usize = 4096;
@@ -105,11 +105,8 @@ pub(super) fn map_rect(r: [f32; 4], tf: Transform) -> [f32; 4] {
     o
 }
 
-fn union(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> {
-    Some(match a {
-        None => b,
-        Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
-    })
+pub(super) fn hull(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
 pub(super) fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -276,10 +273,17 @@ fn draw_shape(sd: &ShapeData, trim: (f32, f32), world: Transform, op: f32, targe
 
 /// The picture's part the node shows, in its box of `w` by `h` u with its corners, from the halved copy nearest the
 /// size it is drawn at, so a picture zoomed in reads at the file's full resolution.
-fn draw_image(img: &ImageContent, pic: &Picture, (w, h): (f32, f32), world: Transform, op: f32, target: &mut Pixmap) {
+fn draw_image(
+    (src, radius): ([f32; 4], f32),
+    pic: &Picture,
+    (w, h): (f32, f32),
+    world: Transform,
+    op: f32,
+    target: &mut Pixmap,
+) {
     let full = &pic.levels[0];
     let (fw, fh) = (full.width() as f32, full.height() as f32);
-    let (sw, sh) = ((img.src[2] - img.src[0]) * fw, (img.src[3] - img.src[1]) * fh);
+    let (sw, sh) = ((src[2] - src[0]) * fw, (src[3] - src[1]) * fh);
     let px_per_u = (world.sx * world.sy - world.kx * world.ky).abs().sqrt();
     let per_source = px_per_u * w / sw.max(1e-3);
     let level =
@@ -287,12 +291,29 @@ fn draw_image(img: &ImageContent, pic: &Picture, (w, h): (f32, f32), world: Tran
     let lv = &pic.levels[level];
     let (kx, ky) = (lv.width() as f32 / fw, lv.height() as f32 / fh);
     let pattern_tf =
-        Transform::from_scale(w / sw / kx, h / sh / ky).pre_translate(-img.src[0] * fw * kx, -img.src[1] * fh * ky);
+        Transform::from_scale(w / sw / kx, h / sh / ky).pre_translate(-src[0] * fw * kx, -src[1] * fh * ky);
     let quality = if per_source > 1.0 { FilterQuality::Bicubic } else { FilterQuality::Bilinear };
     let shader: Shader = Pattern::new(lv.as_ref(), SpreadMode::Pad, quality, op.clamp(0.0, 1.0), pattern_tf);
     let paint = Paint { shader, anti_alias: true, ..Default::default() };
-    if let Some(p) = to_path(&rounded_rect(w, h, img.radius)) {
+    if let Some(p) = to_path(&rounded_rect(w, h, radius)) {
         target.fill_path(&p, &paint, FillRule::Winding, world, None);
+    }
+}
+
+/// A marker as wide as it has run by `t`, multiplied over the words so they stay readable.
+fn draw_marker(mark: &Marker, t: f64, world: Transform, op: f32, target: &mut Pixmap) {
+    let all: f32 = mark.over.iter().map(|r| r[2] - r[0]).sum();
+    let mut left = all * ((t - mark.from) / mark.dur).clamp(0.0, 1.0) as f32;
+    let paint = Paint { blend_mode: BlendMode::Multiply, ..paint(mark.color, op) };
+    for r in &mark.over {
+        let run = left.min(r[2] - r[0]);
+        if run <= 0.0 {
+            return;
+        }
+        if let Some(rect) = Rect::from_ltrb(r[0], r[1], r[0] + run, r[3]) {
+            target.fill_path(&PathBuilder::from_rect(rect), &paint, FillRule::Winding, world, None);
+        }
+        left -= run;
     }
 }
 
@@ -346,7 +367,8 @@ impl Painter<'_> {
             if let Some((ltf, _)) = local(c, t, grow::nth(&shifts, i))
                 && let Some(cb) = self.bounds(c, t, world.pre_concat(ltf))
             {
-                acc = union(acc, depth::spread(c, t, world.pre_concat(ltf), cb));
+                let own = depth::spread(c, t, world.pre_concat(ltf), cb);
+                acc = Some(acc.map_or(own, |a| hull(a, own)));
             }
         }
         acc
@@ -565,7 +587,16 @@ impl Painter<'_> {
             Content::Pending(_) => {}
             Content::Image(img) => {
                 if let Some(pic) = self.images.get(&img.asset_id) {
-                    draw_image(img, pic, (n.w, n.h), world, op, target);
+                    if img.pieces.is_empty() {
+                        draw_image((img.src, img.radius), pic, (n.w, n.h), world, op, target);
+                    }
+                    for [src, at] in &img.pieces {
+                        let there = world.pre_translate(at[0], at[1]);
+                        draw_image((*src, 0.0), pic, (at[2] - at[0], at[3] - at[1]), there, op, target);
+                    }
+                }
+                if let Some(mark) = &img.mark {
+                    draw_marker(mark, t, world, op, target);
                 }
                 if let Some((c, w)) = img.stroke
                     && let Some(p) = to_path(&rounded_rect(n.w, n.h, img.radius))

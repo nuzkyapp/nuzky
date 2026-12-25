@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "../../lib/folder";
 import {
   AlertCircle,
   ArrowDownWideNarrow,
@@ -17,6 +17,7 @@ import {
   Film,
   Info,
   LayoutGrid,
+  LayoutTemplate,
   ListChecks,
   Loader2,
   Pencil,
@@ -33,6 +34,8 @@ import { followPointer } from "../../lib/drag";
 import { addDraftFolder, findDrafts, useCapCut } from "../../lib/capcut";
 import { useStyle } from "../../lib/style";
 import { StylePage } from "../style/StylePage";
+import { openSaveTemplate, showTemplates, useTemplates } from "../../lib/templates";
+import { TemplatesPage, TemplatesSection } from "../templates/TemplatesPage";
 import { AiPanel } from "../ai/AiPanel";
 import {
   blocked,
@@ -58,6 +61,7 @@ import {
   undoLastToast,
   useLibrary,
   useSaidSearch,
+  unreadable,
 } from "../../lib/library";
 import { FORMATS } from "../../lib/presets";
 import { openReelsToFind } from "../../lib/reels";
@@ -66,12 +70,14 @@ import { SETUP_STEPS, useSetup, stepsLeft } from "../../lib/setup";
 import { trySample } from "../../lib/tour";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
+import { quotedAfter } from "../../lib/transcript";
 import type { Collection, LibraryProject, Said } from "../../lib/types";
 import { JobIndicator } from "../TopBar";
 import { AiRunCapsule } from "../AiRunCapsule";
 import { ExportCapsule } from "../ExportCapsule";
 import { ShareButton } from "../ShareDialog";
 import { Button, IconButton, Menu, type MenuEntry } from "../ui";
+import { CAPSULE, CARD_GRID, PageHeader } from "./PageHeader";
 import { CARD_BOX, ProjectCard } from "./ProjectCard";
 import { DraftsSection } from "./Drafts";
 import { Poster } from "./Poster";
@@ -80,10 +86,11 @@ import { FeedbackButton } from "../Feedback";
 import { useWindowButtons } from "../../lib/window";
 import { openSettings } from "../../lib/settings";
 import { openPalette } from "../../lib/palette";
-import { actionOf, chordsOf, keysOf, useKeys } from "../../lib/keys";
+import { actionOf, chordsOf, keysOf, systemKey, useKeys } from "../../lib/keys";
 import { initial, useAccount } from "../../lib/account";
 import { keyLabel } from "../settings/KeysPane";
 import { useSyncedLabel } from "../settings/AccountPane";
+import { TRASH } from "../../lib/system";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
 
@@ -98,6 +105,7 @@ function newProjectItems(): MenuEntry[] {
     ...FORMATS.map((f) => ({ label: `Empty ${f.label}`, shortcut: f.hint, icon: <FormatShape width={f.width} height={f.height} size={14} />, run: () => newProject(f.width, f.height) })),
     "separator" as const,
     { label: "From videos…", shortcut: "First video's format", icon: <Film size={15} />, run: () => void pickVideosForNewProject() },
+    { label: "From a template…", shortcut: "Your shots in a ready cut", icon: <LayoutTemplate size={15} />, run: showTemplates },
     { label: "From a CapCut draft…", shortcut: "Its cut, captions and zooms", icon: <FolderInput size={15} />, run: () => void addDraftFolder() },
     { label: "Reels from a long video…", shortcut: "AI finds the moments", icon: <GalleryVerticalEnd size={15} />, run: () => void pickOneVideo(openReelsToFind) },
   ];
@@ -105,10 +113,6 @@ function newProjectItems(): MenuEntry[] {
 
 const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
-const CAPSULE =
-  "flex h-[34px] items-center gap-[7px] rounded-full bg-white/[.08] text-[13px] font-medium whitespace-nowrap text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.09)] transition-colors duration-[120ms] ease-out hover:bg-white/[.12] active:brightness-90";
-
-const GRID = "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-5 [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,160px)]";
 
 /** The AI panel works on the open project, so the projects have no AI of their own; on Your style it opens beside the style. */
 function toggleStyleChat() {
@@ -118,10 +122,18 @@ function toggleStyleChat() {
 function AiButton() {
   const working = useAgent((s) => s.status !== "idle");
   const open = useStyle((s) => s.chatOpen);
-  const title = open ? "Close the AI (Ctrl+J)" : "Talk about your style with the AI (Ctrl+J)";
+  const title = `${open ? "Close the AI" : "Talk about your style with the AI"} (${systemKey("Ctrl+J")})`;
   return (
-    <Button variant="bar" pill aria-pressed={open} title={working ? `${title}. It is still working.` : title} onClick={toggleStyleChat} className={open ? "bg-white/[.15]!" : ""}>
-      {working ? <Loader2 size={15} className="animate-spin text-accent" /> : <Sparkles size={15} />} AI
+    <Button
+      variant={open ? "accent" : "ghost"}
+      pill
+      aria-pressed={open}
+      title={working ? `${title}. It is still working.` : title}
+      onClick={toggleStyleChat}
+      className={`h-[34px] gap-[7px] font-medium! ${open ? "px-3.5" : "w-[94px] px-0 text-fg/[.87]! shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] hover:text-fg!"}`}
+    >
+      {working && !open ? <Loader2 size={16} className="animate-spin text-accent" /> : <Sparkles size={16} className={open ? "text-accent" : "text-muted"} />}
+      {open ? "AI" : "Ask AI"}
     </Button>
   );
 }
@@ -221,12 +233,9 @@ export function Home() {
 
   const showMenu = (items: MenuEntry[], at: MenuState["at"], label: string, keyboard: boolean, target?: string) =>
     setMenu({ items, at, label, keyboard, target, back: document.activeElement instanceof HTMLElement ? document.activeElement : null });
-  const closeMenu = (chose: boolean) => {
-    const back = menu?.back;
+  const closeMenu = () => {
+    menu?.back?.focus();
     setMenu(null);
-    if (!chose) back?.focus();
-    // A chosen item may move focus on, as Rename and Duplicate do; otherwise it goes back, not to the page.
-    else requestAnimationFrame(() => (!document.activeElement || document.activeElement === document.body) && back?.focus());
   };
 
   const cardMenu = (p: LibraryProject): MenuEntry[] => {
@@ -236,13 +245,13 @@ export function Home() {
     const shared = (useLibrary.getState().projects ?? []).filter((x) => sel.includes(x.path)).map((x) => x.collection);
     const same = shared.every((c) => c === shared[0]) ? shared[0] : undefined;
     return [
-      { label: "Open", icon: <FolderOpen size={15} />, shortcut: "Enter", run: () => open(p), disabled: many ? "Open one project at a time." : reason },
-      { label: "Rename", icon: <Pencil size={15} />, shortcut: "F2", run: () => useLibrary.setState({ renaming: p.path }), disabled: many ? "Rename one project at a time." : reason },
-      { label: "Duplicate", icon: <Copy size={15} />, shortcut: "Ctrl+D", run: () => void duplicateProject(p), disabled: many ? "Duplicate one project at a time." : p.state === "broken" ? reason : null },
+      { label: "Open", icon: <FolderOpen size={15} />, keys: "Enter", run: () => open(p), disabled: many ? "Open one project at a time." : reason },
+      { label: "Rename", icon: <Pencil size={15} />, keys: "F2", run: () => useLibrary.setState({ renaming: p.path }), disabled: many ? "Rename one project at a time." : reason },
+      { label: "Duplicate", icon: <Copy size={15} />, shortcut: systemKey("Ctrl+D"), run: () => void duplicateProject(p), disabled: many ? "Duplicate one project at a time." : unreadable(p) ? reason : null },
       {
         label: "Move to collection",
         icon: <FolderInput size={15} />,
-        disabled: p.state === "broken" ? reason : null,
+        disabled: unreadable(p) ? reason : null,
         submenu: [
           { label: "No collection", checked: same === null, run: () => void moveToCollection(sel, null) },
           ...collections.map((c) => ({ label: c.name, checked: same === c.id, run: () => void moveToCollection(sel, c.id) })),
@@ -250,12 +259,18 @@ export function Home() {
           { label: "New collection…", icon: <FolderPlus size={15} />, run: () => setCreating(sel) },
         ],
       },
-      { label: "Show in folder", icon: <Folder size={15} />, run: () => void revealItemInDir(p.path), disabled: many ? "Show one project at a time." : null },
+      {
+        label: "Save as a template…",
+        icon: <LayoutTemplate size={15} />,
+        run: () => openSaveTemplate(p),
+        disabled: many ? "Save one project at a time." : (reason ?? (p.durationUs > 0 ? null : "The project has nothing on its timeline.")),
+      },
+      { label: "Show in folder", icon: <Folder size={15} />, run: () => void showInFolder(p.path), disabled: many ? "Show one project at a time." : null },
       "separator",
       {
-        label: many ? `Move ${sel.length} to Trash` : "Move to Trash",
+        label: many ? `Move ${sel.length} to ${TRASH}` : `Move to ${TRASH}`,
         icon: <Trash2 size={15} />,
-        shortcut: "Delete",
+        keys: "Delete",
         danger: true,
         run: () => void trashProjects(sel),
         disabled: trashBlocked(sel) ?? (p.state === "busy" ? reason : null),
@@ -277,7 +292,7 @@ export function Home() {
     const target = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop]")?.dataset.drop ?? null;
     followPointer({
       move: (ev) => {
-        if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 5) dragging = p.state !== "broken";
+        if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 5) dragging = !unreadable(p);
         if (dragging) setDrag({ paths, x: ev.clientX, y: ev.clientY, over: target(ev.clientX, ev.clientY) });
       },
       up: (ev) => {
@@ -338,7 +353,7 @@ export function Home() {
     } else if (mod && e.key.toLowerCase() === "a") {
       e.preventDefault();
       select(found.map((x) => x.path));
-    } else if (mod && e.key.toLowerCase() === "d" && p.state !== "broken") {
+    } else if (mod && e.key.toLowerCase() === "d" && !unreadable(p)) {
       e.preventDefault();
       void duplicateProject(p);
     } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
@@ -355,7 +370,7 @@ export function Home() {
   // Keys of the home screen: Esc clears the search or goes back to the editor, typing opens the palette.
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (menu || useEditor.getState().launcherOpen || useLibrary.getState().pendingSwitch || document.querySelector("dialog[open]") || useStyle.getState().learnOpen || useSetup.getState().open) return;
+      if (menu || useEditor.getState().launcherOpen || useLibrary.getState().pendingSwitch || document.querySelector("dialog[open]") || useStyle.getState().learnOpen || useTemplates.getState().saving || useSetup.getState().open) return;
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       // The style page's fields take what is typed.
       const style = useLibrary.getState().page === "style";
@@ -436,25 +451,29 @@ export function Home() {
       </header>
       <div className="flex min-h-0 flex-1 gap-1.5 pb-2 pl-2">
         <Sidebar drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} paletteKey={keyOnHome} />
-        <main className="relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : page === "drafts" ? "CapCut drafts" : searching ? title : place}>
+        <main className="relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : page === "templates" ? "Templates" : page === "drafts" ? "CapCut drafts" : searching ? title : place}>
           {page === "style" ? (
             <StylePage />
+          ) : page === "templates" ? (
+            <TemplatesPage />
           ) : (
             <>
-          <div className="flex shrink-0 items-center gap-2.5 pt-6 pr-10 pb-5 pl-8">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <h1 className="truncate text-[26px] leading-[31px] font-bold tracking-[-0.5px] text-fg">{page === "drafts" ? "CapCut drafts" : title}</h1>
-                {searching && page === "projects" && (
-                  <IconButton round label="Clear search (Esc)" onClick={() => setQuery("")} className="h-7 w-7 shrink-0">
-                    <X size={15} />
-                  </IconButton>
-                )}
-              </div>
-              {page === "drafts"
-                ? draftCount > 0 && <p className="tabular text-[13px] text-muted">{draftCount === 1 ? "1 draft on this computer" : `${draftCount} drafts on this computer`}</p>
-                : projects && !firstRun && !searching && <p className="tabular text-[13px] text-muted">{inView.length === 1 ? "1 project" : `${inView.length} projects`}</p>}
-            </div>
+          <PageHeader
+            title={page === "drafts" ? "CapCut drafts" : title}
+            detail={
+              page === "drafts"
+                ? draftCount > 0 && (draftCount === 1 ? "1 draft on this computer" : `${draftCount} drafts on this computer`)
+                : projects && !firstRun && !searching && (inView.length === 1 ? "1 project" : `${inView.length} projects`)
+            }
+            beside={
+              searching &&
+              page === "projects" && (
+                <IconButton round label="Clear search (Esc)" onClick={() => setQuery("")} className="h-7 w-7 shrink-0">
+                  <X size={15} />
+                </IconButton>
+              )
+            }
+          >
             {page === "drafts" ? (
               draftCount > 0 && (
                 <button type="button" onClick={() => void addDraftFolder()} className={`${CAPSULE} shrink-0 px-3.5`}>
@@ -485,15 +504,15 @@ export function Home() {
                     <ArrowDownWideNarrow size={15} className="text-muted" /> {sort === "name" ? "Name" : "Last edited"} <ChevronDown size={13} className="text-muted" />
                   </button>
                 )}
-                <button type="button" title="Open a project file (Ctrl+O)" onClick={() => void openProjectFile()} className={`${CAPSULE} shrink-0 px-3.5`}>
+                <button type="button" title={`Open a project file (${systemKey("Ctrl+O")})`} onClick={() => void openProjectFile()} className={`${CAPSULE} shrink-0 px-3.5`}>
                   <FolderOpen size={15} className="text-muted" /> Open…
                 </button>
                 <Button
-                  variant="primary"
+                  variant={firstRun ? "secondary" : "primary"}
                   pill
                   data-new-project
                   aria-haspopup="menu"
-                  title="New project (Ctrl+N)"
+                  title={`New project (${systemKey("Ctrl+N")})`}
                   onClick={(e) => {
                     const r = e.currentTarget.getBoundingClientRect();
                     showMenu(newProjectItems(), { x: r.right, y: r.bottom + 6, align: "end" }, "New project", e.detail === 0);
@@ -504,13 +523,14 @@ export function Home() {
                 </Button>
               </>
             )}
-          </div>
+          </PageHeader>
           <div className="min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
             {page === "drafts" ? (
               <DraftsPage />
             ) : firstRun ? (
               <>
                 <FirstRun />
+                <TemplatesSection title="Or start from a template" className="mx-auto mt-12 max-w-[748px]" />
                 <DraftsSection title="Continue a CapCut draft" className="mx-auto mt-12 max-w-[748px]" />
               </>
             ) : projects === null ? (
@@ -531,7 +551,7 @@ export function Home() {
                     {sections.map((section) => (
                       <section key={section.title ?? "all"} role="group" aria-label={section.title ?? undefined}>
                         {(section.title ?? (searching ? "Projects" : null)) && <h2 className="mb-3 text-[13px] font-semibold text-fg">{section.title ?? "Projects"}</h2>}
-                        <div className={GRID}>
+                        <div className={CARD_GRID}>
                           {section.items.map((p) => (
                             <ProjectCard
                               key={p.path}
@@ -693,8 +713,7 @@ export function Quote({ hit }: { hit: Said["hits"][number] }) {
   return (
     <span className="block truncate text-[12px] text-muted">
       “{hit.before && "…"}
-      {hit.before} <mark className="rounded-[3px] bg-accent/25 px-0.5 text-fg">{hit.text}</mark> {hit.after}
-      {hit.after && "…"}”
+      {hit.before} <mark className="rounded-[3px] bg-accent/25 px-0.5 text-fg">{hit.text}</mark> {hit.after && quotedAfter(hit.after)}”
     </span>
   );
 }
@@ -702,7 +721,7 @@ export function Quote({ hit }: { hit: Said["hits"][number] }) {
 /** The shapes of cards while the list loads, so nothing jumps when it arrives. */
 function Skeleton() {
   return (
-    <div aria-busy aria-label="Loading projects" className={GRID}>
+    <div aria-busy aria-label="Loading projects" className={CARD_GRID}>
       {Array.from({ length: 6 }, (_, i) => (
         <div key={i}>
           <div className="w-full rounded-[10px] bg-white/[.04]" style={{ aspectRatio: CARD_BOX }} />
@@ -730,10 +749,10 @@ function FirstRun() {
     <div className="mx-auto flex max-w-[748px] flex-col items-center gap-6 pt-20 text-center">
       <h2 className="text-[17px] font-semibold text-fg">Start your first video</h2>
       <div className="-mt-2 flex gap-2">
-        <Button variant="primary" onClick={() => void pickVideosForNewProject()} className="h-9 px-4">
+        <Button variant="primary" pill onClick={() => void pickVideosForNewProject()} className="h-[34px] px-4">
           <Film size={16} /> Open a video…
         </Button>
-        <Button onClick={trySample} className="h-9 px-4">
+        <Button pill onClick={trySample} className="h-[34px] px-4">
           Try the sample video
         </Button>
       </div>
@@ -796,11 +815,11 @@ function SelectionBar({ showMenu, newCollection }: { showMenu: (items: MenuEntry
         variant="ghost"
         pill
         disabled={editing}
-        disabledReason="The AI is editing the open project. Stop it first, then move it to the Trash."
+        disabledReason={`The AI is editing the open project. Stop it first, then move it to the ${TRASH}.`}
         onClick={() => void trashProjects(selection)}
         className="text-danger! hover:text-danger!"
       >
-        <Trash2 size={14} /> Move to Trash
+        <Trash2 size={14} /> Move to {TRASH}
       </Button>
       <span className="h-5 w-px bg-white/[.12]" />
       <IconButton round label="Clear selection (Esc)" onClick={() => useLibrary.setState({ selection: [] })}>
@@ -851,7 +870,7 @@ function Sidebar({
   const collectionMenu = (c: Collection, at: { x: number; y: number }, keyboard: boolean) =>
     showMenu(
       [
-        { label: "Rename", icon: <Pencil size={15} />, shortcut: "F2", run: () => setRenaming(c.id) },
+        { label: "Rename", icon: <Pencil size={15} />, keys: "F2", run: () => setRenaming(c.id) },
         { label: "Delete collection", icon: <Trash2 size={15} />, danger: true, run: () => void deleteCollection(c.id) },
       ],
       at,
@@ -878,6 +897,7 @@ function Sidebar({
       <nav aria-label="Collections" className="flex min-h-0 flex-1 flex-col">
         <div data-sidebar-list className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pt-3 pb-2">
           <Row icon={<LayoutGrid size={16} />} label="All projects" count={empty ? 0 : projects?.length} on={page === "projects" && filter === "all"} onClick={() => pick("all")} onKeyDown={rowKeys} />
+          <Row icon={<LayoutTemplate size={16} />} label="Templates" count={undefined} on={page === "templates"} onClick={() => useLibrary.setState({ page: "templates", selection: [] })} onKeyDown={rowKeys} />
           <Row
             icon={<Scissors size={16} />}
             label="Your style"

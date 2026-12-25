@@ -3,9 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { errorText, plainError } from "./api";
 import { agentName, choose, chooseAgent, loadAgents, loadChats, newChat, openChat, send, sendBlocked, steer, steerBlocked, stop, useAgent, type AgentId, type ChatItem } from "./agent";
+import { AT_WORK, memberLine } from "./agentTeam";
 import { planReady, useChatGpt } from "./chatgpt";
 import { useDock } from "./dock";
-import { blocked, newProject, openProject, refreshLibrary, useLibrary, whenLabel } from "./library";
+import { blocked, newProject, openProject, refreshLibrary, unreadable, unreadableLabel, useLibrary } from "./library";
+import { whenLabel } from "./time";
 import { EFFORTS, chooseEffort, chooseModel, effortLabel, ownDefault, ownDefaultLabel, resolved, useModels } from "./models";
 import { FORMATS } from "./presets";
 import { graphicName } from "./graphics";
@@ -30,7 +32,8 @@ import {
 } from "./store";
 import { toggleReelPlay, useReels } from "./reels";
 import { importPaths } from "../components/panel/assets";
-import { exportVideo, loadOptions, outputSize } from "../components/ExportDialog";
+import { exportVideo, loadOptions } from "../components/ExportDialog";
+import { outputSize } from "./exportOptions";
 
 /**
  * Share: a phone or another computer on the same network works on the open project through a web page that
@@ -125,7 +128,7 @@ function exportBlocked(): string | null {
   return null;
 }
 
-/** Exports with the settings the Export dialog last used, into a new file in the Videos folder. */
+/** Exports with the settings the Export dialog last used, in H.264, into a new file in the Videos folder. */
 async function exportForPage() {
   const snap = useEditor.getState().snap;
   if (!snap || exportBlocked()) return;
@@ -242,6 +245,10 @@ function pageItems(items: ChatItem[], past: number) {
         return [{ kind: "run", label: it.label, changes: (it.changes ?? []).map((c) => c.text), stopped: it.stopped, undone: !!it.undone }];
       case "stopped":
         return [{ kind: "note", text: "Stopped" }];
+      case "team":
+        return [{ kind: "steps", steps: it.members.map((m) => ({ title: `${m.name}: ${memberLine(m)}`, status: AT_WORK.has(m.state) ? "running" : m.state === "done" ? "done" : m.state === "stopped" || m.state === "interrupted" ? "stopped" : "failed" })) }];
+      case "looks":
+        return [{ kind: "note", text: it.used ? `In the project: ${it.looks.find((l) => l.version === it.used!.version)?.name}` : `${it.looks.length} versions are ready. Pick one on the computer.` }];
       case "error":
         return [{ kind: "error", text: plainError(it.message) }];
     }
@@ -290,7 +297,6 @@ function pageTracks() {
       return {
         id: c.id,
         kind: c.content.type === "text" ? "text" : c.content.type === "adjustment" || c.content.type === "shape" || c.content.type === "graphic" ? c.content.type : t.kind === "audio" ? "audio" : (media?.kind ?? "video"),
-        assetId: asset && asset.kind !== "audio" ? asset.id : null,
         thumb: asset && asset.kind !== "audio" ? `/thumb/${encodeURIComponent(asset.id)}?v=${fileVersion(asset)}` : null,
         label: c.content.type === "text" ? c.content.text : c.content.type === "adjustment" ? "Adjustment" : c.content.type === "shape" ? shapeName(c.content.kind) : c.content.type === "graphic" ? graphicName(c.content.scene) : (media?.name ?? ""),
         startUs: c.startUs,
@@ -319,8 +325,8 @@ function pageModels() {
 function pageProjects() {
   const open = useEditor.getState().snap?.path;
   return (useLibrary.getState().projects ?? []).map((p) => {
-    const state = p.path === open ? "open" : p.state === "busy" ? "busy" : p.state === "broken" ? "broken" : "ok";
-    const when = state === "open" ? "Open now" : state === "busy" ? "In use elsewhere" : state === "broken" ? "Damaged file" : whenLabel(p.modifiedMs);
+    const state = p.path === open ? "open" : p.state === "busy" || p.state === "broken" || p.state === "newer" ? p.state : "ok";
+    const when = state === "open" ? "Open now" : state === "busy" ? "In use elsewhere" : unreadable(p) ? unreadableLabel(p) : whenLabel(p.modifiedMs);
     return { id: projectId(p.path), name: p.name, durationUs: p.durationUs, when, state };
   });
 }
@@ -332,16 +338,11 @@ function pageState() {
   const project = snap?.project;
   const job = exportJob ? jobs[exportJob.id] : null;
   return {
-    project: project?.name ?? "",
-    canvas: project ? { width: project.canvas.width, height: project.canvas.height } : null,
+    // A project with several timelines says which one the phone works on.
+    project: project && snap && snap.timelines.length > 1 ? `${project.name} · ${snap.timelines.find((t) => t.open)?.name}` : (project?.name ?? ""),
     durationUs: project ? projectDuration(project) : 0,
     timeUs,
-    clips: project
-      ? mainClips(project).map((c) => {
-          const asset = c.content.type === "media" ? project.assets.find((a) => a.id === (c.content as { assetId: string }).assetId) : undefined;
-          return { id: c.id, assetId: asset?.id ?? null, kind: asset?.kind ?? "video", startUs: c.startUs, durationUs: c.durationUs };
-        })
-      : [],
+    clips: project ? mainClips(project).map((c) => c.id) : [],
     adding,
     agent: agentName(agent.agent),
     working: agent.status !== "idle",

@@ -1,8 +1,40 @@
-import fcntl, json, time
+import fcntl, json, subprocess, time
 
-from e2e.harness import AI_EDITING, FIXTURES, Bridge, flow, press, wait
+from e2e.harness import AI_EDITING, FIXTURES, Bridge, flow, link_models, press, wait
+from e2e.reel import truth
 from e2e.screens_tools import ROWS, SIZES, resize
-from e2e.zooms import PROJECT, poll, takes, zooms_setup, MODEL
+
+MODEL = 'large-v3-turbo-q5_0'
+# The yellow square: 400 px wide in the 1080 px frame, centred.
+SQUARE = 'drawbox=x=340:y=760:w=400:h=400:color=0xffd400@1:t=fill'
+GRID = 'drawgrid=w=135:h=160:t=6:color=white@0.8'
+PROJECT = 'return window.__nuzky.store.getState().snap.project'
+# Said with emphasis: twice as loud as the rest of the take.
+LOUDER = ('Kamera musí stát pevně na stativu.', 'Celé to zabere deset minut.')
+
+
+def takes(r):
+    return [r.work / f'zoom-take-{n}.mp4' for n in (1, 2, 3)]
+
+
+def zooms_setup(r):
+    link_models(r, ('ggml-silero-v5.1.2.bin', f'ggml-{MODEL}.bin'))
+    louder = [(take, start, end) for take, _, text, start, end in truth() if text in LOUDER]
+    assert len(louder) == len(LOUDER), louder
+    for n, out in enumerate(takes(r), 1):
+        boost = [f"volume=2:enable='between(t,{start - 0.05:.3f},{end + 0.05:.3f})'" for take, start, end in louder if take == n]
+        sound = ['-af', ','.join(boost), '-c:a', 'aac', '-b:a', '192k'] if boost else ['-c:a', 'copy']
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(FIXTURES / f'reel-{n}.mp4'), '-vf', f'{GRID},{SQUARE}',
+                        '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', *sound, str(out)], check=True)
+
+
+def poll(bridge, job, timeout):
+    end = time.time() + timeout
+    while True:
+        state = bridge.call('job', {'job_id': job['job_id'], 'action': 'get'})
+        if state['status'] != 'running' or time.time() > end:
+            return state
+        time.sleep(1)
 
 ST = 'window.__nuzky.store.getState()'
 ENTER = 'Return'

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Local gate before every release. GitHub runs the Linux checks, the dependency
-# audits and the check without AVX2 on every non-draft pull request and push to main (.github/workflows/checks.yml).
+# Local gate before every release. GitHub runs the Linux checks, the audits of changed
+# dependencies and the check without AVX2 on every non-draft pull request, those of Rust only when it changes something
+# Rust reads, and on main, where of the merges that come during a run only the newest is checked
+# (.github/workflows/checks.yml).
 # The full tests with media and models and the UI flows run here, on Linux and macOS.
 # Stops at the first failing step and names it. Needs the tools listed in scripts/repro.py.
 # A rerun after a failure skips the builds, clippy and Rust tests that passed for the same state; NUZKY_CHECK_FRESH=1
@@ -13,13 +15,12 @@ os=$(uname -s)
 # ffmpeg-full, whose drawtext the engine tests draw frame numbers with.
 if [ "$os" = Darwin ]; then
   export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-$(brew --prefix ffmpeg@8)/lib/pkgconfig}"
-  export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
   PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
-  bash scripts/seed-target.sh || exit 1
 fi
+bash scripts/seed-target.sh || exit 1
 
 # One gate at a time per machine, whichever checkout it runs in: two at once take longer than one after the
-# other, fail on timing checks and collide on the UI flows' ports. A second gate waits here. The lock sits with
+# other and fail on timing checks. A second gate waits here. The lock sits with
 # the build dependencies, not in XDG_RUNTIME_DIR, which a terminal running the app may have changed.
 command -v flock >/dev/null || { echo "check needs flock; on macOS: brew install flock" >&2; exit 1; }
 mkdir -p "$HOME/.cache/nuzky/deps"
@@ -101,11 +102,11 @@ rerun_failed_flows() {
   echo
   echo "Running the failed UI flows again, one at a time:" $failed
   # shellcheck disable=SC2086 # one argument per flow
-  out=$(NUZKY_REPRO_JOBS=1 python3 scripts/repro.py $failed 2>&1)
+  out=$(NUZKY_REPRO_ALONE=1 python3 scripts/repro.py $failed 2>&1)
   status=$?
   printf '%s\n' "$out"
   passed=$(sed -n 's/^passed  \([^ ]*\) .*/\1/p' <<<"$out")
-  [ -z "$passed" ] || echo "These UI flows failed beside the others and passed on their own:" $passed >&2
+  [ -z "$passed" ] || echo "These UI flows failed beside the others and passed alone:" $passed >&2
   return "$status"
 }
 

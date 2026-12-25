@@ -3,6 +3,7 @@ import { AlertCircle, ArrowUpFromLine } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { COVER_FORMATS, coverFormat, openCover, thumbnailOf, useCover } from "../../lib/cover";
 import { keepExportFolder, safeName } from "../../lib/exportFolder";
+import { exportOrigin, openedElse } from "../../lib/exportOrigin";
 import { currentEpoch, runningExports, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { ThumbnailFormat } from "../../lib/types";
@@ -39,8 +40,8 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
   const project = useEditor((s) => s.snap?.project);
   const jobId = useCover((s) => s.exportJob);
   const job = useEditor((s) => (jobId ? s.jobs[jobId] : undefined));
-  // Reopened on a cover export of this project that failed, the dialog shows its format and file, so Retry writes the same.
-  const failedHere = useEditor((s) => !!jobId && s.jobs[jobId]?.status === "failed" && s.exportStarted[jobId]?.projectPath === (s.snap?.path ?? null));
+  // Reopened on a cover export of this project and timeline that failed, the dialog shows its format and file, so Retry writes the same.
+  const failedHere = useEditor((s) => !!jobId && s.jobs[jobId]?.status === "failed" && !!s.exportStarted[jobId]?.origin && !openedElse(s.exportStarted[jobId].origin, s.snap));
   const failedFile = useEditor((s) => (failedHere && jobId ? (s.exportStarted[jobId]?.path ?? null) : null));
   const [format, setFormat] = useState<ThumbnailFormat>(
     () => (failedHere ? useCover.getState().exportFormat : null) ?? useCover.getState().open ?? (thumbnailOf(project, "cover_9x16") || !thumbnailOf(project, "youtube_16x9") ? "cover_9x16" : "youtube_16x9"),
@@ -50,14 +51,19 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
   const [error, setError] = useState<string | null>(null);
   const cover = thumbnailOf(project, format);
   const f = coverFormat(format);
-  const file = useExportFile(true, `${safeName(project?.name ?? "", "Nuzky")} ${format === "cover_9x16" ? "cover" : "YouTube thumbnail"}`, kind, failedFile);
+  const file = useExportFile(true, format, `${safeName(project?.name ?? "", "Nuzky")} ${format === "cover_9x16" ? "cover" : "YouTube thumbnail"}`, kind, failedFile);
+
+  /** Another format or file type is another file: the failure of the export before goes with it. */
+  const forgetLast = () => {
+    setError(null);
+    if (failedHere) useCover.setState({ exportJob: null });
+  };
 
   // The line under the project's name: what the file will be.
   const time = cover?.timeUs;
   useEffect(() => {
     onFacts(`${kind === "png" ? "PNG" : "JPEG under 2 MB"} · ${f.width} × ${f.height}${time === undefined ? "" : ` · Frame ${formatTime(time)}`}`);
   }, [kind, f.width, f.height, time, onFacts]);
-
 
   const failed = error ?? (failedHere ? (job?.message ?? null) : null);
   const blocked = (running ? "A cover is exporting. Wait for it, or cancel it from Exporting in the top bar." : null) ?? file.problem ?? (file.existing && !file.replace ? REPLACE_FIRST : null);
@@ -70,7 +76,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
     try {
       const id = await api.startCoverExport(format, path, file.replace, epoch);
       useCover.setState({ exportJob: id, exportFormat: format });
-      const facts = { projectPath: useEditor.getState().snap?.path ?? null, path, name: fileOf(path), folder: folderOf(path), w: f.width, h: f.height, fps: 0, durationUs: 0, startedAtMs: Date.now() };
+      const facts = { projectPath: useEditor.getState().snap?.path ?? null, path, name: fileOf(path), folder: folderOf(path), w: f.width, h: f.height, fps: 0, durationUs: 0, origin: exportOrigin(useEditor.getState().snap), startedAtMs: Date.now() };
       useEditor.setState((s) => ({ exportStarted: { ...s.exportStarted, [id]: facts } }));
       if (useEditor.getState().jobs[id]?.status === "failed") return;
       keepExportFolder(facts.folder);
@@ -92,6 +98,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
             label="Cover format"
             value={format}
             onChange={(id) => {
+              forgetLast();
               setFormat(id);
               setKind(loadKind(id));
             }}
@@ -102,6 +109,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
             label="File type"
             value={kind}
             onChange={(id) => {
+              forgetLast();
               setKind(id);
               saveKind(format, id);
             }}
@@ -124,7 +132,7 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
         )}
       </div>
 
-      <div data-tips-end className="flex shrink-0 items-center justify-end gap-2 border-t border-white/[.07] py-3.5 pr-4 pl-5">
+      <div data-tips-end className="flex shrink-0 items-center justify-end gap-2 border-t border-white/[.07] px-5 py-3.5">
         <Button pill onClick={close} className="h-[34px] px-4">
           Cancel
         </Button>

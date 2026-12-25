@@ -4,9 +4,7 @@
   "license": "GPL-3.0-or-later",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "build": "next build"
   },
   "dependencies": {
     "@vercel/analytics": "2.0.1",

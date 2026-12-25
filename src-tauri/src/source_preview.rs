@@ -2,9 +2,6 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
-use nuzky_engine::Project;
-use nuzky_engine::edit::EditCmd;
-use nuzky_engine::model::AssetKind;
 use tauri::{AppHandle, Manager, State};
 
 use crate::engine::Msg;
@@ -12,7 +9,6 @@ use crate::preview_server::PreviewServer;
 use crate::youtube_videos::VideoPreview;
 use crate::{AppState, CmdResult, err};
 
-/// Its accept thread never ends, so every opening after a close shares the first one.
 static SERVER: OnceLock<Arc<PreviewServer>> = OnceLock::new();
 
 /// Opens an asset in its own preview, reusing the engine when switching media.
@@ -20,15 +16,7 @@ static SERVER: OnceLock<Arc<PreviewServer>> = OnceLock::new();
 pub async fn source_preview_open(app: AppHandle, asset_id: String) -> CmdResult<VideoPreview> {
     let state = app.state::<AppState>();
     let asset = state.project()?.asset(&asset_id).cloned().ok_or("Unknown asset")?;
-    let mut project = Project::new(&asset.name);
-    let (width, height) = if asset.kind == AssetKind::Audio { (1280, 720) } else { (asset.width, asset.height) };
-    project.canvas.width = width.max(2) & !1;
-    project.canvas.height = height.max(2) & !1;
-    if asset.fps > 0.0 {
-        project.canvas.fps = asset.fps.round().clamp(1.0, 120.0) as u32;
-    }
-    project.apply(EditCmd::AddAssets { assets: vec![asset] }).map_err(err)?;
-    project.apply(EditCmd::AddClip { asset_id, start_us: Some(0), track_id: None }).map_err(err)?;
+    let project = nuzky_core::source_preview::project(asset).map_err(err)?;
     let mut preview = VideoPreview {
         url: String::new(),
         width: project.canvas.width,
@@ -43,15 +31,7 @@ pub async fn source_preview_open(app: AppHandle, asset_id: String) -> CmdResult<
         engine.send(Msg::Seek(0));
         preview.url = url.clone();
     } else {
-        let server = match SERVER.get() {
-            Some(server) => server.clone(),
-            None => {
-                let server = Arc::new(PreviewServer::start().map_err(err)?);
-                SERVER.get_or_init(|| server).clone()
-            }
-        };
-        // The previous media item's last frame would show under this one's name until its first frame.
-        server.clear();
+        let server = PreviewServer::shared(&SERVER).map_err(err)?;
         preview.url = server.url.clone();
         let engine = crate::engine::start_other(
             app.clone(),

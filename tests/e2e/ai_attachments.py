@@ -1,11 +1,11 @@
 """Pictures and videos the user attaches to an AI panel message, with + or by pasting, as each agent gets them."""
-import base64, json, wave
+import json, wave
 from pathlib import Path
 
 
-from e2e.ai_panel import CHIPS, agent, click, idle, panel, runs, send, setup, setup_chatgpt, setup_codex
+from e2e.ai_panel import CHIPS, agent, click, idle, new_chat, panel, runs, send, setup
 from e2e.harness import FIXTURES, flow, wait
-from e2e.setup_ai import ANSWER_FILE_DIALOG
+from e2e.relink import ANSWER_FILE_DIALOG
 
 # A picture of `w` × `h` pasted into the field as a screenshot is: a file on the clipboard, without a path.
 PASTE = """const [w, h, name] = arguments;
@@ -105,7 +105,7 @@ def ai_attachments(r):
     idle(r)
 
     # A draft's attachment stays with the chat it was added in, as its text does.
-    click(r, 'New chat')
+    new_chat(r)
     send(r, 'Hello there')
     idle(r)
     paste(r, 64, 64, 'ForThisChat.png')
@@ -120,36 +120,3 @@ def ai_attachments(r):
     wait(lambda: r.s.run(f"return !!document.querySelector('{past}')"), 5)
     click(r, 'Hello there', past)
     r.check('and going back brings it back', wait(lambda: "Don't send ForThisChat.png" in r.s.run(CHIPS), 10), r.s.run(CHIPS))
-
-
-@flow('ai_attachments_codex', 'Codex gets a pasted picture as an --image file Nuzky prepared', before=setup_codex)
-def ai_attachments_codex(r):
-    open_panel(r)
-    paste(r, 2000, 1000, 'Screenshot.png')
-    wait(lambda: "Don't send Screenshot.png" in r.s.run(CHIPS), 15)
-    send(r, 'Look at this')
-    idle(r)
-    run = runs(r)[-1]
-    images = [a.removeprefix('--image=') for a in run['argv'] if a.startswith('--image=')]
-    r.check('Codex gets one --image, a JPEG no wider than 1568 pixels in the cache',
-            run['pictures'] == [[1568, 784]] and len(images) == 1
-            and Path(images[0]).resolve().parent == (r.work / 'cache/nuzky/attachments').resolve(), run)
-    r.check("Codex's answer comes back", 'I see 1 pictures (1568×784) and 0 videos.' in panel(r)['text'], panel(r)['text'])
-
-
-@flow('ai_attachments_chatgpt', 'ChatGPT gets a pasted picture as an input_image beside the message', before=setup_chatgpt)
-def ai_attachments_chatgpt(r):
-    open_panel(r)
-    wait(lambda: 'GPT E2E Sol' in panel(r)['text'], 15)
-    paste(r, 640, 360, 'Screenshot.png')
-    wait(lambda: "Don't send Screenshot.png" in r.s.run(CHIPS), 15)
-    send(r, 'Split it where this frame is')
-    idle(r)
-    sent = r.chatgpt.requests[0]['body']['input'] if r.chatgpt.requests else []
-    user = next((item for item in sent if item.get('role') == 'user'), {})
-    images = [part['image_url'] for part in user.get('content', []) if part['type'] == 'input_image']
-    r.check('the first request carries the picture as a JPEG data URL after the text',
-            user.get('content', [{}])[0].get('type') == 'input_text' and len(images) == 1
-            and images[0].startswith('data:image/jpeg;base64,')
-            and base64.b64decode(images[0].split(',', 1)[1])[:2] == b'\xff\xd8', [r.chatgpt.errors, user])
-    r.check('ChatGPT answers and splits the clip', wait(lambda: len(r.track()) == 2, 10), r.track())

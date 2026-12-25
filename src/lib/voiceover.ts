@@ -6,7 +6,10 @@ import { aiLocked, currentEpoch, projectDuration, undoAction, useEditor } from "
 import { US, formatTime } from "./time";
 import { closeSource } from "./source";
 import { actionOf, chordsOf } from "./keys";
-import type { Asset, MicLevel, Project } from "./types";
+import { atPictureEnd, videoEndReason } from "./soundPlace";
+import { stopPreview, useSounds } from "./sounds";
+import { queue, until } from "./waiting";
+import type { MicLevel } from "./types";
 
 /**
  * Record voiceover: `ready` listens to the microphone for the meter, `countdown` counts 3, 2, 1, and `recording`
@@ -14,8 +17,15 @@ import type { Asset, MicLevel, Project } from "./types";
  */
 export type VoiceoverPhase = "closed" | "opening" | "ready" | "countdown" | "recording" | "stopping";
 
+/** `own` makes a voice of the creator's own, from Read aloud (`ownVoice.ts`). */
+export type VoiceoverMode = "record" | "read" | "own";
+
+const MODE_KEY = "nuzky.voiceoverMode";
+
 export const useVoiceover = create<{
   phase: VoiceoverPhase;
+  /** The creator's own voice from the microphone, or a voice that reads their text (`readAloud.ts`). */
+  mode: VoiceoverMode;
   /** The microphone listened to. */
   microphone: string | null;
   /** Why the microphone did not open, with what to do. */
@@ -28,7 +38,7 @@ export const useVoiceover = create<{
   unsaved: boolean;
   /** macOS asks the user whether Nuzky may use the microphone. */
   asking: boolean;
-}>(() => ({ phase: "closed", microphone: null, error: null, count: 3, startUs: 0, unsaved: false, asking: false }));
+}>(() => ({ phase: "closed", mode: localStorage.getItem(MODE_KEY) === "read" ? "read" : "record", microphone: null, error: null, count: 3, startUs: 0, unsaved: false, asking: false }));
 
 /** The meter's reading, 20 times a second: a store of its own, so only the meter draws again. */
 export const useMicLevel = create<{ level: MicLevel | null }>(() => ({ level: null }));
@@ -49,7 +59,8 @@ function listenOnce() {
     if (useVoiceover.getState().phase === "opening") useVoiceover.setState({ asking: true });
   });
   void listen("voiceover-microphone-lost", () => {
-    const { phase } = useVoiceover.getState();
+    const { phase, mode } = useVoiceover.getState();
+    if (mode === "read") return;
     if (phase === "recording") void stopVoiceover(true, "The microphone was disconnected, so the voiceover stopped.");
     else if (phase !== "closed") {
       cancelCountdown();
@@ -59,22 +70,40 @@ function listenOnce() {
 }
 
 /** Opening and closing the microphone, one after the other, so a quick close never overtakes an open. */
-let microphoneCalls: Promise<unknown> = Promise.resolve();
-const inTurn = <T>(call: () => Promise<T>) => {
-  const next = microphoneCalls.then(call, call);
-  microphoneCalls = next.catch(() => {});
-  return next;
-};
+const inTurn = queue();
 
-/** A take Nuzky recorded, which is a voice, never a song to cut to. */
-export const isRecordedVoiceover = (asset: Asset | undefined) => !!asset && /[\\/]recordings[\\/]voiceover-[^\\/]+\.wav$/.test(asset.path);
-
-/** Shows the voiceover in the library's place and opens the microphone for its meter. */
+/** Shows the voiceover in the library's place; to record, it opens the microphone for its meter. */
 export async function openVoiceover() {
-  if (useVoiceover.getState().phase !== "closed") return;
-  listenOnce();
+  const { phase, mode } = useVoiceover.getState();
+  if (phase !== "closed") return;
   // The countdown shows over the timeline's picture, which an item shown from the library would hide.
   closeSource();
+  if (mode === "read") useVoiceover.setState({ phase: "ready", microphone: null, error: null, asking: false });
+  else await openMicrophone();
+}
+
+/** Shows the voiceover as `mode`, remembered for next time. Nothing listens to the microphone while a voice reads, or before a voice of one's own can be made. */
+export async function setVoiceoverMode(mode: VoiceoverMode, listens = mode !== "read") {
+  const was = useVoiceover.getState();
+  if (was.phase === "countdown" || was.phase === "recording" || was.phase === "stopping") return;
+  localStorage.setItem(MODE_KEY, mode === "record" ? "record" : "read");
+  if (was.phase === "closed") {
+    useVoiceover.setState({ mode });
+    return openVoiceover();
+  }
+  if (was.mode === mode && (mode !== "own" || listens === (was.phase === "opening" || !!was.microphone))) return;
+  if (listens) {
+    useVoiceover.setState({ mode });
+    // Between recording and a voice of one's own the microphone stays open; opening it again answers its name.
+    return openMicrophone();
+  }
+  useVoiceover.setState({ mode, phase: "ready", microphone: null, error: null, asking: false });
+  useMicLevel.setState({ level: null });
+  await inTurn(api.voiceoverClose).catch(() => {});
+}
+
+async function openMicrophone() {
+  listenOnce();
   useMicLevel.setState({ level: null });
   useVoiceover.setState({ phase: "opening", error: null, asking: false });
   const still = () => useVoiceover.getState().phase === "opening";
@@ -90,35 +119,24 @@ export async function openVoiceover() {
 
 /** Closes the microphone and gives the library back; a take still recording goes on the timeline first. */
 export async function closeVoiceover() {
-  const { phase } = useVoiceover.getState();
+  const { phase, mode } = useVoiceover.getState();
   if (phase === "closed") return;
+  if (useSounds.getState().preview) stopPreview();
   cancelCountdown();
   if (phase === "recording") await stopVoiceover(true);
   if (useVoiceover.getState().unsaved)
     useEditor.getState().toast({ kind: "warning", text: "Your last voiceover is not on the timeline yet. Open the voiceover to add it or discard it." });
-  useVoiceover.setState({ phase: "closed", microphone: null, error: null });
+  // Making a voice starts from Read aloud each time.
+  useVoiceover.setState({ phase: "closed", mode: mode === "own" ? "read" : mode, microphone: null, error: null });
   useMicLevel.setState({ level: null });
-  await inTurn(api.voiceoverClose).catch(() => {});
+  if (mode !== "read") await inTurn(api.voiceoverClose).catch(() => {});
 }
 
 /** Closes and opens the microphone again, as after the user fixed what kept it from opening. */
 export async function reopenVoiceover() {
+  const { mode } = useVoiceover.getState();
   await closeVoiceover();
-  await openVoiceover();
-}
-
-/**
- * Why the take cannot start at the playhead: at the end of a video with picture, as sound after the picture is not
- * exported. A timeline of sound alone grows with the take.
- */
-export function videoEndReason(project: Project | undefined, timeUs: number) {
-  return project && atPictureEnd(project, timeUs) ? "The video ends here. Move the playhead to where the voiceover starts." : null;
-}
-
-/** In the last frame of the picture; a timeline of sound alone has no picture to end. */
-function atPictureEnd(project: Project, timeUs: number) {
-  const picture = project.tracks.filter((t) => t.kind !== "audio").reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.startUs + c.durationUs), m), 0);
-  return picture > 0 && timeUs >= picture - US / project.canvas.fps;
+  await setVoiceoverMode(mode);
 }
 
 /** Counts 3, 2, 1, then records from the playhead. */
@@ -147,20 +165,6 @@ export function cancelCountdown() {
   if (useVoiceover.getState().phase === "countdown") useVoiceover.setState({ phase: "ready" });
 }
 
-/** Resolves whether `ok` came true within `ms`. */
-function until(ok: () => boolean, ms: number) {
-  return new Promise<boolean>((resolve) => {
-    if (ok()) return resolve(true);
-    const done = (result: boolean) => {
-      stop();
-      window.clearTimeout(timeout);
-      resolve(result);
-    };
-    const stop = useEditor.subscribe(() => ok() && done(true));
-    const timeout = window.setTimeout(() => done(ok()), ms);
-  });
-}
-
 async function begin() {
   const { startUs } = useVoiceover.getState();
   // The microphone would hear the video from the speakers.
@@ -170,7 +174,7 @@ async function begin() {
   if (project && startUs < projectDuration(project) - US / project.canvas.fps) void api.play();
   // The picture waits for the sound card before it moves, so the take starts with the first moving frame and goes
   // where that frame is; on an empty timeline or at its end, nothing moves and it starts where the playhead stands.
-  const moving = await until(() => useEditor.getState().playing && useEditor.getState().timeUs > startUs, 600);
+  const moving = await until(useEditor, () => useEditor.getState().playing && useEditor.getState().timeUs > startUs, 600);
   const unmute = () => void api.setPreviewMuted(usePreview.getState().muted);
   if (useVoiceover.getState().phase !== "countdown") {
     void api.pause();
@@ -265,9 +269,13 @@ export function voiceoverKeys(e: KeyboardEvent) {
   const stop = e.key === " " || actionOf(chordsOf(e)) === "stop";
   if (phase === "countdown" && (e.key === "Escape" || stop)) cancelCountdown();
   else if (phase === "recording" && stop) void stopVoiceover(true);
-  else if (phase === "recording" && e.key in SCROLL) {
-    const view = document.querySelector<HTMLElement>("[data-voiceover-reading]");
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    view?.scrollBy({ top: SCROLL[e.key] * view.clientHeight, behavior: still ? "auto" : "smooth" });
-  }
+  else if (phase === "recording") scrollReading(e.key);
+}
+
+/** Scrolls the text read into the microphone with the arrows and Page keys. */
+export function scrollReading(key: string) {
+  if (!(key in SCROLL)) return;
+  const view = document.querySelector<HTMLElement>("[data-voiceover-reading]");
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  view?.scrollBy({ top: SCROLL[key] * view.clientHeight, behavior: still ? "auto" : "smooth" });
 }

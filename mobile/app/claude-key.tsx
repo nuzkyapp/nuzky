@@ -1,19 +1,18 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { forgetClaudeKey, setClaudeKey, useAi } from '../src/ai';
 import { message } from '../src/engine';
 import { useOnline } from '../src/settings';
-import { color, font, liquidGlass } from '../src/theme';
-import { Button, SheetHeader } from '../src/ui';
+import { color, font } from '../src/theme';
+import { Button, FitSheet } from '../src/ui';
 
+const KEPT = Platform.OS === 'ios' ? "The key stays in this phone's keychain." : 'The key stays on this phone, encrypted.';
 const CONSOLE = 'https://platform.claude.com/settings/keys';
 
 export default function ClaudeKey() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const { online } = useOnline();
   const claude = useAi((s) => s.claude);
   const [key, setKey] = useState('');
@@ -41,13 +40,11 @@ export default function ClaudeKey() {
     ]);
 
   return (
-    <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
-      <View style={[styles.backdrop, { bottom: -insets.bottom }]} />
-      <SheetHeader title="Claude" grabber={false} onClose={() => router.back()} />
+    <FitSheet title="Claude">
       <View style={styles.content}>
         <Text style={styles.body}>
-          Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses. What you ask, the transcript and the
-          frames Claude checks go to Anthropic. The key stays in this phone's keychain.
+          Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses. What you ask, the pictures you
+          attach, the transcript and the frames Claude checks go to Anthropic. {KEPT}
         </Text>
         {claude?.key ? (
           <View style={styles.kept}>
@@ -92,13 +89,12 @@ export default function ClaudeKey() {
           </Pressable>
         )}
       </View>
-    </View>
+    </FitSheet>
   );
 }
 
 const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, gap: 12 },
-  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.panel },
   body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingBottom: 4 },
   kept: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 4 },
   keptLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },

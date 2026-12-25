@@ -1,6 +1,6 @@
 import subprocess, time
 
-from e2e.harness import CLI, LINUX, close_window, flow, wait, webdriver
+from e2e.harness import CLI, LINUX, MACOS, close_window, flow, press, wait, webdriver
 
 BUTTON = "document.querySelector('[data-preview-window]')"
 # What the canvas shows: its size, the time of its frame and a checksum of its pixels.
@@ -105,7 +105,6 @@ def preview_window(r):
     r.check('an edit shows in the window at once, the same as in the editor', added['ok'] and edited[0] and edited[0] == edited[1]
             and edited[0]['sum'] != seeked[0]['sum'], [added, edited])
     switch(r, preview)
-    time.sleep(0.4)
     r.shot('window-after-edit')
 
     r.s.run(STUB)
@@ -146,6 +145,21 @@ def preview_window(r):
     switch(r, main)
     r.s.run("window.__nuzky.keys.setState({changed: {}})")
     switch(r, preview)
+
+    if MACOS:
+        playing = 'return window.__nuzky.store.getState().playing'
+        for handle, where in ((main, 'the editor'), (preview, 'the window')):
+            switch(r, handle)
+            webdriver('POST', r.s.path + '/nuzky/left-full-screen')
+            time.sleep(0.5)
+            press('space')
+            switch(r, main)
+            played = wait(lambda: r.s.run(playing), 3)
+            switch(r, handle)
+            press('space')
+            switch(r, main)
+            r.check(f'after full screen the keys still reach {where}', played and wait(lambda: not r.s.run(playing), 3), played)
+        switch(r, preview)
 
     r.key('f')
     r.check('F asks for full screen, and the button turns into Exit full screen',
@@ -200,6 +214,7 @@ def preview_window(r):
     wait(lambda: len(handles(r)) == 2, 10)
     switch(r, next(h for h in handles(r) if h != main))
     wait(lambda: r.s.run("return !!document.querySelector('main[aria-label=\"Preview window\"] canvas')", retries=3), 10)
+    time.sleep(0.5)
     r.key('w', ctrlKey=True)
     switch(r, main)
     r.check('Ctrl+W in the window closes it', wait(lambda: len(handles(r)) == 1, 10) and wait(lambda: pressed(r) == 'false', 5), handles(r))

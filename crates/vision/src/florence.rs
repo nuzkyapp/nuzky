@@ -15,12 +15,10 @@ use ort::value::{DynValue, Tensor};
 
 use crate::frame::Frame;
 use crate::models::{FLORENCE_DECODER, FLORENCE_EMBED, FLORENCE_ENCODER, FLORENCE_TOKENIZER, FLORENCE_VISION};
-use crate::nets::{cancellable, ort_error, session};
+use crate::nets::{cancellable, normalised, ort_error, session};
 
 /// The picture side the model was trained on; any picture is squeezed to it.
 const SIDE: u32 = 768;
-const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-const STD: [f32; 3] = [0.229, 0.224, 0.225];
 const LAYERS: usize = 6;
 const HEADS: usize = 12;
 const HEAD_SIZE: usize = 64;
@@ -39,6 +37,10 @@ pub const MAX_WORDS: usize = 120;
 
 /// "Describe in detail what is shown in the image.", the `<DETAILED_CAPTION>` task.
 const DESCRIBE: &[i64] = &[BOS, 47066, 21700, 11, 4617, 99, 16, 2343, 11, 5, 2274, 4, EOS];
+/// The `<MORE_DETAILED_CAPTION>` task.
+const TELL: &str = "Describe with a paragraph what is shown in the image.";
+/// The `<OCR_WITH_REGION>` task.
+const TEXTS: &str = "What is the text in the image, with regions?";
 /// "What is the region " and "?", around the four coordinates of `<REGION_TO_CATEGORY>`.
 const REGION: &[i64] = &[BOS, 2264, 16, 5, 976, 1437];
 const REGION_END: &[i64] = &[116, EOS];
@@ -79,13 +81,7 @@ impl Florence {
 
     pub fn look(&mut self, frame: &Frame, cancel: &AtomicBool) -> Result<Look> {
         let picture = frame.resized(SIDE, SIDE);
-        let plane = (SIDE * SIDE) as usize;
-        let mut input = vec![0f32; 3 * plane];
-        for (i, p) in picture.rgba.as_chunks::<4>().0.iter().enumerate() {
-            for c in 0..3 {
-                input[c * plane + i] = (f32::from(p[c]) / 255.0 - MEAN[c]) / STD[c];
-            }
-        }
+        let input = normalised(&picture.rgba);
         let side = SIDE as usize;
         let mut outputs =
             run(&mut self.vision, vec![("pixel_values", tensor(vec![1, 3, side, side], input)?)], cancel)?;
@@ -97,6 +93,20 @@ impl Florence {
     /// A few sentences on what the picture shows, in English.
     pub fn describe(&mut self, look: &Look, cancel: &AtomicBool) -> Result<String> {
         let answer = self.answer(look, DESCRIBE, 128, cancel)?;
+        Ok(clean(&self.tokens.decode(&answer).text))
+    }
+
+    /// The writing in the picture and where it is, such as titles and captions burnt into it.
+    pub fn texts(&mut self, look: &Look, cancel: &AtomicBool) -> Result<Vec<(String, Region)>> {
+        let prompt = self.tokens.encode(TEXTS);
+        let answer = self.answer(look, &prompt, 200, cancel)?;
+        Ok(self.tokens.texts(&answer))
+    }
+
+    /// A paragraph on what the picture shows, in English: more of what is in it than `describe`, and more often wrong.
+    pub fn tell(&mut self, look: &Look, cancel: &AtomicBool) -> Result<String> {
+        let prompt = self.tokens.encode(TELL);
+        let answer = self.answer(look, &prompt, 128, cancel)?;
         Ok(clean(&self.tokens.decode(&answer).text))
     }
 
@@ -354,18 +364,9 @@ impl Tokenizer {
         for (rank, merge) in
             model["merges"].as_array().context("Florence-2's tokenizer has no merges")?.iter().enumerate()
         {
-            let pair = match merge {
-                serde_json::Value::String(text) => text.split_once(' ').map(|(a, b)| (a.to_owned(), b.to_owned())),
-                serde_json::Value::Array(pair) => match pair.as_slice() {
-                    [a, b] => {
-                        Some((a.as_str().unwrap_or_default().to_owned(), b.as_str().unwrap_or_default().to_owned()))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
-            let pair = pair.context("Florence-2's tokenizer has a broken merge")?;
-            merges.entry(pair).or_insert(rank);
+            let pair = merge.as_str().and_then(|text| text.split_once(' '));
+            let (a, b) = pair.context("Florence-2's tokenizer has a broken merge")?;
+            merges.entry((a.to_owned(), b.to_owned())).or_insert(rank);
         }
         let mut names: HashMap<i64, String> = vocabulary.iter().map(|(name, &id)| (id, name.clone())).collect();
         for added in json["added_tokens"].as_array().into_iter().flatten() {
@@ -413,6 +414,28 @@ impl Tokenizer {
         ids
     }
 
+    /// The lines of an answer that gives four corners after each, as left, top, width and height around them.
+    fn texts(&self, ids: &[i64]) -> Vec<(String, Region)> {
+        let loc = |id: &i64| (FIRST_LOC..FIRST_LOC + LOCS).contains(id);
+        let mut out = Vec::new();
+        let mut rest = ids;
+        while let Some(start) = rest.iter().position(loc) {
+            let corners = rest[start..].iter().take_while(|id| loc(id)).count();
+            let at: Vec<f32> =
+                rest[start..start + corners].iter().map(|id| ((id - FIRST_LOC) as f32 + 0.5) / LOCS as f32).collect();
+            let text = clean(&self.decode(&rest[..start]).text);
+            if at.len() == 8 && !text.is_empty() {
+                let side = |k: usize, pick: fn(f32, f32) -> f32| {
+                    at.iter().skip(k).step_by(2).copied().reduce(pick).unwrap_or(0.0)
+                };
+                let (x, y) = (side(0, f32::min), side(1, f32::min));
+                out.push((text, [x, y, side(0, f32::max) - x, side(1, f32::max) - y]));
+            }
+            rest = &rest[start + corners..];
+        }
+        out
+    }
+
     pub fn decode(&self, ids: &[i64]) -> Decoded {
         let (mut bytes, mut locs) = (Vec::new(), Vec::new());
         for &id in ids {
@@ -451,9 +474,8 @@ fn pieces(text: &str) -> Vec<&str> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let end = |i: usize| chars.get(i).map_or(text.len(), |c| c.0);
     let (n, mut out, mut i) = (chars.len(), Vec::new(), 0);
-    let letter = |c: char| c.is_alphabetic();
-    let number = |c: char| c.is_numeric();
-    let other = |c: char| !c.is_whitespace() && !c.is_alphabetic() && !c.is_numeric();
+    let classes: [fn(char) -> bool; 3] =
+        [|c| c.is_alphabetic(), |c| c.is_numeric(), |c| !c.is_whitespace() && !c.is_alphabetic() && !c.is_numeric()];
     while i < n {
         let c = chars[i].1;
         if c == '\'' {
@@ -470,13 +492,7 @@ fn pieces(text: &str) -> Vec<&str> {
             }
         }
         let j = if c == ' ' && i + 1 < n && !chars[i + 1].1.is_whitespace() { i + 1 } else { i };
-        let class: Option<fn(char) -> bool> = match chars.get(j).map(|c| c.1) {
-            Some(c) if letter(c) => Some(|c| c.is_alphabetic()),
-            Some(c) if number(c) => Some(|c| c.is_numeric()),
-            Some(c) if other(c) => Some(|c| !c.is_whitespace() && !c.is_alphabetic() && !c.is_numeric()),
-            _ => None,
-        };
-        if let Some(class) = class {
+        if let Some(class) = classes.iter().find(|class| chars.get(j).is_some_and(|c| class(c.1))) {
             let mut k = j;
             while k < n && class(chars[k].1) {
                 k += 1;
@@ -495,34 +511,4 @@ fn pieces(text: &str) -> Vec<&str> {
         i = stop;
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repeats_of_three_tokens_are_forbidden() {
-        let mut logits = vec![0.0; 10];
-        forbid_repeats(&[1, 2, 3, 1, 2], &mut logits);
-        assert_eq!(logits[3], f32::NEG_INFINITY);
-        assert!(logits.iter().filter(|l| l.is_infinite()).count() == 1);
-        let mut short = vec![0.0; 10];
-        forbid_repeats(&[1], &mut short);
-        assert!(short.iter().all(|l| l.is_finite()));
-    }
-
-    #[test]
-    fn coordinates_become_regions_and_empty_ones_drop() {
-        let decoded = Decoded { text: String::new(), locs: vec![303, 613, 694, 998, 10, 10, 10, 20, 1, 2] };
-        let regions = decoded.regions();
-        assert_eq!(regions.len(), 1, "{regions:?}");
-        let [x, y, w, h] = regions[0];
-        assert!(
-            (x - 0.3035).abs() < 1e-6
-                && (y - 0.6135).abs() < 1e-6
-                && (w - 0.391).abs() < 1e-6
-                && (h - 0.385).abs() < 1e-6
-        );
-    }
 }

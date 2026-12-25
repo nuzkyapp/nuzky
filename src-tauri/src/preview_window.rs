@@ -14,7 +14,8 @@ pub const LABEL: &str = "preview";
 /// Where the window was when it last closed, so it opens there again, on the other screen, until Nuzky quits.
 static PLACE: Mutex<Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>> = Mutex::new(None);
 
-fn flow() -> bool {
+/// Whether a UI flow drives the app.
+pub(crate) fn flow() -> bool {
     #[cfg(all(target_os = "macos", debug_assertions))]
     return crate::test_bridge::active();
     #[cfg(not(all(target_os = "macos", debug_assertions)))]

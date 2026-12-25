@@ -1,15 +1,16 @@
-//! What the editor adds to a project: files probed before they join it, the sound library with its preview, and
-//! what the timeline draws on a sound: its waveform and its beat.
+//! What the editor adds to a project: files probed before they join it, the sound library with its preview, and the
+//! waveform the timeline draws on a sound.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use nuzky_engine::audio::{ensure_pcm, waveform_peaks};
+use nuzky_engine::audio::waveform_peaks;
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
+use nuzky_engine::model::{Asset, AssetKind, Project};
 use nuzky_mcp::sounds::{self, Kind};
 use nuzky_preview::AudioOut;
 use nuzky_session::Expect;
@@ -21,23 +22,32 @@ use crate::jobs;
 /// The sound preview playing now, by its job id.
 static PREVIEW: Mutex<Option<String>> = Mutex::new(None);
 
-/// Probes the files the user picked, without adding them: the editor adds each with the edit that places it, so
-/// adding is one undo step.
+/// A photo is decoded whole while it is read, and phones have little memory.
+const FILES_READ_AT_ONCE: usize = 2;
+
+/// Probes the files the user picked, without adding them, which is an edit of the editor's. `silent` names the videos whose sound Nuzky cannot play, with why.
 pub fn probe(paths: Vec<String>) -> Value {
-    let (mut assets, mut failed) = (Vec::new(), Vec::new());
-    for path in paths {
+    let (mut assets, mut failed, mut silent) = (Vec::new(), Vec::new(), Vec::new());
+    let read = nuzky_core::jobs::several(paths, FILES_READ_AT_ONCE, |path| {
         let probed = nuzky_session::local_media_path(&path)
             .and_then(|()| nuzky_engine::media::probe(Path::new(&path), new_id()));
+        (path, probed)
+    });
+    for (path, probed) in read {
         match probed {
-            Ok(asset) => assets.push(asset),
+            Ok(asset) => {
+                if asset.kind == AssetKind::Video
+                    && !asset.has_audio
+                    && let Ok(Some(why)) = nuzky_engine::media::unplayable_sound(Path::new(&path))
+                {
+                    silent.push(json!({ "path": path, "error": why }));
+                }
+                assets.push(asset);
+            }
             Err(error) => failed.push(json!({ "path": path, "error": format!("{error:#}") })),
         }
     }
-    json!({ "assets": assets, "failed": failed })
-}
-
-pub fn built_in() -> Value {
-    json!(sounds::built_in(""))
+    json!({ "assets": assets, "failed": failed, "silent": silent })
 }
 
 /// One page of Openverse results for `query`, which is all that leaves the phone.
@@ -65,17 +75,16 @@ pub fn preview(source: Source, cache: PathBuf) -> Result<Value> {
                 PathBuf::from(path)
             }
         };
-        let asset = nuzky_engine::media::probe(&path, "sound-preview".into())?;
-        ensure!(asset.kind == AssetKind::Audio, "SOUND_UNAVAILABLE: this file is not a sound");
-        ensure_pcm(&cache, &asset, |_| jobs::check(cancel))?;
-        let mut project = Project::new("Preview");
-        let duration_us = asset.duration_us.max(1);
-        project.apply(EditCmd::AddAssets { assets: vec![asset] })?;
-        project.apply(EditCmd::AddClip { asset_id: "sound-preview".into(), start_us: Some(0), track_id: None })?;
-        let out =
-            AudioOut::start(Arc::new(Mutex::new(Arc::new(project))), 0, 1.0, cache, Arc::new(AtomicBool::new(false)));
+        let (project, duration_us) = nuzky_core::sounds::preview_project(&path, &cache, cancel)?;
+        let duration_us = duration_us.max(1);
+        let project = Arc::new(Mutex::new(Arc::new(project)));
+        let play = |at| AudioOut::start(project.clone(), at, 1.0, cache.clone(), Arc::new(AtomicBool::new(false)));
+        let mut out = play(0);
         while !cancel.load(Ordering::Relaxed) && out.now_us() < duration_us + 150_000 {
             report((out.now_us() as f32 / duration_us as f32).min(1.0), "Playing");
+            if out.lost() {
+                out = play(out.now_us());
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(Value::Null)
@@ -90,37 +99,46 @@ pub fn stop_preview() {
     }
 }
 
-/// Adds the sound at `start_us` on a sound track as one undo step, downloading it first when needed; a sound the
-/// project has already gets another clip. The job ends with the project after it.
-pub fn add_sound(host: Arc<Host>, epoch: Option<String>, id: String, start_us: i64, cache: PathBuf) -> Result<Value> {
+/// Where a sound of the library goes: at a time on a sound track, or into a clip in place of its own.
+pub enum Target {
+    At(i64),
+    Clip(String),
+}
+
+/// Puts the sound in the project as one undo step, downloading it first when needed; one the project has already is
+/// used again. The job ends with the project after it.
+pub fn add_sound(host: Arc<Host>, epoch: Option<String>, id: String, target: Target, cache: PathBuf) -> Result<Value> {
+    let there = host.session.state()?.same_timeline();
     jobs::spawn("soundAdd", move |cancel, report| {
-        let project = host.session.state()?.project;
-        let existing = sounds::existing(&project.assets, &id).map(|a| a.id.clone());
-        let mut cmds = Vec::new();
-        let asset_id = match existing {
-            Some(asset_id) => asset_id,
-            None => {
-                let asset =
-                    sounds::asset(&id, &cache, || cancel.load(Ordering::Relaxed), |p| report(p, "Downloading"))?;
-                let asset_id = asset.id.clone();
-                cmds.push(EditCmd::AddAssets { assets: vec![asset] });
-                asset_id
-            }
+        let existing = nuzky_core::sounds::existing(&host.session.state()?.project, &id);
+        let downloaded = match existing {
+            Some(_) => None,
+            None => Some(sounds::asset(&id, &cache, || cancel.load(Ordering::Relaxed), |p| report(p, "Downloading"))?),
         };
-        cmds.push(EditCmd::AddClip { asset_id, start_us: Some(start_us.max(0)), track_id: None });
-        let current = host.session.stamp().session_epoch;
-        ensure!(
-            crate::is_open(&host) && epoch.is_none_or(|e| e == current),
-            "EPOCH_CHANGED: another project is open now"
-        );
-        let result = host.session.edit(cmds, None, Expect::default())?;
-        Ok(serde_json::to_value(host.session.snapshot(result.outcome.select, None)?)?)
+        jobs::check(cancel)?;
+        let cmds = match target {
+            Target::At(start_us) => nuzky_core::sounds::add_edits(existing, downloaded, start_us),
+            Target::Clip(clip_id) => nuzky_core::sounds::replace_edits(existing, downloaded, clip_id),
+        };
+        place(&host, epoch.as_deref(), cmds, there)
     })
 }
 
-/// A picture of the first frame of a video or picture the editor offers to add, kept by its asset id.
+/// Applies what a job made as one undo step, on the timeline `there` names, and answers the project after it, unless the project the job was for was
+/// closed or is another one by now.
+pub fn place(host: &Arc<Host>, epoch: Option<&str>, cmds: Vec<EditCmd>, there: Expect) -> Result<Value> {
+    let current = host.session.stamp().session_epoch;
+    ensure!(crate::is_open(host) && epoch.is_none_or(|e| e == current), "EPOCH_CHANGED: another project is open now");
+    let result = host.session.edit(cmds, None, there)?;
+    Ok(serde_json::to_value(host.session.snapshot(result.outcome.select, None)?)?)
+}
+
+/// A picture of the first frame of a video or picture the editor offers to add, kept by its asset id and its file,
+/// as a relinked asset has another file.
 pub fn thumb(asset: Asset, cache: &Path) -> Result<Value> {
-    let path = cache.join("frames").join(format!("asset-{}.png", asset.id));
+    let mut file = DefaultHasher::new();
+    asset.path.hash(&mut file);
+    let path = cache.join("frames").join(format!("asset-{}-{:x}.png", asset.id, file.finish()));
     if path.exists() {
         return Ok(json!(path));
     }
@@ -142,31 +160,6 @@ pub fn thumb(asset: Asset, cache: &Path) -> Result<Value> {
 /// The waveform of an asset's sound, 50 peaks a second from 0 to 255, and whether all of it is there yet.
 pub fn peaks(project: &Project, asset_id: &str, cache: &Path) -> Result<Value> {
     let asset = project.asset(asset_id).context("Unknown media")?;
-    let (peaks, complete) = waveform_peaks(cache, asset, 0, usize::MAX)?;
+    let (peaks, complete) = waveform_peaks(cache, asset, nuzky_engine::model::Stem::Full, 0, usize::MAX)?;
     Ok(json!({ "peaks": peaks, "complete": complete, "perSecond": nuzky_engine::audio::PEAKS_PER_SECOND }))
-}
-
-/// Finds the beat of the sound under `clip_id` as a job: the start of each bar, in the file's own time.
-pub fn beats(project: &Project, clip_id: &str, cache: PathBuf) -> Result<Value> {
-    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id).context("Unknown clip")?;
-    let ClipContent::Media { asset_id, .. } = &clip.content else { anyhow::bail!("This clip has no sound") };
-    let asset = project.asset(asset_id).context("Unknown media")?.clone();
-    ensure!(asset.has_audio, "This clip has no sound");
-    jobs::spawn("beats", move |cancel, report| {
-        ensure_pcm(&cache, &asset, |p| {
-            report(p * 0.95, "Finding the beat");
-            jobs::check(cancel)
-        })?;
-        let beats = nuzky_analysis::beats_cancellable(&asset, &cache, || cancel.load(Ordering::Relaxed))?;
-        ensure!(beats.confidence >= nuzky_mcp::beats::MIN_CONFIDENCE, "This sound has no steady beat.");
-        let bars: Vec<i64> = beats
-            .beats_us
-            .iter()
-            .skip(beats.first_downbeat)
-            .step_by(4)
-            .copied()
-            .filter(|&us| us >= beats.steady_from_us)
-            .collect();
-        Ok(json!({ "path": asset.path, "barsUs": bars }))
-    })
 }

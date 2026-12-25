@@ -1,19 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useFrameStream } from "../../lib/frameStream";
+import { useFrameStream, useKeptShape } from "../../lib/frameStream";
 import { glowFade, makeGlow, type GlowLayout } from "../../lib/glow";
 import { AudioLines, Maximize2, Minimize2, Repeat, SkipBack, SkipForward, ScreenShare, SquareDashed, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { useCover } from "../../lib/cover";
+import { stopPickingScreen, useKey } from "../../lib/chromaKey";
 import { stopPicking, useFollow } from "../../lib/follow";
+import { stopMarking, useObject } from "../../lib/object";
 import { toggleCompare, toggleFullPreview, toggleLoop, toggleMuted, usePreview } from "../../lib/preview";
-import { NO_ADJUST, sameAdjust } from "../../lib/presets";
+import { isGraded } from "../../lib/looks";
+import { useMaskUi } from "../../lib/maskUi";
 import { togglePreviewWindow, usePreviewWindow } from "../../lib/previewWindow";
 import { pictureAspect, useReels } from "../../lib/reels";
 import { closeSource, seekSource, sourceDuration, toggleSourcePlay, useSource } from "../../lib/source";
 import { projectDuration, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
-import type { SafeArea } from "../../lib/types";
 import { CoverBar, CoverStage } from "../cover/CoverStage";
 import { CropGuide, ReelBar } from "../reels/ReelBar";
 import { AiRunCapsule } from "../AiRunCapsule";
@@ -24,33 +26,22 @@ import { TRANSPORT, TRANSPORT_FG, TRANSPORT_ICON } from "../../lib/layout";
 import { KindIcon } from "../panel/assets";
 import { FollowPicker, FollowStatus } from "./FollowPicker";
 import { LayerOverlay } from "./LayerOverlay";
+import { MaskOverlay } from "./MaskOverlay";
+import { MaskPen, MaskPenStatus } from "./MaskPen";
+import { ObjectBrush, ObjectBrushStatus } from "./ObjectBrush";
+import { EmptyShotHint } from "./EmptyShotHint";
 import { PreviewDrop } from "./PreviewDrop";
+import { ScreenPicker, ScreenPickerStatus } from "./ScreenPicker";
 import { RatioMenu } from "./RatioMenu";
+import { SafeZone } from "./SafeZone";
 import { SpeedMenu } from "./SpeedMenu";
 import { FacesStatus } from "./FacesStatus";
 import { ReframeStatus } from "./ReframeStatus";
+import { SplitSoundStatus } from "./SplitSoundStatus";
 import { VoiceoverCountdown } from "../panel/VoiceoverPanel";
 import { useKeyLabels } from "../../lib/keys";
 
 const SAFE_ZONE_KEY = "nuzky.safeZone";
-
-/** The parts of the frame Reels and TikTok cover with their interface, dimmed, around the free area. */
-function SafeZone({ area, width, height }: { area: SafeArea; width: number; height: number }) {
-  const pct = (v: number, of: number) => `${(v / of) * 100}%`;
-  const band = "pointer-events-none absolute bg-black/45";
-  return (
-    <>
-      <div className={`${band} inset-x-0 top-0`} style={{ height: pct(area.top, height) }} />
-      <div className={`${band} inset-x-0 bottom-0`} style={{ height: pct(height - area.bottom, height) }} />
-      <div className={`${band} left-0`} style={{ top: pct(area.top, height), bottom: pct(height - area.bottom, height), width: pct(area.left, width) }} />
-      <div className={`${band} right-0`} style={{ top: pct(area.top, height), bottom: pct(height - area.bottom, height), width: pct(width - area.right, width) }} />
-      <div
-        className="pointer-events-none absolute border border-dashed border-fg/50"
-        style={{ left: pct(area.left, width), top: pct(area.top, height), width: pct(area.right - area.left, width), height: pct(area.bottom - area.top, height) }}
-      />
-    </>
-  );
-}
 
 /** The project's playhead follows the frames while playing. */
 const followPlayhead = (t: number, playing: boolean, generation: number) => {
@@ -138,11 +129,14 @@ function SourceChip() {
   );
 }
 
+/** What the status chip takes at the bottom of the preview area, with the gap around it. */
+const CHIP_ROOM = 40;
+
 export function Preview() {
   const { withKey } = useKeyLabels();
   const url = useEditor((s) => s.previewUrl);
   const canvas = useEditor((s) => s.snap?.project.canvas);
-  const duration = useEditor((s) => (s.snap ? projectDuration(s.snap.project) : 0));
+  const duration = useEditor((s) => s.comparing?.durationUs ?? (s.snap ? projectDuration(s.snap.project) : 0));
   const playing = useEditor((s) => s.playing);
   const engineError = useEditor((s) => s.engineError);
   // The cover editor shows the cover here in place of the video.
@@ -152,16 +146,16 @@ export function Preview() {
   const crop = useReels((s) => s.framing === "crop");
   const reel = useReels((s) => s.current);
   const picture = useEditor((s) => (reels ? pictureAspect(s.snap?.project, reel) : 0));
+  // A version of the AI's in place of the project: its layers are not the timeline's.
+  const looks = useEditor((s) => s.comparing !== null);
   const home = useEditor((s) => s.view === "home");
-  const adjusted = useEditor(
-    (s) =>
-      !!s.snap?.project.tracks.some((t) =>
-        t.clips.some((c) => (c.content.type === "media" || c.content.type === "adjustment") && (!sameAdjust(c.content.adjust, NO_ADJUST) || (c.content.type === "media" && (c.content.log ?? "none") !== "none") || c.content.lut?.type === "file")),
-      ),
-  );
+  const adjusted = useEditor((s) => !!s.snap && isGraded(s.snap.project));
   const { muted, loop, full, compare } = usePreview();
   const windowOpen = usePreviewWindow((s) => s.open);
   const picking = useFollow((s) => !!s.picking);
+  const pickingScreen = useKey((s) => !!s.picking);
+  const marking = useObject((s) => !!s.marking);
+  const drawing = useMaskUi((s) => !!s.drawing);
   const { togglePlay, seek } = useEditor.getState();
   const sectionRef = useRef<HTMLElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -212,8 +206,12 @@ export function Preview() {
   // Another view or project takes the comparison away rather than bringing it back on return.
   useEffect(() => {
     if (cover || reels || source || home) usePreview.setState({ compare: null });
-    // Choosing what to follow needs the timeline's picture.
-    if (cover || reels || source || home || compare !== null) stopPicking();
+    // Choosing what to follow and picking a screen's colour need the timeline's picture.
+    if (cover || reels || source || home || compare !== null) {
+      stopPicking();
+      stopPickingScreen();
+      stopMarking();
+    }
   }, [cover, reels, source, home, compare]);
   const deviceBox = useRef({ w: 0, h: 0 });
   useEffect(() => {
@@ -265,13 +263,17 @@ export function Preview() {
   }, []);
 
   const aspect = canvas ? canvas.width / canvas.height : 9 / 16;
+  useKeptShape(canvasRef, aspect);
   const area = canvas?.safeArea ?? null;
   const [showSafe, setShowSafe] = useState(() => localStorage.getItem(SAFE_ZONE_KEY) === "1");
   const toggleSafe = () => {
     localStorage.setItem(SAFE_ZONE_KEY, showSafe ? "0" : "1");
     setShowSafe(!showSafe);
   };
-  const fit = box.w / box.h > aspect ? { h: box.h, w: box.h * aspect } : { w: box.w, h: box.w / aspect };
+  // The brush's chip would cover the bottom of a tall picture, where feet and the base of a product are.
+  const room = marking || drawing ? Math.max(1, box.h - 2 * CHIP_ROOM) : box.h;
+  const fit = box.w / room > aspect ? { h: room, w: room * aspect } : { w: box.w, h: box.w / aspect };
+  const bleed = { x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 };
   const empty = duration === 0;
   const sourceAspect = sourcePreview ? sourcePreview.width / sourcePreview.height : source && source.width > 0 && source.height > 0 ? source.width / source.height : 16 / 9;
   const scrub = source && source.kind !== "image" ? SCRUB : 0;
@@ -310,9 +312,17 @@ export function Preview() {
       {/* Clips the selection box of a layer scaled or rotated past the frame to the preview area. */}
       <div ref={boxRef} className="relative mx-1 mt-1.5 min-h-0 flex-1 overflow-hidden">
         {cover && box.w > 0 && <CoverStage format={cover} box={box} />}
-        {!cover && <ReframeStatus />}
-        {!cover && <FollowStatus />}
-        {!cover && <FacesStatus />}
+        {!cover && (
+          <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex flex-col-reverse items-center gap-2">
+            <ReframeStatus />
+            <FollowStatus />
+            <ScreenPickerStatus />
+            <ObjectBrushStatus />
+            <MaskPenStatus />
+            <FacesStatus />
+            <SplitSoundStatus />
+          </div>
+        )}
         {source && (
           <>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -361,8 +371,17 @@ export function Preview() {
             </div>
             {/* Outside the clipped frame so handles of a layer larger than the canvas stay reachable. */}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && picking && <FollowPicker width={fit.w} height={fit.h} />}
-            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !picking && <LayerOverlay width={fit.w} height={fit.h} bleed={{ x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 }} />}
-            {!empty && !engineError && canvas && !reels && !cover && <PreviewDrop canvas={canvas} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && pickingScreen && <ScreenPicker width={fit.w} height={fit.h} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && marking && <ObjectBrush width={fit.w} height={fit.h} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && drawing && <MaskPen width={fit.w} height={fit.h} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && !marking && !drawing && (
+              <>
+                <LayerOverlay width={fit.w} height={fit.h} bleed={bleed} />
+                {!cover && <MaskOverlay width={fit.w} height={fit.h} bleed={bleed} />}
+              </>
+            )}
+            {!empty && !engineError && !reels && !looks && !cover && compare === null && !picking && !pickingScreen && !marking && !drawing && <EmptyShotHint />}
+            {!empty && !engineError && canvas && !reels && !looks && !cover && <PreviewDrop canvas={canvas} />}
             {compare !== null && !empty && !engineError && !reels && !cover && !source && fit.w > 0 && <CompareDivider width={fit.w} />}
             <VoiceoverCountdown />
           </div>
@@ -424,12 +443,16 @@ export function Preview() {
                 >
                   <SquareDashed size={18} />
                 </IconButton>
-                {canvas && <RatioMenu />}
+                {canvas && (
+                  <div className="@max-[340px]:hidden">
+                    <RatioMenu />
+                  </div>
+                )}
                 {/* Comparing changes nothing in the project, so it stays open to the user while an agent edits. */}
                 <LockReason.Provider value={null}>
                   <IconButton
                     round
-                    label={compare !== null ? "Stop comparing" : adjusted ? "Compare before and after the colour" : "Nothing to compare: no clip has Log, a LUT, a filter or adjustments"}
+                    label={compare !== null ? "Stop comparing" : adjusted ? "Compare before and after the color" : "Nothing to compare: no clip has Log, a LUT, a filter or adjustments"}
                     active={compare !== null}
                     disabled={compare === null && !adjusted}
                     onClick={toggleCompare}

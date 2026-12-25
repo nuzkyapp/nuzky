@@ -1,13 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Focus, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpToLine, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Flame, Focus, Grid2x2, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
 import { applyToAllBlocker, applyTransitionToAll, deleteSelection, editClip, mainClips, mainCuts, openLibrary, transitionTarget, useEditor, type Cut } from "../../lib/store";
 import { US, formatTime } from "../../lib/time";
-import type { TransitionKind } from "../../lib/types";
-import { Button, PictureGrid, PresetTile, Slider } from "../ui";
+import { effectOf, sameEffect, shownParam, withParam, type PluginEffect } from "../../lib/effects";
+import { loadPlugins, plainDetail, pluginLooks, useEffectIssues, usePlugins } from "../../lib/plugins";
+import { sameTransition } from "../../lib/transitions";
+import type { Effect, EffectValue, TransitionKind } from "../../lib/types";
+import { IssueRow } from "../inspector/IssueRow";
+import { Control } from "../inspector/PluginInspector";
+import { GalleryLink, SharedLooks } from "./SharedLooks";
+import { useToastsAbove } from "../Toasts";
+import { Button, PictureGrid, PresetTile, Section, Slider } from "../ui";
 import type { TileSource } from "../../lib/tiles";
+import { transitionScene } from "../../lib/tileScenes";
 import { useKeyLabels } from "../../lib/keys";
 
 export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
@@ -31,11 +39,12 @@ export const TRANSITION_ICONS: Record<TransitionKind, LucideIcon> = {
   crossZoom: Focus,
   whipLeft: Rewind,
   whipRight: FastForward,
+  whipUp: ArrowUpToLine,
+  whipDown: ArrowDownToLine,
   glitch: Zap,
+  mosaic: Grid2x2,
+  filmBurn: Flame,
 };
-
-/** A transition tile plays its transition with this much of each clip around it, so the change reads as one. */
-const AROUND_US = 400_000;
 
 /** Longest transition the cut allows: 2 s, and no longer than the shorter neighbouring clip. */
 function useMaxTransitionUs(clipId: string) {
@@ -73,35 +82,27 @@ function TransitionEditor({ cut }: { cut: Cut }) {
     list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
   }, [cut.clipId]);
   // Toasts rise above the footer, so the one Apply shows never covers the button.
-  useLayoutEffect(() => {
-    const el = footer.current;
-    if (!el) return;
-    const lift = () => useEditor.setState({ toastLift: el.offsetHeight });
-    lift();
-    const resized = new ResizeObserver(lift);
-    resized.observe(el);
-    return () => {
-      resized.disconnect();
-      useEditor.setState({ toastLift: 0 });
-    };
-  }, []);
+  useToastsAbove(footer);
   const revision = useEditor((s) => s.snap?.revision);
-  // The cut with the transition, drawn half way through it, where the engine centres it on the cut, and playing it.
-  const picture = (kind: TransitionKind): TileSource => ({
-    key: `transition ${epoch} ${revision} ${cut.clipId} ${kind} ${durationUs}`,
-    scene: () => ({
-      type: "edits",
-      cmds: [{ type: "setTransition", clipId: cut.clipId, transition: { kind, durationUs } }],
-      atUs: cut.atUs,
-      fromUs: cut.atUs - durationUs / 2 - AROUND_US,
-      untilUs: cut.atUs + durationUs / 2 + AROUND_US,
-    }),
+  const plugins = pluginLooks(
+    usePlugins((s) => s.list),
+    "transition",
+  );
+  useEffect(() => {
+    if (!usePlugins.getState().list) void loadPlugins();
+  }, []);
+  const picture = (kind: TransitionKind, look?: Effect): TileSource => ({
+    key: `transition ${epoch} ${revision} ${cut.clipId} ${kind} ${durationUs}${look ? ` ${look.plugin}/${look.effect} ${look.version}` : ""}`,
+    scene: () => transitionScene(cut.clipId, cut.atUs, kind, durationUs, look),
   });
 
-  const apply = (kind: TransitionKind | null) => {
-    edit({ type: "setTransition", clipId: cut.clipId, transition: kind ? { kind, durationUs } : null });
+  const apply = (kind: TransitionKind | null, look?: Effect) => {
+    edit({ type: "setTransition", clipId: cut.clipId, transition: kind ? { kind, durationUs, look } : null });
     selectCut(kind ? cut.clipId : null);
   };
+  // A computer without the plugin dissolves instead.
+  const applyLook = (e: PluginEffect) => apply("dissolve", effectOf(e));
+  const isOn = (kind: TransitionKind, look?: Effect) => sameTransition(cut.transition, { kind, look });
   const setDuration = (s: number) => {
     if (cut.transition) setTransitionDuration(cut.clipId, s);
     else setDefaultUs(Math.round(s * US));
@@ -109,10 +110,13 @@ function TransitionEditor({ cut }: { cut: Cut }) {
 
   return (
     <>
-      <div ref={list} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
-        <p className="tabular text-[12px] text-muted">
-          Cut at <span className="text-fg">{formatTime(cut.atUs)}</span>
-        </p>
+      <div ref={list} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3.5">
+        <div className="flex min-h-6 items-center justify-between gap-2">
+          <p className="tabular text-[12px] text-muted">
+            Cut at <span className="text-fg">{formatTime(cut.atUs)}</span>
+          </p>
+          <GalleryLink />
+        </div>
         <PictureGrid dense>
           <PresetTile label="None" selected={!cut.transition} onClick={() => apply(null)} title="No transition (hard cut)" canvas>
             <span className="absolute inset-0 flex items-center justify-center text-muted">
@@ -120,9 +124,29 @@ function TransitionEditor({ cut }: { cut: Cut }) {
             </span>
           </PresetTile>
           {TRANSITIONS.map((t) => (
-            <PresetTile key={t.kind} label={t.label} selected={cut.transition?.kind === t.kind} onClick={() => apply(t.kind)} picture={picture(t.kind)} />
+            <PresetTile key={t.kind} label={t.label} selected={isOn(t.kind)} onClick={() => apply(t.kind)} picture={picture(t.kind)} />
           ))}
         </PictureGrid>
+        {plugins.length > 0 && (
+          <section className="flex flex-col gap-2" aria-label="From plugins">
+            <h3 className="text-[13px] font-semibold text-fg">From plugins</h3>
+            <PictureGrid dense>
+              {plugins.map((e) => (
+                <PresetTile
+                  key={`${e.plugin}/${e.id}`}
+        mark={`${e.plugin}/${e.id}`}
+                  label={e.name}
+                  selected={isOn("dissolve", effectOf(e))}
+                  disabled={!!e.error}
+                  title={e.error ? `Has an error: ${plainDetail(e.error)}` : e.name}
+                  onClick={() => (isOn("dissolve", effectOf(e)) ? selectCut(cut.clipId) : applyLook(e))}
+                  picture={e.error ? null : picture("dissolve", effectOf(e))}
+                />
+              ))}
+            </PictureGrid>
+          </section>
+        )}
+        <SharedLooks kind="transition" blocked={null} onAdd={applyLook} />
       </div>
       <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
         <DurationSlider valueUs={durationUs} maxUs={maxUs} onChange={setDuration} title={cut.transition ? undefined : "Duration for the transition you pick next"} />
@@ -138,22 +162,37 @@ function TransitionEditor({ cut }: { cut: Cut }) {
 export function TransitionSettings({ cut }: { cut: Cut }) {
   const { withKey } = useKeyLabels();
   const maxUs = useMaxTransitionUs(cut.clipId);
+  const list = usePlugins((s) => s.list);
+  const issue = useEffectIssues((s) => s.issues.find((i) => i.transition && i.clipIds.includes(cut.clipId)));
+  const named = cut.transition?.look;
+  const def = named ? pluginLooks(list, "transition").find((e) => sameEffect(named, e)) : undefined;
   if (!cut.transition)
     return (
-      <div className="flex flex-col items-start gap-3 p-4">
+      <Section>
         <p className="text-[12px] text-muted">This cut has no transition.</p>
         <Button onClick={() => openLibrary("transitions")}>
           <Blend size={14} /> Choose a transition
         </Button>
-      </div>
+      </Section>
+    );
+  const { look } = cut.transition;
+  const setLook = (id: string, value: EffectValue) =>
+    editClip(
+      cut.clipId,
+      (c) => (c.transitionIn?.look ? { type: "setTransition", clipId: c.id, transition: { ...c.transitionIn, look: withParam([c.transitionIn.look], 0, id, value)[0] } } : null),
+      `${cut.clipId}:transition:${id}`,
     );
   return (
-    <div className="flex flex-col gap-3 p-4">
+    <Section>
+      {issue && <IssueRow issue={issue} />}
+      {look &&
+        (!issue || issue.installed || issue.slow) &&
+        def?.params.map((param) => <Control key={param.id} input={param} value={shownParam(param, look)} onChange={(v) => !Array.isArray(v) && setLook(param.id, v)} />)}
       <DurationSlider valueUs={cut.transition.durationUs} maxUs={maxUs} onChange={(s) => setTransitionDuration(cut.clipId, s)} />
       <Button variant="danger" onClick={deleteSelection} title={withKey("Remove transition", "delete")}>
         <Trash2 size={14} /> Remove transition
       </Button>
-    </div>
+    </Section>
   );
 }
 

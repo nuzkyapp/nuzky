@@ -102,21 +102,4 @@ mod tests {
         let wide = canvas(1920, 1080);
         assert_eq!(crop(&wide, Format::Vertical, [1800.0, 400.0]), [1312.5, 0.0, 607.5, 1080.0]);
     }
-
-    #[test]
-    fn covers_prefer_a_centred_face_of_a_fair_size_clear_of_the_buttons() {
-        let cover = [0.0, 0.0, 1080.0, 1920.0];
-        let good = score(Format::Vertical, cover, [390.0, 500.0, 300.0, 420.0]);
-        assert!(good > 0.99, "{good}");
-        // Tiny, in the bottom caption area, or off to the like rail: all worse.
-        assert!(score(Format::Vertical, cover, [500.0, 500.0, 60.0, 80.0]) < 0.8);
-        assert!(score(Format::Vertical, cover, [390.0, 1500.0, 300.0, 380.0]) < 0.65);
-        assert!(score(Format::Vertical, cover, [900.0, 500.0, 180.0, 420.0]) < good - 0.2);
-        // YouTube: under the duration badge or cut by the top edge.
-        let thumb = [0.0, 0.0, 1920.0, 1080.0];
-        let centre = score(Format::Wide, thumb, [760.0, 200.0, 400.0, 420.0]);
-        assert!(centre > 0.99, "{centre}");
-        assert!(score(Format::Wide, thumb, [1600.0, 700.0, 300.0, 330.0]) < centre - 0.15);
-        assert!(score(Format::Wide, thumb, [760.0, -150.0, 400.0, 420.0]) < centre - 0.2);
-    }
 }

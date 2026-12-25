@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from "react";
 import { ListVideo } from "lucide-react";
-import { currentChapter, openChapters, useChapterList, useChapters } from "../../lib/chapters";
+import { openChapters, useChapterList, useChapters } from "../../lib/chapters";
+import { currentChapter } from "../../lib/transcript";
 import { useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 

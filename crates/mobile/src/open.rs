@@ -1,41 +1,41 @@
 //! The open project: its session, the tools agents use on it, the preview, and the events the shell hears.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use nuzky_engine::audio::{chains, has_audio};
+use nuzky_core::library::key;
+use nuzky_core::style::{LEARN_AFTER, learn_edits};
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::model::{ClipContent, Project};
+use nuzky_engine::model::Project;
 use nuzky_mcp::{Access, Backend, Client};
 use nuzky_preview::{Engine, Events, FLAG_PLAYING, FrameSink, Msg, Transport};
 use nuzky_session::host::Host;
-use nuzky_session::{Expect, RecoveryAction, SessionEvent, store};
-use nuzky_vision::models;
+use nuzky_session::{Expect, Origin, RecoveryAction, SessionEvent, store};
 use serde_json::{Value, json};
 
-use crate::{App, emit, jobs};
+use crate::prepare::{self, Skipped};
+use crate::{App, assistant, emit, jobs, platform};
 
 pub struct Open {
     pub host: Arc<Host>,
     pub path: PathBuf,
     backend: Backend,
-    engine: Arc<Engine>,
-    shared: Arc<Shared>,
+    pub engine: Arc<Engine>,
+    pub shared: Arc<Shared>,
 }
 
-/// What the open project's event pump shares with calls: whether this project is still the open one, and what is
-/// saved.
-struct Shared {
+/// What the open project's event pump shares with calls: whether this project is still the open one, what is saved,
+/// and the files not prepared again.
+pub struct Shared {
     alive: AtomicBool,
     saved: AtomicU64,
-    preparing: Mutex<HashSet<PathBuf>>,
-    /// The files whose person is being found, each with its job, or with none once that failed.
-    mattes: Mutex<HashMap<String, Option<String>>>,
+    pub skipped: Arc<Skipped>,
+    /// When the style learns from what the user changed in the AI's cut, a while after their last edit.
+    learn_at: Mutex<Option<Instant>>,
 }
 
 /// Projects that were closed, each until its jobs let go of it and its lock is free.
@@ -49,7 +49,7 @@ pub fn wait_released(path: &Path) {
         let held = {
             let mut closing = CLOSING.lock().unwrap();
             closing.retain(|(_, host)| host.strong_count() > 0);
-            closing.iter().any(|(closed, _)| closed == path)
+            closing.iter().any(|(closed, _)| key(closed) == key(path))
         };
         if !held || Instant::now() > deadline {
             if held {
@@ -61,7 +61,24 @@ pub fn wait_released(path: &Path) {
     }
 }
 
+/// The open project, when it is the one at `path`, however the path is written: iOS names its folders both with and
+/// without `/private`.
+pub fn at<'a>(app: &'a App, path: &Path) -> Option<&'a Open> {
+    app.open.as_ref().filter(|open| key(&open.path) == key(path))
+}
+
+/// Closes the open project to open the one at `path`, unless that one cannot be read.
+pub fn close_for(app: &mut App, path: &Path) -> Result<()> {
+    store::load(path)?;
+    close(app);
+    Ok(())
+}
+
+/// Opens the project at `path` in place of the open one; the open one itself goes on as it is, with its work.
 pub fn open(app: &mut App, path: &Path) -> Result<Value> {
+    if let Some(open) = at(app, path) {
+        return open.snapshot();
+    }
     close(app);
     crate::work::relocate(path)?;
     let (tx, rx) = channel();
@@ -70,22 +87,25 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
     let host = Arc::new(Host::new(session, app.cache.clone())?);
     let backend = Backend::shared(host.clone(), path, Client { id: new_id(), access: Access::Write })?;
     let project = Arc::new(host.session.state()?.project);
+    log::info!(target: "action", "open project");
+    nuzky_core::telemetry::forget_names(&project);
+    let shared = Arc::new(Shared {
+        alive: AtomicBool::new(true),
+        saved: AtomicU64::new(host.session.state()?.stamp.revision),
+        skipped: Arc::default(),
+        learn_at: Mutex::default(),
+    });
     let engine = Arc::new(Engine::start(
-        Shell,
-        Arc::new(Shell),
+        Shell(shared.clone()),
+        Arc::new(Shell(shared.clone())),
         project.clone(),
         app.cache.clone(),
         nuzky_preview::renderer(app.cache.clone()),
     ));
-    let shared = Arc::new(Shared {
-        alive: AtomicBool::new(true),
-        saved: AtomicU64::new(host.session.state()?.stamp.revision),
-        preparing: Mutex::default(),
-        mattes: Mutex::default(),
-    });
-    prepare_sound(&shared, &project, &app.cache);
-    prepare_mattes(&shared, &Arc::downgrade(&host), &engine, &project, &app.cache);
-    pump(rx, Arc::downgrade(&host), engine.clone(), shared.clone(), app.cache.clone());
+    platform::set_player(&engine);
+    jobs::name_project(&project.name);
+    prepare::start(&shared.skipped, &engine, &project, &app.cache);
+    pump(rx, Arc::downgrade(&host), engine.clone(), shared.clone());
     let open = Open { host, path: path.to_owned(), backend, engine, shared };
     let snapshot = open.snapshot()?;
     app.open = Some(open);
@@ -96,10 +116,15 @@ pub fn open(app: &mut App, path: &Path) -> Result<Value> {
 pub fn close(app: &mut App) {
     if let Some(open) = app.open.take() {
         log::info!("closing {}", open.path.display());
-        crate::ai::stop_all();
+        emit("closed", &json!({ "epoch": open.host.session.stamp().session_epoch }), &[]);
+        crate::ai::leave();
         jobs::cancel_project();
+        crate::colour::forget_tiles();
         CLOSING.lock().unwrap().push((open.path.clone(), Arc::downgrade(&open.host)));
         open.shared.alive.store(false, Ordering::Release);
+        if open.shared.learn_at.lock().unwrap().take().is_some() {
+            learn_edits(&open.host);
+        }
         open.backend.disconnect().ok();
         open.engine.send(Msg::Pause);
         if let Err(error) = open.host.retire() {
@@ -133,13 +158,26 @@ impl Open {
         Ok(snapshot)
     }
 
+    /// Takes the newest step back, or makes it again; the snapshot's `step` names it.
     pub fn undo(&self, redo: bool, epoch: Option<&str>) -> Result<Value> {
         self.check_epoch(epoch)?;
+        let step = self.host.session.peek(redo);
         if redo {
             self.host.session.redo()?
         } else {
             self.host.session.undo()?
         };
+        let mut snapshot = self.snapshot()?;
+        snapshot["step"] = json!(step.map(|step| json!({ "label": step.label, "ai": step.ai })));
+        Ok(snapshot)
+    }
+
+    /// Opens another timeline of the project, paused at its start.
+    pub fn show_timeline(&self, timeline_id: &str) -> Result<Value> {
+        self.host.session.open_timeline(timeline_id)?;
+        self.engine.send(Msg::Pause);
+        self.engine.send(Msg::Project(Arc::new(self.project()?)));
+        self.engine.send(Msg::Seek(0));
         self.snapshot()
     }
 
@@ -151,14 +189,14 @@ impl Open {
         self.snapshot()
     }
 
-    /// Runs one of the agents' tools for the editor, with the same checks and the same result an agent gets.
-    pub fn tool(&self, name: &str, args: Value) -> Result<Value> {
-        Ok(serde_json::to_value(self.backend.answer(name, args))?)
-    }
-
     pub fn preview(&self, msg: Msg) -> Result<Value> {
         self.engine.send(msg);
         Ok(Value::Null)
+    }
+
+    /// Silences playback while its clock runs on; the project and the export keep their sound.
+    pub fn mute(&self, on: bool) {
+        self.engine.muted.store(on, Ordering::Relaxed);
     }
 }
 
@@ -170,20 +208,49 @@ fn snapshot(host: &Host, shared: &Shared) -> Result<Value> {
 }
 
 /// Turns the session's events into the shell's: the project after every change, from the editor, a job or an
-/// agent, what is saved, and the agents' jobs.
-fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, shared: Arc<Shared>, cache: PathBuf) {
+/// agent, what is saved, and the agents' jobs. Has the style learn from the user's edits once they rest.
+fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, shared: Arc<Shared>) {
     let spawned = std::thread::Builder::new().name("session-events".into()).spawn(move || {
-        while let Ok(event) = rx.recv() {
+        let mut run = None;
+        loop {
+            let due = *shared.learn_at.lock().unwrap();
+            let next = match due {
+                Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
             let Some(host) = host.upgrade() else { break };
+            let event = match next {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    // Closing the project may have taken it meanwhile.
+                    if shared.learn_at.lock().unwrap().take().is_some() {
+                        learn_edits(&host);
+                    }
+                    continue;
+                }
+            };
             if !shared.alive.load(Ordering::Acquire) {
                 continue;
+            }
+            if let SessionEvent::Run(Some(begun)) = &event {
+                run = Some(begun.clone());
+            }
+            if let SessionEvent::Changed { origin, .. } = &event
+                && matches!(origin, Origin::User | Origin::Undo | Origin::Redo | Origin::Restore)
+            {
+                *shared.learn_at.lock().unwrap() = Some(Instant::now() + LEARN_AFTER);
             }
             match event {
                 SessionEvent::Changed { .. } | SessionEvent::Run(_) => {
                     if let Ok(state) = host.session.state() {
                         let project = Arc::new(state.project);
-                        prepare_sound(&shared, &project, &cache);
-                        prepare_mattes(&shared, &Arc::downgrade(&host), &engine, &project, &cache);
+                        jobs::name_project(&project.name);
+                        nuzky_core::telemetry::forget_names(&project);
+                        prepare::go_on();
+                        if !shared.alive.load(Ordering::Acquire) {
+                            continue;
+                        }
                         engine.send(Msg::Project(project));
                     }
                     if let Ok(snapshot) = snapshot(&host, &shared) {
@@ -212,10 +279,17 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
                         }),
                         &[],
                     );
+                    if kind == "export" && status == "done" {
+                        assistant::exported(&host, &id);
+                    }
                 }
                 SessionEvent::TranscriptsChanged => emit("transcripts", &Value::Null, &[]),
                 SessionEvent::Tool { name } => emit("tool", &json!({ "name": name }), &[]),
-                SessionEvent::RunSummary { .. } => {}
+                SessionEvent::RunSummary { run_id, changes, step, changed } => {
+                    // None for a card already shown, whose last run the agent took back.
+                    let label = run.take_if(|run| run.run_id == run_id).map(|run| run.label);
+                    assistant::run_ended(&host, step, label, changes, changed);
+                }
             }
         }
     });
@@ -224,100 +298,29 @@ fn pump(rx: Receiver<SessionEvent>, host: Weak<Host>, engine: Arc<Engine>, share
     }
 }
 
-/// Decodes the sound of each file on the timeline once into the cache, which playback and export mix from, with
-/// Clean voice and Reduce echo where a clip asks for them; playback uses the plain sound until they are made.
-fn prepare_sound(shared: &Arc<Shared>, project: &Project, cache: &Path) {
-    for clip in project.tracks.iter().flat_map(|t| &t.clips) {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.asset(asset_id).filter(|a| has_audio(a) && Path::new(&a.path).is_file()) else {
-            continue;
-        };
-        for chain in chains(clip).0 {
-            let target = chain.path(cache, asset);
-            if target.exists() || !shared.preparing.lock().unwrap().insert(target.clone()) {
-                continue;
-            }
-            let (asset, cache, shared) = (asset.clone(), cache.to_path_buf(), shared.clone());
-            jobs::spawn("audio", move |cancel, report| {
-                let result = chain.ensure(&cache, &asset, |part| {
-                    report(part, "Preparing sound");
-                    jobs::check(cancel)
-                });
-                shared.preparing.lock().unwrap().remove(&target);
-                result.map(|_| Value::Null)
-            })
-            .ok();
-        }
-    }
-}
-
-/// Finds the person in the frames that clips with a background show, as a job per file; the preview shows them as
-/// recorded until then and switches as parts get done. A job no clip needs any more stops, nothing starts while the
-/// person model is missing, and a file that failed is not tried again while the project is open.
-fn prepare_mattes(shared: &Arc<Shared>, host: &Weak<Host>, engine: &Arc<Engine>, project: &Project, cache: &Path) {
-    let missing = nuzky_engine::matte::missing(cache, project);
-    let mut mattes = shared.mattes.lock().unwrap();
-    for (path, job) in mattes.iter() {
-        if let Some(id) = job
-            && !missing.iter().any(|(asset, _)| asset.path == *path)
-        {
-            jobs::cancel(id).ok();
-        }
-    }
-    let dir = nuzky_analysis::models_dir();
-    if missing.is_empty() || models::require(models::BACKGROUND, &dir).is_err() {
-        return;
-    }
-    for (asset, chunks) in missing {
-        if !Path::new(&asset.path).is_file() || mattes.contains_key(&asset.path) {
-            continue;
-        }
-        let path = asset.path.clone();
-        let (shared, host, engine, cache, dir) =
-            (shared.clone(), host.clone(), engine.clone(), cache.to_path_buf(), dir.clone());
-        let spawned = jobs::spawn("matte", move |cancel, report| {
-            let mut drawn = Instant::now();
-            let result = nuzky_vision::matte::prepare_file(&asset, &chunks, &cache, &dir, cancel, &mut |part| {
-                report(part, "Finding the person");
-                if drawn.elapsed() > Duration::from_secs(1) {
-                    drawn = Instant::now();
-                    engine.send(Msg::Redraw);
-                }
-            });
-            engine.send(Msg::Redraw);
-            {
-                let mut mattes = shared.mattes.lock().unwrap();
-                if result.is_err() && !cancel.load(Ordering::Relaxed) {
-                    mattes.insert(asset.path.clone(), None);
-                } else {
-                    mattes.remove(&asset.path);
-                }
-            }
-            // The background may have come back or changed meanwhile.
-            if shared.alive.load(Ordering::Acquire)
-                && let Some(open) = host.upgrade()
-                && let Ok(state) = open.session.state()
-            {
-                prepare_mattes(&shared, &host, &engine, &state.project, &cache);
-            }
-            result.map(|()| Value::Null)
-        });
-        if let Ok(Value::String(id)) = spawned {
-            mattes.insert(path, Some(id));
-        }
-    }
-}
-
 /// Where the preview reports: the shell, which shows frames in a native layer.
-struct Shell;
+struct Shell(Arc<Shared>);
+
+impl Shell {
+    /// The player ends on threads of its own, so it may still speak of a project that is closed.
+    fn tell(&self, kind: &str, value: &Value, data: &[u8]) {
+        if self.0.alive.load(Ordering::Acquire) {
+            emit(kind, value, data);
+        }
+    }
+}
 
 impl Events for Shell {
     fn transport(&self, transport: Transport) {
-        emit("transport", &serde_json::to_value(transport).unwrap_or_default(), &[]);
+        self.tell("transport", &serde_json::to_value(transport).unwrap_or_default(), &[]);
     }
 
     fn error(&self, error: Option<&str>) {
-        emit("previewError", &json!({ "message": error }), &[]);
+        self.tell("previewError", &json!({ "message": error }), &[]);
+    }
+
+    fn effects_skipped(&self, names: &[String]) {
+        emit("effectsSkipped", &json!({ "names": names }), &[]);
     }
 }
 
@@ -328,6 +331,6 @@ impl FrameSink for Shell {
             "width": width, "height": height, "tUs": t_us, "delay": delay, "generation": generation,
             "playing": flags & FLAG_PLAYING != 0,
         });
-        emit("frame", &info, rgba);
+        self.tell("frame", &info, rgba);
     }
 }

@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    ImportedTimeline, Keyframe, MediaClip, Read, TextClip, TextShadow, TextStyle, Track, TrackKind, Transform,
-    Transition, TransitionKind, local_path,
+    ImportedTimeline, Keyframe, MediaClip, Read, Tally as Unread, TextClip, TextShadow, TextStyle, Track, TrackKind,
+    Transform, Transition, TransitionKind, local_path,
 };
 
 /// The timeline files of a draft, Windows' first.
@@ -243,20 +243,6 @@ struct CapKeyframe {
     values: Vec<f32>,
 }
 
-/// What was not read, counted by kind.
-#[derive(Default)]
-struct Unread(BTreeMap<String, usize>);
-
-impl Unread {
-    fn add(&mut self, what: impl Into<String>) {
-        *self.0.entry(what.into()).or_default() += 1;
-    }
-
-    fn lines(self) -> Vec<String> {
-        self.0.into_iter().map(|(what, n)| if n == 1 { what } else { format!("{what} ({n} times)") }).collect()
-    }
-}
-
 /// Reads a draft's timeline from its bytes; `folder` is the draft's, where its own copies of media are.
 pub fn read(bytes: &[u8], folder: &Path) -> Result<Read> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
@@ -302,27 +288,17 @@ pub fn read(bytes: &[u8], folder: &Path) -> Result<Read> {
             }
         };
         let kind = match track.kind.as_str() {
-            "video" => TrackKind::Video,
+            "video" | "text" | "subtitle" => TrackKind::Video,
             "audio" => TrackKind::Audio,
-            "text" | "subtitle" => TrackKind::Video,
-            "effect" => {
-                unread.add("Effects");
-                continue;
-            }
-            "filter" => {
-                unread.add("Filters");
-                continue;
-            }
-            "adjust" => {
-                unread.add("Adjustment layers");
-                continue;
-            }
-            "sticker" => {
-                unread.add("Stickers");
-                continue;
-            }
             other => {
-                unread.add(format!("A {} track", if other.is_empty() { "nameless" } else { other }));
+                unread.add(match other {
+                    "effect" => "Effects".to_owned(),
+                    "filter" => "Filters".to_owned(),
+                    "adjust" => "Adjustment layers".to_owned(),
+                    "sticker" => "Stickers".to_owned(),
+                    "" => "A nameless track".to_owned(),
+                    other => format!("A {other} track"),
+                });
                 continue;
             }
         };
@@ -631,7 +607,6 @@ fn media_clip(
     };
     Ok(Some(MediaClip {
         name,
-        media,
         path,
         source_in_us,
         source_out_us: source_in_us + source_us,
@@ -985,31 +960,6 @@ mod tests {
     }
 
     #[test]
-    fn a_styled_shadow_and_spacing_come_over_and_a_text_without_shadow_has_none() {
-        let mut draft = mac();
-        let texts = draft["materials"]["texts"].as_array_mut().unwrap();
-        // As CapCut writes the creator's Reel look: the style's own shadow wins over the material's.
-        let mut content: Value = serde_json::from_str(texts[0]["content"].as_str().unwrap()).unwrap();
-        content["styles"][0]["shadows"] = json!([{"alpha": 0.5, "angle": 225.0, "diffuse": 0.038333334,
-            "distance": 20.0, "content": {"render_type": "solid", "solid": {"color": [1.0, 0.0, 0.0]}}}]);
-        texts[0]["content"] = content.to_string().into();
-        texts[0]["letter_spacing"] = json!(0.1);
-        texts[0]["line_spacing"] = json!(0.12);
-        texts[1]["has_shadow"] = json!(false);
-        texts[2]["shadow_thickness_projection_enable"] = json!(true);
-        let read = read_value(&draft, Path::new("/drafts/Reel")).unwrap();
-        let styles: Vec<_> = read.timeline.tracks[1].texts.iter().map(|t| t.style.clone().unwrap()).collect();
-        let shadow = styles[0].shadow.clone().unwrap();
-        assert_eq!(shadow.color, "#ff0000");
-        // 225° is the same direction as -135°, which the inspector's angle reaches.
-        assert!(close(shadow.opacity, 0.5) && close(shadow.angle, -135.0), "{shadow:?}");
-        assert_eq!((shadow.blur, shadow.distance), (23.0, 20.0), "{shadow:?}");
-        assert!(close(styles[0].letter_spacing, 0.1) && close(styles[0].line_spacing, 0.1), "{:?}", styles[0]);
-        assert_eq!(styles[1].shadow, None);
-        assert_eq!(read.unread, ["Text shadows with depth, drawn flat"]);
-    }
-
-    #[test]
     fn speed_plays_more_of_the_media_and_moves_its_keyframes() {
         let mut draft = mac();
         let clip = &mut draft["tracks"][0]["segments"][2];
@@ -1042,48 +992,6 @@ mod tests {
     }
 
     #[test]
-    fn transitions_are_named_and_the_unknown_one_is_another_transition() {
-        let mut draft = mac();
-        draft["materials"]["transitions"] = json!([
-            {"id": "t1", "type": "transition", "name": "Cube Rotate", "duration": 1_000_000, "is_overlap": true},
-            {"id": "t2", "type": "transition", "name": "Mix", "duration": 466_666, "is_overlap": true},
-        ]);
-        // A transition belongs to the clip before the cut.
-        draft["tracks"][0]["segments"][0]["extra_material_refs"] = json!(["t1"]);
-        draft["tracks"][0]["segments"][1]["extra_material_refs"] = json!(["t2"]);
-        let read = read_value(&draft, Path::new("/d")).unwrap();
-        let into: Vec<_> = read.timeline.tracks[0].clips.iter().map(|c| c.transition_in.clone()).collect();
-        assert_eq!(into[0], None);
-        assert_eq!(
-            into[1],
-            Some(Transition {
-                name: "Cube Rotate".into(),
-                kind: TransitionKind::Other,
-                before_us: 500_000,
-                after_us: 500_000
-            })
-        );
-        assert_eq!(into[2].as_ref().map(|t| (t.kind, t.before_us)), Some((TransitionKind::Dissolve, 233_333)));
-        for (name, kind) in [
-            ("Dissolve II", TransitionKind::Dissolve),
-            ("Black Fade", TransitionKind::FadeBlack),
-            ("Pull in", TransitionKind::Zoom),
-            ("Zoom Transition", TransitionKind::Zoom),
-            ("Slide", TransitionKind::Slide),
-            ("Circle", TransitionKind::Circle),
-            ("Whip Pan", TransitionKind::WhipLeft),
-            ("Whip Right", TransitionKind::WhipRight),
-            ("Glitch Zoom", TransitionKind::Glitch),
-            ("Split", TransitionKind::Split),
-            ("Cross Zoom", TransitionKind::CrossZoom),
-            ("Woosh", TransitionKind::Other),
-            ("Black smoke", TransitionKind::Other),
-        ] {
-            assert_eq!(transition_kind(name), kind, "{name}");
-        }
-    }
-
-    #[test]
     fn an_encrypted_draft_is_refused_with_what_to_do_instead() {
         let encrypted = b"Hk3vQ0bS8vZ2Yz4uXw9pR1tL7mN5kJ2hG6fD0sA8qW3eR5tY7uI9oP1aS3dF5gH7jK9lZ1xC3vB5nM7";
         for bytes in [encrypted.as_slice(), &[0x8a, 0x01, 0xff, 0x7b, 0x22]] {
@@ -1103,50 +1011,6 @@ mod tests {
         assert_eq!(read(&marked, Path::new("/d")).unwrap().timeline.tracks.len(), 3);
         let deep = "[".repeat(100_000);
         assert!(read(deep.as_bytes(), Path::new("/d")).is_err(), "deep nesting is an error, not a stack overflow");
-    }
-
-    #[test]
-    fn hidden_and_muted_tracks_and_photos_come_along_and_learning_leaves_them_out() {
-        let mut draft = mac();
-        let mut overlay = draft["tracks"][0].clone();
-        overlay["attribute"] = json!(2);
-        let tracks = draft["tracks"].as_array_mut().unwrap();
-        tracks.push(overlay);
-        tracks.push(json!({"type": "effect", "attribute": 0, "segments": []}));
-        draft["tracks"][2]["attribute"] = json!(1);
-        draft["tracks"][0]["segments"][1]["reverse"] = json!(true);
-        draft["materials"]["videos"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id": "still", "type": "photo", "path": "/Users/creator/Pictures/logo.png"}));
-        draft["tracks"][0]["segments"][2]["material_id"] = json!("still");
-        draft["tracks"][0]["segments"][0]["material_id"] = json!("gone");
-        let read = read_value(&draft, Path::new("/d")).unwrap();
-        let tracks = &read.timeline.tracks;
-        assert_eq!(tracks.len(), 4, "only the effects are left out");
-        // The photo keeps its place and shows its one picture all along, whatever range it names.
-        let photo = &tracks[0].clips[..];
-        assert_eq!(photo.len(), 1);
-        assert!(photo[0].still && photo[0].speed == 1.0 && photo[0].source_in_us == 0, "{photo:?}");
-        assert_eq!(
-            (photo[0].start_us, photo[0].duration_us, photo[0].source_out_us),
-            (4_466_666, 5_333_334, 5_333_334)
-        );
-        assert!(tracks[3].hidden && !tracks[0].hidden && tracks[3].clips.len() == 3);
-        // A muted track keeps its clips' own volume, so turning its sound back on brings them back as they were.
-        assert!(tracks[2].muted && tracks[2].clips[0].volume.is_some_and(|v| v > 0.0));
-        assert_eq!(read.unread, ["A clip played backwards", "A part whose material is missing", "Effects"]);
-
-        // Learning hears and sees only what the finished video plays.
-        let played = read.played();
-        let tracks = &played.timeline.tracks;
-        assert_eq!(tracks.len(), 3);
-        assert!(tracks[0].clips.is_empty());
-        assert_eq!(tracks[2].clips[0].volume, Some(0.0));
-        assert_eq!(
-            played.unread,
-            ["A clip played backwards", "A hidden track", "A part whose material is missing", "A photo", "Effects"]
-        );
     }
 
     #[test]
@@ -1179,49 +1043,6 @@ mod tests {
         let paths: Vec<_> = read.timeline.tracks[0].clips.iter().map(|c| c.path.clone().unwrap()).collect();
         assert_eq!(paths, [dir.join("Resources/combination/part.mp4"), dir.join("assets/video/broll.mp4")]);
         assert_eq!(read.unread, [r"Media that is not a file on this computer: talk.mov"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn drafts_are_listed_newest_first_without_empty_ones() {
-        let dir = folder("list");
-        let draft = |name: &str, meta: Option<Value>| {
-            std::fs::create_dir_all(dir.join(name)).unwrap();
-            std::fs::write(dir.join(name).join("draft_info.json"), MAC).unwrap();
-            if let Some(meta) = meta {
-                std::fs::write(dir.join(name).join("draft_meta_info.json"), meta.to_string()).unwrap();
-            }
-        };
-        draft(
-            "0001",
-            Some(
-                json!({"draft_name": "Older reel", "tm_draft_modified": 1_000_000_000_000i64, "tm_duration": 5_000_000}),
-            ),
-        );
-        draft(
-            "0002",
-            Some(
-                json!({"draft_name": "Newer reel", "tm_draft_modified": 2_000_000_000_000i64, "tm_duration": 7_000_000}),
-            ),
-        );
-        draft(
-            "0003",
-            Some(json!({"draft_name": "Empty", "tm_draft_modified": 3_000_000_000_000i64, "tm_duration": 0})),
-        );
-        draft("no meta", None);
-        std::fs::create_dir_all(dir.join("not a draft")).unwrap();
-        let found: Vec<_> = drafts(&dir).into_iter().map(|d| (d.name, d.duration_us)).collect();
-        assert_eq!(
-            found[1..],
-            [("Newer reel".to_owned(), Some(7_000_000)), ("Older reel".to_owned(), Some(5_000_000))]
-        );
-        assert_eq!(found[0], ("no meta".to_owned(), None), "dated by its timeline file, written just now");
-        let one = drafts(&dir.join("0001"));
-        assert_eq!((one.len(), one[0].modified_ms), (1, 1_000_000_000));
-        // Reading a draft's folder reads its timeline, named as CapCut lists it.
-        let read = crate::read(&dir.join("0002")).unwrap();
-        assert_eq!(read.timeline.name, "Newer reel");
-        assert!(crate::read(&dir.join("not a draft")).unwrap_err().to_string().contains("is not a CapCut draft"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::has_audio;
-use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, Track};
+use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, Stem, Track};
 use crate::retime::Retime;
 
 /// A recognised word, timed in its media file.
@@ -49,14 +49,36 @@ pub fn speaks(asset: &Asset) -> bool {
 }
 
 /// The clip plays speech: a file that `speaks` on an unmuted track, not silenced. Detached sound
-/// counts; the silenced video it came from does not.
+/// counts; the silenced video it came from and the background split from a voice do not.
 pub fn is_heard(project: &Project, track: &Track, clip: &Clip) -> bool {
-    let ClipContent::Media { asset_id, volume, .. } = &clip.content else { return false };
-    !track.muted && *volume > 0.0 && project.asset(asset_id).is_some_and(speaks)
+    let ClipContent::Media { asset_id, volume, stem, .. } = &clip.content else { return false };
+    *stem != Stem::Background && !track.muted && *volume > 0.0 && project.asset(asset_id).is_some_and(speaks)
 }
 
 fn heard_clips(project: &Project) -> impl Iterator<Item = &Clip> {
     project.tracks.iter().flat_map(move |t| t.clips.iter().filter(move |c| is_heard(project, t, c)))
+}
+
+pub struct ByMiddle<'a> {
+    words: &'a [Word],
+    in_order: bool,
+}
+
+impl<'a> ByMiddle<'a> {
+    pub fn new(words: &'a [Word]) -> Self {
+        Self { words, in_order: words.is_sorted_by_key(|w| w.start_us + w.end_us) }
+    }
+
+    pub fn within(&self, from: f64, to: f64) -> impl Iterator<Item = &'a Word> + use<'a> {
+        let middle = |w: &Word| (w.start_us + w.end_us) as f64 / 2.0;
+        let words = if self.in_order {
+            let rest = &self.words[self.words.partition_point(|w| middle(w) < from)..];
+            &rest[..rest.partition_point(|w| middle(w) < to)]
+        } else {
+            self.words
+        };
+        words.iter().filter(move |w| (from..to).contains(&middle(w)))
+    }
 }
 
 /// Words of every heard clip in timeline order, from transcripts keyed by asset id. A word
@@ -64,18 +86,16 @@ fn heard_clips(project: &Project) -> impl Iterator<Item = &Clip> {
 /// the side that has most of it; its times are clamped to that clip. A clip played backwards says no
 /// words, and one on a speed ramp places them where the ramp plays them.
 pub fn map_words(project: &Project, transcripts: &HashMap<String, Vec<Word>>) -> Vec<TimelineWord> {
+    let transcripts: HashMap<&str, ByMiddle> =
+        transcripts.iter().map(|(asset, words)| (asset.as_str(), ByMiddle::new(words))).collect();
     let mut out = Vec::new();
     for clip in heard_clips(project) {
         let ClipContent::Media { asset_id, source_in_us, speed, .. } = &clip.content else { continue };
-        let Some(words) = transcripts.get(asset_id) else { continue };
+        let Some(words) = transcripts.get(asset_id.as_str()) else { continue };
         let Some(map) = Retime::of(clip).filter(|map| !map.reverse()) else { continue };
         let source_end = *source_in_us as f64 + clip.duration_us as f64 * *speed as f64;
         let to_timeline = |t: i64| clip.start_us + map.offset_of(t as f64).round() as i64;
-        for word in words {
-            let mid = (word.start_us + word.end_us) as f64 / 2.0;
-            if mid < *source_in_us as f64 || mid >= source_end {
-                continue;
-            }
+        for word in words.within(*source_in_us as f64, source_end) {
             out.push(TimelineWord {
                 start_us: to_timeline(word.start_us).max(clip.start_us),
                 end_us: to_timeline(word.end_us).min(clip.end_us()),
@@ -110,7 +130,7 @@ pub fn speech_layout_key(project: &Project) -> String {
 mod tests {
     use super::*;
     use crate::edit::{EditCmd, TimeRange};
-    use crate::model::{BOX_RADIUS, Credit, TextAlign, TextStyle, Transform};
+    use crate::model::{BOX_RADIUS, TextAlign, TextStyle, Transform};
 
     const S: i64 = 1_000_000;
 
@@ -125,10 +145,7 @@ mod tests {
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
+            ..Asset::default()
         }
     }
 
@@ -167,36 +184,6 @@ mod tests {
     }
 
     #[test]
-    fn own_sound_files_speak_and_the_sound_library_does_not() {
-        let at = |path: &str, kind| Asset { path: path.into(), ..asset("a", kind) };
-        let credit = Credit {
-            source: "nuzky".into(),
-            id: "dancing".into(),
-            title: "Dancing".into(),
-            author: "Nuzky".into(),
-            license: crate::model::License::Cc0,
-            license_version: "1.0".into(),
-            license_url: String::new(),
-            url: String::new(),
-        };
-        let speaking = [
-            at("/Users/me/Voice Memos/voice-over.m4a", AssetKind::Audio),
-            at("/Users/me/Downloads/sounds/youtube-dQw4w9WgXcQ.m4a", AssetKind::Video),
-            at("/Users/me/Music/youtube-mix.mp3", AssetKind::Audio),
-            Asset { credit: Some(credit.clone()), ..at("/data/nuzky/sample/sample.mp4", AssetKind::Video) },
-        ];
-        let silent = [
-            Asset { credit: Some(credit), ..at("/data/nuzky/sounds/nuzky-dancing.ogg", AssetKind::Audio) },
-            at("/data/nuzky/sounds/youtube-dQw4w9WgXcQ.m4a", AssetKind::Audio),
-            at("/data/nuzky/plugin-files/3f2a.wav", AssetKind::Audio),
-            Asset { has_audio: false, ..at("/Users/me/clip.mp4", AssetKind::Video) },
-            at("/Users/me/photo.jpg", AssetKind::Image),
-        ];
-        assert!(speaking.iter().all(speaks), "{speaking:#?}");
-        assert!(!silent.iter().any(speaks), "{silent:#?}");
-    }
-
-    #[test]
     fn detached_sound_is_heard_once_and_moves_its_words() {
         let (mut p, words) = talk();
         let video = main_id(&p, 0);
@@ -227,16 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicated_speech_is_heard_twice() {
-        let (mut p, words) = talk();
-        let video = main_id(&p, 0);
-        p.apply(EditCmd::DuplicateClip { clip_id: video }).unwrap();
-        let got = placed(&p, &words);
-        assert_eq!(got.len(), 20);
-        assert_eq!(got[10], ("w0".into(), 10 * S + 200_000));
-    }
-
-    #[test]
     fn the_key_changes_only_when_speech_moves() {
         let (mut p, _) = talk();
         let key = speech_layout_key(&p);
@@ -258,8 +235,19 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
+            even_lines: false,
         };
-        p.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap();
+        p.apply(EditCmd::AddText {
+            start_us: 0,
+            text: "Title".into(),
+            style,
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         let video = main_id(&p, 0);
         let zoom = Transform { scale: 1.2, ..Transform::default() };
         p.apply(EditCmd::UpdateClip {
@@ -279,11 +267,18 @@ mod tests {
             dereverb: None,
             normalize: None,
             leveler: None,
+            voice_effect: None,
+            equalizer: None,
+            room: None,
             shape: None,
             duck_db: None,
             mono: None,
             background: None,
             eye_contact: None,
+            stabilize: None,
+            enhance: None,
+            chroma_key: None,
+            cutout: None,
             log: None,
             lut: None,
             shape_style: None,

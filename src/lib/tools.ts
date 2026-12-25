@@ -1,10 +1,13 @@
 import { AudioLines, AudioWaveform, Captions, Clapperboard, ScanFace, ZoomIn, type LucideIcon } from "lucide-react";
 import { api, errorText, plainError } from "./api";
-import { RHYTHMS, musicClipOf, useBeats } from "./beats";
+import { useBeats } from "./beats";
+import { RHYTHMS } from "./beatText";
+import { musicClipOf } from "./projectStatus";
 import { showInspector } from "./dock";
 import { CAPTION_STYLES, FORMATS, canvasSize, canvasUnit, formatLabel, isLook } from "./presets";
 import { useReframe, reframe, whyNotReframe } from "./reframe";
-import { captionLook, cleanupSummary, knownTranscriptView, speechBlocker, startSpeech } from "./speech";
+import { captionLook, cleanupSummary, knownTranscriptView, startSpeech } from "./speech";
+import { speechBlocker } from "./transcript";
 import { AI_EDITING, isCaptionTrack, mainClips, openLibrary, openRecap, undoAction, useEditor, type PanelTab } from "./store";
 import type { BeatPlans, Clip, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
 import { stopFindingZooms, suggestZooms, useZooms } from "./zooms";
@@ -82,7 +85,7 @@ function revealBeats(clipId: string) {
 }
 
 /** Starts the face model's download; a failure toast says why with Try again. */
-export const downloadFaceModel = () => api.startVisionModels(false, "reframe").catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
+export const downloadFaceModel = () => api.startVisionModels(false, "face").catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
 
 /** Reframes the whole video for 9:16, at the canvas's resolution. */
 export function reframeVertical(project: Project) {

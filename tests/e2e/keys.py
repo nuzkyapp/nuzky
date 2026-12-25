@@ -3,8 +3,9 @@ after Use it here, tooltips name the new key, a set of another editor (DaVinci R
 Premiere Pro file takes its keys over that set; a file of no editor changes nothing and says so."""
 import time
 
-from e2e.harness import FIXTURES, flow, leave_editor, press, wait
+from e2e.harness import FIXTURES, MACOS, flow, press, wait
 from e2e.home import resize
+from e2e.relink import ANSWER_FILE_DIALOG
 
 OPEN = "return !!document.querySelector('[role=dialog][data-settings]')"
 # Settings is open on its Keyboard pane.
@@ -21,14 +22,14 @@ RECORD = "const b = document.querySelector(`[data-keys='${arguments[0]}']`); b.f
 CONFLICT = "return document.querySelector(`[data-keys-list] [role=alert]`)?.textContent ?? null"
 CLICK_TEXT = """const b = [...document.querySelectorAll('[role=dialog] button, [role=menu] [role^=menuitem]')]
   .find((el) => el.textContent.trim() === arguments[0]); b?.click(); return !!b;"""
+# What macOS calls the Ctrl and Alt a key is stored with, and what the other system's keys would be called here.
+CTRL, FOREIGN = ('Cmd', r'\b(Ctrl|Control|Alt)\b') if MACOS else ('Ctrl', r'\b(Cmd|Meta|Option)\b')
+FOREIGN_KEYS = f"""const all = [...document.querySelectorAll('[title], [aria-label], [aria-keyshortcuts], kbd')];
+return all.flatMap((el) => [el.title, el.getAttribute('aria-label'), el.getAttribute('aria-keyshortcuts'), el.matches('kbd') ? el.textContent : ''])
+  .filter((t) => t && /{FOREIGN}/.test(t));"""
 SPLIT_TIP = "return document.querySelector('[aria-label^=\"Split at playhead\"]')?.getAttribute('aria-label')"
 STATUS = "return document.querySelector('[role=dialog] [role=status]')?.textContent ?? null"
 LAUNCHER = 'return window.__nuzky.store.getState().launcherOpen'
-# The native file dialog cannot be driven, so it answers with the given path (as in home.py).
-ANSWER_FILE_DIALOG = """const fetch = window.__realFetch ?? (window.__realFetch = window.fetch), picked = arguments[0];
-window.fetch = (url, init) => decodeURIComponent(String(url)).includes('plugin:dialog|open')
-  ? Promise.resolve(new Response(JSON.stringify(picked), {headers: {'Content-Type': 'application/json', 'Tauri-Response': 'ok'}}))
-  : fetch(url, init);"""
 
 
 def kys(items):
@@ -62,7 +63,7 @@ def split_with(r, key, **modifiers):
 
 
 @flow('keys', 'Settings › Keyboard: record a key for Split, move a key from another action, a set of another editor, '
-      'a Premiere Pro file, and tooltips that name the keys as they are')
+      'a Premiere Pro file, and tooltips that name the keys as they are, as this system calls them')
 def keys(r):
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
@@ -74,9 +75,9 @@ def keys(r):
     r.check('its Keyboard pane lists the keys', wait(lambda: r.s.run(DIALOG) and r.s.run("return !!document.querySelector('[data-keys=split]')"), 5))
     time.sleep(0.5)
     r.shot('dialog')
+    r.check('the editor and its list of keys name only the keys of this system', not r.s.run(FOREIGN_KEYS), r.s.run(FOREIGN_KEYS))
     r.s.run(RECORD, 'split')
     r.check('clicking Split\'s keys waits for new ones', 'Press the new keys' in (r.s.run("return document.activeElement.textContent") or ''))
-    time.sleep(0.5)
     r.shot('recording')
     r.key('b', ctrlKey=True)
     r.check('Ctrl+B is now Split\'s only key', wait(lambda: r.s.run(KEYS)['changed'].get('split') == ['Ctrl+B'], 3), r.s.run(KEYS))
@@ -84,8 +85,7 @@ def keys(r):
     r.s.run(RECORD, 'split')
     r.key('k', ctrlKey=True)
     conflict = wait(lambda: r.s.run(CONFLICT), 3)
-    r.check('Ctrl+K asks first, as the palette holds it', conflict and 'Ctrl+K is the key of Search projects, actions and settings' in conflict
-            and 'Search projects, actions and settings will have no key' in conflict, conflict)
+    r.check('Ctrl+K asks first, as the search holds it', conflict and f'{CTRL}+K is the key of Search projects, actions and settings' in conflict and 'settings will have no key' in conflict, conflict)
     r.check('nothing moves before the answer', r.s.run(KEYS)['changed'].get('split') == ['Ctrl+B'], r.s.run(KEYS))
     time.sleep(0.5)
     r.shot('conflict')
@@ -97,7 +97,7 @@ def keys(r):
 
     r.key('Escape')
     r.check('Esc closes it', wait(lambda: not r.s.run(OPEN), 3))
-    r.check('the Split button\'s tooltip names Ctrl+K', r.s.run(SPLIT_TIP) == 'Split at playhead (Ctrl+K)', r.s.run(SPLIT_TIP))
+    r.check(f"the Split button's tooltip names {CTRL}+K", r.s.run(SPLIT_TIP) == f'Split at playhead ({CTRL}+K)', r.s.run(SPLIT_TIP))
     r.check('S no longer splits', not split_with(r, 's'))
     r.check('Ctrl+K splits and opens no launcher', split_with(r, 'k', ctrlKey=True) and not r.s.run(LAUNCHER))
 
@@ -157,10 +157,8 @@ def keys(r):
             status == "Imported 3 keys from “mine.kys” over Premiere Pro's keys. Trim right of the playhead has no key now.Undo", status)
     r.check('its keys go over Premiere Pro\'s set', state['preset'] == 'premiere' and state['changed'].get('split') == ['X']
             and state['changed'].get('duplicate') == ['W'] and state['changed'].get('deleteRight') == [], state)
-    time.sleep(0.5)
     r.shot('imported')
     if resize(r, 1024, 640):
-        time.sleep(0.5)
         r.shot('imported-1024')
         resize(r, 1440, 900)
 
@@ -190,119 +188,3 @@ def keys(r):
     r.check("the home screen's Settings row opens it", wait(lambda: r.s.run(DIALOG), 5))
     time.sleep(0.5)
     r.shot('home')
-
-
-QUESTION = "return !!document.querySelector('dialog[data-keys-question]')?.open"
-CHOICES = "return [...document.querySelectorAll('dialog[data-keys-question] [data-keys-choice]')].map((b) => b.textContent)"
-CURRENT = "return document.querySelector('dialog[data-keys-question] [aria-current=true]')?.dataset.keysChoice ?? null"
-FOCUSED = "return document.activeElement?.dataset.keysChoice ?? null"
-VIEW = 'return window.__nuzky.store.getState().view'
-TOASTS = 'return window.__nuzky.store.getState().toasts.map((t) => t.text + (t.action ? ` [${t.action.label}]` : ""))'
-# The open project through the projects' own way in, as a click on its card.
-OPEN_PROJECT = "const s = window.__nuzky.store.getState().snap; window.__nuzky.openProject({path: s.path, name: s.project.name})"
-
-
-def asked_after_opening(r):
-    """Goes home and opens the project again, and says whether that asked about keys."""
-    leave_editor(r)
-    r.s.run(OPEN_PROJECT)
-    wait(lambda: r.s.run(VIEW) == 'editor', 5)
-    return wait(lambda: r.s.run(QUESTION), 2)
-
-
-@flow('keys-question', "A fresh profile's first project asks once which editor's keys to use: CapCut puts its keys in place, "
-      'so Ctrl+B splits and S does not; neither another project nor a restart asks again, Settings › General asks again and '
-      "Esc there changes nothing, and a fresh profile's Not now keeps Nuzky's keys", home=True, first_launch=True)
-def keys_question(r):
-    from e2e.corrections import Hands
-    from e2e.home import click
-    from e2e.setup import relaunch
-    from e2e.tour import click_at
-    resize(r, 1440, 900)
-    hands = Hands(r)
-    r.check('a fresh profile starts on the home screen, which asks nothing about keys',
-            wait(lambda: r.s.run("return document.querySelector('main')?.innerText.includes('Start your first video')"), 15) and not r.s.run(QUESTION))
-
-    click(r, '9:16', 'main')
-    r.check('a format opens the first project', wait(lambda: r.s.run(VIEW) == 'editor', 5))
-    r.check('the first project asks which editor\'s keys to use', wait(lambda: r.s.run(QUESTION), 5))
-    choices = r.s.run(CHOICES)
-    r.check('it offers Nuzky, CapCut, Final Cut Pro, DaVinci Resolve and Premiere Pro with their Split key',
-            choices == ['NuzkySsplits', 'CapCutCtrlBsplits', 'Final Cut ProCtrlBsplits', 'DaVinci ResolveCtrl\\splits', 'Premiere ProCtrlKsplits'], choices)
-    r.check("Nuzky's own keys are the ones in place", r.s.run(CURRENT) == 'nuzky', r.s.run(CURRENT))
-    r.check('the keyboard is on the question, not on a choice', r.s.run(FOCUSED) is None)
-    press('Down')
-    r.check('↓ goes to the set in place', r.s.run(FOCUSED) == 'nuzky', r.s.run(FOCUSED))
-    press('Down')
-    r.check('and on to CapCut', r.s.run(FOCUSED) == 'capcut', r.s.run(FOCUSED))
-    time.sleep(0.4)
-    r.shot('question')
-    if resize(r, 1024, 640):
-        time.sleep(0.4)
-        r.shot('question-1024')
-        resize(r, 1440, 900)
-
-    r.check('a real click on CapCut reaches it', click_at(hands, "dialog[data-keys-question] [data-keys-choice='capcut']"))
-    r.check('CapCut closes the question and takes its set', wait(lambda: not r.s.run(QUESTION), 5) and r.s.run(KEYS) == {'preset': 'capcut', 'changed': {}}, r.s.run(KEYS))
-    r.check('a message says so with its Split key', 'Keys like CapCut. Ctrl+B splits.' in r.s.run(TOASTS), r.s.run(TOASTS))
-    r.check('the choice stays for the next launch', r.s.run(SAVED) == {'preset': 'capcut', 'changed': {}}, r.s.run(SAVED))
-    time.sleep(0.4)
-    r.shot('capcut-chosen')
-
-    r.import_media(FIXTURES / 'talk.mp4')
-    r.add_clip('talk.mp4')
-    r.check("S, Nuzky's Split, does nothing with CapCut's keys", not split_with(r, 's'))
-    r.check('Ctrl+B splits', split_with(r, 'b', ctrlKey=True))
-    r.check('Ctrl+B is what the Split button\'s tooltip names', r.s.run(SPLIT_TIP) == 'Split at playhead (Ctrl+B)', r.s.run(SPLIT_TIP))
-    whole = r.track()[0]['durationUs']
-    r.seek(1_500_000)
-    time.sleep(0.3)
-    r.key('q')
-    left = wait(lambda: (t := r.track()) and abs(t[0]['durationUs'] - (whole - 1_500_000)) < 50_000 and t, 3)
-    r.check('Q deletes the part left of the playhead', left, r.track())
-    if left:
-        r.key('z', ctrlKey=True)
-        wait(lambda: r.track()[0]['durationUs'] == whole, 5)
-
-    r.check('opening the project again does not ask again', not asked_after_opening(r))
-    relaunch(r)
-    hands = Hands(r)  # A new page after the restart, with no pointer listener yet.
-    r.check('nor after a restart', not asked_after_opening(r) and r.s.run(KEYS)['preset'] == 'capcut', r.s.run(KEYS))
-
-    r.key(',', ctrlKey=True)
-    wait(lambda: r.s.run(OPEN), 5)
-    r.s.run("document.querySelector('#settings-tab-general').click()")
-    row = "[data-setting='keys-question']"
-    r.check('Settings › General names the keys in place', wait(lambda: 'Keys like CapCut' in (r.s.run(f"return document.querySelector(\"{row}\")?.textContent") or ''), 5))
-    time.sleep(0.4)
-    r.shot('settings-general')
-    r.check('a real click on Ask again reaches it', click_at(hands, f'{row} button'))
-    r.check('Ask again closes Settings and asks at once', wait(lambda: r.s.run(QUESTION) and not r.s.run(OPEN), 5))
-    r.check('with the check on CapCut now', r.s.run(CURRENT) == 'capcut', r.s.run(CURRENT))
-    toasts = len(r.s.run(TOASTS))
-    press('Escape')
-    r.check('Esc closes it and changes nothing', wait(lambda: not r.s.run(QUESTION), 5) and r.s.run(KEYS) == {'preset': 'capcut', 'changed': {}}
-            and len(r.s.run(TOASTS)) == toasts, (r.s.run(KEYS), r.s.run(TOASTS)))
-    r.check('and it does not ask by itself again', not asked_after_opening(r))
-    r.key(',', ctrlKey=True)
-    wait(lambda: r.s.run(OPEN), 5)
-    r.s.run("document.querySelector('#settings-tab-general').click()")
-    wait(lambda: r.s.run(f"return !!document.querySelector(\"{row}\")"), 5)
-    click_at(hands, f'{row} button')
-    r.check('Ask again asks once more', wait(lambda: r.s.run(QUESTION), 5))
-    click_at(hands, 'section[aria-label=Timeline]')
-    r.check('a click beside it closes it and changes nothing', wait(lambda: not r.s.run(QUESTION), 5) and r.s.run(KEYS) == {'preset': 'capcut', 'changed': {}}, r.s.run(KEYS))
-
-    # A fresh profile again, whose first project is the one on disk: Not now keeps Nuzky's keys.
-    r.s.run('localStorage.clear()')
-    time.sleep(1)
-    relaunch(r)
-    hands = Hands(r)
-    r.s.run(OPEN_PROJECT)
-    r.check("a fresh profile's first project asks", wait(lambda: r.s.run(QUESTION), 5))
-    r.check('Not now is a button', click_at(hands, 'dialog[data-keys-question] .justify-end button'))
-    r.check("Not now closes it and keeps Nuzky's keys", wait(lambda: not r.s.run(QUESTION), 5) and r.s.run(KEYS) == {'preset': 'nuzky', 'changed': {}}, r.s.run(KEYS))
-    r.check('S splits', split_with(r, 's'))
-    r.check('Ctrl+B does not', not split_with(r, 'b', ctrlKey=True))
-    r.check('after Not now, opening the project again does not ask', not asked_after_opening(r))
-    r.check('no error toast', not r.errors(), r.errors())

@@ -5,38 +5,51 @@ mod audio;
 mod beats;
 mod boundaries;
 mod captions;
+mod card;
+mod clarity;
 mod emphasis;
+mod false_starts;
 mod fillers;
 mod ggml;
+mod phrasing;
 mod restarts;
 mod retakes;
 mod scenes;
+mod sentence_case;
 mod spectrum;
 mod speech;
+mod still;
 pub mod style;
+mod voice_check;
 mod wav2vec2;
+mod windows;
 
-pub use align::{ALIGN_MODELS, AlignModel, Aligner, Heard, align_model};
+pub use align::{ALIGN_MODELS, AlignModel, Aligner, Followed, Heard, align_model};
 pub use audio::{
-    ProgramLoudness, SilenceParams, loudness, loudness_cancellable, program_loudness, program_loudness_cancellable,
-    silences, silences_cancellable,
+    ProgramLoudness, SilenceParams, loudness_cancellable, program_loudness_cancellable, silences_cancellable,
 };
-pub use beats::{BeatDrop, Beats, Section, beats_cancellable, beats_in};
+pub use beats::{BeatDrop, Beats, Section, beats_cancellable};
 pub use boundaries::{align_to_sound, align_words};
-pub use captions::{CaptionGrouping, group_words};
+pub use captions::{CaptionGrouping, Wrap, group_words};
+pub use card::{card_failed, small_card, tell_card_failed, use_card_again};
+pub use clarity::{BandLevels, clarity};
 pub use emphasis::{
     Energy, Punch, Zoom, emphasis, emphasis_cancellable, emphasis_paced, key_words, prepared_word_energy, word_energy,
 };
 pub use fillers::{HESITATION_US, filler_words, hesitations};
 pub use ggml::{check_language, on_abort};
+pub use phrasing::Language;
 pub use restarts::{align_transcript, hear_while_recognising};
 pub use retakes::{Attempt, Filler, RetakeGroup, Retakes, Review, retakes, token as word_token};
 pub use scenes::{SceneCut, SceneParams, picture_difference, scene_cuts, scene_cuts_cancellable, scene_cuts_in};
+pub use sentence_case::{capitalised, finishes};
 pub use spectrum::{Hum, Spectrum, Tone, spectrum};
 pub use speech::{
-    AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region,
-    transcribe_with_regions, transcribe_words, transcribe_words_cancellable, use_gpu,
+    AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region, use_gpu,
 };
+pub use still::{STILL_US, still_ranges_cancellable};
+pub use voice_check::{VoiceCheck, voice_check};
+pub use windows::distance;
 
 use serde::{Deserialize, Serialize};
 

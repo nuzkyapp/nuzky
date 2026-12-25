@@ -6,18 +6,9 @@ import { useDock } from "./dock";
 import { useSpeech } from "./speech";
 import { aiLocked, openLibrary, projectDuration, useEditor } from "./store";
 import { closeVoiceover, useVoiceover } from "./voiceover";
-import { US } from "./time";
+import { FIND_CHAPTERS, MIN_CHAPTERS_VIDEO_US, renamed } from "./transcript";
 import type { ChapterList } from "./types";
-
-/** The longest chapter title, as `MAX_CHAPTER_TITLE_CHARS` in model.rs. */
-export const MAX_CHAPTER_TITLE = 100;
-
-/** YouTube shows chapters only in a video this long: three of 10 s. */
-export const MIN_CHAPTERS_VIDEO_US = 30 * US;
-
-/** What Suggest chapters asks the AI panel's agent; the guide it reads tells it how. */
-export const FIND_CHAPTERS =
-  "Suggest YouTube chapters for this video from what is said, with short titles in the language of the video. Transcribe it first if it has no transcript. Don't change the video itself.";
+import { sameTimeline } from "./timelineViews";
 
 interface ChaptersState {
   /** The Chapters region of the Transcript tab is open. */
@@ -44,13 +35,6 @@ export function openChapters(focus: number | null = null) {
   useChapters.setState({ open: true, focus });
 }
 
-/** The last of `starts` the playhead has passed, or -1 before the first. */
-export function currentChapter(starts: number[], timeUs: number) {
-  let current = -1;
-  starts.forEach((start, i) => start <= timeUs && (current = i));
-  return current;
-}
-
 /** Why Suggest chapters cannot ask the AI panel's agent now, or null. */
 export function suggestBlocked(durationUs: number): string | null {
   if (durationUs < MIN_CHAPTERS_VIDEO_US) return "YouTube shows chapters only in a video of 30 s or more";
@@ -66,12 +50,12 @@ export function suggestChapters() {
   if (suggestBlocked(projectDuration(snap.project))) return;
   useDock.setState({ open: true });
   useChapters.setState({ finding: true });
-  void send(FIND_CHAPTERS, "project");
+  void send(FIND_CHAPTERS, "project", undefined, { type: "chapters" });
 }
 
 useEditor.subscribe(function showSuggestedChapters(s, prev) {
   const count = (snap: typeof s.snap) => snap?.project?.chapters?.length ?? 0;
-  if (s.snap?.sessionEpoch === prev.snap?.sessionEpoch && count(prev.snap) === 0 && count(s.snap) > 0) useChapters.setState({ open: true });
+  if (sameTimeline(s.snap, prev.snap) && count(prev.snap) === 0 && count(s.snap) > 0) useChapters.setState({ open: true });
 });
 
 useAgent.subscribe(function endFindingWithTheAnswer(s, prev) {
@@ -81,9 +65,8 @@ useAgent.subscribe(function endFindingWithTheAnswer(s, prev) {
 /** Renames the chapters, as one undo step; an empty title keeps the one before. */
 export function renameChapters(titles: string[]) {
   return useEditor.getState().edit((project) => {
-    const chapters = project.chapters ?? [];
-    const next = chapters.map((c, i) => ({ ...c, title: titles[i]?.trim() || c.title }));
-    return next.some((c, i) => c.title !== chapters[i].title) ? { type: "setChapters", chapters: next } : null;
+    const chapters = renamed(project.chapters ?? [], titles);
+    return chapters && { type: "setChapters", chapters };
   });
 }
 

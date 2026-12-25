@@ -1,12 +1,12 @@
 import { useMemo } from "react";
 import { Film } from "lucide-react";
+import { FRAME_RATES } from "../../lib/exportOptions";
 import { FORMATS, canvasSize, sameRatio } from "../../lib/presets";
+import { soundsOf } from "../../lib/projectStatus";
 import { useSounds } from "../../lib/sounds";
 import { openLibrary, projectDuration, useAiLocked, useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
-import { isRecordedVoiceover } from "../../lib/voiceover";
 import type { Project } from "../../lib/types";
-import { FRAME_RATES } from "../ExportDialog";
 import { AiLock, Button, ColorInput, Section, Segmented, Slider, tabIds } from "../ui";
 import { BODY, InspectorHeader } from "./Header";
 
@@ -22,17 +22,6 @@ function focusWhenShown(selector: string) {
     else if (performance.now() < until) requestAnimationFrame(look);
   };
   requestAnimationFrame(look);
-}
-
-function soundsOf(project: Project) {
-  return project.tracks
-    .filter((t) => t.kind === "audio")
-    .flatMap((t) => t.clips)
-    .flatMap((c) => {
-      const content = c.content;
-      const asset = content.type === "media" ? project.assets.find((a) => a.id === content.assetId) : undefined;
-      return asset?.kind === "audio" && !isRecordedVoiceover(asset) ? [asset.name] : [];
-    });
 }
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -139,9 +128,11 @@ export function ProjectSection() {
   const project = useEditor((s) => s.snap!.project);
   const { fps } = project.canvas;
   const locked = useAiLocked();
+  // Its length, format and background are the open timeline's.
+  const timeline = useEditor((s) => (s.snap!.timelines.length > 1 ? s.snap!.timelines.find((t) => t.open)?.name : undefined));
   return (
     <>
-      <InspectorHeader icon={Film} title="Project" detail={`${formatLength(projectDuration(project))} · ${fps} fps`} />
+      <InspectorHeader icon={Film} title={timeline ?? "Project"} detail={`${formatLength(projectDuration(project))} · ${fps} fps`} />
       <div data-ai-dim={locked || undefined} className={BODY}>
         <AiLock>
           <ProjectSettings />

@@ -9,7 +9,7 @@
 //! every file say it, with a step in `MIGRATIONS` from the format before.
 use std::collections::{HashMap, VecDeque};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, anyhow};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -30,8 +30,17 @@ pub const MIGRATIONS: &[Migration] = &[];
 
 /// Formats that only add what files of the format before leave out, so those files read as they are: 2 adds unlinked
 /// tracks (`Project::unlinked`), 3 layer copies (`Clip::layer`), 4 transcript cuts kept to restore
-/// (`Project::speech_cuts`), 5 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5];
+/// (`Project::speech_cuts`), 5 looping animations (`Clip::anim_loop`) and 3D scenes, colour fields and marked images in
+/// graphics (`scene::needs_format_5`), 6 chroma keys (`ClipContent::Media::chroma_key`),
+/// 7 clips that play the voice or the background alone (`ClipContent::Media::stem`),
+/// 8 stabilization (`ClipContent::Media::stabilize`), 9 a template's empty shots and caption look (`Asset::empty_shot`,
+/// `Project::caption_look`), 10 enhanced clips (`ClipContent::Media::enhance`), 11 the text a sound was read aloud from
+/// and the captions of it (`Asset::speech`, `Clip::reading`), 12 keyframe curves of the user's own (`Ease::Curve`), 13
+/// voice effects, equalizers and rooms (`ClipContent::Media::voice_effect`, `equalizer`, `room`), 14 objects cut out
+/// of clips (`ClipContent::Media::cutout`), 15 several masks on a clip, the mirror, heart, star and path among their
+/// shapes, and masks that take away (`Transform::masks`), 16 more than one timeline
+/// (`Project::timelines`), 17 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -72,6 +81,31 @@ impl Opened {
             )
         })
     }
+
+    /// The project once `check` finds it sound; one a newer Nuzky saved that fails it is not damaged, only unreadable
+    /// here, and says so.
+    pub fn checked(self, check: impl FnOnce(&Project) -> Result<()>) -> Result<Self> {
+        match check(&self.project) {
+            Err(error) if by_newer(self.version, self.saved_by.as_deref()) => {
+                Err(unreadable(&self.project.name, self.version, self.saved_by.as_deref(), &error))
+            }
+            checked => checked.map(|()| self),
+        }
+    }
+}
+
+/// Whether a file of format `version` that `saved_by` wrote comes from a Nuzky newer than this one.
+fn by_newer(version: u32, saved_by: Option<&str>) -> bool {
+    version > PROJECT_VERSION || saved_by.is_some_and(newer_than_this)
+}
+
+/// What a person reads about a newer Nuzky's project that this one cannot read, for `error`, which goes to the log.
+fn unreadable(name: &str, version: u32, saved_by: Option<&str>, error: &dyn std::fmt::Display) -> Error {
+    let by = saved_by.map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
+    log::warn!("Cannot read a project of format {version} from {by}: {error:#}");
+    anyhow!(
+        "NEWER_FORMAT: “{name}” was saved by {by}, and this Nuzky ({NUZKY_VERSION}) can't read it. Update Nuzky to open it."
+    )
 }
 
 /// The project in `bytes`, brought up to this Nuzky's format.
@@ -104,13 +138,9 @@ pub fn read_value_with(mut value: Value, migrations: &[Migration]) -> Result<Ope
     let mut project: Project = match serde_json::from_value(value.clone()) {
         Ok(project) => project,
         // A newer Nuzky's file, with something this one cannot read at all.
-        Err(error) if version > PROJECT_VERSION || saved_by.as_deref().is_some_and(newer_than_this) => {
+        Err(error) if by_newer(version, saved_by.as_deref()) => {
             let name = value.get("name").and_then(Value::as_str).unwrap_or("This project");
-            let by = saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
-            log::warn!("Cannot read a project of format {version} from {by}: {error}");
-            bail!(
-                "NEWER_FORMAT: “{name}” was saved by {by}, and this Nuzky ({NUZKY_VERSION}) can't read it. Update Nuzky to open it."
-            );
+            return Err(unreadable(name, version, saved_by.as_deref(), &error));
         }
         Err(error) => return Err(error).context("Parsing project"),
     };
@@ -310,8 +340,146 @@ mod tests {
         }
     }
 
+    /// A stabilized clip needs a format of its own: a Nuzky that knows split sound but not stabilization must see a newer
+    /// file, not open it and drop the setting.
     #[test]
-    fn locked_tracks_save_in_format_5_and_a_file_without_the_lock_opens_unlocked() {
+    fn split_sound_and_stabilization_save_in_formats_of_their_own_and_read_back_whole_together() {
+        use crate::edit::EditCmd;
+        use crate::model::{ClipContent, Stabilize, Stem};
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        let asset = serde_json::json!({"id": "v", "name": "v", "path": "/tmp/v.mp4", "kind": "video",
+            "durationUs": 4_000_000, "width": 1080, "height": 1920, "fps": 30.0, "hasAudio": true});
+        project.apply(EditCmd::AddAssets { assets: vec![serde_json::from_value(asset).unwrap()] }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+        let clip_id = project.tracks[0].clips[0].id.clone();
+        let steady = |how: Stabilize| -> EditCmd {
+            serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": clip_id, "stabilize": how}))
+                .unwrap()
+        };
+        project.apply(steady(Stabilize::Smooth { strength: 0.7 })).unwrap();
+        project.apply(EditCmd::SplitSound { clip_id: clip_id.clone() }).unwrap();
+
+        let opened = read(&serde_json::to_vec(&Saved::new(&project)).unwrap()).unwrap();
+        assert_eq!(opened.version, 8);
+        assert!(opened.unknown.is_empty() && !opened.migrated() && !opened.newer());
+        assert_eq!(opened.project, project);
+        let of = |project: &Project| -> Vec<(Stem, Stabilize)> {
+            let clips = project.tracks.iter().flat_map(|t| &t.clips);
+            clips
+                .filter_map(|c| match &c.content {
+                    ClipContent::Media { stem, stabilize, .. } => Some((*stem, *stabilize)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let clips = of(&opened.project);
+        assert_eq!(clips.len(), 3);
+        for clip in [
+            (Stem::Full, Stabilize::Smooth { strength: 0.7 }),
+            (Stem::Voice, Stabilize::None),
+            (Stem::Background, Stabilize::None),
+        ] {
+            assert!(clips.contains(&clip), "{clip:?} in {clips:?}");
+        }
+
+        let enhance = |on: bool| -> EditCmd {
+            serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": clip_id, "enhance": on})).unwrap()
+        };
+        project.apply(enhance(true)).unwrap();
+        assert_eq!(project.version, 10);
+        project.apply(enhance(false)).unwrap();
+        assert_eq!(project.version, 8);
+
+        // Without stabilization the split sound is all it holds, which format 7 says.
+        project.apply(steady(Stabilize::None)).unwrap();
+        assert_eq!(project.version, 7);
+    }
+
+    #[test]
+    fn a_keyframe_curve_of_its_own_saves_in_format_12_and_the_presets_as_before() {
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        let mut set = |ease: Value| {
+            let transform = crate::model::Transform::default();
+            let keys = serde_json::json!([{"tUs": 0, "transform": transform, "ease": ease},
+                {"tUs": 500_000, "transform": transform}]);
+            let edit = serde_json::json!({"type": "setKeyframes", "clipId": "c", "keyframes": keys});
+            project.apply(serde_json::from_value(edit).unwrap()).unwrap();
+            let opened = read(&serde_json::to_vec(&Saved::new(&project)).unwrap()).unwrap();
+            assert!(opened.unknown.is_empty() && !opened.migrated() && !opened.newer());
+            assert_eq!(opened.project, project);
+            (
+                opened.version,
+                serde_json::to_value(&opened.project).unwrap()["tracks"][1]["clips"][0]["keyframes"][0]["ease"].clone(),
+            )
+        };
+        for ease in ["linear", "smooth", "easeIn", "easeOut"] {
+            assert_eq!(set(ease.into()), (1, ease.into()));
+        }
+        assert_eq!(
+            set(serde_json::json!({"curve": [0.25, 1.5, 0.5, 1.0]})),
+            (12, serde_json::json!({"curve": [0.25, 1.5, 0.5, 1.0]}))
+        );
+    }
+
+    /// A project with one mask of the first three shapes is as every Nuzky saved it; what older Nuzky would drop or draw
+    /// otherwise needs format 15.
+    #[test]
+    fn one_plain_mask_saves_as_before_and_new_ones_in_format_15() {
+        let circle = serde_json::json!({"kind": "circle", "x": 0.1, "y": 0.0, "width": 0.5, "height": 0.25,
+            "rotation": 0.0, "feather": 0.5});
+        let with = |key: &str, value: Value| {
+            let mut file = today();
+            file["tracks"][1]["clips"][0]["content"]["transform"][key] = value;
+            file
+        };
+        let old = with("mask", circle.clone());
+        let opened = read(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(opened.unknown.is_empty() && !opened.newer());
+        assert_eq!(opened.project.version, 1);
+        let kept =
+            |p: &Project| serde_json::to_value(p).unwrap()["tracks"][1]["clips"][0]["content"]["transform"].clone();
+        assert_eq!(kept(&opened.project)["mask"]["kind"], "circle");
+        assert!(kept(&opened.project).get("masks").is_none());
+
+        let changed = |key: &str, value: Value| {
+            let mut mask = circle.clone();
+            mask[key] = value;
+            mask
+        };
+        for masks in [
+            vec![circle.clone(), circle.clone()],
+            vec![changed("kind", "heart".into())],
+            vec![changed("mode", "subtract".into())],
+        ] {
+            let opened = read(&serde_json::to_vec(&with("masks", masks.clone().into())).unwrap()).unwrap();
+            assert!(opened.unknown.is_empty() && !opened.newer(), "{:?}", opened.unknown);
+            assert_eq!(opened.project.version, 15);
+            let again = read(&serde_json::to_vec(&Saved::new(&opened.project)).unwrap()).unwrap();
+            assert_eq!(again.project, opened.project);
+            assert_eq!(again.project.tracks[1].clips[0].own_transform().unwrap().masks.len(), masks.len());
+        }
+        let mut both = with("mask", circle.clone());
+        both["tracks"][1]["clips"][0]["content"]["transform"]["masks"] = vec![circle.clone()].into();
+        assert!(format!("{:#}", read(&serde_json::to_vec(&both).unwrap()).unwrap_err()).contains("not both"));
+    }
+
+    /// Nuzky 0.1.21 reads formats up to 4 and exports the video without such a graphic, saying nothing.
+    #[test]
+    fn graphics_older_nuzky_leaves_out_save_in_format_5() {
+        let flat = serde_json::json!({"artboard": {"anchor": "center"}, "root": {"type": "text", "text": "Hi"}});
+        let deep = serde_json::json!({"three": {"objects": [{"type": "box"}]}});
+        let marked = serde_json::json!({"artboard": {"anchor": "center"}, "root": {"type": "stack", "children": [
+            {"type": "image", "assetId": "a", "parts": [[0.0, 0.0, 0.5, 0.5]], "mark": {}}]}});
+        for (scene, format) in [(flat, 1), (deep, 5), (marked, 5)] {
+            let mut file = today();
+            file["tracks"][0]["clips"] = serde_json::json!([{"id": "g", "startUs": 0, "durationUs": 1_000_000,
+                "content": {"type": "graphic", "sceneUs": 1_000_000, "scene": scene}}]);
+            assert_eq!(read(&serde_json::to_vec(&file).unwrap()).unwrap().project.version, format, "{scene}");
+        }
+    }
+
+    #[test]
+    fn locked_tracks_save_in_format_17_and_a_file_without_the_lock_opens_unlocked() {
         let mut project = read(OLD.as_bytes()).unwrap().project;
         assert!(project.tracks.iter().all(|t| !t.locked));
         let lock = |on: bool| crate::edit::EditCmd::UpdateTrack {
@@ -323,7 +491,7 @@ mod tests {
         };
         project.apply(lock(true)).unwrap();
         let saved = serde_json::to_value(Saved::new(&project)).unwrap();
-        assert_eq!((saved["version"].clone(), saved["tracks"][1]["locked"].clone()), (5.into(), true.into()));
+        assert_eq!((saved["version"].clone(), saved["tracks"][1]["locked"].clone()), (17.into(), true.into()));
         let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(opened.project.tracks[1].locked && !opened.migrated() && !opened.newer());
         project.apply(lock(false)).unwrap();

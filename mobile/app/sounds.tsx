@@ -1,31 +1,67 @@
-import { useRouter } from 'expo-router';
-import { Folder, Pause, Play, Plus, Search, WifiOff } from 'lucide-react-native';
-import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  Check,
+  Copy,
+  Ellipsis,
+  ExternalLink,
+  FileX,
+  Folder,
+  Globe,
+  Pause,
+  Play,
+  Plus,
+  Replace,
+  Search,
+  SlidersHorizontal,
+  Square,
+  WifiOff,
+} from 'lucide-react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Keyboard,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type TextInputInstance,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { acceptSnapshot, call, edit, message, runJob, startJob, useEngine } from '../src/engine';
+import { heardUs, soundStart } from '../../src/lib/soundPlace';
+import { formatDuration } from '../../src/lib/time';
+import type { Sound, SoundPage, SoundSettings } from '../../src/lib/types';
+import { creditsNeeded } from '../../src/lib/usage';
+import { showActionSheet } from '../src/ActionSheet';
+import { copyCredits } from '../src/credits';
+import { acceptLate, result, call, edit, message, startJob, useEngine, waitJob } from '../src/engine';
+import { sayWhy } from '../src/Messages';
+import { findLost, useFinding } from '../src/editor/missing';
 import { stopSound } from '../src/editor/panels/Sound';
-import { addAtPlayhead, pickFiles, selections } from '../src/editor/panels/Media';
-import { select, useLock } from '../src/editor/state';
+import { importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
+import { loadPeaks, usePeaks } from '../src/editor/panels/Waveform';
+import { select, selected, useEditor, useLock } from '../src/editor/state';
 import { useOnline } from '../src/settings';
 import { color, font, liquidGlass, time } from '../src/theme';
 import type { Project, Snapshot } from '../src/types';
-import { Segmented, SheetHeader } from '../src/ui';
-
-type Sound = {
-  id: string;
-  kind: 'music' | 'effect';
-  title: string;
-  author: string;
-  durationUs: number;
-  license: 'cc0' | 'by' | null;
-  provider: string;
-  category?: string | null;
-};
+import { Button, Segmented, SheetHeader } from '../src/ui';
 
 /** A row of the list: a sound of the library, or one the project has, played from its file. */
-type Row = Sound & { online?: boolean; path?: string; assetId?: string };
+type Row = Pick<Sound, 'id' | 'title' | 'author' | 'durationUs' | 'license'> & {
+  category?: string | null;
+  /** What a built-in song feels like. */
+  mood?: string | null;
+  provider?: string;
+  /** Its page at its source, where its licence can be checked. */
+  url?: string;
+  online?: boolean;
+  asset?: Asset;
+  missing?: boolean;
+};
 
 type Tab = 'project' | 'music' | 'effect';
 const TABS: { value: Tab; label: string }[] = [
@@ -34,99 +70,168 @@ const TABS: { value: Tab; label: string }[] = [
   { value: 'effect', label: 'Sound effects' },
 ];
 
+/** The online results of one search; `error` says why its last page did not come. */
+type Found = {
+  kind: Tab;
+  query: string;
+  sounds: Sound[];
+  page: number;
+  more: boolean;
+  service: string | null;
+  loading: boolean;
+  error: string | null;
+};
+
 const MOODS = ['Upbeat', 'Cinematic', 'Lo-fi'];
 const SHORT = 'Under 1 min';
+/** Each search counts against the service's limit, so typing waits for a pause. */
+const PAUSE_MS = 600;
 
-const playhead = () => Math.round(useEngine.getState().transport.tUs);
+/** Sounds under this length show it in tenths of a second, as most effects would all say 0:01. */
+const SHORT_US = 10e6;
+const lengthOf = (us: number) => (us < SHORT_US ? formatDuration(us) : time(Math.ceil(us / 1e6) * 1e6));
+
 const isMood = (word: string) => MOODS.some((m) => m.toLowerCase() === word);
 
-function projectSounds(project: Project): Row[] {
+function projectSounds(project: Project, missing: string[]): Row[] {
   return project.assets
     .filter((a) => a.kind === 'audio')
     .map((a) => ({
       id: `asset:${a.id}`,
-      kind: 'music',
       title: a.credit?.title ?? a.name,
       author: a.credit?.author ?? '',
       durationUs: a.durationUs,
       license: a.credit?.license ?? null,
-      provider: '',
-      path: a.path,
-      assetId: a.id,
+      asset: a,
+      missing: missing.includes(a.id),
     }));
 }
+
+let visits = 0;
 
 export default function Sounds() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const params = useLocalSearchParams<{ as?: string; tab?: Tab }>();
+  const asReplace = params.as === 'replace';
   const project = useEngine((s) => s.snapshot?.project);
+  const missing = useEngine((s) => s.snapshot?.missing);
+  const selection = useEditor((s) => s.selection);
   const lock = useLock();
   const { online } = useOnline();
-  const [tab, setTab] = useState<Tab>('music');
+  const finding = useFinding((s) => s.assetId);
+  const [tab, setTab] = useState<Tab>(params.tab ?? 'music');
   const [library, setLibrary] = useState<Sound[]>([]);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | null>(null);
   const [short, setShort] = useState(false);
-  const [found, setFound] = useState<{ kind: Tab; sounds: Sound[] } | null>(null);
-  const [searching, setSearching] = useState(false);
+  const [found, setFound] = useState<Found | null>(null);
   const [playing, setPlaying] = useState<{ id: string; job: string } | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [adding, setAdding] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [adding, setAdding] = useState<{ id: string; job: string | null } | null>(null);
   const progress = useEngine((s) => (playing ? s.jobs[playing.job] : undefined));
-  const addJob = useEngine((s) => (adding ? Object.values(s.jobs).filter((j) => j.kind === 'soundAdd' && !j.done).at(-1) : undefined));
+  const addJob = useEngine((s) => (adding?.job ? s.jobs[adding.job] : undefined));
+  const shown = useRef(true);
+  const searches = useRef(0);
+  const asked = useRef('');
+  const typing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const freesound = useRef<boolean | null>(null);
+  // What is imported and added in one visit is one undo step.
+  const [step] = useState(() => `sounds:${++visits}`);
 
   useEffect(() => {
     call<Sound[]>('sounds')
       .then(setLibrary)
       .catch((e) => useEngine.setState({ error: message(e) }));
     call('pause').catch(() => {});
-    return () => void stopSound();
+    shown.current = true;
+    return () => {
+      shown.current = false;
+      clearTimeout(typing.current);
+      stopSound();
+    };
   }, []);
 
   useEffect(() => {
-    if (progress?.done) setPlaying(null);
-  }, [progress?.done]);
+    if (!progress?.done) return;
+    setPlaying(null);
+    if (progress.error && !progress.cancelled) useEngine.setState({ error: message(progress.error) });
+  }, [progress]);
 
   const categories = useMemo(
     () => [...new Set(library.filter((s) => s.kind === 'effect' && s.category).map((s) => s.category!))],
     [library],
   );
 
+  /** Page 1 replaces the results, a later page adds to them. An answer to an older search is dropped. */
+  const search = async (text: string, kind = tab, page = 1) => {
+    clearTimeout(typing.current);
+    const mine = ++searches.current;
+    const terms = text.trim();
+    asked.current = terms;
+    if (kind === 'project' || !online || !terms) return setFound(null);
+    const before: Found =
+      found && page > 1 ? found : { kind, query: terms, sounds: [], page: 0, more: false, service: null, loading: true, error: null };
+    setFound({ ...before, loading: true, error: null });
+    try {
+      const { sounds, more, service } = await result<SoundPage>('searchSounds', { query: terms, kind, page });
+      if (mine === searches.current)
+        setFound({ ...before, sounds: [...before.sounds, ...sounds], page, more, service, loading: false, error: null });
+    } catch (e) {
+      if (mine === searches.current) setFound({ ...before, loading: false, error: message(e) });
+    }
+  };
+  const latest = useRef(search);
+  latest.current = search;
+
+  // Effects are searched elsewhere once Where to search says so.
+  useFocusEffect(
+    useCallback(() => {
+      call<SoundSettings>('soundSettings')
+        .then((settings) => {
+          const now = settings.freesound && settings.hasKey;
+          const changed = freesound.current !== null && freesound.current !== now;
+          freesound.current = now;
+          if (changed && shown.current) latest.current(asked.current);
+        })
+        .catch(() => {});
+    }, []),
+  );
+
   if (!project) return null;
 
+  const item = selected(project, selection);
+  const target = asReplace && item?.kind === 'audio' ? item.clip : null;
+  const action = target ? 'Replace' : 'Add';
   const typed = query.trim().toLowerCase();
   const words = typed.split(/\s+/).filter(Boolean);
   const mood = MOODS.find((m) => words.includes(m.toLowerCase())) ?? null;
-  const matches = (s: Row) => !typed || [s.title, s.author, s.category ?? ''].some((t) => t.toLowerCase().includes(typed));
+  const matches = (s: Row) => !typed || [s.title, s.author, s.category ?? '', s.mood ?? ''].some((t) => t.toLowerCase().includes(typed));
   const fits = (s: Row) => !short || tab !== 'music' || (s.durationUs > 0 && s.durationUs < 60e6);
+  const results = found?.kind === tab ? found : null;
   const rows: Row[] = (
     tab === 'project'
-      ? projectSounds(project).filter(matches)
+      ? projectSounds(project, missing ?? []).filter(matches)
       : [
           ...library.filter((s) => s.kind === tab && (!category || tab !== 'effect' || s.category === category) && matches(s)),
-          ...(found?.kind === tab ? found.sounds.map((s) => ({ ...s, online: true })) : []),
+          ...(results?.sounds.map((s) => ({ ...s, online: true })) ?? []),
         ]
   ).filter(fits);
+  const inProject = new Set(project.assets.flatMap((a) => (a.kind === 'audio' && a.credit ? [`${a.credit.source}:${a.credit.id}`] : [])));
+  const credits = creditsNeeded(project);
 
   const chooseTab = (next: Tab) => {
     setTab(next);
     setCategory(null);
+    if (typed && next !== 'project') search(query, next);
   };
 
-  const search = async (text = query) => {
-    const terms = text.trim();
-    if (tab === 'project' || !online) return;
-    if (!terms) return setFound(null);
-    setSearching(true);
-    try {
-      const job = await runJob('searchSounds', { query: terms, kind: tab, page: 1 });
-      if (job.error) throw new Error(job.error);
-      setFound({ kind: tab, sounds: job.result.sounds });
-    } catch (e) {
-      useEngine.setState({ error: message(e) });
-    } finally {
-      setSearching(false);
-    }
+  const type = (text: string) => {
+    setQuery(text);
+    clearTimeout(typing.current);
+    if (!text.trim()) search('');
+    else if (text.trim().length >= 2) typing.current = setTimeout(() => latest.current(text), PAUSE_MS);
   };
 
   const chooseMood = (next: string) => {
@@ -137,55 +242,89 @@ export default function Sounds() {
   };
 
   const play = async (row: Row) => {
+    Keyboard.dismiss();
     if (playing?.id === row.id) {
       setPlaying(null);
       return stopSound();
     }
+    setChosen(row.id);
+    if (row.missing) return;
     try {
-      const job = await startJob('playSound', row.path ? { path: row.path } : { id: row.id });
-      setPlaying({ id: row.id, job });
-      setChosen(row.id);
+      const job = await startJob('playSound', row.asset ? { path: row.asset.path } : { id: row.id });
+      if (shown.current) setPlaying({ id: row.id, job });
+      else stopSound();
     } catch (e) {
       useEngine.setState({ error: message(e) });
     }
   };
 
-  const importFile = async () => {
-    setAdding('files');
+  /** Keeps sound files in the project, the first of them ready to add. */
+  const importFiles = async () => {
+    if (lock) return sayWhy(lock);
+    setImporting(true);
     try {
-      const picked = await pickFiles();
+      const picked = await pickFiles(['audio/*']);
       const sounds = picked.filter((a) => a.kind === 'audio');
-      if (picked.length > sounds.length) useEngine.setState({ error: 'Choose a sound file, such as MP3, M4A or WAV.' });
-      if (sounds.length === 0) return setAdding(null);
-      const added = await addAtPlayhead(project, sounds, playhead());
-      router.back();
-      if (added[0]) select(added[0]);
+      if (picked.length > sounds.length) {
+        useEngine.setState({ error: 'Choose a sound file, such as MP3, M4A or WAV.' });
+      }
+      if (sounds.length === 0) return;
+      await importAssets(sounds, step);
+      setChosen(`asset:${sounds[0].id}`);
     } catch (e) {
       useEngine.setState({ error: message(e) });
-      setAdding(null);
+    } finally {
+      setImporting(false);
     }
   };
 
   const add = async (row: Row) => {
-    setAdding(row.id);
+    if (lock) return sayWhy(lock);
+    if (adding) return sayWhy('Another sound is being added. Stop it first.');
+    const neededUs = target?.content.type === 'media' ? heardUs(project, target) * target.content.speed : 0;
+    if (row.durationUs > 0 && row.durationUs < neededUs - 1e5)
+      return useEngine.setState({
+        error: `${row.title} is ${(row.durationUs / 1e6).toFixed(1)} s and the clip needs ${(neededUs / 1e6).toFixed(1)} s. Pick a longer sound or shorten the clip first.`,
+      });
+    setAdding({ id: row.id, job: null });
     try {
+      const { snapshot, transport } = useEngine.getState();
+      const place = target ? { clipId: target.id } : { startUs: soundStart(project, Math.round(transport.tUs)) };
       let after: Snapshot;
-      if (row.assetId) {
-        after = await edit([{ type: 'addClip', assetId: row.assetId, startUs: playhead(), trackId: null }]);
+      if (row.asset) {
+        const assetId = row.asset.id;
+        after = await edit(
+          [target ? { type: 'replaceClip', assetId, ...place } : { type: 'addClip', assetId, trackId: null, ...place }],
+          step,
+        );
       } else {
-        const epoch = useEngine.getState().snapshot?.sessionEpoch;
-        const job = await runJob('addSound', { id: row.id, startUs: playhead(), epoch });
-        if (job.error) throw new Error(job.error);
-        after = job.result;
-        acceptSnapshot(after);
+        const job = await startJob('addSound', { id: row.id, epoch: snapshot?.sessionEpoch, ...place });
+        setAdding({ id: row.id, job });
+        const { cancelled, error, result } = await waitJob(job);
+        if (cancelled) return;
+        if (error) throw new Error(error);
+        after = result;
+        if (!acceptLate(after)) return;
       }
-      router.back();
+      if (shown.current) router.back();
       const added = selections(after.project, after.select);
       if (added[0]) select(added[0]);
     } catch (e) {
       useEngine.setState({ error: message(e) });
+    } finally {
       setAdding(null);
     }
+  };
+
+  const more = ({ asset }: Row) => {
+    if (!asset) return;
+    if (lock) return sayWhy(lock);
+    const options = [removeLabel(project, [asset]), 'Cancel'];
+    showActionSheet({ title: asset.name, options, cancelButtonIndex: 1, destructiveButtonIndex: 0 }, (i) => {
+      if (i !== 0) return;
+      if (playing?.id === `asset:${asset.id}`) stopSound();
+      removeAssets(project, [asset]).catch((e) => useEngine.setState({ error: message(e) }));
+    });
   };
 
   const chips: { label: string; on: boolean; onPress: () => void }[] =
@@ -198,9 +337,16 @@ export default function Sounds() {
         ? categories.map((c) => ({ label: c, on: c === category, onPress: () => setCategory(c === category ? null : c) }))
         : [];
 
+  const empty =
+    tab === 'project'
+      ? 'No sounds in this project yet.'
+      : results?.page
+        ? `Nothing free to use in videos matches “${results.query}”. Try a simpler word in English.`
+        : 'No sounds found.';
+
   return (
     <View collapsable={false} style={styles.sheet}>
-      <SheetHeader title="Sounds" grabber={false} onClose={() => router.back()} />
+      <SheetHeader title={target ? 'Replace sound' : 'Sounds'} grabber={false} onClose={() => router.back()} />
       <View style={styles.controls}>
         <Segmented
           options={TABS}
@@ -212,24 +358,36 @@ export default function Sounds() {
           segmentStyle={styles.tab}
           onStyle={styles.tabOn}
         />
-        <View style={styles.search}>
-          <Search size={16} color={color.subtle} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            onSubmitEditing={() => search()}
-            placeholder="Search sounds"
-            placeholderTextColor={color.muted}
-            returnKeyType="search"
-            autoCorrect={false}
-            autoCapitalize="none"
-            style={styles.searchInput}
-          />
+        <View style={styles.searchRow}>
+          <View style={styles.search}>
+            <Search size={16} color={color.subtle} />
+            <TextInput
+              value={query}
+              onChangeText={type}
+              onSubmitEditing={() => search(query)}
+              placeholder="Search sounds"
+              placeholderTextColor={color.muted}
+              returnKeyType="search"
+              autoCorrect={false}
+              autoCapitalize="none"
+              style={styles.searchInput}
+            />
+          </View>
+          {tab !== 'project' && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Where to search"
+              hitSlop={3}
+              onPress={() => router.push('/sound-sources')}
+              style={styles.sources}>
+              <SlidersHorizontal size={18} color={color.fg} />
+            </Pressable>
+          )}
         </View>
         {!online && tab !== 'project' && (
           <View style={styles.offline}>
             <WifiOff size={16} color={color.muted} />
-            <Text style={styles.offlineText}>Built-in sounds work offline. Connect to search Openverse.</Text>
+            <Text style={styles.offlineText}>Built-in sounds work offline. Connect to search for more.</Text>
           </View>
         )}
         {lock && <Text style={styles.lock}>{lock}</Text>}
@@ -250,91 +408,153 @@ export default function Sounds() {
       </View>
       <FlatList
         data={rows}
+        style={styles.fill}
         keyExtractor={(r) => r.id}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 16 }]}
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={[styles.list, { paddingBottom: credits ? 16 : insets.bottom + 16 }]}
         ListHeaderComponent={
           tab === 'project' ? (
             <Pressable
               accessibilityRole="button"
               accessibilityHint={lock ?? undefined}
-              disabled={!!lock || adding !== null}
-              onPress={importFile}
-              style={[styles.row, styles.top, (!!lock || adding !== null) && styles.dimmed]}>
+              accessibilityState={{ disabled: !!lock, busy: importing }}
+              disabled={importing}
+              onPress={importFiles}
+              style={[styles.row, styles.top, !!lock && styles.dimmed]}>
               <View style={styles.play}>
-                <Folder size={16} color="#fff" />
+                {importing ? <ActivityIndicator size="small" color="#fff" /> : <Folder size={16} color="#fff" />}
               </View>
               <Text style={styles.rowTitle}>Import from Files</Text>
             </Pressable>
           ) : undefined
         }
-        ListEmptyComponent={
-          <Text style={styles.empty}>
-            {searching ? 'Searching…' : tab === 'project' ? 'No sounds in this project yet.' : 'No sounds found.'}
-          </Text>
+        ListEmptyComponent={results?.loading || results?.error ? undefined : <Text style={styles.empty}>{empty}</Text>}
+        ListFooterComponent={
+          results ? (
+            <View style={styles.footer}>
+              {results.loading && <Text style={styles.empty}>Searching…</Text>}
+              {results.error && (
+                <View accessibilityRole="alert" style={styles.failed}>
+                  <Text style={styles.failedText}>{results.error}</Text>
+                  <Button label="Try again" kind="raised" height={44} onPress={() => search(results.query, tab, results.page + 1)} />
+                </View>
+              )}
+              {results.more && !results.loading && !results.error && (
+                <Button label="More results" kind="raised" height={44} onPress={() => search(results.query, tab, results.page + 1)} />
+              )}
+              {results.service && (
+                <Text style={styles.notice}>
+                  {results.service === 'Openverse' && 'Search uses Openverse. Nuzky is not endorsed or certified by Openverse. '}Licence
+                  data can be wrong, so check a sound's page before you publish.
+                </Text>
+              )}
+            </View>
+          ) : tab === 'music' && online && !typed ? (
+            <View style={styles.footer}>
+              <Button Icon={Globe} label="More songs online" kind="raised" height={44} onPress={() => chooseMood(MOODS[0])} />
+            </View>
+          ) : undefined
         }
-        ListFooterComponent={searching && rows.length > 0 ? <Text style={styles.empty}>Searching…</Text> : undefined}
         renderItem={({ item }) => {
           const on = playing?.id === item.id;
+          const mine = adding?.id === item.id;
           return (
             <SoundRow
               row={item}
+              action={action}
               playing={on}
               chosen={chosen === item.id}
+              inProject={inProject.has(item.id)}
               loading={on && progress?.phase === 'Downloading'}
               progress={on && progress?.phase === 'Playing' ? (progress.progress ?? 0) : 0}
               offline={!!item.online && !online}
               lock={lock}
-              busy={adding !== null}
-              adding={adding === item.id ? (addJob?.phase === 'Downloading' ? (addJob.progress ?? 0) : -1) : null}
+              finding={finding === item.asset?.id}
+              adding={mine ? (addJob?.phase === 'Downloading' ? (addJob.progress ?? 0) : -1) : null}
               onPlay={() => play(item)}
-              onAdd={() => add(item)}
+              onAdd={() => (mine ? adding.job && call('cancel', { id: adding.job }) : add(item))}
+              onFind={() => item.asset && findLost(item.asset)}
+              onMore={item.asset ? () => more(item) : undefined}
             />
           );
         }}
       />
+      {credits && (
+        <View style={[styles.credits, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+          <Text style={styles.creditsText}>{credits}</Text>
+          <Button
+            label="Copy credits"
+            kind="raised"
+            Icon={Copy}
+            height={44}
+            onPress={() =>
+              call<string | null>('credits')
+                .then((text) => (text ? copyCredits(text) : undefined))
+                .catch((e) => useEngine.setState({ error: message(e) }))
+            }
+          />
+        </View>
+      )}
     </View>
   );
 }
 
 function SoundRow({
   row,
+  action,
   playing,
   chosen,
+  inProject,
   loading,
   progress,
   offline,
   lock,
-  busy,
+  finding,
   adding,
   onPlay,
   onAdd,
+  onFind,
+  onMore,
 }: {
   row: Row;
+  action: 'Add' | 'Replace';
   playing: boolean;
   chosen: boolean;
+  /** A sound of the library the project has already. */
+  inProject: boolean;
   loading: boolean;
   progress: number;
   offline: boolean;
   lock: string | null;
-  busy: boolean;
+  finding: boolean;
+  /** How far its download is, -1 before it says, null while it is not being added. */
   adding: number | null;
   onPlay: () => void;
   onAdd: () => void;
+  onFind: () => void;
+  onMore?: () => void;
 }) {
   const licence = row.license === 'by' ? 'CC BY' : row.license === 'cc0' ? 'CC0' : '';
-  const byline = [licence, row.author].filter(Boolean).join(' · ');
-  const length = row.durationUs > 0 ? time(Math.ceil(row.durationUs / 1e6) * 1e6) : '';
+  const mood = row.mood ? row.mood[0].toUpperCase() + row.mood.slice(1) : '';
+  const byline = row.missing ? 'Missing' : [mood, licence, row.author].filter(Boolean).join(' · ');
+  const length = row.durationUs > 0 ? lengthOf(row.durationUs) : '';
+  const Icon = action === 'Add' ? Plus : Replace;
+  const { url } = row;
   return (
     <View style={[styles.row, playing && styles.rowOn, offline && styles.dimmed]} pointerEvents={offline ? 'none' : 'auto'}>
       <View style={styles.top}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`${playing ? 'Stop' : 'Play'} ${row.title}`}
+          accessibilityState={{ disabled: row.missing }}
+          disabled={row.missing}
           onPress={onPlay}
           hitSlop={4}
           style={[styles.play, playing && styles.playOn]}>
-          {loading ? (
+          {row.missing ? (
+            <FileX size={16} color={color.danger} />
+          ) : loading ? (
             <ActivityIndicator size="small" color="#fff" />
           ) : playing ? (
             <Pause size={16} color="#fff" />
@@ -347,35 +567,75 @@ function SoundRow({
             {row.title}
           </Text>
           {byline !== '' && (
-            <Text numberOfLines={1} style={styles.byline}>
+            <Text numberOfLines={1} style={[styles.byline, row.missing && styles.lost]}>
               {byline}
             </Text>
           )}
         </Pressable>
-        {length !== '' && <Text style={styles.length}>{length}</Text>}
-        {(playing || chosen) && (
+        {inProject && (
+          <View accessible accessibilityLabel="In this project">
+            <Check size={16} color={color.ok} strokeWidth={2.5} />
+          </View>
+        )}
+        {length !== '' && !row.missing && <Text style={styles.length}>{length}</Text>}
+        {row.missing && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`Add ${row.title}`}
+            accessibilityLabel={`Find ${row.title}`}
+            hitSlop={6}
+            disabled={finding}
+            onPress={onFind}
+            style={styles.add}>
+            {finding ? <ActivityIndicator size="small" color="#000" /> : <Text style={styles.addLabel}>Find</Text>}
+          </Pressable>
+        )}
+        {!row.missing && (playing || chosen) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={adding === null ? `${action} ${row.title}` : `Stop adding ${row.title}`}
             accessibilityHint={lock ?? undefined}
-            accessibilityState={{ disabled: !!lock || busy, busy: adding !== null }}
-            disabled={!!lock || busy}
+            accessibilityState={{ disabled: !!lock, busy: adding !== null }}
+            hitSlop={6}
             onPress={onAdd}
             style={[styles.add, !!lock && styles.dimmed]}>
             {adding === null ? (
               <>
-                <Plus size={14} color="#000" />
-                <Text style={styles.addLabel}>Add</Text>
+                <Icon size={14} color="#000" />
+                <Text style={styles.addLabel}>{action}</Text>
               </>
             ) : adding >= 0 ? (
-              <Text style={styles.addLabel}>{Math.round(adding * 100)}%</Text>
+              <>
+                <Square size={10} color="#000" fill="#000" />
+                <Text style={styles.addLabel}>{Math.round(adding * 100)}%</Text>
+              </>
             ) : (
               <ActivityIndicator size="small" color="#000" />
             )}
           </Pressable>
         )}
+        {onMore && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`More for ${row.title}`}
+            hitSlop={10}
+            onPress={onMore}
+            style={styles.more}>
+            <Ellipsis size={18} color={color.muted} />
+          </Pressable>
+        )}
       </View>
       {playing && <Playback row={row} progress={progress} />}
+      {(playing || chosen) && row.online && !!url?.startsWith('https://') && (
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`${licence}, open ${row.title} at ${row.provider}`}
+          hitSlop={{ top: 8, bottom: 8 }}
+          onPress={() => Linking.openURL(url).catch((e) => useEngine.setState({ error: message(e) }))}
+          style={styles.page}>
+          <Text style={styles.pageText}>{`${licence} at ${row.provider}`}</Text>
+          <ExternalLink size={12} color={color.accent} />
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -386,7 +646,11 @@ const WAVE = 28;
 
 function Playback({ row, progress }: { row: Row; progress: number }) {
   const [width, setWidth] = useState(0);
-  const peaks = usePeaks(row.assetId);
+  const { id, path } = row.asset ?? {};
+  const peaks = usePeaks((s) => (path ? s[path]?.fine : undefined));
+  useEffect(() => {
+    if (id && path) loadPeaks(id, path);
+  }, [id, path]);
   const bars = Math.floor((width + PITCH - BAR) / PITCH);
   const level = (i: number) => {
     if (!peaks?.length) return 0;
@@ -419,35 +683,13 @@ function Playback({ row, progress }: { row: Row; progress: number }) {
         {width > 0 && <View style={[styles.position, { left: Math.min(width - 2, progress * width) }]} />}
       </View>
       <View style={styles.times}>
-        <Text style={styles.elapsed}>{time(progress * row.durationUs)}</Text>
-        <Text style={styles.total}>{time(Math.ceil(row.durationUs / 1e6) * 1e6)}</Text>
+        <Text style={styles.elapsed}>
+          {row.durationUs < SHORT_US ? formatDuration(progress * row.durationUs) : time(progress * row.durationUs)}
+        </Text>
+        <Text style={styles.total}>{lengthOf(row.durationUs)}</Text>
       </View>
     </View>
   );
-}
-
-function usePeaks(assetId: string | undefined) {
-  const [peaks, setPeaks] = useState<number[] | null>(null);
-  useEffect(() => {
-    setPeaks(null);
-    if (!assetId) return;
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = () =>
-      call<{ peaks: number[]; complete: boolean }>('peaks', { assetId })
-        .then((p) => {
-          if (!alive) return;
-          setPeaks(p.peaks);
-          if (!p.complete) timer = setTimeout(load, 1000);
-        })
-        .catch(() => {});
-    load();
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [assetId]);
-  return peaks;
 }
 
 const styles = StyleSheet.create({
@@ -456,7 +698,11 @@ const styles = StyleSheet.create({
   tabs: { backgroundColor: '#ffffff14' },
   tab: { height: 32 },
   tabOn: { backgroundColor: '#ffffff2e', borderColor: 'transparent' },
+  fill: { flex: 1 },
+  searchRow: { flexDirection: 'row', gap: 8 },
+  sources: { width: 38, height: 38, borderRadius: 12, backgroundColor: '#ffffff14', alignItems: 'center', justifyContent: 'center' },
   search: {
+    flex: 1,
     height: 38,
     borderRadius: 12,
     backgroundColor: '#ffffff14',
@@ -476,7 +722,21 @@ const styles = StyleSheet.create({
   chipLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   chipLabelOn: { color: '#000' },
   list: { paddingHorizontal: 8 },
-  empty: { color: color.muted, fontFamily: font.regular, fontSize: 13, paddingVertical: 16, paddingHorizontal: 8 },
+  empty: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingVertical: 16, paddingHorizontal: 8 },
+  footer: { gap: 12, paddingTop: 8, paddingHorizontal: 8 },
+  failed: { gap: 12, paddingVertical: 8 },
+  failedText: { color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18, textAlign: 'center' },
+  notice: { color: color.muted, fontFamily: font.regular, fontSize: 12, lineHeight: 16 },
+  credits: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingTop: 12,
+    paddingHorizontal: 16,
+    borderTopWidth: 1,
+    borderTopColor: color.hairline,
+  },
+  creditsText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13 },
   row: { borderRadius: 16, paddingVertical: 10, paddingHorizontal: 8, gap: 8 },
   rowOn: { backgroundColor: '#ffffff12' },
   top: { flexDirection: 'row', alignItems: 'center', gap: 12 },
@@ -486,6 +746,10 @@ const styles = StyleSheet.create({
   rowText: { flex: 1, gap: 2 },
   rowTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   byline: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  lost: { color: color.danger },
+  more: { width: 28, height: 32, alignItems: 'center', justifyContent: 'center' },
+  page: { minHeight: 28, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 4, paddingLeft: 48 },
+  pageText: { color: color.accent, fontFamily: font.medium, fontSize: 12 },
   length: { color: color.fg, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
   add: {
     height: 32,

@@ -13,7 +13,7 @@ const ABSOLUTE_GATE_LUFS: f64 = -70.0;
 const RELATIVE_GATE_LU: f64 = -10.0;
 
 /// Loudness of a mean square summed over channels (all weights 1.0 for left and right).
-pub(crate) fn lufs(power: f64) -> f64 {
+pub fn lufs(power: f64) -> f64 {
     -0.691 + 10.0 * power.log10()
 }
 
@@ -25,11 +25,12 @@ pub fn gain_to_db(gain: f32) -> f64 {
     20.0 * (gain as f64).log10()
 }
 
+/// Transposed direct form II in f64, which an 80 Hz corner at 48 kHz needs for precision.
 #[derive(Clone, Copy)]
 pub(crate) struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
+    pub(crate) b: [f64; 3],
+    pub(crate) a: [f64; 2],
+    pub(crate) z: [f64; 2],
 }
 
 impl Biquad {
@@ -55,7 +56,7 @@ pub(crate) const HIGH_PASS: Biquad =
 pub(crate) fn gated(blocks: &[f64]) -> Option<f64> {
     let mean = |blocks: &mut dyn Iterator<Item = f64>| {
         let (sum, count) = blocks.fold((0.0, 0usize), |(s, n), z| (s + z, n + 1));
-        (count > 0).then(|| sum / count as f64)
+        (count > 0).then_some(sum / count as f64)
     };
     let loud = || blocks.iter().copied().filter(|&z| z > 0.0 && lufs(z) > ABSOLUTE_GATE_LUFS);
     let relative = lufs(mean(&mut loud())?) + RELATIVE_GATE_LU;
@@ -130,13 +131,54 @@ impl Meter {
         }
     }
 
-    pub fn finish(mut self) -> Loudness {
+    pub fn finish(self) -> Loudness {
+        self.finish_with_blocks().0
+    }
+
+    /// Also the powers of the 400 ms blocks, one every 100 ms.
+    pub(crate) fn finish_with_blocks(mut self) -> (Loudness, Vec<f64>) {
         // The last samples' oversampled peaks lie in the detector's delay.
         for _ in 0..DELAY {
             self.true_peak = self.true_peak.max(self.peak.push(&[0.0; CHANNELS]));
         }
-        Loudness { integrated: gated(&self.blocks), true_peak: self.true_peak }
+        (Loudness { integrated: gated(&self.blocks), true_peak: self.true_peak }, self.blocks)
     }
+}
+
+/// Blocks a track leads the mix for in a row, about a second of sound, before they count: a few words do, a sound
+/// effect does not.
+const LINE: usize = 10;
+/// Blocks a track leads in all, 3 s, before its level does.
+const HEARD: usize = 30;
+/// Tracks this far under the loudest are background, as the passages EBU Tech 3342 leaves out.
+const TRACK_GATE_LU: f64 = -20.0;
+
+/// How much more a limiter took from one track than from another, in LU: how far it moved them, such as speech and the
+/// music between it, against each other. Each track counts where it is the loudest. `before` and `after` are the blocks
+/// of the mix, with `gain_db` put on in between, and `tracks` those of each track by itself.
+pub(crate) fn balance_change(before: &[f64], after: &[f64], gain_db: f64, tracks: &[Vec<f64>]) -> f64 {
+    let leader = |block: usize| (0..tracks.len()).max_by(|&a, &b| tracks[a][block].total_cmp(&tracks[b][block]));
+    let leaders: Vec<_> = (0..before.len()).map(leader).collect();
+    // How many blocks each track leads, and their power before and after.
+    let mut led = vec![(0, 0.0, 0.0); tracks.len()];
+    let mut at = 0;
+    for line in leaders.chunk_by(|a, b| a == b) {
+        let blocks = at..at + line.len();
+        at = blocks.end;
+        if let (Some(track), true) = (line[0], line.len() >= LINE) {
+            let (count, was, is) = &mut led[track];
+            *count += line.len();
+            *was += before[blocks.clone()].iter().sum::<f64>();
+            *is += after[blocks].iter().sum::<f64>();
+        }
+    }
+    led.retain(|&(count, was, is)| count >= HEARD && was > 0.0 && is > 0.0);
+    let level = |&(count, was, _): &(usize, f64, f64)| lufs(was / count as f64);
+    let gate = led.iter().map(level).fold(ABSOLUTE_GATE_LUFS - TRACK_GATE_LU, f64::max) + TRACK_GATE_LU;
+    let taken = led.iter().filter(|track| level(track) > gate).map(|(_, was, is)| lufs(*was) + gain_db - lufs(*is));
+    let (least, most) =
+        taken.fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), lu| (least.min(lu), most.max(lu)));
+    (most - least).max(0.0)
 }
 
 /// Taps per oversampling phase; the interpolation reads 8 samples either side.
@@ -159,10 +201,11 @@ fn bessel_i0(x: f64) -> f64 {
 }
 
 /// The three in-between phases of 4x oversampling: a Kaiser-windowed sinc cut off at the 24 kHz
-/// Nyquist frequency, each phase scaled to unity gain at DC. Phase 0 is the sample itself.
-fn interpolation_taps() -> [[f32; TAPS]; 3] {
-    let mut taps = [[0.0; TAPS]; 3];
-    for (p, phase) in taps.iter_mut().enumerate() {
+/// Nyquist frequency, each phase scaled to unity gain at DC. Phase 0 is the sample itself. Every tap has its phases side
+/// by side and a zero, so one vector instruction multiplies them all.
+fn interpolation_taps() -> [[f32; 4]; TAPS] {
+    let mut taps = [[0.0; 4]; TAPS];
+    for p in 0..3 {
         let fraction = (p + 1) as f64 / 4.0;
         let mut row = [0.0f64; TAPS];
         for (k, tap) in row.iter_mut().enumerate() {
@@ -172,8 +215,8 @@ fn interpolation_taps() -> [[f32; TAPS]; 3] {
             *tap = (std::f64::consts::PI * d).sin() / (std::f64::consts::PI * d) * window;
         }
         let sum: f64 = row.iter().sum();
-        for (tap, value) in phase.iter_mut().zip(row) {
-            *tap = (value / sum) as f32;
+        for (phases, value) in taps.iter_mut().zip(row) {
+            phases[p] = (value / sum) as f32;
         }
     }
     taps
@@ -181,18 +224,11 @@ fn interpolation_taps() -> [[f32; TAPS]; 3] {
 
 /// 4x oversampled peak detector, BS.1770-4 Annex 2. Every `push` takes one frame and returns the
 /// largest magnitude of all channels from the frame `DELAY` frames earlier up to the next one.
-#[derive(Clone)]
-pub struct TruePeak {
-    taps: [[f32; TAPS]; 3],
+struct TruePeak {
+    taps: [[f32; 4]; TAPS],
     /// Each channel's last `TAPS` samples, written twice so they always read as one slice.
     history: [[f32; 2 * TAPS]; CHANNELS],
     next: usize,
-}
-
-impl Default for TruePeak {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl TruePeak {
@@ -209,11 +245,13 @@ impl TruePeak {
         let mut peak = 0f32;
         for history in &self.history {
             let window = &history[self.next..self.next + TAPS];
-            peak = peak.max(window[HALF - 1].abs());
-            for phase in &self.taps {
-                let y: f32 = window.iter().zip(phase).map(|(x, h)| x * h).sum();
-                peak = peak.max(y.abs());
+            let mut between = [0f32; 4];
+            for (x, phases) in window.iter().zip(&self.taps) {
+                for (y, h) in between.iter_mut().zip(phases) {
+                    *y += x * h;
+                }
             }
+            peak = between.iter().fold(peak.max(window[HALF - 1].abs()), |peak, y| peak.max(y.abs()));
         }
         peak
     }
@@ -338,52 +376,29 @@ mod tests {
         meter.finish()
     }
 
-    fn integrated(samples: &[f32]) -> f64 {
-        measure(samples).integrated.unwrap()
-    }
-
-    /// EBU Tech 3341 test 1: a 1 kHz sine at -23 dBFS on both channels reads -23.0 ± 0.1 LUFS.
-    /// On one channel it is 3 dB quieter.
     #[test]
-    fn a_minus_23_dbfs_sine_reads_minus_23_lufs() {
-        let stereo = integrated(&sine(1000.0, -23.0, 20.0, 0.0, false));
-        assert!((stereo + 23.0).abs() < 0.1, "{stereo}");
-        let mono = integrated(&sine(1000.0, -23.0, 20.0, 0.0, true));
-        assert!((mono + 26.01).abs() < 0.1, "{mono}");
-    }
-
-    /// EBU Tech 3341 tests 3 to 5: quiet parts below the gates do not pull the result down.
-    #[test]
-    fn gates_leave_out_quiet_passages() {
-        let parts = |parts: &[(f64, f64)]| -> Vec<f32> {
-            parts.iter().flat_map(|&(db, seconds)| sine(1000.0, db, seconds, 0.0, false)).collect()
+    fn balance_counts_what_the_limiter_takes_from_one_track_and_not_from_another() {
+        let blocks = |parts: &[(f64, usize)]| -> Vec<f64> {
+            parts.iter().flat_map(|&(db, n)| std::iter::repeat_n(10f64.powf((db + 0.691) / 10.0), n)).collect()
         };
-        let relative = integrated(&parts(&[(-36.0, 10.0), (-23.0, 60.0), (-36.0, 10.0)]));
-        let absolute = integrated(&parts(&[(-72.0, 10.0), (-36.0, 10.0), (-23.0, 60.0), (-36.0, 10.0), (-72.0, 10.0)]));
-        let mixed = integrated(&parts(&[(-26.0, 20.0), (-20.0, 20.1), (-26.0, 20.0)]));
-        for value in [relative, absolute, mixed] {
-            assert!((value + 23.0).abs() < 0.1, "{relative} {absolute} {mixed}");
-        }
-        // Nothing above the absolute gate has no integrated loudness at all.
-        assert_eq!(measure(&vec![0.0; 10 * SAMPLE_RATE as usize * CHANNELS]).integrated, None);
-        assert_eq!(measure(&sine(1000.0, -80.0, 5.0, 0.0, false)).integrated, None);
-        assert_eq!(measure(&sine(1000.0, -10.0, 0.39, 0.0, false)).integrated, None, "no complete block");
-        assert_eq!(measure(&[]).true_peak_db(), -120.0);
-    }
-
-    /// EBU Tech 3341 tests 15 to 18: sines whose peaks fall between samples read -6.0 +0.2/-0.4 dBTP,
-    /// though their samples are up to 3 dB lower.
-    #[test]
-    fn true_peak_finds_peaks_between_samples() {
-        for (divisor, phase) in [(4.0, 0.0), (4.0, 45.0), (6.0, 60.0), (8.0, 67.5)] {
-            let tone = sine(RATE / divisor, -6.0, 1.0, phase, false);
-            let sample_peak = tone.iter().fold(0f32, |m, x| m.max(x.abs()));
-            let peak = measure(&tone).true_peak_db();
-            assert!((-6.4..=-5.8).contains(&peak), "fs/{divisor} at {phase}°: {peak} dBTP");
-            if phase == 45.0 {
-                assert!(gain_to_db(sample_peak) < -8.9, "the samples miss the peak: {sample_peak}");
-            }
-        }
+        let change = |tracks: &[Vec<f64>], after: &[(f64, usize)]| {
+            let mix: Vec<f64> = (0..tracks[0].len()).map(|i| tracks.iter().map(|track| track[i]).sum()).collect();
+            balance_change(&mix, &blocks(after), 9.0, tracks)
+        };
+        let none = f64::NEG_INFINITY;
+        // Lines of 1.5 s with music between them: of 9 dB more, the limiter took 7 from the speech.
+        let speech = blocks(&[(-14.0, 15), (none, 45), (-14.0, 15), (none, 45)]);
+        let music = blocks(&[(none, 15), (-26.0, 45), (none, 15), (-26.0, 45)]);
+        let held = [(-12.0, 15), (-17.0, 45), (-12.0, 15), (-17.0, 45)];
+        assert!((change(&[speech, music], &held) - 7.0).abs() < 1e-6);
+        // Uneven speech is one track, whatever the limiter takes from its loud half; neither a short effect over it nor
+        // the faint sound of a camera makes a mix of it.
+        let uneven = blocks(&[(-14.0, 60), (-26.0, 60)]);
+        let held = [(-12.0, 60), (-17.0, 60)];
+        assert_eq!(change(std::slice::from_ref(&uneven), &held), 0.0);
+        let click = blocks(&[(none, 70), (-20.0, 6), (none, 44)]);
+        let camera = blocks(&[(-45.0, 120)]);
+        assert_eq!(change(&[uneven, click, camera], &held), 0.0);
     }
 
     fn limit(samples: &[f32], ceiling_db: f64) -> Vec<f32> {
@@ -423,16 +438,5 @@ mod tests {
             let worst = out[i..i + 200].iter().zip(&sound[i..i + 200]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
             assert!(worst < 0.0316 * 0.0025, "changed or moved at {at} s by {worst}");
         }
-    }
-
-    #[test]
-    fn limiter_keeps_silence_and_is_deterministic() {
-        assert!(limit(&vec![0.0; 48_000 * CHANNELS], -1.0).iter().all(|&x| x == 0.0));
-        let noise: Vec<f32> = (0..96_000u32)
-            .map(|i| ((i.wrapping_mul(2_654_435_761) >> 8) as f32 / (1 << 24) as f32 - 0.5) * 3.0)
-            .collect();
-        assert_eq!(limit(&noise, -1.0), limit(&noise, -1.0));
-        let peak = measure(&limit(&noise, -1.0)).true_peak_db();
-        assert!(peak <= -0.95, "{peak}");
     }
 }

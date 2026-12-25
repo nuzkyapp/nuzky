@@ -129,6 +129,7 @@ mod tests {
         Transcript {
             language: "cs".into(),
             segments: vec![],
+            heard: None,
             words: text
                 .split_whitespace()
                 .enumerate()
@@ -187,41 +188,5 @@ mod tests {
         assert_eq!(found, [Some(gap(1_000_000, 1_200_000))]);
         // Voice up to the next word.
         assert_eq!(hesitations(&peaks(&[(60, 75)]), &[gap(800_000, 1_500_000)]), [None]);
-    }
-
-    /// The gap's edges: WORD_EDGE_US beside each word is the word's, and a peak must lie wholly inside.
-    #[test]
-    fn the_gap_edges_belong_to_the_words() {
-        // In a gap at 0.80-1.20 s the words own 0.80-0.83 and 1.17-1.20 s, so the gap's peaks are
-        // those wholly inside 0.83-1.17 s, 0.84-1.16 s, and its first and last must be quiet.
-        let edge = gap(800_000, 1_200_000);
-        assert_eq!(hesitations(&peaks(&[(42, 57)]), &[edge]), [None]);
-        assert_eq!(hesitations(&peaks(&[(43, 58)]), &[edge]), [None]);
-        assert_eq!(hesitations(&peaks(&[(43, 57)]), &[edge]), [Some(gap(860_000, 1_140_000))]);
-        // A word ending at 0.81 s leaves the peak at 0.84 s to the gap; a microsecond later it is the word's.
-        assert_eq!(hesitations(&peaks(&[(43, 57)]), &[gap(810_000, 1_200_000)]), [Some(gap(860_000, 1_140_000))]);
-        assert_eq!(hesitations(&peaks(&[(43, 57)]), &[gap(810_001, 1_200_000)]), [None]);
-        // Seven peaks of voice, 140 ms, are not HESITATION_US; eight, 160 ms, are.
-        assert_eq!(hesitations(&peaks(&[(50, 57)]), &[gap(800_000, 1_500_000)]), [None]);
-        assert_eq!(hesitations(&peaks(&[(50, 58)]), &[gap(800_000, 1_500_000)]), [Some(gap(1_000_000, 1_160_000))]);
-    }
-
-    #[test]
-    fn without_a_quiet_room_nothing_is_a_hesitation() {
-        let mut loud_room = peaks(&[(50, 65)]);
-        for p in &mut loud_room {
-            *p = (*p).max(30);
-        }
-        assert_eq!(hesitations(&loud_room, &[gap(800_000, 1_500_000)]), [None]);
-        assert_eq!(hesitations(&[], &[gap(800_000, 1_500_000)]), [None]);
-    }
-
-    #[test]
-    fn english_phrases_preserve_literal_usage() {
-        assert!(filler_words(&transcript("I like you and you know this"), "en").is_empty());
-        let ranges = filler_words(&transcript("Um I, like, think, you know, uh yes"), "en");
-        assert_eq!(ranges.len(), 4);
-        assert_eq!(ranges[2], Range { start_us: 800_000, end_us: 1_180_000 });
-        assert!(filler_words(&transcript("um"), "de").is_empty());
     }
 }

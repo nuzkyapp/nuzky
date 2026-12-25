@@ -1,6 +1,6 @@
 import { memo, useMemo, type ReactNode } from "react";
 import { AudioLines, Captions, Eye, EyeOff, Image as ImageIcon, Layers2, Lock, LockOpen, Music2, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
-import { languageName } from "../../lib/speech";
+import { languageName } from "../../lib/transcript";
 import { AI_EDITING, MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
 import { CoverTile } from "../cover/CoverTile";
 import type { Track } from "../../lib/types";

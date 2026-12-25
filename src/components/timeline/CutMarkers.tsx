@@ -1,8 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { ChevronsLeftRight, Plus } from "lucide-react";
-import { TRANSITIONS } from "../../lib/presets";
-import { AI_EDITING, addTransition, mainClips, mainCuts, openCut, useEditor } from "../../lib/store";
+import { AlertTriangle, ChevronsLeftRight, Plus, Puzzle } from "lucide-react";
+import { AI_EDITING, addTransition, mainClips, mainCuts, openCut, transitionLabel, useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
+import { useEffectIssues } from "../../lib/plugins";
 import { useKeyLabels } from "../../lib/keys";
 import type { Project } from "../../lib/types";
 import { TRANSITION_ICONS } from "../panel/TransitionsTab";
@@ -14,12 +14,14 @@ export const CutMarkers = memo(function CutMarkers({
   project,
   zoom,
   locked,
+  visible,
   selection,
   onTrim,
 }: {
   project: Project;
   zoom: number;
   locked: boolean;
+  visible: [number, number];
   selection: string[];
   onTrim: (e: React.PointerEvent, clipId: string, edge: "trimL" | "trimR") => void;
 }) {
@@ -29,6 +31,7 @@ export const CutMarkers = memo(function CutMarkers({
   const clips = mainClips(project);
   const anchor = useRef<HTMLSpanElement>(null);
   const [near, setNear] = useState<string | null>(null);
+  const [lastFocused, setLastFocused] = useState<string | null>(null);
 
   useEffect(() => {
     const lane = anchor.current?.parentElement;
@@ -55,20 +58,27 @@ export const CutMarkers = memo(function CutMarkers({
     };
   }, [cuts, zoom]);
 
+  const issues = useEffectIssues((s) => s.issues);
+  const missing = issues.filter((i) => i.transition && !i.installed && !i.slow).flatMap((i) => i.clipIds);
+  const focusAt = lastFocused === null ? -1 : cuts.findIndex((c) => c.clipId === lastFocused);
+  // Only the cuts in view, and those Tab goes to next: the first and the last one and the neighbours of the one it was on last.
+  const tabbed = (i: number) => i === 0 || i === cuts.length - 1 || (focusAt >= 0 && Math.abs(i - focusAt) <= 1);
   return (
     <>
       <span ref={anchor} hidden />
       {cuts.map((c, i) => {
         const x = (c.atUs / US) * zoom;
         const [before, after] = [clips[i], clips[i + 1]];
+        const reach = Math.max(MARKER_ROOM_PX, (((c.transition?.durationUs ?? 0) / US) * zoom) / 2);
+        if (!tabbed(i) && (x + reach < visible[0] || x - reach > visible[1])) return null;
         const roomy = (Math.min(before.durationUs, after.durationUs) / US) * zoom >= MARKER_ROOM_PX;
         const t = c.transition;
         const shown = near === c.clipId && !t && !locked;
         const on = cut === c.clipId;
         const handles = !on && (selection.includes(before.id) || selection.includes(after.id));
         const quiet = (!t && !roomy) || (handles && near !== c.clipId);
-        const Icon = t ? TRANSITION_ICONS[t.kind] : shown ? Plus : ChevronsLeftRight;
-        const name = t ? TRANSITIONS.find((k) => k.kind === t.kind)?.label : null;
+        const Icon = missing.includes(c.clipId) ? AlertTriangle : t ? (t.look ? Puzzle : TRANSITION_ICONS[t.kind]) : shown ? Plus : ChevronsLeftRight;
+        const name = t ? transitionLabel(t) : null;
         return (
           <div key={c.clipId}>
             {t && (
@@ -82,9 +92,10 @@ export const CutMarkers = memo(function CutMarkers({
               data-cut={c.clipId}
               data-cut-icon={t ? t.kind : shown ? "add" : "cut"}
               aria-label={t ? `${name} transition, ${formatDuration(t.durationUs)}` : "Add transition"}
-              title={t ? `${name} · ${formatDuration(t.durationUs)}` : locked ? AI_EDITING : withKey("Add a Dissolve", "addTransition")}
+              title={t ? `${name} · ${formatDuration(t.durationUs)}${missing.includes(c.clipId) ? " · not drawn on this computer" : ""}` : locked ? AI_EDITING : withKey("Add a Dissolve", "addTransition")}
               aria-pressed={on}
               aria-disabled={(locked && !t) || undefined}
+              onFocus={() => setLastFocused(c.clipId)}
               onPointerDown={(e) => {
                 if (e.button !== 0) return;
                 const r = e.currentTarget.getBoundingClientRect();

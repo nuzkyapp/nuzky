@@ -10,9 +10,14 @@ checked in the project, the saved file and the engine's frame."""
 import json, time
 
 from e2e.harness import AI_EDITING, Bridge, flow, press, wait, webdriver
-from e2e.snap import FRAME, POINTER
-from e2e.adjust import select_all
-from e2e.text_style import engine_frame, grey, type_value
+from e2e.text_style import engine_frame, grey, select_all, type_value
+
+# The frame in window pixels: the selection box draws over exactly the frame.
+FRAME = """const b = document.querySelector('[data-testid=layer-overlay]').getBoundingClientRect();
+return {left: b.left, top: b.top, width: b.width};"""
+POINTER = """const [type, x, y] = arguments;
+const e = new PointerEvent(type, {bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: y});
+if (type === 'pointerdown') document.elementFromPoint(x, y).dispatchEvent(e); else window.dispatchEvent(e);"""
 
 SECTION = 'aside[aria-label=Inspector]'
 LIBRARY = 'aside[data-tour=library]'
@@ -192,6 +197,9 @@ def caption_text(r):
                 "f.dispatchEvent(new Event('input', {bubbles: true}));"
                 "f.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));")
         r.check('its tile shows under the built-in styles', wait(lambda: r.s.run(f'return !!{own}'), 5))
+        # The engine draws the tile, so its box is as round and lined up as the captions: it is the same picture.
+        drawn = lambda: r.s.run(f"const img = {own}?.querySelector('img[data-tile-at]'); return !!(img && img.complete && img.naturalWidth)")
+        r.check('the tile shows the engine\'s picture of the captions in it', wait(drawn, 10), drawn())
         views(r, 'inspector-my-styles', reveal(f"[...document.querySelectorAll('{SECTION} span')].find((s) => s.textContent === 'My styles')"))
         r.s.run(f'{own}.click()')
         r.check('the tile gives every caption the saved look: the selected caption\'s colour, its box and capitals',
@@ -237,7 +245,7 @@ def caption_text(r):
     r.s.run(f'{segment(SECTION, "Apply style to", "All captions")}.click()')
     wait(lambda: pressed(r, SECTION, 'Apply style to') == 'All captions', 5)
 
-    time.sleep(1.5)  # Saved about a second after the edit; `nuzky frame` reads the saved file.
+    r.wait_saved()
     saved = [c['content'] for t in json.loads(r.saved_project().read_text())['tracks'] if t.get('name') == 'Captions' for c in t['clips']]
     r.check('the project file has the capitals, alignment, box and its corners on every caption, and the text as typed',
             len(saved) == 3 and all(c['style'].get('letterCase') == 'upper' and c['style'].get('align') == 'right' and c['style']['background'] == '#00000066'
@@ -279,30 +287,18 @@ def caption_text(r):
         press(key)
     press('Return')
     r.check('Size 120 there goes on every caption', every(r, lambda c: c['style']['fontSize'] == 120), [c['style']['fontSize'] for c in captions(r)])
-    # My styles keeps the look, and its tile's sample shows the box as round and lined up as the captions are.
-    r.s.run(f"document.querySelector('{SECTION} button[aria-label=\"Save the current look as a style\"]').click()")
-    name = f"document.querySelector('{SECTION} input[aria-label=\"Style name\"]')"
-    if r.check('saving asks for a name in place', wait(lambda: r.s.run(f'return !!{name}'), 5)):
-        r.s.run(f"const f = {name}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(f, 'Round box');"
-                "f.dispatchEvent(new Event('input', {bubbles: true}));"
-                "f.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));")
-        # The engine draws the tile, so its box is as round and lined up as the captions: it is the same picture.
-        drawn = lambda: r.s.run(f"""const t = [...document.querySelectorAll('{SECTION} [data-style-tile]')].find((b) => b.textContent.trim() === 'Round box');
-            const img = t?.querySelector('img[data-tile-at]');
-            return t ? !!(img && img.complete && img.naturalWidth) : null""")
-        r.check('the saved style\'s tile shows the engine\'s picture of the captions in it', wait(drawn, 10), drawn())
-    r.s.run(f"[...document.querySelectorAll('{SECTION} [data-style-tile]')].find((b) => b.textContent.trim() === 'Round box').click()")
-    r.check('its tile gives every caption that look', every(r, lambda c: c['style']['color'] == '#ffffff'), [c['style']['color'] for c in captions(r)])
+    r.s.run(f'{own}.click()')
+    r.check('the saved style\'s tile gives every caption its look', every(r, lambda c: c['style']['color'] == '#ffe14d'), [c['style']['color'] for c in captions(r)])
     r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions').click()")
     r.check('and the Captions tab names the saved style as their look',
-            wait(lambda: r.s.run(f"return document.querySelector('{LIBRARY} [data-caption-look]')?.textContent") == 'Round box', 5),
+            wait(lambda: r.s.run(f"return document.querySelector('{LIBRARY} [data-caption-look]')?.textContent") == 'Boxed', 5),
             r.s.run(f"return document.querySelector('{LIBRARY} [data-caption-look]')?.textContent"))
     # With that saved style checked under every built-in one, in the smallest window, Style and Font still show.
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
     r.s.run('window.__nuzky.store.getState().select([])')
     r.s.run(f'{edit_style}.click()')
-    r.check('at 1024 × 640 with Round box checked, Edit style shows Style from its heading with the keyboard on Font',
+    r.check('at 1024 × 640 with Boxed checked, Edit style shows Style from its heading with the keyboard on Font',
             wait(lambda: (top := style_top()) is not None and 0 <= top <= 24 and on_font(), 5), [style_top(), on_font()])
     r.shot('inspector-edit-style-own-1024')
     webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})

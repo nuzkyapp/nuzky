@@ -9,7 +9,7 @@ A plugin is a small JavaScript file that reads the project and returns edits, or
 
 ## What a plugin can and cannot do
 
-- It reads: the project as `get_state` gives it, the clips the user selected, the playhead, the values of its inputs and, when it asks for them, the words of the transcript and the silences, loudness and beats Nuzky finds in the sound.
+- It reads: the project, with its clips as `get_state(clip_ids)` gives them, the clips the user selected, the playhead, the values of its inputs and, when it asks for them, the words of the transcript and the silences, loudness and beats Nuzky finds in the sound.
 - It returns edits, the same EditCmd JSON as `apply_edits`. Nuzky applies them as ONE batch: all of them or none. The user undoes them in one step.
 - After its edits it may ask for three of Nuzky's own tools: captions, zooms and motion (Nuzky's tools below). They join the same batch and the same undo step.
 - Without full access it cannot read or write files, reach the network or start processes. With `"fullAccess": true` it can, through `nuzky.fs`, `nuzky.fetch` and `nuzky.exec` (Full access below), once the user allowed it. Either way it cannot use timers or import modules: there is no `require`, `import`, `setTimeout` or `process`. `Math`, `Date`, `JSON`, strings, arrays and regular expressions work. `run` must return its result, not a Promise.
@@ -37,7 +37,7 @@ A plugin is a small JavaScript file that reads the project and returns edits, or
 }
 ```
 
-- `nuzkyPlugin` is the plugin API, 3; plugins made for 1 and 2 still run, but one that ships files or effects, or needs silences, loudness or beats, needs 2, and one with `fullAccess` needs 3. `list_plugins` gives the `api` this Nuzky runs, and an older Nuzky refuses a plugin for a newer API with PLUGIN_API_NEWER.
+- `nuzkyPlugin` is the plugin API, 4; plugins made for 1 to 3 still run, but one that ships files or effects, or needs silences, loudness or beats, needs 2, one with `fullAccess` needs 3, and one with an effect's `kind`, `author` or `license` needs 4. `list_plugins` gives the `api` this Nuzky runs, and an older Nuzky refuses a plugin for a newer API with PLUGIN_API_NEWER.
 - `id`: 1 to 40 lowercase letters, digits and dashes, not `nuzky`, which names Nuzky's own effects; also the folder's name. Saving with the same id replaces the plugin and keeps the old files as plugin.prev.json, plugin.prev.js and effects/<id>.prev.wgsl.
 - `name` (at most 40 characters), `description` (300), `version` (20) and `action`, the verb on its button (24, "Run" when left out), or `actions` for several buttons (A richer panel below). Write them in the user's language, plainly, saying what will happen.
 - `needs`: what the plugin reads beyond the project, any of `"words"` (the transcript), `"silences"`, `"loudness"` and `"beats"` (found in the sound; these three need `nuzkyPlugin` 2). Ask only for what `run` uses: finding them in a long video takes a while the first time.
@@ -97,13 +97,13 @@ function run(ctx) {
 
 - `api`: 3.
 - `preview`: true while Nuzky shows what the plugin would do, as `run_plugin` with `dry_run` does; false when it really runs. A plugin with full access returns before it touches a file, the network or a program while it is true.
-- `project`: what `get_state` answers: `canvas`, `assets`, `tracks` (bottom to top; `tracks[0]` is the main track, id `"main"`), each with `clips` `{id, startUs, durationUs, content, animIn, animOut, keyframes, transitionIn}`, `duration_us`, `thumbnails`, `selection`, `playhead_us`. `content.type` is `"media"` (`assetId`, `sourceInUs`, `speed`, `volume`, `transform`…) or `"text"` (`text`, `style`, `transform`).
+- `project`: the project whole, with every clip as `get_state(clip_ids)` gives it, not the rows `get_state` answers by itself: `canvas`, `assets`, `tracks` (bottom to top; `tracks[0]` is the main track, id `"main"`), each with `clips` `{id, startUs, durationUs, content, animIn, animOut, keyframes, transitionIn}`, `duration_us`, `thumbnails`, `selection`, `playhead_us`. `content.type` is `"media"` (`assetId`, `sourceInUs`, `speed`, `volume`, `transform`…) or `"text"` (`text`, `style`, `transform`).
 - `inputs`: every input's value by id, checked against the manifest; those the user did not set have their default.
 - `action`: the `id` of the button pressed, `"run"` for a plugin without `actions`.
 - `selection`: ids of the clips the user selected, maybe none.
 - `playheadUs`: where the playhead is.
 - `files`: each of the manifest's files by name, `{assetId, kind, width, height, durationUs}`, such as `ctx.files["logo.png"].assetId`. `kind` is `"image"` or `"audio"`; a picture has `durationUs` 0, a sound `width` and `height` 0.
-- `words`: only with `"needs": ["words"]`, the timeline's words as `get_transcript` gives them: `{i, start_us, end_us, text, p}`. Without a transcript the run fails with TRANSCRIPT_MISSING, so the user transcribes first.
+- `words`: only with `"needs": ["words"]`, the timeline's words, numbered as `get_transcript` numbers them: `{i, start_us, end_us, text, p}`. Without a transcript the run fails with TRANSCRIPT_MISSING, so the user transcribes first.
 - `transcriptKey`: with `words`, the `transcript_key` that numbers them, for `apply_zooms`.
 - `silences`, `loudness`, `beats`: only when `needs` names them. Nuzky finds them in the sound of every media clip whose file has sound, on every track, muted or not, and places them on the timeline through the clip: times are timeline microseconds within the clip, a sped-up clip's are shorter, and the part of the file a clip does not play is left out. Each entry names its `clip_id`, `track_id` and `asset_id`, so keep the clips you want, such as `track_id === "main"` for the main track's own sound. The levels are the file's, before the clip's volume and fades.
   - `silences`: `[{clip_id, track_id, asset_id, start_us, end_us}]` in timeline order, every quiet stretch of at least 0.1 s of the file, unpadded. Quiet is at most 6 dB above the level the quietest tenth of the file stays under, and never above -35 dBFS, so it follows the room's own noise. Choose your own minimum length, and keep a margin on each side so speech does not start abruptly.
@@ -148,7 +148,7 @@ Every time is an integer number of microseconds: one second is `1000000`. Round 
 The edits apply in order, each to the project the edits before it left:
 
 - The main track is magnetic: its clips sit back to back from 0. Deleting, trimming or splitting a main-track clip moves every later clip, and what lies over it on other tracks moves with it. Plan from the project in `ctx` and work from the end of the timeline backwards, or use one edit that takes all the times at once (`deleteClips` with every id, `rippleDeleteRanges` with every range).
-- An edit cannot name a clip another edit of the same batch makes: a split's second half, an added text and a pasted clip get ids of their own. To add a clip with its own length, paste it whole (`pasteClips`).
+- An edit cannot name a clip another edit of the same batch makes: a split's second half, an added text and a pasted clip get ids of their own. An added text takes its length, place and animations with it (`durationUs`, `transform`, `animIn`, `animOut`); to add any other clip with settings of its own, paste it whole (`pasteClips`).
 
 The edits plugins use most, as JSON:
 
@@ -190,7 +190,7 @@ Change a clip: any of `transform`, `volume`, `text`, `style`, `speed`, `reverse`
 {"type": "updateClip", "clipId": "title-1", "text": "New title", "transform": {"x": 0, "y": -0.3, "scale": 1, "rotation": 0, "opacity": 1}}
 ```
 
-Add a text of 3 seconds at a time, or paste a whole text clip with its own length onto a free text track at `atUs`. A pasted clip needs `id`, `startUs` and `durationUs`, but gets a new id and lands at `atUs`.
+Add a text for `durationUs`, 3 seconds without it, or paste a whole text clip with its own length onto a free text track at `atUs`. A pasted clip needs `id`, `startUs` and `durationUs`, but gets a new id and lands at `atUs`.
 
 ```json
 {"type": "addText", "startUs": 0, "text": "Hook", "style": {"fontSize": 120, "color": "#FFCC00", "bold": true}}
@@ -236,7 +236,7 @@ Mute or hide a track, and rename the project.
 {"type": "renameProject", "name": "Final cut"}
 ```
 
-`apply_edits`'s schema (`nuzky://schema` for the project) lists every edit and field.
+`apply_edits`'s schema (`nuzky://schema` for the project) lists every edit and field. Only `apply_edits` takes `stylePreset`: a plugin sends the whole `style`, as `text_styles(names: ["Poster"])` gives it.
 
 ## Pictures and sounds
 
@@ -278,7 +278,7 @@ function run(ctx) {
 
 ## Effects
 
-A plugin can also add a look, such as VHS or a glitch, that the user puts on a video or image clip in the Color tab under Effects. An effect is one WGSL function in `effects/<id>.wgsl` that Nuzky calls for every pixel of the clip's picture before it places the clip; its result replaces the picture, so the clip's position, crop, shape, background, Adjust, animations and transitions work as without it. The project keeps only the effect's name and settings: on a computer without the plugin the clip is drawn and exported without it, and Nuzky says so.
+A plugin can also add a look, such as VHS or a glitch, that the user puts on a video or image clip in the Color tab under Effects. An effect is one WGSL function in `effects/<id>.wgsl` that Nuzky calls for every pixel of the clip's picture before it places the clip; its result replaces the picture, so the clip's position, crop, shape, background, Adjust, animations and transitions work as without it. The project keeps only the effect's name, version and settings: on a computer without the plugin the clip is drawn and exported without it, and Nuzky says so and offers to look in the Gallery. With another version installed than the project was made with, the effect draws and Nuzky says that it may look different, so raise `version` whenever the look changes.
 
 The manifest lists them in `effects`, at most 8, each with `id` (lowercase letters, digits and dashes, also the file's name), `name` (at most 40 characters) and `params`: `number`, `toggle` and `color` entries written as inputs are. A plugin that only adds effects needs no plugin.js, so it has no button and cannot run after import or before export, and its manifest has no `needs`, `inputs`, `sections`, `actions`, `files` or `tools`, as the VHS example:
 
@@ -312,7 +312,7 @@ The function is `fn effect(p: Pixel) -> vec4<f32>` and returns straight-alpha RG
 - `seed`: a number of the clip's own, the same wherever it is drawn.
 - `params`: 16 floats, the params in manifest order: a number or toggle (0 or 1) takes one slot, a colour three (red, green, blue, 0..1). Nuzky keeps each value within the manifest's bounds.
 
-Nuzky's helpers: `nuzky_source(uv)` reads the clip's picture at any point, clamped to its edges; `nuzky_hash(vec3<u32>) -> u32`, `nuzky_random(vec3<u32>) -> f32` (0..1) and `nuzky_noise(p: vec2<f32>, seed: u32) -> f32` (smooth, 0..1, one cell per unit) give noise that is the same on every GPU. Use them, not `sin` tricks, for grain. `nuzky_duration() -> f32` is the clip's length on the timeline in seconds (an adjustment layer's own length), so an effect can die away by the clip's end: `let left = 1.0 - clamp(p.time / max(nuzky_duration(), 0.001), 0.0, 1.0);`.
+Nuzky's helpers: `nuzky_source(uv)` reads the clip's picture at any point, clamped to its edges; `nuzky_hash(vec3<u32>) -> u32`, `nuzky_random(vec3<u32>) -> f32` (0..1) and `nuzky_noise(p: vec2<f32>, seed: u32) -> f32` (smooth, 0..1, one cell per unit) give noise that is the same on every GPU. Use them, not `sin` tricks, for grain. `nuzky_duration() -> f32` is the clip's length on the timeline in seconds (an adjustment layer's own length), so an effect can die away by the clip's end: `let left = 1.0 - clamp(p.time / max(nuzky_duration(), 0.001), 0.0, 1.0);`. `nuzky_frame() -> vec4<f32>` is the part of the clip's picture the video's frame shows, as left, top, width and height in `uv`: a wide clip filling a vertical video shows only its middle, so measure anything that belongs to the screen, such as a lens, dark corners or the size of grain, in it: `let f = nuzky_frame(); let at = (p.uv - f.xy) / f.zw;`.
 
 What Nuzky refuses, so no effect can stall or crash the preview:
 
@@ -322,7 +322,7 @@ What Nuzky refuses, so no effect can stall or crash the preview:
 - Names that start with `nuzky_`, and a struct named `Pixel`: they are Nuzky's. Of its functions, call only the five helpers above.
 - A file over 16 KB.
 
-An effect that passes and still takes the GPU longer than 2 s in the preview (10 s in an export) is dropped for the rest of the session, and the clip is drawn without it. Whole-frame effects, such as one over every clip at once, and wide blurs are out of reach.
+An effect that passes and still takes the GPU longer than 2 s for a frame of the preview is left out of the preview and of `inspect_frames` for the rest of the session; an export waits for it and has it. Whole-frame effects, such as one over every clip at once, and wide blurs are out of reach.
 
 The VHS example (`examples/vhs` beside this guide):
 
@@ -353,18 +353,52 @@ Save the effects with the manifest: `save_plugin(manifest, effects: {"vhs": "<th
 {"type": "setEffects", "clipId": "clip-1", "effects": [{"plugin": "vhs", "effect": "vhs", "name": "VHS", "version": "1.0.0", "params": {"amount": 0.8, "lines": true, "tint": "#FFC890"}}]}
 ```
 
-`setEffects` replaces the clip's effects, at most four, drawn in order; an empty list removes them. `inspect_frames` shows the result; `get_state` lists in `effect_issues` an effect the project is drawn without, with why.
+`setEffects` replaces the clip's effects, at most four, drawn in order; an empty list removes them. `inspect_frames` shows the result; `get_state` lists in `effect_issues` an effect the project is drawn without, with why, also one that only the preview goes without.
+
+### Transitions and colours
+
+With `"nuzkyPlugin": 4` an effect's `kind` says where it goes: `"effect"` (the default) on a clip, `"color"` on a clip too but listed under Filters, `"transition"` on a cut. Everything above holds for each kind: the file `effects/<id>.wgsl`, `params`, the helpers and the limits.
+
+A colour is `fn effect(p: Pixel) -> vec4<f32>` that works from `p.color` alone: it may not call `nuzky_source`.
+
+A transition is `fn transition(p: Pixel) -> vec4<f32>`, called for every pixel of the frame, not of a clip. `nuzky_from(uv)` reads the picture before the cut and `nuzky_to(uv)` the one after it, together at most 16 times per pixel. Its `Pixel` has `progress`, 0 to 1 over the transition, in place of `color`; `uv` runs over the frame, `size` is the frame in canvas pixels, and `time` and `nuzky_duration()` count the transition. Return exactly `nuzky_from(p.uv)` at `progress` 0 and `nuzky_to(p.uv)` at 1, or the picture jumps where it starts or ends. In an HDR export 1 is the white of SDR and highlights are brighter, up to about 2, so do not clamp what you pass on. A colour a transition makes itself, or takes from a param, comes out more saturated there the stronger it is; near-white and grey stay the same. `nuzky_frame` is not there.
+
+```wgsl
+fn transition(p: Pixel) -> vec4<f32> {
+    let soft = 0.05;
+    let edge = p.progress * (1.0 + soft);
+    return mix(nuzky_from(p.uv), nuzky_to(p.uv), smoothstep(0.0, soft, edge - p.uv.x));
+}
+```
+
+`setTransition` puts it on the cut before a clip. `kind` is the plain transition a computer without the plugin shows, so choose `dissolve`:
+
+```json
+{"type": "setTransition", "clipId": "clip-2", "transition": {"kind": "dissolve", "durationUs": 600000, "look": {"plugin": "paper-tear", "effect": "paper-tear", "name": "Paper tear", "version": "1.0.0", "params": {"rough": 0.6}}}}
+```
+
+Three whole examples beside this guide: `examples/rain-on-glass` (an effect), `examples/paper-tear` (a transition) and `examples/dusk` (a colour).
 
 ## Try it
 
-1. Read `get_state` so you know the project the plugin will meet, and write the plugin for any project, not only this one.
+1. Read `get_state`, and a few of its clips with `clip_ids`, so you know the project the plugin will meet, and write the plugin for any project, not only this one.
 2. `save_plugin(manifest, script, readme, files)`. PLUGIN_BROKEN names the field of plugin.json, or the line and column of plugin.js (`plugin.js:3:1: SyntaxError: …`). Fix it and save again.
 3. `run_plugin(id, inputs, dry_run: true)` changes nothing. Check `edits`, `adds`, `tools`, `message`, `logs` and `items`; `valid: false` with `error` says which edit or tool call would fail. Give `action` to try another of its buttons. Try the inputs the user will use, and an edge such as no selection.
 4. `begin_run`, then `run_plugin(id, inputs, run_id)`. Its edits join your run. A long run answers with a job: wait with `job` action `wait`. A plugin that needs silences, loudness or beats first prepares the sound of each file Nuzky has not prepared yet, as part of that job.
 5. `inspect_frames` where it changed something, and `get_state`. If it is wrong, `end_run` with discard, or keep and `undo_run`, fix the plugin and try again.
 6. Tell the user the plugin is in their Plugins panel, what it does and what its inputs mean. When they want it every time, tell them to turn on Run after import or Run before export there.
 
-To share a plugin, the user proposes its folder to github.com/nuzkyapp/nuzky-plugins, whose Gallery other people install it from. The Gallery installs only `plugin.json`, `plugin.js` (which a plugin that only adds effects leaves out), a `README.md` beside them, the files the manifest's `files` names and `effects/<id>.wgsl` for each of its effects, each of those names in lowercase letters, digits, dots, dashes and `_`, and refuses an effect whose WGSL does not pass the check `save_plugin` makes. The Gallery tells people what the plugin reads and does from its `needs`, `files`, `effects`, `actions` and `fullAccess`, so list exactly what `run` uses. Installing from the Gallery turns off the plugin's Run after import and Run before export.
+## Share it
+
+People find shared plugins in the Gallery of the Plugins tab, and shared effects, transitions and colours also in the Effects, Transitions and Filters tabs. The list is github.com/nuzkyapp/nuzky-plugins; its maintainer reviews every plugin.
+
+1. Put `"nuzkyPlugin": 4`, `author` and `license` into plugin.json, each at most 60 characters. `license` is an SPDX id such as `MIT` or `GPL-3.0-or-later`, and it has to be your own work or allow sharing.
+2. Run `nuzky gallery prepare <folder>`. It draws the picture of each effect, `effects/<id>.jpg`, and then checks the folder exactly as the Gallery does. `--picture <image>` draws over your own picture instead of Nuzky's landscape; give it twice for a transition, from the first to the second.
+3. Open a pull request that adds the folder as `plugins/<id>/`.
+
+A picture is a JPEG 320 pixels wide of frames 180 pixels high one under another, at most 16 and 256 KB: an effect or a transition plays them, a colour has exactly two, without it and with it. The Gallery takes only `plugin.json`, `plugin.js` (which a plugin that only adds effects leaves out), a `README.md` beside them, the files the manifest's `files` names, and `effects/<id>.wgsl` and `effects/<id>.jpg` for each of its effects, each name in lowercase letters, digits, dots, dashes and `_`. It refuses an effect whose WGSL does not pass the check `save_plugin` makes. The Gallery tells people what the plugin reads and does from its `needs`, `files`, `effects`, `actions` and `fullAccess`, so list exactly what `run` uses.
+
+A change needs a higher `version`: projects remember the one they used. Installing from the Gallery turns off the plugin's Run after import and Run before export. A plugin with a script is never installed with one click or by an agent: the user reads what it does in the Gallery first.
 
 ## Errors
 

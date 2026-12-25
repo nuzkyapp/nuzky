@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{Range, SceneParams, scene_cuts_in};
@@ -17,6 +18,7 @@ use nuzky_session::transcripts::TranscriptStore;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::tools::with_full_paths;
 use crate::transcript::{self, Derived, PauseCut};
 
 pub const DEFAULT_MAX_DURATION_US: i64 = 60_000_000;
@@ -89,10 +91,10 @@ pub struct MadeReel {
     pub fonts: BTreeSet<String>,
 }
 
-/// A full stop, question or exclamation mark, an ellipsis or a pause of 600 ms ends a sentence; a comma does
-/// not, so a reel never stops halfway through one.
+/// A full stop, question or exclamation mark or an ellipsis, perhaps inside quotes or brackets, or a pause of 600 ms
+/// ends a sentence; a comma does not, so a reel never stops halfway through one.
 fn ends_sentence(words: &[TimelineWord], i: usize) -> bool {
-    words[i].text.trim_end().ends_with(['.', '!', '?', '…'])
+    transcript::ends_sentence(&words[i].text)
         || words.get(i + 1).is_none_or(|next| next.start_us - words[i].end_us >= transcript::SENTENCE_GAP_US)
 }
 
@@ -161,10 +163,7 @@ fn cut(
 fn picture_cuts(project: &Project, windows: &[TimeRange], cancelled: &dyn Fn() -> bool) -> Result<Vec<i64>> {
     let mut cuts = Vec::new();
     for clip in project.tracks.iter().filter(|t| t.id == MAIN_TRACK).flat_map(|t| &t.clips).filter(|c| !c.is_freeze()) {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.assets.iter().find(|a| &a.id == asset_id && a.kind == AssetKind::Video) else {
-            continue;
-        };
+        let Some(asset) = project.clip_asset(clip).filter(|a| a.kind == AssetKind::Video) else { continue };
         let Some(retime) = nuzky_engine::retime::Retime::of(clip) else { continue };
         let inside: Vec<_> = windows
             .iter()
@@ -372,7 +371,7 @@ pub fn make(
     let named: HashSet<&str> = project.reel_candidates.iter().filter_map(|c| c.project_path.as_deref()).collect();
     // Found in the recording, where pauses still show where an attempt broke off, before a reel shortens them.
     let hesitations = match finish.clean {
-        true => transcript::hesitations(&media_of(project, dir), derived, stored.1),
+        true => transcript::hesitations(&with_full_paths(project, dir), derived, stored.1),
         false => Vec::new(),
     };
     let mut made = Vec::new();
@@ -385,13 +384,19 @@ pub fn make(
         let hook = finish.clean.then(|| opening(&derived.words, kept.iter().flat_map(|&[a, b]| a..=b)));
         let made_in = |()| reel_project(project, derived, candidate, (&kept, &hesitations), framing, cancelled);
         let finished = |reel| finish_reel(reel, dir, finish, stored, cancelled);
-        let (reel, skipped) = match step(i).and_then(made_in).and_then(finished) {
+        let (mut reel, skipped) = match step(i).and_then(made_in).and_then(finished) {
             Ok(reel) => reel,
             Err(error) => {
                 forget(&made, project);
                 return Err(error);
             }
         };
+        // The same moment made again, perhaps cut or framed otherwise, is told apart by its number.
+        let earlier = project.reel_candidates.iter().filter(|c| c.status == ReelStatus::Made);
+        let namesakes = earlier.chain(planned[..i].iter().copied()).filter(|c| c.title == candidate.title).count();
+        if namesakes > 0 {
+            reel.name = format!("{} {}", candidate.title, namesakes + 1);
+        }
         let path = loop {
             let path = dir.join(format!("{stem}-reel-{n}.nuzky"));
             n += 1;
@@ -402,6 +407,9 @@ pub fn make(
         if let Err(error) = nuzky_session::publish_new(&path, &reel) {
             forget(&made, project);
             return Err(error);
+        }
+        if let Err(error) = nuzky_session::keep_made(&path, &reel, "Made as a reel") {
+            log::warn!("The style will learn from {} as if the user had cut it: {error:#}", path.display());
         }
         made.push(MadeReel {
             id: candidate.id.clone(),
@@ -462,6 +470,7 @@ fn reel_project(
     // The long video's cuts are not the reel's to bring back.
     reel.speech_cuts.clear();
     reel.imported = None;
+    reel.timelines.clear();
     frame(&mut reel, framing)?;
     nuzky_session::validate(&reel)?;
     Ok(reel)
@@ -482,7 +491,7 @@ fn finish_reel(
             return Ok(());
         }
         ensure!(!cancelled(), "CANCELLED: job cancelled");
-        match plan(&media_of(&reel, dir)) {
+        match plan(&with_full_paths(&reel, dir)) {
             Ok(Some(edit)) => {
                 reel.apply(edit)?;
             }
@@ -493,17 +502,10 @@ fn finish_reel(
         Ok(())
     };
     step(finish.captions, "Captions", &|media| {
-        let args = crate::params::Captions {
-            run_id: String::new(),
-            clip_ids: None,
-            style: None,
-            style_preset: None,
-            max_words: None,
-            max_chars: None,
-            transform: None,
-            project_name: None,
-        };
-        Ok(Some(crate::tools::caption_plan(&args, media, media, (transcripts, cache), cancelled)?.0))
+        let args = crate::params::Captions::default();
+        let mut edit = crate::tools::caption_plan(&args, media, media, (transcripts, cache), cancelled)?.0;
+        transcript::keep_clear(&mut edit, media, false, &AtomicBool::new(false));
+        Ok(Some(edit))
     })?;
     step(finish.zooms, "Zooms", &|media| {
         let derived = transcript::derive(media, transcripts)?;
@@ -518,16 +520,6 @@ fn finish_reel(
     })?;
     nuzky_session::validate(&reel)?;
     Ok((reel, skipped))
-}
-
-/// The project with its media where the source's folder has them: the sound cache, the transcripts and the
-/// hesitations find a file by its path.
-fn media_of(project: &Project, dir: &Path) -> Project {
-    let mut media = project.clone();
-    for asset in &mut media.assets {
-        asset.path = dir.join(&asset.path).to_string_lossy().into_owned();
-    }
-    media
 }
 
 /// "SPEECH_CHANGED: the words moved" without its code, for the user to read.
@@ -550,6 +542,7 @@ pub fn forget(made: &[MadeReel], source: &Project) -> bool {
     }
     for reel in made {
         let _ = std::fs::remove_file(&reel.path);
+        let _ = std::fs::remove_file(nuzky_session::store::sidecar(&reel.path, nuzky_session::HISTORY_SUFFIX));
     }
     true
 }
@@ -599,6 +592,7 @@ mod tests {
         for (i, word) in sources.get_mut("talk").unwrap().iter_mut().enumerate() {
             word.start_us = 500_000 + i as i64 * 500_000;
             word.end_us = word.start_us + 400_000;
+            word.text = word.text.replace('.', ".“");
         }
         let derived = Derived::new(&project, sources, vec![]);
         let proposal = ReelProposal { from: 0, to: 2, title: "First".into(), why: "Why".into(), score: 0.5 };

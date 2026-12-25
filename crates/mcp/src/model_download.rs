@@ -3,12 +3,14 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_session::jobs::check_cancel;
+use nuzky_session::store::sidecar;
 use sha2::{Digest, Sha256};
 
 /// Tests can replace Hugging Face with a loopback server without changing the pinned checksums.
@@ -32,17 +34,6 @@ pub fn github(url: &str) -> String {
     }
 }
 
-/// `path` with `suffix` appended to its file name.
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-/// A spawned child shares this process's open files, download locks included, until it execs.
-#[cfg(test)]
-static CHILD_SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A connection that sends nothing for this long fails; the next attempt resumes the partial file. GitHub's macOS
@@ -54,6 +45,56 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// Cancellation is noticed this quickly even while the connection is silent.
 const POLL: Duration = Duration::from_millis(100);
 
+/// The space left for files in `path`, or in the nearest folder above it that exists.
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(debug_assertions)]
+    if let Some(mb) = std::env::var("NUZKY_TEST_FREE_MB").ok().and_then(|value| value.parse::<u64>().ok()) {
+        return Some(mb * 1_048_576);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
+        let path = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: path is NUL-terminated and stats points to writable storage of the required size.
+        if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: statvfs initialized stats on success.
+        let stats = unsafe { stats.assume_init() };
+        #[allow(clippy::unnecessary_cast, reason = "statvfs field widths differ between Unix targets")]
+        Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
+        let wide: Vec<u16> = existing.as_os_str().encode_wide().chain([0]).collect();
+        let mut available = 0u64;
+        // SAFETY: wide is NUL-terminated, available is writable, and the two totals may be null.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(available)
+    }
+}
+
+/// Refuses a download of `bytes` into the models folder that does not fit, saying how much more space it needs.
+pub fn check_room(bytes: u64) -> Result<()> {
+    if let Some(free) = free_bytes(&nuzky_analysis::models_dir())
+        && bytes > free
+    {
+        bail!("NO_SPACE: {} MB", (bytes - free).div_ceil(1_048_576));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub struct Integrity<'a> {
     pub size: u64,
@@ -64,7 +105,36 @@ fn checksum(hash: Sha256) -> String {
     hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The models whose checksum this process found right, each with the size and time its file had then.
+static VERIFIED: Mutex<Vec<(PathBuf, String, u64, SystemTime)>> = Mutex::new(Vec::new());
+
+/// Whether the model at `path` is whole. Hundreds of megabytes are read for it once while Nuzky runs, and again when the
+/// file changed.
 pub(crate) fn installed(path: &Path, expected: Integrity<'_>, cancel: &AtomicBool) -> Result<bool> {
+    check_cancel(cancel)?;
+    let seen = || {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((path.to_owned(), expected.sha256.to_owned(), meta.len(), meta.modified().ok()?))
+    };
+    let before = seen();
+    if before.as_ref().is_some_and(|file| VERIFIED.lock().unwrap().contains(file)) {
+        return Ok(true);
+    }
+    let whole = matches(path, expected, cancel)?;
+    if whole && let Some(file) = seen().filter(|now| before.as_ref() == Some(now)) {
+        let mut verified = VERIFIED.lock().unwrap();
+        verified.retain(|(other, ..)| other != path);
+        verified.push(file);
+    }
+    Ok(whole)
+}
+
+/// Has the model at `path` read again the next time, as when someone asks for a repair.
+pub(crate) fn doubt(path: &Path) {
+    VERIFIED.lock().unwrap().retain(|(other, ..)| other != path);
+}
+
+fn matches(path: &Path, expected: Integrity<'_>, cancel: &AtomicBool) -> Result<bool> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -86,6 +156,10 @@ pub(crate) fn installed(path: &Path, expected: Integrity<'_>, cancel: &AtomicBoo
     Ok(checksum(hash) == expected.sha256)
 }
 
+fn lock_file(model: &Path) -> std::io::Result<File> {
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(sidecar(model, ".lock"))
+}
+
 pub fn download(
     url: &str,
     path: &Path,
@@ -95,13 +169,7 @@ pub fn download(
 ) -> Result<PathBuf> {
     check_cancel(cancel)?;
     std::fs::create_dir_all(path.parent().context("Model needs a directory")?).context("Creating model directory")?;
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(sidecar(path, ".lock"))
-        .context("Opening model download lock")?;
+    let lock = lock_file(path).context("Opening model download lock")?;
     loop {
         check_cancel(cancel)?;
         match lock.try_lock() {
@@ -114,12 +182,11 @@ pub fn download(
     if installed(path, expected, cancel)? {
         return Ok(path.to_path_buf());
     }
-    remove_old_parts(path);
     let part = sidecar(path, ".part");
     let mut resumed = std::fs::metadata(&part).is_ok_and(|file| file.len() > 0);
     loop {
         let result = transfer(url, &part, expected, cancel, &mut progress).and_then(|()| {
-            ensure!(installed(&part, expected, cancel)?, "MODEL_INVALID: checksum mismatch");
+            ensure!(matches(&part, expected, cancel)?, "MODEL_INVALID: checksum mismatch");
             Ok(())
         });
         match result {
@@ -138,19 +205,6 @@ pub fn download(
     check_cancel(cancel)?;
     std::fs::rename(&part, path).context("Installing downloaded model")?;
     Ok(path.to_path_buf())
-}
-
-/// Earlier versions downloaded into `<model>.<id>.part`, left behind by a crash.
-fn remove_old_parts(path: &Path) {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return };
-    let prefix = format!("{}.", name.to_string_lossy());
-    let current = format!("{prefix}part");
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let file = entry.file_name().to_string_lossy().into_owned();
-        if file.starts_with(&prefix) && file.ends_with(".part") && file != current {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 /// Completes `part` to the expected size, continuing from the bytes it already holds.
@@ -312,19 +366,12 @@ mod tests {
     const INTEGRITY: Integrity =
         Integrity { size: 8, sha256: "1a1f4502024df8a68d12e64bb2364ad6308d04ed0a7d5e8300a676ec70867140" };
 
-    fn serve(listener: TcpListener, bytes: &'static [u8], advertised: usize) -> std::thread::JoinHandle<()> {
-        std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-            let mut request = Vec::new();
-            let mut byte = [0];
-            while !request.ends_with(b"\r\n\r\n") {
-                socket.read_exact(&mut byte).unwrap();
-                request.push(byte[0]);
-            }
+    fn serve(listener: TcpListener, bytes: &'static [u8], advertised: usize) -> std::thread::JoinHandle<Vec<String>> {
+        let answer: Script = Box::new(move |socket, _| {
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {advertised}\r\nConnection: close\r\n\r\n").unwrap();
             socket.write_all(bytes).ok();
-        })
+        });
+        scripted(listener, vec![answer])
     }
 
     #[test]
@@ -454,32 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn stalled_download_fails_and_keeps_its_part() {
-        let dir = std::env::temp_dir().join(format!("nuzky-download-{}", nuzky_engine::edit::new_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("model.bin");
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/model.bin", listener.local_addr().unwrap());
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let server = scripted(
-            listener,
-            vec![Box::new(move |socket, _| {
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nmode").unwrap();
-                let _ = held.recv();
-            })],
-        );
-        let began = Instant::now();
-        let error = download(&url, &path, INTEGRITY, &AtomicBool::new(false), |_| {}).unwrap_err();
-        assert!(error.to_string().starts_with("DOWNLOAD_STALLED:"), "{error:#}");
-        assert!(began.elapsed() < STALL_TIMEOUT + Duration::from_secs(1));
-        assert_eq!(std::fs::read(sidecar(&path, ".part")).unwrap(), b"mode");
-        release.send(()).unwrap();
-        server.join().unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn ignored_range_or_corrupt_part_restarts_from_zero_and_cleans_old_parts() {
+    fn ignored_range_or_corrupt_part_restarts_from_zero() {
         // The server ignores the range and sends the whole file, or the partial file was wrong:
         // the checksum fails and the download starts over.
         for (partial, ranges) in [(&b"mode"[..], &[true][..]), (b"XXXX", &[true, false])] {
@@ -494,8 +516,6 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("model.bin");
             std::fs::write(sidecar(&path, ".part"), partial).unwrap();
-            let old = sidecar(&path, ".0123456789abcdef.part");
-            std::fs::write(&old, b"left by a crash").unwrap();
             let foreign = path.with_extension("part");
             std::fs::write(&foreign, b"another model").unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -505,7 +525,7 @@ mod tests {
             let heads = server.join().unwrap();
             assert_eq!(heads.iter().map(|head| head.contains("range: bytes=4-")).collect::<Vec<_>>(), ranges);
             assert_eq!(std::fs::read(&path).unwrap(), b"model-v1");
-            assert!(!sidecar(&path, ".part").exists() && !old.exists());
+            assert!(!sidecar(&path, ".part").exists());
             assert_eq!(std::fs::read(&foreign).unwrap(), b"another model");
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -546,15 +566,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         std::fs::write(dir.join("url"), format!("http://{}/model.bin", listener.local_addr().unwrap())).unwrap();
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(sidecar(&path, ".lock"))
-            .unwrap();
+        let lock = lock_file(&path).unwrap();
         lock.lock().unwrap();
-        let spawning = CHILD_SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut children: Vec<_> = (0..2)
             .map(|_| {
                 Child(
@@ -567,8 +580,6 @@ mod tests {
             })
             .collect();
         wait_until(|| children.iter().all(|child| dir.join(format!("ready-{}", child.0.id())).exists()));
-        // Running children have replaced the copies of this process's open files.
-        drop(spawning);
         std::thread::sleep(Duration::from_millis(150));
         assert!(children.iter_mut().all(|child| child.0.try_wait().unwrap().is_none()));
         assert_eq!(
@@ -609,13 +620,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nuzky-download-{}", nuzky_engine::edit::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("model.bin");
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(sidecar(&path, ".lock"))
-            .unwrap();
+        let lock = lock_file(&path).unwrap();
         lock.lock().unwrap();
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();

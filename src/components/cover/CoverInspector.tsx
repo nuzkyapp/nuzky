@@ -2,24 +2,31 @@ import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Copy, Download, Image as ImageIcon, ImagePlus, Plus, RotateCcw, Trash2, Type } from "lucide-react";
 import {
+  COVERED_TOO_MUCH,
   COVER_PRESETS,
   MAX_OVERLAYS,
   addOverlay,
   addText,
   coverFormat,
+  coverLook,
   deleteOverlay,
   deleteText,
   downloadModels,
+  duplicateText,
   editCover,
   editOverlay,
   editText,
+  lookOf,
+  lookPatch,
+  maxTextSize,
+  newOutline,
   overlayPlace,
   presetText,
-  selectOverlay,
-  selectText,
+  selectPart,
   selectedOverlay,
   thumbnailOf,
   useCover,
+  type CoverLook,
 } from "../../lib/cover";
 import { DEFAULT_TRANSFORM, sameStyle } from "../../lib/presets";
 import { aiLocked, patched, undoAction, useEditor, type StylePatch } from "../../lib/store";
@@ -28,7 +35,7 @@ import { BODY, InspectorHeader } from "../inspector/Header";
 import { MainStyle, MoreStyleFold } from "../inspector/TextSection";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
 import { AiLock, Button, ColorInput, Disclosure, IconButton, Menu, PresetTile, Section, Segmented, Slider, Switch, TextSwatch, useLockReason } from "../ui";
-import { COVERED_TOO_MUCH, useShownCover } from "./CoverStage";
+import { useShownCover } from "./CoverStage";
 import { useKeyLabels } from "../../lib/keys";
 
 const CANNOT_CUT_OUT = "Cutting out the person doesn't work on this computer";
@@ -93,7 +100,7 @@ async function importOverlay(format: ThumbnailFormat) {
 /** Add image: Import image… and the project's images in a menu, or straight to the file dialog without any. */
 function AddImage({ format, count }: { format: ThumbnailFormat; count: number }) {
   const assets = useEditor((s) => s.snap?.project.assets);
-  const images = assets?.filter((a) => a.kind === "image") ?? [];
+  const images = assets?.filter((a) => a.kind === "image" && !a.emptyShot) ?? [];
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);
   return (
@@ -130,12 +137,9 @@ function AddImage({ format, count }: { format: ThumbnailFormat; count: number })
   );
 }
 
-/** What is behind the person: the frame as filmed or blurred, or a colour. Blurred and Color need the person cut out. */
-type Look = "filmed" | "blurred" | "color";
-
 function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cover: Thumbnail; draft: boolean }) {
   const f = coverFormat(format);
-  const hidden = useCoverHidden();
+  const hidden = useCover((s) => s.hidden);
   const models = useCover((s) => s.models);
   // Clicking the picture on the cover selects it, which opens its zoom and position.
   const frameSelected = useCover((s) => s.selected === "frame");
@@ -151,18 +155,18 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
     if (snap) useEditor.getState().toast({ kind: "info", text: `${title} removed`, action: undoAction(snap) });
   };
   const b = cover.background;
-  const look: Look = !b.picture ? "color" : b.blur > 0 || b.dim > 0 ? "blurred" : "filmed";
+  const look = lookOf(b);
   const missing = !!models && !models.downloaded && !models.unavailable;
-  const chooseLook = (id: Look) => {
+  const chooseLook = (id: CoverLook) => {
     if (id === look) return;
-    void background(id === "filmed" ? { picture: true, blur: 0, dim: 0 } : id === "blurred" ? { picture: true, blur: 1, dim: 0.2 } : { picture: false }, "look");
+    void background(lookPatch(id), "look");
     if (id !== "filmed" && missing) void downloadModels();
   };
   const zoomOpen = zoom || frameSelected;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cover-inspector">
-      <InspectorHeader icon={ImageIcon} title={title} detail={`${f.width}×${f.height}`} />
+      <InspectorHeader icon={ImageIcon} title={title} detail={`${f.width} × ${f.height}`} />
       <div className={BODY}>
         <Section>
           <div className="grid grid-cols-2 gap-2">
@@ -177,7 +181,7 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
                 <li key={i}>
                   <button
                     type="button"
-                    onClick={() => void selectText(format, i)}
+                    onClick={() => void selectPart(format, i)}
                     className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08]"
                     title="Select this text"
                   >
@@ -214,7 +218,7 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
             </>
           )}
           {look === "color" && <ColorInput label="Color" value={b.color} onChange={(color) => void background({ color }, "color")} />}
-          <PersonSwitch label="Line around person" checked={!!cover.outline} onChange={(on) => void set({ outline: on ? { color: "#ffffff", width: format === "youtube_16x9" ? 10 : 14 } : null }, "outline")} />
+          <PersonSwitch label="Line around person" checked={!!cover.outline} onChange={(on) => void set({ outline: on ? newOutline(format) : null }, "outline")} />
           {cover.outline && (
             <>
               <ColorInput label="Line color" value={cover.outline.color} onChange={(color) => void set({ outline: { ...cover.outline!, color } }, "outlineColor")} />
@@ -259,7 +263,7 @@ function OverlayList({ format, cover }: { format: ThumbnailFormat; cover: Thumbn
           <li key={i}>
             <button
               type="button"
-              onClick={() => void selectOverlay(format, i)}
+              onClick={() => void selectPart(format, `overlay:${i}`)}
               className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08]"
               title="Select this image"
             >
@@ -312,22 +316,17 @@ function OverlayInspector({ format, index }: { format: ThumbnailFormat; index: n
   );
 }
 
-/** The share of each text of the open cover the person covers, from the cover on screen. */
-function useCoverHidden(): number[] {
-  return useCover((s) => s.hidden);
-}
-
 function TextInspector({ format, index }: { format: ThumbnailFormat; index: number }) {
   const { withKey } = useKeyLabels();
   const [position, setPosition] = useState(false);
   const text = useEditor((s) => thumbnailOf(s.snap?.project, format)?.texts[index]);
-  const hidden = useCoverHidden()[index] ?? 0;
+  const hidden = useCover((s) => s.hidden)[index] ?? 0;
   if (!text) return null;
   const setStyle = (patch: StylePatch, key: string) => void editText(format, index, (t) => ({ ...t, style: patched(t.style, patch) }), `style:${key}`);
   const setTransform = (patch: Partial<Thumbnail["frame"]>, key: string) => void editText(format, index, (t) => ({ ...t, transform: { ...t.transform, ...patch } }), `transform:${key}`);
   const remove = () => deleteText(format, index);
   const duplicate = async () => {
-    const snap = await editCover(format, (c) => (c ? { ...c, texts: [...c.texts, { ...c.texts[index], transform: { ...c.texts[index].transform, y: c.texts[index].transform.y + 0.06 } }] } : null));
+    const snap = await editCover(format, (c) => (c ? duplicateText(c, index) : null));
     const count = thumbnailOf(snap?.project, format)?.texts.length ?? 0;
     if (snap) useCover.setState({ selected: count - 1 });
   };
@@ -362,7 +361,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
                   selected={sameStyle(look, text.style)}
                   title={`Apply the ${p.name} look`}
                   // A look keeps the text's font, case and where it wraps, as text presets do.
-                  onClick={() => void editText(format, index, (x) => ({ ...x, style: { ...look, fontFamily: x.style.fontFamily, letterCase: look.letterCase ?? x.style.letterCase, maxWidth: x.style.maxWidth } }))}
+                  onClick={() => void editText(format, index, (x) => ({ ...x, style: coverLook(format, p, x.style) }))}
                 >
                   <PresetLook preset={p} />
                 </PresetTile>
@@ -378,7 +377,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
           )}
         </Section>
         <Section>
-          <MainStyle style={text.style} setStyle={setStyle} scale={text.transform.scale} maxSize={format === "cover_9x16" ? 400 : 300} />
+          <MainStyle style={text.style} setStyle={setStyle} scale={text.transform.scale} maxSize={maxTextSize(format)} />
         </Section>
         <MoreStyleFold style={text.style} setStyle={setStyle} />
         <Disclosure title="Position" summary="Scale, rotation, opacity" open={position} onToggle={() => setPosition(!position)}>

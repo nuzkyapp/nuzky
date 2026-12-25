@@ -40,7 +40,7 @@ MacBook Pro with an Apple M4 Pro (12 cores, 24 GB), macOS 27.2.1, December 2026,
 | What | Result |
 |---|---|
 | Preview copies of 10 min HEVC | 39.1 s |
-| Transcription of 10 min | 53.4 s: recognition 50.3 s, then word times 2.6 s |
+| Transcription of 10 min | 53.4 s: recognition 50.3 s, then word times 2.6 s. Since 24 December 34.5 s, measured on its own ("Several stretches of speech in one pass" below) |
 | Remove retakes and pauses; captions | 0.13 s; 0.11 s |
 | Open the project: clips drawn, first frame, filmstrips (median of 4) | 47, 55, 508 ms |
 | Seek: median, p95, worst of 24 | 33, 50, 57 ms; the longest display frame meanwhile 19 ms |
@@ -59,12 +59,47 @@ What these runs show for the promises of Response time, on this computer and not
 
 What people wait for on a long project is the work in the background: transcription, export and the preview copies. Profiles were taken with macOS `sample` for 12 s during each job.
 
-- **Transcription**: recognition is 2/3 of the job. 89 % of its samples wait for the GPU in Whisper's encoder (`whisper_encode_internal`), while the CPU is nearly idle. Nuzky recognises each stretch of speech the voice detector finds on its own, so the words of one stretch never drift into the next, and Whisper's encoder works on a full 30 s window each time: the talk has 68 stretches, many under a second, so the encoder runs more than three times as often as 10 minutes of speech would need. Measuring word times with the wav2vec2 model on the CPU is the other third: its matrix products kept about 8 cores busy, with threads waiting between them.
+- **Transcription**: Whisper's encoder on the GPU, which works on 30 s however short the speech is, about 0.7 s each time. The talk has 68 stretches of speech, many under a second, and each had a pass of its own; now 22 windows and 7 stretches recognised alone make 29. The decoder takes 6 of the 27 s that recognition takes alone; with word times measured beside it, as in the app, it takes 33 s. Measuring word times on the processor goes on beside it and ends about 2 s after it.
 - **Export** keeps about 9.5 of the 12 cores busy. x264 at `medium` takes about half of that: alone it encodes this 1080×1920 video at about 300 frames a second, while the whole export makes about 160. Decoding the phone's HEVC in software takes about 15 % (31 s of CPU for 2 minutes of video; on the GPU 3 s), converting colours and rendering the rest. Nuzky's own code takes under 1 %.
-- **Preview copies** decode on the GPU and encode with x264 at `veryfast`, two parts at once (#152), each encoder on two threads before the change below.
+- **Preview copies** decode on the GPU of a Mac and encode with x264 at `veryfast`, two parts at once (#152), each encoder on two threads before the change below.
 - The debug build took three times as long to transcribe: measure with `NUZKY_REPRO_RELEASE=1`.
 
 ## Changes
+
+**Several stretches of speech in one pass** (`crates/analysis/src/windows.rs`). Stretches of up to 28 s together lie in one window with 2 s of silence between them, and Whisper encodes it once. The decoder still writes each stretch on its own and does not hear the speech of the others, so words cannot move between them and a sentence said twice stays twice. As its neighbours in the window change a little what the encoder makes of a stretch, a text counts only when two decodings, which hear different parts of the silence, agree in 94 % of their letters; a stretch that does not get there is recognised alone, as all were before. A decoding takes about 45 ms, a pass of the encoder 700.
+
+On the graphics card this pays off only with the most accurate model, whose decoder has 4 layers to the encoder's 32. Balanced and Fast decode with as many layers as they encode, so writing each stretch twice took as long as the encoder saved (0.9 to 1.2 times as fast with Balanced, 0.6 to 1.0 with Fast); there they work as before. On the processor every model gains, and recognition there now takes half of the processor's threads, 4 to 8, instead of 4.
+
+**Word times with Apple's matrix product** (`crates/analysis/src/wav2vec2.rs`). On a Mac and an iPhone the word timing model multiplies its matrices with Accelerate, which uses the matrix units of Apple's processors, instead of gemm. Measuring the talk alone takes 9.2 to 10.9 s instead of 21.4 to 30.3 s (three runs each, alternating) with less than half of the processor time, and 12 minutes of Czech 17 and 25 s instead of 51 and 60 s. All 2812 words of both keep their times exactly.
+
+The whole transcription, as the app runs it, before and after both changes, alternating, each run started once at least 80 % of the processor was idle:
+
+| | Before, runs (s) | Median | After, runs (s) | Median | |
+|---|---|---|---|---|---|
+| Most accurate, 10 min of English talk | 64.9, 65.6, 63.7, 66.3, 65.7 | 65.6 s | 33.4, 34.5, 31.0, 46.9, 34.5 | 34.5 s | 1.9× |
+| Most accurate, 12 min of Czech | 132.9, 154.1, 164.8, 132.0, 144.3 | 144.3 s | 64.8, 64.3, 77.0, 55.4, 58.9 | 64.3 s | 2.2× |
+| Most accurate on the processor only, the talk | 218.3, 170.9, 171.1 | 171.1 s | 75.0, 74.3, 72.4 | 74.3 s | 2.3× |
+| Balanced on the processor only, the talk | 61.7, 61.4, 64.0 | 61.7 s | 31.8, 31.7, 33.0 | 31.8 s | 1.9× |
+
+Recognition alone went from 56.8 to 32.7 s for the talk, from 102.8 to 60.2 s for the Czech, from 152.2 to 66.1 s on the processor and from 41.4 to 24.7 s there with Balanced. "On the processor only" is the same code told not to use Metal, on the same M4 Pro. A slower computer, a graphics card on Windows or Linux and a phone were not measured.
+
+Words wrong on the same recordings, compared with what was said, in lower case without punctuation: 60 sentences a language from [FLEURS](https://huggingface.co/datasets/google/fleurs), read aloud with a second between them, and three takes made from the same sentences, with pauses of half a second to 14 s and short phrases between them, with every sentence said two or three times, and over pink noise 12 dB below the speech. About 40 minutes in all:
+
+| | English, 2358 words: before | after | Czech, 2070 words: before | after |
+|---|---|---|---|---|
+| Most accurate | 143 | 142 | 421 | 348 |
+| Balanced | 201 | 187 | 1091 | 967 |
+| Fast | 292 | 276 | 1791 | 1697 |
+
+- Balanced and Fast are counted in windows, as on the processor; on a graphics card they write what they did before.
+- With the most accurate model, Czech read aloud went from 170 to 160 words wrong and Czech in noise from 131 to 65. Only Czech sentences said several times got worse, from 78 to 86 of 384: other spellings of words it misheard before too, with no sentence lost. No English take changed by more than 3 words.
+- A minute of a fan, hum, clicks and breaths, and a minute of music, give no words, as before.
+- Whisper's estimates of when a word starts lie 80 ms (median) and 350 ms (p95) from where the word timing model hears it in English, before and after, and in Czech 90 and 400 ms before, 100 and 430 ms after. In the app both languages are measured in the sound afterwards.
+- Words show as soon as their stretch is recognised, the first ones after 2.4 s before and 2.6 s now. Of 3032 words shown, two read otherwise once their times were measured ("35 mm" became "35mm").
+
+What did not work, on the same recordings: shortening what the encoder hears to the length of the speech (`audio_ctx`) made Whisper loop, with more words wrong than were said, and so did giving the decoder recorded silence in place of what is then missing, as Whisper keeps notes about the speech in its silence. Recognising a window as one text was as fast but lost repeated sentences: 154 of 443 words wrong instead of 29.
+
+`cargo test --workspace -- --ignored phrases_in_one_window` checks the accuracy on real Czech speech, quiet and in noise, and on English: each phrase in its place, repeated ones every time, no words in between, and those shown while recognising unchanged at the end. `scripts/speech-models-bench.py words` counts the FLEURS words, with `NUZKY_ANALYZE` naming the build to compare.
 
 **Flash attention for recognition on a Mac** (`crates/analysis/src/speech.rs`). whisper.cpp uses flash attention by default since 1.8, but whisper-rs turns it off unless asked, and Nuzky did not ask. On the Mac's GPU it is now on; other systems keep what they were tested with. Recognition of the 10 minute talk with `nuzky-analyze words --lang en`, run six times each, alternating:
 
@@ -73,9 +108,9 @@ What people wait for on a long project is the work in the background: transcript
 | Before | 56.6, 54.3, 54.7, 49.4, 61.0, 65.9 | 55.7 s |
 | Flash attention | 44.5, 52.1, 49.6, 44.6, 46.3, 52.4 | 48.0 s |
 
-Each run with flash attention was faster than the run next to it, 14 % at the median; the load of the computer changed during the runs, so the spread is wide. Each version gave the same 1656 words in all six of its runs. With flash attention 6 of them differ: five in a comma, a full stop or a capital letter, and "reals" became "Reels", as said. In the app, word times are then measured again for languages with a word timing model, so cuts land where the words are heard. Export and preview are untouched. The test take of `tests/e2e/names.py` now hears espeak's "Claude Code" right without the user's names, where it heard "Cloud Code" before; the flow now corrects "Nuzky", which recognition hears as "husky" with or without flash attention, and the user's saved "Nůžky" fixes in the next transcript.
+Each run with flash attention was faster than the run next to it, 14 % at the median; the load of the computer changed during the runs, so the spread is wide. Each version gave the same 1656 words in all six of its runs. With flash attention 6 of them differ: five in a comma, a full stop or a capital letter, and "reals" became "Reels", as said. In the app, word times are then measured again for languages with a word timing model, so cuts land where the words are heard. Export and preview are untouched. In a test take spoken by espeak, recognition heard "Claude Code" right without the user's names, where it heard "Cloud Code" before; it heard "Nuzky" as "husky" with or without flash attention.
 
-**Word times heard while recognising** (`crates/analysis/src/align.rs`, `restarts.rs`, `crates/mcp/src/transcript.rs`). The word timing model hears each span of words, with its own sound, independently of the others. While Whisper recognises a stretch on a Mac's GPU, the model now hears the spans Whisper has finished, and after recognition it hears the rest four spans at a time, each still on all cores. Other systems, where Whisper may run on the CPU, and phones, which would hold a second model in memory, keep measuring after recognition, and phones one span after another as before. A span that follows the one before without a pause, where a long run of speech is split, is heard only once the span before is placed, as where it starts depends on that. The model hears with while recognising only once its file passes the same check as when it is loaded for measuring. Measuring the finished transcript takes a span already heard only when its sound is exactly the same, so the words come out the same, byte for byte, in every run below. Measuring word times of the talk alone, nine runs each, alternating:
+**Word times heard while recognising** (`crates/analysis/src/align.rs`, `restarts.rs`, `crates/mcp/src/transcript.rs`). The word timing model hears each span of words, with its own sound, independently of the others. While Whisper recognises a stretch on a Mac's GPU, the model now hears the spans Whisper has finished, and after recognition it hears the rest four spans at a time, each still on all cores (since 24 December on as many as Accelerate takes on a Mac). Other systems, where Whisper may run on the CPU, and phones, which would hold a second model in memory, keep measuring after recognition, and phones one span after another as before. A span that follows the one before without a pause, where a long run of speech is split, is heard only once the span before is placed, as where it starts depends on that. The model hears with while recognising only once its file passes the same check as when it is loaded for measuring. Measuring the finished transcript takes a span already heard only when its sound is exactly the same, so the words come out the same, byte for byte, in every run below. Measuring word times of the talk alone, nine runs each, alternating:
 
 | | Runs (s) | Median |
 |---|---|---|
@@ -93,8 +128,94 @@ Measuring after recognition now takes 2 to 6 s instead of 20 to 24 s, but recogn
 
 **Preview copies with four encoder threads** (`crates/engine/src/proxy.rs`). Each of the two parts' x264 encoders had two threads, to leave cores to the preview. With four, the copy of the talk took 36.9 and 43.2 s instead of 59.8 and 56.6 s (three: 44.0 and 43.0 s), measured with `nuzky bench --proxy`. Decoding the original for the preview meanwhile takes about a quarter of a core, and four cores stay free. The copies keep the same frames at the same times; only x264's own choices inside the file can differ.
 
+**Preview copies on Windows and on small processors** (`crates/engine/src/media.rs`, `card.rs`, `proxy.rs`). On Windows the copy of H.264 and HEVC is decoded on the graphics card through Direct3D 11 (D3D11VA), and in software when there is no card, it refuses the video or it fails on the way. The video is one part, not two as on a Mac: a decoder of 4K takes about half a gigabyte of the card's memory, and how many an old card holds is unknown. The card's pictures are laid out as the software decoder's before they are scaled, so the copy is the same file, byte for byte. A card that decodes wrongly reports no error, so the first five pictures, and five from a keyframe every 10 s, are compared with the software decoder's, and one sample that differs sends the whole file to software. After a crash the next start keeps off the card, as the crash may have been in its driver. Export decodes in software, as before.
+
+x264 gets half the processor's threads, at most four: four from eight threads on, as the M4 Pro above, two on four threads and one on two.
+
+**No copy has been made on a real card on Windows yet, nor timed there.** What follows ran on Linux: the same code read the pictures of a Radeon RX 6800 XT through VAAPI instead of Direct3D 11, in a test build with the engine optimised as in a release, on a Ryzen 7 5800X3D (8 cores, 16 threads) whose other work kept the load average at 17 to 39. Each clip has 45 Mbit/s 4K or 14 Mbit/s 1080p 10-bit HEVC. Five runs each, alternating, 10 s of 4K and 30 s of 1080p:
+
+| | Time (s) | Median | Processor time, median |
+|---|---|---|---|
+| 4K, software | 14.9, 13.8, 15.9, 5.4, 9.5 | 13.8 s | 32.4 s |
+| 4K, card | 8.9, 9.0, 9.5, 4.0, 8.5 | 8.9 s | 15.0 s |
+| 1080p, software | 20.7, 27.9, 20.9, 6.4, 10.4 | 20.7 s | 46.0 s |
+| 1080p, card | 17.0, 18.7, 11.8, 6.7, 13.1 | 13.1 s | 32.0 s |
+
+The processor time is the steady number: a card saves half of it at 4K and a third at 1080p, where x264 takes most of the rest. How long a copy takes changed threefold with the other work. A clip that is light to decode gains no time on a processor this fast: 11 s of a 1440p test pattern in 10-bit HEVC took 4.6 s with the card and 3.5 s without, one run each.
+
+To see what is left for the preview, the 1080p clip was also decoded at its own speed while its copy was made, both kept on four processor threads, and frames ready more than 0.2 s late were counted. In software with four x264 threads 21 to 84 % of the frames were late in ten runs (median 52 %), with two 3 to 77 % (median 23 %), fewer in nine of the ten pairs; the copy took no measurably different time. With the card 0 to 70 % were late in five runs (median 40 %), against 63 % for the software runs beside them with two threads.
+
 ## Not changed
 
-- Recognising several short stretches of speech in one encoder window would save most of the encoder's work, but it changes what Whisper hears together, and so the transcript.
 - Export keeps its output exactly as it is. Decoding the phone video on the GPU for export, with its frames laid out as the software decoder's, gave the same frames, byte for byte, but 2 minutes took 27.0 and 34.5 s instead of 22.5 and 23.9 s: FFmpeg hands the GPU's decoder one frame at a time. x264 at `veryfast` would take about a third off by the shares above, but changes the file.
 - Seeking, scrubbing, playing and zooming already show their frame within one to four refreshes of the display.
+
+## The preview under stacked looks
+
+Stabilization, Enhance, a chroma key, a cut out object, masks and effects are drawn on the graphics card for every frame, and people put several on one clip. This part records what they cost in the preview, how it keeps up on a weak card, and how to measure it again:
+
+```sh
+cargo run --release -p nuzky-preview --example preview_stacks
+```
+
+It takes about four minutes, needs FFmpeg with x265 on the `PATH` and writes `bench.json` beside its media in `tmp-test/preview-stacks-<hash>/`. With names after `--`, such as `-- heart everything`, it measures only the scenarios whose name holds one of them. Run it while nothing else uses the computer.
+
+**What it draws.** Two clips of 5 s as a phone records them, stored sideways, shaken by hand, with grain: 1080p HEVC 8 bit SDR at 12 Mbit/s and 4K HEVC 10 bit HLG at 40 Mbit/s. They play from their preview copies, as they do once those are made, on a 1080 × 1920 canvas in the largest preview, 720 × 1280. Stand-ins for the models make the outlines and the enhanced copy, so nothing is downloaded. For each scenario it reports the time to draw a whole frame while playing and the part of it on the GPU; for the stacks it also runs the preview itself: frames that came in time, how high they were drawn, how fast the sound went, how long the picture took after Pause, and how many pictures followed 60 edits sent in a second, as a dragged slider sends them.
+
+**A weaker card.** `GPU ÷ 4` and `GPU ÷ 16` draw every frame 4 and 16 times on this computer's GPU before it is read back, so arithmetic, texture reads and memory traffic all grow by as much. By the makers' figures the M4 Pro's 16 cores compute about 6.5 TFLOPS and read 273 GB/s. An Intel Iris Xe with 96 units has 1.7 to 2.3 TFLOPS, about 4 times less. An Intel UHD 620, common in older office laptops, has 0.4 TFLOPS, about 16 times less, and shares about 38 GB/s with the processor, 7 times less. What this does not show: another driver and its shader compiler, a slow processor, a laptop that slows down when hot, and the way to a card with its own memory. **Nothing was measured on a real Windows laptop yet.** In a debug build of the app `NUZKY_TEST_SLOW_GPU=16` does the same to its preview.
+
+### What a frame costs
+
+The part of a frame on the GPU, in ms, drawn whole. MacBook Pro with an Apple M4 Pro, macOS 27.2.1, December 2026. Rows with a range are the median of five runs of each version, alternating, with the lowest and highest; the others changed only within the noise and are one run of the new version. Other work ran on the computer at times, which is why the ranges are wide; the versions ran in turns so it reached both.
+
+| 4K clip | GPU ÷ 1 before | GPU ÷ 1 after | GPU ÷ 16 before | GPU ÷ 16 after |
+|---|---|---|---|---|
+| Plain, stabilized, adjusted with a LUT, enhanced (1080p), chroma key, object cut out, 8 circle masks | | 2 to 3 | | 3 to 14 |
+| Background blurred behind the person | | 4 | | 12 |
+| One heart mask | 5.0 (3 to 8) | 2.9 (3 to 5) | 27 (26 to 48) | 9 (7 to 13) |
+| One drawn mask, 64 corners | 4.0 (3 to 6) | 2.2 (2 to 3) | 28 (26 to 49) | 8 (7 to 16) |
+| Eight heart masks | 12.2 (12 to 15) | 3.0 (3 to 8) | 190 (166 to 227) | 22 (22 to 45) |
+| Eight drawn masks | 14.5 (12 to 15) | 3.4 (3 to 6) | 208 (166 to 234) | 30 (29 to 58) |
+| Effect: Film grain, Old film, VHS | | 3 to 4 | | 9 to 36 |
+| Effect: Blur, Glow | | 3 to 6 | | 29 to 71 |
+| Glow on a clip scaled to 110 % | 14.3 (8 to 16) | 7.4 (7 to 14) | 193 (109 to 234) | 99 (92 to 187) |
+| Glow on a clip scaled to 200 % (three runs) | 10.5 (10 to 13) | 6.2 (5 to 8) | 121 (120 to 123) | 34 (34 to 35) |
+| Object cut out over a blurred background, 2 hearts, adjusted, caption | 7.8 (5 to 9) | 4.7 (3 to 5) | 52 (52 to 92) | 11 (11 to 14) |
+| Glow, Film grain and Light leak at 110 %, an adjustment layer with VHS, caption | 11.4 (11 to 21) | 11.1 (11 to 14) | 189 (154 to 278) | 164 (152 to 217) |
+| Everything: stabilized, keyed, adjusted, 8 hearts, 3 effects, a layer with 2 more, a second clip | 25.0 (25 to 35) | 15.0 (15 to 15) | 393 (362 to 450) | 219 (214 to 245) |
+
+The 1080p clip took the same within the noise, as both play from a copy of the same size, but for effects on its own picture: 21 to 53 ms of Glow on GPU ÷ 16 against 29 to 68 ms.
+
+Two things cost most. A **mask drawn by corners** measured every pixel against each of its 64 sides. **Effects** draw at the size of the canvas, not of the preview, so they look as in the export, and at twice that each way on a clip scaled up at all: 8 million pixels an effect for a preview of 0.9 million. The rest, video included, is cheap even on the weakest card here.
+
+### What plays
+
+The stacks above in the preview itself, 4K, median of five runs of each version, alternating:
+
+| | Frames a second in time, of 30 | | Pictures for 60 edits in a second | | First picture, then the whole one after Pause | |
+|---|---|---|---|---|---|---|
+| | before | after | before | after | before | after |
+| Object cut out, 2 hearts: ÷ 4 | 30 | 30 | 56 | 59 | 91 ms | 75 ms |
+| ÷ 16 | **0** | **30** | 18 | 58 | 154 ms | 98 ms |
+| 3 effects and a layer: ÷ 4 | **0** | **30** | 23 | 58 | 135 ms | 90, 302 ms |
+| ÷ 16 | **0** | **30** | 5 | 56 | 310 ms | 124, 447 ms |
+| Everything: ÷ 1 | 30 | 30 | 37 | 58 | 135 ms | 102, 104 ms |
+| ÷ 4 | **0** | **30** | 9 | 47 | 183 ms | 123, 354 ms |
+| ÷ 16 | **0** | **30** (28.7 to 30.7) | 2 | 23 | 623 ms | 124, 501 ms |
+
+A stabilized talk with a blurred background and a green screen with Glow played 30 frames in time on all three before and after. The sound kept its speed (1.00x) in every run of both versions, as it has its own thread. The frames after were drawn 720 × 1280 with coarser effects, only everything at ÷ 16 smaller, 448 to 896 high. About 70 ms of every pause is closing the sound output, which did not change. The whole picture comes later than before where a simpler one is shown first, because it waits 150 ms for the next edit.
+
+### Changes
+
+**Masks look only at the sides near each pixel, in the preview** (`crates/engine/src/gpu.rs`). The mask is cut into 64 bands, and the processor notes for each which sides a point in it could be near enough to for its edge to show; the shader measures only those, two to eight instead of 64. The export keeps measuring all of them: the shader compiler rounds the shorter way differently, which moved a few pixels in a frame by one level of 255. The preview shows that difference, the export has none.
+
+**Effects are not drawn where the picture ends**, in the preview and the export. The last effect of a clip, and shrinking its picture, skip what lies outside the canvas. A clip that reaches far past it, as a wide video filling a vertical canvas does, gains the most. Every pixel stays the same.
+
+**The preview draws simpler frames when it cannot keep up** (`crates/preview/src/pace.rs`). It times each frame on the GPU. When two in a row, or one by far, take more than four fifths of the time to the next frame, the following ones are drawn with effects at the size they show at, then at half of it, then the whole picture at 70, 50 and 35 % of its size; how far it goes is worked out from what the frame draws. After half a second in time it tries one step more detail, and less and less often while that fails. Paused, a picture that took longer than 50 ms is drawn simply first, and whole after 150 ms without a change. Video keeps being read at full size throughout, as another size would start its decoder over. There is no setting. The same code runs on the phone.
+
+**The export is unchanged.** Nine exports of the scenarios above, SDR, 1 s each, came out of both versions as the same files, byte for byte; so did 392 single frames in SDR and HDR with the clip in place, scaled, turned and far outside the canvas. A test draws effects with and without what the canvas leaves out and compares every pixel, in both ranges.
+
+### Not changed
+
+- A whole frame of heavy effects still takes 0.1 to 0.3 s on GPU ÷ 16. An edit made exactly then waits for it once; a frame on the GPU cannot be interrupted without giving up the device.
+- Before the preview copies are made, video plays from the recorded file. This computer decodes both clips in time, so what a slow processor does with them was not measured.

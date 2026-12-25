@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { Check, Ellipsis } from "lucide-react";
-import { blocked, renameProject, useLibrary, whenLabel } from "../../lib/library";
+import { blocked, renameProject, unreadable, unreadableLabel, useLibrary } from "../../lib/library";
+import { whenLabel } from "../../lib/time";
 import { formatLabel } from "../../lib/presets";
 import { api } from "../../lib/api";
 import { exportEta, runningExports, useEditor } from "../../lib/store";
@@ -35,7 +36,7 @@ function editedWhen(ms: number, now = Date.now()) {
 function meta(p: LibraryProject, open: boolean, exportStartedMs?: number): { when: string; short: string; ratio: string | null } {
   const same = (when: string, ratio: string | null = null) => ({ when, short: when, ratio });
   if (p.state === "busy") return same("In use elsewhere");
-  if (p.state === "broken") return same("Damaged file");
+  if (unreadable(p)) return same(unreadableLabel(p));
   const ratio = p.width > 0 && p.height > 0 ? formatLabel(p.width, p.height) : null;
   if (exportStartedMs) return same(`Started ${CLOCK.format(exportStartedMs)}`, ratio);
   if (open) return same("Open now", ratio);

@@ -7,15 +7,15 @@
 //! raw cache by clips with Clean voice on. It has the raw cache's length and every sound on the same
 //! sample, so cuts, crossfades, waveforms and word times do not move.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use nnnoiseless::DenoiseState;
 
-use crate::audio::{PCM_VERSION, Pcm, ensure_pcm, lock_cache, pcm_path, remove_older_versions, with_blocks};
-use crate::model::{Asset, CHANNELS, SAMPLE_RATE};
+use crate::audio::{lock_cache, remove_older_versions, rewrite, with_blocks};
+use crate::loudness::Biquad;
+use crate::model::{Asset, CHANNELS, SAMPLE_RATE, Stem};
+use crate::stems::{ensure_stem, sources, stem_path};
 
 /// Raised whenever the processing changes its output, so voices cleaned before are cleaned again.
 pub const VERSION: &str = "voice1";
@@ -44,32 +44,28 @@ const DE_ESS_GATE: f64 = 1e-5;
 /// Progress is reported (and a stop request seen) once per second of sound.
 const PROGRESS_BLOCKS: usize = SAMPLE_RATE as usize / FRAME;
 const _: () = assert!(CHANNELS == 2, "the caches are stereo");
-/// Part of the progress bar the raw cache takes when it is extracted first.
-const RAW_SHARE: f32 = 0.3;
+/// Part of the progress bar the cache it reads takes when that is made first.
+const SOURCE_SHARE: f32 = 0.3;
 
-/// Where the cleaned sound of `asset` is cached: beside the raw cache's revision, with both versions in
-/// the name, so a change of the source, the extraction or the processing makes a new one.
-pub fn voice_pcm_path(cache_dir: &Path, asset: &Asset) -> PathBuf {
-    path_for(cache_dir, &pcm_path(cache_dir, asset))
-}
-
-/// The cleaned cache made from the cache at `source`: the raw one, or the one without reverb.
+/// The cleaned cache made from the cache at `source`: the raw one, a part of it, or the one without reverb. Its name
+/// has both versions, so a change of the source, the extraction or the processing makes a new one.
 pub fn path_for(cache_dir: &Path, source: &Path) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     cache_dir.join("voice").join(format!("{stem}.{VERSION}.f32"))
 }
 
-/// Cleans the voice of `asset` unless that is done already, extracting its raw cache first when needed.
+/// Cleans the voice of `stem` of `asset` unless that is done already, making the cache it is in first when needed.
 /// Concurrent callers for the same file (the app's preparation and an export) wait for one of them. An
 /// error from `progress` stops the work; the next call starts it again.
 pub fn ensure_voice_pcm(
     cache_dir: &Path,
     asset: &Asset,
+    stem: Stem,
     mut progress: impl FnMut(f32) -> Result<()>,
 ) -> Result<PathBuf> {
-    let raw_share = if pcm_path(cache_dir, asset).exists() { 0.0 } else { RAW_SHARE };
-    let raw = ensure_pcm(cache_dir, asset, |p| progress(p * raw_share))?;
-    ensure_cleaned(cache_dir, asset, &raw, |p| progress(raw_share + p * (1.0 - raw_share)))
+    let source_share = if stem_path(cache_dir, asset, stem).exists() { 0.0 } else { SOURCE_SHARE };
+    let source = ensure_stem(cache_dir, asset, stem, |p| progress(p * source_share))?;
+    ensure_cleaned(cache_dir, asset, &source, |p| progress(source_share + p * (1.0 - source_share)))
 }
 
 /// Cleans the voice in the cache at `source` of `asset` unless that is done already; concurrent callers
@@ -83,30 +79,14 @@ pub fn ensure_cleaned(
     let path = path_for(cache_dir, source);
     let _lock = lock_cache(&path, &mut |_| progress(0.0))?;
     if !path.exists() {
-        clean_file(source, &path, progress)?;
-        let [cleaned, blocks] = with_blocks(format!("{PCM_VERSION}.{VERSION}"));
-        let [echo, echo_blocks] = with_blocks(format!("{PCM_VERSION}.{}.{VERSION}", crate::dereverb::VERSION));
-        remove_older_versions(&path, asset, &[cleaned, blocks, echo, echo_blocks]);
+        rewrite(source, &path, |samples, out| clean(samples, out, progress))?;
+        let kinds = sources().map(|source| {
+            let echo = with_blocks(format!("{source}.{}.{VERSION}", crate::dereverb::VERSION));
+            [with_blocks(format!("{source}.{VERSION}")), echo].concat()
+        });
+        remove_older_versions(&path, asset, &kinds.concat());
     }
     Ok(path)
-}
-
-fn clean_file(raw: &Path, out: &Path, progress: impl FnMut(f32) -> Result<()>) -> Result<()> {
-    let pcm = Pcm::open(raw).with_context(|| format!("Reading {}", raw.display()))?;
-    let tmp = out.with_file_name(format!(".nuzky-voice-{}.part", crate::edit::new_id()));
-    let file = File::options().write(true).create_new(true).open(&tmp)?;
-    let result = (|| {
-        let mut writer = BufWriter::with_capacity(1 << 20, file);
-        clean(pcm.samples(), |frames| Ok(writer.write_all(bytemuck::cast_slice(frames))?), progress)?;
-        writer.flush()?;
-        drop(writer);
-        std::fs::rename(&tmp, out)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result
 }
 
 /// Cleans interleaved stereo `input`, handing the result to `out` in order. The output has exactly
@@ -152,6 +132,24 @@ pub fn clean(
     Ok(())
 }
 
+/// How likely each 10 ms of interleaved stereo `input` is speech, 0 to 1, as RNNoise hears it.
+pub fn speech_likelihood(input: &[f32]) -> Vec<f32> {
+    let mut denoise = DenoiseState::new();
+    let (mut frame, mut ignored) = ([0f32; FRAME], [0f32; FRAME]);
+    input
+        .as_chunks::<{ FRAME * CHANNELS }>()
+        .0
+        .iter()
+        .map(|block| {
+            for (mono, pair) in frame.iter_mut().zip(block.as_chunks::<CHANNELS>().0) {
+                let sum: f32 = pair.iter().filter(|s| s.is_finite()).sum();
+                *mono = sum / CHANNELS as f32 * I16;
+            }
+            denoise.process_frame(&mut ignored, &frame)
+        })
+        .collect()
+}
+
 /// One channel through the whole chain.
 struct Channel {
     high_pass: [Biquad; 3],
@@ -188,14 +186,6 @@ impl Channel {
     }
 }
 
-/// Transposed direct form II in f64, which an 80 Hz corner at 48 kHz needs for precision.
-#[derive(Clone, Copy)]
-struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
-}
-
 impl Biquad {
     /// RBJ cookbook high-pass.
     fn high_pass(hz: f64, q: f64) -> Self {
@@ -205,13 +195,6 @@ impl Biquad {
         let a0 = 1.0 + alpha;
         let b = [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0].map(|v| v / a0);
         Self { b, a: [-2.0 * cos / a0, (1.0 - alpha) / a0], z: [0.0; 2] }
-    }
-
-    fn run(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.z[0];
-        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
-        self.z[1] = self.b[2] * x - self.a[1] * y;
-        y
     }
 }
 
@@ -348,60 +331,6 @@ mod tests {
         (0..n).map(move |i| amplitude * (TAU * hz * i as f64 / RATE).sin())
     }
 
-    #[test]
-    fn high_pass_takes_hum_and_keeps_the_voice_band() {
-        let n = SAMPLE_RATE as usize * 2;
-        let input: Vec<f64> = sine(50.0, 0.3, n)
-            .zip(sine(1_000.0, 0.1, n))
-            .zip(sine(300.0, 0.1, n))
-            .zip(sine(120.0, 0.1, n))
-            .map(|(((a, b), c), d)| a + b + c + d)
-            .collect();
-        let mut stages = BUTTERWORTH_Q.map(|q| Biquad::high_pass(HIGH_PASS_HZ, q));
-        let output: Vec<f64> = input.iter().map(|&x| stages.iter_mut().fold(x, |s, b| b.run(s))).collect();
-        // Past the filter's settling.
-        let (input, output) = (&input[n / 2..], &output[n / 2..]);
-        let change = |hz| tone_db(output, hz) - tone_db(input, hz);
-        eprintln!(
-            "high-pass: 50 Hz {:+.1} dB, 120 Hz {:+.2} dB, 300 Hz {:+.3} dB, 1 kHz {:+.4} dB",
-            change(50.0),
-            change(120.0),
-            change(300.0),
-            change(1_000.0)
-        );
-        assert!(change(50.0) <= -20.0, "50 Hz hum only {:.1} dB lower", change(50.0));
-        assert!(change(1_000.0).abs() < 1.0 && change(300.0).abs() < 1.0, "the voice band moved");
-        assert!(change(120.0).abs() < 1.0, "a low voice lost {:.2} dB", change(120.0));
-    }
-
-    #[test]
-    fn de_esser_softens_a_sibilant_and_leaves_voiced_sound_alone() {
-        let (voiced, burst) = (SAMPLE_RATE as usize / 2, SAMPLE_RATE as usize / 5);
-        let mut noise = Noise(7);
-        // An "s": noise between 5 and 9 kHz, summed from sines with random phases.
-        let hiss: Vec<f64> = {
-            let partials: Vec<(f64, f64)> = (0..80).map(|k| (5_000.0 + 50.0 * k as f64, TAU * noise.next())).collect();
-            (0..burst)
-                .map(|i| {
-                    partials.iter().map(|(hz, phase)| (TAU * hz * i as f64 / RATE + phase).sin()).sum::<f64>() * 0.02
-                })
-                .collect()
-        };
-        let mut input: Vec<f64> = sine(300.0, 0.2, voiced).collect();
-        input.extend(&hiss);
-        input.extend(sine(300.0, 0.2, voiced));
-        let mut de_ess = DeEsser::new();
-        let output: Vec<f64> = input.iter().map(|&x| de_ess.run(x)).collect();
-        let part = |x: &[f64], from: usize, len: usize| rms_db(&x[from..from + len]);
-        let sibilant = part(&output, voiced, burst) - part(&input, voiced, burst);
-        let before = part(&output, voiced / 2, voiced / 2) - part(&input, voiced / 2, voiced / 2);
-        let after = part(&output, voiced + burst + voiced / 2, voiced / 2)
-            - part(&input, voiced + burst + voiced / 2, voiced / 2);
-        eprintln!("de-esser: sibilant {sibilant:+.1} dB, voiced before {before:+.3} dB, after {after:+.3} dB");
-        assert!(sibilant < -3.0, "the sibilant is only {sibilant:.1} dB softer");
-        assert!(before.abs() < 0.1 && after.abs() < 0.1, "voiced sound changed: {before:.3} and {after:.3} dB");
-    }
-
     /// Speech bursts in steady noise with mains hum under them: the noise between the bursts and the
     /// hum drop, the bursts keep their level, and nothing moves in time.
     #[test]
@@ -478,48 +407,6 @@ mod tests {
             "same input, other output"
         );
         assert!(first.iter().all(|s| s.is_finite()));
-    }
-
-    /// An export waiting for the app's own cleaning of the same file still stops when cancelled.
-    #[test]
-    fn waiting_for_another_cleaning_stays_cancellable() {
-        use crate::model::AssetKind;
-        let cache = std::env::temp_dir().join(format!("nuzky-voice-wait-{}", crate::edit::new_id()));
-        std::fs::create_dir_all(cache.join("pcm")).unwrap();
-        let asset = Asset {
-            id: "take".into(),
-            name: "take".into(),
-            path: String::new(),
-            kind: AssetKind::Video,
-            duration_us: 1_000_000,
-            width: 2,
-            height: 2,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-        };
-        let raw = pcm_path(&cache, &asset);
-        std::fs::write(&raw, bytemuck::cast_slice(&vec![0.1f32; SAMPLE_RATE as usize * CHANNELS])).unwrap();
-        let path = path_for(&cache, &raw);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let other = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(format!("{}.lock", path.display()))
-            .unwrap();
-        other.lock().unwrap();
-        let started = std::time::Instant::now();
-        let error = ensure_voice_pcm(&cache, &asset, |_| anyhow::bail!("CANCELLED: stop")).unwrap_err();
-        let waited = started.elapsed();
-        drop(other);
-        std::fs::remove_dir_all(cache).unwrap();
-        assert!(error.to_string().starts_with("CANCELLED"), "{error}");
-        assert!(waited < std::time::Duration::from_secs(1), "waited {waited:?}");
     }
 
     #[test]

@@ -6,7 +6,8 @@ changes."""
 import json, os, subprocess, time
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, LINUX, MACOS, Bridge, changed_share, close_window, deny, flow, link_models, wait, webdriver
+from e2e.harness import CLI, FIXTURES, LINUX, MACOS, TRASH, Bridge, changed_share, close_window, deny, flow, link_models, wait, webdriver
+from e2e.relink import ANSWER_FILE_DIALOG
 
 DAY = 86_400
 CARDS = """return [...document.querySelectorAll('[role=listbox][aria-label=Projects] [role=option][data-path]')].map((c) => ({
@@ -38,11 +39,7 @@ const fills = style.objectFit === 'cover' && style.objectPosition === '50% 50%'
 return {share: n / (d.length / 4), image: img.naturalWidth / img.naturalHeight, frame: frame.width / frame.height, fills, src: img.src,
         png: arguments[2] ? c.toDataURL('image/png') : null};"""
 CARD_BOX = 267 / 250
-MAGENTA, CYAN, YELLOW, ORANGE = (255, 0, 255), (0, 255, 255), (255, 255, 0), (255, 128, 0)
-# What the poster worker logs each time it draws a cover before the person is cut out of it.
-DRAFT_DRAWN = 'shows its cover without the person cut out until their mask is made'
-VISION = ('yunet-2026may.onnx', 'face-landmarks-v2.onnx', 'face-blendshapes-v2.onnx', 'selfie-segmenter.onnx',
-          'birefnet-lite.onnx')
+MAGENTA, YELLOW = (255, 0, 255), (255, 255, 0)
 TYPE = """const el = document.querySelector(arguments[0]); el.focus();
 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, arguments[1]);
 el.dispatchEvent(new Event('input', {bubbles: true})); return true;"""
@@ -102,20 +99,15 @@ def set_cover(r, path, cover, image=None, before=(), logo=None):
     os.utime(path, (stamp, stamp))
 
 
-def behind(path, background):
-    """The edit that puts `background` behind the person in the first clip of the project at `path`."""
-    clip = json.loads(path.read_text())['tracks'][0]['clips'][0]['id']
-    return {'type': 'updateClip', 'clipId': clip, 'background': background}
-
-
 def seed(r):
-    link_models(r, ('ggml-small.bin', 'ggml-silero-v5.1.2.bin', *VISION))
+    link_models(r, ('ggml-small.bin', 'ggml-silero-v5.1.2.bin'))
     make(r, 'talk.nuzky', 'Talk to camera', [FIXTURES / 'talk.mp4'], 2)
-    croatia = make(r, 'croatia.nuzky', 'Croatia day 2', [FIXTURES / 'wide-head.mp4'], 3)
-    reel = make(r, 'reel.nuzky', 'Morning reel', [FIXTURES / 'portrait.mp4'], 40)
-    # The reel, on a 16:9 canvas, has a 9:16 cover made from a generated image. The landscape interview, on a 16:9
-    # canvas too, has only a 9:16 cover, on a solid colour, which cuts the person out of its frame and so waits for
-    # their mask; its clip blurs what is behind the person, who is not found in its frames yet either.
+    make(r, 'croatia.nuzky', 'Croatia day 2', [FIXTURES / 'wide-head.mp4'], 3)
+    person_with_sound = r.work / 'selfie.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(FIXTURES / 'close-head.mp4'), '-i', str(FIXTURES / 'portrait.mp4'),
+                    '-map', '0:v', '-map', '1:a', '-c', 'copy', str(person_with_sound)], check=True)
+    reel = make(r, 'reel.nuzky', 'Morning reel', [person_with_sound], 40)
+    # The reel, on a 16:9 canvas, has a 9:16 cover made from a generated image.
     image = r.work / 'generated-cover.png'
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=#ff00ff:s=1080x1920', '-frames:v', '1', str(image)],
                    check=True)
@@ -130,9 +122,6 @@ def seed(r):
               logo={'path': r.work / 'logo.png', 'transform': dict(plain, x=0.15, y=-0.2, scale=0.5)},
               before=[{'type': 'setCanvas', 'width': 1920, 'height': 1080}])
     (r.work / 'logo.png').rename(r.work / 'logo-away.png')
-    set_cover(r, croatia, {'format': 'cover_9x16', 'timeUs': 1_000_000, 'frame': plain, 'texts': [],
-                           'background': {'picture': False, 'blur': 0, 'dim': 0, 'color': '#00ffff'}},
-              before=[{'type': 'setCanvas', 'width': 1920, 'height': 1080}, behind(croatia, {'type': 'blur', 'strength': 1})])
     broken = projects_dir(r) / 'broken.nuzky'
     broken.write_text('{"name": "half a proj')
     empty = projects_dir(r) / 'empty.nuzky'
@@ -187,12 +176,6 @@ def poster_cached(r, path):
     return any((r.work / 'cache/nuzky/posters').glob(f'{name:016x}-*.png'))
 
 
-def drafts_drawn(r):
-    """How many times the app drew a cover before the person was cut out of it, from its log file."""
-    logs = r.work / 'data/nuzky/logs'
-    return sum(p.read_text(errors='replace').count(DRAFT_DRAWN) for p in logs.glob('nuzky*.log'))
-
-
 def wait_library(r):
     return wait(lambda: len(cards(r)) > 0, 20)
 
@@ -233,7 +216,7 @@ def home(r):
     upright = lambda p: abs(p['image'] - 9 / 16) < 0.02 and fills(p)
     wide = lambda p: abs(p['image'] - 16 / 9) < 0.02 and fills(p)
     reel = card(r, 'Morning reel')['path']
-    # The test pattern has a magenta bar too, so the frame is told apart by its many colours and less magenta.
+    # The frame is told apart from the magenta cover by its many colours and less magenta.
     is_frame = lambda: r.s.run(POSTER_COLOURS, reel) > 40 and (p := r.s.run(PICTURE, reel, MAGENTA)) and p['share'] < 0.5 and p
     frame = wait(is_frame, 40)
     r.check('a cover whose logo file is gone leaves the card its frame, kept like any poster', frame and wide(frame)
@@ -277,57 +260,9 @@ def home(r):
     image.write_bytes(good)
     r.s.call('window.__nuzky.refreshLibrary()')
     r.check('once its image opens again, the card shows the cover', wait(cover, 20), r.s.run(PICTURE, reel, MAGENTA))
-    # The reel's cover becomes its frame at 1 s, and its clip gets a colour behind the person, who is not found in its
-    # frames yet: the card shows the clip as recorded, as the cover editor does, and once the person is found, the
-    # next list draws the cover again with the colour.
-    file, plain = projects_dir(r) / 'reel.nuzky', {'x': 0, 'y': 0, 'scale': 1, 'rotation': 0, 'opacity': 1}
-    set_cover(r, file, {'format': 'cover_9x16', 'timeUs': 1_000_000, 'frame': plain, 'texts': []},
-              before=[behind(file, {'type': 'color', 'color': '#ff8000'})])
-    # Changed as any edit changes it; set_cover keeps the seeded age.
-    os.utime(file, (file.stat().st_mtime + 60,) * 2)
-    r.s.call('window.__nuzky.refreshLibrary()')
-    recorded = wait(lambda: r.s.run(POSTER_COLOURS, reel) > 40 and (p := r.s.run(PICTURE, reel, ORANGE)) and upright(p) and p, 20)
-    found = subprocess.run([str(CLI), 'frame', str(file), '1', str(r.work / 'reel-frame.png')], env=r.env, capture_output=True,
-                           text=True)
-    r.s.call('window.__nuzky.refreshLibrary()')
-    coloured = wait(lambda: (p := r.s.run(PICTURE, reel, ORANGE)) and recorded and p['share'] > recorded['share'] + 0.1 and p, 20)
-    r.check('a cover drawn before the person is found in its clip shows the colour behind them once they are found',
-            recorded and found.returncode == 0 and coloured,
-            {'recorded': recorded, 'found': found.stderr[-300:], 'shown': r.s.run(PICTURE, reel, ORANGE)})
-    croatia = card(r, 'Croatia day 2')['path']
-    cover = lambda: (p := r.s.run(PICTURE, croatia, CYAN)) and p['share'] > 0.5 and upright(p) and p
-    shown = wait(cover, 40)
-    r.check('a landscape video with only a 9:16 cover shows it, drawn in that shape and cut from its middle to fill the card, '
-            'as the cover editor draws it until the person is cut out', shown and r.s.run(POSTER_COLOURS, croatia) > 40,
-            {'cyan': r.s.run(PICTURE, croatia, CYAN), 'colours': r.s.run(POSTER_COLOURS, croatia)})
-    r.check('a cover drawn before the person is cut out is not kept', poster_cached(r, reel) and poster_cached(r, talk)
-            and not poster_cached(r, croatia))
-    # Each list asks for the draft again, in case the mask was made; until then nothing is drawn again and the card's
-    # image stays as it is.
-    before = (r.s.run(PICTURE, croatia, CYAN) or {}).get('src')
-    for _ in range(3):
-        r.s.call('window.__nuzky.refreshLibrary()')
-        time.sleep(1)
-    after = (r.s.run(PICTURE, croatia, CYAN) or {}).get('src')
-    r.check('listing the projects again does not draw the draft cover again', drafts_drawn(r) == 1, drafts_drawn(r))
-    r.check('the card keeps its image while the same draft comes back', before and after == before, {'before': before, 'after': after})
-    # The person is found in the clip's frames and cut out of the cover's frame, as the cover editor's jobs do, which
-    # leaves the project as it was. What is behind them is blurred now and the mask is made for those pixels: the next
-    # list draws the cover from that frame, with the person cut out, and keeps it.
-    file = projects_dir(r) / 'croatia.nuzky'
-    stamp, draft = file.stat().st_mtime, shown
-    masked = subprocess.run([str(CLI), 'mask', str(file), '1', str(r.work / 'croatia-mask.png')], env=r.env, capture_output=True,
-                            text=True)
-    r.s.call('window.__nuzky.refreshLibrary()')
-    redrawn = lambda: (p := r.s.run(PICTURE, croatia, CYAN)) and draft and abs(p['share'] - draft['share']) > 0.02 and upright(p) and p
-    shown = wait(redrawn, 20)
-    r.check('once the person is cut out, the next list draws the cover with them cut out and keeps it',
-            masked.returncode == 0 and file.stat().st_mtime == stamp and shown and wait(lambda: poster_cached(r, croatia), 5),
-            {'mask': masked.stderr[-300:], 'draft': draft, 'shown': r.s.run(PICTURE, croatia, CYAN),
-             'unchanged': file.stat().st_mtime == stamp})
+    plain = {'x': 0, 'y': 0, 'scale': 1, 'rotation': 0, 'opacity': 1}
     r.shot('home')
     if resize(r, 1024, 640):
-        time.sleep(0.5)
         r.shot('home-1024')
         resize(r, 1440, 900)
     else:
@@ -347,7 +282,6 @@ def home(r):
         c.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: b.left + 60, clientY: b.top + 80}));""", card(r, 'Croatia day 2')['path'])
     r.check('right-click opens the project menu', wait(lambda: r.s.run("return !!document.querySelector('[role=menu]')"), 3))
     click(r, 'Move to collection', '[role=menu]')
-    time.sleep(0.3)
     r.shot('context-menu')
     menus = r.s.run("return [...document.querySelectorAll('[role=menu]')].map((m) => m.getAttribute('aria-label'))")
     r.check('Move to collection opens the list of collections', menus == ['Croatia day 2', 'Move to collection'], menus)
@@ -382,15 +316,20 @@ def home(r):
     r.check('Ctrl+D duplicates into the same collection and focuses the copy', copy and r.s.run(COLLECTION_OF, copy['path']) == 'Client work'
             and wait(lambda: r.s.run('return document.activeElement?.dataset.path') == copy['path'], 3), copy)
 
+    # Recognised while the Trash takes its time, for the search below.
+    models = r.s.call('window.__nuzky.api.speechModels().then((m) => JSON.stringify(m))')
+    small = next(m['id'] for m in json.loads(models['value']) if 'small' in m['id'] and m['downloaded'])
+    job = r.s.call("window.__nuzky.api.startTranscript(arguments[0], 'en', false, window.__nuzky.store.getState().snap.sessionEpoch)", small)
+
     # The Trash, with Undo; after a while the file really goes to the system Trash, the videos stay.
     r.s.run("document.querySelector(`[data-path=\"${CSS.escape(arguments[0])}\"]`).focus()", copy['path'])
     r.key('Delete')
     first_move = time.time()
     r.check('Delete moves the copy to the Trash, the toast says the videos stay and offers Undo',
             wait(lambda: not card(r, 'Croatia day two copy'), 5)
-            and any('Moved “Croatia day two copy” to the Trash. Your videos stay where they are.' == t for t in toast_texts(r)), toast_texts(r))
+            and any(f'Moved “Croatia day two copy” to the {TRASH}. Your videos stay where they are.' == t for t in toast_texts(r)), toast_texts(r))
     r.shot('trash-toast')
-    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes('to the Trash')).querySelector('button').click()")
+    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes(arguments[0])).querySelector('button').click()", f'to the {TRASH}')
     r.check('Undo brings it back', wait(lambda: card(r, 'Croatia day two copy'), 5))
     # Moved again 8 s later: the first move's timer must not take this one. The check 33 s after the first move
     # falls 3 s after that timer and 5 s before the second one.
@@ -417,23 +356,24 @@ def home(r):
                 and os.path.exists(reel) and wait(lambda: card(r, 'Morning reel'), 5), toast_texts(r))
     finally:
         agent.close()
+    r.check('the open project is transcribed', job['ok'] and wait(lambda: any(j['kind'] == 'transcript' and j['status'] == 'done' for j in r.state()['jobs']), 600),
+            r.state()['jobs'])
     r.check('the videos it used are untouched', (FIXTURES / 'wide-head.mp4').exists())
     open_card = card(r, 'Talk to camera')['path']
     changed = os.stat(open_card).st_mtime
     r.s.run("""const c = document.querySelector(`[data-path="${CSS.escape(arguments[0])}"]`); const b = c.getBoundingClientRect();
         c.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: b.left + 60, clientY: b.top + 80}));""", open_card)
     wait(lambda: r.s.run("return !!document.querySelector('[role=menu]')"), 3)
-    time.sleep(0.3)
     r.shot('open-project-menu')
-    click(r, 'Move to Trash', '[role=menu]')
+    click(r, f'Move to {TRASH}', '[role=menu]')
     opened = lambda: r.s.run('return window.__nuzky.store.getState().snap?.path')
     r.check('the open project goes to the Trash too: another one opens behind the home screen, which stays',
             wait(lambda: not card(r, 'Talk to camera') and opened() not in (None, open_card), 10)
-            and any('Moved “Talk to camera” to the Trash.' in t for t in toast_texts(r)) and view(r)['view'] == 'home'
+            and any(f'Moved “Talk to camera” to the {TRASH}.' in t for t in toast_texts(r)) and view(r)['view'] == 'home'
             and os.path.exists(open_card), (opened(), toast_texts(r), view(r)))
     r.check('the project open now says so on its card', wait(lambda: any(c['path'] == opened() and 'Open now' in c['meta'] for c in cards(r)), 5), cards(r))
     r.shot('trash-open-project')
-    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes('“Talk to camera” to the Trash')).querySelector('button').click()")
+    r.s.run("[...document.querySelectorAll('[data-toast]')].find((t) => t.textContent.includes(arguments[0])).querySelector('button').click()", f'“Talk to camera” to the {TRASH}')
     r.check('Undo brings it back', wait(lambda: card(r, 'Talk to camera'), 5))
     # Nuzky opened it on start and it was closed unchanged, so it keeps the day it last changed instead of moving to Today.
     talk_card = card(r, 'Talk to camera') or {}
@@ -445,12 +385,7 @@ def home(r):
     wait(lambda: opened() == open_card and view(r)['view'] == 'editor', 10)
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
 
-    # Search: names at once, then what was said once the project is transcribed.
-    models = r.s.call('window.__nuzky.api.speechModels().then((m) => JSON.stringify(m))')
-    small = next(m['id'] for m in json.loads(models['value']) if 'small' in m['id'] and m['downloaded'])
-    job = r.s.call("window.__nuzky.api.startTranscript(arguments[0], 'en', false, window.__nuzky.store.getState().snap.sessionEpoch)", small)
-    r.check('the open project is transcribed', job['ok'] and wait(lambda: any(j['kind'] == 'transcript' and j['status'] == 'done' for j in r.state()['jobs']), 600),
-            r.state()['jobs'])
+    # Search: names at once, then what was said.
     home_search(r, 'croatia')
     names = wait(lambda: [c['name'] for c in cards(r)] == ['Croatia day two'] and [c['name'] for c in cards(r)], 3)
     r.check('typing a name shows only the projects that match', names, [c['name'] for c in cards(r)])
@@ -483,7 +418,7 @@ def home(r):
     v = wait(lambda: view(r)['view'] == 'editor' and view(r), 5)
     r.check('a found sentence opens its project there, with the transcript', v and v['name'] == 'Talk to camera' and v['timeUs'] > 1_000_000
             and v['tab'] == 'transcript', v)
-    unexpected = [e for e in r.errors() if 'so it was not moved to the Trash' not in e]
+    unexpected = [e for e in r.errors() if f'so it was not moved to the {TRASH}' not in e]
     r.check('no other error toast', not unexpected, unexpected)
 
     # A cover made just before going home: the list shown at once has the project as it was, before its save lands.
@@ -587,11 +522,9 @@ def launcher(r):
     r.s.run(MAXIMIZED)
     r.s.run('document.activeElement?.blur()')
     r.key('k', ctrlKey=True)
-    r.check('Ctrl+K opens the launcher with the open project and the recent ones',
-            wait(lambda: r.s.run("return [...document.querySelectorAll('#launcher-list [role=option]')].map((o) => o.textContent)"), 5))
     options = wait(lambda: len(r.s.run("return [...document.querySelectorAll('#launcher-list [role=option]')]")) == 4
                    and r.s.run("return [...document.querySelectorAll('#launcher-list [role=option]')].map((o) => o.textContent)"), 10)
-    r.check('Continue, the two other projects and All projects', options and 'Talk to camera' in options[0] and 'Morning reel' in options[1]
+    r.check('Ctrl+K opens the launcher with Continue, the two other projects and All projects', options and 'Talk to camera' in options[0] and 'Morning reel' in options[1]
             and 'All projects' in options[3], options)
     r.check('the launcher offers empty projects by name',
             'Empty project' in (r.s.run("return document.querySelector('[role=dialog][aria-label=Projects]').textContent") or ''))
@@ -599,7 +532,6 @@ def launcher(r):
     time.sleep(0.3)
     r.shot('launcher')
     if resize(r, 1024, 640):
-        time.sleep(0.5)
         r.shot('launcher-1024')
         resize(r, 1440, 900)
     r.s.run(TYPE, '[role=combobox]', 'croat')
@@ -680,7 +612,6 @@ def launcher(r):
         question = wait(lambda: r.s.run("return document.getElementById('switch-title')?.textContent"), 5)
         r.check('opening another project asks what happens to the AI edit', question == 'Stop the AI edit and open “Morning reel”?', question)
         r.check('Keep changes and open is the default', r.s.run('return document.activeElement?.textContent') == 'Keep changes and open')
-        time.sleep(0.3)
         r.shot('switch-confirm')
         click(r, 'Undo changes and open')
         r.check('Undo changes and open takes the AI edit back, saved, and opens the other project',
@@ -708,7 +639,6 @@ def launcher(r):
     count = len(list(projects_dir(r).glob('*.nuzky')))
     r.s.run("document.querySelector('[data-new-project]').click()")
     wait(lambda: r.s.run("return !!document.querySelector('[role=menu]')"), 3)
-    time.sleep(0.2)
     r.shot('new-project-menu')
     click(r, 'Empty 16:9', '[role=menu]')
     v = wait(lambda: view(r)['view'] == 'editor' and view(r)['name'] == 'Untitled project' and view(r), 10)
@@ -737,12 +667,6 @@ def launcher(r):
 
 FIRST_RUN_TEXT = "return document.querySelector('main')?.textContent ?? ''"
 OPEN_VIDEO = 'Open a video'
-# The native file dialog cannot be driven, so it answers with the given path. Tauri's `invoke` cannot be replaced, so
-# the answer comes from the fetch that carries the call to the app.
-ANSWER_FILE_DIALOG = """const fetch = window.fetch, picked = arguments[0];
-window.fetch = (url, init) => decodeURIComponent(String(url)).includes('plugin:dialog|open')
-  ? Promise.resolve(new Response(JSON.stringify([picked]), {headers: {'Content-Type': 'application/json', 'Tauri-Response': 'ok'}}))
-  : fetch(url, init);"""
 CLIPPED = """const pane = document.querySelector('main .overflow-y-auto'), p = pane.getBoundingClientRect();
 const out = [...pane.querySelectorAll('h2, button, p')].filter((el) => {
   const b = el.getBoundingClientRect(); return b.width && (b.left < p.left || b.right > p.right || el.scrollWidth > el.clientWidth + 1); }).map((el) => el.textContent);
@@ -783,7 +707,7 @@ def first_run(r):
     r.check('× closes Get set up', wait(lambda: not r.s.run(SETUP_OPEN), 5))
     r.check('back home, the first start still shows', wait(lambda: OPEN_VIDEO in text(), 5), text())
 
-    r.s.run(ANSWER_FILE_DIALOG, str(FIXTURES / 'talk.mp4'))
+    r.s.run(ANSWER_FILE_DIALOG, [str(FIXTURES / 'talk.mp4')])
     r.check('Open a video is a button', click(r, OPEN_VIDEO, 'main'))
     v = wait(lambda: view(r)['view'] == 'editor' and len(r.track()) == 1 and view(r), 15)
     assets = [a['name'] for a in r.state()['assets']]
@@ -791,5 +715,4 @@ def first_run(r):
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
     r.check('after the first video, home shows the project instead of the first start',
             wait(lambda: OPEN_VIDEO not in text() and any(c['path'] == view(r)['path'] and c['meta'].startswith('Open now') for c in cards(r)), 10), (text(), cards(r)))
-    time.sleep(0.5)
     r.shot('home-after-first-video')

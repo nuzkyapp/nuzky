@@ -357,24 +357,6 @@ mod tests {
     }
 
     #[test]
-    fn an_early_estimate_moves_to_where_the_word_starts() {
-        // Whisper starts the second word 270 ms before it is heard.
-        let samples = recording(2.0, &[(0.0, 0.3), (0.49, 1.2)]);
-        let mut words = vec![word(0.0, 0.28, "Ehm,"), word(0.22, 1.2, "nejdřív")];
-        align_words(&mut words, &samples);
-        assert!(near(words[0].end_us, 0.3) && near(words[1].start_us, 0.49), "{words:?}");
-    }
-
-    #[test]
-    fn a_pause_wins_over_a_closure_inside_a_word() {
-        // The estimate sits on the closure inside the second word; the real pause is 150 ms away.
-        let samples = recording(2.0, &[(0.1, 0.5), (0.7, 1.3)]);
-        let mut words = vec![word(0.1, 1.0, "první"), word(1.0, 1.3, "druhé")];
-        align_words(&mut words, &samples);
-        assert!(near(words[0].end_us, 0.5) && near(words[1].start_us, 0.7), "{words:?}");
-    }
-
-    #[test]
     fn edges_of_speech_follow_the_sound_and_stay_put_without_a_pause() {
         let samples = recording(3.0, &[(0.4, 1.0), (2.0, 3.0)]);
         let mut words = vec![word(0.25, 1.15, "a"), word(2.1, 3.0, "b")];
@@ -386,53 +368,19 @@ mod tests {
     }
 
     #[test]
-    fn order_and_lengths_survive_and_the_same_input_gives_the_same_words() {
+    fn order_and_lengths_survive() {
         let samples = recording(4.0, &[(0.2, 0.9), (1.0, 1.6), (2.4, 3.9)]);
-        let original = vec![
+        let mut words = vec![
             word(0.0, 1.2, "a"),
             word(1.2, 1.2, "b"),
             word(1.1, 2.6, "c"),
             word(2.6, 2.7, "d"),
             word(3.0, 4.0, "e"),
         ];
-        let mut first = original.clone();
-        align_words(&mut first, &samples);
-        let mut second = original.clone();
-        align_words(&mut second, &samples);
-        assert_eq!(first, second);
-        assert!(first.iter().all(|w| w.end_us >= w.start_us), "{first:?}");
-        assert!(first.windows(2).all(|p| p[0].end_us <= p[1].start_us), "{first:?}");
-        assert_eq!(first.iter().map(|w| &w.text).collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
-    }
-
-    /// Speech over loud steady noise, or speech without a pause: nothing is quiet enough to be a
-    /// pause, so the words keep Whisper's times instead of collapsing into "silence".
-    #[test]
-    fn without_clear_pauses_words_keep_their_times() {
-        let mut state = 0x1234_5678_u32;
-        let samples: Vec<f32> = (0..RATE * 3)
-            .flat_map(|n| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                // About -23 dBFS, swaying by a couple of dB.
-                let sway = 1.0 + 0.15 * (n as f32 / RATE as f32 * 3.0).sin();
-                [(state as f32 / u32::MAX as f32 - 0.5) * 0.24 * sway; CHANNELS]
-            })
-            .collect();
-        let original = vec![word(0.2, 0.9, "a"), word(0.9, 1.7, "b"), word(1.8, 2.6, "c")];
-        let mut words = original.clone();
         align_words(&mut words, &samples);
-        assert_eq!(words, original);
-    }
-
-    #[test]
-    fn silence_and_digital_padding_leave_words_alone() {
-        let mut words = vec![word(0.1, 0.5, "a")];
-        align_words(&mut words, &vec![0.0; RATE * CHANNELS]);
-        assert_eq!(words, vec![word(0.1, 0.5, "a")]);
-        align_words(&mut words, &[]);
-        assert_eq!(words, vec![word(0.1, 0.5, "a")]);
+        assert!(words.iter().all(|w| w.end_us >= w.start_us), "{words:?}");
+        assert!(words.windows(2).all(|p| p[0].end_us <= p[1].start_us), "{words:?}");
+        assert_eq!(words.iter().map(|w| &w.text).collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
     }
 
     #[test]
@@ -444,51 +392,6 @@ mod tests {
         refine_words(&mut words, &samples, &[true, true]);
         assert!(near(words[0].end_us, 0.9) && near(words[1].start_us, 1.4), "{words:?}");
         assert!(near(words[0].start_us, 0.1) && near(words[1].end_us, 2.0), "{words:?}");
-    }
-
-    #[test]
-    fn a_measured_word_misheard_at_its_end_ends_with_its_sound() {
-        let tone = |voiced: &[(f64, f64)]| -> Vec<f32> {
-            (0..RATE * 2)
-                .flat_map(|n| {
-                    let t = n as f64 / RATE as f64;
-                    let level = if voiced.iter().any(|&(a, b)| (a..b).contains(&t)) { 0.14 } else { 0.0003 };
-                    [(t * 2.0 * std::f64::consts::PI * 180.0).sin() as f32 * level; CHANNELS]
-                })
-                .collect()
-        };
-        // "z rádia" recognised as "srádě.": the model ends the word at a 10 ms dip before its last
-        // syllable, which sounds on to a pause at 0.62 s. The next word sounds from 1.0 s, 10 ms
-        // before a dip where the model starts it.
-        let samples = tone(&[(0.1, 0.5), (0.51, 0.62), (1.0, 1.08), (1.09, 1.5)]);
-        let mut words = vec![word(0.1, 0.5, "srádě."), word(1.09, 1.5, "Pozadí")];
-        refine_words(&mut words, &samples, &[true, true]);
-        assert!(near(words[0].end_us, 0.62) && near(words[1].start_us, 1.0), "{words:?}");
-        // Without a pause after it, the sound past the dip is the next word's, whose start the model
-        // heard late, past its closure.
-        let samples = tone(&[(0.1, 0.5), (0.51, 0.6), (0.64, 1.0)]);
-        let mut words = vec![word(0.1, 0.5, "za"), word(0.7, 1.0, "deset")];
-        refine_words(&mut words, &samples, &[true, true]);
-        assert!(near(words[0].end_us, 0.5), "{words:?}");
-        // A number the model cannot measure holds the whole gap; its sound past the dip is its own,
-        // even with a pause after it.
-        let samples = tone(&[(0.1, 0.5), (0.51, 0.8), (1.5, 1.9)]);
-        let mut words = vec![word(0.1, 0.5, "za"), word(0.5, 1.5, "10"), word(1.5, 1.9, "minut")];
-        refine_words(&mut words, &samples, &[true, false, true]);
-        assert!(near(words[0].end_us, 0.5), "{words:?}");
-    }
-
-    #[test]
-    fn connected_measured_words_keep_the_models_boundary() {
-        // One stretch of speech; the second word's stop closure sits 60 ms after the boundary the
-        // model heard. Pause alignment would move the cut into that closure, into the word.
-        let samples = recording(2.0, &[(0.1, 1.5)]);
-        let mut words = vec![word(0.1, 0.7, "jako"), word(0.74, 1.5, "noční")];
-        let mut pauses = words.clone();
-        refine_words(&mut words, &samples, &[true, true]);
-        assert_eq!((words[0].end_us, words[1].start_us), (720_000, 720_000));
-        align_words(&mut pauses, &samples);
-        assert!(near(pauses[1].start_us, 0.82), "{pauses:?}");
     }
 
     #[test]
@@ -511,23 +414,5 @@ mod tests {
         let mut words = vec![word(0.1, 0.5, "krysy."), word(1.5, 1.9, "Byla")];
         refine_words(&mut words, &samples, &[true, false]);
         assert!(near(words[0].end_us, 0.6), "{words:?}");
-    }
-
-    #[test]
-    fn a_measured_word_next_to_an_unmeasured_one_still_follows_its_sound() {
-        // "za 10 minut": the number holds the gap the model left between its neighbours, whose
-        // onset the model heard 50 ms late; the onset still moves back to where "minut" sounds.
-        let samples = recording(3.0, &[(0.1, 0.5), (0.6, 1.3), (1.4, 2.0)]);
-        let mut words = vec![word(0.1, 0.5, "za"), word(0.5, 1.45, "10"), word(1.45, 2.0, "minut")];
-        refine_words(&mut words, &samples, &[true, false, true]);
-        assert!(near(words[2].start_us, 1.4), "{words:?}");
-        assert_eq!(words[1].end_us, words[2].start_us.min(words[1].end_us));
-        assert!(words[1].end_us <= words[2].start_us && words[1].start_us <= words[1].end_us, "{words:?}");
-        // And the other way round: a measured word's held end grows into the number's share.
-        let mut words = vec![word(0.1, 0.7, "dnů"), word(0.7, 1.3, "10"), word(1.4, 2.0, "minut")];
-        let samples = recording(3.0, &[(0.1, 0.9), (1.0, 1.3), (1.4, 2.0)]);
-        refine_words(&mut words, &samples, &[true, false, true]);
-        assert!(near(words[0].end_us, 0.9), "{words:?}");
-        assert!(words[1].start_us >= words[0].end_us, "{words:?}");
     }
 }

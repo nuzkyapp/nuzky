@@ -1,0 +1,1924 @@
+{
+  "groups": [
+    {
+      "title": "Look at the project",
+      "about": "Start here. None of these change anything.",
+      "entries": [
+        {
+          "name": "get_guide",
+          "summary": "Nuzky's own editing guide, one topic at a time: the steps, numbers and edits an agent should use for a kind of work. Works without a project.",
+          "output": "The text of the topics. With `edits`, what every field of those edits means. Without either, the rules that always hold and the list of topics.",
+          "errors": ["INVALID_ARGUMENTS"],
+          "arguments": {"topics": ["cut"]},
+          "result": {
+            "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format` when the canvas has another shape (`\"9:16\"` for Reels, TikTok, Shorts, `\"16:9\"` for YouTube), `corrections`, `project_name`, `captions: false` when the user wants none, and, only when they want a file, a new `path` with the platform's `preset` (`reels` for Instagram Reels and TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Images, graphics or zooms, in a reel too, come after i…"
+          }
+        },
+        {
+          "name": "get_state",
+          "summary": "The project as it is now: its media, tracks and clips, canvas, open run and revision. Read it before the first edit and whenever a call says something changed.",
+          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`.",
+          "errors": ["UNKNOWN_TIMELINE"],
+          "arguments": {},
+          "result": {
+            "assets": [
+              {
+                "durationUs": 14200000,
+                "fps": 30,
+                "hasAudio": true,
+                "height": 1920,
+                "id": "ASSET_ID",
+                "kind": "video",
+                "name": "talk.mp4",
+                "path": "/Users/me/Movies/talk.mp4",
+                "width": 1080
+              }
+            ],
+            "canvas": {"background": "#000000", "backgroundBlur": 0, "fps": 30, "height": 1920, "width": 1080},
+            "caption_stats": {"count": 0, "max_chars": 0, "max_words": 0},
+            "duration_us": 14200000,
+            "filtered": false,
+            "imported": null,
+            "missing_fonts": [],
+            "name": "CLI project",
+            "open_run": null,
+            "playhead_us": 0,
+            "read_only": false,
+            "recovery_checkpoint": null,
+            "reel_candidates": [],
+            "revision": 0,
+            "selection": [],
+            "speech_layout_key": "aae14f84a12e4981",
+            "thumbnails": [],
+            "tracks": [
+              {
+                "clips": [["CLIP_ID", 0, 14200000, 0, {"assetId": "ASSET_ID"}]],
+                "id": "main",
+                "kind": "video",
+                "name": "Main"
+              }
+            ],
+            "undo_run_id": null,
+            "unlinked": false,
+            "untranscribed": ["ASSET_ID"]
+          }
+        },
+        {
+          "name": "clip_metadata",
+          "summary": "When, where and on which device each file was recorded, as the file itself says.",
+          "output": "`assets`, one entry a file. What the file does not say is `null`.",
+          "errors": ["UNKNOWN_ASSET"],
+          "arguments": {},
+          "result": {
+            "assets": [
+              {
+                "asset_id": "ASSET_ID",
+                "device": null,
+                "hdr": false,
+                "kind": "video",
+                "location": null,
+                "name": "talk.mp4",
+                "recorded_at": null,
+                "time_basis": null
+              },
+              {
+                "asset_id": "SONG_ID",
+                "device": null,
+                "kind": "audio",
+                "location": null,
+                "name": "song.mp3",
+                "recorded_at": null,
+                "time_basis": null
+              },
+              "…"
+            ],
+            "revision": 8
+          }
+        },
+        {
+          "name": "frame_sheet",
+          "summary": "See a file's own picture as a contact sheet, without the edits made to it. Works for media that is not on the timeline too.",
+          "output": "A line of JSON with the times shown, and a PNG with four frames a row. A last row that is not full is a second PNG.",
+          "errors": ["MEDIA_MISSING", "NO_PICTURE", "UNKNOWN_ASSET", "UNKNOWN_CLIP"],
+          "arguments": {"asset_id": "ASSET_ID", "count": 4},
+          "result": {
+            "text": {
+              "asset_id": "ASSET_ID",
+              "clip_id": null,
+              "labels": "file seconds.microseconds",
+              "range_us": [0, 14200000],
+              "time_basis": "file",
+              "timeline_us": [null, null, null, null],
+              "times_us": [1775000, 5325000, 8875000, 12425000]
+            },
+            "image": "PNG"
+          }
+        },
+        {
+          "name": "inspect_image",
+          "summary": "See one image of the project and the exact colours in it, such as those of a logo.",
+          "output": "A line of JSON with `colors` and `visible`, and one PNG.",
+          "errors": ["UNKNOWN_ASSET"],
+          "arguments": {"asset_id": "LOGO_ID"},
+          "result": {
+            "text": {
+              "asset_id": "LOGO_ID",
+              "colors": [{"hex": "#131313", "share": 0.86}, {"hex": "#212121", "share": 0.04}, "…"],
+              "height": 768,
+              "name": "logo.png",
+              "visible": 0.62,
+              "width": 768
+            },
+            "image": "PNG"
+          }
+        },
+        {
+          "name": "describe_clip",
+          "summary": "What a file shows, shot by shot in words, from a model on this computer.",
+          "unstable": "The descriptions come from a small model and are sometimes wrong. Look at the frames before you rely on one.",
+          "output": "`shots` with a sentence each. A long file answers with a job first; wait for it with `job`.",
+          "errors": ["MODEL_MISSING", "CANCELLED"],
+          "arguments": {"asset_id": "ASSET_ID", "max_shots": 1},
+          "result": {
+            "asset_id": "ASSET_ID",
+            "clip_id": null,
+            "range_us": [0, 43133333],
+            "revision": 7,
+            "shots": [
+              {
+                "description": "In this image we can see a woman.",
+                "end_us": 43133333,
+                "start_us": 0,
+                "timeline_us": null
+              }
+            ],
+            "time_basis": "file"
+          }
+        },
+        {
+          "name": "track_object",
+          "summary": "Where a thing you name in words is in a file's picture over time.",
+          "unstable": "The model finds a box even for what is not there. Do not trust a look with `matches: false`.",
+          "output": "`track`, one look every `every_us` as a row `[t_us, timeline_us, box]`, the box as fractions of the picture, and what is not as asked last, such as `matches: false`. A long file answers with a job first.",
+          "errors": ["MODEL_MISSING", "CANCELLED"],
+          "arguments": {"asset_id": "ASSET_ID", "words": "woman", "range_us": [0, 2000000]},
+          "result": {
+            "asset_id": "ASSET_ID",
+            "clip_id": null,
+            "every_us": 500000,
+            "found": 1.0,
+            "range_us": [0, 2000000],
+            "revision": 4,
+            "seen_as": ["person"],
+            "size": [1080, 1920],
+            "time_basis": "file",
+            "track": [
+              [250000, null, [0.001, 0.049, 0.998, 0.95]],
+              [750000, null, [0.001, 0.052, 0.998, 0.946]],
+              "…"
+            ],
+            "words": "woman"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Runs, edits and undo",
+      "about": "Every change to the project happens inside a run. A run is one undo step for the person, whatever it holds, and only one run is open at a time.",
+      "entries": [
+        {
+          "name": "begin_run",
+          "summary": "Open a run. Its `run_id` goes with every call that changes the project.",
+          "changes": ["project"],
+          "output": "`run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`. Claude Code is told to leave `run_id` out of a tool such as `apply_edits` or `build_captions` when that one change is all you asked for: Nuzky then opens and keeps a run for that call and answers its `run_id`.",
+          "errors": ["READ_ONLY", "RUN_BUSY", "RECOVERY_PENDING"],
+          "arguments": {"label": "Add a title"},
+          "result": {"revision": 0, "run_id": "RUN_ID"}
+        },
+        {
+          "name": "apply_edits",
+          "summary": "The low-level tool: apply a batch of edits, all or none. Anything the other tools do not cover is done with it, from adding a title to moving a clip.",
+          "changes": ["project"],
+          "output": "The clips that were `created` and `changed`, each as its id, track, `startUs`, `durationUs` and, unless 0, `sourceInUs`; where others only `moved`; and `set_by_nuzky` and `canvas_set_by_nuzky`, the values that are not as they were sent. In a project with several timelines, also the `timeline` open after them.",
+          "errors": [
+            "INVALID_ARGUMENTS",
+            "INVALID_RUN",
+            "EDIT_REJECTED",
+            "STALE_REVISION",
+            "REQUEST_CONFLICT",
+            "GRAPHIC_BROKEN",
+            "SCREEN_NOT_FOUND",
+            "UNKNOWN_TIMELINE"
+          ],
+          "arguments": {
+            "run_id": "RUN_ID",
+            "request_id": "title-1",
+            "edits": [
+              {
+                "type": "addText",
+                "startUs": 0,
+                "durationUs": 2500000,
+                "text": "Hello",
+                "stylePreset": "Rise",
+                "transform": {"x": 0, "y": -0.2, "scale": 1, "rotation": 0, "opacity": 1}
+              }
+            ]
+          },
+          "result": {
+            "changed": [],
+            "created": [
+              ["CLIP_ID", "TRACK_ID", 0, 2500000]
+            ],
+            "revision": 1
+          }
+        },
+        {
+          "name": "end_run",
+          "summary": "Close the run. `keep` makes it one undo step; `discard` puts the project back as it was before.",
+          "changes": ["project"],
+          "output": "The `run_id` and `revision`. After `keep`, also the cuts that go through a word, if there are any.",
+          "errors": ["INVALID_RUN", "RUN_STOPPED"],
+          "arguments": {"run_id": "RUN_ID", "action": "keep"},
+          "result": {"revision": 1, "run_id": "RUN_ID"}
+        },
+        {
+          "name": "undo_run",
+          "summary": "Take back a whole run you kept, when nothing was done after it and the server still runs. Later, use `list_history` and `undo_to`.",
+          "changes": ["project"],
+          "output": "The new `revision`. When it changed a timeline that was not open, `timelines_changed` names the one it `opened`, those it `also` changed and those it `removed`.",
+          "errors": ["UNDO_UNAVAILABLE", "RUN_ACTIVE", "INVALID_RUN"],
+          "arguments": {"run_id": "RUN_ID"},
+          "result": {"revision": 2, "run_id": "RUN_ID"}
+        },
+        {
+          "name": "list_history",
+          "summary": "The kept versions of the project, newest first.",
+          "output": "`versions` with their `index`, `hash`, `label` and time.",
+          "arguments": {"limit": 3},
+          "result": {
+            "current_hash": "bc55ac7a4d78",
+            "older": 0,
+            "revision": 2,
+            "versions": [
+              {"at_ms": 1798047168953, "hash": "bc55ac7a4d78", "index": 2, "label": "Undo: Add a title", "run_id": null},
+              {"at_ms": 1798047168943, "hash": "5d35a298c643", "index": 1, "label": "Add a title", "run_id": "RUN_ID"},
+              "…"
+            ]
+          }
+        },
+        {
+          "name": "undo_to",
+          "summary": "Go back to a kept version. That is a new undo step, so nothing is lost.",
+          "changes": ["project"],
+          "output": "Whether it `changed` and which version was `restored`. `timelines_changed` is as in `undo_run`.",
+          "errors": ["RUN_ACTIVE", "TIMELINE_GONE", "UNKNOWN_VERSION"],
+          "arguments": {"index": 1},
+          "result": {
+            "changed": true,
+            "restored": {"at_ms": 1798047168943, "hash": "5d35a298c643", "index": 1, "label": "Add a title", "run_id": "RUN_ID"},
+            "revision": 3
+          }
+        },
+        {
+          "name": "resolve_recovery",
+          "summary": "Decide about a run that a crash left unfinished, when `get_state` has a `recovery_checkpoint`. Ask the person first.",
+          "changes": ["project"],
+          "output": "The `revision`.",
+          "errors": ["RUN_BUSY", "NO_RECOVERY"],
+          "arguments": {"action": "keep"},
+          "result": {"revision": 0}
+        },
+        {
+          "name": "job",
+          "summary": "Wait for long work, read how far it is, or cancel it. Exports, speech recognition and other slow tools answer with a `job_id` for it.",
+          "output": "`status` (`running`, `done`, `failed` or `cancelled`), while it runs `phase` and `progress`, once done `result`, and after a failure `error`. `wait` answers when the job ends, or after 25 seconds at the latest (`timeout_s`, up to 30), so call it again while the job runs. For Claude Code, which lets a tool take longer, one `wait` lasts until the job ends.",
+          "errors": ["UNKNOWN_JOB"],
+          "arguments": {"job_id": "JOB_ID", "action": "wait"},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "export",
+            "status": "done",
+            "elapsed_s": 2,
+            "result": {
+              "audio_only": false,
+              "bytes": 9289577,
+              "check": {
+                "explained": {"quiet_source": 1},
+                "findings": [{"cause": "past_source_end", "end_us": 11880000, "kind": "silent", "start_us": 10944000}],
+                "frame_time_us": [[1766667, 1800000, 10933333, 11866667]],
+                "more_findings": 0
+              },
+              "codec": "h264",
+              "duration_us": 11880000,
+              "encoder": "software",
+              "hdr": false,
+              "loudness": null,
+              "path": "/Users/me/Movies/reel.mp4",
+              "preset": "reels"
+            },
+            "revision": 8
+          }
+        }
+      ]
+    },
+    {
+      "title": "Add media",
+      "about": "Files are used where they are and never changed. Pictures and sounds from the internet are kept in Nuzky's own folder.",
+      "entries": [
+        {
+          "name": "import_media",
+          "summary": "Add local files to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does. The files stay where they are, but a picture made by Codex is copied into Nuzky's own folder.",
+          "changes": ["project", "nuzky"],
+          "output": "`asset_ids` in the order of the paths, and which videos came `without_sound`.",
+          "errors": ["MEDIA_MISSING", "REQUEST_CONFLICT"],
+          "arguments": {
+            "run_id": "RUN_ID",
+            "paths": ["/Users/me/Movies/song.mp3", "/Users/me/Movies/logo.png"],
+            "request_id": "import-1"
+          },
+          "result": {"asset_ids": ["SONG_ID", "LOGO_ID"], "revision": 1, "without_sound": []}
+        },
+        {
+          "name": "relink_media",
+          "summary": "Tell the project where a moved or renamed file is now.",
+          "changes": ["project"],
+          "output": "The `asset_ids` that were found again, also others that moved with it.",
+          "errors": ["UNKNOWN_ASSET"],
+          "arguments": {"run_id": "RUN_ID", "asset_id": "ASSET_ID", "path": "/Users/me/Movies/moved-portrait.mp4"},
+          "result": {"asset_ids": ["ASSET_ID"], "revision": 1}
+        },
+        {
+          "name": "import_web_image",
+          "summary": "Download one picture from an https address, such as a logo.",
+          "changes": ["project", "nuzky"],
+          "output": "The `asset_id` and size. For a web page nothing is added and `pictures` lists the addresses on it.",
+          "arguments": {"run_id": "RUN_ID", "url": "https://www.rust-lang.org/static/images/rust-logo-blk.svg"},
+          "result": {
+            "asset_id": "ASSET_ID",
+            "height": 2048,
+            "name": "rust-logo-blk.svg",
+            "revision": 2,
+            "url": "https://rust-lang.org/static/images/rust-logo-blk.svg",
+            "width": 2048
+          }
+        },
+        {
+          "name": "add_youtube_video",
+          "summary": "Download a YouTube video, or a part of it, that the person gave a link to. They have to agree that the rights are theirs to check.",
+          "changes": ["project", "nuzky"],
+          "output": "The `asset_id` and which `part` of the saved file was asked for.",
+          "errors": ["PLAYLIST", "OFFLINE", "CANCELLED"],
+          "arguments": {
+            "run_id": "RUN_ID",
+            "link": "https://www.youtube.com/watch?v=mq5Wl19WCO8",
+            "start_us": 10000000,
+            "end_us": 15000000,
+            "rights_confirmed": true
+          },
+          "result": {
+            "asset_duration_us": 13079733,
+            "asset_id": "ASSET_ID",
+            "clip_id": null,
+            "duration_us": 13079733,
+            "part": {"endUs": 10028367, "startUs": 5028367},
+            "revision": 3,
+            "start_us": null,
+            "track_id": null
+          }
+        },
+        {
+          "name": "add_sticker",
+          "summary": "Put an emoji or one of Nuzky's stickers over the video.",
+          "changes": ["project", "nuzky"],
+          "output": "The new `clip_id`, its time and place, and which `sticker` it is.",
+          "arguments": {"run_id": "RUN_ID", "sticker": "🔥", "at_us": 500000},
+          "result": {
+            "asset_id": "ASSET_ID",
+            "clip_id": "CLIP_ID",
+            "duration_us": 3000000,
+            "revision": 2,
+            "start_us": 500000,
+            "sticker": {"emoji": "🔥", "key": "1f525", "name": "fire"},
+            "track_id": "TRACK_ID",
+            "transform": {"opacity": 1.0, "rotation": 0.0, "scale": 0.3, "x": 0.0, "y": 0.0}
+          }
+        },
+        {
+          "name": "find_broll",
+          "summary": "Find where the speaker names something the project has a silent recording of.",
+          "output": "`suggestions`, each with the words `said`, the recording and where it goes: the `assetId`, `startUs` and `durationUs` of an `addOverlay` for `apply_edits`.",
+          "errors": ["TRANSCRIPT_MISSING"],
+          "arguments": {},
+          "result": {
+            "recordings": [{"asset_id": "BROLL_ID", "duration_us": 5000000, "name": "Window Light.mov"}],
+            "revision": 1,
+            "suggestions": [
+              {
+                "asset_id": "BROLL_ID",
+                "duration_us": 380000,
+                "from": 32,
+                "said": ["light"],
+                "start_us": 11920000,
+                "text": "the light.",
+                "to": 33
+              },
+              {
+                "asset_id": "BROLL_ID",
+                "duration_us": 2080000,
+                "from": 47,
+                "said": ["light"],
+                "start_us": 16520000,
+                "text": "The light is then soft and your eyes are clear.",
+                "to": 56
+              }
+            ],
+            "transcript_key": "77425156f7baaa69:920e5bd2053d1f0c"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Speech and cuts",
+      "about": "Speech is recognised on this computer. Words are numbered from 0, ranges of words include both ends, and `transcript_key` says which state of the video the numbers belong to.",
+      "entries": [
+        {
+          "name": "list_speech_models",
+          "summary": "The models `transcribe` can use, with their size and how many words each gets wrong. Only the person downloads or removes one.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "`models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself.",
+          "arguments": {},
+          "result": {
+            "language": "auto",
+            "models": [
+              {
+                "download_mb": 141,
+                "downloaded": false,
+                "good_in": ["en", "es"],
+                "id": "base",
+                "name": "Fast",
+                "recommended": false,
+                "size_mb": 141,
+                "times_quicker_than_most_accurate": 3,
+                "words_wrong_percent": {
+                  "cs": 74.9,
+                  "de": 25.2,
+                  "en": 8.8,
+                  "es": 12.9,
+                  "fr": 52.6,
+                  "it": 18.2,
+                  "pl": 38.8,
+                  "sk": 68.6,
+                  "uk": 44.3
+                }
+              },
+              {
+                "download_mb": 0,
+                "downloaded": true,
+                "good_in": ["en", "de", "es", "it"],
+                "id": "small",
+                "name": "Balanced",
+                "recommended": false,
+                "size_mb": 465,
+                "times_quicker_than_most_accurate": 2,
+                "words_wrong_percent": {
+                  "cs": 46.4,
+                  "de": 11.3,
+                  "en": 6.4,
+                  "es": 6.8,
+                  "fr": 15.3,
+                  "it": 6.8,
+                  "pl": 20.4,
+                  "sk": 42.9,
+                  "uk": 19.7
+                }
+              },
+              "…"
+            ],
+            "picked_by_user": null,
+            "recognises_on": "graphics card",
+            "revision": 0,
+            "used_without_model": "large-v3-turbo-q5_0"
+          }
+        },
+        {
+          "name": "transcribe",
+          "summary": "Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. The first time for English or Czech it also downloads a model that times the words (207 or 373 MB) without asking, unless it is there.",
+          "changes": ["nuzky"],
+          "output": "A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`.",
+          "errors": ["CANCELLED"],
+          "arguments": {"language": "en"},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "transcription",
+            "status": "done",
+            "result": {
+              "assets": [{"asset_id": "ASSET_ID", "language": "en", "word_times": "measured", "words": 34}],
+              "skipped": []
+            }
+          }
+        },
+        {
+          "name": "get_transcript",
+          "summary": "What is said and shown, with the time of every word.",
+          "output": "`words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: \"sentences\"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.",
+          "errors": ["SPEECH_CHANGED", "UNKNOWN_TIMELINE"],
+          "arguments": {},
+          "result": {
+            "cut_level": {
+              "level": 3,
+              "source": "default",
+              "tightness": {"afterWordUs": 120000, "beforeWordUs": 80000, "pauseUs": 500000, "sentencePauseUs": 500000}
+            },
+            "cuts": [],
+            "map": "Seconds of the timeline; places are left,top,width,height in % of the frame. free: nothing but background there and inside the Reels safe area. A letter is one view, with every time it shows. Times, p…",
+            "names": [],
+            "next_cursor": null,
+            "revision": 3,
+            "transcript_key": "TRANSCRIPT_KEY",
+            "unavailable": [],
+            "untranscribed": [],
+            "words": ["0 5000-510000 Welcome\n1 545000-740000 back\n2 880000-995000 to\n…", "…"]
+          }
+        },
+        {
+          "name": "analyze",
+          "summary": "Find things in the video: repeated sentences, filler words, silences, loudness, shots, beats, sentences said with emphasis, frames for a cover, or captions over a face.",
+          "changes": ["nuzky"],
+          "output": "Depends on `kind`. For `retakes`, each sentence starts with its words' numbers and `suggested_delete` is ready for `edit_transcript`. The kinds that read files answer with a job. What a long file's `loudness` or `beats` leave out is in `omitted`; ask for a part of the file with `range_us`.",
+          "errors": ["CANCELLED"],
+          "arguments": {"kind": "retakes"},
+          "result": {
+            "fillers": [],
+            "groups": [
+              {
+                "keep": 1,
+                "sentences": [
+                  "0-6 [incomplete] Today I will show you how to.",
+                  "7-19 Today I will show you how to make a short video at home."
+                ],
+                "why": "only whole take"
+              }
+            ],
+            "review": [],
+            "revision": 0,
+            "suggested_delete": [[0, 6]],
+            "takes_key": "TAKES_KEY",
+            "transcript_key": "TRANSCRIPT_KEY",
+            "unfinished": []
+          }
+        },
+        {
+          "name": "edit_transcript",
+          "summary": "Cut the video by words. Say what to delete or what to keep, or neither to only shorten the pauses. Try it with `dry_run` first.",
+          "changes": ["project"],
+          "output": "The length before and after, `preview_text` of what stays, cuts that may sound wrong and the new `transcript_key`.",
+          "errors": ["TRANSCRIPT_MISSING", "INVALID_WORD_RANGE", "INVALID_SELECTION", "NOTHING_TO_CUT", "REQUEST_CONFLICT"],
+          "arguments": {"run_id": "RUN_ID", "request_id": "cut-1", "transcript_key": "TRANSCRIPT_KEY", "delete": [[0, 4]]},
+          "result": {
+            "cuts": {"count": 0},
+            "dry_run": false,
+            "duration_us": {"after": 11880000, "before": 14200000},
+            "preview_text": "Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
+            "ranges": [{"endUs": 1940000, "startUs": 0}, {"endUs": 14200000, "startUs": 13820000}],
+            "removed_us": 2320000,
+            "revision": 4,
+            "transcript_key": "TRANSCRIPT_KEY"
+          }
+        },
+        {
+          "name": "choose_take",
+          "summary": "Keep another attempt at a sentence than the one that stayed.",
+          "changes": ["project"],
+          "output": "How much came back and went away, and the new `transcript_key`.",
+          "arguments": {"run_id": "RUN_ID", "takes_key": "TAKES_KEY", "group": 0, "take": 0},
+          "result": {
+            "duration_us": {"after": 4627392, "before": 5207392},
+            "removed_us": 3545000,
+            "restored_us": 2965000,
+            "revision": 2,
+            "start_us": 0,
+            "transcript_key": "abf59d9bcca88ca0:2cbd72428bfe8aa8"
+          }
+        },
+        {
+          "name": "correct_words",
+          "summary": "Fix misheard words, in the transcript and in the captions.",
+          "changes": ["project"],
+          "output": "Each word `before` and `after`, and the captions that changed.",
+          "errors": ["INVALID_WORD_INDEX", "INVALID_CORRECTION"],
+          "arguments": {
+            "run_id": "RUN_ID",
+            "transcript_key": "TRANSCRIPT_KEY",
+            "corrections": [{"i": 3, "text": "A", "expected": "a"}]
+          },
+          "result": {
+            "captions_changed": [],
+            "revision": 5,
+            "transcript_key": "TRANSCRIPT_KEY",
+            "words": [{"after": "A", "before": "a", "i": 3}]
+          }
+        },
+        {
+          "name": "get_cuts",
+          "summary": "Every cut of the main track with its words and what lies over it. With `path` it writes them all to a JSON file.",
+          "changes": ["files"],
+          "output": "`cuts` as rows `[index, clip_id, start_us, end_us, source_in_us, words, text, the rest]`, what lies over them in `overlays` and the names of their `files`, or with `path` where the file is, which names every value.",
+          "errors": ["OUTPUT_EXISTS", "UNKNOWN_TIMELINE"],
+          "arguments": {},
+          "result": {
+            "count": 1,
+            "cuts": [
+              [
+                0,
+                "CLIP_ID",
+                0,
+                14466667,
+                0,
+                [0, 33],
+                "Welcome back to the channel. Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
+                {"overlays": ["TITLE_ID"]}
+              ]
+            ],
+            "files": {"ASSET_ID": "talk.mp4"},
+            "next_cursor": null,
+            "overlays": [["TITLE_ID", "TRACK_ID", "text", 1000000, 4000000, "Cut by words"]],
+            "revision": 3,
+            "shared_asset_id": "ASSET_ID",
+            "transcript_key": "TRANSCRIPT_KEY",
+            "untranscribed": []
+          }
+        },
+        {
+          "name": "set_cut_level",
+          "summary": "How tight Nuzky cuts pauses, from 1 (natural) to 5 (aggressive), in every project on this computer.",
+          "changes": ["nuzky"],
+          "output": "The level now in use.",
+          "errors": ["INVALID_CUT_LEVEL", "CUT_LEVEL_UNWRITABLE"],
+          "arguments": {"level": 3},
+          "result": {
+            "cut_level": {
+              "level": 3,
+              "source": "chosen",
+              "tightness": {"afterWordUs": 120000, "beforeWordUs": 80000, "pauseUs": 500000, "sentencePauseUs": 500000}
+            },
+            "revision": 8
+          }
+        },
+        {
+          "name": "rough_cut",
+          "summary": "A whole rough cut in one call: cut the words you name, shorten pauses, set the format, correct misheard words, add captions and export.",
+          "changes": ["project", "files", "nuzky"],
+          "output": "What was cut, the captions, cuts to check and the export's job.",
+          "errors": ["TRANSCRIPT_MISSING", "WORD_MISMATCH", "FOOTAGE_FRAMED", "OUTPUT_EXISTS"],
+          "arguments": {
+            "transcript_key": "TRANSCRIPT_KEY",
+            "delete": [[0, 6]],
+            "captions": true,
+            "path": "interview-reel.mp4",
+            "preset": "reels"
+          },
+          "result": {
+            "captions": {
+              "caption_count": 41,
+              "captions": "It's pretty likely | that the people | who you think | are judging you | or that are perceiving | you are potentially | not actually wondering | why you are alone | at all.…",
+              "revision": 2
+            },
+            "cut": {
+              "cut_level": null,
+              "duration_us": {"after": 54966667, "before": 61366667},
+              "from_style": null,
+              "preview_text": "it's pretty likely that the people who you think are judging you or that are perceiving you are potentially not actually wondering why you are alone at all.…",
+              "removed_us": 6400000,
+              "style_warnings": null
+            },
+            "cuts": {"count": 6},
+            "export": {
+              "elapsed_s": 0,
+              "job_id": "JOB_ID",
+              "kind": "export",
+              "phase": "starting",
+              "revision": 2,
+              "status": "running"
+            },
+            "reframe": null,
+            "revision": 0,
+            "sound": null
+          }
+        }
+      ]
+    },
+    {
+      "title": "Captions and titles",
+      "entries": [
+        {
+          "name": "build_captions",
+          "summary": "Finished captions of the speech, placed clear of faces and in the look you choose. Calling it again replaces them.",
+          "changes": ["project"],
+          "output": "How many captions there are and their texts.",
+          "errors": ["TRANSCRIPT_MISSING", "NO_CAPTIONS", "AMBIGUOUS_CAPTIONS", "INVALID_GROUPING", "TIMELINE_NOT_OPEN"],
+          "arguments": {"run_id": "RUN_ID", "style_preset": "karaoke", "project_name": "Cut a short video"},
+          "result": {
+            "caption_count": 9,
+            "captions": "Today we cut | A short video | on the laptop. | First we import the clips, | then we remove | the pauses | and add captions, | so everyone can follow | along without sound.",
+            "revision": 6
+          }
+        },
+        {
+          "name": "translate_captions",
+          "summary": "Captions in a second language. The first call reads the sentences; you translate them; the second call places them.",
+          "changes": ["project"],
+          "output": "First `key` and `sentences`; then the new `track_id` and its captions.",
+          "errors": ["INVALID_LANGUAGE", "UNKNOWN_TRACK"],
+          "arguments": {
+            "language": "cs",
+            "run_id": "RUN_ID",
+            "key": "CAPTIONS_KEY",
+            "translations": [
+              {"i": 0, "text": "Dnes sestříháme krátké video na notebooku."},
+              {"i": 1, "text": "Dnes sestříháme krátké video na notebooku."}
+            ]
+          },
+          "result": {
+            "caption_count": 4,
+            "created": ["CLIP_ID", "CLIP_ID", "CLIP_ID", "CLIP_ID"],
+            "removed": [],
+            "revision": 7,
+            "track_id": "TRACK_ID"
+          }
+        },
+        {
+          "name": "text_styles",
+          "summary": "The looks for titles and captions that the app offers, by name and in a few words, sized for this project.",
+          "output": "`titles` in the Text tab's groups, `captions`, or both without `kind`, and the person's own `my_styles` when they have any. A name goes into `stylePreset` of an addText or into `style_preset` of build_captions. With `names`, `styles` holds those styles whole instead.",
+          "arguments": {
+            "kind": "titles"
+          },
+          "result": {
+            "titles": {
+              "Animated": {
+                "Gentle": "Lexend 400 84 #ffffff, soft shadow #000000, in fade, out fade",
+                "Pop": "Montserrat 900 110 #ffffff, outline #000000, in pop",
+                "Punch in": "Anton 130 #ffe14d, capitals, outline #000000, in zoomIn",
+                "Rise": "Poppins bold 96 #ffffff, soft shadow #000000, in slideUp, out fade",
+                "Typed": "Roboto 500 72 #ffffff, box #000000a6, in typewriter"
+              },
+              "Box": {
+                "Blue": "Poppins bold 76 #ffffff, box #2563ebee",
+                "Dark": "Inter bold 72 #ffffff, box #000000cc",
+                "Highlight": "Inter bold 84 #111111, box #ffd400ee",
+                "Label": "Inter bold 72 #111111, box #ffffffee",
+                "Pill": "Poppins bold 68 #ffffff, pill #000000b3",
+                "Red": "Montserrat 800 76 #ffffff, capitals, box #e11d48ee"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Picture and camera",
+      "entries": [
+        {
+          "name": "reframe",
+          "summary": "Fit wide footage to a vertical or square video, following the speaker's face.",
+          "changes": ["project"],
+          "output": "A job. Its result says which clips follow a face and which are only centred.",
+          "errors": ["MODEL_MISSING", "VISION_UNAVAILABLE"],
+          "arguments": {"run_id": "RUN_ID", "format": "9:16", "clip_ids": ["WIDE_CLIP_ID"]},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "reframe",
+            "status": "done",
+            "result": {
+              "centred": [],
+              "followed": ["WIDE_CLIP_ID"],
+              "format": "9:16",
+              "height": 1920,
+              "revision": 11,
+              "width": 1080
+            }
+          }
+        },
+        {
+          "name": "follow_object",
+          "summary": "Keep one thing in the frame, wherever it goes in the picture.",
+          "changes": ["project"],
+          "output": "A job. Its result says how long the thing was found and lost.",
+          "errors": ["MODEL_MISSING"],
+          "arguments": {"run_id": "RUN_ID", "clip_id": "WIDE_CLIP_ID", "at_us": 38573333, "box": [0.25, 0.2, 0.15, 0.3]},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "follow",
+            "status": "done",
+            "result": {"clip_id": "WIDE_CLIP_ID", "found_us": 10000000, "keyframes": 2, "lost_us": 0, "revision": 10}
+          }
+        },
+        {
+          "name": "apply_zooms",
+          "summary": "Punch in on the words you choose.",
+          "changes": ["project"],
+          "output": "The time `ranges` that zoom, and clips that were left alone.",
+          "errors": ["INVALID_WORD_RANGE", "TRANSCRIPT_MISSING"],
+          "arguments": {"run_id": "RUN_ID", "transcript_key": "TRANSCRIPT_KEY", "zooms": [{"from": 0, "to": 5, "scale": 1.2}]},
+          "result": {
+            "ranges": [{"endUs": 1800000, "scale": 1.2, "startUs": 0}],
+            "revision": 8,
+            "skipped": [],
+            "transcript_key": "b8ec20f46d76c8b7:3201d9528a72f48f"
+          }
+        },
+        {
+          "name": "apply_motion",
+          "summary": "A slow camera move over a clip or a part of the video.",
+          "changes": ["project"],
+          "output": "The clips that move, and those left alone because they already did.",
+          "errors": ["UNKNOWN_CLIP"],
+          "arguments": {"run_id": "RUN_ID", "clip_id": "CLIP_ID", "kind": "pushIn", "strength": 0.1},
+          "result": {"changed": ["CLIP_ID"], "revision": 12, "skipped": []}
+        },
+        {
+          "name": "zoom_on_clicks",
+          "summary": "Zoom a screen recording in where the person clicked. Only for recordings made with Record screen in Nuzky.",
+          "changes": ["project"],
+          "output": "The `clicks` and `zooms` of each clip.",
+          "errors": ["UNKNOWN_CLIP"],
+          "arguments": {"dry_run": true},
+          "result": {
+            "clips": [
+              {
+                "clicks": [{"at_us": 1500000, "x": 0.8, "y": 0.2}],
+                "clip_id": "CLIP_ID",
+                "follows_pointer": false,
+                "keyframes": 4,
+                "scale": 1.8,
+                "zooms": [{"clicks": 1, "end_us": 4000000, "start_us": 600000}]
+              }
+            ],
+            "revision": 0,
+            "skipped": []
+          }
+        },
+        {
+          "name": "mark_object",
+          "summary": "Cut an object out of a clip by pointing at it in one frame.",
+          "changes": ["project"],
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "A job. Its result has a picture of the selection and the times where Nuzky was not sure.",
+          "errors": ["MODEL_MISSING", "NO_OBJECT"],
+          "arguments": {"run_id": "RUN_ID", "clip_id": "CLIP_ID", "at_us": 500000, "object": [[0.5, 0.5]]},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "object",
+            "status": "done",
+            "result": {
+              "at_us": 500000,
+              "clip_id": "CLIP_ID",
+              "not_seen_us": [],
+              "revision": 3,
+              "selection_path": "/Users/me/Library/Caches/nuzky/masks/selection-89d6abb45cd8.png",
+              "share": 0.0,
+              "sure": true,
+              "unsure_us": [[2166667, 2966666], [3566667, 4033333], "…"]
+            }
+          }
+        },
+        {
+          "name": "enhance_clip",
+          "summary": "Make a small or soft clip twice as large and sharper. Compare one frame first; it can take minutes.",
+          "changes": ["project"],
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "A job. Its result says how much `sharper` it is and whether it `helps`.",
+          "errors": ["MODEL_MISSING", "CANNOT_ENHANCE"],
+          "arguments": {"run_id": "RUN_ID", "clip_id": "CLIP_ID"},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "enhance",
+            "status": "done",
+            "result": {
+              "before_after_path": "/Users/me/Library/Caches/nuzky/masks/enhanced-bfec8652e4e7.png",
+              "height": 2160,
+              "helps": false,
+              "seconds": 235.0,
+              "sharper": 1.04,
+              "width": 3840
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Sound",
+      "entries": [
+        {
+          "name": "get_waveform",
+          "summary": "See how the cuts sound: the wave of the speech with its words, and what each cut threw away.",
+          "output": "A line of JSON with the `cuts`, and a PNG; with `each_cut` a PNG for each cut.",
+          "arguments": {"range_us": [0, 2000000]},
+          "result": {
+            "text": {"cuts": [{"split_words": [], "t_us": 0}], "range_us": [0, 2000000], "revision": 8, "untranscribed": []},
+            "image": "PNG"
+          }
+        },
+        {
+          "name": "quiet_point",
+          "summary": "The quietest place near a time, for a cut that takes no word or breath.",
+          "output": "`quiet_us`, where to cut, and whether it is a real `pause`.",
+          "errors": ["INVALID_RANGE"],
+          "arguments": {"time_us": 2000000},
+          "result": {
+            "at_time_db": -29.7,
+            "level_db": -120.0,
+            "loudest_db": -18.0,
+            "pause": false,
+            "quiet_range_us": [2295000, 2300000],
+            "quiet_us": 2297500,
+            "revision": 8,
+            "time_us": 2000000
+          }
+        },
+        {
+          "name": "mix_sound",
+          "summary": "The sound of the whole video. Without `run_id` it listens and says what is wrong; with it, it cleans the voice, adds music and lowers it under speech.",
+          "changes": ["project", "nuzky"],
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "What was wrong with each voice and what was set, the music, and whether every word is clear.",
+          "errors": ["MUSIC_UNKNOWN", "OFFLINE"],
+          "arguments": {"run_id": "RUN_ID", "music": "calm"},
+          "result": {
+            "music": {"duck_db": 10.0, "range_us": [0, 15605396], "title": "Into the Mist", "under_db": 8.0},
+            "revision": 3,
+            "speech": "every word is clear",
+            "voice": [
+              {
+                "file": "mix.mp4",
+                "problems": "noise only 10 dB under the voice; quiet, -21 LUFS",
+                "set": {"cleanVoice": true, "normalize": true}
+              }
+            ]
+          }
+        },
+        {
+          "name": "search_sounds",
+          "summary": "Find free music and sound effects. The ones built into Nuzky work offline.",
+          "output": "`sounds` with their `id`, licence and author.",
+          "errors": ["PLAYLIST", "OFFLINE"],
+          "arguments": {"kind": "effect", "query": "whoosh"},
+          "result": {
+            "more": true,
+            "online": "Openverse",
+            "revision": 8,
+            "sounds": [
+              {
+                "author": "Joseph Sardin",
+                "category": "Whoosh",
+                "durationUs": 711646,
+                "id": "nuzky:whoosh",
+                "kind": "effect",
+                "license": "cc0",
+                "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+                "licenseVersion": "1.0",
+                "provider": "Built in",
+                "title": "Whoosh",
+                "url": "https://bigsoundbank.com/whoosh-3-s1795.html"
+              },
+              {
+                "author": "Joseph Sardin",
+                "category": "Whoosh",
+                "durationUs": 737583,
+                "id": "nuzky:swoosh",
+                "kind": "effect",
+                "license": "cc0",
+                "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+                "licenseVersion": "1.0",
+                "provider": "Built in",
+                "title": "Swoosh",
+                "url": "https://bigsoundbank.com/whoosh-4-s1796.html"
+              },
+              "…"
+            ]
+          }
+        },
+        {
+          "name": "add_sound",
+          "summary": "Put a sound from `search_sounds` on the timeline.",
+          "changes": ["project", "nuzky"],
+          "output": "The new clip, and whether the video has to credit the author.",
+          "errors": ["OFFLINE"],
+          "arguments": {"run_id": "RUN_ID", "id": "nuzky:whoosh", "at_us": 1000000},
+          "result": {
+            "asset_id": "ASSET_ID",
+            "clip_id": "CLIP_ID",
+            "credit": {
+              "author": "Joseph Sardin",
+              "id": "whoosh",
+              "license": "cc0",
+              "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+              "licenseVersion": "1.0",
+              "source": "nuzky",
+              "title": "Whoosh",
+              "url": "https://bigsoundbank.com/whoosh-3-s1795.html"
+            },
+            "duration_us": 711646,
+            "needs_credit": false,
+            "revision": 1,
+            "start_us": 1000000,
+            "track_id": "TRACK_ID"
+          }
+        },
+        {
+          "name": "cut_to_beats",
+          "summary": "Recut the footage to the beat of a song. Try it with `dry_run` first.",
+          "changes": ["project"],
+          "output": "Where the cuts are, the tempo, and `warnings`.",
+          "errors": ["NO_FOOTAGE", "MUSIC_AFTER_END"],
+          "arguments": {"dry_run": true, "every": "bar", "music_clip_id": "SONG_CLIP_ID"},
+          "result": {
+            "bpm": 99.03,
+            "confidence": 1.0,
+            "cut_us": [0, 1133333, 5966667],
+            "drops": [{"at_us": 18089449, "beat": 29, "rise_db": 11.3}],
+            "dry_run": true,
+            "duration_us": {"after": 10833333, "before": 11000000},
+            "end_us": 10833333,
+            "music": {"clip_id": "SONG_CLIP_ID", "fade_out_us": 2000000, "trimmed_to_us": 10833333},
+            "removed": [],
+            "repeated": 0,
+            "revision": 1,
+            "sections": [{"at_us": 519537, "beat": 0, "level_db": -29.5}, {"at_us": 18089449, "beat": 29, "level_db": -16.3}, "…"],
+            "shots_used": 2,
+            "steady_from_us": 18089449,
+            "time_basis": "timeline",
+            "warnings": [
+              "no shot is as long as the piece from 0 us until 10833333 us, so it changes every 2 bars there; a shot that long keeps it one piece",
+              "the beat comes in at 18089449 us, after the end at 10833333 us, so nothing is cut to it; give end_us or more shots"
+            ]
+          }
+        },
+        {
+          "name": "split_voice",
+          "summary": "Split a recording into the voice and everything else, each on a track of its own.",
+          "changes": ["project"],
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "A job. Its result names the two new clips of each clip.",
+          "errors": ["MODEL_MISSING", "NO_SOUND"],
+          "arguments": {"run_id": "RUN_ID", "clip_ids": ["CLIP_ID"]},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "split-sound",
+            "status": "done",
+            "result": {
+              "clips": [{"background": "BACKGROUND_CLIP_ID", "clip_id": "CLIP_ID", "voice": "VOICE_CLIP_ID"}],
+              "revision": 5
+            }
+          }
+        },
+        {
+          "name": "add_speech",
+          "summary": "Have a voice on this computer read a text aloud, with captions if you want them.",
+          "changes": ["project", "nuzky"],
+          "unstable": "Added after Nuzky 0.1.21. The voices and their names can change.",
+          "output": "A job. Its result says when the speech ends and what it talks over.",
+          "errors": ["UNKNOWN_VOICE", "NO_OWN_VOICE", "WHICH_OWN_VOICE", "VOICE_NOT_DOWNLOADED", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "TEXT_TOO_LONG", "NOTHING_TO_SAY", "MODEL_MISSING"],
+          "arguments": {
+            "run_id": "RUN_ID",
+            "text": "Thanks for watching.",
+            "voice": "en-heart",
+            "start_us": 9000000,
+            "captions": true
+          },
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "speech",
+            "status": "done",
+            "result": {
+              "asset_id": "ASSET_ID",
+              "captions": 1,
+              "clip_id": "CLIP_ID",
+              "end_us": 10385000,
+              "past_the_picture_us": 0,
+              "revision": 4,
+              "start_us": 9000000,
+              "talks_over": [],
+              "track_id": "TRACK_ID",
+              "words": 3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Check your work",
+      "about": "Look before you export. The frames come from the same renderer as the export.",
+      "entries": [
+        {
+          "name": "inspect_frames",
+          "summary": "See frames of the timeline as they will be exported, or of a finished export.",
+          "output": "A line of JSON with the times, and a PNG with four frames a row. A last row that is not full is a second PNG.",
+          "errors": ["INVALID_RANGE", "EXPORT_NOT_DONE", "UNKNOWN_TIMELINE"],
+          "arguments": {"times_us": [500000, 2000000], "width": 320},
+          "result": {"text": {"labels": "seconds.microseconds", "revision": 8, "times_us": [500000, 2000000]}, "image": "PNG"}
+        },
+        {
+          "name": "activity",
+          "summary": "How much the picture and the sound change over time, as numbers.",
+          "output": "The curves `change`, `motion` and `loudness_db`, and their `peaks`.",
+          "errors": ["INVALID_RANGE"],
+          "arguments": {"points": 8},
+          "result": {
+            "change": [1.9, 13.4, "…"],
+            "look_every_us": 297000,
+            "loudness_db": [-20, -22, "…"],
+            "motion": [1.3, 3.6, "…"],
+            "peaks": {
+              "change": [{"t_us": 2079000, "value": 13.4}],
+              "loudness_db": [],
+              "motion": [{"t_us": 1485000, "value": 3.6}]
+            },
+            "points": 8,
+            "range_us": [0, 11880000],
+            "revision": 8,
+            "step_us": 1485000
+          }
+        }
+      ]
+    },
+    {
+      "title": "Covers",
+      "about": "A cover is set with `apply_edits` and `setThumbnail`; `analyze` with `kind: \"thumbnail_frames\"` finds frames for it.",
+      "entries": [
+        {
+          "name": "segment_subject",
+          "summary": "The outline of the person or the main object in one frame, to put text behind them.",
+          "output": "A job. Its result has the path of the mask and how much of the frame the subject fills.",
+          "errors": ["MODEL_MISSING", "CANCELLED"],
+          "arguments": {"time_us": 1000000},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "segment",
+            "status": "done",
+            "result": {
+              "cached": true,
+              "height": 1920,
+              "image": null,
+              "mask_path": "/Users/me/Library/Caches/nuzky/masks/mask-v1-4c0eace17be050cd7f4e4dee118aaead.png",
+              "person": true,
+              "subject_box": [0, 113, 1080, 1807],
+              "subject_share": 0.688,
+              "time_us": 1000000,
+              "width": 1080
+            }
+          }
+        },
+        {
+          "name": "inspect_thumbnail",
+          "summary": "See the cover or YouTube thumbnail as it will be written.",
+          "output": "A line of JSON with how much of each text the person hides, and one PNG.",
+          "errors": ["UNKNOWN_TIMELINE"],
+          "arguments": {"format": "cover_9x16", "width": 270},
+          "result": {
+            "text": {
+              "format": "cover_9x16",
+              "height": 480,
+              "image": null,
+              "revision": 7,
+              "texts": [],
+              "time_us": 11125000,
+              "width": 270
+            },
+            "image": "PNG"
+          }
+        },
+        {
+          "name": "export_thumbnail",
+          "summary": "Write the cover or YouTube thumbnail as an image.",
+          "changes": ["files"],
+          "output": "A job. Its result has the path and size.",
+          "errors": ["THUMBNAIL_MISSING", "UNKNOWN_TIMELINE"],
+          "arguments": {"format": "cover_9x16", "path": "cover.jpg"},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "export",
+            "status": "done",
+            "result": {
+              "bytes": 154288,
+              "format": "cover_9x16",
+              "height": 1920,
+              "path": "/Users/me/Movies/cover.jpg",
+              "texts": [],
+              "width": 1080
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Chapters and reels",
+      "entries": [
+        {
+          "name": "get_chapters",
+          "summary": "The video's YouTube chapters with their times as the video plays now.",
+          "output": "`chapters`, and `text` ready for the description.",
+          "errors": ["UNKNOWN_TIMELINE"],
+          "arguments": {},
+          "result": {
+            "chapters": [
+              {"leftOut": null, "startUs": 0, "time": "00:00", "title": "What you need"},
+              {"leftOut": null, "startUs": 11280000, "time": "00:11", "title": "Light and sound"},
+              "…"
+            ],
+            "duration_us": 43133333,
+            "problem": null,
+            "revision": 1,
+            "text": "00:00 What you need\n00:11 Light and sound\n00:29 The cut"
+          }
+        },
+        {
+          "name": "propose_chapters",
+          "summary": "Set the chapters. You choose where each starts and its title; Nuzky works out the times.",
+          "changes": ["project"],
+          "output": "The same as `get_chapters`.",
+          "errors": ["TRANSCRIPT_MISSING"],
+          "arguments": {
+            "run_id": "RUN_ID",
+            "transcript_key": "TRANSCRIPT_KEY",
+            "chapters": [{"from": 0, "title": "What you need"}, {"from": 31, "title": "Light and sound"}, "…"]
+          },
+          "result": {
+            "chapters": [
+              {"leftOut": null, "startUs": 0, "time": "00:00", "title": "What you need"},
+              {"leftOut": null, "startUs": 11280000, "time": "00:11", "title": "Light and sound"},
+              "…"
+            ],
+            "problem": null,
+            "revision": 1,
+            "text": "00:00 What you need\n00:11 Light and sound\n00:29 The cut"
+          }
+        },
+        {
+          "name": "propose_reels",
+          "summary": "Suggest parts of a long video that work as reels of their own.",
+          "changes": ["project"],
+          "output": "`candidates` with an `id` for `make_reels`. The person picks them in the app.",
+          "errors": ["TRANSCRIPT_MISSING"],
+          "arguments": {
+            "run_id": "RUN_ID",
+            "transcript_key": "TRANSCRIPT_KEY",
+            "candidates": [
+              {
+                "from": 57,
+                "to": 84,
+                "title": "Two tricks for better sound",
+                "why": "One clear idea that works alone",
+                "score": 0.8
+              }
+            ]
+          },
+          "result": {
+            "candidates": [
+              {
+                "durationUs": 8745000,
+                "endUs": 28275000,
+                "from": 57,
+                "hook": "Second, the sound.",
+                "id": "REEL_ID",
+                "score": 0.8,
+                "shortenPausesUs": 300000,
+                "startUs": 19730000,
+                "status": "proposed",
+                "title": "Two tricks for better sound",
+                "to": 84,
+                "why": "One clear idea that works alone"
+              }
+            ],
+            "revision": 2
+          }
+        },
+        {
+          "name": "make_reels",
+          "summary": "Make each chosen part a project of its own beside this one.",
+          "changes": ["project", "files"],
+          "output": "The path of each new project. To edit or export one, start a server on that path.",
+          "arguments": {"run_id": "RUN_ID", "ids": ["REEL_ID"], "finish": {"captions": true}},
+          "result": {
+            "reels": [{"durationUs": 8745000, "id": "REEL_ID", "path": "/Users/me/Movies/interview-reel-1.nuzky", "skipped": []}],
+            "revision": 3
+          }
+        }
+      ]
+    },
+    {
+      "title": "Export",
+      "entries": [
+        {
+          "name": "export_video",
+          "summary": "Write the video, or only its sound, to a new file.",
+          "changes": ["files", "nuzky"],
+          "output": "A job. Its result has the path, and `check`: what Nuzky found wrong when it read the file again. One call exports one timeline.",
+          "errors": ["OUTPUT_EXISTS", "NOT_WRITABLE", "EMPTY_SHOTS", "MEDIA_MISSING", "UNKNOWN_TIMELINE"],
+          "arguments": {"path": "reel.mp4", "preset": "reels"},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "export",
+            "status": "done",
+            "result": {
+              "audio_only": false,
+              "bytes": 9289577,
+              "check": {
+                "explained": {"quiet_source": 1},
+                "findings": [{"cause": "past_source_end", "end_us": 11880000, "kind": "silent", "start_us": 10944000}],
+                "frame_time_us": [[1766667, 1800000, 10933333, 11866667]],
+                "more_findings": 0
+              },
+              "codec": "h264",
+              "duration_us": 11880000,
+              "encoder": "software",
+              "hdr": false,
+              "loudness": null,
+              "path": "/Users/me/Movies/reel.mp4",
+              "preset": "reels"
+            }
+          }
+        },
+        {
+          "name": "export_timeline",
+          "summary": "Write the cut for Premiere Pro, Final Cut Pro, DaVinci Resolve or another editor.",
+          "changes": ["files"],
+          "unstable": "What each format carries grows with new versions; read `left_out` each time.",
+          "output": "The path, the caption files beside it, and what the other editor does not get. It holds one timeline of the project and names the others among them.",
+          "errors": ["INVALID_ARGUMENTS", "UNKNOWN_TIMELINE"],
+          "arguments": {"path": "talk.otio"},
+          "result": {
+            "captions": ["/Users/me/Movies/talk.en.srt", "/Users/me/Movies/talk.cs.srt"],
+            "editor": "OpenTimelineIO",
+            "left_out": ["Framing, zooms and moves"],
+            "path": "/Users/me/Movies/talk.otio",
+            "revision": 8
+          }
+        }
+      ]
+    },
+    {
+      "title": "Style and templates",
+      "about": "The style is one file, `EDIT.md`, that every agent follows in every project of this person.",
+      "entries": [
+        {
+          "name": "get_style",
+          "summary": "How this person edits: their own rules and what Nuzky learned from their videos.",
+          "output": "`own` rules, `learned` text and `suggestions`, which do not count until accepted.",
+          "arguments": {},
+          "result": {
+            "learned": "",
+            "notLearned": [],
+            "own": ["**Captions:** Captions stay on one line."],
+            "revision": 4,
+            "suggestions": [],
+            "version": 1,
+            "versions": [{"atMs": 1798047369489, "index": 1, "label": "AI: Added your rule"}]
+          }
+        },
+        {
+          "name": "change_style",
+          "summary": "Change that style. It holds for every later video, so the person has to agree to the exact change.",
+          "changes": ["nuzky"],
+          "output": "The style after the change, as `get_style` gives it.",
+          "errors": ["UNKNOWN_RULE", "NOT_SUGGESTED", "TOO_LONG"],
+          "arguments": {"action": {"type": "setOwn", "text": "Captions stay on one line.", "topic": "captions"}},
+          "result": {
+            "learned": "",
+            "notLearned": [],
+            "own": ["**Captions:** Captions stay on one line."],
+            "revision": 4,
+            "suggestions": [],
+            "version": 1,
+            "versions": [{"atMs": 1798047369489, "index": 1, "label": "AI: Added your rule"}]
+          }
+        },
+        {
+          "name": "measure_template",
+          "summary": "Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words. The first time for English or Czech it also downloads the model that times words (207 or 373 MB) without asking, also without `--allow-write`.",
+          "changes": ["nuzky"],
+          "output": "A job. Its result has the measured `rules`; use them with `use_template`.",
+          "errors": ["UNREADABLE", "CANCELLED"],
+          "arguments": {"path": "/Users/me/Movies/interview.mp4"},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "template",
+            "status": "done",
+            "result": {
+              "next": "Show the user what it learned: each rule's summary and what was not measured. Then use_template with this job_id: target project to cut only this project like it, or target style to put it into the cr…",
+              "template": {
+                "durationUs": 43133333,
+                "height": 1920,
+                "measuredUs": 43133333,
+                "name": "interview.mp4",
+                "numbers": {
+                  "angles": 0,
+                  "bpm": null,
+                  "captionChars": null,
+                  "captionMiddle": null,
+                  "captionWords": null,
+                  "captions": 0,
+                  "cutawayShare": 0.0,
+                  "cutaways": 0,
+                  "cutsPerMinute": 6.955,
+                  "dissolves": 0,
+                  "firstChangeUs": 8000000,
+                  "firstWordUs": 0,
+                  "hardCuts": 0,
+                  "jumpCuts": 5,
+                  "longestPauseUs": 1625000,
+                  "meanShotUs": 7188888,
+                  "medianCutawayUs": null,
+                  "medianPauseUs": 275000,
+                  "medianShotUs": 8000000,
+                  "p90PauseUs": 1130000,
+                  "pauses": 24,
+                  "shots": 6,
+                  "slowZooms": 0,
+                  "speechShare": 0.706,
+                  "underVoiceDb": null,
+                  "wordsPerMinute": 244.295,
+                  "zoomInScale": null,
+                  "zoomIns": 0,
+                  "zoomOuts": 0
+                },
+                "rules": [
+                  {
+                    "choices": [{"name": "Longest pause", "number": [1000000, 20000], "value": "1000 ms"}],
+                    "settings": [["edit_transcript shorten_pauses_us", "1000000"]],
+                    "summary": "Pauses at most 1000 ms",
+                    "text": "## Pauses\n\nSilences between words: 33 a minute, a median of 275 ms, 90% at most 1130 ms and the longest 1625 ms. Speech fills 71% of the video at 244 words a minute. Shorten every pause longer than 10…",
+                    "title": "Pauses"
+                  },
+                  {
+                    "choices": [{"name": "Cuts per minute", "number": [6.955, 0.5], "value": "7.0"}],
+                    "settings": [["Cuts per minute", "7.0"]],
+                    "summary": "The picture changes every 8.0 s",
+                    "text": "## Cuts\n\nThe picture changes 5 times, 7.0 a minute: 5 jump cuts within the same picture. A shot lasts a median of 8.0 s and 7.2 s on average. Cut the speech so the picture changes about as often: shor…",
+                    "title": "Cuts"
+                  },
+                  "…"
+                ],
+                "unmeasured": [
+                  {
+                    "title": "Captions",
+                    "why": "None found. Nuzky sees light captions with a dark outline or box; coloured ones it cannot tell from the picture yet."
+                  },
+                  {
+                    "title": "Overlays, colour and sound effects",
+                    "why": "Stickers, titles, filters and sound effects are not told apart from the picture and sound yet."
+                  }
+                ],
+                "width": 1080
+              }
+            }
+          }
+        },
+        {
+          "name": "list_templates",
+          "summary": "The saved templates and what footage each needs.",
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "`templates` with their `shots`.",
+          "arguments": {},
+          "result": {
+            "revision": 8,
+            "templates": [
+              {
+                "canvas": [1080, 1920],
+                "duration_us": 12000000,
+                "error": null,
+                "id": "nuzky-quick-cuts",
+                "made_by_nuzky": true,
+                "missing": [],
+                "music": "Bouncing",
+                "name": "Quick cuts",
+                "shots": [
+                  {"duration_us": 2000000, "name": "The opening"},
+                  {"duration_us": 1000000, "name": "Getting there"},
+                  "…"
+                ]
+              },
+              {
+                "canvas": [1080, 1920],
+                "duration_us": 11200000,
+                "error": null,
+                "id": "nuzky-before-and-after",
+                "made_by_nuzky": true,
+                "missing": [],
+                "music": "Dangerous Voyage",
+                "name": "Before and after",
+                "shots": [{"duration_us": 1566667, "name": "Before"}, {"duration_us": 1633333, "name": "Before, close up"}, "…"]
+              },
+              "…"
+            ]
+          }
+        },
+        {
+          "name": "save_template",
+          "summary": "Keep this project as a template for more videos like it.",
+          "changes": ["nuzky"],
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "The `template`, what `stays` in it and what was `left_out`. It keeps the open timeline and names the others in `left_out`.",
+          "errors": ["INVALID_NAME"],
+          "arguments": {"name": "Talking head"},
+          "result": {
+            "left_out": [],
+            "revision": 1,
+            "stays": [],
+            "template": {
+              "builtIn": false,
+              "durationUs": 43133333,
+              "error": null,
+              "height": 1920,
+              "id": "ID",
+              "missing": [],
+              "modifiedMs": 1798047352672,
+              "music": null,
+              "name": "Talking head",
+              "shots": [{"durationUs": 43133333, "name": "Shot 1", "startUs": 0}],
+              "width": 1080
+            }
+          }
+        },
+        {
+          "name": "use_template",
+          "summary": "Make the project from a template and put footage into its shots, or apply what `measure_template` found.",
+          "changes": ["project", "nuzky"],
+          "unstable": "Saved templates came after Nuzky 0.1.21.",
+          "output": "Every shot with what fills it, and how many are still empty. A video with empty shots does not export.",
+          "errors": ["UNKNOWN_TEMPLATE", "NO_SHOTS", "TOO_MANY_SHOTS", "TEMPLATE_NOT_READY"],
+          "arguments": {
+            "run_id": "RUN_ID",
+            "template": "Quick cuts",
+            "shots": [{"asset_id": "VIDEO_1"}, {"asset_id": "VIDEO_2", "source_in_us": 1000000}]
+          },
+          "result": {
+            "empty_shots": 8,
+            "missing": [],
+            "music": {"bpm": 120.0, "cuts_moved_to_beat": 0, "name": "Bouncing"},
+            "next": "Fill the rest with use_template(shots) without template, or tell the user which shots are still empty; a video with empty shots does not export.",
+            "revision": 3,
+            "shots": [
+              {
+                "asset_id": "VIDEO_1",
+                "clip_id": "CLIP_ID",
+                "duration_us": 2000000,
+                "shot": 1,
+                "source_in_us": 0,
+                "speed": 1.0,
+                "start_us": 0
+              },
+              {
+                "asset_id": "VIDEO_2",
+                "clip_id": "CLIP_ID",
+                "duration_us": 1000000,
+                "shot": 2,
+                "source_in_us": 1000000,
+                "speed": 1.0,
+                "start_us": 2000000
+              },
+              "…"
+            ],
+            "template": "Quick cuts"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Plugins",
+      "about": "Small scripts and effects the person adds to Nuzky. [The plugin guide](../skills/nuzky-plugin/SKILL.md) says how to write one.",
+      "entries": [
+        {
+          "name": "list_plugins",
+          "summary": "The plugins on this computer, what they need and whether they work.",
+          "output": "`plugins` with their `manifest` and `status`, and `api`, the newest plugin version this Nuzky runs.",
+          "arguments": {},
+          "result": {
+            "api": 4,
+            "plugins": [
+              {
+                "accessKey": null,
+                "allowed": false,
+                "effects": [],
+                "error": null,
+                "id": "remove-short-clips",
+                "manifest": {
+                  "action": "Remove clips",
+                  "description": "Deletes clips shorter than a length you choose, such as stray frames left between cuts.",
+                  "id": "remove-short-clips",
+                  "inputs": [
+                    {
+                      "default": 1.0,
+                      "id": "minSeconds",
+                      "label": "Shorter than",
+                      "max": 10.0,
+                      "min": 0.1,
+                      "step": 0.1,
+                      "type": "number",
+                      "unit": "s"
+                    },
+                    {
+                      "default": "main",
+                      "id": "tracks",
+                      "label": "Tracks",
+                      "options": [{"label": "Main track", "value": "main"}, {"label": "Every track", "value": "all"}],
+                      "type": "choice"
+                    }
+                  ],
+                  "name": "Remove short clips",
+                  "needs": [],
+                  "nuzkyPlugin": 1,
+                  "version": "1.0.0"
+                },
+                "readme": null,
+                "runs": true,
+                "status": "ok"
+              }
+            ],
+            "revision": 1
+          }
+        },
+        {
+          "name": "plugin_gallery",
+          "summary": "Look through effects and transitions other people shared, or install one.",
+          "changes": ["nuzky"],
+          "unstable": "Added after Nuzky 0.1.21.",
+          "output": "`plugins` of the gallery. It is empty when the examples were run.",
+          "errors": ["GALLERY_BUSY", "GALLERY_FAILED", "GALLERY_GONE", "GALLERY_REFUSED"],
+          "arguments": {},
+          "result": {"plugins": [], "revision": 2}
+        },
+        {
+          "name": "save_plugin",
+          "summary": "Save a plugin you wrote, after Nuzky checked it.",
+          "changes": ["nuzky"],
+          "unstable": "The plugin version (`nuzkyPlugin`) is at 4 and still grows. A plugin says which version it needs.",
+          "output": "The `plugin` as `list_plugins` gives it.",
+          "errors": ["STORE_WRITE_FAILED"],
+          "arguments": {
+            "manifest": {
+              "nuzkyPlugin": 1,
+              "id": "remove-short-clips",
+              "name": "Remove short clips",
+              "description": "Deletes clips shorter than a length you choose, such as stray frames left between cuts.",
+              "version": "1.0.0",
+              "action": "Remove clips",
+              "inputs": [
+                {
+                  "type": "number",
+                  "id": "minSeconds",
+                  "label": "Shorter than",
+                  "min": 0.1,
+                  "max": 10,
+                  "step": 0.1,
+                  "default": 1,
+                  "unit": "s"
+                },
+                {
+                  "type": "choice",
+                  "id": "tracks",
+                  "label": "Tracks",
+                  "options": [{"value": "main", "label": "Main track"}, {"value": "all", "label": "Every track"}],
+                  "default": "main"
+                }
+              ]
+            },
+            "script": "// The main track closes the gap a deleted clip leaves, and what lies over it on other tracks moves with it.\nfunction run(ctx) {\n  const shortest = Math.round(ctx.inputs.minSeconds * 1000000);\n  const ids = [];\n  for (const track of ctx.project.tracks) {\n    if (ctx.inputs.tracks === \"main\" && track.id !== \"main\") continue;\n    for (const clip of track.clips) {\n      if (clip.durationUs < shortest) ids.push(clip.id);\n    }\n  }\n  nuzky.log(\"clips shorter than\", ctx.inputs.minSeconds, \"s:\", ids);\n  if (ids.length === 0) return { edits: [], message: \"No clip is that short.\" };\n  return {\n    edits: [{ type: \"deleteClips\", clipIds: ids }],\n    message: `Removed ${ids.length} clip${ids.length === 1 ? \"\" : \"s\"}.`,\n  };\n}\n"
+          },
+          "result": {
+            "plugin": {
+              "accessKey": null,
+              "allowed": false,
+              "effects": [],
+              "error": null,
+              "id": "remove-short-clips",
+              "manifest": {
+                "action": "Remove clips",
+                "description": "Deletes clips shorter than a length you choose, such as stray frames left between cuts.",
+                "id": "remove-short-clips",
+                "inputs": [
+                  {
+                    "default": 1.0,
+                    "id": "minSeconds",
+                    "label": "Shorter than",
+                    "max": 10.0,
+                    "min": 0.1,
+                    "step": 0.1,
+                    "type": "number",
+                    "unit": "s"
+                  },
+                  {
+                    "default": "main",
+                    "id": "tracks",
+                    "label": "Tracks",
+                    "options": [{"label": "Main track", "value": "main"}, {"label": "Every track", "value": "all"}],
+                    "type": "choice"
+                  }
+                ],
+                "name": "Remove short clips",
+                "needs": [],
+                "nuzkyPlugin": 1,
+                "version": "1.0.0"
+              },
+              "readme": null,
+              "runs": true,
+              "status": "ok"
+            },
+            "revision": 1
+          }
+        },
+        {
+          "name": "run_plugin",
+          "summary": "Run a plugin on this project. `dry_run` says what it would do.",
+          "changes": ["project", "nuzky"],
+          "output": "The `edits` it would make, or how many it `applied`, with its `message` and `logs`.",
+          "errors": ["PLUGIN_OUT_OF_MEMORY"],
+          "arguments": {"id": "remove-short-clips", "inputs": {"minSeconds": 10}, "dry_run": true},
+          "result": {
+            "adds": [],
+            "dry_run": true,
+            "edits": [{"clipIds": ["CLIP_ID"], "type": "deleteClips"}],
+            "error": null,
+            "items": {},
+            "logs": ["clips shorter than 10 s: [\"CLIP_ID\"]"],
+            "message": "Removed 1 clip.",
+            "revision": 4,
+            "tools": [],
+            "valid": true
+          }
+        }
+      ]
+    },
+    {
+      "title": "Only in Nuzky's AI panel",
+      "entries": [
+        {
+          "name": "suggest_options",
+          "summary": "Show the person buttons to choose from. Outside the AI panel in the app nobody sees them, so ask in your own words there.",
+          "output": "`shown`, how many buttons there are, and what to do `next`.",
+          "arguments": {
+            "question": "Which cut do you want?",
+            "options": [{"label": "Tight"}, {"label": "Relaxed", "detail": "Keeps longer pauses"}]
+          },
+          "result": {
+            "next": "End your turn with a short message in the user's language: first say what you changed this turn, if anything, then that the choices are below. The label the user picks arrives as their next message.",
+            "revision": 8,
+            "shown": 2
+          }
+        }
+      ]
+    }
+  ],
+  "errors": {
+    "AGENT_ACCESS_OFF": "The person has not turned on Agent access in Nuzky (Settings, AI). Only for `--current`.",
+    "AMBIGUOUS_CAPTIONS": "There are several caption tracks of the speech. Replace one with `apply_edits` and `replaceCaptions`.",
+    "APP_CLOSED": "Nuzky closed the project, quit or turned Agent access off. With `--current` the next call attaches to the project open then, so read `get_state` before you edit. With `--project`, start the server again.",
+    "APP_NOT_RUNNING": "No project is open in Nuzky. Only for `--current`.",
+    "AUDIO_NOT_READY": "The sound is being prepared. The message names a job; wait for it, then call again.",
+    "BLOCKED_ADDRESS": "The address is this computer or a private network. Never try it again.",
+    "CANCELLED": "The job was cancelled, or its run ended.",
+    "CANNOT_ENHANCE": "This clip cannot be enlarged. The message says why.",
+    "CAPTIONS_CHANGED": "The captions changed since you read their sentences. Read them again.",
+    "CHAPTERS_INVALID": "YouTube would not show these chapters. The message says which to merge or move.",
+    "CHAPTER_ORDER": "Chapters have to go in the order they play.",
+    "CHAPTER_OUTSIDE_TRANSCRIPT": "A chapter starts at a word that does not exist.",
+    "CHAPTER_TITLE": "A chapter title is one line of up to 100 characters.",
+    "CUTS_CHANGED": "The timeline changed between two pages. Start again without `cursor`.",
+    "CUT_LEVEL_UNWRITABLE": "The setting could not be saved.",
+    "EDIT_REJECTED": "An edit does not fit the project, such as one of an unknown clip. Nothing of the batch was applied.",
+    "EMPTY_SHOTS": "The video has template shots without footage, so it does not export.",
+    "EXPORT_NOT_DONE": "The export still runs or failed. Wait for its job.",
+    "FOOTAGE_FRAMED": "Footage was cropped or stacked to fill the canvas it has, so a wide one would not show it whole. The message says how to undo that.",
+    "GALLERY_ASK_USER": "Only the person can install this plugin, in Plugins, Gallery.",
+    "GALLERY_BUSY": "GitHub refuses more requests for now. Try again in a few minutes.",
+    "GALLERY_FAILED": "The gallery answered with an error.",
+    "GALLERY_GONE": "The gallery has no plugin with this id.",
+    "GALLERY_REFUSED": "The plugin has files the gallery does not allow, so it was not installed.",
+    "GRAPHIC_BROKEN": "A motion graphic has a mistake. The message gives the path; send only the right value with `fix`.",
+    "HDR_UNAVAILABLE": "The video cannot be exported in HDR. The message says why.",
+    "INVALID_ARGUMENTS": "An argument is missing, unknown or out of range. The message names it.",
+    "INVALID_CORRECTION": "A corrected word is one line of up to 100 characters.",
+    "INVALID_CUT_LEVEL": "The level goes from 1 to 5.",
+    "INVALID_GROUPING": "The limits of words and characters have to be above zero.",
+    "INVALID_INPUT": "A plugin's input has the wrong value. The message names it.",
+    "INVALID_LANGUAGE": "Captions are not translated into this language.",
+    "INVALID_LINK": "This is no link to a YouTube video.",
+    "INVALID_NAME": "The name of a template or a shot is one short line.",
+    "INVALID_RANGE": "A time is outside the video or the range is empty.",
+    "INVALID_RUN": "The run is not open, it belongs to another client, or the server was started again since. Open a new one; to take back an older run, use `undo_to`.",
+    "INVALID_SELECTION": "Give `delete` or `keep`, not both.",
+    "INVALID_TAKE": "The takes changed since you read them. Call `analyze` again.",
+    "INVALID_URL": "Give a whole https address.",
+    "INVALID_WORD_INDEX": "There is no word with this number.",
+    "INVALID_WORD_RANGE": "A range of words is outside the transcript.",
+    "LANGUAGE_NOT_SPOKEN": "The voice does not speak the language of the text. The message names one that does.",
+    "MASK_NOT_READY": "The outline of the person is being made. The message names a job; wait for it, then call again.",
+    "MATTE_NOT_READY": "The person, object or eyes in the clips are being found. The message names a job; wait for it, then call again.",
+    "MEDIA_MISSING": "A file is not where it was. Find it with `relink_media`.",
+    "MODEL_DECLINED": "The person said no to downloading the model. Go on without tools that need it.",
+    "MODEL_MISSING": "A model is not on this computer. Without the app nobody can be asked, so the message says how to get it.",
+    "MUSIC_AFTER_END": "The song starts after the footage ends.",
+    "MUSIC_AMBIGUOUS": "There are several songs. Name one with `music_clip_id`.",
+    "MUSIC_MISSING": "There is no song on the timeline.",
+    "MUSIC_UNKNOWN": "This is neither a mood, a sound from `search_sounds` nor a file of the project.",
+    "NOTHING_TO_CUT": "There is nothing to delete and no pause to shorten.",
+    "NOTHING_TO_EXPORT": "The timeline has nothing the other editor could get.",
+    "NOTHING_TO_SAY": "The text is empty.",
+    "NOT_A_PICTURE": "Nuzky cannot read the file as a picture. Find a PNG.",
+    "NOT_FOUND": "There is nothing at the address.",
+    "NOT_FRAMED": "The picture is turned or smaller than the frame, so it cannot zoom on clicks.",
+    "NOT_SUGGESTED": "This suggestion is gone.",
+    "NOT_WRITABLE": "Nuzky cannot write into this folder.",
+    "NO_CAPTIONS": "The chosen clips have no speech.",
+    "NO_DROP": "The song has no drop. Start the change at a beat.",
+    "NO_FOOTAGE": "The main track is empty. Name `shots`.",
+    "NO_OBJECT": "Mark the object in one frame first.",
+    "NO_PICTURE": "The file has no picture, or the web page has none.",
+    "NO_POINTER": "The clip was not recorded with Record screen in Nuzky.",
+    "NO_RECOVERY": "No unfinished run is waiting.",
+    "NO_ROOM": "The picture just fills the frame. Zoom in on the clip first.",
+    "NO_SHOTS": "The project has no empty shots. Name a `template`.",
+    "NO_SOUND": "The clip has no sound.",
+    "NO_STEADY_BEAT": "The song has no steady beat. Choose another.",
+    "OFFLINE": "The service cannot be reached.",
+    "OUTPUT_EXISTS": "The file is already there. Nuzky replaces no file for an agent; choose another name.",
+    "PLAYLIST": "The link is a playlist. Give the link of one video.",
+    "PLUGIN_API_NEWER": "The plugin needs a newer Nuzky.",
+    "PLUGIN_API_OLD": "The plugin was made for an older Nuzky.",
+    "PLUGIN_BAD_EDIT": "The plugin returned an edit Nuzky does not take. The message says which.",
+    "PLUGIN_BAD_TOOL": "The plugin called a tool with wrong arguments.",
+    "PLUGIN_BROKEN": "The plugin has a mistake. The message gives the file and line.",
+    "PLUGIN_FAILED": "The plugin's script failed. The message gives the line and its last logs.",
+    "PLUGIN_FORBIDDEN_EDIT": "The plugin tried to add a file that is not its own.",
+    "PLUGIN_FORBIDDEN_TOOL": "The plugin called a tool its manifest does not name.",
+    "PLUGIN_FULL_ACCESS": "The plugin can reach the whole computer, so only the person runs it, in the app.",
+    "PLUGIN_NOT_FOUND": "There is no plugin with this id.",
+    "PLUGIN_NO_SCRIPT": "The plugin only adds effects. Use one with `apply_edits` and `setEffects`.",
+    "PLUGIN_OUT_OF_MEMORY": "The plugin took too much memory and was stopped.",
+    "PLUGIN_PREVIEW": "In a dry run the plugin tried to reach files, the internet or a program, which works only in a real run.",
+    "PLUGIN_TIMEOUT": "The plugin ran longer than 60 seconds and was stopped.",
+    "PLUGIN_TOO_MANY_EDITS": "The plugin returned more than 5000 edits.",
+    "PLUGIN_TOO_MANY_TOOLS": "The plugin called more than 20 tools.",
+    "PROJECT_BUSY": "Another program has the project open for writing.",
+    "RATE_LIMITED": "The service refuses more requests for now. Try again in a minute.",
+    "READ_ONLY": "The server was started without `--allow-write`.",
+    "RECOVERY_PENDING": "A crash left a run unfinished. Ask the person, then call `resolve_recovery`.",
+    "REEL_BOUNDARY": "A reel has to start and end with a sentence.",
+    "REEL_MADE": "This reel is already made.",
+    "REEL_OUTSIDE_TRANSCRIPT": "A reel has words that do not exist.",
+    "REEL_OVERLAP": "Two reels share words.",
+    "REEL_TOO_LONG": "A reel is longer than `max_duration_us`.",
+    "REQUEST_CONFLICT": "The `request_id` was used with other arguments. Take a new one.",
+    "RIGHTS_UNCONFIRMED": "The person has to agree that the rights to the video or song are theirs to check. Ask them, then pass `rights_confirmed`.",
+    "RUN_ACTIVE": "A run is open. End it first.",
+    "RUN_BUSY": "A run is already open, yours or another client's.",
+    "RUN_STOPPED": "The person stopped the run. Do not go on by yourself.",
+    "SCREEN_NOT_FOUND": "No green or blue screen fills enough of the clip. Give its colour.",
+    "SHOT_TOO_SHORT": "No shot is long enough for a piece between two beats.",
+    "SIMILAR_RULE": "The style has a rule about the same thing. The message names it; change that one.",
+    "SOUND_UNAVAILABLE": "The video is private, removed, too large or cannot be played.",
+    "SOUND_UNKNOWN": "This id is not from `search_sounds`.",
+    "SOURCE_FAILED": "The server failed or stopped sending.",
+    "SOURCE_REFUSED": "The service refused the request. Try again later.",
+    "SPEECH_CHANGED": "The words moved since you read them. Read `get_transcript` again and use its new `transcript_key`.",
+    "STALE_REVISION": "The project changed since you read it. Read it again.",
+    "STICKER_UNKNOWN": "There is no such sticker. The message offers similar ones.",
+    "STORE_WRITE_FAILED": "The files could not be saved.",
+    "STYLE_CHANGED": "The style changed since you read it. Read it again.",
+    "TAKE_KEPT": "This take is the one that already stays.",
+    "TEMPLATE_EXISTS": "There is a template of this name. Ask before you replace it.",
+    "TEMPLATE_NOT_READY": "The measuring still runs or failed. Wait for its job.",
+    "TEXT_TOO_LONG": "A voice reads at most 60,000 characters at once.",
+    "THUMBNAIL_MISSING": "The project has no cover of this format. Set it with `apply_edits` and `setThumbnail`.",
+    "TIMELINE_GONE": "The timeline this version was made for is no longer in the project.",
+    "TIMELINE_NOT_OPEN": "The tool works on the open timeline and `timeline` named another. Open it first with an `openTimeline` edit in your run.",
+    "TOOL_FAILED": "Something else went wrong. The message says what.",
+    "TOO_LARGE": "The picture is too large to download.",
+    "TOO_LONG": "A rule of the style is too long.",
+    "TOO_MANY_SHOTS": "There are more files than empty shots.",
+    "TRANSCRIPT_MISSING": "Speech was not recognised yet. Call `transcribe` first.",
+    "UNDO_UNAVAILABLE": "Something was done after the run. Use `list_history` and `undo_to`.",
+    "UNKNOWN_ASSET": "The project has no such file.",
+    "UNKNOWN_CLIP": "The project has no such clip.",
+    "UNKNOWN_JOB": "There is no such job in this session.",
+    "UNKNOWN_REEL": "The project has no such reel.",
+    "UNKNOWN_RULE": "The style has no such rule.",
+    "UNKNOWN_TEMPLATE": "There is no such template.",
+    "UNKNOWN_TIMELINE": "The project has no timeline of that id or name; the words list those it has.",
+    "UNKNOWN_TRACK": "This is not a caption track of the speech.",
+    "UNKNOWN_VERSION": "This version is not kept.",
+    "NO_OWN_VOICE": "The person has made no voice of their own. Only they can, at the microphone in Nuzky: Voiceover, Read aloud.",
+    "VOICE_NOT_DOWNLOADED": "The model that the person's own voice speaks with was removed. They download it again in Voiceover, Read aloud.",
+    "WHICH_OWN_VOICE": "The person made several voices of their own. The message lists them; ask which one.",
+    "UNKNOWN_VOICE": "There is no such voice. The message lists them.",
+    "VOICE_LOST": "A natural voice could not say a sentence even when it tried again. Write that sentence in other words.",
+    "VOICE_NOT_HERE": "The voice does not run on this computer. The message says why; use another one.",
+    "VOICE_STOPPED": "The voice ended before it was done, mostly for want of memory.",
+    "UNREADABLE": "Nuzky cannot read the video.",
+    "VISION_UNAVAILABLE": "The models for faces and people cannot run on this computer.",
+    "WORD_MISMATCH": "A word reads otherwise than you expected, so nothing was corrected. Read the transcript again.",
+    "YTDLP_FAILED": "yt-dlp, which downloads from YouTube, failed. The message says why.",
+    "YTDLP_MISSING": "yt-dlp is not installed. The person installs it in Nuzky's sound library.",
+    "YTDLP_OUTDATED": "yt-dlp is too old for YouTube. The person updates it in Nuzky's sound library."
+  }
+}

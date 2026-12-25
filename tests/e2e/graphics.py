@@ -6,7 +6,9 @@ the playhead leaves two clips that carry its motion on and keep their own values
 preview once it has counted."""
 import time
 
-from e2e.harness import AI_EDITING, ROOT, Bridge, changed_share, flow, press, preview_crop, preview_rect, wait
+from e2e.harness import AI_EDITING, MODELS, ROOT, Bridge, changed_share, flow, press, preview_crop, preview_rect, wait
+from e2e.speech_model import Models
+from e2e.text_style import select_all
 
 SAMPLE = ROOT / 'assets' / 'sample' / 'spotlight-effect.mp4'
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
@@ -47,7 +49,7 @@ def preview(r):
 
 def fields(r):
     """The inspector's input fields: label, value and whether they are disabled, with their tooltip."""
-    return r.s.run(f"""return [...document.querySelectorAll('{INSPECTOR} [role=tabpanel] textarea, {INSPECTOR} [role=tabpanel] input')]
+    return r.s.run(f"""return [...document.querySelectorAll('{INSPECTOR} textarea, {INSPECTOR} input')]
         .map((f) => ({{label: f.getAttribute('aria-label'), value: f.value, disabled: f.disabled, why: f.title || f.closest('[title]')?.title || null}}))""")
 
 
@@ -68,7 +70,8 @@ def agent_edits(r, label, edits):
 
 def type_into(r, field, text):
     """Selects the field's text, as Ctrl+A does, and types over it key by key."""
-    r.s.run(f'{field}.select()')
+    if not wait(lambda: select_all(r, field), 5):
+        raise RuntimeError(f'the text of {field} did not stay selected')
     for key in text:
         press('space' if key == ' ' else key)
 
@@ -98,7 +101,7 @@ def graphics_flow(r):
     r.shot('graphic-none')
 
     done = agent_edits(r, 'Add a lower third', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 5_000_000, 'scene': LOWER_THIRD}])
-    added = done['select'][0]
+    added = done['created'][0]
     if not r.check('the app shows the agent\'s graphic at once', wait(lambda: any(c['id'] == added for c in graphics(r)), 5), done):
         return
     r.check('the timeline names it after its scene', wait(lambda: r.s.run(
@@ -109,7 +112,6 @@ def graphics_flow(r):
     inputs = wait(lambda: fields(r), 5)
     r.check('a field for each input, named after it, in the order the graphic shows them, at what it shows',
             [(f['label'], f['value']) for f in inputs or []] == [('Name', 'Dianne Glavaš'), ('Role', 'Creativity coach')], inputs)
-    time.sleep(1)
     r.shot('graphic-selected')
 
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
@@ -189,11 +191,11 @@ def graphics_flow(r):
             wait(lambda: values(r, other) == {'name': 'Jana'}, 5) and values(r, added) == {}, [values(r, other), values(r, added)])
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', halves)
     time.sleep(0.5)
-    r.check('two graphics selected show no inputs', tabs(r) == [] and fields(r) == [], [tabs(r), fields(r)])
+    r.check('two graphics selected show no inputs', tabs(r) == [] and not {f['label'] for f in fields(r)} & {'Name', 'Accent'}, [tabs(r), fields(r)])
 
     done = agent_edits(r, 'Add a counter', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 5_000_000, 'scene': GUIDE_COUNTER,
                                              'cues': [{'name': 'twelve', 'timeUs': 1_500_000}]}])
-    counter = done['select'][0]
+    counter = done['created'][0]
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [counter])
     inputs = wait(lambda: fields(r), 5)
     r.check('the counter\'s number and words are fields, the number first',
@@ -220,3 +222,169 @@ def graphics_flow(r):
     r.check('after counting, the preview shows another number in the middle and nothing else changes',
             changed_share(counted.crop(middle), recounted.crop(middle)) > 0.005 and changed_share(counted.crop(far), recounted.crop(far)) < 0.002,
             (changed_share(counted.crop(middle), recounted.crop(middle)), changed_share(counted.crop(far), recounted.crop(far))))
+
+
+DIAL = {
+    'name': 'Weather dial', 'inputs': {'degrees': 'degrees', 'place': 'place'},
+    'three': {
+        'background': '#14323A',
+        'lights': [{'type': 'directional', 'id': 'sun', 'position': [-5, 7, 8]}, {'type': 'directional', 'position': [6, 2, -5], 'color': '#5BC8FF'}],
+        'objects': [
+            {'type': 'box', 'points': {'tiles': [18, 11], 'rows': 7, 'columns': 5}, 'position': ['px', 'py', -1.5], 'size': ['pw', 'ph', 0.6], 'color': '#1F5E6B'},
+            {'type': 'cylinder', 'radius': 2.4, 'height': 0.5, 'rotation': [90, 'sin(t)*8', 0], 'color': '#D98E4A', 'metalness': 1, 'roughness': 0.3},
+            {'type': 'text', 'id': 'degrees', 'value': 31, 'countUp': 'out(0.2, 0.8)', 'suffix': ' °C', 'width': 3, 'position': [0, 0, 0.5]},
+            {'type': 'text', 'id': 'place', 'text': 'Příbram', 'size': 1.2, 'position': [0, -3.6, 0], 'color': '#FFB25E'}]},
+}
+
+
+@flow('graphics-3d', 'An agent\'s 3D scene shows in the preview at once with its words and number as fields in the inspector; a new number '
+      'and place typed there show in the scene, it plays without stopping, and one part changed by the agent changes only that')
+def graphics_3d_flow(r):
+    r.import_media(SAMPLE)
+    r.add_clip(SAMPLE.name)
+    r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, background: null, backgroundBlur: null, fps: null})")
+    wait(lambda: r.s.run(PROJECT)['canvas']['width'] == 1920, 5)
+    r.seek(3_000_000)
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
+    time.sleep(1)
+    plain = preview(r)
+
+    done = agent_edits(r, 'Add a dial', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 6_000_000, 'scene': DIAL}])
+    added = done['created'][0]
+    r.check('the scene is as an agent meant it, without a finding', all(not g['findings'] for g in done['graphics']), done.get('graphics'))
+    r.check('the preview draws the scene over the whole picture', wait(lambda: changed_share(plain, preview(r)) > 0.5, 20))
+    time.sleep(2)
+    shown = preview(r)
+    r.shot('three-shown')
+
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [added])
+    inputs = wait(lambda: fields(r), 5)
+    r.check('its number and its words are fields', [(f['label'], f['value']) for f in inputs or []] == [('Degrees', '31'), ('Place', 'Příbram')], inputs)
+    r.shot('three-inputs')
+    degrees = f"document.querySelector('{INSPECTOR} input[aria-label=Degrees]')"
+    r.s.run(f'{degrees}.focus()')
+    type_into(r, degrees, '12')
+    press('Return')
+    r.check('the typed number is the scene\'s value', wait(lambda: values(r, added) == {'degrees': 12}, 5), values(r, added))
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
+    time.sleep(2)
+    changed = preview(r)
+    r.shot('three-changed')
+    w, h = shown.size
+    dial, corner = (round(w * 0.4), round(h * 0.4), round(w * 0.6), round(h * 0.6)), (round(w * 0.05), round(h * 0.05), round(w * 0.2), round(h * 0.2))
+    r.check('the dial shows another number and the wall stays as it was',
+            changed_share(shown.crop(dial), changed.crop(dial)) > 0.02 and changed_share(shown.crop(corner), changed.crop(corner)) < 0.01,
+            (changed_share(shown.crop(dial), changed.crop(dial)), changed_share(shown.crop(corner), changed.crop(corner))))
+
+    before = r.s.run('return window.__nuzky.store.getState().timeUs')
+    r.key(' ')
+    time.sleep(2)
+    r.shot('three-playing')
+    r.key(' ')
+    r.check('the preview plays through the scene', r.s.run('return window.__nuzky.store.getState().timeUs') > before + 1_000_000, before)
+
+    r.seek(3_000_000)
+    agent_edits(r, 'Turn the disc white', [{'type': 'updateGraphic', 'clipId': added, 'set': {'three.objects[1].color': '#FFFFFF', 'three.objects[1].metalness': 0}}])
+    time.sleep(2)
+    white = preview(r)
+    r.shot('three-white')
+    r.check('one part the agent changed changes in the preview and the typed number stays',
+            changed_share(changed.crop(dial), white.crop(dial)) > 0.02 and values(r, added) == {'degrees': 12}, values(r, added))
+
+
+PERSON_MODELS = {
+    '/github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx': 'rvm-mobilenetv3.onnx',
+    '/media.githubusercontent.com/media/opencv/opencv_zoo/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet/face_detection_yunet_2026may.onnx':
+        'yunet-2026may.onnx',
+    '/github.com/tomasmach/nuzky-models/releases/download/birefnet-lite-1/birefnet-lite.onnx': 'birefnet-lite.onnx',
+}
+STAGE = {'name': 'Stage', 'three': {'background': '#14323A', 'lights': [{'type': 'directional', 'position': [-5, 7, 8]}], 'objects': [
+    {'type': 'box', 'position': ['px', 'py', -3], 'size': ['pw*2', 'ph*2', 0.6], 'color': '#1F5E6B'}, {'type': 'person'}]}}
+PANEL = f"return document.querySelector('{INSPECTOR}')?.innerText ?? ''"
+
+
+def without_models(r):
+    (r.work / 'data/nuzky/models').mkdir(parents=True, exist_ok=True)
+    r.models = Models({url: MODELS / name for url, name in PERSON_MODELS.items()})
+    r.env['NUZKY_MODEL_URL'] = f'http://127.0.0.1:{r.models.http.server_port}'
+
+
+@flow('graphics-3d-person', 'A 3D scene with the person in it says in its inspector that it needs the person models, with their size; '
+      'Download gets them and the person then stands in the scene with what they hold', before=without_models)
+def graphics_3d_person_flow(r):
+    r.import_media(SAMPLE)
+    r.add_clip(SAMPLE.name)
+    r.seek(1_500_000)
+    done = agent_edits(r, 'Put her on a stage', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 1_000_000, 'scene': STAGE}])
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [done['created'][0]])
+    r.check('a graphic without inputs has no tabs, only its Transform', wait(lambda: 'Transform' in r.s.run(PANEL), 5) and tabs(r) == [], [tabs(r), r.s.run(PANEL)])
+    r.check('the inspector says what it needs and how large it is',
+            wait(lambda: 'Showing and exporting it needs the person models (204 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
+    waiting = preview(r)
+    r.shot('person-needs-models')
+    r.s.run(f"[...document.querySelectorAll('{INSPECTOR} button')].find((b) => b.textContent.trim() === 'Download').click()")
+    r.check('once they are here it asks for nothing', wait(lambda: 'person models' not in r.s.run(PANEL), 120), r.s.run(PANEL))
+    r.check('every model came once', sorted(q['path'] for q in r.models.requests) == sorted(PERSON_MODELS), r.models.requests)
+    found = "return Object.values(window.__nuzky.store.getState().jobs).filter((j) => j.kind === 'matte').map((j) => j.status)"
+    r.check('the person is found without anything else being asked', wait(lambda: (s := r.s.run(found)) and 'running' not in s, 240), r.s.run(found))
+    time.sleep(3)
+    r.shot('person-on-stage')
+    r.check('the preview puts them on the stage', changed_share(waiting, preview(r)) > 0.05, None)
+
+
+SHEETS = {'name': 'Nine sheets to two', 'fields': {'colors': ['#14213A', '#2E6A78', '#E0A13A'], 'font': 'Literata', 'beats': [
+    {'title': 'Nine sheets a week', 'things': [{'id': 'sheet', 'draw': 'document', 'count': 9}]},
+    {'at': 2.5, 'title': 'Now two', 'things': [{'id': 'sheet', 'count': 2}]},
+    {'at': 4.5, 'clear': True, 'title': 'Time for clients', 'cells': [{'value': 6, 'of': 8, 'suffix': ' h', 'text': 'back a day'}]}]}}
+
+
+@flow('colour-fields', 'Colour fields move the video aside in the preview; their inspector asks for the small person model alone and '
+      'lists every beat\'s words and numbers without a Transform tab; a longer title and another number show and undo', before=without_models)
+def colour_fields_flow(r):
+    r.import_media(SAMPLE)
+    r.add_clip(SAMPLE.name)
+    r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, background: null, backgroundBlur: null, fps: null})")
+    wait(lambda: r.s.run(PROJECT)['canvas']['width'] == 1920, 5)
+    r.seek(3_000_000)
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
+    time.sleep(1)
+    plain = preview(r)
+    done = agent_edits(r, 'Show the sheets', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 7_000_000, 'scene': SHEETS}])
+    added = done['created'][0]
+    r.check('the scene is as an agent meant it, without a finding', all(not g['findings'] for g in done['graphics']), done.get('graphics'))
+    r.check('the preview shows the fields beside the video', wait(lambda: changed_share(plain, preview(r)) > 0.5, 20))
+
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [added])
+    r.check('it has no tabs, only its own fields', wait(lambda: fields(r), 5) and tabs(r) == [], tabs(r))
+    r.check('it asks for the small person model alone',
+            wait(lambda: 'Showing and exporting it needs the person model (15 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
+    r.shot('fields-inputs')
+    shown = [(f['label'], f['value']) for f in fields(r)]
+    r.check('every beat\'s words and numbers are fields', shown == [
+        ('Title 1', 'Nine sheets a week'), ('Title 2', 'Now two'), ('Title 3', 'Time for clients'), ('Number 3.1', '6'), ('Text 3.1', 'back a day')], shown)
+    r.s.run(f"[...document.querySelectorAll('{INSPECTOR} button')].find((b) => b.textContent.trim() === 'Download').click()")
+    r.check('once it is here it asks for nothing', wait(lambda: 'person model' not in r.s.run(PANEL), 60), r.s.run(PANEL))
+    r.check('one model came', [q['path'].rsplit('/', 1)[1] for q in r.models.requests] == ['rvm_mobilenetv3_fp32.onnx'], r.models.requests)
+
+    before = preview(r)
+    title = f"document.querySelector('{INSPECTOR} textarea[aria-label=\"Title 1\"]')"
+    r.s.run(f'{title}.focus()')
+    type_into(r, title, 'Nine long sheets for every client')
+    press('Return')
+    r.check('the typed title is the graphic\'s value', wait(lambda: values(r, added) == {'title 1': 'Nine long sheets for every client'}, 5), values(r, added))
+    time.sleep(2)
+    r.shot('fields-longer-title')
+    r.check('it shows in the preview', changed_share(before, preview(r)) > 0.01, None)
+    r.s.run('window.__nuzky.store.getState().undo()')
+    r.check('Undo brings the old title back', wait(lambda: values(r, added) == {}, 5), values(r, added))
+    number = f"document.querySelector('{INSPECTOR} input[aria-label=\"Number 3.1\"]')"
+    r.seek(7_000_000)
+    time.sleep(1)
+    six = preview(r)
+    r.s.run(f'{number}.focus()')
+    type_into(r, number, '3')
+    press('Return')
+    r.check('the typed number is the graphic\'s value', wait(lambda: values(r, added) == {'number 3.1': 3}, 5), values(r, added))
+    time.sleep(2)
+    r.shot('fields-number')
+    r.check('its share of the field changes with it', changed_share(six, preview(r)) > 0.02, None)

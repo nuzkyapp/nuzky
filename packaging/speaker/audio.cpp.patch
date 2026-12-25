@@ -1,0 +1,239 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 42ea8ce..dd12646 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -4368,3 +4368,8 @@ if (ENGINE_BUILD_EXAMPLES)
+         target_link_libraries(model_spec_download_demo PRIVATE OpenMP::OpenMP_CXX)
+     endif()
+ endif()
++
++add_executable(nuzky-speaker app/speaker.cpp src/capi/audiocpp.cpp)
++target_link_libraries(nuzky-speaker PRIVATE engine_runtime ggml cjson_vendor)
++target_include_directories(nuzky-speaker PRIVATE include)
++target_compile_definitions(nuzky-speaker PRIVATE AUDIOCPP_VERSION_STRING="${AUDIOCPP_VERSION}")
+diff --git a/model_specs/ming3_tts.json b/model_specs/ming3_tts.json
+index 6ffb268..89a1fe9 100644
+--- a/model_specs/ming3_tts.json
++++ b/model_specs/ming3_tts.json
+@@ -48,6 +48,18 @@
+   },
+   "options": {
+     "request": [
++      {
++        "name": "speaker_numbers",
++        "type": "string",
++        "description": "192 numbers of the voice, in place of those of voice_ref.",
++        "required": false
++      },
++      {
++        "name": "return_speaker",
++        "type": "string",
++        "description": "Answer the 192 numbers of the voice in the reference or in the speech as text.",
++        "required": false
++      },
+       {
+         "name": "template_name",
+         "type": "enum",
+diff --git a/model_specs/moss_tts_local.json b/model_specs/moss_tts_local.json
+index 63a629e..118ed67 100644
+--- a/model_specs/moss_tts_local.json
++++ b/model_specs/moss_tts_local.json
+@@ -46,6 +46,19 @@
+   ],
+   "options": {
+     "request": [
++      {
++        "name": "reference_codes",
++        "type": "string",
++        "description": "Codes of a reference voice, frame after frame, in place of its recording.",
++        "required": false
++      },
++      {
++        "name": "return_reference_codes",
++        "type": "bool",
++        "description": "Answer the codes of the reference voice as text.",
++        "required": false,
++        "default": false
++      },
+       {
+         "name": "max_tokens",
+         "type": "int",
+diff --git a/src/models/ming3_tts/session.cpp b/src/models/ming3_tts/session.cpp
+index 456f32c..6af4dd1 100644
+--- a/src/models/ming3_tts/session.cpp
++++ b/src/models/ming3_tts/session.cpp
+@@ -18,6 +18,7 @@
+ #include "engine/framework/text/chunking.h"
+ #include "engine/framework/text/codepoints.h"
+ 
++#include <cstdio>
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
+@@ -155,7 +156,9 @@ private:
+             }
+         } else if (request.voice && request.voice->speaker && request.voice->speaker->audio) {
+             const auto reference = prepare_reference(*request.voice->speaker->audio, sampling.seed, random_offset);
+-            if (use_speaker) speakers.push_back(reference.speaker);
++            // Whose voice it is may be known from another recording than the one the speech goes on from.
++            const auto kept = runtime::find_option(opts, {"speaker_numbers"});
++            if (use_speaker) speakers.push_back(kept ? parse_speaker(*kept) : reference.speaker);
+             if (export_embedding_file) {
+                 io::SafeTensorWriteEntry entry;
+                 entry.name = "speaker_embedding";
+@@ -282,6 +285,13 @@ private:
+         if (waveform.empty()) throw runtime::InvalidRequestError("Ming generated no audio; check the text and max_tokens");
+         runtime::TaskResult result;
+         result.audio_output = runtime::AudioBuffer{sample_rate_, 1, std::move(waveform)};
++        // Whose voice was heard: in the recording, or in what was said, to tell whether it is still the same.
++        const auto whose = runtime::find_option(opts, {"return_speaker"}).value_or("");
++        if (whose == "reference" && !speakers.empty()) {
++            result.text_output = runtime::Transcript{format_speaker(speakers.front()), ""};
++        } else if (whose == "speech") {
++            result.text_output = runtime::Transcript{format_speaker(embed_speaker(*result.audio_output)), ""};
++        }
+         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start));
+         return result;
+     }
+@@ -295,9 +305,29 @@ private:
+         return reference;
+     }
+ 
+-    MingReference encode_reference(const runtime::AudioBuffer & audio, uint64_t seed, uint64_t & random_offset) {
+-        if (!encoder_) encoder_ = std::make_unique<modules::MingAudioEncoder>(assets_->model_weights,
+-            assets_->config.codec, execution_context());
++    static std::vector<float> parse_speaker(const std::string & text) {
++        std::vector<float> speaker;
++        size_t at = 0;
++        while (at < text.size()) {
++            size_t used = 0;
++            speaker.push_back(std::stof(text.substr(at, 32), &used));
++            at += used + 1;
++        }
++        if (speaker.size() != 192) throw runtime::InvalidRequestError("Ming speaker_numbers requires 192 numbers");
++        return speaker;
++    }
++
++    static std::string format_speaker(const std::vector<float> & speaker) {
++        std::string text;
++        char number[32];
++        for (const float value : speaker) {
++            std::snprintf(number, sizeof(number), "%.7g", value);
++            text += (text.empty() ? "" : ",") + std::string(number);
++        }
++        return text;
++    }
++
++    std::vector<float> embed_speaker(const runtime::AudioBuffer & audio) {
+         if (!speaker_) {
+             modules::CampplusEncoderConfig config;
+             config.weight_layout = modules::CampplusEncoderWeightLayout::Fused;
+@@ -309,9 +339,15 @@ private:
+         const auto features = audio::ReferenceAudioFrontend::campplus_fbank_16k(
+             audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
+                 audio.samples, audio.sample_rate, audio.channels, 16000));
++        return speaker_->embed_from_features(features.values, features.frames, features.feature_dim).embedding;
++    }
++
++    MingReference encode_reference(const runtime::AudioBuffer & audio, uint64_t seed, uint64_t & random_offset) {
++        if (!encoder_) encoder_ = std::make_unique<modules::MingAudioEncoder>(assets_->model_weights,
++            assets_->config.codec, execution_context());
+         MingReference reference;
+         reference.audio = audio;
+-        reference.speaker = speaker_->embed_from_features(features.values, features.frames, features.feature_dim).embedding;
++        reference.speaker = embed_speaker(audio);
+         auto waveform = audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
+             audio.samples, audio.sample_rate, audio.channels, sample_rate_);
+         const auto & codec = assets_->config.codec;
+diff --git a/src/models/moss/moss_tts_local/backbone.cpp b/src/models/moss/moss_tts_local/backbone.cpp
+index e3b6724..e658016 100644
+--- a/src/models/moss/moss_tts_local/backbone.cpp
++++ b/src/models/moss/moss_tts_local/backbone.cpp
+@@ -67,6 +67,7 @@ void validate_weight_storage_type(assets::TensorStorageType storage_type) {
+         case assets::TensorStorageType::F16:
+         case assets::TensorStorageType::BF16:
+         case assets::TensorStorageType::Q8_0:
++        case assets::TensorStorageType::Q4_K:
+             return;
+         default:
+             throw std::runtime_error(
+diff --git a/src/models/moss/moss_tts_local/session.cpp b/src/models/moss/moss_tts_local/session.cpp
+index 76dad70..cafef4c 100644
+--- a/src/models/moss/moss_tts_local/session.cpp
++++ b/src/models/moss/moss_tts_local/session.cpp
+@@ -227,6 +227,33 @@ MossGenerationOptions generation_options_from_request(const runtime::TaskRequest
+     return options;
+ }
+ 
++// Reference codes a caller kept instead of the recording: the numbers of each frame one after another, between commas.
++std::vector<std::vector<int32_t>> parse_reference_codes(const std::string & text, int64_t num_codebooks) {
++    std::vector<std::vector<int32_t>> codes(static_cast<size_t>(num_codebooks));
++    size_t at = 0;
++    size_t count = 0;
++    while (at < text.size()) {
++        size_t used = 0;
++        codes[count % codes.size()].push_back(std::stoi(text.substr(at, 12), &used));
++        ++count;
++        at += used + 1;
++    }
++    if (count == 0 || count % codes.size() != 0) {
++        throw runtime::InvalidRequestError("MOSS-TTS-Local reference_codes must hold whole frames");
++    }
++    return codes;
++}
++
++std::string format_reference_codes(const std::vector<std::vector<int32_t>> & codes) {
++    std::string text;
++    for (size_t frame = 0; !codes.empty() && frame < codes.front().size(); ++frame) {
++        for (const auto & codebook : codes) {
++            text += (text.empty() ? "" : ",") + std::to_string(codebook[frame]);
++        }
++    }
++    return text;
++}
++
+ }  // namespace
+ 
+ MossTTSLocalSession::MossTTSLocalSession(
+@@ -255,6 +282,8 @@ MossTTSLocalSession::MossTTSLocalSession(
+             kEncoderGraphArenaBytes,
+             kCodecGraphArenaBytes,
+             true,
++            // As the package holds them: widened to F32, the decoder alone took 4 GB.
++            engine::assets::TensorStorageType::Native,
+         });
+     generator_ = std::make_unique<MossGenerator>(
+         assets_,
+@@ -302,8 +331,9 @@ runtime::TaskResult MossTTSLocalSession::run(const runtime::TaskRequest & reques
+     if (!request.text_input.has_value() || request.text_input->text.empty()) {
+         throw std::runtime_error("MOSS-TTS-Local requires text input");
+     }
+-    const bool has_reference = request.voice.has_value() && request.voice->speaker.has_value() &&
+-        request.voice->speaker->audio.has_value();
++    const auto kept_codes = runtime::find_option(request.options, {"reference_codes"});
++    const bool has_reference = kept_codes.has_value() || (request.voice.has_value() &&
++        request.voice->speaker.has_value() && request.voice->speaker->audio.has_value());
+ 
+     std::optional<std::string> language;
+     const std::string & language_tag = request.text_input->language;
+@@ -330,7 +360,9 @@ runtime::TaskResult MossTTSLocalSession::run(const runtime::TaskRequest & reques
+     double codec_decode_ms = 0.0;
+     double interleave_ms = 0.0;
+     std::vector<std::vector<int32_t>> reference_codes;
+-    if (has_reference) {
++    if (kept_codes.has_value()) {
++        reference_codes = parse_reference_codes(std::string(*kept_codes), assets_->config.num_codebooks);
++    } else if (has_reference) {
+         const auto & reference_audio = *request.voice->speaker->audio;
+         const ReferenceAudioCacheKey reference_key{
+             reference_audio_cache_hash(reference_audio),
+@@ -488,6 +520,9 @@ runtime::TaskResult MossTTSLocalSession::run(const runtime::TaskRequest & reques
+ 
+     runtime::TaskResult result;
+     result.audio_output = std::move(merged_audio);
++    if (runtime::find_option(request.options, {"return_reference_codes"}).has_value()) {
++        result.text_output = runtime::Transcript{format_reference_codes(reference_codes), ""};
++    }
+     return result;
+ }
+ 

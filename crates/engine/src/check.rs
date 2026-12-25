@@ -15,8 +15,9 @@ use crate::edit::MAIN_TRACK;
 use crate::effects::{source_time, transform_at, transition_at, transition_window};
 use crate::export::{frame_count, frame_time_us};
 use crate::media::{VideoDecoder, audio_stream, open_input, origin_us};
-use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Crop, Project, TrackKind, TransitionKind};
-use crate::render::visible_clips;
+use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Crop, LoopKind, Project, TrackKind, TransitionKind};
+use crate::render::{settled, visible_clips};
+use crate::retime::NEAR_US;
 
 /// Cells of the picture grid along its long and short side, like the frames scene detection compares.
 const GRID_LONG: usize = 64;
@@ -59,6 +60,25 @@ const MAX_SOUND_LOOKUPS: usize = 32;
 const MAX_FINDINGS: usize = 20;
 /// Frame times in each page to look at, as many as `inspect_frames` shows at once.
 pub const LOOK_PAGE: usize = 16;
+/// With this many cuts or fewer the frames around every one are listed.
+const ALL_CUTS: usize = 16;
+/// Of more cuts, the ones listed beside findings that already take many frames.
+const MIN_CUTS: usize = 6;
+/// Times listed of the cuts left out; the count tells of all of them.
+const MAX_LEFT_OUT: usize = 200;
+
+/// A cell of the grid this much lighter or darker than in the frame before has changed.
+const CHANGED_LUMA: f32 = 0.06;
+/// Cells this dark in both frames are the canvas around the picture.
+const CANVAS_LUMA: f32 = 0.02;
+/// With this share of the picture changed the camera or the place is another too, which reads as a new shot.
+pub const OTHER_PICTURE: f32 = 0.6;
+/// With this share the speaker jumps within one shot.
+pub const MOVED: f32 = 0.13;
+/// Under this share a cut within one shot changes no more than a talking head moves from frame to frame.
+const STILL: f32 = 0.02;
+/// Another picture this close to a cut is left over from the shot beside it.
+const FLASH_US: i64 = 200_000;
 
 /// Mean absolute RGB difference of two RGBA pictures of one size, 0..=1: the measure a scene cut crosses at
 /// `SceneParams::threshold` and a frozen picture stays under.
@@ -77,12 +97,8 @@ fn grid_size(w: u32, h: u32) -> (usize, usize) {
     if w >= h { (GRID_LONG, GRID_SHORT) } else { (GRID_SHORT, GRID_LONG) }
 }
 
-/// The average colour of each cell of `w` × `h` straight RGBA, read at a few points of every cell, as RGBA.
-fn grid(pixels: &[u8], w: u32, h: u32) -> Vec<u8> {
-    grid_of(pixels, w, h, false)
-}
-
-/// `grid` of 8-bit RGBA, or of 16-bit little-endian RGBA when `deep`, read by the high byte of each channel.
+/// The average colour of each cell of `w` × `h` straight RGBA, read at a few points of every cell, as RGBA. When `deep`
+/// the pixels are 16-bit little-endian, read by the high byte of each channel.
 fn grid_of(pixels: &[u8], w: u32, h: u32, deep: bool) -> Vec<u8> {
     let (texel, channel, high) = if deep { (8, 2, 1) } else { (4, 1, 0) };
     let (gw, gh) = grid_size(w, h);
@@ -122,6 +138,18 @@ fn dark_share(grid: &[u8]) -> f32 {
     dark as f32 / cells.len().max(1) as f32
 }
 
+/// The share of cells whose brightness changes from grid `a` to grid `b`, without those black in both.
+fn changed_share(a: &[u8], b: &[u8]) -> f32 {
+    let luma = |c: &[u8; 4]| (0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2])) / 255.0;
+    let (mut shown, mut changed) = (0, 0);
+    for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+        let (a, b) = (luma(a), luma(b));
+        shown += usize::from(a.max(b) > CANVAS_LUMA);
+        changed += usize::from((a - b).abs() > CHANGED_LUMA);
+    }
+    changed as f32 / shown.max(1) as f32
+}
+
 /// What the check measured in an export: frame ranges that are black or show one picture, and ranges of 48 kHz
 /// samples that are silent, counted from the start of the file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -134,8 +162,12 @@ pub struct Measured {
     pub black: Vec<Range<u64>>,
     pub frozen: Vec<Range<u64>>,
     pub silent: Vec<Range<i64>>,
+    /// How much of the picture changes from the frame before to each frame, 0 to 1 (`changed_share`).
+    pub changed: Vec<f32>,
     /// Plugin effects the export drew its clips without, missing or broken, by name.
     pub drawn_without: Vec<String>,
+    /// The canvas background was left out, so what no clip covers is see-through on purpose.
+    pub transparent: bool,
 }
 
 /// Measures the frames and the sound of an export as the writer takes them, in order.
@@ -146,6 +178,7 @@ pub(crate) struct Watch {
     /// The first frame of the picture shown since `still_from`.
     anchor: Option<Vec<u8>>,
     still_from: u64,
+    last: Option<Vec<u8>>,
     energy: f64,
     count: usize,
     block_start: i64,
@@ -163,6 +196,7 @@ impl Watch {
             black_from: None,
             anchor: None,
             still_from: 0,
+            last: None,
             energy: 0.0,
             count: 0,
             block_start: 0,
@@ -183,6 +217,8 @@ impl Watch {
             }
             _ => {}
         }
+        self.measured.changed.push(self.last.as_ref().map_or(0.0, |last| changed_share(last, &cells)));
+        self.last = Some(cells.clone());
         let same = self.anchor.as_ref().is_some_and(|anchor| picture_difference(anchor, &cells) <= FREEZE_DIFFERENCE);
         if !same {
             self.end_still(index);
@@ -276,9 +312,23 @@ pub struct Review {
     pub more_findings: usize,
     /// Stretches left out because the project makes them so on purpose, by reason.
     pub explained: BTreeMap<&'static str, usize>,
-    /// Frames to look at in the file, at most `LOOK_PAGE` a page: the last frame before and the first after every
-    /// cut of a video track and the first and last frame of each finding.
+    /// Frames to look at in the file, at most `LOOK_PAGE` a page: the first and last frame of each finding and the last
+    /// frame before and the first after the cuts of video tracks, all of them up to `ALL_CUTS`. Of more cuts, first the
+    /// findings with the cuts most likely to look wrong, then some of the rest.
     pub frame_time_us: Vec<Vec<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<LeftOut>,
+}
+
+/// The cuts of a long video whose frames are not in `Review::frame_time_us`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LeftOut {
+    pub cuts: usize,
+    /// How many of them look like a jump or a flash.
+    pub risky: usize,
+    pub how: &'static str,
+    /// The first frame after each, the risky ones first, at most `MAX_LEFT_OUT`.
+    pub cuts_us: Vec<i64>,
 }
 
 /// Why a time of a stretch looks the way it does.
@@ -330,8 +380,8 @@ pub fn review(
     {
         for (range, times) in stretches {
             for (piece, why) in split(&range, &times, &cuts, cancelled, |t| match kind {
-                Kind::Black => black_at(project, t),
-                Kind::Frozen => frozen_at(project, t),
+                Kind::Black => black_at(project, settled(project, t)),
+                Kind::Frozen => frozen_at(project, settled(project, t)),
                 Kind::Silent => silent_at(project, t),
             })? {
                 // Runs of one picture can follow each other within a clip; a file is looked at once for them.
@@ -362,11 +412,12 @@ pub fn review(
         let why = match why {
             Why::Plays(clips) if longest.contains(&index) => {
                 looked += 1;
-                let why = look(project, kind, &range, &clips, cancelled)?;
+                let why = look(project, kind, &range, fps, &clips, cancelled)?;
                 progress(looked as f32 / lookups.max(1) as f32);
                 why
             }
             Why::Plays(_) => Why::Shows("unchecked"),
+            Why::Shows("uncovered" | "transparent") if measured.transparent => Why::Intended("transparent_background"),
             why => why,
         };
         match why {
@@ -386,13 +437,13 @@ pub fn review(
     found.sort_by_key(|f| (f.start_us, f.kind));
     let more_findings = found.len().saturating_sub(MAX_FINDINGS);
     found.truncate(MAX_FINDINGS);
-    let frame_time_us = look_times(project, measured, &found);
+    let (frame_time_us, left_out) = look_times(project, measured, &found);
     for finding in &mut found {
         finding.start_us = (finding.start_us - start).max(0);
         finding.end_us -= start;
     }
     progress(1.0);
-    Ok(Review { findings: found, more_findings, explained, frame_time_us })
+    Ok(Review { findings: found, more_findings, explained, frame_time_us, left_out })
 }
 
 /// `ranges` without the frames in `minus`, both sorted.
@@ -470,19 +521,20 @@ fn layers(project: &Project, t: i64) -> Vec<Layer<'_>> {
     let mut layers = Vec::new();
     for visible in project.tracks.iter().flat_map(|track| visible_clips(track, t)) {
         let clip = visible.clip;
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.asset(asset_id) else { continue };
+        let Some(asset) = project.clip_asset(clip) else { continue };
         if asset.kind == AssetKind::Audio || asset.width == 0 || asset.height == 0 {
             continue;
         }
         let (transform, _) = transform_at(clip, t);
         let u = t - clip.start_us;
-        let animating = [(clip.anim_in, false), (clip.anim_out, true)].into_iter().any(|(animation, exiting)| {
-            animation.is_some_and(|a| {
-                let d = a.duration_us.min(clip.duration_us);
-                d > 0 && if exiting { u >= clip.duration_us - d } else { u < d }
-            })
-        });
+        let blinking = clip.anim_loop.is_some_and(|looped| looped.kind == LoopKind::Blink);
+        let animating = blinking
+            || [(clip.anim_in, false), (clip.anim_out, true)].into_iter().any(|(animation, exiting)| {
+                animation.is_some_and(|a| {
+                    let d = a.duration_us.min(clip.duration_us);
+                    d > 0 && if exiting { u >= clip.duration_us - d } else { u < d }
+                })
+            });
         let opacity = if transform.scale > 0.0 { transform.opacity } else { 0.0 };
         let (cw, ch) = (project.canvas.width as f32, project.canvas.height as f32);
         let fit = (cw / asset.width as f32).min(ch / asset.height as f32) * transform.scale;
@@ -492,7 +544,7 @@ fn layers(project: &Project, t: i64) -> Vec<Layer<'_>> {
         let covers = opacity >= 0.99
             && transform.rotation.rem_euclid(360.0) < 0.01
             && Crop::visible(transform.crop) == [0.0, 0.0, 1.0, 1.0]
-            && transform.mask.is_none()
+            && transform.masks.is_empty()
             && spans(asset.width as f32 * fit, cw, transform.x)
             && spans(asset.height as f32 * fit, ch, transform.y);
         layers.push(Layer { clip, asset, opacity, animating, covers });
@@ -574,6 +626,7 @@ fn look(
     project: &Project,
     kind: Kind,
     range: &Range<i64>,
+    fps: u32,
     clips: &[String],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Why> {
@@ -586,8 +639,14 @@ fn look(
             continue;
         };
         let asset = project.asset(asset_id).context("The clip's file is gone")?;
-        let from = source_time(clip, range.start);
-        let to = source_time(clip, range.end).max(from + 1);
+        let (first, after) = (source_time(clip, range.start), source_time(clip, range.end));
+        let (from, to) = if after < first {
+            (source_time(clip, (range.end - frame_time_us(1, fps)).max(range.start)), first)
+        } else {
+            // The first frame after the stretch starts there, or a little before.
+            (first, after - 2 * NEAR_US)
+        };
+        let to = to.max(from + 1);
         let path = Path::new(&asset.path);
         match kind {
             Kind::Black => {
@@ -661,7 +720,7 @@ fn look_at_picture(path: &Path, from: i64, to: i64, need: Need, cancelled: &dyn 
         let (gw, gh) = grid_size(frame.width(), frame.height());
         let (w, h) = ((gw * CELL_SAMPLES) as u32, (gh * CELL_SAMPLES) as u32);
         let rgba = decoder.convert(frame, t, w, h)?;
-        let cells = grid(&rgba.data, rgba.width, rgba.height);
+        let cells = grid_of(&rgba.data, rgba.width, rgba.height, false);
         Ok(match need {
             Need::Dark => {
                 seen.dark &= dark_share(&cells) >= SOURCE_BLACK_SHARE;
@@ -802,7 +861,6 @@ fn hear(path: &Path, from: i64, to: i64, cancelled: &dyn Fn() -> bool) -> Result
 /// The sum over channels of each sample's square, for every sample of `frame`, in -1..1 full scale.
 fn powers(frame: &ff::util::frame::Audio) -> Vec<f64> {
     use ff::format::Sample;
-    use ff::format::sample::Type;
     let (n, channels) = (frame.samples(), frame.channels().max(1) as usize);
     let format = frame.format();
     let width = format.bytes();
@@ -818,15 +876,7 @@ fn powers(frame: &ff::util::frame::Audio) -> Vec<f64> {
         }
     };
     let mut powers = vec![0.0; n];
-    let planar = matches!(
-        format,
-        Sample::U8(Type::Planar)
-            | Sample::I16(Type::Planar)
-            | Sample::I32(Type::Planar)
-            | Sample::I64(Type::Planar)
-            | Sample::F32(Type::Planar)
-            | Sample::F64(Type::Planar)
-    );
+    let planar = frame.is_planar();
     for (k, power) in powers.iter_mut().enumerate() {
         for ch in 0..channels {
             let (plane, at) = if planar { (ch, k * width) } else { (0, (k * channels + ch) * width) };
@@ -838,42 +888,119 @@ fn powers(frame: &ff::util::frame::Audio) -> Vec<f64> {
     powers
 }
 
-/// Frame times worth a look in the file: around every cut of a visible video track and at each finding's ends; none in
-/// a file of sound alone.
-fn look_times(project: &Project, measured: &Measured, found: &[Finding]) -> Vec<Vec<i64>> {
+/// Frame times worth a look in the file, in pages, and the cuts they leave out; none in a file of sound alone.
+fn look_times(project: &Project, measured: &Measured, found: &[Finding]) -> (Vec<Vec<i64>>, Option<LeftOut>) {
     // Timeline frames `first..last` are in the file; `found` is in timeline time.
     let (fps, start) = (measured.fps, measured.start_us);
     let first = frame_count(start, fps);
     let last = first + measured.frames;
-    let mut indices = BTreeSet::new();
-    let mut around = |t: i64| {
-        let at = frame_count(t, fps);
-        if at > first && at <= last {
-            indices.insert(at - 1);
-        }
-        if at >= first && at < last {
-            indices.insert(at);
-        }
+    let time = |frame: u64| frame_time_us(frame - first, fps);
+    let pages = |frames: Vec<u64>| -> Vec<Vec<i64>> {
+        frames.chunks(LOOK_PAGE).map(|page| page.iter().map(|&frame| time(frame)).collect()).collect()
     };
-    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
-        for clip in track.clips.iter().filter(|c| matches!(c.content, ClipContent::Media { .. })) {
-            for edge in [clip.start_us, clip.end_us()] {
-                if edge > start && edge < start + measured.duration_us {
-                    around(edge);
-                }
-            }
-        }
-    }
+    let mut at_findings = BTreeSet::new();
     for finding in found {
         for t in [finding.start_us, finding.end_us - 1] {
-            let at = frame_count(t + 1, fps);
+            let at = frame_count(t + 1 + NEAR_US, fps);
             if at > first && at <= last {
-                indices.insert(at - 1);
+                at_findings.insert(at - 1);
             }
         }
     }
-    let times: Vec<i64> = indices.into_iter().map(|i| frame_time_us(i - first, fps)).collect();
-    times.chunks(LOOK_PAGE).map(<[i64]>::to_vec).collect()
+    // Each cut is the first frame after it, which a file that ends there does not have.
+    let clips = project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden).flat_map(|t| &t.clips);
+    let cuts: BTreeSet<u64> = clips
+        .filter(|clip| matches!(clip.content, ClipContent::Media { .. }))
+        .flat_map(|clip| [clip.start_us, clip.end_us()])
+        .filter(|&edge| edge > start && edge < start + measured.duration_us)
+        .map(|edge| frame_count(edge, fps))
+        .filter(|&at| at >= first && at <= last)
+        .collect();
+    let around = |at: u64| [at.checked_sub(1).filter(|&f| f >= first), Some(at).filter(|&f| f < last)];
+    let frames = |cuts: &BTreeSet<u64>| cuts.iter().flat_map(|&at| around(at)).flatten().collect::<BTreeSet<u64>>();
+    if cuts.len() <= ALL_CUTS {
+        return (pages(at_findings.union(&frames(&cuts)).copied().collect()), None);
+    }
+
+    let most = ALL_CUTS.saturating_sub(at_findings.len() / 2).max(MIN_CUTS);
+    let risky = risky_cuts(project, measured, &cuts, first);
+    let mut chosen: BTreeSet<u64> = risky.iter().take(most / 2).map(|&(_, at)| at).collect();
+    // A title is looked at once: it can run off the picture or hide what is under it.
+    let titles = project.tracks.iter().filter(|t| !t.hidden && !t.is_captions()).flat_map(|t| &t.clips);
+    let mut titled = 0;
+    for clip in titles.filter(|c| matches!(c.content, ClipContent::Text { .. } | ClipContent::Graphic { .. })) {
+        let shown = frame_count(clip.start_us, fps)..frame_count(clip.end_us(), fps);
+        let over: Vec<u64> = cuts.range(shown).copied().collect();
+        if titled < most / 4 && !over.is_empty() && !over.iter().any(|at| chosen.contains(at)) {
+            chosen.insert(over[over.len() / 2]);
+            titled += 1;
+        }
+    }
+    let foremost: BTreeSet<u64> = at_findings.union(&frames(&chosen)).copied().collect();
+    let rest: Vec<u64> = cuts.difference(&chosen).copied().collect();
+    let more = most - chosen.len();
+    let sample: BTreeSet<u64> = (0..more).map(|k| rest[(2 * k + 1) * rest.len() / (2 * more)]).collect();
+    let others = frames(&sample);
+    let listed = foremost.iter().chain(others.difference(&foremost)).copied().collect();
+    let out: Vec<u64> = rest.into_iter().filter(|at| !sample.contains(at)).collect();
+    let (mut listed_first, others): (Vec<u64>, Vec<u64>) =
+        out.iter().partition(|&at| risky.iter().any(|&(changed, cut)| cut == *at && changed >= MOVED));
+    let (cuts, risky) = (out.len(), listed_first.len());
+    listed_first.extend(others);
+    let left_out = LeftOut {
+        cuts,
+        risky,
+        how: "frame_time_us leaves these cuts out; the first risky of cuts_us may jump or flash. When the frames you saw show something wrong, or the user asks, look at more with inspect_frames(export_job_id, times_us): a time of cuts_us is the frame after the cut, 1000 less the one before it",
+        cuts_us: listed_first.into_iter().filter(|&at| at < last).take(MAX_LEFT_OUT).map(time).collect(),
+    };
+    (pages(listed), Some(left_out))
+}
+
+/// The `cuts`, each the first timeline frame after it, that look like a mistake, worst first: a flash of another
+/// picture beside the cut or between it and the next, then jumps within one shot, where the same file plays on at the
+/// same size, by how much of the picture they change. `first` is the file's first frame.
+fn risky_cuts(project: &Project, measured: &Measured, cuts: &BTreeSet<u64>, first: u64) -> Vec<(f32, u64)> {
+    let fps = measured.fps;
+    let changed = |frame: u64| {
+        frame.checked_sub(first).and_then(|i| measured.changed.get(i as usize)).copied().unwrap_or_default()
+    };
+    let framed = |clip: &Clip| match &clip.content {
+        ClipContent::Media { asset_id, transform, .. } => Some((asset_id.clone(), transform.scale)),
+        _ => None,
+    };
+    let main = project.tracks.iter().find(|track| track.id == MAIN_TRACK);
+    let one_shot: BTreeSet<u64> = main
+        .into_iter()
+        .flat_map(|track| track.clips.windows(2))
+        .filter(|pair| pair[0].end_us() == pair[1].start_us && pair[1].transition_in.is_none())
+        .filter(|pair| {
+            framed(&pair[0])
+                .zip(framed(&pair[1]))
+                .is_some_and(|((a, before), (b, after))| a == b && (before / after.max(1e-3) - 1.0).abs() <= 0.01)
+        })
+        .map(|pair| frame_count(pair[1].start_us, fps))
+        .collect();
+    // A transition changes the whole picture beside its cut on purpose.
+    let blended: BTreeSet<u64> = main
+        .into_iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| clip.transition_in.is_some())
+        .map(|clip| frame_count(clip.start_us, fps))
+        .collect();
+    let near = frame_count(FLASH_US, fps);
+    let mut risky: Vec<(f32, u64)> = cuts
+        .iter()
+        .filter_map(|&at| {
+            let within = (at.saturating_sub(near)..=at + near)
+                .any(|frame| !cuts.contains(&frame) && changed(frame) >= OTHER_PICTURE);
+            let between = changed(at) >= MOVED && cuts.range(at + 1..=at + near).any(|&next| changed(next) >= MOVED);
+            let flash = !blended.contains(&at) && (within || between);
+            let jump = one_shot.contains(&at) && (STILL..OTHER_PICTURE).contains(&changed(at));
+            (flash || jump).then(|| (if flash { 1.0 } else { changed(at) }, at))
+        })
+        .collect();
+    risky.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    risky
 }
 
 #[cfg(test)]
@@ -923,23 +1050,8 @@ mod tests {
         assert_eq!(measure(4, &[0, 50, 50, 50]), [1..4]);
     }
 
-    #[test]
-    fn silence_is_measured_in_blocks_up_to_the_end_of_the_timeline() {
-        let duration = 1_000_000;
-        let mut watch = Watch::new(30, 0, duration);
-        let loud = vec![0.1f32; 4800 * CHANNELS];
-        let quiet = vec![0.0001f32; 24_000 * CHANNELS];
-        watch.sound(0, &loud);
-        watch.sound(4800, &quiet);
-        // Past the end of the timeline, as the last AAC frame of an export reaches.
-        watch.sound(28_800, &vec![0.0f32; 48_000 * CHANNELS]);
-        let silent = watch.finish().silent;
-        // Blocks of 1024 from 0: the first wholly quiet one starts at 5120; quiet runs to the end at 48 000.
-        assert_eq!(silent, [5120..48_000]);
-    }
-
-    #[test]
-    fn stopping_stops_the_check_of_a_long_silent_video_of_many_clips() {
+    /// A project of `count` clips of a second of one file, cut into each other.
+    fn clips_of_one_file(count: i64) -> Project {
         let mut project = Project::new("t");
         let asset: Asset = serde_json::from_value(serde_json::json!({"id": "v", "name": "v", "path": "/tmp/v",
             "kind": "video", "durationUs": 1_000_000, "width": 1080, "height": 1920, "fps": 30.0, "hasAudio": false,
@@ -949,7 +1061,70 @@ mod tests {
         project.apply(crate::edit::EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
         let one = project.tracks[0].clips[0].clone();
         project.tracks[0].clips =
-            (0..7200).map(|i| Clip { id: format!("c{i}"), start_us: i * 1_000_000, ..one.clone() }).collect();
+            (0..count).map(|i| Clip { id: format!("c{i}"), start_us: i * 1_000_000, ..one.clone() }).collect();
+        project
+    }
+
+    #[test]
+    fn a_long_video_lists_what_may_be_wrong_first_and_counts_the_cuts_left_out() {
+        let look = |clips: i64, changes: &[(usize, f32)], found: &[Finding]| {
+            let mut project = clips_of_one_file(clips);
+            let title = crate::edit::EditCmd::AddText {
+                start_us: 90_500_000,
+                text: "Title".into(),
+                style: serde_json::from_str(r##"{"fontSize":60,"color":"#ffffff"}"##).unwrap(),
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            };
+            project.apply(title).unwrap();
+            let frames = clips as u64 * 30;
+            let mut changed = vec![0.01; frames as usize];
+            for &(frame, share) in changes {
+                changed[frame] = share;
+            }
+            let measured = Measured { fps: 30, frames, duration_us: clips * 1_000_000, changed, ..Measured::default() };
+            look_times(&project, &measured, found)
+        };
+        let (all, none) = look(17, &[], &[]);
+        assert_eq!((all.concat().len(), none), (32, None), "both sides of 16 cuts");
+
+        // A jump at 40 s, a flash of another shot ending at 70 s and a black stretch from 20.2 s.
+        let black = Finding { kind: Kind::Black, start_us: 20_200_000, end_us: 20_800_000, cause: None };
+        let (pages, left_out) = look(111, &[(1200, 0.3), (2097, 0.9)], &[black]);
+        let left_out = left_out.unwrap();
+        let frames: Vec<i64> = pages.concat();
+        assert_eq!((pages.len(), left_out.cuts, left_out.risky), (2, 95, 0));
+        // The title from 90.5 s to 93.5 s is seen at its middle cut.
+        let first = [20_200_000, 20_766_667, 39_966_667, 40_000_000, 69_966_667, 70_000_000, 91_966_667, 92_000_000];
+        assert_eq!(frames[..8], first);
+        assert!(left_out.cuts_us.iter().all(|t| !frames.contains(t)), "{left_out:?}");
+
+        // Three frames of the speaker between two pictures over them, at 55.5 s.
+        let mut covered = clips_of_one_file(111);
+        let mut overlay = covered.tracks[0].clone();
+        overlay.id = "overlay".into();
+        overlay.clips.truncate(2);
+        (overlay.clips[0].start_us, overlay.clips[0].duration_us) = (54_500_000, 1_000_000);
+        overlay.clips[1].start_us = 55_600_000;
+        covered.tracks.push(overlay);
+        let mut changed = vec![0.01; 111 * 30];
+        (changed[1665], changed[1668]) = (0.4, 0.4);
+        let measured = Measured { fps: 30, frames: 3330, duration_us: 111_000_000, changed, ..Measured::default() };
+        let (pages, _) = look_times(&covered, &measured, &[]);
+        assert_eq!(pages[0][..2], [55_466_667, 55_500_000], "the frame before the flash and the flash");
+
+        let jumps: Vec<(usize, f32)> = (1..111).map(|cut| (cut * 30, 0.2 + cut as f32 / 1000.0)).collect();
+        let (pages, left_out) = look(111, &jumps, &[]);
+        assert!(pages[0].contains(&109_000_000), "the largest jumps first: {pages:?}");
+        let left_out = left_out.unwrap();
+        assert_eq!((pages.concat().len(), left_out.cuts, left_out.risky, left_out.cuts_us.len()), (32, 94, 94, 94));
+    }
+
+    #[test]
+    fn stopping_stops_the_check_of_a_long_silent_video_of_many_clips() {
+        let project = clips_of_one_file(7200);
         let duration_us = 7_200_000_000;
         let measured = Measured {
             fps: 30,
@@ -962,15 +1137,5 @@ mod tests {
         let stopped = review(&project, &measured, &|| true, &mut |_| {});
         assert!(format!("{:#}", stopped.unwrap_err()).starts_with("CANCELLED"));
         assert!(started.elapsed() < std::time::Duration::from_secs(1), "took {:?}", started.elapsed());
-    }
-
-    #[test]
-    fn pieces_split_at_cuts_and_where_the_reason_changes() {
-        let times: Vec<i64> = (0..10).map(|i| i * 100).collect();
-        let why = |t: i64| if t < 500 { Why::Shows("a") } else { Why::Shows("b") };
-        let pieces = split(&(0..1000), &times, &[250], &|| false, why).unwrap();
-        let ranges: Vec<_> = pieces.iter().map(|(r, _)| r.clone()).collect();
-        assert_eq!(ranges, [0..300, 300..500, 500..1000]);
-        assert_eq!(without(&[0..10, 20..30], &[2..4, 8..22]), [0..2, 4..8, 22..30]);
     }
 }

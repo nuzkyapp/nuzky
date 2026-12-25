@@ -1,5 +1,7 @@
+import { openTimeline } from "../../lib/timelines";
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
+  AudioWaveform,
   AlertCircle,
   AlertTriangle,
   ArrowDown,
@@ -25,19 +27,24 @@ import {
   MessagesSquare,
   MessageSquareText,
   Plus,
+  Minus,
   RefreshCw,
+  RotateCw,
   ScanEye,
   ScanFace,
   Scissors,
-  Sparkles,
+  Brush, Sparkles,
+  Speech,
   Square,
   SquarePen,
   Undo2,
   X,
+  LayoutTemplate,
 } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import {
   agentName,
+  missingAgent,
   attach,
   detach,
   choose,
@@ -45,13 +52,11 @@ import {
   clipName,
   seesPictures,
   jobText,
-  markUndone,
   loadAgents,
   loadChats,
   makeThumbnail,
   newChat,
   openChat,
-  SEARCHING,
   send,
   sendBlocked,
   steer,
@@ -59,6 +64,7 @@ import {
   stop,
   useAgent,
   type AgentErrorCode,
+  type AgentId,
   type AiAbout,
   type Attachment,
   type ChatItem,
@@ -66,7 +72,12 @@ import {
   type RunChange,
   type Step,
 } from "../../lib/agent";
+import { useSandbox } from "../../lib/system";
+import { Command } from "../setup/agentConnect";
+import { grouped, replies, rowDetail, type AiTask } from "../../lib/agentSteps";
 import { openTemplate, stopUsing } from "../../lib/template";
+import { FILL_WITH_AI } from "../../lib/templates";
+import { emptyShots } from "../../lib/shots";
 import { demoBlocked, sendDemo, stopDemo } from "../../lib/demo";
 import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type Column, type DockMode } from "../../lib/dock";
 import { api, type WebPage } from "../../lib/api";
@@ -75,12 +86,14 @@ import { FINISH_DRAFT } from "../../lib/capcut";
 import { downloadModels, useCover } from "../../lib/cover";
 import { chose } from "../../lib/exit";
 import { openSettings } from "../../lib/settings";
-import { AI_EDITING, openRecap, undoAction, undoStep, useAiLocked, useEditor } from "../../lib/store";
-import { formatTime } from "../../lib/time";
-import { whenLabel } from "../../lib/library";
+import { AI_EDITING, openRecap, undoRun, useAiLocked, useEditor } from "../../lib/store";
+import { formatTime, whenLabel } from "../../lib/time";
 import { Button, IconButton, LockReason, ProgressBar, SegThumb, Segmented, lockedProps, tabListKeys } from "../ui";
-import { MODEL_QUESTION, answerModelQuestion } from "../ModelQuestionDialog";
+import { answerModelQuestion, questionTitle } from "../ModelQuestionDialog";
 import { AgentMark } from "./AgentMark";
+import { formatBytes } from "../settings/parts";
+import { VoiceDetails } from "../VoiceTerms";
+import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
 import { ChatGptLogo } from "../ChatGptLogo";
@@ -88,18 +101,21 @@ import { ContinueButton } from "../settings/ChatGptSection";
 import { openWebPage } from "../WebPage";
 import { continueWithChatGpt, openChatGpt, planReady, useChatGpt } from "../../lib/chatgpt";
 import { EFFORTS, chooseEffort, chooseModel, effortLabel, loadModels, ownDefault, ownDefaultLabel, resolved, useModels } from "../../lib/models";
+import type { AgentModel } from "../../lib/types";
 import { moveFloatBy, startMove } from "./AiDock";
 import { useKeyLabels } from "../../lib/keys";
+import { questionNeed } from "../../lib/modelQuestion";
 
 const INSTALL: Record<CliAgentId, WebPage> = { claude: "claudeCodeSetup", codex: "codexSetup", opencode: "openCodeSetup", antigravity: "antigravitySetup" };
 const COMMAND: Record<CliAgentId, string> = { claude: "claude", codex: "codex", opencode: "opencode", antigravity: "agy" };
 
 /** A small menu under a trigger (`up`: above it): ↑/↓ move, Esc closes back to the trigger, no key reaches the editor. */
-function Menu({
+export function Menu({
   label,
   up = false,
   width = "w-72",
   place = "left-0",
+  row = false,
   shrink = false,
   seg,
   trigger,
@@ -112,6 +128,8 @@ function Menu({
   width?: string;
   /** Where the menu starts against its button, e.g. at the field's edge instead. */
   place?: string;
+  /** `place` counts from the row of buttons the menu's own is in, wherever in it that is. */
+  row?: boolean;
   /** The button may get narrower than its label, which it truncates. */
   shrink?: boolean;
   trigger: (p: { open: boolean; toggle: () => void; ref: React.RefObject<HTMLButtonElement | null> }) => ReactNode;
@@ -141,6 +159,11 @@ function Menu({
       window.removeEventListener("keydown", esc, true);
     };
   }, [open]);
+  const fitAboveTrigger = (menu: HTMLDivElement | null) => {
+    const panel = menu?.closest("aside");
+    if (!up || !menu || !panel || !triggerRef.current) return;
+    menu.style.maxHeight = `${triggerRef.current.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16}px`;
+  };
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     e.stopPropagation();
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -151,7 +174,7 @@ function Menu({
   };
   return (
     <div
-      className={shrink ? "relative min-w-0" : "relative"}
+      className={`${row ? "" : "relative"} ${shrink ? "min-w-0" : ""}`}
       data-seg={seg}
       ref={ref}
       onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && setOpen(false)}
@@ -159,11 +182,12 @@ function Menu({
       {trigger({ open, toggle: () => setOpen(!open), ref: triggerRef })}
       {open && (
         <div
+          ref={fitAboveTrigger}
           data-exit
           role="menu"
           aria-label={label}
           onKeyDown={onKey}
-          className={`overlay menu-in absolute ${place} z-50 rounded-xl p-1 ${width} ${up ? "bottom-9" : "top-9"} ${ORIGIN[`${up ? "bottom" : "top"}-${place?.includes("right") ? "right" : "left"}`]}`}
+          className={`overlay menu-in absolute flex flex-col overflow-y-auto ${place} z-50 rounded-xl p-1 ${width} ${up ? "bottom-9" : "top-9"} ${ORIGIN[`${up ? "bottom" : "top"}-${place?.includes("right") ? "right" : "left"}`]}`}
         >
           {children(close)}
         </div>
@@ -175,7 +199,8 @@ function Menu({
 /** Where a menu grows from: the corner at its button. */
 const ORIGIN: Record<string, string> = { "top-left": "origin-top-left", "top-right": "origin-top-right", "bottom-left": "origin-bottom-left", "bottom-right": "origin-bottom-right" };
 
-function MenuItem({ checked, disabled, reason, onClick, children }: { checked?: boolean; disabled?: boolean; reason?: string; onClick: () => void; children: ReactNode }) {
+/** `tall`: it has a second line, so it takes the height it needs. */
+export function MenuItem({ checked, disabled, reason, tall = false, onClick, children }: { checked?: boolean; disabled?: boolean; reason?: string; tall?: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button
       type="button"
@@ -191,7 +216,7 @@ function MenuItem({ checked, disabled, reason, onClick, children }: { checked?: 
               onClick();
             }
       }
-      className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] aria-disabled:cursor-not-allowed aria-disabled:text-muted aria-disabled:hover:bg-transparent"
+      className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] ${tall ? "" : "h-8"} aria-disabled:cursor-not-allowed aria-disabled:text-muted aria-disabled:hover:bg-transparent`}
     >
       <span className="flex w-4 shrink-0 justify-center">{checked && <Check size={14} className="text-accent" />}</span>
       {children}
@@ -252,12 +277,19 @@ export function PlaceMenu({ panel }: { panel: React.RefObject<HTMLElement | null
   );
 }
 
+/** Signing in is how ChatGPT gets ready, so it is offered at once. */
+function pickAgent(agent: AgentId) {
+  chooseAgent(agent);
+  if (agent === "chatgpt" && !planReady(useChatGpt.getState().status)) openChatGpt();
+}
+
 /** The agent's name, which opens the menu of agents. As the agent's `tab` of the column shared with the inspector, it opens the menu once chosen. */
 function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } }) {
   const agents = useAgent((s) => s.agents);
   const agent = useAgent((s) => s.agent);
   const busy = useAgent((s) => s.status !== "idle");
   const chatgpt = useChatGpt((s) => s.status);
+  const allowPrograms = useSandbox((s) => s.allowPrograms);
   const name = agentName(agent, agents);
   return (
     <Menu
@@ -306,15 +338,15 @@ function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } 
               key={a.id}
               checked={a.id === agent}
               disabled={!a.path || busy}
-              reason={!a.path ? `${agentName(a.id, agents)} is not installed` : "Wait for the answer, or stop it"}
+              reason={!a.path ? missingAgent(a.id) : "Wait for the answer, or stop it"}
               onClick={() => {
-                chooseAgent(a.id);
+                pickAgent(a.id);
                 close();
               }}
             >
               <AgentMark agent={a.id} />
               <span className="flex-1">{agentName(a.id, agents)}</span>
-              <span className="text-[12px] text-muted">{a.path ? (a.version ?? "Installed") : "Not installed"}</span>
+              <span className="text-[12px] text-muted">{a.path ? (a.version ?? "Installed") : allowPrograms ? "Kept out by Flatpak" : "Not installed"}</span>
             </MenuItem>
           ))}
           <MenuItem
@@ -322,10 +354,8 @@ function AgentMenu({ tab }: { tab?: { selected: boolean; onSelect: () => void } 
             disabled={busy}
             reason="Wait for the answer, or stop it"
             onClick={() => {
-              chooseAgent("chatgpt");
+              pickAgent("chatgpt");
               close();
-              // Signing in is how ChatGPT gets ready, so it is offered at once.
-              if (!planReady(chatgpt)) openChatGpt();
             }}
           >
             <AgentMark agent="chatgpt" />
@@ -436,28 +466,16 @@ const minus = (text: string) => text.replace(/(^|[\s(])-(?=\d)/g, "$1\u2212");
 const STEP_ICON: Record<Step["status"], ReactNode> = {
   running: <Loader2 size={14} className="animate-spin text-accent" />,
   done: <Check size={14} className="text-ok" />,
+  retrying: <RotateCw size={14} className="text-muted" />,
+  skipped: <Minus size={14} className="text-muted" />,
   failed: <AlertCircle size={14} className="text-danger" />,
   stopped: <CircleStop size={14} className="text-muted" />,
   interrupted: <CircleStop size={14} className="text-muted" />,
 };
 
+export const STEP_ROW = "grid min-h-[24px] grid-cols-[18px_auto_minmax(0,1fr)] items-center gap-x-1.5";
 
-function grouped(steps: Step[]): (Step & { times: number })[] {
-  const rows: (Step & { times: number })[] = [];
-  for (const s of steps) {
-    const last = rows[rows.length - 1];
-    // Every search shows what it searched for, so only a repeat of the same search joins its row.
-    const searches = s.title === SEARCHING && last?.detail !== s.detail;
-    if (last && last.title === s.title && last.status !== "failed" && s.status !== "failed" && !searches) {
-      // Calls can run side by side, so the row runs until every one of them is done.
-      const status = [last.status, s.status].includes("running") ? "running" : [last.status, s.status].includes("stopped") ? "stopped" : [last.status, s.status].includes("interrupted") ? "interrupted" : s.status;
-      rows[rows.length - 1] = { ...s, id: last.id, status, times: last.times + 1 };
-    } else rows.push({ ...s, times: 1 });
-  }
-  return rows;
-}
-
-function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
+export function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
   const [open, setOpen] = useState(!collapsed);
   useEffect(() => setOpen(!collapsed), [collapsed]);
   const rows = grouped(steps);
@@ -477,7 +495,7 @@ function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean }) {
             {s.title}
           </span>
           <span className="tabular ml-auto min-w-0 truncate pl-2 text-right text-tertiary" title={s.detail ?? undefined}>
-            {s.status === "stopped" ? "Stopped" : s.status === "interrupted" ? "Interrupted" : s.times > 1 ? `${s.times} times` : s.detail && minus(s.detail)}
+            {rowDetail(s)}
           </span>
         </li>
       ))}
@@ -517,7 +535,7 @@ function Options({ item, past }: { item: Extract<ChatItem, { kind: "options" }>;
   );
 }
 
-function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolean; past: boolean }) {
+export function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolean; past: boolean }) {
   // Recomputed when the project changes, never with the playhead while playing.
   const project = useEditor((s) => s.snap?.project);
   const ids = useMemo(() => {
@@ -525,10 +543,13 @@ function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolea
     return change.clipIds.filter((id) => all.has(id));
   }, [project, change]);
   // The clips and times of an earlier visit may be gone since.
-  const go = !undone && !past && (ids.length > 0 || change.atUs !== null);
-  const show = () => {
+  const elsewhere = useEditor((s) => !!change.timelineId && !!s.snap?.timelines.some((t) => t.id === change.timelineId && !t.open));
+  const go = !undone && !past && (elsewhere || ids.length > 0 || change.atUs !== null);
+  const show = async () => {
+    if (elsewhere && !(await openTimeline(change.timelineId!))) return;
     const s = useEditor.getState();
-    if (ids.length) s.select(ids);
+    const there = new Set(s.snap?.project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    if (change.clipIds.length) s.select(change.clipIds.filter((id) => there.has(id)));
     if (change.atUs !== null) s.seek(change.atUs);
   };
   return (
@@ -536,7 +557,7 @@ function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolea
       <button
         type="button"
         disabled={!go}
-        onClick={show}
+        onClick={() => void show()}
         title={go ? "Show it on the timeline" : undefined}
         className={`flex w-full items-start gap-2 rounded-md py-0.5 pr-1.5 pl-[29px] text-left text-[12px] leading-[15px] enabled:hover:bg-white/[.06] disabled:cursor-default ${undone ? "text-fg/45" : "text-secondary"}`}
       >
@@ -553,12 +574,9 @@ function ChangeRow({ change, undone, past }: { change: RunChange; undone: boolea
 const CARD_PILL = "h-6 bg-white/[.07]! px-[9px]! text-[12px] font-medium hover:bg-white/[.12]! aria-disabled:hover:bg-white/[.07]!";
 
 /** `past`: from an earlier visit, which this session's Undo cannot take back; Versions can. */
-function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" }>; index: number; past: boolean }) {
-  // Undo is checked each render, so it turns off once later changes are on top of the run.
-  useEditor((s) => `${s.snap?.sessionEpoch}:${s.snap?.revision}`);
-  const locked = useEditor((s) => !!s.aiRun);
-  const undo = item.snap && !item.undone ? undoAction(item.snap) : null;
-  const valid = !!undo && (undo.valid?.() ?? true) && !locked;
+function RunCard({ item, past }: { item: Extract<ChatItem, { kind: "run" }>; past: boolean }) {
+  const newest = useEditor((s) => s.snap?.undoRun === item.runId);
+  const locked = useEditor((s) => !!s.aiRun || s.comparing !== null);
   const label = item.undone ? `Undone: ${item.label}` : item.stopped ? `Stopped: ${item.label}` : item.label;
   return (
     <div data-run-card className="flex flex-col gap-2 rounded-[10px] border border-white/[.04] bg-white/[.04] p-3">
@@ -573,15 +591,15 @@ function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" 
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-fg" title={label}>
           {label}
         </span>
-        {undo && (
+        {item.changed && !item.undone && !past && (
           <Button
             variant="plain"
             pill
             className={`${CARD_PILL} shrink-0 gap-[5px]`}
-            disabled={!valid}
-            disabledReason={locked ? "AI is editing. Wait for it, or stop it." : "Later changes are on top of this run. Undo them first."}
-            title="Undo everything this run did"
-            onClick={() => void undoStep(item.snap!).then((done) => done && markUndone(index))}
+            disabled={!newest || locked}
+            disabledReason={locked ? "Finish what is open first." : "Later changes are on top of this. Undo them first."}
+            title="Undo everything the AI did for this message"
+            onClick={() => undoRun(item.runId!)}
           >
             <Undo2 size={12} className="text-secondary" /> Undo
           </Button>
@@ -594,7 +612,7 @@ function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" 
           ))}
         </ul>
       ) : (
-        !item.snap && !past && <p className="text-[12px] text-muted">Nothing in the project changed.</p>
+        !item.changed && !past && <p className="text-[12px] text-muted">Nothing in the project changed.</p>
       )}
       {item.runId && item.cut && !item.undone && (
         <Button
@@ -612,7 +630,7 @@ function RunCard({ item, index, past }: { item: Extract<ChatItem, { kind: "run" 
 }
 
 /** `last`: the conversation ends with it, so its way on takes focus when it has only one. */
-function ErrorNotice({ code, message, retryText, retryAttachments, last = false }: { code: AgentErrorCode; message: string; retryText?: string; retryAttachments?: Attachment[]; last?: boolean }) {
+function ErrorNotice({ code, message, retryText, retryAttachments, retryTask, last = false }: { code: AgentErrorCode; message: string; retryText?: string; retryAttachments?: Attachment[]; retryTask?: AiTask; last?: boolean }) {
   const actions = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (last && code === "SESSION_GONE") actions.current?.querySelector("button")?.focus();
@@ -621,9 +639,10 @@ function ErrorNotice({ code, message, retryText, retryAttachments, last = false 
   const agent = useAgent((s) => s.agent);
   const chatgptReady = useChatGpt((s) => planReady(s.status));
   const name = agentName(agent, agents);
+  const allowPrograms = useSandbox((s) => s.allowPrograms);
   const other = agents?.find((a) => a.id !== agent && a.path)?.id ?? (agent !== "chatgpt" && chatgptReady ? "chatgpt" : undefined);
   const retry = (
-    <Button className="h-7 px-2.5 text-[12px]" onClick={() => void (retryText !== undefined ? send(retryText, undefined, retryAttachments ?? []) : send())}>
+    <Button className="h-7 px-2.5 text-[12px]" onClick={() => void (retryText !== undefined ? send(retryText, undefined, retryAttachments ?? [], retryTask) : send())}>
       Try again
     </Button>
   );
@@ -685,6 +704,16 @@ function ErrorNotice({ code, message, retryText, retryAttachments, last = false 
       ? [<AlertCircle size={16} className="text-danger" />, `${name} isn't signed in.`, <>Open a terminal, {signIn}. Your message is still here.</>, <>{retry}{switchTo}</>]
       : code === "USAGE_LIMIT"
         ? [<AlertTriangle size={16} className="text-warn" />, `${name} usage limit reached.`, <>{message} The limit comes from your plan, not from Nuzky. Your message is still here.</>, switchTo]
+        : code === "NOT_INSTALLED" && allowPrograms
+          ? [
+              <AlertCircle size={16} className="text-danger" />,
+              `${missingAgent(agent)}.`,
+              <>
+                To let it, run this in a terminal, then quit and open Nuzky again. Your message is still here.
+                <Command parts={allowPrograms.split(" ")} />
+              </>,
+              switchTo,
+            ]
         : code === "NOT_INSTALLED"
           ? [
               <AlertCircle size={16} className="text-danger" />,
@@ -744,6 +773,8 @@ const STARTERS: [ReactNode, string][] = [
 ];
 /** First for a project opened from a CapCut draft; it puts the whole request in the field. */
 const DRAFT_STARTER: [ReactNode, string] = [<Sparkles size={14} />, "Finish this draft in my style"];
+/** First while a project made from a template has empty shots. */
+const FILL_STARTER: [ReactNode, string] = [<LayoutTemplate size={14} />, "Fill the empty shots"];
 const STYLE_STARTERS: [ReactNode, string][] = [
   [<MessageSquareText size={14} />, "What do you cut in my videos, and why?"],
   [<MessageSquareText size={14} />, "Never cut my sign-off at the end"],
@@ -757,6 +788,7 @@ const About = createContext<AiAbout>("project");
 function ChatGptSignIn() {
   const agents = useAgent((s) => s.agents) ?? [];
   const signedIn = useChatGpt((s) => s.status?.state === "signedIn");
+  const allowPrograms = useSandbox((s) => s.allowPrograms);
   return (
     <div className="my-auto flex flex-col items-start px-1">
       <h3 className="text-[15px] font-semibold text-fg">{signedIn ? "Allow Nuzky to use your ChatGPT plan" : "Use your ChatGPT plan"}</h3>
@@ -766,7 +798,14 @@ function ChatGptSignIn() {
           : "Sign in with ChatGPT, and ChatGPT edits your video right here. What it uses counts toward your ChatGPT plan's usage limits."}
       </p>
       <ContinueButton onClick={continueWithChatGpt} />
-      {!agents.some((a) => a.path) && (
+      {allowPrograms ? (
+        <div className="mt-6 w-full">
+          <p className="text-[12px] leading-[18px] text-muted">
+            Or use Claude Code, Codex, OpenCode or Gemini here. Flatpak keeps Nuzky from starting programs on your computer. To let it, run this in a terminal, then quit and open Nuzky again.
+          </p>
+          <Command parts={allowPrograms.split(" ")} />
+        </div>
+      ) : !agents.some((a) => a.path) && (
         <div className="mt-6 flex w-full flex-col">
           <p className="mb-1.5 text-[12px] leading-[18px] text-muted">Or use Claude Code, Codex, OpenCode or Gemini: install one, sign in from your terminal, then check again.</p>
           {agents.map((a) => (
@@ -795,18 +834,19 @@ function Empty() {
   const error = useAgent((s) => s.agentsError);
   const blocked = useEditor((s) => !!s.aiRun);
   const draft = useEditor((s) => !!s.snap?.project.imported) && about === "project";
+  const unfilled = useEditor((s) => !!s.snap && emptyShots(s.snap.project).length > 0);
   // The tour's request is already in the field, and no agent runs, so nothing here asks for one.
   const demo = useAgent((s) => s.demo) && about === "project";
-  if (demo) return <p className="mt-auto mb-2 px-2 text-[12px] text-muted">Edits show up live. One Undo takes back a whole run.</p>;
+  if (demo) return <p className="mt-auto mb-2 px-2 text-[12px] text-muted">Edits show up live. One Undo takes back all it did for a message, unless you edit in between.</p>;
   if (error) return <div className="mt-auto"><ErrorNotice code="AGENT_FAILED" message={error} /></div>;
   if (agents === null) return <p className="mt-auto px-1 text-[12px] text-muted">Looking for your AI…</p>;
   if (agent === "chatgpt" && !chatgptReady) return <ChatGptSignIn />;
   return (
     <div className="mt-auto flex flex-col gap-0.5">
       <p className="mb-2 px-2 text-[12px] text-muted">
-        {about === "style" ? "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." : "Edits show up live. One Undo takes back a whole run."}
+        {about === "style" ? "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." : "Edits show up live. One Undo takes back all it did for a message, unless you edit in between."}
       </p>
-      {(about === "style" ? STYLE_STARTERS : draft ? [DRAFT_STARTER, ...STARTERS] : STARTERS).map(([icon, text]) => (
+      {(about === "style" ? STYLE_STARTERS : draft ? [DRAFT_STARTER, ...STARTERS] : unfilled ? [FILL_STARTER, ...STARTERS] : STARTERS).map(([icon, text]) => (
         <button
           key={text}
           type="button"
@@ -818,7 +858,7 @@ function Empty() {
               : (e) => {
                   if (text === "Make a thumbnail") makeThumbnail();
                   else if (text === CUT_LIKE) return openTemplate();
-                  else useAgent.setState({ draft: text === DRAFT_STARTER[1] ? FINISH_DRAFT : text });
+                  else useAgent.setState({ draft: text === DRAFT_STARTER[1] ? FINISH_DRAFT : text === FILL_STARTER[1] ? FILL_WITH_AI : text });
                   // The field of this panel: the editor's stays mounted behind the home screen.
                   e.currentTarget.closest("aside")?.querySelector("textarea")?.focus();
                 }
@@ -893,7 +933,7 @@ function UserMessage({ text, context, attachments }: { text: string; context: st
   );
 }
 
-function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: number; collapsed: boolean; past: boolean; last: boolean }) {
+export function Item({ item, collapsed, past, last }: { item: ChatItem; collapsed: boolean; past: boolean; last: boolean }) {
   switch (item.kind) {
     case "user":
       return <UserMessage text={item.text} context={item.context} attachments={item.attachments} />;
@@ -907,8 +947,12 @@ function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: n
       return <Steps steps={item.steps} collapsed={collapsed} />;
     case "options":
       return <Options item={item} past={past} />;
+    case "team":
+      return <TeamDone team={item} />;
+    case "looks":
+      return <LooksCard item={item} past={past} />;
     case "run":
-      return <RunCard item={item} index={index} past={past} />;
+      return <RunCard item={item} past={past} />;
     case "stopped":
       return (
         <div className="flex items-center gap-2 rounded-[10px] bg-raised p-3 text-[12px]">
@@ -918,31 +962,28 @@ function Item({ item, index, collapsed, past, last }: { item: ChatItem; index: n
         </div>
       );
     case "error":
-      return <ErrorNotice code={item.code} message={item.message} retryText={item.retry} retryAttachments={item.retryAttachments} last={last} />;
+      return <ErrorNotice code={item.code} message={item.message} retryText={item.retry} retryAttachments={item.retryAttachments} retryTask={item.retryTask} last={last} />;
   }
 }
 
-/** What the card of each model an agent may wait for says, and what its download is called. */
+/** The card's icon for each model an agent may wait for, and what its download is called. */
 const MODELS = {
-  vision: {
-    icon: ScanFace,
-    text: "The AI needs them to find faces and the person in your video. They run on this computer, a one-time download.",
-    downloading: "Downloading face and person models",
-    stop: "The AI goes on without them",
-  },
-  scene: {
-    icon: ScanEye,
-    text: "The AI needs it to see what is in your clips and to follow what you name in them. It runs on this computer, a one-time download.",
-    downloading: "Downloading the scene model",
-    stop: "The AI goes on without it",
-  },
+  vision: { icon: ScanFace, downloading: "Downloading face and person models" },
+  scene: { icon: ScanEye, downloading: "Downloading the scene model" },
+  separation: { icon: AudioWaveform, downloading: "Downloading the voice separation model" },
+  enhance: { icon: Sparkles, downloading: "Downloading the enhancing model" },
+  object: { icon: Brush, downloading: "Downloading the object model" },
+  voice: { icon: Speech, downloading: "Downloading the voice" },
 } as const;
 
-/** An agent's job waits for the face and person models or the scene model: Download here, and the agent goes on once they are in. */
-function ModelsQuestion({ kind }: { kind: "vision" | "scene" }) {
-  const question = useEditor((s) => (kind === "vision" ? s.visionModelQuestion : s.sceneModelQuestion));
+const ASKED = { vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion", object: "objectModelQuestion", voice: "voiceModelQuestion" } as const;
+const GETTING = { vision: "visionModelJob", scene: "sceneModelJob", separation: "separationModelJob", enhance: "enhanceModelJob", object: "objectModelJob", voice: "voiceModelJob" } as const;
+
+/** An agent's job waits for the face and person, the scene, the voice separation or the enhancing model, or for a voice: Download here, and the agent goes on once they are in. */
+function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
+  const question = useEditor((s) => (s[ASKED[kind]]?.voice?.terms ? null : s[ASKED[kind]]));
   const job = useEditor((s) => {
-    const id = kind === "vision" ? s.visionModelJob : s.sceneModelJob;
+    const id = s[GETTING[kind]];
     return id ? s.jobs[id] : undefined;
   });
   const running = job?.status === "running";
@@ -960,16 +1001,17 @@ function ModelsQuestion({ kind }: { kind: "vision" | "scene" }) {
         <copy.icon size={16} className="mt-px text-accent" />
         <div className="flex min-w-0 flex-col gap-0.5">
           <span id={`${kind}-question-title`} className="text-[13px] font-semibold text-fg">
-            {MODEL_QUESTION[kind].title}
+            {questionTitle(kind, question)}
           </span>
-          <span>{copy.text}</span>
+          <span>{questionNeed(kind)}</span>
           {/* The agent waits for this answer, so the AI lock does not hold it. */}
           <LockReason.Provider value={null}>
+            {question.voice && <VoiceDetails voice={question.voice} />}
             <div className="mt-2 flex flex-wrap gap-1.5">
-              <Button variant="primary" className="h-7 px-2.5 text-[12px]" onClick={() => answerModelQuestion(kind, true)}>
-                Download {question.sizeMb} MB
+              <Button variant="primary" className="h-7 px-2.5 text-[12px]" onClick={() => void answerModelQuestion(kind, true)}>
+                Download {formatBytes((question.sizeMb ?? 0) * 1e6)}
               </Button>
-              <Button variant="ghost" className="h-7 px-2.5 text-[12px]" onClick={() => answerModelQuestion(kind, false)}>
+              <Button variant="ghost" className="h-7 px-2.5 text-[12px]" onClick={() => void answerModelQuestion(kind, false)}>
                 Not now
               </Button>
             </div>
@@ -985,7 +1027,7 @@ function ModelsQuestion({ kind }: { kind: "vision" | "scene" }) {
         <span className="min-w-0 flex-1 truncate text-fg">{copy.downloading}</span>
         {job.progress > 0 && <span className="tabular text-muted">{Math.round(job.progress * 100)}%</span>}
         <LockReason.Provider value={null}>
-          <Button className="h-6 px-2 text-[12px]" title={copy.stop} onClick={() => void api.cancelJob(job.id)}>
+          <Button className="h-6 px-2 text-[12px]" title={`The AI goes on without ${kind === "vision" ? "them" : "it"}`} onClick={() => void api.cancelJob(job.id)}>
             Stop
           </Button>
         </LockReason.Provider>
@@ -1016,6 +1058,10 @@ function Conversation() {
   const items = useAgent((s) => s.items);
   const visionQuestion = useEditor((s) => s.visionModelQuestion);
   const sceneQuestion = useEditor((s) => s.sceneModelQuestion);
+  const separationQuestion = useEditor((s) => s.separationModelQuestion);
+  const enhanceQuestion = useEditor((s) => s.enhanceModelQuestion);
+  const objectQuestion = useEditor((s) => s.objectModelQuestion);
+  const voiceQuestion = useEditor((s) => s.voiceModelQuestion);
   // The editor's conversation asks for the face and person models and the scene model; Your style's is about the style.
   const project = useContext(About) === "project";
   useEffect(() => {
@@ -1044,7 +1090,13 @@ function Conversation() {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [items, visionQuestion, sceneQuestion, working]);
+  }, [items, visionQuestion, sceneQuestion, separationQuestion, enhanceQuestion, objectQuestion, voiceQuestion, working]);
+  const member = useAgent((s) => s.member);
+  // Another agent's tab opens at what it does now.
+  useLayoutEffect(() => {
+    pinned.current = true;
+    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [member]);
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -1059,26 +1111,12 @@ function Conversation() {
     if (el) el.scrollTop = el.scrollHeight;
   };
   const lastUser = items.map((i) => i.kind).lastIndexOf("user");
-  const turnReplies = new Map<number, string>();
-  let turn: string[] = [];
-  let copyAt = -1;
-  const endTurn = () => {
-    if (copyAt >= 0) turnReplies.set(copyAt, turn.join("\n\n"));
-    turn = [];
-    copyAt = -1;
-  };
   const answering = working ? Math.max(0, items.findLastIndex((it) => it.kind === "user" && (it.at ?? 0) <= (startedAt ?? Infinity))) : items.length;
-  items.slice(0, answering).forEach((item, i) => {
-    if (item.kind === "user") endTurn();
-    else if (item.kind === "agent") {
-      turn.push(item.text);
-      copyAt = i;
-    } else if (item.kind === "options") {
-      turn.push([item.question, ...item.options.map((o) => `- ${o.label}${o.detail ? `: ${o.detail}` : ""}`)].filter(Boolean).join("\n"));
-      copyAt = i;
-    } else if ((item.kind === "run" || item.kind === "stopped") && copyAt >= 0) copyAt = i;
-  });
-  endTurn();
+  const turnReplies = replies(items.slice(0, answering));
+  // A message sent to the agents meanwhile comes after them.
+  const teamAt = working ? items.findLastIndex((it) => it.kind === "team" && it.endedAt === null) : -1;
+  const team = items[teamAt]?.kind === "team" ? items[teamAt] : null;
+  const askedAt = items.slice(0, Math.max(0, teamAt)).findLastIndex((it) => it.kind === "user");
   // A reopened chat says when it was, and when today's part of it starts.
   const sentAt = (from: number) => {
     const user = items.slice(from).find((i) => i.kind === "user");
@@ -1093,6 +1131,7 @@ function Conversation() {
   }
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {team && <TeamTabs team={team} />}
       <div
         ref={scroller}
         onScroll={(e) => {
@@ -1103,7 +1142,12 @@ function Conversation() {
         className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 pt-4 pb-2 text-[13px]"
       >
         {items.length === 0 ? <Empty /> : <div className="mt-auto" />}
-        {items.map((item, i) => (
+        {items.map((item, i) => {
+          // While agents work, the open one's work comes first: what the first one made for all is one row.
+          if (team && i > askedAt && i < teamAt) return i === askedAt + 1 ? <SharedPart key={i} items={items.slice(i, teamAt)} /> : null;
+          // A version in the project says what the whole message changed.
+          if (item.kind === "run" && item.runId && items.some((it) => it.kind === "looks" && it.used?.runId === item.runId && !it.used.undone)) return null;
+          return (
           <Fragment key={i}>
             {lines.has(i) && (
               <Separator>
@@ -1111,12 +1155,17 @@ function Conversation() {
               </Separator>
             )}
             {demoItems && i === 0 && <Separator>Tour demo · no AI ran</Separator>}
-            <Item item={item} index={i} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent")))} />
+            {item === team ? <MemberView team={team} /> : <Item item={item} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent" || x.kind === "team")))} />}
             {turnReplies.has(i) && <CopyButton text={turnReplies.get(i)!} label="Copy reply" shown className="-mt-2.5 -ml-1" />}
           </Fragment>
-        ))}
+          );
+        })}
         {project && <ModelsQuestion kind="vision" />}
         {project && <ModelsQuestion kind="scene" />}
+        {project && <ModelsQuestion kind="separation" />}
+        {project && <ModelsQuestion kind="enhance" />}
+        {project && <ModelsQuestion kind="object" />}
+        {project && <ModelsQuestion kind="voice" />}
       </div>
       {scrolledUp && (
         <button
@@ -1164,7 +1213,7 @@ function Chip({ icon, children, onRemove, label }: { icon: ReactNode; children: 
   );
 }
 
-function Elapsed() {
+export function Elapsed() {
   // The start lives in the store, so moving the panel during a run does not restart the count.
   const start = useAgent((s) => s.startedAt) ?? Date.now();
   const [, tick] = useState(0);
@@ -1236,13 +1285,17 @@ function Composer() {
   }, [selection, project]);
   const playhead = useEditor((s) => formatTime(s.timeUs, !s.playing));
   const otherRun = useEditor((s) => (s.aiRun && status === "idle" ? s.aiRun : null));
-  const asking = useEditor((s) => about === "project" && (!!s.visionModelQuestion || !!s.sceneModelQuestion));
+  const asking = useEditor((s) => about === "project" && (!!s.visionModelQuestion || !!s.sceneModelQuestion || !!s.separationModelQuestion || !!s.enhanceModelQuestion || !!s.objectModelQuestion || !!s.voiceModelQuestion));
   const field = useRef<HTMLTextAreaElement>(null);
   const name = agentName(agent, agents);
   const pictures = seesPictures(agent);
   const plan = useChatGpt((s) => agent === "chatgpt" && planReady(s.status));
   const installed = agent !== "chatgpt" && !!agents?.find((a) => a.id === agent)?.path;
   const working = status !== "idle";
+  const several = useAgent((s) => {
+    const team = s.status === "idle" ? undefined : s.items.findLast((it) => it.kind === "team" && it.endedAt === null);
+    return team?.kind === "team" ? team.members.length : 0;
+  });
   // The tour's scripted turn: its request is sent as written, by no agent, so nothing names or configures one.
   const demo = useAgent((s) => s.demo) && about === "project";
   const blocked = demo ? demoBlocked() : working ? steerBlocked() : sendBlocked();
@@ -1301,6 +1354,16 @@ function Composer() {
   return (
     <div className="shrink-0 px-3 pt-1 pb-3">
       {otherRun && <OtherRun label={otherRun} />}
+      {plan && !demo && (
+        <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] text-muted">
+          <ChatGptLogo size={12} className="shrink-0" />
+          Using ChatGPT plan
+          <span aria-hidden>·</span>
+          <button type="button" title="Review and limit what Nuzky uses, in ChatGPT's settings" onClick={() => openWebPage("chatGptUsage")} className="text-accent hover:underline">
+            Manage usage
+          </button>
+        </div>
+      )}
       {/* A click on the model menu or its button keeps the focus there, which the menu needs to stay open. */}
       <div data-tour="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="flex flex-col gap-2.5 rounded-xl border border-white/[.08] bg-white/[.055] pt-2.5 pr-2.5 pb-2 pl-3">
         {about === "style" && (
@@ -1433,7 +1496,7 @@ function Composer() {
           value={draft}
           readOnly={demo}
           aria-label={demo ? "Request to the AI demo" : `Message to ${name}`}
-          placeholder={demo ? (working ? "" : "After the tour, ask your own AI here") : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for another change…" : `Ask ${name} to edit…`}
+          placeholder={demo ? (working ? "" : "After the tour, ask your own AI here") : several ? `Tell all ${several} agents more…` : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for another change…" : `Ask ${name} to edit…`}
           onChange={(e) => useAgent.setState({ draft: e.target.value })}
           onPaste={(e) => {
             // A screenshot, or a file copied in Finder; text pastes as usual.
@@ -1455,7 +1518,7 @@ function Composer() {
           }}
           className="block max-h-40 w-full resize-none bg-transparent text-[13px] leading-[19px] text-fg outline-none placeholder:text-faint"
         />
-        <div className="flex items-center gap-0.5">
+        <div className="relative flex items-center gap-0.5">
           {!demo && (
             <IconButton
               label={pictures ? "Attach pictures or videos. You can also paste them into the field." : `${name} can't see pictures here`}
@@ -1481,6 +1544,7 @@ function Composer() {
           </IconButton>
           )}
           {(plan || installed) && !working && !demo && <ModelMenu />}
+          {(plan || installed) && !working && !demo && about === "project" && <TeamMenu />}
           <span className="flex-1" />
           {why ? (
             <span className="min-w-0 truncate pr-2 text-[12px] text-fg/85" role="status">
@@ -1496,10 +1560,10 @@ function Composer() {
                 pill
                 className="h-7 gap-1.5 bg-white/[.09]! px-[11px]! text-[12px] font-semibold hover:bg-white/[.14]! aria-disabled:hover:bg-white/[.09]!"
                 disabled={status === "stopping"}
-                title="Stop the agent. What it did so far stays, and Undo takes it back."
+                title={several ? "Stop all agents. What they did so far stays, and Undo takes it back." : "Stop the agent. What it did so far stays, and Undo takes it back."}
                 onClick={() => (demo ? stopDemo() : void stop())}
               >
-                <Square size={10} strokeWidth={2.5} /> Stop
+                <Square size={10} strokeWidth={2.5} /> {several ? "Stop all" : "Stop"}
               </Button>
               {(draft.trim() || attachments.length > 0) && sendButton}
             </>
@@ -1508,26 +1572,14 @@ function Composer() {
           )}
         </div>
       </div>
-      {plan && !demo && (
-        <div className="mt-1.5 flex items-center gap-1.5 px-1 text-[12px] text-muted">
-          <ChatGptLogo size={12} className="shrink-0" />
-          Using ChatGPT plan
-          <span aria-hidden>·</span>
-          <button type="button" title="Review and limit what Nuzky uses, in ChatGPT's settings" onClick={() => openWebPage("chatGptUsage")} className="text-accent hover:underline">
-            Manage usage
-          </button>
-        </div>
-      )}
     </div>
   );
 }
 
-/** The model and effort the panel sends with: one button, and a menu with the models over the effort. */
+/** The agent, model and effort the panel sends with: one button, and a menu with the agents beside their models, over the effort. */
 function ModelMenu() {
-  const about = useContext(About);
   const agent = useAgent((s) => s.agent);
   const models = useModels();
-  const list = models.lists[agent];
   const error = models.errors[agent];
   const { model, effort, efforts } = resolved(agent, models);
   // Without a model Claude Code, OpenCode and Gemini use their own setting, and so does Codex when its list didn't load.
@@ -1536,9 +1588,9 @@ function ModelMenu() {
     <Menu
       label="Model"
       up
-      // From the field's edge, so it fits the narrowest panel, 300 px.
-      width="w-64"
-      place={about === "project" ? "-left-[72px]" : "-left-9"}
+      width="max-w-[344px]"
+      place="-inset-x-2"
+      row
       shrink
       trigger={({ open, toggle, ref }) => (
         <button
@@ -1547,7 +1599,7 @@ function ModelMenu() {
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label={`Model: ${name}${effort ? `, effort: ${effortLabel(effort)}` : ""}`}
-          title="Choose the model and effort"
+          title="Choose the agent, model and effort"
           onClick={toggle}
           className={`flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-[12px] text-secondary hover:bg-white/[.08] ${open ? "bg-white/[.08]" : ""}`}
         >
@@ -1563,55 +1615,144 @@ function ModelMenu() {
       )}
     >
       {() => (
-        <>
-          <p className="px-2 pb-1 pt-1.5 text-[12px] font-semibold text-muted">Model</p>
-          {ownDefault(agent) && (
-            <MenuItem checked={!model} onClick={() => chooseModel(agent, null)}>
-              Default
-              <span className="ml-auto text-[12px] text-muted">{ownDefaultLabel(agent)}</span>
-            </MenuItem>
-          )}
-          {error ? (
-            <>
-              <p className="flex gap-1.5 px-2 py-1.5 text-[12px] leading-[17px] text-fg/85">
-                <AlertCircle size={13} className="mt-0.5 shrink-0 text-danger" />
-                {error}
-              </p>
-              <MenuItem onClick={() => void loadModels(agent, agent === "chatgpt" ? models.chatgptFor : null)}>Try again</MenuItem>
-            </>
-          ) : !list ? (
-            <p className="flex items-center gap-1.5 px-2 py-1.5 text-[12px] text-muted">
-              <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-              Loading models…
-            </p>
-          ) : (
-            list.map((m) => (
-              <MenuItem key={m.slug} checked={m.slug === model?.slug} onClick={() => chooseModel(agent, m.slug)}>
-                <span className="truncate">{m.displayName}</span>
-              </MenuItem>
-            ))
-          )}
+        <div className="flex h-[284px] min-h-[184px] shrink flex-col">
+          <div className="flex min-h-0 flex-1">
+            <AgentRail />
+            <div className="my-1 w-px shrink-0 bg-white/[.08]" />
+            <ModelList key={agent} />
+          </div>
           {efforts.length > 0 && (
-            <>
-              <div className="mx-1.5 my-1 h-px bg-white/[.08]" />
-              <p className="px-2 pb-1 pt-1.5 text-[12px] font-semibold text-muted">Effort</p>
-              <div className="px-1.5">
-                <Segmented
-                  compact
-                  label="Effort"
-                  value={effort}
-                  options={efforts.map((e) => ({ id: e, label: EFFORTS[e]?.short ?? effortLabel(e), title: effortLabel(e) }))}
-                  onChange={(e) => chooseEffort(agent, e)}
-                />
+            <div className="shrink-0 px-1 pb-1">
+              <div className="my-1 h-px bg-white/[.08]" />
+              <div className="flex items-baseline gap-3 px-1 pb-1.5 pt-1 text-[12px] leading-[16px]">
+                <span className="font-medium text-fg">Effort</span>
+                <span className="ml-auto min-w-0 truncate text-muted" aria-live="polite">
+                  {effort ? (EFFORTS[effort]?.hint ?? `${effortLabel(effort)} effort.`) : "Uses your Claude Code setting."}
+                </span>
               </div>
-              <p className="px-2 pb-1.5 pt-1.5 text-[12px] leading-[16px] text-muted" aria-live="polite">
-                {effort ? (EFFORTS[effort]?.hint ?? `${effortLabel(effort)} effort.`) : "Uses your Claude Code setting."}
-              </p>
-            </>
+              <Segmented
+                compact
+                label="Effort"
+                value={effort}
+                options={efforts.map((e) => ({ id: e, label: EFFORTS[e]?.short ?? effortLabel(e), title: effortLabel(e) }))}
+                onChange={(e) => chooseEffort(agent, e)}
+              />
+            </div>
           )}
-        </>
+        </div>
       )}
     </Menu>
+  );
+}
+
+const CHOSEN_MODEL = "[role=menuitemradio][aria-checked=true]";
+
+/** The agents of the model menu, one Tab stop: ↑/↓ move between them, → goes to the models. */
+function AgentRail() {
+  const agents = useAgent((s) => s.agents);
+  const agent = useAgent((s) => s.agent);
+  const left = useAgent((s) => s.jobs.some((j) => j.status === "running"));
+  const signedIn = useChatGpt((s) => planReady(s.status));
+  const ready: AgentId[] = [...(agents ?? []).filter((a) => a.path).map((a) => a.id), "chatgpt"];
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>("button")];
+    const i = rows.indexOf(document.activeElement as HTMLElement);
+    const menu = e.currentTarget.closest("[role=menu]");
+    const to =
+      e.key === "ArrowRight"
+        ? (menu?.querySelector<HTMLElement>(CHOSEN_MODEL) ?? menu?.querySelector<HTMLElement>("[role^=menuitem]"))
+        : { ArrowDown: rows[(i + 1) % rows.length], ArrowUp: rows[(i + rows.length - 1) % rows.length], Home: rows[0], End: rows[rows.length - 1] }[e.key];
+    if (!to) return;
+    e.preventDefault();
+    e.stopPropagation();
+    to.focus();
+  };
+  return (
+    <div className="w-[92px] shrink-0 overflow-y-auto p-1">
+      <div role="group" aria-label="Agent" className="relative flex flex-col" onKeyDown={onKey}>
+        <SegThumb value={agent} className="rounded-lg" />
+        {ready.map((id) => {
+          const signIn = id === "chatgpt" && !signedIn;
+          return (
+            <button
+              key={id}
+              type="button"
+              data-seg={id}
+              aria-pressed={id === agent}
+              tabIndex={id === agent ? 0 : -1}
+              title={id === agent ? undefined : `${signIn ? "Opens signing in to ChatGPT and starts" : "Starts"} a new chat${left ? ", and stops what the agent is still doing" : ""}. Your message stays.`}
+              onClick={(e) => {
+                e.currentTarget.focus();
+                pickAgent(id);
+              }}
+              className={`relative h-8 shrink-0 rounded-lg px-2 text-left text-[13px] whitespace-nowrap transition-colors duration-[120ms] ease-out ${id === agent ? "font-medium text-fg" : "text-fg/70 hover:text-fg"}`}
+            >
+              {id === "claude" ? "Claude" : agentName(id, agents)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** OpenCode names a model `provider/model`; the other agents name no provider. */
+const providerOf = (m?: AgentModel) => (m?.displayName.includes("/") ? m.displayName.slice(0, m.displayName.indexOf("/")) : "");
+
+/** The chosen agent's models, under their provider when they name one. ← goes to the agents. */
+function ModelList() {
+  const agent = useAgent((s) => s.agent);
+  const models = useModels();
+  const list = models.lists[agent];
+  const error = models.errors[agent];
+  const { model } = resolved(agent, models);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = scroller.current;
+    const chosen = box?.querySelector<HTMLElement>(CHOSEN_MODEL);
+    if (box && chosen) box.scrollTop = chosen.offsetTop - (box.clientHeight - chosen.offsetHeight) / 2;
+  }, [list]);
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.closest("[role=menu]")?.querySelector<HTMLElement>("[aria-label=Agent] [aria-pressed=true]")?.focus();
+  };
+  return (
+    <div ref={scroller} onKeyDown={onKey} className="scroll-shown relative min-w-0 flex-1 scroll-py-1 overflow-y-auto p-1">
+      {ownDefault(agent) && (
+        <MenuItem checked={!model} onClick={() => chooseModel(agent, null)}>
+          <span className="flex-1" title={ownDefaultLabel(agent)}>
+            Default
+          </span>
+        </MenuItem>
+      )}
+      {error ? (
+        <>
+          <p className="flex gap-1.5 px-2 py-1.5 text-[12px] leading-[17px] text-fg/85">
+            <AlertCircle size={13} className="mt-0.5 shrink-0 text-danger" />
+            {error}
+          </p>
+          <MenuItem onClick={() => void loadModels(agent, agent === "chatgpt" ? models.chatgptFor : null)}>Try again</MenuItem>
+        </>
+      ) : !list ? (
+        <p className="flex h-8 items-center gap-2 px-2 text-[12px] text-muted">
+          <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
+          Loading models…
+        </p>
+      ) : (
+        list.map((m, i) => (
+          <Fragment key={m.slug}>
+            {providerOf(m) !== providerOf(list[i - 1]) && <p className="truncate px-2 pb-1 pt-2 text-[12px] leading-[16px] text-muted">{providerOf(m)}</p>}
+            <MenuItem checked={m.slug === model?.slug} onClick={() => chooseModel(agent, m.slug)}>
+              <span className="truncate" title={m.displayName}>
+                {m.displayName.slice(providerOf(m) ? providerOf(m).length + 1 : 0)}
+              </span>
+            </MenuItem>
+          </Fragment>
+        ))
+      )}
+    </div>
   );
 }
 
@@ -1620,14 +1761,12 @@ function ModelMenu() {
 export function AiPanel({
   panelRef,
   className = "",
-  style,
   about = "project",
   onClose,
   shared = false,
 }: {
   panelRef: React.RefObject<HTMLElement | null>;
   className?: string;
-  style?: React.CSSProperties;
   about?: AiAbout;
   onClose?: () => void;
   /** In the column it shares with the inspector, with the switch between them in place of the agent's name. */
@@ -1660,7 +1799,6 @@ export function AiPanel({
       ref={panelRef as React.RefObject<HTMLElement>}
       aria-label="AI"
       className={`pane flex flex-col overflow-hidden ${className}`}
-      style={style}
     >
       <header
         // The header's empty space moves the panel too; its buttons keep their clicks.

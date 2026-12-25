@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { ArrowDownToLine, Copy, Layers, Link2, Link2Off, ListVideo, Magnet, Mic, Music2, PanelLeftClose, PanelRightClose, RotateCw, Scissors, Snowflake, Trash2, UnfoldHorizontal, ZoomIn, ZoomOut } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -18,6 +19,7 @@ import {
   mainClips,
   projectDuration,
   replaceBlocker,
+  restackEdit,
   splitAtPlayhead,
   splitBlocker,
   toggleTrackLink,
@@ -27,10 +29,13 @@ import {
   useEditor,
 } from "../../lib/store";
 import { useDockLayout } from "../../lib/dock";
-import { US, formatDuration, formatTime } from "../../lib/time";
+import { blockFloor, blockLength, blockSpan, blockStart, mainInsertIndex, mainSlot, packs, snap } from "../../lib/moves";
+import { heardUs } from "../../lib/soundPlace";
+import { fillsShot, shotOf } from "../../lib/shots";
+import { US, formatDuration, formatTime, tickStep } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
 import { candidateReason, thumbnailOf, useCandidates, useCover } from "../../lib/cover";
-import { describePeek } from "../../lib/peek";
+import { describePeek, type PeekMark } from "../../lib/peek";
 import { playRelease, useAgentCursor } from "../../lib/agentCursor";
 import { usePlugins } from "../../lib/plugins";
 import { usePreview } from "../../lib/preview";
@@ -38,19 +43,22 @@ import { addDropResolver, pickAndReplace, type DropMedia } from "../panel/assets
 import { AiRunCapsule } from "../AiRunCapsule";
 import { IconButton, LockReason, RangeInput } from "../ui";
 import { ClipMenu, type MenuAt } from "./ClipMenu";
-import { CLIP_INSET, ClipView } from "./ClipView";
+import { CLIP_INSET, ClipView, clipTrack, continuesOn } from "./ClipView";
 import { CutMarkers } from "./CutMarkers";
 import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
 import { OverlayButton } from "./OverlayButton";
+import { TimelineTabs, NewTimelineButton } from "./TimelineTabs";
+import { openTimelineOf, scrolled, shownText, viewOf } from "../../lib/timelineViews";
 import { TrackHeader } from "./TrackHeader";
-import { SNAP_PX, blockFloor, blockLength, blockSpan, blockStart, dragFade, dragResult, isFade, keepSelection, mainInsertIndex, mainSlot, packs, snap, useTimelineGestures, type Drag } from "./useTimelineGestures";
+import { SNAP_PX, dragFade, dragResult, isFade, keepSelection, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
 import { labelWidth } from "../../lib/textWidth";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
+import { MAC } from "../../lib/system";
 
-const HEADER_COL = 135;
+const HEADER_COL = 146;
 const LANE_PAD = 7;
 const HEADER_W = HEADER_COL + LANE_PAD;
 const RULER_H = 37;
@@ -230,14 +238,10 @@ function nudge(clipId: string, dir: -1 | 1, second: boolean) {
 function restack(clipId: string, up: boolean, moving: () => void) {
   const selection = useEditor.getState().selection;
   const done = editClip(clipId, (c, track, project): EditCmd | null => {
-    if (track.kind === "audio" || track.id === MAIN_TRACK) return null;
-    const visual = project.tracks.filter((t) => t.kind !== "audio");
-    const past = visual[visual.findIndex((t) => t.id === track.id) + (up ? 1 : -1)];
-    if (!past || (!up && past.id === MAIN_TRACK)) return null;
-    moving();
-    const newTrack = up ? "above" : "below";
     const ids = selection.includes(c.id) ? track.clips.filter((o) => selection.includes(o.id)).map((o) => o.id) : [c.id];
-    return ids.length > 1 ? { type: "moveClips", clipIds: ids, offsetUs: 0, trackId: past.id, newTrack } : { type: "moveClip", clipId: c.id, trackId: past.id, startUs: c.startUs, newTrack };
+    const edit = restackEdit(project, track, ids, up);
+    if (edit) moving();
+    return edit;
   });
   if (selection.length > 1 && selection.includes(clipId)) keepSelection(done);
 }
@@ -257,12 +261,9 @@ function focusClipIn(box: HTMLDivElement | null, id: string, lanesTop: number) {
   else if (r.bottom > bottom) box.scrollTop += r.bottom - bottom;
 }
 
-function tickStep(zoom: number): number {
-  for (const s of [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]) if (s * zoom >= 72) return s;
-  return 1200;
-}
-
 const VISIBLE_STEP = 400;
+/** Longer than clips take to slide to where a change put them (`useCutMotion`, the agent's pointer). */
+const SLIDES_MS = 600;
 
 const overlayLaneShownFor = (drawn: Project, cover: unknown, peeking: boolean) =>
   !cover && !peeking && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
@@ -351,11 +352,16 @@ const coverLabels = (root: HTMLElement | null, x: number, w: number) => {
   }
 };
 
+/** Carries the playhead line on over the horizontal scrollbar, which the line itself, inside the scroller, ends above. */
+function placeTail(tail: HTMLDivElement | null, scroller: HTMLDivElement | null, x: number) {
+  if (tail && scroller) tail.style.transform = `translateX(${LANE_PAD + x - scroller.scrollLeft}px)`;
+}
+
 /**
  * The playhead line, the one part of the timeline that follows playback frame by frame; it keeps itself in view while playing,
  * except while `follow` is off: a box select scrolls the timeline itself.
  */
-function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: number; scroller: RefObject<HTMLDivElement | null>; follow: boolean; atUs: number | null; fraction: boolean; height: number }) {
+function Playhead({ zoom, scroller, tail, follow, atUs, fraction }: { zoom: number; scroller: RefObject<HTMLDivElement | null>; tail: RefObject<HTMLDivElement | null>; follow: boolean; atUs: number | null; fraction: boolean }) {
   const timeUs = useEditor((s) => atUs ?? s.timeUs);
   const playing = useEditor((s) => s.playing);
   const line = useRef<HTMLDivElement>(null);
@@ -369,6 +375,14 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
     }
   }, [playing, timeUs, fraction, zoom]);
   useLayoutEffect(() => coverLabels(scroller.current, head.current.x, head.current.w));
+  // Not in a layout effect: the scroller around this line has no ref yet when the line first shows.
+  useEffect(() => {
+    const el = scroller.current;
+    const place = () => placeTail(tail.current, el, head.current.x);
+    place();
+    el?.addEventListener("scroll", place);
+    return () => el?.removeEventListener("scroll", place);
+  }, [scroller, tail, timeUs, zoom, playing]);
   // While playing, the time arrives with each frame the engine draws, 30 times a second for most phone videos, so the
   // line would move in steps of 2 px at the default zoom and 20 px at the closest. It moves on every display frame
   // instead, by the time passed since the last frame arrived, and never more than 100 ms past it, so it waits for a
@@ -398,6 +412,7 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
       }
       head.current.x = x;
       coverLabels(scroller.current, x, head.current.w);
+      placeTail(tail.current, scroller.current, x);
       frame = requestAnimationFrame(move);
     };
     move(performance.now());
@@ -405,7 +420,7 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
       cancelAnimationFrame(frame);
       arrived();
     };
-  }, [playing, zoom, fraction, scroller]);
+  }, [playing, zoom, fraction, scroller, tail]);
   useEffect(() => {
     const el = scroller.current;
     if (!el || !playing || !follow) return;
@@ -417,8 +432,8 @@ function Playhead({ zoom, scroller, follow, atUs, fraction, height }: { zoom: nu
     <div
       ref={line}
       data-playhead
-      className="pointer-events-none absolute top-0 z-[45] will-change-transform"
-      style={{ left: HEADER_W, height, transform: playing ? undefined : `translateX(${(timeUs / US) * zoom}px)` }}
+      className="pointer-events-none absolute inset-y-0 z-[45] will-change-transform"
+      style={{ left: HEADER_W, transform: playing ? undefined : `translateX(${(timeUs / US) * zoom}px)` }}
     >
       <div className="absolute -left-px bottom-0 w-[2px] bg-playhead shadow-[0_0_2px_rgb(0_0_0/.7)]" style={{ top: RULER_H - TICKS_BOTTOM }} />
       <div className="sticky top-[3px] flex w-0 flex-col items-center">
@@ -470,11 +485,11 @@ export function Timeline({ height }: { height: number }) {
   const voiceoverOpen = useVoiceover((s) => s.phase !== "closed");
   // Stop or Cancel in the voiceover ends a take; this button only closes it between takes.
   const voiceoverBusy = useVoiceover((s) => s.phase === "countdown" || s.phase === "recording" || s.phase === "stopping");
-  const recording = useVoiceover((s) => s.phase === "recording" || s.phase === "stopping");
   const coverFromImage = useEditor((s) => !!(cover && thumbnailOf(s.snap?.project, cover)?.image));
   const candidates = useCandidates();
   const { select, setZoom } = useEditor.getState();
   const scroller = useRef<HTMLDivElement>(null);
+  const playheadTail = useRef<HTMLDivElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const rightTools = useRef<HTMLDivElement>(null);
   const shortRun = useShortRun(toolbar, rightTools, running);
@@ -483,11 +498,41 @@ export function Timeline({ height }: { height: number }) {
   const overlayLane = useRef<HTMLDivElement>(null);
   const [snapping, setSnapping] = useState(true);
   const [view, setView] = useState({ left: 0, width: 1000 });
+  const readView = useCallback(() => {
+    const el = scroller.current;
+    if (el) Object.assign(scrolled, { left: el.scrollLeft, top: el.scrollTop });
+    if (el) setView((v) => (v.left === el.scrollLeft && v.width === el.clientWidth ? v : { left: el.scrollLeft, width: el.clientWidth }));
+  }, []);
+  const readViewBeforePaint = useCallback(() => flushSync(readView), [readView]);
+  const zoomAnchor = useRef<{ t: number; px: number } | null>(null);
+  const [shownZoom, setShownZoom] = useState(zoom);
+  const zoomedLeft = useRef(0);
+  // Another timeline shows where the user left it.
+  const openId = openTimelineOf(snap0)?.id;
+  // Projects with one timeline share a key, as nothing is kept for them.
+  const openKey = snap0 && snap0.timelines.length > 1 ? `${snap0.path}#${openId}` : "";
+  const [shownTimeline, setShownTimeline] = useState(openKey);
+  if (shownTimeline !== openKey) {
+    zoomedLeft.current = (snap0 && openId ? viewOf(snap0.path, openId)?.left : 0) ?? 0;
+    setShownTimeline(openKey);
+    setShownZoom(zoom);
+    setView({ left: zoomedLeft.current, width: view.width });
+  } else if (shownZoom !== zoom) {
+    const lane = view.width - HEADER_W;
+    const t = useEditor.getState().timeUs / US;
+    const px = t * shownZoom - view.left;
+    const anchor = zoomAnchor.current ?? { t, px: px >= 0 && px <= lane ? px : lane / 2 };
+    zoomedLeft.current = Math.max(0, anchor.t * zoom - anchor.px);
+    setShownZoom(zoom);
+    setView({ left: zoomedLeft.current, width: view.width });
+  }
   const [menu, setMenu] = useState<MenuAt | null>(null);
   /** The clip keyboard focus was on last; it stays the timeline's tab stop. */
   const [focusId, setFocusId] = useState<string | null>(null);
   /** The focused clip, so focus can move on when it is deleted; null once focus left the clips. */
   const focusPlace = useRef<string | null>(null);
+  /** The clip that takes the focus of a deleted one once it is drawn. */
+  const focusNext = useRef<string | null>(null);
   /** A clip Alt+↑/↓ moved a layer, scrolled into view when it shows on its new track. */
   const restacked = useRef<string | null>(null);
   /** The project as last shown, where a deleted clip's neighbours are found. */
@@ -510,7 +555,14 @@ export function Timeline({ height }: { height: number }) {
   // the button never shows it, since the box selects the clips drawn.
   const [peek, setPeek] = useState<Peek | null>(null);
   const peekShown = peek && !locked && !box && project && peek.revision === snap0?.revision ? peek : null;
-  const described = useMemo(() => (peekShown && project ? describePeek(project, peekShown.project) : null), [peekShown, project]);
+  const described = useMemo(() => {
+    if (!peekShown || !project) return null;
+    const elsewhere = shownText(peekShown.shown);
+    // A step made on another timeline is told, as these lanes show none of it.
+    if (peekShown.shown.opened) return { draw: "now" as const, marks: new Map<string, PeekMark>(), lines: [elsewhere!.replace("so it opened", "so it opens")] };
+    const here = describePeek(project, peekShown.project);
+    return elsewhere ? { ...here, lines: [...here.lines, elsewhere] } : here;
+  }, [peekShown, project]);
   const drawn = peekShown && described?.draw === "then" ? peekShown.project : shownProject;
   // While a plugin is open, the clips its run would change are marked where they are now; editing goes on.
   const pluginPreview = usePlugins((s) => s.preview);
@@ -530,6 +582,25 @@ export function Timeline({ height }: { height: number }) {
   // each side, so scrolling re-renders the clips once per step instead of on every scroll event.
   const windowFrom = Math.floor(view.left / VISIBLE_STEP) * VISIBLE_STEP;
   const visible = useMemo<[number, number]>(() => [windowFrom - 200, windowFrom + view.width + VISIBLE_STEP + 200], [windowFrom, view.width]);
+  // Only the clips in that window are drawn. One a change moves out of it stays until it has slid away.
+  const inWindow = (at: { startUs: number; durationUs: number }) => ((at.startUs + at.durationUs) / US) * zoom >= visible[0] && (at.startUs / US) * zoom <= visible[1];
+  const [settled, setSettled] = useState(drawn);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(drawn), SLIDES_MS);
+    return () => window.clearTimeout(timer);
+  }, [drawn]);
+  // For every clip, also those out of view, so their pictures are there when they come into it.
+  useEffect(() => {
+    const files = new Map(drawn?.assets.map((a) => [a.id, a]));
+    const { loadThumb, loadFilmstrip } = useEditor.getState();
+    for (const id of new Set(tracks.flatMap((t) => (t.kind === "audio" ? [] : t.clips.flatMap((c) => (c.content.type === "media" ? [c.content.assetId] : [])))))) {
+      const asset = files.get(id);
+      if (!asset || asset.kind === "audio" || asset.emptyShot) continue;
+      loadThumb(id);
+      if (asset.kind === "video") loadFilmstrip(id);
+    }
+  }, [drawn, tracks]);
+  const cameFrom = useMemo(() => (settled && settled !== drawn ? new Map(allClips(settled).map((c) => [c.id, c])) : null), [settled, drawn]);
 
   // Media dropped on the middle of a clip that can show or play it goes in that clip; its ends insert beside it.
   // While Undo or Redo is hovered the clips are drawn where they were, so nothing is offered.
@@ -546,10 +617,22 @@ export function Timeline({ height }: { height: number }) {
       if (!found || found.track.locked || c?.type !== "media" || c.speed === 0 || x < r.left + end || x > r.right - end) return null;
       const fits = found.track.kind === "video" ? media.kind !== "audio" : found.track.kind === "audio" && media.kind !== "image" && media.hasAudio !== false;
       // The engine's tolerance: one frame of the clip's source.
-      const short = media.kind !== "image" && media.durationUs !== undefined && media.durationUs + minUs * c.speed < found.clip.durationUs * c.speed;
+      const neededUs = found.track.kind === "audio" ? heardUs(project, found.clip) : found.clip.durationUs;
+      const short = media.kind !== "image" && media.durationUs !== undefined && media.durationUs + minUs * c.speed < neededUs * c.speed;
       return fits ? { clipId: found.clip.id, short } : null;
     },
     [project, peeking, minUs],
+  );
+
+  /** The empty shot a point is over, the whole of it, whose clip dragged media fills; several files go on in the next ones. */
+  const fillTarget = useCallback(
+    (x: number, y: number, media: DropMedia | null) => {
+      const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-clip-id]");
+      if (peeking || media?.kind === "audio" || !project || !el || !scroller.current?.contains(el)) return null;
+      const shot = shotOf(project, el.dataset.clipId!);
+      return shot ? { clipId: shot.clip.id, short: !!media && !media.several && !fillsShot(media, shot) } : null;
+    },
+    [project, peeking],
   );
 
   const playing = useEditor((s) => s.playing);
@@ -582,46 +665,49 @@ export function Timeline({ height }: { height: number }) {
     () =>
       addDropResolver((x, y, media) => {
         const place = dropAt(x, y);
-        return place && { ...place, replaceId: replaceTarget(x, y, media)?.clipId ?? null };
+        if (!place) return null;
+        const fill = fillTarget(x, y, media)?.clipId;
+        return fill ? { ...place, replaceId: null, fillId: fill } : { ...place, replaceId: replaceTarget(x, y, media)?.clipId ?? null };
       }),
-    [dropAt, replaceTarget],
+    [dropAt, replaceTarget, fillTarget],
   );
 
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const update = () => setView({ left: el.scrollLeft, width: el.clientWidth });
-    update();
-    const ro = new ResizeObserver(update);
+    readView();
+    const ro = new ResizeObserver(readViewBeforePaint);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [readView, readViewBeforePaint]);
 
-  // Zooming keeps one moment where it is on screen: the one under the pointer for Ctrl + wheel,
-  // otherwise the playhead, which comes to the middle when it was out of view.
-  const zoomAnchor = useRef<{ t: number; px: number } | null>(null);
-  const shownZoom = useRef(zoom);
+  useLayoutEffect(() => {
+    zoomAnchor.current = null;
+    if (scroller.current) scroller.current.scrollLeft = zoomedLeft.current;
+    readView();
+  }, [zoom, readView]);
+
   useLayoutEffect(() => {
     const el = scroller.current;
-    const before = shownZoom.current;
-    shownZoom.current = zoom;
-    if (!el || before === zoom) return;
-    const lane = el.clientWidth - HEADER_W;
-    let anchor = zoomAnchor.current;
-    zoomAnchor.current = null;
-    if (!anchor) {
-      const t = useEditor.getState().timeUs / US;
-      const px = t * before - el.scrollLeft;
-      anchor = { t, px: px >= 0 && px <= lane ? px : lane / 2 };
-    }
-    el.scrollLeft = Math.max(0, anchor.t * zoom - anchor.px);
-  }, [zoom]);
+    const { snap } = useEditor.getState();
+    if (!el || !snap) return;
+    const there = viewOf(snap.path, openTimelineOf(snap)?.id ?? "");
+    el.scrollLeft = there?.left ?? 0;
+    el.scrollTop = there?.top ?? 0;
+    readView();
+  }, [openKey, readView]);
 
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!e.ctrlKey && !e.metaKey) {
+        const nothingBelow = el.scrollHeight <= el.clientHeight;
+        if (MAC || e.shiftKey || e.deltaX || !nothingBelow) return;
+        el.scrollLeft += e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * 40;
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
       const z = useEditor.getState().zoom;
       const px = e.clientX - el.getBoundingClientRect().left - HEADER_W;
@@ -667,25 +753,34 @@ export function Timeline({ height }: { height: number }) {
     const next = [...clips.slice(at + 1), ...clips.slice(0, at).reverse()].find((c) => findClip(project, c.id));
     if (!next) return;
     select([next.id]);
-    scroller.current?.querySelector<HTMLElement>(`[data-clip-id="${next.id}"]`)?.focus({ preventScroll: true });
+    setFocusId(next.id);
+    focusNext.current = next.id;
   }, [project, select]);
+  // The clip after a deleted one may lie off screen, where only the tab stop is drawn.
+  useLayoutEffect(() => {
+    const id = focusNext.current;
+    focusNext.current = null;
+    if (id) scroller.current?.querySelector<HTMLElement>(`[data-clip-id="${id}"]`)?.focus({ preventScroll: true });
+  }, [focusId]);
 
   const placed = useRef({ project, selection });
+  const placedOn = useRef(openKey);
   useLayoutEffect(() => {
     const { project: prev, selection: prevSelection } = placed.current;
     placed.current = { project, selection };
     const el = scroller.current;
     if (!el || !prev || !project || prev === project || agentHeld || useEditor.getState().aiRun) return;
+    if (placedOn.current !== openKey) return void (placedOn.current = openKey);
     const trackOf = (p: Project, id: string) => findClip(p, id)?.track.id;
     const id = [...(snap0?.select ?? []), ...prevSelection, ...selection].find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(prev, id));
-    const clip = id && el.querySelector<HTMLElement>(`[data-clip-id="${id}"]`);
-    if (!clip) return;
+    const lane = id && rows.current.get(trackOf(project, id)!);
+    if (!lane) return;
     const view = el.getBoundingClientRect();
-    const r = clip.getBoundingClientRect();
+    const r = lane.getBoundingClientRect();
     const [top, bottom] = [view.top + lanesTopNow.current, view.top + el.clientHeight];
     if (r.top < top) el.scrollTop -= top - r.top;
     else if (r.bottom > bottom) el.scrollTop += r.bottom - bottom;
-  }, [project, snap0, agentHeld, selection]);
+  }, [project, snap0, openKey, agentHeld, selection]);
 
   // A preview can take the focused clip off screen for a moment; when it ends, the clip gets focus back.
   useEffect(() => {
@@ -697,7 +792,7 @@ export function Timeline({ height }: { height: number }) {
   const trimAtCut = useCallback(
     (e: React.PointerEvent, clipId: string, edge: "trimL" | "trimR") => {
       const found = project && findClip(project, clipId);
-      if (found) startClipDrag(e, found.clip, found.track, edge);
+      if (found) startClipDrag(e, found.clip, found.track.id, edge);
     },
     [project, startClipDrag],
   );
@@ -743,6 +838,15 @@ export function Timeline({ height }: { height: number }) {
     : block && layout?.slotUs != null
       ? layout.slotUs - block.block[0].startUs
       : ghostTiming.startUs - (spread ?? [drag.clip])[0].startUs;
+  const assets = new Map(project.assets.map((a) => [a.id, a]));
+  const drawnAssets = drawn === project ? assets : new Map(drawn.assets.map((a) => [a.id, a]));
+  const missingIds = new Set(snap0?.missing);
+  const chosen = new Set(selection);
+  /** What a clip's view needs of the project around it. */
+  const around = (clip: Clip, track: Track, startUs = clip.startUs, from = assets) => {
+    const asset = clip.content.type === "media" ? from.get(clip.content.assetId) : undefined;
+    return { track: clipTrack(track), asset, missing: !!asset && missingIds.has(asset.id), follows: continuesOn(track, clip, startUs) };
+  };
   /** The ghosts of what the drag carries: the clip, or the selected clips of its track at their times. */
   const carried = (track: Track, height: number) =>
     drag &&
@@ -751,8 +855,7 @@ export function Timeline({ height }: { height: number }) {
       <ClipView
         key={clip.id}
         clip={clip}
-        track={track}
-        project={project}
+        {...around(clip, track, spread ? clip.startUs + groupShiftUs : ghostTiming.startUs)}
         zoom={zoom}
         height={height}
         visible={visible}
@@ -763,7 +866,7 @@ export function Timeline({ height }: { height: number }) {
     ));
   const gapBelow = drag?.moved && drag.target && typeof drag.target === "object" ? drag.target.below : null;
   const ghostTrackId = drag?.moved && !gapBelow ? (drag.target === undefined ? drag.trackId : (drag.target as string | null)) : null;
-  const replacing = assetDrag ? replaceTarget(assetDrag.x, assetDrag.y, dragMedia) : null;
+  const replacing = assetDrag ? (fillTarget(assetDrag.x, assetDrag.y, dragMedia) ?? replaceTarget(assetDrag.x, assetDrag.y, dragMedia)) : null;
   // Media dropped on the magnetic main track goes in at a cut, so the line shows that cut.
   const place = assetDrag && !replacing ? dropAt(assetDrag.x, assetDrag.y) : null;
   const dropTime = !place
@@ -776,8 +879,6 @@ export function Timeline({ height }: { height: number }) {
           return i < main.length ? main[i].startUs : main.reduce((end, c) => Math.max(end, c.startUs + c.durationUs), 0);
         })();
   const emptyTimeline = allClips(drawn).length === 0;
-  const overlayRows = overlayLaneShownFor(drawn, cover, !!peekShown) && tracks.some((t) => t.id === MAIN_TRACK) ? OVERLAY_LANE_H + ROW_GAP : 0;
-  const lanesEnd = lanesTop + tracks.reduce((h, t) => h + rowHeight(t, compact) + ROW_GAP, overlayRows) + (recording ? 58 + ROW_GAP : 0);
   const overlayLaneShown = overlayLaneShownFor(drawn, cover, !!peekShown);
   const dragTrack = drag ? project.tracks.find((t) => t.id === drag.trackId) : undefined;
   const dragKind = dragTrack?.kind ?? null;
@@ -810,7 +911,17 @@ export function Timeline({ height }: { height: number }) {
   const known = (id: string | null | undefined) => !!id && allClips(project).some((c) => c.id === id);
   const tabStop = known(focusId) ? focusId : known(selection[0]) ? selection[0] : (mainClips(project)[0]?.id ?? tracks.find((t) => t.clips.length > 0)?.clips[0]?.id ?? null);
 
-  const focusClip = (id: string) => focusClipIn(scroller.current, id, lanesTop);
+  const focusClip = (id: string) => {
+    const el = scroller.current;
+    const to = findClip(project, id)?.clip;
+    // Only clips in view are drawn, so the one to focus comes into view first.
+    if (el && to && !el.querySelector(`[data-clip-id="${id}"]`)) {
+      const x = (to.startUs / US) * zoom;
+      el.scrollLeft = x < view.left ? Math.max(0, x - 24) : x - lanesShown + Math.min((to.durationUs / US) * zoom, lanesShown - 48) + 24;
+      readViewBeforePaint();
+    }
+    focusClipIn(el, id, lanesTop);
+  };
 
   // Arrows move between clips and select the one they reach, so Delete, S, Q, W and Ctrl+D act on
   // the clip with focus. Ctrl+arrows move focus only, to add clips with Shift+Enter; Alt+←/→
@@ -896,7 +1007,8 @@ export function Timeline({ height }: { height: number }) {
   const linked = !project.unlinked;
 
   return (
-    <section className="pane flex shrink-0 flex-col overflow-hidden bg-well" style={{ height }} aria-label="Timeline">
+    <section className="pane relative flex shrink-0 flex-col overflow-hidden bg-well" style={{ height }} aria-label="Timeline">
+      {!cover && <TimelineTabs />}
       <div
         ref={toolbar}
         data-timeline-toolbar
@@ -1020,6 +1132,7 @@ export function Timeline({ height }: { height: number }) {
               {linked ? <Link2 size={16} /> : <Link2Off size={16} />}
             </IconButton>
           )}
+          {!cover && <NewTimelineButton className={`${SIDE_TOOLS} ${QUIET}`} />}
           {!cover && (
             <IconButton
               round
@@ -1037,7 +1150,7 @@ export function Timeline({ height }: { height: number }) {
             <IconButton
               round
               className={`${SIDE_TOOLS} ${voiceoverOpen ? ON : QUIET}`}
-              label={voiceoverOpen ? "Close voiceover" : locked ? lockedLabel("Record voiceover") : "Record voiceover"}
+              label={voiceoverOpen ? "Close voiceover" : locked ? lockedLabel("Voiceover") : "Voiceover: record it or have text read aloud"}
               active={voiceoverOpen}
               disabled={voiceoverOpen ? voiceoverBusy : locked}
               onClick={() => void (voiceoverOpen ? closeVoiceover() : openVoiceover())}
@@ -1082,12 +1195,16 @@ export function Timeline({ height }: { height: number }) {
         </div>
       </div>
 
+      <div aria-hidden className="pointer-events-none absolute right-[11px] z-10 bottom-0 h-[11px] overflow-hidden" style={{ left: 1 + HEADER_COL }}>
+        <div ref={playheadTail} data-playhead-tail className="absolute inset-y-0 -left-px w-[2px] bg-playhead" />
+      </div>
+
       <div
         ref={scroller}
         data-timeline
         data-header={HEADER_W}
         className="relative mr-[11px] mb-px ml-px min-h-0 flex-1 overflow-auto overscroll-none"
-        onScroll={(e) => setView({ left: e.currentTarget.scrollLeft, width: e.currentTarget.clientWidth })}
+        onScroll={readViewBeforePaint}
       >
         <div className="relative flex flex-col" style={{ width: HEADER_W + laneWidth, minHeight: "100%", "--band-w": `${Math.max(0, view.width - HEADER_COL)}px` } as CSSProperties}>
           <div
@@ -1186,8 +1303,11 @@ export function Timeline({ height }: { height: number }) {
                         Drag clips here from Media to build the cut
                       </div>
                     )}
-                    {track.clips.map((clip) => {
+                    {track.clips.map((clip, i) => {
                       const timing = isMain ? layout?.timing.get(clip.id) : undefined;
+                      const before = cameFrom?.get(clip.id);
+                      const drawnHere = inWindow(timing ?? clip) || (before && inWindow(before));
+                      if (!drawnHere && clip.id !== tabStop && clip.id !== focusPlace.current && clip.id !== drag?.clip.id) return null;
                       const left = ((timing ?? clip).startUs / US) * zoom + CLIP_INSET;
                       const end = laneEnd - left;
                       if (drag?.moved && (drag.clip.id === clip.id || groupIds.has(clip.id) || blockIds.has(clip.id))) {
@@ -1205,12 +1325,13 @@ export function Timeline({ height }: { height: number }) {
                         <ClipView
                           key={clip.id}
                           clip={clip}
-                          track={track}
-                          project={drawn}
+                          {...around(clip, track, (isMain ? layout?.timing.get(clip.id)?.startUs : undefined) ?? clip.startUs, drawnAssets)}
+                          nth={i + 1}
+                          of={track.clips.length}
                           zoom={zoom}
                           height={h}
                           visible={visible}
-                          selected={!peekShown && selection.includes(clip.id)}
+                          selected={!peekShown && chosen.has(clip.id)}
                           locked={locked || !!peekShown || !!track.locked}
                           mark={described?.marks.get(clip.id) ?? pluginMarks?.get(clip.id)}
                           agentMark={recent?.ids.has(clip.id) ? recent.color : undefined}
@@ -1235,7 +1356,7 @@ export function Timeline({ height }: { height: number }) {
                         <div className="pointer-events-none absolute -top-0.5 -bottom-0.5 z-20 w-0.5 -translate-x-1/2 rounded-full bg-accent" style={{ left: (layout.slotUs / US) * zoom }} />
                       </>
                     )}
-                    {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} selection={selection} onTrim={trimAtCut} />}
+                    {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} visible={visible} selection={selection} onTrim={trimAtCut} />}
                     {drag?.moved && ghostTrackId === track.id && !block && carried(track, h)}
                     {isMain &&
                       ghostTiming &&
@@ -1243,8 +1364,7 @@ export function Timeline({ height }: { height: number }) {
                         <ClipView
                           key={clip.id}
                           clip={clip}
-                          track={track}
-                          project={project}
+                          {...around(clip, track, ghostTiming.startUs + blockLength(block.block.slice(0, i)))}
                           zoom={zoom}
                           height={h}
                           visible={visible}
@@ -1260,7 +1380,7 @@ export function Timeline({ height }: { height: number }) {
                         {track.clips
                           .filter((clip) => groupIds.has(clip.id))
                           .map((clip) => (
-                            <ClipView key={clip.id} clip={clip} track={track} project={project} zoom={zoom} height={h} visible={visible} selected ghost />
+                            <ClipView key={clip.id} clip={clip} {...around(clip, track)} zoom={zoom} height={h} visible={visible} selected ghost />
                           ))}
                       </div>
                     )}
@@ -1320,7 +1440,7 @@ export function Timeline({ height }: { height: number }) {
           {/* Drop position for media dragged from the panel */}
           {dropTime !== null && !place?.over && <div data-testid="drop-line" className="pointer-events-none absolute bottom-0 top-0 z-30 w-0.5 bg-accent" style={{ left: HEADER_W + (dropTime / US) * zoom }} />}
 
-          <Playhead zoom={zoom} scroller={scroller} follow={!box} fraction={step < 1} height={lanesEnd + 3} atUs={drag?.moved && drag.mode === "trimL" && drag.trackId === MAIN_TRACK && ghostTiming && !locked && !playing ? ghostTiming.startUs : null} />
+          <Playhead zoom={zoom} scroller={scroller} tail={playheadTail} follow={!box} fraction={step < 1} atUs={drag?.moved && drag.mode === "trimL" && drag.trackId === MAIN_TRACK && ghostTiming && !locked && !playing ? ghostTiming.startUs : null} />
 
           {drag?.moved && ghostTiming && (
             // Pinned to the edge being dragged: the start for a move or left trim, the end for a right trim.

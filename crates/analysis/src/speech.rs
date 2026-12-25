@@ -7,20 +7,22 @@ use nuzky_engine::model::Asset;
 pub use nuzky_engine::speech::Word;
 use serde::{Deserialize, Serialize};
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadContext, WhisperVadContextParams,
-    WhisperVadParams,
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperError, WhisperState,
+    WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
 use crate::{
     Range,
     audio::{open_pcm, speech_rate},
+    card::Watch,
+    windows::{Region, recognise_regions},
 };
 
-const RATE: usize = 16_000;
+pub(crate) const RATE: usize = 16_000;
 const CS: usize = RATE / 100;
 const GAP: usize = RATE / 5;
 /// Audio Whisper encodes in one pass.
-const WINDOW: usize = 30 * RATE;
+pub(crate) const WINDOW: usize = 30 * RATE;
 /// Most tokens of the user's names one recognition reads: whisper.cpp keeps at most half of its 448-token text
 /// context as the prompt and drops its start beyond that, which would cut the oldest name in half.
 const HINT_TOKENS: usize = 200;
@@ -46,7 +48,8 @@ pub unsafe fn keep_vulkan_fp32() {
     }
 }
 
-/// Vulkan where the `gpu` feature is on and ggml found a graphics card, Metal on a Mac that has a Metal device.
+/// Vulkan where the `gpu` feature is on, ggml found a graphics card and it did not end Nuzky before (`card`), Metal on
+/// a Mac that has a Metal device.
 /// whisper.cpp lists a Metal device even without one and then crashes allocating the model there, before the CPU
 /// retry.
 pub fn use_gpu() -> bool {
@@ -63,27 +66,17 @@ pub fn use_gpu() -> bool {
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
-        use whisper_rs::whisper_rs_sys as sys;
-        static GPU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        // The devices whisper.cpp picks from (whisper_backend_init_gpu). Without a Vulkan driver, or with only a
-        // software one, ggml lists none.
-        cfg!(feature = "gpu")
-            && crate::ggml::ready().is_ok()
-            && *GPU.get_or_init(|| {
-                // SAFETY: ggml builds its device list once and keeps it for the process; these only read it.
-                (0..unsafe { sys::ggml_backend_dev_count() }).any(|i| {
-                    matches!(
-                        unsafe { sys::ggml_backend_dev_type(sys::ggml_backend_dev_get(i)) },
-                        sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU
-                            | sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU
-                    )
-                })
-            })
+        crate::card::usable()
     }
 }
 
 pub enum AudioSource<'a> {
-    Asset { asset: &'a Asset, cache: &'a Path },
+    /// Mono at 16 kHz.
+    Samples(&'a [f32]),
+    Asset {
+        asset: &'a Asset,
+        cache: &'a Path,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,49 +92,19 @@ pub struct Transcript {
     pub language: String,
     pub words: Vec<Word>,
     pub segments: Vec<Segment>,
+    /// The language Whisper clearly hears in it, whatever was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
 }
 
 /// Local transcription, greedy decoding without random temperature fallback.
 /// Silero VAD compaction is explicitly mapped back to source time. Token times are
 /// Whisper estimates, not forced alignment; inspect before destructive editing.
-pub fn transcribe_words(
-    source: AudioSource<'_>,
-    model_path: &Path,
-    vad_model_path: &Path,
-    language: &str,
-) -> Result<Transcript> {
-    transcribe_words_cancellable(source, model_path, vad_model_path, language, || false, |_| {})
-}
-
-pub fn transcribe_words_cancellable(
-    source: AudioSource<'_>,
-    model_path: &Path,
-    vad_model_path: &Path,
-    language: &str,
-    cancelled: impl Fn() -> bool,
-    progress: impl FnMut(f32),
-) -> Result<Transcript> {
-    transcribe_with_regions(source, model_path, vad_model_path, language, &[], cancelled, progress).map(|(t, _)| t)
-}
-
-/// Recognition plus its original VAD regions, retained only while measuring a new transcript. `names` are the
+/// Also returns the original VAD regions, retained only while measuring a new transcript. `names` are the
 /// user's spellings of names, oldest first, which Whisper reads as text heard just before each region: it then
 /// tends to write a name it hears that way. A hint, not a rule: it never adds a name nobody said.
-#[allow(clippy::too_many_arguments)]
-pub fn transcribe_with_regions(
-    source: AudioSource<'_>,
-    model_path: &Path,
-    vad_model_path: &Path,
-    language: &str,
-    names: &[String],
-    cancelled: impl Fn() -> bool,
-    progress: impl FnMut(f32),
-) -> Result<(Transcript, Vec<(usize, usize)>)> {
-    transcribe_by_region(source, model_path, vad_model_path, language, names, cancelled, progress, |_| {})
-}
-
-/// [`transcribe_with_regions`] that hands `recognised` the transcript so far after each region but the last, as the
-/// word timing model hears it while Whisper recognises the next (`Aligner::hear_closed`).
+/// `recognised` gets the transcript so far after each region, and whether Whisper recognises more of them, beside
+/// which the word timing model can hear these words (`Aligner::hear_closed`).
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_by_region(
     source: AudioSource<'_>,
@@ -151,7 +114,7 @@ pub fn transcribe_by_region(
     names: &[String],
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(f32),
-    mut recognised: impl FnMut(&Transcript),
+    mut recognised: impl FnMut(&Transcript, bool),
 ) -> Result<(Transcript, Vec<(usize, usize)>)> {
     let check = || {
         ensure!(!cancelled(), "CANCELLED: transcription cancelled");
@@ -161,7 +124,9 @@ pub fn transcribe_by_region(
     crate::check_language(language)?;
     ensure!(model_path.is_file(), "Speech model not found: {}", model_path.display());
     let converted;
-    let audio = match source {
+    let whole = matches!(source, AudioSource::Samples(_));
+    let audio: &[f32] = match source {
+        AudioSource::Samples(samples) => samples,
         AudioSource::Asset { asset, cache } => {
             let pcm = open_pcm(asset, cache, &cancelled)?;
             converted = speech_rate(pcm.samples());
@@ -169,114 +134,264 @@ pub fn transcribe_by_region(
         }
     };
     ensure!(audio.iter().all(|s| s.is_finite()), "Speech audio contains non-finite samples");
-    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new() };
+    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
     if audio.is_empty() {
         progress(1.0);
         return Ok((transcript, Vec::new()));
     }
     check()?;
-    let regions = voice_regions(audio, vad_model_path)?;
+    let mut regions = voice_regions(audio, vad_model_path)?;
+    // One person reading one text: a word alone between two pauses, such as "Souhlasím," was lost as silence.
+    if whole && let (Some(first), Some(last)) = (regions.first(), regions.last()) {
+        regions = vec![(first.0, last.1)];
+    }
     check()?;
     if regions.is_empty() {
         progress(1.0);
         return Ok((transcript, regions));
     }
-    let context = speech_context(model_path)?;
+    let mut recogniser = Recogniser::load(model_path)?;
+    // Detect once on up to 30 s of speech: the first region alone may be a short
+    // greeting, and its guess would then decide every later region.
+    let enough = regions.iter().scan(0, |len, &(start, end)| {
+        (*len < WINDOW).then(|| {
+            *len += end - start + GAP;
+            (start, end)
+        })
+    });
+    let (speech, _) = compact_audio(audio, &enough.collect::<Vec<_>>());
     if transcript.language == "auto" {
-        // Detect once on up to 30 s of speech: the first region alone may be a short
-        // greeting, and its guess would then decide every later region.
-        let enough = regions.iter().scan(0, |len, &(start, end)| {
-            (*len < WINDOW).then(|| {
-                *len += end - start + GAP;
-                (start, end)
-            })
-        });
-        let (speech, _) = compact_audio(audio, &enough.collect::<Vec<_>>());
         // Its own state: recognising on the detecting one marked the first region as no speech.
-        let mut detect = context.create_state().context("Creating speech recognition state")?;
-        loop {
-            wait_while_held(&cancelled)?;
-            let holds = HOLDS.load(Ordering::Acquire);
+        recogniser.new_state()?;
+        let abort: &dyn Fn() -> bool = &cancelled;
+        let threads = recogniser.threads();
+        let detect = recogniser.recognise(&speech, abort, "Detecting the spoken language", None, || {
             // Without the names, which are often English and would pull a Czech take towards English.
-            let mut params = recognition_params("auto", &[]);
+            let mut params = recognition_params("auto", &[], threads);
             params.set_detect_language(true);
-            let abort: &dyn Fn() -> bool = &cancelled;
-            // SAFETY: `abort` outlives `full`, which calls the callback only while it runs.
+            // SAFETY: `abort` outlives `recognise`, which returns once no callback runs any more.
             unsafe { stop_on(&mut params, &abort) };
-            match detect.full(params, &speech) {
-                Err(_) if !cancelled() && HOLDS.load(Ordering::Acquire) != holds => continue,
-                result => break result.map_err(|error| stopped(error, &cancelled, "Detecting the spoken language"))?,
-            };
-        }
+            params
+        })?;
         transcript.language =
             whisper_rs::get_lang_str(detect.full_lang_id_from_state()).context("Missing detected language")?.into();
+        transcript.heard = Some(transcript.language.clone());
+        check()?;
+    } else if recogniser.on_gpu {
+        // On the processor this would take a short file about as long as its words.
+        transcript.heard = recogniser.hears(&speech)?;
         check()?;
     }
-    let hint = hint_tokens(&context, names);
-    let mut state = context.create_state().context("Creating speech recognition state")?;
-    // Independent decoding prevents tokens from drifting across compacted pauses.
-    let total: usize = regions.iter().map(|(start, end)| end - start).sum();
-    let mut done = 0;
-    for (index, &region) in regions.iter().enumerate() {
-        check()?;
-        let (compact, mapping) = compact_audio(audio, &[region]);
-        // A long region without a pause would otherwise report nothing until it is done.
-        let length = region.1 - region.0;
-        let mut within =
-            |percent: i32| progress((done + length * percent.clamp(0, 100) as usize / 100) as f32 / total as f32);
-        let mut within: &mut dyn FnMut(i32) = &mut within;
-        loop {
-            wait_while_held(&cancelled)?;
-            let holds = HOLDS.load(Ordering::Acquire);
-            let mut params = recognition_params(&transcript.language, &hint);
-            let abort: &dyn Fn() -> bool = &cancelled;
-            // SAFETY: `abort` and `within` outlive `full`, which calls the callbacks only while it runs.
-            unsafe {
-                stop_on(&mut params, &abort);
-                report_on(&mut params, &mut within);
-            }
-            match state.full(params, &compact) {
-                // The GPU was taken away meanwhile, so the region is recognised again once it is back.
-                Err(_) if !cancelled() && HOLDS.load(Ordering::Acquire) != holds => continue,
-                result => break result.map_err(|error| stopped(error, &cancelled, "Recognising speech region"))?,
-            };
-        }
-        check()?;
-        transcript.language =
-            whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?.into();
-        append_segments(&state, context.token_eot(), &mapping, &mut transcript, &cancelled)?;
-        // After the last region nothing goes on beside it.
-        if index + 1 < regions.len() {
-            recognised(&transcript);
-        }
-        done += length;
-        progress(done as f32 / total as f32);
-    }
+    let hint = hint_tokens(recogniser.context(), names);
+    recogniser.new_state()?;
+    recognise_regions(
+        &mut recogniser,
+        audio,
+        &regions,
+        &hint,
+        &mut transcript,
+        &cancelled,
+        &mut progress,
+        &mut recognised,
+    )?;
     Ok((transcript, regions))
 }
 
-pub(crate) fn speech_context(model_path: &Path) -> Result<WhisperContext> {
-    crate::ggml::ready()?;
-    let mut params = WhisperContextParameters::default();
-    let gpu = use_gpu();
-    params.use_gpu(gpu);
-    // whisper-rs turns off the flash attention whisper.cpp uses by default; on a Mac's GPU it recognises 10 minutes of
-    // talk about 14 % faster (docs/PERFORMANCE.md). Other GPUs keep what they were checked with.
-    params.flash_attn(gpu && cfg!(target_os = "macos"));
-    match WhisperContext::new_with_params(model_path, params) {
-        Ok(context) => Ok(context),
-        Err(error) if gpu => {
-            eprintln!("GPU speech context failed ({error}); retrying on CPU");
-            let mut params = WhisperContextParameters::default();
-            params.use_gpu(false);
-            WhisperContext::new_with_params(model_path, params).context("Loading speech model on CPU after GPU failure")
+/// Whisper with its model on the graphics card or the processor. When the card fails without ending the app, as one
+/// that holds the model but not its buffers, it goes on on the processor.
+pub(crate) struct Recogniser<'a> {
+    model: &'a Path,
+    /// What is on the card is freed in this order, while `watch` still notes a crash.
+    state: Option<WhisperState>,
+    context: Option<WhisperContext>,
+    watch: Option<Watch>,
+    on_gpu: bool,
+    windows: usize,
+    /// The window whose audio the state holds encoded.
+    encoded: Option<usize>,
+}
+
+impl<'a> Recogniser<'a> {
+    pub(crate) fn load(model: &'a Path) -> Result<Self> {
+        crate::ggml::ready()?;
+        let gpu = use_gpu();
+        let mut recogniser =
+            Self { model, state: None, context: None, watch: None, on_gpu: gpu, windows: 0, encoded: None };
+        if !gpu {
+            if crate::card_failed() {
+                warn(
+                    "Recognising speech on the processor, as the graphics card stopped Nuzky before (Settings › Models)",
+                );
+            }
+            recogniser.context = Some(processor_context(model).context("Loading speech model")?);
+            return Ok(recogniser);
         }
-        Err(error) => Err(error).context("Loading speech model"),
+        if LEAVES_FAILED_GPU {
+            recogniser.watch = Watch::start(&crate::models_dir());
+        }
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(true);
+        // whisper-rs turns off the flash attention whisper.cpp uses by default; on a Mac's GPU it recognises 10 minutes
+        // of talk about 14 % faster (docs/PERFORMANCE.md). Other GPUs keep what they were checked with.
+        params.flash_attn(cfg!(target_os = "macos"));
+        match WhisperContext::new_with_params(model, params) {
+            Ok(context) => recogniser.context = Some(context),
+            Err(error) => recogniser.use_processor(&error)?,
+        }
+        Ok(recogniser)
+    }
+
+    pub(crate) fn context(&self) -> &WhisperContext {
+        self.context.as_ref().expect("a loaded recogniser has a model")
+    }
+
+    pub(crate) fn new_state(&mut self) -> Result<()> {
+        (self.state, self.encoded) = (None, None);
+        let made = match self.fails_for_test("state") {
+            true => Err(WhisperError::InitError),
+            false => self.context().create_state(),
+        };
+        self.state = Some(
+            match made {
+                Err(error) if self.on_gpu && LEAVES_FAILED_GPU => {
+                    self.use_processor(&error)?;
+                    self.context().create_state()
+                }
+                made => made,
+            }
+            .context("Creating speech recognition state")?,
+        );
+        Ok(())
+    }
+
+    /// Threads for what runs on the processor. Recognition there takes half of the processor's threads, which leaves
+    /// the rest to the editor, but never fewer than four nor more than eight, which gain nothing.
+    pub(crate) fn threads(&self) -> i32 {
+        match self.on_gpu {
+            true => 4,
+            false => std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(4, 8) as i32),
+        }
+    }
+
+    /// Encoding several regions at once pays off when the encoder takes most of the time: always on the processor, on
+    /// the graphics card only with a model that decodes with few layers, as the most accurate one. There the others
+    /// take as long to write each region twice as the encoder saves (docs/PERFORMANCE.md).
+    pub(crate) fn gains_by_windows(&self) -> bool {
+        !self.on_gpu || self.context().model_n_audio_layer() >= 4 * self.context().model_n_text_layer()
+    }
+
+    pub(crate) fn next_window(&mut self) -> usize {
+        self.windows += 1;
+        self.windows
+    }
+
+    /// What `recognise` heard, placed by `mapping`, with how many tokens it took and their mean log-probability.
+    pub(crate) fn said(
+        &self,
+        mapping: &[Mapping],
+        alone: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Transcript, usize, f32)> {
+        let state = self.state.as_ref().expect("recognise comes first");
+        let language =
+            whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?;
+        let mut said = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+        let end_token = self.context().token_eot();
+        append_segments(state, end_token, mapping, alone, &mut said, &cancelled)?;
+        let (mut tokens, mut sure) = (0, 0.0);
+        for segment in state.as_iter() {
+            for token in (0..segment.n_tokens()).filter_map(|i| segment.get_token(i)) {
+                if token.token_id() < end_token {
+                    tokens += 1;
+                    sure += token.token_data().plog;
+                }
+            }
+        }
+        Ok((said, tokens, sure / tokens.max(1) as f32))
+    }
+
+    /// The language Whisper is sure `speech` is in. Leaves the state unfit for recognising.
+    fn hears(&mut self, speech: &[f32]) -> Result<Option<String>> {
+        const SURE: f32 = 0.8;
+        self.new_state()?;
+        let state = self.state.as_mut().expect("new_state comes first");
+        let Ok((id, chances)) = state.pcm_to_mel(speech, 4).and_then(|()| state.lang_detect(0, 4)) else {
+            return Ok(None);
+        };
+        let sure = chances.get(id as usize).is_some_and(|&chance| chance >= SURE);
+        Ok(whisper_rs::get_lang_str(id).filter(|_| sure).map(str::to_owned))
+    }
+
+    /// Recognises `audio`, or one `region` of it, with what `params` gives, and again when the GPU was taken away
+    /// meanwhile or the card failed.
+    pub(crate) fn recognise<'p, 'h>(
+        &mut self,
+        audio: &[f32],
+        cancelled: &dyn Fn() -> bool,
+        doing: &'static str,
+        region: Option<&Region<'_>>,
+        mut params: impl FnMut() -> FullParams<'p, 'h>,
+    ) -> Result<&WhisperState> {
+        loop {
+            wait_while_held(&cancelled)?;
+            let holds = HOLDS.load(Ordering::Acquire);
+            if self.fails_for_test("crash") {
+                crate::card::crash_for_test();
+            }
+            let failing = self.fails_for_test("recognition");
+            let state = self.state.as_mut().expect("new_state comes first");
+            if let Some(region) = region {
+                state.decode_region(region.from, region.len, self.encoded == Some(region.window), region.heard);
+            }
+            let result = if failing { Err(WhisperError::FailedToEncode) } else { state.full(params(), audio) };
+            self.encoded = region.filter(|_| result.is_ok()).map(|region| region.window);
+            let Err(error) = result else { break };
+            if cancelled() {
+                anyhow::bail!("CANCELLED: transcription cancelled");
+            }
+            // The GPU was taken away meanwhile, so the audio is recognised again once it is back.
+            if HOLDS.load(Ordering::Acquire) != holds {
+                continue;
+            }
+            if !(self.on_gpu && LEAVES_FAILED_GPU) {
+                return Err(anyhow::Error::new(error).context(doing));
+            }
+            self.use_processor(&error)?;
+            self.new_state()?;
+        }
+        Ok(self.state.as_ref().expect("new_state comes first"))
+    }
+
+    fn use_processor(&mut self, error: &WhisperError) -> Result<()> {
+        warn(&format!("Speech recognition failed on the graphics card ({error}); going on on the processor"));
+        (self.state, self.context) = (None, None);
+        (self.watch, self.on_gpu, self.encoded) = (None, false, None);
+        self.context = Some(processor_context(self.model).context("Loading speech model on CPU after GPU failure")?);
+        Ok(())
+    }
+
+    fn fails_for_test(&self, how: &str) -> bool {
+        self.on_gpu && crate::card::test_failure().is_some_and(|asked| asked == how)
     }
 }
 
+/// Metal keeps failing as it did: no such failure is known there, and an iPhone app in the background, which may not
+/// use the GPU, must not load the model a second time.
+const LEAVES_FAILED_GPU: bool = !cfg!(any(target_os = "macos", target_os = "ios"));
+
+fn processor_context(model: &Path) -> Result<WhisperContext, WhisperError> {
+    let mut params = WhisperContextParameters::default();
+    params.use_gpu(false);
+    WhisperContext::new_with_params(model, params)
+}
+
+/// Into the app's log, or on stderr in the CLI and an agent's server, which have none.
+fn warn(message: &str) {
+    if log::max_level() == log::LevelFilter::Off { eprintln!("{message}") } else { log::warn!("{message}") }
+}
+
 pub(crate) fn recognise_again(
-    context: &WhisperContext,
+    recogniser: &mut Recogniser<'_>,
     audio: &[f32],
     pieces: &[(usize, usize)],
     language: &str,
@@ -284,24 +399,10 @@ pub(crate) fn recognise_again(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Transcript> {
-    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new() };
-    let hint = hint_tokens(context, names);
-    let mut state = context.create_state()?;
-    for (i, &piece) in pieces.iter().enumerate() {
-        ensure!(!cancelled(), "CANCELLED: transcription cancelled");
-        let (audio, mapping) = compact_audio(audio, &[piece]);
-        let mut params = recognition_params(language, &hint);
-        let mut within =
-            |percent: i32| progress((i as f32 + percent.clamp(0, 100) as f32 / 100.0) / pieces.len() as f32);
-        let mut within: &mut dyn FnMut(i32) = &mut within;
-        // SAFETY: both callbacks outlive this synchronous full call.
-        unsafe {
-            stop_on(&mut params, &cancelled);
-            report_on(&mut params, &mut within);
-        }
-        state.full(params, &audio).map_err(|error| stopped(error, &cancelled, "Recognising speech restart"))?;
-        append_segments(&state, context.token_eot(), &mapping, &mut transcript, &cancelled)?;
-    }
+    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+    let hint = hint_tokens(recogniser.context(), names);
+    recogniser.new_state()?;
+    recognise_regions(recogniser, audio, pieces, &hint, &mut transcript, cancelled, progress, &mut |_, _| {})?;
     Ok(transcript)
 }
 
@@ -309,7 +410,7 @@ pub(crate) fn recognise_again(
 ///
 /// # Safety
 /// `abort` must stay alive until every `full` call that uses `params` has returned.
-unsafe fn stop_on(params: &mut FullParams<'_, '_>, abort: &&dyn Fn() -> bool) {
+pub(crate) unsafe fn stop_on(params: &mut FullParams<'_, '_>, abort: &&dyn Fn() -> bool) {
     unsafe extern "C" fn poll(data: *mut std::ffi::c_void) -> bool {
         // SAFETY: `data` is the `&&dyn Fn` passed to `stop_on`, alive for the whole `full` call.
         unsafe { (*(data as *const &dyn Fn() -> bool))() }
@@ -324,7 +425,7 @@ unsafe fn stop_on(params: &mut FullParams<'_, '_>, abort: &&dyn Fn() -> bool) {
 ///
 /// # Safety
 /// `progress` must stay alive until every `full` call that uses `params` has returned.
-unsafe fn report_on(params: &mut FullParams<'_, '_>, progress: &mut &mut dyn FnMut(i32)) {
+pub(crate) unsafe fn report_on(params: &mut FullParams<'_, '_>, progress: &mut &mut dyn FnMut(i32)) {
     use whisper_rs::whisper_rs_sys::{whisper_context, whisper_state};
     unsafe extern "C" fn report(
         _: *mut whisper_context,
@@ -341,7 +442,6 @@ unsafe fn report_on(params: &mut FullParams<'_, '_>, progress: &mut &mut dyn FnM
     }
 }
 
-/// A recognition stopped by the abort callback is a cancellation, not a model failure.
 static HELD: AtomicBool = AtomicBool::new(false);
 static HOLDS: AtomicU64 = AtomicU64::new(0);
 
@@ -362,14 +462,6 @@ fn wait_while_held(cancelled: &impl Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
-fn stopped(error: whisper_rs::WhisperError, cancelled: &impl Fn() -> bool, doing: &'static str) -> anyhow::Error {
-    if cancelled() {
-        anyhow::anyhow!("CANCELLED: transcription cancelled")
-    } else {
-        anyhow::Error::new(error).context(doing)
-    }
-}
-
 /// The newest of `names` that fit in [`HINT_TOKENS`], as Whisper's tokens of " Nůžky, Claude Code.".
 fn hint_tokens(context: &WhisperContext, names: &[String]) -> Vec<i32> {
     (0..names.len())
@@ -383,12 +475,12 @@ fn hint_tokens(context: &WhisperContext, names: &[String]) -> Vec<i32> {
         .unwrap_or_default()
 }
 
-fn recognition_params<'a, 'b>(language: &'a str, hint: &'b [i32]) -> FullParams<'a, 'b> {
+pub(crate) fn recognition_params<'a, 'b>(language: &'a str, hint: &'b [i32], threads: i32) -> FullParams<'a, 'b> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     if !hint.is_empty() {
         params.set_tokens(hint);
     }
-    params.set_n_threads(4);
+    params.set_n_threads(threads);
     params.set_language((language != "auto").then_some(language));
     params.set_token_timestamps(true);
     params.set_split_on_word(true);
@@ -405,10 +497,13 @@ fn recognition_params<'a, 'b>(language: &'a str, hint: &'b [i32]) -> FullParams<
     params
 }
 
+/// With `alone` the decoder heard no speech but the region of `mapping`, so every word is said there, even when its
+/// estimated time is past the region's end.
 fn append_segments(
     state: &whisper_rs::WhisperState,
     end_token: i32,
     mapping: &[Mapping],
+    alone: bool,
     transcript: &mut Transcript,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
@@ -432,7 +527,11 @@ fn append_segments(
         let compact_words = words.finish();
         let mut segment_words = Vec::new();
         for mut word in compact_words {
-            if let Some(range) = original_range(mapping, word.start_us, word.end_us) {
+            let range = match (alone, mapping) {
+                (true, [region]) => Some(region.nearest(word.start_us, word.end_us)),
+                _ => original_range(mapping, word.start_us, word.end_us),
+            };
+            if let Some(range) = range {
                 word.start_us = range.start_us;
                 word.end_us = range.end_us;
                 segment_words.push(word);
@@ -458,7 +557,7 @@ fn voice_regions(audio: &[f32], model: &Path) -> Result<Vec<(usize, usize)>> {
     ensure!(!model.contains('\0'), "VAD model path contains a NUL byte");
     crate::ggml::ready()?;
     let mut context_params = WhisperVadContextParams::new();
-    context_params.set_n_threads(4);
+    context_params.set_n_threads(1);
     context_params.set_use_gpu(false);
     let mut context = WhisperVadContext::new(model, context_params).context("Loading voice detector")?;
     let mut params = WhisperVadParams::new();
@@ -480,13 +579,22 @@ fn voice_regions(audio: &[f32], model: &Path) -> Result<Vec<(usize, usize)>> {
     Ok(regions)
 }
 
-struct Mapping {
-    compact_start: usize,
-    source_start: usize,
-    len: usize,
+pub(crate) struct Mapping {
+    pub compact_start: usize,
+    pub source_start: usize,
+    pub len: usize,
 }
 
-fn compact_audio(audio: &[f32], regions: &[(usize, usize)]) -> (Vec<f32>, Vec<Mapping>) {
+impl Mapping {
+    /// Where the word lies in the region. Its middle stays before the region's end, as words belong to regions by it.
+    fn nearest(&self, start_us: i64, end_us: i64) -> Range {
+        let (from, to) = (sample_us(self.source_start), sample_us(self.source_start + self.len) - 1);
+        let place = |us: i64| (us - sample_us(self.compact_start) + from).clamp(from, to);
+        Range { start_us: place(start_us), end_us: place(end_us) }
+    }
+}
+
+pub(crate) fn compact_audio(audio: &[f32], regions: &[(usize, usize)]) -> (Vec<f32>, Vec<Mapping>) {
     let mut joined = Vec::new();
     let mut mapping = Vec::new();
     for &(start, end) in regions {
@@ -628,22 +736,50 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the Silero model in tmp-test/xdg/data/nuzky/models"]
+    fn speech_is_found_within_a_moment_on_a_busy_computer() {
+        let model =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test/xdg/data/nuzky/models").join(crate::VAD_MODEL);
+        let sound: Vec<f32> = (0..16_000 * 20).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let done = AtomicBool::new(false);
+        let took = std::thread::scope(|scope| {
+            for _ in 0..std::thread::available_parallelism().unwrap().get() {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        std::hint::spin_loop()
+                    }
+                });
+            }
+            let started = std::time::Instant::now();
+            let found = voice_regions(&sound, &model);
+            let took = started.elapsed();
+            done.store(true, Ordering::Relaxed);
+            found.unwrap();
+            took
+        });
+        assert!(took < std::time::Duration::from_secs(2), "finding speech in 20 s of sound took {took:?}");
+    }
+
+    #[test]
     #[ignore = "requires the small model in tmp-test/xdg/data/nuzky/models"]
     fn a_stop_request_ends_recognition_inside_whisper() {
         let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test/xdg/data/nuzky/models/ggml-small.bin");
-        let context = speech_context(&model).unwrap();
-        let mut state = context.create_state().unwrap();
+        let mut recogniser = Recogniser::load(&model).unwrap();
+        recogniser.new_state().unwrap();
         let tone: Vec<f32> = (0..16_000 * 5).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
         let asked = std::cell::Cell::new(0);
         let cancelled = || {
             asked.set(asked.get() + 1);
             true
         };
-        let mut params = recognition_params("en", &[]);
         let abort: &dyn Fn() -> bool = &cancelled;
-        // SAFETY: `abort` outlives `full`.
-        unsafe { stop_on(&mut params, &abort) };
-        let error = state.full(params, &tone).map_err(|error| stopped(error, &cancelled, "Recognising")).unwrap_err();
+        let recognised = recogniser.recognise(&tone, abort, "Recognising", None, || {
+            let mut params = recognition_params("en", &[], 4);
+            // SAFETY: `abort` outlives `recognise`.
+            unsafe { stop_on(&mut params, &abort) };
+            params
+        });
+        let error = recognised.err().unwrap();
         // Whisper asked once, after the encoder, and stopped there instead of decoding.
         assert_eq!(asked.get(), 2, "one poll inside whisper plus the one that classifies the error");
         assert_eq!(error.to_string(), "CANCELLED: transcription cancelled");
@@ -677,42 +813,5 @@ mod tests {
         assert_eq!(words[0].text, "Příklad.");
         assert!((words[0].probability - 0.9).abs() < 1e-6);
         assert_eq!(words[1].text, "Ahoj");
-    }
-
-    #[test]
-    fn annotations_close_after_punctuation_and_need_a_closer() {
-        let mut builder = WordBuilder::default();
-        builder.push(b" (sm\xc3\xadch), Ahoj. * music playing * Hello", 0, 500_000, 0.9);
-        let words = builder.finish();
-        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Ahoj.", "Hello"]);
-
-        let mut builder = WordBuilder::default();
-        builder.push(" [Hudba]… Ahoj, * jak se máš?".as_bytes(), 0, 500_000, 0.9);
-        let words = builder.finish();
-        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Ahoj,", "jak", "se", "máš?"]);
-    }
-
-    #[test]
-    fn speech_between_annotations_is_not_an_annotation() {
-        assert!(is_annotation(" [Hudba]"));
-        assert!(is_annotation("(smích)."));
-        assert!(!is_annotation(" [Hudba] Ahoj, vítejte u dalšího videa. [Hudba]"));
-        assert!(!is_annotation("*smích* No to je super. *smích*"));
-        assert!(!is_annotation(" ["));
-        assert!(!is_annotation("*"));
-    }
-
-    #[test]
-    fn quotes_neither_show_nor_move_word_times() {
-        let mut builder = WordBuilder::default();
-        builder.push(b" \"", 50_000, 50_000, 0.5);
-        builder.push(b"He", 110_000, 150_000, 0.9);
-        builder.push(b"le,", 150_000, 250_000, 0.9);
-        builder.push(b"\"", 250_000, 300_000, 0.5);
-        builder.push(b" m\xc4\x9b", 300_000, 400_000, 0.9);
-        let words = builder.finish();
-        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Hele,", "mě"]);
-        assert_eq!((words[0].start_us, words[0].end_us), (110_000, 250_000));
-        assert!((words[0].probability - 0.9).abs() < 1e-6);
     }
 }

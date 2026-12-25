@@ -1,17 +1,13 @@
 //! The Audio panel's sound library: search, preview, add at the playhead, credits and the Freesound
 //! setting. Searching and downloading live in `nuzky_mcp::sounds`, shared with agents.
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nuzky_engine::Project;
-use nuzky_engine::edit::EditCmd;
-use nuzky_engine::model::AssetKind;
 use nuzky_mcp::sounds::{self, Kind, Page, Sound};
-use nuzky_session::Expect;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_opener::OpenerExt;
 
 use crate::{AppState, CmdResult, Snapshot, err, lock_session};
 use nuzky_preview::AudioOut;
@@ -30,6 +26,8 @@ impl Sounds {
     }
 }
 
+const EVENT: &str = "sound-progress";
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Progress<'a> {
@@ -37,17 +35,19 @@ struct Progress<'a> {
     progress: f32,
 }
 
-fn progress<'a>(app: &'a AppHandle, id: &'a str) -> impl FnMut(f32) + 'a {
+pub(crate) fn progress<'a>(app: &'a AppHandle, event: &'a str, id: &'a str) -> impl FnMut(f32) + 'a {
     let mut last = -1.0f32;
     move |p| {
         if p - last >= 0.02 || p >= 1.0 {
             last = p;
-            app.emit("sound-progress", Progress { id, progress: p }).ok();
+            app.emit(event, Progress { id, progress: p }).ok();
         }
     }
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> CmdResult<T> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(err)?.map_err(err)
 }
 
@@ -88,7 +88,7 @@ pub async fn install_ytdlp(app: AppHandle) -> CmdResult<()> {
         downloads.insert(ID.into(), cancel.clone());
     }
     let app2 = app.clone();
-    let result = blocking(move || nuzky_mcp::youtube::install(&cancel, progress(&app2, ID))).await;
+    let result = blocking(move || nuzky_mcp::youtube::install(&cancel, progress(&app2, EVENT, ID))).await;
     state.sounds.downloads.lock().unwrap().remove(ID);
     result
 }
@@ -102,8 +102,7 @@ pub fn ytdlp_downloaded() -> bool {
 /// The user read the notice that the rights to music from YouTube links are theirs to check.
 #[tauri::command]
 pub fn confirm_youtube_rights() -> CmdResult<SoundSettings> {
-    sounds::confirm_youtube_rights().map_err(err)?;
-    Ok(sound_settings())
+    nuzky_core::sounds::confirm_youtube_rights().map_err(err)
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -117,23 +116,29 @@ pub struct PreviewStarted {
 /// `sound_stop` or the end of the sound stops it; at the end `sound-preview-ended` names it.
 #[tauri::command]
 pub async fn sound_preview(app: AppHandle, id: String) -> CmdResult<PreviewStarted> {
+    let (app2, id2) = (app.clone(), id.clone());
+    play(app, id, move |cache, stop| {
+        Ok(sounds::fetch(&id2, cache, || stop.load(Ordering::Relaxed), progress(&app2, EVENT, &id2))?.0)
+    })
+    .await
+}
+
+/// Plays the sound in the file `find` answers as `sound_preview` does, under the name `id`.
+pub(crate) async fn play(
+    app: AppHandle,
+    id: String,
+    find: impl FnOnce(&Path, &AtomicBool) -> anyhow::Result<PathBuf> + Send + 'static,
+) -> CmdResult<PreviewStarted> {
     let state = app.state::<AppState>();
     let stop = Arc::new(AtomicBool::new(false));
     if let Some(old) = state.sounds.preview.lock().unwrap().replace(stop.clone()) {
         old.store(true, Ordering::Relaxed);
     }
     let cache = state.cache_dir.clone();
-    let (app2, id2, stop2) = (app.clone(), id.clone(), stop.clone());
+    let stop2 = stop.clone();
     let (project, duration_us) = blocking(move || {
-        let (path, _) = sounds::fetch(&id2, &cache, || stop2.load(Ordering::Relaxed), progress(&app2, &id2))?;
-        let asset = nuzky_engine::media::probe(&path, "sound-preview".into())?;
-        anyhow::ensure!(asset.kind == AssetKind::Audio, "SOUND_UNAVAILABLE: this file is not a sound");
-        nuzky_engine::audio::ensure_pcm(&cache, &asset, |_| nuzky_session::jobs::check_cancel(&stop2))?;
-        let mut project = Project::new("Preview");
-        let duration_us = asset.duration_us;
-        project.apply(EditCmd::AddAssets { assets: vec![asset] })?;
-        project.apply(EditCmd::AddClip { asset_id: "sound-preview".into(), start_us: Some(0), track_id: None })?;
-        Ok((project, duration_us))
+        let path = find(&cache, &stop2)?;
+        nuzky_core::sounds::preview_project(&path, &cache, &stop2)
     })
     .await?;
     if stop.load(Ordering::Relaxed) {
@@ -182,7 +187,8 @@ pub async fn sound_add(
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     let state = app.state::<AppState>();
-    let existing = sounds::existing(&state.project()?.assets, &id).map(|a| a.id.clone());
+    let here = state.here()?;
+    let existing = nuzky_core::sounds::existing(&state.project()?, &id);
     let asset = match existing {
         Some(_) => None,
         None => {
@@ -191,17 +197,16 @@ pub async fn sound_add(
                 return Err("BUSY: this sound is already being added".into());
             }
             let (cache, app2, id2) = (state.cache_dir.clone(), app.clone(), id.clone());
-            let result =
-                blocking(move || sounds::asset(&id2, &cache, || cancel.load(Ordering::Relaxed), progress(&app2, &id2)))
-                    .await;
+            let result = blocking(move || {
+                sounds::asset(&id2, &cache, || cancel.load(Ordering::Relaxed), progress(&app2, EVENT, &id2))
+            })
+            .await;
             state.sounds.downloads.lock().unwrap().remove(&id);
             Some(result?)
         }
     };
-    let asset_id = existing.or_else(|| asset.as_ref().map(|a| a.id.clone())).unwrap_or_default();
-    let mut cmds: Vec<EditCmd> = asset.into_iter().map(|asset| EditCmd::AddAssets { assets: vec![asset] }).collect();
-    cmds.push(EditCmd::AddClip { asset_id, start_us: Some(start_us.max(0)), track_id: None });
-    let snap = state.apply_batch(cmds, None, Expect::default(), expected_epoch.as_deref())?;
+    let cmds = nuzky_core::sounds::add_edits(existing, asset, start_us);
+    let snap = state.apply_batch(cmds, None, here, expected_epoch.as_deref())?;
     crate::jobs::prepare_media(&state, &snap.project);
     Ok(snap)
 }
@@ -213,35 +218,17 @@ pub fn sound_credits(state: State<'_, AppState>, expected_epoch: Option<String>)
     Ok(nuzky_engine::credits::credits(&project))
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SoundSettings {
-    freesound: bool,
-    has_key: bool,
-    youtube_rights: bool,
-}
+pub use nuzky_core::sounds::SoundSettings;
 
 #[tauri::command]
 pub fn sound_settings() -> SoundSettings {
-    let settings = sounds::settings();
-    SoundSettings {
-        freesound: settings.freesound,
-        has_key: !settings.freesound_key.is_empty(),
-        youtube_rights: settings.youtube_rights,
-    }
+    nuzky_core::sounds::settings()
 }
 
 /// `key` replaces the stored Freesound key; None keeps it, empty removes it. The key never comes back.
 #[tauri::command]
 pub fn set_sound_settings(freesound: bool, key: Option<String>) -> CmdResult<SoundSettings> {
-    let mut settings = sounds::settings();
-    settings.freesound = freesound;
-    if let Some(key) = key {
-        settings.freesound_key = key;
-    }
-    sounds::save_settings(&settings).map_err(err)?;
-    Ok(sound_settings())
+    nuzky_core::sounds::set_settings(freesound, key).map_err(err)
 }
 
 /// Opens a sound's page or licence in the browser; only web pages open.
@@ -250,5 +237,5 @@ pub fn open_sound_page(app: AppHandle, url: String) -> CmdResult<()> {
     if !url.starts_with("https://") || url.contains(char::is_whitespace) {
         return Err("Only web pages open from the sound library".into());
     }
-    app.opener().open_url(url, None::<&str>).map_err(err)
+    crate::updates::open_outside(&app, &url).map_err(err)
 }

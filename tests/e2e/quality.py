@@ -89,7 +89,6 @@ def quality_chip(r):
     r.check('a new project after a 720p export shows HD 30, what Export starts from', shown == 'HD 30', chip(r))
     open_quality(r)
     empty = r.s.run(f"return document.querySelector('{POPOVER}').textContent")
-    time.sleep(0.4)
     r.shot('quality-empty')
     lines = r.s.run(f"return Math.round(document.querySelector('{POPOVER} [aria-live]').getBoundingClientRect().height)")
     r.check('the empty row stays one line', lines <= 32, lines)
@@ -117,7 +116,6 @@ def quality_chip(r):
     r.check('the tooltip promised the same size', at_60 and at_60.endswith(tip.split('about ')[1]), [tip, at_60])
     r.check('the estimate grows with the frame rate', at_30 and at_60 and megabytes(at_60) > megabytes(at_30) * 1.5, [at_30, at_60])
     r.check('the chip says FHD 60', wait(lambda: chip(r) == 'FHD 60', 5), chip(r))
-    time.sleep(0.5)
     r.shot('quality-popover')
     # A longer timeline makes a larger file, while the popover stays open.
     r.add_clip('talk.mp4')
@@ -175,7 +173,6 @@ def quality_chip(r):
 
     r.s.run("window.__nuzky.store.setState({aiRun: 'Cutting', lockShown: true})")
     locked = wait(lambda: r.s.run(f"return document.querySelector('{CHIP}').getAttribute('aria-disabled')") == 'true', 5)
-    time.sleep(0.3)
     r.shot('quality-locked')
     r.s.run(f"document.querySelector('{CHIP}').click()")
     time.sleep(0.3)

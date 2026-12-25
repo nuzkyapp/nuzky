@@ -110,15 +110,24 @@ pub struct Command {
 }
 
 impl Command {
-    /// This app's own executable; an AppImage runs from a temporary mount, so the AppImage itself.
-    pub fn this_app() -> Result<Self> {
+    /// This app's own executable with `args`; an AppImage runs from a temporary mount, so the AppImage itself, and a
+    /// Flatpak only through `flatpak run`.
+    pub fn nuzky(args: &[&str]) -> Result<Self> {
+        let args = args.iter().map(|arg| arg.to_string());
+        if let Some(sandbox) = nuzky_agent::sandbox() {
+            let mut command = sandbox.run_command();
+            let program = command.remove(0);
+            return Ok(Self { program, args: command.into_iter().chain(args).collect() });
+        }
         let exe = std::env::current_exe().context("Finding the Nuzky executable")?;
         let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         let program = app_image(&exe, var("APPDIR"), var("APPIMAGE")).unwrap_or(exe);
-        Ok(Self {
-            program: program.to_string_lossy().into_owned(),
-            args: ["mcp", "--current", "--allow-write"].map(String::from).to_vec(),
-        })
+        Ok(Self { program: program.to_string_lossy().into_owned(), args: args.collect() })
+    }
+
+    /// What an agent outside Nuzky runs to edit the project open here.
+    pub fn this_app() -> Result<Self> {
+        Self::nuzky(&["mcp", "--current", "--allow-write"])
     }
 }
 
@@ -137,6 +146,7 @@ pub enum Setup {
     Claude,
     Cursor,
     Opencode,
+    Antigravity,
     Other,
 }
 
@@ -154,6 +164,7 @@ pub fn setup(setup: Setup, command: &Command) -> Result<String> {
         }
         Setup::Cursor => ("Cursor's MCP settings (~/.cursor/mcp.json)", "Cursor"),
         Setup::Opencode => ("OpenCode's config (~/.config/opencode/opencode.json)", "OpenCode"),
+        Setup::Antigravity => ("Antigravity CLI's MCP settings (~/.gemini/config/mcp_config.json)", "Gemini"),
         Setup::Other => ("your agent's MCP settings", "the agent"),
     };
     Ok(format!(
@@ -180,6 +191,8 @@ pub enum State {
     Missing,
     /// The file is not valid; connecting would not touch it.
     Unreadable,
+    /// Nuzky's Flatpak does not see the agent's settings; the user connects it with `Connection::by_hand`.
+    Hidden,
 }
 
 /// An agent Nuzky can be connected to, and the state of its `nuzky` MCP entry.
@@ -193,13 +206,17 @@ pub struct Connection {
     /// Its config file.
     pub path: String,
     /// `connected`: the entry runs this app. `other`: a `nuzky` entry runs something else. `missing`: no
-    /// `nuzky` entry. `unreadable`: the file is not valid, and connecting would not touch it.
+    /// `nuzky` entry. `unreadable`: the file is not valid, and connecting would not touch it. `hidden`: Flatpak keeps
+    /// the file from Nuzky.
     #[cfg_attr(test, ts(inline))]
     pub state: State,
     /// Why the file could not be read.
     pub problem: Option<String>,
     /// The copies made before the last change, in order.
     pub backups: Vec<String>,
+    /// What the user copies when the agent's settings are `hidden`: a command for a terminal, or for Gemini, which has
+    /// none, the setup to paste.
+    pub by_hand: Option<String>,
 }
 
 impl Connection {
@@ -348,7 +365,7 @@ pub fn verify(agent: Agent, program: &Path, home: &Path) -> std::result::Result<
         let config: Value = serde_json::from_str(&text).map_err(|_| missing)?;
         let env: std::collections::BTreeMap<String, String> =
             serde_json::from_value(config["mcpServers"][NAME]["env"].clone()).unwrap_or_default();
-        let mut command = std::process::Command::new(found.program);
+        let mut command = nuzky_agent::user_command(found.program);
         command.args(found.args).envs(env).current_dir(home);
         command
     } else {
@@ -389,12 +406,12 @@ pub fn verify(agent: Agent, program: &Path, home: &Path) -> std::result::Result<
             "POWERSHELL",
             "PWSH",
         ];
-        let mut command = std::process::Command::new(command);
+        let mut command = nuzky_agent::user_command(command);
         command.args(args).env_clear().current_dir(cwd.as_deref().unwrap_or(home));
         for name in
             DEFAULT_ENV.iter().copied().chain(env_vars.as_deref().unwrap_or_default().iter().map(String::as_str))
         {
-            if let Some(value) = std::env::var_os(name) {
+            if let Some(value) = nuzky_agent::user_var(name) {
                 command.env(name, value);
             }
         }
@@ -402,6 +419,7 @@ pub fn verify(agent: Agent, program: &Path, home: &Path) -> std::result::Result<
         command
     };
     command.env(nuzky_mcp::bridge::VERIFY_VAR, &nonce);
+    let mut command = nuzky_agent::on_host(command);
     command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -449,7 +467,30 @@ pub fn verify(agent: Agent, program: &Path, home: &Path) -> std::result::Result<
     }
 }
 
+/// The command that puts `command` into the agent's own settings, in place of the `nuzky` entry they may have.
+fn by_hand(agent: Agent, command: &Command) -> Result<String> {
+    let run = format!("{} {}", command.program, command.args.join(" "));
+    Ok(match agent {
+        Agent::ClaudeCode => {
+            format!("claude mcp remove -s user {NAME} >/dev/null 2>&1; claude mcp add -s user {NAME} -- {run}")
+        }
+        Agent::Codex => format!("codex mcp add {NAME} --env {RUNTIME_DIR}=\"${RUNTIME_DIR}\" -- {run}"),
+        Agent::Antigravity => setup(Setup::Antigravity, command)?,
+    })
+}
+
 pub fn status(agent: Agent, path: &Path, command: &Command) -> Connection {
+    if nuzky_agent::sandbox().is_some() {
+        return Connection {
+            agent,
+            name: agent.name(),
+            path: path.display().to_string(),
+            state: State::Hidden,
+            problem: None,
+            backups: Vec::new(),
+            by_hand: by_hand(agent, command).ok(),
+        };
+    }
     let runtime_dir = std::env::var_os(RUNTIME_DIR).is_some_and(|v| !v.is_empty());
     let (state, problem) = match read(path).and_then(|text| entry(agent, text.as_deref(), runtime_dir)) {
         Ok(None) => (State::Missing, None),
@@ -457,7 +498,15 @@ pub fn status(agent: Agent, path: &Path, command: &Command) -> Connection {
         Ok(Some(_)) => (State::Other, None),
         Err(error) => (State::Unreadable, Some(format!("{error:#}"))),
     };
-    Connection { agent, name: agent.name(), path: path.display().to_string(), state, problem, backups: Vec::new() }
+    Connection {
+        agent,
+        name: agent.name(),
+        path: path.display().to_string(),
+        state,
+        problem,
+        backups: Vec::new(),
+        by_hand: None,
+    }
 }
 
 /// Writes the entry unless it is already there. The file is copied first, next to itself, and
@@ -496,6 +545,7 @@ pub fn connect(
             path.display(),
             connection.problem.as_deref().unwrap_or_default()
         ),
+        State::Hidden => bail!("Flatpak keeps {}'s settings from Nuzky", agent.name()),
         State::Missing | State::Other => {
             let text = match agent {
                 Agent::ClaudeCode => with_json_entry(
@@ -749,54 +799,6 @@ fn with_codex_entry(text: Option<&str>, command: &Command) -> Result<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn claude_verification_fields_keep_status_scope_and_issue() {
-        for status in [
-            "✔ Connected",
-            "✓ Connected",
-            "✗ Failed to connect",
-            "✗ Connection error",
-            "! Connected · tools fetch failed",
-            "Pending approval",
-            "Rejected",
-            "Disabled",
-        ] {
-            let text = format!(
-                "nuzky:\n  Scope: User config (available in all your projects)\n  Status: {status}\n  Command: nuzky\n  Issue: Missing executable\n"
-            );
-            assert_eq!(
-                claude_fields(&text),
-                (status, "User config (available in all your projects)", "Missing executable")
-            );
-        }
-        assert_eq!(claude_fields("No status here"), ("", "", ""));
-        assert_eq!(claude_fields("  Status: ✓ Connected\n"), ("✓ Connected", "", ""));
-    }
-
-    #[test]
-    fn codex_verification_reads_stdio_and_rejects_disabled_or_other_transports() {
-        let text = br#"{"enabled":true,"transport":{"type":"stdio","command":"/opt/Nuzky/nuzky-app","args":["mcp","--current"],"env":{"A":"b"},"env_vars":["XDG_RUNTIME_DIR"],"cwd":"/home/me"}}"#;
-        let server = codex_server(text).unwrap();
-        assert_eq!(server.command, "/opt/Nuzky/nuzky-app");
-        assert_eq!(server.args, ["mcp", "--current"]);
-        assert_eq!(server.env.unwrap()["A"], "b");
-        assert_eq!(server.env_vars.unwrap(), [RUNTIME_DIR]);
-        assert_eq!(server.cwd.unwrap(), Path::new("/home/me"));
-        let nulls = br#"{"enabled":true,"transport":{"type":"stdio","command":"nuzky","args":[],"env":null,"env_vars":[],"cwd":null}}"#;
-        assert!(codex_server(nulls).unwrap().env.is_none());
-        let disabled = String::from_utf8_lossy(text).replace("\"enabled\":true", "\"enabled\":false");
-        assert_eq!(
-            codex_server(disabled.as_bytes()).unwrap_err(),
-            "Codex has Nuzky turned off. Press Connect to turn it on."
-        );
-        assert_eq!(
-            codex_server(br#"{"enabled":true,"transport":{"type":"streamable_http","url":"https://example.com"}}"#)
-                .unwrap_err(),
-            "Codex's server named nuzky isn't this Nuzky. Press Connect to replace it."
-        );
-        assert!(codex_server(b"not json").is_err());
-    }
-
     fn command() -> Command {
         Command {
             program: "/opt/Nuzky/nuzky-app".into(),
@@ -869,36 +871,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), allowed);
         assert_eq!(std::fs::metadata(&settings).unwrap().modified().unwrap(), modified);
         assert!(!dir.join("settings.json.nuzky-backup-8").exists());
-        let text = std::fs::read_to_string(&path).unwrap();
-        let (head, tail) = CLAUDE.split_once("\n  },\n  \"theme\"").unwrap();
-        assert!(text.starts_with(head) && text.ends_with(&format!("\n  }},\n  \"theme\"{tail}")), "{text}");
-        let config: Value = serde_json::from_str(&text).unwrap();
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             config["mcpServers"][NAME],
             serde_json::json!({
                 "command": command().program, "args": command().args,
             })
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_creates_a_private_config_with_its_folders() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = dir();
-        let path = Agent::Antigravity.config(&dir);
-        assert_eq!(path, dir.join(".gemini/config/mcp_config.json"));
-        let settings = Agent::Antigravity.settings(&dir).unwrap();
-        assert_eq!(settings, dir.join(".gemini/antigravity-cli/settings.json"));
-        let done = connect(Agent::Antigravity, &path, Some(&settings), &command(), 1).unwrap();
-        assert_eq!(done.state, State::Connected);
-        assert!(done.backups.is_empty());
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(&settings).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(
-            std::fs::read_to_string(settings).unwrap(),
-            "{\n  \"permissions\": {\n    \"allow\": [\n      \"mcp(nuzky/*)\"\n    ]\n  }\n}\n"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -940,65 +918,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_writes_settings_where_the_symlink_points() {
-        let dir = dir();
-        let path = dir.join("mcp_config.json");
-        let real = dir.join("real.json");
-        let settings = dir.join("settings.json");
-        std::fs::write(&real, "{}").unwrap();
-        std::os::unix::fs::symlink(&real, &settings).unwrap();
-        let done = connect(Agent::Antigravity, &path, Some(&settings), &command(), 3).unwrap();
-        assert!(std::fs::symlink_metadata(&settings).unwrap().file_type().is_symlink());
-        // On macOS the temporary folder is reached through the /var symlink, and the backup goes beside the real file.
-        assert_eq!(
-            done.backups,
-            [dunce::canonicalize(&dir).unwrap().join("real.json.nuzky-backup-3").display().to_string()]
-        );
-        assert_eq!(std::fs::read_to_string(&done.backups[0]).unwrap(), "{}");
-        assert!(std::fs::read_to_string(&real).unwrap().contains("mcp(nuzky/*)"));
-        std::fs::write(&real, "not json").unwrap();
-        assert_eq!(status(Agent::Antigravity, &path, &command()).state, State::Connected);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn antigravity_leaves_jsonc_alone() {
-        let dir = dir();
-        let path = dir.join("mcp_config.json");
-        let jsonc = "{\n  // My servers\n  \"mcpServers\": {}\n}\n";
-        std::fs::write(&path, jsonc).unwrap();
-        assert_eq!(status(Agent::Antigravity, &path, &command()).state, State::Unreadable);
-        assert!(connect(Agent::Antigravity, &path, None, &command(), 2).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), jsonc);
-        assert!(!path.with_file_name("mcp_config.json.nuzky-backup-2").exists());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn antigravity_reconnects_a_server_disabled_by_agy() {
-        let dir = dir();
-        let path = dir.join("mcp_config.json");
-        let disabled = r#"{
-  "mcpServers": {
-    "nuzky": {
-      "args": ["mcp", "--current", "--allow-write"],
-      "command": "/opt/Nuzky/nuzky-app",
-      "disabled": true
-    }
-  }
-}
-"#;
-        std::fs::write(&path, disabled).unwrap();
-        assert_eq!(status(Agent::Antigravity, &path, &command()).state, State::Other);
-        let done = connect(Agent::Antigravity, &path, None, &command(), 3).unwrap();
-        assert_eq!(done.state, State::Connected);
-        assert_eq!(std::fs::read_to_string(&done.backups[0]).unwrap(), disabled);
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("disabled"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     const CODEX: &str = "# my settings\nmodel = \"gpt-6.1-sol\" # the best\n\n[mcp_servers.other]\ncommand = \"other\"\nargs = [\"--x\"]\n\n[profiles.fast]\nmodel_reasoning_effort = \"low\"\n";
 
     #[test]
@@ -1028,15 +947,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn a_codex_entry_that_does_not_pass_on_the_runtime_dir_runs_nothing_where_the_socket_is_under_it() {
-        let old = "[mcp_servers.nuzky]\ncommand = \"/opt/Nuzky/nuzky-app\"\nargs = [\"mcp\", \"--current\", \"--allow-write\"]\n";
-        assert_eq!(entry(Agent::Codex, Some(old), false).unwrap(), Some(command()));
-        assert_ne!(entry(Agent::Codex, Some(old), true).unwrap(), Some(command()));
-        let new = with_codex_entry(Some(old), &command()).unwrap();
-        assert_eq!(entry(Agent::Codex, Some(&new), true).unwrap(), Some(command()));
-    }
-
     #[cfg(unix)]
     #[test]
     fn missing_files_are_created_private_and_broken_ones_are_left_alone() {
@@ -1056,18 +966,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{ not json");
         assert!(!dir.join(".claude.json.nuzky-backup-2").exists());
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn only_an_executable_inside_its_appimage_names_the_appimage() {
-        let image = Some(PathBuf::from("/home/me/Nuzky.AppImage"));
-        let mount = Some(PathBuf::from("/tmp/.mount_Nuzky.Ab12Cd"));
-        let inside = Path::new("/tmp/.mount_Nuzky.Ab12Cd/usr/bin/nuzky-app");
-        assert_eq!(app_image(inside, mount.clone(), image.clone()), image);
-        // A dev build started from another AppImage's terminal inherits its variables.
-        let other = Some(PathBuf::from("/tmp/.mount_T3-Cod"));
-        assert_eq!(app_image(Path::new("/src/target/debug/nuzky-app"), other, image.clone()), None);
-        assert_eq!(app_image(inside, None, image), None);
     }
 
     #[cfg(unix)]

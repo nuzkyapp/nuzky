@@ -1,76 +1,21 @@
-//! Covers and YouTube thumbnails in the app: the cover the editor shows, drawn by the engine's
-//! `render_thumbnail` exactly as the export draws it, and the jobs that pick its frame, mask the
-//! person and export it. Each job reports through `job` events like the others.
+//! Covers and YouTube thumbnails in the app: the cover the editor shows and the jobs that pick its frame, mask the
+//! person and export it (`nuzky_core::cover`). Each job reports through `job` events like the others.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Context as _;
 use base64::Engine as _;
-use nuzky_analysis::models_dir;
+use nuzky_core::cover::{CoverExport, MaskOf};
 use nuzky_engine::edit::new_id;
-use nuzky_engine::gpu::Image;
-use nuzky_engine::model::{ClipContent, Project, Thumbnail, ThumbnailFormat, TrackKind};
-use nuzky_engine::thumbnail::{ImageKind, RenderedThumbnail, picture};
-use nuzky_engine::{Pending, Renderer, Wait};
+use nuzky_engine::model::{Project, Thumbnail, ThumbnailFormat};
+use nuzky_engine::thumbnail::ImageKind;
 use nuzky_vision::models;
-use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::jobs::{Reporter, check_cancelled, crashed, prepare_mattes, register, unregister};
+use crate::jobs::{Reporter, crashed, register, unregister};
 use crate::{AppState, CmdResult, err};
 
-/// The renderer of the covers the editor shows. It decodes the original files, as the export does;
-/// the preview's renderer decodes the lighter proxies, whose frames would differ from the export's.
-#[derive(Default)]
-pub struct Covers {
-    renderer: Option<Renderer>,
-    frame: Option<Frame>,
-}
-
-/// The frame of the cover shown last, kept while the picture and time stay, so moving a text does
-/// not decode the video again.
-struct Frame {
-    /// The timeline the frame is drawn from; none for an image.
-    picture: Option<Project>,
-    time_us: i64,
-    /// The image the cover is made from instead of a frame: its id, file and the file's version.
-    still: Option<(String, String, String)>,
-    image: Image,
-    /// The person's mask, once it is in the cache.
-    mask: Option<Vec<u8>>,
-    /// How many chunks of person outlines the project's clip backgrounds still wait for; as they get made, it is drawn
-    /// again.
-    waiting: usize,
-    /// How the plugin effects of its clips drew (`plugin_effects::stamp`), so a changed or removed plugin draws it again.
-    effects: String,
-}
-
-/// What the cover canvas shows besides its pixels.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CoverView {
-    pub width: u32,
-    pub height: u32,
-    pub time_us: i64,
-    /// Each text's corners in thumbnail pixels (top-left, top-right, bottom-right, bottom-left); null
-    /// for a text that is not drawn.
-    pub bounds: Vec<Option<[[f32; 2]; 4]>>,
-    /// The share of each text the person covers, 0..1.
-    pub hidden: Vec<f32>,
-    /// Where the frame is drawn, as for a clip: the corners of its visible part and of the whole frame.
-    pub frame: [[[f32; 2]; 4]; 2],
-    /// The same for each image on the cover; null for one that is not drawn.
-    pub overlays: Vec<Option<[[[f32; 2]; 4]; 2]>>,
-    /// The cover cuts the person out of the frame and their mask is not made yet, so it is drawn
-    /// without: text behind the person in front of them and no outline.
-    pub mask_missing: bool,
-    /// What the picture is: the frame's time, or the image with its file's version, so the editor cuts the
-    /// person out once per picture.
-    pub source: String,
-}
+pub use nuzky_core::cover::Covers;
 
 /// The cover of `format` `width` pixels wide, as the export draws it: a little-endian u32 with the
 /// length of the `CoverView` JSON, the JSON, then straight RGBA. `draft` draws a cover that is not in
@@ -86,23 +31,13 @@ pub async fn cover_view(
 ) -> CmdResult<tauri::ipc::Response> {
     let mut project = app.state::<AppState>().project()?;
     if let Some(draft) = draft {
-        if draft.format != format {
-            return Err("The draft is a cover of another format".into());
-        }
-        project.thumbnails.retain(|t| t.format != format);
-        project.thumbnails.push(draft);
-        nuzky_session::validate(&project).map_err(err)?;
+        project = nuzky_core::cover::with_draft(project, format, draft).map_err(err)?;
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let mut covers = state.covers.lock().unwrap();
         let (view, rgba) = covers.view(&project, format, width, refresh_mask, &state.cache_dir).map_err(err)?;
-        let info = serde_json::to_vec(&view).map_err(err)?;
-        let mut bytes = Vec::with_capacity(4 + info.len() + rgba.len());
-        bytes.extend((info.len() as u32).to_le_bytes());
-        bytes.extend(info);
-        bytes.extend(rgba);
-        Ok(tauri::ipc::Response::new(bytes))
+        crate::packed(&view, &rgba)
     })
     .await
     .map_err(err)?
@@ -120,187 +55,11 @@ pub async fn cover_close(app: AppHandle) {
     .ok();
 }
 
-impl Covers {
-    fn view(
-        &mut self,
-        project: &Project,
-        format: ThumbnailFormat,
-        width: u32,
-        refresh_mask: bool,
-        cache: &Path,
-    ) -> anyhow::Result<(CoverView, Vec<u8>)> {
-        let thumbnail =
-            project.thumbnail(format).context("THUMBNAIL_MISSING: this project has no cover in that format")?;
-        let width = width.clamp(16, format.size().0);
-        if let Some(name) = cover_missing(project, thumbnail).first() {
-            anyhow::bail!("MEDIA_MISSING: {name}");
-        }
-        if self.renderer.is_none() {
-            let mut renderer = Renderer::new().context("Starting the cover renderer")?;
-            // A clip whose person is not found yet shows as recorded, as in the preview.
-            renderer.use_mattes(cache.to_path_buf(), Pending::Original);
-            self.renderer = Some(renderer);
-        }
-        let renderer = self.renderer.as_mut().unwrap();
-        // Only what the frame is drawn from: the cover's own texts and settings do not change it.
-        let shown = thumbnail.image.is_none().then(|| {
-            let mut shown = picture(project);
-            shown.thumbnails.clear();
-            shown
-        });
-        let still = thumbnail.image.as_ref().and_then(|id| {
-            let path = &project.asset(id)?.path;
-            Some((id.clone(), path.clone(), nuzky_engine::thumbnail::file_version(path)))
-        });
-        let waiting = waiting_mattes(project, thumbnail, cache);
-        let effects = nuzky_engine::plugin_effects::stamp(project);
-        let fresh = !self.frame.as_ref().is_some_and(|f| match &still {
-            Some(_) => f.still == still,
-            None => {
-                f.still.is_none()
-                    && f.time_us == thumbnail.time_us
-                    && f.picture == shown
-                    && f.waiting == waiting
-                    && f.effects == effects
-            }
-        });
-        if fresh {
-            self.frame = None;
-            let image = renderer.thumbnail_frame(project, thumbnail)?;
-            let mask = nuzky_vision::cached_alpha(&image.data, (image.width, image.height), cache);
-            self.frame =
-                Some(Frame { picture: shown, time_us: thumbnail.time_us, still, image, mask, waiting, effects });
-        }
-        let frame = self.frame.as_mut().unwrap();
-        if refresh_mask && frame.mask.is_none() {
-            frame.mask = nuzky_vision::cached_alpha(&frame.image.data, (frame.image.width, frame.image.height), cache);
-        }
-        let (rendered, mask_missing) = draw(renderer, project, thumbnail, &frame.image, frame.mask.as_deref(), width)?;
-        let view = CoverView {
-            width: rendered.width,
-            height: rendered.height,
-            time_us: thumbnail.time_us,
-            bounds: rendered.bounds,
-            hidden: if mask_missing { vec![0.0; thumbnail.texts.len()] } else { rendered.hidden },
-            frame: rendered.frame_bounds,
-            overlays: rendered.overlay_bounds,
-            mask_missing,
-            source: match &frame.still {
-                Some((id, _, version)) => format!("{id}:{version}"),
-                None => thumbnail.time_us.to_string(),
-            },
-        };
-        Ok((view, rendered.rgba))
-    }
-}
-
-/// The cover `width` pixels wide from its frame, as the export draws it with the person's `mask`. When it needs a
-/// mask that is not made yet, the whole frame stands in for the person: its texts in front and no outline. True
-/// when it was drawn so.
-pub fn draw(
-    renderer: &mut Renderer,
-    project: &Project,
-    thumbnail: &Thumbnail,
-    frame: &Image,
-    mask: Option<&[u8]>,
-    width: u32,
-) -> anyhow::Result<(RenderedThumbnail, bool)> {
-    if thumbnail.needs_mask() && mask.is_none() {
-        let draft = Thumbnail {
-            texts: thumbnail
-                .texts
-                .iter()
-                .map(|t| nuzky_engine::model::ThumbnailText { behind: false, ..t.clone() })
-                .collect(),
-            outline: None,
-            ..thumbnail.clone()
-        };
-        let whole = vec![255; (frame.width * frame.height) as usize];
-        return Ok((renderer.render_thumbnail(project, &draft, frame, Some(&whole), width)?, true));
-    }
-    // The mask only where the export uses it too, so the two never differ.
-    let mask = if thumbnail.needs_mask() { mask } else { None };
-    Ok((renderer.render_thumbnail(project, thumbnail, frame, mask, width)?, false))
-}
-
-/// How many chunks of person outlines the project's clip backgrounds still wait for, which a cover's frame shows as
-/// recorded until they are made; none for a cover made from an image.
-pub fn waiting_mattes(project: &Project, thumbnail: &Thumbnail, cache: &Path) -> usize {
-    if thumbnail.image.is_some() {
-        return 0;
-    }
-    let missing = nuzky_engine::matte::missing(cache, project);
-    missing.iter().chain(&nuzky_engine::eyes::missing(cache, project)).map(|(_, chunks)| chunks.len()).sum()
-}
-
-/// Names of the missing files of the pictures shown at `t_us`.
-fn missing_at(project: &Project, t_us: i64) -> Vec<String> {
-    missing(project, Some(t_us))
-}
-
-/// Names of the missing files a cover is drawn from: its image, or the pictures at its frame, and the images on it.
-pub fn cover_missing(project: &Project, thumbnail: &Thumbnail) -> Vec<String> {
-    let mut names = match thumbnail.image.as_deref().and_then(|id| project.asset(id)) {
-        Some(image) => (!Path::new(&image.path).is_file()).then(|| image.name.clone()).into_iter().collect(),
-        None => missing_at(project, thumbnail.time_us),
-    };
-    for image in thumbnail.overlays.iter().filter_map(|o| project.asset(&o.asset_id)) {
-        if !Path::new(&image.path).is_file() && !names.contains(&image.name) {
-            names.push(image.name.clone());
-        }
-    }
-    names
-}
-
-/// Names of the missing files of the pictures, at `at` or anywhere on the timeline.
-fn missing(project: &Project, at: Option<i64>) -> Vec<String> {
-    let mut names = Vec::new();
-    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
-        for clip in track.clips.iter().filter(|c| at.is_none_or(|t| c.start_us <= t && t < c.end_us())) {
-            if let ClipContent::Media { asset_id, .. } = &clip.content
-                && let Some(asset) = project.asset(asset_id)
-                && !Path::new(&asset.path).is_file()
-                && !names.contains(&asset.name)
-            {
-                names.push(asset.name.clone());
-            }
-        }
-    }
-    names
-}
-
-/// One frame worth a cover, for the filmstrip of the cover editor.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CoverCandidate {
-    pub time_us: i64,
-    pub score: f32,
-    /// Each 0..1, higher is better: sharpness and exposure, and with a face eyes_open, mouth, facing,
-    /// smile, framing_9x16 and framing_16x9.
-    pub parts: BTreeMap<String, f32>,
-    pub face: bool,
-    /// A JPEG data URL of the frame, about 240 pixels on its long side.
-    pub still: String,
-}
-
-/// What Pick for me found, as the `output` of its job: candidates best first.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CoverPick {
-    pub format: ThumbnailFormat,
-    pub candidates: Vec<CoverCandidate>,
-}
-
 /// The project as it is now, for a job; every file of its pictures must be there.
 fn job_project(app: &AppHandle, expected_epoch: Option<&str>) -> CmdResult<Project> {
     let state = app.state::<AppState>();
     let project = crate::lock_session(&state.session, expected_epoch)?.host.session.state().map_err(err)?.project;
-    if project.duration_us() <= 0 {
-        return Err("Add a video to the timeline first.".into());
-    }
-    nuzky_vision::runtime::require().map_err(err)?;
+    nuzky_core::cover::check_project(&project).map_err(err)?;
     Ok(project)
 }
 
@@ -329,14 +88,10 @@ fn spawn(
     Ok(id)
 }
 
-fn mask_progress(rep: &mut Reporter) -> impl FnMut(nuzky_vision::mask::Phase) + '_ {
-    |phase| {
-        let label = match phase {
-            nuzky_vision::mask::Phase::Waiting => "Waiting for another mask",
-            _ => "Finding the person",
-        };
-        rep.progress(0.0, Some(label))
-    }
+fn download(set: &[nuzky_vision::models::Model], cancel: &AtomicBool, rep: &mut Reporter) -> anyhow::Result<()> {
+    nuzky_mcp::vision_models::download_models(set, false, "Downloading cover models", cancel, |value, phase| {
+        rep.progress(value, Some(phase))
+    })
 }
 
 /// Pick for me: downloads the models on first use, picks the best frames of the whole timeline for
@@ -344,7 +99,7 @@ fn mask_progress(rep: &mut Reporter) -> impl FnMut(nuzky_vision::mask::Phase) + 
 #[tauri::command]
 pub fn start_cover_pick(app: AppHandle, format: ThumbnailFormat, expected_epoch: Option<String>) -> CmdResult<String> {
     let project = job_project(&app, expected_epoch.as_deref())?;
-    if let Some(name) = missing(&project, None).first() {
+    if let Some(name) = nuzky_core::cover::missing(&project, None).first() {
         return Err(format!("MEDIA_MISSING: {name}"));
     }
     let cache = app.state::<AppState>().cache_dir.clone();
@@ -354,71 +109,19 @@ pub fn start_cover_pick(app: AppHandle, format: ThumbnailFormat, expected_epoch:
         "Picking a cover frame".into(),
         "A cover frame is already being picked",
         move |cancel, rep| {
-            nuzky_mcp::vision_models::download_models(
-                models::ALL,
-                false,
-                "Downloading cover models",
-                cancel,
-                |value, phase| rep.progress(value, Some(phase)),
-            )?;
-            prepare_mattes(&project, &cache, cancel, rep)?;
-            let dir = models_dir();
-            let vision = match format {
-                ThumbnailFormat::Cover9x16 => nuzky_vision::Format::Vertical,
-                ThumbnailFormat::Youtube16x9 => nuzky_vision::Format::Wide,
-            };
-            // Which frame suits a cover does not depend on what is behind the person.
-            let plain = nuzky_engine::matte::without_backgrounds(&project);
-            let found = nuzky_vision::thumbnail_frames(&plain, &dir, Some(vision), cancel, &mut |phase, done| {
-                let label = match phase {
-                    nuzky_vision::thumbnails::Phase::Looking => "Looking through the video",
-                    nuzky_vision::thumbnails::Phase::Scoring => "Scoring frames",
-                };
-                rep.progress(done, Some(label))
-            })?;
-            let shown = picture(&project);
-            let mut renderer = Renderer::new().context("Starting the cover renderer")?;
-            renderer.use_mattes(cache.clone(), Pending::Fail);
-            let (w, h) = still_size(&project);
-            let mut candidates = Vec::with_capacity(found.len());
-            for candidate in &found {
-                check_cancelled(cancel)?;
-                let rgba = renderer.render_until(&shown, candidate.time_us, w, h, Wait::Exact, false, cancel)?;
-                candidates.push(CoverCandidate {
-                    time_us: candidate.time_us,
-                    score: candidate.score,
-                    parts: candidate.parts.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
-                    face: !candidate.faces.is_empty(),
-                    still: jpeg_url(w, h, rgba)?,
-                });
+            download(models::ALL, cancel, rep)?;
+            let report = &mut |p, phase: Option<&str>| rep.progress(p, phase);
+            let pick = nuzky_core::cover::pick(&project, format, (&cache, true), cancel, report, &mut jpeg_url)?;
+            if let Some(best) = pick.candidates.first() {
+                nuzky_core::cover::mask(&project, &MaskOf::Frame(best.time_us), (&cache, false), cancel, report)?;
             }
-            drop(renderer);
-            if let Some(best) = found.first() {
-                nuzky_vision::segment_subject(&project, best.time_us, &dir, &cache, cancel, &mut mask_progress(rep))?;
-            }
-            Ok(Some(serde_json::to_string(&CoverPick { format, candidates })?))
+            Ok(Some(serde_json::to_string(&pick)?))
         },
     )
 }
 
-/// About 240 pixels on the long side, in the canvas's shape.
-fn still_size(project: &Project) -> (u32, u32) {
-    let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
-    let k = 240.0 / w.max(h);
-    ((((w * k).round() as u32).max(16)) & !1, (((h * k).round() as u32).max(16)) & !1)
-}
-
 fn jpeg_url(width: u32, height: u32, rgba: Vec<u8>) -> anyhow::Result<String> {
-    let rendered = RenderedThumbnail {
-        width,
-        height,
-        rgba,
-        hidden: Vec::new(),
-        bounds: Vec::new(),
-        frame_bounds: [[[0.0; 2]; 4]; 2],
-        overlay_bounds: Vec::new(),
-    };
-    let bytes = nuzky_engine::thumbnail::encode(&rendered, ImageKind::Jpeg)?;
+    let bytes = nuzky_engine::thumbnail::encode_rgba(&rgba, width, height, ImageKind::Jpeg)?;
     Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
@@ -432,53 +135,17 @@ pub fn start_cover_mask(
     expected_epoch: Option<String>,
 ) -> CmdResult<String> {
     let project = job_project(&app, expected_epoch.as_deref())?;
-    if let Some(id) = image {
-        let asset = project.asset(&id).ok_or("The cover's image is no longer in the project.")?;
-        if !Path::new(&asset.path).is_file() {
-            return Err(format!("MEDIA_MISSING: {}", asset.name));
-        }
-        let cache = app.state::<AppState>().cache_dir.clone();
-        return spawn(
-            &app,
-            "cover-mask",
-            "Finding the person".into(),
-            "The person is already being found",
-            move |cancel, rep| {
-                nuzky_mcp::vision_models::download_models(
-                    models::MASK,
-                    false,
-                    "Downloading cover models",
-                    cancel,
-                    |value, phase| rep.progress(value, Some(phase)),
-                )?;
-                let still = Renderer::new().context("Starting the cover renderer")?.still(&project, &id)?;
-                let size = (still.width, still.height);
-                let rgba = std::sync::Arc::unwrap_or_clone(still.data);
-                let mask =
-                    nuzky_vision::segment_picture(rgba, size, &models_dir(), &cache, cancel, &mut mask_progress(rep))?;
-                Ok(Some(serde_json::json!({"person": mask.person, "found": mask.subject_box.is_some()}).to_string()))
-            },
-        );
-    }
-    if !(0..project.duration_us()).contains(&time_us) {
-        return Err("The cover's frame is past the end of the video. Choose its frame again.".into());
-    }
-    if let Some(name) = missing_at(&project, time_us).first() {
-        return Err(format!("MEDIA_MISSING: {name}"));
-    }
+    let of = match image {
+        Some(id) => MaskOf::Image(id),
+        None => MaskOf::Frame(time_us),
+    };
+    nuzky_core::cover::check_mask(&project, &of)?;
     let cache = app.state::<AppState>().cache_dir.clone();
     spawn(&app, "cover-mask", "Finding the person".into(), "The person is already being found", move |cancel, rep| {
-        nuzky_mcp::vision_models::download_models(
-            models::MASK,
-            false,
-            "Downloading cover models",
-            cancel,
-            |value, phase| rep.progress(value, Some(phase)),
-        )?;
-        prepare_mattes(&project, &cache, cancel, rep)?;
+        download(models::MASK, cancel, rep)?;
         let mask =
-            nuzky_vision::segment_subject(&project, time_us, &models_dir(), &cache, cancel, &mut mask_progress(rep))?;
-        Ok(Some(serde_json::json!({"person": mask.person, "found": mask.subject_box.is_some()}).to_string()))
+            nuzky_core::cover::mask(&project, &of, (&cache, true), cancel, &mut |p, phase| rep.progress(p, phase))?;
+        Ok(Some(mask.to_string()))
     })
 }
 
@@ -493,49 +160,18 @@ pub fn start_cover_export(
     expected_epoch: Option<String>,
 ) -> CmdResult<String> {
     let out = PathBuf::from(path);
-    let kind = ImageKind::of(&out).ok_or("Save the cover as a .png or .jpg file.")?;
-    crate::jobs::check_destination(&out, replace_existing)?;
     let project = crate::lock_session(&app.state::<AppState>().session, expected_epoch.as_deref())?
         .host
         .session
         .state()
         .map_err(err)?
         .project;
-    let thumbnail = project.thumbnail(format).cloned().ok_or("Make the cover first.")?;
-    nuzky_engine::export::check_source_path(&project, &out).map_err(err)?;
-    if let Some(name) = cover_missing(&project, &thumbnail).first() {
-        return Err(format!("MEDIA_MISSING: {name}"));
-    }
+    let export = CoverExport::prepare(project, format, out, replace_existing)?;
     let cache = app.state::<AppState>().cache_dir.clone();
-    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = export.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     spawn(&app, "cover-export", format!("Exporting {name}"), "A cover is already being exported", move |cancel, rep| {
-        if thumbnail.image.is_none() {
-            prepare_mattes(&project, &cache, cancel, rep)?;
-        }
-        rep.progress(0.0, Some("Rendering"));
-        let mut renderer = Renderer::new().context("Starting the cover renderer")?;
-        renderer.use_mattes(cache.clone(), Pending::Fail);
-        let frame = renderer.thumbnail_frame_until(&project, &thumbnail, cancel)?;
-        let mask = if thumbnail.needs_mask() {
-            nuzky_mcp::vision_models::download_models(
-                models::MASK,
-                false,
-                "Downloading cover models",
-                cancel,
-                |value, phase| rep.progress(value, Some(phase)),
-            )?;
-            let size = (frame.width, frame.height);
-            let (alpha, _) =
-                nuzky_vision::subject_alpha(&frame.data, size, &models_dir(), &cache, cancel, &mut mask_progress(rep))?;
-            Some(alpha)
-        } else {
-            None
-        };
-        check_cancelled(cancel)?;
-        rep.progress(0.9, Some("Rendering"));
-        let rendered = renderer.render_thumbnail(&project, &thumbnail, &frame, mask.as_deref(), format.size().0)?;
-        let bytes = nuzky_engine::thumbnail::encode(&rendered, kind)?;
-        nuzky_engine::thumbnail::save(&out, &bytes, replace_existing, cancel)?;
-        Ok(Some(out.to_string_lossy().into_owned()))
+        let written = export.run(&cache, cancel, &mut |p, phase| rep.progress(p, phase))?;
+        rep.note(written.note);
+        Ok(Some(export.out.to_string_lossy().into_owned()))
     })
 }

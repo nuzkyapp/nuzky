@@ -45,10 +45,7 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
     let rate = Rate::of(timeline.fps.unwrap_or(30.0));
     let mut unwritten = Tally::default();
     let tracks: Vec<(&Track, Vec<Placed>)> = timeline.tracks.iter().map(|t| (t, placed(timeline, t, rate))).collect();
-    for (track, clips) in &tracks {
-        if !track.texts.is_empty() {
-            unwritten.add("Texts");
-        }
+    for (_, clips) in &tracks {
         for _ in clips.iter().filter(|p| p.clip.transition_in.is_some()) {
             unwritten.add("Transitions");
         }
@@ -356,10 +353,9 @@ fn parameter(xml: &mut Xml, id: &str, name: &str, range: Option<(f64, f64)>, val
 }
 
 fn rate_element(xml: &mut Xml, rate: Rate) {
-    let (timebase, ntsc) = rate.timebase();
     xml.open("rate", &[]);
-    xml.text("timebase", timebase);
-    xml.text("ntsc", if ntsc { "TRUE" } else { "FALSE" });
+    xml.text("timebase", rate.num);
+    xml.text("ntsc", "FALSE");
     xml.close();
 }
 
@@ -380,10 +376,15 @@ fn picture_facts(xml: &mut Xml, width: u32, height: u32) {
     xml.text("fielddominance", "none");
 }
 
+/// Premiere names this computer in the address of a file on it; one on a network drive names the server.
+fn pathurl(path: &Path) -> String {
+    file_url(path).replacen("file:///", "file://localhost/", 1)
+}
+
 fn file_element(xml: &mut Xml, rate: Rate, p: &Placed, path: &Path, id: &str) {
     xml.open("file", &[("id", id)]);
     xml.text("name", p.media.map_or_else(|| p.clip.name.clone(), |m| m.name.clone()));
-    xml.text("pathurl", file_url(path).replacen("file://", "file://localhost", 1));
+    xml.text("pathurl", pathurl(path));
     rate_element(xml, rate);
     // Premiere holds a still for the length it is given.
     xml.text("duration", if p.still() { p.duration() } else { p.media_frames });
@@ -408,4 +409,17 @@ fn file_element(xml: &mut Xml, rate: Rate, p: &Placed, path: &Path, id: &str) {
     }
     xml.close();
     xml.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_file_on_this_computer_is_on_localhost() {
+        assert_eq!(pathurl(Path::new("/Users/me/a b.mov")), "file://localhost/Users/me/a%20b.mov");
+        assert_eq!(pathurl(Path::new(r"C:\Users\me\a.mov")), "file://localhost/C:/Users/me/a.mov");
+        assert_eq!(pathurl(Path::new(r"\\nas\footage\a.mov")), "file://nas/footage/a.mov");
+        assert_eq!(pathurl(Path::new("Media/a.mov")), "Media/a.mov");
+    }
 }

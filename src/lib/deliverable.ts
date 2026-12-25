@@ -1,5 +1,6 @@
 import { closeCover, openCover, useCover } from "./cover";
-import { LONG_VIDEO_US, closeReels, offersReels, openReels, useReels } from "./reels";
+import { LONG_VIDEO_US, offersReels } from "./reelRules";
+import { closeReels, openReels, useReels } from "./reels";
 import { projectDuration } from "./store";
 import type { Project } from "./types";
 

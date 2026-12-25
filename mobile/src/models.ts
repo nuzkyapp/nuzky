@@ -1,8 +1,12 @@
 import { Alert } from 'react-native';
 import { create } from 'zustand';
 
-import { call, message, runJob, startJob, useEngine } from './engine';
-import { setSettings, useSettings } from './settings';
+import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
+import type { ExportModels } from '../../src/lib/types';
+import { showActionSheet } from './ActionSheet';
+import { call, message, result, runJob, startJob, useEngine, waitJob } from './engine';
+import { sayWhy } from './Messages';
+import { onCellular, setSettings, useSettings } from './settings';
 import type { SpeechModels, VisionModels, VisionSet } from './types';
 import { megabytes } from './ui';
 
@@ -19,38 +23,71 @@ export const useModels = create<ModelsState>(() => ({ speech: null, download: nu
 
 export const SPEECH_CHOICES = [
   { id: 'base', label: 'Base', detail: 'Fastest, misses more words' },
-  { id: 'small', label: 'Small', detail: 'Recommended' },
+  { id: 'small', label: 'Small', detail: 'Between the other two' },
   { id: 'large-v3-turbo-q5_0', label: 'Large', detail: 'Most accurate, slower' },
 ];
 
 export const choiceLabel = (id: string) => SPEECH_CHOICES.find((c) => c.id === id)?.label ?? id;
 
-export async function refreshModels() {
-  useModels.setState({ speech: await call<SpeechModels>('speechModels') });
+/** Keeps an answer about the models, unless another language was chosen meanwhile. */
+async function keepSpeech(ask: (language: string) => Promise<SpeechModels>) {
+  const language = useSettings.getState().speechLanguage;
+  const speech = await ask(language);
+  if (language === useSettings.getState().speechLanguage) useModels.setState({ speech });
 }
+
+export const refreshModels = () => keepSpeech((language) => call('speechModels', { language }));
+
+const downloading = () => {
+  const id = useModels.getState().download;
+  return !!id && !useEngine.getState().jobs[id]?.done;
+};
+
+/** Lets the user choose the language spoken in the videos, which decides the word timing model. */
+export function chooseLanguage() {
+  if (downloading()) return sayWhy('Wait until the captions model is downloaded, then change the language.');
+  showActionSheet(
+    {
+      title: 'Spoken language',
+      options: [...SPEECH_LANGUAGES.map(([, name]) => name), 'Cancel'],
+      cancelButtonIndex: SPEECH_LANGUAGES.length,
+      userInterfaceStyle: 'dark',
+    },
+    (i) => {
+      if (i >= SPEECH_LANGUAGES.length) return;
+      setSettings({ speechLanguage: SPEECH_LANGUAGES[i][0] });
+      refreshModels().catch((e) => useEngine.setState({ error: message(e) }));
+    },
+  );
+}
+
+/** Deletes a captions model from the phone, and what was downloaded of it. */
+export const removeSpeech = (id: string) =>
+  keepSpeech((language) => call('removeSpeechModel', { id, language })).catch((e) => useEngine.setState({ error: message(e) }));
 
 /** What still has to download for the chosen captions model, in bytes. */
 export function missingBytes(speech: SpeechModels | null, model: string, exactTiming: boolean) {
   if (!speech) return 0;
   const chosen = speech.models.find((m) => m.id === model);
   return (
-    (chosen && !chosen.installed ? chosen.bytes : 0) +
+    (chosen ? chosen.bytes - chosen.kept : 0) +
     (speech.voiceDetector.installed ? 0 : speech.voiceDetector.bytes) +
-    (exactTiming && !speech.wordTiming.installed ? speech.wordTiming.bytes : 0)
+    (exactTiming && speech.wordTiming && !speech.wordTiming.installed ? speech.wordTiming.bytes : 0)
   );
 }
 
 /** The whole size of the chosen captions model and what it needs, installed or not. */
 export function choiceBytes(speech: SpeechModels | null, model: string, exactTiming: boolean) {
   if (!speech) return 0;
-  return (speech.models.find((m) => m.id === model)?.bytes ?? 0) + speech.voiceDetector.bytes + (exactTiming ? speech.wordTiming.bytes : 0);
+  const timing = exactTiming ? (speech.wordTiming?.bytes ?? 0) : 0;
+  return (speech.models.find((m) => m.id === model)?.bytes ?? 0) + speech.voiceDetector.bytes + timing;
 }
 
 export const modelReady = (speech: SpeechModels | null, model: string, exactTiming: boolean) =>
   speech !== null && missingBytes(speech, model, exactTiming) === 0;
 
 /** Asks once before a download over mobile data; resolves whether to go ahead now. */
-function confirmCellular(bytes: number): Promise<boolean> {
+export function confirmCellular(bytes: number): Promise<boolean> {
   return new Promise((resolve) =>
     Alert.alert(
       `Download ${megabytes(bytes)} on mobile data?`,
@@ -63,17 +100,24 @@ function confirmCellular(bytes: number): Promise<boolean> {
   );
 }
 
-/** Downloads the chosen captions model and what it needs, continuing a stopped download. */
-export async function downloadSpeech(cellular: boolean) {
-  const { speechModel, exactTiming } = useSettings.getState();
+/**
+ * Downloads the chosen captions model and what it needs in the spoken language, continuing a stopped download; resolves
+ * whether it is on its way.
+ */
+export async function downloadSpeech(cellular: boolean): Promise<boolean> {
+  if (downloading()) return true;
+  const { speechModel, speechLanguage, exactTiming } = useSettings.getState();
   const bytes = missingBytes(useModels.getState().speech, speechModel, exactTiming);
-  if (bytes === 0) return;
-  if (cellular && !(await confirmCellular(bytes))) return;
+  if (bytes === 0 || (cellular && !(await confirmCellular(bytes))) || downloading()) return downloading();
   try {
-    const id = await startJob('downloadModels', { models: [speechModel], wordTiming: exactTiming });
+    const id = await startJob('downloadModels', { model: speechModel, language: speechLanguage, wordTiming: exactTiming });
     useModels.setState({ download: id });
+    return true;
   } catch (e) {
-    useEngine.setState({ error: message(e) });
+    const more = /NO_SPACE: (.+)$/.exec(String(e))?.[1];
+    const error = more ? `There isn't enough free space for the model. Free up ${more} more on this phone, then try again.` : message(e);
+    useEngine.setState({ error });
+    return false;
   }
 }
 
@@ -92,32 +136,41 @@ export async function allowVision(set: VisionSet, cellular: boolean) {
   return missing === 0 || !cellular || confirmCellular(missing);
 }
 
-/** Downloads the face models, continuing a stopped download. */
+/** Downloads the face models, continuing a stopped download. The large one that cuts a person out comes when it is first used. */
 export async function downloadVision(cellular: boolean) {
   try {
-    if (!(await allowVision('all', cellular))) return;
-    useModels.setState({ visionDownload: await startJob('downloadVisionModels') });
+    if (!(await allowVision('frames', cellular))) return;
+    useModels.setState({ visionDownload: await startJob('downloadVisionModels', { set: 'frames' }) });
   } catch (e) {
     useEngine.setState({ error: message(e) });
   }
 }
 
-/** Gets the model that finds the person in a clip, asking first over mobile data; resolves whether it is on the phone. */
-export async function getPersonModel(cellular: boolean) {
-  if (!(await allowVision('background', cellular))) return false;
-  if (useModels.getState().vision?.background.missing === 0) return true;
-  const job = await runJob('downloadVisionModels', { set: 'background' });
+const gettingVision = () => Object.values(useEngine.getState().jobs).find((job) => job.kind === 'vision-models' && !job.done);
+
+/** Over mobile data the user agrees to the models an export of the project, a recap too, downloads first. */
+export async function allowExport(name: string, epoch: string) {
+  if (!(await onCellular())) return true;
+  const { models } = await result<{ models: ExportModels }>('exportOffers', { name, epoch });
+  return models.sizeMb === 0 || confirmCellular(models.sizeMb * 1e6);
+}
+
+/** Gets the models of `set`, after a download that already runs and asking first over mobile data; resolves whether they
+ * are on the phone. */
+export async function getVision(set: VisionSet, cellular: boolean) {
+  const running = gettingVision();
+  if (running && (await waitJob(running.id)).cancelled) return false;
+  if (!(await allowVision(set, cellular))) return false;
+  if (useModels.getState().vision?.[set].missing === 0) return true;
+  const job = await runJob('downloadVisionModels', { set });
   if (job.error && !job.cancelled) throw new Error(job.error);
+  await refreshVision();
   return !job.error;
 }
 
 export async function cancelVisionDownload() {
   const id = useModels.getState().visionDownload;
   if (id) await call('cancel', { id });
-}
-
-export function chooseSpeech(change: { speechModel?: string; exactTiming?: boolean }) {
-  setSettings(change);
 }
 
 export async function cancelDownload() {

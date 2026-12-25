@@ -8,6 +8,7 @@ const SVG = (paths) => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths}</sv
 const ICONS = {
   check: SVG('<path d="M20 6 9 17l-5-5"/>'),
   x: SVG('<path d="M18 6 6 18M6 6l12 12"/>'),
+  minus: SVG('<path d="M5 12h14"/>'),
   down: SVG('<path d="m6 9 6 6 6-6"/>'),
   right: SVG('<path d="m9 18 6-6-6-6"/>'),
   left: SVG('<path d="m15 18-6-6 6-6"/>'),
@@ -555,7 +556,7 @@ function renderLock() {
 
 function stepIcon(status) {
   if (status === "running") return el("span", "spin");
-  return icon(status === "failed" ? "x" : "check");
+  return icon(status === "failed" ? "x" : status === "done" ? "check" : "minus");
 }
 
 function lastLine(items) {
@@ -864,9 +865,14 @@ function projectsSheet() {
   const rows = s.projects.map((p) => {
     const sub = el("div");
     if (p.state === "busy") sub.textContent = "In use elsewhere";
-    else if (p.state === "broken") sub.textContent = "Damaged file";
+    else if (p.state === "broken" || p.state === "newer") sub.textContent = p.when;
     else sub.append(`${clock(p.durationUs)} · `, el("span", p.state === "open" ? "now" : "", p.when));
-    const refused = { busy: `${p.name} is open in another Nuzky window or by an agent`, broken: `${p.name} can't be opened: its file is damaged`, open: null }[p.state];
+    const refused = {
+      busy: `${p.name} is open in another Nuzky window or by an agent`,
+      broken: `${p.name} can't be opened: its file is damaged`,
+      newer: `${p.name} was saved by a newer Nuzky. Update Nuzky on the computer to open it`,
+      open: null,
+    }[p.state];
     return row({
       title: p.name,
       sub,

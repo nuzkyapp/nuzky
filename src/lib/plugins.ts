@@ -3,10 +3,14 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { create } from "zustand";
 import { send, sendBlocked, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
+import { listed as names } from "./beatText";
 import { useDock } from "./dock";
-import { PLUGIN_RUN, aiLocked, enqueue, openLibrary, stopAiRun, undoAction, useEditor, type Toast } from "./store";
-import builtInDefs from "../../assets/effects/effects.json";
-import type { Project, Snapshot } from "./types";
+import { PLUGIN_RUN, aiLocked, editClips, editedAt, enqueue, openLibrary, stopAiRun, undoAction, useEditor, type Toast } from "./store";
+import { openTimeline } from "./timelines";
+import { openTimelineOf } from "./timelineViews";
+import { BUILT_IN_EFFECTS, type EffectKind, type EffectParam, type PluginEffect } from "./effects";
+import type { Effect, Project, Snapshot } from "./types";
+import { TRASH } from "./system";
 
 /** A choice's option, or a row the plugin found in the project; plain text, shown as it is. */
 export type PluginRow = { value: string; label: string };
@@ -31,20 +35,6 @@ export interface PluginAction {
   label: string;
   /** A file or folder the button asks for before the plugin runs, which it gets as `ctx.file`. */
   ask?: { kind: "save" | "open" | "folder"; extensions?: string[]; name?: string };
-}
-
-/** A setting of an effect: a number, a toggle or a colour, as plugin inputs. */
-export type EffectParam = Extract<PluginInput, { type: "number" | "toggle" | "color" }>;
-
-/** A look a plugin adds, drawn over a clip's picture; `error` says why it does not draw on this computer. */
-export interface PluginEffect {
-  plugin: string;
-  pluginName: string;
-  version: string;
-  id: string;
-  name: string;
-  params: EffectParam[];
-  error: string | null;
 }
 
 /** A plugin in Nuzky's plugins folder; one that cannot load has only its id, a name and `error`. */
@@ -199,7 +189,7 @@ export interface ListedPlugin {
     needs: string[];
     inputs: PluginInput[];
     sections?: Plugin["sections"];
-    effects?: { id: string; name: string; params?: EffectParam[] }[];
+    effects?: { id: string; name: string; kind?: EffectKind; params?: EffectParam[] }[];
     fullAccess?: boolean;
   } | null;
   runs: boolean;
@@ -226,6 +216,7 @@ const listed = ({ id, error, manifest: m, runs, effects, accessKey, allowed }: L
       version: m?.version ?? "",
       id: e.id,
       name: e.name,
+      kind: e.kind ?? "effect",
       params: e.params ?? [],
       error: effects.find((s) => s.id === e.id)?.error ?? null,
     })),
@@ -263,12 +254,21 @@ export function listenPlugins() {
   });
 }
 
-/** An effect on the project's clips that this computer draws without: not installed, or broken. */
+/**
+ * An effect on the project's clips, or with `transition` one between them, that this computer draws without: not
+ * installed, `newer` as only a newer Nuzky has it, or broken. With `slow` only the preview goes without it. With
+ * `installed` it is drawn, by another version of its plugin than the project was made with.
+ */
 export interface EffectIssue {
   plugin: string;
   effect: string;
   name: string;
+  version: string;
+  transition: boolean;
+  newer: boolean;
   broken: string | null;
+  slow: string | null;
+  installed: string | null;
   clipIds: string[];
   message: string;
 }
@@ -276,7 +276,10 @@ export interface EffectIssue {
 /** `toasted`: the toast that names each effect, by `issueKey`, so each is said once per project. */
 export const useEffectIssues = create<{ issues: EffectIssue[]; epoch: string | null; toasted: Record<string, number> }>(() => ({ issues: [], epoch: null, toasted: {} }));
 
-const issueKey = (i: EffectIssue) => `${i.broken ? "broken" : "missing"}:${i.plugin}/${i.effect}`;
+const issueKey = (i: EffectIssue) => `${i.installed ? `version ${i.version}` : i.broken ? "broken" : i.slow ? "slow" : "missing"}:${i.plugin}/${i.effect}`;
+
+/** Not on this computer at all, so the gallery may have it. */
+export const isMissing = (i: EffectIssue) => !i.broken && !i.slow && !i.newer && !i.installed;
 
 /**
  * Changes when a plugin's files change or an effect of the project stops or starts drawing, so a picture drawn with
@@ -288,14 +291,33 @@ export function useEffectsVersion() {
   return `${changes}:${issues}`;
 }
 
-/** What an effect's row in the clip inspector says about it. */
-export const issueRow = (i: EffectIssue) =>
-  i.broken ? `${i.name} has an error, so the clip is drawn without it.` : `${i.name} isn't installed on this computer, so the clip is drawn without it.`;
+/** The installed version is older than the one the project was made with, so the gallery may have the newer one. */
+export const isOlder = (i: EffectIssue) => !!i.installed && i.installed.localeCompare(i.version, undefined, { numeric: true }) < 0;
 
-/** The warning about effects the video plays without, all missing or all broken. */
+/** Takes the installed version as the project's, on every clip and cut the issue names. */
+export function acceptVersion({ plugin, effect, version, installed, transition, clipIds }: EffectIssue) {
+  const now = (e: Effect) => (e.plugin === plugin && e.effect === effect && e.version === version ? { ...e, version: installed ?? version } : e);
+  return editClips(clipIds, (c) => {
+    if (!transition) return { type: "setEffects", clipId: c.id, effects: (c.effects ?? []).map(now) };
+    return c.transitionIn?.look ? { type: "setTransition", clipId: c.id, transition: { ...c.transitionIn, look: now(c.transitionIn.look) } } : null;
+  });
+}
+
+/** What an effect's row in the inspector says about it. */
+export function issueRow(i: EffectIssue) {
+  if (i.installed) return `This project was made with version ${i.version}. Version ${i.installed} is installed, so it may look different.`;
+  if (i.slow) return "It's too slow for the preview on this computer, so the preview goes without it. An export still has it.";
+  const without = i.transition ? "this cut has a plain transition instead" : "the clip is drawn without it";
+  if (i.newer) return `It needs a newer Nuzky, so ${without}. Update Nuzky to see it.`;
+  return i.broken ? `It has an error, so ${without}.` : `It isn't installed on this computer, so ${without}.`;
+}
+
+/** The warning about effects the video plays without, all for the same reason. */
 export function drawnWithout(issues: EffectIssue[]) {
   const one = issues.length === 1;
   const who = names(issues.map((i) => i.name));
+  if (issues[0].newer) return `${who} ${one ? "needs" : "need"} a newer Nuzky, so the video plays and exports without ${one ? "it" : "them"}. Update Nuzky to see ${one ? "it" : "them"}.`;
+  if (issues[0].slow) return `${who} ${one ? "is" : "are"} too slow for the preview on this computer, so the preview plays without ${one ? "it" : "them"}. An export still has ${one ? "it" : "them"}.`;
   return issues[0].broken
     ? `${who} ${one ? "has an error" : "have errors"}, so the video plays without ${one ? "it" : "them"}.`
     : `${who} ${one ? "isn't" : "aren't"} installed on this computer, so the video plays and exports without ${one ? "it" : "them"}.`;
@@ -305,6 +327,19 @@ export function drawnWithout(issues: EffectIssue[]) {
 export function fixEffectsWithAi(broken: EffectIssue[]) {
   const named = (id: string) => usePlugins.getState().list?.find((p) => p.id === id)?.name ?? id;
   askAi(broken.map((i) => `Fix the effect “${i.name}” of the Nuzky plugin “${named(i.plugin)}” (${i.plugin}). Nuzky says: ${i.broken}`).join("\n"));
+}
+
+/** Takes back a toast once an effect it names is there again, and says the ones still left anew. */
+function correctToasts(issues: EffectIssue[]) {
+  const { toasted } = useEffectIssues.getState();
+  const open = new Set(issues.map(issueKey));
+  const wrong = new Set(Object.entries(toasted).flatMap(([key, id]) => (open.has(key) ? [] : [id])));
+  if (wrong.size === 0) return;
+  const shown = useEditor.getState().toasts.filter((t) => wrong.has(t.id));
+  for (const t of shown) useEditor.getState().dismissToast(t.id);
+  const left = Object.entries(toasted).filter(([key, id]) => open.has(key) && shown.some((t) => t.id === id));
+  useEffectIssues.setState({ toasted: Object.fromEntries(Object.entries(toasted).filter(([key, id]) => open.has(key) && !shown.some((t) => t.id === id))) });
+  announceIssues(issues.filter((i) => left.some(([key]) => key === issueKey(i))));
 }
 
 function announceIssues(issues: EffectIssue[]) {
@@ -319,8 +354,15 @@ function announceIssues(issues: EffectIssue[]) {
     for (const i of about) said[issueKey(i)] = id;
   };
   const broken = fresh.filter((i) => i.broken);
-  warn(fresh.filter((i) => !i.broken));
+  const missing = fresh.filter(isMissing);
+  warn(missing, { label: "Get from gallery", run: () => void import("./sharedLooks").then((gallery) => gallery.getMissing(missing)) });
+  warn(fresh.filter((i) => i.newer));
+  warn(fresh.filter((i) => i.slow));
   warn(broken, { label: "Fix with AI", run: () => fixEffectsWithAi(broken) });
+  for (const i of fresh.filter((i) => i.installed)) {
+    useEditor.getState().toast({ kind: "info", text: i.message });
+    said[issueKey(i)] = useEditor.getState().toasts.at(-1)?.id ?? 0;
+  }
   useEffectIssues.setState((s) => ({ toasted: { ...s.toasted, ...said } }));
 }
 
@@ -328,7 +370,7 @@ function announceIssues(issues: EffectIssue[]) {
 export function warnExported(text: string) {
   const { toasts, toast } = useEditor.getState();
   const { issues, toasted } = useEffectIssues.getState();
-  if (issues.length > 0 && issues.every((i) => toasts.some((t) => t.id === toasted[issueKey(i)]))) return;
+  if (issues.length > 0 && issues.every((i) => !i.slow && toasts.some((t) => t.id === toasted[issueKey(i)]))) return;
   toast({ kind: "warning", text });
 }
 
@@ -351,6 +393,7 @@ export async function loadEffectIssues(warn: boolean | string[] = false) {
     const wanted = toWarn;
     toWarn = [];
     useEffectIssues.setState((s) => (s.epoch === epoch ? { issues } : { issues, epoch, toasted: {} }));
+    correctToasts(issues);
     announceIssues(wanted === true ? issues : issues.filter((i) => wanted.includes(i.name)));
   } catch {
     // Without an answer the inspector shows no warnings; the preview still says what it draws without.
@@ -365,7 +408,11 @@ export function listenEffects() {
 }
 
 const effectKey = (project: Project | undefined) =>
-  JSON.stringify(project?.tracks.flatMap((t) => t.clips.flatMap((c) => (c.effects ?? []).map((e) => [c.id, e.plugin, e.effect]))) ?? []);
+  JSON.stringify(
+    project?.tracks.flatMap((t) =>
+      t.clips.flatMap((c) => [...(c.effects ?? []), ...(c.transitionIn?.look ? [c.transitionIn.look] : [])].map((e) => [c.id, e.plugin, e.effect, e.version])),
+    ) ?? [],
+  );
 
 // A project opened or its effects changed: what it draws without is asked again, and said once when it opens.
 useEditor.subscribe((s, prev) => {
@@ -378,22 +425,11 @@ useEditor.subscribe((s, prev) => {
 export const brokenEffects = (p: Plugin) => p.effects.filter((e) => e.error);
 
 /** The installed effects, from every plugin that loads. */
-/** As `plugin_effects::BUILT_IN` in the engine: the plugin id of the effects built into Nuzky. */
-export const BUILT_IN_PLUGIN = "nuzky";
-
-/** The effects built into Nuzky (`assets/effects`), which every computer draws. */
-export const BUILT_IN_EFFECTS: PluginEffect[] = (builtInDefs as { id: string; name: string; params: EffectParam[] }[]).map((e) => ({
-  plugin: BUILT_IN_PLUGIN,
-  pluginName: "Nuzky",
-  version: "1",
-  id: e.id,
-  name: e.name,
-  params: e.params,
-  error: null,
-}));
-
 /** Nuzky's own effects, then those of the user's plugins. */
-export const installedEffects = (list: Plugin[] | null) => [...BUILT_IN_EFFECTS, ...(list ?? []).flatMap((p) => p.effects)];
+export const installedEffects = (list: Plugin[] | null) => [...BUILT_IN_EFFECTS, ...(list ?? []).flatMap((p) => p.effects)].filter((e) => e.kind !== "transition");
+
+/** What the user's plugins add of one kind. */
+export const pluginLooks = (list: Plugin[] | null, kind: EffectKind) => (list ?? []).flatMap((p) => p.effects).filter((e) => e.kind === kind);
 
 // A preview of a plugin no longer shown would only keep a stuck script running.
 usePlugins.subscribe((s, prev) => {
@@ -429,12 +465,16 @@ export function openPlugin(id: string | null) {
 }
 
 /** Where a plugin's effects are added. */
-export const ADD_EFFECTS = "Select a video or image, then add them in Color → Effects.";
+export function whereAdded(p: Plugin) {
+  const has = (kind: EffectKind) => p.effects.some((e) => e.kind === kind);
+  const tabs = [has("effect") && "Effects", has("color") && "Filters", has("transition") && "Transitions"].filter(Boolean);
+  return `Add ${p.effects.length === 1 ? "it" : "them"} in ${tabs.join(" and ")}.`;
+}
 
 /** Why the plugin cannot run on this project now, or null. */
 export function pluginBlocked(p: Plugin, hasWords: boolean): string | null {
   if (p.error) return "This plugin can't load. Ask the AI to fix it.";
-  if (!p.runs) return `This plugin only adds effects. ${ADD_EFFECTS}`;
+  if (!p.runs) return `This plugin only adds looks. ${whereAdded(p)}`;
   if (p.needs.includes("words") && !hasWords) return "Needs to know what is said. Transcribe first.";
   return null;
 }
@@ -481,13 +521,10 @@ const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 /** "Removed 6 pauses." read on after "ran after import: ". */
 const continued = (text: string) => (/^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text);
 
-/** "A", "A and B", "A, B and C". */
-const names = (list: string[]) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`);
-
 /** What the plugin's script threw, as a person reads it: without the code, the place in plugin.js and a bare "Error: ". */
 export const readableError = (text: string) => plainDetail(text).replace(/^plugin\.js(?::\d+)*: /, "").replace(/^Error: /, "");
 
-/** How one plugin's run went. `from` is the revision it started on, so a pass knows its steps follow one another. */
+/** How one plugin's run went. `from` is the revision of the last change before it, so a pass knows its steps follow one another. */
 export type Ran = { plugin: Plugin } & (
   | { did: "changed"; message: string | null; snap: Snapshot; from: number | undefined }
   | { did: "nothing"; message: string | null }
@@ -519,7 +556,8 @@ async function execute(p: Plugin, values: PluginValues, selection: string[], tim
       out.skipped = true;
       return null;
     }
-    out.from = useEditor.getState().snap?.revision;
+    const { snap: before } = useEditor.getState();
+    out.from = before ? editedAt(before) : undefined;
     try {
       const done = await api.runPlugin(p.id, values, selection, timeUs, epoch ?? current, action, file);
       out.message = done.message;
@@ -634,7 +672,7 @@ function announce({ trigger, results, skipped }: PassReport) {
     toast({
       kind: last ? "success" : "info",
       text: ran.length === 1 ? ranText(ran[0], when) : `Plugins ran ${when}. ${ran.map(item).join(" ")}`,
-      action: last && together ? undoAction(last.snap, changed.length) : undefined,
+      action: last && together ? undoAction(last.snap, changed.length, true) : undefined,
     });
   }
   for (const r of results) if (r.did === "failed") toast(failureToast(r, when));
@@ -648,6 +686,11 @@ interface Pass {
   cancelled: boolean;
   /** Ends the export's wait for passes before it at once. */
   stop?: () => void;
+  /** What it did on the timelines before this one, and whether another follows, so one report tells of them all. */
+  before?: Pick<PassReport, "results" | "skipped">;
+  more?: boolean;
+  /** The timeline its plugins are for; one that could not be opened gets none. */
+  on?: string;
 }
 
 /** One pass at a time, so an export starts from what the plugins after an import finished, never from half of it. */
@@ -698,7 +741,7 @@ export function runAutomatically(trigger: Trigger, pass: Pass = { trigger, epoch
 
 async function runPass(pass: Pass): Promise<PassReport> {
   const { trigger } = pass;
-  let report: PassReport = { trigger, results: [], skipped: null, cancelled: false, done: false };
+  let report: PassReport = { trigger, results: pass.before?.results ?? [], skipped: pass.before?.skipped ?? null, cancelled: false, done: false };
   const publish = (patch: Partial<PassReport>) => {
     report = { ...report, ...patch };
     if (trigger === "export") usePlugins.setState({ report });
@@ -718,8 +761,9 @@ async function runPass(pass: Pass): Promise<PassReport> {
       // A plugin run that has ended may not have said so yet; the backend refuses a run while another is open.
       const agent = !!aiRun && !aiRun.startsWith(PLUGIN_RUN);
       const elsewhere = snap?.sessionEpoch !== pass.epoch;
-      if (agent || elsewhere || usePlugins.getState().running) {
-        const reason = elsewhere ? "another project is open" : agent ? "the AI is editing" : "another plugin is running";
+      const away = !!pass.on && openTimelineOf(snap)?.id !== pass.on;
+      if (agent || elsewhere || away || usePlugins.getState().running) {
+        const reason = elsewhere ? "another project is open" : agent ? "the AI is editing" : away ? "their timeline could not be opened" : "another plugin is running";
         publish({ skipped: { names: chosen.slice(i).map((c) => c.name), all: i === 0, reason } });
         break;
       }
@@ -731,7 +775,8 @@ async function runPass(pass: Pass): Promise<PassReport> {
   } finally {
     usePlugins.setState({ pass: null, step: null });
   }
-  publish({ cancelled: pass.cancelled, done: true });
+  publish({ cancelled: pass.cancelled, done: !pass.more || pass.cancelled });
+  if (!report.done) return report;
   if (trigger === "import" || !useEditor.getState().exportOpen) {
     if (trigger === "export") usePlugins.setState({ report: null });
     announce(report);
@@ -768,8 +813,21 @@ const exportKey = (config: unknown) => {
   return snap && JSON.stringify([snap.sessionEpoch, snap.revision, config]);
 };
 
-/** Runs the plugins the user turned on for export, and resolves whether the export may start. */
-export async function runBeforeExport() {
+/** Opens the timeline for the pass, once the plugin that ran before has let go of the project. */
+async function goTo(timeline: string, epoch: string | undefined) {
+  const held = () => !!useEditor.getState().aiRun?.startsWith(PLUGIN_RUN);
+  for (let i = 0; held() && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  const { snap } = useEditor.getState();
+  if (snap?.sessionEpoch === epoch && openTimelineOf(snap)?.id !== timeline) await openTimeline(timeline);
+}
+
+/**
+ * Runs the plugins the user turned on for export on each of the `timelines` it writes, without them on the open one, and
+ * resolves whether the export may start; the timeline open at first is open again by then.
+ */
+export async function runBeforeExport(timelines?: string[]) {
+  const from = openTimelineOf(useEditor.getState().snap)?.id ?? "";
+  const on = timelines ?? [from];
   const pass: Pass = { trigger: "export", epoch: useEditor.getState().snap?.sessionEpoch, cancelled: false };
   const stopped = new Promise<null>((resolve) => (pass.stop = () => resolve(null)));
   exporting = pass;
@@ -782,12 +840,26 @@ export async function runBeforeExport() {
     // A pass after an import finishes first, so the export has all its changes.
     await Promise.race([passes, stopped]);
     if (pass.cancelled) return cancelled();
-    const config = exportConfig();
+    await goTo(from, pass.epoch);
+    const config = [on, exportConfig()];
     if (exportReady !== null && exportReady === exportKey(config)) return true;
-    const report = await Promise.race([runAutomatically("export", pass), stopped]);
-    if (pass.cancelled) return cancelled();
+    let skipped = false;
+    for (const [i, timeline] of on.entries()) {
+      if (usePlugins.getState().auto.export.length === 0) break;
+      await goTo(timeline, pass.epoch);
+      pass.on = timeline;
+      pass.more = i < on.length - 1;
+      const report = await Promise.race([runAutomatically("export", pass), stopped]);
+      if (pass.cancelled) {
+        void goTo(from, pass.epoch);
+        return cancelled();
+      }
+      pass.before = report ?? undefined;
+      skipped ||= !!report?.skipped;
+    }
+    await goTo(from, pass.epoch);
     // Plugins the AI kept from running get their turn at the next export; one turned on meanwhile, at the next.
-    exportReady = report?.skipped ? null : exportKey(config);
+    exportReady = skipped ? null : exportKey(config);
     return true;
   } finally {
     if (exporting === pass) {
@@ -797,7 +869,8 @@ export async function runBeforeExport() {
   }
 }
 
-function openAi(draft?: string) {
+/** Opens the AI panel with `draft` in its field, the caret at its end. */
+export function openAi(draft?: string) {
   if (draft !== undefined) useAgent.setState({ draft });
   useDock.setState({ open: true });
   window.setTimeout(() => {
@@ -817,7 +890,7 @@ export const makeEffectWithAi = () => openAi("Make a Nuzky plugin with an effect
 export function askAi(text: string) {
   if (sendBlocked()) return openAi(text);
   openAi();
-  void send(text, "project");
+  void send(text, "project", undefined, { type: "plugin" });
 }
 
 export const changeWithAi = (p: Plugin) => openAi(`Change the Nuzky plugin “${p.name}” (${p.id}) so that `);
@@ -831,9 +904,9 @@ export async function removePlugin(p: Plugin) {
     // A plugin saved later under the same folder name must not run by itself until the user turns it on.
     setAuto(p.id, "import", false);
     setAuto(p.id, "export", false);
-    useEditor.getState().toast({ kind: "info", text: `Moved “${p.name}” to the Trash.` });
+    useEditor.getState().toast({ kind: "info", text: `Moved “${p.name}” to the ${TRASH}.` });
     await loadPlugins();
   } catch (e) {
-    useEditor.getState().toast({ kind: "error", text: `Couldn't move “${p.name}” to the Trash: ${errorText(e)}` });
+    useEditor.getState().toast({ kind: "error", text: `Couldn't move “${p.name}” to the ${TRASH}: ${errorText(e)}` });
   }
 }

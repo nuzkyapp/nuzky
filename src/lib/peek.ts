@@ -2,7 +2,7 @@ import { ADJUST_ROWS, FILTERS, sameAdjust } from "./presets";
 import { ownTransform } from "./keyframes";
 import { graphicName } from "./graphics";
 import { aShape } from "./shapes";
-import { isCaptionTrack, projectDuration } from "./store";
+import { isCaptionTrack, projectDuration } from "./project";
 import { formatDuration, formatTime } from "./time";
 import type { Clip, ClipContent, Project, Transform } from "./types";
 
@@ -45,6 +45,7 @@ const TRANSFORM: [keyof Transform, string, ((v: number) => string) | null][] = [
   ["y", "Position", null],
   ["crop", "Crop and shape", null],
   ["mask", "Mask", null],
+  ["masks", "Mask", null],
 ];
 /** Names for the other fields that change, as the inspector calls them. */
 const FIELDS: Record<string, string> = {
@@ -59,11 +60,15 @@ const FIELDS: Record<string, string> = {
   fadeOutUs: "Fade out",
   shape: "Crop and shape",
   background: "Background",
+  cutout: "Cut out object",
   sourceInUs: "Start in the source",
   cleanVoice: "Voice",
   dereverb: "Voice",
   normalize: "Voice",
   leveler: "Voice",
+  voiceEffect: "Voice changer",
+  equalizer: "Equalizer",
+  room: "Echo and rooms",
   duckDb: "Lower under speech",
   mono: "Mono",
   log: "Log",
@@ -75,6 +80,7 @@ const CLIP_FIELDS: [keyof Clip, string][] = [
   ["keyframes", "Keyframes"],
   ["animIn", "Animation"],
   ["animOut", "Animation"],
+  ["animLoop", "Animation"],
   ["transitionIn", "Transition"],
   ["effects", "Effects"],
 ];

@@ -3,14 +3,12 @@ unticked. With Problems and usage ticked, Nuzky sends its own server the compute
 without the names of the project and its files or the folders, and the report of a crash; AI conversations adds the
 panel's messages and answers; Settings › Privacy turns each off and deletes what was sent. Between the app and the real
 account server (account/, in its end-to-end mode) a proxy records what arrives."""
-import json, re, shutil, subprocess, threading, time, urllib.error, urllib.request, uuid
+import json, shutil, subprocess, threading, time, urllib.error, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, ROOT, Session, close_window, deny, flow, leave_editor, wait
+from e2e.harness import CLI, FIXTURES, ROOT, STAND_INS, Session, close_window, deny, flow, leave_editor, wait
 from e2e.home import resize
 
-FAKE = Path(__file__).resolve().parent / 'fake_agent'
 NAME = 'Svatba Jany'
 DIALOG = 'dialog[data-improve]'
 QUESTION = """const d = document.querySelector(arguments[0]);
@@ -65,7 +63,7 @@ def setup(r):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     r.env.update(NUZKY_TELEMETRY_URL=f'http://127.0.0.1:{server.server_port}/api/telemetry', NUZKY_TELEMETRY_ROUND_MS='1500',
-                 NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
+                 NUZKY_AGENT_CLAUDE=str(STAND_INS), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
 
 
 def events(r, kind=None):
@@ -136,14 +134,14 @@ def telemetry(r):
     r.check('usage counts actions by name', any('pause' in e['data']['actions'] for e in events(r, 'usage')), events(r, 'usage'))
     r.check('no AI conversation goes while it is off', not events(r, 'aiChat'))
 
-    locked = r.work / 'locked'
-    locked.mkdir()
+    # Nuzky may not write to its models folder, so getting the speech model fails at once and nothing goes online.
+    locked = r.work / 'data/nuzky/models'
+    locked.mkdir(parents=True, exist_ok=True)
     allow = deny(locked, 0o500)
-    r.s.call('window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])', str(locked / f'{NAME} final.mp4'),
-             {'resolution': 720, 'fps': 30, 'quality': 'small'}, r.state()['epoch'], False)
-    failed = lambda: [e['data'] for e in events(r, 'job') if e['data']['kind'] == 'export' and e['data']['status'] == 'failed']
-    r.check("a failed export arrives with its error, the last actions and the files' formats",
-            wait(failed, 60) and failed()[0]['error'] and 'job export started' in failed()[0]['actions']
+    r.s.call("window.__nuzky.api.startTranscript('small', 'en', false, arguments[0])", r.state()['epoch'])
+    failed = lambda: [e['data'] for e in events(r, 'job') if e['data']['kind'] == 'transcript' and e['data']['status'] == 'failed']
+    r.check("a failed job arrives with its error, the last actions and the files' formats",
+            wait(failed, 60) and failed()[0]['error'] and 'job transcript started' in failed()[0]['actions']
             and any(line.startswith('File 1 (video') for line in failed()[0]['files']), failed()[:1])
     allow()
 
@@ -215,7 +213,7 @@ def telemetry(r):
     r.s.call("window.__nuzky.api.styleView().then((v) => window.__nuzky.api.styleAct({type: 'setText', text: arguments[0], baseVersion: v.version}))",
              '# Editing style\n\n## Your rules\n\n- Cut every pause longer than a second.\n')
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
-    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(2)').click()")
+    r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(3)').click()")
     card = lambda: r.s.run("return document.querySelector('main[aria-label=\"Your style\"] [data-style-sign-in]')?.innerText ?? null")
     r.check('Your style offers to keep the style on every computer with both ways to sign in',
             wait(lambda: card() and 'Continue with Google' in card() and 'Continue with email' in card(), 10), card())

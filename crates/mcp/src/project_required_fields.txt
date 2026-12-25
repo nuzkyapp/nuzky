@@ -5,19 +5,25 @@ Asset: durationUs fps hasAudio height id kind name path width
 AssetKind:
 Background: assetId color strength type
 Canvas: background fps height width
+CaptionLook: style
 CaptionWord: endUs startUs text
 Chapter: assetId sourceUs title
+ChromaKey: color type
 Clip: content durationUs id startUs
 ClipContent: assetId kind scene sceneUs sourceInUs style text type
+Closed:
 Credit: author id license licenseUrl licenseVersion source title
 Crop:
 Cue: name
 CutEdge: assetId sourceUs
 CutKind:
 CutTrack: index joins track
-Ease:
+Cutout: marks type
+CutoutMark: add atUs
+Ease: curve
 Effect: effect name plugin
 EffectValue:
+Equalizer:
 GraphicValue:
 Imported: editor leftOut path
 Keyframe: tUs transform
@@ -26,20 +32,28 @@ Keywords: color
 LetterCase:
 License:
 LogProfile:
+LoopAnimation: durationUs kind
+LoopKind:
 Lut: id name strength type
 Mask:
 MaskKind:
+MaskMode:
 Mono:
 Part: endUs startUs
 Project: assets canvas name tracks version
 ProjectTemplate: name text
 ReelCandidate: durationUs endUs from hook id score startUs status title to why
 ReelStatus:
+Room: kind
+RoomKind:
 Shape:
 ShapeKind:
 ShapeStyle: strokeColor strokeWidth width
+Speech: text voice
 SpeechCut: durationUs id kind tracks
 SpeedPoint: at speed
+Stabilize: type
+Stem:
 TextAlign:
 TextShadow: angle blur color distance opacity
 TextStyle: color fontSize
@@ -49,9 +63,13 @@ ThumbnailFormat:
 ThumbnailOutline: color width
 ThumbnailOverlay: assetId transform
 ThumbnailText: style text
+Timeline: id name
+TimelineContent: canvas tracks
 Track: clips id kind
 TrackKind:
 Transform: opacity rotation scale x y
 Transition: durationUs kind
 TransitionKind:
+VoiceEffect: kind
+VoiceEffectKind:
 WordCorrection: assetId original sourceStartUs text

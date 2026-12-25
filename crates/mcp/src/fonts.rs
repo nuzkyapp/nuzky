@@ -1,22 +1,17 @@
 //! Fonts of text that this computer lacks, so the renderer draws that text in Inter.
 
 use std::collections::BTreeSet;
-use std::sync::{LazyLock, Mutex};
 
 use nuzky_engine::{
     Project,
     edit::EditCmd,
     model::{Clip, ClipContent, TextStyle},
-    text::{DEFAULT_FAMILY, TextRenderer},
+    text::{DEFAULT_FAMILY, MEASURE},
 };
 
-/// The renderer's own font lookup, loaded once on the first font asked about.
-static RENDERER: LazyLock<Mutex<TextRenderer>> = LazyLock::new(|| Mutex::new(TextRenderer::new()));
-
-/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
-pub fn text_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
-    let drawn = RENDERER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).render(text, style, 1.0, max_width);
-    drawn.image.height as f32 / drawn.scale
+/// How wide `text` is on one line in `style`, in canvas pixels at scale 1.
+pub fn line_width(text: &str, style: &TextStyle) -> f32 {
+    MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).line_width(text, style)
 }
 
 fn text_style(clip: &Clip) -> Option<&TextStyle> {
@@ -26,11 +21,12 @@ fn text_style(clip: &Clip) -> Option<&TextStyle> {
     }
 }
 
-/// Font families of the project's text clips and cover texts.
+/// Font families of the project's text clips, cover texts and the look its new captions take.
 pub fn families(project: &Project) -> impl Iterator<Item = &str> {
     let clips = project.tracks.iter().flat_map(|track| &track.clips).filter_map(text_style);
     let covers = project.thumbnails.iter().flat_map(|thumb| thumb.texts.iter().map(|text| &text.style));
-    clips.chain(covers).filter_map(|style| style.font_family.as_deref())
+    let captions = project.caption_look.iter().map(|look| &look.style);
+    clips.chain(covers).chain(captions).filter_map(|style| style.font_family.as_deref())
 }
 
 /// Font families the edit gives text, so a retry of the same edits names the same ones.
@@ -59,7 +55,7 @@ pub fn missing<'a>(families: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     if families.is_empty() {
         return Vec::new();
     }
-    let renderer = RENDERER.lock().unwrap();
+    let renderer = MEASURE.lock().unwrap();
     families.into_iter().filter(|family| !renderer.has_family(family)).map(str::to_owned).collect()
 }
 

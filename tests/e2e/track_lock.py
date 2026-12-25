@@ -45,7 +45,7 @@ def track_of(r, clip_id):
 
 @flow('track-lock', 'The padlock in a track header locks it as one undo step: its clips do not select or trim, a main-track '
       'trim leaves them in place, an agent reads the lock and its edit is refused naming the track, a locked main track '
-      'disables Split with the reason, the file says format 5 and the rendered frame is the same as unlocked')
+      'disables Split with the reason, the file says format 17 and the rendered frame is the same as unlocked')
 def track_lock(r):
     Image.new('RGB', (640, 360), (230, 30, 30)).save(r.work / 'red.png')
     r.import_media(FIXTURES / 'talk.mp4', r.work / 'red.png')
@@ -152,8 +152,8 @@ def track_lock(r):
 
     saved = lambda: json.loads(r.saved_project().read_text())
     locks = lambda: {t['id']: t.get('locked', False) for t in saved()['tracks']}
-    r.check('the project file says format 5 and which tracks are locked',
-            wait(lambda: saved().get('version') == 5 and sum(locks().values()) == 2, 10), {'version': saved().get('version'), 'locked': locks()})
+    r.check('the project file says format 17 and which tracks are locked',
+            wait(lambda: saved().get('version') == 17 and sum(locks().values()) == 2, 10), {'version': saved().get('version'), 'locked': locks()})
 
     file = saved()
     for t in file['tracks']:

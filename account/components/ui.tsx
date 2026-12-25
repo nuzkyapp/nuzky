@@ -24,12 +24,21 @@ export function Logo() {
   );
 }
 
+export function Panel({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
+  return (
+    <section id={id} className="flex min-w-0 flex-col gap-3 rounded-xl bg-white/5.5 p-4 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+      <h2 className="text-[13px] font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
 export function Field({ label, hint, ...input }: { label: string; hint?: string } & InputHTMLAttributes<HTMLInputElement>) {
   return (
     <label className="flex flex-col gap-[5px]">
       <span className="text-xs font-medium text-muted">{label}</span>
       <input
-        className="h-8 rounded-lg bg-raised px-2.5 text-[13px] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)] outline-none placeholder:text-subtle focus:shadow-[0_0_0_2px_var(--color-accent)]"
+        className="h-8 rounded-lg bg-raised px-2.5 text-[13px] pointer-coarse:h-11 pointer-coarse:text-base text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)] outline-none placeholder:text-subtle focus:shadow-[0_0_0_2px_var(--color-accent)]"
         {...input}
       />
       {hint ? <span className="text-xs text-muted">{hint}</span> : null}
@@ -37,8 +46,28 @@ export function Field({ label, hint, ...input }: { label: string; hint?: string 
   );
 }
 
+export const emailField = { label: "Email", type: "email", name: "email", autoComplete: "username", required: true, autoFocus: true };
+
+export const codeField = {
+  label: "Code",
+  name: "code",
+  inputMode: "numeric",
+  autoComplete: "one-time-code",
+  pattern: "[0-9]{6}",
+  required: true,
+  autoFocus: true,
+} as const;
+
+export const newPasswordField = {
+  type: "password",
+  autoComplete: "new-password",
+  required: true,
+  minLength: 10,
+  hint: "At least 10 characters.",
+};
+
 const buttonBase =
-  "inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm whitespace-nowrap active:brightness-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+  "inline-flex h-10 pointer-coarse:h-12 w-full items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm whitespace-nowrap active:brightness-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 export function PrimaryButton(props: ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
@@ -109,7 +138,7 @@ export function Note({ children }: { children: ReactNode }) {
 
 export function TextLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <a href={href} className="text-accent hover:underline focus-visible:underline focus-visible:outline-none">
+    <a href={href} className="pointer-coarse:inline-block pointer-coarse:py-3 text-accent hover:underline focus-visible:underline focus-visible:outline-none">
       {children}
     </a>
   );

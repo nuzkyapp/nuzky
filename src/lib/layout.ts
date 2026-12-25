@@ -9,9 +9,11 @@ export const PANE_MIN: Record<Pane, number> = { library: 280, inspector: 300, ti
 const SHARE: Record<"library" | "timeline", number> = { library: 0.22, timeline: 0.38 };
 const INSPECTOR_DEFAULT = 324;
 /** The library's rail of icons at the editor's left edge, always shown. */
-export const RAIL = 58;
+export const RAIL = 64;
 /** The timeline's default height never goes under this, so a small window still shows two tracks whole. */
 const TIMELINE_DEFAULT_MIN = 200;
+/** The row of timeline tabs, once a project has two. */
+const TABS_H = 32;
 /** The narrowest preview whose transport still shows the current time in full; it keeps 300 px of height. */
 export const PREVIEW_MIN = 340;
 const PREVIEW_MIN_H = 300;
@@ -50,11 +52,11 @@ export function setPane(pane: Pane, size: number | null) {
  * it opens at there and the inspector alone shares the room with the preview. `docked`: an AI column sits beside the
  * editor, so a gap rather than the window's margin separates them.
  */
-export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number, folded = false, docked = false) {
+export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number, folded = false, docked = false, tabs = false) {
   const room = editorW - RAIL - MARGIN - (docked ? GAP : MARGIN) - (folded ? 2 : 3) * GAP - PREVIEW_MIN;
   const wanted = (pane: "library" | "inspector") => Math.max(PANE_MIN[pane], saved[pane] ?? (pane === "library" ? Math.round(editorW * SHARE.library) : INSPECTOR_DEFAULT));
   const timelineMax = Math.max(PANE_MIN.timeline, h - TOP_BAR - PREVIEW_MIN_H - GAP - MARGIN);
-  const timeline = Math.min(timelineMax, Math.max(PANE_MIN.timeline, saved.timeline ?? Math.max(TIMELINE_DEFAULT_MIN, Math.round(h * SHARE.timeline))));
+  const timeline = Math.min(timelineMax, Math.max(PANE_MIN.timeline, saved.timeline ?? Math.max(TIMELINE_DEFAULT_MIN + (tabs ? TABS_H : 0), Math.round(h * SHARE.timeline))));
   if (folded) {
     const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room));
     const over = Math.max(PANE_MIN.library, room - inspector + PREVIEW_MIN - PREVIEW_PEEK);

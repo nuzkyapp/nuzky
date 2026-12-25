@@ -58,18 +58,6 @@ then we remove the pauses and add captions, so everyone can follow along without
 
 say() { espeak-ng -v en-us -s 150 -w "$1" "$speech"; }
 media speech.wav say
-# Names recognition gets wrong without the user's spellings (tests/e2e/names.py): it hears espeak's "Nuzky" as "husky".
-# Two recordings of the same words at two speeds, so the transcript store tells them apart.
-names() {
-  local dir
-  dir=$(mktemp -d)
-  espeak-ng -v en-us -s "$1" -w "$dir/speech.wav" "Today I cut the video in Nuzky. Claude Code helped me, and then Codex suggested the b-roll."
-  ff -f lavfi -i testsrc2=s=1080x1920:r=30 -i "$dir/speech.wav" -shortest \
-    -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k -f mp4 "$2"
-  rm -rf "$dir"
-}
-media names-1.mp4 names 150
-media names-2.mp4 names 145
 # Czech speech for captions in two languages (tests/e2e/bilingual.py): Whisper makes the Czech captions, the AI panel's
 # stand-in agent translates them.
 czech_talk() {
@@ -113,7 +101,8 @@ reel_speech() {
     if [ "$role" = hesitation ]; then
       # The halves trimmed of espeak's silence where they meet, 90 ms of quiet, 0.26 s of "eee" fading out, 90 ms.
       espeak-ng -v cs -s 150 -w "$dir/a.wav" "${phrase%% eee *}"
-      espeak-ng -v cs -s 150 -w "$dir/e.wav" eee
+      # A schwa, as people hesitate: recognition writes a clear Czech "eee" down as the word "je".
+      espeak-ng -v en-us -s 150 -w "$dir/e.wav" "[[@@@]]"
       espeak-ng -v cs -s 150 -w "$dir/b.wav" "${phrase#* eee }"
       ff -i "$dir/a.wav" -i "$dir/e.wav" -i "$dir/b.wav" -filter_complex \
         "[0]aresample=48000,areverse,silenceremove=start_periods=1:start_threshold=-50dB,areverse[a];
@@ -186,36 +175,6 @@ noisy_talk() {
 }
 media voice.mp4 noisy_talk
 
-# A talking head in an empty room for the room flow: six phrases with a pause after each, the third and fourth 12 dB
-# quieter, as when the speaker turns away from the phone, in a room whose diffuse reverb is as loud as the direct
-# sound and falls by 60 dB in 0.7 s. The flow reads where each phrase ends from the speech without the room.
-room_speech() {
-  local out=$1 dir n=0 inputs=() levels=(0 0 -12 -12 0 0)
-  dir=$(mktemp -d)
-  for phrase in "Welcome back to my kitchen." "The room is empty today and it rings." "Now I turn away from the phone." \
-    "So my voice gets much quieter." "And now I am back at the phone." "Reduce echo should make me sound close."; do
-    espeak-ng -v en-us -s 150 -w "$dir/$n.wav" "$phrase"
-    ff -i "$dir/$n.wav" -af "aresample=48000,volume=${levels[n]}dB,apad=pad_dur=1.2" -ac 1 "$dir/p$n.wav"
-    inputs+=(-i "$dir/p$n.wav")
-    n=$((n + 1))
-  done
-  ff "${inputs[@]}" -filter_complex "concat=n=$n:v=0:a=1,adelay=500,volume=-8dB" -c:a pcm_f32le "$out"
-  rm -rf "$dir"
-}
-media room-dry.wav room_speech
-echoey_talk() {
-  local out=$1 dir seconds
-  dir=$(mktemp -d)
-  room_speech "$dir/speech.wav"
-  ff -f lavfi -i "aevalsrc='eq(n,0)+gt(n,240)*0.035*(2*random(0)-1)*exp(-9.86*t)':s=48000:d=0.8" "$dir/room.wav"
-  seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$dir/speech.wav")
-  ff -i "$dir/speech.wav" -i "$dir/room.wav" -f lavfi -i "color=c=0x2b3a3a:s=1080x1920:r=30:d=$seconds,noise=alls=10:allf=u" \
-    -filter_complex "[0:a][1:a]afir=irnorm=-1:gtype=none,aformat=channel_layouts=mono[a]" \
-    -map 2:v -map "[a]" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 192k -ar 48000 -shortest "$out"
-  rm -rf "$dir"
-}
-media room.mp4 echoey_talk
-
 # Compares digests directly: macOS ships a BSD sha256sum without GNU's --check from stdin.
 sha256_is() { [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ]; }
 # Every download is kept once per machine under its SHA-256, so a new checkout clones the gigabytes of models
@@ -264,7 +223,34 @@ model rvm-mobilenetv3.onnx 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c38
   https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx
 model birefnet-lite.onnx 8fd304fd859a8dc999a4a93f1fb58f4c9a6bf575de64d95c2a78027e7964d7be \
   https://github.com/tomasmach/nuzky-models/releases/download/birefnet-lite-1/birefnet-lite.onnx
+# The object model of cut out objects, pinned the same way.
+object_models=https://huggingface.co/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8
+model edgetam-vision-encoder.onnx 57fe1a2b3d500813fe4987c4209b856920f187ab0b7723d81586b607ea2cffc1 \
+  $object_models/vision_encoder.onnx
+model edgetam-mask-decoder.onnx 9fb0ecbc5d2183a3b4397dfa6de26fc4902136cc260ad15fe62016de1eb259f7 \
+  $object_models/mask_decoder_tokens.onnx
+model edgetam-memory-attention.onnx 6477d775639905945949508c08a2c652d01e5933c0eb00a02225ae5f6aa1602c \
+  $object_models/memory_attention.onnx
+model edgetam-memory-encoder.onnx 035b30f8fb1f7c99211ada6eb9d72f0819de819ef94310b14e8147dc97f120ec \
+  $object_models/memory_encoder.onnx
+# The model of Enhance (tests/e2e/enhance.py), pinned like the app pins it.
+model 2x-nomosuni-compact-multijpg.safetensors ea51bc7aa05c801e42c85aa84007b8bb1dcd3f11d85d5979b26b29e4c8610401 \
+  https://huggingface.co/Phips/2xNomosUni_compact_multijpg/resolve/4774921957bcbd222e7e4861728b02ebb3502c31/2xNomosUni_compact_multijpg.safetensors
+model 2x-nomosuni-compact-otf-medium.safetensors 4082ee58d31c565e5790984cede8f896873de30db15f4418caab6b7a411fd537 \
+  https://huggingface.co/Phips/2xNomosUni_compact_otf_medium/resolve/3241c877a6e09036f9e466c840822bb066f11c44/2xNomosUni_compact_otf_medium.safetensors
 # The scene model agents describe clips and follow what words name with, pinned like the app pins it.
+# The model of Split voice and background (tests/e2e/split_sound.py).
+separation=https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx/resolve/741b477ba585290d0a5ca6310ad44230be544c62
+model duality_student_core_t1100.onnx 0198c50e408bf040522aa1b12042628e3218c61c958f06fdc9bb1aad9465a594 \
+  $separation/duality_student_core_t1100.onnx
+model duality_student_core_t1100.onnx.data d7bea7fae93748cbc210208b8b9728dc274e1cc9e0bdad852ad08294ee1c335b \
+  $separation/duality_student_core_t1100.onnx.data
+# The voice Heart of Read aloud (tests/e2e/read_aloud.py).
+kokoro=https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29
+model kokoro-82m-v1.0-uint8f16.onnx 191cab6b6d0a8d12801a3f8d28ee4429d81200b627d17cd08f9976db65630e2c \
+  $kokoro/onnx/model_uint8f16.onnx
+model voice-en-heart.bin d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b \
+  $kokoro/voices/af_heart.bin
 florence=https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f
 model florence-2-base-ft-vision-int8.onnx d7876c1ab0f7ec11998942ca189e99a775c5a4a912b813c7745d0f6fa9343487 \
   $florence/onnx/vision_encoder_int8.onnx
@@ -277,7 +263,7 @@ model florence-2-base-ft-decoder-int8.onnx f22f52f980c33df0efa15932c2f3db6d9d359
 model florence-2-base-ft-tokenizer.json d69dcdb2323e124ac4f800cb9863ddccea0d7bb11e16125e8df3bd60f2f8aeac \
   $florence/tokenizer.json
 
-# Real Czech connected speech for the word timing test (crates/analysis/tests/alignment.rs): 25 s of chapter 2
+# Real Czech connected speech for the word timing test (crates/analysis/tests/analysis/alignment.rs): 25 s of chapter 2
 # of Krysař by Viktor Dyk, read for LibriVox and released into the public domain. Its word boundaries were
 # checked by hand in crates/analysis/tests/data/krysar-cs-boundaries.tsv; the cut must stay exactly this one.
 krysar() {
@@ -336,6 +322,16 @@ wide_head() {
     -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p "$1"
 }
 media wide-head.mp4 wide_head
+# The same wide interview letterboxed as a film is, with a hard cut (crates/vision/src/reframe.rs): 8 s at 1920x1080
+# and 30 fps whose picture is 804 rows tall between black bars, her face a third of the way across for 4 s, then
+# mirrored, at two thirds.
+wide_cut() {
+  local shot="scale=1920:1080:flags=lanczos,crop=1280:720:x=541:y=120,scale=1920:1080:flags=lanczos,crop=1920:804:0:0"
+  ff -ss 1 -t 4 -i "$(epps_mp4)" -ss 1 -t 4 -i "$(epps_mp4)" -an \
+    -filter_complex "[0:v]$shot,fps=30[a];[1:v]$shot,hflip,fps=30[b];[a][b]concat=n=2:v=1:a=0,pad=1920:1080:0:138:black,format=yuv420p" \
+    -c:v libx264 -preset veryfast -crf 20 -r 30 -force_key_frames 0,4 "$1"
+}
+media wide-cut.mp4 wide_cut
 # Twelve seconds at 30 fps in 3 s segments the tests rely on: [0,3) open eyes under a strong blur, [3,6) the
 # blink, [6,12) sharp open eyes (two segments of identical frames). A keyframe starts every segment.
 face_thumb() {

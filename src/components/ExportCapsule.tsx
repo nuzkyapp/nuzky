@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { showInFolder } from "../lib/folder";
 import { CheckCircle2, Film, FolderOpen, Loader2, Play } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { loadPoster, refreshLibrary, useLibrary } from "../lib/library";
@@ -97,7 +97,7 @@ function Finished({ now }: { now: number }) {
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <Button variant="plain" className="text-[12px] border border-white/[.07] [&_svg]:text-fg/[.87]" onClick={() => revealItemInDir(last.path).catch(toast)}>
+        <Button variant="plain" className="text-[12px] border border-white/[.07] [&_svg]:text-fg/[.87]" onClick={() => void showInFolder(last.path)}>
           <FolderOpen size={14} /> Show in folder
         </Button>
         <Button variant="plain" className="text-[12px] border border-white/[.07] [&_svg]:text-fg/[.87]" title={`Open ${last.name} in the app your system plays it with`} onClick={() => api.openExport(last.path).catch(toast)}>

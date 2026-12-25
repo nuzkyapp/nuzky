@@ -4,9 +4,15 @@ import { AlertCircle, AlertTriangle, Ellipsis, Palette, Plus } from "lucide-reac
 import { COMMON_PROFILES, LOG_GROUPS, LOG_PROFILES, applyLut, loadLuts, lutOf, pickAndImportLut, removeLut, useColorPreviews, useLuts, type ColorLook, type LutInfo } from "../../lib/color";
 import { FILTERS, adjustCss, sameAdjust } from "../../lib/presets";
 import { addAdjustmentLayer, findClip, mainClips, useEditor } from "../../lib/store";
+import { EFFECTS_FULL, MAX_EFFECTS, effectOf, sameEffect, type PluginEffect } from "../../lib/effects";
+import { loadPlugins, plainDetail, pluginLooks, usePlugins } from "../../lib/plugins";
+import { useRestingPlayhead, type TileSource } from "../../lib/tiles";
 import type { Adjust, LogProfile, Lut } from "../../lib/types";
-import { BeforeAfter, Button, LockReason, Menu, PresetTile, lockedProps, useLockReason } from "../ui";
+import { BeforeAfter, Button, LockReason, Menu, PictureGrid, PresetTile, lockedProps, useLockReason } from "../ui";
 import { ImportTile } from "./assets";
+import { putEffect } from "./EffectsTab";
+import { GalleryLink, SharedLooks } from "./SharedLooks";
+import { TRASH } from "../../lib/system";
 
 // Shown when the clip has no thumbnail yet: a sky, a horizon and grass reveal colour shifts.
 const SCENE = "linear-gradient(180deg, #7fb2e5 0%, #d9c7a3 52%, #4f7d3f 53%, #2c4a25 100%)";
@@ -86,7 +92,9 @@ export function FiltersTab() {
         </p>
       )}
       <section className="flex flex-col gap-2" aria-label="Filters">
-        <Heading title="Filters" />
+        <Heading title="Filters">
+          <GalleryLink />
+        </Heading>
         <div className={GRID}>
           {FILTERS.map((f) => (
             <PresetTile
@@ -103,13 +111,69 @@ export function FiltersTab() {
         </div>
         {clipId && adjust && !FILTERS.some((f) => sameAdjust(adjust, f.adjust)) && <p className="text-[12px] text-muted">This clip uses custom adjustments. Picking a filter replaces them.</p>}
       </section>
+      <ColourLooks clipId={clipId} />
       <Luts target={target} />
       <LogFootage target={target} />
+      <SharedColours clipId={clipId} />
     </div>
   );
 }
 
 type Target = ReturnType<typeof useFilterTarget>;
+
+function SharedColours({ clipId }: { clipId: string | null }) {
+  const count = useEditor((s) => (s.snap && clipId ? (findClip(s.snap.project, clipId)?.clip.effects?.length ?? 0) : 0));
+  return <SharedLooks kind="color" blocked={!clipId ? NO_CLIP : count >= MAX_EFFECTS ? EFFECTS_FULL : null} onAdd={(e) => clipId && putEffect(clipId, e, false)} />;
+}
+
+/** Colour looks from plugins, which go on the clip as effects, so Adjust and a LUT stay as they are. */
+function ColourLooks({ clipId }: { clipId: string | null }) {
+  const list = usePlugins((s) => s.list);
+  const clip = useEditor((s) => (s.snap && clipId ? (findClip(s.snap.project, clipId)?.clip ?? null) : null));
+  const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const revision = useEditor((s) => s.snap?.revision);
+  const at = useRestingPlayhead();
+  useEffect(() => {
+    if (!list) void loadPlugins();
+  }, [list]);
+  const looks = pluginLooks(list, "color");
+  const on = clip?.effects ?? [];
+  const full = on.length >= MAX_EFFECTS ? EFFECTS_FULL : null;
+  const picture = (e: PluginEffect): TileSource | null => {
+    if (!clip || e.error) return null;
+    const end = clip.startUs + clip.durationUs;
+    const atUs = at >= clip.startUs && at < end ? at : clip.startUs + clip.durationUs / 2;
+    const effects = on.some((o) => sameEffect(o, e)) ? on : [...on.slice(0, MAX_EFFECTS - 1), effectOf(e)];
+    return {
+      key: `colour ${epoch} ${revision} ${clip.id} ${atUs} ${e.plugin}/${e.id} ${e.version}`,
+      scene: () => ({ type: "edits", cmds: [{ type: "setEffects", clipId: clip.id, effects }], atUs, fromUs: atUs, untilUs: atUs }),
+    };
+  };
+  if (looks.length === 0) return null;
+  return (
+        <section className="flex flex-col gap-2" aria-label="Colour looks">
+          <Heading title="Colour looks" />
+          <PictureGrid dense>
+            {looks.map((e) => {
+              const selected = on.some((o) => sameEffect(o, e));
+              const why = !clipId ? NO_CLIP : e.error ? `Has an error: ${plainDetail(e.error)}` : selected ? null : full;
+              return (
+                <PresetTile
+                  key={`${e.plugin}/${e.id}`}
+        mark={`${e.plugin}/${e.id}`}
+                  label={e.name}
+                  selected={selected}
+                  disabled={!!why}
+                  title={why ?? (selected ? `Remove ${e.name}` : `Add ${e.name}`)}
+                  onClick={() => clipId && putEffect(clipId, e, true)}
+                  picture={picture(e)}
+                />
+              );
+            })}
+          </PictureGrid>
+        </section>
+  );
+}
 
 /** Camera log profiles: each tile splits the clip's picture as recorded and converted, and one click converts it. */
 function LogFootage({ target }: { target: Target }) {
@@ -267,7 +331,7 @@ function Luts({ target }: { target: Target }) {
           at={menu.at}
           keyboard={menu.keyboard}
           onClose={() => setMenu(null)}
-          items={[{ label: "Move to Trash", danger: true, run: () => void removeLut(menu.lut) }]}
+          items={[{ label: `Move to ${TRASH}`, danger: true, run: () => void removeLut(menu.lut) }]}
         />
       )}
     </section>

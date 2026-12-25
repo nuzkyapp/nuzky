@@ -42,25 +42,14 @@ async function start(): Promise<Server> {
   await runMigrations();
   createSyncTable(database);
   await seedDesktopClient(auth);
-  await deleteUnverifiedAccounts(auth, config.unverifiedTtlSeconds);
-  pruneHistory(database);
-  forgetExpiredTokens(database);
+  const tidy = async () => {
+    pruneHistory(database);
+    forgetExpiredTokens(database);
+    await deleteUnverifiedAccounts(auth, config.unverifiedTtlSeconds);
+  };
+  await tidy();
   const sweep = setInterval(
-    () => {
-      deleteUnverifiedAccounts(auth, config.unverifiedTtlSeconds).catch((error) =>
-        console.error("Deleting unverified accounts failed", error),
-      );
-      try {
-        pruneHistory(database);
-      } catch (error) {
-        console.error("Forgetting old synced revisions failed", error);
-      }
-      try {
-        forgetExpiredTokens(database);
-      } catch (error) {
-        console.error("Forgetting expired refresh tokens failed", error);
-      }
-    },
+    () => tidy().catch((error) => console.error("Tidying the account database failed", error)),
     Math.min(config.unverifiedTtlSeconds, 60 * 60) * 1000,
   );
   sweep.unref();

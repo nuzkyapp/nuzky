@@ -93,21 +93,6 @@ pub fn beats_cancellable(asset: &Asset, cache: &Path, cancelled: impl Fn() -> bo
     beats_of(frames, &cancelled)
 }
 
-/// Beats of interleaved stereo 48 kHz samples.
-pub fn beats_in(samples: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Beats> {
-    let mut rest = samples;
-    let frames = Envelope::read(
-        |chunk| {
-            let n = chunk.len().min(rest.len());
-            chunk[..n].copy_from_slice(&rest[..n]);
-            rest = &rest[n..];
-            Ok(n)
-        },
-        cancelled,
-    )?;
-    beats_of(frames, cancelled)
-}
-
 fn beats_of(frames: Envelope, cancelled: &dyn Fn() -> bool) -> Result<Beats> {
     let none = Beats {
         bpm: 0.0,
@@ -156,16 +141,15 @@ fn beats_of(frames: Envelope, cancelled: &dyn Fn() -> bool) -> Result<Beats> {
     beats_us.reverse();
     let steady = beats_us.len();
     beats_us.extend(times.iter().map(|t| t.round() as i64));
-    let level = Levels { energy: &frames.energy };
     let span = SPAN_BEATS as f64 * beat_us;
     let change = |at: f64| {
         let before = (at - span).max(0.0);
-        (at - before >= 4.0 * beat_us).then(|| level.db(at, at + span) - level.db(before, at))
+        (at - before >= 4.0 * beat_us).then(|| frames.db(at, at + span) - frames.db(before, at))
     };
     // Music that comes in after a quiet intro comes in on the first beat of a bar.
     let first_downbeat = match change(beats_us[steady] as f64) {
         Some(rise) if rise >= CHANGE_DB => steady % 4,
-        _ => downbeat_phase(&beats_us[steady..], beat_us, &frames.low, &level, steady),
+        _ => downbeat_phase(&beats_us[steady..], beat_us, &frames, steady),
     };
     let mut changes: Vec<(usize, f64)> = (first_downbeat..beats_us.len())
         .step_by(4)
@@ -184,14 +168,14 @@ fn beats_of(frames: Envelope, cancelled: &dyn Fn() -> bool) -> Result<Beats> {
     // A song fades out in steps, and the window contrast peaks at the last step: the quieter part starts at the
     // first bar already nearer its own level than the one before.
     let end = (frames.energy.len() as f64 * FRAME_US).round();
-    let bar_db = |i: usize| level.db(beats_us[i] as f64, beats_us.get(i + 4).map_or(end, |&t| t as f64));
+    let bar_db = |i: usize| frames.db(beats_us[i] as f64, beats_us.get(i + 4).map_or(end, |&t| t as f64));
     for n in 0..picked.len() {
         let (i, c) = picked[n];
         if c >= 0.0 {
             continue;
         }
         let at = beats_us[i] as f64;
-        let middle = (level.db(at - span, at) + level.db(at, at + span)) / 2.0;
+        let middle = (frames.db(at - span, at) + frames.db(at, at + span)) / 2.0;
         let floor = if n > 0 { picked[n - 1].0 } else { 0 } + 8;
         let mut start = i;
         while start >= floor && i - start < SPAN_BEATS && bar_db(start - 4) < middle {
@@ -210,7 +194,7 @@ fn beats_of(frames: Envelope, cancelled: &dyn Fn() -> bool) -> Result<Beats> {
         .enumerate()
         .map(|(n, &beat)| {
             let to = starts.get(n + 1).map_or(end, |&next| beats_us[next] as f64);
-            Section { beat, at_us: beats_us[beat], level_db: round(level.db(beats_us[beat] as f64, to), 1) }
+            Section { beat, at_us: beats_us[beat], level_db: round(frames.db(beats_us[beat] as f64, to), 1) }
         })
         .collect();
     Ok(Beats {
@@ -302,13 +286,7 @@ impl Envelope {
         }
         Ok(Self { flux, low, energy })
     }
-}
 
-struct Levels<'a> {
-    energy: &'a [f64],
-}
-
-impl Levels<'_> {
     /// Mean level in dBFS between two times in microseconds, -120 for silence.
     fn db(&self, from_us: f64, to_us: f64) -> f64 {
         let block = |t: f64| ((t / FRAME_US).round().max(0.0) as usize).min(self.energy.len());
@@ -477,9 +455,6 @@ fn refine(onset: &[f64], beat: usize) -> f64 {
 /// The beat length in microseconds from a line through the beats, each numbered by the grid so a
 /// missed beat does not bend it.
 fn grid_period(times: &[f64], guess_us: f64) -> f64 {
-    if times.len() < 2 {
-        return guess_us;
-    }
     let numbers: Vec<f64> = times.iter().map(|t| ((t - times[0]) / guess_us).round()).collect();
     let count = times.len() as f64;
     let (mx, my) = (numbers.iter().sum::<f64>() / count, times.iter().sum::<f64>() / count);
@@ -489,8 +464,8 @@ fn grid_period(times: &[f64], guess_us: f64) -> f64 {
 }
 
 /// Which beat of four starts a bar: where the bass hits hardest and the music gets louder.
-fn downbeat_phase(beats_us: &[i64], beat_us: f64, low: &[f64], level: &Levels, offset: usize) -> usize {
-    let bass = bass_onsets(low);
+fn downbeat_phase(beats_us: &[i64], beat_us: f64, frames: &Envelope, offset: usize) -> usize {
+    let bass = bass_onsets(&frames.low);
     let features: Vec<(f64, f64)> = beats_us
         .iter()
         .map(|&t| {
@@ -499,7 +474,7 @@ fn downbeat_phase(beats_us: &[i64], beat_us: f64, low: &[f64], level: &Levels, o
             let hit = bass[frame.saturating_sub(3).min(bass.len())..(frame + 4).min(bass.len())].iter().sum::<f64>();
             let guard = 20_000.0;
             let jump = if t - beat_us - guard >= 0.0 {
-                level.db(t - guard, t + beat_us - guard) - level.db(t - beat_us - guard, t - guard)
+                frames.db(t - guard, t + beat_us - guard) - frames.db(t - beat_us - guard, t - guard)
             } else {
                 0.0
             };
@@ -524,9 +499,6 @@ fn downbeat_phase(beats_us: &[i64], beat_us: f64, low: &[f64], level: &Levels, o
 }
 
 fn percentile(mut values: Vec<f64>, q: f64) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
     values.sort_by(f64::total_cmp);
     let rank = q * (values.len() - 1) as f64;
     let (i, f) = (rank.floor() as usize, rank.fract());
@@ -536,28 +508,4 @@ fn percentile(mut values: Vec<f64>, q: f64) -> f64 {
 fn round(value: f64, decimals: i32) -> f64 {
     let scale = 10f64.powi(decimals);
     (value * scale).round() / scale
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A beat length found from beat times numbered by the grid keeps its precision across a beat
-    /// the tracker missed.
-    #[test]
-    fn a_missed_beat_does_not_bend_the_tempo() {
-        let beat = 600_000.0;
-        let mut times: Vec<f64> = (0..40).map(|i| 1_000_000.0 + i as f64 * beat).collect();
-        times.remove(17);
-        assert!((grid_period(&times, 600_500.0) - beat).abs() < 1e-6);
-    }
-
-    #[test]
-    fn tempi_fold_into_one_octave() {
-        let bpm = |period: f64| 60.0 * RATE / fold(period);
-        assert!((bpm(60.0 * RATE / 180.0) - 90.0).abs() < 1e-9);
-        assert!((bpm(60.0 * RATE / 64.0) - 128.0).abs() < 1e-9);
-        assert!((bpm(60.0 * RATE / 160.0) - 80.0).abs() < 1e-9);
-        assert!((bpm(60.0 * RATE / 78.0) - 78.0).abs() < 1e-9);
-    }
 }

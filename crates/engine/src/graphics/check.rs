@@ -9,8 +9,8 @@ use serde_json::Value;
 use tiny_skia::Transform;
 
 use super::anim::Track;
-use super::depth::{self, Warp};
-use super::draw::{fitted, intersect, local, map_rect, own_box, wipe_rect};
+use super::depth::{self, Warp, scale_of};
+use super::draw::{fitted, hull, intersect, local, map_rect, own_box, wipe_rect};
 use super::layout::{Content, LNode, Laid, ShapeData};
 use super::{Parts, cue_times, grow, laid_in, state};
 use crate::model::{Clip, Project};
@@ -32,13 +32,18 @@ const READ_BASE_S: f64 = 0.4;
 const READ_CHARS_PER_S: f64 = 17.0;
 const MIN_READ_S: f64 = 1.0;
 /// A plate may show whole without its content this long, which bisection cannot tell from none.
-const MAX_EMPTY_S: f64 = 0.1;
+pub(super) const MAX_EMPTY_S: f64 = 0.1;
 /// A plate is largely empty while what has come in fills less than this share of the room its content takes, and may
 /// show so for `MAX_SPARSE_S` while its items come in one after another.
 const MIN_FILLED: f32 = 2.0 / 3.0;
 const MAX_SPARSE_S: f64 = 1.0;
 /// How far past an edge counts, in u.
 const SLACK: f32 = 1.0;
+/// The smallest text a phone shows readably on a vertical video, whatever the role allows elsewhere: 40 of 1080 pixels.
+const MIN_PHONE_U: f32 = 32.0;
+/// A centred graphic this close beside the captions' middle was meant to be over it: on a vertical video the middle of the
+/// safe area is 48 u left of the frame's.
+const MAX_NEAR_MISS_U: f32 = 60.0;
 /// Motion numbers look at a node this often, at most `MAX_SAMPLES` times over the scene or one move.
 const SAMPLES_PER_S: f64 = 240.0;
 const MAX_SAMPLES: f64 = 4800.0;
@@ -125,10 +130,6 @@ fn isect(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> {
     Some(a.map_or(b, |a| intersect(a, b)))
 }
 
-fn hull(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
-}
-
 /// The box of everything the node holds that draws, laid out, in the node's u.
 fn held(n: &LNode) -> Option<[f32; 4]> {
     n.children
@@ -142,10 +143,6 @@ fn held(n: &LNode) -> Option<[f32; 4]> {
 
 fn area(r: [f32; 4]) -> f32 {
     (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0)
-}
-
-fn scale_of(tf: Transform) -> f32 {
-    (tf.sx * tf.sy - tf.kx * tf.ky).abs().sqrt()
 }
 
 fn label(n: &LNode) -> String {
@@ -166,6 +163,16 @@ fn is_text(n: &LNode) -> bool {
 
 fn is_image(n: &LNode) -> bool {
     matches!(n.content, Content::Image(_))
+}
+
+/// Whether the node shows whole and as strongly as it ever does, `top`.
+fn stands_whole(n: &LNode, s: &Seen, top: f32) -> bool {
+    let (whole, shown) = boxes(n, s);
+    top > 0.0 && s.opacity >= 0.9 * top && area(shown) >= 0.98 * area(whole)
+}
+
+fn reads_whole(n: &LNode, s: &Seen, top: f32) -> bool {
+    stands_whole(n, s, top) && s.words_done && s.blur < MAX_STILL_BLUR
 }
 
 fn is_plate(n: &LNode) -> bool {
@@ -307,7 +314,7 @@ fn walk(
         (Some(outer), Some(own)) => Some(outer.then(&own)),
         (outer, own) => outer.or(own),
     };
-    let blur = blur.hypot(n.motion.blur(t) * depth::scale_of(world));
+    let blur = blur.hypot(n.motion.blur(t) * scale_of(world));
     let opacity = op * lop;
     let size = grow::size_at(n, t);
     let mut region = region;
@@ -348,7 +355,7 @@ fn boxes(n: &LNode, seen: &Seen) -> ([f32; 4], [f32; 4]) {
 /// `shown`, the part of the node that shows, with where its shadow darkens the picture.
 fn shadowed(n: &LNode, seen: &Seen, shown: [f32; 4]) -> [f32; 4] {
     let Some(d) = n.shadow else { return shown };
-    let k = depth::scale_of(seen.world);
+    let k = scale_of(seen.world);
     let (grow, dx, dy) = (d.blur * 0.5 * k, d.x * k, d.y * k);
     hull(shown, [shown[0] + dx - grow, shown[1] + dy - grow, shown[2] + dx + grow, shown[3] + dy + grow])
 }
@@ -562,6 +569,9 @@ impl Graphic<'_> {
             moments.iter().map(|t| captions_at(self.project, &caption_ids, self.time_us(*t), laid.u_px)).collect()
         };
         past_edges(&laid.root, (0.0, 0.0), &mut Vec::new(), 0, &mut |n, message| found("past_edge", n, 0.0, message));
+        let vertical = self.project.canvas.safe_area().is_some();
+        let readable =
+            |n: &LNode| text_size(n).map(|(size, min)| (size, if vertical { min.max(MIN_PHONE_U) } else { min }));
         let past_safe = |n: &LNode| {
             let mut past: Option<(f64, f32, &str)> = None;
             for (i, t) in moments.iter().enumerate() {
@@ -584,18 +594,17 @@ impl Graphic<'_> {
         };
         for n in all.iter().copied() {
             let top = most(n);
-            if is_image(n)
+            if (is_image(n) || is_text(n))
                 && let Some((at, by, edge)) = past_safe(n)
             {
                 found("outside_safe_area", n, at, format!("reaches {by:.0} u past the {edge} edge of the safe area"));
             }
             if is_text(n) {
-                let past = past_safe(n);
                 let mut small: Option<(f64, f32)> = None;
                 let mut blurred: Option<(f64, f32)> = None;
                 for (i, t) in moments.iter().enumerate() {
                     let Some(s) = seen[i][n.index] else { continue };
-                    if let Some((size, min)) = text_size(n)
+                    if let Some((size, min)) = readable(n)
                         && small.is_none()
                         && s.opacity >= 0.9 * top
                     {
@@ -613,20 +622,12 @@ impl Graphic<'_> {
                         }
                     }
                 }
-                if let Some((at, by, edge)) = past {
-                    found(
-                        "outside_safe_area",
-                        n,
-                        at,
-                        format!("reaches {by:.0} u past the {edge} edge of the safe area"),
-                    );
-                }
-                if let (Some((at, drawn)), Some((_, min))) = (small, text_size(n)) {
+                if let (Some((at, drawn)), Some((_, min))) = (small, readable(n)) {
                     found(
                         "text_small",
                         n,
                         at,
-                        format!("drawn at {drawn:.0} u, under its role's minimum of {min:.0} u"),
+                        format!("drawn at {drawn:.0} u, under the {min:.0} u it needs to be read"),
                     );
                 }
                 if let Some((at, by)) = blurred {
@@ -647,17 +648,7 @@ impl Graphic<'_> {
                 if let Some(text) = text_of(n) {
                     let chars = text.trim().chars().count() as f64;
                     let need = (READ_BASE_S + chars / READ_CHARS_PER_S).max(MIN_READ_S);
-                    let mut whole = |t: f64| {
-                        self.walk(t)[n.index].is_some_and(|s| {
-                            let (whole, shown) = boxes(n, &s);
-                            let sharp = s.blur < MAX_STILL_BLUR;
-                            top > 0.0
-                                && s.opacity >= 0.9 * top
-                                && s.words_done
-                                && sharp
-                                && area(shown) >= 0.98 * area(whole)
-                        })
-                    };
+                    let mut whole = |t: f64| self.walk(t)[n.index].is_some_and(|s| reads_whole(n, &s, top));
                     let (shown_for, first) = span_of(&moments, &mut whole);
                     if shown_for + 1e-3 < need {
                         found(
@@ -677,10 +668,7 @@ impl Graphic<'_> {
                 let inside: Vec<&LNode> = nodes(n).into_iter().skip(1).filter(|c| draws(c)).collect();
                 let mut whole = |t: f64| {
                     let w = self.walk(t);
-                    let plate = w[n.index].is_some_and(|s| {
-                        let (whole, shown) = boxes(n, &s);
-                        top > 0.0 && s.opacity >= 0.9 * top && area(shown) >= 0.98 * area(whole)
-                    });
+                    let plate = w[n.index].is_some_and(|s| stands_whole(n, &s, top));
                     plate && !inside.iter().any(|c| w[c.index].is_some_and(|s| shows(c, &s, t)))
                 };
                 let mut content = |t: f64| {
@@ -705,11 +693,7 @@ impl Graphic<'_> {
                 if let Some(held) = held(n) {
                     let mut sparse = |t: f64| {
                         let w = self.walk(t);
-                        let Some(s) = w[n.index] else { return false };
-                        let (whole, shown) = boxes(n, &s);
-                        if top <= 0.0 || s.opacity < 0.9 * top || area(shown) < 0.98 * area(whole) {
-                            return false;
-                        }
+                        let Some(s) = w[n.index].filter(|s| stands_whole(n, s, top)) else { return false };
                         let inner = [n.pad[3], n.pad[0], s.size.0 - n.pad[1], s.size.1 - n.pad[2]];
                         let room = s.rect(intersect(held, inner));
                         let filled = inside
@@ -768,6 +752,35 @@ impl Graphic<'_> {
                     covered.entry(n.index).or_insert(*t);
                 }
             }
+        }
+        let middle = |b: &[f32; 4]| (b[0] + b[2]) / 2.0;
+        // A move in or out or a wipe may pass the middle or only come near it, so both where it comes closest and where it is
+        // halfway through count.
+        let beside: Vec<(f64, f32, f32)> = moments
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let root = seen[i][laid.root.index].filter(|s| s.opacity >= 0.5)?;
+                let caption = middle(captions[i].first()?);
+                Some((*t, caption - middle(&boxes(&laid.root, &root).0), caption))
+            })
+            .collect();
+        let near = beside.iter().any(|b| b.1.abs() <= SLACK);
+        let fills = laid.artboard[2] - laid.artboard[0] >= safe[2] - safe[0] - SLACK;
+        if let Some(&(at, by, caption)) = beside.get(beside.len() / 2)
+            && laid.centred
+            && all.iter().any(|n| draws(n))
+            && !near
+            && !fills
+            && by.abs() > SLACK
+            && by.abs() <= MAX_NEAR_MISS_U
+        {
+            let most = 2.0 * (safe[2] - caption).min(caption - safe[0]);
+            let message = format!(
+                "its middle is {by:.0} u beside the captions'; add {by:.0} to the artboard's x offset and keep it at most \
+                 {most:.0} u wide"
+            );
+            found("off_centre", &laid.root, at, message);
         }
         let by_index = |i: usize| all.iter().copied().find(|n| n.index == i);
         for ((a, b), at) in pairs {
@@ -957,36 +970,17 @@ impl Graphic<'_> {
         for n in nodes(&self.laid.root).into_iter().filter(|n| is_text(n)) {
             let walks: Vec<Option<Seen>> = moments.iter().map(|t| self.walk(*t)[n.index]).collect();
             let top = walks.iter().flatten().map(|s| s.opacity).fold(0.0f32, f32::max);
-            let whole = |s: &Option<Seen>| {
-                s.is_some_and(|s| {
-                    let (whole, shown) = boxes(n, &s);
-                    let sharp = s.blur < MAX_STILL_BLUR;
-                    top > 0.0 && s.opacity >= 0.9 * top && s.words_done && sharp && area(shown) >= 0.98 * area(whole)
-                })
-            };
-            let mut best: Option<(f64, f64)> = None;
-            let mut run: Option<f64> = None;
-            for (i, t) in moments.iter().enumerate() {
-                let inside = (shown_from..shown_to).contains(&self.time_us(*t));
-                match (whole(&walks[i]) && inside, run) {
-                    (true, None) => run = Some(*t),
-                    (false, Some(from)) => {
-                        let span = (from, moments[i - 1]);
-                        if best.is_none_or(|b| span.1 - span.0 > b.1 - b.0) {
-                            best = Some(span);
-                        }
-                        run = None;
-                    }
-                    _ => {}
-                }
-            }
-            if let (Some(from), Some(last)) = (run, moments.last()) {
-                let span = (from, *last);
-                if best.is_none_or(|b| span.1 - span.0 > b.1 - b.0) {
-                    best = Some(span);
-                }
-            }
-            let Some((a, b)) = best else { continue };
+            let inside = |t: f64| (shown_from..shown_to).contains(&self.time_us(t));
+            let whole = |s: &Option<Seen>| s.is_some_and(|s| reads_whole(n, &s, top));
+            let stands: Vec<(f64, bool)> =
+                moments.iter().zip(&walks).map(|(t, s)| (*t, whole(s) && inside(*t))).collect();
+            let longest = stands
+                .chunk_by(|a, b| a.1 == b.1)
+                .filter(|run| run[0].1)
+                .map(|run| (run[0].0, run[run.len() - 1].0))
+                .rev()
+                .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
+            let Some((a, b)) = longest else { continue };
             let at = (a + b) / 2.0;
             let Some(s) = self.walk(at)[n.index] else { continue };
             let (_, shown) = boxes(n, &s);
@@ -1022,7 +1016,73 @@ fn with_graphic<T>(project: &Project, clip: &Clip, f: impl FnOnce(&Graphic) -> T
 
 /// Findings of the graphic `clip`, at its keyframes and every 250 ms of its scene, at most 64 moments.
 pub fn findings(project: &Project, clip: &Clip) -> Vec<Finding> {
-    with_graphic(project, clip, |g| g.findings()).unwrap_or_default()
+    let mut out = with_graphic(project, clip, |g| g.findings()).unwrap_or_default();
+    out.extend(three_findings(project, clip));
+    out.extend(fields_findings(project, clip));
+    out
+}
+
+/// What colour fields cannot settle on their own: words too long for their field or gone before they are read.
+fn fields_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
+    let Some(built) = super::fields_of(project, clip) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut found = |kind, told: &super::fields::Told, message: String| {
+        let at = (told.from * 100.0).round() / 100.0;
+        out.push(Finding { kind, node: told.name.clone(), at, message });
+    };
+    for told in built.told() {
+        if told.cut {
+            found(
+                "text_cut",
+                told,
+                format!("\"{}\" does not fit its field and ends in an ellipsis; shorten it", told.text),
+            );
+        }
+        let chars = told.text.chars().count() as f64;
+        let needed = (READ_BASE_S + chars / READ_CHARS_PER_S).max(MIN_READ_S);
+        // Words are up a little before their beat lands and stay until the next one moves them.
+        let shown = told.until - told.from + 0.35;
+        if shown < 0.7 * needed {
+            let why = format!("shows for {shown:.1} s, reading it takes {needed:.1} s; shorten it or start it earlier");
+            found("reading_time", told, why);
+        }
+    }
+    out
+}
+
+fn three_findings(project: &Project, clip: &Clip) -> Vec<Finding> {
+    let Some(parts) = Parts::of(clip).filter(|_| super::has_three(clip)) else { return Vec::new() };
+    let cues = cue_times(project, clip);
+    let canvas = super::canvas_size(project);
+    let ids: BTreeSet<&str> = project
+        .tracks
+        .iter()
+        .filter(|t| t.is_captions() && !t.hidden)
+        .flat_map(|t| &t.clips)
+        .map(|c| c.id.as_str())
+        .collect();
+    let flat = parts.scene.get("root").is_some();
+    let start = clip.start_us - parts.offset_us;
+    // Laid out first: finding captions takes the same lock.
+    let count = 60;
+    let step = parts.scene_us / count;
+    let captions: Vec<Vec<[f32; 4]>> = (0..count)
+        .map(|k| {
+            let found = captions_at(project, &ids, start + k * step + step / 2, 1.0);
+            found
+                .into_iter()
+                .map(|r| [r[0] / canvas[0], r[1] / canvas[1], r[2] / canvas[0], r[3] / canvas[1]])
+                .collect()
+        })
+        .collect();
+    let mut state = state();
+    let (key, _) = laid_in(&mut state, project, parts, &cues);
+    let Some(built) = state.threes.get(&key).cloned() else { return Vec::new() };
+    let at = |t: f64| captions[((t * 1e6) as i64 / step.max(1)).clamp(0, count - 1) as usize].clone();
+    super::three::findings(&built, &mut state.fonts, canvas, flat, at)
+        .into_iter()
+        .map(|(kind, node, at, message)| Finding { kind, node, at, message })
+        .collect()
 }
 
 /// Up to `count` timeline times across the part of the graphic its clip shows: its first and last frames, and the
@@ -1040,6 +1100,15 @@ pub fn sheet_times(project: &Project, clip: &Clip, count: usize) -> Vec<i64> {
         keys
     })
     .unwrap_or_default();
+    let keys = match (super::fields_of(project, clip), Parts::of(clip)) {
+        (Some(built), Some(parts)) => {
+            let start = clip.start_us - parts.offset_us;
+            // On its way, landed and once its last words are in.
+            let around = |t: f64| [t - 0.15, t + 0.35, t + 1.2].map(|t| start + (t * 1e6) as i64);
+            built.times().into_iter().flat_map(around).collect()
+        }
+        _ => keys,
+    };
     let mut times: Vec<i64> = keys.into_iter().filter(|t| (from..=to).contains(t)).collect();
     times.sort_unstable();
     let mut kept: Vec<i64> = Vec::new();
@@ -1106,13 +1175,23 @@ pub fn solid_parts(project: &Project, clip: &Clip, t_us: i64) -> Vec<Solid> {
     .unwrap_or_default()
 }
 
+/// The part of the canvas the 3D scene of the graphic `clip` is drawn in, if it has one: left, top, width and height in
+/// canvas pixels.
+pub fn three_view(project: &Project, clip: &Clip) -> Option<[f32; 4]> {
+    let three = Parts::of(clip)?.scene.get("three").filter(|t| !t.is_null())?;
+    let share = |i: usize, whole: f32| three["view"][i].as_f64().map_or(whole, |v| v as f32);
+    let [w, h] = super::canvas_size(project);
+    Some([share(0, 0.0) * w, share(1, 0.0) * h, share(2, 1.0) * w, share(3, 1.0) * h])
+}
+
 /// Findings, motion numbers at `times_us` and the texts of the graphic `clip`, or `None` when it draws nothing.
 pub fn inspect(project: &Project, clip: &Clip, times_us: &[i64]) -> Option<Inspection> {
     let parts = Parts::of(clip)?;
+    let found = findings(project, clip);
     with_graphic(project, clip, |g| {
         let times: Vec<f64> = times_us.iter().map(|t| (t - g.scene_start_us) as f64 / 1e6).collect();
         Inspection {
-            findings: g.findings(),
+            findings: found.clone(),
             motion: g.motion(&times),
             texts: g.texts(),
             without_texts: hide_texts(parts.scene, g.laid),
@@ -1152,8 +1231,6 @@ pub fn contrast(rgba: &[u8], width: u32, rect: [f32; 4], color: [f32; 4]) -> Opt
     let y0 = rect[1].floor().max(0.0) as u32;
     let x1 = (rect[2].ceil().max(0.0) as u32).min(width);
     let y1 = (rect[3].ceil().max(0.0) as u32).min(height);
-    let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    let luminance = |r: f32, g: f32, b: f32| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
     let mut ratios = Vec::new();
     for y in y0..y1 {
         for x in x0..x1 {
@@ -1161,8 +1238,7 @@ pub fn contrast(rgba: &[u8], width: u32, rect: [f32; 4], color: [f32; 4]) -> Opt
             let bg = [rgba[i] as f32 / 255.0, rgba[i + 1] as f32 / 255.0, rgba[i + 2] as f32 / 255.0];
             let a = color[3].clamp(0.0, 1.0);
             let fg: [f32; 3] = std::array::from_fn(|k| color[k] * a + bg[k] * (1.0 - a));
-            let (l1, l2) = (luminance(fg[0], fg[1], fg[2]), luminance(bg[0], bg[1], bg[2]));
-            ratios.push((l1.max(l2) + 0.05) / (l1.min(l2) + 0.05));
+            ratios.push(super::fields::contrast(fg, bg));
         }
     }
     if ratios.is_empty() {

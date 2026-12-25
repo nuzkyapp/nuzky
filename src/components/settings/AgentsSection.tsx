@@ -3,10 +3,12 @@ import { AlertTriangle, Check } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { useEditor } from "../../lib/store";
+import { useSandbox } from "../../lib/system";
 import type { AgentAccess, AgentConnection, AgentKind, AgentSetup } from "../../lib/types";
 import { CLAY } from "../../lib/agentCursor";
 import { AgentMark, KIND_AGENT } from "../ai/AgentMark";
 import { BrandIcon } from "../BrandIcons";
+import { Command } from "../setup/agentConnect";
 import { AiLock, Button, Checkbox, Switch } from "../ui";
 
 const STATE_TEXT: Record<AgentConnection["state"], string> = {
@@ -14,6 +16,7 @@ const STATE_TEXT: Record<AgentConnection["state"], string> = {
   other: "Set up for another copy of Nuzky or turned off",
   missing: "Not connected",
   unreadable: "Its settings file could not be read",
+  hidden: "Flatpak hides its settings from Nuzky",
 };
 
 const COPIES: { setup: AgentSetup; label: string; name: string; mark?: ReactNode }[] = [
@@ -31,6 +34,7 @@ export function AgentsSection() {
   const [setups, setSetups] = useState<Record<AgentSetup, string> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<AgentKind | null>(null);
+  const allowPrograms = useSandbox((s) => s.allowPrograms);
   const section = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -88,6 +92,19 @@ export function AgentsSection() {
     }
   };
 
+  // The copy comes first, within the click WebKit wants it in.
+  const connectByHand = async (row: AgentConnection, text: string) => {
+    setError(null);
+    try {
+      await copyText(text, "The clipboard is not available here.");
+      setAccess(await api.setAgentAccess(true, true));
+      useEditor.getState().toast({ kind: "success", text: row.agent === "antigravity" ? `Copied the setup. It says where to put it. Then restart ${row.name}.` : `Copied. Run it in a terminal, then restart ${row.name} and ask it to edit your video.` });
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const hidden = rows?.some((r) => r.state === "hidden");
   const first = rows?.find((r) => r.state !== "connected" && r.state !== "unreadable");
   return (
     <div ref={section} className="flex flex-col gap-3">
@@ -118,11 +135,15 @@ export function AgentsSection() {
                 {row.state === "connected" && access?.on && <Check size={13} className="shrink-0 text-ok" />}
                 {row.state === "unreadable" && <AlertTriangle size={13} className="shrink-0 text-warn" />}
                 <span className="shrink-0">{row.state === "connected" && access && !access.on ? "Connected. Agent access is off" : STATE_TEXT[row.state]}</span>
-                <span className="min-w-0 truncate text-muted">· {row.path}</span>
+                {row.state !== "hidden" && <span className="min-w-0 truncate text-muted">· {row.path}</span>}
               </span>
             </div>
             {/* A connected agent needs nothing more here; "Connected" says so. */}
-            {row.state !== "connected" && (
+            {row.byHand ? (
+              <Button pill data-autofocus={row === first || undefined} onClick={() => void connectByHand(row, row.byHand!)}>
+                {row.agent === "antigravity" ? "Copy setup" : "Copy command"}
+              </Button>
+            ) : row.state !== "connected" && (
               <Button
                 pill
                 data-autofocus={row === first || undefined}
@@ -155,7 +176,17 @@ export function AgentsSection() {
           {error}
         </p>
       )}
-      <p className="text-[12px] text-muted">Connect backs up the agent's settings and adds only Nuzky. For Gemini, it also lets Antigravity CLI use Nuzky's tools without asking.</p>
+      {hidden ? (
+        <p className="text-[12px] text-muted">The command adds Nuzky to the agent's own settings, in place of another Nuzky there. Copying it also turns on Agent access.</p>
+      ) : (
+        <p className="text-[12px] text-muted">Connect backs up the agent's settings and adds only Nuzky. For Gemini, it also lets Antigravity CLI use Nuzky's tools without asking.</p>
+      )}
+      {allowPrograms && (
+        <div>
+          <p className="text-[12px] leading-[18px] text-muted">To use these agents in Nuzky's own AI panel too, let Nuzky start programs outside Flatpak: run this in a terminal, then quit and open Nuzky again.</p>
+          <Command parts={allowPrograms.split(" ")} />
+        </div>
+      )}
     </div>
   );
 }

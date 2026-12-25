@@ -96,6 +96,8 @@ mod tests {
             line_spacing: 0.0,
             align: TextAlign::Center,
             box_radius: BOX_RADIUS,
+            max_lines: None,
+            even_lines: false,
         };
         let content = ClipContent::Text { text: text.into(), style, transform: Default::default(), words: Vec::new() };
         Clip::new(format!("c{start_us}"), start_us, duration_us, content)

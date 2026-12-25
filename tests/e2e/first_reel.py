@@ -27,6 +27,12 @@ MARKER = (40, 40, 200, 200)
 SETUP = "window.__nuzky.api.speechSetup(arguments[0]).then((s) => JSON.stringify(s))"
 FIND = "[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0])"
 RETAKES = "document.querySelector('[data-remove-retakes]')"
+# The library's buttons that other things lie over, each looked at in its corners and middle.
+COVERED = """return arguments[0].map((q) => document.querySelector(q)).filter((b) => {
+    const r = b.getBoundingClientRect();
+    return [[0.05, 0.2], [0.95, 0.2], [0.5, 0.5], [0.05, 0.8], [0.95, 0.8]].some(([x, y]) =>
+      !b.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)));
+  }).map((b) => b.textContent.trim());"""
 CHOOSE = """const select = [...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === arguments[0]));
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, arguments[0]);
     select.dispatchEvent(new Event('change', {bubbles: true}));"""
@@ -230,11 +236,12 @@ def first_reel(r):
     r.check('Remove retakes and pauses is ready once the video is transcribed',
             wait(lambda: r.s.run(f"const b = {RETAKES}; return !!b && b.getAttribute('aria-disabled') !== 'true'"), 30))
     if resize(r, 1024, 640):
-        time.sleep(0.5)
         r.shot('remove-retakes-small')
         whole = r.s.run(f'const b = {RETAKES}; const box = b.getBoundingClientRect();'
                         'return box.right <= innerWidth && box.bottom <= innerHeight && b.scrollWidth <= b.clientWidth')
         r.check('in the smallest window, 1024 x 640, the button shows whole', whole)
+        r.s.run("document.querySelector('[role=dialog][aria-label=\"How tight cuts are\"]') || document.querySelector('[data-cut-settings]').click()")
+        time.sleep(0.3)
         pauses = r.s.run("""const b = [...document.querySelectorAll('button')].find((b) => /^Remove \\d+ pauses?/.test(b.textContent.trim()));
             const pane = b?.closest('.pane')?.getBoundingClientRect(); const box = b?.getBoundingClientRect();
             return b ? [box.right <= pane.right, b.scrollWidth <= b.clientWidth, box.right, pane.right] : null""")
@@ -255,6 +262,7 @@ def first_reel(r):
             and f'{fillers} filler words' in toast and '1 hesitation' in toast and 'pauses over 0.5 s' in toast, toast)
     time.sleep(1)
     r.shot('cut')
+    check_next_step(r)
 
     state = project(r)
     cuts = check_cut(r, state, {asset: 1}, truths, 0.6)
@@ -287,11 +295,10 @@ def first_reel(r):
     time.sleep(0.3)
     r.s.run("[...document.querySelectorAll('[role=menu][aria-label=Preset] [role=menuitemradio]')]"
             ".find((i) => i.textContent.startsWith('Reels')).click()")
-    time.sleep(0.5)
     r.shot('export-dialog')
     dialog = r.s.run("return document.querySelector('[role=dialog]')?.textContent ?? ''")
     r.check('the export dialog offers Reels & TikTok at 1080x1920 with Reels loudness, ready to export',
-            enabled(r, 'Export') and '1080 × 1920' in dialog and 'Loudness −14 LUFS' in dialog, dialog[:300])
+            enabled(r, 'Export') and '1080 × 1920' in dialog and 'Loudness up to −14 LUFS' in dialog, dialog[:300])
     options = json.loads(r.s.run("return localStorage.getItem('nuzky.export')"))
     r.key('Escape')
     out = r.work / 'first-reel.mp4'
@@ -304,6 +311,11 @@ def first_reel(r):
     r.check('the export finishes', job and job['status'] == 'done', job)
     print(f'  export took {time.time() - started:.0f} s', flush=True)
 
+    learned = wait(lambda: next((t for t in r.state()['toasts'] if t.get('text', '').startswith(('Learned', 'Nuzky noticed'))), None), 30)
+    r.shot('exported')
+    r.check('what Nuzky learned from the first video says what it is for', learned and 'AI' in learned['text']
+            and 'Untitled' not in learned['text'] and 'suggestion' not in learned['text'], learned)
+
     check_file(r, out, max(c['startUs'] + c['durationUs'] for t in state['tracks'] for c in t['clips']) / 1e6, cuts)
     check_quiet_inside(r, out, state, asset, truths)
     frame = r.work / 'export-start.png'
@@ -315,6 +327,23 @@ def first_reel(r):
     check_words(r, out, {'words': kept}, truths)
     check_whole_words(r, out, kept, cuts)
     r.check('no error toast', not r.errors(), r.errors())
+
+
+def check_next_step(r):
+    """Captions are the next step after the cut, so its toast, kept up by F8, never lies over their buttons."""
+    r.key('F8')
+    tab(r, 'captions')
+    for width, height in ((1440, 900), (1024, 640)):
+        if not resize(r, width, height):
+            continue
+        time.sleep(0.3)
+        shown = r.s.run("return document.querySelectorAll('[data-toast]').length")
+        covered = r.s.run(COVERED, ['[data-generate-captions]', '[data-check-faces]'])
+        r.shot(f'toast-over-captions-{width}')
+        r.check(f'at {width} x {height} the toast covers neither Generate captions nor Find text over faces', shown and not covered, [shown, covered])
+    resize(r, 1440, 900)
+    r.key('Escape')
+    tab(r, 'transcript')
 
 
 def check_whole_words(r, out, kept, cuts):

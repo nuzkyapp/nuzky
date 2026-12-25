@@ -753,24 +753,7 @@ def parity(faces, frames):
         "reference": "MediaPipe 1.1.0 ImageSegmenter confidence mask on the original TFLite",
         "mask": st.report(),
     }
-    return results, mesh_inputs
-
-
-def contact_sheet(mesh_inputs, path):
-    import cv2
-
-    onx = onnx_session(OUT / "face_landmarks_v2.onnx")
-    tiles = []
-    for img in mesh_inputs[:40]:
-        lm = onx((img.astype(np.float32) / 255.0)[None])["landmarks"].reshape(478, 3)
-        tile = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-        for x, y, _ in lm:
-            cv2.circle(tile, (int(round(x)), int(round(y))), 1, (0, 255, 0), -1)
-        tiles.append(cv2.resize(tile, (160, 160), interpolation=cv2.INTER_AREA))
-    while len(tiles) % 8:
-        tiles.append(np.zeros_like(tiles[0]))
-    rows = [np.hstack(tiles[i : i + 8]) for i in range(0, len(tiles), 8)]
-    cv2.imwrite(str(path), np.vstack(rows))
+    return results
 
 
 def check(results):
@@ -800,8 +783,7 @@ def main():
     faces, frames = collect_faces()
     if len(faces) < 20:
         sys.exit(f"only {len(faces)} faces found, need at least 20")
-    results, mesh_inputs = parity(faces, frames)
-    contact_sheet(mesh_inputs, WORK / "work" / "crops_with_onnx_landmarks.jpg")
+    results = parity(faces, frames)
     results["conversion"] = conversion
 
     files = {}

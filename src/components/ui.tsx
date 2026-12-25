@@ -4,8 +4,9 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight, ImageOff, Lock, Minus,
 import { followPointer } from "../lib/drag";
 import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
+import { parseNumber } from "../lib/numbers";
 import { weightOf } from "../lib/presets";
-import { AI_EDITING, previewHandlers, useAiLocked, type EditInput } from "../lib/store";
+import { AI_EDITING, COMPARING, previewHandlers, useAiLocked, useEditor, type EditInput } from "../lib/store";
 import { reducedMotion, useCanvasRatio, useTilePicture, type TileSource } from "../lib/tiles";
 import type { AnimationKind, TextShadow, TextStyle } from "../lib/types";
 
@@ -375,7 +376,8 @@ export function Tooltip() {
  */
 export function AiLock({ children }: { children: ReactNode }) {
   const locked = useAiLocked();
-  return <LockReason.Provider value={locked ? AI_EDITING : null}>{children}</LockReason.Provider>;
+  const comparing = useEditor((s) => s.comparing !== null);
+  return <LockReason.Provider value={comparing ? COMPARING : locked ? AI_EDITING : null}>{children}</LockReason.Provider>;
 }
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
@@ -387,9 +389,6 @@ export function Field({ label, children, hint }: { label: string; children: Reac
     </label>
   );
 }
-
-/** Accepts "12,5", "50 %" and "-3" alike. */
-export const parseNumber = (s: string) => Number(s.replace(",", ".").replace(/[^\d.+-]/g, "") || "x");
 
 /**
  * The 32 px search field of the library panels. Typing never reaches the editor's shortcuts; Esc clears
@@ -681,7 +680,7 @@ export function Slider({
           </PropertyField>
         ) : (
           <span className="relative flex shrink-0 items-center">
-            <NumberInput label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} className={`${narrow ? "w-12" : "w-16"} ${unit ? "pr-[18px]" : ""}`} />
+            <NumberInput label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} className={`${narrow ? "w-12" : "w-16"} ${unit.length > 1 ? "pr-6" : unit ? "pr-[18px]" : ""}`} />
             {unit && <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">{unit}</span>}
           </span>
         )}
@@ -857,11 +856,11 @@ export function Notice({ kind, children, className = "", role = "alert" }: { kin
  * A section folded to its title and a summary of what is inside, for settings that are seldom needed. `flush` drops
  * the section's own padding and line, for a fold inside a padded column such as the library's.
  */
-export function Disclosure({ title, summary, open, onToggle, flush = false, children }: { title: string; summary: string | string[]; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
+export function Disclosure({ title, summary, set = false, open, onToggle, flush = false, children }: { title: string; summary: string | string[]; /** The summary names what is set inside rather than what can be. */ set?: boolean; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
   const look = useContext(InspectorLook);
   if (look && !flush)
     return (
-      <BoxSection title={title} fold={{ open, onToggle, summary, set: false }}>
+      <BoxSection title={title} fold={{ open, onToggle, summary, set }}>
         {children}
       </BoxSection>
     );
@@ -875,7 +874,7 @@ export function Disclosure({ title, summary, open, onToggle, flush = false, chil
       >
         {open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
         <span className="shrink-0">{title}</span>
-        {!open && <Summary items={summary} className="text-[12px] font-normal text-muted" />}
+        {!open && <Summary items={summary} className={`text-[12px] font-normal ${set ? "text-fg" : "text-muted"}`} />}
       </button>
       {open && <div className={flush ? "flex flex-col gap-3" : GROUP}>{children}</div>}
     </section>
@@ -1084,14 +1083,15 @@ export function tabListKeys<T extends string>(ids: readonly T[], value: T | null
 
 /**
  * Arrow keys move between the buttons `selector` finds in a grid, so a long grid is one Tab stop. ↑/↓ move
- * by the row length of the focused button's own grid; Home and End go to the first and last button.
+ * by the row length of the focused button's own grid; Home and End go to the first and last button. `tile` finds the
+ * grid's own child a button sits in, when it is not the button itself.
  */
-export function gridKeys(selector: string) {
+export function gridKeys(selector: string, tile: (button: HTMLElement) => HTMLElement = (button) => button) {
   return (e: KeyboardEvent<HTMLElement>) => {
     const cells = [...e.currentTarget.querySelectorAll<HTMLElement>(selector)];
     const at = cells.indexOf(document.activeElement as HTMLElement);
     if (at < 0) return;
-    const grid = cells.filter((c) => c.parentElement === cells[at].parentElement);
+    const grid = cells.map(tile).filter((c) => c.parentElement === tile(cells[at]).parentElement);
     const row = grid.filter((c) => c.offsetTop === grid[0].offsetTop).length;
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -row, ArrowDown: row, Home: -at, End: cells.length - 1 - at }[e.key];
     if (step === undefined) return;
@@ -1394,6 +1394,7 @@ export function PresetTile({
   canvas = false,
   picture,
   checkLeft = false,
+  mark,
   children,
 }: {
   label: string;
@@ -1415,6 +1416,8 @@ export function PresetTile({
   picture?: TileSource | null;
   /** The selected check sits in the top left corner, as the drawing has its own mark in the top right. */
   checkLeft?: boolean;
+  /** What the tile stands for, so code can find it. */
+  mark?: string;
   children?: ReactNode;
 }) {
   const lock = useLockReason();
@@ -1428,6 +1431,7 @@ export function PresetTile({
       type="button"
       {...(menuItem ? { role: "menuitem" } : { "aria-pressed": selected })}
       title={lock ?? title ?? label}
+      data-look={mark}
       {...disabledProps(disabled, onClick)}
       {...shown}
       onPointerEnter={() => {
@@ -1449,11 +1453,11 @@ export function PresetTile({
       className={`group flex min-w-0 flex-col gap-1.5 rounded-[10px] text-left ${menuItem ? "focus-visible:outline-offset-[3px]" : ""} disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
     >
       <span
-        style={canvas && !picture ? { aspectRatio: ratio } : undefined}
         className={`relative block w-full overflow-hidden rounded-[10px] border ${canvas || picture ? "bg-bg" : named ? "h-12 bg-white/[.06]" : short ? "h-9 bg-white/[.06]" : "aspect-[4/3] bg-bg"} ${
           selected ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : disabled ? "border-white/[.08]" : "border-white/[.08] group-enabled:group-hover:border-white/30"
         }`}
       >
+        {canvas && !picture && <span aria-hidden className="block w-full" style={{ aspectRatio: ratio }} />}
         {picture !== undefined && <TilePicture source={picture} playing={playing && !disabled} />}
         {children}
         {selected && (
@@ -1749,8 +1753,9 @@ type MenuItemEntry = Exclude<MenuEntry, "separator">;
 /**
  * A menu at a point: a context menu, or under the button that opened it (`align: "end"` puts its
  * right edge at `x`). ↑/↓ move, Enter or Space chooses, → opens a submenu and ← closes it, Esc closes,
- * and so do Tab and a click elsewhere. `onClose(chose)` says whether an item ran, so the caller can
- * return focus to what opened it. `keyboard` marks the first item at once, as when opened by a key.
+ * and so do Tab and a click elsewhere. Closed by a key it gives the focus back to what had it before.
+ * `onClose(chose)` says whether an item runs next, so the caller can move the focus elsewhere. `keyboard` marks the
+ * first item at once, as when opened by a key.
  */
 export function Menu({
   items,
@@ -1768,6 +1773,7 @@ export function Menu({
   minWidth?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [opener] = useState(() => document.activeElement);
   const id = useId();
   const choices = items.flatMap((item, i) => (item === "separator" ? [] : [i]));
   // From the keyboard it starts on the current choice among several, so Enter keeps it (a lone switch is not a choice), or on the first item that can be chosen.
@@ -1842,11 +1848,9 @@ export function Menu({
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       if (active >= 0 && (items[active] as MenuItemEntry).submenu) choose(active, true);
-    } else if (e.key === "Escape" || e.key === "ArrowLeft") {
+    } else if (e.key === "Escape" || e.key === "ArrowLeft" || e.key === "Tab") {
       e.preventDefault();
-      onClose(false);
-    } else if (e.key === "Tab") {
-      e.preventDefault();
+      if (opener instanceof HTMLElement && opener !== document.body) opener.focus({ preventScroll: true });
       onClose(false);
     } else if (e.key.length === 1) {
       // Type-ahead: the next item starting with that letter.

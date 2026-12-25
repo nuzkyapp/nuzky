@@ -5,9 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::graphics::scene::needs_format_5;
+use crate::timelines::Timeline;
+
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 5;
+pub const PROJECT_VERSION: u32 = 17;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -55,6 +58,36 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub template: Option<ProjectTemplate>,
+    /// How captions look while the project has none, as the template it was made from had them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub caption_look: Option<CaptionLook>,
+    /// Every timeline of the project in the user's order, once it has had more than one. The open one names itself
+    /// here and keeps its content in the fields above; see `timelines`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub timelines: Vec<Timeline>,
+}
+
+/// The look, place and length of captions, without their words.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionLook {
+    pub style: TextStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub anim_in: Option<Animation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub anim_out: Option<Animation>,
+    #[serde(default)]
+    pub transform: Transform,
+    /// The most words a caption holds, for captions kept short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub max_words: Option<usize>,
 }
 
 /// A finished video the user chose to cut this project like, as rules an agent follows: only how it is edited,
@@ -450,7 +483,7 @@ impl Canvas {
     /// The app interface's free area on vertical videos; other formats have nothing over them.
     pub fn safe_area(&self) -> Option<SafeArea> {
         let (w, h) = (self.width as f32, self.height as f32);
-        (h >= w * VERTICAL_MIN_RATIO).then(|| SafeArea {
+        (h >= w * VERTICAL_MIN_RATIO).then_some(SafeArea {
             left: w * 60.0 / 1080.0,
             top: h * 250.0 / 1920.0,
             right: w - w * 180.0 / 1080.0,
@@ -467,9 +500,10 @@ impl Canvas {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum AssetKind {
+    #[default]
     Video,
     Audio,
     Image,
@@ -477,7 +511,7 @@ pub enum AssetKind {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Asset {
     pub id: String,
@@ -505,6 +539,28 @@ pub struct Asset {
     /// the footage around it stays hidden until a clip's edge is dragged out over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<Part>,
+    /// A place a template keeps for the user's own footage: a plain picture the size of the shot that was there, until
+    /// `EditCmd::ReplaceClip` puts footage in its clip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_shot: bool,
+    /// What a sound made from text says and who reads it, so the text can be changed and read again
+    /// (`EditCmd::ReplaceSpeech`). None for every other file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<Speech>,
+}
+
+/// How the id of a voice made from a person's own recording starts.
+pub const OWN_VOICE: &str = "own-";
+
+/// The text a voice read aloud into a file, and the voice.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Speech {
+    pub text: String,
+    /// The id of the voice, such as "en-heart".
+    pub voice: String,
 }
 
 /// A span of a media file, in microseconds from its start.
@@ -604,7 +660,7 @@ pub struct Track {
 pub const CAPTIONS_TRACK: &str = "Captions";
 
 /// The languages captions can be translated into, the ones speech is recognised in (`SPEECH_LANGUAGES` in
-/// `src/lib/speech.ts`).
+/// `src/lib/transcript.ts`).
 pub const CAPTION_LANGUAGES: [(&str, &str); 9] = [
     ("cs", "Czech"),
     ("sk", "Slovak"),
@@ -649,6 +705,10 @@ pub struct Clip {
     /// Exit animation over the last `duration_us` of the clip.
     #[serde(default)]
     pub anim_out: Option<Animation>,
+    /// A movement that repeats for as long as the clip shows, under its entry and exit animations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub anim_loop: Option<LoopAnimation>,
     /// Transform keyframes, `t_us` relative to the clip start. When present they replace
     /// the content transform and are interpolated along each keyframe's `ease`; outside the
     /// range the nearest keyframe holds.
@@ -664,6 +724,12 @@ pub struct Clip {
     /// A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layer: bool,
+    /// Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made
+    /// from it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of
+    /// its own, as a reading says every word of its file at most once. Speech that names none is the first of its file (`Clip::reading_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub reading: Option<String>,
 }
 
 pub const MAX_CLIP_EFFECTS: usize = 4;
@@ -714,6 +780,41 @@ pub enum AnimationKind {
     Pop,
     /// Text only; media clips treat it as Fade.
     Typewriter,
+    /// Out of a blur, and back into one.
+    Blur,
+    /// Half a turn while it grows from nothing.
+    Spin,
+    /// Hangs from the middle of its top edge and swings to rest.
+    Swing,
+    /// Falls from above and bounces.
+    Bounce,
+    /// Turns over like a card, about its upright middle.
+    Flip,
+    /// Uncovered from the left edge to the right, and covered the same way.
+    Wipe,
+    /// Comes up from behind its own bottom edge, and leaves behind its top one.
+    Rise,
+}
+
+impl AnimationKind {
+    pub const ALL: [AnimationKind; 16] = [
+        AnimationKind::Fade,
+        AnimationKind::ZoomIn,
+        AnimationKind::ZoomOut,
+        AnimationKind::SlideUp,
+        AnimationKind::SlideDown,
+        AnimationKind::SlideLeft,
+        AnimationKind::SlideRight,
+        AnimationKind::Pop,
+        AnimationKind::Typewriter,
+        AnimationKind::Blur,
+        AnimationKind::Spin,
+        AnimationKind::Swing,
+        AnimationKind::Bounce,
+        AnimationKind::Flip,
+        AnimationKind::Wipe,
+        AnimationKind::Rise,
+    ];
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -727,7 +828,75 @@ pub struct Animation {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LoopKind {
+    /// Grows a little and shrinks back.
+    Pulse,
+    /// Hops up and lands.
+    Bounce,
+    /// Drifts up and down.
+    Float,
+    /// Rocks from side to side about its middle.
+    Sway,
+    /// Trembles.
+    Shake,
+    /// Turns clockwise all the way round.
+    Spin,
+    /// Goes off and comes back on.
+    Blink,
+    /// Squashes and stretches.
+    Jelly,
+}
+
+impl LoopKind {
+    pub const ALL: [LoopKind; 8] = [
+        LoopKind::Pulse,
+        LoopKind::Bounce,
+        LoopKind::Float,
+        LoopKind::Sway,
+        LoopKind::Shake,
+        LoopKind::Spin,
+        LoopKind::Blink,
+        LoopKind::Jelly,
+    ];
+}
+
+/// The shortest and longest round of a loop.
+pub const LOOP_ROUND_US: std::ops::RangeInclusive<i64> = 200_000..=10_000_000;
+
+/// A movement repeated through the whole clip. A video or picture that fills the frame is enlarged just enough that a
+/// loop never shows what is behind its edges, apart from `spin`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopAnimation {
+    pub kind: LoopKind,
+    /// How long one round takes, 200000 to 10000000.
+    pub duration_us: i64,
+    /// How far into a round the clip starts. Nuzky sets it on the second half of a split clip, so the movement goes on.
+    #[serde(default, skip_serializing_if = "is_zero_us")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<i64>"))]
+    pub offset_us: i64,
+}
+
+impl LoopAnimation {
+    /// The same movement for a piece of the clip that starts `by_us` later.
+    pub fn later(self, by_us: i64) -> Self {
+        Self { offset_us: (self.offset_us + by_us).rem_euclid(self.duration_us.max(1)), ..self }
+    }
+
+    /// Within what the renderer draws and a project may hold.
+    pub fn bounded(self) -> Self {
+        let duration_us = self.duration_us.clamp(*LOOP_ROUND_US.start(), *LOOP_ROUND_US.end());
+        Self { duration_us, offset_us: self.offset_us.rem_euclid(duration_us), ..self }
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Keyframe {
     pub t_us: i64,
@@ -751,7 +920,7 @@ pub struct SpeedPoint {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum Ease {
     /// At an even pace.
@@ -763,7 +932,13 @@ pub enum Ease {
     EaseIn,
     /// Starts fast and slows down to the next keyframe (cubic).
     EaseOut,
+    /// A curve of its own, `[x1, y1, x2, y2]` as CSS `cubic-bezier`: x is the share of the time (0 to 1), y the share of
+    /// the way (-0.6 to 1.6). A y over 1 overshoots the next keyframe and comes back, one under 0 first moves away.
+    Curve([f32; 4]),
 }
+
+/// How far the handles of `Ease::Curve` reach before the first keyframe's values and past the next one's.
+pub const CURVE_REACH: std::ops::RangeInclusive<f32> = -0.6..=1.6;
 
 impl Ease {
     /// The share of the way to the next keyframe at `p` of the time between them, both 0..=1.
@@ -773,8 +948,40 @@ impl Ease {
             Ease::Smooth => p * p * (3.0 - 2.0 * p),
             Ease::EaseIn => p * p * p,
             Ease::EaseOut => 1.0 - (1.0 - p).powi(3),
+            Ease::Curve([x1, y1, x2, y2]) => {
+                let (mut from, mut to) = (0.0_f64, 1.0_f64);
+                for _ in 0..32 {
+                    let middle = (from + to) / 2.0;
+                    if bezier(x1, x2, middle) < f64::from(p) {
+                        from = middle;
+                    } else {
+                        to = middle;
+                    }
+                }
+                bezier(y1, y2, (from + to) / 2.0) as f32
+            }
         }
     }
+
+    /// The least and the most of the way `at` gives over the whole time: 0 and 1 unless a curve overshoots.
+    pub fn reach(self) -> (f32, f32) {
+        let Ease::Curve([_, y1, _, y2]) = self else { return (0.0, 1.0) };
+        let (y1, y2) = (f64::from(y1), f64::from(y2));
+        // Where the curve turns: the roots of its derivative, a t² + b t + c.
+        let (a, b, c) = (3.0 * (1.0 + 3.0 * y1 - 3.0 * y2), 6.0 * (y2 - 2.0 * y1), 3.0 * y1);
+        let root = (b * b - 4.0 * a * c).max(0.0).sqrt();
+        let turns = if a.abs() < 1e-6 { [-c / b, -c / b] } else { [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)] };
+        turns.into_iter().filter(|t| (0.0..=1.0).contains(t)).fold((0.0_f32, 1.0_f32), |(low, high), t| {
+            let way = bezier(y1 as f32, y2 as f32, t) as f32;
+            (low.min(way), high.max(way))
+        })
+    }
+}
+
+/// One axis of a cubic Bézier curve from 0 to 1 with its handles at `a` and `b`, at `t`.
+fn bezier(a: f32, b: f32, t: f64) -> f64 {
+    let (a, b, u) = (f64::from(a), f64::from(b), 1.0 - t);
+    3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -807,6 +1014,42 @@ pub enum TransitionKind {
     WhipRight,
     /// Bands of the picture jump and split into colours around a hard cut.
     Glitch,
+    WhipUp,
+    WhipDown,
+    /// The picture breaks into blocks that grow until the cut and shrink after it.
+    Mosaic,
+    /// Warm light floods the outgoing clip as on burnt film and clears over the incoming one.
+    FilmBurn,
+}
+
+impl TransitionKind {
+    pub const ALL: [TransitionKind; 25] = [
+        TransitionKind::Dissolve,
+        TransitionKind::FadeBlack,
+        TransitionKind::FadeWhite,
+        TransitionKind::SlideLeft,
+        TransitionKind::SlideUp,
+        TransitionKind::ZoomIn,
+        TransitionKind::WipeLeft,
+        TransitionKind::Blur,
+        TransitionKind::SlideRight,
+        TransitionKind::SlideDown,
+        TransitionKind::WipeRight,
+        TransitionKind::WipeUp,
+        TransitionKind::WipeDown,
+        TransitionKind::ZoomOut,
+        TransitionKind::Spin,
+        TransitionKind::Circle,
+        TransitionKind::Split,
+        TransitionKind::CrossZoom,
+        TransitionKind::WhipLeft,
+        TransitionKind::WhipRight,
+        TransitionKind::Glitch,
+        TransitionKind::WhipUp,
+        TransitionKind::WhipDown,
+        TransitionKind::Mosaic,
+        TransitionKind::FilmBurn,
+    ];
 }
 
 /// Plays across [cut - d/2, cut + d/2]. The outgoing clip continues past its out point
@@ -814,11 +1057,22 @@ pub enum TransitionKind {
 /// (holding its first frame), so the timeline length does not change. Audio crossfades.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Transition {
+    /// With `look`, what a computer without it shows, such as `dissolve`.
     pub kind: TransitionKind,
     pub duration_us: i64,
+    /// A plugin's transition, drawn in place of `kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub look: Option<Effect>,
+}
+
+impl Transition {
+    pub fn new(kind: TransitionKind, duration_us: i64) -> Self {
+        Self { kind, duration_us, look: None }
+    }
 }
 
 /// Colour adjustments, all 0 by default (no change). Ranges are -1..=1 except fade and vignette 0..=1.
@@ -843,6 +1097,29 @@ pub struct Adjust {
 }
 
 impl Clip {
+    /// Its own transform and those of its keyframes.
+    pub fn transforms(&self) -> impl Iterator<Item = &Transform> {
+        self.own_transform().into_iter().chain(self.keyframes.iter().map(|k| &k.transform))
+    }
+
+    pub fn own_transform(&self) -> Option<&Transform> {
+        match &self.content {
+            ClipContent::Media { transform, .. }
+            | ClipContent::Text { transform, .. }
+            | ClipContent::Shape { transform, .. }
+            | ClipContent::Graphic { transform, .. } => Some(transform),
+            ClipContent::Adjustment { .. } => None,
+        }
+    }
+
+    /// The reading aloud a clip of speech or a caption is of (`Clip::reading`).
+    pub fn reading_id(&self) -> Option<&str> {
+        self.reading.as_deref().or(match &self.content {
+            ClipContent::Media { asset_id, .. } => Some(asset_id),
+            _ => None,
+        })
+    }
+
     pub fn new(id: String, start_us: i64, duration_us: i64, content: ClipContent) -> Self {
         Self {
             id,
@@ -851,15 +1128,25 @@ impl Clip {
             content,
             anim_in: None,
             anim_out: None,
+            anim_loop: None,
             keyframes: Vec::new(),
             transition_in: None,
             effects: Vec::new(),
             layer: false,
+            reading: None,
         }
     }
 
     pub fn end_us(&self) -> i64 {
         self.start_us + self.duration_us
+    }
+
+    /// How long the room it sounds in rings on after it.
+    pub fn tail_us(&self) -> i64 {
+        match &self.content {
+            ClipContent::Media { room, volume, .. } if *volume > 0.0 => room.tail_us(),
+            _ => 0,
+        }
     }
 
     pub fn contains(&self, t_us: i64) -> bool {
@@ -959,6 +1246,16 @@ pub enum ClipContent {
         /// one, for a microphone recorded on one side.
         #[serde(default, skip_serializing_if = "Mono::is_off")]
         mono: Mono,
+        /// Voice changer: the clip sounds higher, lower or like another voice or device (`crate::sound_effects`), as
+        /// long and as loud as before.
+        #[serde(default, skip_serializing_if = "VoiceEffect::is_none")]
+        voice_effect: VoiceEffect,
+        /// Equalizer: more or less of the low, middle and high frequencies, after the voice changer.
+        #[serde(default, skip_serializing_if = "Equalizer::is_flat")]
+        equalizer: Equalizer,
+        /// The echo or the room the clip sounds in, after its fades; it rings on past the clip's end.
+        #[serde(default, skip_serializing_if = "Room::is_none")]
+        room: Room,
         /// Blur or replace what is behind the person (video and image clips).
         #[serde(default, skip_serializing_if = "Background::is_none")]
         background: Background,
@@ -967,6 +1264,14 @@ pub enum ClipContent {
         /// measured once per file in the background.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         eye_contact: bool,
+        /// Stabilization (video clips): the camera's shake out of the picture (`crate::stabilize`). The camera's motion
+        /// is measured once per file in the background.
+        #[serde(default, skip_serializing_if = "Stabilize::is_none")]
+        stabilize: Stabilize,
+        /// Enhance (video and image clips): the picture plays from an enlarged, sharper copy a model made of what the
+        /// clip shows (`crate::enhance`), once it is made.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        enhance: bool,
         /// The log profile the camera recorded the clip in (video and image clips), turned into normal colour
         /// before the LUT and the adjustments.
         #[serde(default, skip_serializing_if = "LogProfile::is_none")]
@@ -982,6 +1287,18 @@ pub enum ClipContent {
         /// Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         flip_vertical: bool,
+        /// Chroma key: takes a green or blue screen out of the picture (video and image clips), so the tracks below
+        /// show through, or the colour or image of `background`, which then needs no person's outline.
+        #[serde(default, skip_serializing_if = "ChromaKey::is_none")]
+        chroma_key: ChromaKey,
+        /// An object marked in the picture (video and image clips), kept without its surroundings or taken out of them
+        /// (`crate::object`). `background` then fills what is gone; without one the tracks below show through.
+        #[serde(default, skip_serializing_if = "Cutout::is_none")]
+        cutout: Cutout,
+        /// The part of its file's sound the clip plays (clips on audio tracks): all of it, or after `SplitSound` the
+        /// voice or what is left without it (`crate::stems`). The two add up to the whole sound.
+        #[serde(default, skip_serializing_if = "Stem::is_full")]
+        stem: Stem,
     },
     #[serde(rename_all = "camelCase")]
     Text {
@@ -990,8 +1307,8 @@ pub enum ClipContent {
         #[serde(default)]
         transform: Transform,
         /// The spoken words of a generated caption, in order, so `style.highlight` can mark the one
-        /// being said. They count only while `text` is exactly their texts joined by single spaces;
-        /// after a manual edit of the text nothing is highlighted.
+        /// being said. They count only while `text` is exactly their texts joined by single spaces
+        /// or line breaks; after a manual edit of the text nothing is highlighted.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         words: Vec<CaptionWord>,
     },
@@ -1032,6 +1349,25 @@ pub enum ClipContent {
         #[serde(default)]
         transform: Transform,
     },
+}
+
+/// A part of a file's sound.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum Stem {
+    #[default]
+    Full,
+    Voice,
+    /// Everything but the voice: music, the street, the room.
+    Background,
+}
+
+impl Stem {
+    pub fn is_full(&self) -> bool {
+        *self == Stem::Full
+    }
 }
 
 /// The value of a graphic's input: a text or a number.
@@ -1223,6 +1559,146 @@ impl Mono {
     }
 }
 
+/// What the voice changer makes of a clip's sound, and how much of it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceEffect {
+    pub kind: VoiceEffectKind,
+    /// 0 to 1. For `higher` and `lower` how far the pitch moves, up to 8 semitones up and 7 down; for the others 0.7 has
+    /// all of the character and more drives it harder.
+    #[serde(default = "voice_effect_strength")]
+    pub strength: f32,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceEffectKind {
+    /// The sound as it is.
+    #[default]
+    None,
+    Higher,
+    Lower,
+    /// One pitch throughout, the words still clear.
+    Robot,
+    Telephone,
+    Megaphone,
+    /// An old radio, with a little hiss.
+    Radio,
+}
+
+fn voice_effect_strength() -> f32 {
+    0.7
+}
+
+impl Default for VoiceEffect {
+    fn default() -> Self {
+        Self { kind: VoiceEffectKind::None, strength: voice_effect_strength() }
+    }
+}
+
+impl VoiceEffect {
+    pub fn is_none(&self) -> bool {
+        self.kind == VoiceEffectKind::None
+    }
+
+    /// With a strength in its range; without a strength it is no effect.
+    pub fn bounded(self) -> Self {
+        let strength = if self.strength.is_finite() { self.strength.clamp(0.0, 1.0) } else { voice_effect_strength() };
+        if self.is_none() || strength == 0.0 { Self::default() } else { Self { strength, ..self } }
+    }
+}
+
+/// The echo or the room a clip sounds in, and how much of it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Room {
+    pub kind: RoomKind,
+    /// 0 to 1: how loud the room is beside the sound itself.
+    #[serde(default = "half")]
+    pub strength: f32,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RoomKind {
+    /// No room beside the one it was recorded in.
+    #[default]
+    None,
+    /// The sound repeats every third of a second, quieter each time.
+    Echo,
+    SmallRoom,
+    LargeRoom,
+    Hall,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self { kind: RoomKind::None, strength: half() }
+    }
+}
+
+impl Room {
+    pub fn is_none(&self) -> bool {
+        self.kind == RoomKind::None
+    }
+
+    /// With a strength in its range; without a strength it is no room.
+    pub fn bounded(self) -> Self {
+        let strength = if self.strength.is_finite() { self.strength.clamp(0.0, 1.0) } else { half() };
+        if self.is_none() || strength == 0.0 { Self::default() } else { Self { strength, ..self } }
+    }
+
+    /// How long it rings on after the clip.
+    pub fn tail_us(&self) -> i64 {
+        match self.kind {
+            RoomKind::None => 0,
+            RoomKind::Echo => 2_000_000,
+            RoomKind::SmallRoom => 400_000,
+            RoomKind::LargeRoom => 1_000_000,
+            RoomKind::Hall => 2_300_000,
+        }
+    }
+}
+
+/// How much louder or quieter the low, middle and high frequencies of a clip play, in dB from -12 to 12.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Equalizer {
+    /// Below about 200 Hz: the body of a voice, and its boom.
+    pub bass_db: f32,
+    /// Around 1 kHz.
+    pub mid_db: f32,
+    /// Above about 4 kHz: the clarity of words, and air.
+    pub treble_db: f32,
+}
+
+impl Equalizer {
+    pub const MAX_DB: f32 = 12.0;
+
+    pub fn is_flat(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn bands(&self) -> [f32; 3] {
+        [self.bass_db, self.mid_db, self.treble_db]
+    }
+
+    pub fn bounded(self) -> Self {
+        let within = |db: f32| if db.is_finite() { db.clamp(-Self::MAX_DB, Self::MAX_DB) } else { 0.0 };
+        Self { bass_db: within(self.bass_db), mid_db: within(self.mid_db), treble_db: within(self.treble_db) }
+    }
+}
+
 /// One spoken word of a caption. Times are relative to the clip start, like keyframes, so moving
 /// the clip keeps them; a trim may leave some outside the clip, where they never show.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1233,7 +1709,7 @@ pub struct CaptionWord {
     pub text: String,
     pub start_us: i64,
     pub end_us: i64,
-    /// A key word of the speech, a number or a word said with emphasis, found when the caption was made.
+    /// A key word of the speech, a number or a name, found when the caption was made.
     /// `style.keywords` with `KeywordPick::Emphasis` colours it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub key: bool,
@@ -1248,13 +1724,15 @@ pub struct CaptionWord {
 /// `src/lib/presets.ts` is the same.
 pub const KEYWORD_COLOR: &str = "#ffd400";
 
-/// Byte ranges in `text` of the words, or `None` when `text` is not the words joined by single spaces.
-pub(crate) fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::ops::Range<usize>>> {
-    let mut at = 0;
+/// Byte ranges in `text` of the words, or `None` when `text` is not the words joined by single spaces or line breaks,
+/// with any around them.
+pub fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::ops::Range<usize>>> {
+    let apart = [' ', '\n'];
+    let mut at = text.len() - text.trim_start_matches(apart).len();
     let mut ranges = Vec::with_capacity(words.len());
     for (i, word) in words.iter().enumerate() {
         if i > 0 {
-            at += text.get(at..)?.strip_prefix(' ').map(|_| 1)?;
+            at += text.get(at..)?.strip_prefix(apart).map(|_| 1)?;
         }
         let end = at + word.text.len();
         if text.get(at..end)? != word.text {
@@ -1263,26 +1741,26 @@ pub(crate) fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::
         ranges.push(at..end);
         at = end;
     }
-    (at == text.len()).then_some(ranges)
+    text[at..].trim_start_matches(apart).is_empty().then_some(ranges)
 }
 
 /// Byte range in `text` of the word spoken at `t_us` (clip time), or `None` in a gap, outside the
-/// words, for zero-length words and when `text` is not the words joined by single spaces.
+/// words, for zero-length words and when `text` is not the words joined as `word_ranges` takes them.
 pub fn spoken_word(text: &str, words: &[CaptionWord], t_us: i64) -> Option<std::ops::Range<usize>> {
     let ranges = word_ranges(text, words)?;
     words.iter().zip(ranges).rev().find(|(w, _)| w.start_us <= t_us && t_us < w.end_us).map(|(_, range)| range)
 }
 
 /// Byte ranges in `text` of the key words: those `pick` marks (none without a pick) and those marked by
-/// hand, less those unmarked by hand. None when `text` is not the words joined by single spaces, so a
-/// caption edited by hand colours nothing.
+/// hand, less those unmarked by hand. None when `text` is not the words joined as `word_ranges` takes them,
+/// so a caption edited by hand colours nothing.
 pub fn key_words(text: &str, words: &[CaptionWord], pick: Option<KeywordPick>) -> Vec<std::ops::Range<usize>> {
     let Some(ranges) = word_ranges(text, words) else { return Vec::new() };
     let letters = |w: &CaptionWord| w.text.chars().filter(|c| c.is_alphanumeric()).count();
     let said = || words.iter().enumerate().filter(|(_, w)| letters(w) > 0);
     let picked: Vec<usize> = match pick {
         None => Vec::new(),
-        Some(KeywordPick::Emphasis) => said().filter(|(_, w)| w.key).map(|(i, _)| i).collect(),
+        Some(KeywordPick::Emphasis) => words.iter().enumerate().filter(|(_, w)| w.key).map(|(i, _)| i).collect(),
         Some(KeywordPick::First) => said().next().map(|(i, _)| i).into_iter().collect(),
         Some(KeywordPick::Last) => said().next_back().map(|(i, _)| i).into_iter().collect(),
         // The first of the longest, so a tie always marks the same word.
@@ -1301,7 +1779,7 @@ pub fn key_words(text: &str, words: &[CaptionWord], pick: Option<KeywordPick>) -
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Transform {
     /// Offset of the layer centre from the canvas centre, as a fraction of canvas width.
@@ -1319,15 +1797,87 @@ pub struct Transform {
     /// Edges cut off the layer. Part of the transform, so keyframes can animate it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<Crop>,
-    /// A shape that shows only part of the layer. Part of the transform, so keyframes can animate it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    pub mask: Option<Mask>,
+    /// The shapes that show only part of the layer. Part of the transform, so keyframes can animate them.
+    #[serde(flatten)]
+    #[cfg_attr(feature = "schema", schemars(with = "KeptMasks"))]
+    #[cfg_attr(feature = "ts", ts(flatten))]
+    pub masks: Masks,
 }
 
 impl Default for Transform {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, crop: None, mask: None }
+        Self { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, crop: None, masks: Masks::default() }
+    }
+}
+
+/// A layer's masks from the first to the last, each adding to what the ones before it show or taking away from it.
+/// Without any the whole layer shows; a first mask that takes away starts from the whole layer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(try_from = "KeptMasks", into = "KeptMasks")]
+pub struct Masks(pub Vec<Mask>);
+
+impl std::ops::Deref for Masks {
+    type Target = [Mask];
+    fn deref(&self) -> &[Mask] {
+        &self.0
+    }
+}
+
+impl From<Mask> for Masks {
+    fn from(mask: Mask) -> Self {
+        Self(vec![mask])
+    }
+}
+
+#[cfg(feature = "ts")]
+impl ts_rs::TS for Masks {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn name(cfg: &ts_rs::Config) -> String {
+        KeptMasks::name(cfg)
+    }
+    fn inline(cfg: &ts_rs::Config) -> String {
+        KeptMasks::inline(cfg)
+    }
+    fn inline_flattened(cfg: &ts_rs::Config) -> String {
+        KeptMasks::inline_flattened(cfg)
+    }
+    fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor) {
+        KeptMasks::visit_dependencies(visitor);
+    }
+}
+
+/// Masks as a transform keeps them: a single one as Nuzky did before it took several.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeptMasks {
+    /// A single mask; several go in `masks`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    mask: Option<Mask>,
+    /// Up to 8 masks in the order they apply: each adds to what the ones before it show or takes away from it. Give
+    /// either `mask` or `masks`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<Mask>>"))]
+    masks: Vec<Mask>,
+}
+
+impl TryFrom<KeptMasks> for Masks {
+    type Error = &'static str;
+    fn try_from(kept: KeptMasks) -> Result<Self, Self::Error> {
+        match (kept.mask, kept.masks) {
+            (Some(_), masks) if !masks.is_empty() => Err("a transform takes either `mask` or `masks`, not both"),
+            (Some(mask), _) => Ok(mask.into()),
+            (None, masks) => Ok(Self(masks)),
+        }
+    }
+}
+
+impl From<Masks> for KeptMasks {
+    fn from(Masks(mut masks): Masks) -> Self {
+        if masks.len() == 1 { Self { mask: masks.pop(), masks } } else { Self { mask: None, masks } }
     }
 }
 
@@ -1335,7 +1885,7 @@ impl Default for Transform {
 /// fades out over `feather` at its edge. It moves, scales and turns with the layer.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Mask {
     pub kind: MaskKind,
@@ -1344,9 +1894,9 @@ pub struct Mask {
     /// Offset of the shape's centre from the layer's centre, as a fraction of the layer's height. Positive moves down.
     pub y: f32,
     /// The shape's width as a fraction of the layer's width; a circle with the same width and height in pixels is
-    /// round. A linear mask has no size.
+    /// round. A linear or mirror mask has no width.
     pub width: f32,
-    /// The shape's height as a fraction of the layer's height.
+    /// The shape's height as a fraction of the layer's height; how thick the band of a mirror mask is.
     pub height: f32,
     /// Degrees, clockwise, about the shape's centre.
     pub rotation: f32,
@@ -1356,6 +1906,27 @@ pub struct Mask {
     /// Shows the layer outside the shape and hides it inside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invert: bool,
+    /// Whether what the shape shows joins what the masks before it show or is taken out of it.
+    #[serde(default, skip_serializing_if = "MaskMode::is_add")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<MaskMode>"))]
+    pub mode: MaskMode,
+    /// The corners of a path in order, 3 to 64 of them: [x, y] from [0, 0], the top left of `width` × `height`, to
+    /// [1, 1]. Only a path has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<[f32; 2]>>"))]
+    pub points: Vec<[f32; 2]>,
+}
+
+impl Mask {
+    /// The same shape doing the same, so only its place, size, turn and feather differ from `other`'s.
+    pub fn same_shape(&self, other: &Self) -> bool {
+        (self.kind, self.invert, self.mode) == (other.kind, other.invert, other.mode) && self.points == other.points
+    }
+
+    /// What a project of a format before 15 can hold.
+    fn is_plain(&self) -> bool {
+        matches!(self.kind, MaskKind::Circle | MaskKind::Rectangle | MaskKind::Linear) && self.mode.is_add()
+    }
 }
 
 impl Default for Mask {
@@ -1369,7 +1940,25 @@ impl Default for Mask {
             rotation: 0.0,
             feather: 0.0,
             invert: false,
+            mode: MaskMode::Add,
+            points: Vec::new(),
         }
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MaskMode {
+    #[default]
+    Add,
+    Subtract,
+}
+
+impl MaskMode {
+    pub fn is_add(&self) -> bool {
+        *self == Self::Add
     }
 }
 
@@ -1386,12 +1975,59 @@ pub enum MaskKind {
     /// Everything on one side of a line through the centre: above it at rotation 0, to its right at 90. With a
     /// feather it is a linear gradient.
     Linear,
+    /// A band `height` thick across the whole layer, level at rotation 0, upright at 90.
+    Mirror,
+    /// A heart filling `width` × `height`.
+    Heart,
+    /// A star with five points filling `width` × `height`.
+    Star,
+    /// The shape through `points`, its sides straight.
+    Path,
+}
+
+impl Mask {
+    /// The shape's corners in `width` × `height`, from [0, 0] to [1, 1], of a heart, star or path; empty for the others,
+    /// which are drawn exactly.
+    pub fn outline(&self) -> Vec<[f32; 2]> {
+        match self.kind {
+            MaskKind::Heart => fill_box((0..HEART_POINTS).map(|i| {
+                let t = i as f32 / HEART_POINTS as f32 * std::f32::consts::TAU;
+                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+                [16.0 * t.sin().powi(3), -y]
+            })),
+            MaskKind::Star => fill_box((0..10).map(|i| {
+                let (turn, reach) = (i as f32 * std::f32::consts::PI / 5.0, if i % 2 == 0 { 1.0 } else { STAR_INNER });
+                [turn.sin() * reach, -turn.cos() * reach]
+            })),
+            MaskKind::Path => self.points.clone(),
+            MaskKind::Circle | MaskKind::Rectangle | MaskKind::Linear | MaskKind::Mirror => Vec::new(),
+        }
+    }
+}
+
+/// Enough that a heart as wide as a 4K picture shows no corners.
+const HEART_POINTS: usize = 128;
+/// How far a five-pointed star's inner corners reach, its points being 1: straight lines join every other point.
+const STAR_INNER: f32 = 0.381_966;
+
+/// The points moved and stretched so they reach every side of a box from [0, 0] to [1, 1].
+fn fill_box(points: impl Iterator<Item = [f32; 2]>) -> Vec<[f32; 2]> {
+    let points: Vec<_> = points.collect();
+    let range = |axis: usize| {
+        let values = || points.iter().map(move |p| p[axis]);
+        (values().fold(f32::MAX, f32::min), values().fold(f32::MIN, f32::max))
+    };
+    let ((left, right), (top, bottom)) = (range(0), range(1));
+    points.iter().map(|[x, y]| [(x - left) / (right - left), (y - top) / (bottom - top)]).collect()
 }
 
 /// The widest and tallest mask, as a fraction of the layer's width and height, and how far its centre may sit from
 /// the layer's.
 pub const MAX_MASK_SIZE: f32 = 4.0;
 pub const MAX_MASK_OFFSET: f32 = 2.0;
+/// The most masks a layer takes and the corners a path has.
+pub const MAX_MASKS: usize = 8;
+pub const MASK_POINTS: std::ops::RangeInclusive<usize> = 3..=64;
 
 /// How much of each edge is cut off, as a fraction of the layer's width (left, right) or height (top,
 /// bottom), on the picture as it shows after rotation and mirroring. The rest stays where it was.
@@ -1413,12 +2049,6 @@ impl Crop {
         [c.left, c.top, 1.0 - c.right, 1.0 - c.bottom]
     }
 
-    /// The part left visible of a picture flipped by `flips`, in its box: the crop stays on the same part of the
-    /// picture, so a left-right flip moves the cut left edge to the right.
-    pub fn shown(crop: Option<Crop>, flips: Flips) -> [f32; 4] {
-        Crop::visible(crop.map(|c| c.flipped(flips)))
-    }
-
     /// The same crop on the picture mirrored by `flips`; flipping twice gives it back.
     pub fn flipped(self, [horizontal, vertical]: Flips) -> Crop {
         let (left, right) = if horizontal { (self.right, self.left) } else { (self.left, self.right) };
@@ -1429,22 +2059,32 @@ impl Crop {
 
 impl Mask {
     /// The same mask on the picture mirrored by `flips`: it stays on the same part of the picture and turns the other
-    /// way. A linear mask keeps the side it shows, so a top-bottom flip also turns it half round. Flipped twice, it shows
-    /// as before.
+    /// way. A top-bottom flip is a left-right one turned half round, and only a path has sides to swap left to right.
+    /// Flipped twice, it shows as before.
     pub fn flipped(self, [horizontal, vertical]: Flips) -> Mask {
-        let linear = self.kind == MaskKind::Linear;
-        let rotation = match (horizontal, vertical) {
-            (false, false) => self.rotation,
-            (true, false) => -self.rotation,
-            (false, true) if linear => 180.0 - self.rotation,
-            (false, true) => -self.rotation,
-            (true, true) if linear => self.rotation + 180.0,
-            (true, true) => self.rotation,
-        };
+        let mirrored = horizontal != vertical;
+        let rotation = if mirrored { -self.rotation } else { self.rotation };
+        // The other shapes look the same half round, so their angle stays small.
+        let turns = matches!(self.kind, MaskKind::Linear | MaskKind::Heart | MaskKind::Star | MaskKind::Path);
         Mask {
             x: if horizontal { -self.x } else { self.x },
             y: if vertical { -self.y } else { self.y },
-            rotation,
+            rotation: if vertical && turns { rotation + 180.0 } else { rotation },
+            points: if mirrored { self.points.iter().map(|[x, y]| [1.0 - x, *y]).collect() } else { self.points },
+            ..self
+        }
+    }
+}
+
+impl Transform {
+    /// The same place with the crop and the masks on the picture mirrored by `flips`, as the clip's box shows them.
+    pub fn flipped(self, flips: Flips) -> Transform {
+        if flips == [false; 2] {
+            return self;
+        }
+        Transform {
+            crop: self.crop.map(|crop| crop.flipped(flips)),
+            masks: Masks(self.masks.0.into_iter().map(|mask| mask.flipped(flips)).collect()),
             ..self
         }
     }
@@ -1499,6 +2139,128 @@ pub enum Background {
 impl Background {
     pub fn is_none(&self) -> bool {
         *self == Background::None
+    }
+}
+
+/// How a video clip's camera is steadied (`crate::stabilize`). The picture is enlarged as little as keeps its edges out
+/// of sight.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Stabilize {
+    /// The picture as recorded.
+    #[default]
+    None,
+    /// The camera moves as it did, without the shake.
+    Smooth {
+        /// 0 takes only the jitter out, 1 leaves only slow moves and enlarges the picture the most, up to 1.25 times.
+        #[serde(default = "half")]
+        strength: f32,
+    },
+    /// The camera stands still, as on a tripod; where it moved too far for that, it moves as smoothly as at strength 1.
+    Tripod,
+}
+
+impl Stabilize {
+    pub fn is_none(&self) -> bool {
+        *self == Stabilize::None
+    }
+}
+
+/// What a chroma key takes out of a video or image clip (`crate::key`).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ChromaKey {
+    /// The picture as recorded.
+    #[default]
+    None,
+    /// The screen's colour as recorded, `#rrggbb`, with its lighter and darker shades.
+    Color {
+        color: String,
+        /// How far from the colour still goes, 0 to 1: more clears shadows and folds of the screen, less keeps
+        /// clothes and hair close to its colour.
+        #[serde(default = "half")]
+        strength: f32,
+        /// How gradually the edge fades, 0 (hard) to 1.
+        #[serde(default = "half")]
+        softness: f32,
+        /// How much of the screen's light on the subject goes, 0 (as recorded) to 1 (every trace of its hue).
+        #[serde(default = "half")]
+        spill: f32,
+    },
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+impl ChromaKey {
+    pub fn is_none(&self) -> bool {
+        *self == ChromaKey::None
+    }
+}
+
+/// An object cut out of a video or image clip (`crate::object`): it is marked in one or more frames and followed through
+/// the others.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Cutout {
+    /// The picture as recorded.
+    #[default]
+    None,
+    Object {
+        /// The frames it is marked in, by time; every other frame follows the nearest of them.
+        marks: Vec<CutoutMark>,
+        /// False keeps the object and takes out everything else, true takes the object out and keeps the rest.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove: bool,
+    },
+}
+
+/// What is the object in one frame of a clip's file. A mark without `add` says that it is not in the picture there.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CutoutMark {
+    /// The time in the file, not on the timeline; 0 in an image.
+    pub at_us: i64,
+    /// Points on the object, `[x, y]` from the left and the top of the clip's whole upright picture, 0 to 1.
+    pub add: Vec<[f32; 2]>,
+    /// Points that are not the object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<[f32; 2]>,
+}
+
+/// The latest time of a mark, two days, longer than any file: following reaches from there to what the clip shows.
+const MAX_CUTOUT_US: i64 = 48 * 3600 * 1_000_000;
+/// Most marked frames of one clip, and most points of either kind in one.
+pub const MAX_CUTOUT_MARKS: usize = 200;
+pub const MAX_CUTOUT_POINTS: usize = 128;
+
+impl Cutout {
+    pub fn is_none(&self) -> bool {
+        *self == Cutout::None
+    }
+
+    /// Whether every mark lies in the picture and they are in order, with the object in one at least.
+    pub fn valid(&self) -> bool {
+        let Cutout::Object { marks, .. } = self else { return true };
+        let inside = |p: &[f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
+        (1..=MAX_CUTOUT_MARKS).contains(&marks.len())
+            && marks.iter().any(|m| !m.add.is_empty())
+            && marks.windows(2).all(|m| m[0].at_us < m[1].at_us)
+            && marks.iter().all(|m| {
+                (0..=MAX_CUTOUT_US).contains(&m.at_us)
+                    && m.add.len().max(m.remove.len()) <= MAX_CUTOUT_POINTS
+                    && !(m.add.is_empty() && m.remove.is_empty())
+                    && m.add.iter().chain(&m.remove).all(inside)
+            })
     }
 }
 
@@ -1638,6 +2400,17 @@ pub struct TextStyle {
     /// Corner radius of the background box, as a share of the font size; 1 rounds a box of one line fully.
     #[serde(default = "box_radius", skip_serializing_if = "is_box_radius")]
     pub box_radius: f32,
+    /// The most lines the text wraps into; one that needs more is drawn smaller until it fits, and captions made in the
+    /// style hold as many words as fit at full size. 1 keeps everything on one line; `None` wraps freely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub max_lines: Option<u8>,
+    /// Lines of about the same length instead of full ones and a rest, so no word stays alone on the last. Captions are
+    /// made with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub even_lines: bool,
 }
 
 /// Where the lines of a text line up.
@@ -1751,8 +2524,7 @@ fn emphasis() -> Option<KeywordPick> {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum KeywordPick {
-    /// Numbers and words said louder than the rest, as `analyze(kind: "emphasis")` scores speech; some
-    /// captions have none.
+    /// Numbers, and names where they are first said; some captions have none.
     #[default]
     Emphasis,
     /// The first word of every caption.
@@ -1873,13 +2645,56 @@ impl Project {
             unlinked: false,
             speech_cuts: Vec::new(),
             template: None,
+            caption_look: None,
+            timelines: Vec::new(),
         }
     }
 
-    /// The oldest format that holds the project: 5 while a track is locked or a clip's picture is flipped, else 4 while
-    /// it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
+    /// The oldest format that holds the project: 17 while a track is locked or a clip's picture is flipped on any
+    /// timeline, else 16 while it keeps a list of timelines, else 15 while a clip has masks older Nuzky cannot draw, else
+    /// 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12
+    /// while a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
+    /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
+    /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
+    /// else 5 while one loops an animation or is a graphic older Nuzky cannot draw (`graphics::scene::needs_format_5`),
+    /// else 4 while it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked,
+    /// else 1.
     pub fn format(&self) -> u32 {
-        if self.tracks.iter().any(|t| t.locked || t.clips.iter().any(|c| c.flips() != [false; 2])) {
+        let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
+        let clips = || self.tracks.iter().chain(kept.clone()).flat_map(|t| &t.clips);
+        let keyed = |c: &Clip| matches!(&c.content, ClipContent::Media { chroma_key, .. } if !chroma_key.is_none());
+        let split = |c: &Clip| matches!(&c.content, ClipContent::Media { stem, .. } if !stem.is_full());
+        let steadied = |c: &Clip| matches!(&c.content, ClipContent::Media { stabilize, .. } if !stabilize.is_none());
+        let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
+        let curved = |c: &Clip| c.keyframes.iter().any(|k| matches!(k.ease, Ease::Curve(_)));
+        let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
+        let flipped = |c: &Clip| c.flips() != [false; 2];
+        let closed = || self.closed().map(|(_, content)| content);
+        if self.all_tracks().any(|t| t.locked) || clips().chain(closed().flat_map(|c| c.clips())).any(flipped) {
+            17
+        } else if !self.timelines.is_empty() {
+            16
+        } else if clips().any(|c| c.transforms().any(|t| t.masks.len() > 1 || !t.masks.iter().all(Mask::is_plain))) {
+            15
+        } else if clips().any(|c| !crate::object::cutout_of(c).is_none()) {
+            14
+        } else if clips().any(changed) {
+            13
+        } else if clips().any(curved) {
+            12
+        } else if self.assets.iter().any(|a| a.speech.is_some()) || clips().any(|c| c.reading.is_some()) {
+            11
+        } else if clips().any(crate::enhance::is_on) {
+            10
+        } else if self.caption_look.is_some() || self.assets.iter().any(|a| a.empty_shot) {
+            9
+        } else if clips().any(steadied) {
+            8
+        } else if clips().any(split) {
+            7
+        } else if clips().any(keyed) {
+            6
+        } else if clips().any(|c| c.anim_loop.is_some() || new_graphic(c)) {
             5
         } else if !self.speech_cuts.is_empty() {
             4
@@ -1900,24 +2715,60 @@ impl Project {
         self.assets.iter().find(|a| a.id == id)
     }
 
+    /// The file a media clip plays; `None` for the other kinds of clips.
+    pub fn clip_asset(&self, clip: &Clip) -> Option<&Asset> {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+        self.asset(asset_id)
+    }
+
+    pub fn clip(&self, id: &str) -> Option<&Clip> {
+        self.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id)
+    }
+
+    /// The clips that wait for footage, one for each shot, in the order they play: the lowest of those on top of each
+    /// other that share it.
+    pub fn empty_shots(&self) -> Vec<&Clip> {
+        let mut shots: Vec<(&Clip, &str)> = Vec::new();
+        for clip in self.tracks.iter().flat_map(|t| &t.clips) {
+            if let ClipContent::Media { asset_id, .. } = &clip.content
+                && self.asset(asset_id).is_some_and(|a| a.empty_shot)
+                && !shots.iter().any(|(c, id)| id == asset_id && same_time(c, clip))
+            {
+                shots.push((clip, asset_id));
+            }
+        }
+        shots.sort_by_key(|(c, _)| c.start_us);
+        shots.into_iter().map(|(c, _)| c).collect()
+    }
+
     /// End of the last clip on any track.
-    /// Where the video ends: at the last picture or text, or at the last sound when there is
-    /// no picture. Music running past the picture is cut, as in CapCut, so an export never ends
+    /// Where the video ends: at the last picture or text, or when there is no picture at the last sound with what its
+    /// room rings on. Music running past the picture is cut, as in CapCut, so an export never ends
     /// on black.
     pub fn duration_us(&self) -> i64 {
-        let end = |audio: bool| {
-            self.tracks
-                .iter()
-                .filter(|t| (t.kind == TrackKind::Audio) == audio)
-                .flat_map(|t| t.clips.iter().map(Clip::end_us))
-                .max()
-        };
-        end(false).or(end(true)).unwrap_or(0)
+        duration_of(&self.tracks)
     }
 
     pub fn frame_duration_us(&self) -> f64 {
         1_000_000.0 / self.canvas.fps.max(1) as f64
     }
+}
+
+/// `Project::duration_us` of a timeline with these tracks.
+pub fn duration_of(tracks: &[Track]) -> i64 {
+    let end = |audio: bool| {
+        tracks
+            .iter()
+            .filter(|t| (t.kind == TrackKind::Audio) == audio)
+            .flat_map(|t| t.clips.iter().map(|c| c.end_us() + if audio { c.tail_us() } else { 0 }))
+            .max()
+    };
+    end(false).or(end(true)).unwrap_or(0)
+}
+
+/// Whether two clips play over exactly the same time, as a layer copy does over its original.
+pub fn same_time(a: &Clip, b: &Clip) -> bool {
+    a.start_us == b.start_us && a.duration_us == b.duration_us
 }
 
 /// Parses `#rgb`, `#rrggbb` or `#rrggbbaa` into straight RGBA in 0..1. Anything else,
@@ -1940,20 +2791,34 @@ pub fn parse_color(s: &str) -> [f32; 4] {
 mod tests {
     use super::*;
 
-    /// The curves and transitions a project saved before Ease in, Ease out and the newer transitions reads and saves
-    /// as it was.
+    /// Only a loop needs format 5: a project without one saves as it did, and an older file has none.
     #[test]
-    fn older_keyframe_curves_and_transitions_save_as_they_were() {
-        let transform = serde_json::to_value(Transform::default()).unwrap();
-        for ease in ["linear", "smooth"] {
-            let key = serde_json::json!({"tUs": 500_000, "transform": transform, "ease": ease});
-            assert_eq!(serde_json::to_value(serde_json::from_value::<Keyframe>(key.clone()).unwrap()).unwrap(), key);
-        }
-        for kind in ["dissolve", "fadeBlack", "fadeWhite", "slideLeft", "slideUp", "zoomIn", "wipeLeft", "blur"] {
-            let transition = serde_json::json!({"kind": kind, "durationUs": 500_000});
-            let read: Transition = serde_json::from_value(transition.clone()).unwrap();
-            assert_eq!(serde_json::to_value(read).unwrap(), transition);
-        }
+    fn a_loop_is_saved_in_format_5_and_nothing_else_is() {
+        let mut project = Project::new("loops");
+        project.tracks[0].clips.push(Clip::new(
+            "text".into(),
+            0,
+            1_000_000,
+            ClipContent::Shape {
+                kind: ShapeKind::Arrow,
+                style: ShapeStyle::new(ShapeKind::Arrow, &project.canvas),
+                transform: Transform::default(),
+            },
+        ));
+        project.tracks[0].clips[0].anim_in = Some(Animation { kind: AnimationKind::Rise, duration_us: 300_000 });
+        assert_eq!(project.format(), 1);
+        assert!(!serde_json::to_string(&project).unwrap().contains("animLoop"));
+        let looped = LoopAnimation { kind: LoopKind::Bounce, duration_us: 800_000, offset_us: 0 };
+        project.tracks[0].clips[0].anim_loop = Some(looped);
+        assert_eq!(project.format(), 5);
+        let saved = serde_json::to_value(&project).unwrap();
+        assert_eq!(
+            saved["tracks"][0]["clips"][0]["animLoop"],
+            serde_json::json!({"kind": "bounce", "durationUs": 800_000})
+        );
+        assert_eq!(serde_json::from_value::<Project>(saved).unwrap(), project);
+        assert_eq!(looped.later(2_000_000).offset_us, 400_000);
+        assert_eq!(LoopAnimation { duration_us: 0, offset_us: -1, ..looped }.bounded().offset_us, 199_999);
     }
 
     #[test]
@@ -1966,25 +2831,6 @@ mod tests {
         assert!(saved.get("script").is_none(), "an empty script adds nothing to the file");
         assert!(saved.get("chapters").is_none(), "a project without chapters saves as before");
         assert_eq!(serde_json::to_value(serde_json::from_value::<Project>(saved.clone()).unwrap()).unwrap(), saved);
-
-        let mut with = project;
-        with.script = "Three tips for better sound.\nFirst, get closer.".into();
-        let json = serde_json::to_string(&with).unwrap();
-        assert!(json.contains(r#""script":"Three tips for better sound.\nFirst, get closer.""#));
-        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), with);
-    }
-
-    #[test]
-    fn text_without_words_or_highlight_saves_as_before() {
-        let old = r##"{"type":"text","text":"Ahoj","style":{"fontFamily":null,"fontSize":95.0,"color":"#ffffff","bold":false,"strokeWidth":7.5,"strokeColor":"#000000","background":null},"transform":{"x":0.0,"y":0.15,"scale":1.0,"rotation":0.0,"opacity":1.0}}"##;
-        let content: ClipContent = serde_json::from_str(old).unwrap();
-        let ClipContent::Text { words, style, .. } = &content else { panic!() };
-        assert!(words.is_empty() && style.highlight.is_none());
-        // Text saved before shadows, case and spacing draws without them.
-        assert!(style.shadow.is_none() && style.letter_case == LetterCase::None);
-        assert_eq!((style.letter_spacing, style.line_spacing), (0.0, 0.0));
-        assert_eq!((style.align, style.box_radius), (TextAlign::Center, BOX_RADIUS));
-        assert_eq!(serde_json::to_string(&content).unwrap(), old);
     }
 
     #[test]
@@ -1992,18 +2838,7 @@ mod tests {
         let old = r#"{"type":"media","assetId":"a","sourceInUs":0,"volume":1.0,"transform":{"x":0.0,"y":0.0,"scale":1.0,"rotation":0.0,"opacity":1.0},"speed":1.0,"adjust":{"exposure":0.0,"tint":0.0,"highlights":0.0,"shadows":0.0,"fade":0.0,"brightness":0.0,"contrast":0.0,"saturation":0.0,"temperature":0.0,"vignette":0.0},"fadeInUs":0,"fadeOutUs":0,"cleanVoice":false}"#;
         let content: ClipContent = serde_json::from_str(old).unwrap();
         assert_eq!(serde_json::to_string(&content).unwrap(), old);
-        let saved = serde_json::to_value(&content).unwrap();
-        assert!(
-            ["dereverb", "normalize", "leveler", "log", "lut", "reverse", "ramp"]
-                .iter()
-                .all(|key| saved.get(key).is_none())
-        );
-        let ClipContent::Media { mut transform, dereverb, normalize, leveler, log, lut, reverse, ramp, .. } = content
-        else {
-            panic!()
-        };
-        assert_eq!((dereverb, normalize, leveler, reverse), (0.0, false, 0.0, false));
-        assert!(log.is_none() && lut.is_none() && ramp.is_empty());
+        let ClipContent::Media { mut transform, .. } = content else { panic!() };
         transform.crop = Some(Crop { left: 0.25, ..Crop::default() });
         let shape = Some(Shape { radius: 1.0, border_width: 8.0, border_color: "#ff0000".into(), shadow: 0.5 });
         let json = serde_json::json!({"transform": transform, "shape": shape});
@@ -2012,131 +2847,26 @@ mod tests {
             serde_json::json!({"left": 0.25, "top": 0.0, "right": 0.0, "bottom": 0.0})
         );
         assert_eq!(serde_json::from_value::<Option<Shape>>(json["shape"].clone()).unwrap(), shape);
-        // A transform from before masks has none and saves without one; a mask given by its shape alone takes the
-        // rest from the default.
-        assert!(saved["transform"].get("mask").is_none() && transform.mask.is_none());
+        // A mask given by its shape alone takes the rest from the default.
         let linear: Mask = serde_json::from_str(r#"{"kind":"linear","feather":0.3}"#).unwrap();
         assert_eq!(linear, Mask { kind: MaskKind::Linear, feather: 0.3, ..Mask::default() });
         assert!(serde_json::to_value(linear).unwrap().get("invert").is_none());
     }
 
     #[test]
-    fn a_shape_saves_and_opens_as_it_was_and_is_kept_within_what_draws() {
-        let canvas = Project::new("Shapes").canvas;
-        let mut p = Project::new("Shapes");
-        let style = ShapeStyle {
-            radius: 0.4,
-            fill: Some("#30d15880".into()),
-            ..ShapeStyle::new(ShapeKind::RoundedRectangle, &canvas)
-        };
-        let content = ClipContent::Shape { kind: ShapeKind::RoundedRectangle, style, transform: Transform::default() };
-        p.tracks.push(Track {
-            id: "v1".into(),
-            kind: TrackKind::Video,
-            clips: vec![Clip::new("s".into(), 0, 3_000_000, content)],
-            ..p.tracks[0].clone()
-        });
-        let json = serde_json::to_string(&p).unwrap();
-        assert!(json.contains(r##""content":{"type":"shape","kind":"roundedRectangle","style":{"width":540.0,"height":360.0,"fill":"#30d15880","strokeColor":"#ff453a","strokeWidth":12.0,"radius":0.4}"##), "{json}");
-        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
-        // A sharp rectangle saves no corners; an arrow written by hand without a height opens.
-        let arrow: ClipContent = serde_json::from_str(
-            r##"{"type":"shape","kind":"arrow","style":{"width":400,"strokeColor":"#fff","strokeWidth":8}}"##,
-        )
-        .unwrap();
-        let ClipContent::Shape { style, transform, .. } = &arrow else { panic!() };
-        assert_eq!((style.height, style.fill.as_deref(), *transform), (0.0, None, Transform::default()));
-        assert!(!serde_json::to_string(&ShapeStyle::new(ShapeKind::Rectangle, &canvas)).unwrap().contains("radius"));
-
-        // A file that skipped validation draws within bounds: no fill or corners where none draw, a line at least a
-        // pixel thick, no side longer than four times the canvas's shorter side.
-        let wild = ShapeStyle {
-            width: f32::NAN,
-            height: 1e9,
-            fill: Some("#fff".into()),
-            stroke_color: "#000".into(),
-            stroke_width: -3.0,
-            radius: 7.0,
-        };
-        let line = wild.bounded(ShapeKind::Line, &canvas);
-        assert_eq!((line.width, line.height, line.fill, line.stroke_width, line.radius), (1.0, 0.0, None, 1.0, 0.0));
-        let rounded = wild.bounded(ShapeKind::RoundedRectangle, &canvas);
-        assert_eq!((rounded.height, rounded.stroke_width, rounded.radius), (MAX_SHAPE_SIDE * 1080.0, 0.0, 1.0));
-        assert_eq!(
-            ShapeStyle::new(ShapeKind::Ellipse, &canvas).bounded(ShapeKind::Ellipse, &canvas),
-            ShapeStyle::new(ShapeKind::Ellipse, &canvas)
-        );
-        // A line keeps its thickness and an arrow its head on the picture however it is scaled; a rectangle scales.
-        let arrow = ShapeStyle::new(ShapeKind::Arrow, &canvas);
-        assert_eq!(arrow.size(ShapeKind::Arrow, 1.0), (480.0, 2.0 * 0.6 * 48.0));
-        assert_eq!(arrow.size(ShapeKind::Arrow, 2.0).1 * 2.0, 2.0 * 0.6 * 48.0);
-        assert_eq!(ShapeStyle::new(ShapeKind::Rectangle, &canvas).size(ShapeKind::Rectangle, 2.0), (540.0, 360.0));
-    }
-
-    #[test]
-    fn spoken_word_follows_the_words_and_ignores_edited_text() {
-        let word = |text: &str, start_us, end_us| CaptionWord {
-            text: text.into(),
-            start_us,
-            end_us,
-            key: false,
-            marked: None,
-        };
-        let words = [word("Příliš", 0, 300), word("žluťoučký", 400, 800), word("kůň", 800, 800)];
-        let text = "Příliš žluťoučký kůň";
-        let at = |t| spoken_word(text, &words, t).map(|r| &text[r]);
-        assert_eq!(at(0), Some("Příliš"));
-        assert_eq!(at(299), Some("Příliš"));
-        // The gap, the end of a word, a zero-length word and the time outside the words.
-        for t in [-1, 300, 399, 800, 801, 5_000] {
-            assert_eq!(at(t), None, "{t}");
-        }
-        assert_eq!(at(400), Some("žluťoučký"));
-        assert_eq!(at(799), Some("žluťoučký"));
-        // A manual edit, a cut inside a character, a double space or a missing word: nothing.
-        for edited in
-            ["Příliš žluťoučký kůň!", "Prilis zlutoucky kun", "Příliš  žluťoučký kůň", "Příliš žluťoučký", "Pří"]
-        {
-            assert_eq!(spoken_word(edited, &words, 500), None, "{edited}");
-        }
-        assert_eq!(spoken_word("", &[], 0), None);
-    }
-
-    #[test]
-    fn key_words_follow_their_pick_and_ignore_edited_text() {
-        let word = |text: &str, key| CaptionWord { text: text.into(), start_us: 0, end_us: 1, key, marked: None };
-        let words = [word("–", false), word("Stojí", false), word("450", true), word("korun!", false)];
-        let text = "– Stojí 450 korun!";
-        let picked = |pick| key_words(text, &words, Some(pick)).into_iter().map(|r| &text[r]).collect::<Vec<_>>();
-        assert_eq!(picked(KeywordPick::Emphasis), ["450"]);
-        // A dash is no word; the first longest wins a tie.
-        assert_eq!(picked(KeywordPick::First), ["Stojí"]);
-        assert_eq!(picked(KeywordPick::Last), ["korun!"]);
-        assert_eq!(picked(KeywordPick::Longest), ["Stojí"]);
-        assert!(key_words("– Stojí 450 korun.", &words, Some(KeywordPick::First)).is_empty());
-        // A style without keywords reads and writes as before.
-        let style: TextStyle = serde_json::from_str(r##"{"fontSize":95.0,"color":"#ffffff"}"##).unwrap();
-        assert!(style.keywords.is_none() && !serde_json::to_string(&style).unwrap().contains("keywords"));
-        // Key words saved before Manual existed keep Emphasis; Manual stays Manual through a save.
-        let old: Keywords = serde_json::from_str(r##"{"color":"#ffd400"}"##).unwrap();
-        assert_eq!(old.pick, Some(KeywordPick::Emphasis));
-        let manual: Keywords = serde_json::from_str(r##"{"color":"#ffd400","pick":null}"##).unwrap();
-        assert_eq!(manual.pick, None);
-        assert_eq!(serde_json::from_str::<Keywords>(&serde_json::to_string(&manual).unwrap()).unwrap(), manual);
-    }
-
-    #[test]
-    fn parses_colors() {
-        assert_eq!(parse_color("#ff0000"), [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(parse_color("#00000080")[3], 128.0 / 255.0);
-        assert_eq!(parse_color("#fff"), [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(parse_color(" #0a0 "), [0.0, 170.0 / 255.0, 0.0, 1.0]);
-    }
-
-    #[test]
     fn malformed_colors_fall_back_to_white_without_panicking() {
         for color in ["#€", "€", "#é1", "#ffé", "#ff00zz", "#+f+f+f", "#ff00€0", "", "#", "#ff00", "red"] {
             assert_eq!(parse_color(color), [1.0; 4], "{color:?}");
+        }
+    }
+
+    /// The transitions of a project saved before the newer ones read and save as they were.
+    #[test]
+    fn older_transitions_save_as_they_were() {
+        for kind in ["dissolve", "fadeBlack", "fadeWhite", "slideLeft", "slideUp", "zoomIn", "wipeLeft", "blur"] {
+            let transition = serde_json::json!({"kind": kind, "durationUs": 500_000});
+            let read: Transition = serde_json::from_value(transition.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), transition);
         }
     }
 }

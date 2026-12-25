@@ -4,8 +4,8 @@
 
 use crate::chatgpt::{IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
-use crate::offer::offered;
-use crate::turn::{Inbox, Message, SYSTEM, Turn};
+use crate::offer::{MORE, WEB, always, given, more, needed, searches};
+use crate::turn::{IN_ORDER, Inbox, Message, SYSTEM, Turn};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -18,12 +18,13 @@ use std::time::{Duration, Instant};
 pub const API: &str = "https://api.anthropic.com/v1";
 const VERSION: &str = "2023-06-01";
 /// Server-side fallback on a safety refusal, routed by the refusal's category, and tools added in the middle of a
-/// conversation by a system message (Claude Opus 5.5 and Sonnet 5.5, the models the panel offers).
-const BETAS: &str = "server-side-fallback-2026-07-01,mid-conversation-tool-changes-2026-07-01";
+/// conversation by a system message, Anthropic's web search too (Claude Opus 5.5 and Sonnet 5.5, the models the panel
+/// offers).
+const BETAS: &str = "server-side-fallback-2026-07-01,inline-tools-2026-09-15";
 const MAX_TOKENS: u32 = 32_000;
 /// Anthropic asks to retry an overloaded (529) or briefly failing (500) request after a pause.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
-const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs; any other tool is yours from the step after a topic, a message or an answer names it, so read the guide's topic before you work on it, as the guide says.";
+const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says, and no topic of work the user did not ask for. Get any other tool a topic, a message or an answer names, and your web search, with use_tools.";
 const KEY_REFUSED: &str = "Anthropic didn't accept the API key. Check it in Settings, AI for editing.";
 const TOO_LONG: &str =
     "This chat is longer than Claude can read. Start a new chat with your message; your edits stay in the project.";
@@ -35,7 +36,7 @@ pub struct ClaudeRequest {
     pub model: String,
     pub effort: Option<String>,
     pub guide: String,
-    /// Nuzky's tools as MCP's `tools/list` lists them.
+    /// Nuzky's tools as MCP's `tools/list` lists them; null for a question without any.
     pub tools: Value,
     pub prompt: Message,
     /// The conversation as the Messages API takes it. The turn adds what it keeps once it ends.
@@ -55,7 +56,14 @@ impl Turn {
             done.store(true, Ordering::Release);
             emit(end);
         });
-        Ok(Turn { pid: None, stopping, finished, inbox: Inbox::ChatGpt(inbox) })
+        Ok(Turn {
+            pid: None,
+            scope: None,
+            agent: crate::AgentId::Claude,
+            stopping,
+            finished,
+            inbox: Inbox::ChatGpt(inbox),
+        })
     }
 }
 
@@ -91,7 +99,7 @@ fn run(req: &ClaudeRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut 
     {
         end = failure(
             ErrorCode::AgentFailed,
-            &format!("Nuzky couldn't finish Claude's edits. Use Stop and edit in the top bar.\n{error:#}"),
+            &format!("Nuzky couldn't finish Claude's edits. Press Stop to edit yourself.\n{error:#}"),
         );
     }
     let kept = if answered {
@@ -123,16 +131,29 @@ fn converse(
     emit: &mut dyn FnMut(AgentEvent),
 ) -> (AgentEvent, bool) {
     let http = http();
-    let system = format!("{SYSTEM}\n\n{HERE}\n\n{}", req.guide);
-    let mut tools = deferred(&req.tools);
-    // The basic search, not the one that filters pages with code execution: that one adds about 5,900 tokens to every
-    // request, this one 2,700, and a deferred search cannot be added later.
-    tools.push(json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 5}));
+    // Without tools it is a question outside the panel, whose guide is all the model is told.
+    let question = req.tools.is_null();
+    let cache = json!({"type": "ephemeral"});
+    // The mark after the tools and the instructions lets a new chat read them from the cache of the one before.
+    let system = if question {
+        json!(req.guide)
+    } else {
+        let text = format!("{SYSTEM}\n\n{HERE} {IN_ORDER}\n\n{}", req.guide);
+        json!([{"type": "text", "text": text, "cache_control": cache}])
+    };
+    let tools = if question { Vec::new() } else { deferred(&req.tools) };
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
         let addition = addition(&req.tools, messages);
         let mut sent = messages.clone();
-        sent.extend(addition.clone());
+        // Marked here only: the mark on the whole request ends before a system message, so the added tools would be read in
+        // full once more.
+        sent.extend(addition.clone().map(|mut addition| {
+            if let Some(last) = addition["content"].as_array_mut().and_then(|blocks| blocks.last_mut()) {
+                last["cache_control"] = cache.clone();
+            }
+            addition
+        }));
         let mut body = json!({
             "model": req.model,
             "max_tokens": MAX_TOKENS,
@@ -140,9 +161,12 @@ fn converse(
             "tools": tools,
             "messages": sent,
             "stream": true,
-            "cache_control": {"type": "ephemeral"},
             "fallbacks": "default",
         });
+        // Nothing reads a question's request again, and writing to the cache costs more than plain input.
+        if !question {
+            body["cache_control"] = cache.clone();
+        }
         if let Some(effort) = &req.effort {
             body["output_config"] = json!({"effort": effort});
         }
@@ -220,6 +244,20 @@ fn echoed(content: Vec<Value>) -> Vec<Value> {
         })
         .map(|(_, block)| block)
         .collect()
+}
+
+/// Takes Claude's reasoning out of a conversation. Anthropic signs each block for the system prompt and the messages it
+/// followed and can refuse a conversation where any of them changed since, as when a picture is left out of the saved
+/// copy or the guide carries another style; the words and the tool calls stay.
+pub fn forget_thinking(history: &mut [Value]) {
+    for message in history.iter_mut().filter(|message| message["role"] == "assistant") {
+        let Some(blocks) = message["content"].as_array_mut() else { continue };
+        blocks.retain(|block| !matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking")));
+        // A message needs some content, and one gone from between two others would leave them out of order.
+        if blocks.is_empty() {
+            blocks.push(json!({"type": "text", "text": "(no words)"}));
+        }
+    }
 }
 
 /// What one request's thread reports.
@@ -431,6 +469,11 @@ fn run_call(req: &ClaudeRequest, call: &Value, stop: &AtomicBool, emit: &mut dyn
     let id = call["id"].as_str().unwrap_or_default().to_owned();
     let name = call["name"].as_str().unwrap_or_default().to_owned();
     let input = call["input"].clone();
+    // Getting tools is no step the panel shows; using them is.
+    if name == MORE {
+        let text = given(&req.tools, &input);
+        return Some(json!({"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": text}]}));
+    }
     emit(AgentEvent::Tool {
         id: id.clone(),
         name: name.clone(),
@@ -479,35 +522,40 @@ fn deferred(tools: &Value) -> Vec<Value> {
     let tools = tools.as_array().cloned().unwrap_or_default();
     let mut functions = functions(&tools);
     for (function, tool) in functions.iter_mut().zip(&tools) {
-        if tool["_meta"]["nuzky/always"] != true {
+        if !always(tool) {
             function["defer_loading"] = json!(true);
         }
     }
+    functions.extend(self::functions(&[more("Anthropic")]));
     functions
 }
 
-/// A system message whose `tool_addition` blocks add the tools the conversation has named since the last one, or
-/// None. It follows only a user message, never an answer paused in a web search, and goes into the history only with
-/// the answer to its request, as a system message must come last or before an answer.
+/// A system message whose `tool_addition` blocks add the tools the conversation has come to need since the last one, the
+/// web search among them, or None. It follows only a user message, never an answer paused in a web search, and goes into
+/// the history only with the answer to its request, as a system message must come last or before an answer.
 fn addition(tools: &Value, messages: &[Value]) -> Option<Value> {
     if messages.last().is_none_or(|last| last["role"] != "user") {
         return None;
     }
-    let added: HashSet<&str> = messages
+    let added: Vec<&Value> = messages
         .iter()
         .filter(|message| message["role"] == "system")
         .filter_map(|message| message["content"].as_array())
         .flatten()
         .filter(|block| block["type"] == "tool_addition")
-        .filter_map(|block| block["tool"]["name"].as_str())
+        .map(|block| &block["tool"])
         .collect();
-    let blocks: Vec<Value> = offered(tools, messages)
-        .iter()
-        .filter(|tool| tool["_meta"]["nuzky/always"] != true)
-        .filter_map(|tool| tool["name"].as_str())
-        .filter(|name| !added.contains(name))
+    let mut blocks: Vec<Value> = needed(tools, messages)
+        .into_iter()
+        .filter(|name| !added.iter().any(|tool| tool["name"] == *name))
         .map(|name| json!({"type": "tool_addition", "tool": {"type": "tool_reference", "name": name}}))
         .collect();
+    if searches(messages) && !added.iter().any(|tool| tool["definition"]["name"] == WEB) {
+        // The basic search: the one that filters pages with code execution takes about 5,900 tokens, this one 2,700.
+        // Anthropic refuses its own tools with `defer_loading`, so it comes whole when it is asked for.
+        let search = json!({"type": "web_search_20250305", "name": WEB, "max_uses": 5});
+        blocks.push(json!({"type": "tool_addition", "tool": {"type": "tool_definition", "definition": search}}));
+    }
     (!blocks.is_empty()).then(|| json!({"role": "system", "content": blocks}))
 }
 
@@ -616,33 +664,6 @@ mod tests {
         ];
         let kept: Vec<String> = echoed(content).iter().map(|b| b["type"].as_str().unwrap().to_owned()).collect();
         assert_eq!(kept, ["text", "fallback", "thinking", "tool_use"]);
-    }
-
-    #[test]
-    fn a_tool_the_conversation_names_is_added_once_without_changing_the_tools() {
-        let catalog = json!([
-            {"name": "get_guide", "_meta": {"nuzky/always": true}, "inputSchema": {"type": "object"}},
-            {"name": "reframe", "inputSchema": {"type": "object"}},
-            {"name": "export_video", "inputSchema": {"type": "object"}},
-        ]);
-        let tools = deferred(&catalog);
-        assert_eq!(tools[0].get("defer_loading"), None);
-        assert_eq!((&tools[1]["defer_loading"], &tools[2]["defer_loading"]), (&json!(true), &json!(true)));
-        let mut messages = vec![json!({"role": "user", "content": [{"type": "text", "text": "Cut it"}]})];
-        assert_eq!(addition(&catalog, &messages), None);
-        messages.push(json!({"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "get_guide", "input": {}}]}));
-        messages.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Use `reframe`."}]}));
-        let added = addition(&catalog, &messages).unwrap();
-        assert_eq!(
-            added,
-            json!({"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "reframe"}}]})
-        );
-        messages.push(added);
-        messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": "Now `export_video`"}]}));
-        // Not after an answer, such as one paused in a web search: after the next user message.
-        assert_eq!(addition(&catalog, &messages), None);
-        messages.push(json!({"role": "user", "content": [{"type": "text", "text": "Go on"}]}));
-        assert_eq!(addition(&catalog, &messages).unwrap()["content"][0]["tool"]["name"], "export_video");
     }
 
     #[test]

@@ -1,25 +1,36 @@
 import { Captions, Languages, ScanFace, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { checkFaces, useFaces } from "../../lib/faces";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { isLook, scaleStyle } from "../../lib/presets";
-import { translateBlocked, translateCaptions, useAgent } from "../../lib/agent";
-import { type CaptionLook, captionLook, languageName, speaks, speechBlocker, startSpeech, useSpeech } from "../../lib/speech";
+import { translateCaptions } from "../../lib/agent";
+import { PHRASE_WORDS, startSpeech, useSpeech } from "../../lib/speech";
+import { type CaptionLook, builtInStyles, forTrack } from "../../lib/textStyle";
+import { languageName, speaks, speechBlocker } from "../../lib/transcript";
 import { MAIN_TRACK, isCaptionTrack, isSpeechCaptionTrack, presetOver, useCanvasUnit, useEditor } from "../../lib/store";
 import type { CaptionPreset, Clip, Track } from "../../lib/types";
-import { CaptionLanguages, useSpeechLanguage } from "./CaptionLanguages";
-import { MyStyles, StyleTile, builtInStyles, forTrack, useGenerateSource, useMyStyles, type Tile } from "../inspector/CaptionStyles";
+import { CaptionLanguages, useSpeechLanguage, useTranslateBlocked } from "./CaptionLanguages";
+import { MyStyles, StyleTile, useGenerateSource, useMyStyles, type Tile } from "../inspector/CaptionStyles";
 import { showCaptionText } from "../inspector/Inspector";
 import { showInspector } from "../../lib/dock";
+import { useToastsAbove } from "../Toasts";
 import { Button, LockReason, PictureGrid, Segmented, useLockReason } from "../ui";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 
 const WORDS = [
+  { id: 0, label: "Auto", title: "As the captions there, or what suits the video: short phrases on a vertical one, longer lines on a wide one" },
   { id: 1, label: "1", title: "One word at a time" },
-  { id: 2, label: "2", title: "Up to two words, at most 15 characters, like reels" },
-  { id: 3, label: "3", title: "Up to three words, at most 15 characters" },
-  { id: 0, label: "Phrases", title: "Whole phrases" },
+  { id: 2, label: "2", title: "Up to two words, at most 15 characters" },
+  { id: 3, label: "3", title: "Up to three words, at most 18 characters" },
+  { id: PHRASE_WORDS, label: "Phrases", title: "Whole phrases" },
+];
+
+const LINES = [
+  { id: 0, label: "Auto", title: "One line on a wide video, up to two on others" },
+  { id: 1, label: "1", title: "Every caption on one line: longer ones split into more captions" },
+  { id: 2, label: "2", title: "At most two lines" },
+  { id: 3, label: "3", title: "At most three lines" },
 ];
 
 const BUSY = "Wait for speech recognition to finish";
@@ -72,9 +83,17 @@ function useCaptions(track: Track | undefined): { clips: Clip[]; look: CaptionLo
 }
 
 export function CaptionsTab() {
+  const footer = useRef<HTMLDivElement>(null);
+  useToastsAbove(footer);
   const lock = useLockReason();
   const captionWords = useSpeech((s) => s.captionWords);
-  const pending = useSpeech((s) => s.captionLook);
+  const epoch = useEditor((s) => s.snap?.sessionEpoch ?? null);
+  const unit = useCanvasUnit();
+  // A project made from a template waits with the captions of the template until a style is picked here.
+  const ofTemplate = useEditor((s) => s.snap?.project.captionLook);
+  const chosen = useSpeech((s) => s.captionLook);
+  const picks = useSpeech((s) => s.captionLookFor === epoch);
+  const pending: CaptionLook = ofTemplate && !picks ? { style: scaleStyle(ofTemplate.style, 1 / unit), animIn: ofTemplate.animIn ?? null, animOut: ofTemplate.animOut ?? null } : chosen;
   const tracks = useEditor((s) => s.snap?.project.tracks);
   const speech = tracks?.find(isSpeechCaptionTrack);
   const translations = tracks?.filter((t) => isCaptionTrack(t) && !!t.translation) ?? [];
@@ -88,7 +107,10 @@ export function CaptionsTab() {
   const { running, last } = useSpeechJobs("captions");
   const blocker = useEditor((s) => (s.snap ? speechBlocker(s.snap.project) : null));
   const hasCaptions = onTimeline !== null;
-  const unit = useCanvasUnit();
+  // The look Generate gives: that of the captions on the timeline, or the one waiting, made for 1080p like a preset.
+  const shown = onTimeline ?? { ...pending, style: scaleStyle(pending.style, unit) };
+  const lines = useSpeech((s) => s.captionLines) ?? shown.style.maxLines ?? 0;
+  const look = { ...shown, style: { ...shown.style, maxLines: lines || null } };
   const mine = useMyStyles();
   const busy = !!running;
   const faceBlocker = useEditor((s) =>
@@ -108,17 +130,17 @@ export function CaptionsTab() {
   const remake = ids.length > 0 ? replaced > 0 : hasCaptions;
 
   // Regenerating keeps the look of the captions already there, edits included.
-  const start = () => startSpeech(captionLook(onTimeline, unit), false, ids.length > 0 ? ids : null);
+  const start = () => startSpeech(look, false, ids.length > 0 ? ids : null);
   // Before there are captions, a style is the look waiting for Generate; a style without its own font or case keeps the one waiting.
   const choose = (preset: CaptionPreset) =>
-    useSpeech.setState({ captionLook: { style: presetOver(preset.style, pending.style, 1), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null } });
+    useSpeech.setState({ captionLookFor: epoch, captionLook: { style: presetOver(preset.style, pending.style, 1), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null } });
   const generated = useGenerateSource(ids.length > 0 ? ids : null);
   // What Generate would give the captions after a click on the tile: the style over the look waiting, for this canvas.
   const tile: Tile = (preset, own) => (
     <StyleTile
       key={preset.name}
       preset={preset}
-      source={generated({ style: scaleStyle(presetOver(preset.style, pending.style, 1), unit), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null })}
+      source={generated({ style: { ...scaleStyle(presetOver(preset.style, pending.style, 1), unit), maxLines: lines || null }, animIn: preset.animIn ?? null, animOut: preset.animOut ?? null })}
       current={isLook(preset, pending.style, pending.animIn, pending.animOut)}
       disabled={busy || !!lock}
       title={lock ?? (busy ? BUSY : `Use ${preset.name} for new captions`)}
@@ -140,6 +162,12 @@ export function CaptionsTab() {
                 Words per caption
               </span>
               <Segmented label="Words per caption" value={captionWords} onChange={(n) => useSpeech.setState({ captionWords: n })} options={WORDS} disabled={busy} disabledReason={BUSY} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <span className="truncate text-[12px] text-muted" title={hasCaptions ? "Applies when you regenerate" : undefined}>
+                Lines
+              </span>
+              <Segmented label="Lines" value={lines} onChange={(n) => useSpeech.setState({ captionLines: n })} options={LINES} disabled={busy} disabledReason={BUSY} />
             </div>
           </>
         )}
@@ -174,7 +202,7 @@ export function CaptionsTab() {
         )}
       </div>
       {/* Below the choices, in view however many styles there are. */}
-      <div className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
+      <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
         {translation ? (
           <TranslateAgain language={translation.translation ?? ""} />
         ) : running ? (
@@ -251,9 +279,7 @@ function editStyle(track: Track) {
 
 /** Translates the speech captions again into the language of the translation picked, replacing it. */
 function TranslateAgain({ language }: { language: string }) {
-  useAgent((s) => s.status);
-  useAgent((s) => s.agent);
-  const blocked = translateBlocked();
+  const blocked = useTranslateBlocked();
   const name = languageName(language);
   return (
     <>

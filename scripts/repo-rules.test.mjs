@@ -23,13 +23,14 @@ const NETWORK = /\b(ureq|reqwest|tungstenite)::|\b(TcpStream|TcpListener|UdpSock
 
 // Each file that may reach the network, and what it may reach. A new one is the maintainer's decision.
 const REACHES_NETWORK = {
-  'crates/account/src/lib.rs': 'account.nuzky.app: sign-in, token renewal, sync of EDIT.md and caption styles',
+  'crates/account/src/lib.rs': 'account.nuzky.app, from the computer and the phone: sign-in, token renewal, sync of EDIT.md and caption styles, their history',
   'crates/agent/src/anthropic.rs': "api.anthropic.com: the phone's AI panel on the user's own API key, the key check and Claude's answers",
   'crates/agent/src/chatgpt.rs': 'api.openai.com: the AI panel ChatGPT model list and answers',
   'crates/chatgpt/src/lib.rs': 'auth.openai.com: Sign in with ChatGPT and token renewal',
   'crates/chatgpt/src/oauth.rs': 'auth.openai.com tokens, revocation and signing keys',
+  'crates/core/src/telemetry.rs': 'account.nuzky.app, from the computer and the phone: only what the user ticked in Help improve Nuzky, a crash report they send and, on the phone, an AI answer they report',
   'crates/mcp/src/model_download.rs': 'models from pinned addresses, checked by SHA-256',
-  'crates/mcp/src/plugin_gallery.rs': 'raw.githubusercontent.com/nuzkyapp/nuzky-plugins, while the Gallery is open or on Install',
+  'crates/mcp/src/plugin_gallery.rs': 'raw.githubusercontent.com/nuzkyapp/nuzky-plugins, once the user opens the Gallery, asks for its looks in a tab, for an effect a project lacks, through an agent or with nuzky gallery, or installs one',
   'crates/mcp/src/plugin_system.rs': 'whatever a full-access plugin the user allowed asks for',
   'crates/mcp/src/sounds.rs': 'Openverse or Freesound search and the chosen sound, over https',
   'crates/mcp/src/web_image.rs': 'the one public https picture an agent names, at most 20 MB',
@@ -38,7 +39,6 @@ const REACHES_NETWORK = {
   'crates/oauth/src/listener.rs': 'a loopback listener for browser sign-in redirects',
   'src-tauri/src/preview_server.rs': 'a loopback WebSocket that sends preview frames to the app window, with a secret and an origin check',
   'src-tauri/src/remote.rs': 'Edit from your phone, on the private-network address while the user has it on',
-  'src-tauri/src/telemetry.rs': 'account.nuzky.app, only what the user ticked in Help improve Nuzky',
   'src-tauri/src/updates.rs': 'the version file and signed packages of github.com releases',
 };
 
@@ -63,6 +63,15 @@ test('every error code the app reads is one the Rust side still sends', () => {
   assert.deepEqual(missing, [], `the app reads error codes that no Rust code sends any more: ${missing.join(', ')}. Rename them in the app too.`);
 });
 
+test('every error code the phone has words for is one the Rust side still sends', () => {
+  const rust = rustSources.map(shipped).join('\n');
+  const words = read('mobile/src/errors.ts') + read('src/lib/errorWords.ts');
+  const codes = [...words.matchAll(/^  ([A-Z][A-Z_]{3,}):|"([A-Z][A-Z_]{3,})"/gm)].map(([, code, asItIs]) => code ?? asItIs);
+  assert.ok(codes.length > 40, `found only ${codes.length} codes; the pattern no longer matches mobile/src/errors.ts and src/lib/errorWords.ts`);
+  const missing = codes.filter((code) => !new RegExp(`["\\s]${code}\\b`).test(rust));
+  assert.deepEqual(missing, [], `mobile/src/errors.ts or src/lib/errorWords.ts explains error codes that no Rust code sends any more: ${missing.join(', ')}`);
+});
+
 test('no effect returns what a scroll call gives back', () => {
   const found = files('src', '.tsx')
     .concat(files('src', '.ts'))
@@ -79,4 +88,34 @@ test('every MCP tool is in the agent guide and in a test of the real binary', ()
   const untested = tools.filter((tool) => !stdio.includes(`"${tool}"`));
   assert.deepEqual(unguided, [], `skills/nuzky-edit/SKILL.md does not mention ${unguided.join(', ')}, so agents do not learn when to use it`);
   assert.deepEqual(untested, [], `no test in crates/cli/tests calls ${untested.join(', ')} through the real nuzky binary`);
+});
+
+test("the phone app has the workspace's version", () => {
+  const workspace = read('Cargo.toml').match(/^version = "([^"]+)"/m)[1];
+  const phone = JSON.parse(read('mobile/app.json')).expo.version;
+  // The stores take only numbers and dots.
+  assert.equal(phone, workspace.split('-')[0], `mobile/app.json says ${phone} and Cargo.toml ${workspace}: Settings and bug reports on the phone show the version of the engine`);
+});
+
+// Programs that are not started for the user: Nuzky itself and the system's own tools on macOS and Windows.
+const OWN_PROGRAMS = {
+  'crates/launcher/src/main.rs': 'nuzky-app.exe, on Windows only',
+  'crates/agent/src/discover.rs': 'taskkill on Windows',
+  'crates/agent/src/flatpak.rs': 'flatpak-spawn, which gives a program outside the Flatpak the environment there',
+  'crates/agent/src/user_env.rs': 'user_command itself',
+  'crates/core/src/sync.rs': 'scutil on macOS',
+  'crates/mcp/src/plugins.rs': "Nuzky's own plugin sandbox, which needs the libraries Nuzky was started with",
+  'crates/mcp/src/youtube.rs': 'ditto on macOS and taskkill on Windows',
+  'crates/preview/examples/preview_stacks.rs': 'ffmpeg, for the media of a benchmark no package has',
+  'crates/vision/src/speak/natural.rs': "nuzky-speaker, Nuzky's own program for the natural voices, only on macOS so far",
+  'src-tauri/src/chatgpt.rs': "the UI flows' stand-in browser in debug builds",
+  'src-tauri/src/screen.rs': 'screencapture and open on macOS',
+  'src-tauri/src/voiceover.rs': 'open on macOS',
+};
+
+test("every program Nuzky starts gets the user's environment, not the AppImage's", () => {
+  const starts = rustSources.filter((file) => /\bCommand::new\(/.test(shipped(file)));
+  const added = starts.filter((file) => !(file in OWN_PROGRAMS));
+  assert.deepEqual(added, [], `${added.join(', ')} starts a program with Command::new. From an AppImage it would get the AppImage's Python, libraries and GTK: use nuzky_agent::user_command, or list the file in OWN_PROGRAMS with the program of Nuzky's own it starts.`);
+  assert.deepEqual(Object.keys(OWN_PROGRAMS).filter((file) => !starts.includes(file)), [], 'no longer starts a program: remove it from OWN_PROGRAMS');
 });

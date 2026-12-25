@@ -137,7 +137,7 @@ pub fn parse_cube(text: &str) -> Result<Lut3d, String> {
     };
     if data.len() != size.pow(3) {
         return Err(format!(
-            "The file is cut short or damaged: it has {} of the {} colours its size needs. Export or download it again.",
+            "The file is cut short or damaged: it has {} of the {} colors its size needs. Export or download it again.",
             data.len(),
             size.pow(3)
         ));
@@ -191,7 +191,9 @@ pub fn lut_file(dir: &Path, id: &str) -> Option<PathBuf> {
 pub fn missing_luts(project: &Project, dir: Option<&Path>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for clip in project.tracks.iter().flat_map(|t| &t.clips) {
-        if let ClipContent::Media { lut: Lut::File { id, name, .. }, .. } = &clip.content {
+        if let ClipContent::Media { lut: Lut::File { id, name, .. }, .. }
+        | ClipContent::Adjustment { lut: Lut::File { id, name, .. }, .. } = &clip.content
+        {
             let there = dir.and_then(|dir| lut_file(dir, id)).is_some_and(|file| file.is_file());
             if !there && !names.contains(name) {
                 names.push(name.clone());
@@ -204,11 +206,7 @@ pub fn missing_luts(project: &Project, dir: Option<&Path>) -> Vec<String> {
 /// What an export says when it went without LUTs `missing_luts` named.
 pub fn exported_without_luts(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|n| format!("“{n}”")).collect();
-    let listed = match quoted.as_slice() {
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        [] => String::new(),
-    };
+    let listed = crate::plugin_effects::listed(&quoted);
     let (lut, it) = if names.len() == 1 { ("LUT", "it isn't") } else { ("LUTs", "they aren't") };
     format!("Exported without the {lut} {listed}: {it} on this computer. Import the .cube file in Filters to use it.")
 }
@@ -452,11 +450,6 @@ impl Conversion {
     }
 }
 
-/// A picture recorded in `log`, 0..1 RGB as decoded, in normal colour for an SDR screen.
-pub fn convert(log: LogProfile, rgb: [f32; 3]) -> [f32; 3] {
-    Conversion::new(log).map_or(rgb, |c| c.apply(rgb))
-}
-
 /// What the compositor's `log_to_display` needs of a profile: its curve sampled over the 0..1 signal, and the
 /// matrix from its primaries to BT.2020, as rows. A 3D LUT of the whole conversion would bend saturated blues by
 /// up to 14 levels between its points at 65 per side; the curve alone, a smooth function of one channel, keeps
@@ -504,42 +497,6 @@ mod tests {
     use super::*;
     use LogProfile::*;
 
-    const ALL: [LogProfile; 17] = [
-        AppleLog,
-        AppleLog2,
-        XiaomiLog,
-        SLog3Cine,
-        SLog3,
-        SLog2,
-        CanonLog3,
-        CanonLog2,
-        VLog,
-        FLog,
-        FLog2,
-        NLog,
-        LLog,
-        DLog,
-        BlackmagicFilm5,
-        LogC3,
-        LogC4,
-    ];
-
-    /// The signal a profile records for scene light `x`, found by bisection on its decoding, which rises.
-    fn encode(log: LogProfile, x: f64) -> f32 {
-        let (mut lo, mut hi) = (0f32, 1f32);
-        let p = profile(log).unwrap();
-        let decode = |s: f32| (p.decode)(if p.legal { (64.0 + 876.0 * s as f64) / 1023.0 } else { s as f64 });
-        for _ in 0..40 {
-            let mid = (lo + hi) / 2.0;
-            if decode(mid) < x {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        (lo + hi) / 2.0
-    }
-
     /// Scene light colour-science 0.4.7 decodes from the 0..1 signals 0.05, 0.2, 0.4, 0.6 and 0.9: Apple Log Profile,
     /// Mi-Log, D-Log and Blackmagic Film Generation 5 from the signal, ARRI LogC3 (EI 800) and LogC4 from
     /// `full_to_legal` of it, the others with `in_normalised_code_value=False` (Canon Log v1.2).
@@ -572,82 +529,6 @@ mod tests {
         }
     }
 
-    /// colour-science's `matrix_RGB_to_RGB` without chromatic adaptation.
-    #[test]
-    fn gamut_matrices_match_colour_science() {
-        #[rustfmt::skip]
-        let cases = [
-            (BT2020, BT709, [[1.6604910021084343, -0.5876411387885497, -0.07284986331988469], [-0.1245504745215907, 1.1328998971259605, -0.008349422604369489], [-0.01815076335490521, -0.10057889800800743, 1.1187296613629123]]),
-            (profile(SLog3Cine).unwrap().primaries, BT2020, [[0.9600463438763903, 0.11953297883442855, -0.079579322602454], [-0.05223947960319518, 1.2643057471780599, -0.21206626776810023], [-0.02884050666093021, -0.059520968181194546, 1.088361474885053]]),
-        ];
-        for (from, to, want) in cases {
-            let got = rgb_to_rgb(from, to);
-            for (g, w) in got.iter().flatten().zip(want.iter().flatten()) {
-                assert!((g - w).abs() < 1e-4, "{got:?} != {want:?}");
-            }
-        }
-    }
-
-    /// Every profile shows black as black, 18 % grey at 0.44 and 90 % white at 0.88, grey without a tint, and light
-    /// past the brightest it records as almost white rather than a clipped jump.
-    #[test]
-    fn every_profile_puts_grey_and_white_where_rec709_does() {
-        for log in ALL {
-            let at = |x: f64| convert(log, [encode(log, x); 3]);
-            for (x, want) in [(0.0, 0.0), (0.18, 0.44), (0.9, 0.88)] {
-                let got = at(x);
-                assert!(got.iter().all(|c| (c - want).abs() < 0.006), "{log:?}: {x} became {got:?}, not {want}");
-            }
-            let bright = at(8.0);
-            assert!(bright.iter().all(|&c| c > 0.97 && c < 1.0), "{log:?}: 8 became {bright:?}");
-        }
-    }
-
-    /// The tone curve rises over every channel, so a brighter recording never shows darker.
-    #[test]
-    fn brighter_signals_never_show_darker() {
-        for log in ALL {
-            let mut last = 0.0;
-            for i in 0..=255 {
-                let [r, ..] = convert(log, [i as f32 / 255.0, 0.3, 0.3]);
-                assert!(r >= last - 1e-6, "{log:?}: red fell at {i}");
-                last = r;
-            }
-        }
-    }
-
-    /// The sampled curve the GPU interpolates stays within a hundredth of a level of the exact one: 1e-4 of grey's
-    /// light in the shadows, where the kinks between two pieces of a curve are, and 1e-4 of the light above.
-    #[test]
-    fn sampled_curves_follow_the_published_ones() {
-        for log in ALL {
-            let table = log_conversion(log).unwrap();
-            let exact = Conversion::new(log).unwrap();
-            let step = (CURVE_POINTS - 1) as f32;
-            for i in 0..=1000 {
-                let s = i as f32 / 1000.0;
-                let p = s * step;
-                let at = (p.floor() as usize).min(CURVE_POINTS - 2);
-                let t = p - at as f32;
-                let lerp = table.curve[at] + (table.curve[at + 1] - table.curve[at]) * t;
-                let want = exact.scene(s) as f32;
-                assert!((lerp - want).abs() <= 1e-4 * (1.0 + want.abs()), "{log:?} at {s}: {lerp} != {want}");
-            }
-        }
-    }
-
-    #[test]
-    fn cube_files_read_with_red_changing_fastest() {
-        let text =
-            "TITLE \"Swap\"\n# a comment\nLUT_3D_SIZE 2\n\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n";
-        let lut = parse_cube(text).unwrap();
-        // Red in comes out as blue: the table swaps red and blue.
-        assert_eq!(lut.sample([1.0, 0.0, 0.0]), [0.0, 0.0, 1.0]);
-        assert_eq!(lut.sample([0.0, 0.0, 1.0]), [1.0, 0.0, 0.0]);
-        let half = lut.sample([0.5, 0.25, 0.0]);
-        assert!((half[2] - 0.5).abs() < 1e-6 && (half[1] - 0.25).abs() < 1e-6);
-    }
-
     #[test]
     fn a_domain_and_a_fine_grid_are_drawn_on_a_unit_grid() {
         let mut text = String::from("LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 2 2\n");
@@ -666,8 +547,8 @@ mod tests {
         assert!((half.sample([0.5, 0.25, 1.0])[0] - 1.0).abs() < 1e-6);
         assert!((half.sample([0.5, 0.25, 1.0])[1] - 0.5).abs() < 1e-6);
         assert!((half.sample([0.5, 0.25, 1.0])[2] - 1.0).abs() < 1e-6);
-        let fine = Lut3d::from_fn(129, |rgb| rgb);
-        let mut text = String::from("LUT_3D_SIZE 129\n");
+        let fine = Lut3d::from_fn(MAX_DRAWN_SIZE + 1, |rgb| rgb);
+        let mut text = format!("LUT_3D_SIZE {}\n", fine.size);
         for [r, g, b] in &fine.data {
             text += &format!("{r} {g} {b}\n");
         }

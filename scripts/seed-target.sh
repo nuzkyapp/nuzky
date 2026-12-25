@@ -24,19 +24,37 @@ fi
 
 fingerprints() { find "$1/target/debug/.fingerprint" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l; }
 same_inputs() { cat "$1/Cargo.lock" "$1/Cargo.toml" 2>/dev/null | "${hash[@]}" | cut -d' ' -f1; }
+profiles() { awk '/^\[/ { on = /^\[profile/ } on && !/^#/ && NF' "$1/Cargo.toml" 2>/dev/null; }
+if [ "$(uname -s)" = Darwin ] && [ ! -e .cargo/config.toml ] && ffmpeg=$(brew --prefix ffmpeg@8 2>/dev/null); then
+  mkdir -p .cargo
+  printf '[env]\nPKG_CONFIG_PATH = "%s/lib/pkgconfig"\n' "$ffmpeg" >.cargo/config.toml
+fi
 here=$(pwd -P)
 ours=$(same_inputs .)
 
-# The most recently built worktree, preferring one with the same Cargo.lock and profiles.
-donor='' best=''
+# The most recently built worktree among those with at least half as many built dependencies as the fullest one, as one
+# where only clippy ran or a build just began has next to none. One with the same Cargo.lock and profiles comes first,
+# then one that cargo is not building in.
+libraries() { find "$1/target/debug/deps" -maxdepth 1 -name '*.rlib' 2>/dev/null | wc -l; }
+idle() { (flock -s -n 6) 6<"$1/target/debug/.cargo-build-lock"; }
+donors=() fullest=0
 while read -r key path; do
   [ "$key" = worktree ] && [ -d "$path/target/debug/.fingerprint" ] || continue
   [ "$(cd "$path" && pwd -P)" = "$here" ] && continue
+  [ "$(profiles "$path")" = "$(profiles .)" ] || continue
   # Across file systems macOS `cp -c` quietly copies every byte instead of cloning.
   [ "$(stat "${stat_device[@]}" "$path/target/debug/deps")" = "$(stat "${stat_device[@]}" .)" ] || continue
-  rank="$([ "$(same_inputs "$path")" = "$ours" ] && echo 1 || echo 0)$(stat "${stat_time[@]}" "$path/target/debug/deps")"
-  if [[ $rank > $best ]]; then best=$rank donor=$path; fi
+  built=$(($(libraries "$path")))
+  donors+=("$built $path")
+  if [ "$built" -gt "$fullest" ]; then fullest=$built; fi
 done < <(git worktree list --porcelain)
+donor='' best=''
+for candidate in ${donors[@]+"${donors[@]}"}; do
+  built=${candidate%% *} path=${candidate#* }
+  [ $((built * 2)) -ge "$fullest" ] || continue
+  rank="$([ "$(same_inputs "$path")" = "$ours" ] && echo 1 || echo 0)$(idle "$path" 2>/dev/null && echo 1 || echo 0)$(stat "${stat_time[@]}" "$path/target/debug/deps")"
+  if [[ $rank > $best ]]; then best=$rank donor=$path; fi
+done
 [ -n "$donor" ] || exit 0
 [ "$(fingerprints .)" -lt $(($(fingerprints "$donor") / 2)) ] || exit 0
 
@@ -59,11 +77,24 @@ from=$donor/target/debug
 # Cargo holds this lock while it builds there, so nothing is copied half written.
 exec 7<"$from/.cargo-build-lock"
 flock -s -w 300 7 || { echo "cargo is still building in $donor; the first build starts from scratch." >&2; exit 0; }
-cp -a "$clone" "$from/build" "$from/deps" target/debug/
-workspace_pattern="^($(paste -sd'|' - <<<"$workspace"))-"
-for fingerprint in "$from/.fingerprint"/*; do
-  [[ ${fingerprint##*/} =~ $workspace_pattern ]] && continue
-  cp -a "$clone" "$fingerprint" target/debug/.fingerprint/
+# A build is named by the same hash in all three folders. Only what a dependency's fingerprint names is copied: the
+# programs, libraries and test executables of the workspace would never be used here, and they outweigh the
+# dependencies several times over.
+dependencies() {
+  WORKSPACE=$workspace python3 -c '
+import os, re, sys
+source, kind = sys.argv[1:]
+build = re.compile(r"-([0-9a-f]{16})(?![0-9a-f])")
+own = re.compile("(%s)-[0-9a-f]{16}" % "|".join(map(re.escape, os.environ["WORKSPACE"].split())))
+kept = {name[-16:] for name in os.listdir(f"{source}/.fingerprint") if not own.fullmatch(name)}
+for name in sorted(os.listdir(f"{source}/{kind}")):
+    found = build.search(name)
+    if found and found[1] in kept:
+        sys.stdout.write(f"{source}/{kind}/{name}\0")' "$from" "$1"
+}
+for kind in build deps .fingerprint; do
+  mkdir -p "target/debug/$kind"
+  dependencies "$kind" | xargs -0 bash -c 'cp -a "$1" "${@:3}" "$2"' _ "$clone" "target/debug/$kind/"
 done
 left=$(own target/debug/.fingerprint)
 [ -z "$left" ] || { echo "seed-target: a workspace fingerprint was copied: $left" >&2; rm -rf $left; exit 1; }

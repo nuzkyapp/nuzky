@@ -1,0 +1,46 @@
+//! What the desktop app (`src-tauri`) and the phone app (`crates/mobile`) do with a project for the person editing
+//! it. Each shell only turns its calls into these functions and their answers into its events, so a feature written
+//! here works on both. Code that needs a window, the computer's operating system or a program only the computer has
+//! stays in the shell.
+
+pub mod account;
+pub mod agent_panel;
+pub mod attachments;
+pub mod beats;
+pub mod broll;
+pub mod cover;
+pub mod crash;
+pub mod diagnostics;
+pub mod export;
+pub mod feedback;
+pub mod jobs;
+pub mod library;
+pub mod luts;
+pub mod model_question;
+// Phones have neither the memory nor the room for the model it speaks with.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod own_voice;
+pub mod prepare;
+pub mod read_aloud;
+pub mod recap;
+pub mod reels;
+pub mod rest;
+pub mod sample;
+pub mod sounds;
+pub mod source_preview;
+pub mod speech;
+pub mod split;
+pub mod storage;
+pub mod style;
+pub mod style_form;
+pub mod sync;
+pub mod team;
+pub mod telemetry;
+pub mod templates;
+pub mod thumbs;
+pub mod tiles;
+pub mod timeline;
+pub mod transcript;
+pub mod vision;
+pub mod voiceover;
+pub mod zooms;

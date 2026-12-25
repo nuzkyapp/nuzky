@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { create } from "zustand";
 import { api } from "./api";
+import { useEffectsVersion } from "./plugins";
 import { currentEpoch, useEditor } from "./store";
 import type { TileFrame, TileRequest, TileScene } from "./types";
 
@@ -17,7 +18,7 @@ export const useCanvasRatio = () => useEditor((s) => (s.snap ? s.snap.project.ca
 export const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 /** The stills tiles on screen want, with how many tiles want each and the project they were asked in. */
-const wanted = new Map<string, { request: TileRequest; count: number; epoch: string | undefined }>();
+const wanted = new Map<string, { request: TileRequest; count: number; epoch: string | undefined; replaces: boolean }>();
 let timer = 0;
 let drawing = false;
 
@@ -32,7 +33,7 @@ async function draw() {
   const { stills } = usePictures.getState();
   const epoch = currentEpoch();
   // A tile of the project open before draws nothing: it is about to ask again for this one.
-  const keys = [...wanted].filter(([k, w]) => !(k in stills) && w.epoch === epoch).map(([k]) => k);
+  const keys = [...wanted].filter(([k, w]) => !(k in stills) && w.epoch === epoch && !(w.replaces && untilEditsRest)).map(([k]) => k);
   if (keys.length === 0) return;
   drawing = true;
   let frames: (TileFrame | null)[];
@@ -59,6 +60,42 @@ function forget<T>(pictures: Record<string, T>, keep = 300): Record<string, T> {
   return Object.fromEntries(Object.entries(pictures).filter(([k]) => !drop.has(k)));
 }
 
+const REST_MS = 300;
+
+let untilEditsRest = 0;
+useEditor.subscribe((s, prev) => {
+  if (s.snap?.revision === prev.snap?.revision) return;
+  window.clearTimeout(untilEditsRest);
+  untilEditsRest = window.setTimeout(() => {
+    untilEditsRest = 0;
+    schedule();
+  }, REST_MS);
+});
+
+/** Where the playhead rests, so tiles that show the picture there are not drawn again on every frame it passes. */
+export function useRestingPlayhead(): number {
+  const [at, setAt] = useState(() => useEditor.getState().timeUs);
+  useEffect(() => {
+    let timer = 0;
+    let restedIn = currentEpoch();
+    const rest = () => {
+      restedIn = currentEpoch();
+      setAt(useEditor.getState().timeUs);
+    };
+    const stop = useEditor.subscribe((s, prev) => {
+      const justOpened = s.snap?.sessionEpoch !== restedIn;
+      if (s.timeUs === prev.timeUs && s.playing === prev.playing && !justOpened) return;
+      window.clearTimeout(timer);
+      if (!s.playing) timer = window.setTimeout(rest, justOpened ? 0 : REST_MS);
+    });
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+    };
+  }, []);
+  return at;
+}
+
 /** What a tile shows: `key` names all of it, `scene` builds it, only when it is not drawn yet. */
 export type TileSource = { key: string; scene: () => TileScene };
 
@@ -76,9 +113,12 @@ function useTileStill(shot: TileShot | null, epoch: string | undefined): TileFra
   request.current = shot?.request;
   useEffect(() => {
     if (!key || !request.current) return;
+    const replaces = last.current?.epoch === currentEpoch();
     const entry = wanted.get(key);
-    if (entry) entry.count++;
-    else wanted.set(key, { request: request.current(), count: 1, epoch: currentEpoch() });
+    if (entry) {
+      entry.count++;
+      entry.replaces &&= replaces;
+    } else wanted.set(key, { request: request.current(), count: 1, epoch: currentEpoch(), replaces });
     schedule();
     return () => {
       const left = wanted.get(key);
@@ -142,7 +182,10 @@ function useTileMotion(shot: TileShot | null, active: boolean): TileFrame | null
   return frame ?? null;
 }
 
-/** The width in device pixels a tile's picture is drawn at, in steps of 16, so a small resize does not draw it again. */
+/** Drawn at least this many times as wide as it shows, as a picture a few cm wide drawn pixel for pixel on a 1x display is a blur. */
+const DETAIL = 2;
+
+/** The width in pixels a tile's picture is drawn at, in steps of 16, so a small resize does not draw it again. */
 function useTileWidth(ref: RefObject<HTMLElement | null>): number | null {
   const [width, setWidth] = useState<number | null>(null);
   useEffect(() => {
@@ -150,7 +193,7 @@ function useTileWidth(ref: RefObject<HTMLElement | null>): number | null {
     if (!el) return;
     let frame = 0;
     const measure = () => {
-      const px = el.getBoundingClientRect().width * window.devicePixelRatio;
+      const px = el.getBoundingClientRect().width * Math.max(DETAIL, window.devicePixelRatio);
       if (px > 0) setWidth(Math.max(64, Math.ceil(px / 16) * 16));
     };
     measure();
@@ -178,7 +221,8 @@ export function useTilePicture(ref: RefObject<HTMLElement | null>, source: TileS
   // Work done in the background, such as a person found by the background's job or a cover's, can change a frame
   // without an edit: each job that ends asks again, and a frame nothing changed for comes back kept at once.
   const ended = useEditor((s) => Object.values(s.jobs).filter((j) => j.status !== "running").length);
-  const shot = source && width ? { key: `${source.key}|${width}|${ended}`, request: () => ({ scene: whole(source.scene()), width }) } : null;
+  const effects = useEffectsVersion();
+  const shot = source && width ? { key: `${source.key}|${width}|${ended}|${effects}`, request: () => ({ scene: whole(source.scene()), width }) } : null;
   return { still: useTileStill(shot, epoch), motion: useTileMotion(shot, playing) };
 }
 

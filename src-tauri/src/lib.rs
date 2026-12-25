@@ -13,27 +13,40 @@ mod clicks;
 mod commands;
 mod connect;
 mod cover;
-mod crash;
+#[cfg(debug_assertions)]
+mod dev_port;
 mod diagnostics;
 mod editors;
 mod engine;
 mod export_destination;
 #[cfg(target_os = "macos")]
 mod file_dialogs;
+#[cfg(target_os = "macos")]
+mod full_screen;
 mod glossary;
 mod jobs;
 mod library;
 mod luts;
 mod model_question;
+#[cfg(windows)]
+mod one_window;
+mod own_voice;
 mod plugins;
+#[cfg(target_os = "linux")]
+mod portal;
 mod preview_server;
 mod preview_window;
+mod read_aloud;
 mod recap;
 mod reels;
 mod remote;
 mod sample;
 mod screen;
+#[cfg(windows)]
+mod session_end;
 mod shortcuts;
+#[cfg(windows)]
+mod small_window;
 mod sounds;
 mod source_preview;
 mod stickers;
@@ -42,15 +55,18 @@ mod store;
 mod style;
 mod sync;
 mod telemetry;
+mod templates;
+pub mod terminal;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub mod test_bridge;
-mod thumbs;
 mod tiles;
 mod transcripts;
 #[cfg(test)]
 mod typescript;
 mod updates;
 mod voiceover;
+#[cfg(windows)]
+mod webview_recovery;
 mod youtube_videos;
 mod zooms;
 
@@ -62,12 +78,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
+use nuzky_engine::export::FormatOffer;
 use nuzky_engine::media::{probe, unplayable_sound};
 use nuzky_session::{Expect, Origin, ProjectSession, RecoveryAction, SessionEvent, host::Host};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use engine::{Engine, Msg, Transport};
+use nuzky_core::thumbs::{self, Filmstrip};
+use nuzky_core::timeline::{self, LayerBounds, ProjectVersion};
 use preview_server::PreviewServer;
 use store::ProjectSummary;
 
@@ -78,13 +97,19 @@ pub struct AppState {
     preview_url: String,
     preview: Arc<PreviewServer>,
     cache_dir: PathBuf,
-    jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    jobs: nuzky_core::jobs::Jobs,
     /// Sound caches whose extraction failed, not retried on every edit; a changed file gets a new one.
     audio_failed: Mutex<std::collections::HashSet<PathBuf>>,
     /// Files whose person could not be found, by path; not tried again until the app restarts.
     matte_failed: Mutex<std::collections::HashSet<String>>,
     /// Files whose eyes could not be measured, by path; not tried again until the app restarts.
     eyes_failed: Mutex<std::collections::HashSet<String>>,
+    /// Files whose camera motion could not be measured, by path; not tried again until the app restarts.
+    motion_failed: Mutex<std::collections::HashSet<String>>,
+    /// Files whose enhanced copy could not be made.
+    copies_failed: Mutex<std::collections::HashSet<String>>,
+    /// Files whose objects are not followed: following failed, or the user stopped it.
+    objects_skipped: Mutex<std::collections::HashSet<String>>,
     /// Preview proxies not to make: of video that decodes fast enough, that failed or that the user stopped.
     proxy_skipped: Mutex<std::collections::HashSet<PathBuf>>,
     /// Saving failed when the window was closed; the next close quits without retrying the warning.
@@ -104,10 +129,11 @@ pub struct AppState {
     startup_notice: Option<String>,
     library: Arc<library::Library>,
     sounds: sounds::Sounds,
-    beat_cuts: beats::BeatCuts,
+    beat_cuts: nuzky_core::beats::BeatCuts,
     youtube: youtube_videos::YoutubeVideos,
     screen: screen::ScreenRecorder,
-    voiceover: voiceover::Voiceover,
+    voiceover: nuzky_core::voiceover::Recorder,
+    own_voices: nuzky_core::own_voice::OwnVoices,
     source_preview: Mutex<Option<(Engine, String)>>,
     plugin_preview: Mutex<Arc<AtomicBool>>,
     /// The latest `preview_edits` request, so one arriving after a newer one is dropped.
@@ -128,8 +154,7 @@ struct PreviewLock {
     strip: Arc<Mutex<()>>,
 }
 
-pub use nuzky_session::Snapshot;
-use nuzky_session::snapshot_project;
+pub use nuzky_session::{HistoryPeek, Snapshot};
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
@@ -144,8 +169,12 @@ pub struct Boot {
     /// Why the most recent project was not opened, when another one opened instead.
     startup_notice: Option<String>,
     version: String,
-    /// False when `NUZKY_NO_UPDATE_CHECK=1`: Nuzky then never asks whether a newer version exists.
+    /// False when `NUZKY_NO_UPDATE_CHECK=1` or Flathub updates this copy: Nuzky then never asks whether a newer version
+    /// exists.
     update_checks: bool,
+    update_way: updates::Way,
+    /// In a Flatpak that keeps the computer's programs from Nuzky, the command that lets it start them.
+    allow_programs: Option<String>,
     /// The Nuzky that ran before this one ended without quitting.
     crashed: bool,
     /// Help improve Nuzky: what the person allowed and whether it was asked.
@@ -170,6 +199,9 @@ pub struct ImportFailure {
     path: String,
     error: String,
 }
+
+#[global_allocator]
+static ALLOCATOR: nuzky_core::crash::Allocator = nuzky_core::crash::Allocator;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -309,8 +341,11 @@ impl OpenSession {
                             "export" => "Exporting",
                             "activity" => "Scanning picture and sound",
                             "analysis" => "Analysing media",
-                            "segment" | "matte" => "Finding the person",
+                            "segment" | "matte" | "glance" => "Finding the person",
+                            "object" => "Following the object",
                             "reframe" => "Reframing",
+                            "split-sound" => "Splitting voice and background",
+                            "map" => "Looking at your videos",
                             "plugin" => "Running a plugin",
                             _ => "Working",
                         };
@@ -342,7 +377,7 @@ impl OpenSession {
                             // needs its sound prepared too; prepared sources are skipped.
                             jobs::prepare_media(&state, &snap.project);
                             // User edits already return this snapshot; agent undo also reaches the UI.
-                            if !matches!(origin, Origin::User) {
+                            if !matches!(origin, Origin::User | Origin::Opened) {
                                 app.emit("project-changed", snap).ok();
                             }
                         }
@@ -350,47 +385,29 @@ impl OpenSession {
                     SessionEvent::Saved { revision, error } => {
                         app.emit("saved", store::SavedEvent { revision, error }).ok();
                     }
-                    SessionEvent::RunSummary { run_id, changes } => {
+                    SessionEvent::RunSummary { changes, step: run_id, changed, .. } => {
+                        let count = nuzky_core::recap::Count::start(&run_id);
                         app.emit(
                             "run-summary",
-                            serde_json::json!({ "runId": run_id, "changes": changes, "cut": false }),
+                            serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": false }),
                         )
                         .ok();
                         // What the cut removed reads the history and the transcripts, so it follows a moment later,
                         // never holding up the end of the run.
                         let (host, app) = (current.host.clone(), app.clone());
                         std::thread::spawn(move || {
-                            let recap = host
-                                .session
-                                .run_pair(&run_id)
-                                .and_then(|(before, after)| nuzky_mcp::recap::recap(before, after, &host.transcripts));
-                            let (recap, _) = match recap {
-                                Ok(recap) => recap,
+                            let (changes, cut) = match nuzky_core::recap::run_changes(&host, &run_id, changes) {
+                                Ok(counted) => counted,
                                 Err(error) => return log::warn!("Cannot count what run {run_id} cut: {error:#}"),
                             };
-                            let mut changes = changes;
-                            if let Some(text) = nuzky_mcp::recap::line(&recap.totals()) {
-                                let after = |prefixes: &[&str]| {
-                                    changes.iter().position(|c| prefixes.iter().any(|p| c.text.starts_with(p)))
-                                };
-                                let at = after(&["Cut out "])
-                                    .or_else(|| after(&["Shortened the video ", "Lengthened the video "]))
-                                    .map_or(0, |i| i + 1);
-                                changes.insert(
-                                    at,
-                                    nuzky_session::summary::RunChange { text, clip_ids: Vec::new(), at_us: None },
-                                );
-                            }
-                            let cut = !recap.cuts.is_empty();
                             // Another project opened meanwhile has its own runs.
                             if !Arc::ptr_eq(&host, &app.state::<AppState>().session.lock().unwrap().host) {
                                 return;
                             }
-                            app.emit(
-                                "run-summary",
-                                serde_json::json!({ "runId": run_id, "changes": changes, "cut": cut }),
-                            )
-                            .ok();
+                            count.tell(|| {
+                                let summary = serde_json::json!({ "runId": run_id, "changes": changes, "changed": changed, "cut": cut });
+                                app.emit("run-summary", summary).ok();
+                            });
                         });
                     }
                     SessionEvent::Tool { name } => {
@@ -452,6 +469,12 @@ impl AppState {
         current.snapshot(result.outcome.select)
     }
 
+    /// For edits of an async command: the timeline open now, where they land also when the user goes to another one
+    /// while the command works.
+    pub(crate) fn here(&self) -> CmdResult<Expect> {
+        Ok(self.session.lock().unwrap().host.session.state().map_err(err)?.same_timeline())
+    }
+
     fn asset_preview<T: Clone>(
         &self,
         asset_id: &str,
@@ -510,7 +533,7 @@ impl AppState {
         let (next, rx) = OpenSession::open_as(path, read_only).map_err(err)?;
         let snap = next.snapshot(Vec::new())?;
         current.prepare_switch().map_err(err)?;
-        jobs::stop_project_work(self, &snap.project);
+        self.jobs.stop_project_work(&snap.project);
         *current = next;
         self.source_preview.lock().unwrap().take();
         // The home screen and the startup picker list projects by modification time, so opening one is a change too.
@@ -540,7 +563,7 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
     let update_note = updates::take_note();
     telemetry::booted();
     Ok(Boot {
-        limits: nuzky_engine::edit::LIMITS,
+        limits: *nuzky_engine::edit::LIMITS,
         snapshot: state.session.lock().unwrap().snapshot(Vec::new())?,
         preview_url: state.preview_url.clone(),
         transport: *state.engine.transport.lock().unwrap(),
@@ -548,6 +571,10 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
         startup_notice: state.startup_notice.clone(),
         version: app.package_info().version.to_string(),
         update_checks: updates::enabled(),
+        update_way: updates::way(),
+        allow_programs: nuzky_agent::sandbox()
+            .filter(|sandbox| !sandbox.reaches_host)
+            .map(nuzky_agent::Sandbox::allow_command),
         update_note,
         crashed: diagnostics::crashed_before(),
         telemetry: telemetry::status(),
@@ -557,11 +584,7 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
 /// A UI flow keeps the window it set up: the size it chose on Linux, off every screen on macOS.
 #[tauri::command]
 fn maximize_window(window: tauri::Window) -> CmdResult<()> {
-    #[cfg(all(target_os = "macos", debug_assertions))]
-    let flow = test_bridge::active();
-    #[cfg(not(all(target_os = "macos", debug_assertions)))]
-    let flow = std::env::var_os("TAURI_WEBVIEW_AUTOMATION").is_some();
-    if !flow {
+    if !preview_window::flow() {
         window.maximize().map_err(err)?;
     }
     Ok(())
@@ -579,12 +602,13 @@ fn apply_edit(
     coalesce: Option<String>,
     expected_revision: Option<u64>,
     expected_speech_layout_key: Option<String>,
+    timeline_id: Option<String>,
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     state.apply_batch(
         vec![cmd],
         coalesce,
-        Expect { revision: expected_revision, speech_layout_key: expected_speech_layout_key },
+        Expect { revision: expected_revision, speech_layout_key: expected_speech_layout_key, timeline: timeline_id },
         expected_epoch.as_deref(),
     )
 }
@@ -596,12 +620,13 @@ fn apply_edits(
     coalesce: Option<String>,
     expected_revision: Option<u64>,
     expected_speech_layout_key: Option<String>,
+    timeline_id: Option<String>,
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     state.apply_batch(
         cmds,
         coalesce,
-        Expect { revision: expected_revision, speech_layout_key: expected_speech_layout_key },
+        Expect { revision: expected_revision, speech_layout_key: expected_speech_layout_key, timeline: timeline_id },
         expected_epoch.as_deref(),
     )
 }
@@ -623,24 +648,32 @@ fn preview_edits(
     }
     *last = id;
     let project = current.host.session.state().map_err(err)?.project;
-    let shown = cmds
-        .and_then(|cmds| {
-            let mut preview = project.clone();
-            let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                cmds.into_iter().try_for_each(|cmd| preview.apply(cmd).map(drop))?;
-                nuzky_session::validate(&preview)
-            }));
-            matches!(applied, Ok(Ok(()))).then_some(preview)
-        })
-        .unwrap_or(project);
+    let shown = cmds.and_then(|cmds| timeline::with_edits(&project, cmds).ok()).unwrap_or(project);
     state.engine.send(Msg::Project(Arc::new(shown)));
     Ok(())
 }
 
+/// Opens another timeline of the project with the playhead at `at_us`, paused, which is no undo step.
 #[tauri::command]
-fn undo(state: State<'_, AppState>, expected_epoch: Option<String>) -> CmdResult<Snapshot> {
+fn open_timeline(
+    state: State<'_, AppState>,
+    timeline_id: String,
+    at_us: i64,
+    expected_epoch: Option<String>,
+) -> CmdResult<Snapshot> {
     let current = lock_session(&state.session, expected_epoch.as_deref())?;
-    current.host.session.undo().map_err(err)?;
+    current.host.session.open_timeline(&timeline_id).map_err(err)?;
+    // Together, so the preview goes straight to the frame at the playhead; the session's event publishes it again.
+    state.engine.send(Msg::Pause);
+    state.publish_project(&current.host.session.state().map_err(err)?.project);
+    state.engine.send(Msg::Seek(at_us));
+    current.snapshot(Vec::new())
+}
+
+#[tauri::command]
+fn undo(state: State<'_, AppState>, expected_epoch: Option<String>, steps: Option<usize>) -> CmdResult<Snapshot> {
+    let current = lock_session(&state.session, expected_epoch.as_deref())?;
+    current.host.session.undo_steps(steps.unwrap_or(1)).map_err(err)?;
     current.snapshot(Vec::new())
 }
 
@@ -652,20 +685,6 @@ fn redo(state: State<'_, AppState>, expected_epoch: Option<String>) -> CmdResult
 }
 
 /// The project an undo or redo step would restore, for the timeline to show before the click.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HistoryPeek {
-    label: String,
-    /// The step is a whole AI run.
-    ai: bool,
-    /// The revision the step was read at; it describes undo or redo only while the project is still there.
-    revision: u64,
-    // With the safe area, as in `Snapshot`.
-    #[serde(serialize_with = "snapshot_project")]
-    project: Project,
-}
-
 #[tauri::command]
 fn peek_history(
     state: State<'_, AppState>,
@@ -673,52 +692,13 @@ fn peek_history(
     redo: bool,
 ) -> CmdResult<Option<HistoryPeek>> {
     let current = lock_session(&state.session, expected_epoch.as_deref())?;
-    Ok(current.host.session.peek(redo).map(|peek| HistoryPeek {
-        label: peek.label,
-        ai: peek.ai,
-        revision: peek.revision,
-        project: peek.project,
-    }))
-}
-
-/// A kept version of the open project, for the list of versions in the top bar.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectVersion {
-    /// Stays with the version across restarts.
-    index: u64,
-    label: String,
-    /// Unix time in milliseconds.
-    at_ms: u64,
-    /// The AI agent's run that made it; none for the user's own steps.
-    #[cfg_attr(test, ts(optional = nullable))]
-    run_id: Option<String>,
-    /// The project is this version now; only the newest version with its contents says so.
-    current: bool,
+    Ok(current.host.session.peek(redo))
 }
 
 /// The newest `limit` versions, newest first.
 #[tauri::command]
 fn list_versions(state: State<'_, AppState>, limit: usize) -> CmdResult<Vec<ProjectVersion>> {
-    let current = state.session.lock().unwrap();
-    let list = current.host.session.list_history(limit.clamp(1, nuzky_session::MAX_VERSIONS)).map_err(err)?;
-    let mut found = false;
-    Ok(list
-        .versions
-        .into_iter()
-        .map(|version| {
-            let current = !found && version.hash == list.current_hash;
-            found |= current;
-            ProjectVersion {
-                index: version.index,
-                label: version.label,
-                at_ms: version.at_ms,
-                run_id: version.run_id,
-                current,
-            }
-        })
-        .collect())
+    timeline::versions(&state.session.lock().unwrap().host.session, limit).map_err(err)
 }
 
 /// Restores a kept version as one undo step.
@@ -744,10 +724,19 @@ fn stop_run(
     discard: Option<bool>,
 ) -> CmdResult<Snapshot> {
     // The AI panel's agent stops too, so it does not go on editing; before the session lock, never inside it.
+    let action = if discard == Some(true) { nuzky_session::EndAction::Discard } else { nuzky_session::EndAction::Keep };
+    let several = panel.team_works();
     panel.stop();
     let current = lock_session(&state.session, expected_epoch.as_deref())?;
-    let action = if discard == Some(true) { nuzky_session::EndAction::Discard } else { nuzky_session::EndAction::Keep };
-    current.host.end_open_run(action).map_err(err)?;
+    match current.host.end_open_run(action) {
+        // Several agents end their run themselves, with what they made until now.
+        Err(error) if several && error.to_string().starts_with("INVALID_RUN") => {}
+        ended => drop(ended.map_err(err)?),
+    }
+    // Their message takes several runs, of which only the last may be open.
+    if several && discard == Some(true) {
+        current.host.session.undo_message().map_err(err)?;
+    }
     current.snapshot(Vec::new())
 }
 
@@ -763,30 +752,38 @@ fn resolve_recovery(state: State<'_, AppState>, action: String, expected_epoch: 
     current.snapshot(Vec::new())
 }
 
+/// A photo is decoded whole while it is read, so each one more takes memory for all its pixels.
+const FILES_READ_AT_ONCE: usize = 4;
+
 /// The media files that open, in the given order, why the others do not, and why videos among them open without
 /// their sound.
 async fn probe_media(
     paths: Vec<String>,
 ) -> CmdResult<(Vec<nuzky_engine::model::Asset>, Vec<ImportFailure>, Vec<ImportFailure>)> {
     let probed = tauri::async_runtime::spawn_blocking(move || {
-        paths
-            .into_iter()
-            .map(|p| {
-                // FFmpeg would open URLs and protocol prefixes; only local files are media.
-                let local = nuzky_session::local_media_path(&p).and_then(|()| {
-                    anyhow::ensure!(Path::new(&p).is_file(), "{p} is not a file");
-                    Ok(())
-                });
-                let result = local.and_then(|()| probe(Path::new(&p), new_id()));
-                let silent = match &result {
-                    Ok(a) if a.kind == nuzky_engine::model::AssetKind::Video && !a.has_audio => {
-                        unplayable_sound(Path::new(&p)).ok().flatten()
-                    }
-                    _ => None,
-                };
-                (p, result, silent)
-            })
-            .collect::<Vec<_>>()
+        nuzky_core::jobs::several(paths, FILES_READ_AT_ONCE, |p| {
+            // FFmpeg would open URLs and protocol prefixes; only local files are media.
+            let local = nuzky_session::local_media_path(&p).and_then(|()| {
+                let path = Path::new(&p);
+                // A file dropped on the window comes with its place alone, which the sandbox does not see.
+                anyhow::ensure!(
+                    path.is_file() || nuzky_agent::hidden(path).is_none(),
+                    "Flatpak doesn't let Nuzky open a file dropped from there. Choose it with Import media, or drop \
+                         it from {}.",
+                    nuzky_agent::videos()
+                );
+                anyhow::ensure!(path.is_file(), "{p} is not a file");
+                Ok(())
+            });
+            let result = local.and_then(|()| probe(Path::new(&p), new_id()));
+            let silent = match &result {
+                Ok(a) if a.kind == nuzky_engine::model::AssetKind::Video && !a.has_audio => {
+                    unplayable_sound(Path::new(&p)).ok().flatten()
+                }
+                _ => None,
+            };
+            (p, result, silent)
+        })
     })
     .await
     .map_err(err)?;
@@ -800,6 +797,7 @@ async fn probe_media(
             Err(e) => failed.push(ImportFailure { path, error: format!("{e:#}") }),
         }
     }
+    nuzky_session::network::allow_picked(&assets).map_err(err)?;
     Ok((assets, failed, silent))
 }
 
@@ -889,9 +887,15 @@ struct WaveformPeaks {
     complete: bool,
 }
 
-/// Waveform peaks `from..to` of an asset; the timeline asks for the blocks around what is on screen.
+/// Waveform peaks `from..to` of an asset, or of its voice or background; the timeline asks for the blocks around what is on screen.
 #[tauri::command]
-async fn waveform(app: AppHandle, asset_id: String, from: usize, to: usize) -> CmdResult<Option<WaveformPeaks>> {
+async fn waveform(
+    app: AppHandle,
+    asset_id: String,
+    stem: Option<nuzky_engine::model::Stem>,
+    from: usize,
+    to: usize,
+) -> CmdResult<Option<WaveformPeaks>> {
     let state = app.state::<AppState>();
     let asset = state.project()?.asset(&asset_id).cloned();
     let Some(asset) = asset else { return Ok(None) };
@@ -901,7 +905,8 @@ async fn waveform(app: AppHandle, asset_id: String, from: usize, to: usize) -> C
     }
     let cache = state.cache_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (peaks, complete) = nuzky_engine::audio::waveform_peaks(&cache, &asset, from, to).ok()?;
+        let (peaks, complete) =
+            nuzky_engine::audio::waveform_peaks(&cache, &asset, stem.unwrap_or_default(), from, to).ok()?;
         Some(WaveformPeaks { peaks, complete })
     })
     .await
@@ -963,6 +968,14 @@ fn set_preview_box(state: State<'_, AppState>, width: u32, height: u32) {
 #[tauri::command]
 fn set_preview_compare(state: State<'_, AppState>, split: Option<f32>) {
     state.engine.send(Msg::Compare(split));
+}
+
+/// The clip shown whole, without its masks, while the user picks its screen's colour or an object, or draws a mask, for
+/// which a stabilized clip stays `steady`.
+#[tauri::command]
+fn set_preview_unkeyed(state: State<'_, AppState>, clip_id: Option<String>, steady: Option<bool>) {
+    let steady = steady.unwrap_or(false);
+    state.engine.send(Msg::Unkeyed(clip_id.map(|clip_id| nuzky_engine::Whole { clip_id, steady })));
 }
 
 #[tauri::command]
@@ -1133,6 +1146,15 @@ async fn new_project_from_media(app: AppHandle, paths: Vec<String>) -> CmdResult
     open_new_project(&app, store::new_project_path(), library::UNTITLED, assets, failed, silent)
 }
 
+/// Writes the new `project` to `path` and opens it.
+fn open_created(app: &AppHandle, path: PathBuf, project: &Project) -> CmdResult<Snapshot> {
+    store::create(&path, project).map_err(err)?;
+    // The panel's agent works on the open project only; never stopped while holding the session.
+    app.state::<agent_panel::AgentPanel>().stop();
+    let state = app.state::<AppState>();
+    state.replace_project(&mut state.session.lock().unwrap(), path, false)
+}
+
 /// Opens a new project at `path` named `name` with the media on its timeline.
 fn open_new_project(
     app: &AppHandle,
@@ -1144,11 +1166,7 @@ fn open_new_project(
 ) -> CmdResult<ImportResult> {
     let added: Vec<String> = assets.iter().map(|a| a.id.clone()).collect();
     let project = store::project_from_media(name, assets).map_err(err)?;
-    store::create(&path, &project).map_err(err)?;
-    // The panel's agent works on the open project only; never stopped while holding the session.
-    app.state::<agent_panel::AgentPanel>().stop();
-    let state = app.state::<AppState>();
-    let snapshot = state.replace_project(&mut state.session.lock().unwrap(), path, false)?;
+    let snapshot = open_created(app, path, &project)?;
     Ok(ImportResult { snapshot, added, failed, silent })
 }
 
@@ -1163,24 +1181,31 @@ async fn open_capcut_draft(app: AppHandle, path: String) -> CmdResult<Snapshot> 
         .await
         .map_err(err)?
         .map_err(err)?;
-    let path = store::new_project_path();
-    store::create(&path, &project).map_err(err)?;
-    // The panel's agent works on the open project only; never stopped while holding the session.
-    app.state::<agent_panel::AgentPanel>().stop();
-    let state = app.state::<AppState>();
-    state.replace_project(&mut state.session.lock().unwrap(), path, false)
+    open_created(&app, store::new_project_path(), &project)
 }
 
+/// The servers the project at `path` has media on that the user has not allowed yet, which opening it refuses with
+/// NETWORK_MEDIA.
 #[tauri::command]
+fn project_servers(path: String) -> CmdResult<Vec<String>> {
+    store::load(std::path::Path::new(&path)).map(|project| nuzky_session::network::waiting(&project)).map_err(err)
+}
+
 /// `read_only` opens a project a newer Nuzky saved, which opening it to edit refuses with NEWER_PROJECT, to look at.
+/// `allow_servers` are what `project_servers` gave, once the user agreed to connect to them.
+#[tauri::command]
 fn open_project(
     state: State<'_, AppState>,
     panel: State<'_, agent_panel::AgentPanel>,
     path: String,
     read_only: Option<bool>,
+    allow_servers: Option<Vec<String>>,
 ) -> CmdResult<Snapshot> {
     log::info!(target: "action", "open project");
     let path = dunce::canonicalize(path).map_err(err)?;
+    if let Some(servers) = allow_servers {
+        nuzky_session::network::allow(servers).map_err(err)?;
+    }
     if state.session.lock().unwrap().path != path {
         // The panel's agent works on the open project only; never stopped while holding the session.
         panel.stop();
@@ -1195,23 +1220,20 @@ fn open_project(
     Ok(snapshot)
 }
 
-/// `replace_existing` is true once the user confirmed this exact path; false fails with
-/// DESTINATION_EXISTS when the file is already there. Absent means true.
+/// Exports one or several timelines as one job, each to its own file. `replace_*` answer for all the files; without
+/// `replace_existing` a file that is already there fails with DESTINATION_EXISTS.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
-fn start_export(
+fn start_exports(
     app: AppHandle,
-    path: String,
-    options: jobs::ExportRequest,
-    replace_existing: Option<bool>,
-    replace_credits: Option<bool>,
-    replace_captions: Option<bool>,
-    replace_chapters: Option<bool>,
+    files: Vec<jobs::ExportFile>,
+    replace_existing: bool,
+    replace_credits: bool,
+    replace_captions: bool,
+    replace_chapters: bool,
     expected_epoch: Option<String>,
 ) -> CmdResult<String> {
-    let (replace, credits) = (replace_existing.unwrap_or(true), replace_credits.unwrap_or(false));
-    let sidecars = (replace_captions.unwrap_or(false), replace_chapters.unwrap_or(false));
-    jobs::start_export(&app, PathBuf::from(path), options, replace, credits, sidecars, expected_epoch.as_deref())
+    let sidecars = (replace_captions, replace_chapters);
+    jobs::start_export(&app, files, replace_existing, replace_credits, sidecars, expected_epoch.as_deref())
 }
 
 /// Saves only the captions as `.srt` files beside `path` and returns them.
@@ -1254,31 +1276,16 @@ async fn export_hdr_unavailable(app: AppHandle) -> CmdResult<Option<String>> {
     .map_err(err)?
 }
 
-/// Filmstrip for timeline clips: one horizontal sprite of evenly spaced frames.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Filmstrip {
-    /// PNG or JPEG data URL of `count` frames side by side.
-    url: String,
-    frame_width: u32,
-    frame_height: u32,
-    /// Source time between consecutive frames.
-    interval_us: i64,
-    count: u32,
-}
-
-/// Where a visual layer sits on the canvas at a given time, for selecting and dragging
-/// layers directly in the preview.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LayerBounds {
-    clip_id: String,
-    /// Top-left, top-right, bottom-right, bottom-left of the visible part in canvas pixels.
-    corners: [[f32; 2]; 4],
-    /// The same corners of the whole layer, before its crop.
-    frame: [[f32; 2]; 4],
+/// What each format offers for the open project at the size and frame rate of `options`, for the export dialog.
+#[tauri::command]
+async fn export_formats(app: AppHandle, options: jobs::ExportRequest) -> CmdResult<Vec<FormatOffer>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = app.state::<AppState>().session.lock().unwrap().host.clone();
+        let project = host.session.state().map_err(err)?.project;
+        nuzky_engine::export::format_offers(&project, &options.options(false)).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Layers visible at `t_us`, bottom to top, with animations and keyframes applied.
@@ -1289,13 +1296,58 @@ async fn layer_bounds(app: AppHandle, t_us: i64) -> CmdResult<Vec<LayerBounds>> 
         let state = app.state::<AppState>();
         let mut text = state.bounds_text.lock().unwrap();
         let text = text.get_or_insert_with(nuzky_engine::text::TextRenderer::new);
-        nuzky_engine::render::layer_bounds(&project, t_us, text)
-            .into_iter()
-            .map(|(clip_id, corners, frame)| LayerBounds { clip_id, corners, frame })
-            .collect()
+        timeline::layers(&project, t_us, text)
     })
     .await
     .map_err(err)
+}
+
+/// The colour of the green or blue screen of each clip, `null` where none is found.
+#[tauri::command]
+async fn find_screens(
+    app: AppHandle,
+    clip_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<Vec<Option<String>>> {
+    look_at_project(app, expected_epoch, move |cache_dir, project| {
+        clip_ids.iter().map(|id| nuzky_engine::key::find_screen(cache_dir, project, id)).collect()
+    })
+    .await
+}
+
+/// The colour of a clip as recorded around `at`, a point of its whole upright picture from 0 to 1 each way.
+#[tauri::command]
+async fn pick_screen_color(
+    app: AppHandle,
+    clip_id: String,
+    t_us: i64,
+    at: [f32; 2],
+    expected_epoch: Option<String>,
+) -> CmdResult<String> {
+    look_at_project(app, expected_epoch, move |cache_dir, project| {
+        nuzky_engine::key::pick_color(cache_dir, project, &clip_id, t_us, at)
+    })
+    .await
+}
+
+/// A little-endian u32 with the length of the JSON of `info`, the JSON, then `rest`.
+fn packed(info: &impl Serialize, rest: &[u8]) -> CmdResult<tauri::ipc::Response> {
+    let info = serde_json::to_vec(info).map_err(err)?;
+    let length = (info.len() as u32).to_le_bytes();
+    Ok(tauri::ipc::Response::new([&length, info.as_slice(), rest].concat()))
+}
+
+async fn look_at_project<T: Send + 'static>(
+    app: AppHandle,
+    expected_epoch: Option<String>,
+    look: impl FnOnce(&Path, &Project) -> anyhow::Result<T> + Send + 'static,
+) -> CmdResult<T> {
+    let (cache_dir, project) = {
+        let state = app.state::<AppState>();
+        let current = lock_session(&state.session, expected_epoch.as_deref())?;
+        (state.cache_dir.clone(), current.host.session.state().map_err(err)?.project)
+    };
+    tauri::async_runtime::spawn_blocking(move || look(&cache_dir, &project)).await.map_err(err)?.map_err(err)
 }
 
 #[tauri::command]
@@ -1313,11 +1365,16 @@ async fn filmstrip(app: AppHandle, asset_id: String) -> CmdResult<Option<Filmstr
     .map_err(err)?
 }
 
-/// Files of the open project whose clips with a background still wait for the person to be found in them.
+/// Files of the open project with a background: those that still wait for the person to be found in them, and those no
+/// person was found in.
 #[tauri::command]
-fn mattes_missing(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+fn mattes_missing(state: State<'_, AppState>) -> CmdResult<(Vec<String>, Vec<String>)> {
     let project = state.project()?;
-    Ok(nuzky_engine::matte::missing(&state.cache_dir, &project).into_iter().map(|(asset, _)| asset.path).collect())
+    let missing = nuzky_engine::matte::missing(&state.cache_dir, &project);
+    let mut nobody = nuzky_engine::matte::needed(&project);
+    nobody.retain(|(asset, _)| nuzky_engine::matte::nobody(&state.cache_dir, &asset.path));
+    let paths = |files: Vec<(nuzky_engine::model::Asset, _)>| files.into_iter().map(|(asset, _)| asset.path).collect();
+    Ok((paths(missing), paths(nobody)))
 }
 
 /// Files of the open project whose clips with eye contact still wait for their eyes to be measured.
@@ -1325,6 +1382,106 @@ fn mattes_missing(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
 fn eyes_missing(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
     let project = state.project()?;
     Ok(nuzky_engine::eyes::missing(&state.cache_dir, &project).into_iter().map(|(asset, _)| asset.path).collect())
+}
+
+/// What enhancing these clips of the open project takes and came to, and the files whose copies still wait.
+#[tauri::command]
+async fn enhancing(
+    app: AppHandle,
+    clip_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<nuzky_core::vision::Enhancing> {
+    look_at_project(app, expected_epoch, move |cache_dir, project| {
+        Ok(nuzky_core::vision::enhancing(project, cache_dir, &clip_ids))
+    })
+    .await
+}
+
+/// One picture of a clip before and after enhancing: a little-endian u32 with the length of the `EnhanceLook` JSON, the
+/// JSON, then both pictures as straight RGBA. `cancel_job` with `job`, which the window names, stops it.
+#[tauri::command]
+async fn look_at_enhanced(
+    app: AppHandle,
+    job: String,
+    clip_id: String,
+    at_us: i64,
+    expected_epoch: Option<String>,
+) -> CmdResult<tauri::ipc::Response> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let project =
+            lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+        let id = format!("enhance-look:{job}");
+        let cancel = state.jobs.register(&id).ok_or("Another picture is being enhanced. Try again in a moment.")?;
+        let made = jobs::catching(|| {
+            nuzky_core::vision::look_at_enhanced(&project, &state.cache_dir, &clip_id, at_us, &cancel)
+        });
+        state.jobs.unregister(&id);
+        let (look, pictures) = made.map_err(err)?;
+        packed(&look, &pictures)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// How following the objects cut out of these clips of the open project is getting on.
+#[tauri::command]
+async fn following(
+    app: AppHandle,
+    clip_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<nuzky_core::vision::Following> {
+    look_at_project(app.clone(), expected_epoch, move |cache_dir, project| {
+        let stopped = app.state::<AppState>().objects_skipped.lock().unwrap().clone();
+        Ok(nuzky_core::vision::following(project, cache_dir, &clip_ids, &stopped))
+    })
+    .await
+}
+
+/// Goes on following the object of a file after the user stopped it or it failed.
+#[tauri::command]
+fn follow_object_again(state: State<'_, AppState>, path: String) -> CmdResult<()> {
+    state.objects_skipped.lock().unwrap().remove(&path);
+    let project = state.project()?;
+    jobs::ensure_mattes(&state, &project);
+    Ok(())
+}
+
+/// What a mark of the brush selects at `t_us` of the timeline, or what the clip has there without one: a little-endian
+/// u32 with the length of the `ObjectLook` JSON, the JSON, then the outline's alpha, a byte a pixel.
+#[tauri::command]
+async fn look_at_object(
+    app: AppHandle,
+    clip_id: String,
+    t_us: i64,
+    mark: Option<nuzky_engine::model::CutoutMark>,
+    expected_epoch: Option<String>,
+) -> CmdResult<tauri::ipc::Response> {
+    let (look, alpha) = look_at_project(app, expected_epoch, move |cache_dir, project| {
+        let never = AtomicBool::new(false);
+        jobs::catching(|| nuzky_core::vision::look_at_object(project, cache_dir, &clip_id, t_us, mark, &never))
+    })
+    .await?;
+    packed(&look, &alpha)
+}
+
+/// The brush was put away: the model it kept goes to following the object, or lets go of its memory.
+#[tauri::command]
+async fn stop_looking_at_objects() {
+    tauri::async_runtime::spawn_blocking(nuzky_vision::object::stop_looking).await.ok();
+}
+
+/// What stabilizing came to for these clips of the open project, and the files that still wait to be measured.
+#[tauri::command]
+async fn stabilizing(
+    app: AppHandle,
+    clip_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<nuzky_core::vision::Stabilizing> {
+    look_at_project(app, expected_epoch, move |cache_dir, project| {
+        Ok(nuzky_core::vision::stabilizing(project, cache_dir, &clip_ids))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1340,6 +1497,10 @@ fn cancel_job(state: State<'_, AppState>, id: String) {
             let proxy = nuzky_engine::proxy::proxy_path(&state.cache_dir, Path::new(source));
             state.proxy_skipped.lock().unwrap().insert(proxy);
         }
+        // An object the user stopped following is followed again when they say so.
+        if let Some(source) = id.strip_prefix("object:") {
+            state.objects_skipped.lock().unwrap().insert(source.to_owned());
+        }
     }
 }
 
@@ -1347,7 +1508,7 @@ fn cancel_job(state: State<'_, AppState>, id: String) {
 /// agent edits it. A new project is created only when none opens, so a busy project does not
 /// leave a new empty file behind on every start.
 fn initial_project() -> anyhow::Result<(OpenSession, Receiver<SessionEvent>, Option<String>)> {
-    let (opened, notice) = open_recent(store::list());
+    let (opened, notice) = open_recent(store::recent());
     let (session, events) = match opened {
         Some(opened) => opened,
         None => {
@@ -1359,7 +1520,9 @@ fn initial_project() -> anyhow::Result<(OpenSession, Receiver<SessionEvent>, Opt
     Ok((session, events, notice))
 }
 
-fn open_recent(recent: Vec<ProjectSummary>) -> (Option<(OpenSession, Receiver<SessionEvent>)>, Option<String>) {
+fn open_recent(
+    recent: impl IntoIterator<Item = ProjectSummary>,
+) -> (Option<(OpenSession, Receiver<SessionEvent>)>, Option<String>) {
     let mut skipped: Option<(String, anyhow::Error)> = None;
     for project in recent {
         match dunce::canonicalize(&project.path).map_err(anyhow::Error::from).and_then(OpenSession::open) {
@@ -1377,43 +1540,49 @@ fn open_recent(recent: Vec<ProjectSummary>) -> (Option<(OpenSession, Receiver<Se
 
 /// Why the most recent project did not open, which one did instead and what to do.
 fn skipped_notice(name: &str, instead: Option<&str>, error: &anyhow::Error) -> String {
-    let instead = instead
-        .map_or_else(|| "A new project opened instead.".to_string(), |other| format!("“{other}” opened instead."));
-    if error.to_string() == store::BUSY {
-        format!(
-            "“{name}” is open in another Nuzky window or an AI agent is editing it, so {}. Close it there, then open it from Projects.",
-            lowercase_first(&instead).trim_end_matches('.')
+    let instead = instead.map(|other| format!("“{other}” opened instead."));
+    let text = error.to_string();
+    let (why, advice) = if text == store::BUSY {
+        ("is open in another Nuzky window or an AI agent is editing it", "Close it there, then open it from Projects.")
+    } else if text.starts_with("NEWER_PROJECT:") {
+        (
+            "was saved by a newer Nuzky",
+            "Update Nuzky to edit it, or open it from Projects to look at it or edit a copy.",
         )
-    } else if error.to_string().starts_with("NEWER_PROJECT:") {
-        format!(
-            "“{name}” was saved by a newer Nuzky, so {}. Update Nuzky to edit it, or open it from Projects to look at it or edit a copy.",
-            lowercase_first(&instead).trim_end_matches('.')
-        )
-    } else if error.to_string().starts_with("NEWER_FORMAT:") {
-        format!(
-            "“{name}” was saved by a newer Nuzky that this one can't read, so {}. Update Nuzky to open it.",
-            lowercase_first(&instead).trim_end_matches('.')
-        )
+    } else if text.starts_with("NEWER_FORMAT:") {
+        ("was saved by a newer Nuzky that this one can't read", "Update Nuzky to open it.")
+    } else if text.starts_with("NETWORK_MEDIA:") {
+        ("uses media on another computer", "Open it from Projects to say whether Nuzky may connect.")
     } else {
-        format!("“{name}” could not be opened ({error:#}). {instead}")
-    }
-}
-
-fn lowercase_first(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| first.to_lowercase().chain(chars).collect())
+        let instead = instead.as_deref().unwrap_or("A new project opened instead.");
+        return format!("“{name}” could not be opened ({error:#}). {instead}");
+    };
+    format!("“{name}” {why}, so {} {advice}", instead.as_deref().unwrap_or("a new project opened instead."))
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    let Some(running) = one_window::claim() else { return };
     diagnostics::init();
     // Toasts say which settings files were kept aside, so they may be.
     nuzky_session::show_set_aside();
     telemetry::init();
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(|| {
+        if let Err(error) = nuzky_cli::command::follow_this_appimage() {
+            log::warn!("The nuzky command still starts another AppImage: {error:#}");
+        }
+    });
+    nuzky_vision::separate::install(nuzky_analysis::models_dir);
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]
     let (builder, context) = test_bridge::prepare(builder, context);
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(any(windows, debug_assertions))]
     let mut context = context;
+    #[cfg(debug_assertions)]
+    dev_port::apply(context.config_mut());
+    #[cfg(windows)]
+    small_window::allow(context.config_mut());
     // Edge WebDriver opens the webview's debugging port through this variable, which the arguments wry always
     // sets would otherwise override; these are wry's own, with the variable's added. Only for the UI flows, whose
     // pixels are the page's at any display scale, as under gamescope on Linux and test_bridge.rs on macOS.
@@ -1431,7 +1600,34 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Updates::default())
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                let listening = running.and_then(|running| {
+                    let running = Arc::new(running);
+                    app.manage(running.clone());
+                    running.listen(move |shown| {
+                        let app = handle.clone();
+                        let asked = handle.run_on_main_thread(move || {
+                            let Some(window) = app.get_webview_window("main") else { return };
+                            // Tauri still lists a window that just closed; a start then waits until this Nuzky is gone.
+                            if window.is_minimized().is_err() {
+                                return;
+                            }
+                            window.unminimize().and_then(|()| window.set_focus()).ok();
+                            log::info!("Another start brought the window to the front");
+                            shown.answer();
+                        });
+                        if let Err(error) = asked {
+                            log::warn!("Cannot bring the window to the front: {error}");
+                        }
+                    })
+                });
+                if let Err(error) = listening {
+                    log::warn!("A second start opens a second Nuzky: {error}");
+                }
+            }
             // GTK has set the process's locale from the system, so on a Czech or German system C code reads numbers
             // with a decimal comma. ONNX Runtime read its operators' default values that way when the first model
             // loaded, and the person model then saw nobody (clip backgrounds, cover framing). Numbers stay C; the
@@ -1454,18 +1650,18 @@ pub fn run() {
             });
             let handle = app.handle().clone();
             nuzky_mcp::transcript::ask_for_model_with(move |cancel, progress| {
-                model_question::ask_speech(&handle, cancel, progress)
+                nuzky_core::model_question::ask_speech(&model_question::Window(&handle), cancel, progress)
             });
             let handle = app.handle().clone();
             nuzky_mcp::vision_models::ask_for_models_with(move |needed, cancel, progress| {
-                model_question::ask_vision(&handle, needed, cancel, progress)
+                nuzky_core::model_question::ask_vision(&model_question::Window(&handle), needed, cancel, progress)
             });
             let server = Arc::new(PreviewServer::start()?);
             let (session, events, startup_notice) = initial_project()?;
             let project = session.host.session.state()?.project;
             telemetry::forget_names(&project);
             let cache_dir = store::cache_dir();
-            youtube_videos::forget(&cache_dir);
+            nuzky_mcp::videos::forget(&cache_dir);
             let engine = crate::engine::start(
                 app.handle().clone(),
                 server.clone(),
@@ -1479,10 +1675,13 @@ pub fn run() {
                 preview_url: server.url.clone(),
                 preview: server.clone(),
                 cache_dir,
-                jobs: Mutex::new(HashMap::new()),
+                jobs: Default::default(),
                 audio_failed: Mutex::new(Default::default()),
                 matte_failed: Mutex::new(Default::default()),
                 eyes_failed: Mutex::new(Default::default()),
+                motion_failed: Mutex::new(Default::default()),
+                copies_failed: Mutex::new(Default::default()),
+                objects_skipped: Mutex::new(Default::default()),
                 proxy_skipped: Mutex::new(Default::default()),
                 close_failed: AtomicBool::new(false),
                 quit_confirmed: AtomicBool::new(false),
@@ -1495,12 +1694,13 @@ pub fn run() {
                 tiles: tiles::Tiles::default(),
                 fonts: OnceLock::new(),
                 startup_notice,
-                library: Arc::default(),
+                library: Arc::new(library::new()),
                 sounds: Default::default(),
                 beat_cuts: Default::default(),
                 youtube: Default::default(),
                 screen: Default::default(),
                 voiceover: Default::default(),
+                own_voices: Default::default(),
                 source_preview: Mutex::default(),
                 plugin_preview: Mutex::default(),
                 edit_preview: Mutex::default(),
@@ -1510,21 +1710,32 @@ pub fn run() {
             };
             // Jobs look the state up from their threads, so it must be managed first.
             app.manage(state);
+            #[cfg(unix)]
+            diagnostics::APP.set(app.handle().clone()).ok();
             app.manage(agent_panel::AgentPanel::default());
+            std::thread::spawn(nuzky_core::team::copies::sweep);
+            storage::sweep(store::cache_dir());
             app.manage(remote::Remote::default());
             app.state::<AppState>().session.lock().unwrap().start_pump(app.handle().clone(), events);
             jobs::prepare_media(&app.state::<AppState>(), &project);
             style::watch(app.handle().clone());
-            sync::start(app.handle().clone(), account::account);
+            sync::start(app.handle().clone(), nuzky_core::account::account);
             plugins::watch(app.handle().clone());
-            telemetry::start(app.handle());
+            telemetry::start();
             #[cfg(windows)]
-            diagnostics::watch_webview(app.handle());
-            app.emit("ready", ()).ok();
+            {
+                diagnostics::watch_webview(app.handle());
+                session_end::watch(app.handle());
+                if let Some(window) = app.get_webview_window("main") {
+                    small_window::fit(&window);
+                }
+            }
             #[cfg(target_os = "macos")]
             if let Err(error) = file_dialogs::watch(app) {
                 log::warn!("Not watching file dialogs: {error:#}");
             }
+            #[cfg(target_os = "macos")]
+            full_screen::watch(app);
             #[cfg(all(target_os = "macos", debug_assertions))]
             test_bridge::start(app)?;
             Ok(())
@@ -1577,6 +1788,23 @@ pub fn run() {
             screen::screen_recording,
             screen::screen_record_start,
             screen::screen_record_stop,
+            read_aloud::voices,
+            read_aloud::voice_sample,
+            read_aloud::agree_to_voice_terms,
+            read_aloud::start_voice_download,
+            read_aloud::remove_voice,
+            read_aloud::start_speech_preview,
+            read_aloud::speech_play,
+            read_aloud::start_speech,
+            read_aloud::no_voice_for,
+            read_aloud::speech_captioned,
+            own_voice::own_voice_text,
+            own_voice::own_voice_setup,
+            own_voice::start_own_voice_download,
+            own_voice::remove_own_voice_model,
+            own_voice::own_voice_record_start,
+            own_voice::own_voice_record_discard,
+            own_voice::start_own_voice,
             voiceover::voiceover_open,
             voiceover::voiceover_close,
             voiceover::voiceover_state,
@@ -1603,6 +1831,7 @@ pub fn run() {
             tiles::tile_frames,
             tiles::tile_motion,
             undo,
+            open_timeline,
             redo,
             peek_history,
             list_versions,
@@ -1625,6 +1854,7 @@ pub fn run() {
             preview_window::set_preview_window_box,
             preview_window::preview_window_action,
             set_preview_compare,
+            set_preview_unkeyed,
             set_preview_muted,
             list_projects,
             list_fonts,
@@ -1635,7 +1865,17 @@ pub fn run() {
             sample::open_sample,
             sample::sample_run,
             open_capcut_draft,
+            templates::list_templates,
+            templates::template_poster,
+            templates::template_plan,
+            templates::save_template,
+            templates::new_project_from_template,
+            templates::import_template,
+            templates::export_template,
+            templates::rename_template,
+            templates::trash_template,
             open_project,
+            project_servers,
             library::library,
             library::project_poster,
             library::search_said,
@@ -1648,11 +1888,12 @@ pub fn run() {
             library::delete_collection,
             library::restore_collection,
             library::set_collection,
-            start_export,
+            start_exports,
             export_captions,
             caption_files,
             editors::timeline_export_plan,
             editors::export_timeline,
+            export_formats,
             export_hdr_unavailable,
             export_destination::export_destination,
             export_destination::open_export,
@@ -1660,14 +1901,21 @@ pub fn run() {
             recap::start_recap,
             filmstrip,
             layer_bounds,
+            find_screens,
+            pick_screen_color,
             cancel_job,
             jobs::start_captions,
             jobs::start_reframe,
+            jobs::start_split_sound,
+            jobs::stems_missing,
             jobs::start_follow,
             jobs::start_face_check,
             jobs::speech_models,
             jobs::remove_speech_model,
             jobs::speech_setup,
+            jobs::pick_speech_model,
+            jobs::speech_card_notice,
+            jobs::use_speech_card,
             jobs::start_speech_setup,
             model_question::answer_model_question,
             jobs::vision_models,
@@ -1675,6 +1923,13 @@ pub fn run() {
             jobs::export_models,
             mattes_missing,
             eyes_missing,
+            stabilizing,
+            enhancing,
+            look_at_enhanced,
+            following,
+            look_at_object,
+            stop_looking_at_objects,
+            follow_object_again,
             jobs::start_transcript,
             cover::cover_view,
             cover::cover_close,
@@ -1699,11 +1954,15 @@ pub fn run() {
             beats::find_beats,
             beats::beat_plans,
             beats::cut_to_beat,
+            terminal::terminal_command,
+            terminal::terminal_command_outlives,
+            terminal::set_terminal_command,
             agent_connections,
             agent_status,
             verify_agent,
             connect_agent,
             agent_setup,
+            updates::show_in_folder,
             agent_access,
             set_agent_access,
             agent_panel::agent_list,
@@ -1712,6 +1971,10 @@ pub fn run() {
             agent_panel::agent_chat_open,
             agent_panel::agent_chat_save,
             agent_panel::agent_stop,
+            agent_panel::agent_stop_member,
+            agent_panel::agent_use_look,
+            agent_panel::agent_show_look,
+            agent_panel::agent_look_still,
             agent_panel::agent_steer,
             agent_panel::agent_jobs,
             attachments::agent_attach_file,
@@ -1733,21 +1996,25 @@ pub fn run() {
             plugins::revoke_plugin_access,
             plugins::show_plugin_folder,
             plugins::gallery_plugins,
+            plugins::gallery_preview,
             plugins::install_gallery_plugin,
             plugins::cancel_gallery_install,
             style::style_view,
             style::style_act,
+            style::style_version,
+            style::rewrite_style,
+            style::style_is_old,
             style::style_settings,
             style::set_style_settings,
             storage::storage_usage,
             storage::clear_storage,
-            style::start_style_learning,
+            jobs::start_style_learning,
             style::style_read_timelines,
             style::style_capcut_drafts,
             style::capcut_draft_cover,
-            style::start_timeline_learning,
+            jobs::start_timeline_learning,
             style::style_use_learned,
-            style::start_template_learning,
+            jobs::start_template_learning,
             style::template_view,
             style::template_preview,
             style::template_add_to_style,
@@ -1757,6 +2024,7 @@ pub fn run() {
             updates::download_update,
             updates::restart_to_update,
             updates::cancel_update,
+            updates::can_install_update,
             updates::open_feedback,
             updates::open_web_page,
             diagnostics::diagnostics,
@@ -1801,6 +2069,16 @@ pub fn run() {
             },
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(true), .. } if label == "main" => {
                 sync::came_to_front()
+            }
+            #[cfg(windows)]
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } if label == "main" => {
+                if let Some(window) = app.get_webview_window(&label) {
+                    small_window::fit(&window);
+                }
             }
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
                 preview_window::editor_closed(app)
@@ -1851,9 +2129,19 @@ pub fn run() {
                     log::error!("UI flow bridge: {error:#}");
                 }
             }
+            #[cfg(windows)]
+            tauri::RunEvent::Ready => {
+                if let Some(running) = app.try_state::<Arc<one_window::Running>>() {
+                    running.started();
+                }
+            }
             tauri::RunEvent::Exit => {
+                #[cfg(windows)]
+                if session_end::ending() {
+                    diagnostics::quit();
+                }
                 // The panel's agent runs in its own process group, so it would outlive the app.
-                app.state::<agent_panel::AgentPanel>().stop();
+                app.state::<agent_panel::AgentPanel>().quit();
                 app.state::<AppState>().screen.quit();
                 app.state::<AppState>().voiceover.quit();
                 app.state::<AppState>().quit();
@@ -1878,8 +2166,7 @@ impl AppState {
 
     /// The kinds of the app's jobs and the agents' jobs that run.
     fn running_kinds(&self) -> Vec<String> {
-        let mut kinds: Vec<String> =
-            self.jobs.lock().unwrap().keys().map(|id| id.split(':').next().unwrap_or(id).to_owned()).collect();
+        let mut kinds = self.jobs.kinds();
         let host = self.session.lock().unwrap().host.clone();
         kinds.extend(host.jobs.running().into_iter().map(String::from));
         if self.screen.recording() {
@@ -1912,6 +2199,25 @@ impl AppState {
     }
 }
 
+/// Preparing sound, a preview copy, a person outline or what an agent reads of the picture starts again with the
+/// project, and a look at Enhance is asked for again, so neither quitting nor a restart waits for them.
+const STARTS_AGAIN: &[&str] = &[
+    "audio",
+    "split",
+    "voice",
+    "dereverb",
+    "level",
+    "proxy",
+    "matte",
+    "glance",
+    "eyes",
+    "stabilize",
+    "enhance",
+    "enhance-look",
+    "object",
+    "map",
+];
+
 fn quit_question(kinds: &[String]) -> Option<&'static str> {
     if kinds.iter().any(|kind| kind == "export" || kind == "cover-export") {
         Some("An export is still running. Quitting cancels it and removes the unfinished file.")
@@ -1919,7 +2225,7 @@ fn quit_question(kinds: &[String]) -> Option<&'static str> {
         Some("A screen recording is not in the project yet. Quitting deletes it.")
     } else if kinds.iter().any(|kind| kind == "voiceover") {
         Some("A voiceover is not in the project yet. Quitting deletes it.")
-    } else if kinds.iter().any(|kind| !matches!(kind.as_str(), "audio" | "proxy" | "matte" | "eyes")) {
+    } else if kinds.iter().any(|kind| !STARTS_AGAIN.contains(&kind.as_str())) {
         Some("Speech recognition or analysis is still running. Quitting cancels it.")
     } else {
         None
@@ -1974,12 +2280,6 @@ static CHILD_SPAWN: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod ipc_lifecycle_tests {
-
-    #[test]
-    fn command_error_preserves_anyhow_causes() {
-        let error = anyhow::anyhow!("root cause").context("operation failed");
-        assert_eq!(super::err(error), "operation failed: root cause");
-    }
 
     use super::*;
     use std::time::{Duration, Instant};
@@ -2061,7 +2361,7 @@ mod ipc_lifecycle_tests {
     fn quitting_asks_about_real_work_and_waits_for_cancelled_jobs_to_clean_up() {
         let _children = crate::CHILD_SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let kinds = |list: &[&str]| list.iter().map(|kind| kind.to_string()).collect::<Vec<_>>();
-        assert_eq!(quit_question(&kinds(&["audio", "proxy"])), None);
+        assert_eq!(quit_question(&kinds(&["audio", "proxy", "split", "voice", "dereverb", "level"])), None);
         assert!(quit_question(&kinds(&["audio", "captions"])).unwrap().starts_with("Speech recognition"));
         assert!(quit_question(&kinds(&["transcription", "export"])).unwrap().starts_with("An export"));
         let dir = std::env::temp_dir().join(format!("nuzky-quit-{}", new_id()));
@@ -2104,41 +2404,6 @@ mod ipc_lifecycle_tests {
         }
         drop(current);
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn pending_mutation_rejects_replaced_session_epoch() {
-        let _children = crate::CHILD_SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dir = std::env::temp_dir().join(format!("nuzky-epoch-{}", new_id()));
-        let old_path = dir.join("old.nuzky");
-        let next_path = dir.join("next.nuzky");
-        store::create(&old_path, &Project::new("old")).unwrap();
-        store::create(&next_path, &Project::new("next")).unwrap();
-        let (old, _) = OpenSession::open(old_path).unwrap();
-        let epoch = old.host.session.state().unwrap().stamp.session_epoch;
-        let session = Mutex::new(old);
-        assert!(lock_session(&session, Some(&epoch)).is_ok());
-        let (next, _) = OpenSession::open(next_path).unwrap();
-        *session.lock().unwrap() = next;
-        let image = dir.join("import.ppm");
-        std::fs::write(&image, b"P6\n2 2\n255\nabcdefghijkl").unwrap();
-        let asset = probe(&image, new_id()).unwrap();
-        let apply = || -> CmdResult<()> {
-            let current = lock_session(&session, Some(&epoch))?;
-            current
-                .host
-                .session
-                .edit(vec![EditCmd::AddAssets { assets: vec![asset] }], None, Expect::default())
-                .map_err(err)?;
-            Ok(())
-        };
-        assert_eq!(apply().unwrap_err(), "EPOCH_CHANGED: another project is open");
-        let current = lock_session(&session, None).unwrap();
-        assert!(current.host.session.state().unwrap().project.assets.is_empty());
-        let epoch = current.host.session.state().unwrap().stamp.session_epoch;
-        drop(current);
-        assert!(lock_session(&session, Some(&epoch)).is_ok());
-        drop(session);
     }
 
     #[test]

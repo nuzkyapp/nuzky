@@ -3,22 +3,21 @@ import { useEffect, useId, useState } from "react";
 import { agentName, loadAgents, stop, translateBlocked, translateCaptions, useAgent } from "../../lib/agent";
 import { api } from "../../lib/api";
 import { useChatGpt } from "../../lib/chatgpt";
-import { languageName } from "../../lib/speech";
+import { useSpeech } from "../../lib/speech";
+import { languageName } from "../../lib/transcript";
 import { undoAction, useEditor } from "../../lib/store";
 import type { Track } from "../../lib/types";
 import { Button, IconButton, LockReason, Menu, useLockReason } from "../ui";
 
 /** The one language the Captions tab offers to translate into. */
 export const TRANSLATE_TO = "en";
-/** A translation's size beside the speech captions', as Nuzky first makes it (`TRANSLATION_SIZE` in crates/mcp/src/translate.rs). */
-export const TRANSLATION_SIZE = 0.7;
-
 const captions = (n: number) => `${n} ${n === 1 ? "caption" : "captions"}`;
 
 /** The name of the language the speech was recognised in, asked again when its captions change; null before any. */
 export function useSpeechLanguage(speech: Track | undefined): string | null {
   const [language, setLanguage] = useState<string | null>(null);
   const clips = speech?.clips.length;
+  const stored = useSpeech((s) => s.stored);
   useEffect(() => {
     if (clips === undefined) return;
     let live = true;
@@ -29,7 +28,7 @@ export function useSpeechLanguage(speech: Track | undefined): string | null {
     return () => {
       live = false;
     };
-  }, [speech?.id, clips]);
+  }, [speech?.id, clips, stored]);
   return language && languageName(language);
 }
 
@@ -53,7 +52,7 @@ export function CaptionLanguages({
 }) {
   const translating = useAgent((s) => (s.status !== "idle" ? s.translating : null));
   const agent = useAgent((s) => s.agent);
-  const missing = !translations.some((t) => t.translation === TRANSLATE_TO);
+  const missing = language !== languageName(TRANSLATE_TO) && !translations.some((t) => t.translation === TRANSLATE_TO);
   const order = [speech.id, ...translations.map((t) => t.id)];
   // ↑ and ↓ pick the row before or after, as in any group of radio buttons, and take the focus with them.
   const step = (from: string, by: number) => {
@@ -170,24 +169,30 @@ function Row({
         </IconButton>
       )}
       {menu && !lock && (
-        <Menu
-          label={`${name} captions`}
-          at={menu}
-          keyboard={menu.keyboard}
-          onClose={() => setMenu(null)}
-          items={[
-            { label: "Translate again with AI", disabled: translateBlocked(), run: () => translateCaptions(track.translation ?? TRANSLATE_TO) },
-            { label: `Delete the ${name} captions`, danger: true, run: () => void remove() },
-          ]}
-        />
+        <RowMenu name={name} at={menu} language={track.translation ?? TRANSLATE_TO} onDelete={() => void remove()} onClose={() => setMenu(null)} />
       )}
     </div>
   );
 }
 
-function AddTranslation() {
-  const lock = useLockReason();
-  const reasonId = useId();
+function RowMenu({ name, at, language, onDelete, onClose }: { name: string; at: { x: number; y: number; keyboard: boolean }; language: string; onDelete: () => void; onClose: () => void }) {
+  const blocked = useTranslateBlocked();
+  return (
+    <Menu
+      label={`${name} captions`}
+      at={at}
+      keyboard={at.keyboard}
+      onClose={onClose}
+      items={[
+        { label: "Translate again with AI", disabled: blocked, run: () => translateCaptions(language) },
+        { label: `Delete the ${name} captions`, danger: true, run: onDelete },
+      ]}
+    />
+  );
+}
+
+/** Why the captions cannot be translated with the AI now, or null; it looks for the AI when nothing has yet. */
+export function useTranslateBlocked(): string | null {
   useEffect(() => {
     if (useAgent.getState().agents === null) void loadAgents();
   }, []);
@@ -197,7 +202,14 @@ function AddTranslation() {
   useAgent((s) => s.agents);
   useAgent((s) => s.agentsError);
   useChatGpt((s) => s.status);
-  const blocked = lock ?? translateBlocked();
+  return translateBlocked();
+}
+
+function AddTranslation() {
+  const lock = useLockReason();
+  const reasonId = useId();
+  const unready = useTranslateBlocked();
+  const blocked = lock ?? unready;
   const name = languageName(TRANSLATE_TO);
   return (
     // As tall as the row that takes its place while the AI translates, so nothing under it moves. Off, it says why.

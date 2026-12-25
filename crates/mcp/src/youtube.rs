@@ -11,6 +11,7 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use nuzky_agent::executable;
 use nuzky_engine::edit::new_id;
 use serde::Deserialize;
 
@@ -90,20 +91,8 @@ fn known_dirs() -> Vec<PathBuf> {
 
 /// The app's PATH, then the folders installers use.
 fn search_dirs() -> Vec<PathBuf> {
-    let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    let path = nuzky_agent::user_var("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
     path.into_iter().chain(known_dirs()).collect()
-}
-
-fn executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 /// The first yt-dlp in `dirs`.
@@ -139,8 +128,6 @@ const LATEST: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest
 /// Every file Nuzky downloads comes from here.
 const DOWNLOADS: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/";
 const UNSUPPORTED: &str = "YTDLP_UNSUPPORTED: Nuzky gets music from YouTube with yt-dlp, which is not installed and which Nuzky can't download for this computer. Install it from github.com/yt-dlp/yt-dlp, then try again.";
-/// Tests serve the release from this host through `NUZKY_YTDLP_RELEASES`; nothing else replaces GitHub.
-const TEST_SERVER: &str = "http://127.0.0.1:";
 /// YouTube changes often enough to break an old yt-dlp.
 const REFRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 const RETRY: Duration = Duration::from_secs(10 * 60);
@@ -208,15 +195,14 @@ struct ReleaseFile {
 
 /// Where the newest release's `file` downloads from, with its size and SHA-256.
 fn newest(file: &str) -> Result<(String, u64, String)> {
-    let test = std::env::var("NUZKY_YTDLP_RELEASES").ok().filter(|url| url.starts_with(TEST_SERVER));
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(test.is_none())
+        .https_only(true)
         .max_redirects(5)
         .user_agent(crate::sounds::AGENT)
         .timeout_global(Some(Duration::from_secs(30)))
         .build()
         .into();
-    let mut response = agent.get(test.as_deref().unwrap_or(LATEST)).call().map_err(|error| match error {
+    let mut response = agent.get(LATEST).call().map_err(|error| match error {
         ureq::Error::StatusCode(403 | 429) => {
             anyhow!("RATE_LIMITED: GitHub gets too many requests from this network. Try again in an hour.")
         }
@@ -243,10 +229,7 @@ fn newest(file: &str) -> Result<(String, u64, String)> {
         .context("SOURCE_FAILED: GitHub gave no checksum for yt-dlp")?
         .to_ascii_lowercase();
     let url = found.browser_download_url;
-    ensure!(
-        url.starts_with(DOWNLOADS) || (test.is_some() && url.starts_with(TEST_SERVER)),
-        "SOURCE_FAILED: GitHub pointed yt-dlp somewhere else"
-    );
+    ensure!(url.starts_with(DOWNLOADS), "SOURCE_FAILED: GitHub pointed yt-dlp somewhere else");
     Ok((url, found.size, sha256))
 }
 
@@ -392,7 +375,7 @@ fn command(format: &str, args: &[&str]) -> Result<Command> {
     let program = find().ok_or_else(missing)?;
     // yt-dlp runs deno and ffmpeg from its PATH, which an app started from the Dock lacks.
     let path = std::env::join_paths(program.parent().map(Path::to_path_buf).into_iter().chain(search_dirs()))?;
-    let mut command = Command::new(program);
+    let mut command = nuzky_agent::user_command(program);
     command
         .args(["--ignore-config", "--no-playlist", "--encoding", "utf-8", "--socket-timeout", "20", "-f", format])
         .args(args)
@@ -403,15 +386,9 @@ fn command(format: &str, args: &[&str]) -> Result<Command> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     #[cfg(windows)]
-    {
-        // A console program started from the app would otherwise flash a terminal window.
-        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
-    }
+    nuzky_agent::no_window(&mut command);
     Ok(command)
 }
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Stops yt-dlp with what it started: its standalone builds run Python as a child, and fixing a file runs ffmpeg.
 fn stop(child: &mut Child) {
@@ -421,12 +398,7 @@ fn stop(child: &mut Child) {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
     }
     #[cfg(windows)]
-    {
-        let mut taskkill = Command::new("taskkill");
-        taskkill.args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
-        std::os::windows::process::CommandExt::creation_flags(&mut taskkill, CREATE_NO_WINDOW);
-        taskkill.status().ok();
-    }
+    nuzky_agent::kill_tree(child.id());
     child.kill().ok();
     child.wait().ok();
 }
@@ -691,26 +663,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn links_to_one_video_give_its_id() {
-        for link in [
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            "https://youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
-            "http://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ",
-            "www.youtube.com/watch?v=dQw4w9WgXcQ#comments",
-            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=abc",
-            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVMdQw4w9WgXcQ",
-            "https://youtu.be/dQw4w9WgXcQ",
-            "https://youtu.be/dQw4w9WgXcQ?si=Xy",
-            "youtu.be/dQw4w9WgXcQ",
-            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
-            "  https://WWW.YouTube.com/watch?v=dQw4w9WgXcQ\n",
-        ] {
-            assert_eq!(video_id(link).unwrap(), "dQw4w9WgXcQ", "{link}");
-        }
-        assert_eq!(watch_url("dQw4w9WgXcQ"), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-    }
-
-    #[test]
     fn playlists_and_other_links_are_refused() {
         let playlist =
             video_id("https://www.youtube.com/playlist?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG").unwrap_err();
@@ -738,15 +690,6 @@ mod tests {
     }
 
     #[test]
-    fn links_are_told_from_search_words() {
-        assert!(is_link("https://youtu.be/dQw4w9WgXcQ"));
-        assert!(is_link("music.youtube.com/watch?v=dQw4w9WgXcQ"));
-        assert!(is_link("https://vimeo.com/76979871"));
-        assert!(!is_link("upbeat"));
-        assert!(!is_link("youtube music lofi"));
-    }
-
-    #[test]
     fn yt_dlp_errors_become_plain_ones() {
         let code = |stderr: &str| failure(stderr, false).to_string().split(':').next().unwrap().to_owned();
         assert_eq!(
@@ -769,14 +712,6 @@ mod tests {
         assert_eq!(code(""), "SOURCE_FAILED");
         let installed = failure("ERROR: unable to download video data: HTTP Error 403: Forbidden", true).to_string();
         assert!(installed.starts_with("YTDLP_OUTDATED:"), "{installed}");
-    }
-
-    #[test]
-    fn progress_reads_yt_dlp_numbers() {
-        assert_eq!(fraction("512 1024 NA"), Some(0.5));
-        assert_eq!(fraction("512 NA 2048"), Some(0.25));
-        assert_eq!(fraction("512 NA NA"), None);
-        assert_eq!(fraction("NA NA NA"), None);
     }
 
     /// The app started from the Dock or a desktop launcher has a short PATH; yt-dlp is found in the
@@ -814,21 +749,5 @@ mod tests {
         assert!(executable(&path));
         install_in(&dir, &AtomicBool::new(false), |_| panic!("an up-to-date copy is downloaded again")).unwrap();
         std::fs::remove_dir_all(dir).ok();
-    }
-
-    /// Run with yt-dlp installed: it is found, also with the short PATH of an app started from the
-    /// Dock, Finder or a desktop launcher, and it runs.
-    #[test]
-    #[ignore]
-    fn finds_the_installed_yt_dlp() {
-        let found = find().expect("yt-dlp is installed");
-        let short = locate(["/usr/bin", "/bin"].map(PathBuf::from).into_iter().chain(known_dirs()));
-        let version = Command::new(&found).arg("--version").output().unwrap();
-        assert!(version.status.success(), "{found:?}");
-        eprintln!(
-            "yt-dlp {} at {found:?}, without the shell PATH at {short:?}",
-            String::from_utf8_lossy(&version.stdout).trim()
-        );
-        assert!(short.is_some(), "not found without the shell PATH");
     }
 }

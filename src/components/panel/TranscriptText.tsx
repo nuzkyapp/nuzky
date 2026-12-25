@@ -1,23 +1,19 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Gauge, RotateCcw, Trash2, ZoomIn } from "lucide-react";
-import { keyAsText, keyLine, markKeyWords, onKey, type CaptionWordRef } from "../../lib/keywords";
+import { keyAsText, keyLine, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
-import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, paragraphs, restoreCuts, sentenceAt, tokenAt, tokenCounts, useWordPick, type Token } from "../../lib/speech";
-import { aiLocked, useEditor } from "../../lib/store";
+import { selectUntilTouched } from "../../lib/selectField";
+import { restoreCuts, useWordPick } from "../../lib/speech";
+import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
+import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
-import type { TakeGroup } from "../../lib/types";
+import type { SuggestedZoom, TakeGroup } from "../../lib/types";
+import { useToastsAbove } from "../Toasts";
 import { Button, useLockReason } from "../ui";
 import { zoomLabel } from "./TranscriptZooms";
 
-/** A suggested zoom: the time of its sentence and its scale. */
-export interface ZoomMark {
-  startUs: number;
-  endUs: number;
-  scale: number;
-}
-
-const NO_MARKS: ZoomMark[] = [];
-const NO_CAPTIONS: CaptionWordRef[][] = [];
+const NO_MARKS: SuggestedZoom[] = [];
 
 /** The quiet accent line under a suggested zoom, spaces included, so its sentence reads as one. */
 const MARK = "underline decoration-accent/60 decoration-2 underline-offset-4";
@@ -26,6 +22,9 @@ interface Selection {
   anchor: number;
   focus: number;
 }
+
+/** How far above and below the view words can be pointed at already. */
+const NEAR_PX = 800;
 
 const optionId = (i: number) => `transcript-token-${i}`;
 
@@ -46,18 +45,7 @@ function WordField({ word, onDone }: { word: string; onDone: (text: string | nul
   const [value, setValue] = useState(word);
   const done = useRef(false);
   const field = useRef<HTMLInputElement>(null);
-  const touched = useRef(false);
-  // The word stays selected until the user types or clicks in the field. After the transcript had lost focus, WebKitGTK
-  // 2.54 moved the caret to the end a moment after a double-click opened the field, so typing appended; only a
-  // `selectionchange` tells of it, which React's onSelect missed.
-  useLayoutEffect(() => {
-    const keep = () => {
-      const f = field.current;
-      if (f && !touched.current && document.activeElement === f && (f.selectionStart !== 0 || f.selectionEnd !== f.value.length)) f.select();
-    };
-    document.addEventListener("selectionchange", keep, true);
-    return () => document.removeEventListener("selectionchange", keep, true);
-  }, []);
+  useLayoutEffect(() => (field.current ? selectUntilTouched(field.current) : undefined), []);
   const finish = (text: string | null) => {
     if (done.current) return;
     done.current = true;
@@ -72,10 +60,7 @@ function WordField({ word, onDone }: { word: string; onDone: (text: string | nul
       maxLength={MAX_WORD_CHARS}
       spellCheck={false}
       onChange={(e) => setValue(e.target.value)}
-      onFocus={(e) => e.currentTarget.select()}
-      onPointerDown={() => (touched.current = true)}
       onKeyDown={(e) => {
-        touched.current = true;
         // The field keeps its keys: arrows, Delete and Space edit the text, not the transcript.
         e.stopPropagation();
         if (e.key === "Enter" || e.key === "Escape") {
@@ -100,85 +85,14 @@ function keyLook(key: string, selected: boolean, playing: boolean): CSSPropertie
   return keyAsText(key) ? { color: key } : { textDecorationLine: "underline", textDecorationColor: keyLine(key), textDecorationThickness: 2, textUnderlineOffset: 4 };
 }
 
-/** "4x", or "2.5x" for a pause sped up across two takes. */
-const speedText = (speed: number) => `${Number(speed.toFixed(1))}x`;
-
 /** Words, and cut passages of words, break lines between them; a chip never starts a line on its own. */
 const wraps = (t: Token) => t.kind === "word" || (t.kind === "cut" && t.cut.words.length > 0);
 
-/** Tokens `from..to`, inclusive. */
-type Run = { from: number; to: number };
-/** A sentence said more than once, one row per take the text shows: take `k` of group `g` and its tokens. */
-type TakeRows = { g: number; rows: (Run & { k: number })[] };
-/** What a paragraph shows, in order: text that flows, and sentences said more than once as rows of takes. */
-type Block = Run | TakeRows;
-
-const takeOf = (t: Token) => (t.kind === "word" || t.kind === "cut" ? t.take : undefined);
-
-/**
- * The rows of every group of takes of which the text shows at least two: each take from its first token to the token
- * before the next take, the last one to its own last token. A group whose takes interleave flows as text.
- */
-function takeRows(tokens: Token[]): TakeRows[] {
-  const spans = new Map<number, Map<number, Run>>();
-  tokens.forEach((t, i) => {
-    const take = takeOf(t);
-    if (!take) return;
-    const group = spans.get(take.g) ?? spans.set(take.g, new Map()).get(take.g)!;
-    const span = group.get(take.k);
-    group.set(take.k, span ? { from: span.from, to: i } : { from: i, to: i });
-  });
-  const out: TakeRows[] = [];
-  for (const [g, takes] of spans) {
-    const rows = [...takes].map(([k, span]) => ({ k, ...span })).sort((a, b) => a.from - b.from);
-    if (rows.length < 2 || rows.some((r, n) => n > 0 && rows[n - 1].to >= r.from)) continue;
-    // The last take keeps the pause or hesitation right after it on its row, as the takes before it do.
-    const last = rows[rows.length - 1];
-    while (last.to + 1 < tokens.length && (["pause", "sped", "hesitation"].includes(tokens[last.to + 1].kind))) last.to++;
-    out.push({ g, rows: rows.map((r, n) => (n + 1 < rows.length ? { ...r, to: rows[n + 1].from - 1 } : r)) });
-  }
-  return out.sort((a, b) => a.rows[0].from - b.rows[0].from);
-}
-
-/** The paragraphs, joined where one would split a group of takes, each as its blocks. */
-function layout(tokens: Token[], groups: TakeRows[]): { from: number; to: number; blocks: Block[] }[] {
-  const paras: [number, number][] = [];
-  for (const [from, to] of paragraphs(tokens)) {
-    const last = paras[paras.length - 1];
-    const splits = last && groups.some((g) => g.rows[0].from < from && g.rows[g.rows.length - 1].to >= from);
-    if (splits) last[1] = to;
-    else paras.push([from, to]);
-  }
-  return paras.map(([from, to]) => {
-    const blocks: Block[] = [];
-    let i = from;
-    while (i < to) {
-      const group = groups.find((g) => g.rows[0].from === i);
-      if (group) {
-        blocks.push(group);
-        i = group.rows[group.rows.length - 1].to + 1;
-        continue;
-      }
-      const next = groups.map((g) => g.rows[0].from).filter((f) => f > i && f < to);
-      const end = next.length ? Math.min(...next) : to;
-      blocks.push({ from: i, to: end - 1 });
-      i = end;
-    }
-    return { from, to, blocks };
-  });
-}
-
-/** What keeps a take from being the best: "cut short · 1 stutter"; empty when nothing does. */
-function takeIssues(take: TakeGroup["takes"][number]): string {
-  const n = (count: number, what: string) => (count > 0 ? `${count} ${what}${count === 1 ? "" : "s"}` : null);
-  return [take.complete ? null : "cut short", n(take.fillers, "filler word"), n(take.stutters, "stutter"), n(take.pauses, "pause")].filter(Boolean).join(" · ");
-}
-
 /** What a cut took out, struck through and quiet: its words, or for a pause or hesitation its length as a chip. */
-function CutToken({ t, id, index, selected, rounded }: { t: Extract<Token, { kind: "cut" }>; id: string; index: number; selected: boolean; rounded: string }) {
+function CutToken({ t, id, index, of, selected, rounded }: { t: Extract<Token, { kind: "cut" }>; id: string; index: number; of: number; selected: boolean; rounded: string }) {
   const { cut } = t;
   const look = selected ? `bg-accent/30 text-fg ${rounded}` : "text-muted hover:bg-raised";
-  const common = { id, "data-t": index, role: "option", "aria-selected": selected, "aria-label": cutLabel(cut), title: `${cutLabel(cut)}. Double-click to restore.` } as const;
+  const common = { id, "data-t": index, role: "option", "aria-posinset": index + 1, "aria-setsize": of, "aria-selected": selected, "aria-label": cutLabel(cut), title: `${cutLabel(cut)}. Double-click to restore.` } as const;
   if (cut.words.length > 0)
     return (
       <span {...common} className={`cursor-pointer line-through decoration-from-font ${selected ? "" : "rounded-sm"} ${look}`}>
@@ -198,6 +112,7 @@ const Paragraph = memo(function Paragraph({
   tokens,
   from,
   blocks,
+  near,
   active,
   lo,
   hi,
@@ -213,13 +128,15 @@ const Paragraph = memo(function Paragraph({
   tokens: Token[];
   from: number;
   blocks: Block[];
+  /** On screen or close to it: its words can be pointed at. Further away it is the same text without an element for each word. */
+  near: boolean;
   active: number;
   lo: number;
   hi: number;
   editing: number;
   onEdited: (text: string | null) => void;
   zoomOf: number[];
-  marks: ZoomMark[];
+  marks: SuggestedZoom[];
   /** The key word colour of each token from `from` that a caption shows as a key word, else empty, joined by spaces:
    * a string, so an edit that changes no key word does not draw the paragraph again. */
   keyed: string;
@@ -229,11 +146,19 @@ const Paragraph = memo(function Paragraph({
   chooseBlocker: string | null;
 }) {
   const keys = keyed.split(" ");
+  const whole = near || active >= 0 || lo >= 0 || editing >= 0 || marks.length > 0;
   /** The tokens of `run`, with the spaces between them. */
   const tokensOf = ({ from: first, to: last }: Run) => {
     const items = [];
     for (let i = first; i <= last; i++) {
       const t = tokens[i];
+      if (!whole && t.kind === "word") {
+        const start = i;
+        const said = [t.text];
+        for (let next = tokens[i + 1]; i < last && next.kind === "word"; next = tokens[++i + 1]) said.push(next.text);
+        items.push(<Fragment key={start}>{`${start > first ? " " : ""}${said.join(" ")}`}</Fragment>);
+        continue;
+      }
       const selected = i >= lo && i <= hi;
       const playing = i === active;
       const mark = zoomOf[i] >= 0 ? marks[zoomOf[i]] : null;
@@ -243,6 +168,7 @@ const Paragraph = memo(function Paragraph({
       const spaceSelected = i > lo && i <= hi;
       // Accent text on the accent selection is hard to read, so there the word playing is black on accent.
       const look = selected ? (playing ? "bg-accent text-black" : "bg-accent/30 text-fg") : playing ? "text-accent" : "";
+      const common = { id: optionId(i), "data-t": i, role: "option", "aria-posinset": i + 1, "aria-setsize": tokens.length, "aria-selected": selected } as const;
       items.push(
         <Fragment key={i}>
           {/* The space between two selected tokens is filled too, so the selection reads as one band. Before a
@@ -255,16 +181,13 @@ const Paragraph = memo(function Paragraph({
             </span>
           )}
           {t.kind === "cut" ? (
-            <CutToken t={t} id={optionId(i)} index={i} selected={selected} rounded={`${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}`} />
+            <CutToken t={t} id={optionId(i)} index={i} of={tokens.length} selected={selected} rounded={`${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}`} />
           ) : t.kind === "word" && i === editing ? (
             <WordField word={t.text} onDone={onEdited} />
           ) : t.kind === "word" ? (
             <span
-              id={optionId(i)}
-              data-t={i}
+              {...common}
               data-zoom={mark ? zoomOf[i] : undefined}
-              role="option"
-              aria-selected={selected}
               title={t.original ? `Recognised as “${t.original}”` : undefined}
               aria-description={[mark && `Suggested zoom ${zoomLabel(mark.scale)}`, key && "Key word"].filter(Boolean).join(", ") || undefined}
               style={key ? keyLook(key, selected, playing) : undefined}
@@ -274,10 +197,7 @@ const Paragraph = memo(function Paragraph({
             </span>
           ) : t.kind === "sped" ? (
             <span
-              id={optionId(i)}
-              data-t={i}
-              role="option"
-              aria-selected={selected}
+              {...common}
               aria-label={`Pause sped up ${speedText(t.speed)}, ${formatDuration(t.wasUs)}`}
               title={`Pause sped up ${speedText(t.speed)}: ${formatDuration(t.wasUs)} now plays in ${formatDuration(t.endUs - t.startUs)}. Delete cuts it.`}
               className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
@@ -288,10 +208,7 @@ const Paragraph = memo(function Paragraph({
             </span>
           ) : t.kind === "pause" ? (
             <span
-              id={optionId(i)}
-              data-t={i}
-              role="option"
-              aria-selected={selected}
+              {...common}
               aria-label={`Pause, ${formatDuration(t.gapUs)}`}
               title={`Pause of ${formatDuration(t.gapUs)}`}
               className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
@@ -300,10 +217,7 @@ const Paragraph = memo(function Paragraph({
             </span>
           ) : (
             <span
-              id={optionId(i)}
-              data-t={i}
-              role="option"
-              aria-selected={selected}
+              {...common}
               aria-label={`Hesitation, ${formatDuration(t.endUs - t.startUs)}`}
               title={`Hesitation of ${formatDuration(t.endUs - t.startUs)}, a sound such as “um” or “eee” that is not in the text`}
               className={`tabular cursor-pointer whitespace-nowrap rounded border border-dashed px-1 text-[11px] ${selected ? `border-transparent ${look}` : `border-white/25 hover:bg-raised ${playing ? "text-accent" : "text-muted"}`}`}
@@ -318,7 +232,7 @@ const Paragraph = memo(function Paragraph({
   };
   return (
     // The timecode has its own column, so wrapped lines start under the text rather than under the time.
-    <div className="mb-3 grid grid-cols-[40px_1fr] text-[13px] leading-[22px] text-fg/90">
+    <div data-paragraph={from} className="mb-3 grid grid-cols-[40px_1fr] text-[13px] leading-[22px] text-fg/90">
       <span className="tabular text-[11px] text-muted">{formatTime(tokens[from].startUs, false)}</span>
       <div>
         {blocks.map((block) =>
@@ -392,9 +306,6 @@ function TakeChoice({
   );
 }
 
-/** Same tokens at the same places: only the text of a word changed, so indices still hold. */
-const sameShape = (a: Token[], b: Token[]) => a.length === b.length && a.every((t, n) => t.kind === b[n].kind && t.startUs === b[n].startUs);
-
 /**
  * The transcript as text. Click a word to jump there, drag or Shift-click to select a range,
  * triple-click to select its sentence, Delete cuts it from the timeline unless `blocker` says why it cannot. ←/→ move word by word
@@ -407,7 +318,7 @@ export function TranscriptText({
   onDelete,
   onCorrect,
   marks,
-  captions,
+  captions: shownIn,
   takes,
   onChoose,
 }: {
@@ -420,9 +331,9 @@ export function TranscriptText({
   onChoose: (g: number, k: number) => Promise<unknown>;
   /** `i` is the word's index in the view. */
   onCorrect: (i: number, text: string, shown: string) => Promise<boolean>;
-  marks?: ZoomMark[] | null;
+  marks: SuggestedZoom[] | null;
   /** The caption words said in each token. */
-  captions?: CaptionWordRef[][];
+  captions: CaptionWordRef[][];
 }) {
   const [sel, setSel] = useState<Selection | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
@@ -441,6 +352,35 @@ export function TranscriptText({
   const active = useEditor((s) => tokenAt(tokens, s.timeUs));
   const playing = useEditor((s) => s.playing);
   const paras = useMemo(() => layout(tokens, takeRows(tokens)), [tokens]);
+  // The paragraphs around the part in view. The text off screen keeps its lines, so nothing moves as they come and go.
+  const [near, setNear] = useState<ReadonlySet<number>>(new Set());
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const view = el.getBoundingClientRect();
+    const now = new Set<number>();
+    const all = [...el.querySelectorAll<HTMLElement>("[data-paragraph]")];
+    for (const p of all) {
+      const r = p.getBoundingClientRect();
+      if (r.bottom > view.top - NEAR_PX && r.top < view.bottom + NEAR_PX) now.add(Number(p.dataset.paragraph));
+    }
+    setNear((was) => (was.size === now.size && [...now].every((k) => was.has(k)) ? was : now));
+    const seen = new IntersectionObserver(
+      (entries) =>
+        setNear((was) => {
+          const next = new Set(was);
+          for (const e of entries) {
+            const k = Number((e.target as HTMLElement).dataset.paragraph);
+            if (e.isIntersecting) next.add(k);
+            else next.delete(k);
+          }
+          return next.size === was.size && [...next].every((k) => was.has(k)) ? was : next;
+        }),
+      { root: el, rootMargin: `${NEAR_PX}px 0px` },
+    );
+    all.forEach((p) => seen.observe(p));
+    return () => seen.disconnect();
+  }, [paras]);
   const choose = useRef(onChoose);
   choose.current = onChoose;
   // A take asked for: a second click before the text shows it chosen asks for nothing.
@@ -457,7 +397,6 @@ export function TranscriptText({
   const zooms = marks ?? NO_MARKS;
   // The suggested zoom each token lies in, or -1.
   const zoomOf = useMemo(() => tokens.map((t) => zooms.findIndex((z) => t.startUs >= z.startUs && t.endUs <= z.endUs)), [tokens, zooms]);
-  const shownIn = captions ?? NO_CAPTIONS;
   const keyed = useMemo(() => tokens.map((_, i) => shownIn[i]?.find((r) => r.key)?.color ?? ""), [tokens, shownIn]);
   // Fewer tokens can arrive before the effect below clears the selection.
   const live = sel && sel.anchor < tokens.length && sel.focus < tokens.length ? sel : null;
@@ -486,7 +425,7 @@ export function TranscriptText({
     useWordPick.setState({ startUs: null });
     setSel({ anchor: i, focus: i });
     useEditor.getState().seek(tokens[i].startUs);
-    box.current?.querySelector(`[data-t="${i}"]`)?.scrollIntoView({ block: "nearest" });
+    requestAnimationFrame(() => box.current?.querySelector(`[data-t="${i}"]`)?.scrollIntoView({ block: "nearest" }));
   }, [pick, tokens]);
 
   // An AI run that starts meanwhile closes the field without saving.
@@ -510,18 +449,7 @@ export function TranscriptText({
     return () => resized.disconnect();
   }, []);
   const hinted = lo >= 0 && lo === hi && roomy;
-  useLayoutEffect(() => {
-    const el = bar.current;
-    if (!barShown || !el) return;
-    const lift = () => useEditor.setState({ toastLift: el.offsetHeight });
-    lift();
-    const resized = new ResizeObserver(lift);
-    resized.observe(el);
-    return () => {
-      resized.disconnect();
-      useEditor.setState({ toastLift: 0 });
-    };
-  }, [barShown]);
+  useToastsAbove(bar, barShown);
 
   useEffect(() => {
     if (playing && active >= 0) box.current?.querySelector(`[data-t="${active}"]`)?.scrollIntoView({ block: "nearest" });
@@ -646,6 +574,7 @@ export function TranscriptText({
       const n = tokens.length;
       const from = live?.focus ?? (active >= 0 ? active : key === "ArrowRight" ? -1 : n);
       const to = key === "Home" ? 0 : key === "End" ? n - 1 : Math.max(0, Math.min(n - 1, from + (key === "ArrowRight" ? 1 : -1)));
+      if (!box.current?.querySelector(`[data-t="${to}"]`)) flushSync(() => setSel({ anchor: to, focus: to }));
       setSel(e.shiftKey && live ? { anchor: live.anchor, focus: to } : { anchor: to, focus: to });
       if (!e.shiftKey) seekTo(to);
       box.current?.querySelector(`[data-t="${to}"]`)?.scrollIntoView({ block: "nearest" });
@@ -714,6 +643,7 @@ export function TranscriptText({
             tokens={tokens}
             from={from}
             blocks={blocks}
+            near={near.has(from)}
             takes={takes}
             onChoose={onChooseTake}
             chooseBlocker={blocker}

@@ -68,18 +68,9 @@ impl Rate {
         Time { num: (frames * 1000.0).round() as i128 * i128::from(self.den), den: i128::from(self.num) * 1000 }
     }
 
-    /// The timebase and NTSC flag Final Cut Pro 7 XML writes the rate as: 30 and true for 29.97.
-    pub fn timebase(self) -> (i64, bool) {
-        match self.den {
-            1 => (self.num, false),
-            1001 => (self.num / 1000, true),
-            _ => ((self.fps().round() as i64).max(1), false),
-        }
-    }
-
-    /// `frames` as a timecode, HH:MM:SS:FF, counting whole frames as non-drop timecode does.
+    /// `frames` of a whole rate, as every project has, as a timecode HH:MM:SS:FF.
     pub fn timecode(self, frames: i64) -> String {
-        let base = self.timebase().0.max(1);
+        let base = self.num;
         let frames = frames.max(0);
         let seconds = frames / base;
         format!("{:02}:{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60, frames % base)
@@ -122,35 +113,6 @@ fn gcd(a: i128, b: i128) -> i128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rates_and_times_are_written_as_editors_write_them() {
-        assert_eq!(Rate::of(30.0), Rate { num: 30, den: 1 });
-        assert_eq!(Rate::of(29.97), Rate { num: 30000, den: 1001 });
-        assert_eq!(Rate::of(30000.0 / 1001.0), Rate { num: 30000, den: 1001 });
-        assert_eq!(Rate::of(23.976), Rate { num: 24000, den: 1001 });
-        assert_eq!(Rate::of(f64::NAN), Rate { num: 30, den: 1 });
-        let r30 = Rate::of(30.0);
-        assert_eq!(
-            (r30.frames(1_000_000), r30.frames(16_666), r30.frames(16_667), r30.frames(-16_667)),
-            (30, 0, 1, -1)
-        );
-        assert_eq!(
-            (r30.time(0), r30.time(30), r30.time(45), r30.time(1)),
-            ("0s".into(), "1s".into(), "3/2s".into(), "1/30s".into())
-        );
-        let ntsc = Rate::of(29.97);
-        assert_eq!(ntsc.time(1), "1001/30000s");
-        assert_eq!(ntsc.timebase(), (30, true));
-        assert_eq!(ntsc.frames(1_001_000), 30);
-        assert_eq!(r30.between(1.5).to_string(), "1/20s");
-        assert_eq!(
-            (ntsc.at(107_892) + r30.at(15)).to_string(),
-            "9001241/2500s",
-            "a timecode at 29.97 and half a second at 30"
-        );
-        assert_eq!(r30.timecode(108_000 + 31), "01:00:01:01");
-    }
 
     #[test]
     fn the_frame_at_a_time_is_the_one_a_decoder_shows() {

@@ -1,34 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
-import { type Box, follow, stopPicking, useFollow } from "../../lib/follow";
-import { findClip, useEditor } from "../../lib/store";
-import { alongQuad } from "./LayerOverlay";
-import { CHIP, ChipButton, JobChip } from "./ReframeStatus";
+import { follow, stopPicking, useFollow } from "../../lib/follow";
+import { firstBox, insideArea, regionOf, shownArea, spanning, type Box } from "../../lib/framing";
+import { useEditor } from "../../lib/store";
+import type { Pt } from "../../lib/hit";
+import { CHIP, ChipButton, JobChip, useChoosing } from "./ReframeStatus";
 
-type Pt = [number, number];
 const HANDLE = 10;
 /** A press that moves less than this many screen pixels places the box there instead of drawing a new one. */
 const CLICK = 8;
 /** The smallest box side in screen pixels. */
 const MIN_SIDE = 16;
-
-/** The box in fractions of the clip's whole picture, whose quad on the canvas is `frame`, as the engine reads it. */
-export function regionOf([x, y, w, h]: Box, frame: Pt[]): Box {
-  const uv = ([[x, y], [x + w, y], [x + w, y + h], [x, y + h]] as Pt[]).map((p) => alongQuad(frame, p));
-  const [u0, v0] = [Math.max(0, Math.min(...uv.map((p) => p[0]))), Math.max(0, Math.min(...uv.map((p) => p[1])))];
-  const [u1, v1] = [Math.min(1, Math.max(...uv.map((p) => p[0]))), Math.min(1, Math.max(...uv.map((p) => p[1])))];
-  return [u0, v0, u1 - u0, v1 - v0];
-}
-
-/** The box kept inside `area`, each side at least `min` (or the area's). */
-function inside([x, y, w, h]: Box, [ax, ay, aw, ah]: Box, min: number): Box {
-  w = Math.min(Math.max(w, min), aw);
-  h = Math.min(Math.max(h, min), ah);
-  return [Math.min(Math.max(x, ax), ax + aw - w), Math.min(Math.max(y, ay), ay + ah - h), w, h];
-}
-
-const spanning = (a: Pt, b: Pt): Box => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1])];
 
 /** Follows what the box holds now, from the playhead. */
 function followPicked() {
@@ -47,6 +30,8 @@ export function FollowPicker({ width, height }: { width: number; height: number 
   const timeUs = useEditor((s) => s.timeUs);
   const revision = useEditor((s) => s.snap!.revision);
   const ref = useRef<HTMLDivElement>(null);
+  const stopDrag = useRef<() => void>(undefined);
+  useEffect(() => () => stopDrag.current?.(), []);
   const k = width / canvas.width;
   // The part of the canvas the clip's picture shows at the playhead, where the box can go.
   const [area, setArea] = useState<Box | null>(null);
@@ -64,25 +49,18 @@ export function FollowPicker({ width, height }: { width: number; height: number 
           useFollow.setState((s) => (s.picking ? { picking: { ...s.picking, frame: null, hidden: true } } : s));
           return;
         }
-        const xs = mine.corners.map((c) => c[0]);
-        const ys = mine.corners.map((c) => c[1]);
-        const [left, top] = [Math.max(0, Math.min(...xs)), Math.max(0, Math.min(...ys))];
-        const [right, bottom] = [Math.min(canvas.width, Math.max(...xs)), Math.min(canvas.height, Math.max(...ys))];
-        const shown: Box = [left, top, Math.max(0, right - left), Math.max(0, bottom - top)];
+        const shown = shownArea(mine, canvas);
         setArea(shown);
         useFollow.setState((s) => {
           if (!s.picking) return s;
-          // A third of the shown picture's shorter side, in its middle, until the user draws one.
-          const side = Math.min(shown[2], shown[3]) / 3;
-          const start: Box = [shown[0] + (shown[2] - side) / 2, shown[1] + (shown[3] - side) / 2, side, side];
-          return { picking: { ...s.picking, frame: mine.frame as Pt[], hidden: false, box: inside(s.picking.box ?? start, shown, 1) } };
+          return { picking: { ...s.picking, frame: mine.frame as Pt[], hidden: false, box: insideArea(s.picking.box ?? firstBox(shown), shown, 1) } };
         });
       })
       .catch(() => alive && setArea(null));
     return () => {
       alive = false;
     };
-  }, [timeUs, revision, clipId, canvas.width, canvas.height]);
+  }, [timeUs, revision, clipId, canvas]);
 
   const setBox = (next: Box) => useFollow.setState((s) => (s.picking ? { picking: { ...s.picking, box: next } } : s));
 
@@ -107,8 +85,8 @@ export function FollowPicker({ width, height }: { width: number; height: number 
       const moves: Record<string, Pt> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
       const grow = e.key === "+" || e.key === "=" ? 1.1 : e.key === "-" ? 1 / 1.1 : null;
       if (e.key === "Enter" && !(target instanceof HTMLButtonElement)) followPicked();
-      else if (moves[e.key]) setBox(inside([x + moves[e.key][0], y + moves[e.key][1], w, h], area, MIN_SIDE / k));
-      else if (grow) setBox(inside([x + (w - w * grow) / 2, y + (h - h * grow) / 2, w * grow, h * grow], area, MIN_SIDE / k));
+      else if (moves[e.key]) setBox(insideArea([x + moves[e.key][0], y + moves[e.key][1], w, h], area, MIN_SIDE / k));
+      else if (grow) setBox(insideArea([x + (w - w * grow) / 2, y + (h - h * grow) / 2, w * grow, h * grow], area, MIN_SIDE / k));
       else return;
       e.preventDefault();
       e.stopPropagation();
@@ -133,17 +111,17 @@ export function FollowPicker({ width, height }: { width: number; height: number 
     const within = start[0] >= x && start[0] <= x + w && start[1] >= y && start[1] <= y + h;
     const min = MIN_SIDE / k;
     let moved = false;
-    followPointer({
+    stopDrag.current = followPointer({
       move: (ev) => {
         const p = toCanvas(ev);
         moved ||= Math.hypot(p[0] - start[0], p[1] - start[1]) * k >= CLICK;
         if (!moved) return;
-        if (corner !== undefined) setBox(inside(spanning(corners[(Number(corner) + 2) % 4], p), area, min));
-        else if (within) setBox(inside([x + p[0] - start[0], y + p[1] - start[1], w, h], area, min));
-        else setBox(inside(spanning(start, p), area, min));
+        if (corner !== undefined) setBox(insideArea(spanning(corners[(Number(corner) + 2) % 4], p), area, min));
+        else if (within) setBox(insideArea([x + p[0] - start[0], y + p[1] - start[1], w, h], area, min));
+        else setBox(insideArea(spanning(start, p), area, min));
       },
       up: () => {
-        if (!moved && corner === undefined && !within) setBox(inside([start[0] - w / 2, start[1] - h / 2, w, h], area, min));
+        if (!moved && corner === undefined && !within) setBox(insideArea([start[0] - w / 2, start[1] - h / 2, w, h], area, min));
       },
     });
   };
@@ -189,15 +167,7 @@ export function FollowStatus() {
   const done = useFollow((s) => s.done);
   const clipId = picking?.clipId ?? null;
   const ready = !!picking?.box && !!picking.frame;
-  const alone = useEditor((s) => s.selection.length === 1 && s.selection[0] === clipId);
-  const over = useEditor((s) => {
-    const clip = clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined;
-    return !!clip && s.timeUs >= clip.startUs && s.timeUs < clip.startUs + clip.durationUs;
-  });
-  const stopped = useEditor((s) => s.playing || !!s.aiRun);
-  useEffect(() => {
-    if (clipId && (!alone || stopped)) stopPicking();
-  }, [clipId, alone, stopped]);
+  const { over } = useChoosing(clipId, stopPicking);
   // The keyboard goes to Follow, so Enter follows and Tab reaches Cancel.
   useEffect(() => {
     if (clipId) document.querySelector<HTMLElement>("[data-follow-go]")?.focus();

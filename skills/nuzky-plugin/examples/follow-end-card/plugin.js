@@ -1,5 +1,4 @@
-// addText always lasts 3 seconds and an edit cannot name the clip another edit of the same batch makes, so the card
-// is pasted as a whole clip with its own length; pasting gives it a new id on a free text track.
+// The card is pasted as a whole clip with its own length; pasting gives it a new id on a free text track.
 function run(ctx) {
   const end = ctx.project.duration_us;
   if (end === 0) return { edits: [], message: "The timeline is empty." };

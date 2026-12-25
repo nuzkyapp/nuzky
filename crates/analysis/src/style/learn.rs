@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::Word;
 
+use super::doc::{
+    Doc, EVIDENCE, OVERVIEW, PREAMBLE, RARE, SETTINGS_HEADING, SETTINGS_INTRO, evidence_block, evidence_name,
+    overview_block, title,
+};
+use super::form::{MIN_CORRECTIONS, spelled, split, visible};
 use super::{Alignment, Caption, CaptionLook, Picture, Place, token};
 
 /// Rules need at least this many moments from the recordings to be written down, except those
@@ -189,8 +194,10 @@ pub struct Rule {
     pub title: &'static str,
     /// What it tells the agent, in one line.
     pub summary: String,
-    /// The section from its heading to the next.
+    /// The section from its heading to the next: what to do.
     pub text: String,
+    /// What it was learned from, which goes to the end of the file.
+    pub evidence: Option<String>,
     pub settings: Vec<(String, String)>,
     pub choices: Vec<Choice>,
     pub moments: Vec<Moment>,
@@ -247,9 +254,9 @@ pub const SETTINGS: &[(&str, &str)] = &[
 /// What the recordings and their cuts teach, before it is written down.
 #[derive(Clone, Debug)]
 pub struct Learned {
-    /// The title, what the file is and the table of recordings and cuts.
-    pub header: String,
-    /// "What gets cut" and how much the cuts kept.
+    /// The table of recordings and cuts.
+    pub recordings: String,
+    /// How much the cuts kept.
     pub overview: String,
     pub rules: Vec<Rule>,
     /// What was seen too rarely for a rule.
@@ -259,34 +266,44 @@ pub struct Learned {
 impl Learned {
     /// EDIT.md with every rule.
     pub fn document(&self) -> String {
-        let mut doc = format!("{}\n", self.header);
-        let settings: Vec<&(String, String)> = self.rules.iter().flat_map(|r| &r.settings).collect();
-        if !settings.is_empty() {
-            doc.push_str(&settings_block(settings));
+        let mut doc = Doc::parse("");
+        self.around(&mut doc, |_| true);
+        self.rules.iter().for_each(|rule| doc.set_rule(rule, |_| true));
+        doc.text()
+    }
+
+    /// Writes what stands around the rules: how the file starts ("header"), "What gets cut" ("overview") and what was
+    /// seen too rarely ("rare"), those `ours` says are Nuzky's to write.
+    pub fn around(&self, doc: &mut Doc, ours: impl Fn(&str) -> bool) {
+        if ours("header") && doc.preamble_is_ours() {
+            doc.set_preamble(PREAMBLE.to_owned());
         }
-        doc.push_str(&self.overview);
-        for rule in &self.rules {
-            doc.push_str(&rule.text);
+        if ours("header") && ours(title(EVIDENCE)) {
+            doc.set(EVIDENCE, evidence_block(&self.recordings));
         }
-        if let Some(rare) = &self.rare {
-            doc.push_str(rare);
+        if ours("overview") {
+            doc.set(OVERVIEW, overview_block());
+            if ours(&evidence_name(title(OVERVIEW))) {
+                doc.set_evidence(title(OVERVIEW), Some(&self.overview));
+            }
         }
-        doc
+        if ours("rare") {
+            match &self.rare {
+                Some(rare) => doc.set(RARE, rare.clone()),
+                None => doc.remove(RARE),
+            }
+        }
     }
 }
 
 /// The Settings section with these rows, and the blank line after it.
 pub fn settings_block<'a>(rows: impl IntoIterator<Item = &'a (String, String)>) -> String {
-    let mut out = String::from("## Settings\n\n| Setting | Value |\n|---|---|\n");
+    let mut out = format!("{SETTINGS_HEADING}\n\n{SETTINGS_INTRO}\n\n| Setting | Value |\n|---|---|\n");
     for (name, value) in rows {
         let _ = writeln!(out, "| {name} | {value} |");
     }
     out.push('\n');
     out
-}
-
-pub fn learn(sources: &[Source]) -> String {
-    learned(sources).document()
 }
 
 pub fn learned(sources: &[Source]) -> Learned {
@@ -311,7 +328,7 @@ pub fn learned(sources: &[Source]) -> Learned {
     let recorded: i64 = sources.iter().map(|s| s.recording_us).sum();
     let cut_us: i64 = sources.iter().map(|s| s.alignment.cut_duration_us).sum();
     let overview = format!(
-        "## What gets cut\n\nThe finished cuts kept {kept} of {words} recognised words ({}) and {} of {} recorded ({}). That share is what the rules below produced, not a goal: never cut a sentence only to get closer to it.\n\n",
+        "The finished cuts kept {kept} of {words} recognised words ({}) and {} of {} recorded ({}).",
         percent(kept, words),
         clock(cut_us),
         clock(recorded),
@@ -353,6 +370,7 @@ pub fn learned(sources: &[Source]) -> Learned {
                 kind.rule(found.len(), kept.len(), seconds, &removals),
                 say(&examples)
             ),
+            evidence: None,
             settings: Vec::new(),
             choices: match kind {
                 Kind::Restart => vec![Choice::text(
@@ -389,16 +407,11 @@ pub fn learned(sources: &[Source]) -> Learned {
     }
     rules.extend(spelling(sources, &say));
 
-    let mut header = String::new();
-    let _ = writeln!(header, "# Editing style\n");
-    let _ = writeln!(
-        header,
-        "Nuzky measured how these recordings became their finished cuts. An agent editing through Nuzky follows the rules and numbers here instead of the general defaults in nuzky://guide, and keeps the defaults for anything this file does not cover. Edit this file by hand to change the style; delete it to go back to the defaults.\n"
-    );
-    let _ = writeln!(header, "| Recording | Language | Length | Finished cut | Length |\n|---|---|---|---|---|");
+    let mut recordings =
+        String::from("| Recording | Language | Length | Finished cut | Length |\n|---|---|---|---|---|\n");
     for s in sources {
         let _ = writeln!(
-            header,
+            recordings,
             "| {} | {} | {} | {} | {} |",
             s.recording,
             s.language,
@@ -418,12 +431,19 @@ pub fn learned(sources: &[Source]) -> Learned {
     });
     for rule in &mut rules {
         rule.text = plain(&rule.text);
+        let (heading, body) = rule.text.split_once('\n').expect("a rule's text starts with its heading");
+        let apart = split(rule.title, body, &rule.settings);
+        if let Some((does, apart)) = apart.and_then(|mut apart| Some((apart.does.take()?, apart))) {
+            rule.text = format!("{heading}\n\n{does}\n\n");
+            rule.evidence = Some(apart.evidence);
+            rule.settings = apart.settings;
+        }
         rule.summary = plain(&rule.summary);
         for moment in &mut rule.moments {
             moment.line = plain(&moment.line);
         }
     }
-    Learned { header: plain(&header), overview, rules, rare }
+    Learned { recordings: plain(&recordings), overview, rules, rare }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -581,6 +601,7 @@ fn said_once(edits: &[Edit], removals: &[Removal], say: &dyn Fn(&[Example]) -> S
             percent(kept.len(), total),
             say(&kept)
         ),
+        evidence: None,
         settings: Vec::new(),
         choices: Vec::new(),
         moments: kept,
@@ -800,6 +821,7 @@ fn fillers(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> {
         title: "Filler words",
         summary: if usually.is_empty() { "Keep filler words".into() } else { format!("Cut {}", usually.join(", ")) },
         text: out,
+        evidence: None,
         settings: setting.into_iter().collect(),
         choices: vec![Choice::text(
             "Filler words to cut",
@@ -882,6 +904,7 @@ fn pauses(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> {
         title: "Pauses",
         summary: format!("Shorten pauses longer than {}", millis(longest)),
         text: out,
+        evidence: None,
         settings: vec![("edit_transcript shorten_pauses_us".into(), longest.to_string())],
         choices: vec![Choice::number("Longest pause", millis(longest), longest as f64, 20_000.0)],
         moments: examples,
@@ -951,6 +974,7 @@ fn pace(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> {
         title: "Pace",
         summary: format!("Play speech at {speed:.2}x"),
         text: out,
+        evidence: None,
         settings: vec![("Speech speed".into(), format!("{speed:.2}"))],
         // Compared by how many percent faster, so 1.10x and 1.25x are different choices.
         choices: vec![Choice::number("Speech speed", format!("{speed:.2}"), ((speed - 1.0) * 100.0).round(), 5.0)],
@@ -1005,6 +1029,7 @@ fn cuts(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> {
         title: "Cuts",
         summary: format!("{per_minute:.1} cuts per minute"),
         text: out,
+        evidence: None,
         settings: vec![("Cuts per minute".into(), format!("{per_minute:.1}"))],
         choices: vec![Choice::number("Cuts per minute", format!("{per_minute:.1}"), per_minute, 0.5)],
         moments: joins,
@@ -1117,7 +1142,7 @@ fn captions(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> 
         let highlight = look.highlight.as_ref().map_or(String::new(), |h| format!(", the word being said in {h}"));
         let keywords = look.keywords.as_ref().map_or(String::new(), |k| {
             let which = match k.pick {
-                Some(KeywordPick::Emphasis) => "numbers and words said louder",
+                Some(KeywordPick::Emphasis) => "numbers and names",
                 Some(KeywordPick::First) => "first word",
                 Some(KeywordPick::Last) => "last word",
                 Some(KeywordPick::Longest) => "longest word",
@@ -1193,6 +1218,7 @@ fn captions(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> 
         title: "Captions",
         summary: format!("{most} words at most, {max_chars} characters at most, middle at {height}"),
         text: out,
+        evidence: None,
         settings,
         choices,
         moments: examples,
@@ -1376,12 +1402,16 @@ fn zoom(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> {
     }
     if ins.len() >= MIN_EXAMPLES {
         let target = percentile(&in_scales, 0.5) as f32 / 1000.0;
+        let hold = if holds.is_empty() {
+            String::new()
+        } else {
+            format!(" A zoom in lasts a median of {} before zooming back out.", seconds(percentile(&holds, 0.5)))
+        };
         let _ = writeln!(
             out,
-            "### Zoom ins\n\n{} instant zoom ins to a median scale of {target:.2}, {} of them at a cut. A zoom in lasts a median of {} before zooming back out. Split the clip where the sentence starts and set its scale.\n\n{}",
+            "### Zoom ins\n\n{} instant zoom ins to a median scale of {target:.2}, {} of them at a cut.{hold} Split the clip where the sentence starts and set its scale.\n\n{}",
             ins.len(),
             percent(at_cut, ins.len()),
-            seconds(percentile(&holds, 0.5)),
             say(&ins)
         );
         let rate = ins.len() as f64 / minutes;
@@ -1421,7 +1451,7 @@ fn zoom(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> {
     let mut summary = summary.join(", ");
     summary[..1].make_ascii_uppercase();
     let moments = framed.into_iter().chain(ins).chain(outs).chain(moves).collect();
-    Some(Rule { title: "Zoom", summary, text: out, settings, choices, moments })
+    Some(Rule { title: "Zoom", summary, text: out, evidence: None, settings, choices, moments })
 }
 
 /// Words recognition gets wrong, as the creator corrected them.
@@ -1451,14 +1481,14 @@ fn spelling(sources: &[Source], say: &dyn Fn(&[Example]) -> String) -> Option<Ru
         }
     }
     // The rule corrects a word wherever it is heard, so it takes only words misheard: corrected to
-    // the same word every time and more often than left as heard. A word corrected for its
+    // the same word every time, more than once and more often than left as heard. A word corrected for its
     // sentence, deleted or only capitalised would spoil every other sentence it is in.
     let misheard = |heard: &str, text: &str| {
         let fixes = found.iter().filter(|f| f.0 == heard);
-        !text.is_empty()
+        !visible(text).is_empty()
             && text.to_lowercase() != heard
             && fixes.clone().all(|f| f.1.to_lowercase() == text.to_lowercase())
-            && fixes.count() > left.get(heard).copied().unwrap_or(0)
+            && fixes.count() > left.get(heard).copied().unwrap_or(0).max(MIN_CORRECTIONS - 1)
     };
     let found: Vec<_> = found.iter().filter(|f| misheard(&f.0, &f.1)).collect();
     if found.len() < MIN_EXAMPLES {
@@ -1485,11 +1515,16 @@ fn spelling(sources: &[Source], say: &dyn Fn(&[Example]) -> String) -> Option<Ru
     if pairs.len() > 3 {
         let _ = write!(summary, " and {} more", pairs.len() - 3);
     }
-    // A word each, so a change shows only the words it adds or drops.
-    let mut choices: Vec<Choice> =
-        rows.iter().map(|(heard, text, _)| Choice::text(&format!("\"{heard}\""), format!("\"{text}\""))).collect();
-    choices.sort_by(|a, b| a.name.cmp(&b.name).then(a.value.cmp(&b.value)));
-    Some(Rule { title: "Spelling", summary, text: out, settings: Vec::new(), choices, moments: examples })
+    let choices = spelled(rows.iter().map(|(heard, text, _)| (heard.as_str(), text.as_str())));
+    Some(Rule {
+        title: "Spelling",
+        summary,
+        text: out,
+        evidence: None,
+        settings: Vec::new(),
+        choices,
+        moments: examples,
+    })
 }
 
 fn ends_sentence(text: &str) -> bool {
@@ -1661,14 +1696,15 @@ mod tests {
             places: None,
             corrections: &[],
         };
-        learn(&[source])
+        super::learned(&[source]).document()
     }
 
     #[test]
     fn sorts_what_the_creator_cut_and_shows_every_rule_on_its_moments() {
         let doc = learned();
         assert!(
-            doc.contains("### Restarted sentences\n\nAn attempt at a sentence that the creator then said again: 3 cut"),
+            doc.contains("### Restarted sentences\n\nWhen a sentence is said again, cut every earlier attempt")
+                && doc.contains("An attempt at a sentence that the creator then said again: 3 cut"),
             "{doc}"
         );
         assert!(doc.contains("The creator kept the latest attempt 3 of 3 times. Cut every earlier attempt"), "{doc}");
@@ -1681,17 +1717,19 @@ mod tests {
         assert!(doc.contains("### Filler sounds"), "{doc}");
         assert!(doc.contains("- Dropped passages, 1 seen: cut \"This is a side remark nobody needs.\""), "{doc}");
         assert!(
-            doc.contains("### Closing calls to action\n\nAsking viewers to comment, follow or share near the end: the creator cut 1 of 1. Cut them unless the user asks for one.\n\n- 0:31.1 cut \"Follow me and leave a comment.\" (2.0 s)\n"),
+            doc.contains("### Evidence: Closing calls to action\n\nAsking viewers to comment, follow or share near the end: the creator cut 1 of 1. Cut them unless the user asks for one.\n\n- 0:31.1 cut \"Follow me and leave a comment.\" (2.0 s)\n"),
             "{doc}"
         );
         assert!(doc.contains("| build_captions max_words | 2 |"), "{doc}");
-        assert!(doc.contains("| Base framing | scale 1.10, x 0.000, y -0.030 |"), "{doc}");
+        assert!(
+            doc.contains("Frame every clip of the recording at scale 1.10, x 0.000, y -0.030 unless zoomed."),
+            "{doc}"
+        );
         assert!(doc.contains("4 cuts"), "{doc}");
-        // Every rule shows at least three moments, or one for what a video has once; only the
-        // overview sections show none.
-        let overview = ["# Settings", "# What gets cut", "# Seen too rarely for a rule"];
-        let once = ["## Closing calls to action", "## Talk before the start", "## Talk after the end"];
-        for section in doc.split("\n#").skip(1).filter(|s| !overview.iter().any(|o| s.starts_with(o))) {
+        // The evidence of every rule shows at least three moments, or one for what a video has once.
+        let once = ["Closing calls to action", "Talk before the start", "Talk after the end"];
+        let rules = doc.split("\n### Evidence: ").skip(1).filter(|s| !s.starts_with("What gets cut"));
+        for section in rules.map(|s| s.split("\n## ").next().unwrap()) {
             let examples = section.lines().filter(|l| l.starts_with("- ")).count();
             let least = if once.iter().any(|o| section.starts_with(o)) { 1 } else { MIN_EXAMPLES };
             assert!(examples >= least, "too few examples in {section}");
@@ -1742,22 +1780,26 @@ mod tests {
     #[test]
     fn a_call_to_action_is_learned_from_one_video_and_the_creator_mostly_cutting_or_keeping_decides() {
         let cut = call_rule(&calls_to_action(1, 0)).expect("cut once is a rule");
-        assert!(cut.text.contains("the creator cut 1 of 1. Cut them unless the user asks for one."), "{}", cut.text);
+        let evidence = |rule: &Rule| rule.evidence.clone().unwrap();
+        assert_eq!(
+            cut.text,
+            "### Closing calls to action\n\nCut a closing call to comment, follow or share unless the user asks for one.\n\n"
+        );
+        assert!(evidence(&cut).contains("the creator cut 1 of 1."), "{}", evidence(&cut));
         assert_eq!(cut.summary, "Cut closing calls to action");
 
         let kept = call_rule(&calls_to_action(0, 1)).expect("kept once is a rule");
         assert!(
-            kept.text.contains("the creator kept 1 of 1. Keep them unless the user asks to cut them.\n\n- 0:31.1 kept \"Follow me and leave a comment.\"\n"),
-            "{}",
-            kept.text
+            kept.text.contains("Keep a closing call") && evidence(&kept).contains("the creator kept 1 of 1. Keep them unless the user asks to cut them.\n\n- 0:31.1 kept \"Follow me and leave a comment.\""),
+            "{kept:?}"
         );
         assert_eq!(kept.summary, "Keep closing calls to action");
         assert_eq!(kept.moments.len(), 1);
 
         // A minority of cuts never says to cut them.
         let mostly_kept = call_rule(&calls_to_action(3, 9)).expect("kept 9 of 12 is a rule");
-        assert!(mostly_kept.text.contains("the creator kept 9 of 12. Keep them"), "{}", mostly_kept.text);
-        assert!(!mostly_kept.text.contains("Cut them"), "{}", mostly_kept.text);
+        assert!(evidence(&mostly_kept).contains("the creator kept 9 of 12. Keep them"), "{mostly_kept:?}");
+        assert!(!mostly_kept.text.contains("Cut a closing"), "{}", mostly_kept.text);
         assert_eq!(mostly_kept.moments.len(), 12);
 
         // Learning that flips the choice suggests a change; more of the same does not.
@@ -1767,211 +1809,11 @@ mod tests {
         // Kept as often as cut withdraws an accepted keep or cut: the guide's default applies.
         let even = call_rule(&calls_to_action(1, 1)).expect("kept as often as cut is a rule");
         assert!(
-            even.text.contains("the creator cut 1 and kept 1, so there is no clear preference and the guide's default applies. Cut them unless the user asks for one."),
-            "{}",
-            even.text
+            even.text.contains("no clear preference") && evidence(&even).contains("the creator cut 1 and kept 1"),
+            "{even:?}"
         );
         assert_eq!(even.choices, vec![Choice::text("Closing calls to action", "mixed")]);
         assert!(!Rule::same(&cut.choices, &even.choices));
         assert!(!Rule::same(&kept.choices, &even.choices));
-    }
-
-    #[test]
-    fn an_ordinary_closing_sentence_kept_is_no_call_to_action() {
-        for ending in [
-            "I like how it turned out.",
-            "This will save you hours.",
-            "Teď už máš všechno uložené.",
-            "A právě na to odkazuje tahle studie.",
-        ] {
-            let learned = ending_on(&[(ending, true)]);
-            assert!(call_rule(&learned).is_none(), "{ending}: {}", learned.document());
-            assert!(!learned.document().contains("Closing calls to action"), "{ending}: {}", learned.document());
-        }
-    }
-
-    #[test]
-    fn a_sentence_whose_call_was_cut_counts_as_cut_only() {
-        let learned =
-            ending_on(&[("That's everything you need to make the perfect pasta, | so follow me for more.", true)]);
-        let rule = call_rule(&learned).expect("a cut call is a rule");
-        assert!(rule.text.contains("the creator cut 1 of 1. Cut them unless the user asks for one."), "{}", rule.text);
-        assert_eq!(rule.moments.len(), 1);
-        assert!(rule.moments[0].line.starts_with("cut \"so follow me for more.\""), "{:?}", rule.moments);
-    }
-
-    #[test]
-    fn spelling_takes_only_misheard_words() {
-        let (words, mut cut_words, alignment, picture) = fixture();
-        for text in ["there", "their"] {
-            cut_words.push(Word { start_us: 29_000_000, end_us: 29_200_000, text: text.into(), probability: 1.0 });
-        }
-        let fix = |heard: &str, text: &str| Correction { time_us: 1_000_000, heard: heard.into(), text: text.into() };
-        let corrections = [
-            fix("grogbot", "Grokbot."),
-            fix("Grogbot", "Grokbot"),
-            fix("grogbot", "grokbot"),
-            // Their only "their" in the cut is the correction of "they're".
-            fix("their", "there"),
-            fix("they're", "their"),
-            fix("nahrane", "na hraně"),
-            fix("A", "a"),
-            fix("bota", ""),
-            fix("se", "sám"),
-            fix("se", "jsem"),
-            fix("se", "sám"),
-            // Heard and kept in the cut elsewhere.
-            fix("I", "we"),
-        ];
-        let source = Source {
-            recording: "talk.mov".into(),
-            cut: "reel.mp4".into(),
-            language: "cs".into(),
-            recording_us: 30_000_000,
-            words: &words,
-            cut_words: &cut_words,
-            alignment: &alignment,
-            picture: &picture,
-            places: None,
-            corrections: &corrections,
-        };
-        let rule = spelling(&[source], &|_| String::new()).expect("three misheard words are a rule");
-        assert_eq!(
-            rule.summary,
-            r#"Write "grogbot" as "Grokbot", "nahrane" as "na hraně", "their" as "there" and 1 more"#
-        );
-        let choices: Vec<_> = rule.choices.iter().map(|c| (c.name.as_str(), c.value.as_str())).collect();
-        assert_eq!(
-            choices,
-            [
-                (r#""grogbot""#, r#""Grokbot""#),
-                (r#""nahrane""#, r#""na hraně""#),
-                (r#""their""#, r#""there""#),
-                (r#""they're""#, r#""their""#)
-            ]
-        );
-        assert_eq!(rule.moments.len(), 6);
-    }
-
-    #[test]
-    fn a_recording_without_recognised_speech_still_gives_a_file() {
-        let (_, _, alignment, picture) = fixture();
-        let source = Source {
-            recording: "room.mov".into(),
-            cut: "reel.mp4".into(),
-            language: "en".into(),
-            recording_us: 30_000_000,
-            words: &[],
-            cut_words: &[],
-            alignment: &alignment,
-            picture: &picture,
-            places: None,
-            corrections: &[],
-        };
-        assert!(learn(&[source]).starts_with("# Editing style"));
-    }
-
-    #[test]
-    fn long_captions_set_their_own_limit_and_an_unseen_picture_is_named() {
-        let (words, cut_words, alignment, mut picture) = fixture();
-        picture.captions.iter_mut().for_each(|c| c.words = 5);
-        let source = |picture| Source {
-            recording: "talk.mov".into(),
-            cut: "reel.mp4".into(),
-            language: "en".into(),
-            recording_us: 30_000_000,
-            words: &words,
-            cut_words: &cut_words,
-            alignment: &alignment,
-            picture,
-            places: None,
-            corrections: &[],
-        };
-        let doc = learn(&[source(&picture)]);
-        assert!(doc.contains("| build_captions max_words | 5 |"), "{doc}");
-        let unseen = Picture { skipped: Some("too long".into()), ..Picture::default() };
-        let doc = learn(&[source(&unseen)]);
-        assert!(doc.contains("- Captions and zoom not measured in reel.mp4 (too long)"), "{doc}");
-        assert!(!doc.contains("none found") && !doc.contains("## Captions"), "{doc}");
-    }
-
-    #[test]
-    fn a_caption_size_a_little_off_is_the_same_look_and_spacing_is_part_of_it() {
-        let (words, cut_words, alignment, picture) = fixture();
-        let captions = |look: CaptionLook| {
-            let picture = Picture { look: Some(look), ..picture.clone() };
-            let source = Source {
-                recording: "talk.mov".into(),
-                cut: "reel.mp4".into(),
-                language: "en".into(),
-                recording_us: 30_000_000,
-                words: &words,
-                cut_words: &cut_words,
-                alignment: &alignment,
-                picture: &picture,
-                places: None,
-                corrections: &[],
-            };
-            super::learned(&[source]).rules.into_iter().find(|r| r.title == "Captions").unwrap()
-        };
-        let reel = CaptionLook {
-            font: None,
-            size: 90.0,
-            color: "#ffffff".into(),
-            bold: true,
-            weight: None,
-            outline: Some(("#000000".into(), 7.5)),
-            shadow: None,
-            letter_spacing: 0.0,
-            line_spacing: 0.0,
-            background: None,
-            highlight: None,
-            keywords: None,
-            letter_case: LetterCase::None,
-            align: TextAlign::Center,
-            box_radius: BOX_RADIUS,
-        };
-        let accepted = captions(reel.clone()).choices;
-        let same = |look: CaptionLook| Rule::same(&accepted, &captions(look).choices);
-        assert!(same(CaptionLook { size: 90.5, outline: Some(("#000000".into(), 8.0)), ..reel.clone() }));
-        assert!(!same(CaptionLook { size: 120.0, ..reel.clone() }), "a larger size is a change");
-        assert!(!same(CaptionLook { outline: Some(("#000000".into(), 12.0)), ..reel.clone() }));
-        assert!(!same(CaptionLook { outline: None, ..reel.clone() }), "no outline is a change");
-        assert!(!same(CaptionLook { color: "#ffe14d".into(), ..reel.clone() }));
-        let spaced = captions(CaptionLook { letter_spacing: 0.05, line_spacing: 0.2, ..reel.clone() });
-        assert!(!Rule::same(&accepted, &spaced.choices), "spacing alone is a change");
-        assert!(
-            spaced.text.contains("letter spacing 5 % of the size, line spacing 20 % of the size"),
-            "{}",
-            spaced.text
-        );
-        let boxed = CaptionLook {
-            background: Some("#000000b3".into()),
-            align: TextAlign::Left,
-            box_radius: 0.0,
-            ..reel.clone()
-        };
-        let boxed = captions(boxed);
-        assert!(!Rule::same(&accepted, &boxed.choices), "a box lined up left is a change");
-        assert!(
-            boxed.text.contains("lined up left") && boxed.text.contains("box with corners 0 % of the size"),
-            "{}",
-            boxed.text
-        );
-        let (_, style) = boxed.settings.iter().find(|(key, _)| key == "build_captions style").unwrap();
-        let style: serde_json::Value = serde_json::from_str(style).unwrap();
-        assert_eq!(
-            (&style["align"], &style["boxRadius"]),
-            (&serde_json::json!("left"), &serde_json::json!(0.0)),
-            "{style}"
-        );
-    }
-
-    #[test]
-    fn the_same_input_gives_the_same_file_without_dashes() {
-        let doc = learned();
-        assert_eq!(doc, learned());
-        assert!(doc.contains("the slips - and pauses."), "{doc}");
-        assert!(!doc.chars().any(|c| matches!(c, '\u{2010}'..='\u{2015}' | '\u{2212}')), "{doc}");
     }
 }

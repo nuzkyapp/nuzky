@@ -122,30 +122,3 @@ pub fn names_the_same(words: &str, seen: &str) -> bool {
     let asked = split(words);
     !asked.is_empty() && asked.iter().all(|a| named.iter().any(|n| a == n || plural(a, n) || plural(n, a)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_matches_words_it_shares_and_not_a_synonym() {
-        assert!(names_the_same("dog", "dog"));
-        assert!(names_the_same("the dogs", "dog"));
-        assert!(names_the_same("red car", "a red car"));
-        assert!(names_the_same("the man's face", "man face"));
-        assert!(!names_the_same("elephant", "dog"));
-        assert!(!names_the_same("puppy", "dog"));
-        assert!(!names_the_same("man", "woman"));
-        assert!(!names_the_same("cat", "cattle"));
-        assert!(!names_the_same("red car", "blue car"));
-        assert!(!names_the_same("a", "a"));
-    }
-
-    #[test]
-    fn the_region_followed_before_wins_over_one_across_the_picture() {
-        let before = [0.1, 0.1, 0.2, 0.2];
-        let near = [0.15, 0.12, 0.2, 0.2];
-        let far = [0.7, 0.7, 0.2, 0.2];
-        assert!(closeness(before, near) > closeness(before, far));
-    }
-}

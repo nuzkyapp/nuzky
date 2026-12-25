@@ -1,18 +1,15 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import { Check } from "lucide-react";
-import { EditorMock, MOCK_H, MOCK_W } from "./EditorMock";
 import { FaqList } from "./Faq";
-import { Fit } from "./Fit";
 import { Footer } from "./Footer";
-import { HeroDownload } from "./GetNuzky";
-import { JsonLd } from "./JsonLd";
+import { JsonLd, breadcrumbs, faqPage } from "./JsonLd";
 import { Nav } from "./Nav";
+import { PageHeader } from "./PageHeader";
 import { SectionHeading } from "./SectionHeading";
 import { Waves } from "./Waves";
 import { comparison } from "@/lib/comparisons";
 import { shareMetadata } from "@/lib/share";
-import { getRelease, url } from "@/lib/site";
 
 export function comparisonMetadata(path: string): Metadata {
   const c = comparison(path);
@@ -26,22 +23,7 @@ export function comparisonMetadata(path: string): Metadata {
 
 const structuredData = (path: string) => {
   const c = comparison(path);
-  return {
-    "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "BreadcrumbList",
-        itemListElement: [
-          { "@type": "ListItem", position: 1, name: "Nuzky", item: url },
-          { "@type": "ListItem", position: 2, name: c.name, item: url + path },
-        ],
-      },
-      {
-        "@type": "FAQPage",
-        mainEntity: c.faq.map(({ q, a }) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })),
-      },
-    ],
-  };
+  return { "@context": "https://schema.org", "@graph": [breadcrumbs(path, c.name), faqPage(c.faq)] };
 };
 
 function Picks({ title, items, ours }: { title: string; items: string[]; ours: boolean }) {
@@ -62,32 +44,15 @@ function Picks({ title, items, ours }: { title: string; items: string[]; ours: b
 
 const link = "underline decoration-white/20 underline-offset-4 transition-colors hover:text-fg";
 
-export async function ComparisonPage({ path }: { path: string }) {
+export function ComparisonPage({ path }: { path: string }) {
   const c = comparison(path);
-  const release = await getRelease();
   return (
     <>
       <JsonLd data={structuredData(path)} />
       <Nav base="/" />
       <main>
         <div className="mx-auto w-full max-w-[1240px] px-5">
-          <header className="flex flex-col items-center pt-16 text-center sm:pt-24">
-            <h1 className="heading-xl">
-              {c.heading[0]}
-              <br />
-              <span className="text-subtle">{c.heading[1]}</span>
-            </h1>
-            <p className="mt-7 max-w-[720px] text-[17px] text-muted sm:text-[20px]">{c.intro}</p>
-            <div className="mt-10 w-full">
-              <HeroDownload release={release} base="/" />
-            </div>
-
-            <Fit width={MOCK_W} height={MOCK_H} className="mt-10 sm:mt-12">
-              <div className="relative size-full rounded-[14px] shadow-[0_50px_140px_rgb(0_0_0/0.9),0_0_0_1px_rgb(255_255_255/0.08)]">
-                <EditorMock focus="edit" />
-              </div>
-            </Fit>
-          </header>
+          <PageHeader heading={c.heading} intro={c.intro} focus="edit" />
 
           <section className="pt-28 sm:pt-[150px]">
             <SectionHeading center first={`Nuzky and ${c.rival}, side by side.`} second="Where each one wins." />

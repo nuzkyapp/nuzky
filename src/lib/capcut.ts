@@ -2,7 +2,8 @@ import { create } from "zustand";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { newProjectFromDraft, openProject, refreshLibrary, useLibrary } from "./library";
-import { blobUrl, useEditor } from "./store";
+import { blobUrl, toast, useEditor } from "./store";
+import { stored } from "./stored";
 import type { CapCutDraft, LibraryProject } from "./types";
 
 /** Folders of drafts added by hand, besides the one CapCut keeps them in. */
@@ -26,15 +27,9 @@ interface CapCutState {
 
 export const useCapCut = create<CapCutState>(() => ({ drafts: null, covers: {}, showAll: false, opening: null, opened: null }));
 
-const toast = (...args: Parameters<ReturnType<typeof useEditor.getState>["toast"]>) => useEditor.getState().toast(...args);
-
 function folders(): string[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(FOLDERS_KEY) ?? "[]");
-    return Array.isArray(saved) ? saved.filter((f): f is string => typeof f === "string") : [];
-  } catch {
-    return [];
-  }
+  const saved = stored<unknown>(FOLDERS_KEY);
+  return Array.isArray(saved) ? saved.filter((f): f is string => typeof f === "string") : [];
 }
 
 /** A folder of drafts added by hand, here or in Learn my style, stays on later starts. */
@@ -113,17 +108,4 @@ export function loadCover(draft: CapCutDraft) {
       useCapCut.setState((s) => ({ covers: { ...s.covers, [draft.path]: { version: draft.modifiedMs, url: url ? blobUrl(url) : null } } }));
     })
     .finally(() => loading.delete(key));
-}
-
-/** "12 clips · 2 captions", for the summary of what came over. */
-export function plural(n: number, one: string, many = `${one}s`) {
-  return `${n} ${n === 1 ? one : many}`;
-}
-
-/** A line of what did not come over, its count apart: "Text shadows (12 times)" is ["Text shadows", "12"]. */
-export function leftOutLine(line: string): { what: string; count: string | null; missing: boolean } {
-  const counted = /^(.*) \((\d+) (?:times|clips)\)$/.exec(line);
-  const what = counted ? counted[1] : line;
-  const missing = /^(Missing media|Media Nuzky cannot open|Media that is not a file on this computer|A picture Nuzky cannot show):/.test(what);
-  return { what, count: counted ? (line.endsWith("clips)") ? `${counted[2]} clips` : `${counted[2]}×`) : null, missing };
 }

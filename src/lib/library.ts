@@ -3,9 +3,14 @@ import { create } from "zustand";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { api, errorText, plainError } from "./api";
 import { runAutomatically } from "./plugins";
+import { fold } from "./projectList";
+import { pickedFormat } from "./screen";
 import { allClips, blobUrl, openLibrary, stopAiRun, switchProject, useEditor } from "./store";
 import type { Collection, Library, LibraryProject, Project, Said, Snapshot } from "./types";
 import { MEDIA_EXTENSIONS, VIDEO_EXTENSIONS, toastImport } from "../components/panel/assets";
+import { TRASH } from "./system";
+
+export { fold, matches, periodOf } from "./projectList";
 
 type Sort = "opened" | "name";
 const SORT_KEY = "nuzky.homeSort";
@@ -15,12 +20,13 @@ export interface PendingSwitch {
   /** "open “Croatia day 3”" or "start a new project". */
   what: string;
   verb: "open" | "start";
-  run: () => Promise<Snapshot>;
+  /** `allowServers`: those the user has just agreed to connect to (`serversAsked`). */
+  run: (allowServers?: string[]) => Promise<Snapshot>;
   /** Where to put the playhead once it is open. */
   atUs?: number;
   /** What to show once it is open, such as Reels from a long video. */
   then?: () => void;
-  /** The project it opens, to offer looking at it or a copy when a newer Nuzky saved it (`newer`). */
+  /** The project it opens, to ask about it when a newer Nuzky saved it (`newer`) or its media is on a server (`serversAsked`). */
   project?: { path: string; name: string };
 }
 
@@ -37,8 +43,8 @@ interface LibraryState {
   collections: Collection[];
   /** "all" or a collection id. */
   filter: string;
-  /** What the home screen shows: the projects, the creator's style, or CapCut's drafts. */
-  page: "projects" | "style" | "drafts";
+  /** What the home screen shows: the projects, the templates, the creator's style, or CapCut's drafts. */
+  page: "projects" | "templates" | "style" | "drafts";
   sort: Sort;
   /** Paths of the selected projects on the home screen. */
   selection: string[];
@@ -46,6 +52,8 @@ interface LibraryState {
   posters: Record<string, { version: string | null; url: string | null; ratio: number | null }>;
   pendingSwitch: PendingSwitch | null;
   newer: NewerProject | null;
+  /** Opening the project `name` would connect to these servers, which the user has to allow first. */
+  serversAsked: { name: string; servers: string[]; pending: PendingSwitch } | null;
   /** A card to focus once it is listed, e.g. a duplicate. */
   focusPath: string | null;
   /** A project being renamed on its card. */
@@ -66,6 +74,7 @@ export const useLibrary = create<LibraryState>(() => ({
   posters: {},
   pendingSwitch: null,
   newer: null,
+  serversAsked: null,
   focusPath: null,
   renaming: null,
   loadError: null,
@@ -154,7 +163,7 @@ let postersLoading = 0;
 
 /** Asks for the project's poster once per poster key, a draft cover again at each list; two render at a time. */
 export function loadPoster(p: LibraryProject) {
-  if (p.state === "broken" || p.state === "empty") return;
+  if (unreadable(p) || p.state === "empty") return;
   if (useLibrary.getState().posters[p.path]?.version === p.poster || requested.get(p.path) === p.poster) return;
   requested.set(p.path, p.poster);
   posterQueue.push(p);
@@ -188,53 +197,19 @@ function pumpPosters() {
 
 // --- Text ---------------------------------------------------------------------------------------
 
-/** Lowercase without accents, so "zapad" finds "Západ". */
-export const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
-/** Every word of the query appears in the name or the collection's name. */
-export function matches(p: LibraryProject, query: string, collections: Collection[]) {
-  const words = fold(query).split(/\s+/).filter(Boolean);
-  const name = fold(`${p.name} ${collections.find((c) => c.id === p.collection)?.name ?? ""}`);
-  return words.every((w) => name.includes(w));
-}
-
-const DAY = 86_400_000;
-const startOfDay = (ms: number) => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
-const MONTH = new Intl.DateTimeFormat("en", { month: "long" });
-const MONTH_YEAR = new Intl.DateTimeFormat("en", { month: "long", year: "numeric" });
-const WEEKDAY = new Intl.DateTimeFormat("en", { weekday: "long" });
-const SHORT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
-const SHORT_YEAR = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" });
-
-/** The group a project falls in when sorted by when it was last opened or changed, as Finder groups files. */
-export function periodOf(ms: number, now = Date.now()): string {
-  const days = Math.round((startOfDay(now) - startOfDay(ms)) / DAY);
-  if (days <= 0) return "Today";
-  if (days < 7) return "Previous 7 days";
-  if (days < 30) return "Previous 30 days";
-  return new Date(ms).getFullYear() === new Date(now).getFullYear() ? MONTH.format(ms) : MONTH_YEAR.format(ms);
-}
-
-/** When a project was last opened or changed: "12 min ago", "Yesterday", "Monday", "Sep 28". */
-export function whenLabel(ms: number, now = Date.now()): string {
-  const days = Math.round((startOfDay(now) - startOfDay(ms)) / DAY);
-  if (days <= 0) {
-    const minutes = Math.floor((now - ms) / 60_000);
-    if (minutes < 1) return "Just now";
-    if (minutes < 60) return `${minutes} min ago`;
-    return `${Math.floor(minutes / 60)} h ago`;
-  }
-  if (days === 1) return "Yesterday";
-  if (days < 7) return WEEKDAY.format(ms);
-  return new Date(ms).getFullYear() === new Date(now).getFullYear() ? SHORT.format(ms) : SHORT_YEAR.format(ms);
-}
-
 /** Why a project cannot be opened here, for its card and its tooltip. */
 export function blocked(p: LibraryProject): string | null {
   if (p.state === "busy") return "This project is open in another Nuzky window or an AI agent is editing it. Close it there first.";
-  if (p.state === "broken") return `This file can't be opened. It may be damaged, or saved by a newer Nuzky. ${p.error ?? ""}`.trim();
+  if (p.state === "newer") return plainError(p.error ?? "");
+  if (p.state === "broken") return `This file is damaged, so it can't be opened. ${p.error ?? ""}`.trim();
   return null;
 }
+
+/** Nothing of the project can be read: a damaged file, or one only a newer Nuzky reads. */
+export const unreadable = (p: LibraryProject) => p.state === "broken" || p.state === "newer";
+
+/** What a card or a row says in place of the details of a project that cannot be read. */
+export const unreadableLabel = (p: LibraryProject) => (p.state === "newer" ? "Needs a newer Nuzky" : "Damaged file");
 
 /** Nothing in it yet: what New project and the first start create. */
 function pristine(project: Project) {
@@ -283,6 +258,7 @@ async function runSwitch(pending: PendingSwitch) {
   } catch (e) {
     const text = errorText(e);
     if (pending.project && text.startsWith("NEWER_PROJECT:")) useLibrary.setState({ newer: { ...pending.project, why: plainError(text) } });
+    else if (pending.project && text.startsWith("NETWORK_MEDIA:")) await askServers(pending, pending.project).catch(failed);
     else failed(e);
     void refreshLibrary();
     return;
@@ -309,7 +285,18 @@ export function openProject(p: Pick<LibraryProject, "path" | "name">, atUs?: num
     showEditor(atUs);
     return then?.();
   }
-  switchTo({ what: `open “${p.name}”`, verb: "open", run: () => api.openProject(p.path), atUs, then, project: { path: p.path, name: p.name } });
+  switchTo({ what: `open “${p.name}”`, verb: "open", run: (allow) => api.openProject(p.path, false, allow), atUs, then, project: { path: p.path, name: p.name } });
+}
+
+async function askServers(pending: PendingSwitch, { path, name }: NonNullable<PendingSwitch["project"]>) {
+  useLibrary.setState({ serversAsked: { name, servers: await api.projectServers(path), pending } });
+}
+
+/** The answer to `serversAsked`: connect, now and from now on, and open the project; or leave it closed. */
+export function resolveServers(connect: boolean) {
+  const asked = useLibrary.getState().serversAsked;
+  useLibrary.setState({ serversAsked: null });
+  if (asked && connect) switchTo({ ...asked.pending, run: () => asked.pending.run(asked.servers) });
 }
 
 /** The answer to `newer`: look at the project without changing it, edit a copy of it, or neither. */
@@ -317,7 +304,7 @@ export function resolveNewer(choice: "look" | "copy" | "cancel") {
   const newer = useLibrary.getState().newer;
   useLibrary.setState({ newer: null });
   if (!newer || choice === "cancel") return;
-  if (choice === "look") switchTo({ what: `open “${newer.name}”`, verb: "open", run: () => api.openProject(newer.path, true) });
+  if (choice === "look") switchTo({ what: `open “${newer.name}”`, verb: "open", run: (allow) => api.openProject(newer.path, true, allow), project: newer });
   else void editCopy(newer.path, newer.name);
 }
 
@@ -337,10 +324,11 @@ export function newProject(width: number, height: number) {
   if (snap && !aiRun && !snap.readOnly && pristine(snap.project)) {
     const filter = useLibrary.getState().filter;
     void edit({ type: "setCanvas", width, height });
+    pickedFormat();
     if (filter !== "all") void api.setCollection([snap.path], filter).then(() => refreshLibrary(), failed);
     return showEditor();
   }
-  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height) });
+  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height), then: pickedFormat });
 }
 
 /** A project of these videos, in this order, in the format of the first one. */
@@ -377,6 +365,11 @@ export function newSampleProject(then?: () => void) {
 /** A new project that `run` makes of the CapCut draft `name` and opens; the draft stays as it was. */
 export function newProjectFromDraft(name: string, run: () => Promise<Snapshot>, then?: () => void) {
   switchTo({ what: `open “${name}” from CapCut`, verb: "start", run, then });
+}
+
+/** A new project that `run` makes of the template `name` and opens, with its shots empty. */
+export function newProjectFromTemplate(name: string, run: () => Promise<Snapshot>, then?: () => void) {
+  switchTo({ what: `start from the template “${name}”`, verb: "start", run, then });
 }
 
 export async function pickVideosForNewProject() {
@@ -422,7 +415,7 @@ export async function duplicateProject(p: LibraryProject) {
 /** Why these projects cannot go to the Trash now. */
 export function trashBlocked(paths: string[]): string | null {
   const { snap, aiRun } = useEditor.getState();
-  return aiRun && paths.includes(snap?.path ?? "") ? "The AI is editing this project. Stop it first, then move it to the Trash." : null;
+  return aiRun && paths.includes(snap?.path ?? "") ? `The AI is editing this project. Stop it first, then move it to the ${TRASH}.` : null;
 }
 
 /** The open project is about to go: the most recent other one that opens takes its place, or a new empty one. */
@@ -430,12 +423,12 @@ async function leaveOpen(paths: string[]) {
   const next = useLibrary.getState().projects?.filter((p) => !paths.includes(p.path) && !blocked(p)) ?? [];
   const { width, height } = useEditor.getState().snap!.project.canvas;
   await switchProject(async () => {
-    // One a newer Nuzky saved doesn't open to edit; the next one does.
+    // One a newer Nuzky saved doesn't open to edit, and one with media on a server asks first; the next one does.
     for (const p of next) {
       try {
         return await api.openProject(p.path);
       } catch (e) {
-        if (!errorText(e).startsWith("NEWER_PROJECT:")) throw e;
+        if (!/^(NEWER_PROJECT|NETWORK_MEDIA):/.test(errorText(e))) throw e;
       }
     }
     return api.newProject(width, height);
@@ -448,7 +441,7 @@ export async function trashProjects(paths: string[]) {
   const reason = trashBlocked(paths);
   if (reason) return toast({ kind: "info", text: reason });
   const text =
-    paths.length === 1 ? `Moved “${projectName(paths[0])}” to the Trash. Your videos stay where they are.` : `Moved ${paths.length} projects to the Trash. Your videos stay where they are.`;
+    paths.length === 1 ? `Moved “${projectName(paths[0])}” to the ${TRASH}. Your videos stay where they are.` : `Moved ${paths.length} projects to the ${TRASH}. Your videos stay where they are.`;
   try {
     if (paths.includes(useEditor.getState().snap?.path ?? "")) await leaveOpen(paths);
     await api.trashProjects(paths);

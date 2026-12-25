@@ -29,10 +29,8 @@
   "scripts": {
     "dev": "ACCOUNT_MODE=test next dev --port 3100",
     "build": "next build && node -e \"require('fs').cpSync('.next/static', '.next/standalone/.next/static', { recursive: true })\"",
-    "start": "node .next/standalone/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
-    "test": "node --test --test-concurrency=1 test/",
-    "e2e-server": "node scripts/e2e-server.mjs"
+    "test": "node --test --test-concurrency=1 test/"
   }
 }

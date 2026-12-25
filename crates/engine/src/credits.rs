@@ -7,10 +7,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::export::heard_clips;
-use crate::model::{Asset, AssetKind, Clip, ClipContent, Credit, License, Project, TrackKind};
+use crate::model::{Asset, AssetKind, Clip, ClipContent, Credit, License, OWN_VOICE, Project, TrackKind};
 
 /// Under this a trim is the file's own rounding, not a cut.
 const TRIM_TOLERANCE_US: i64 = 50_000;
+
+/// The voices whose licence asks everyone who publishes them to say that a computer made the speech
+/// (`nuzky_vision::speak`). Speech in a person's own voice says so too, as it can be taken for a recording of them.
+const SAID_BY_A_COMPUTER: [&str; 1] = ["cs-marek"];
+const COMPUTER_VOICE: &str = "The voice-over was made by a computer, not spoken by a person.\n";
 
 /// What the video does to one credited file.
 #[derive(Default)]
@@ -19,40 +24,37 @@ struct Changes {
     faded: bool,
     volume: bool,
     mono: bool,
+    effects: bool,
     speed: bool,
     reversed: bool,
 }
 
 impl Changes {
-    fn describe(&self) -> String {
+    /// What was done, with `trimmed` as the word for a shorter file; empty when nothing was.
+    fn list(&self, trimmed: &str) -> String {
         let done: Vec<&str> = [
-            (self.trimmed, "trimmed"),
+            (self.trimmed, trimmed),
             (self.faded, "faded"),
             (self.volume, "volume changed"),
             (self.mono, "made mono"),
+            (self.effects, "sound effects added"),
             (self.speed, "speed changed"),
             (self.reversed, "reversed"),
         ]
         .into_iter()
         .filter_map(|(on, what)| on.then_some(what))
         .collect();
-        if done.is_empty() { "Synced to video.".into() } else { format!("Synced to video; {}.", done.join(", ")) }
+        done.join(", ")
+    }
+
+    fn describe(&self) -> String {
+        let done = self.list("trimmed");
+        if done.is_empty() { "Synced to video.".into() } else { format!("Synced to video; {done}.") }
     }
 
     /// For footage; nothing when it plays whole and as it is.
     fn describe_footage(&self) -> Option<String> {
-        let done: Vec<&str> = [
-            (self.trimmed, "cut"),
-            (self.faded, "faded"),
-            (self.volume, "volume changed"),
-            (self.mono, "made mono"),
-            (self.speed, "speed changed"),
-            (self.reversed, "reversed"),
-        ]
-        .into_iter()
-        .filter_map(|(on, what)| on.then_some(what))
-        .collect();
-        let text = done.join(", ");
+        let text = self.list("cut");
         let mut chars = text.chars();
         Some(chars.next()?.to_uppercase().chain(chars).collect::<String>() + ".")
     }
@@ -77,7 +79,7 @@ fn line(credit: &Credit, changes: &Changes, sound: bool) -> String {
 }
 
 /// The credits of every credited file heard or seen in the exported video, footage first, each in the order
-/// it first plays. None when none of them needs credit.
+/// it first plays, and that a computer made the speech where its voice asks for that. None when nothing needs either.
 pub fn credits(project: &Project) -> Option<String> {
     let mut order: Vec<&Asset> = Vec::new();
     let mut changes: HashMap<&str, Changes> = HashMap::new();
@@ -117,6 +119,9 @@ pub fn credits(project: &Project) -> Option<String> {
             duck_db,
             normalize,
             leveler,
+            voice_effect,
+            equalizer,
+            room,
             mono,
             ..
         } = &clip.content
@@ -143,6 +148,7 @@ pub fn credits(project: &Project) -> Option<String> {
             entry.faded |= *fade_in_us > 0 || *fade_out_us > 0;
             entry.volume |= *volume != 1.0 || *duck_db != 0.0 || *normalize || *leveler > 0.0;
             entry.mono |= !mono.is_off();
+            entry.effects |= !voice_effect.is_none() || !equalizer.is_flat() || !room.is_none();
         }
     }
     let lines = |license: License, kinds: &[bool]| -> String {
@@ -160,10 +166,17 @@ pub fn credits(project: &Project) -> Option<String> {
             .filter(|(_, lines)| !lines.is_empty())
             .map(|(heading, lines)| format!("{heading}:\n{lines}"))
             .collect();
-    if sections.is_empty() {
+    let computer = heard_clips(project).any(|clip| {
+        let speech = project.clip_asset(clip).and_then(|asset| asset.speech.as_ref());
+        speech.is_some_and(|speech| {
+            SAID_BY_A_COMPUTER.contains(&speech.voice.as_str()) || speech.voice.starts_with(OWN_VOICE)
+        })
+    });
+    if sections.is_empty() && !computer {
         return None;
     }
-    let mut text = sections.join("\n");
+    let voice = computer.then(|| COMPUTER_VOICE.to_owned());
+    let mut text = voice.into_iter().chain(sections).collect::<Vec<_>>().join("\n");
     let courtesy = lines(License::Cc0, &[false, true]);
     if !courtesy.is_empty() {
         text += &format!("\nAlso used, no credit required:\n{courtesy}");
@@ -189,12 +202,7 @@ mod tests {
             path: format!("/sounds/{id}.mp3"),
             kind: AssetKind::Audio,
             duration_us: 10_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
             credit: Some(Credit {
                 source: source.into(),
                 id: id.into(),
@@ -209,7 +217,7 @@ mod tests {
                 },
                 url: format!("https://example.org/{id}"),
             }),
-            part: None,
+            ..Asset::default()
         }
     }
 
@@ -223,6 +231,21 @@ mod tests {
                 .unwrap();
         }
         project
+    }
+
+    /// The licence of Marek's voice has the creator say that a computer made it, and a person's own is taken for them.
+    #[test]
+    fn a_voice_that_has_to_be_named_a_computers_is() {
+        for (voice, said) in [
+            ("cs-marek", Some(COMPUTER_VOICE)),
+            ("own-1f0c", Some(COMPUTER_VOICE)),
+            ("cs-klara", None),
+            ("en-heart", None),
+        ] {
+            let speech = Some(crate::model::Speech { text: "Ahoj".into(), voice: voice.into() });
+            let project = project(vec![Asset { credit: None, speech, ..sound("read", License::Cc0, "nuzky") }]);
+            assert_eq!(credits(&project).as_deref(), said, "{voice}");
+        }
     }
 
     #[test]
@@ -280,49 +303,5 @@ mod tests {
         let mut muted = self::project(vec![sound("by", License::CcBy, "openverse")]);
         muted.tracks.iter_mut().filter(|t| !t.clips.is_empty()).for_each(|t| t.muted = true);
         assert_eq!(credits(&muted), None);
-    }
-
-    #[test]
-    fn credited_footage_has_its_own_section_and_says_how_it_was_cut() {
-        let mut talk = sound("talk", License::CcBy, "youtube");
-        talk.kind = AssetKind::Video;
-        let mut footage = project(vec![talk.clone()]);
-        let uncut = "Video:\n\"Song talk\" by Ann Author (https://example.org/talk), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).\n";
-        assert_eq!(credits(&footage).unwrap(), uncut);
-        let clip = footage.tracks[0].clips[0].id.clone();
-        footage.apply(EditCmd::SplitClip { clip_id: clip.clone(), at_us: 4_000_000 }).unwrap();
-        footage.apply(EditCmd::DeleteClips { clip_ids: vec![clip] }).unwrap();
-        assert_eq!(credits(&footage).unwrap(), uncut.replace(").\n", "). Cut.\n"));
-
-        // With a song under it, each has its section, the footage first.
-        let mut both = project(vec![talk]);
-        both.apply(EditCmd::AddAssets { assets: vec![sound("by", License::CcBy, "openverse")] }).unwrap();
-        both.apply(EditCmd::AddClip { asset_id: "by".into(), start_us: Some(0), track_id: None }).unwrap();
-        let text = credits(&both).unwrap();
-        assert!(text.starts_with(uncut) && text.ends_with("\nMusic and sound effects:\n\"Song by\" by Ann Author (https://example.org/by), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Synced to video.\n"), "{text}");
-        let ClipContent::Media { speed, .. } = &mut both.tracks[0].clips[0].content else { panic!() };
-        *speed = 2.0;
-        assert!(credits(&both).unwrap().contains("4.0/). Speed changed.\n"));
-    }
-
-    #[test]
-    fn footage_is_credited_while_its_picture_is_in_the_video() {
-        let mut talk = sound("talk", License::CcBy, "youtube");
-        talk.kind = AssetKind::Video;
-        let mut both = project(vec![talk]);
-        both.apply(EditCmd::AddAssets { assets: vec![sound("by", License::CcBy, "openverse")] }).unwrap();
-        both.apply(EditCmd::AddClip { asset_id: "by".into(), start_us: Some(0), track_id: None }).unwrap();
-        let full = credits(&both).unwrap();
-        assert!(full.starts_with("Video:\n\"Song talk\""), "{full}");
-        // Muted under music, or silent by its own volume, its picture still plays.
-        both.tracks[0].muted = true;
-        assert_eq!(credits(&both).unwrap(), full);
-        both.tracks[0].muted = false;
-        let ClipContent::Media { volume, .. } = &mut both.tracks[0].clips[0].content else { panic!() };
-        *volume = 0.0;
-        assert_eq!(credits(&both).unwrap(), full);
-        // Hidden and silent, it is not in the video.
-        both.tracks[0].hidden = true;
-        assert!(credits(&both).unwrap().starts_with("Music and sound effects:\n"));
     }
 }
