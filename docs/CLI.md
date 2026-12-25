@@ -1378,7 +1378,7 @@ nuzky version
 ```
 
 ```text
-nuzky 0.1.21-alpha
+nuzky 0.1.22-alpha
 ```
 
 ### nuzky command

@@ -13,7 +13,7 @@ body:
     attributes:
       label: Nuzky version
       description: Find it at the bottom of the home screen's sidebar, or on a phone at the end of Settings.
-      placeholder: 0.1.21-alpha
+      placeholder: 0.1.22-alpha
     validations:
       required: true
   - type: input
