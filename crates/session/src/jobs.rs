@@ -447,7 +447,7 @@ mod tests {
             let id = job["job_id"].as_str().unwrap();
             let at = Instant::now();
             assert_eq!(jobs.wait_for("client", id, Duration::from_secs(1), &closed).unwrap()["status"], "running");
-            assert!(at.elapsed() >= Duration::from_secs(1));
+            assert!(at.elapsed() >= Duration::from_secs(1) && at.elapsed() < Duration::from_secs(10));
             std::thread::scope(|scope| {
                 let waiting = scope.spawn(|| jobs.wait_for("client", id, Duration::from_secs(30), &closed).unwrap());
                 std::thread::sleep(Duration::from_millis(50));

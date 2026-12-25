@@ -629,9 +629,10 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
 }
 
 /// A frame deep into a long keyframe interval takes its decoder a while. A caller that asks again gets `Pending` and
-/// later the exact frame, Stop ends the wait at once, and the decoder's thread stops its seek at the next packet, so a
-/// cancelled export or cover ends within seconds instead of after the seek: in less than half of the time the seek still
-/// needed, as computers decode at very different speeds.
+/// later the exact frame, Stop ends the wait before the frame comes, and the decoder's thread stops its seek at the next
+/// packet, so a cancelled export or cover ends within seconds instead of after the seek: in less than half of the time
+/// the seek still needed, as computers decode at very different speeds, or of the 2 s after which a worker leaves its
+/// decoder behind.
 #[test]
 fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again() {
     let path = dir("long-seek").join("long-gop.mp4");
@@ -676,7 +677,7 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     });
     let mut late = Vec::new();
     for (stopped, dropped) in tries {
-        if dropped < whole.saturating_sub(stopped) / 2 {
+        if dropped < whole.saturating_sub(stopped).min(Duration::from_secs(2)) / 2 {
             return;
         }
         late.push((stopped, dropped));

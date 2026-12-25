@@ -154,7 +154,7 @@ fn the_guide_examples_edit_generated_media() {
     assert_eq!(f.host.session.state().unwrap().project, before);
 }
 
-/// Stop in the AI bar ends a plugin stuck in a loop within two seconds and nothing changes, as closing the plugin ends
+/// Stop in the AI bar ends a plugin stuck in a loop within seconds and nothing changes, as closing the plugin ends
 /// its preview; a dry run answers the project the edits would make and leaves the real one alone.
 #[test]
 fn stop_ends_a_stuck_plugin_and_a_dry_run_changes_nothing() {
