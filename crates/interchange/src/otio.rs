@@ -185,9 +185,9 @@ struct Kept {
     #[serde(skip_serializing_if = "is_zero")]
     fade_out_us: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    transform: Option<KeptTransform>,
+    transform: Option<Transform>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    keyframes: Vec<KeptKeyframe>,
+    keyframes: Vec<Keyframe>,
     /// A transition as Nuzky names it, such as fadeWhite.
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
@@ -195,34 +195,6 @@ struct Kept {
 
 fn is_zero(us: &i64) -> bool {
     *us == 0
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-struct KeptTransform {
-    scale: f32,
-    x: f32,
-    y: f32,
-    rotation: f32,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct KeptKeyframe {
-    at_us: i64,
-    #[serde(flatten)]
-    transform: KeptTransform,
-}
-
-impl From<KeptTransform> for Transform {
-    fn from(t: KeptTransform) -> Self {
-        Transform { scale: t.scale, x: t.x, y: t.y, rotation: t.rotation }
-    }
-}
-
-impl From<Transform> for KeptTransform {
-    fn from(t: Transform) -> Self {
-        KeptTransform { scale: t.scale, x: t.x, y: t.y, rotation: t.rotation }
-    }
 }
 
 fn kept(metadata: &Value) -> Kept {
@@ -487,12 +459,8 @@ fn clip_item(
         duration_us,
         speed,
         volume: kept.volume,
-        transform: kept.transform.map(Transform::from),
-        keyframes: kept
-            .keyframes
-            .into_iter()
-            .map(|k| Keyframe { at_us: k.at_us, transform: k.transform.into() })
-            .collect(),
+        transform: kept.transform,
+        keyframes: kept.keyframes,
         transition_in: None,
         still: false,
         media_size: None,
@@ -644,13 +612,8 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
             // sound has none.
             let framing = Kept {
                 volume: p.clip.volume,
-                transform: p.clip.transform.map(KeptTransform::from),
-                keyframes: p
-                    .clip
-                    .keyframes
-                    .iter()
-                    .map(|k| KeptKeyframe { at_us: k.at_us, transform: k.transform.into() })
-                    .collect(),
+                transform: p.clip.transform,
+                keyframes: p.clip.keyframes.clone(),
                 ..Kept::default()
             };
             picture.push(clip(p, keep(framing)));

@@ -353,7 +353,7 @@ pub(crate) fn prepare(
     for (asset, times) in &needed {
         look(asset, &coarse(times), progress)?;
     }
-    let mut teller = Teller::new();
+    let mut teller = Teller::default();
     for asset in unread(project, cache, eyes) {
         if !Eyes::installed(models).words {
             break;
@@ -370,7 +370,7 @@ pub(crate) fn prepare(
         look(asset, times, progress)?;
     }
     if eyes.words {
-        let mut teller = Teller::new();
+        let mut teller = Teller::default();
         let wanted = to_describe(project, cache);
         for (i, (id, t)) in wanted.iter().enumerate() {
             progress("describing", i as f32 / wanted.len() as f32);

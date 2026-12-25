@@ -55,6 +55,12 @@ const PREPOSITIONS: [&str; 4] = ["V", "K", "S", "Z"];
 /// What may follow the short form of seconds; before another word an s means "with".
 const AFTER_SECONDS: [&str; 4] = ["a", "i", "nebo", "až"];
 
+/// A text of fewer letters is said after a sentence that is cut off then: alone, one network babbles on after it, and
+/// the other lost "Dobrou chuť!" four times of four.
+const SHORT: usize = 40;
+const LEAD: [(&str, &str); 2] =
+    [("cs", "Tak dobře, poslouchejte, prosím, tohle."), ("en", "All right, please listen to this now.")];
+
 /// A text as a voice says it.
 #[derive(Debug, PartialEq)]
 pub struct Said {
@@ -67,6 +73,15 @@ pub struct Said {
 }
 
 impl Said {
+    /// The same text, after a sentence in `language` when it is too short to say alone.
+    pub fn long_enough(self, language: &str) -> Self {
+        let letters = self.text.chars().filter(|c| c.is_alphanumeric()).count();
+        match LEAD.iter().find(|(known, _)| *known == language) {
+            Some((_, lead)) if (1..SHORT).contains(&letters) => self.after(lead),
+            _ => self,
+        }
+    }
+
     /// The same text said after `lead`, whose words belong to none of the written ones.
     pub fn after(self, lead: &str) -> Self {
         let first = words(lead).count();

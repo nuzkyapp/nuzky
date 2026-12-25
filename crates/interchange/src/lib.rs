@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 
 pub mod capcut;
 pub mod fcpxml;
@@ -277,7 +278,7 @@ impl MediaClip {
 
 /// As Nuzky has it: scale 1 fits the frame, x and y move the picture by fractions of the frame,
 /// down for y, and rotation turns it clockwise in degrees.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Transform {
     pub scale: f32,
     pub x: f32,
@@ -285,9 +286,11 @@ pub struct Transform {
     pub rotation: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Keyframe {
     pub at_us: i64,
+    #[serde(flatten)]
     pub transform: Transform,
 }
 

@@ -257,123 +257,48 @@ pub const SUPERTONIC_TERMS: Terms = Terms {
     ],
 };
 
+/// A natural voice, its codes and sample in files called as its id. Phones have neither the memory nor the program for
+/// them.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+macro_rules! natural {
+    ($id:literal, $name:literal, $language:literal, $speaks:literal, $sounds:literal) => {
+        Voice {
+            id: Cow::Borrowed($id),
+            name: Cow::Borrowed($name),
+            language: $language,
+            speaks: $speaks,
+            sounds: $sounds,
+            engine: Engine::Moss {
+                label: concat!("voice ", $name),
+                codes: include_str!(concat!("../../../../assets/voices/", $id, ".codes")),
+            },
+            optional: true,
+            caution: None,
+            terms: None,
+            sample: include_bytes!(concat!("../../../../assets/voices/", $id, ".ogg")),
+        }
+    };
+}
+
 /// The natural voices, then the light ones, which sound more like a computer (docs/research/2026-12-23-natural-voices.md).
 /// A voice in another language also needs `language::unspoken` to let its texts through.
 pub const VOICES: &[Voice] = &[
-    // Phones have neither the memory nor the program for them.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Voice {
-        id: Cow::Borrowed("en-owen"),
-        name: Cow::Borrowed("Owen"),
-        language: "en",
-        speaks: "English",
-        sounds: "Man",
-        engine: Engine::Moss { label: "voice Owen", codes: include_str!("../../../../assets/voices/en-owen.codes") },
-        optional: true,
-        caution: None,
-        terms: None,
-        sample: include_bytes!("../../../../assets/voices/en-owen.ogg"),
-    },
+    natural!("en-owen", "Owen", "en", "English", "Man"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Voice {
-        id: Cow::Borrowed("en-grace"),
-        name: Cow::Borrowed("Grace"),
-        language: "en",
-        speaks: "English",
-        sounds: "Woman",
-        engine: Engine::Moss { label: "voice Grace", codes: include_str!("../../../../assets/voices/en-grace.codes") },
-        optional: true,
-        caution: None,
-        terms: None,
-        sample: include_bytes!("../../../../assets/voices/en-grace.ogg"),
-    },
+    natural!("en-grace", "Grace", "en", "English", "Woman"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Voice {
-        id: Cow::Borrowed("en-miles"),
-        name: Cow::Borrowed("Miles"),
-        language: "en",
-        speaks: "English",
-        sounds: "Man",
-        engine: Engine::Moss { label: "voice Miles", codes: include_str!("../../../../assets/voices/en-miles.codes") },
-        optional: true,
-        caution: None,
-        terms: None,
-        sample: include_bytes!("../../../../assets/voices/en-miles.ogg"),
-    },
+    natural!("en-miles", "Miles", "en", "English", "Man"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Voice {
-        id: Cow::Borrowed("en-nora"),
-        name: Cow::Borrowed("Nora"),
-        language: "en",
-        speaks: "English",
-        sounds: "Woman",
-        engine: Engine::Moss { label: "voice Nora", codes: include_str!("../../../../assets/voices/en-nora.codes") },
-        optional: true,
-        caution: None,
-        terms: None,
-        sample: include_bytes!("../../../../assets/voices/en-nora.ogg"),
-    },
+    natural!("en-nora", "Nora", "en", "English", "Woman"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Voice {
-        id: Cow::Borrowed("cs-jakub"),
-        name: Cow::Borrowed("Jakub"),
-        language: "cs",
-        speaks: "Czech",
-        sounds: "Man",
-        engine: Engine::Moss { label: "voice Jakub", codes: include_str!("../../../../assets/voices/cs-jakub.codes") },
-        optional: true,
-        caution: None,
-        terms: None,
-        sample: include_bytes!("../../../../assets/voices/cs-jakub.ogg"),
-    },
+    natural!("cs-jakub", "Jakub", "cs", "Czech", "Man"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Voice {
-        id: Cow::Borrowed("cs-eliska"),
-        name: Cow::Borrowed("Eliška"),
-        language: "cs",
-        speaks: "Czech",
-        sounds: "Woman",
-        engine: Engine::Moss {
-            label: "voice Eliška",
-            codes: include_str!("../../../../assets/voices/cs-eliska.codes"),
-        },
-        optional: true,
-        caution: None,
-        terms: None,
-        sample: include_bytes!("../../../../assets/voices/cs-eliska.ogg"),
-    },
+    natural!("cs-eliska", "Eliška", "cs", "Czech", "Woman"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Voice {
-        id: Cow::Borrowed("cs-ondrej"),
-        name: Cow::Borrowed("Ondřej"),
-        language: "cs",
-        speaks: "Czech",
-        sounds: "Man",
-        engine: Engine::Moss {
-            label: "voice Ondřej",
-            codes: include_str!("../../../../assets/voices/cs-ondrej.codes"),
-        },
-        optional: true,
-        caution: None,
-        terms: None,
-        sample: include_bytes!("../../../../assets/voices/cs-ondrej.ogg"),
-    },
+    natural!("cs-ondrej", "Ondřej", "cs", "Czech", "Man"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Voice {
-        id: Cow::Borrowed("cs-tereza"),
-        name: Cow::Borrowed("Tereza"),
-        language: "cs",
-        speaks: "Czech",
-        sounds: "Woman",
-        engine: Engine::Moss {
-            label: "voice Tereza",
-            codes: include_str!("../../../../assets/voices/cs-tereza.codes"),
-        },
-        optional: true,
-        caution: None,
-        terms: None,
-        sample: include_bytes!("../../../../assets/voices/cs-tereza.ogg"),
-    },
+    natural!("cs-tereza", "Tereza", "cs", "Czech", "Woman"),
     Voice {
         id: Cow::Borrowed("en-heart"),
         name: Cow::Borrowed("Heart"),

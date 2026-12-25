@@ -175,6 +175,19 @@ pub fn iou(a: Rect, b: Rect) -> f32 {
     if union <= 0.0 { 0.0 } else { both / union }
 }
 
+/// RGBA pixels as the planes of red, green and blue that models trained on ImageNet read.
+pub fn normalised(rgba: &[u8]) -> Vec<f32> {
+    const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+    const STD: [f32; 3] = [0.229, 0.224, 0.225];
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut planes = vec![0f32; 3 * pixels.len()];
+    for (c, plane) in planes.chunks_exact_mut(pixels.len()).enumerate() {
+        let table: [f32; 256] = std::array::from_fn(|v| (v as f32 / 255.0 - MEAN[c]) / STD[c]);
+        plane.iter_mut().zip(pixels).for_each(|(out, p)| *out = table[p[c] as usize]);
+    }
+    planes
+}
+
 /// BiRefNet_lite: the whole frame squeezed to 1024², ImageNet normalisation, one logit per pixel.
 pub struct BiRefNet(Session);
 
@@ -202,17 +215,9 @@ impl BiRefNet {
 
     /// Foreground probability per pixel of a 1024×1024 grid over the frame.
     pub fn segment(&mut self, frame: &Frame, cancel: &AtomicBool) -> Result<Vec<f32>> {
-        const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-        const STD: [f32; 3] = [0.229, 0.224, 0.225];
         let n = BIREFNET_SIDE;
         let small = frame.resized(n as u32, n as u32);
-        let mut input = vec![0f32; 3 * n * n];
-        for (i, p) in small.rgba.as_chunks::<4>().0.iter().enumerate() {
-            for c in 0..3 {
-                input[c * n * n + i] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
-            }
-        }
-        let outputs = run(&mut self.0, &[1, 3, n, n], &input, cancel)?;
+        let outputs = run(&mut self.0, &[1, 3, n, n], &normalised(&small.rgba), cancel)?;
         let logits = outputs.into_iter().next().context("Subject mask model gave no output")?;
         if logits.data.len() != n * n {
             bail!("Unexpected subject mask size {:?}", logits.shape);

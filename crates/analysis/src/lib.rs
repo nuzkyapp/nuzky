@@ -45,6 +45,7 @@ pub use speech::{
 };
 pub use still::{STILL_US, still_ranges_cancellable};
 pub use voice_check::{VoiceCheck, voice_check};
+pub use windows::distance;
 
 use serde::{Deserialize, Serialize};
 
