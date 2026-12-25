@@ -169,24 +169,30 @@ function Row({
         </IconButton>
       )}
       {menu && !lock && (
-        <Menu
-          label={`${name} captions`}
-          at={menu}
-          keyboard={menu.keyboard}
-          onClose={() => setMenu(null)}
-          items={[
-            { label: "Translate again with AI", disabled: translateBlocked(), run: () => translateCaptions(track.translation ?? TRANSLATE_TO) },
-            { label: `Delete the ${name} captions`, danger: true, run: () => void remove() },
-          ]}
-        />
+        <RowMenu name={name} at={menu} language={track.translation ?? TRANSLATE_TO} onDelete={() => void remove()} onClose={() => setMenu(null)} />
       )}
     </div>
   );
 }
 
-function AddTranslation() {
-  const lock = useLockReason();
-  const reasonId = useId();
+function RowMenu({ name, at, language, onDelete, onClose }: { name: string; at: { x: number; y: number; keyboard: boolean }; language: string; onDelete: () => void; onClose: () => void }) {
+  const blocked = useTranslateBlocked();
+  return (
+    <Menu
+      label={`${name} captions`}
+      at={at}
+      keyboard={at.keyboard}
+      onClose={onClose}
+      items={[
+        { label: "Translate again with AI", disabled: blocked, run: () => translateCaptions(language) },
+        { label: `Delete the ${name} captions`, danger: true, run: onDelete },
+      ]}
+    />
+  );
+}
+
+/** Why the captions cannot be translated with the AI now, or null; it looks for the AI when nothing has yet. */
+export function useTranslateBlocked(): string | null {
   useEffect(() => {
     if (useAgent.getState().agents === null) void loadAgents();
   }, []);
@@ -196,7 +202,14 @@ function AddTranslation() {
   useAgent((s) => s.agents);
   useAgent((s) => s.agentsError);
   useChatGpt((s) => s.status);
-  const blocked = lock ?? translateBlocked();
+  return translateBlocked();
+}
+
+function AddTranslation() {
+  const lock = useLockReason();
+  const reasonId = useId();
+  const unready = useTranslateBlocked();
+  const blocked = lock ?? unready;
   const name = languageName(TRANSLATE_TO);
   return (
     // As tall as the row that takes its place while the AI translates, so nothing under it moves. Off, it says why.
