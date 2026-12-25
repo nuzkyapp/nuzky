@@ -9,19 +9,19 @@ import { ProgressLine, Stopped } from './SpeechDownload';
 export function useVisionDownload() {
   const id = useModels((s) => s.visionDownload);
   const job = useEngine((s) => (id ? s.jobs[id] : undefined));
-  const all = useModels((s) => s.vision?.all);
-  const total = all?.bytes ?? 0;
+  const faces = useModels((s) => s.vision?.frames);
+  const total = faces?.bytes ?? 0;
   const running = !!job && !job.done;
   const failed = !!job?.done && !!job.error && !job.cancelled;
-  // The job counts only what was missing when it started, which is what `all` holds until it ends well.
-  const done = all ? total - all.missing * (1 - (job?.progress ?? 0)) : 0;
+  // The job counts only what was missing when it started, which is what `faces` holds until it ends well.
+  const done = faces ? total - faces.missing * (1 - (job?.progress ?? 0)) : 0;
 
   const downloaded = !!job?.done && !job.error;
   useEffect(() => {
     if (downloaded) refreshVision().catch(() => {});
   }, [downloaded]);
 
-  return { running, error: failed ? job.error! : null, done, total, ready: !!all && all.missing === 0 };
+  return { running, error: failed ? job.error! : null, done, total, ready: !!faces && faces.missing === 0 };
 }
 
 export function VisionProgress() {

@@ -136,11 +136,11 @@ export async function allowVision(set: VisionSet, cellular: boolean) {
   return missing === 0 || !cellular || confirmCellular(missing);
 }
 
-/** Downloads the face models, continuing a stopped download. */
+/** Downloads the face models, continuing a stopped download. The large one that cuts a person out comes when it is first used. */
 export async function downloadVision(cellular: boolean) {
   try {
-    if (!(await allowVision('all', cellular))) return;
-    useModels.setState({ visionDownload: await startJob('downloadVisionModels') });
+    if (!(await allowVision('frames', cellular))) return;
+    useModels.setState({ visionDownload: await startJob('downloadVisionModels', { set: 'frames' }) });
   } catch (e) {
     useEngine.setState({ error: message(e) });
   }

@@ -43,13 +43,15 @@ pub struct VisionModels {
 }
 
 /// The models of a set: "background" for a clip's background, "person" for a person in a 3D scene, "eyes" for eye
-/// contact, "face" for Reframe, following a face and the face check, "object" for cutting an object out of a clip, "separation" for splitting sound, "enhance" for enhancing clips, otherwise every model, which covers need.
+/// contact, "face" for Reframe, following a face and the face check, "frames" for that and judging frames, "mask" for cutting out a cover's person, "object" for cutting an object out of a clip, "separation" for splitting sound, "enhance" for enhancing clips, otherwise every model, which covers need.
 pub fn set(set: Option<&str>) -> &'static [Model] {
     match set {
         Some("background") => vision::BACKGROUND,
         Some("person") => vision::PERSON,
         Some("eyes") => vision::EYES,
         Some("face") => vision::REFRAME,
+        Some("frames") => vision::FRAMES,
+        Some("mask") => vision::MASK,
         Some("object") => vision::OBJECT,
         Some("separation") => vision::SEPARATION,
         Some("enhance") => vision::ENHANCE,
@@ -62,7 +64,7 @@ pub fn set_label(set: Option<&str>) -> (&'static str, &'static str) {
     match set {
         Some("background") => ("Person model", "Downloading the person model"),
         Some("person") => ("Person models", "Downloading the person models"),
-        Some("eyes") => ("Face models", "Downloading the face models"),
+        Some("eyes" | "frames") => ("Face models", "Downloading the face models"),
         Some("face") => ("Face model", "Downloading the face model"),
         Some("object") => ("Object model", "Downloading the object model"),
         Some("separation") => ("Voice separation model", "Downloading the voice separation model"),
