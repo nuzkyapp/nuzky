@@ -59,7 +59,7 @@ runs:
         cat "$RUNNER_TEMP/linux-deps.log"
         exit "$(cat "$RUNNER_TEMP/linux-deps-status")"
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.save == 'true' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
+      if: inputs.save == 'true' && steps.packages.outputs.cache-hit != 'true'
       with:
         path: ~/apt-cache
         key: ${{ steps.packages.outputs.cache-primary-key }}
