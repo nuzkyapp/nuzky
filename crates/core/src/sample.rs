@@ -230,7 +230,10 @@ mod tests {
         std::fs::write(&history, "{}").unwrap();
         let reel = tours.join(format!("{}-reel-1.nuzky", new_id()));
         store::create(&reel, &project).unwrap();
-        let open = once_unlocked(|| Some(tour_project(&tours)).filter(|_| !earlier.exists()));
+        let open = once_unlocked(|| {
+            let open = tour_project(&tours);
+            (!earlier.exists()).then_some(open)
+        });
         assert!(!earlier.exists() && !history.exists() && !store::sidecar(&earlier, ".lock").exists());
         assert!(reel.exists() && !is_tour_project(&reel) && is_tour_project(&open));
         store::create(&open, &project).unwrap();
