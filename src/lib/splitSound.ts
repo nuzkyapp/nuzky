@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { api, errorText, plainError } from "./api";
-import { aiLocked, currentEpoch, splitSoundBlocker, useEditor, whenIdle, findClip } from "./store";
+import { api, plainError } from "./api";
+import { aiLocked, currentEpoch, splitSoundBlocker, useEditor, whenIdle, findClip, ifEnded, showError as fail } from "./store";
 import type { JobEvent, Snapshot } from "./types";
 import { sameTimeline } from "./timelineViews";
 
@@ -28,8 +28,6 @@ export const SPLITTING = "Another sound is being split";
 
 /** Between a click and the job's id, when a second click would start another. */
 let starting = false;
-
-const fail = (e: unknown) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
 
 /**
  * Splits the sound of these clips into the voice and the background, each a clip on an audio track, as one undo step
@@ -64,9 +62,7 @@ async function start(clipIds: string[], epoch: string | undefined) {
   const id = await api.startSplitSound(clipIds, epoch).finally(() => (starting = false));
   if (currentEpoch() !== epoch) return;
   useSplitSound.setState({ job: id, clipIds });
-  // A job that failed at once may have ended before its id came back.
-  const ended = useEditor.getState().jobs[id];
-  if (ended && ended.status !== "running") onSplitSoundJob(ended);
+  ifEnded(id, onSplitSoundJob);
 }
 
 /** The answer to the question about the model; the job downloads it first. */

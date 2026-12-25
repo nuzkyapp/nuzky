@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, Loader2 } from "lucide-react";
+import { AlertTriangle, Check } from "lucide-react";
 import { api, errorText, plainError } from "../../../lib/api";
 import { useSetup } from "../../../lib/setup";
 import { followModel, setSpeechLanguage, setSpeechModel, useSpeech } from "../../../lib/speech";
@@ -7,8 +7,8 @@ import { SPEECH_LANGUAGES, languageName } from "../../../lib/transcript";
 import { useEditor } from "../../../lib/store";
 import type { SpeechModel, SpeechSetup } from "../../../lib/types";
 import { JobError, Select } from "../../panel/SpeechControls";
-import { AiLock, Button, Field, LockReason, ProgressBar, useLockReason } from "../../ui";
-import { StepActions, useInSettings } from "../StepActions";
+import { AiLock, Button, Field, useLockReason } from "../../ui";
+import { StepActions, StepDownload, useDownloadFocus, useInSettings } from "../StepActions";
 
 const JOB = "speech-model:setup";
 const STOP = "Stop downloading the speech model";
@@ -93,11 +93,7 @@ function Step({ manage }: { manage: boolean }) {
     if (downloaded && !done) useSetup.getState().finishStep("captions");
   }, [downloaded, done]);
 
-  // Starting, stopping or ending a download removes the button that was pressed; the focus goes to what took its place.
-  useEffect(() => {
-    if (document.activeElement !== document.body) return;
-    document.querySelector<HTMLElement>(running ? `#setup-panel button[aria-label="${STOP}"]` : "#setup-panel footer button:not([data-sample])")?.focus();
-  }, [running, job?.status]);
+  useDownloadFocus(running, STOP, job?.status);
 
   if (!models || !setup)
     return error ? (
@@ -280,19 +276,7 @@ function Step({ manage }: { manage: boolean }) {
         )}
       </div>
       {running ? (
-        <LockReason.Provider value={null}>
-          <div className="mt-3 flex flex-col gap-1.5" role="status">
-            <div className="flex items-center gap-2 text-[12px]">
-              <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-              <span className="min-w-0 flex-1 truncate text-fg">{job.phase ?? "Starting"}</span>
-              {job.progress > 0 && <span className="tabular text-muted">{Math.round(job.progress * 100)}%</span>}
-              <Button variant="ghost" className="h-7 px-2" aria-label={STOP} onClick={() => void api.cancelJob(JOB)}>
-                Stop
-              </Button>
-            </div>
-            <ProgressBar value={job.progress} label="Downloading the speech model" />
-          </div>
-        </LockReason.Provider>
+        <StepDownload className="mt-3" text={job.phase ?? "Starting"} label="Downloading the speech model" progress={job.progress} stop={STOP} onStop={() => void api.cancelJob(JOB)} />
       ) : error && askedNow ? (
         <p className="mt-3 flex gap-1.5 text-[12px] text-fg" role="alert">
           <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />

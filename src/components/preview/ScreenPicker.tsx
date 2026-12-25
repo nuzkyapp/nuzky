@@ -3,9 +3,9 @@ import { api } from "../../lib/api";
 import { pickScreen, stopPickingScreen, useKey } from "../../lib/chromaKey";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
-import { findClip, useEditor } from "../../lib/store";
+import { useEditor } from "../../lib/store";
 import { alongQuad } from "../../lib/hit";
-import { CHIP, ChipButton } from "./ReframeStatus";
+import { CHIP, ChipButton, useChoosing } from "./ReframeStatus";
 
 type Pt = [number, number];
 const RING = 36;
@@ -138,15 +138,7 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
 export function ScreenPickerStatus() {
   const picking = useKey((s) => s.picking);
   const clipId = picking?.clipId ?? null;
-  const selected = useEditor((s) => !!clipId && s.selection.includes(clipId));
-  const over = useEditor((s) => {
-    const clip = clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined;
-    return !!clip && s.timeUs >= clip.startUs && s.timeUs < clip.startUs + clip.durationUs;
-  });
-  const stopped = useEditor((s) => s.playing || !!s.aiRun);
-  useEffect(() => {
-    if (clipId && (!selected || stopped)) stopPickingScreen();
-  }, [clipId, selected, stopped]);
+  const { over } = useChoosing(clipId, stopPickingScreen, true);
   // Over the progress of a reframe or a follow, as FacesStatus.
   const reframing = useReframe((s) => !!s.job);
   const following = useFollow((s) => !!s.job);

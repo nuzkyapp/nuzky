@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { api, errorText, plainError } from "./api";
-import { aiLocked, currentEpoch, setEnhance, useEditor } from "./store";
+import { api } from "./api";
+import { aiLocked, currentEpoch, setEnhance, useEditor, showError as fail } from "./store";
 import type { Clip, Enhancing } from "./types";
 import { sameTimeline } from "./timelineViews";
 
@@ -19,8 +19,6 @@ useEditor.subscribe((s, prev) => {
 });
 
 export const isEnhanced = (clip: Clip) => clip.content.type === "media" && !!clip.content.enhance;
-
-const fail = (e: unknown) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
 
 /** Shows the enhanced copies of these clips, made in the background; the first time it asks before downloading the model. */
 export async function enhanceClips(clipIds: string[], seconds = 0) {

@@ -5,6 +5,7 @@ import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { Button, IconButton } from "../ui";
 import { useKeyLabels } from "../../lib/keys";
+import { SafeZone } from "../preview/SafeZone";
 
 /** The playhead in the recording; the reel's span stands over its words. */
 function Where() {
@@ -56,16 +57,6 @@ export function ReelBar() {
 export function CropGuide({ width, height, picture }: { width: number; height: number; picture: number }) {
   const kept = keptByCrop(width / height, picture);
   if (!kept) return null;
-  const pct = (v: number) => `${v * 100}%`;
   const { left, top } = kept;
-  const band = "pointer-events-none absolute bg-black/45";
-  return (
-    <>
-      <div className={`${band} inset-x-0 top-0`} style={{ height: pct(top) }} />
-      <div className={`${band} inset-x-0 bottom-0`} style={{ height: pct(top) }} />
-      <div className={`${band} left-0`} style={{ top: pct(top), bottom: pct(top), width: pct(left) }} />
-      <div className={`${band} right-0`} style={{ top: pct(top), bottom: pct(top), width: pct(left) }} />
-      <div className="pointer-events-none absolute border border-dashed border-fg/50" style={{ left: pct(left), top: pct(top), width: pct(kept.width), height: pct(kept.height) }} />
-    </>
-  );
+  return <SafeZone area={{ left, top, right: left + kept.width, bottom: top + kept.height }} width={1} height={1} />;
 }

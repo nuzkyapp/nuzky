@@ -3,9 +3,9 @@ import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { follow, stopPicking, useFollow } from "../../lib/follow";
 import { firstBox, insideArea, regionOf, shownArea, spanning, type Box } from "../../lib/framing";
-import { findClip, useEditor } from "../../lib/store";
+import { useEditor } from "../../lib/store";
 import type { Pt } from "../../lib/hit";
-import { CHIP, ChipButton, JobChip } from "./ReframeStatus";
+import { CHIP, ChipButton, JobChip, useChoosing } from "./ReframeStatus";
 
 const HANDLE = 10;
 /** A press that moves less than this many screen pixels places the box there instead of drawing a new one. */
@@ -167,15 +167,7 @@ export function FollowStatus() {
   const done = useFollow((s) => s.done);
   const clipId = picking?.clipId ?? null;
   const ready = !!picking?.box && !!picking.frame;
-  const alone = useEditor((s) => s.selection.length === 1 && s.selection[0] === clipId);
-  const over = useEditor((s) => {
-    const clip = clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined;
-    return !!clip && s.timeUs >= clip.startUs && s.timeUs < clip.startUs + clip.durationUs;
-  });
-  const stopped = useEditor((s) => s.playing || !!s.aiRun);
-  useEffect(() => {
-    if (clipId && (!alone || stopped)) stopPicking();
-  }, [clipId, alone, stopped]);
+  const { over } = useChoosing(clipId, stopPicking);
   // The keyboard goes to Follow, so Enter follows and Tab reaches Cancel.
   useEffect(() => {
     if (clipId) document.querySelector<HTMLElement>("[data-follow-go]")?.focus();

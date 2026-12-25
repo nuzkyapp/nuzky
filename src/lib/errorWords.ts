@@ -1,0 +1,44 @@
+/** What the backend's error codes mean in words both apps share. It imports nothing, as the phone app bundles it too. */
+export type ErrorWords = Record<string, string | ((detail: string) => string)>;
+
+export const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** Codes whose text already says it all. */
+export const asItIs = (...codes: string[]): ErrorWords => Object.fromEntries(codes.map((code) => [code, (detail: string) => detail]));
+
+/** An app's own words for a code come after these. */
+export const SHARED_WORDS: ErrorWords = {
+  ...asItIs("AGENT_BUSY", "SPLIT_UNAVAILABLE", "HDR_UNAVAILABLE", "FORMAT_UNAVAILABLE", "MODEL_IN_USE", "NEWER_FORMAT", "NEWER_PROJECT", "RATE_LIMITED", "SOURCE_REFUSED", "STORAGE_BUSY", "UNREADABLE"),
+  RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
+  RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",
+  RUN_BUSY: "An AI edit is still open. Stop it first.",
+  EPOCH_CHANGED: "Another project was opened meanwhile, so this did not happen.",
+  NEWER_NUZKY: "A newer Nuzky saved that version. Update Nuzky to see or restore it.",
+  EDIT_REJECTED: (detail) => {
+    const what = detail.replace(/; project unchanged$/, "").replace(/\.$/, "");
+    // A clip, track or media item that went away meanwhile, e.g. through Undo or an AI edit.
+    const gone = /^unknown (clip|track|asset|media)\b/i.exec(what);
+    if (gone) return `That ${gone[1] === "asset" ? "media item" : gone[1].toLowerCase()} was removed meanwhile, so nothing changed.`;
+    return `${sentence(what)}. The project is unchanged.`;
+  },
+  INVALID_PROJECT: (detail) => `That change would break the project (${detail}), so it was not made.`,
+  AUDIO_NOT_READY: "The sound of the clips is still being prepared. Try again in a moment.",
+  DESTINATION_EXISTS: "A file with that name already exists.",
+  HISTORY_CORRUPT: "That version could not be read, so the project is unchanged.",
+  MODEL_INVALID: "The model did not download completely. Try again to download it anew.",
+  NO_ROOM: (detail) => sentence(detail),
+  THUMBNAIL_MISSING: "This project has no cover in that format yet.",
+  NOT_SUGGESTED: "That suggestion is gone; the style was learned again meanwhile.",
+  NOTHING_TO_REVERT: "That rule has not changed, so there is nothing to put back.",
+  UNKNOWN_RULE: "That rule is no longer in your style.",
+  // The sound library's errors already say what happened; a technical reason in brackets is dropped.
+  OFFLINE: (detail) => detail.replace(/ \(.*\)$/, ""),
+  SOURCE_FAILED: (detail) => detail.replace(/ \(.*\)$/, ""),
+  SOUND_UNAVAILABLE: (detail) => detail.replace(/ \(.*\)$/, ""),
+  INVALID_KEY: "A Freesound API key has only letters and digits. Copy it again from Freesound.",
+  NAME_INVALID: (detail) => sentence(detail) + ".",
+  NAME_EXISTS: (detail) => sentence(detail) + ".",
+  NAMES_FULL: (detail) => sentence(detail) + ".",
+  TOO_LONG: (detail) => sentence(detail) + ".",
+  SIGN_IN_FAILED: (detail) => sentence(detail.replace(/\.$/, "")) + ".",
+};

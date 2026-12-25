@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AlertCircle, AlertTriangle, Check, ChevronDown, Film, GalleryVerticalEnd, Loader2, Plug, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
 import { anyAgent, loadAgents, useAgent } from "../../lib/agent";
+import { plural } from "../../lib/beatText";
 import { openChatGpt, useChatGpt } from "../../lib/chatgpt";
 import { useModels } from "../../lib/models";
 import { useDock } from "../../lib/dock";
@@ -13,8 +14,6 @@ import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import type { ReelCandidate, ReelFinish } from "../../lib/types";
 import { AiLock, Bars, Button, Checkbox, LockReason, Menu, ProgressBar, Segmented } from "../ui";
-
-const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 function Empty({ icon, title, children, actions }: { icon: React.ReactNode; title: string; children: React.ReactNode; actions?: React.ReactNode }) {
   return (

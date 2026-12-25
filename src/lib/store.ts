@@ -323,6 +323,10 @@ export function notedOpening(before: Snapshot, after: Snapshot) {
 /** The revision of the last change to `snap`, as opening another timeline makes a revision but changes nothing. */
 export const editedAt = ({ revision, sessionEpoch }: Snapshot) => (onlyOpened.epoch === sessionEpoch && onlyOpened.to === revision ? onlyOpened.from : revision);
 
+export const toast = (t: Omit<Toast, "id">) => useEditor.getState().toast(t);
+/** A toast with what went wrong, in plain words. */
+export const showError = (e: unknown) => toast({ kind: "error", text: plainError(errorText(e)) });
+
 /**
  * Undo for a toast about the step that produced `snap`. It undoes only while that step is still
  * the newest one, so a later edit is never undone in its place, and the toast hides it once the
@@ -427,6 +431,23 @@ export function runWasDiscarded() {
 export async function switchProject(open: () => Promise<Snapshot>) {
   await whenIdle();
   useEditor.getState().setSnap(await open(), false, true);
+}
+
+/** Runs `open` once the video is paused: playing ends choosing in the preview, so a playing one pauses first. */
+export function whenPaused(open: () => void) {
+  if (!useEditor.getState().playing) return open();
+  const paused = useEditor.subscribe((s) => {
+    if (s.playing) return;
+    paused();
+    open();
+  });
+  useEditor.getState().togglePlay();
+}
+
+/** Hands the job `id` to `handler` when it has ended already, as one that fails at once can end before its id comes back. */
+export function ifEnded(id: string, handler: (job: JobEvent) => unknown) {
+  const job = useEditor.getState().jobs[id];
+  if (job && job.status !== "running") handler(job);
 }
 
 /** Resolves once every edit queued before it has been confirmed. */
@@ -1135,9 +1156,13 @@ export function setEnhance(ids: string[], enhance: boolean) {
   return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, enhance } : null));
 }
 
-/** Stops the jobs `kind` of the files at `paths` once `off` took them off the open timeline, as a closed one may need them too. */
-async function stopPreparing(kind: "enhance" | "stabilize", paths: string[], off: Promise<unknown>) {
-  await off;
+/** Stops the jobs `kind` of the files at `paths` once `off` took their clips that are `on` off the open timeline, as a closed one may need them too. */
+async function stopPreparing(kind: "enhance" | "stabilize", paths: string[], on: (clip: Clip) => boolean, off: (ids: string[]) => Promise<unknown>) {
+  const project = useEditor.getState().snap?.project;
+  if (!project) return;
+  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && on(c));
+  await off(clips.map((c) => c.id));
   for (const path of paths) void api.cancelJob(`${kind}:${path}`);
 }
 
@@ -1145,24 +1170,10 @@ async function stopPreparing(kind: "enhance" | "stabilize", paths: string[], off
  * Stops enhancing the files at `paths`: every clip of them on the open timeline shows its original again, as one undo step.
  * What is made stays, and a closed timeline that shows them enhanced goes on once it opens.
  */
-export function stopEnhancing(paths: string[]) {
-  const project = useEditor.getState().snap?.project;
-  if (!project) return;
-  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
-  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && c.content.enhance);
-  const ids = clips.map((c) => c.id);
-  void stopPreparing("enhance", paths, setEnhance(ids, false));
-}
+export const stopEnhancing = (paths: string[]) => void stopPreparing("enhance", paths, (c) => c.content.type === "media" && !!c.content.enhance, (ids) => setEnhance(ids, false));
 
 /** Stops measuring how the camera moved in the files at `paths`, as `stopEnhancing` stops enhancing them. */
-export function stopStabilizing(paths: string[]) {
-  const project = useEditor.getState().snap?.project;
-  if (!project) return;
-  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
-  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && stabilizeOf(c).type !== "none");
-  const ids = clips.map((c) => c.id);
-  void stopPreparing("stabilize", paths, setStabilize(ids, { type: "none" }));
-}
+export const stopStabilizing = (paths: string[]) => void stopPreparing("stabilize", paths, (c) => stabilizeOf(c).type !== "none", (ids) => setStabilize(ids, { type: "none" }));
 
 /**
  * The jobs `${kind}:${key}` of these keys, such as finding the person in files for their clips' backgrounds (`matte`)

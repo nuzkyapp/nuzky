@@ -6,20 +6,12 @@ import { restoreCuts, useWordPick } from "../../lib/speech";
 import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
 import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
-import type { TakeGroup } from "../../lib/types";
+import type { SuggestedZoom, TakeGroup } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
 import { Button, useLockReason } from "../ui";
 import { zoomLabel } from "./TranscriptZooms";
 
-/** A suggested zoom: the time of its sentence and its scale. */
-export interface ZoomMark {
-  startUs: number;
-  endUs: number;
-  scale: number;
-}
-
-const NO_MARKS: ZoomMark[] = [];
-const NO_CAPTIONS: CaptionWordRef[][] = [];
+const NO_MARKS: SuggestedZoom[] = [];
 
 /** The quiet accent line under a suggested zoom, spaces included, so its sentence reads as one. */
 const MARK = "underline decoration-accent/60 decoration-2 underline-offset-4";
@@ -150,7 +142,7 @@ const Paragraph = memo(function Paragraph({
   editing: number;
   onEdited: (text: string | null) => void;
   zoomOf: number[];
-  marks: ZoomMark[];
+  marks: SuggestedZoom[];
   /** The key word colour of each token from `from` that a caption shows as a key word, else empty, joined by spaces:
    * a string, so an edit that changes no key word does not draw the paragraph again. */
   keyed: string;
@@ -174,6 +166,7 @@ const Paragraph = memo(function Paragraph({
       const spaceSelected = i > lo && i <= hi;
       // Accent text on the accent selection is hard to read, so there the word playing is black on accent.
       const look = selected ? (playing ? "bg-accent text-black" : "bg-accent/30 text-fg") : playing ? "text-accent" : "";
+      const common = { id: optionId(i), "data-t": i, role: "option", "aria-selected": selected } as const;
       items.push(
         <Fragment key={i}>
           {/* The space between two selected tokens is filled too, so the selection reads as one band. Before a
@@ -191,11 +184,8 @@ const Paragraph = memo(function Paragraph({
             <WordField word={t.text} onDone={onEdited} />
           ) : t.kind === "word" ? (
             <span
-              id={optionId(i)}
-              data-t={i}
+              {...common}
               data-zoom={mark ? zoomOf[i] : undefined}
-              role="option"
-              aria-selected={selected}
               title={t.original ? `Recognised as “${t.original}”` : undefined}
               aria-description={[mark && `Suggested zoom ${zoomLabel(mark.scale)}`, key && "Key word"].filter(Boolean).join(", ") || undefined}
               style={key ? keyLook(key, selected, playing) : undefined}
@@ -205,10 +195,7 @@ const Paragraph = memo(function Paragraph({
             </span>
           ) : t.kind === "sped" ? (
             <span
-              id={optionId(i)}
-              data-t={i}
-              role="option"
-              aria-selected={selected}
+              {...common}
               aria-label={`Pause sped up ${speedText(t.speed)}, ${formatDuration(t.wasUs)}`}
               title={`Pause sped up ${speedText(t.speed)}: ${formatDuration(t.wasUs)} now plays in ${formatDuration(t.endUs - t.startUs)}. Delete cuts it.`}
               className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
@@ -219,10 +206,7 @@ const Paragraph = memo(function Paragraph({
             </span>
           ) : t.kind === "pause" ? (
             <span
-              id={optionId(i)}
-              data-t={i}
-              role="option"
-              aria-selected={selected}
+              {...common}
               aria-label={`Pause, ${formatDuration(t.gapUs)}`}
               title={`Pause of ${formatDuration(t.gapUs)}`}
               className={`tabular cursor-pointer whitespace-nowrap rounded px-1 py-px text-[11px] ${selected ? look : `bg-raised hover:bg-line ${playing ? "text-accent" : "text-muted"}`}`}
@@ -231,10 +215,7 @@ const Paragraph = memo(function Paragraph({
             </span>
           ) : (
             <span
-              id={optionId(i)}
-              data-t={i}
-              role="option"
-              aria-selected={selected}
+              {...common}
               aria-label={`Hesitation, ${formatDuration(t.endUs - t.startUs)}`}
               title={`Hesitation of ${formatDuration(t.endUs - t.startUs)}, a sound such as “um” or “eee” that is not in the text`}
               className={`tabular cursor-pointer whitespace-nowrap rounded border border-dashed px-1 text-[11px] ${selected ? `border-transparent ${look}` : `border-white/25 hover:bg-raised ${playing ? "text-accent" : "text-muted"}`}`}
@@ -335,7 +316,7 @@ export function TranscriptText({
   onDelete,
   onCorrect,
   marks,
-  captions,
+  captions: shownIn,
   takes,
   onChoose,
 }: {
@@ -348,9 +329,9 @@ export function TranscriptText({
   onChoose: (g: number, k: number) => Promise<unknown>;
   /** `i` is the word's index in the view. */
   onCorrect: (i: number, text: string, shown: string) => Promise<boolean>;
-  marks?: ZoomMark[] | null;
+  marks: SuggestedZoom[] | null;
   /** The caption words said in each token. */
-  captions?: CaptionWordRef[][];
+  captions: CaptionWordRef[][];
 }) {
   const [sel, setSel] = useState<Selection | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
@@ -385,7 +366,6 @@ export function TranscriptText({
   const zooms = marks ?? NO_MARKS;
   // The suggested zoom each token lies in, or -1.
   const zoomOf = useMemo(() => tokens.map((t) => zooms.findIndex((z) => t.startUs >= z.startUs && t.endUs <= z.endUs)), [tokens, zooms]);
-  const shownIn = captions ?? NO_CAPTIONS;
   const keyed = useMemo(() => tokens.map((_, i) => shownIn[i]?.find((r) => r.key)?.color ?? ""), [tokens, shownIn]);
   // Fewer tokens can arrive before the effect below clears the selection.
   const live = sel && sel.anchor < tokens.length && sel.focus < tokens.length ? sel : null;

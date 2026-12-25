@@ -9,6 +9,7 @@ import type { Background, Clip } from "../../lib/types";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
 import { Button, ColorInput, Menu, ProgressBar, Section, Segmented, Slider, lockedProps, useLockReason } from "../ui";
 import { useFold } from "./folds";
+import { JobRow } from "./MediaSections";
 
 type Kind = Background["type"];
 
@@ -176,12 +177,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
         </p>
       )}
       {on && !unavailable && models && !models.downloaded && <GetPersonModel models={models} what="the person model" set="background" />}
-      {job?.progress != null && (
-        <div className="flex flex-col gap-1.5" role="status">
-          <span className="tabular text-[12px] text-muted">Finding the person{job.progress > 0 && ` · ${Math.round(job.progress * 100)}%`}</span>
-          <ProgressBar value={job.progress} label="Finding the person" />
-        </div>
-      )}
+      <JobRow kind="matte" assetIds={paths} doing="Finding the person" failed="The person could not be found" meanwhile="The clip shows as recorded; choose None to export it." />
       {waiting && (
         <p role="status" className="text-[12px] text-muted">
           Waiting to find the person
@@ -191,12 +187,6 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
         <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
           <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
           No person was found, so the clip shows and exports as recorded.
-        </p>
-      )}
-      {job?.failed != null && (
-        <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
-          <AlertTriangle size={14} className="mt-px shrink-0 text-danger" />
-          {`The person could not be found: ${plainError(job.failed).split(": ").pop()}. The clip shows as recorded; choose None to export it.`}
         </p>
       )}
     </Section>

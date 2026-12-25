@@ -300,7 +300,7 @@ function useMatchGain(clip: Clip | undefined) {
  * The preparation of a Voice setting's sound for these files, under the setting: how far it is, or why it failed
  * and what that means.
  */
-function JobRow({ kind, assetIds, doing, failed, meanwhile }: { kind: string; assetIds: string[]; doing: string; failed: string; meanwhile: string }) {
+export function JobRow({ kind, assetIds, doing, failed, meanwhile }: { kind: string; assetIds: string[]; doing: string; failed: string; meanwhile: string }) {
   const job = useJobs(kind, assetIds);
   if (job?.failed != null) {
     return (

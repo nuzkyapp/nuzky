@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { useFollow } from "./follow";
 import { picturedClips, reframedText } from "./framing";
-import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
+import { aiLocked, currentEpoch, useEditor, whenIdle, ifEnded } from "./store";
 import type { JobEvent, Layout, Snapshot } from "./types";
 
 interface ReframeState {
@@ -34,9 +34,7 @@ export async function reframe(width: number, height: number) {
   try {
     const id = await api.startReframe(width, height, ids.length > 0 ? ids : null, currentEpoch());
     useReframe.setState({ job: id });
-    // A job that failed at once may have ended before its id came back.
-    const ended = useEditor.getState().jobs[id];
-    if (ended && ended.status !== "running") onReframeJob(ended);
+    ifEnded(id, onReframeJob);
   } catch (e) {
     toast({ kind: "error", text: plainError(errorText(e)) });
   }

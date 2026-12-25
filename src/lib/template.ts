@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "./api";
 import { useAgent } from "./agent";
 import { useDock } from "./dock";
 import { changeStyle, loadStyle, useStyle } from "./style";
-import { undoAction, useEditor } from "./store";
+import { undoAction, useEditor, toast } from "./store";
 import { leftOut, type TemplateMode } from "./styleText";
 import type { JobEvent, TemplatePreview, TemplateView } from "./types";
 
@@ -47,7 +47,6 @@ export const useTemplate = create<TemplateState>(() => ({
   added: null,
 }));
 
-const toast = (...args: Parameters<ReturnType<typeof useEditor.getState>["toast"]>) => useEditor.getState().toast(...args);
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 export function openTemplate() {

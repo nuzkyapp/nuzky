@@ -16,7 +16,6 @@ import { pictureAspect, useReels } from "../../lib/reels";
 import { closeSource, seekSource, sourceDuration, toggleSourcePlay, useSource } from "../../lib/source";
 import { projectDuration, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
-import type { SafeArea } from "../../lib/types";
 import { CoverBar, CoverStage } from "../cover/CoverStage";
 import { CropGuide, ReelBar } from "../reels/ReelBar";
 import { AiRunBar } from "../TopBar";
@@ -32,6 +31,7 @@ import { EmptyShotHint } from "./EmptyShotHint";
 import { PreviewDrop } from "./PreviewDrop";
 import { ScreenPicker, ScreenPickerStatus } from "./ScreenPicker";
 import { RatioMenu } from "./RatioMenu";
+import { SafeZone } from "./SafeZone";
 import { SpeedMenu } from "./SpeedMenu";
 import { FacesStatus } from "./FacesStatus";
 import { ReframeStatus } from "./ReframeStatus";
@@ -40,24 +40,6 @@ import { VoiceoverCountdown } from "../panel/VoiceoverPanel";
 import { useKeyLabels } from "../../lib/keys";
 
 const SAFE_ZONE_KEY = "nuzky.safeZone";
-
-/** The parts of the frame Reels and TikTok cover with their interface, dimmed, around the free area. */
-function SafeZone({ area, width, height }: { area: SafeArea; width: number; height: number }) {
-  const pct = (v: number, of: number) => `${(v / of) * 100}%`;
-  const band = "pointer-events-none absolute bg-black/45";
-  return (
-    <>
-      <div className={`${band} inset-x-0 top-0`} style={{ height: pct(area.top, height) }} />
-      <div className={`${band} inset-x-0 bottom-0`} style={{ height: pct(height - area.bottom, height) }} />
-      <div className={`${band} left-0`} style={{ top: pct(area.top, height), bottom: pct(height - area.bottom, height), width: pct(area.left, width) }} />
-      <div className={`${band} right-0`} style={{ top: pct(area.top, height), bottom: pct(height - area.bottom, height), width: pct(width - area.right, width) }} />
-      <div
-        className="pointer-events-none absolute border border-dashed border-fg/50"
-        style={{ left: pct(area.left, width), top: pct(area.top, height), width: pct(area.right - area.left, width), height: pct(area.bottom - area.top, height) }}
-      />
-    </>
-  );
-}
 
 /** The project's playhead follows the frames while playing. */
 const followPlayhead = (t: number, playing: boolean, generation: number) => {

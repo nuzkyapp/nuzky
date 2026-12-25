@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { startPicking } from "../../lib/follow";
@@ -126,4 +126,16 @@ export function ReframeStatus() {
     </ChipButton>
   );
   return <JobChip id={id} working="Following the face" done={done} close={() => useReframe.setState({ done: null })} back="[data-ratio]" action={action} />;
+}
+
+/** The clip a mode of choosing in the preview is about and whether the playhead is over it. `stop` ends the mode once the clip is not selected, alone unless `among` others, the video plays or an agent edits. */
+export function useChoosing(clipId: string | null, stop: () => void, among = false) {
+  const clip = useEditor((s) => (clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined));
+  const selected = useEditor((s) => !!clipId && s.selection.includes(clipId) && (among || s.selection.length === 1));
+  const over = useEditor((s) => !!clip && s.timeUs >= clip.startUs && s.timeUs < clip.startUs + clip.durationUs);
+  const stopped = useEditor((s) => s.playing || !!s.aiRun);
+  useEffect(() => {
+    if (clipId && (!selected || stopped)) stop();
+  }, [clipId, selected, stopped, stop]);
+  return { clip, over };
 }

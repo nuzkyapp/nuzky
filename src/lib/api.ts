@@ -1,5 +1,6 @@
 import type { AgentId } from "./agent";
 import { invoke, type Channel } from "@tauri-apps/api/core";
+import { SHARED_WORDS, asItIs, sentence, type ErrorWords } from "./errorWords";
 import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
@@ -580,67 +581,39 @@ export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
 
-const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
 /** What the backend's error codes mean for someone editing, with what to do next. */
-const PLAIN: Record<string, string | ((detail: string) => string)> = {
+const PLAIN: ErrorWords = {
+  ...SHARED_WORDS,
+  ...asItIs(
+    "SCREEN_PERMISSION", "SCREEN_UNSUPPORTED", "MIC_MISSING", "MIC_PERMISSION", "VOICEOVER_BUSY", "SETTINGS_UNWRITABLE", "FLATPAK_FOLDER",
+    "VOICES_UNAVAILABLE", "TIMELINE_GONE", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "NOTHING_TO_SAY", "TEXT_TOO_LONG", "LANGUAGE_NOT_SPOKEN",
+    "VOICE_NOT_DOWNLOADED", "NOTHING_HEARD", "NOT_AGREED", "OTHER_TEXT", "OTHER_PERSON", "NOT_ALIKE", "TEXT_MISSING", "TERMS_NOT_AGREED",
+    "YTDLP_UNSUPPORTED", "YTDLP_CORRUPT", "NO_PICTURE",
+  ),
   READ_ONLY: "This project is open to look at only. Edit a copy to change it.",
-  NEWER_PROJECT: (detail) => detail,
   SETTINGS_UNREADABLE: (detail) => `${sentence(detail.split(":")[0])}. Check that Nuzky's data folder can be read, then try again.`,
   SPEECH_MODEL_UNWRITABLE: "The captions model you picked could not be saved, so it holds until you close Nuzky. Free up space on this computer, then pick it again.",
-  NEWER_FORMAT: (detail) => detail,
-  RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
-  RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",
-  RUN_BUSY: "An AI edit is still open. Stop it first.",
-  SCREEN_PERMISSION: (detail) => detail,
-  SCREEN_UNSUPPORTED: (detail) => detail,
-  MIC_MISSING: (detail) => detail,
-  MIC_PERMISSION: (detail) => detail,
-  VOICEOVER_BUSY: (detail) => detail,
   RECORDING: "The screen is already being recorded.",
-  STORAGE_BUSY: (detail) => detail,
-  MODEL_IN_USE: (detail) => detail,
-  SETTINGS_UNWRITABLE: (detail) => detail,
-  EPOCH_CHANGED: "Another project was opened meanwhile, so this did not happen.",
-  SPLIT_UNAVAILABLE: (detail) => detail,
   SYNC_FAILED: "Nuzky couldn't reach your account. Check the connection, then try again.",
   SIGNED_OUT: "Sign in to your Nuzky account in Settings › Account first.",
   NOT_KEPT: "That version is older than 90 days and is no longer kept.",
-  NEWER_NUZKY: "A newer Nuzky saved that version. Update Nuzky to see or restore it.",
   RESTORE_CHANGED: "It changed meanwhile. Check the preview, then restore again.",
-  EDIT_REJECTED: (detail) => {
-    const what = detail.replace(/; project unchanged$/, "").replace(/\.$/, "");
-    // A clip, track or media item that went away meanwhile, e.g. through Undo or an AI edit.
-    const gone = /^unknown (clip|track|asset|media)\b/i.exec(what);
-    if (gone) return `That ${gone[1] === "asset" ? "media item" : gone[1].toLowerCase()} was removed meanwhile, so nothing changed.`;
-    return `${sentence(what)}. The project is unchanged.`;
-  },
-  INVALID_PROJECT: (detail) => `That change would break the project (${detail}), so it was not made.`,
   SPEECH_CHANGED: "The speech on the timeline changed meanwhile. Select the words again and retry.",
   TRANSCRIPT_MISSING: "Transcribe the timeline first, then try again.",
-  AUDIO_NOT_READY: "The sound of the clips is still being prepared. Try again in a moment.",
   NO_WORDS: "Transcribe the timeline first, then try again.",
   OUTPUT_EXISTS: "A file with that name appeared while exporting. Export again to replace it or choose another name.",
-  DESTINATION_EXISTS: "A file with that name already exists.",
   DESTINATION_IN_USE: (detail) => `${detail.split(/[\\/]/).pop()} is open in another app. Close it there or export under another name.`,
-  FLATPAK_FOLDER: (detail) => detail,
   NOT_WRITABLE: `Nuzky isn't allowed to save in that folder. Export to another folder${WINDOWS ? ", or allow Nuzky in Windows Security › Ransomware protection" : ""}.`,
-  HDR_UNAVAILABLE: (detail) => detail,
-  FORMAT_UNAVAILABLE: (detail) => detail,
   UNKNOWN_VERSION: "That version is no longer kept. Open the list of versions again.",
   RUN_UNAVAILABLE: "The project as it was before or after this AI run is no longer kept, so its recap can't be made.",
-  HISTORY_CORRUPT: "That version could not be read, so the project is unchanged.",
   CANCELLED: "Cancelled.",
-  AGENT_BUSY: (detail) => detail,
   NOT_INSTALLED: (detail) => sentence(detail.replace(/\.$/, "")) + ". Install it and sign in from a terminal.",
   APP_CLOSED: "Nuzky is closing, so this stopped.",
   JOB_FAILED: "The task stopped unexpectedly. Try again.",
   CRASHED: "Nuzky hit a bug and stopped. Try again, and if it happens again, report it with Send feedback, the megaphone next to Projects.",
   DOWNLOAD_FAILED: (detail) => `The ${detail.split(":")[0]} could not be downloaded. Check the internet connection and free disk space, then try again.`,
   DOWNLOAD_STALLED: "The download stopped. Check the internet connection, then try again.",
-  MODEL_INVALID: "The model did not download completely. Try again to download it anew.",
   NO_SPACE: (detail) => `There isn't enough free space for the download. Free up ${detail} more on this computer, then try again.`,
-  NO_ROOM: (detail) => sentence(detail),
   OBJECT_MISSING: "The object cut out of a clip isn't followed all the way. Choose Continue in the clip's Cut out object section, then try again.",
   MEDIA_MISSING: (detail) => `${detail.split(/[\\/]/).pop()} is missing. Relink it in Media, then try again.`,
   VISION_UNAVAILABLE:
@@ -655,65 +628,29 @@ const PLAIN: Record<string, string | ((detail: string) => string)> = {
       : detail.includes("ggml-")
         ? "The model that recognises speech isn't downloaded. Download it in Settings › Models."
       : "The face and person models are not installed. Pick for me downloads them.",
-  VOICES_UNAVAILABLE: (detail) => detail,
-  TIMELINE_GONE: (detail) => detail,
   UNKNOWN_VOICE: "This Nuzky doesn't have that voice. Pick another one.",
-  VOICE_NOT_HERE: (detail) => detail,
-  VOICE_LOST: (detail) => detail,
-  VOICE_STOPPED: (detail) => detail,
-  NOTHING_TO_SAY: (detail) => detail,
-  TEXT_TOO_LONG: (detail) => detail,
-  LANGUAGE_NOT_SPOKEN: (detail) => detail,
-  VOICE_NOT_DOWNLOADED: (detail) => detail,
-  NOTHING_HEARD: (detail) => detail,
-  NOT_AGREED: (detail) => detail,
-  OTHER_TEXT: (detail) => detail,
-  OTHER_PERSON: (detail) => detail,
-  NOT_ALIKE: (detail) => detail,
-  TEXT_MISSING: (detail) => detail,
-  TERMS_NOT_AGREED: (detail) => detail,
   NOT_READ_ALOUD: "That speech is no longer on the timeline. Add the text as a new one.",
-  THUMBNAIL_MISSING: "This project has no cover in that format yet.",
   INVALID_RANGE: "The cover's frame is past the end of the video now. Choose its frame again.",
-  NAME_INVALID: (detail) => sentence(detail) + ".",
-  NAME_EXISTS: (detail) => sentence(detail) + ".",
   NAME_UNKNOWN: (detail) => sentence(detail) + ".",
-  NAMES_FULL: (detail) => sentence(detail) + ".",
   NAMES_UNREADABLE: "Your saved names could not be read. Transcription goes on without them; free up disk space or check that Nuzky's data folder is readable.",
   NAMES_UNWRITABLE: "Your names could not be saved. Free up disk space or check that Nuzky's data folder is writable, then try again.",
   STORE_UNREADABLE: "The saved transcripts could not be read. Transcribe the timeline again.",
   NO_MATCH: (detail) => `${sentence(detail.replace(/, so it was not cut from it$/, ""))}. Skipped.`,
   STYLE_CHANGED: "Your style changed in another window meanwhile. Copy your text, open the style again and redo your change.",
-  NOT_SUGGESTED: "That suggestion is gone; the style was learned again meanwhile.",
-  NOTHING_TO_REVERT: "That rule has not changed, so there is nothing to put back.",
-  UNKNOWN_RULE: "That rule is no longer in your style.",
-  TOO_LONG: (detail) => sentence(detail) + ".",
-  // The sound library's errors already say what happened; a technical reason in brackets is dropped.
-  OFFLINE: (detail) => detail.replace(/ \(.*\)$/, ""),
-  RATE_LIMITED: (detail) => detail,
-  SOURCE_REFUSED: (detail) => detail,
-  SOURCE_FAILED: (detail) => detail.replace(/ \(.*\)$/, ""),
-  SOUND_UNAVAILABLE: (detail) => detail.replace(/ \(.*\)$/, ""),
   UNLICENSED: (detail) => sentence(detail) + ".",
   KEY_REJECTED: (detail) => `${detail} Check it under Where to search, the sliders button beside the search field.`,
   KEY_MISSING: "Add your Freesound API key under Where to search, the sliders button beside the search field.",
-  INVALID_KEY: "A Freesound API key has only letters and digits. Copy it again from Freesound.",
   INVALID_LINK: "That isn't a link to a YouTube or YouTube Music video. Copy the link from the video's Share button.",
   PLAYLIST: "That's a link to a playlist. Open one song and copy its link instead.",
   YTDLP_MISSING: "Music from YouTube needs yt-dlp. Download it under the link field in the Music tab.",
-  YTDLP_UNSUPPORTED: (detail) => detail,
-  YTDLP_CORRUPT: (detail) => detail,
   YTDLP_DOWNLOAD_FAILED: (detail) => detail.replace(/ \(.*\)$/, ""),
   YTDLP_FAILED: "yt-dlp is installed but didn't start. Reinstall it, then try again.",
   YTDLP_OUTDATED: "The yt-dlp on this computer is out of date. Download Nuzky's own under the link field in the Music tab.",
   NOT_LEARNED: "What was learned is gone. Learn from the projects again.",
   NOT_MEASURED: "What was measured is gone. Measure the video again.",
   NOTHING_KEPT: "Turn on at least one thing the video teaches.",
-  NO_PICTURE: (detail) => detail,
-  UNREADABLE: (detail) => detail,
   SIGN_IN_DENIED: "Signing in was cancelled in the browser. Continue with ChatGPT to try again.",
   SIGN_IN_TIMEOUT: "Nuzky stopped waiting for the browser after 5 minutes. Continue with ChatGPT to try again.",
-  SIGN_IN_FAILED: (detail) => sentence(detail.replace(/\.$/, "")) + ".",
   WRONG_ACCOUNT: (detail) => `That's another ChatGPT account. ${detail}`,
   KEYCHAIN_UNAVAILABLE:
     "Nuzky keeps your ChatGPT sign-in in the system keychain and couldn't use it. Allow Nuzky when the system asks. On Linux, start GNOME Keyring or KWallet, then restart Nuzky.",

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, ArrowRight, Check, Film, FolderPlus, Plus, X } from "lucide-react";
 import { api, plainError } from "../../lib/api";
+import { plural } from "../../lib/beatText";
 import {
   NO_PAIR,
   type ProjectsLearning,
@@ -20,15 +21,9 @@ import {
 import { useEditor } from "../../lib/store";
 import { formatLength, when } from "../../lib/time";
 import type { StylePair, StyleTimelineResult, TimelinePlan } from "../../lib/types";
+import { pickVideo } from "../panel/assets";
 import { AiLock, Button, Checkbox, IconButton, ProgressBar, TabBar, TabPanel, trapTab } from "../ui";
 import { TemplatePanel } from "./TemplatePanel";
-
-const VIDEO_EXTENSIONS = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts"];
-
-async function pickVideo(): Promise<string | null> {
-  const picked = await open({ multiple: false, filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }] });
-  return typeof picked === "string" ? picked : null;
-}
 
 async function pickProjects() {
   const picked = await open({ multiple: true, filters: [{ name: "OpenTimelineIO", extensions: ["otio"] }] });
@@ -39,8 +34,6 @@ async function pickDraftFolder() {
   const picked = await open({ directory: true, multiple: false });
   if (typeof picked === "string") await findDrafts(picked);
 }
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function FileButton({ path, label, disabled, onPick }: { path: string; label: string; disabled: boolean; onPick: (path: string) => void }) {
   return (

@@ -1,13 +1,13 @@
 import { useEffect } from "react";
-import { AlertCircle, AlertTriangle, Check, Loader2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check } from "lucide-react";
 import { api, plainError } from "../../../lib/api";
 import { downloadModels, loadModels, useCover } from "../../../lib/cover";
 import { paneShown } from "../../../lib/settings";
 import { useSetup } from "../../../lib/setup";
 import { useEditor } from "../../../lib/store";
-import { Button, ProgressBar } from "../../ui";
+import { Button } from "../../ui";
 import { LogsButton } from "../../Feedback";
-import { StepActions, useInSettings } from "../StepActions";
+import { StepActions, StepDownload, useDownloadFocus, useInSettings } from "../StepActions";
 
 const STOP = "Stop downloading the face and person models";
 
@@ -30,11 +30,7 @@ export function VisionStep() {
   const failed = job?.status === "failed" ? plainError(job.message ?? "") : null;
 
   useEffect(() => void loadModels(), []);
-  // Starting or ending the download removes the button that was pressed; the focus goes to what took its place.
-  useEffect(() => {
-    if (document.activeElement !== document.body) return;
-    document.querySelector<HTMLElement>(running ? `#setup-panel button[aria-label="${STOP}"]` : "#setup-panel footer button:not([data-sample])")?.focus();
-  }, [running]);
+  useDownloadFocus(running, STOP);
 
   if (!models) return null;
   return (
@@ -59,17 +55,7 @@ export function VisionStep() {
       </div>
       <div className="flex-1" />
       {running ? (
-        <div className="mt-3 flex flex-col gap-1.5" role="status">
-          <div className="flex items-center gap-2 text-[12px]">
-            <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-            <span className="min-w-0 flex-1 truncate text-fg">Downloading face and person models</span>
-            {job.progress > 0 && <span className="tabular text-muted">{Math.round(job.progress * 100)}%</span>}
-            <Button variant="ghost" className="h-7 px-2" aria-label={STOP} onClick={() => void api.cancelJob(job.id)}>
-              Stop
-            </Button>
-          </div>
-          <ProgressBar value={job.progress} label="Downloading the face and person models" />
-        </div>
+        <StepDownload className="mt-3" text="Downloading face and person models" label="Downloading the face and person models" progress={job.progress} stop={STOP} onStop={() => void api.cancelJob(job.id)} />
       ) : (
         failed && (
           <div className="mt-3 flex gap-1.5 text-[12px] text-danger" role="alert">

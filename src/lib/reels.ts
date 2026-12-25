@@ -4,7 +4,8 @@ import { anyAgent, send, sendBlocked, useAgent } from "./agent";
 import { useDock } from "./dock";
 import { openProject, refreshLibrary } from "./library";
 import { ENDING_US, FIND_REELS, candidateOf, leftOut, moved, whyNoReels } from "./reelRules";
-import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
+import { aiLocked, currentEpoch, useEditor, whenIdle, ifEnded } from "./store";
+import { stored } from "./stored";
 import type { JobEvent, MadeReel, Project, ReelCandidate, ReelFinish, ReelFraming, TranscriptWord } from "./types";
 import { sameTimeline } from "./timelineViews";
 
@@ -14,14 +15,7 @@ const FRAMING_KEY = "nuzky.reelFraming";
 const FINISH_KEY = "nuzky.reelFinish";
 
 /** What each reel gets once made, every step unless the user turned it off. */
-function storedFinish(): ReelFinish {
-  const all = { clean: true, captions: true, zooms: true };
-  try {
-    return { ...all, ...JSON.parse(localStorage.getItem(FINISH_KEY) ?? "{}") };
-  } catch {
-    return all;
-  }
-}
+const storedFinish = (): ReelFinish => ({ clean: true, captions: true, zooms: true, ...stored<Partial<ReelFinish>>(FINISH_KEY) });
 
 interface ReelsState {
   open: boolean;
@@ -251,9 +245,7 @@ export async function makeReels() {
     const { framing, finish } = useReels.getState();
     const id = await api.startMakeReels(ids, framing, finish, epoch);
     useReels.setState({ job: id });
-    // A job can end before its id comes back; its last event is already in.
-    const ended = useEditor.getState().jobs[id];
-    if (ended) onReelsJob(ended);
+    ifEnded(id, onReelsJob);
   } catch (e) {
     useReels.setState({ failed: makeError(errorText(e)) });
   }
