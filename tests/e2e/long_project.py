@@ -349,7 +349,8 @@ def long_project(r):
     r.s.run("document.querySelector('[data-transcribe]').click()")
     bench['transcribe_s'] = round(time.monotonic() - began, 1) if wait(transcribed, 1800, 0.5) else None
     bench['transcribe_phases'] = phases
-    words = r.s.run(WORDS, retries=3)
+    # Only the words near the part in view have an element.
+    words = r.s.call('window.__nuzky.api.transcriptView(3).then((v) => v.words.length)')['value']
     r.check('the transcript has the talk\'s words', words and words > 1000, words)
     time.sleep(1)
 
@@ -438,10 +439,13 @@ def long_project(r):
     r.s.run("document.querySelector('[data-tab=transcript]').click()")
     wait(lambda: r.s.run(f"return !!document.querySelector('{LIST}')"), 10)
     time.sleep(1)
-    tokens = r.s.run(f"return [...document.querySelectorAll('{LIST} [role=option][data-t]:not([aria-label])')].map((e) => +e.dataset.t)")
+    in_view = f"""const list = document.querySelector('{LIST}'), top = list.getBoundingClientRect().top;
+        return [...list.querySelectorAll('[role=option][data-t]:not([aria-label])')].find((e) => e.getBoundingClientRect().top >= top)?.dataset.t"""
     cuts, undos = [], []
     for k in range(5):
-        t = tokens[int(len(tokens) * (k + 0.5) / 5)]
+        r.s.run(f"const list = document.querySelector('{LIST}'); list.scrollTop = list.scrollHeight * arguments[0]", (k + 0.5) / 5)
+        time.sleep(0.5)
+        t = int(r.s.run(in_view))
         selected = r.s.call(ARM_CUT, t, False)['value']
         press('Delete')
         time.sleep(0.3)
