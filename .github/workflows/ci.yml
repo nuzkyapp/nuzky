@@ -26,11 +26,22 @@ jobs:
         # 49 minutes, while everything else had finished, and 0.1.5-alpha's Windows test failure showed only on its tag.
         os: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && fromJSON('["macos-15", "windows-2022"]') || fromJSON('["ubuntu-24.04", "macos-15", "windows-2022"]') }}
         # One after the other, clippy, the tests and the installers took 71 minutes on Windows, 33 on macOS and 27 on
-        # Linux. On machines of their own a release waits only for the longest of them.
-        part: [clippy, test, installers]
+        # Linux. On machines of their own a release waits only for the longest of them. The tests alone took 33 minutes
+        # on Windows, so there they run in the parts of scripts/test-part.sh. macOS and Linux keep them together: GitHub
+        # runs five macOS machines at once, and on Linux the installers take about as long.
+        part: [clippy, test, engine-1, engine-2, programs, rest, installers]
+        exclude:
+          - { os: windows-2022, part: test }
+          - { os: ubuntu-24.04, part: engine-1 }
+          - { os: ubuntu-24.04, part: engine-2 }
+          - { os: ubuntu-24.04, part: programs }
+          - { os: ubuntu-24.04, part: rest }
+          - { os: macos-15, part: engine-1 }
+          - { os: macos-15, part: engine-2 }
+          - { os: macos-15, part: programs }
+          - { os: macos-15, part: rest }
     runs-on: ${{ matrix.os }}
-    # Without a cache of main's, which only a run that passes saves, the Windows tests take over an hour.
-    timeout-minutes: ${{ matrix.os == 'windows-2022' && matrix.part == 'test' && 90 || 60 }}
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
@@ -67,9 +78,10 @@ jobs:
       # from its cache, which without that took 28 of a release's 29 minutes.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: ${{ runner.os == 'macOS' && format('{0}-{1}', matrix.os, steps.macos-deps.outputs.ffmpeg) || runner.os }}-${{ runner.arch }}-${{ matrix.part }}-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
+          key: ${{ runner.os == 'macOS' && format('{0}-{1}', matrix.os, steps.macos-deps.outputs.ffmpeg) || runner.os }}-${{ runner.arch }}-${{ contains(fromJSON('["clippy", "installers"]'), matrix.part) && matrix.part || 'test' }}-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
           shared-key: ${{ runner.os == 'Linux' && matrix.part != 'installers' && format('checks-ffmpeg-v1-{0}', steps.profiles.outputs.hash) || '' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Of the parts of the tests, `rest` builds every dependency. The Linux cache is checks.yml's to save.
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["engine-1", "engine-2", "programs"]'), matrix.part) && (runner.os != 'Linux' || matrix.part == 'installers') }}
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: bash scripts/setup-ubuntu-deps.sh
@@ -84,6 +96,9 @@ jobs:
         if: matrix.part == 'clippy'
       - run: cargo test --workspace --locked --no-fail-fast
         if: runner.os != 'macOS' && matrix.part == 'test'
+      - run: bash scripts/test-part.sh ${{ matrix.part }}
+        if: contains(fromJSON('["engine-1", "engine-2", "programs", "rest"]'), matrix.part)
+        shell: bash
       # The engine tests draw frame numbers with drawtext, which only Homebrew's keg-only ffmpeg-full has.
       # Nuzky itself builds against ffmpeg.
       - name: cargo test --workspace --locked --no-fail-fast
