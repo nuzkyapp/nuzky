@@ -373,7 +373,7 @@ fn run(
 
     let mut kept = Kept::default();
     loop {
-        let (want, size, seek, epoch, backward, unhurried, first, span, start) = {
+        let (want, size, seek, epoch, backward, unhurried, first, span, start, each) = {
             let mut st = shared.state.lock().unwrap();
             while !st.shutdown && !st.has_work() {
                 st = shared.cv.wait(st).unwrap();
@@ -392,18 +392,25 @@ fn run(
                 st.frames.front().map(|f| f.t_us),
                 span,
                 st.start_us,
+                // A decoder that plays late still shows each frame it gets to, instead of none until it caught up.
+                st.frames.back().is_some_and(|f| f.t_us >= st.want_us) || (st.playing && !st.unhurried),
             )
         };
 
         if !backward || !unhurried {
             kept = Kept::default();
         }
+        let leads = decoder.leads_to(want);
         let mut piece = |from, until| match unhurried {
             true => kept.piece(&mut decoder, from, until, size),
             false => decode_piece(&mut decoder, from, until, size),
         };
         let result = match (seek, backward, first) {
             (true, true, _) => piece((want - span).max(start), want),
+            (true, false, _) if leads => match decode_on(&mut decoder, want, size) {
+                Ok(Step::Next(_)) => seek_to(&mut decoder, want, size),
+                on => on,
+            },
             (true, false, _) => seek_to(&mut decoder, want, size),
             (false, true, Some(first)) => piece((first - span).max(start), first - 1).map(|step| match step {
                 Step::Piece { frames, base, .. } => {
@@ -411,7 +418,8 @@ fn run(
                 }
                 other => other,
             }),
-            (false, _, _) => decode_next(&mut decoder, size),
+            (false, _, _) if each => decode_next(&mut decoder, size),
+            (false, _, _) => decode_on(&mut decoder, want, size),
         };
         let mut st = shared.state.lock().unwrap();
         if st.shutdown {
@@ -598,6 +606,17 @@ fn seek_to(decoder: &mut VideoDecoder, want: i64, size: (u32, u32)) -> anyhow::R
         frames.push(decoder.convert(&frame, t, size.0, size.1)?);
     }
     Ok(Step::Piece { frames, base: want, eof, detached: false })
+}
+
+/// Decodes on from where the decoder is up to the frame after `want`, converting only the frames that show: a piece
+/// from the frame covering `want` on, or the next frame alone where the one decoded last covers it.
+fn decode_on(decoder: &mut VideoDecoder, want: i64, size: (u32, u32)) -> anyhow::Result<Step> {
+    let [covering, next] = decoder.frame_covering(want, [None, None])?;
+    let next = next.map(|(t, frame)| decoder.convert(&frame, t, size.0, size.1)).transpose()?;
+    let Some((base, frame)) = covering else { return Ok(Step::Next(next)) };
+    let eof = next.is_none() && decoder.is_eof();
+    let shown = decoder.convert(&frame, base, size.0, size.1)?;
+    Ok(Step::Piece { frames: std::iter::once(shown).chain(next).collect(), base, eof, detached: false })
 }
 
 fn decode_next(decoder: &mut VideoDecoder, size: (u32, u32)) -> anyhow::Result<Step> {
