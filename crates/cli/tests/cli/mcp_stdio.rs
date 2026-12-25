@@ -18,15 +18,6 @@ struct Client {
     dir: PathBuf,
     seq: u64,
 }
-/// Words of get_transcript by name; an agent reads them as [i, start_us, end_us, text], and p when it is low.
-fn with_named_words(tool: &str, mut result: Value) -> Value {
-    if tool == "get_transcript" {
-        for word in result.get_mut("words").and_then(Value::as_array_mut).into_iter().flatten() {
-            *word = json!({"i": word[0], "start_us": word[1], "end_us": word[2], "text": word[3], "p": word[4]});
-        }
-    }
-    result
-}
 
 impl Client {
     fn new(write: bool) -> Self {
@@ -139,7 +130,7 @@ impl Client {
         let result = self.rpc("tools/call", json!({"name":tool,"arguments":args}));
         assert!(result.get("error").is_none(), "{result}");
         assert_ne!(result["result"]["isError"], true, "{result}");
-        with_named_words(tool, result["result"]["structuredContent"].clone())
+        crate::named(tool, result["result"]["structuredContent"].clone())
     }
     /// The message of a call that must fail.
     fn error(&mut self, tool: &str, args: Value) -> String {
@@ -672,6 +663,80 @@ fn a_picture_from_the_web_comes_only_from_the_public_internet_over_stdio() {
     c.finish();
 }
 
+/// A title goes in by its style's name, the user's own before a built-in one, at its place and with its movement.
+#[test]
+fn a_title_goes_in_by_style_name_placed_and_moving() {
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(dir.join("data/nuzky")).unwrap();
+    let mine = json!([{"name": "Poster", "style": {"fontSize": 50, "color": "#123456"}, "animIn": {"kind": "pop", "durationUs": 200_000}}]);
+    std::fs::write(dir.join("data/nuzky/caption-styles.json"), mine.to_string()).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+    let mut c = Client::spawn_at(dir, &project, true, Some(None));
+    let run = c.call("begin_run", json!({"label": "titles"}))["run_id"].clone();
+    let place = json!({"x": 0.1, "y": -0.2, "scale": 1.5, "rotation": 0.0, "opacity": 1.0});
+    let title = |name: &str, more: Value| {
+        let mut edit =
+            json!({"type": "addText", "startUs": 0, "durationUs": 2_000_000, "text": "Hi", "stylePreset": name});
+        edit.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        edit
+    };
+    let edits = json!([
+        title("poster", json!({"transform": place, "style": {"maxWidth": 700.0}})),
+        title("Rise", json!({"animOut": null})),
+    ]);
+    let made = c.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits}));
+    assert!(made["set_by_nuzky"].is_null(), "what was asked for came back as changed: {made}");
+    let ids: Vec<&Value> = made["created"].as_array().unwrap().iter().map(|row| &row[0]).collect();
+    let state = c.call("get_state", json!({"clip_ids": ids}));
+    let clips: Vec<&Value> =
+        state["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap()).collect();
+    let of = |color: &str| *clips.iter().find(|clip| clip["content"]["style"]["color"] == color).unwrap();
+    let (own, built_in) = (of("#123456"), of("#ffffff"));
+    assert_eq!(own["durationUs"], 2_000_000);
+    assert_eq!(own["content"]["style"]["maxWidth"], 700.0);
+    assert!((own["content"]["transform"]["y"].as_f64().unwrap() + 0.2).abs() < 1e-6, "{own}");
+    assert_eq!((&own["animIn"]["kind"], &own["animOut"]), (&json!("pop"), &Value::Null));
+    assert_eq!((&built_in["animIn"]["kind"], &built_in["animOut"]), (&json!("slideUp"), &Value::Null));
+    let smaller = json!([
+        {"type": "updateClip", "clipId": own["id"], "style": {"maxWidth": 600.0}},
+        {"type": "updateClip", "clipId": own["id"], "style": {"fontSize": 40.0}},
+    ]);
+    c.call("apply_edits", json!({"run_id": run, "request_id": "smaller", "edits": smaller}));
+    let state = c.call("get_state", json!({"clip_ids": [own["id"]]}));
+    let tracks = state["tracks"].as_array().unwrap();
+    let style = &tracks.iter().find_map(|track| track["clips"].get(0)).unwrap()["content"]["style"];
+    assert_eq!(
+        (&style["fontSize"], &style["maxWidth"], &style["color"]),
+        (&json!(40), &json!(600), &json!("#123456")),
+        "a size alone keeps the rest of the look"
+    );
+    let titles = tracks.iter().find(|track| track["clips"].get(0).is_some()).unwrap();
+    let red_then_big = json!([
+        {"type": "restyleTrack", "trackId": titles["id"], "style": {"color": "#ff0000"}},
+        {"type": "updateClip", "clipId": own["id"], "style": {"fontSize": 70.0}},
+    ]);
+    c.call("apply_edits", json!({"run_id": run, "request_id": "both", "edits": red_then_big}));
+    let state = c.call("get_state", json!({"clip_ids": [own["id"]]}));
+    let tracks = state["tracks"].as_array().unwrap();
+    let style = &tracks.iter().find_map(|track| track["clips"].get(0)).unwrap()["content"]["style"];
+    assert_eq!(
+        (&style["fontSize"], &style["color"]),
+        (&json!(70), &json!("#ff0000")),
+        "the earlier edit's colour stays"
+    );
+    let bare =
+        json!({"type": "addText", "startUs": 0, "durationUs": 1_000_000, "text": "Hi", "style": {"maxWidth": 9}});
+    let why = c.error("apply_edits", json!({"run_id": run, "request_id": "bare", "edits": [bare]}));
+    assert!(why.contains("fontSize and color") && why.contains("stylePreset"), "{why}");
+    let unknown = json!({"run_id": run, "request_id": "unknown", "edits": [title("Plakát", json!({}))]});
+    let why = c.error("apply_edits", unknown);
+    assert!(why.contains("INVALID_ARGUMENTS") && why.contains("Punch in"), "{why}");
+    let listed = c.call("text_styles", json!({"kind": "titles"}));
+    assert!(listed["my_styles"]["Poster"].is_string() && listed["captions"].is_null(), "{listed}");
+    c.finish();
+}
+
 #[test]
 fn initialize_list_state_edit_end_undo_over_stdio() {
     let mut c = Client::new(true);
@@ -795,7 +860,7 @@ fn export_timeline_writes_the_cut_for_another_editor_over_stdio() {
 }
 
 /// B-roll from a screen recording: "Teď otevřu Claudu Code." names the recording of the Claude Code window in its Czech
-/// ending, so find_broll suggests it over that sentence with why and the edit that places it; once placed it is not
+/// ending, so find_broll suggests it over that sentence with the words that name it and where it goes; once placed it is not
 /// suggested again, a range that names nothing gets nothing, and a range needs the transcript key.
 #[test]
 fn find_broll_suggests_the_screen_recording_named_in_a_sentence_over_stdio() {
@@ -847,9 +912,12 @@ fn find_broll_suggests_the_screen_recording_named_in_a_sentence_over_stdio() {
         (&b["from"], &b["to"], &b["asset_id"], &b["said"]),
         (&json!(0), &json!(3), &json!("claude"), &json!(["Claudu", "Code"]))
     );
-    assert!(b["reason"].as_str().unwrap().contains("Ghostty · ✳ Claude Code"), "{b}");
-    let edit = json!({"type": "addOverlay", "assetId": "claude", "startUs": 200_000, "durationUs": 2_600_000});
-    assert_eq!(b["edit"], edit);
+    assert_eq!(
+        (&b["start_us"], &b["duration_us"], b.get("said_us")),
+        (&json!(200_000), &json!(2_600_000), None),
+        "{b}"
+    );
+    let edit = json!({"type": "addOverlay", "assetId": b["asset_id"], "startUs": b["start_us"], "durationUs": b["duration_us"]});
 
     let key = found["transcript_key"].clone();
     let none = c.call("find_broll", json!({"words": [4, 6], "transcript_key": key}));
@@ -858,12 +926,7 @@ fn find_broll_suggests_the_screen_recording_named_in_a_sentence_over_stdio() {
     // The whole talk lasts 4.7 s; the 4 s recording covers only its first 4 s, and says so.
     let short = c.call("find_broll", json!({"words": [0, 6], "transcript_key": key}));
     let short = &short["suggestions"][0];
-    assert_eq!(
-        (&short["duration_us"], &short["edit"]["durationUs"]),
-        (&json!(4_000_000), &json!(4_000_000)),
-        "{short}"
-    );
-    assert!(short["reason"].as_str().unwrap().contains("shorter than the 4.7 s said"), "{short}");
+    assert_eq!((&short["duration_us"], &short["said_us"]), (&json!(4_000_000), &json!(4_700_000)), "{short}");
 
     c.call("apply_edits", json!({"run_id": run["run_id"], "request_id": "broll", "edits": [edit]}));
     let overlay = c.call("get_state", json!({}))["tracks"][1]["clips"][0].clone();
@@ -936,15 +999,18 @@ fn get_cuts_gives_forty_cuts_with_every_word_in_pages_and_in_one_file_over_stdio
     assert!(pages.len() > 1, "40 cuts with 4000 words do not fit one page");
     assert_eq!(cuts.len(), 40);
     for (i, cut) in cuts.iter().enumerate() {
-        assert_eq!((&cut["index"], &cut["start_us"]), (&json!(i), &json!(i * 10_000_000)), "{cut}");
-        assert_eq!(cut["words"], json!([i * 100, i * 100 + 99]), "every word, in exactly one cut");
-        assert_eq!(cut["text"], (i * 100..i * 100 + 100).map(said).collect::<Vec<_>>().join(" "));
+        assert_eq!((&cut[0], &cut[2]), (&json!(i), &json!(i * 10_000_000)), "{cut}");
+        assert_eq!(cut[5], json!([i * 100, i * 100 + 99]), "every word, in exactly one cut");
+        assert_eq!(cut[6], (i * 100..i * 100 + 100).map(said).collect::<Vec<_>>().join(" "));
     }
 
     let written = c.call("get_cuts", json!({"path": "cuts.json"}));
     assert_eq!((&written["count"], written.get("cuts")), (&json!(40), None), "{written}");
     let file: Value = serde_json::from_slice(&std::fs::read(c.dir.join("cuts.json")).unwrap()).unwrap();
-    assert_eq!(file["cuts"], json!(cuts));
+    let columns = ["index", "clip_id", "start_us", "end_us", "source_in_us", "words", "text"];
+    let row = |cut: &Value| Value::from(columns.map(|column| cut[column].clone()).to_vec());
+    assert_eq!(file["cuts"].as_array().unwrap().iter().map(row).collect::<Vec<_>>(), cuts);
+    assert!(file["cuts"][39]["asset_name"].is_string(), "the user's file names every value of every cut");
     assert!(c.error("get_cuts", json!({"path": "cuts.json"})).contains("OUTPUT_EXISTS"));
     assert!(c.error("get_cuts", json!({"path": "project.nuzky.checkpoint.json"})).contains("INVALID_ARGUMENTS"));
 
@@ -993,6 +1059,7 @@ fn readonly_resources_prompts_and_clear_errors() {
     let text = rough["result"]["messages"][0]["content"]["text"].as_str().unwrap();
     assert!(
         text.contains("analyze(kind: \"retakes\")")
+            && text.contains("rough_cut once")
             && text.contains("preset \"reels\"")
             && text.contains("keep the call to action")
     );
@@ -1312,6 +1379,42 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
     c.finish();
 }
 
+/// OpenCode in the panel takes more tools as it works. Each of its messages has a server of its own, and one that lost
+/// the conversation's list must not leave the agent without a tool it has read about.
+#[test]
+fn tools_come_once_an_answer_names_them_and_stay_for_the_next_message_over_stdio() {
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+    let list = dir.join("offered");
+    std::fs::write(&list, "").unwrap();
+    let message = || Client::spawn_at_env(dir.clone(), &project, false, None, &[(nuzky_agent::OFFERED_VAR, &list)]);
+    let names = |c: &mut Client| -> Vec<String> {
+        let listed = c.rpc("tools/list", json!({}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        tools.iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
+    };
+    let has = |names: &[String], name: &str| names.iter().any(|known| known == name);
+    let mut first = message();
+    assert_eq!(first.init["result"]["capabilities"]["tools"]["listChanged"], true);
+    let start = names(&mut first);
+    assert!(has(&start, "get_guide") && has(&start, "job") && !has(&start, "rough_cut"), "{start:?}");
+    first.rpc("tools/call", json!({"name": "get_guide", "arguments": {"topics": ["cut"]}}));
+    let more = names(&mut first);
+    assert!(has(&more, "rough_cut") && has(&more, "analyze") && !has(&more, "cut_to_beats"), "{more:?}");
+    first.finish();
+    first.dir = PathBuf::new();
+    let mut second = message();
+    assert_eq!(names(&mut second), more);
+    second.finish();
+    second.dir = PathBuf::new();
+    std::fs::remove_file(&list).unwrap();
+    let mut lost = message();
+    assert_eq!(names(&mut lost).len(), nuzky_mcp::tool_list().unwrap().as_array().unwrap().len());
+    lost.finish();
+}
+
 /// The text an agent gets for a call.
 fn said(c: &mut Client, tool: &str, args: Value) -> String {
     let result = c.rpc("tools/call", json!({"name":tool,"arguments":args}));
@@ -1345,9 +1448,9 @@ fn a_client_of_short_answers_reads_a_long_transcript_whole_before_it_edits() {
         assert!(text.len() <= 10_240);
         whole.push_str(text.split_once("\n\n").unwrap().1);
     }
-    let transcript: Value = serde_json::from_str(&whole).unwrap();
+    let transcript = crate::named("get_transcript", serde_json::from_str(&whole).unwrap());
     let read = transcript["words"].as_array().unwrap();
-    assert!(read.len() > 500 && read.iter().enumerate().all(|(i, word)| word[0] == i));
+    assert!(read.len() > 500 && read.iter().enumerate().all(|(i, word)| word["i"] == i));
     assert!(c.call("edit_transcript", edit(&transcript["transcript_key"]))["removed_us"].as_i64().unwrap() > 0);
     let tools = c.rpc("tools/list", json!({}))["result"]["tools"].to_string();
     assert!(tools.contains("read_more"));
@@ -1358,12 +1461,12 @@ fn a_client_of_short_answers_reads_a_long_transcript_whole_before_it_edits() {
 }
 
 /// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
-/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.sh measures the tokens of a whole message; this
+/// (docs/AI-ARCHITECTURE.md, What a request costs). scripts/token-usage.py measures the tokens of a whole message; this
 /// keeps the characters from growing back unnoticed, and keeps every tool the panel's own turns hold back reachable.
 #[test]
 fn the_tools_every_request_carries_stay_small() {
-    let tools = nuzky_mcp::tool_list().unwrap();
-    let tools = tools.as_array().unwrap();
+    let catalog = nuzky_mcp::tool_list().unwrap();
+    let tools = catalog.as_array().unwrap();
     let size = |tool: &Value| {
         ["name", "description", "inputSchema"].iter().map(|key| tool[*key].to_string().len()).sum::<usize>()
     };
@@ -1377,12 +1480,31 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 154_900, "every tool: {all} characters");
+    assert!(all <= 152_200, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
-    let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md");
-    let cut = &guide[guide.find("\n## Cut slips").unwrap()..];
-    let cut = &cut[..cut[1..].find("\n## ").unwrap()];
-    assert!(cut.len() <= 6_500, "the cut topic: {} characters", cut.len());
+    let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md").replace("\r\n", "\n");
+    let graphics = include_str!("../../../../skills/nuzky-edit/motion-graphics.md").replace("\r\n", "\n").len();
+    assert!(graphics <= 22_900, "the motion-graphics topic: {graphics} characters");
+    for (heading, most) in [
+        ("Cut slips and pauses, then caption", 6_500),
+        ("Captions on the speech", 2_400),
+        ("Wide footage for a reel", 3_700),
+        ("Crop a picture or show it in a shape", 2_900),
+        ("Log footage and LUTs", 1_100),
+        ("Blur or replace what is behind a person", 750),
+        ("Green and blue screens", 1_400),
+        ("Keep or take out one object", 1_800),
+    ] {
+        let topic = &guide[guide.find(&format!("\n## {heading}\n")).unwrap()..];
+        let topic = &topic[..topic[1..].find("\n## ").unwrap()];
+        assert!(topic.len() <= most, "the topic {heading:?}: {} characters", topic.len());
+        // OpenCode offers a tool once an answer names it.
+        assert!(
+            !topic.contains("updateClip") || topic.contains("apply_edits"),
+            "{heading:?} does not name apply_edits"
+        );
+    }
+    // OpenCode gets a tool once an answer names it, so some topic has to.
     let topics = guide.split_once("\n## ").unwrap().1.to_owned()
         + &std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/nuzky-edit"))
             .unwrap()
@@ -1392,9 +1514,32 @@ fn the_tools_every_request_carries_stay_small() {
             .collect::<String>();
     let words: std::collections::HashSet<&str> =
         topics.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).collect();
-    for tool in tools.iter().filter(|tool| tool["_meta"]["nuzky/always"] != true) {
-        assert!(words.contains(tool["name"].as_str().unwrap()), "no topic names {}", tool["name"]);
+    for name in tools.iter().filter_map(|tool| tool["name"].as_str()).filter(|name| !always.contains(name)) {
+        assert!(words.contains(name), "no topic names {name}");
     }
+    // The panel's own turns get a topic's tools with it and any other for the asking.
+    let asked = |arguments: Value, name: &str| {
+        let call = json!({"type": "function_call", "call_id": "1", "name": name, "arguments": arguments.to_string()});
+        nuzky_agent::needed_tools(&catalog, &[call])
+    };
+    let mut held: Vec<&str> =
+        tools.iter().filter_map(|tool| tool["name"].as_str()).filter(|name| !always.contains(name)).collect();
+    assert_eq!(asked(json!({"names": held}), "use_tools"), held);
+    let cut = asked(json!({"topics": ["cut"]}), "get_guide");
+    assert_eq!(cut, ["analyze", "rough_cut"]);
+    assert_eq!(asked(json!({"topics": ["captions"]}), "get_guide"), ["build_captions"]);
+    assert_eq!(asked(json!({"topics": ["footage", "clips"]}), "get_guide"), ["frame_sheet"]);
+    let with_cut: usize = tools.iter().filter(|tool| cut.contains(&tool["name"].as_str().unwrap())).map(size).sum();
+    assert!(with_cut <= 8_500, "the tools the cut topic brings: {with_cut} characters");
+    held.retain(|name| {
+        let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap();
+        tool["_meta"]["nuzky/topics"].as_array().unwrap().is_empty()
+    });
+    assert_eq!(
+        held,
+        ["relink_media", "activity", "list_speech_models", "transcribe", "describe_clip"],
+        "tools no topic brings"
+    );
 }
 
 #[test]
@@ -1427,8 +1572,9 @@ fn recovery_tool_resolves_both_choices_over_stdio() {
     }
 }
 
-/// rough_cut does the cut topic's steps 5 to 9 in one call: it cuts what the agent decided, a filler and an "eee",
-/// captions what is left and keeps it all as one version, then hands over the export's job.
+/// rough_cut does the cut topic's steps 5 to 9 in one call: it widens the canvas for YouTube, corrects a misheard word,
+/// cuts what the agent decided, a filler and an "eee", captions what is left and keeps it all as one version, then
+/// hands over the export's job. A correction of another word than expected refuses it all.
 #[test]
 fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
@@ -1449,8 +1595,15 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
     let asset_id = c.call("import_media", json!({"run_id":run,"paths":[video]}))["asset_ids"][0].clone();
     c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}));
-    let asset: nuzky_engine::model::Asset =
-        serde_json::from_value(c.call("get_state", json!({}))["assets"][0].clone()).unwrap();
+    let clip_id = main_clips(&mut c)[0]["id"].clone();
+    let framed = |scale: f64| {
+        let transform = json!({"x":0.0,"y":0.0,"scale":scale,"rotation":0.0,"opacity":1.0});
+        json!([{"type":"updateClip","clipId":clip_id,"transform":transform}])
+    };
+    c.call("apply_edits", json!({"run_id":run,"request_id":"fill","edits":framed(3.2)}));
+    let state = c.call("get_state", json!({}));
+    assert_eq!(state["untranscribed"], json!([asset_id]));
+    let asset: nuzky_engine::model::Asset = serde_json::from_value(state["assets"][0].clone()).unwrap();
     let store = TranscriptStore::at(c.dir.join("data/nuzky/transcripts")).unwrap();
     let record = Record {
         version: VERSION,
@@ -1468,21 +1621,33 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let busy = c.error("rough_cut", json!({"transcript_key":key}));
     assert!(busy.contains("RUN_ACTIVE"), "{busy}");
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    let zoomed = c.error("rough_cut", json!({"transcript_key":key,"format":"16:9"}));
+    assert!(zoomed.contains("FOOTAGE_FRAMED"), "a wide video would keep the crop of the reel: {zoomed}");
+    let run = c.call("begin_run", json!({"label":"whole"}))["run_id"].clone();
+    c.call("apply_edits", json!({"run_id":run,"request_id":"whole","edits":framed(1.0)}));
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
     let versions = c.call("list_history", json!({}))["versions"].as_array().unwrap().len();
 
-    let cut = c.call(
-        "rough_cut",
-        json!({"transcript_key":key,"delete":[[1,1]],"delete_hesitations":[2],"project_name":"Kamera",
-               "path":"cut.mp4","preset":"reels"}),
-    );
+    let mut ask = json!({"transcript_key":key,"delete":[[1,1]],"delete_hesitations":[2],"project_name":"Kamera",
+        "format":"16:9","corrections":[{"i":2,"text":"stála","expected":"pevně."}],"path":"cut.mp4","preset":"youtube_1080p"});
+    let before = c.call("get_state", json!({}))["revision"].clone();
+    let refused = c.error("rough_cut", ask.clone());
+    assert!(refused.contains("WORD_MISMATCH"), "{refused}");
+    assert_eq!(c.call("get_state", json!({}))["revision"], before, "a wrong correction changes nothing");
+    ask["corrections"][0]["expected"] = json!("stojí");
+    let cut = c.call("rough_cut", ask);
+    assert_eq!(cut["words_corrected"], 1, "{cut}");
     let (before, after) =
         (cut["cut"]["duration_us"]["before"].as_i64().unwrap(), cut["cut"]["duration_us"]["after"].as_i64().unwrap());
     assert!(after < before - 400_000, "{cut}");
     assert!(!cut["cuts"]["problems"].to_string().contains("takes part of"), "{cut}");
     let state = c.call("get_state", json!({}));
     assert!(state["open_run"].is_null(), "{state}");
-    let texts = c.call("get_transcript", json!({}))["sentences"][0]["text"].clone();
-    assert_eq!(texts, "Kamera stojí pevně.", "{cut}");
+    assert_eq!(state["untranscribed"], json!([]));
+    let texts = c.call("get_transcript", json!({"detail": "sentences"}))["sentences"][0]["text"].clone();
+    assert_eq!(texts, "Kamera stála pevně.", "{cut}");
+    assert!(cut["captions"]["captions"].to_string().contains("stála"), "{cut}");
+    assert_eq!((&state["canvas"]["width"], &state["canvas"]["height"]), (&json!(1920), &json!(1080)), "{state}");
     assert!(state["tracks"].as_array().unwrap().iter().any(|t| t["name"] == "Captions"), "{state}");
     let history = c.call("list_history", json!({}));
     assert_eq!(history["versions"].as_array().unwrap().len(), versions + 1, "{history}");
@@ -1543,9 +1708,17 @@ fn place_take(c: &mut Client, duration_us: i64, said: &[(&str, i64, i64)], run_i
     c.call("apply_edits", json!({"run_id":run_id,"request_id":"place","edits":edits}));
 }
 
+fn main_clips(c: &mut Client) -> Vec<Value> {
+    let ids = crate::every_clip(&c.call("get_state", json!({})));
+    let state = c.call("get_state", ids);
+    let main = state["tracks"].as_array().unwrap().iter().find(|t| t["id"] == "main").unwrap();
+    main["clips"].as_array().unwrap().clone()
+}
+
 /// Each caption clip's id, text, and whether its timed words still spell it, so karaoke highlights it.
 fn caption_clips(c: &mut Client) -> Vec<(String, String, bool)> {
-    let state = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}));
+    let ids = crate::every_clip(&c.call("get_state", json!({})));
+    let state = c.call("get_state", ids);
     let track = state["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap().clone();
     track["clips"]
         .as_array()
@@ -1590,8 +1763,10 @@ fn captions_translate_into_a_track_of_their_own_over_stdio() {
     let made = c.call("translate_captions", write(&read["key"], &translations));
     assert_eq!(c.call("get_state", json!({}))["duration_us"], length, "the last translation ends with the video");
 
-    let tracks =
-        |c: &mut Client| c.call("get_state", json!({"range": {"startUs": 0, "endUs": i64::MAX}}))["tracks"].clone();
+    let tracks = |c: &mut Client| {
+        let ids = crate::every_clip(&c.call("get_state", json!({})));
+        c.call("get_state", ids)["tracks"].clone()
+    };
     let english =
         |tracks: &Value| tracks.as_array().unwrap().iter().find(|t| t["translation"] == "en").unwrap().clone();
     let state = tracks(&mut c);
@@ -1686,8 +1861,9 @@ fn correct_words_refuses_a_word_that_reads_otherwise_than_expected_over_stdio() 
     let original =
         json!({"run_id":run_id,"transcript_key":key,"corrections":[{"i":2,"text":"nadchne!","expected":"natchne"}]});
     assert!(refused(&mut c, original).starts_with(r#"WORD_MISMATCH: word 2 reads "nadchne""#));
+    // The first word of a sentence stands for the word expected in it.
     let again =
-        json!({"run_id":run_id,"transcript_key":key,"corrections":[{"i":2,"text":"nadchne!","expected":"nadchne"}]});
+        json!({"run_id":run_id,"transcript_key":key,"corrections":[{"i":0,"text":"nadchne!","expected":"nadchne"}]});
     let fixed = c.call("correct_words", again);
     assert_eq!(fixed["words"], json!([{"i":2,"before":"nadchne","after":"nadchne!"}]));
     c.call("end_run", json!({"run_id":run_id,"action":"keep"}));
@@ -1836,10 +2012,10 @@ fn transcribe_edit_and_caption_real_media_over_stdio() {
     loop {
         let status = c.call("job", json!({"job_id":job["job_id"],"action":"wait","timeout_s":1}));
         eprintln!("job progress: {status}");
-        let progress = status["progress"].as_f64().unwrap_or(0.0);
-        assert!(progress >= previous, "progress went backwards: {status}");
-        previous = progress;
         if status["status"] == "running" {
+            let progress = status["progress"].as_f64().unwrap_or(0.0);
+            assert!(progress >= previous, "progress went backwards: {status}");
+            previous = progress;
             recognising |= status["phase"] == "transcribing" && progress > 0.0 && progress < 0.5;
             measuring |= status["phase"] == "measuring_word_times" && progress > 0.5 && progress < 1.0;
             estimate |= status["remaining_s"].as_u64().is_some();
@@ -1881,7 +2057,8 @@ fn transcribe_edit_and_caption_real_media_over_stdio() {
     let karaoke = c.call("build_captions", json!({"run_id":run["run_id"],"style_preset":"karaoke"}));
     // Captions break by the look's width, so their number may differ.
     assert!(karaoke["caption_count"].as_u64().unwrap() > 0);
-    let state = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}));
+    let ids = crate::every_clip(&c.call("get_state", json!({})));
+    let state = c.call("get_state", ids);
     let track = state["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap();
     for clip in track["clips"].as_array().unwrap() {
         let content = &clip["content"];
@@ -2237,7 +2414,7 @@ fn apply_motion_moves_clips_on_a_smooth_curve_and_skips_keyed_ones_over_stdio() 
     let refused =
         c.error("apply_edits", json!({"run_id":run,"request_id":"back","edits":curved(json!([1.2, 0, 0.5, 1]))}));
     assert!(refused.contains("x from 0 to 1 and y from -0.6 to 1.6"), "{refused}");
-    let overshoot = json!([0.25, 1.5, 0.5, 1.0]);
+    let overshoot = json!([0.25, 1.5, 0.5, 1]);
     c.call("apply_edits", json!({"run_id":run,"request_id":"curve","edits":curved(overshoot.clone())}));
     assert_eq!(clips(&mut c)[0]["keyframes"][0]["ease"], json!({"curve": overshoot}));
     c.call(
@@ -2399,7 +2576,7 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     let wav = ffmpeg_media(&c, "tone.wav", &["sine=duration=1"], &[]);
     let sound = c.call("import_media", json!({"run_id":run,"paths":[wav]}))["asset_ids"][0].clone();
     let add = json!([{"type":"addClip","assetId":sound}]);
-    let placed = c.call("apply_edits", json!({"run_id":run,"request_id":"s","edits":add}))["select"][0].clone();
+    let placed = c.call("apply_edits", json!({"run_id":run,"request_id":"s","edits":add}))["created"][0][0].clone();
     let before = c.call("get_state", json!({}))["revision"].clone();
     let split = c.error("split_voice", json!({"run_id":run,"clip_ids":[placed]}));
     assert!(split.contains("MODEL_MISSING") && split.contains("nuzky vision-models separation"), "{split}");
@@ -2753,8 +2930,11 @@ fn reels_are_proposed_and_made_beside_a_long_talk_over_stdio() {
     // Undo takes the made marks back, then the proposals; the reels' projects stay on disk.
     c.call("undo_run", json!({"run_id": run2}));
     assert_eq!(
-        serde_json::to_value(&c.call("get_state", json!({}))["reel_candidates"]).unwrap(),
-        json!(source.reel_candidates)
+        serde_json::from_value::<Vec<nuzky_engine::model::ReelCandidate>>(
+            c.call("get_state", json!({}))["reel_candidates"].clone()
+        )
+        .unwrap(),
+        source.reel_candidates
     );
     c.call("undo_run", json!({"run_id": run}));
     assert_eq!(c.call("get_state", json!({}))["reel_candidates"], json!([]));
@@ -3235,7 +3415,8 @@ fn cut_to_beats_recuts_the_main_track_on_frames_and_undoes_over_stdio() {
 
     // Nothing prepared the song's sound yet: the call does.
     c.call("cut_to_beats", json!({"dry_run":true}));
-    let job = c.call("analyze", json!({"kind":"beats","asset_id":ids[2]}));
+    let whole = json!({"range_us": [0, c.call("get_state", json!({}))["assets"][2]["durationUs"]]});
+    let job = c.call("analyze", json!({"kind":"beats","asset_id":ids[2],"params":whole}));
     let found = wait_job(&mut c, &job, Duration::from_secs(60), |_| false);
     let beats = &found["result"]["analysis"];
     assert!((beats["bpm"].as_f64().unwrap() - 128.0).abs() <= 0.1, "{beats}");
@@ -3270,9 +3451,10 @@ fn cut_to_beats_recuts_the_main_track_on_frames_and_undoes_over_stdio() {
     apply["request_id"] = json!("cut");
     let applied = c.call("cut_to_beats", apply.clone());
     assert_eq!(applied["cut_us"], planned["cut_us"]);
-    // Without what every clip starts with, the unfiltered state holds a cut on every beat too.
+    // So many cuts would stay in the conversation for good, so the state only counts them and a range reads them.
     let whole = c.call("get_state", json!({}));
-    assert_eq!(whole["tracks"][0]["clips"].as_array().unwrap().len(), expected.len());
+    assert_eq!(whole["tracks"][0]["clips_omitted"], expected.len());
+    assert_eq!(whole["tracks"][0]["clips_between_us"], json!([0, end]));
     let after = c.call("get_state", json!({"range":{"startUs":0,"endUs":end}}));
     let main = after["tracks"][0]["clips"].as_array().unwrap();
     assert_eq!(
@@ -3434,7 +3616,7 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     assert_eq!(rows.len(), 3, "{meta}");
     assert_eq!(rows[0]["recorded_at"], "2024-05-12T14:03:22+02:00", "{meta}");
     assert_eq!(rows[0]["time_basis"], "local");
-    assert_eq!(rows[0]["location"], json!({"latitude": 50.0755, "longitude": 14.4378, "altitude_m": 250.0}));
+    assert_eq!(rows[0]["location"], json!({"latitude": 50.0755, "longitude": 14.4378, "altitude_m": 250}));
     assert_eq!(rows[0]["device"], "Apple iPhone 15 Pro");
     assert!(rows[1]["recorded_at"].is_null() && rows[1]["location"].is_null(), "{meta}");
 
@@ -3465,7 +3647,7 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     let both = c.call("quiet_point", json!({"times_us": [1_150_000, 2_200_000], "within_us": 100_000}));
     let alone = c.call("quiet_point", json!({"time_us": 1_150_000, "within_us": 100_000}));
     let answer = |mut one: Value| {
-        one.as_object_mut().unwrap().retain(|key, _| key != "revision" && key != "session_epoch");
+        one.as_object_mut().unwrap().retain(|key, _| key != "revision");
         one
     };
     assert_eq!(both["points"], json!([answer(alone), answer(voice)]));
@@ -3581,7 +3763,7 @@ fn an_agent_mixes_the_sound_of_a_whole_video_in_one_call() {
         tracks.flat_map(|track| track["clips"].as_array().unwrap().clone()).collect()
     };
     let loud = c.call("mix_sound", json!({"run_id":run,"voice":[],"music_under_db":-10,"duck_db":0}));
-    assert_eq!((&loud["music"]["under_db"], &loud["music"]["duck_db"]), (&json!(-10.0), &json!(0.0)), "{loud}");
+    assert_eq!((&loud["music"]["under_db"], &loud["music"]["duck_db"]), (&json!(-10), &json!(0)), "{loud}");
     let before = sounds(&mut c);
     let effects = json!([{"at_us":14_000_000,"sound":"pop"}]);
     let again = c.call("mix_sound", json!({"run_id":run,"auto_effects":10,"effects":effects}));
@@ -3843,7 +4025,7 @@ fn choose_take_keeps_another_take_over_stdio() {
     let retakes = c.call("analyze", json!({"kind":"retakes"}));
     assert!(retakes["takes"].is_null(), "before any cut the groups are the takes: {retakes}");
     assert_eq!(retakes["groups"][0]["keep"], 1, "{retakes}");
-    assert_eq!(retakes["groups"][0]["sentences"][0]["complete"], false);
+    assert!(retakes["groups"][0]["sentences"][0].as_str().unwrap().contains(" [incomplete] "), "{retakes}");
     assert_eq!(retakes["groups"][0]["why"], "only whole take");
 
     let run = c.call("begin_run", json!({"label":"keep the short take"}))["run_id"].clone();
@@ -3858,7 +4040,10 @@ fn choose_take_keeps_another_take_over_stdio() {
     assert_eq!(retakes["transcript_key"], short["transcript_key"]);
     let group = &retakes["takes"][0];
     assert_eq!(group["kept"], 0, "{retakes}");
-    assert_eq!((&group["takes"][1]["words"], group["takes"][1]["cut_ids"].as_array().unwrap().len()), (&json!([]), 1));
+    assert_eq!(
+        (&group["takes"][1]["words"], group["takes"][1]["cut_ids"].as_array().unwrap().len()),
+        (&json!(null), 1)
+    );
 
     let whole = c.call("choose_take", json!({"run_id":run,"takes_key":retakes["takes_key"],"group":0,"take":1}));
     assert!(whole["restored_us"].as_i64().unwrap() > 0, "{whole}");

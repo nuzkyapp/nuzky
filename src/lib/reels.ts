@@ -206,7 +206,7 @@ export function findReels() {
   if (findBlocked()) return;
   useDock.setState({ open: true });
   useReels.setState({ finding: true });
-  void send(FIND_REELS, "project");
+  void send(FIND_REELS, "project", undefined, { type: "reels" });
 }
 
 // Finding ends with the agent's answer; an empty list from then on means nothing was found.

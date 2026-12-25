@@ -41,7 +41,8 @@ bridges.jsonl, and each message Claude got while working to steered.jsonl; sessi
 With $NUZKY_FAKE_AGENT_LOG/vanish, `--version` takes this executable's execute bit away (on Windows its .cmd), so the
 turn cannot start.
 `auth status` (Claude) and `login status` (Codex) answer as the real ones, signed out with FAKE_AGENT_SIGNED_OUT=1.
-With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-persistence`, so it names no models.
+With FAKE_AGENT_OLD=1, Claude is a version that does not know `--no-session-persistence`, so it names no models;
+it does not say either how long it lets a tool take, so an export still running comes back after 20 s.
 """
 import base64, json, os, re, signal, struct, subprocess, sys, threading, queue, time, tomllib, uuid
 from pathlib import Path
@@ -58,7 +59,7 @@ if len(sys.argv) > 1 and sys.argv[1] == '--version':
             os.remove(os.environ['FAKE_AGENT_LAUNCHER'])
         else:
             os.chmod(sys.argv[0], 0o644)
-    print('codex-cli 0.162.1' if CODEX else '2.1.292 (Claude Code)')
+    print('codex-cli 0.162.1' if CODEX else '2.1.357 (Claude Code)')
     sys.exit(0)
 
 args = sys.argv[1:]
@@ -129,8 +130,8 @@ def emit(obj):
 
 
 # The flags that keep the agent to Nuzky's tools and its own web search; without any of them this is a bug in Nuzky.
-REQUIRED = {'-p': None, '--input-format': 'stream-json', '--output-format': 'stream-json', '--tools': 'WebSearch', '--strict-mcp-config': None,
-            '--permission-mode': 'dontAsk', '--allowedTools': 'mcp__nuzky,WebSearch', '--setting-sources': 'user',
+REQUIRED = {'-p': None, '--input-format': 'stream-json', '--output-format': 'stream-json', '--tools': 'WebSearch,ToolSearch', '--strict-mcp-config': None,
+            '--permission-mode': 'dontAsk', '--allowedTools': 'mcp__nuzky,WebSearch,ToolSearch', '--setting-sources': 'user',
             '--disable-slash-commands': None}
 if CODEX:
     settings = dict(a.split('=', 1) for i, a in enumerate(args) if i and args[i - 1] == '-c')
@@ -216,6 +217,9 @@ if resume and not (sessions / goes_on).exists():
 class Mcp:
     def __init__(self, server):
         env = dict(os.environ, **server.get('env', {}))
+        # As an agent that does not say how long it lets a tool take: an export still running comes back after 20 s.
+        if os.environ.get('FAKE_AGENT_OLD') == '1':
+            env.pop('NUZKY_WAIT_S', None)
         self.p = subprocess.Popen([server['command'], *server['args']], env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=open(LOG / 'bridge.log', 'a'), text=True)
         with open(LOG / 'bridges.jsonl', 'a') as f:
@@ -254,8 +258,8 @@ if CODEX:
     emit({'type': 'thread.started', 'thread_id': session})
     emit({'type': 'turn.started'})
 else:
-    emit({'type': 'system', 'subtype': 'init', 'session_id': session, 'tools': ['WebSearch', *tools], 'output_style': style,
-          'mcp_servers': [{'name': 'nuzky', 'status': 'connected'}], 'claude_code_version': '2.1.292'})
+    emit({'type': 'system', 'subtype': 'init', 'session_id': session, 'tools': ['WebSearch', 'ToolSearch', *tools], 'output_style': style,
+          'mcp_servers': [{'name': 'nuzky', 'status': 'connected'}], 'claude_code_version': '2.1.357'})
 calls = 0
 items = 0
 
@@ -279,8 +283,20 @@ def say(text):
     emit({'type': 'assistant', 'parent_tool_use_id': None, 'message': {'content': [{'type': 'text', 'text': text}]}})
 
 
+def answer(result, text):
+    """The tool's structured result, or the JSON its first text block holds: with `text`, as inspect_image answers, and when a
+    picture comes beside it, as with a finished export."""
+    if not text and 'structuredContent' in result:
+        return result['structuredContent']
+    try:
+        return json.loads(result['content'][0]['text'])
+    except (KeyError, IndexError, ValueError):
+        if text:
+            raise
+        return {}
+
+
 def call(tool, arguments, text=False):
-    """The tool's structured result, or with `text` the JSON its first text block holds, as inspect_image answers."""
     if CODEX:
         item = {'id': item_id(), 'type': 'mcp_tool_call', 'server': 'nuzky', 'tool': tool,
                 'arguments': arguments, 'result': None, 'error': None, 'status': 'in_progress'}
@@ -291,7 +307,7 @@ def call(tool, arguments, text=False):
         emit({'type': 'item.completed', 'item': item})
         if result.get('isError'):
             raise RuntimeError(result['content'][0]['text'])
-        return json.loads(result['content'][0]['text']) if text else result.get('structuredContent', {})
+        return answer(result, text)
     global calls
     calls += 1
     # Claude's ids are unique across turns; a question in a later turn is a new one.
@@ -305,7 +321,7 @@ def call(tool, arguments, text=False):
           'message': {'content': [{'type': 'tool_result', 'tool_use_id': tid, 'is_error': bool(result.get('isError'))}]}})
     if result.get('isError'):
         raise RuntimeError(result['content'][0]['text'])
-    return json.loads(result['content'][0]['text']) if text else result.get('structuredContent', {})
+    return answer(result, text)
 
 
 def unprefixed(tool):
@@ -355,7 +371,7 @@ def team():
         call('apply_edits', {'run_id': run, 'request_id': 'cut', 'edits': [
             {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': 1_000_000, 'endUs': 3_000_000}]}]})
         call('end_run', {'run_id': run, 'action': 'keep'})
-        end = clips[-1]['startUs'] + clips[-1]['durationUs'] - 2_000_000
+        end = clips[-1][1] + clips[-1][2] - 2_000_000
         n, looks = int(number[1]), number[2] == 'versions'
         if 'end slowly' in message:
             (LOG / 'end-slowly').touch()
@@ -393,7 +409,7 @@ def team():
             run = call('begin_run', {'label': 'Finish'})['run_id']
             call('apply_edits', {'run_id': run, 'request_id': 'last', 'edits': [{'type': 'addText', 'startUs': 500_000, 'text': 'Last', 'style': {'fontFamily': 'Anton', 'fontSize': 90, 'color': '#ffffff'}}]})
             time.sleep(120)
-        texts = [c['content']['text'] for t in call('get_state', {})['tracks'] for c in t['clips'] if c['content']['type'] == 'text']
+        texts = [text for t in call('get_state', {})['tracks'] if t['kind'] == 'text' for _, _, _, text, *_ in t['clips']]
         say(f'Video má {len(texts)} titulky v jednom stylu.')
         return True
     return False
@@ -487,7 +503,11 @@ elif message.startswith('translate the captions into english'):
     say(f"Hotovo: {made['caption_count']} anglických titulků pod českými.")
 elif 'work as reels' in message:
     transcript = call('get_transcript', {})
-    words = [dict(zip(('i', 'start_us', 'end_us', 'text'), word)) for word in transcript['words']]
+    words = []
+    for line in '\n'.join(transcript['words']).split('\n'):
+        i, span, text = line.split(' ', 2)
+        start, end = span.split('?')[0].split('-')
+        words.append({'i': int(i), 'start_us': int(start), 'end_us': int(end), 'text': text.split(' (pause ')[0]})
 
     def ends(i):
         return words[i]['text'].rstrip().endswith(('.', '!', '?', '…')) or i + 1 == len(words) \
@@ -522,7 +542,7 @@ elif 'retakes' in message:
                     break
                 time.sleep(0.3)
             if status['status'] != 'done':
-                raise RuntimeError(status['error'])
+                raise RuntimeError(status.get('error', status['status']))
         except RuntimeError as failed:
             error = str(failed)
         with open(LOG / 'transcribe.jsonl', 'a') as f:
@@ -574,9 +594,9 @@ elif 'cut' in message:
         {'startUs': 0, 'endUs': 1_000_000, 'text': 'Dneska vám'}, {'startUs': 1_000_000, 'endUs': 2_000_000, 'text': 'ukážu jak'}]}]})
     # The same tool three times in a row, as an agent reading clip after clip calls it.
     for _ in range(3):
-        call('get_state', {'clip_ids': [state['tracks'][0]['clips'][0]['id']]})
+        call('get_state', {'clip_ids': [state['tracks'][0]['clips'][0][0]]})
     call('inspect_frames', {'times_us': [500_000, 1_500_000]})
-    call('end_run', {'run_id': run, 'action': 'keep'})
+    # As the panel's agents do: Nuzky keeps the run once this process is gone, so its end comes after the turn's.
     say(f"Hotovo. Video bylo {state['duration_us'] / 1e6:.1f} s, teď je o 2 s kratší a má dva titulky.")
 elif 'options' in message:
     say('Mám dvě verze úvodu.')
@@ -600,7 +620,7 @@ elif 'as a table' in message:
 elif 'steer me' in message and not CODEX:
     clip = call('get_state', {})['tracks'][0]['clips'][0]
     run = call('begin_run', {'label': 'Steerable edit'})['run_id']
-    call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip['id'], 'atUs': 2_000_000}]})
+    call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip[0], 'atUs': 2_000_000}]})
     say('Pracuju. Napiš mi, co dál.')
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -617,15 +637,15 @@ elif 'steer me' in message and not CODEX:
         say(f'Beru v potaz: {text}')
         if 'split' in text.lower():
             clip = next(c for t in state['tracks'] for c in t['clips']
-                        if c['startUs'] < 4_000_000 < c['startUs'] + c['durationUs'])
+                        if c[1] < 4_000_000 < c[1] + c[2])
             call('apply_edits', {'run_id': run, 'request_id': 'steered-split', 'edits': [
-                {'type': 'splitClip', 'clipId': clip['id'], 'atUs': 4_000_000}]})
+                {'type': 'splitClip', 'clipId': clip[0], 'atUs': 4_000_000}]})
         break
     call('end_run', {'run_id': run, 'action': 'keep'})
 elif 'slow' in message or 'steer me' in message:
     clip = call('get_state', {})['tracks'][0]['clips'][0]
     run = call('begin_run', {'label': 'Slow edit'})['run_id']
-    call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip['id'], 'atUs': 2_000_000}]})
+    call('apply_edits', {'run_id': run, 'request_id': 'split', 'edits': [{'type': 'splitClip', 'clipId': clip[0], 'atUs': 2_000_000}]})
     say('Pracuju na dalších střizích…')
     for _ in range(600):
         time.sleep(0.1)

@@ -179,7 +179,7 @@ Nuzky does not ask you before each edit. You decide once, when you connect the a
 
 **With `--allow-write`, without asking again:**
 
-- Change the project. Everything between `begin_run` and `end_run` is one undo step in the open app, and one version you can go back from later.
+- Change the project. Everything between `begin_run` and `end_run` is one undo step in the open app, and one version you can go back from later. A single change by Claude Code needs neither and is a step of its own.
 - Write new files, such as an export, beside the project, in your Videos folder when the project is in Nuzky's own, or where its path says. It never replaces a file that is there.
 - Download a picture, a free sound from the sound library, or a YouTube video you gave the link to.
 - Change what Nuzky keeps for all your projects: your editing style, templates, plugins and how tight pauses are cut. Its instructions say to agree each change of your style with you first.

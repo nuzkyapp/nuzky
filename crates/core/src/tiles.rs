@@ -273,7 +273,7 @@ impl Worker {
                 let seed = hash(&(base, key));
                 return Ok(Words {
                     project: project.clone(),
-                    words: derived.words,
+                    words: derived.caption_words(),
                     keys,
                     at_us: None,
                     ranges: scope.ranges,
@@ -458,7 +458,7 @@ fn sample_words(project: &Project, store: &TranscriptStore) -> Result<Words> {
     let derived = transcript::derive(&scene, store)?;
     let keys = nuzky_analysis::key_words(&derived.words, &vec![Default::default(); derived.words.len()]);
     let seed = hash(&("sample", serde_json::to_vec(&scene.canvas).unwrap_or_default(), &asset.path));
-    Ok(Words { project: scene, words: derived.words, keys, at_us: Some(SAMPLE_AT_US), ranges: None, seed })
+    Ok(Words { project: scene, words: derived.caption_words(), keys, at_us: Some(SAMPLE_AT_US), ranges: None, seed })
 }
 
 /// The captions Generate would make, all of them so they group as Generate groups them, keeping only those the tile

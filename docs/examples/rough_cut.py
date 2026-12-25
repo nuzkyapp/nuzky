@@ -31,7 +31,7 @@ class Nuzky:
         while job["status"] == "running":
             job = await self.call("job", job_id=job["job_id"], action="wait")
         if job["status"] != "done":
-            raise Refused(f"{job['kind']} {job['status']}: {job['error']}")
+            raise Refused(f"{job['kind']} {job['status']}: {job.get('error', '')}")
         return job["result"]
 
 

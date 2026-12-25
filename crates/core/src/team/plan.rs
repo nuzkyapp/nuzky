@@ -262,7 +262,7 @@ pub fn share_prompt(ask: Ask, plan: &Plan, index: usize) -> String {
         .filter(|(i, _)| *i != index)
         .map(|(_, other)| format!("- {}: {}", other.name, short(&other.task, 300)))
         .collect();
-    let copy = "You now work alone on your own copy of the project as it is now; run ids, revisions and jobs from before are gone, so call get_state first. The user does not see your copy and cannot answer. The cut stays: never cut, move, speed up or reorder the main track, nor change the format. Do not export. The user's message above still says what the video is for. The others search for sounds at the same moment: when search_sounds says RATE_LIMITED, take one of the sounds built into Nuzky rather than ask again.";
+    let copy = "You now work alone on your own copy of the project as it is now; run ids, revisions and jobs from before are gone; its state is at the end. The user does not see your copy and cannot answer. The cut stays: never cut, move, speed up or reorder the main track, nor change the format. Do not export. The user's message above still says what the video is for. The others search for sounds at the same moment: when search_sounds says RATE_LIMITED, take one of the sounds built into Nuzky rather than ask again.";
     match ask.mode {
         Mode::Looks => format!(
             "[Nuzky] You are agent {} of {} and make the version \"{}\". {copy}\n\nYour look: {}\n\nThe other versions, which yours must not resemble:\n{}\n\nFinish the video in your look: captions, graphics, zooms, effects, music, whatever the user asked for. Check it with inspect_frames, end the run with keep and say in one sentence what makes this version different.",
@@ -300,17 +300,18 @@ pub fn share_prompt(ask: Ask, plan: &Plan, index: usize) -> String {
 }
 
 /// The message that has the first agent look over what the others made together.
-pub fn last_prompt(done: &[(String, String)], left_out: &[String], told: &[Message]) -> Message {
+pub fn last_prompt(done: &[(String, String)], left_out: &[String], state: &str, told: &[Message]) -> Message {
     let work: Vec<String> = done.iter().map(|(name, what)| format!("- {name}: {}", short(what, 300))).collect();
     let mut out = format!(
-        "[Nuzky] The agents are done and their work is in the open project together; revisions and run ids changed, so call get_state first. What they made:\n{}",
+        "[Nuzky] The agents are done and their work is in the open project together; revisions and run ids changed; its state is below. What they made:\n{}",
         work.join("\n")
     );
     if !left_out.is_empty() {
         let shown: Vec<_> = left_out.iter().take(12).map(|line| format!("- {line}")).collect();
         out.push_str(&format!("\n\nNuzky left out, as it did not fit:\n{}", shown.join("\n")));
     }
-    out.push_str("\n\nLook over the whole video once, with inspect_frames where two parts meet and at each graphic. Fix only what shows it had several authors: things over each other, said twice, in another typeface or colour, a gap where something is missing. When the user wants music, effects or better sound, then call mix_sound once more in your run, which now hears everything: it brings the voice of every clip in line, leaves the music and effects that are there and says whether each word is clear. Then do what is left of the user's message, such as the export. Tell the user in two or three sentences what the video has now, as one piece of work, not as agents' parts.");
+    out.push_str("\n\nLook over the whole video once, with inspect_frames where two parts meet and at each graphic. Fix only what shows it had several authors: things over each other, said twice, in another typeface or colour, a gap where something is missing. When the user wants music, effects or better sound, then call mix_sound once more in your run, which now hears everything: it brings the voice of every clip in line, leaves the music and effects that are there and says whether each word is clear. Then do what is left of the user's message, such as the export. Tell the user in two or three sentences what the video has now, as one piece of work, not as agents' parts.\n\n");
+    out.push_str(state);
     let mut prompt = Message::from(out.as_str());
     add_told(&mut prompt, told);
     prompt

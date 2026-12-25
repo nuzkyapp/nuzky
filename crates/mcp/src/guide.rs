@@ -9,86 +9,212 @@ pub(crate) struct Topic {
     pub id: &'static str,
     pub heading: &'static str,
     pub when: &'static str,
+    /// What its work uses beyond the tools every request has. A tool it names only for a case that may not come stays
+    /// out, as the panel's own agents carry each tool they got in every later request; they ask for that one by name.
+    pub tools: &'static [&'static str],
 }
 
-const fn topic(id: &'static str, heading: &'static str, when: &'static str) -> Topic {
-    Topic { id, heading, when }
+const fn topic(id: &'static str, heading: &'static str, when: &'static str, tools: &'static [&'static str]) -> Topic {
+    Topic { id, heading, when, tools }
 }
 
 pub(crate) const TOPICS: &[Topic] = &[
-    topic("cut", "Cut slips and pauses, then caption", "a rough cut by words with captions and export, in one call"),
+    topic(
+        "cut",
+        "Cut slips and pauses, then caption",
+        "a rough cut by words with captions and export, in one call",
+        &["analyze", "rough_cut"],
+    ),
     topic(
         "cut-steps",
         "Cut step by step",
-        "cutting by words, hearing cuts, captions and export one by one, when rough_cut does not fit",
+        "cutting and exporting step by step, when rough_cut does not fit",
+        &[
+            "edit_transcript",
+            "get_waveform",
+            "apply_zooms",
+            "reframe",
+            "build_captions",
+            "correct_words",
+            "export_video",
+        ],
+    ),
+    topic(
+        "captions",
+        "Captions on the speech",
+        "new captions, no cut, any look, spoken word marked",
+        &["build_captions"],
     ),
     topic(
         "caption-looks",
         "Caption looks and key words",
-        "a caption look the user asks for, key words, the spoken word highlighted, moving or restyling captions",
+        "restyling existing captions, marking key words",
+        &["build_captions", "apply_edits", "text_styles"],
     ),
     topic(
         "restore",
         "Bring cuts back and choose another take",
         "bringing cuts back, another take of a sentence, cuts that feel more natural or tighter",
+        &["analyze", "choose_take", "set_cut_level", "apply_edits"],
     ),
-    topic("translate", "Captions in another language", "captions in a second language"),
-    topic("capcut", "Finish a draft from CapCut", "get_state has imported, or a CapCut look to copy"),
-    topic("footage", "See the footage", "finding where something happens"),
-    topic("clips", "Know each clip", "what a file holds: when recorded, frames, objects"),
-    topic("cut-list", "A list of the cuts", "each cut's words and what is over it, cuts as JSON or in a file"),
-    topic("reframe", "Wide footage for a reel", "wide footage on a vertical canvas, crop, mask, covered faces"),
-    topic("cover", "Pick a cover frame", "a cover or YouTube thumbnail"),
-    topic("reels", "Reels from a long video", "several reels from one recording"),
-    topic("chapters", "YouTube chapters", "chapters or a YouTube description"),
+    topic("translate", "Captions in another language", "captions in a second language", &["translate_captions"]),
+    topic(
+        "capcut",
+        "Finish a draft from CapCut",
+        "get_state has imported, or a CapCut look to copy",
+        &["get_style", "edit_transcript", "apply_zooms", "apply_motion", "apply_edits"],
+    ),
+    topic("footage", "See the footage", "finding where something happens", &[]),
+    topic("clips", "Know each clip", "what a file holds: when recorded, frames, objects", &["frame_sheet"]),
+    topic(
+        "cut-list",
+        "A list of the cuts",
+        "each cut's words and what is over it, cuts as JSON or in a file",
+        &["get_cuts"],
+    ),
+    topic(
+        "reframe",
+        "Wide footage for a reel",
+        "wide footage made vertical outside rough_cut, following a person or thing, covered faces",
+        &["reframe", "follow_object"],
+    ),
+    topic("masks", "Crop a picture or show it in a shape", "a picture cropped or in a shape", &["apply_edits"]),
+    topic(
+        "cover",
+        "Pick a cover frame",
+        "a cover or YouTube thumbnail",
+        &["analyze", "apply_edits", "segment_subject", "inspect_thumbnail", "export_thumbnail"],
+    ),
+    topic("reels", "Reels from a long video", "several reels from one recording", &["propose_reels", "make_reels"]),
+    topic("chapters", "YouTube chapters", "chapters or a YouTube description", &["propose_chapters", "get_chapters"]),
     topic(
         "timelines",
         "Several timelines in one project",
-        "get_state lists timelines, or a short or another format of the video beside it in the same project",
+        "get_state lists timelines, a short or another format in the same project",
+        &["apply_edits"],
     ),
-    topic("hooks", "Hook variants", "a file per recorded hook"),
-    topic("moment", "One moment as a file of its own", "a part of the video as its own file"),
-    topic("editors", "Finish the cut in another editor", "the cut for Premiere Pro, Final Cut Pro or Resolve"),
-    topic("zoom", "Make it dynamic, when asked or the style zooms", "zooms, punch-ins, slow camera moves"),
-    topic("titles", "Titles and text styles", "a title or a named text or caption look"),
+    topic("hooks", "Hook variants", "a file per recorded hook", &["export_video"]),
+    topic("moment", "One moment as a file of its own", "a part of the video as its own file", &["export_video"]),
+    topic(
+        "editors",
+        "Finish the cut in another editor",
+        "the cut for Premiere Pro, Final Cut Pro or Resolve",
+        &["export_timeline"],
+    ),
+    topic(
+        "zoom",
+        "Make it dynamic, when asked or the style zooms",
+        "zooms, punch-ins, slow camera moves",
+        &["analyze", "apply_zooms", "apply_motion"],
+    ),
+    topic(
+        "titles",
+        "Titles and text styles",
+        "a title or a named text or caption look",
+        &["apply_edits", "text_styles"],
+    ),
     topic(
         "transitions",
         "Transitions, effects and keyframe curves",
         "transitions, clip animations and loops, effects, easing",
+        &["apply_edits", "get_style"],
     ),
-    topic("broll", "B-roll and picture in picture", "B-roll, a web or generated picture, stickers"),
-    topic("shapes", "Boxes, circles, arrows and lines", "a box, circle, arrow or line over the video"),
-    topic("layout", "Split screen and one look over several clips", "split screen, one grade over many clips"),
-    topic("brand", "A brand's logo and its colours", "a brand's logo, captions in its colours"),
-    topic("music", "Music and sound effects", "music, sound effects, better sound, a livelier video, a YouTube link"),
-    topic("beats", "Beat cuts", "cutting to the beat"),
-    topic("headless", "Without the app", "no app open, AGENT_ACCESS_OFF, APP_NOT_RUNNING, APP_CLOSED"),
+    topic(
+        "broll",
+        "B-roll and picture in picture",
+        "B-roll, a web or generated picture, stickers",
+        &["apply_edits", "find_broll", "import_web_image", "inspect_image", "add_sticker"],
+    ),
+    topic(
+        "shapes",
+        "Boxes, circles, arrows and lines",
+        "a box, circle, arrow or line over the video",
+        &["apply_edits"],
+    ),
+    topic(
+        "layout",
+        "Split screen and one look over several clips",
+        "split screen, one grade over many clips",
+        &["apply_edits"],
+    ),
+    topic(
+        "brand",
+        "A brand's logo and its colours",
+        "a brand's logo, captions in its colours",
+        &["import_web_image", "inspect_image", "apply_edits"],
+    ),
+    topic(
+        "music",
+        "Music and sound effects",
+        "music, sound effects, better sound, a livelier video, a YouTube link",
+        &["mix_sound", "search_sounds", "add_sound", "add_youtube_video"],
+    ),
+    topic("beats", "Beat cuts", "cutting to the beat", &["add_sound", "analyze", "cut_to_beats"]),
+    topic("headless", "Without the app", "no app open, AGENT_ACCESS_OFF, APP_NOT_RUNNING, APP_CLOSED", &[]),
     topic(
         "voiceover",
         "A script for a voiceover, or a voice that reads it",
-        "a script to read over the video, or a commentary a voice reads aloud",
+        "a script to read over the video, or a voice that reads it aloud",
+        &["add_speech", "apply_edits"],
     ),
-    topic("edits", "Runs and low-level edits", "apply_edits, transforms, track order, undo and history, fonts"),
-    topic("plugins", "Plugins", "the user's plugins and effects"),
-    topic("style", "The creator's style", "reading or changing how the creator edits"),
+    topic(
+        "edits",
+        "Runs and low-level edits",
+        "apply_edits, transforms, track order, undo and history, fonts",
+        &["apply_edits"],
+    ),
+    topic(
+        "plugins",
+        "Plugins",
+        "the user's plugins and effects",
+        &["list_plugins", "plugin_gallery", "save_plugin", "run_plugin"],
+    ),
+    topic("style", "The creator's style", "reading or changing how the creator edits", &["get_style", "change_style"]),
     topic(
         "template",
         "Templates and cutting like another video",
         "a video by a saved template, empty_shots or template in get_state, a video to cut like",
+        &[
+            "list_templates",
+            "use_template",
+            "measure_template",
+            "save_template",
+            "clip_metadata",
+            "frame_sheet",
+            "apply_edits",
+        ],
     ),
-    topic("ask", "A decision that is the user's", "offering the user choices"),
+    topic("ask", "A decision that is the user's", "offering the user choices", &[]),
     topic(
         "copy",
         "Repeat, restyle and replace clips",
         "repeating clips, a copy as a layer, copying a look, other media in a clip",
+        &["apply_edits"],
     ),
-    topic("sound", "How a voice and music sound", "what a recording needs: noise, echo, loudness, one ear; a WAV"),
     topic(
-        "look",
-        "Log footage, green screens, objects and what is behind a person",
-        "log footage, LUT, a green or blue screen, a blurred or replaced background, an object to cut out",
+        "sound",
+        "How a voice and music sound",
+        "what a recording needs: noise, echo, loudness, one ear; a WAV",
+        &["mix_sound", "split_voice", "apply_edits"],
     ),
-    topic("speed", "Freeze, speed, slow motion and reverse", "a freeze frame, speed, slow motion, reverse"),
+    topic("look", "Log footage and LUTs", "log footage, a LUT", &["apply_edits"]),
+    topic(
+        "background",
+        "Blur or replace what is behind a person",
+        "a blurred or replaced background",
+        &["apply_edits"],
+    ),
+    topic("green-screen", "Green and blue screens", "a green or blue screen", &["apply_edits"]),
+    topic("object", "Keep or take out one object", "cutting or taking out an object", &["mark_object", "apply_edits"]),
+    topic("eye-contact", "Eye contact with the lens", "a speaker who reads a script", &["apply_edits"]),
+    topic("stabilize", "Steady shaky footage", "shaky footage", &["apply_edits"]),
+    topic("enhance", "Make soft or small footage sharper", "small or soft footage", &["enhance_clip", "apply_edits"]),
+    topic(
+        "speed",
+        "Freeze, speed, slow motion and reverse",
+        "a freeze frame, speed, slow motion, reverse",
+        &["apply_edits"],
+    ),
 ];
 
 /// Editing judgment, one skill per file beside the guide, each a topic of its own: when an editor would do a kind of
@@ -96,50 +222,72 @@ pub(crate) const TOPICS: &[Topic] = &[
 pub(crate) struct Skill {
     pub id: &'static str,
     pub when: &'static str,
+    pub tools: &'static [&'static str],
     text: &'static str,
 }
 
 macro_rules! skill {
-    ($id:literal, $when:literal) => {
-        Skill { id: $id, when: $when, text: include_str!(concat!("../../../skills/nuzky-edit/", $id, ".md")) }
+    ($id:literal, $when:literal, $tools:expr) => {
+        Skill {
+            id: $id,
+            when: $when,
+            tools: $tools,
+            text: include_str!(concat!("../../../skills/nuzky-edit/", $id, ".md")),
+        }
     };
 }
 
 pub(crate) const SKILLS: &[Skill] = &[
-    skill!("fit-length", "cutting to a length the user names"),
-    skill!("asides", "muttered self-talk, directions to the crew, notes to the editor"),
+    skill!("fit-length", "cutting to a length the user names", &["edit_transcript"]),
+    skill!("asides", "muttered self-talk, directions to the crew, notes to the editor", &[]),
     skill!(
         "speed-through-waits",
-        "waits in a screen recording (a build, an install, loading), and cutting one where nobody speaks"
+        "waits in a screen recording (a build, an install, loading), and cutting one where nobody speaks",
+        &["frame_sheet", "analyze", "apply_edits"]
     ),
-    skill!("cold-open", "a hook or cold open from later in the video"),
-    skill!("punch-in", "where and how long to punch in, where the face goes"),
-    skill!("choosing-transitions", "whether a cut needs a transition"),
-    skill!("color-match", "clips from different cameras that should look alike"),
-    skill!("frame-screen", "a screen recording too small to read"),
-    skill!("sponsor-segue", "a sponsor segment recorded apart"),
+    skill!("cold-open", "a hook or cold open from later in the video", &["quiet_point", "apply_edits", "get_waveform"]),
+    skill!("punch-in", "where and how long to punch in, where the face goes", &["apply_zooms"]),
+    skill!("choosing-transitions", "whether a cut needs a transition", &["get_waveform"]),
+    skill!("color-match", "clips from different cameras that should look alike", &["frame_sheet", "apply_edits"]),
+    skill!(
+        "frame-screen",
+        "a screen recording too small to read",
+        &["zoom_on_clicks", "frame_sheet", "quiet_point", "track_object", "follow_object", "reframe", "apply_edits"]
+    ),
+    skill!("sponsor-segue", "a sponsor segment recorded apart", &["quiet_point", "apply_edits", "get_waveform"]),
     skill!(
         "motion-graphics",
-        "the steps of a how-to, calm or branded too, and small graphics: a name, a source, a list, a chart, a quote, an end card"
+        "the steps of a how-to, calm or branded too, and small graphics: a name, a source, a list, a chart, a quote, an end card",
+        &["apply_edits"]
     ),
     skill!(
         "graphics-3d",
-        "graphics for a reel, a story, a creator, an explanation, its numbers too: what the video says as one 3D scene; first choice unless it should be calm; not for a how-to done on camera, unless asked for graphics or to show how it works"
+        "graphics for a reel, a story, a creator, an explanation, its numbers too: what the video says as one 3D scene; first choice unless it should be calm; not for a how-to done on camera, unless asked for graphics or to show how it works",
+        &["apply_edits"]
     ),
+    skill!("how-to-3d", "a how-to on camera, in 3D when asked for", &["apply_edits"]),
     skill!(
         "colour-fields",
-        "someone calmly explains a few ideas or calmly presents or reviews a product, as for a company site; no how-to; else only when the user or their style asks for colour fields"
+        "someone calmly explains a few ideas or calmly presents or reviews a product, as for a company site; no how-to; else only when the user or their style asks for colour fields",
+        &["apply_edits"]
     ),
-    skill!("visual-plan", "a richer or more dynamic edit: what the viewer sees through the whole video"),
+    skill!("visual-plan", "a richer or more dynamic edit of the whole video", &["inspect_image", "frame_sheet"]),
 ];
 
-fn ids() -> Vec<&'static str> {
+/// The topics whose work uses the tool `name`.
+pub(crate) fn topics_of(name: &str) -> Vec<&'static str> {
+    let topics = TOPICS.iter().map(|topic| (topic.id, topic.tools));
+    let skills = SKILLS.iter().map(|skill| (skill.id, skill.tools));
+    topics.chain(skills).filter(|(_, tools)| tools.contains(&name)).map(|(id, _)| id).collect()
+}
+
+pub(crate) fn ids() -> Vec<&'static str> {
     TOPICS.iter().map(|topic| topic.id).chain(SKILLS.iter().map(|skill| skill.id)).collect()
 }
 
 pub(crate) static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Read Nuzky's editing guide by topic: the steps, numbers and exact edits for a kind of work. Read a topic before you first work on it, several in one call (topics: [\"cut\", \"zoom\"]); each comes back whole, so do not read one twice in a conversation. Without topics it gives the rules that hold for every request and the list of topics. Read-only, needs no run. Topics:\n{}",
+        "Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a topic before you first work on it, several in one call (topics: [\"cut\", \"zoom\"]), none twice in a conversation. Without topics: every request's rules and this list. Topics:\n{}",
         index()
     )
 });
@@ -171,11 +319,9 @@ fn section(topic: &Topic) -> Option<&'static str> {
 
 /// The creator's own rules come first: a client may cut instructions short, as Claude Code does after 4,096 characters.
 pub(crate) fn instructions(style: Option<&ForAgent>) -> String {
-    let ids = ids();
     let guide = format!(
-        "{}\n\nThe rest of this guide is in topics. Before you first work on one, read it with get_guide(topics), several in one call: {}.",
-        opening(),
-        ids.join(", ")
+        "{}\n\nThe rest of this guide is in topics, which get_guide lists. Before you first work on one, read it with get_guide(topics), several in one call.",
+        opening()
     );
     let Some(style) = style else { return guide };
     let mut out = String::from(

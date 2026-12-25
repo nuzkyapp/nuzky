@@ -232,7 +232,16 @@ mod tests {
             max_lines: None,
             even_lines: false,
         };
-        p.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap();
+        p.apply(EditCmd::AddText {
+            start_us: 0,
+            text: "Title".into(),
+            style,
+            duration_us: None,
+            transform: None,
+            anim_in: None,
+            anim_out: None,
+        })
+        .unwrap();
         let video = main_id(&p, 0);
         let zoom = Transform { scale: 1.2, ..Transform::default() };
         p.apply(EditCmd::UpdateClip {

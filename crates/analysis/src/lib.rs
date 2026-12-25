@@ -15,6 +15,7 @@ mod phrasing;
 mod restarts;
 mod retakes;
 mod scenes;
+mod sentence_case;
 mod spectrum;
 mod speech;
 mod still;
@@ -39,6 +40,7 @@ pub use phrasing::Language;
 pub use restarts::{align_transcript, hear_while_recognising};
 pub use retakes::{Attempt, Filler, RetakeGroup, Retakes, Review, retakes, token as word_token};
 pub use scenes::{SceneCut, SceneParams, picture_difference, scene_cuts, scene_cuts_cancellable, scene_cuts_in};
+pub use sentence_case::{capitalised, finishes};
 pub use spectrum::{Hum, Spectrum, Tone, spectrum};
 pub use speech::{
     AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region, use_gpu,

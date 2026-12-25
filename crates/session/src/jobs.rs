@@ -20,11 +20,16 @@ pub const MAP: &str = "map";
 pub const MATTE: &str = "matte";
 /// Finds the person in the few frames a picture shows, while a `MATTE` job gives way to it.
 pub const GLANCE: &str = "glance";
+/// The kinds that change nothing in the run they are started in, which they name only to stop with it.
+const ONLY_READ: &[&str] =
+    &["activity", "analysis", "describe", "export", GLANCE, MATTE, "segment", "track", "transcription"];
 /// One project at a time looks at its files. The copies several agents work on have the same ones, so the next finds
 /// done what the one before it saw, and none holds a place their frames wait for.
 static LOOKING: LazyLock<Arc<Queue>> = LazyLock::new(|| Queue::new(1));
 /// Results of the most recent finished jobs stay readable; older ones are forgotten.
 const MAX_FINISHED: usize = 32;
+/// The waits an agent asks for in one step start within this of each other, and its next step comes later.
+const ONE_STEP: Duration = Duration::from_secs(1);
 
 pub struct JobState {
     pub id: String,
@@ -120,6 +125,8 @@ struct Lifecycle {
     disconnected_clients: HashSet<String>,
     /// Owners whose jobs outlive their connections: the AI panel's conversation, which connects anew every turn.
     conversations: HashSet<String>,
+    /// The user wrote to the agent while it works, and when a wait first ended for it.
+    message: Option<Option<Instant>>,
     closing: bool,
 }
 
@@ -302,14 +309,52 @@ impl Jobs {
 
     /// `closed`: the waiting connection ended. A conversation's jobs outlive it, but its open run must not wait.
     pub fn wait_for(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
-        let ended = |state: &Result<Value>| state.as_ref().is_ok_and(|state| state["status"] != "running");
-        turns::let_go(|| closed.load(Ordering::Acquire), || self.wait(client, id, timeout, closed), ended)
+        self.wait_until(client, id, timeout, &|| closed.load(Ordering::Acquire), closed)
     }
 
-    fn wait(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
+    /// `wait_for` that a message of the user to the conversation's agent ends too, which reads it only between calls.
+    pub fn wait_or_message(&self, client: &str, id: &str, timeout: Duration, closed: &AtomicBool) -> Result<Value> {
+        let over = || closed.load(Ordering::Acquire) || self.message_waits(client);
+        self.wait_until(client, id, timeout, &over, closed)
+    }
+
+    /// The user wrote to the agent of this project's conversation while it works.
+    pub fn message(&self) {
+        self.lifecycle.lock().unwrap().message = Some(None);
+    }
+
+    /// Whether the agent has yet to read a message: every wait of the step it is on ends, not those after.
+    fn message_waits(&self, client: &str) -> bool {
+        let mut lifecycle = self.lifecycle.lock().unwrap();
+        if !lifecycle.conversations.contains(client) {
+            return false;
+        }
+        let Some(ended) = &mut lifecycle.message else { return false };
+        let waits = ended.get_or_insert_with(Instant::now).elapsed() < ONE_STEP;
+        if !waits {
+            lifecycle.message = None;
+        }
+        waits
+    }
+
+    fn wait_until(
+        &self,
+        client: &str,
+        id: &str,
+        timeout: Duration,
+        over: &dyn Fn() -> bool,
+        closed: &AtomicBool,
+    ) -> Result<Value> {
+        let ended = |state: &Result<Value>| state.as_ref().is_ok_and(|state| state["status"] != "running");
+        turns::let_go(|| closed.load(Ordering::Acquire), || self.wait(client, id, timeout, over), ended)
+    }
+
+    fn wait(&self, client: &str, id: &str, timeout: Duration, over: &dyn Fn() -> bool) -> Result<Value> {
         let deadline = Instant::now() + timeout;
         loop {
-            let ended = self.lifecycle.lock().unwrap().closing || closed.load(Ordering::Acquire);
+            // Let go of before `over`, which takes the lock too.
+            let closing = self.lifecycle.lock().unwrap().closing;
+            let ended = closing || over();
             let state = self.get_for(Some(client), id, false)?;
             if ended || state["status"] != "running" || state["cancel_requested"] == true || Instant::now() >= deadline
             {
@@ -327,6 +372,26 @@ impl Jobs {
             .map(|state| state.lock().unwrap())
             .find(|s| s.status == "running" && s.kind == kind)
             .map(|s| s.id.clone())
+    }
+
+    /// The running jobs of `kind` that `owner` started.
+    pub fn running_of(&self, owner: &str, kind: &str) -> Vec<String> {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .values()
+            .map(|state| state.lock().unwrap())
+            .filter(|s| s.status == "running" && s.kind == kind && s.owner == owner)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Whether a job of the run still works, which may have yet to write what it made into it.
+    pub fn works_in(&self, run_id: &str) -> bool {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .values()
+            .map(|state| state.lock().unwrap())
+            .any(|s| s.status == "running" && s.run_id.as_deref() == Some(run_id) && !ONLY_READ.contains(&s.kind))
     }
 
     /// Stops the running jobs of `kind`, whoever started them.
@@ -376,6 +441,11 @@ impl Jobs {
     /// Lets the jobs of `owner` run on after it disconnects, until the conversation ends.
     pub fn begin_conversation(&self, owner: &str) {
         self.lifecycle.lock().unwrap().conversations.insert(owner.into());
+    }
+
+    /// The user ended the conversation, as Stop does, or its client went away.
+    pub fn gone(&self, owner: &str) -> bool {
+        self.lifecycle.lock().unwrap().disconnected_clients.contains(owner)
     }
 
     pub fn in_conversation(&self, owner: &str) -> bool {
@@ -432,7 +502,7 @@ mod tests {
 
     #[test]
     fn job_wait_timeout_completion_and_stop() {
-        for stop in ["cancel", "disconnect", "shutdown", "run"] {
+        for stop in ["cancel", "disconnect", "shutdown", "message", "run"] {
             let jobs = Arc::new(Jobs::default());
             // A conversation's job outlives its turn's connection, yet that connection's wait must end with it.
             jobs.begin_conversation("client");
@@ -449,7 +519,8 @@ mod tests {
             assert_eq!(jobs.wait_for("client", id, Duration::from_secs(1), &closed).unwrap()["status"], "running");
             assert!(at.elapsed() >= Duration::from_secs(1) && at.elapsed() < Duration::from_secs(10));
             std::thread::scope(|scope| {
-                let waiting = scope.spawn(|| jobs.wait_for("client", id, Duration::from_secs(30), &closed).unwrap());
+                let wait = || jobs.wait_or_message("client", id, Duration::from_secs(30), &closed).unwrap();
+                let waiting = scope.spawn(wait);
                 std::thread::sleep(Duration::from_millis(50));
                 let at = Instant::now();
                 match stop {
@@ -461,6 +532,11 @@ mod tests {
                         closed.store(true, Ordering::Release);
                     }
                     "shutdown" => jobs.begin_shutdown(),
+                    "message" => {
+                        jobs.message();
+                        // The next wait of the same step ends too.
+                        assert_eq!(wait()["status"], "running");
+                    }
                     _ => jobs.cancel_run("run"),
                 }
                 waiting.join().unwrap();

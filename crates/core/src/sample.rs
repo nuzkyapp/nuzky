@@ -163,6 +163,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
         &derived,
         transcript::Tightness::pauses(PAUSE_US),
         &hesitations,
+        &host.cache_dir,
     )?;
     if !ranges.is_empty() {
         let cut = transcript::plan_cut(&state.project, &derived, ranges)?;
@@ -181,7 +182,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
     let look = nuzky_engine::edit::caption_presets()[0].clone();
     let (captions, _) = transcript::caption_edit(
-        &derived.words,
+        &derived.caption_words(),
         &keys,
         &state.project,
         look,

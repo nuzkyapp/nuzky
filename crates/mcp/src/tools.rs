@@ -18,9 +18,9 @@ use nuzky_engine::{
         export_again,
     },
     graphics,
-    layout::Layout,
+    layout::{self, Layout},
     media::{probe, unplayable_sound},
-    model::{ClipContent, ReelStatus, Stem, Thumbnail, ThumbnailFormat},
+    model::{AssetKind, Canvas, Clip, ClipContent, CutKind, ReelStatus, Stem, Thumbnail, ThumbnailFormat, Transform},
     thumbnail::ImageKind,
 };
 use nuzky_session::{
@@ -33,16 +33,18 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, cuts, foresight, inputs, media, mix, pacing, params::*, phone, read_aloud, reels, transcript,
-    translate, video_map, vision_models, waveform,
+    activity, chapters, compact, cuts, findings, foresight, inputs, media, mix, pacing, params::*, phone, read_aloud,
+    reels, transcript, translate, video_map, vision_models, waveform,
 };
 
+pub(crate) mod alone;
+pub(crate) mod frames;
+pub(crate) mod panel;
+
 const PREVIEW_CHARS: usize = 400;
-/// How long rough_cut may take with the wait for its export: MCP clients commonly give a tool 60 s.
+/// How long rough_cut may take with the wait for its export when nobody said how long a tool may: MCP clients commonly
+/// give it 60 s.
 const WHOLE_CALL: std::time::Duration = std::time::Duration::from_secs(50);
-/// apply_edits leaves out clips longer than this: restyling 117 captions once answered 64 thousand characters,
-/// more than the agent could read.
-const MAX_CLIPS_CHARS: usize = 8_000;
 /// Things named that an edit put over others.
 const MAX_LIES_OVER: usize = 8;
 
@@ -74,6 +76,9 @@ fn places(edits: &[EditCmd]) -> (Vec<String>, bool) {
 /// Claude Code keeps a text result over 50,000 characters in a file, which an agent with only Nuzky's tools cannot
 /// read, so the unfiltered state and a page of the transcript stay under it.
 const MAX_STATE_CHARS: usize = 45_000;
+/// The tracks of the unfiltered state keep to this, about 180 plain cuts: an agent reads it early and pays for it with
+/// every later request, while of a longer video it needs one part at a time.
+const MAX_TRACKS_CHARS: usize = 8_000;
 const MAX_TRANSCRIPT_CHARS: usize = 45_000;
 const MAX_CUTS_CHARS: usize = 45_000;
 /// An error of a batch that `added` edits were put before, telling the edit by its place in what the agent sent.
@@ -190,6 +195,12 @@ pub struct Backend {
     /// panel's own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants,
     /// but the sound a tool needs is waited for up to 10 s for it too.
     answer_within: Option<std::time::Duration>,
+    /// How long `job` waits for the panel's own agents whose tools may take that long.
+    wait_within: Option<std::time::Duration>,
+    /// How wide the frames that come with a finished export are; inspect_frames' own width without it.
+    frame_width: Option<u32>,
+    kept: Mutex<panel::Kept>,
+    alone: Mutex<alone::Alone>,
     phone: Option<phone::Phone>,
 }
 
@@ -242,6 +253,10 @@ impl Backend {
             object_refused: Arc::default(),
             voice_refused: Arc::default(),
             answer_within: None,
+            wait_within: None,
+            frame_width: None,
+            kept: Mutex::default(),
+            alone: Mutex::default(),
             phone: None,
         })
     }
@@ -257,7 +272,7 @@ impl Backend {
         if let Some(run) = self.host.session.state()?.open_run
             && runs.contains(&run.run_id)
         {
-            self.host.session.end_run(&run.run_id, nuzky_session::EndAction::Keep)?;
+            self.keep_at_the_end(&run.run_id)?;
         }
         Ok(())
     }
@@ -277,30 +292,63 @@ impl Backend {
     }
 
     pub fn call(&self, name: &str, arguments: Value) -> Result<CallToolResult> {
-        self.call_inner(name, arguments).map(|result| crate::limits::tool_result(self.answered(name, result)))
+        let started = std::time::Instant::now();
+        let result = match self.call_alone(name, &arguments)? {
+            Some(result) => result,
+            None => self.call_inner(name, arguments)?,
+        };
+        let mut result = self.answered(name, result, started);
+        if let Some(mut answer) = result.structured_content.take() {
+            let pages = self.exported_frames(name, &answer);
+            compact::spare(&mut answer);
+            result = frames::beside(answer, pages, "");
+        }
+        Ok(crate::limits::tool_result(result))
     }
 
     /// A job a tool starts is waited for here up to `answer_within`, so a job that finishes by then comes back done with
     /// its result, as `job` gives it, and the agent spends no request of its own on waiting; a longer one comes back as it
-    /// runs then. Not recognition, which takes minutes and shows its progress, nor a plugin, which waits 10 s itself.
-    fn answered(&self, name: &str, result: CallToolResult) -> CallToolResult {
+    /// runs then. An export, which comes last and leaves nothing to do meanwhile, is waited for as long as `job` waits,
+    /// counted from the start of the `call`, and as there a message of the user ends the wait. Not recognition, which
+    /// takes minutes and shows its progress, nor a plugin, which waits 10 s itself.
+    fn answered(&self, name: &str, result: CallToolResult, call: std::time::Instant) -> CallToolResult {
         let Some(within) = self.answer_within else { return result };
-        let Some(started) = result.structured_content.as_ref().filter(|started| started["status"] == "running") else {
-            return result;
-        };
-        let Some(id) = started["job_id"].as_str().filter(|_| !matches!(name, "job" | "transcribe" | "run_plugin"))
+        let Some(mut answer) = result.structured_content.clone() else { return result };
+        let started = if name == "rough_cut" { &mut answer["export"] } else { &mut answer };
+        let Some(id) = started["job_id"]
+            .as_str()
+            .filter(|_| started["status"] == "running" && !matches!(name, "job" | "transcribe" | "run_plugin"))
         else {
             return result;
         };
-        let Ok(mut job) = self.host.jobs.wait_for(&self.client.id, id, within, &self.closed) else {
-            return result;
+        let (client, jobs) = (&self.client.id, &self.host.jobs);
+        let waited = match name {
+            "export_video" | "rough_cut" => {
+                let usual = if name == "rough_cut" { WHOLE_CALL } else { within };
+                let within = self.wait_within.unwrap_or(usual).saturating_sub(call.elapsed());
+                let waited = jobs.wait_or_message(client, id, within, &self.closed);
+                self.stay_open();
+                waited
+            }
+            _ => jobs.wait_for(client, id, within, &self.closed),
         };
+        let Ok(mut job) = waited else { return result };
         if let (Some(job), Some(started)) = (job.as_object_mut(), started.as_object()) {
             for (key, value) in started {
                 job.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
-        CallToolResult::structured(job)
+        compact::numbers(&mut job);
+        *started = job;
+        CallToolResult::structured(answer)
+    }
+
+    /// A run stays open for five minutes without calls, counted from the end of a long wait.
+    fn stay_open(&self) {
+        let runs = self.runs.lock().unwrap().clone();
+        if let Err(error) = self.host.session.touch_run(None, |run| runs.contains(run)) {
+            log::warn!("Keeping the run open after a wait: {error:#}");
+        }
     }
 
     /// The call as a client gets it: a failure, or a panic, is the tool's error result.
@@ -345,6 +393,13 @@ impl Backend {
         };
         owned?;
         let mut state = self.host.session.state()?;
+        if let Some(mut answer) = self.leave_run(name, &arguments, &mut state)? {
+            answer["revision"] = json!(state.stamp.revision);
+            return Ok(CallToolResult::structured(answer));
+        }
+        if let Some(runs) = &mut runs {
+            self.enter_run(name, &mut arguments, &mut state, runs)?;
+        }
         // Reads hold no run lock, so they look up whose run it is for the moment of this check.
         let mine = |run: &str| match &runs {
             Some(runs) => runs.contains(run),
@@ -410,7 +465,6 @@ impl Backend {
         }
         let object = value.as_object_mut().context("Tool produced a non-object result")?;
         object.entry("revision").or_insert(json!(state.stamp.revision));
-        object.entry("session_epoch").or_insert(json!(state.stamp.session_epoch));
         // The timeline it looked at or wrote to a file, or the one open now after anything else, once there is more than
         // one to mean.
         let after = if read || EXPORTS.contains(&name) { None } else { Some(self.host.session.state()?) };
@@ -442,6 +496,7 @@ impl Backend {
                 json!({"opened": shown.opened, "also": shown.also, "removed": shown.gone}),
             );
         }
+        compact::numbers(&mut value);
         Ok(CallToolResult::structured(value))
     }
 
@@ -467,6 +522,9 @@ impl Backend {
 
     /// All the runs the AI panel's agent makes for one message are one undo step; another client's run is one by itself.
     fn begin_run(&self, label: String, agent: Option<String>) -> Result<nuzky_session::RunResult> {
+        if agent.as_deref() == Some("claude-code") {
+            self.before_a_change();
+        }
         if self.host.jobs.in_conversation(&self.client.id) {
             self.host.session.begin_panel_run(label, agent, &self.client.id)
         } else {
@@ -481,14 +539,6 @@ impl Backend {
                 let unfiltered = args.range.is_none() && args.clip_ids.is_none();
                 let named = args.clip_ids.is_some();
                 let mut value = state_value(state, args)?;
-                if !named {
-                    let tracks = value["tracks"].as_array_mut().into_iter().flatten();
-                    tracks.flat_map(|track| track["clips"].as_array_mut().into_iter().flatten()).for_each(outline_3d);
-                }
-                if unfiltered {
-                    share_text_defaults(&mut value);
-                    compact_clips(&mut value);
-                }
                 // Files whose sound is prepared and was recorded on one side say which, so a clip of one can play it in
                 // both ears with mono.
                 if let Some(assets) = value["assets"].as_array_mut() {
@@ -498,9 +548,29 @@ impl Backend {
                         }
                     }
                 }
+                if !unfiltered {
+                    compact::keep_what_clips_need(&mut value);
+                }
+                compact::share_folder(&mut value);
+                if !named {
+                    let tracks = value["tracks"].as_array_mut().into_iter().flatten();
+                    for clip in tracks.flat_map(|track| track["clips"].as_array_mut().into_iter().flatten()) {
+                        outline_3d(clip);
+                        name_scene(clip);
+                    }
+                    compact::rows(&mut value);
+                    compact::numbers(&mut value);
+                    let clips = if unfiltered { MAX_TRACKS_CHARS } else { MAX_STATE_CHARS };
+                    compact::omit_clips_over(&mut value, clips, MAX_STATE_CHARS);
+                }
                 if unfiltered {
-                    omit_clips_over(&mut value, MAX_STATE_CHARS);
-                    video_map::start(&self.host, &self.client.id, &self.media_project(&state.project), state);
+                    let project = self.media_project(&state.project);
+                    value["untranscribed"] = json!(transcript::to_transcribe(&project, &self.host.transcripts));
+                    let exporting = self.host.jobs.running_of(&self.client.id, "export");
+                    if !exporting.is_empty() {
+                        value["exporting"] = json!(exporting);
+                    }
+                    video_map::start(&self.host, &self.client.id, &project, state);
                 }
                 Ok(value)
             }
@@ -517,10 +587,13 @@ impl Backend {
                 Ok(serde_json::to_value(self.host.session.resolve_recovery(action)?)?)
             }
             "apply_edits" => {
-                let sent = self.fixed(arguments)?;
+                let mut sent = self.fixed(arguments)?;
                 // Kept until the batch is applied, whatever refuses it.
                 *self.rejected.lock().unwrap() = Some(sent["edits"].clone());
                 let short = sent["edits"].to_string().contains("scene_omitted");
+                if let Some(edits) = sent.get_mut("edits") {
+                    crate::caption_styles::write_out(edits, &state.project)?;
+                }
                 let mut a: Apply = parse(sent)?;
                 ensure!(
                     !short || !has_key(&serde_json::to_value(&a.edits)?, "scene_omitted"),
@@ -534,6 +607,7 @@ impl Backend {
                     "NOT_ON_A_COPY: you work on your own copy of one timeline, so the project's timelines are not for you to change"
                 );
                 let sent = serde_json::to_value(&a.edits)?;
+                let batch = a.edits.clone();
                 let mut fill = Vec::new();
                 if !self.host.session.applied(&a.run_id, &a.request_id) {
                     self.find_screens(&mut a.edits)?;
@@ -554,7 +628,11 @@ impl Backend {
                 let filled = fill.len();
                 let edits = fill.into_iter().chain(a.edits).collect();
                 let session = &self.host.session;
-                let applied = session.apply_prepared(&a.run_id, &a.request_id, sent, edits, expect).map_err(|error| {
+                let tell = |before: &Project, after: &Project, outcome: &nuzky_engine::edit::EditOutcome| {
+                    crate::told::told(before, after, outcome, &batch, filled)
+                };
+                let applied = session.apply_prepared(&a.run_id, &a.request_id, sent, edits, expect, Some(&tell));
+                let applied = applied.map_err(|error| {
                     let why = as_sent(format!("{error:#}"), filled);
                     if why.contains("GRAPHIC_BROKEN") {
                         let others = self.broken_graphics(&asked, &why);
@@ -571,7 +649,17 @@ impl Backend {
                     placed.extend(applied.outcome.select.iter().cloned());
                 }
                 let lies_over = self.lies_over(&placed);
-                let mut result = serde_json::to_value(applied)?;
+                let mut result = serde_json::to_value(applied.stamp)?;
+                if let (Some(result), Value::Object(told)) = (result.as_object_mut(), applied.told) {
+                    result.extend(told);
+                }
+                for (field, given) in
+                    [("skipped", json!(applied.outcome.skipped)), ("graphics", json!(applied.graphics))]
+                {
+                    if !compact::says_nothing(&given) {
+                        result[field] = given;
+                    }
+                }
                 if filled > 0 {
                     result["filled"] =
                         json!("the wide footage left bars, so it now fills the frame and follows the face");
@@ -589,25 +677,23 @@ impl Backend {
                     result["preparing"] =
                         json!("the speaker's outline; inspect_frames waits for it, so do not wait first");
                 }
-                result["clips"].as_array_mut().into_iter().flatten().for_each(name_scene);
-                if result["clips"].to_string().len() > MAX_CLIPS_CHARS
-                    && let Some(clips) = result.as_object_mut().and_then(|r| r.remove("clips"))
-                {
-                    result["clips_omitted"] = json!(clips.as_array().map_or(0, Vec::len));
-                }
                 Ok(with_warnings(result, warnings))
             }
             "end_run" => {
-                let a: End = parse(arguments)?;
-                let (action, keep) = match a.action {
-                    EndAction::Keep => (nuzky_session::EndAction::Keep, true),
-                    EndAction::Discard => (nuzky_session::EndAction::Discard, false),
-                };
-                if keep && let Err(error) = self.lay_out_round_speakers(&a.run_id) {
-                    log::warn!("Colour fields keep their usual place for the speaker: {error:#}");
+                if self.nothing_to_end(&arguments) {
+                    return Ok(json!({"ended": false, "why": "no run is open; what you changed is kept"}));
                 }
-                let mut result = serde_json::to_value(self.host.session.end_run(&a.run_id, action)?)?;
-                let through = if keep { self.cuts_through_words() } else { Vec::new() };
+                let a: End = parse(arguments)?;
+                let ended = match a.action {
+                    EndAction::Keep => self.keep_run(&a.run_id)?,
+                    EndAction::Discard => self.host.session.end_run(&a.run_id, nuzky_session::EndAction::Discard)?,
+                };
+                let mut result = serde_json::to_value(ended)?;
+                let mut through = Vec::new();
+                if matches!(a.action, EndAction::Keep) {
+                    through = self.cuts_through_words();
+                    self.heard_of(&through);
+                }
                 if !through.is_empty() {
                     result["cuts_through_words"] = json!(through);
                 }
@@ -669,10 +755,7 @@ impl Backend {
                 let a: SetCutLevel = parse(arguments)?;
                 Ok(json!({"cut_level": crate::cut_level::set(a.level)?}))
             }
-            "text_styles" => {
-                let _: TextStyles = parse(arguments)?;
-                crate::caption_styles::text_styles(&state.project.canvas)
-            }
+            "text_styles" => crate::caption_styles::text_styles(&parse(arguments)?, &state.project.canvas),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             "list_plugins" | "plugin_gallery" | "save_plugin" | "run_plugin" => {
                 anyhow::bail!("PLUGINS_UNAVAILABLE: plugins do not run on this device")
@@ -772,14 +855,17 @@ impl Backend {
             "job" => {
                 let a: Job = parse(arguments)?;
                 if matches!(a.action, JobAction::Wait) {
-                    let timeout = a.timeout_s.unwrap_or(25);
-                    ensure!(timeout <= 30, "INVALID_ARGUMENTS: timeout_s is at most 30");
-                    self.host.jobs.wait_for(
+                    let (usual, longest) = self.job_wait();
+                    let timeout = a.timeout_s.unwrap_or(usual);
+                    ensure!(timeout <= longest, "INVALID_ARGUMENTS: timeout_s is at most {longest}");
+                    let job = self.host.jobs.wait_or_message(
                         &self.client.id,
                         &a.job_id,
                         std::time::Duration::from_secs(timeout),
                         &self.closed,
-                    )
+                    )?;
+                    self.stay_open();
+                    Ok(job)
                 } else {
                     self.host.jobs.get_for(Some(&self.client.id), &a.job_id, matches!(a.action, JobAction::Cancel))
                 }
@@ -814,7 +900,7 @@ impl Backend {
             return self.inspect_graphic(clip_id, &args, state);
         }
         let project = self.media_project(&state.project);
-        let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let mut info = json!({"revision": state.stamp.revision,
             "labels": "seconds.microseconds"});
         let times = match args.sample {
             None => {
@@ -862,7 +948,7 @@ impl Backend {
             }
         };
         self.await_mattes(&project, state, &times)?;
-        let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
+        let sheets = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         info["times_us"] = json!(times);
         let on_head = nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times);
         if !on_head.is_empty() {
@@ -876,10 +962,7 @@ impl Backend {
         if !stabilized.is_empty() {
             info["stabilized"] = json!(stabilized);
         }
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
-        ]))
+        Ok(with_sheets(&info, sheets))
     }
 
     /// A graphic over its footage, with what stills do not show: its findings, the contrast of each text against what
@@ -911,7 +994,7 @@ impl Backend {
         at.sort_unstable();
         at.dedup();
         self.await_mattes(&project, state, &[&times[..], &at].concat())?;
-        let bytes = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
+        let sheets = media::contact_sheet(&project, &times, args.width, args.safe_area, &self.host.cache_dir)?;
         let mut hidden = project.clone();
         if let Some(ClipContent::Graphic { scene, .. }) = hidden
             .tracks
@@ -936,14 +1019,11 @@ impl Backend {
                     "contrast": measured.map(|m| round(m.0)), "lowest": measured.map(|m| round(m.1))})
             })
             .collect();
-        let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let info = json!({"revision": state.stamp.revision,
             "labels": "seconds.microseconds", "times_us": times, "clip_id": clip_id,
             "findings": seen.findings, "contrast": contrast, "motion": seen.motion,
             "on_head": nuzky_engine::render::on_heads(&project, &self.host.cache_dir, &times)});
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
-        ]))
+        Ok(with_sheets(&info, sheets))
     }
 
     /// Frames of the file an export of this client wrote, decoded from the file: the path comes from the job, never
@@ -971,16 +1051,13 @@ impl Backend {
         );
         ensure!(job["result"]["audio_only"] != true, "NO_PICTURE: this export is the sound alone; it has no picture");
         let path = job["result"]["path"].as_str().context("The export job names no file")?;
-        let bytes = media::file_sheet(Path::new(path), times, args.width, &|| self.closed.load(Ordering::Acquire))?;
+        let sheets = media::file_sheet(Path::new(path), times, args.width, &|| self.closed.load(Ordering::Acquire))?;
         let mut info =
             json!({"export_job_id": job_id, "path": path, "times_us": times, "labels": "seconds.microseconds"});
         if let Some(timeline) = job["result"].get("timeline") {
             info["timeline"] = timeline.clone();
         }
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
-        ]))
+        Ok(with_sheets(&info, sheets))
     }
 
     fn waveform(&self, args: Waveform, state: &SessionState) -> Result<CallToolResult> {
@@ -998,7 +1075,7 @@ impl Backend {
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         self.prepare_sound(&project, state, "get_waveform")?;
         let draw = |range| waveform::draw(&project, &derived.sources, &self.host.cache_dir, range, width);
-        let mut info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let mut info = json!({"revision": state.stamp.revision,
             "range_us": [range.0, range.1], "untranscribed": derived.untranscribed});
         let mut content = Vec::new();
         if each_cut {
@@ -1061,15 +1138,12 @@ impl Backend {
                 inputs::spread(part.range, if part.is_image() { 1 } else { count })
             }
         };
-        let bytes = inputs::frame_sheet(&part, &times, width)?;
+        let sheets = inputs::frame_sheet(&part, &times, width)?;
         let mut info = part.describe();
         info["times_us"] = json!(times);
         info["timeline_us"] = json!(times.iter().map(|t| part.timeline(*t)).collect::<Vec<_>>());
         info["labels"] = json!("file seconds.microseconds");
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(info.to_string()),
-            ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
-        ]))
+        Ok(with_sheets(&info, sheets))
     }
 
     fn quiet_point(&self, args: QuietPoint, state: &SessionState) -> Result<Value> {
@@ -1239,20 +1313,13 @@ impl Backend {
                     &mut |done| progress.set("looking", Some(done)),
                 )?;
                 let found = seen.iter().filter(|s| s.matches).count() as f64 / seen.len().max(1) as f64;
-                let track: Vec<Value> = seen
-                    .iter()
-                    .map(|s| {
-                        let mut row = serde_json::to_value(s).unwrap_or_default();
-                        row["timeline_us"] = part.timeline(s.t_us);
-                        row
-                    })
-                    .collect();
                 let mut result = part.describe();
                 result["words"] = json!(words);
                 result["every_us"] = json!(every);
                 result["size"] = json!([part.asset.width, part.asset.height]);
                 result["found"] = json!((found * 100.0).round() / 100.0);
-                result["track"] = json!(track);
+                let track = findings::track(&seen, |t| part.timeline(t));
+                result.as_object_mut().context("The part is no object")?.extend(track);
                 Ok(result)
             },
         )?;
@@ -1392,7 +1459,6 @@ impl Backend {
         )?;
         Ok(json!({
             "revision": result.stamp.revision,
-            "session_epoch": result.stamp.session_epoch,
             "asset_ids": ids,
             "without_sound": without_sound,
         }))
@@ -1412,7 +1478,6 @@ impl Backend {
         )?;
         Ok(json!({
             "revision": result.stamp.revision,
-            "session_epoch": result.stamp.session_epoch,
             "asset_ids": ids,
         }))
     }
@@ -1469,7 +1534,7 @@ impl Backend {
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id: a, .. } if a == &asset_id));
         let credit = asset.credit.as_ref();
         Ok(json!({
-            "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
+            "revision": result.stamp.revision,
             "asset_id": asset_id, "clip_id": clip.map(|c| &c.clip.id), "track_id": clip.map(|c| &c.track_id),
             "start_us": clip.map(|c| c.clip.start_us), "duration_us": clip.map(|c| c.clip.duration_us),
             "needs_credit": credit.is_some_and(|c| c.license == nuzky_engine::model::License::CcBy),
@@ -1550,7 +1615,7 @@ impl Backend {
         let asset = snapshot.asset(&asset_id).context("Added video is missing")?;
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id: a, .. } if a == &asset_id));
         Ok(json!({
-            "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
+            "revision": result.stamp.revision,
             "asset_id": asset_id, "asset_duration_us": asset.duration_us, "part": asset.part,
             "clip_id": clip.map(|c| &c.clip.id), "track_id": clip.map(|c| &c.track_id),
             "start_us": clip.map(|c| c.clip.start_us),
@@ -1579,7 +1644,7 @@ impl Backend {
             state.unchanged(),
         )?;
         Ok(json!({
-            "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "asset_id": asset.id,
+            "revision": result.stamp.revision, "asset_id": asset.id,
             "name": asset.name, "width": asset.width, "height": asset.height, "url": url,
         }))
     }
@@ -1618,7 +1683,7 @@ impl Backend {
         let clip = result.clips.iter().find(|c| matches!(&c.clip.content, nuzky_engine::model::ClipContent::Media { asset_id, .. } if asset_id == &prepared.asset_id)).context("Added sticker is missing")?;
         let nuzky_engine::model::ClipContent::Media { transform, .. } = &clip.clip.content else { unreachable!() };
         let mut answer = json!({
-            "revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
+            "revision": result.stamp.revision,
             "asset_id": prepared.asset_id, "clip_id": clip.clip.id, "track_id": clip.track_id,
             "start_us": clip.clip.start_us, "duration_us": clip.clip.duration_us, "transform": transform,
             "sticker": {"key": pick.key, "emoji": pick.emoji, "name": pick.name},
@@ -1651,14 +1716,13 @@ impl Backend {
                 "TRANSCRIPT_MISSING: transcribe every heard asset first, untranscribed: {}",
                 derived.untranscribed.join(", ")
             );
-            let mut result = serde_json::to_value(nuzky_analysis::retakes(&derived.words, &derived.languages))?;
+            let mut result = findings::retakes(&nuzky_analysis::retakes(&derived.words, &derived.languages));
             let takes = crate::takes::takes(&state.project, &derived);
             result["takes_key"] = json!(crate::takes::takes_key(&state.project, &derived, &takes));
             // Before any cut the takes are the groups again, in the same order.
             if !state.project.speech_cuts.is_empty() {
-                result["takes"] = takes_json(&takes);
+                result["takes"] = json!(findings::takes(&takes));
             }
-            result["time_basis"] = json!("timeline");
             result["transcript_key"] = json!(transcript::word_key(&state.project, &derived.words));
             return Ok(result);
         }
@@ -1689,7 +1753,8 @@ impl Backend {
                 .into_iter()
                 .map(|h| json!({"after_word": h.after_word, "start_us": h.start_us, "end_us": h.end_us}))
                 .collect();
-            return Ok(json!({"fillers": nuzky_analysis::retakes(&derived.words, &derived.languages).fillers,
+            let fillers = nuzky_analysis::retakes(&derived.words, &derived.languages).fillers;
+            return Ok(json!({"fillers": findings::fillers(&fillers),
                 "hesitations": hesitations, "time_basis": "timeline",
                 "transcript_key": transcript::word_key(&state.project, &derived.words)}));
         }
@@ -1706,10 +1771,14 @@ impl Backend {
         let mut asset = state.project.asset(&asset_id).with_context(|| format!("UNKNOWN_ASSET: {asset_id}"))?.clone();
         asset.path = self.resolve(&asset.path).to_string_lossy().into_owned();
         ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
-        let window = matches!(args.kind, AnalysisKind::Loudness)
-            .then(|| loudness_window(asset.duration_us, args.params.window_us))
-            .transpose()?
-            .unwrap_or_default();
+        ensure!(
+            args.params.range_us.is_none() || matches!(args.kind, AnalysisKind::Loudness | AnalysisKind::Beats),
+            "INVALID_ARGUMENTS: range_us goes with loudness and beats"
+        );
+        let part = findings::part(asset.duration_us, args.params.range_us)?;
+        let windows = matches!(args.kind, AnalysisKind::Loudness)
+            .then(|| findings::windows(part, args.params.window_us))
+            .transpose()?;
         let transcript = if matches!(args.kind, AnalysisKind::Fillers) {
             let record =
                 self.host.transcripts.get(&asset)?.context("TRANSCRIPT_MISSING: transcribe this asset first")?;
@@ -1731,9 +1800,11 @@ impl Backend {
                 AnalysisKind::Silences => json!({"ranges": nuzky_analysis::silences_cancellable(&asset, &cache, SilenceParams { threshold_db: p.threshold_db, min_silence_us: p.min_silence_us.unwrap_or(400_000), pad_us: p.pad_us.unwrap_or(120_000) }, || cancel.load(Ordering::Relaxed))?}),
                 AnalysisKind::Loudness => {
                     let cancelled = || cancel.load(Ordering::Relaxed);
+                    let windows = windows.context("Missing loudness windows")?;
+                    let levels = |window| nuzky_analysis::loudness_cancellable(&asset, &cache, window, cancelled);
+                    let short = findings::needs_short(windows).then(|| levels(findings::SHORT_WINDOW_US)).transpose()?;
                     let program = nuzky_analysis::program_loudness_cancellable(&asset, &cache, cancelled)?;
-                    json!({"window_us": window, "dbfs": nuzky_analysis::loudness_cancellable(&asset, &cache, window, cancelled)?,
-                        "integrated_lufs": program.integrated_lufs, "true_peak_dbtp": program.true_peak_dbtp})
+                    findings::loudness(windows, &levels(windows.us)?, short.as_deref(), &program, asset.duration_us)
                 }
                 AnalysisKind::Scenes => json!({"cuts": nuzky_analysis::scene_cuts_cancellable(&asset, SceneParams { threshold: p.threshold.unwrap_or(0.18), min_gap_us: p.min_gap_us.unwrap_or(300_000) }, || cancel.load(Ordering::Relaxed))?}),
                 AnalysisKind::Fillers => {
@@ -1745,7 +1816,10 @@ impl Backend {
                     let hesitations: Vec<_> = nuzky_analysis::hesitations(&peaks, &gaps).into_iter().flatten().collect();
                     json!({"ranges": nuzky_analysis::filler_words(&t, &t.language), "hesitations": hesitations})
                 }
-                AnalysisKind::Beats => serde_json::to_value(nuzky_analysis::beats_cancellable(&asset, &cache, || cancel.load(Ordering::Relaxed))?)?,
+                AnalysisKind::Beats => {
+                    let found = nuzky_analysis::beats_cancellable(&asset, &cache, || cancel.load(Ordering::Relaxed))?;
+                    findings::beats(&found, p.range_us.map(|_| part))
+                }
                 AnalysisKind::Retakes | AnalysisKind::Emphasis | AnalysisKind::ThumbnailFrames | AnalysisKind::CoveredFaces | AnalysisKind::Still => {
                     anyhow::bail!("This kind is not an asset analysis")
                 }
@@ -2614,15 +2688,8 @@ impl Backend {
                 .context("INVALID_ARGUMENTS: words need get_transcript's transcript_key")?;
             transcript::check_word_key(&state.project, &derived, key)?;
         }
-        let suggestions: Vec<Value> = crate::broll::suggest(&state.project, &derived.words, args.words)?
-            .into_iter()
-            .map(|b| {
-                let edit = serde_json::to_value(b.edit()).unwrap_or_default();
-                let mut value = serde_json::to_value(b).unwrap_or_default();
-                value["edit"] = edit;
-                value
-            })
-            .collect();
+        let suggestions: Vec<Value> =
+            crate::broll::suggest(&state.project, &derived.words, args.words)?.iter().map(findings::broll).collect();
         let recordings: Vec<Value> = crate::broll::recordings(&state.project)
             .into_iter()
             .map(|a| json!({"asset_id": a.id, "name": a.name, "duration_us": a.duration_us}))
@@ -2639,17 +2706,9 @@ impl Backend {
         ensure!((1..=500).contains(&limit), "INVALID_ARGUMENTS: limit is 1 to 500");
         let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
         let key = transcript::word_key(&state.project, &derived.words);
-        let mut result = transcript::summary(&derived, args.range_us)?;
         let sped = transcript::sped_pauses(&self.media_project(&state.project), &derived);
-        for pause in result["pauses"].as_array_mut().unwrap() {
-            let i = pause["after_word"].as_u64().unwrap() as usize;
-            let (from, to) = (derived.words[i].end_us, derived.words[i + 1].start_us);
-            if let Some(s) = sped.iter().find(|s| from <= s.start_us && s.end_us <= to) {
-                pause["sped_up"] = json!((f64::from(s.speed) * 100.0).round() / 100.0);
-            }
-        }
-        let full = !matches!(args.detail, Some(TranscriptDetail::Sentences));
-        transcript::compact_words(result["words"].as_array_mut().unwrap());
+        let every_word = !matches!(args.detail, Some(TranscriptDetail::Sentences));
+        let mut sentences = transcript::read_sentences(&derived, &sped, args.range_us, every_word)?;
         let project = self.media_project(&state.project);
         let map = args.cursor.is_none().then(|| {
             video_map::answer(&self.host, &self.client.id, &project, state, &derived, args.range_us, &self.closed)
@@ -2666,26 +2725,14 @@ impl Backend {
                     cursor_key == key,
                     "SPEECH_CHANGED: the transcript changed since this cursor; start again without cursor"
                 );
-                word as u64
+                word
             }
             None => 0,
         };
-        let index = |entry: &Value, field: &str| entry[field].as_u64().unwrap();
-        let word = |entry: &Value| entry.get(0).unwrap_or(&entry["after_word"]).as_u64().unwrap();
-        let mut sizes = std::collections::BTreeMap::new();
-        if full {
-            for field in ["words", "pauses"] {
-                for entry in result[field].as_array().unwrap() {
-                    *sizes.entry(word(entry)).or_insert(0) += entry.to_string().len() + 1;
-                }
-            }
-        }
-        let sentences = result["sentences"].as_array_mut().unwrap();
-        sentences.retain(|sentence| index(sentence, "from") >= from);
+        sentences.retain(|s| s.from >= from);
         let (mut fits, mut size) = (0, 0);
-        for sentence in sentences.iter() {
-            size += sentence.to_string().len() + 1;
-            size += sizes.range(index(sentence, "from")..=index(sentence, "to")).map(|(_, size)| size).sum::<usize>();
+        for sentence in &sentences {
+            size += json!(sentence.text).to_string().len() + 1;
             if fits > 0 && size > room {
                 break;
             }
@@ -2693,30 +2740,22 @@ impl Backend {
         }
         let paged = args.limit.is_some() || args.cursor.is_some();
         let count = if paged { fits.min(limit) } else { fits };
-        let next = sentences.get(count).map(|sentence| format!("{}.{}", sentence["from"], key));
+        let next = sentences.get(count).map(|s| format!("{}.{key}", s.from));
         // A cut belongs to the page of the sentence after it.
-        let time = |sentence: Option<&Value>| sentence.and_then(|s| s["start_us"].as_i64());
         let page = (
-            if args.cursor.is_some() { time(sentences.first()).unwrap_or(i64::MIN) } else { i64::MIN },
-            time(sentences.get(count)).unwrap_or(i64::MAX),
+            sentences.first().filter(|_| args.cursor.is_some()).map_or(i64::MIN, |s| s.start_us),
+            sentences.get(count).map_or(i64::MAX, |s| s.start_us),
         );
-        if paged || next.is_some() {
-            sentences.truncate(count);
-            let span =
-                sentences.first().zip(sentences.last()).map(|(first, last)| (index(first, "from"), index(last, "to")));
-            for field in ["words", "pauses"] {
-                result[field]
-                    .as_array_mut()
-                    .unwrap()
-                    .retain(|entry| span.is_some_and(|(a, b)| (a..=b).contains(&word(entry))));
-            }
-        }
-        result["next_cursor"] = json!(next);
-        if matches!(args.detail, Some(TranscriptDetail::Sentences)) {
-            let object = result.as_object_mut().unwrap();
-            object.remove("words");
-            object.remove("pauses");
-        }
+        sentences.truncate(count);
+        let unavailable: Vec<_> = derived
+            .unavailable
+            .iter()
+            .map(|u| json!({"asset_id": u.asset_id, "kind": u.kind, "reason": u.reason}))
+            .collect();
+        let mut result =
+            json!({"untranscribed": derived.untranscribed, "unavailable": unavailable, "next_cursor": next});
+        let said: Vec<_> = sentences.into_iter().map(|s| s.text).collect();
+        result[if every_word { "words" } else { "sentences" }] = json!(said);
         result["transcript_key"] = json!(key);
         let cuts: Vec<_> = transcript::cut_views(&state.project, &derived)
             .into_iter()
@@ -2791,15 +2830,9 @@ impl Backend {
             }
             None => 0,
         };
-        let (mut to, mut size) = (from, 0);
-        while let Some(cut) = cuts.get(to) {
-            size += cut.to_string().len() + 1;
-            if to > from && size > MAX_CUTS_CHARS {
-                break;
-            }
-            to += 1;
-        }
-        result["cuts"] = json!(cuts[from..to]);
+        let (page, count) = cuts::page(&cuts[from..], MAX_CUTS_CHARS);
+        let to = from + count;
+        result.as_object_mut().context("The cuts are no object")?.extend(page);
         result["next_cursor"] = json!((to < cuts.len()).then(|| format!("{to}.{fingerprint}")));
         Ok(result)
     }
@@ -2838,7 +2871,6 @@ impl Backend {
             self.host.session.apply_edits(run_id, request_id, prepared.edits.clone(), prepared.expect.clone())?;
         let mut response = prepared.response.clone();
         response["revision"] = json!(applied.stamp.revision);
-        response["session_epoch"] = json!(applied.stamp.session_epoch);
         Ok(response)
     }
 
@@ -2892,20 +2924,27 @@ impl Backend {
             speed.is_none_or(|s| s.is_finite() && s > 1.0 && s <= 10.0),
             "INVALID_ARGUMENTS: speed_up_pauses is more than 1 and at most 10"
         );
+        let gone: Vec<_> = hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
+        let media = self.media_project(&state.project);
+        let clear = |ranges: &[TimeRange]| {
+            foresight::clear_of_voice(&media, &derived.words, &gone, ranges, &self.host.cache_dir)
+        };
+        let delete =
+            args.delete.as_deref().map(|d| foresight::in_quiet(&media, &derived.words, d, &self.host.cache_dir));
         // Pauses that speed up are left to the second edit; the jump a short cut makes does not apply to them.
         let ranges = transcript::paced_cut(
             &state.project,
             &derived,
-            args.delete.as_deref(),
+            delete.as_deref(),
             args.keep.as_deref(),
             speed.is_none().then_some(pauses),
             &hesitations,
             [keep_before, keep_after],
             margins,
+            &|ranges| ranges.iter().zip(clear(&ranges)).filter_map(|(r, cut)| cut.map(|_| *r)).collect(),
         )?;
-        let gone: Vec<_> = hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
-        let media = self.media_project(&state.project);
         let ranges = foresight::settled(&media, &derived.words, &gone, ranges, &self.host.cache_dir);
+        let ranges: Vec<_> = clear(&ranges).into_iter().flatten().collect();
         let mut edits = Vec::new();
         let (mut project, mut words, mut cut_ranges) = (state.project.clone(), derived.words.clone(), Vec::new());
         if !ranges.is_empty() || speed.is_none() {
@@ -2954,6 +2993,11 @@ impl Backend {
                 &words,
                 Some(args.run_id.as_deref()),
             )?;
+            if args.dry_run && !response["cuts"]["hide_jumps"].is_null() {
+                response["cuts"]["jumps"] = json!(
+                    "rough_cut with the same delete hides these itself; hide_jumps is only for a cut made step by step"
+                );
+            }
         }
         Ok(PreparedTranscriptEdit {
             arguments: serde_json::to_value(args)?,
@@ -3023,8 +3067,7 @@ impl Backend {
         let project = self.media_project(&state.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         transcript::check_word_key(&state.project, &derived, &args.transcript_key)?;
-        let fixes: Vec<_> = args.corrections.iter().map(|c| (c.i, c.text.clone(), c.expected.clone())).collect();
-        let plan = transcript::plan_correction(&state.project, &derived, &fixes)?;
+        let plan = transcript::plan_correction(&state.project, &derived, &word_fixes(&derived, &args.corrections))?;
         let mut preview = project;
         for edit in plan.edits.clone() {
             preview.apply(edit).context("EDIT_REJECTED: preview failed")?;
@@ -3049,12 +3092,19 @@ impl Backend {
     /// The rough cut of the cut topic in one call, in a run of its own, so one undo step takes it back: cuts what the agent
     /// decided, reframes, captions and keeps the run, then exports. A step that fails discards the run.
     fn rough_cut(&self, args: RoughCut, state: &SessionState) -> Result<Value> {
-        let started = std::time::Instant::now();
         ensure!(!state.read_only, "READ_ONLY: restart with --allow-write");
         ensure!(state.open_run.is_none(), "RUN_ACTIVE: end your run first; rough_cut makes a run of its own");
         ensure!(args.path.is_some() == args.preset.is_some(), "INVALID_ARGUMENTS: give path and preset together");
         if let Some(path) = &args.path {
             ensure!(!self.export_path(path)?.exists(), "OUTPUT_EXISTS: choose a new export path");
+        }
+        if args.format.as_deref() == Some(WIDE) {
+            check_unframed(&state.project)?;
+        }
+        if !args.corrections.is_empty() {
+            let derived = transcript::derive(&self.media_project(&state.project), &self.host.transcripts)?;
+            transcript::check_key(&state.project, &derived, &args.transcript_key)?;
+            transcript::plan_correction(&state.project, &derived, &word_fixes(&derived, &args.corrections))?;
         }
         // The cut's hesitations and the check of its cuts read the sound; prepared before the run, which would otherwise
         // be kept on its own after two quiet minutes of a long file.
@@ -3076,17 +3126,16 @@ impl Backend {
         if args.path.is_some() && answer["sound"]["error"].is_string() {
             answer["export_error"] =
                 json!("NOT_EXPORTED: mix the sound with mix_sound in a run first, then export_video");
+        } else if args.path.is_some() && !answer["cuts"]["problems"].is_null() {
+            answer["export_error"] = json!(if answer["cuts"]["mend"].is_null() {
+                "NOT_EXPORTED: hear the cuts in cuts.problems with get_waveform, fix those that sound wrong with trimClip in a run (cuts.beside has their clips), then export_video"
+            } else {
+                "NOT_EXPORTED: apply cuts.mend as the edits of an apply_edits in a run, which leaves every word as the captions have it, then export_video"
+            });
         } else if let Some(path) = &args.path {
             // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match self.export(parse(json!({"path": path, "preset": args.preset}))?, &self.host.session.state()?) {
-                Ok(mut job) => {
-                    // The whole call waits anyway, so the export of a short video comes back done.
-                    if let (Some(_), Some(id)) = (self.answer_within, job["job_id"].as_str().map(str::to_owned)) {
-                        let within = WHOLE_CALL.saturating_sub(started.elapsed());
-                        job = self.host.jobs.wait_for(&self.client.id, &id, within, &self.closed)?;
-                    }
-                    answer["export"] = job;
-                }
+                Ok(job) => answer["export"] = job,
                 Err(error) => answer["export_error"] = json!(format!("{error:#}")),
             }
         }
@@ -3100,20 +3149,48 @@ impl Backend {
     }
 
     fn rough_cut_in(&self, run: &str, args: &RoughCut) -> Result<Value> {
-        let mut cut = json!({"run_id": run, "transcript_key": args.transcript_key, "pace": args.pace});
+        let mut before = self.host.session.state()?;
+        let format = args.format.as_deref().filter(|format| *format != WIDE);
+        // The length of the pauses, the captions and the look of the cuts go by the shape of the finished video.
+        let canvas = &before.project.canvas;
+        let (width, height) = wide(canvas);
+        if args.format.as_deref() == Some(WIDE) && (width, height) != (canvas.width, canvas.height) {
+            let widen = EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None };
+            self.host.session.apply_edits(run, &new_id(), vec![widen], before.unchanged())?;
+            before = self.host.session.state()?;
+        }
+        let mut transcript_key = json!(args.transcript_key);
+        let mut corrected = Value::Null;
+        if !args.corrections.is_empty() {
+            let fixes = CorrectWords {
+                run_id: run.to_owned(),
+                request_id: None,
+                transcript_key: args.transcript_key.clone(),
+                corrections: args.corrections.clone(),
+            };
+            let done = self.correct_words(fixes, &before)?;
+            transcript_key = done["transcript_key"].clone();
+            corrected = json!({"words_corrected": done["words"].as_array().map_or(0, Vec::len)});
+            // Captions made anew show every correction.
+            if args.captions == Some(false) && !done["captions_kept"].is_null() {
+                corrected["captions_kept"] = done["captions_kept"].clone();
+                corrected["note"] = done["note"].clone();
+            }
+            before = self.host.session.state()?;
+        }
+        let mut cut = json!({"run_id": run, "transcript_key": transcript_key, "pace": args.pace});
         if !args.delete.is_empty() {
             cut["delete"] = json!(args.delete);
         }
         if !args.delete_hesitations.is_empty() {
             cut["delete_hesitations"] = json!(args.delete_hesitations);
         }
-        let before = self.host.session.state()?;
-        let cut = EditTranscript { reel: args.format.is_some(), ..parse(cut)? };
+        let cut = EditTranscript { reel: format.is_some(), ..parse(cut)? };
         // How the cuts look is foreseen once the picture is reframed.
         let cut = self.prepare_transcript_edit(&cut, &before, false)?;
         let cut = self.apply_transcript_edit(run, &new_id(), &cut)?;
         let mut reframed = Value::Null;
-        if let Some(format) = &args.format {
+        if let Some(format) = format {
             self.going()?;
             let state = self.host.session.state()?;
             let job = self.reframe(parse(json!({"run_id": run, "format": format}))?, &state)?;
@@ -3172,6 +3249,9 @@ impl Backend {
         let project = self.media_project(&self.host.session.state()?.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
         let mut cuts = self.foresee(&before.project, &project, &derived, &derived.words, None)?;
+        if !cuts["problems"].is_null() {
+            self.what_mends(&mut cuts, &before.project, &project, &derived)?;
+        }
         match hidden {
             Ok(0) => {}
             Ok(hidden) => cuts["jumps_hidden"] = json!(hidden),
@@ -3179,7 +3259,7 @@ impl Backend {
             Err(error) => cuts["picture_skipped"] = json!(format!("{error:#}")),
         }
         self.going()?;
-        Ok(json!({
+        let mut answer = json!({
             "sound": sound,
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
                     "cut_level": cut["cut_level"],
@@ -3187,7 +3267,46 @@ impl Backend {
             "reframe": reframed,
             "captions": captions,
             "cuts": cuts,
-        }))
+        });
+        if let (Some(answer), Value::Object(corrected)) = (answer.as_object_mut(), corrected) {
+            answer.extend(corrected);
+        }
+        Ok(answer)
+    }
+
+    /// Puts beside the problems of `cuts` what an agent needs to fix them in one step: the edits that leave every word
+    /// whole when they mend them all, else the clips to trim.
+    fn what_mends(
+        &self,
+        cuts: &mut Value,
+        before: &Project,
+        project: &Project,
+        derived: &transcript::Derived,
+    ) -> Result<()> {
+        let heard = self.heard(before, project, derived, &derived.words);
+        let times = |wrong: fn(&foresight::Heard) -> bool| -> Vec<i64> {
+            heard.iter().filter(|(_, heard)| wrong(heard)).map(|(t, _)| *t).collect()
+        };
+        let split = times(|heard| matches!(heard, foresight::Heard::Split(_)));
+        let mend = foresight::mend(project, &derived.sources, &derived.words, &split);
+        if !mend.is_empty() {
+            let mut mended = project.clone();
+            for edit in mend.clone() {
+                mended.apply(edit)?;
+            }
+            let after = transcript::Derived {
+                words: nuzky_engine::speech::map_words(&mended, &derived.sources),
+                sources: derived.sources.clone(),
+                estimated: derived.estimated,
+                ..Default::default()
+            };
+            if self.foresee(before, &mended, &after, &after.words, None)?["problems"].is_null() {
+                cuts["mend"] = json!(mend);
+                return Ok(());
+            }
+        }
+        cuts["beside"] = json!(foresight::beside(project, &times(|heard| *heard != foresight::Heard::RunTogether)));
+        Ok(())
     }
 
     /// How close a punch-in hides a jump: the creator's own zoom, or none when their style never zooms.
@@ -3259,7 +3378,8 @@ impl Backend {
 
     /// How the cuts of `project`, made from `before`, will sound and, with `picture`, look, which
     /// keeps the run it names, if any, going. Its sound is that of
-    /// `derived`'s files and its words are `words`.
+    /// `derived`'s files and its words are `words`. A pause Nuzky shortened was heard as it was planned
+    /// (`foresight::clear_of_voice`), so nobody is asked to hear it again.
     fn foresee(
         &self,
         before: &Project,
@@ -3268,7 +3388,7 @@ impl Backend {
         words: &[nuzky_engine::speech::TimelineWord],
         picture: Option<Option<&str>>,
     ) -> Result<Value> {
-        let sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir);
+        let sound = self.heard(before, project, derived, words);
         let joins = picture.map_or(Ok(Vec::new()), |run| self.picture(project, run));
         self.going()?;
         let new = foresight::new_cuts(before, project);
@@ -3280,11 +3400,43 @@ impl Backend {
         Ok(answer)
     }
 
+    /// The cuts whose sound an agent has to know of.
+    fn heard(
+        &self,
+        before: &Project,
+        project: &Project,
+        derived: &transcript::Derived,
+        words: &[nuzky_engine::speech::TimelineWord],
+    ) -> Vec<(i64, foresight::Heard)> {
+        let mut sound = foresight::sound(project, &derived.sources, words, &self.host.cache_dir, derived.estimated);
+        let places = project.speech_cuts.iter().zip(project.speech_cut_places());
+        let pauses: Vec<i64> =
+            places.filter(|(cut, _)| cut.kind == CutKind::Pause).filter_map(|(_, place)| place).collect();
+        let (new, picture) = (foresight::new_cuts(before, project), foresight::picture_cuts(project));
+        sound.retain(|(t, heard)| {
+            (matches!(heard, foresight::Heard::Split(_)) || !pauses.contains(t))
+                && (new.contains(t) || !picture.contains(t))
+        });
+        sound
+    }
+
+    /// The timeline as it is now and its words.
+    fn now_said(&self) -> Option<(Project, transcript::Derived)> {
+        let project = self.media_project(&self.host.session.state().ok()?.project);
+        let derived = transcript::derive(&project, &self.host.transcripts).ok()?;
+        Some((project, derived))
+    }
+
+    /// The trims after which none of `through`, cuts as `cuts_through_words` gives them, takes part of a word.
+    fn mends(&self, through: &[Value]) -> Vec<EditCmd> {
+        let Some((project, derived)) = self.now_said() else { return Vec::new() };
+        let times: Vec<i64> = through.iter().filter_map(|cut| cut["t_us"].as_i64()).collect();
+        foresight::mend(&project, &derived.sources, &derived.words, &times)
+    }
+
     /// The cuts of the timeline that take part of a word, with those words, as get_waveform(each_cut) gives them.
     fn cuts_through_words(&self) -> Vec<Value> {
-        let Ok(state) = self.host.session.state() else { return Vec::new() };
-        let project = self.media_project(&state.project);
-        let Ok(derived) = transcript::derive(&project, &self.host.transcripts) else { return Vec::new() };
+        let Some((project, derived)) = self.now_said() else { return Vec::new() };
         let mut cuts = waveform::split_words(&project, &derived.sources, &derived.words);
         cuts.retain(|cut| cut["split_words"].as_array().is_some_and(|words| !words.is_empty()));
         cuts
@@ -3303,7 +3455,7 @@ impl Backend {
         let mut edits = vec![edit];
         edits.extend(named.map(|name| EditCmd::RenameProject { name: name.into() }));
         let result = self.host.session.apply_edits(&args.run_id, &new_id(), edits, state.unchanged())?;
-        let mut answer = json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "caption_count": result.outcome.created.len(), "captions": texts});
+        let mut answer = json!({"revision": result.stamp.revision, "caption_count": result.outcome.created.len(), "captions": texts});
         if let Some(name) = named {
             answer["project_named"] = json!(name);
         }
@@ -3367,7 +3519,7 @@ impl Backend {
         let after = self.host.session.state()?.project;
         let track_id = translate::translation_track(&after, &args.language).map(|t| t.id.clone());
         Ok(with_warnings(
-            json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch, "track_id": track_id, "caption_count": result.outcome.created.len(), "created": result.outcome.created, "removed": result.outcome.removed}),
+            json!({"revision": result.stamp.revision, "track_id": track_id, "caption_count": result.outcome.created.len(), "created": result.outcome.created, "removed": result.outcome.removed}),
             warnings,
         ))
     }
@@ -3471,7 +3623,7 @@ impl Backend {
         // The engine plans the motion from the project as it is, so a retry needs no revision.
         let request_id = args.request_id.unwrap_or_else(new_id);
         let result = self.host.session.apply_edits(&args.run_id, &request_id, vec![edit], Expect::default())?;
-        Ok(json!({"revision": result.stamp.revision, "session_epoch": result.stamp.session_epoch,
+        Ok(json!({"revision": result.stamp.revision,
             "changed": result.changed, "skipped": result.outcome.skipped}))
     }
 
@@ -3850,7 +4002,7 @@ impl Backend {
             media::shade_thumbnail_zones(&mut rendered.rgba, rendered.width, rendered.height, args.format);
         }
         let png = nuzky_engine::thumbnail::encode(&rendered, ImageKind::Png)?;
-        let info = json!({"revision": state.stamp.revision, "session_epoch": state.stamp.session_epoch,
+        let info = json!({"revision": state.stamp.revision,
             "format": args.format, "time_us": thumbnail.time_us, "image": thumbnail.image, "width": rendered.width, "height": rendered.height,
             "texts": texts(thumbnail, &rendered.hidden)});
         Ok(CallToolResult::success(vec![
@@ -4334,7 +4486,7 @@ impl Backend {
         wrong.collect()
     }
 
-    fn media_project(&self, project: &Project) -> Project {
+    pub(crate) fn media_project(&self, project: &Project) -> Project {
         with_full_paths(project, &self.project_dir)
     }
 }
@@ -4355,6 +4507,51 @@ pub(crate) fn with_full_paths(project: &Project, dir: &Path) -> Project {
         asset.path = dir.join(&asset.path).to_string_lossy().into_owned();
     }
     project
+}
+
+/// An agent that read sentences knows a word's sentence, not its number: the number the sentence starts with means the
+/// word it expects there when that is said once in the sentence. Any other number means its own word alone.
+fn word_fixes(derived: &transcript::Derived, corrections: &[WordFix]) -> Vec<(usize, String, Option<String>)> {
+    let sentences = transcript::sentences(&derived.words);
+    let meant = |fix: &WordFix| {
+        let expected = fix.expected.as_deref()?.trim();
+        let reads = |i: &usize| derived.words[*i].text.trim() == expected;
+        let [from, to] = *sentences.iter().find(|[from, _]| *from == fix.i)?;
+        let mut said = (from..=to).filter(reads);
+        said.next().filter(|_| said.next().is_none())
+    };
+    corrections.iter().map(|c| (meant(c).unwrap_or(c.i), c.text.clone(), c.expected.clone())).collect()
+}
+
+/// The format of rough_cut that shows the whole picture instead of reframing it.
+const WIDE: &str = "16:9";
+
+/// The width and height of a wide canvas with the short side `canvas` has.
+fn wide(canvas: &Canvas) -> (u32, u32) {
+    let height = canvas.width.min(canvas.height);
+    (2 * (height as f64 * 16.0 / 9.0 / 2.0).round() as u32, height)
+}
+
+/// Refuses to widen a canvas whose footage was cropped or doubled to fill the shape it has: it would stay so on the wide
+/// one, and only the user or the agent knows which of its zooms, masks and moves are to stay.
+fn check_unframed(project: &Project) -> Result<()> {
+    let canvas = &project.canvas;
+    let (width, height) = wide(canvas);
+    let framed = |clip: &Clip| {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
+        project.asset(asset_id).filter(|asset| asset.kind != AssetKind::Audio).is_some_and(|asset| {
+            layout::fills(canvas, asset, &layout::base(clip)) && !layout::fills(canvas, asset, &Transform::default())
+                || !layout::stack_copies(project, std::slice::from_ref(&clip.id)).is_empty()
+        })
+    };
+    let clips = || project.tracks.iter().flat_map(|track| &track.clips).filter(|clip| !clip.layer);
+    ensure!(
+        (width, height) == (canvas.width, canvas.height) || !clips().any(framed),
+        "FOOTAGE_FRAMED: footage was cropped or stacked to fill the {}x{} canvas. Show it whole in a run of its own first, with apply_edits setLayout {{width: {width}, height: {height}, layout: \"fade\"}} and overlays by updateClip, then call rough_cut again",
+        canvas.width,
+        canvas.height
+    );
+    Ok(())
 }
 
 /// The name build_captions gives the project: the one asked for, only while the project has its first name.
@@ -4384,15 +4581,16 @@ pub(crate) fn caption_plan(
         derived.untranscribed.iter().all(|id| needed.as_ref().is_some_and(|needed| !needed.contains(id))),
         "TRANSCRIPT_MISSING: transcribe all heard assets before captions"
     );
-    captions_of(args, project, media, &derived, scope.as_deref(), cache, stopped)
+    captions_of(args, project, media, (&derived, &derived.caption_words()), scope.as_deref(), cache, stopped)
 }
 
-/// `caption_plan` from the words `derived` has that start in `scope`, whatever else is heard there.
+/// `caption_plan` from the words `derived` has that start in `scope`, whatever else is heard there. `shown` are the same
+/// words as captions show them, which depends on what is said before them.
 pub(crate) fn captions_of(
     args: &Captions,
     project: &Project,
     media: &Project,
-    derived: &transcript::Derived,
+    (derived, shown): (&transcript::Derived, &[nuzky_engine::speech::TimelineWord]),
     scope: Option<&[TimeRange]>,
     cache: &Path,
     stopped: &dyn Fn() -> bool,
@@ -4403,15 +4601,8 @@ pub(crate) fn captions_of(
     let energy = nuzky_analysis::prepared_word_energy(media, &derived.words, &derived.sources, cache)?;
     ensure!(!stopped(), "CANCELLED: job cancelled");
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    let (edit, _) = transcript::caption_edit_in(
-        &derived.words,
-        &keys,
-        project,
-        choices.look,
-        choices.grouping,
-        scope,
-        choices.place,
-    )?;
+    let (edit, _) =
+        transcript::caption_edit_in(shown, &keys, project, choices.look, choices.grouping, scope, choices.place)?;
     Ok((edit, from))
 }
 
@@ -4687,104 +4878,6 @@ fn ids_in(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Clips of the unfiltered state leave out what says nothing: a field that is null, an empty list and an Adjust
-/// of zeros. A reel's hundred captions are then a third shorter, and a beat cut's hundred clips fit the result.
-fn compact_clips(value: &mut Value) {
-    let says_nothing = |value: &Value| value.is_null() || value.as_array().is_some_and(Vec::is_empty);
-    let clips = value["tracks"].as_array_mut().into_iter().flatten().flat_map(|track| {
-        // Beside a shared one, a clip's own usual transform is what tells it apart.
-        let shared = track.get("shared_transform").is_some();
-        track["clips"].as_array_mut().into_iter().flatten().map(move |clip| (shared, clip))
-    });
-    for (shared, clip) in clips {
-        name_scene(clip);
-        let Some(clip) = clip.as_object_mut() else { continue };
-        clip.retain(|_, value| !says_nothing(value));
-        if let Some(content) = clip.get_mut("content").and_then(Value::as_object_mut) {
-            content.retain(|key, value| {
-                let neutral = key == "adjust"
-                    && value.as_object().is_some_and(|adjust| adjust.values().all(|v| v.as_f64() == Some(0.0)));
-                let usual = match key.as_str() {
-                    "cleanVoice" => *value == json!(false),
-                    "fadeInUs" | "fadeOutUs" => value.as_i64() == Some(0),
-                    "speed" => value.as_f64() == Some(1.0),
-                    "transform" => {
-                        !shared && *value == json!({"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0})
-                    }
-                    _ => false,
-                };
-                !says_nothing(value) && !neutral && !usual
-            });
-        }
-    }
-}
-
-/// While the state is longer than `max`, the track with the longest clips gives their count in `clips_omitted`
-/// instead, text tracks first, so a long video's state still answers; `get_state(range)` reads those clips.
-fn omit_clips_over(value: &mut Value, max: usize) {
-    while value.to_string().len() > max {
-        let longest = value["tracks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter(|(_, track)| track["clips"].as_array().is_some_and(|clips| !clips.is_empty()))
-            .max_by_key(|(_, track)| (track["kind"] == "text", track["clips"].to_string().len()))
-            .map(|(index, _)| index);
-        let Some(index) = longest else { return };
-        let track = &mut value["tracks"][index];
-        track["clips_omitted"] = json!(track["clips"].as_array().map_or(0, Vec::len));
-        track["clips"] = json!([]);
-    }
-}
-
-/// Unfiltered state of a reel with karaoke captions overflows an agent's tool result, mostly through the same style
-/// and transform on every caption and their word times: each text track gives its most common style and transform
-/// once, and its clips keep theirs only where they differ and leave out their words.
-fn share_text_defaults(value: &mut Value) {
-    let Some(tracks) = value["tracks"].as_array_mut() else { return };
-    for track in tracks.iter_mut().filter(|t| t["kind"] == "text") {
-        for field in ["style", "transform"] {
-            let mut counts = std::collections::BTreeMap::new();
-            for clip in track["clips"].as_array().into_iter().flatten() {
-                let value = &clip["content"][field];
-                counts.entry(value.to_string()).or_insert_with(|| (0, value.clone())).0 += 1;
-            }
-            if let Some((count, shared)) = counts.into_values().max_by_key(|(count, _)| *count)
-                && count > 1
-            {
-                for content in
-                    track["clips"].as_array_mut().into_iter().flatten().filter_map(|c| c["content"].as_object_mut())
-                {
-                    if content.get(field) == Some(&shared) {
-                        content.remove(field);
-                    }
-                }
-                track[format!("shared_{field}")] = shared;
-            }
-        }
-        for content in track["clips"].as_array_mut().into_iter().flatten().filter_map(|c| c["content"].as_object_mut())
-        {
-            content.remove("words");
-        }
-        track["words_omitted"] = json!(true);
-    }
-}
-
-/// An hour in 10 ms windows; longer media needs wider windows so results stay bounded.
-const MAX_LOUDNESS_VALUES: i64 = 360_000;
-const MAX_LOUDNESS_WINDOW_US: i64 = 3_600_000_000;
-
-pub(crate) fn loudness_window(duration_us: i64, window_us: Option<i64>) -> Result<i64> {
-    let min = (duration_us / MAX_LOUDNESS_VALUES + 1).max(10_000);
-    let window = window_us.unwrap_or(min.max(100_000));
-    ensure!(
-        (min..=MAX_LOUDNESS_WINDOW_US).contains(&window),
-        "INVALID_ARGUMENTS: loudness window_us must be {min}..={MAX_LOUDNESS_WINDOW_US} for this asset"
-    );
-    Ok(window)
-}
-
 fn ensure_file(path: &Path) -> Result<()> {
     if path.is_file() {
         return Ok(());
@@ -4951,44 +5044,6 @@ fn with_warnings(mut value: Value, warnings: Vec<String>) -> Value {
     value
 }
 
-/// The takes of analyze retakes, as agents read them.
-fn takes_json(groups: &[crate::takes::TakeGroup]) -> Value {
-    use crate::takes::Part;
-    let takes = |group: &crate::takes::TakeGroup| -> Vec<Value> {
-        group
-            .takes
-            .iter()
-            .map(|t| {
-                let words: Vec<[usize; 2]> = t
-                    .parts
-                    .iter()
-                    .filter_map(|p| match p {
-                        Part::Live { from, to } => Some([*from, *to]),
-                        Part::Cut { .. } => None,
-                    })
-                    .collect();
-                let mut cut_ids: Vec<&str> = t
-                    .parts
-                    .iter()
-                    .filter_map(|p| match p {
-                        Part::Cut { cut_id, .. } => Some(cut_id.as_str()),
-                        Part::Live { .. } => None,
-                    })
-                    .collect();
-                cut_ids.dedup();
-                json!({"text": t.text, "at_us": t.at_us, "said_us": t.said_us, "words": words, "cut_ids": cut_ids,
-                    "complete": t.complete, "fillers": t.fillers, "stutters": t.stutters, "pauses": t.pauses})
-            })
-            .collect()
-    };
-    json!(
-        groups
-            .iter()
-            .map(|g| json!({"takes": takes(g), "best": g.best, "why": g.why, "kept": g.kept}))
-            .collect::<Vec<_>>()
-    )
-}
-
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).context("INVALID_ARGUMENTS")
 }
@@ -5017,8 +5072,13 @@ pub(crate) fn tool_error(backend: &Backend, message: String) -> CallToolResult {
     let message = error_message(message);
     let stamp = backend.host.session.stamp();
     CallToolResult::structured_error(json!({
-        "error": message, "revision": stamp.revision, "session_epoch": stamp.session_epoch,
+        "error": message, "revision": stamp.revision,
     }))
+}
+
+fn with_sheets(info: &Value, sheets: Vec<Vec<u8>>) -> CallToolResult {
+    let pictures = sheets.into_iter().map(|png| ContentBlock::image(BASE64_STANDARD.encode(png), "image/png"));
+    CallToolResult::success(std::iter::once(ContentBlock::text(info.to_string())).chain(pictures).collect())
 }
 
 fn caption_stats(project: &Project) -> Value {
@@ -5141,24 +5201,24 @@ mod tests {
         assert!(error.starts_with("INVALID_RUN") && error.contains("fix {}"), "{error}");
         assert_eq!(apply(json!({"request_id":"d","fix":{}})).unwrap()["created"].as_array().unwrap().len(), 1);
 
-        let clip = done["created"][1].as_str().unwrap();
+        let clip = done["created"][1][0].as_str().unwrap();
         let set = json!([{"type":"updateGraphic","clipId":clip,"set":{"#small.radius":0.4}}]);
         apply(json!({"request_id":"c","edits":set})).unwrap();
         let state = |arguments: Value| backend.call("get_state", arguments).unwrap().structured_content.unwrap();
         let shown = |state: &Value| -> Value {
             let mut clips = state["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap());
-            clips.find(|c| c["id"] == *clip).unwrap().clone()
+            clips.find(|c| c[0] == *clip).unwrap()[4].clone()
         };
         for asked in [json!({}), json!({"range":[0, 1_000_000]})] {
             let state = state(asked);
-            let scene = &shown(&state)["content"]["scene"];
+            let scene = &shown(&state)["scene"];
             assert_eq!(scene["three.objects"], json!(["[0] sphere #ff0000", "#small sphere"]), "{scene}");
             assert_eq!((&scene["name"], &scene["object_count"]), (&json!("Balls"), &json!(2)));
             assert!(scene["scene_omitted"].as_str().unwrap().contains(clip), "it says how to read the whole: {scene}");
             assert!(!state.to_string().contains("radius"), "no object comes with what it is made of");
         }
-        let mut copy = shown(&state(json!({"range":[0, 1_000_000]})));
-        copy["id"] = json!("copy");
+        let short = shown(&state(json!({"range":[0, 1_000_000]})));
+        let copy = json!({"id": "copy", "startUs": 0, "durationUs": 3_000_000, "content": short});
         let paste = json!([{"type":"pasteClips","atUs":0,
             "clips":[{"clip":copy,"trackId":"x","trackKind":"video","keepInPlace":false}]}]);
         let refused = format!("{:#}", apply(json!({"request_id":"p","edits":paste})).unwrap_err());
@@ -5169,6 +5229,54 @@ mod tests {
             let whole = state(asked).to_string();
             assert!(whole.contains("\"radius\":0.4") && whole.contains("#00ff00"), "{whole}");
         }
+        drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_answers_with_what_is_not_as_it_was_sent() {
+        let dir = std::env::temp_dir().join(format!("told-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("project.nuzky");
+        std::fs::write(&path, serde_json::to_vec(&Project::new("told")).unwrap()).unwrap();
+        let backend = Backend::open(&path, true, dir.join("cache")).unwrap();
+        let run = backend.call("begin_run", json!({"label":"told"})).unwrap().structured_content.unwrap();
+        let apply = |request: &str, edits: Value| {
+            let batch = json!({"run_id":run["run_id"],"request_id":request,"edits":edits});
+            backend.call("apply_edits", batch).unwrap().structured_content.unwrap()
+        };
+        let text = |at: i64, text: &str| json!({"type":"addText","startUs":at,"text":text,"style":{"fontSize":90.3,"color":"#ffffff"}});
+        let made = apply("a", json!([text(8_000_000, "C"), text(0, "A"), text(4_000_000, "B")]));
+        let starts: Vec<&Value> = made["created"].as_array().unwrap().iter().map(|row| &row[2]).collect();
+        assert_eq!(starts, [&json!(8_000_000), &json!(0), &json!(4_000_000)], "in the order of the edits: {made}");
+        assert!(made["set_by_nuzky"].is_null(), "{made}");
+        let (a, b, track) = (&made["created"][1][0], &made["created"][2][0], &made["created"][1][1]);
+
+        let animate = |clip: &Value, long: i64| json!({"type":"setAnimation","clipId":clip,"slot":"in","animation":{"kind":"fade","durationUs":long}});
+        let set = apply("b", json!([animate(a, 40_000_000), animate(b, 500_000)]));
+        assert_eq!(set["changed_as_sent"], 1, "{set}");
+        assert_eq!(set["set_by_nuzky"], json!([[{"animIn.durationUs":3_000_000}, [a]]]));
+
+        let again = apply("b2", json!([animate(a, 40_000_000)]));
+        assert_eq!(
+            again["set_by_nuzky"],
+            json!([[{"animIn.durationUs":3_000_000}, [a]]]),
+            "limited as before: {again}"
+        );
+
+        let cut = json!([{"type":"rippleDeleteRanges","ranges":[{"startUs":3_200_000,"endUs":3_700_000}]}]);
+        let cut = apply("c", cut);
+        assert_eq!(cut["moved"], json!([[track, b, 3_500_000, 2, -500_000]]), "{cut}");
+        let through = json!([{"type":"updateClip","clipId":b,"text":"B2","fadeInUs":500_000},
+            {"type":"rippleDeleteRanges","ranges":[{"startUs":3_400_000,"endUs":6_600_000}]}]);
+        let through = apply("d", through);
+        assert_eq!((&through["removed"], &through["removed_as_sent"]), (&json!([b]), &Value::Null), "{through}");
+        let ignored = apply("e", json!([{"type":"updateClip","clipId":a,"text":"A2","fadeInUs":500_000}]));
+        assert_eq!(ignored["set_by_nuzky"], json!([[{"fadeInUs":null}, [a]]]), "a text has no fade: {ignored}");
+        let off = apply("f", json!([{"type":"setAnimation","clipId":a,"slot":"in","animation":null}]));
+        assert_eq!((&off["changed_as_sent"], &off["set_by_nuzky"]), (&json!(1), &Value::Null), "{off}");
+        let gone = apply("g", json!([{"type":"deleteClips","clipIds":[a]}]));
+        assert_eq!((&gone["removed_as_sent"], &gone["removed"]), (&json!(1), &Value::Null), "{gone}");
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -5331,6 +5439,10 @@ mod transcript_tests {
             object_refused: Arc::default(),
             voice_refused: Arc::default(),
             answer_within: None,
+            wait_within: None,
+            frame_width: None,
+            kept: Mutex::default(),
+            alone: Mutex::default(),
             phone: None,
         };
         (dir, backend, project)
@@ -5373,6 +5485,93 @@ mod transcript_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The panel's agent sends no run_id: its edits are one undo step, an export waits until it heard of a word cut
+    /// through and leaves the editor free, and nothing starts over after Stop.
+    #[test]
+    fn nuzky_opens_and_keeps_the_runs_of_the_panels_agent() {
+        let (dir, backend, project) = fixture();
+        let host = backend.host.clone();
+        host.jobs.begin_conversation("chat");
+        let client = || Client { id: "chat".into(), access: Access::Write };
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
+        let call = |name: &str, arguments: Value| agent.call(name, arguments).map(|a| a.structured_content.unwrap());
+        let open = || host.session.state().unwrap().open_run.is_some();
+        let rename = |name: &str| json!({"request_id": name, "edits": [{"type": "renameProject", "name": name}]});
+        call("apply_edits", rename("First")).unwrap();
+        let trim =
+            json!({"type": "trimClip", "clipId": project.tracks[0].clips[0].id, "startUs": 0, "durationUs": 4_700_000});
+        call("apply_edits", json!({"request_id": "trim", "edits": [trim]})).unwrap();
+        assert!(open());
+        let export = json!({"path": dir.join("cut.fcpxml")});
+        let refused = call("export_timeline", export.clone()).unwrap();
+        assert_eq!(refused["cuts_through_words"][0]["split_words"], json!(["word4"]), "{refused}");
+        assert!(!open() && !dir.join("cut.fcpxml").exists());
+        let again = call("export_timeline", export);
+        assert!(again.as_ref().map_or(true, |done| done["not_exported"].is_null()), "{again:?}");
+        call("apply_edits", rename("Second")).unwrap();
+        assert_eq!(call("end_run", json!({"action": "keep"})).unwrap()["cuts_through_words"][0]["t_us"], 4_700_000);
+        assert_eq!(call("end_run", json!({"action": "keep"})).unwrap()["ended"], false);
+        host.session.undo().unwrap();
+        assert!(host.session.state().unwrap().project.same_as(&project), "one Undo takes back the whole message");
+
+        call("apply_edits", rename("Third")).unwrap();
+        host.stop_run().unwrap();
+        let late = format!("{:#}", call("apply_edits", rename("Late")).unwrap_err());
+        assert!(late.starts_with("RUN_STOPPED") && !open(), "{late}");
+        let terminal = Client { id: "terminal".into(), access: Access::Write };
+        let terminal = Backend::shared(host.clone(), &dir.join("project.nuzky"), terminal).unwrap();
+        assert!(terminal.call("apply_edits", rename("Terminal")).is_err() && !open());
+        drop((agent, terminal));
+
+        // Another message while the first one's run is open begins an undo step of its own.
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
+        let name = || host.session.state().unwrap().project.name;
+        host.session.new_message();
+        agent.call("apply_edits", rename("Fourth")).unwrap();
+        host.session.new_message();
+        agent.call("apply_edits", rename("Fifth")).unwrap();
+        agent.call("end_run", json!({"action": "keep"})).unwrap();
+        agent.call("apply_edits", rename("Sixth")).unwrap();
+        agent.disconnect().unwrap();
+        host.session.undo().unwrap();
+        assert_eq!(name(), "Fourth");
+
+        // A job that has yet to write into the run keeps it open, whatever the agent does meanwhile.
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
+        agent.call("apply_edits", rename("Seventh")).unwrap();
+        let run = host.session.state().unwrap().open_run.unwrap().run_id;
+        let looks = |cancel: Arc<AtomicBool>, _: nuzky_session::jobs::Progress| {
+            while !cancel.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(json!({}))
+        };
+        host.start_job("chat", Some(&run), MATTE, host.session.stamp(), looks).unwrap();
+        assert!(!host.jobs.works_in(&run), "finding the person writes nothing into the run");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let work = move |_, _: nuzky_session::jobs::Progress| Ok(json!({"held": held.recv().is_err()}));
+        let job = host.start_job("chat", Some(&run), "enhance", host.session.stamp(), work).unwrap()["job_id"].clone();
+        host.session.new_message();
+        agent.call("apply_edits", rename("Eighth")).unwrap();
+        agent.call("job", json!({"job_id": job, "action": "wait", "timeout_s": 0})).unwrap();
+        assert_eq!(host.session.state().unwrap().open_run.unwrap().run_id, run);
+        drop(release);
+        agent.call("job", json!({"job_id": job, "action": "wait"})).unwrap();
+        agent.call("apply_edits", rename("Ninth")).unwrap();
+        assert_ne!(host.session.state().unwrap().open_run.unwrap().run_id, run);
+        agent.disconnect().unwrap();
+        host.session.undo().unwrap();
+        assert_eq!(name(), "Eighth");
+
+        // Stop between two runs, as during an export, ends the conversation.
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
+        host.jobs.end_conversation("chat");
+        let late = format!("{:#}", agent.call("apply_edits", rename("Too late")).unwrap_err());
+        assert!(late.starts_with("RUN_STOPPED") && name() == "Eighth", "{late}");
+        drop((agent, backend, host));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn the_panels_agent_leaves_one_undo_step_for_a_message_and_another_agent_one_per_run() {
         let (dir, backend, project) = fixture();
@@ -5400,7 +5599,42 @@ mod transcript_tests {
         two_runs("terminal");
         host.session.undo().unwrap();
         assert_eq!(name(), "terminal First");
-        drop((backend, host));
+
+        // A call in a run of its own leaves nothing open, a later one joins its undo step, and a failed one changes nothing.
+        let terminal = Client { id: "alone".into(), access: Access::Write };
+        let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), terminal).unwrap();
+        let rename = |run: &str, name: &str| {
+            let edit = json!({"run_id": run, "request_id": name, "edits": [{"type": "renameProject", "name": name}]});
+            let done = agent.call("apply_edits", edit).map(|answer| answer.structured_content.unwrap());
+            assert!(host.session.state().unwrap().open_run.is_none());
+            done.map(|answer| answer["run_id"].as_str().unwrap().to_owned())
+        };
+        let first = rename("alone", "Alone").unwrap();
+        assert_eq!(rename("alone", "Alone").unwrap(), first, "the same call again is answered, not done twice");
+        rename(&first, "Mended").unwrap();
+        let broken = json!({"run_id": first, "request_id": "broken", "edits": [
+            {"type": "renameProject", "name": "Broken"},
+            {"type": "trimClip", "clipId": "none", "startUs": 0, "durationUs": 1_000_000}]});
+        assert!(agent.call("apply_edits", broken).is_err());
+        assert!(host.session.state().unwrap().open_run.is_none() && name() == "Mended");
+        rename("alone", "Another message").unwrap();
+        host.session.undo().unwrap();
+        assert_eq!(name(), "Mended");
+        host.session.undo().unwrap();
+        assert_eq!(name(), "terminal First");
+
+        // It cut into a word and heard of it, so the export waits once and says how to mend it.
+        let clip = project.tracks[0].clips[0].id.clone();
+        let trim = json!({"type": "trimClip", "clipId": clip, "startUs": 0, "durationUs": 4_750_000});
+        let edit = |edits: Value| json!({"run_id": "alone", "request_id": edits.to_string(), "edits": edits});
+        agent.call("apply_edits", edit(json!([trim]))).unwrap();
+        let hand_on = || agent.call("export_timeline", json!({"path": dir.join("cut.fcpxml")}));
+        let held = hand_on().unwrap().structured_content.unwrap();
+        assert!(!held["not_exported"].is_null() && !dir.join("cut.fcpxml").exists(), "{held}");
+        agent.call("apply_edits", edit(held["mend"].clone())).unwrap();
+        assert!(backend.cuts_through_words().is_empty());
+        assert!(hand_on().map_or(true, |done| done.structured_content.unwrap()["not_exported"].is_null()));
+        drop((agent, backend, host));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -5428,7 +5662,10 @@ mod transcript_tests {
             backend.dispatch("edit_transcript", apply, &changed).unwrap_err().to_string().contains("SPEECH_CHANGED")
         );
         let transcript = backend.get_transcript(GetTranscript::default(), &changed).unwrap();
-        assert_eq!(transcript["words"].as_array().unwrap().len(), 5);
+        let lines = |words: &Value| -> usize {
+            words.as_array().unwrap().iter().map(|sentence| sentence.as_str().unwrap().lines().count()).sum()
+        };
+        assert_eq!(lines(&transcript["words"]), 5);
         backend.host.session.end_run(&run.run_id, nuzky_session::EndAction::Keep).unwrap();
         backend.host.session.undo_run(&run.run_id).unwrap();
         assert_eq!(backend.host.session.state().unwrap().project, project);
@@ -5445,6 +5682,39 @@ mod transcript_tests {
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// A voice that recognition did not write fills the pause after the second word.
+    #[test]
+    fn an_agent_hears_of_a_voice_only_in_a_cut_it_chose() {
+        let (dir, backend, project) = fixture();
+        let mut samples = vec![0f32; 10 * 48_000 * nuzky_engine::model::CHANNELS];
+        for (from, to) in (0..8).map(|i| (500 + i * 1_000, 900 + i * 1_000)).chain([(1_900, 2_500)]) {
+            samples[from * 48 * nuzky_engine::model::CHANNELS..to * 48 * nuzky_engine::model::CHANNELS].fill(0.1);
+        }
+        let pcm = nuzky_engine::audio::pcm_path(&backend.host.cache_dir, &project.assets[0]);
+        std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
+        std::fs::write(&pcm, samples.iter().flat_map(|s| s.to_ne_bytes()).collect::<Vec<u8>>()).unwrap();
+        let state = backend.host.session.state().unwrap();
+        let key = backend.get_transcript(GetTranscript::default(), &state).unwrap()["transcript_key"].clone();
+        let plan = |more: Value| {
+            let mut args = json!({"transcript_key": key, "shorten_pauses_us": 300_000, "dry_run": true});
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            backend.dispatch("edit_transcript", args, &state).unwrap()
+        };
+        let heard = |plan: &Value| plan["cuts"].to_string().contains("sound runs through");
+        let paused = plan(json!({}));
+        let cut = |plan: &Value, t: i64| {
+            let holds = |r: &Value| r["startUs"].as_i64().unwrap() <= t && t < r["endUs"].as_i64().unwrap();
+            plan["ranges"].as_array().unwrap().iter().any(holds)
+        };
+        assert!(cut(&paused, 1_200_000) && !cut(&paused, 2_200_000), "{paused}");
+        assert!(!heard(&paused), "{paused}");
+        let chosen = plan(json!({"delete": [[2, 2]]}));
+        assert!(cut(&chosen, 2_600_000) && heard(&chosen), "{chosen}");
+        drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn transcript_request_id_retries_failed_save_without_cutting_again() {
         let (dir, backend, before) = fixture();
@@ -5556,7 +5826,9 @@ mod transcript_tests {
         let shown = caption(&backend);
         assert!(shown.contains("fixed") && !shown.contains("word3"), "{shown}");
         let after = call("get_transcript", json!({})).unwrap();
-        assert_eq!(after["words"][3][3], "fixed");
+        let said: Vec<_> =
+            after["words"].as_array().unwrap().iter().flat_map(|s| s.as_str().unwrap().lines()).collect();
+        assert!(said[3].starts_with("3 ") && said[3].contains(" fixed"), "{said:?}");
         assert_eq!(after["transcript_key"], fixed["transcript_key"]);
         // The old key numbers words that read differently now.
         let stale = json!({"run_id": run_id, "transcript_key": key, "corrections": [{"i": 4, "text": "x"}]});

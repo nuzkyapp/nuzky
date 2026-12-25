@@ -19,15 +19,6 @@ struct Client {
     dir: PathBuf,
     seq: u64,
 }
-/// Words of get_transcript by name; an agent reads them as [i, start_us, end_us, text], and p when it is low.
-fn with_named_words(tool: &str, mut result: Value) -> Value {
-    if tool == "get_transcript" {
-        for word in result.get_mut("words").and_then(Value::as_array_mut).into_iter().flatten() {
-            *word = json!({"i": word[0], "start_us": word[1], "end_us": word[2], "text": word[3], "p": word[4]});
-        }
-    }
-    result
-}
 
 impl Client {
     fn start(root: &std::path::Path) -> Self {
@@ -113,7 +104,7 @@ impl Client {
         let result = self.rpc("tools/call", json!({"name":tool,"arguments":args}));
         assert!(result.get("error").is_none(), "{result}");
         assert_ne!(result["result"]["isError"], true, "{result}");
-        with_named_words(tool, result["result"]["structuredContent"].clone())
+        crate::named(tool, result["result"]["structuredContent"].clone())
     }
     fn wait_job(&mut self, job: Value) -> Value {
         let deadline = Instant::now() + Duration::from_secs(600);
@@ -196,8 +187,9 @@ fn headless_rough_cut_exports_reels_and_saves_captions() {
     let captions = c.call("build_captions", json!({"run_id":run["run_id"],"style_preset":"reel"}));
     assert!(captions["caption_count"].as_u64().unwrap() > 0, "{captions}");
     c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
-    // Unfiltered get_state shares the captions' common style; a range returns every clip whole.
-    let state = c.call("get_state", json!({"range":{"startUs":0,"endUs":i64::MAX}}));
+    // get_state gives rows; the ids of its clips give every clip whole.
+    let state = c.call("get_state", json!({}));
+    let state = c.call("get_state", crate::every_clip(&state));
     // Nuzky's own folder is hidden from the user, so a video named without a folder goes where theirs are.
     let output =
         c.dir.join("home").join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" }).join("rough-cut.mp4");
@@ -220,7 +212,7 @@ fn headless_rough_cut_exports_reels_and_saves_captions() {
             assert!(std::mem::take(&mut style.even_lines));
         }
     }
-    assert_eq!(serde_json::to_value(&seen).unwrap(), state["tracks"]);
+    assert_eq!(serde_json::from_value::<Vec<nuzky_engine::model::Track>>(state["tracks"].clone()).unwrap(), seen);
     let track = saved
         .tracks
         .iter()

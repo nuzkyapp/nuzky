@@ -9,7 +9,7 @@ use rmcp::{ServiceExt, model::CallToolResult};
 use serde_json::Value;
 
 use crate::{
-    Server, catalog,
+    Server, catalog, panel_catalog,
     tools::{self, Backend},
 };
 
@@ -47,6 +47,11 @@ fn answer(result: Result<Result<CallToolResult>, tokio::task::JoinError>) -> Cal
 /// tools answer with a job once it is done (`Backend::answering_jobs`). Headless, any value only does the latter, so a
 /// measurement sees what the panel's agent does.
 pub const CONVERSATION_VAR: &str = "NUZKY_CONVERSATION";
+
+/// How long the panel's agent said it lets a tool take.
+pub(crate) fn wait_s() -> Option<u64> {
+    std::env::var(nuzky_agent::WAIT_VAR).ok()?.parse().ok()
+}
 
 /// Set by the app's check that an agent's own `--current` command reaches it: the server first hands
 /// the app this nonce, and without an app to take it, fails, so the agent's health check fails too.
@@ -103,7 +108,7 @@ pub fn run(project: &Path, allow_write: bool, cache: PathBuf) -> Result<()> {
     }
     let backend = Backend::open(project, allow_write, cache)?;
     let of_the_panel = std::env::var_os(CONVERSATION_VAR).is_some();
-    serve(Target::Local(Arc::new(if of_the_panel { backend.answering_jobs() } else { backend })))
+    serve(Target::Local(Arc::new(if of_the_panel { backend.answering_jobs().waiting(wait_s()) } else { backend })))
 }
 
 /// Ends the AI panel's agent when Nuzky is gone without having stopped it, as after a crash: it could change nothing
@@ -139,11 +144,16 @@ fn end_with_app(remote: Arc<crate::ipc::Remote>) -> Result<()> {
 fn serve(target: Target) -> Result<()> {
     let target = Arc::new(target);
     let parts = crate::parts::Parts::from_env();
-    let mut tools = catalog()?;
+    let mut tools = if std::env::var_os(CONVERSATION_VAR).is_some() { panel_catalog()? } else { catalog()? };
     if parts.is_some() {
         tools.push(crate::parts::tool()?);
     }
-    let server = Server { target: target.clone(), tools: Arc::new(tools), parts: parts.map(Arc::new) };
+    let server = Server {
+        target: target.clone(),
+        tools: Arc::new(tools),
+        offered: crate::offered::Offered::of_the_conversation().map(Arc::new),
+        parts: parts.map(Arc::new),
+    };
     let runtime =
         tokio::runtime::Builder::new_multi_thread().enable_all().build().context("MCP_FAILED: starting runtime")?;
     let (input, mut writer) = tokio::io::duplex(64 * 1024);

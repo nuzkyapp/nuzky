@@ -5,11 +5,14 @@
 
 use crate::attachments::{Attachment, AttachmentKind, model_image};
 use crate::team::Team;
+use anyhow::Context as _;
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use nuzky_agent::{AgentEvent, AgentId, Message, Tools, Turn, forget_thinking};
+use nuzky_mcp::known::{Known, Task};
 use nuzky_mcp::{Access, Backend, Client, phone::Phone};
 use nuzky_session::host::Host;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -202,11 +205,72 @@ pub fn in_app_tools(
     phone: Option<Phone>,
 ) -> anyhow::Result<Arc<dyn Tools>> {
     let client = Client { id: owner, access: Access::Write };
-    let backend = Backend::shared(host, path, client)?.answering_jobs();
+    let backend = Backend::shared(host, path, client)?
+        .answering_jobs()
+        .waiting(Some(nuzky_agent::LONGEST_WAIT_S))
+        .with_small_frames();
     Ok(Arc::new(InApp(match phone {
         Some(phone) => backend.on_a_phone(phone),
         None => backend,
     })))
+}
+
+/// The longest side Claude sees of a picture; it scales a larger one down to this itself.
+const CLAUDE_SIDE: u32 = 2576;
+/// Under the 10 MB in base64 Anthropic takes of a picture.
+const CLAUDE_CHARS: usize = 9_500_000;
+
+struct ForClaude(Arc<dyn Tools>);
+
+impl Tools for ForClaude {
+    fn call(&self, name: &str, arguments: Value) -> Value {
+        let mut answer = self.0.call(name, arguments);
+        for part in answer["content"].as_array_mut().into_iter().flatten().filter(|part| part["type"] == "image") {
+            let Some(data) = part["data"].as_str() else { continue };
+            match smaller_picture(data) {
+                Ok(Some((mime, data))) => (part["mimeType"], part["data"]) = (json!(mime), json!(data)),
+                Ok(None) => {}
+                Err(error) => log::warn!("A picture goes to Claude at its full size: {error:#}"),
+            }
+        }
+        answer
+    }
+
+    fn end(&self) -> anyhow::Result<()> {
+        self.0.end()
+    }
+}
+
+/// `run` for a turn that sends its answers to Anthropic itself: Anthropic refuses a whole request
+/// over one picture of more than 10 MB, or of more than 3000 px a side among more than 20 pictures
+/// (https://platform.claude.com/docs/en/build-with-claude/vision#request-limits). Claude Code scales pictures itself.
+pub fn for_claude(run: Arc<dyn Tools>) -> Arc<dyn Tools> {
+    Arc::new(ForClaude(run))
+}
+
+/// The base64 PNG `data` as Anthropic takes it, with its type, or `None` when it is small enough as it is.
+fn smaller_picture(data: &str) -> anyhow::Result<Option<(&'static str, String)>> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(BASE64_STANDARD.decode(data)?)).read_info()?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width.max(height) <= CLAUDE_SIDE && data.len() <= CLAUDE_CHARS {
+        return Ok(None);
+    }
+    let mut rgba = vec![0; reader.output_buffer_size().context("The picture is too large")?];
+    let shown = reader.next_frame(&mut rgba)?;
+    anyhow::ensure!((shown.color_type, shown.bit_depth) == (png::ColorType::Rgba, png::BitDepth::Eight), "Not RGBA");
+    let small = nuzky_vision::frame::Frame { width, height, rgba }.fit(CLAUDE_SIDE);
+    let made = BASE64_STANDARD.encode(nuzky_engine::enhance::png(&small.rgba, small.width, small.height)?);
+    if made.len() <= CLAUDE_CHARS {
+        return Ok(Some(("image/png", made)));
+    }
+    for quality in [2, 4, 8, 16, 31] {
+        let made =
+            BASE64_STANDARD.encode(nuzky_engine::thumbnail::jpeg(&small.rgba, small.width, small.height, quality)?);
+        if made.len() <= CLAUDE_CHARS {
+            return Ok(Some(("image/jpeg", made)));
+        }
+    }
+    anyhow::bail!("The picture stays over 10 MB")
 }
 
 /// The project an agent may edit now: refused while another agent's run is open, saying the user can stop it
@@ -497,6 +561,8 @@ impl AgentPanel {
             Some((_, started)) => {
                 if started.steer(prompt) {
                     host.session.new_message();
+                    // The agent reads it once the call it is on answers, which a wait for a job else does minutes later.
+                    host.jobs.message();
                     return Ok("taken");
                 }
                 started.resumable()
@@ -642,6 +708,9 @@ pub struct PromptContext {
     /// Make a thumbnail in the AI panel: the agent gets the MCP prompt `thumbnail` instead of the label.
     #[serde(default)]
     pub thumbnail: bool,
+    /// What a button of Nuzky's asks for, so what the agent needs for it goes with the message.
+    #[serde(default)]
+    pub task: Option<Task>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
@@ -651,13 +720,21 @@ fn timecode(us: i64) -> String {
     format!("{:02}:{:05.2}", (s / 60.0).floor() as i64, s % 60.0)
 }
 
+/// What the agent that gets a message has already, and what the message can bring it.
+#[derive(Default)]
+pub struct Reader {
+    pub known: Option<Known>,
+    /// The agent has all of `nuzky_mcp::instructions`, the creator's style among them.
+    pub styled: bool,
+}
+
 /// The message as the agent gets it: the user's words, then what they had selected.
-fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) -> String {
+fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project, reader: &Reader) -> String {
     use nuzky_engine::model::{ClipContent, TrackKind};
     let thumbnail;
     let text = if context.thumbnail {
         // What the user typed beside Make a thumbnail are their wishes.
-        thumbnail = nuzky_mcp::thumbnail_prompt(if text.trim().is_empty() { "none" } else { text });
+        thumbnail = nuzky_mcp::thumbnail_prompt(if text.trim().is_empty() { "none" } else { text }, reader.styled);
         thumbnail.as_str()
     } else {
         text
@@ -786,6 +863,9 @@ fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project) 
             ),
         });
     }
+    let task = if context.thumbnail { Some(&Task::Thumbnail) } else { context.task.as_ref() };
+    let known = task.zip(reader.known.as_ref()).map(|(task, known)| known.for_task(task));
+    lines.extend(known.filter(|known| !known.is_empty()));
     if lines.is_empty() { text.to_owned() } else { format!("{text}\n\n{}", lines.join("\n")) }
 }
 
@@ -795,6 +875,7 @@ pub fn message(
     text: &str,
     context: &PromptContext,
     project: &nuzky_engine::Project,
+    reader: &Reader,
 ) -> Result<Message, String> {
     let images = context
         .attachments
@@ -807,7 +888,7 @@ pub fn message(
             })
         })
         .collect::<Result<_, String>>()?;
-    Ok(Message { text: prompt(text, context, project), images })
+    Ok(Message { text: prompt(text, context, project, reader), images })
 }
 
 #[cfg(test)]
@@ -823,6 +904,26 @@ mod tests {
         for id in ["", "../chat", "a/b", "a\\b", "a.json", "é", &"a".repeat(65)] {
             assert!(validate_chat_id(id).unwrap_err().starts_with("INVALID_CHAT:"), "{id}");
         }
+    }
+
+    #[test]
+    fn a_picture_anthropic_would_refuse_reaches_claude_smaller() {
+        let picture = |w: u32, h: u32, value: fn(usize) -> u8| {
+            let rgba: Vec<u8> = (0..(w * h * 4) as usize).map(value).collect();
+            BASE64_STANDARD.encode(nuzky_engine::enhance::png(&rgba, w, h).unwrap())
+        };
+        assert_eq!(smaller_picture(&picture(1280, 2372, |_| 255)).unwrap(), None);
+        let (mime, data) = smaller_picture(&picture(5120, 1488, |_| 255)).unwrap().unwrap();
+        let bytes = BASE64_STANDARD.decode(data).unwrap();
+        let made = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+        assert_eq!((mime, made.info().width, made.info().height), ("image/png", 2576, 749));
+        let noise = picture(2560, 1488, |i| match i % 4 {
+            3 => 255,
+            _ => ((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32).pow(2).to_le_bytes()[3],
+        });
+        assert!(noise.len() > CLAUDE_CHARS, "{}", noise.len());
+        let (mime, data) = smaller_picture(&noise).unwrap().unwrap();
+        assert!(mime == "image/jpeg" && data.len() <= CLAUDE_CHARS, "{mime} {}", data.len());
     }
 
     #[test]
@@ -862,9 +963,10 @@ mod tests {
             frame: true,
             style: false,
             thumbnail: false,
+            task: None,
             attachments: Vec::new(),
         };
-        let text = prompt("Zkrať to", &context, &project);
+        let text = prompt("Zkrať to", &context, &project, &Reader::default());
         assert!(text.starts_with("Zkrať to\n\n[Nuzky] Playhead: 00:07.20 (7200000 µs)."), "{text}");
         assert!(text.contains("inspect_frames at 7200000 µs"));
         let none = PromptContext {
@@ -873,16 +975,17 @@ mod tests {
             frame: true,
             style: false,
             thumbnail: false,
+            task: None,
             attachments: Vec::new(),
         };
-        assert_eq!(prompt("Ahoj", &none, &project), "Ahoj");
+        assert_eq!(prompt("Ahoj", &none, &project, &Reader::default()), "Ahoj");
         let mut templated = project.clone();
         templated.template = Some(nuzky_engine::model::ProjectTemplate {
             name: "reel.mp4".into(),
             summaries: vec!["A new shot every 1.6 s".into()],
             text: "# Template: reel.mp4\n".into(),
         });
-        let text = prompt("Sestříhej to", &none, &templated);
+        let text = prompt("Sestříhej to", &none, &templated, &Reader::default());
         assert!(text.contains("cut like \"reel.mp4\"") && text.contains("get_state's template"), "{text}");
         use serde_json::{from_value, json};
         let mut selected = Project::new("selection");
@@ -899,7 +1002,7 @@ mod tests {
         ]))
         .unwrap();
         let selection: PromptContext = from_value(json!({"selection":["song-clip"]})).unwrap();
-        let text = prompt("Zkrať to", &selection, &selected);
+        let text = prompt("Zkrať to", &selection, &selected, &Reader::default());
         assert!(text.contains("covering 00:00.00–01:24.10 (0–84100000 µs)"), "{text}");
         assert!(text.contains("song-clip (\"My song\", audio track)"), "{text}");
         let attachment = |path: &str, kind| Attachment { path: path.into(), kind, name: String::new(), preview: None };
@@ -910,7 +1013,7 @@ mod tests {
             ],
             ..none
         };
-        let text = prompt("", &attached, &project);
+        let text = prompt("", &attached, &project, &Reader::default());
         assert!(
             text.contains("picture /a/shot.png; you see it with this message. To put it in the video or on a cover")
                 && text.contains("video /a/clip.mov. To see or use it, add it to the project with import_media"),
@@ -922,28 +1025,29 @@ mod tests {
             frame: false,
             style: true,
             thumbnail: false,
+            task: None,
             attachments: Vec::new(),
         };
-        let text = prompt("Nestříhej mi rozloučení", &style, &project);
+        let text = prompt("Nestříhej mi rozloučení", &style, &project, &Reader::default());
         assert!(
             text.starts_with("Nestříhej mi rozloučení\n\n[Nuzky] The user writes from the Your style page")
                 && text.contains("change_style"),
             "{text}"
         );
         let thumbnail = PromptContext { thumbnail: true, playhead_us: Some(0), style: false, ..style };
-        let text = prompt("", &thumbnail, &project);
+        let text = prompt("", &thumbnail, &project, &Reader::default());
         assert!(text.starts_with("Make a 9:16 cover") && text.contains("export_thumbnail"), "{text}");
         assert!(
             text.contains("wishes, which win over the steps: none") && text.contains("[Nuzky] Playhead: 00:00.00"),
             "{text}"
         );
-        let text = prompt("Hook: I QUIT SUGAR", &thumbnail, &project);
+        let text = prompt("Hook: I QUIT SUGAR", &thumbnail, &project, &Reader::default());
         assert!(text.contains("wishes, which win over the steps: Hook: I QUIT SUGAR"), "{text}");
         let mut covered = Project::new("t");
         covered
             .thumbnails
             .push(serde_json::from_value(serde_json::json!({"format": "cover_9x16", "timeUs": 10_620_000})).unwrap());
-        let text = prompt("", &thumbnail, &covered);
+        let text = prompt("", &thumbnail, &covered, &Reader::default());
         assert!(
             text.contains("[Nuzky] The project's cover_9x16 already uses the frame at 00:10.62 (10620000 µs)"),
             "{text}"
@@ -957,7 +1061,7 @@ mod tests {
             asset_id: "logo".into(),
             transform: nuzky_engine::model::Transform::default(),
         }];
-        let text = prompt("", &thumbnail, &covered);
+        let text = prompt("", &thumbnail, &covered, &Reader::default());
         assert!(
             text.contains("[Nuzky] The project's cover_9x16 has the images logo.png (logo) over it: keep them"),
             "{text}"

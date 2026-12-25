@@ -15,6 +15,7 @@ pub use plan::{Ask, Mode, Plan};
 use crate::agent_panel::AgentPanel;
 use nuzky_agent::{AgentEvent, ErrorCode, Message, Turn};
 use nuzky_engine::Project;
+use nuzky_mcp::known::Known;
 use nuzky_session::host::Host;
 use nuzky_session::turns::{Queue, Turns};
 use nuzky_session::{EndAction, Mode as Open, ProjectSession, Target};
@@ -210,6 +211,11 @@ pub struct Team {
     together: AtomicBool,
     /// Lets go of the copies after the agents ended.
     leaving: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// The state of the project at `path` for an agent about to start on it.
+fn as_it_is(host: &Arc<Host>, path: &Path, owner: &str) -> String {
+    Known::new(host, path, owner).map_or_else(|_| "[Nuzky] Call get_state first.".to_owned(), |known| known.as_it_is())
 }
 
 fn new_id() -> String {
@@ -428,7 +434,9 @@ impl Team {
                     self.together.store(true, Ordering::Release);
                     *phase = Phase::First;
                 }
-                if let Err(message) = self.shell.go_on(plan::last_prompt(&done.said, &done.left_out, &done.told)) {
+                let state = as_it_is(&host, &host.session.path(), owner);
+                let prompt = plan::last_prompt(&done.said, &done.left_out, &state, &done.told);
+                if let Err(message) = self.shell.go_on(prompt) {
                     self.over();
                     self.shell.end(AgentEvent::Error { code: ErrorCode::AgentFailed, message });
                 }
@@ -444,6 +452,7 @@ impl Team {
     }
 
     fn start(self: &Arc<Self>, i: usize, mut start: Start, tell: &mpsc::Sender<(usize, AgentEvent)>) {
+        start.prompt.text.push_str(&format!("\n\n{}", as_it_is(&start.host, &start.project, &start.owner)));
         let heard = match self.work.lock().unwrap().as_ref() {
             Some(work) if work.members[i].ended.is_none() => {
                 plan::add_told(&mut start.prompt, &work.told);
@@ -591,7 +600,7 @@ impl Team {
         let mut taken = false;
         for member in &work.members {
             taken |= match &member.started {
-                Some(started) => started.turn.steer(prompt),
+                Some(started) => started.turn.steer(prompt).then(|| member.host.jobs.message()).is_some(),
                 None => member.ended.is_none(),
             };
         }

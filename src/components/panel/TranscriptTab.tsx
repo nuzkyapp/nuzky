@@ -17,7 +17,7 @@ import {
   useSpeech,
   useTranscriptView,
 } from "../../lib/speech";
-import { CUT_KINDS, CUT_LEVEL_NAMES, PAUSE_SPEEDS, count, cutCount, cutsText, missingClips, retakeParts, speechBlocker, tokenCounts, tokenize, type Token } from "../../lib/transcript";
+import { CUT_KINDS, CUT_LEVEL_NAMES, PAUSE_SPEEDS, count, cutCount, cutsText, missingClips, noPauses, removablePauses, retakeParts, speechBlocker, tokenCounts, tokenize, type Token } from "../../lib/transcript";
 import { captionWordsIn } from "../../lib/keywords";
 import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
@@ -86,8 +86,6 @@ function UnavailableNotes({ view, project, busy }: { view: TranscriptView; proje
 
 /** "3 words (1.2 s)", or the pauses and hesitations when no word is included: "1 pause, 1 hesitation (0.9 s)". */
 const describe = (tokens: Token[]) => (removedUs: number) => `${tokenCounts(tokens)} (${formatDuration(removedUs)})`;
-
-const total = (tokens: Token[]) => tokens.reduce((s, t) => s + t.endUs - t.startUs, 0);
 
 /** What happens to pauses: cut out, or played faster so the picture never jumps. Kept for every project. */
 function PauseSpeed() {
@@ -317,7 +315,7 @@ export function TranscriptTab() {
   const tokens = useMemo(() => (view ? tokenize(view, showCuts) : []), [view, showCuts]);
   const tracks = project.tracks;
   const captions = useMemo(() => captionWordsIn(tracks, tokens.map((t) => (t.kind === "word" ? t : { startUs: 0, endUs: 0 }))), [tracks, tokens]);
-  const pauses = tokens.filter((t) => t.kind === "pause");
+  const pauses = view ? removablePauses(view) : { count: 0, us: 0 };
   const unavailable = view?.unavailable ?? [];
   const missing = view ? missingClips(project, view.untranscribed.filter((id) => !unavailable.some((u) => u.assetId === id))) : 0;
   const cutBlocker = unavailable.length ? UNAVAILABLE[unavailable[0].kind] : missing > 0 ? "Transcribe the remaining clips first" : null;
@@ -335,12 +333,11 @@ export function TranscriptTab() {
   const zooms = useZoomSuggestions(view);
   const broll = useBrollSuggestions(view);
 
-  const removeAll = () => view && (speed ? speedUpPauses(view, speed, pauses.length) : removePauses(view, null, [], [], describe(pauses)));
-  const retakes = view ? retakeParts(view, pauses.length) : null;
+  const removeAll = () => view && (speed ? speedUpPauses(view, speed, pauses.count) : removePauses(view, null, [], [], (us) => `${count(pauses.count, "pause")} (${formatDuration(us)})`));
+  const retakes = view ? retakeParts(view, pauses.count) : null;
   const rough = view && view.roughCutUs > 0 ? view : null;
   const removeAllRetakes = () => rough && removeRetakes(rough, (removedUs) => `${retakes ?? "Removed pauses"} (${formatDuration(removedUs)})`);
-  const pauseUs = total(pauses);
-  const pauseText = view && (speed ? `Speed up ${count(pauses.length, "pause")} ${speed}x` : `Remove ${count(pauses.length, "pause")}`);
+  const pauseText = view && (speed ? `Speed up ${count(pauses.count, "pause")} ${speed}x` : `Remove ${count(pauses.count, "pause")}`);
   const deleteRange = async (lo: number, hi: number) => {
     if (!view) return false;
     const picked = tokens.slice(lo, hi + 1);
@@ -432,8 +429,8 @@ export function TranscriptTab() {
           pauseButton={
             <Button
               className="h-7 px-2 text-[12px]"
-              disabled={pauses.length === 0 || !!tightBlocker}
-              disabledReason={tightBlocker ?? `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`}
+              disabled={pauses.count === 0 || !!tightBlocker}
+              disabledReason={tightBlocker ?? noPauses(view)}
               title={
                 speed
                   ? `Play every pause over ${formatDuration(view.tightness.pauseUs)} ${speed}x faster, keeping its pitch, so the picture never jumps`
@@ -442,7 +439,7 @@ export function TranscriptTab() {
               onClick={removeAll}
             >
               {speed ? <Gauge size={14} /> : <Scissors size={14} />}{" "}
-              {pauses.length > 0 ? `${pauseText} · ${formatDuration(speed ? pauseUs - pauseUs / speed : pauseUs)}` : speed ? "Speed up pauses" : "Remove pauses"}
+              {pauses.count > 0 ? `${pauseText} · ${formatDuration(speed ? pauses.us - pauses.us / speed : pauses.us)}` : speed ? "Speed up pauses" : "Remove pauses"}
             </Button>
           }
         >

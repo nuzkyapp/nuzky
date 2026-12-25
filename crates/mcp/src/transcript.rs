@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
-use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, Language, Wrap, group_words};
+use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, Language, Wrap, capitalised, finishes, group_words};
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
@@ -638,6 +638,10 @@ impl UnavailableTranscript {
     }
 }
 
+/// Silence in the file after which a finished sentence is not gone on with, though recognition wrote on in small letters,
+/// as it does when someone else answers.
+const NEW_SENTENCE_PAUSE_US: i64 = 1_000_000;
+
 #[derive(Default)]
 pub struct Derived {
     /// The words of each heard file, as the project's corrections read them.
@@ -650,6 +654,8 @@ pub struct Derived {
     pub originals: HashMap<(String, i64, String), String>,
     /// The language recognised in each heard file.
     pub languages: HashMap<String, String>,
+    /// Some heard file's word times are recognition's estimates, not measured in its sound.
+    pub estimated: bool,
     pub(crate) retakes: std::sync::OnceLock<nuzky_analysis::Retakes>,
 }
 
@@ -681,6 +687,7 @@ impl Derived {
             unavailable: Vec::new(),
             originals,
             languages: HashMap::new(),
+            estimated: false,
             retakes: Default::default(),
         }
     }
@@ -693,6 +700,53 @@ impl Derived {
     pub fn original(&self, word: &TimelineWord) -> Option<&str> {
         self.originals.get(&(word.asset_id.clone(), word.source_start_us, word.text.clone())).map(String::as_str)
     }
+
+    /// The words as captions show them: one that opens a sentence only because a cut took the words before it, that
+    /// opens the video, or that follows a finished sentence and a long pause in the file, gets a capital. A corrected
+    /// word keeps the form it was given, and any other that goes on from the word before it in the file keeps the form
+    /// recognised, so what follows "např." stays small.
+    pub fn caption_words(&self) -> Vec<TimelineWord> {
+        let language = Language::of(self.words.iter().map(|w| w.text.as_str()));
+        let goes_on = |i: usize| {
+            let word = &self.words[i];
+            let before = self.words[..i].iter().rev().find(|w| w.asset_id == word.asset_id);
+            before.is_some_and(|before| {
+                before.source_start_us <= word.source_start_us
+                    && !self.sources.get(&word.asset_id).into_iter().flatten().any(|w| {
+                        before.source_start_us < w.start_us
+                            && w.start_us < word.source_start_us
+                            && !w.text.trim().is_empty()
+                    })
+            })
+        };
+        let after_pause = |i: usize| {
+            let word = &self.words[i];
+            let said = self.sources.get(&word.asset_id).into_iter().flatten();
+            said.filter(|w| w.start_us < word.source_start_us && !w.text.trim().is_empty())
+                .max_by_key(|w| w.start_us)
+                .is_some_and(|before| {
+                    word.source_start_us - before.end_us >= NEW_SENTENCE_PAUSE_US && finishes(&before.text, language)
+                })
+        };
+        let opens = |i: usize| match i.checked_sub(1) {
+            None => true,
+            Some(before) => finishes(&self.words[before].text, language) && (!goes_on(i) || after_pause(i)),
+        };
+        let mut words = self.words.clone();
+        for (i, word) in words.iter_mut().enumerate() {
+            // Turkish has a capital of its own for "i".
+            let dotted = word.text.starts_with('i')
+                && self.languages.get(&word.asset_id).is_some_and(|l| matches!(l.as_str(), "tr" | "az"));
+            if let Some(text) = capitalised(&word.text)
+                && !dotted
+                && self.original(word).is_none()
+                && opens(i)
+            {
+                word.text = text;
+            }
+        }
+        words
+    }
 }
 
 pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
@@ -700,6 +754,7 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
     let mut languages = HashMap::new();
     let mut untranscribed = Vec::new();
     let mut unavailable = Vec::new();
+    let mut estimated = false;
     let heard = heard_assets(project);
     // A cut may have taken every clip of a file; the words it took still read struck through.
     let cut = cut_assets(project);
@@ -715,6 +770,7 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
             Some(record) => {
                 if plays {
                     languages.insert(asset.id.clone(), record.language);
+                    estimated |= record.alignment.is_none();
                 }
                 sources.insert(asset.id.clone(), record.words);
             }
@@ -728,7 +784,14 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
             None => {}
         }
     }
-    Ok(Derived { languages, unavailable, ..Derived::new(project, sources, untranscribed) })
+    Ok(Derived { languages, unavailable, estimated, ..Derived::new(project, sources, untranscribed) })
+}
+
+/// The heard files `transcribe` has yet to read; one whose file or transcript cannot be read is not among them.
+pub(crate) fn to_transcribe(project: &Project, store: &TranscriptStore) -> Vec<String> {
+    let heard = heard_assets(project);
+    let new = |asset: &&Asset| heard.contains(&asset.id) && matches!(store.get(asset), Ok(None));
+    project.assets.iter().filter(new).map(|asset| asset.id.clone()).collect()
 }
 
 /// The heard media clips transcript cuts took out, with the track each was on.
@@ -912,56 +975,64 @@ pub fn sentences(words: &[TimelineWord]) -> Vec<[usize; 2]> {
     sentences
 }
 
-pub fn summary(derived: &Derived, range: Option<[i64; 2]>) -> Result<Value> {
+/// The words as plugins read them in `ctx.words`.
+pub fn plugin_words(words: &[TimelineWord]) -> Vec<Value> {
+    let words = words.iter().enumerate();
+    words.map(|(i, w)| json!({"i":i,"start_us":w.start_us,"end_us":w.end_us,"text":w.text,"p":w.probability})).collect()
+}
+
+/// A sentence as an agent reads it.
+pub(crate) struct Sentence {
+    pub from: usize,
+    pub start_us: i64,
+    pub text: String,
+}
+
+/// The sentences in `range`. With `every_word` each word has a line of its own, `i start_us-end_us text`, so it is said
+/// once and beside its time, and a sentence also counts as in `range` for the pause after it; without, a sentence is
+/// `from-to start_us-end_us text`. Words that follow one another on one line made Claude take a neighbour's time.
+pub(crate) fn read_sentences(
+    derived: &Derived,
+    sped: &[SpedPause],
+    range: Option<[i64; 2]>,
+    every_word: bool,
+) -> Result<Vec<Sentence>> {
     if let Some([start, end]) = range {
         ensure!(start >= 0 && end > start, "INVALID_RANGE: expected [start_us,end_us)");
     }
-    let visible = |start, end| range.is_none_or(|[a, b]| start < b && end > a);
     let words = &derived.words;
-    let numbered: Vec<_> = words
-        .iter()
-        .enumerate()
-        .filter(|(_, w)| visible(w.start_us, w.end_us))
-        .map(|(i, w)| json!({"i":i,"start_us":w.start_us,"end_us":w.end_us,"text":w.text,"p":w.probability}))
-        .collect();
-    let sentences: Vec<_> = sentences(words)
-        .into_iter()
-        .filter(|&[from, to]| visible(words[from].start_us, words[to].end_us))
-        .map(|[from, to]| {
-            json!({"from":from,"to":to,"start_us":words[from].start_us,"end_us":words[to].end_us,
-            "text":words[from..=to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ")})
-        })
-        .collect();
-    let pauses: Vec<_> = words
-        .windows(2)
-        .enumerate()
-        .filter_map(|(i, pair)| {
-            let gap = pair[1].start_us - pair[0].end_us;
-            (gap >= PAUSE_GAP_US && visible(pair[0].end_us, pair[1].start_us))
-                .then(|| json!({"after_word":i,"gap_us":gap}))
-        })
-        .collect();
-    let unavailable: Vec<_> = derived
-        .unavailable
-        .iter()
-        .map(|u| json!({"asset_id": u.asset_id, "kind": u.kind, "reason": u.reason}))
-        .collect();
-    Ok(
-        json!({"words":numbered,"sentences":sentences,"pauses":pauses,"untranscribed":derived.untranscribed,"unavailable":unavailable}),
-    )
-}
-
-/// The words of `summary` as an agent reads them: [i, start_us, end_us, text], with the probability after them only
-/// when recognition was unsure. An object a word took most of what a transcript costs an agent.
-pub(crate) fn compact_words(words: &mut [Value]) {
-    for word in words {
-        let mut row = vec![word["i"].take(), word["start_us"].take(), word["end_us"].take()];
-        row.push(json!(word["text"].as_str().unwrap_or_default().trim()));
-        if let Some(p) = word["p"].as_f64().filter(|p| *p < UNSURE) {
-            row.push(json!((p * 100.0).round() / 100.0));
+    let next_start = |i: usize| words.get(i + 1).map(|next| next.start_us);
+    let pause_end = |i: usize| next_start(i).filter(|next| next - words[i].end_us >= PAUSE_GAP_US);
+    let marked = |i: usize| {
+        let word = &words[i];
+        let mut text = format!("{i} {}-{}", word.start_us, word.end_us);
+        if f64::from(word.probability) < UNSURE {
+            text += &format!("?{:.2}", word.probability);
         }
-        *word = json!(row);
-    }
+        text = format!("{text} {}", word.text.trim());
+        if let Some(end) = pause_end(i) {
+            let fast = sped.iter().find(|s| word.end_us <= s.start_us && s.end_us <= end);
+            let speed = fast.map(|s| format!(", sped up {}x", (s.speed * 100.0).round() / 100.0)).unwrap_or_default();
+            text += &format!(" (pause {}{speed})", end - word.end_us);
+        }
+        text
+    };
+    let all = sentences(words).into_iter().map(|[from, to]| {
+        let (start_us, end_us) = (words[from].start_us, words[to].end_us);
+        let until = pause_end(to).filter(|_| every_word).unwrap_or(end_us);
+        let text = match every_word {
+            true => (from..=to).map(marked).collect::<Vec<_>>().join("\n"),
+            false => {
+                let said: Vec<_> = words[from..=to].iter().map(|w| w.text.trim()).collect();
+                format!("{from}-{to} {start_us}-{end_us} {}", said.join(" "))
+            }
+        };
+        (until, Sentence { from, start_us, text })
+    });
+    Ok(all
+        .filter(|(until, said)| range.is_none_or(|[a, b]| said.start_us < b && *until > a))
+        .map(|(_, said)| said)
+        .collect())
 }
 
 const UNSURE: f64 = 0.6;
@@ -1116,6 +1187,7 @@ pub(crate) fn speech_cut(
 }
 
 /// As `speech_cut`, keeping `margins` before and after a word beside a cut, which unlike `padding` limit no pause.
+/// `cuttable` leaves out the pauses that will stay whole, before the ones to cut are spread out.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paced_cut(
     project: &Project,
@@ -1126,6 +1198,7 @@ pub(crate) fn paced_cut(
     hesitations: &[Hesitation],
     padding: [Option<i64>; 2],
     margins: [i64; 2],
+    cuttable: &dyn Fn(Vec<TimeRange>) -> Vec<TimeRange>,
 ) -> Result<Vec<TimeRange>> {
     // Half of the longest pause kept lies on each side of its cut, and is no clip of its own beside a join.
     let longest = pause.map_or(0, |p| if p.by_meaning { p.keep_us * 2 } else { p.keep_us.max(p.sentence_us) });
@@ -1133,7 +1206,7 @@ pub(crate) fn paced_cut(
     let ranges = shaped_cut(project, derived, delete, keep, pause, hesitations, padding, shape)?.0;
     Ok(if pause.is_some_and(|p| p.by_meaning) {
         // Cuts made before count too, or cutting again would take what was left on purpose.
-        spread_out(&derived.words, hesitations, &speech_joins(project, derived), ranges)
+        spread_out(&derived.words, hesitations, &speech_joins(project, derived), cuttable(ranges))
     } else {
         ranges
     })
@@ -1364,6 +1437,8 @@ pub struct Pause {
     pub start_us: i64,
     pub end_us: i64,
     pub gap_us: i64,
+    /// How much of it Remove pauses takes out; 0 when a voice fills it, as it then stays unless the user picks it.
+    pub removes_us: i64,
 }
 
 /// What the Transcript panel's Remove pauses cuts at `tightness`, in timeline order.
@@ -1385,7 +1460,7 @@ fn pauses_shaped(project: &Project, derived: &Derived, pause: PauseCut, shape: S
                 .last()
                 .map_or(span.start_us, |&t| t.max(span.start_us));
             let to = starts.get(starts.partition_point(|&t| t < r.end_us)).map_or(span.end_us, |&t| t.min(span.end_us));
-            Pause { start_us: r.start_us, end_us: r.end_us, gap_us: to - from }
+            Pause { start_us: r.start_us, end_us: r.end_us, gap_us: to - from, removes_us: r.end_us - r.start_us }
         })
         .collect())
 }
@@ -1911,6 +1986,7 @@ pub fn caption_corrections(
     // Per clip: its text and the replacements by byte range, both from the text before any change.
     let mut planned: Vec<Replacements> = Vec::new();
     let mut kept: Vec<String> = Vec::new();
+    let made = derived.caption_words();
     for &(index, text) in changes {
         let Some(word) = derived.words.get(index) else { continue };
         let wanted = comparable(&word.text);
@@ -1942,7 +2018,7 @@ pub fn caption_corrections(
                 .and_then(|range| matching.iter().find(|&&(start, _)| start == range.start));
             let Some(&(start, end)) = spoken.or(matching.get(before)).or(matching.last()) else { continue };
             found = true;
-            plan(&mut planned, clip, start, end, replaced(&shown[start..end], &word.text, text));
+            plan(&mut planned, clip, start, end, replaced(&shown[start..end], [&word.text, &made[index].text], text));
         }
         if !found {
             kept.extend(split_correction(&mut planned, captions().collect(), word, text));
@@ -2052,10 +2128,10 @@ fn tokens(text: &str) -> Vec<(usize, &str)> {
     pieces.filter(|(_, word)| !word.is_empty()).collect()
 }
 
-/// A caption word that reads as recognised takes the correction as it is. One edited by hand
-/// keeps its own punctuation around the corrected word and its capital first letter.
-fn replaced(token: &str, recognised: &str, text: &str) -> String {
-    if token == recognised {
+/// A caption word that reads as Nuzky `made` it, as recognised or with the capital of a sentence, takes the correction as
+/// it is. One edited by hand keeps its own punctuation around the corrected word and its capital first letter.
+fn replaced(token: &str, made: [&str; 2], text: &str) -> String {
+    if made.contains(&token) {
         return text.to_owned();
     }
     let edge = |c: char| !c.is_alphanumeric();
@@ -2454,8 +2530,15 @@ pub fn prepare_captions(
 ) -> Result<(EditCmd, usize)> {
     let energy = nuzky_analysis::prepared_word_energy(&view.project, &derived.words, &derived.sources, cache)?;
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    let (mut edit, count) =
-        caption_edit_in(&derived.words, &keys, &view.project, look, grouping, ranges, TransformPatch::default())?;
+    let (mut edit, count) = caption_edit_in(
+        &derived.caption_words(),
+        &keys,
+        &view.project,
+        look,
+        grouping,
+        ranges,
+        TransformPatch::default(),
+    )?;
     keep_clear(&mut edit, &view.project, false, cancel);
     Ok((edit, count))
 }
@@ -2671,7 +2754,12 @@ pub(crate) mod tests {
             "{found:?}"
         );
         // The take after the B-roll starts with 0.5 s of silence, not the 6.6 s since the last word.
-        assert!(found.contains(&Pause { start_us: 11_000_000, end_us: 11_350_000, gap_us: 500_000 }));
+        assert!(found.contains(&Pause {
+            start_us: 11_000_000,
+            end_us: 11_350_000,
+            gap_us: 500_000,
+            removes_us: 350_000
+        }));
         for ranges in [
             found.iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us }).collect(),
             tight_ranges(&project, &derived, Some(&[[4, 5]]), CUT_LEVELS[2], false, &[]).unwrap(),
@@ -2894,11 +2982,22 @@ pub(crate) mod tests {
         let words = map_words(&project, &sources);
         assert_eq!(words.len(), 5);
         assert_eq!(words[3].start_us, 3_250_000);
-        let data =
-            summary(&Derived { sources, words: words.clone(), ..Derived::default() }, Some([3_000_000, 5_000_000]))
-                .unwrap();
-        assert_eq!(data["words"][0]["i"], 3);
-        assert_eq!(data["words"][0]["text"], "word6");
+        let mut derived = Derived { sources, words: words.clone(), ..Derived::default() };
+        derived.words[3].probability = 0.41;
+        let read = |range, every_word| {
+            let sped = [SpedPause { start_us: 3_600_000, end_us: 3_700_000, speed: 4.0, was_us: 400_000 }];
+            read_sentences(&derived, &sped, Some(range), every_word).unwrap().into_iter().map(|s| s.text).collect()
+        };
+        let said: Vec<String> = read([3_000_000, 5_000_000], true);
+        assert_eq!(
+            said,
+            [
+                "2 2500000-2900000 word2. (pause 350000)",
+                "3 3250000-3450000?0.41 word6 (pause 300000, sped up 4x)\n4 3750000-3950000 word7"
+            ]
+        );
+        let whole: Vec<String> = read([3_000_000, 5_000_000], false);
+        assert_eq!(whole, ["3-4 3250000-3950000 word6 word7"]);
         let (edit, _) = caption_edit(
             &words,
             &[],
@@ -3301,6 +3400,67 @@ pub(crate) mod tests {
         assert_eq!(project.open_timeline().0, open);
         for id in [open, first] {
             assert_eq!(caption_texts(&project.viewing(&id).unwrap()), ["fixed word4 word5."]);
+        }
+    }
+
+    #[test]
+    fn a_caption_whose_sentence_lost_its_start_to_a_cut_opens_with_a_capital() {
+        // `[…]` is cut out; each word takes half a second, as does each `~` of silence.
+        let shown = |said: &str, corrected: Option<(&str, &str)>| {
+            let (mut project, mut sources) = fixture();
+            let (mut words, mut cuts, mut cut) = (Vec::new(), Vec::new(), false);
+            for (i, token) in said.split_whitespace().enumerate() {
+                let start_us = i as i64 * 500_000;
+                cut |= token.starts_with('[');
+                if cut {
+                    cuts.push(TimeRange { start_us, end_us: start_us + 500_000 });
+                }
+                cut &= !token.ends_with(']');
+                let text = token.trim_matches(['[', ']']).to_owned();
+                if text == "~" {
+                    continue;
+                }
+                words.push(Word { start_us: start_us + 50_000, end_us: start_us + 450_000, text, probability: 1.0 });
+            }
+            sources.insert("talk".into(), words);
+            project.apply(EditCmd::RippleDeleteRanges { ranges: cuts, keep_track_ids: None }).unwrap();
+            let grouping = CaptionGrouping { max_words: 3, max_chars: 100, ..CaptionGrouping::default() };
+            let build = |project: &mut Project| {
+                let derived = Derived::new(project, sources.clone(), vec![]);
+                let look = crate::params::default_look();
+                let edit = caption_edit(&derived.caption_words(), &[], project, look, grouping).unwrap().0;
+                project.apply(edit).unwrap();
+                caption_texts(project).join(" ")
+            };
+            let made = build(&mut project);
+            let Some((from, to)) = corrected else { return made };
+            let words = Derived::new(&project, sources.clone(), vec![]).words;
+            let at = words.iter().position(|w| w.text == from).expect("the transcript keeps the word as recognised");
+            correct(&mut project, &sources, &[(at, to)]).unwrap();
+            let corrected = caption_texts(&project).join(" ");
+            assert_eq!(build(&mut project), corrected, "made again");
+            corrected
+        };
+        for (said, captions) in [
+            ("They left. [Because in reality,] because of the light", "They left. Because of the light"),
+            ("[So] what is it about? [And] it is the light", "What is it about? It is the light"),
+            ("Tak jo. [Protože v podstatě] že to jde", "Tak jo. Že to jde"),
+            ("[No a] úplně to stačí! [Takže] řekni mi to", "Úplně to stačí! Řekni mi to"),
+            ("[So] iPhone is the one. [And] iOS is not", "iPhone is the one. iOS is not"),
+            ("They left [the room] because of the light", "They left because of the light"),
+            ("I saw Dr. [uh] what is it, e.g. the light", "I saw Dr. what is it, e.g. the light"),
+            ("Je to např. [tady] že to je 3. [no] ledna", "Je to např. že to je 3. ledna"),
+            ("I'm just hopeful. [~ ~ ~] how long is it", "I'm just hopeful. How long is it"),
+            ("Tak jo. ~ ~ ~ jak to jde", "Tak jo. Jak to jde"),
+            ("They left. [~] because of the light [~ ~ ~] and it", "They left. because of the light and it"),
+            ("It is Dr. [~ ~ ~] what. ~ ~ ~ iPhone", "It is Dr. what. iPhone"),
+            ("Je to např. [~ ~ ~] že to je 3. ~ ~ ~ ledna", "Je to např. že to je 3. ledna"),
+        ] {
+            assert_eq!(shown(said, None), captions);
+        }
+        for said in ["They left. [Because] because of the light", "They left. [~ ~ ~] because of the light"] {
+            assert_eq!(shown(said, Some(("because", "cause"))), "They left. cause of the light");
+            assert_eq!(shown(said, Some(("because", "because,"))), "They left. because, of the light");
         }
     }
 

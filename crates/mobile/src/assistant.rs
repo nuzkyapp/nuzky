@@ -120,7 +120,8 @@ fn attach(path: PathBuf, cache: PathBuf) -> Result<Value> {
 fn steer(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     keep_speech(args)?;
     let context: PromptContext = args.read("context")?;
-    let prompt = panel::message(cache, &args.text("text")?, &context, &open.project()?).map_err(Error::msg)?;
+    let prompt = panel::message(cache, &args.text("text")?, &context, &open.project()?, &Default::default())
+        .map_err(Error::msg)?;
     Ok(json!(PANEL.steer(&open.host, &args.text("turn")?, &prompt).map_err(Error::msg)?))
 }
 

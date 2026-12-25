@@ -957,7 +957,17 @@ mod tests {
         }))
         .unwrap();
         let mut project = Project::new("text bounds");
-        project.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style: style.clone() }).unwrap();
+        project
+            .apply(EditCmd::AddText {
+                start_us: 0,
+                text: "Title".into(),
+                style: style.clone(),
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap();
         for field in ["font", "stroke", "width"] {
             for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, f32::MAX] {
                 let mut bad = style.clone();
@@ -1013,7 +1023,17 @@ mod tests {
         }))
         .unwrap();
         let mut project = Project::new("words");
-        project.apply(EditCmd::AddText { start_us: 0, text: "Ahoj".into(), style }).unwrap();
+        project
+            .apply(EditCmd::AddText {
+                start_us: 0,
+                text: "Ahoj".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap();
         let word = |start_us, end_us| nuzky_engine::model::CaptionWord {
             text: "Jinak".into(),
             start_us,
@@ -1090,7 +1110,17 @@ mod tests {
         }))
         .unwrap();
         let mut project = Project::new("colors");
-        project.apply(EditCmd::AddText { start_us: 0, text: "Title".into(), style }).unwrap();
+        project
+            .apply(EditCmd::AddText {
+                start_us: 0,
+                text: "Title".into(),
+                style,
+                duration_us: None,
+                transform: None,
+                anim_in: None,
+                anim_out: None,
+            })
+            .unwrap();
         validate(&project).unwrap();
         for field in 0..6 {
             for (value, valid) in [

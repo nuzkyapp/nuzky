@@ -4,7 +4,7 @@ You write each graphic as a **scene**, plain JSON that Nuzky lays out, animates 
 
 - **It explains or tells something to the camera**, an idea, a number, a story: one 3D scene that shows it carries the video. One place, the speaker in it or in the footage below it, and a thing that stands for the claim, which arrives, grows, turns or breaks on its words and is there again, changed, when the thought comes back; not a card for each sentence. A number is things to count or compare, to scale, with its figure on them.
 - **A how-to done on camera** gets readable numbered steps only, with graphics-3d left closed, unless the user or their style asks for graphics or to show how it works; marking the steps is not that. A large figure and two to four words, `size` 40 or more on 9:16, in the footage's colours, in one place off the hands, each on its word, never before.
-- **The footage itself shows the main thing**, a product, a place, a screen, hands at work (in a how-to only when the above is asked for): keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (the steps under Examples), else a calm corner. One set for all steps, with one cue and one change to the thing in it for each: the state the step ends in, never the hand's every move, nor a card with a number. When nobody asked for graphics, show it only at the two or three moments the footage does not explain.
+- **The footage itself shows the main thing**, a product, a place, a screen, hands at work (in a how-to only when the above is asked for): keep what they do in view, nothing over it, and add the picture it cannot give: what the hand hides, the inside, the path, the amount, built in 3D from the footage's own materials and light and doing on its word what the hand does. On 9:16 wide footage takes the lower 58 % and that picture the room above (an example: how-to-3d), else a calm corner. One set for all steps, with one cue and one change to the thing in it for each: the state the step ends in, never the hand's every move, nor a card with a number. When nobody asked for graphics, show it only at the two or three moments the footage does not explain.
 - **Someone calmly explains a few ideas or calmly presents or reviews a product**, as for a company site, no how-to, and their style names no other look: read colour-fields instead. Anything else gets it only when the user or their style asks for colour fields.
 - **Otherwise the user, their style or a brand wants it calm or plain**, or it is only a name, a source or an end card: a flat graphic, below.
 
@@ -15,7 +15,7 @@ A 3D scene is an `addGraphic` with `three` in place of `root`; read graphics-3d 
 1. Read get_transcript. A graphic belongs to a moment: the words it supports, their `start_us`.
 2. `inspect_frames` where it goes, on the video's canvas: where faces, hands and what a screen recording shows are, and how bright the background is.
    For a screenshot as evidence, find with `inspect_image` where in it the sentence they read out sits.
-3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `select` and lists its `findings` in `graphics` (below). A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
+3. Inside a run, `apply_edits` `{"type":"addGraphic","startUs":…,"durationUs":…,"scene":{…},"cues":[{"name":"price","timeUs":<start_us of the word>}]}`. The result names the new clip in `created` and lists its `findings` in `graphics` (below). A scene Nuzky cannot draw is refused with `GRAPHIC_BROKEN` and the node's path; fix it and send it again.
 4. `inspect_frames` with `clip_id` of the graphic, and `safe_area: true` on a vertical video: a contact sheet over its footage, or at your `times_us`, with findings, contrast and motion (below). Judge spacing, alignment, what it covers and whether its text reads. On a vertical video, also run `analyze(kind: "covered_faces")`, as the reframe topic says.
 5. Fix every finding, sending only what changes: `{"type":"updateGraphic","clipId":…,"set":{"theme.accent":"#C8553D"}}`, then inspect it again. `get_state` lists in `graphic_issues` a graphic that draws nothing, a text cut short because it does not fit and a cue whose word was cut.
 
@@ -182,30 +182,6 @@ A number that counts on the word that says it, with what it counts under it:
 ```
 
 with `"cues": [{"name": "twelve", "timeUs": <start_us of "twelve">}]` in addGraphic.
-
-When graphics are asked for: three steps above hands at work on a vertical video, in one scene: a cut through what the hands do, one cue and one change a step. The footage under it, its keyframes cleared, has `transform` `y` 0.21 and a `scale` that fills the lower 58 % and cuts only edges nobody needs. Keep words in the safe area; no finding checks it in 3D.
-
-```json
-{"name":"Steps","inputs":{"step 1":"s1","step 2":"s2","step 3":"s3"},"three":{"view":[0,0,1,0.42],"background":"#E0A07A","floor":{"at":-2.4,"color":"#7C6A4E","roughness":0.8},
- "camera":{"position":["0.5*sin(t*0.5)",2.2,"18.7-1.2*inOut(0,end)"],"target":[0,0.6,0]},
- "lights":[{"type":"directional","position":[-5,7,7],"color":"#FFEBD6","soft":1.5},{"type":"directional","position":[6,1,-3],"color":"#9DB8FF","intensity":0.9}],
- "objects":[
-  {"type":"group","scale":1.35,"position":[-2.6,0,0],"rotation":[0,"-28+4*sin(t*0.8)",0],"children":[
-   {"type":"box","count":2,"size":[3.4,0.8,1.6],"radius":0.06,"position":[0,"-0.5-i*0.84+(i<1?0.5*(1-inOut(press,0.5)):0)",-0.1],"color":"#B98252","vary":0.3,"roughness":0.8,"grain":0.5,"grainSize":0.12},
-   {"type":"cylinder","if":"t>drill","radius":0.12,"height":3,"position":[0,"7-6.2*inOut(drill,0.8)+6.2*inOut(drive-1.2,0.6)",0.72],"color":"#8FA0B5","metalness":1,"roughness":0.25},
-   {"type":"group","if":"t>drive-0.6","position":[0,"7-5.1*inOut(drive-0.6,0.6)-1.75*inOut(drive,1.5)",0.72],"rotation":[0,"-1440*inOut(drive,1.5)",0],"children":[
-    {"type":"cylinder","radius":0.42,"height":0.2,"bevel":0.05,"color":"#D9C08A","metalness":1,"roughness":0.25},
-    {"type":"cone","radius":0.2,"height":1.7,"position":[0,-0.9,0],"rotation":[180,0,0],"color":"#D9C08A","metalness":1,"roughness":0.3},
-    {"type":"torus","count":8,"radius":"0.21-i*0.018","tube":0.035,"position":[0,"-0.25-i*0.17",0],"rotation":[82,0,0],"color":"#F0DCB0","metalness":1,"roughness":0.2}]}]},
-  {"type":"sphere","radius":1.3,"position":[4.2,1.2,-9],"color":"#FFD9A8","emissive":0.9},
-  {"type":"box","count":15,"size":[0.95,"2.6+rnd(1)*0.5",0.15],"radius":0.05,"stand":true,"position":["-9+i*1.3",-2.4,"-5+rnd(2)*0.1"],"rotation":[0,0,"rnd(3)*4-2"],"color":"#5A4A55","vary":0.25},
-  {"type":"cone","count":7,"radius":0.13,"height":0.9,"position":["0.6+i*0.55+rnd(1)*0.2",-2.27,"0.6+rnd(2)*1.6"],"rotation":[0,"rnd(3)*360",90],"color":"#D9C08A","metalness":1,"roughness":0.3},
-  {"type":"text","id":"s1","text":"1 Press","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(press,0.3)*(1-in(drill-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
-  {"type":"text","id":"s2","text":"2 Drill","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(drill,0.3)*(1-in(drive-0.3,0.2))","color":"#F6EFE3","sideColor":"#6E5530"},
-  {"type":"text","id":"s3","text":"3 Drive","font":"Montserrat","weight":800,"width":3.2,"depth":0.2,"position":[2.2,-0.4,0.4],"scale":"out(drive,0.3)","color":"#F6EFE3","sideColor":"#6E5530"}]}}
-```
-
-with `cues` `press`, `drill` and `drive`, each on the word that names its step: no step's words or result show before it is said. Build your own thing and place, never the screw or the fence.
 
 A screenshot of a headline as a card that pushes in slowly while a highlighter runs over the sentence on its word. `inspect_image` showed the sentence at 6 to 70% of the width and 21% of the height; with the bottom 30% cut off, that is 30% of the part shown.
 

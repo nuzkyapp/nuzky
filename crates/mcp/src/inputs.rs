@@ -155,30 +155,60 @@ pub fn metadata(assets: &[&Asset]) -> Value {
 const LEVEL_BLOCK: i64 = 240;
 pub const LEVEL_BLOCK_US: i64 = 5_000;
 
-/// How loud the speech is as heard from `start` to `end` of the timeline, in dBFS: the 20 ms of sound around each 5 ms.
-pub fn speech_levels(project: &Project, cache: &Path, start: i64, end: i64) -> Result<Vec<f64>> {
-    const SMOOTH: usize = 4;
-    let mut speech = project.clone();
-    for (track, original) in speech.tracks.iter_mut().zip(&project.tracks) {
-        track.clips.retain(|clip| is_heard(project, original, clip));
+/// Blocks of sound each level is measured over: 20 ms.
+const SMOOTH: usize = 4;
+
+/// Blocks mixed at a time, 10 s, so a long stretch takes little memory.
+const AT_ONCE: i64 = 2_000;
+
+/// The speech of a project as heard, to be read at many places.
+pub struct Speech {
+    project: Project,
+    mixer: Mixer,
+}
+
+impl Speech {
+    pub fn of(project: &Project, cache: &Path) -> Self {
+        let mut speech = project.clone();
+        for (track, original) in speech.tracks.iter_mut().zip(&project.tracks) {
+            track.clips.retain(|clip| is_heard(project, original, clip));
+        }
+        Self { project: speech, mixer: Mixer::new(cache.to_path_buf()) }
     }
-    let first = us_to_samples(start);
-    let frames = us_to_samples(end) - first;
-    ensure!(frames >= LEVEL_BLOCK * SMOOTH as i64, "INVALID_RANGE: look at least 20 ms around time_us");
-    let mut mix = vec![0f32; frames as usize * CHANNELS];
-    Mixer::new(cache.to_path_buf()).mix(&speech, first, &mut mix);
-    let power: Vec<f64> = mix
-        .as_chunks::<{ LEVEL_BLOCK as usize * CHANNELS }>()
-        .0
-        .iter()
-        .map(|block| block.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / block.len() as f64)
-        .collect();
-    Ok((0..power.len())
+
+    /// The mean square of every 5 ms from `start` to `end` of the timeline.
+    pub fn power(&mut self, start: i64, end: i64) -> Result<Vec<f64>> {
+        let first = us_to_samples(start);
+        let frames = us_to_samples(end) - first;
+        ensure!(frames >= LEVEL_BLOCK * SMOOTH as i64, "INVALID_RANGE: look at least 20 ms around time_us");
+        let mut power = Vec::with_capacity((frames / LEVEL_BLOCK) as usize);
+        let mut mix = vec![0f32; frames.min(LEVEL_BLOCK * AT_ONCE) as usize * CHANNELS];
+        while (power.len() as i64) < frames / LEVEL_BLOCK {
+            let done = power.len() as i64 * LEVEL_BLOCK;
+            mix.truncate((frames - done) as usize * CHANNELS);
+            self.mixer.mix(&self.project, first + done, &mut mix);
+            let blocks = mix.as_chunks::<{ LEVEL_BLOCK as usize * CHANNELS }>().0.iter();
+            power.extend(
+                blocks.map(|block| block.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / block.len() as f64),
+            );
+        }
+        Ok(power)
+    }
+}
+
+/// The loudness in dBFS around each block of `power`.
+pub fn levels(power: &[f64]) -> Vec<f64> {
+    (0..power.len())
         .map(|i| {
             let window = &power[i.saturating_sub(SMOOTH / 2)..(i + SMOOTH / 2).min(power.len())];
             (10.0 * (window.iter().sum::<f64>() / window.len() as f64).max(1e-12).log10()).max(-120.0)
         })
-        .collect())
+        .collect()
+}
+
+/// How loud the speech is as heard from `start` to `end` of the timeline, in dBFS: the 20 ms of sound around each 5 ms.
+pub fn speech_levels(project: &Project, cache: &Path, start: i64, end: i64) -> Result<Vec<f64>> {
+    Ok(levels(&Speech::of(project, cache).power(start, end)?))
 }
 
 /// The quietest stretch of the speech as heard, `within_us` either side of `time_us`, and a frame time in its middle.
@@ -226,13 +256,13 @@ pub fn quiet_point(project: &Project, cache: &Path, time_us: i64, within_us: i64
     }))
 }
 
-/// The frames of `part` at `times` of its file, as one labelled sheet, each `width` pixels wide.
-pub fn frame_sheet(part: &Part, times: &[i64], width: u32) -> Result<Vec<u8>> {
+/// The frames of `part` at `times` of its file, as labelled sheets, each `width` pixels wide.
+pub fn frame_sheet(part: &Part, times: &[i64], width: u32) -> Result<Vec<Vec<u8>>> {
     let asset = &part.asset;
     let long = (u64::from(width) * u64::from(asset.width.max(asset.height)) / u64::from(asset.width.max(1))) as u32;
     let mut source = nuzky_vision::source::Source::new(asset, long.max(16))?;
     let (w, h) = source.size();
-    crate::media::sheet(times, w, h, |t| Ok(source.frame(t)?.rgba))
+    crate::media::sheets(times, w, h, |t| Ok(source.frame(t)?.rgba))
 }
 
 /// Up to `max` times of `part` that look unlike each other, the first of each shot, spread over the whole part.

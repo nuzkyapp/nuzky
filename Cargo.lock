@@ -3976,6 +3976,7 @@ dependencies = [
  "log",
  "nuzky-agent",
  "nuzky-analysis",
+ "nuzky-core",
  "nuzky-engine",
  "nuzky-mcp",
  "nuzky-session",

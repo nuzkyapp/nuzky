@@ -43,6 +43,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 [dev-dependencies]
 png = "0.18"
 base64 = "0.23.1"
+nuzky-core.workspace = true
 log.workspace = true
 roxmltree = "0.21.1"
 

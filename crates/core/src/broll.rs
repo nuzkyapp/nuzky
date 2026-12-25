@@ -84,6 +84,9 @@ pub fn add(host: &Host, key: &str, choices: &[BrollChoice]) -> Result<Vec<String
             asset_id: choice.asset_id.clone(),
             start_us,
             duration_us: Some(end_us - start_us),
+            transform: None,
+            anim_in: None,
+            anim_out: None,
         });
     }
     let edited = host.session.edit(edits, None, state.same_speech())?;

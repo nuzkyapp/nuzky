@@ -31,6 +31,8 @@ import {
   languageName,
   missingClips,
   nameToSave,
+  noPauses,
+  removablePauses,
   sameShape,
   sentenceAt,
   speechBlocker,
@@ -399,8 +401,7 @@ function WordsEditor({
         ? COUNTING
         : null;
   const roughWhy = cutWhy ?? (preparing ? 'Wait until the sound is prepared.' : (view.roughCutError ?? null));
-  const pauses = view.pauses.length;
-  const pauseUs = view.pauses.reduce((sum, p) => sum + p.endUs - p.startUs, 0);
+  const { count: pauses, us: pauseUs } = removablePauses(view);
 
   /** Runs one edit at a time and says what it did, unless another project opened meanwhile. */
   const act = async (work: () => Promise<string>) => {
@@ -551,7 +552,7 @@ function WordsEditor({
               label={`${speed ? 'Speed up' : 'Remove'} ${count(pauses, 'pause') ?? 'pauses'}${speed ? ` ${speed}x` : ''}`}
               detail={pauses > 0 ? formatDuration(speed ? pauseUs - pauseUs / speed : pauseUs) : undefined}
               Icon={speed ? Gauge : Scissors}
-              why={lock ?? cutWhy ?? (pauses === 0 ? `No pauses longer than ${formatDuration(view.tightness.pauseUs)}.` : null)}
+              why={lock ?? cutWhy ?? (pauses === 0 ? `${noPauses(view)}.` : null)}
               busy={busy}
               onPress={() => act(() => removePauses(view))}
             />

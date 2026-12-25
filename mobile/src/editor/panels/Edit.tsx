@@ -19,7 +19,7 @@ import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { formatDuration } from '../../../../src/lib/time';
+import { noPauses, removablePauses } from '../../../../src/lib/transcript';
 import { edit, message, seek, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
 import { sayDone, sayWhy } from '../../Messages';
@@ -110,7 +110,7 @@ async function toggleLink(project: Project) {
 async function pauses() {
   const view = await readTranscript();
   if (view.untranscribed.length > 0 || view.words.length === 0) throw new Error('Transcribe the video in Transcript first.');
-  if (view.pauses.length === 0) return `No pauses longer than ${formatDuration(view.tightness.pauseUs)}`;
+  if (removablePauses(view).count === 0) return noPauses(view);
   return removePauses(view);
 }
 

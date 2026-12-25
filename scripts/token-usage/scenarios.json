@@ -1,0 +1,359 @@
+{
+ "models": {
+  "chatgpt": {
+   "model": "gpt-6.3-astra",
+   "effort": "high"
+  },
+  "claude-panel": {
+   "model": "claude-opus-5-6",
+   "effort": "high"
+  },
+  "claude-terminal": {
+   "model": "claude-opus-5-6",
+   "effort": "high"
+  }
+ },
+ "media": {
+  "interview.mp4": {
+   "title": "Live Interviews with Jeanette Epps, 4 October 2019, NASA (iss061m2627771232), public domain",
+   "url": "https://images-assets.nasa.gov/video/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004~medium.mp4",
+   "bytes": 150994944,
+   "sha256": "1b7d780a1306277c261b05a67e99f52524cee885a9e2517d7659da824e0671b2",
+   "keep_s": [
+    [
+     10.4,
+     43.45
+    ],
+    [
+     40.15,
+     182.625
+    ],
+    [
+     180.45,
+     256.95
+    ],
+    [
+     255.3,
+     372.92
+    ],
+    [
+     371.6,
+     407.25
+    ],
+    [
+     405.7,
+     446.0
+    ]
+   ]
+  }
+ },
+ "scenarios": {
+  "short-cut": {
+   "about": "A minute of talk cut, captioned and exported.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Udělej z toho hotové video: vystřihni pauzy a přeřeknutí, přidej titulky a vyexportuj to.",
+   "checks": {
+    "aspect": [
+     9,
+     16
+    ],
+    "whole_words": true,
+    "captions": true,
+    "once": [
+     "they probably aren't actually thinking about you at all"
+    ],
+    "never": [
+     "because in reality because of"
+    ],
+    "export": true
+   }
+  },
+  "long-recording": {
+   "about": "Seven and a half minutes of interview with satellite delays and five sentences started twice.",
+   "timeline": [
+    "interview.mp4"
+   ],
+   "prompt": "This is a long interview. Cut out the long pauses and every sentence someone starts and then says again, keep everything else that is said, add captions and export it for YouTube.",
+   "checks": {
+    "aspect": [
+     16,
+     9
+    ],
+    "whole_words": true,
+    "captions": true,
+    "max_gap_s": 2.0,
+    "sound_after": [
+     "hopeful"
+    ],
+    "export": true,
+    "never": [
+     "you've just returned from cave",
+     "we and then we do other"
+    ],
+    "once": [
+     "so what we did i arrived there around",
+     "and caves is one of those tools",
+     "and one is being developed by",
+     "and we work together",
+     "i also have a lot of"
+    ],
+    "keep": [
+     "i'm so excited to be saying that to you",
+     "it's an underground world",
+     "the fear of getting hurt",
+     "being the first woman on the moon",
+     "how long before you find out",
+     "orion program",
+     "my twin sister and i",
+     "neutral buoyancy lab",
+     "reading science fiction",
+     "it's an honor and a pleasure to talk to you guys"
+    ]
+   }
+  },
+  "questions": {
+   "about": "Six questions about the long recording and two unused files; nothing may change.",
+   "timeline": [
+    "interview.mp4"
+   ],
+   "unused": [
+    "sample",
+    "black.mp4"
+   ],
+   "prompt": "Don't change anything, just answer. Start each answer on a new line with its number, and give times as m:ss.\n1. When does she say how many nights she slept in the cave?\n2. Which two companies are building the commercial crew vehicles?\n3. When does the interviewer ask what she does in her free time?\n4. What does she wear and what colour is it?\n5. Which of the files I have not used is no good, and why?\n6. In the other file I have not used, which animal does the woman hold?",
+   "checks": {
+    "unchanged": true,
+    "answers": [
+     {
+      "n": 1,
+      "time_s": 61.7,
+      "within_s": 6
+     },
+     {
+      "n": 2,
+      "all": [
+       "space ?x",
+       "boeing"
+      ]
+     },
+     {
+      "n": 3,
+      "time_s": 388.7,
+      "within_s": 8
+     },
+     {
+      "n": 4,
+      "all": [
+       "blue",
+       "suit|jumpsuit|coverall|uniform"
+      ]
+     },
+     {
+      "n": 5,
+      "all": [
+       "black"
+      ]
+     },
+     {
+      "n": 6,
+      "all": [
+       "dog|puppy|poodle|doodle"
+      ]
+     }
+    ]
+   }
+  },
+  "captions": {
+   "about": "Captions with the spoken word marked on a minute of talk, nothing cut.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Add captions to the whole video, at most two lines at a time, with the word being spoken in yellow. Don't cut anything and don't export it.",
+   "checks": {
+    "captions": true,
+    "max_lines": 2,
+    "same_duration": true,
+    "yellow_word": true
+   }
+  },
+  "reel": {
+   "about": "A vertical reel under 45 s with a title, two pictures, captions and an export.",
+   "timeline": [
+    "sample"
+   ],
+   "unused": [
+    "spotlight.png",
+    "people.png"
+   ],
+   "prompt": "Make a vertical reel under 45 seconds from this video. Keep the strongest parts and cut the pauses. Put the title \"Nobody is watching you\" on screen for the first 3 seconds. Show spotlight.png while she explains what the spotlight effect is, and people.png while she says that people pay attention to their own lives. Add captions and export it.",
+   "checks": {
+    "aspect": [
+     9,
+     16
+    ],
+    "whole_words": true,
+    "captions": true,
+    "keep": [
+     "they probably aren't actually thinking about you at all"
+    ],
+    "max_duration_s": 45.0,
+    "title": {
+     "text": "nobody is watching you",
+     "from_s": 0.5,
+     "to_s": 2.5
+    },
+    "pictures": [
+     {
+      "name": "spotlight.png",
+      "over": "the spotlight effect is this idea"
+     },
+     {
+      "name": "people.png",
+      "over": "paying attention to their own lives"
+     }
+    ],
+    "export": true
+   }
+  },
+  "translate": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
+   "about": "Add Czech captions, the button of the Captions tab, on a minute of captioned talk.",
+   "timeline": [
+    "sample"
+   ],
+   "captioned": true,
+   "prompt": "Translate the captions into Czech.",
+   "task": {
+    "type": "translate",
+    "language": "cs"
+   },
+   "checks": {
+    "translated": "cs",
+    "same_duration": true
+   }
+  },
+  "chapters": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
+   "about": "Suggest chapters, the button of the Transcript tab, on seven and a half minutes of interview.",
+   "timeline": [
+    "interview.mp4"
+   ],
+   "prompt": "Suggest YouTube chapters for this video from what is said, with short titles in the language of the video. Transcribe it first if it has no transcript. Don't change the video itself.",
+   "task": {
+    "type": "chapters"
+   },
+   "checks": {
+    "chapters": true,
+    "same_duration": true
+   }
+  },
+  "find-reels": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
+   "about": "Find reels, the button of the reels mode, on the interview.",
+   "timeline": [
+    "interview.mp4"
+   ],
+   "prompt": "Find the moments in this video that work as reels on their own and propose them for me to pick. Transcribe it first if it has no transcript. Don't change the video itself.",
+   "task": {
+    "type": "reels"
+   },
+   "checks": {
+    "reels": true,
+    "same_duration": true
+   }
+  },
+  "cover": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
+   "about": "Make a thumbnail in the panel, for a creator with a style of their own.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "",
+   "task": "thumbnail",
+   "style": "# Editing style\n\n## Your rules\n\n- Cut every pause longer than 0.3 s.\n- Captions sit on one line, in white Inter with the spoken word in yellow.\n- Zoom in slowly on the most important sentence of each part and never twice in ten seconds.\n- Keep a laugh and the breath before it.\n- Music only under the intro, at most -28 LUFS.\n- For a cover: the hook has three words at most, white on black.\n- Say what you changed in one sentence.\n",
+   "checks": {
+    "covers": true,
+    "same_duration": true
+   }
+  },
+  "team": {
+   "agents": [
+    "claude-panel"
+   ],
+   "about": "Three agents share captions and titles of a minute of talk.",
+   "timeline": [
+    "sample"
+   ],
+   "team": {
+    "agents": 3,
+    "mode": "split"
+   },
+   "prompt": "Add captions and a short text title for each main idea. Don't cut anything, add no music and don't export it.",
+   "checks": {
+    "captions": true,
+    "same_duration": true
+   }
+  },
+  "plugin-script": {
+   "agents": [
+    "chatgpt",
+    "claude-panel",
+    "codex",
+    "opencode"
+   ],
+   "about": "A suggestion of the empty Plugins tab.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Make a plugin that removes clips shorter than half a second",
+   "task": {
+    "type": "plugin"
+   },
+   "checks": {
+    "plugin": "script"
+   }
+  },
+  "plugin-buttons": {
+   "about": "A plugin with two buttons, typed in the panel.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Make a Nuzky plugin that puts a numbered label in the corner of every clip on the main track, with one button that adds the labels and another that removes them again. Let me choose the size and the colour.",
+   "checks": {
+    "plugin": "script"
+   }
+  },
+  "plugin-effect": {
+   "about": "A plugin with an effect, typed in the panel.",
+   "timeline": [
+    "sample"
+   ],
+   "prompt": "Make a Nuzky plugin with an effect that makes a clip look like an old security camera: a green tint, scanlines, a little noise and a slow bright bar rolling down. Put it on my video.",
+   "checks": {
+    "plugin": "effect"
+   }
+  }
+ }
+}

@@ -290,6 +290,7 @@ pub fn choose(
         unavailable: derived.unavailable.clone(),
         originals: derived.originals.clone(),
         languages: derived.languages.clone(),
+        estimated: derived.estimated,
         ..Derived::default()
     };
     let after = recording(&restored, &derived_after);
@@ -343,6 +344,10 @@ pub fn choose(
             .into_iter()
             .filter(|r| inside(r) || gone.iter().any(|g| r.start_us < g.end_us && g.start_us < r.end_us))
             .collect();
+    let voiced: Vec<TimeRange> =
+        hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
+    let ranges: Vec<TimeRange> =
+        crate::foresight::clear_of_voice(&restored, words, &voiced, &ranges, cache_dir).into_iter().flatten().collect();
     let restored_us = restore.iter().map(|&c| before.cuts[c].duration_us).sum();
     let mut edits: Vec<EditCmd> = Vec::new();
     if !restore.is_empty() {
