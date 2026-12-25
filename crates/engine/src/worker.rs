@@ -373,7 +373,7 @@ fn run(
 
     let mut kept = Kept::default();
     loop {
-        let (want, size, seek, epoch, backward, unhurried, first, span, start, ahead) = {
+        let (want, size, seek, epoch, backward, unhurried, first, span, start, each) = {
             let mut st = shared.state.lock().unwrap();
             while !st.shutdown && !st.has_work() {
                 st = shared.cv.wait(st).unwrap();
@@ -392,7 +392,8 @@ fn run(
                 st.frames.front().map(|f| f.t_us),
                 span,
                 st.start_us,
-                st.frames.back().is_some_and(|f| f.t_us >= st.want_us),
+                // A decoder that plays late still shows each frame it gets to, instead of none until it caught up.
+                st.frames.back().is_some_and(|f| f.t_us >= st.want_us) || (st.playing && !st.unhurried),
             )
         };
 
@@ -417,7 +418,7 @@ fn run(
                 }
                 other => other,
             }),
-            (false, _, _) if ahead => decode_next(&mut decoder, size),
+            (false, _, _) if each => decode_next(&mut decoder, size),
             (false, _, _) => decode_on(&mut decoder, want, size),
         };
         let mut st = shared.state.lock().unwrap();

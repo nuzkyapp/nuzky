@@ -1356,7 +1356,6 @@ impl VideoDecoder {
             let at = ff::ffi::av_index_search_timestamp(stream, ts, ff::ffi::AVSEEK_FLAG_BACKWARD);
             ff::ffi::avformat_index_get_entry(stream, at).as_ref().map(|entry| entry.timestamp)
         };
-        // An index still being read may not know a later keyframe, so a far jump seeks.
         t_us - given <= LEADS_US && keyframe.is_some_and(|keyframe| self.micros(keyframe) <= given)
     }
 
@@ -1385,8 +1384,9 @@ impl VideoDecoder {
     }
 }
 
-/// How far ahead `VideoDecoder::leads_to` goes.
-const LEADS_US: i64 = 10_000_000;
+/// How far ahead `VideoDecoder::leads_to` goes. MPEG-TS, and MKV without cues, know only the keyframes read so far, so
+/// there a nearer one may lie on the way and a far jump had better seek.
+const LEADS_US: i64 = 2_000_000;
 
 /// First step back when a seek lands after the frame it was asked for; doubled on every retry.
 const SEEK_BACK_OFF_US: i64 = 1_000_000;
