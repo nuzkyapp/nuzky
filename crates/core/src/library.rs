@@ -253,6 +253,21 @@ fn index_path() -> PathBuf {
     store::data_dir().join("library.json")
 }
 
+/// Every project Nuzky lists: those in the projects folder and those opened from elsewhere, there or not.
+pub fn known_projects() -> Result<Vec<PathBuf>> {
+    let index: Index = match std::fs::read(index_path()) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("Reading library.json")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Index::default(),
+        Err(error) => return Err(error).context("Reading library.json"),
+    };
+    let mut projects: Vec<PathBuf> = index.external.iter().map(PathBuf::from).collect();
+    for entry in std::fs::read_dir(store::projects_dir()).context("Reading the projects folder")? {
+        projects.push(entry?.path());
+        projects.pop_if(|path| path.extension().is_none_or(|x| x != store::EXTENSION));
+    }
+    Ok(projects)
+}
+
 fn modified(meta: &std::fs::Metadata) -> u128 {
     meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
 }
@@ -608,6 +623,9 @@ impl Library {
     fn move_to_trash(&self, path: &Path) -> Result<()> {
         // Nobody may be editing it: another window or an agent could have opened it meanwhile.
         let lock = nuzky_session::lock_project(path, true)?;
+        if let Err(error) = nuzky_session::used::deleted(&self.shell.cache, path) {
+            log::warn!("What was prepared for a deleted project stays: {error:#}");
+        }
         // Named by the project's canonical path, which is gone once the project is in the Trash.
         let chats = self.shell.chats_dir.map(|chats_dir| chats_dir(path));
         let to_trash = self.shell.to_trash;

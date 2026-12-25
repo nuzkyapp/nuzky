@@ -282,9 +282,14 @@ pub fn file_key(path: &str) -> String {
         }
         Err(_) => "missing".into(),
     };
+    format!("{revision}-{}", path_key(path))
+}
+
+/// The end of a `file_key`, which tells the file's path whatever became of the file.
+pub fn path_key(path: &str) -> String {
     // FNV-1a: stable across builds, so caches survive an update.
     let source = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    format!("{revision}-{source:016x}")
+    format!("{source:016x}")
 }
 
 pub(crate) fn video_stream(input: &ff::format::context::Input) -> Option<ff::format::stream::Stream<'_>> {
