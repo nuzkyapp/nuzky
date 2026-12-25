@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
-import { aiLocked, currentEpoch, useEditor, whenIdle } from "./store";
+import { aiLocked, currentEpoch, useEditor, whenIdle, ifEnded } from "./store";
 import { NOTHING_COVERED, describes, moveOffFaces, type FaceCheck } from "./covered";
 import { openTimelineOf } from "./timelineViews";
 import type { JobEvent, Snapshot } from "./types";
@@ -32,8 +32,7 @@ export async function checkFaces() {
   try {
     const id = await api.startFaceCheck(currentEpoch());
     useFaces.setState({ job: id });
-    const ended = useEditor.getState().jobs[id];
-    if (ended && ended.status !== "running") onFacesJob(ended);
+    ifEnded(id, onFacesJob);
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
   }

@@ -3,7 +3,7 @@ import { api, errorText, plainError } from "./api";
 import { useFollow } from "./follow";
 import { usePreview } from "./preview";
 import { useReframe } from "./reframe";
-import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle } from "./store";
+import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle, whenPaused } from "./store";
 import { COMMON_GREEN, KEY_START, keyOf, hasHue, type ScreenKey } from "./screenKey";
 import type { Clip } from "./types";
 import { sameTimeline } from "./timelineViews";
@@ -112,13 +112,7 @@ export function startPickingScreen(ids: string[]) {
     usePreview.setState({ compare: null });
     useKey.setState({ picking: { clipId: clip.id, ids, said: null } });
   };
-  if (!useEditor.getState().playing) return open();
-  const paused = useEditor.subscribe((s) => {
-    if (s.playing) return;
-    paused();
-    open();
-  });
-  useEditor.getState().togglePlay();
+  whenPaused(open);
 }
 
 /** Counts the points taken, so only the last one's answer counts, and none after picking ended. */

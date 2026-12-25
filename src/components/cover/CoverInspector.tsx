@@ -22,8 +22,7 @@ import {
   newOutline,
   overlayPlace,
   presetText,
-  selectOverlay,
-  selectText,
+  selectPart,
   selectedOverlay,
   thumbnailOf,
   useCover,
@@ -182,7 +181,7 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
                 <li key={i}>
                   <button
                     type="button"
-                    onClick={() => void selectText(format, i)}
+                    onClick={() => void selectPart(format, i)}
                     className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08]"
                     title="Select this text"
                   >
@@ -266,7 +265,7 @@ function OverlayList({ format, cover }: { format: ThumbnailFormat; cover: Thumbn
           <li key={i}>
             <button
               type="button"
-              onClick={() => void selectOverlay(format, i)}
+              onClick={() => void selectPart(format, `overlay:${i}`)}
               className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08]"
               title="Select this image"
             >

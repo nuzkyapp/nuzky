@@ -5,7 +5,7 @@ import { api, errorText, plainError } from "./api";
 import { useDock } from "./dock";
 import { newProjectFromTemplate, showHome, useLibrary } from "./library";
 import { emptyShots, planFill } from "./shots";
-import { undoAction, useEditor } from "./store";
+import { undoAction, useEditor, toast, showError as failed } from "./store";
 import { TRASH } from "./system";
 import type { EmptyClip, TemplateInfo } from "./types";
 
@@ -30,9 +30,6 @@ interface TemplatesState {
 }
 
 export const useTemplates = create<TemplatesState>(() => ({ list: null, posters: {}, opening: null, renaming: null, saving: null }));
-
-const toast = (...args: Parameters<ReturnType<typeof useEditor.getState>["toast"]>) => useEditor.getState().toast(...args);
-const failed = (e: unknown) => toast({ kind: "error", text: plainError(errorText(e)) });
 
 export async function loadTemplates() {
   try {

@@ -19,24 +19,6 @@ const LOOKING = <span className="text-[12px] text-muted">Looking…</span>;
 /** `rows`: what a dynamic list offers, undefined while the plugin is still looking. */
 export function Control({ input, value, rows, onChange }: { input: PluginInput; value: PluginValue; rows?: PluginRow[]; onChange: (v: PluginValue) => void }) {
   const lock = useLockReason();
-  if (input.type === "choice" && input.options === "dynamic")
-    return (
-      <div className="flex flex-col gap-1.5">
-        <span className="text-[12px] text-muted">{input.label}</span>
-        {rows === undefined ? (
-          LOOKING
-        ) : (
-          <Select aria-label={input.label} disabled={!!lock || !rows.length} title={lock ?? (rows.length ? undefined : "None found.")} value={value as string} onChange={(e) => onChange(e.target.value)}>
-            <option value="">{rows.length ? "Choose…" : "None found."}</option>
-            {rows.map((r) => (
-              <option key={r.value} value={r.value}>
-                {r.label}
-              </option>
-            ))}
-          </Select>
-        )}
-      </div>
-    );
   switch (input.type) {
     case "number":
       return <Slider label={input.label} value={value as number} min={input.min} max={input.max} step={input.step} unit={input.unit} onChange={onChange} />;
@@ -48,14 +30,18 @@ export function Control({ input, value, rows, onChange }: { input: PluginInput; 
         </div>
       );
     case "choice": {
-      const options = input.options as PluginRow[];
+      const looked = input.options === "dynamic";
+      const options = input.options === "dynamic" ? rows : input.options;
       return (
         <div className="flex flex-col gap-1.5">
           <span className="text-[12px] text-muted">{input.label}</span>
-          {options.length <= 4 ? (
+          {options === undefined ? (
+            LOOKING
+          ) : !looked && options.length <= 4 ? (
             <Segmented label={input.label} options={options.map((o) => ({ id: o.value, label: o.label }))} value={value as string} onChange={onChange} />
           ) : (
-            <Select aria-label={input.label} disabled={!!lock} title={lock ?? undefined} value={value as string} onChange={(e) => onChange(e.target.value)}>
+            <Select aria-label={input.label} disabled={!!lock || !options.length} title={lock ?? (options.length ? undefined : "None found.")} value={value as string} onChange={(e) => onChange(e.target.value)}>
+              {looked && <option value="">{options.length ? "Choose…" : "None found."}</option>}
               {options.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}

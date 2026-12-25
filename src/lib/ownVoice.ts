@@ -3,7 +3,7 @@ import { api, errorText, plainError } from "./api";
 import { loadVoices, pickVoice, toggleSample, voiceJob } from "./readAloud";
 import { useSettings } from "./settings";
 import { stopPreview } from "./sounds";
-import { useEditor } from "./store";
+import { useEditor, ifEnded } from "./store";
 import type { JobEvent, OwnVoiceSetup, OwnVoiceText, VoiceInfo } from "./types";
 import { scrollReading, setVoiceoverMode, useVoiceover } from "./voiceover";
 
@@ -125,9 +125,7 @@ export async function makeOwnVoice() {
     useOwnVoice.setState({ starting: false, job });
     // Nothing more is to be heard.
     if (useVoiceover.getState().mode === "own") void listenOrDownload();
-    // A job that ended at once may have done so before its id came back.
-    const ended = useEditor.getState().jobs[job];
-    if (ended && ended.status !== "running") void onOwnVoiceJob(ended);
+    ifEnded(job, onOwnVoiceJob);
   } catch (e) {
     useOwnVoice.setState({ starting: false });
     failed(e);

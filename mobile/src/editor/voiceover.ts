@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { microphone } from '../../modules/nuzky-engine';
 import { pictureEndUs, videoEndReason } from '../../../src/lib/soundPlace';
 import type { VoiceoverState } from '../../../src/lib/types';
+import { queue, until } from '../../../src/lib/waiting';
 import { acceptLate, result, call, message, sessionEpoch, useEngine, useMic } from '../engine';
 import { say } from '../Messages';
 import { useSettings } from '../settings';
@@ -70,12 +71,7 @@ let takeEpoch: string | undefined;
 let settling: Promise<void> | null = null;
 
 /** Opening and closing the microphone, one after the other, so a quick close never overtakes an open. */
-let turns: Promise<unknown> = Promise.resolve();
-const inTurn = <T>(work: () => Promise<T>) => {
-  const next = turns.then(work, work);
-  turns = next.catch(() => {});
-  return next;
-};
+const inTurn = queue();
 
 const frameUs = (project: Project) => 1e6 / project.canvas.fps;
 const endUs = (project: Project) => pictureEndUs(project) || projectDuration(project);
@@ -159,20 +155,6 @@ export function cancelCountdown() {
   if (get().phase === 'countdown') set({ phase: 'ready' });
 }
 
-/** Resolves whether `ok` came true within `ms`. */
-function until(ok: () => boolean, ms: number) {
-  return new Promise<boolean>((resolve) => {
-    if (ok()) return resolve(true);
-    const done = (result: boolean) => {
-      unsubscribe();
-      clearTimeout(timeout);
-      resolve(result);
-    };
-    const unsubscribe = useEngine.subscribe(() => ok() && done(true));
-    const timeout = setTimeout(() => done(ok()), ms);
-  });
-}
-
 async function begin() {
   const { startUs } = get();
   const press = presses;
@@ -187,7 +169,7 @@ async function begin() {
   if (plays) call('play').catch(() => {});
   // The picture waits for the sound before it moves, so the take starts with the first moving frame and goes where it is.
   const started = () => useEngine.getState().transport.playing && useEngine.getState().transport.tUs > startUs;
-  const moving = plays && (await until(started, START_MS));
+  const moving = plays && (await until(useEngine, started, START_MS));
   const from = moving ? Math.round(useEngine.getState().transport.tUs) : startUs;
   const giveUp = () => {
     call('pause').catch(() => {});

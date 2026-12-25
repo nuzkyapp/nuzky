@@ -278,20 +278,16 @@ function Dialog() {
                   Download again
                 </Button>
               </>
-            ) : step.progress < 1 ? (
-              <>
-                <p className="tabular text-[13px]">
-                  Downloading video <span className="text-muted">{Math.round(step.progress * 100)}%</span>
-                </p>
-                <ProgressBar value={step.progress} label="Downloading the video" className="w-60" />
-                <Button pill className="mt-1" onClick={stop}>
-                  Stop
-                </Button>
-              </>
             ) : (
               <>
-                <p className="text-[13px]">Preparing the preview…</p>
-                <ProgressBar value={0} label="Preparing the preview" className="w-60" />
+                {step.progress < 1 ? (
+                  <p className="tabular text-[13px]">
+                    Downloading video <span className="text-muted">{Math.round(step.progress * 100)}%</span>
+                  </p>
+                ) : (
+                  <p className="text-[13px]">Preparing the preview…</p>
+                )}
+                <ProgressBar value={step.progress < 1 ? step.progress : 0} label={step.progress < 1 ? "Downloading the video" : "Preparing the preview"} className="w-60" />
                 <Button pill className="mt-1" onClick={stop}>
                   Stop
                 </Button>

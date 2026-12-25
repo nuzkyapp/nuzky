@@ -5,7 +5,7 @@ import { previewSound, stopPreview, useSounds } from "./sounds";
 import { isCaptionTrack } from "./project";
 import { paneShown } from "./settings";
 import { showLane } from "./splitSound";
-import { aiLocked, currentEpoch, findClip, undoAction, useEditor, whenIdle } from "./store";
+import { aiLocked, currentEpoch, findClip, undoAction, useEditor, whenIdle, ifEnded } from "./store";
 import { formatDuration, formatTime } from "./time";
 import type { Clip, JobEvent, Project, Speech, VoiceInfo } from "./types";
 import { setVoiceoverMode, useVoiceover } from "./voiceover";
@@ -131,9 +131,7 @@ async function start(sent: Draft & { adds: boolean }, begin: () => Promise<strin
   try {
     const id = await begin();
     useReadAloud.setState({ job: { ...sent, id, selection } });
-    // A job that ended at once may have done so before its id came back.
-    const ended = useEditor.getState().jobs[id];
-    if (ended && ended.status !== "running") onSpeechJob(ended);
+    ifEnded(id, onSpeechJob);
   } catch (e) {
     useReadAloud.setState({ failed: plainError(errorText(e)) });
   } finally {

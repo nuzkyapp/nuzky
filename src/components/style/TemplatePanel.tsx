@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Film, Link2, MinusCircle } from "lucide-react";
 import { api, plainError } from "../../lib/api";
 import { useEditor } from "../../lib/store";
@@ -17,10 +16,9 @@ import {
   cutProjectLikeIt,
   useTemplate,
 } from "../../lib/template";
+import { pickVideo } from "../panel/assets";
 import { AiLock, Button, Checkbox, ProgressBar } from "../ui";
 import { Rights } from "../YoutubeDialog";
-
-const VIDEO_EXTENSIONS = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts"];
 
 function Footer({ children, note }: { children: React.ReactNode; note?: string }) {
   return (
@@ -64,8 +62,8 @@ function Choose({ mode }: { mode: TemplateMode }) {
   const rights = useTemplate((s) => s.rights);
   const error = useTemplate((s) => s.error);
   const chooseFile = async () => {
-    const picked = await open({ multiple: false, filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }] });
-    if (typeof picked === "string") void measure({ path: picked }, mode);
+    const picked = await pickVideo();
+    if (picked) void measure({ path: picked }, mode);
   };
   return (
     <div className="flex flex-col items-center gap-4 px-6 py-6 text-center">

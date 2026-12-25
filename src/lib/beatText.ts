@@ -10,6 +10,8 @@ export const RHYTHMS: { id: Rhythm; label: string; does: string }[] = [
 /** A file's name in a sentence: "City walk", not "City walk.m4a". */
 export const songName = (name: string) => name.replace(/\.[a-z0-9]{2,4}$/i, "");
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "a", "a and b", "a, b and c". */
+export const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
 const seconds = (us: number) => `${(us / US).toFixed(1)} s`;
 /** Where the beat comes in after an intro worth naming; a beat from the first second has none. */
 export const intro = (beatFromUs: number | null) => (beatFromUs !== null && beatFromUs >= US ? beatFromUs : null);

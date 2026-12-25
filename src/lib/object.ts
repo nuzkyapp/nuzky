@@ -5,7 +5,7 @@ import { stopPickingScreen, useKey } from "./chromaKey";
 import { stopPicking, useFollow } from "./follow";
 import { usePreview } from "./preview";
 import { useReframe } from "./reframe";
-import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle } from "./store";
+import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle, whenPaused, showError as fail } from "./store";
 import { cutoutOf, reversed, strokePoints, withStroke, type Pt } from "./cutout";
 import type { Clip, Cutout, CutoutMark, Following } from "./types";
 import { sameTimeline } from "./timelineViews";
@@ -56,7 +56,6 @@ useEditor.subscribe((s, prev) => {
 useFollow.subscribe((s) => void (s.picking && stopMarking()));
 useKey.subscribe((s) => void (s.picking && stopMarking()));
 
-const fail = (e: unknown) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
 const change = (part: Partial<Marking>) => useObject.setState((s) => (s.marking ? { marking: { ...s.marking, ...part } } : s));
 
 /** Counts the looks asked for, so only the last one's answer counts. */
@@ -81,13 +80,7 @@ export function startMarking(clipId: string, atUs?: number) {
     useObject.setState({ wanted: null, marking: { clipId, taking: false, mark: null, atUs: at, selected: null, before: [], kept: null, changed: {}, busy: true, problem: null } });
     void readFrame(at);
   };
-  if (!useEditor.getState().playing) return open();
-  const paused = useEditor.subscribe((s) => {
-    if (s.playing) return;
-    paused();
-    open();
-  });
-  useEditor.getState().togglePlay();
+  whenPaused(open);
 }
 
 export function stopMarking() {

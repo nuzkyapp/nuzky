@@ -6,6 +6,7 @@ import { reportBug } from "./diagnostics";
 import { showEditor } from "./library";
 import { useSounds } from "./sounds";
 import { useEditor, whenIdle } from "./store";
+import { stored } from "./stored";
 import type { JobEvent, UpdateWay } from "./types";
 import { hasNotes, openWhatsNew, releasedOn, versionsBefore } from "./whatsNew";
 
@@ -52,12 +53,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const VERSIONS_BACK = 3;
 
 function load(): Partial<Saved> {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    return v && typeof v === "object" ? v : {};
-  } catch {
-    return {};
-  }
+  const v = stored<Partial<Saved>>(KEY);
+  return v && typeof v === "object" ? v : {};
 }
 
 let checkedAt = 0;

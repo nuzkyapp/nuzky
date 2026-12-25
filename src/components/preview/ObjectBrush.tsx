@@ -4,8 +4,8 @@ import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
 import { alongQuad, type Pt } from "../../lib/hit";
 import { finishMarking, paint, readFrame, setTaking, stopMarking, undoStroke, useObject, whyNotDone, type Selected } from "../../lib/object";
-import { findClip, useEditor } from "../../lib/store";
-import { CHIP, ChipButton } from "./ReframeStatus";
+import { useEditor } from "../../lib/store";
+import { CHIP, ChipButton, useChoosing } from "./ReframeStatus";
 
 /** The brush's width in screen pixels: a stroke says where the object is, so it needs no other sizes. */
 const BRUSH = 22;
@@ -192,13 +192,7 @@ export function ObjectBrush({ width, height }: { width: number; height: number }
 export function ObjectBrushStatus() {
   const marking = useObject((s) => s.marking);
   const clipId = marking?.clipId ?? null;
-  const clip = useEditor((s) => (clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined));
-  const alone = useEditor((s) => s.selection.length === 1 && s.selection[0] === clipId);
-  const over = useEditor((s) => !!clip && s.timeUs >= clip.startUs && s.timeUs < clip.startUs + clip.durationUs);
-  const stopped = useEditor((s) => s.playing || !!s.aiRun);
-  useEffect(() => {
-    if (clipId && (!alone || stopped)) stopMarking();
-  }, [clipId, alone, stopped]);
+  const { clip, over } = useChoosing(clipId, stopMarking);
   if (!marking) return null;
   const { busy, mark, selected, taking, problem, before } = marking;
   const why = whyNotDone(marking, clip);

@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { Alert } from 'react-native';
 import { create } from 'zustand';
 
+import { listed } from '../../../src/lib/beatText';
 import { lutEdit, lutOf, lookOf, type LutInfo } from '../../../src/lib/looks';
 import { perProject } from '../../../src/lib/project';
 import { call, fail, latestJob, localPath, message, result, sessionEpoch, useEngine } from '../engine';
@@ -80,8 +81,6 @@ export const useIssues = create<{ effects: EffectIssue[]; luts: string[] }>(() =
 
 /** What an export went without, by name: what the phone lacks, effects of a newer Nuzky, and the effects that failed to draw. */
 export type Without = { effects: string[]; newer: string[]; broken: string[]; luts: string[] };
-
-const listed = (names: string[]) => (names.length < 2 ? names.join() : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 /** What the video is drawn without and why, in a sentence for each reason: "“Teal” isn't on this phone, so `what`, such as the video plays, without it.". */
 export function withoutText({ effects, newer, broken, luts }: Without, what: string) {
