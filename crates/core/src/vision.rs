@@ -399,22 +399,44 @@ pub struct Placed<T> {
     pub step: Option<Stamp>,
 }
 
-/// Applies `commands` worked out from `view` as one undo step, refused when the project changed since (`changed`).
+/// How often an edit made meanwhile may make a finished job look at the project again before it gives up.
+const TRIES: usize = 5;
+
+/// Applies `commands` worked out from `view` as one undo step. After an edit made meanwhile they still go in while
+/// `same` holds for the project as it is now, and are refused with `changed` otherwise.
 fn place(
     open: &impl Open,
     view: &SessionState,
     commands: Vec<nuzky_engine::edit::EditCmd>,
     switched: &str,
     changed: &str,
+    same: impl Fn(&Project) -> bool,
 ) -> anyhow::Result<Option<Stamp>> {
-    let mut commands = Some(commands);
-    let edited = open.edit(switched, &mut |host| {
-        let expect = view.unchanged();
-        host.session.edit(commands.take().unwrap_or_default(), None, expect).map_err(|error| {
-            if error.to_string().starts_with("STALE_REVISION") { anyhow::anyhow!("{changed}") } else { error }
-        })
-    })?;
-    Ok((edited.stamp.revision != view.stamp.revision).then_some(edited.stamp))
+    let mut now = view.clone();
+    for _ in 0..TRIES {
+        let edited =
+            open.edit(switched, &mut |host| match host.session.edit(commands.clone(), None, now.unchanged()) {
+                Err(error) if error.to_string().starts_with("STALE_REVISION") => Ok(None),
+                edited => edited.map(Some),
+            })?;
+        if let Some(edited) = edited {
+            return Ok((edited.stamp.revision != now.stamp.revision).then_some(edited.stamp));
+        }
+        now = open.state(switched)?;
+        if !same(&now.project) {
+            break;
+        }
+    }
+    anyhow::bail!("{changed}")
+}
+
+/// Whether what Reframe reads of the project is in `now` as it was in `then`: the canvas, the clips it places with
+/// their files, and the Stack copies it removes.
+fn reframes_the_same(then: &Project, now: &Project, clip_ids: Option<&[String]>) -> bool {
+    use nuzky_engine::layout::{stack_copies, targets};
+    let (Ok(before), Ok(after)) = (targets(then, clip_ids), targets(now, clip_ids)) else { return false };
+    let ids: Vec<String> = before.iter().map(|(clip, _)| clip.id.clone()).collect();
+    then.canvas == now.canvas && before == after && stack_copies(then, &ids) == stack_copies(now, &ids)
 }
 
 /// Places the clips `clip_ids`, or every clip, to keep the speaker's face in a `width`×`height` canvas, as one undo
@@ -435,8 +457,9 @@ pub fn reframe(
             report(p, Some("Following the face"))
         })?;
     check_cancelled(cancel)?;
-    let changed = "The project changed while following the face. Reframe again.";
-    let step = place(open, view, std::mem::take(&mut result.commands), switched, changed)?;
+    let changed = "The clips changed while following the face. Reframe again.";
+    let same = |now: &Project| reframes_the_same(&view.project, now, clip_ids);
+    let step = place(open, view, std::mem::take(&mut result.commands), switched, changed, same)?;
     Ok(Placed { found: result, step })
 }
 
@@ -457,8 +480,11 @@ pub fn follow(
         report(p, Some("Following"))
     })?;
     check_cancelled(cancel)?;
-    let changed = "The project changed while following. Follow it again.";
-    let step = place(open, view, std::mem::take(&mut followed.commands), switched, changed)?;
+    let changed = "The clip changed while following. Follow it again.";
+    let clip_of =
+        |project: &Project| nuzky_vision::object::clip_of(project, clip_id).ok().map(|(c, a)| (c.clone(), a.clone()));
+    let same = |now: &Project| view.project.canvas == now.canvas && clip_of(&view.project) == clip_of(now);
+    let step = place(open, view, std::mem::take(&mut followed.commands), switched, changed, same)?;
     Ok(Placed { found: followed, step })
 }
 
