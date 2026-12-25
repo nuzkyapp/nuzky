@@ -10,7 +10,7 @@ use ff::software::scaling;
 use ff::util::{format::Pixel, frame};
 use ffmpeg_next as ff;
 
-use crate::audio::{Chain, Mixer, chains, has_audio};
+use crate::audio::{Chain, Mixer, Mixers, chains, has_audio};
 use crate::check::{Measured, Watch};
 use crate::edit::TimeRange;
 pub use crate::encoder::{EncoderChoice, FormatOffer, Target, VideoCodec, VideoEncoderFailed, hardware_bits_per_pixel};
@@ -958,9 +958,9 @@ fn encode(
             };
             let samples = first_sample..first_sample + total_samples;
             let gain = plan_gain(project, cache_dir, samples, delivery.loudness(), cancel, report)?;
-            Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain, first_sample)))
+            Sound::Leveled(Box::new(Leveled::new(Mixers::one(cache_dir), project, gain, first_sample)))
         }
-        None => Sound::Leveled(Box::new(Leveled::held(cache_dir, project, first_sample))),
+        None => Sound::Leveled(Box::new(Leveled::held(Mixers::one(cache_dir), project, first_sample))),
     };
     let rate = options.bitrate.map_or(Rate::Quality(options.crf), Rate::Bits);
     let mut file = VideoWriter::create(out, &Video { target, codec, rate, speed: &options.preset })?;
@@ -1039,10 +1039,10 @@ fn write_sound(
                 })
             };
             let gain = plan_gain(project, cache_dir, first..first + total, target, cancel, report)?;
-            (SOUND_LOUDNESS_SHARE, Sound::Leveled(Box::new(Leveled::new(cache_dir, project, gain, first))))
+            (SOUND_LOUDNESS_SHARE, Sound::Leveled(Box::new(Leveled::new(Mixers::one(cache_dir), project, gain, first))))
         }
         None if matches!(format, AudioFormat::M4a | AudioFormat::Mp3) => {
-            (0.0, Sound::Leveled(Box::new(Leveled::held(cache_dir, project, first))))
+            (0.0, Sound::Leveled(Box::new(Leveled::held(Mixers::one(cache_dir), project, first))))
         }
         None => (0.0, Sound::Mix(Box::new(Mixer::new(cache_dir.to_path_buf())))),
     };
@@ -1404,7 +1404,7 @@ impl Sound {
 /// The timeline mix at a fixed gain through the true-peak limiter, frame for frame in step with
 /// the timeline: the limiter's look-ahead is read before the first frame comes out.
 struct Leveled {
-    mixer: Mixer,
+    mixers: Mixers,
     gain: f32,
     limiter: Limiter,
     /// Timeline frame the mixer reads next.
@@ -1414,24 +1414,24 @@ struct Leveled {
 
 impl Leveled {
     /// Starting at timeline frame `from`.
-    fn new(cache_dir: &Path, project: &Project, gain_db: f64, from: i64) -> Self {
-        Self::under(LIMITER_CEILING_DB, cache_dir, project, gain_db, from)
+    fn new(mixers: Mixers, project: &Project, gain_db: f64, from: i64) -> Self {
+        Self::under(LIMITER_CEILING_DB, mixers, project, gain_db, from)
     }
 
     /// The project's own levels, with only their peaks held.
-    fn held(cache_dir: &Path, project: &Project, from: i64) -> Self {
-        Self::under(KEPT_CEILING_DB, cache_dir, project, 0.0, from)
+    fn held(mixers: Mixers, project: &Project, from: i64) -> Self {
+        Self::under(KEPT_CEILING_DB, mixers, project, 0.0, from)
     }
 
-    fn under(ceiling_db: f64, cache_dir: &Path, project: &Project, gain_db: f64, from: i64) -> Self {
+    fn under(ceiling_db: f64, mixers: Mixers, project: &Project, gain_db: f64, from: i64) -> Self {
         let mut leveled = Self {
-            mixer: Mixer::new(cache_dir.to_path_buf()),
+            mixers,
             gain: db_to_gain(gain_db),
             limiter: Limiter::new(db_to_gain(ceiling_db)),
             read: from,
             input: vec![0.0; Limiter::latency() * CHANNELS],
         };
-        leveled.mixer.mix_unclipped(project, from, &mut leveled.input);
+        leveled.mixers.mix_unclipped(project, from, &mut leveled.input);
         leveled.read = from + Limiter::latency() as i64;
         for frame in leveled.input.as_chunks::<CHANNELS>().0 {
             let early = leveled.limiter.push(std::array::from_fn(|c| frame[c] * leveled.gain));
@@ -1443,7 +1443,7 @@ impl Leveled {
     /// The next `out.len() / CHANNELS` frames of the timeline.
     fn fill(&mut self, project: &Project, out: &mut [f32]) {
         self.input.resize(out.len(), 0.0);
-        self.mixer.mix_unclipped(project, self.read, &mut self.input);
+        self.mixers.mix_unclipped(project, self.read, &mut self.input);
         self.read += (out.len() / CHANNELS) as i64;
         for (out, frame) in out.as_chunks_mut::<CHANNELS>().0.iter_mut().zip(self.input.as_chunks::<CHANNELS>().0) {
             let gain = self.gain;
@@ -1490,12 +1490,12 @@ fn tracks_alone(
     if places.len() < 2 {
         return Ok(Vec::new());
     }
-    let mut mixer = Mixer::new(cache_dir.to_path_buf());
+    let mut mixers = Mixers::several(cache_dir, project);
     places
         .into_iter()
         .map(|place| {
-            mixer.only = Some(place);
-            Ok(measure(samples.clone(), cancel, |pos, out| mixer.mix(project, pos, out), |_| {})?.1)
+            mixers.only(place);
+            Ok(measure(samples.clone(), cancel, |pos, out| mixers.mix(project, pos, out), |_| {})?.1)
         })
         .collect()
 }
@@ -1520,9 +1520,9 @@ fn plan_gain(
     mut report: impl FnMut(f32),
 ) -> Result<f64> {
     let passes = (1 + LEVELLING_PASSES) as f32;
-    let mut mixer = Mixer::new(cache_dir.to_path_buf());
+    let mut mixers = Mixers::several(cache_dir, project);
     let (source, blocks) =
-        measure(samples.clone(), cancel, |pos, out| mixer.mix(project, pos, out), |f| report(f / passes))?;
+        measure(samples.clone(), cancel, |pos, out| mixers.mix(project, pos, out), |f| report(f / passes))?;
     let Some(lufs) = source.integrated else {
         log::info!("Loudness: nothing above -70 LUFS, exported as it is");
         return Ok(0.0);
@@ -1542,7 +1542,7 @@ fn plan_gain(
     let mut tried = vec![Pass { gain: free, loudness: target - lufs - free, balance: BALANCE_LU }];
     let mut best = gain;
     for pass in 1..=LEVELLING_PASSES {
-        let mut leveled = Leveled::new(cache_dir, project, gain, samples.start);
+        let mut leveled = Leveled::new(Mixers::several(cache_dir, project), project, gain, samples.start);
         let at = pass as f32;
         let (result, held) =
             measure(samples.clone(), cancel, |_, out| leveled.fill(project, out), |f| report((at + f) / passes))?;

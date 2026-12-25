@@ -201,10 +201,11 @@ fn bessel_i0(x: f64) -> f64 {
 }
 
 /// The three in-between phases of 4x oversampling: a Kaiser-windowed sinc cut off at the 24 kHz
-/// Nyquist frequency, each phase scaled to unity gain at DC. Phase 0 is the sample itself.
-fn interpolation_taps() -> [[f32; TAPS]; 3] {
-    let mut taps = [[0.0; TAPS]; 3];
-    for (p, phase) in taps.iter_mut().enumerate() {
+/// Nyquist frequency, each phase scaled to unity gain at DC. Phase 0 is the sample itself. Every tap has its phases side
+/// by side and a zero, so one vector instruction multiplies them all.
+fn interpolation_taps() -> [[f32; 4]; TAPS] {
+    let mut taps = [[0.0; 4]; TAPS];
+    for p in 0..3 {
         let fraction = (p + 1) as f64 / 4.0;
         let mut row = [0.0f64; TAPS];
         for (k, tap) in row.iter_mut().enumerate() {
@@ -214,8 +215,8 @@ fn interpolation_taps() -> [[f32; TAPS]; 3] {
             *tap = (std::f64::consts::PI * d).sin() / (std::f64::consts::PI * d) * window;
         }
         let sum: f64 = row.iter().sum();
-        for (tap, value) in phase.iter_mut().zip(row) {
-            *tap = (value / sum) as f32;
+        for (phases, value) in taps.iter_mut().zip(row) {
+            phases[p] = (value / sum) as f32;
         }
     }
     taps
@@ -224,7 +225,7 @@ fn interpolation_taps() -> [[f32; TAPS]; 3] {
 /// 4x oversampled peak detector, BS.1770-4 Annex 2. Every `push` takes one frame and returns the
 /// largest magnitude of all channels from the frame `DELAY` frames earlier up to the next one.
 struct TruePeak {
-    taps: [[f32; TAPS]; 3],
+    taps: [[f32; 4]; TAPS],
     /// Each channel's last `TAPS` samples, written twice so they always read as one slice.
     history: [[f32; 2 * TAPS]; CHANNELS],
     next: usize,
@@ -244,11 +245,13 @@ impl TruePeak {
         let mut peak = 0f32;
         for history in &self.history {
             let window = &history[self.next..self.next + TAPS];
-            peak = peak.max(window[HALF - 1].abs());
-            for phase in &self.taps {
-                let y: f32 = window.iter().zip(phase).map(|(x, h)| x * h).sum();
-                peak = peak.max(y.abs());
+            let mut between = [0f32; 4];
+            for (x, phases) in window.iter().zip(&self.taps) {
+                for (y, h) in between.iter_mut().zip(phases) {
+                    *y += x * h;
+                }
             }
+            peak = between.iter().fold(peak.max(window[HALF - 1].abs()), |peak, y| peak.max(y.abs()));
         }
         peak
     }
