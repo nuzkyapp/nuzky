@@ -15,13 +15,14 @@ const DOT_ROOM_PX = 24;
  * A square on every main-track cut with a transition. An empty cut shows a dot, and "+" (adds a Dissolve) near the
  * pointer or with focus. Either opens the cut in the Transitions tab.
  */
-export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { project: Project; zoom: number; locked: boolean }) {
+export const CutMarkers = memo(function CutMarkers({ project, zoom, locked, visible }: { project: Project; zoom: number; locked: boolean; visible: [number, number] }) {
   const selected = useEditor((s) => s.cut);
   const { withKey } = useKeyLabels();
   const cuts = mainCuts(project);
   const clips = mainClips(project);
   const anchor = useRef<HTMLSpanElement>(null);
   const [near, setNear] = useState<string | null>(null);
+  const [lastFocused, setLastFocused] = useState<string | null>(null);
 
   useEffect(() => {
     const lane = anchor.current?.parentElement;
@@ -49,11 +50,16 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
 
   const issues = useEffectIssues((s) => s.issues);
   const missing = issues.filter((i) => i.transition && !i.installed && !i.slow).flatMap((i) => i.clipIds);
+  const focusAt = lastFocused === null ? -1 : cuts.findIndex((c) => c.clipId === lastFocused);
+  // Only the cuts in view, and those Tab goes to next: the first and the last one and the neighbours of the one it was on last.
+  const tabbed = (i: number) => i === 0 || i === cuts.length - 1 || (focusAt >= 0 && Math.abs(i - focusAt) <= 1);
   return (
     <>
       <span ref={anchor} hidden />
       {cuts.map((cut, i) => {
         const x = (cut.atUs / US) * zoom;
+        const reach = Math.max(DOT_ROOM_PX, (((cut.transition?.durationUs ?? 0) / US) * zoom) / 2);
+        if (!tabbed(i) && (x + reach < visible[0] || x - reach > visible[1])) return null;
         const roomy = (Math.min(clips[i].durationUs, clips[i + 1].durationUs) / US) * zoom >= DOT_ROOM_PX;
         const shown = near === cut.clipId;
         const t = cut.transition;
@@ -75,6 +81,7 @@ export const CutMarkers = memo(function CutMarkers({ project, zoom, locked }: { 
               title={t ? `${name} · ${formatDuration(t.durationUs)}${missing.includes(cut.clipId) ? " · not drawn on this computer" : ""}` : locked ? "Add transition: the AI is editing" : withKey("Add a Dissolve", "addTransition")}
               aria-pressed={on}
               aria-disabled={(locked && !t) || undefined}
+              onFocus={() => setLastFocused(cut.clipId)}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => {
                 if (t) openCut(cut.clipId);

@@ -75,9 +75,10 @@ export function answerSplitSound(download: boolean) {
 /** Scrolls the timeline down to a clip under its edge, such as the background on its new track, and never sideways. */
 export function showLane(clipId: string) {
   const timeline = document.querySelector<HTMLElement>("[data-timeline]");
-  const clip = timeline?.querySelector(`[data-clip-id="${CSS.escape(clipId)}"]`);
-  if (!timeline || !clip) return;
-  const below = clip.getBoundingClientRect().bottom - timeline.getBoundingClientRect().top - timeline.clientHeight;
+  const track = findClip(useEditor.getState().snap!.project, clipId)?.track;
+  const lane = track && timeline?.querySelector(`[data-track-id="${CSS.escape(track.id)}"]`);
+  if (!timeline || !lane) return;
+  const below = lane.getBoundingClientRect().bottom - timeline.getBoundingClientRect().top - timeline.clientHeight;
   if (below > 0) timeline.scrollTop += below + 4;
 }
 
