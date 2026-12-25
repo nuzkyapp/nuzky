@@ -4,10 +4,12 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
+use nuzky_engine::Project;
 use nuzky_engine::edit::{
-    CaptionPreset, TextPreset, TextStylePatch, caption_preset, caption_presets, text_preset, text_presets,
+    CaptionPreset, EditCmd, Editor, TextPreset, TextStylePatch, caption_preset, caption_presets, text_preset,
+    text_presets,
 };
-use nuzky_engine::model::{Animation, Canvas, LetterCase, TextStyle};
+use nuzky_engine::model::{Animation, Canvas, ClipContent, LetterCase, TextStyle};
 use serde_json::{Value, json};
 
 use crate::params::{StyleKind, TextStyles};
@@ -208,22 +210,55 @@ fn find_for_text(name: &str) -> Result<CaptionPreset> {
     }
 }
 
-/// Writes out the style each addText and updateClip of apply_edits' `edits` names in `stylePreset`, sized for `canvas`,
-/// with what its own `style` changes of it. A new text also takes the animations it does not name itself.
-pub(crate) fn write_out(edits: &mut Value, canvas: &Canvas) -> Result<()> {
-    if let Some(sent) = edits.as_str().filter(|sent| sent.contains("stylePreset")) {
+/// Writes out the style each addText and updateClip of apply_edits' `edits` names in `stylePreset`, sized for the
+/// canvas, with what its own `style` changes of it. A new text also takes the animations it does not name itself. A
+/// `style` with only some fields and no name changes those of the text as the edits before it leave it.
+pub(crate) fn write_out(edits: &mut Value, project: &Project) -> Result<()> {
+    if let Some(sent) = edits.as_str().filter(|sent| sent.contains("stylePreset") || sent.contains("\"style\"")) {
         *edits = serde_json::from_str(sent).context("INVALID_ARGUMENTS: edits must be a JSON array of edits")?;
     }
-    for (i, edit) in edits.as_array_mut().into_iter().flatten().enumerate() {
-        let new = edit["type"] == "addText";
-        let takes_one = new || edit["type"] == "updateClip";
-        let Some(edit) = edit.as_object_mut() else { continue };
-        let Some(name) = edit.remove("stylePreset").filter(|name| !name.is_null()) else { continue };
+    let Some(edits) = edits.as_array_mut() else { return Ok(()) };
+    let mut now: Option<Editor> = None;
+    let mut applied = 0;
+    for i in 0..edits.len() {
+        let (before, rest) = edits.split_at_mut(i);
+        let new = rest[0]["type"] == "addText";
+        let takes_one = new || rest[0]["type"] == "updateClip";
+        let Some(edit) = rest[0].as_object_mut() else { continue };
+        let Some(name) = edit.remove("stylePreset").filter(|name| !name.is_null()) else {
+            let part =
+                |style: &Value| style.is_object() && (style.get("fontSize").is_none() || style.get("color").is_none());
+            if !takes_one || !edit.get("style").is_some_and(part) {
+                continue;
+            }
+            ensure!(
+                !new,
+                "INVALID_ARGUMENTS: edits[{i}].style of a new text needs fontSize and color; or name a stylePreset of \
+                 text_styles and give in style only what to change of it"
+            );
+            let now = now.get_or_insert_with(|| Editor::new(project.clone()));
+            // One that fails here fails the whole call when it is applied.
+            for earlier in &before[applied..] {
+                if let Ok(earlier) = serde_json::from_value::<EditCmd>(earlier.clone()) {
+                    now.apply(earlier, None).ok();
+                }
+            }
+            applied = i;
+            let clip_id = edit.get("clipId").unwrap_or_default();
+            let mut look = look_of(&now.project, clip_id).with_context(|| {
+                format!("INVALID_ARGUMENTS: edits[{i}].style is the look of a text, and there is no text {clip_id}")
+            })?;
+            let changes: TextStylePatch = serde_json::from_value(edit["style"].take())
+                .with_context(|| format!("INVALID_ARGUMENTS: edits[{i}].style"))?;
+            changes.apply(&mut look);
+            edit["style"] = json!(look);
+            continue;
+        };
         ensure!(takes_one, "INVALID_ARGUMENTS: edits[{i}]: only addText and updateClip take a stylePreset");
         let name =
             name.as_str().with_context(|| format!("INVALID_ARGUMENTS: edits[{i}].stylePreset is a style's name"))?;
         let mut preset = find_for_text(name)?;
-        preset.style.scale_pixels(canvas.unit());
+        preset.style.scale_pixels(project.canvas.unit());
         if let Some(changes) = edit.remove("style") {
             let changes: Option<TextStylePatch> = serde_json::from_value(changes)
                 .with_context(|| format!("INVALID_ARGUMENTS: edits[{i}].style beside a stylePreset"))?;
@@ -237,6 +272,14 @@ pub(crate) fn write_out(edits: &mut Value, canvas: &Canvas) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn look_of(project: &Project, clip_id: &Value) -> Option<TextStyle> {
+    let clip = project.tracks.iter().flat_map(|track| &track.clips).find(|clip| *clip_id == *clip.id)?;
+    match &clip.content {
+        ClipContent::Text { style, .. } => Some(style.clone()),
+        _ => None,
+    }
 }
 
 /// A style in a few words, which is all it takes to choose one by name.

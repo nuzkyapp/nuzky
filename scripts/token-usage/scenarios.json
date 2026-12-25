@@ -195,6 +195,9 @@
     ],
     "whole_words": true,
     "captions": true,
+    "keep": [
+     "they probably aren't actually thinking about you at all"
+    ],
     "max_duration_s": 45.0,
     "title": {
      "text": "nobody is watching you",

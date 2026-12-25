@@ -735,6 +735,37 @@ fn a_title_goes_in_by_style_name_placed_and_moving() {
     assert!((own["content"]["transform"]["y"].as_f64().unwrap() + 0.2).abs() < 1e-6, "{own}");
     assert_eq!((&own["animIn"]["kind"], &own["animOut"]), (&json!("pop"), &Value::Null));
     assert_eq!((&built_in["animIn"]["kind"], &built_in["animOut"]), (&json!("slideUp"), &Value::Null));
+    let smaller = json!([
+        {"type": "updateClip", "clipId": own["id"], "style": {"maxWidth": 600.0}},
+        {"type": "updateClip", "clipId": own["id"], "style": {"fontSize": 40.0}},
+    ]);
+    c.call("apply_edits", json!({"run_id": run, "request_id": "smaller", "edits": smaller}));
+    let state = c.call("get_state", json!({"clip_ids": [own["id"]]}));
+    let tracks = state["tracks"].as_array().unwrap();
+    let style = &tracks.iter().find_map(|track| track["clips"].get(0)).unwrap()["content"]["style"];
+    assert_eq!(
+        (&style["fontSize"], &style["maxWidth"], &style["color"]),
+        (&json!(40), &json!(600), &json!("#123456")),
+        "a size alone keeps the rest of the look"
+    );
+    let titles = tracks.iter().find(|track| track["clips"].get(0).is_some()).unwrap();
+    let red_then_big = json!([
+        {"type": "restyleTrack", "trackId": titles["id"], "style": {"color": "#ff0000"}},
+        {"type": "updateClip", "clipId": own["id"], "style": {"fontSize": 70.0}},
+    ]);
+    c.call("apply_edits", json!({"run_id": run, "request_id": "both", "edits": red_then_big}));
+    let state = c.call("get_state", json!({"clip_ids": [own["id"]]}));
+    let tracks = state["tracks"].as_array().unwrap();
+    let style = &tracks.iter().find_map(|track| track["clips"].get(0)).unwrap()["content"]["style"];
+    assert_eq!(
+        (&style["fontSize"], &style["color"]),
+        (&json!(70), &json!("#ff0000")),
+        "the earlier edit's colour stays"
+    );
+    let bare =
+        json!({"type": "addText", "startUs": 0, "durationUs": 1_000_000, "text": "Hi", "style": {"maxWidth": 9}});
+    let why = c.error("apply_edits", json!({"run_id": run, "request_id": "bare", "edits": [bare]}));
+    assert!(why.contains("fontSize and color") && why.contains("stylePreset"), "{why}");
     let unknown = json!({"run_id": run, "request_id": "unknown", "edits": [title("Plakát", json!({}))]});
     let why = c.error("apply_edits", unknown);
     assert!(why.contains("INVALID_ARGUMENTS") && why.contains("Punch in"), "{why}");
