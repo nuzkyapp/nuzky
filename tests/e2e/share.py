@@ -188,7 +188,7 @@ def share(r):
             len(kept) == 1 and kept[0].stat().st_size == (FIXTURES / 'talk.mp4').stat().st_size
             and not list((r.work / 'data/nuzky/shared').glob('*/.nuzky-part-*')), kept)
     seen = page_state(page, lambda s: len(s['clips']) == 2)
-    r.check('the page sees the two clips', seen and [c['assetId'] for c in seen['clips']] == [c['assetId'] for c in clips], seen)
+    r.check('the page sees the two clips', seen and seen['clips'] == [c['id'] for c in clips], seen)
     status, headers, png = page.request('GET', f"/thumb/{clips[0]['assetId']}")
     r.check('the page gets each clip\'s thumbnail', status == 200 and png.startswith(b'\x89PNG'), status)
 

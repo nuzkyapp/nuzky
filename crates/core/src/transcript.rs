@@ -25,7 +25,6 @@ pub struct Word {
     start_us: i64,
     end_us: i64,
     text: String,
-    p: f32,
     /// What recognition wrote, when the user corrected the word.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -125,7 +124,6 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
                 start_us: w.start_us,
                 end_us: w.end_us,
                 text: w.text.clone(),
-                p: w.probability,
                 original: derived.original(w).map(str::to_owned),
             })
             .collect(),

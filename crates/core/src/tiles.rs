@@ -71,8 +71,6 @@ pub struct TileRequest {
 pub struct TileFrame {
     pub url: String,
     pub at_us: i64,
-    pub width: u32,
-    pub height: u32,
     pub frames: u32,
     pub fps: f32,
 }
@@ -345,8 +343,6 @@ impl Worker {
         Ok(TileFrame {
             url: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)),
             at_us: shot.at_us,
-            width: w,
-            height: h,
             frames: count,
             fps,
         })

@@ -346,8 +346,6 @@ pub struct TemplateView {
     pub name: String,
     pub duration_us: i64,
     pub measured_us: i64,
-    pub width: u32,
-    pub height: u32,
     pub rules: Vec<TemplateLesson>,
     pub unmeasured: Vec<TemplateGap>,
 }
@@ -372,8 +370,6 @@ impl TemplateView {
             name: template.name.clone(),
             duration_us: template.duration_us,
             measured_us: template.measured_us,
-            width: template.width,
-            height: template.height,
             rules: template
                 .rules
                 .iter()

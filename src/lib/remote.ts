@@ -295,7 +295,6 @@ function pageTracks() {
       return {
         id: c.id,
         kind: c.content.type === "text" ? "text" : c.content.type === "adjustment" || c.content.type === "shape" || c.content.type === "graphic" ? c.content.type : t.kind === "audio" ? "audio" : (media?.kind ?? "video"),
-        assetId: asset && asset.kind !== "audio" ? asset.id : null,
         thumb: asset && asset.kind !== "audio" ? `/thumb/${encodeURIComponent(asset.id)}?v=${fileVersion(asset)}` : null,
         label: c.content.type === "text" ? c.content.text : c.content.type === "adjustment" ? "Adjustment" : c.content.type === "shape" ? shapeName(c.content.kind) : c.content.type === "graphic" ? graphicName(c.content.scene) : (media?.name ?? ""),
         startUs: c.startUs,
@@ -339,15 +338,9 @@ function pageState() {
   return {
     // A project with several timelines says which one the phone works on.
     project: project && snap && snap.timelines.length > 1 ? `${project.name} · ${snap.timelines.find((t) => t.open)?.name}` : (project?.name ?? ""),
-    canvas: project ? { width: project.canvas.width, height: project.canvas.height } : null,
     durationUs: project ? projectDuration(project) : 0,
     timeUs,
-    clips: project
-      ? mainClips(project).map((c) => {
-          const asset = c.content.type === "media" ? project.assets.find((a) => a.id === (c.content as { assetId: string }).assetId) : undefined;
-          return { id: c.id, assetId: asset?.id ?? null, kind: asset?.kind ?? "video", startUs: c.startUs, durationUs: c.durationUs };
-        })
-      : [],
+    clips: project ? mainClips(project).map((c) => c.id) : [],
     adding,
     agent: agentName(agent.agent),
     working: agent.status !== "idle",

@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex};
 use anyhow::{Result, ensure};
 use nuzky_engine::edit::MAIN_TRACK;
 use nuzky_engine::model::{Project, Track};
-use nuzky_engine::recap::{Recap, RecapOptions, RecapTotals, SAMPLE_MAX_US};
+use nuzky_engine::recap::{Recap, RecapOptions, SAMPLE_MAX_US};
 use nuzky_session::host::Host;
 use nuzky_session::summary::RunChange;
 use serde::Serialize;
@@ -20,7 +20,6 @@ use crate::jobs::Report;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecapInfo {
-    pub totals: RecapTotals,
     /// The lengths and what went, written as the run summary writes them.
     pub before: String,
     pub after: String,
@@ -123,7 +122,6 @@ pub fn info(host: &Host, run_id: Option<&str>) -> Result<RecapInfo> {
         .collect();
     let totals = recap.totals();
     Ok(RecapInfo {
-        totals,
         before: nuzky_engine::recap::duration_text(totals.before_us),
         after: nuzky_engine::recap::duration_text(totals.after_us),
         removed: nuzky_mcp::recap::line(&totals),

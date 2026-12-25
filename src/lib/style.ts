@@ -89,6 +89,11 @@ export async function changeStyle(action: StyleAction, done?: string): Promise<b
   }
 }
 
+/** A toast for a change of the style, with Undo back to `version`. */
+export function toastUndo(text: string, version: number) {
+  useEditor.getState().toast({ kind: "success", text, action: { label: "Undo", run: () => void changeStyle({ type: "restore", index: version }) } });
+}
+
 export async function startLearning(pairs: StylePair[]) {
   try {
     const jobId = await api.startStyleLearning(pairs);

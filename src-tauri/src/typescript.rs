@@ -225,6 +225,7 @@ fn generate() -> String {
     types.visit::<nuzky_account::Status>();
     types.visit::<nuzky_account::Provider>();
     types.visit::<nuzky_core::sync::SyncStatus>();
+    types.visit::<nuzky_account::Revision>();
     types.visit::<nuzky_core::sync::RevisionView>();
     let mut out = HEADER.to_string();
     for declaration in types.by_name.values() {
