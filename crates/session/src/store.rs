@@ -121,33 +121,42 @@ pub fn list() -> Vec<ProjectSummary> {
     list_in(&projects_dir())
 }
 
+pub fn recent() -> impl Iterator<Item = ProjectSummary> {
+    recent_in(&projects_dir())
+}
+
 pub fn list_in(dir: &Path) -> Vec<ProjectSummary> {
-    let mut out: Vec<ProjectSummary> = std::fs::read_dir(dir)
+    recent_in(dir).collect()
+}
+
+/// The projects of `dir`, the last changed first. Each file is read only once it is asked for, so taking the first
+/// costs the same however many there are.
+pub fn recent_in(dir: &Path) -> impl Iterator<Item = ProjectSummary> + use<> {
+    let mut files: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == EXTENSION))
         .filter_map(|e| {
-            let (name, duration_us) = match load(&e.path()) {
-                Ok(project) => (project.name.clone(), project.duration_us()),
-                // Listed all the same, so opening it says that a newer Nuzky saved it.
-                Err(error) if needs_newer(&error) => {
-                    let stem = || e.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    (name_in(&e.path()).unwrap_or_else(stem), 0)
-                }
-                Err(_) => return None,
-            };
             let modified = e.metadata().ok()?.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-            Some(ProjectSummary {
-                path: e.path().to_string_lossy().into_owned(),
-                name,
-                modified_ms: modified.as_millis() as u64,
-                duration_us,
-            })
+            Some((e.path(), modified.as_millis() as u64))
         })
         .collect();
-    out.sort_by_key(|entry| std::cmp::Reverse(entry.modified_ms));
-    out
+    files.sort_by_key(|&(_, modified_ms)| std::cmp::Reverse(modified_ms));
+    files.into_iter().filter_map(|(path, modified_ms)| summary(&path, modified_ms))
+}
+
+fn summary(path: &Path, modified_ms: u64) -> Option<ProjectSummary> {
+    let (name, duration_us) = match load(path) {
+        Ok(project) => (project.name.clone(), project.duration_us()),
+        // Listed all the same, so opening it says that a newer Nuzky saved it.
+        Err(error) if needs_newer(&error) => {
+            let stem = || path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            (name_in(path).unwrap_or_else(stem), 0)
+        }
+        Err(_) => return None,
+    };
+    Some(ProjectSummary { path: path.to_string_lossy().into_owned(), name, modified_ms, duration_us })
 }
 
 #[derive(Serialize, Clone)]

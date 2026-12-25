@@ -1507,7 +1507,7 @@ fn cancel_job(state: State<'_, AppState>, id: String) {
 /// agent edits it. A new project is created only when none opens, so a busy project does not
 /// leave a new empty file behind on every start.
 fn initial_project() -> anyhow::Result<(OpenSession, Receiver<SessionEvent>, Option<String>)> {
-    let (opened, notice) = open_recent(store::list());
+    let (opened, notice) = open_recent(store::recent());
     let (session, events) = match opened {
         Some(opened) => opened,
         None => {
@@ -1519,7 +1519,9 @@ fn initial_project() -> anyhow::Result<(OpenSession, Receiver<SessionEvent>, Opt
     Ok((session, events, notice))
 }
 
-fn open_recent(recent: Vec<ProjectSummary>) -> (Option<(OpenSession, Receiver<SessionEvent>)>, Option<String>) {
+fn open_recent(
+    recent: impl IntoIterator<Item = ProjectSummary>,
+) -> (Option<(OpenSession, Receiver<SessionEvent>)>, Option<String>) {
     let mut skipped: Option<(String, anyhow::Error)> = None;
     for project in recent {
         match dunce::canonicalize(&project.path).map_err(anyhow::Error::from).and_then(OpenSession::open) {
