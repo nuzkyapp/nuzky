@@ -1,7 +1,6 @@
 //! What the phone asks of the app: to pause and to leave the GPU alone in the background, to give memory back, to work
 //! slower when it is hot, and to keep secrets under the system's key.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -11,10 +10,9 @@ use nuzky_preview::{Engine, Msg};
 use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
-use crate::open::Open;
-use crate::{App, colour, cover, emit, look, media, work};
+use crate::{colour, cover, emit, look, media, work};
 
-pub const AREA: Area = Area { free, app, project };
+pub const AREA: Area = Area { free, app: |_, _, _| None, project: |_, _, _, _| None };
 
 fn free(method: &str, args: &Args) -> Option<Result<Value>> {
     Some(match method {
@@ -48,14 +46,6 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         }),
         _ => return None,
     })
-}
-
-fn app(_: &str, _: &Args, _: &mut App) -> Option<Result<Value>> {
-    None
-}
-
-fn project(_: &str, _: &Args, _: &Open, _: &Path) -> Option<Result<Value>> {
-    None
 }
 
 /// The preview of the open project.

@@ -11,8 +11,7 @@ use nuzky_core::library::{Library, Shell, UNTITLED, key, poster_time};
 use nuzky_core::storage;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{
-    AudioFormat, ExportOptions, Quality, VideoCodec, export_fps, export_size, hardware_bits_per_pixel, sound_format,
-    span,
+    AudioFormat, ExportOptions, VideoCodec, export_fps, export_size, hardware_bits_per_pixel, sound_format, span,
 };
 use nuzky_engine::model::{Asset, ClipContent, Project, ThumbnailFormat};
 use nuzky_engine::render::{Pending, Renderer, Wait};
@@ -204,7 +203,7 @@ pub fn check_room(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Result<()>
 /// or a job uses the cache.
 pub fn clear_cache(cache: PathBuf, open: Option<Arc<Host>>) -> Result<Value> {
     let state = open.as_ref().map(|host| host.session.state()).transpose()?;
-    let editing = crate::ai::working() || state.as_ref().is_some_and(|state| state.open_run.is_some());
+    let editing = crate::ai::PANEL.working() || state.as_ref().is_some_and(|state| state.open_run.is_some());
     let mut kinds = jobs::JOBS.kinds();
     kinds.extend(open.iter().flat_map(|host| host.jobs.running()).map(str::to_owned));
     let downloading_sound = kinds.iter().any(|kind| kind == "soundPreview");
@@ -231,12 +230,9 @@ pub fn bytes_per_second(project: &Project, options: &ExportOptions, sound: Optio
     Ok(f64::from(w) * f64::from(h) * f64::from(export_fps(project, options)) * bits / 8.0 + lossy)
 }
 
-/// The short side, the frame rate and the quality of a reel's export.
-pub type Settings = (Option<u32>, Option<u32>, Quality);
-
-/// `prepare` for a video with nothing beside it.
-pub fn prepare_export(host: &Host, out: PathBuf, (resolution, fps, quality): Settings) -> Result<(Export, u64)> {
-    prepare(host, out, ExportOptions { resolution, fps, crf: quality.crf(), ..ExportOptions::default() }, false, false)
+/// `prepare` for a video with nothing beside it, `resolution` its short side; none is the project's own.
+pub fn prepare_export(host: &Host, out: PathBuf, resolution: Option<u32>) -> Result<(Export, u64)> {
+    prepare(host, out, ExportOptions { resolution, ..ExportOptions::default() }, false, false)
 }
 
 /// An export of the project of `host` to `out`, checked as the desktop checks it, in HEVC where the phone's encoder has
@@ -350,24 +346,16 @@ fn best_look(looks: &[(i64, f32, f32)]) -> Option<i64> {
     looks.iter().rev().max_by(|a, b| score(a).total_cmp(&score(b))).map(|look| look.0)
 }
 
-/// Pictures of `project` spread over its length, or one still a third in, for the timeline and the export screen.
-pub fn thumbs(
-    kind: &'static str,
-    mut project: Project,
-    cache: PathBuf,
-    count: usize,
-    (width, height): (u32, u32),
-) -> Result<Value> {
+/// Pictures of `project` spread over its length, for the cover's frames and the export screen.
+pub fn thumbs(mut project: Project, cache: PathBuf, count: usize, (width, height): (u32, u32)) -> Result<Value> {
     // The filmstrip shows the main track's own pictures, without the captions, texts and overlays above it.
-    if kind == "thumbs" {
-        project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
-    }
-    jobs::spawn(kind, move |cancel, report| {
+    project.tracks.retain(|track| track.id == nuzky_engine::edit::MAIN_TRACK);
+    jobs::spawn("thumbs", move |cancel, report| {
         let mut renderer = renderer(&cache)?;
         let dir = cache.join("thumbs");
         std::fs::create_dir_all(&dir)?;
         for old in std::fs::read_dir(&dir)?.flatten() {
-            if old.file_name().to_string_lossy().starts_with(&format!("{kind}-")) {
+            if old.file_name().to_string_lossy().starts_with("thumbs-") {
                 std::fs::remove_file(old.path()).ok();
             }
         }
@@ -375,9 +363,9 @@ pub fn thumbs(
         let mut paths = Vec::new();
         for index in 0..count {
             jobs::check(cancel)?;
-            let t = if count == 1 { duration / 3 } else { duration * index as i64 / count as i64 };
+            let t = duration * index as i64 / count as i64;
             let rgba = renderer.render(&project, t, width, height, Wait::Exact, false)?;
-            let path = dir.join(format!("{kind}-{}-{index}.png", new_id()));
+            let path = dir.join(format!("thumbs-{}-{index}.png", new_id()));
             write_png(&path, width, height, &rgba)?;
             paths.push(path);
             report((index + 1) as f32 / count as f32, "Drawing thumbnails");

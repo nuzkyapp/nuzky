@@ -122,15 +122,15 @@ struct Exported {
 fn export(app: &App, args: &Args) -> Result<Value> {
     let reels: Vec<Exported> = args.read("reels")?;
     ensure!(!reels.is_empty(), "There is no reel to export.");
-    let settings = args.export_settings()?;
+    let resolution = args.0["resolution"].as_u64().map(|side| side as u32);
     let mut exports: Vec<(Export, u64)> = Vec::new();
     for reel in reels {
         let export = match open::at(app, &reel.path) {
-            Some(open) => prepare_export(&open.host, reel.out, settings)?,
+            Some(open) => prepare_export(&open.host, reel.out, resolution)?,
             None => {
                 open::wait_released(&reel.path);
                 let host = Host::new(store::open(&reel.path, None)?, app.cache.clone())?;
-                prepare_export(&host, reel.out, settings)?
+                prepare_export(&host, reel.out, resolution)?
             }
         };
         exports.push(export);

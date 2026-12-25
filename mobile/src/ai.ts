@@ -222,7 +222,6 @@ const tell = (e: unknown) => useEngine.setState({ error: message(e) });
 
 export { AI_EDITING } from './editor/state';
 
-export const signedIn = (status: ChatGptStatus | null) => status?.state === 'signedIn';
 export const planReady = (status: ChatGptStatus | null) => status?.state === 'signedIn' && status.plan;
 
 export const isClaude = (model: string | null) => !!model?.startsWith('claude-');
@@ -447,7 +446,6 @@ AppState.addEventListener('change', (state) => {
   if (state === 'background' && useAi.getState().turn) keepChat();
 });
 
-/** Lists the chats the open project keeps. */
 export async function loadChats() {
   const epoch = sessionEpoch();
   if (!epoch) return;
@@ -747,7 +745,6 @@ async function openForStyle() {
   }
 }
 
-/** Answers the AI's question with the option picked. */
 export async function answer(id: string, label: string, about: AiAbout = 'project') {
   const blocked = sendBlocked();
   if (blocked) return say(blocked);
@@ -978,7 +975,6 @@ export async function putLook({ version, session }: Look) {
   }
 }
 
-/** Takes a run back from its card, as one step. */
 export async function undoRun(runId: string) {
   const lock = useEngine.getState().snapshot?.openRunLabel;
   if (lock) return useEngine.setState({ error: AI_EDITING });
@@ -988,7 +984,6 @@ export async function undoRun(runId: string) {
 /** Where the AI's exports wait for the user, a week at most (`forget_exports` in crates/mobile/src/assistant.rs). */
 export const exportedPath = (name: string) => `${cacheDir()}/exports/${name}`;
 
-/** Shows a file the AI exported in the thread. */
 function onExport({ epoch, kind: what, ...file }: Omit<AiFile, 'what'> & { epoch: string; kind: AiFile['what'] }) {
   const s = useAi.getState();
   if (epoch !== s.epoch || (!s.turn && !s.chat)) return;
@@ -1025,7 +1020,6 @@ export async function exportRecap(runId: string): Promise<AiFile | null> {
   }
 }
 
-/** Attaches pictures and videos the user picks to the message in the field. */
 export async function attach(from: 'photos' | 'files') {
   const { chat } = useAi.getState();
   const picking = new Import();

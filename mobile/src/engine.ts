@@ -254,7 +254,7 @@ export function acceptLate(snapshot: Snapshot) {
   return mine;
 }
 
-/** A job's kind is the start of its id, as the engine names it: `export:…`, `still:…`. */
+/** A job's kind is the start of its id, as the engine names it: `export:…`, `thumbs:…`. */
 const jobKind = (id: string) => id.split(':')[0];
 
 export async function startJob(method: string, args: object = {}): Promise<string> {
@@ -381,8 +381,3 @@ export const undo = () => step('undo');
 
 /** Makes the step taken back last again; resolves with what it was. */
 export const redo = () => step('redo');
-
-/** Calls one of the tools the AI agents use, for actions the editor shares with them. */
-export function tool<T = unknown>(name: string, args: object = {}) {
-  return call<T>('tool', { name, args });
-}

@@ -189,11 +189,6 @@ impl Open {
         self.snapshot()
     }
 
-    /// Runs one of the agents' tools for the editor, with the same checks and the same result an agent gets.
-    pub fn tool(&self, name: &str, args: Value) -> Result<Value> {
-        Ok(serde_json::to_value(self.backend.answer(name, args))?)
-    }
-
     pub fn preview(&self, msg: Msg) -> Result<Value> {
         self.engine.send(msg);
         Ok(Value::Null)

@@ -6,7 +6,6 @@ import type { Job } from '../types';
 import { Progress, megabytes } from '../ui';
 import { DownloadProgress, useSpeechDownload } from './SpeechDownload';
 
-/** A running recognition: how far it is, what it does and Cancel. */
 export function SpeechProgress({ job }: { job: Job }) {
   return (
     <View style={styles.running}>

@@ -153,7 +153,7 @@ export default function Home() {
         {led && !last && <View style={[styles.waiting, { height: tallest }]} />}
         {!led && (
           <View style={styles.titleRow}>
-            <ScreenTitle large>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle>
+            <ScreenTitle>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle>
             {selecting ? (
               <GlassButton Icon={X} label="Stop selecting" onPress={() => useLibrary.setState({ selection: null })} />
             ) : (

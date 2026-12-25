@@ -16,10 +16,9 @@ use nuzky_mcp::transcript::Timing;
 use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
-use crate::open::Open;
 use crate::{App, emit, jobs};
 
-pub const AREA: Area = Area { free, app, project };
+pub const AREA: Area = Area { free, app, project: |_, _, _, _| None };
 
 fn free(method: &str, args: &Args) -> Option<Result<Value>> {
     Some(match method {
@@ -62,10 +61,6 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
         "measureTemplate" => measure(args, app.cache.clone()),
         _ => return None,
     })
-}
-
-fn project(_: &str, _: &Args, _: &Open, _: &Path) -> Option<Result<Value>> {
-    None
 }
 
 /// The speech model and the word timing the settings chose. Refused with `NO_SPACE` when the model is still to be

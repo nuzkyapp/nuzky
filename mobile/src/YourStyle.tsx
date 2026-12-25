@@ -72,7 +72,7 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
       <ScrollView ref={list} contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
         <View style={styles.header}>
           <View style={styles.titleRow}>
-            <ScreenTitle large>Your style</ScreenTitle>
+            <ScreenTitle>Your style</ScreenTitle>
             {view && (
               <GlassButton
                 Icon={History}

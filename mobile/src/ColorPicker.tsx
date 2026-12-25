@@ -23,7 +23,6 @@ const HUES = 'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #000
 
 const useAsk = create<{ ask: Ask | null }>(() => ({ ask: null }));
 
-/** Opens the colour picker over whatever is on screen. */
 export const pickColor = (ask: Ask) => useAsk.setState({ ask });
 
 let visits = 0;

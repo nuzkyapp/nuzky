@@ -116,7 +116,6 @@ const useLanesShown = create<{ bottom: number }>(() => ({ bottom: Infinity }));
 
 const gapUnder = (kind: ClipKind, compact?: boolean) => (compact ? COMPACT_GAP : kind === 'caption' ? CAPTION_GAP : LANE_GAP);
 
-/** Where a side of the clip is. */
 const edgeOf = (side: 'left' | 'right', { startUs, durationUs }: Trimmed) => (side === 'left' ? startUs : startUs + durationUs);
 
 /** Where each track's lane sits, and where the lanes end. */
