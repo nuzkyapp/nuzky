@@ -617,7 +617,6 @@ fn media_clip(
     };
     Ok(Some(MediaClip {
         name,
-        media,
         path,
         source_in_us,
         source_out_us: source_in_us + source_us,

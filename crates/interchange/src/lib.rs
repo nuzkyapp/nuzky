@@ -242,9 +242,7 @@ pub struct Track {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaClip {
     pub name: String,
-    /// The media as the file names it: a path or an address.
-    pub media: String,
-    /// The local file it names, a relative path from the timeline file's folder; none for anything
+    /// The local file the timeline names, a relative path from the timeline file's folder; none for anything
     /// else, such as a web address.
     pub path: Option<PathBuf>,
     /// From the start of the media file.
@@ -537,7 +535,6 @@ pub(crate) fn sample() -> ImportedTimeline {
     };
     let clip = |path: &str, start_us, duration_us, source_in_us, speed: f64| MediaClip {
         name: Path::new(path).file_name().unwrap().to_string_lossy().into_owned(),
-        media: path.into(),
         path: Some(path.into()),
         source_in_us,
         source_out_us: source_in_us + (duration_us as f64 * speed) as i64,
@@ -652,6 +649,7 @@ mod tests {
             tracks,
             [("Main", TrackKind::Video, 3), ("Overlay", TrackKind::Video, 2), ("Music", TrackKind::Audio, 1)]
         );
+        assert_eq!((read.timeline.name.as_str(), read.timeline.size), ("Talk & <music>", Some((1080, 1920))));
         let main: Vec<_> = read.timeline.tracks[0].clips.iter().map(|c| (c.volume, c.fade_in_us)).collect();
         assert_eq!(main, [(Some(0.5), 500_000), (Some(1.0), 0), (Some(0.0), 0)], "the frozen frame has no sound");
         assert_eq!(read.timeline.tracks[1].clips[0].volume, Some(0.0), "the B-roll's sound was never on the timeline");

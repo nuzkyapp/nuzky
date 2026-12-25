@@ -344,7 +344,8 @@ pub fn words_said(
     let _slot = recognition_slot(&nuzky_analysis::models_dir().join(".recognition.lock"), cancel, &mut waiting)?;
     let source = AudioSource::Samples(sound);
     let stopped = || cancel.load(Ordering::Relaxed);
-    let heard = nuzky_analysis::transcribe_words_cancellable(source, &model, &vad, language, stopped, |_| {})?;
+    let (heard, _) =
+        nuzky_analysis::transcribe_by_region(source, &model, &vad, language, &[], stopped, |_| {}, |_, _| {})?;
     Ok(heard.words)
 }
 

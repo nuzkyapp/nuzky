@@ -42,16 +42,6 @@ pub struct Supertonic {
     style: Style,
 }
 
-/// The files of the networks, the letters and the voice.
-pub struct Files<'a> {
-    pub length: &'a Path,
-    pub text: &'a Path,
-    pub codes: &'a Path,
-    pub sound: &'a Path,
-    pub letters: &'a Path,
-    pub style: &'a Path,
-}
-
 struct Style {
     speech: Vec<f32>,
     length: Vec<f32>,
@@ -61,27 +51,28 @@ const SPEECH_STYLE: [usize; 3] = [1, 50, 256];
 const LENGTH_STYLE: [usize; 3] = [1, 8, 16];
 
 impl Supertonic {
-    pub fn load(files: &Files) -> Result<Self> {
+    pub fn load(style: &Path, models: &Path) -> Result<Self> {
+        let [length, text, codes, sound, letters] = super::voices::SUPERTONIC.map(|model| model.path(models));
         let json = |path: &Path| -> Result<Value> {
             let bytes = std::fs::read(path).with_context(|| format!("Reading {}", path.display()))?;
             serde_json::from_slice(&bytes).with_context(|| format!("{} is damaged", path.display()))
         };
-        let letters = json(files.letters)?;
+        let letters = json(&letters)?;
         let letters = letters.as_array().context("The voice's letters are damaged")?;
-        let style = json(files.style)?;
+        let style = json(style)?;
         let part = |name: &str, shape: [usize; 3]| -> Result<Vec<f32>> {
             let mut values = Vec::new();
             flatten(&style[name]["data"], &mut values);
             ensure!(values.len() == shape.iter().product::<usize>(), "The voice's style is damaged");
             Ok(values)
         };
-        let mut codes = std::fs::read(files.codes).with_context(|| format!("Reading {}", files.codes.display()))?;
+        let mut codes = std::fs::read(&codes).with_context(|| format!("Reading {}", codes.display()))?;
         codes.extend(answers(HEADS.map(|(name, _)| name)));
         Ok(Self {
-            length: crate::nets::session(files.length, 0)?,
-            text: crate::nets::session(files.text, 0)?,
+            length: crate::nets::session(&length, 0)?,
+            text: crate::nets::session(&text, 0)?,
             codes: crate::nets::session_of(&codes)?,
-            sound: crate::nets::session(files.sound, 0)?,
+            sound: crate::nets::session(&sound, 0)?,
             letters: letters.iter().map(|n| n.as_i64().filter(|n| *n >= 0)).collect(),
             style: Style { speech: part("style_ttl", SPEECH_STYLE)?, length: part("style_dp", LENGTH_STYLE)? },
         })

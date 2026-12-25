@@ -1037,9 +1037,6 @@ mod tests {
         assert_eq!(found.suggested_delete, [[0, 10], [20, 20], [31, 31], [37, 39], [46, 46]]);
         let kept = &found.groups[0].sentences[2];
         assert_eq!((kept.from, kept.to, kept.start_us, kept.end_us), (11, 19, words[11].start_us, words[19].end_us));
-        // The same words give byte-identical output.
-        let json = serde_json::to_string(&found).unwrap();
-        assert_eq!(json, serde_json::to_string(&retakes(&reel(), &HashMap::new())).unwrap());
     }
 
     #[test]

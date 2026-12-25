@@ -2492,7 +2492,7 @@ mod tests {
             "only what was shown is accepted"
         );
         let view = store.act(StyleAction::Accept { titles: titles(&view), seen }).unwrap();
-        let cli = learning::learn(&[evidence("talk", 120_000).source()]);
+        let cli = learning::learned(&[evidence("talk", 120_000).source()]).document();
         assert_eq!(file(&dir).unwrap(), cli, "accepting every suggestion gives the CLI's EDIT.md byte for byte");
         assert!(view.suggestions.is_empty() && view.versions[0].label.starts_with("Accepted "), "{:?}", view.versions);
         assert!(view.rules.iter().all(|r| r.confidence.is_some() && r.state == RuleState::Backed), "{:?}", view.rules);
@@ -3019,7 +3019,7 @@ mod tests {
     #[test]
     fn an_edit_md_from_before_keeps_the_creators_own_text() {
         let (store, dir) = store();
-        let cli = learning::learn(&[evidence("talk", 120_000).source()]);
+        let cli = learning::learned(&[evidence("talk", 120_000).source()]).document();
         let mine = cli
             .replacen("## What gets cut", "Always keep my intro.\n\n## What gets cut", 1)
             .replace("## Pauses\n", "## My brand\n\nSay Nuzky, never Nůžky.\n\n## Pauses\n");

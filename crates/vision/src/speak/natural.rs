@@ -64,12 +64,6 @@ pub fn unavailable(own: bool) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn memory() -> u64 {
-    // For tests of a computer that has less.
-    if cfg!(debug_assertions)
-        && let Some(gb) = std::env::var("NUZKY_TEST_MEMORY_GB").ok().and_then(|gb| gb.parse::<u64>().ok())
-    {
-        return gb << 30;
-    }
     let mut bytes = 0u64;
     let mut size = size_of::<u64>();
     // SAFETY: the name is NUL-terminated, and `bytes` has the size `size` says, which hw.memsize fills.

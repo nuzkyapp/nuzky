@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use nuzky_analysis::{
     Aligner, AudioSource, Heard, Word, align_model, align_to_sound, align_transcript, hear_while_recognising,
-    transcribe_with_regions,
+    transcribe_by_region,
 };
 use nuzky_engine::media::probe;
 
@@ -27,7 +27,7 @@ fn connected_czech_speech_is_timed_to_its_word_boundaries() -> Result<()> {
     let models = root.join("tmp-test/xdg/data/nuzky/models");
     let asset = probe(&root.join("tmp-test/krysar-cs.wav"), "krysar".into())?;
     let cache = cache_dir(&root)?;
-    let (recognised, regions) = transcribe_with_regions(
+    let (recognised, regions) = transcribe_by_region(
         AudioSource::Asset { asset: &asset, cache: &cache },
         &models.join("ggml-large-v3-turbo-q5_0.bin"),
         &models.join(nuzky_analysis::VAD_MODEL),
@@ -35,6 +35,7 @@ fn connected_czech_speech_is_timed_to_its_word_boundaries() -> Result<()> {
         &[],
         || false,
         |_| {},
+        |_, _| {},
     )?;
     let reference = Reference::read(&root.join("crates/analysis/tests/data/krysar-cs-boundaries.tsv"))?;
 

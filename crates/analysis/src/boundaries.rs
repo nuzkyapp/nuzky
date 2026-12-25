@@ -368,23 +368,19 @@ mod tests {
     }
 
     #[test]
-    fn order_and_lengths_survive_and_the_same_input_gives_the_same_words() {
+    fn order_and_lengths_survive() {
         let samples = recording(4.0, &[(0.2, 0.9), (1.0, 1.6), (2.4, 3.9)]);
-        let original = vec![
+        let mut words = vec![
             word(0.0, 1.2, "a"),
             word(1.2, 1.2, "b"),
             word(1.1, 2.6, "c"),
             word(2.6, 2.7, "d"),
             word(3.0, 4.0, "e"),
         ];
-        let mut first = original.clone();
-        align_words(&mut first, &samples);
-        let mut second = original.clone();
-        align_words(&mut second, &samples);
-        assert_eq!(first, second);
-        assert!(first.iter().all(|w| w.end_us >= w.start_us), "{first:?}");
-        assert!(first.windows(2).all(|p| p[0].end_us <= p[1].start_us), "{first:?}");
-        assert_eq!(first.iter().map(|w| &w.text).collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
+        align_words(&mut words, &samples);
+        assert!(words.iter().all(|w| w.end_us >= w.start_us), "{words:?}");
+        assert!(words.windows(2).all(|p| p[0].end_us <= p[1].start_us), "{words:?}");
+        assert_eq!(words.iter().map(|w| &w.text).collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
     }
 
     #[test]

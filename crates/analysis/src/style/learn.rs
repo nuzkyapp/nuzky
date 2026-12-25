@@ -306,10 +306,6 @@ pub fn settings_block<'a>(rows: impl IntoIterator<Item = &'a (String, String)>) 
     out
 }
 
-pub fn learn(sources: &[Source]) -> String {
-    learned(sources).document()
-}
-
 pub fn learned(sources: &[Source]) -> Learned {
     let edits: Vec<Edit> = sources.iter().enumerate().map(|(i, s)| Edit::new(i, s)).collect();
     let many = edits.len() > 1;
@@ -1696,7 +1692,7 @@ mod tests {
             places: None,
             corrections: &[],
         };
-        learn(&[source])
+        super::learned(&[source]).document()
     }
 
     #[test]
