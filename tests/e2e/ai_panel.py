@@ -827,7 +827,7 @@ def ai_panel_chats(r):
 
 @flow('ai_panel', "The AI panel runs the user's agent with only Nuzky's tools: it edits live, says exactly what changed, "
       'offers choices, stops at once and keeps a failed message',
-      before=setup)
+      before=setup, alone=not LINUX)
 def ai_panel(r):
     r.check('the panel starts closed, with AI in the top bar', panel(r) is None and r.s.run(
         "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI')"))

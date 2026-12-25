@@ -61,7 +61,8 @@ def flow(name, description, before=None, home=False, first_launch=False, reuse_t
     `needs`: what of this machine the flow needs, as a function that returns what is missing in plain words, or None;
     scripts/repro.py asks before it builds anything.
     `manual`: only run when named, never by --all, as a flow that measures speed for many minutes.
-    `alone`: run after the flows side by side, as one that measures how evenly frames come."""
+    `alone`: nothing else runs beside it on this machine, as one that measures how evenly frames come or that uses the
+    person's own clipboard."""
     def register(fn):
         fn.home = home
         fn.manual = manual

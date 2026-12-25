@@ -14,12 +14,13 @@ becomes the active app (src-tauri/src/test_bridge.rs). On Windows its window ope
 where nobody works; input goes to the webview, not the screen. Media and models come from scripts/fixtures.sh.
 
 Needs Pillow and numpy, on Linux gamescope, WebKitWebDriver and python-xlib, and on Windows the Edge WebDriver
-and FFmpeg that scripts/setup-windows-deps.ps1 sets up in the same PowerShell. Vite takes port 1420 (the app's
-dev URL), the WebDriver 4444 and on Windows the webview's debugging port 4445. On Linux the flows run in
-NUZKY_REPRO_JOBS headless sessions side by side (2 by default), whose WebDrivers take 4444 and the ports after it;
-those that measure how evenly frames come run alone afterwards.
-Runs on one machine take turns: a second one waits for the first. A port that something else holds, such as a dev
-server, stops the run instead of touching it.
+and FFmpeg that scripts/setup-windows-deps.ps1 sets up in the same PowerShell. On Linux the flows run in
+NUZKY_REPRO_JOBS headless sessions side by side (2 by default).
+Runs of several checkouts go side by side too, one for every six processors of the machine, and a further one waits
+for a place. Each place has its own ports for Vite and the WebDriver, and a port that something else holds, such as
+a dev server, is passed over. Flows that measure speed or how evenly frames come wait for every place, so nothing runs
+beside them, as does a run with NUZKY_REPRO_ALONE=1. On Windows, whose webview takes the debugging port 4445, there is
+one place.
 """
 import importlib, json, os, shutil, signal, subprocess, sys, time
 from pathlib import Path
@@ -39,24 +40,70 @@ for module in sorted(p.stem for p in (TESTS / 'e2e').glob('*.py') if p.stem != '
 
 # --- Entry point ------------------------------------------------------------------------------------------
 
-def take_turn(lock, wait):
-    """The machine's one UI run at a time: an exclusive lock on `lock` for as long as this process lives."""
-    while True:
-        try:
-            if WINDOWS:
-                import msvcrt
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except OSError:
-            if not wait:
-                return False
+def locked(path):
+    """The open file that holds an exclusive lock on `path` until it is closed, or None while another process has it."""
+    lock = open(path, 'w')
+    try:
+        if WINDOWS:
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except OSError:
+        lock.close()
+        return None
+
+
+def wait_for(take, message):
+    if not (taken := take()):
+        print(message, flush=True)
+        while not (taken := take()):
             time.sleep(1)
+    return taken
 
 
-def preflight(names, jobs):
+class Places:
+    """The machine's places for UI runs. A run holds one, or every place when nothing may run beside it."""
+    def __init__(self):
+        # Kept with the build dependencies, since a terminal running the app may have its own XDG_RUNTIME_DIR.
+        folder = Path.home() / '.cache/nuzky/deps'
+        folder.mkdir(parents=True, exist_ok=True)
+        count = 1 if WINDOWS else max(1, (os.cpu_count() or 1) // 6)
+        self.paths = [folder / ('repro.lock' if n == 0 else f'repro-{n}.lock') for n in range(count)]
+        self.held = {}
+
+    def _take(self, n):
+        if n not in self.held and (lock := locked(self.paths[n])):
+            self.held[n] = lock
+        return n in self.held
+
+    def take(self, alone):
+        self.leave()
+        message = 'Other UI runs use the app on this machine; this one starts when there is a place for it.'
+        if alone:
+            for n in range(len(self.paths)):
+                wait_for(lambda: self._take(n), message)
+        else:
+            wait_for(lambda: any(self._take(n) for n in range(len(self.paths))), message)
+        return min(self.held)
+
+    def leave(self):
+        for lock in self.held.values():
+            lock.close()
+        self.held.clear()
+
+
+def free_ports(first, place, count=1):
+    """`count` ports nothing listens on, out of the twenty that belong to `place`."""
+    ports = [port for port in range(first + 20 * place, first + 20 * place + 20) if not port_busy(port)]
+    if len(ports) < count:
+        sys.exit(f'no free port from {first + 20 * place} to {first + 20 * place + 19}')
+    return ports[:count]
+
+
+def preflight(names):
     tools = ('gamescope', 'ffmpeg', 'npx') if LINUX else ('ffmpeg', 'npx')
     problems = [f'{tool} is missing' for tool in tools if not shutil.which(tool)]
     problems += [] if MACOS else [f'{path} is missing' for path in (DRIVER,) if not Path(path).exists()]
@@ -75,8 +122,7 @@ def preflight(names, jobs):
         needs = FLOWS[name][2].needs
         if needs and (missing := needs()):
             problems.append(f'{name}: {missing}')
-    ports = (1420,) if MACOS else (1420, DRIVER_PORT, DEBUG_PORT) if WINDOWS else (1420, *range(DRIVER_PORT, DRIVER_PORT + jobs))
-    problems += [f'port {port} is in use by another session' for port in ports if port_busy(port)]
+    problems += [f'port {DEBUG_PORT} is in use by another session'] if WINDOWS and port_busy(DEBUG_PORT) else []
     return problems
 
 
@@ -108,18 +154,12 @@ def main(args):
                 continue
             run_flow(name)
         return 0
-    # Another session's run holds the ports until it ends; failing on them would waste a whole gate.
-    # Kept with the build dependencies, since a terminal running the app may have its own XDG_RUNTIME_DIR.
-    locks = Path.home() / '.cache/nuzky/deps'
-    locks.mkdir(parents=True, exist_ok=True)
-    turn = open(locks / 'repro.lock', 'w')
-    if not take_turn(turn, wait=False):
-        print('Another UI run uses the app on this machine; this one starts when it ends.', flush=True)
-        take_turn(turn, wait=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    _checkout = wait_for(lambda: locked(OUT / '.lock'), 'Another UI run writes to tmp-test/repro of this checkout; this one starts when it ends.')
     # Linux runs the flows in several headless gamescope sessions side by side, which share one Vite; each flow
     # waits mostly on the app and real time.
     jobs = max(1, min(int(os.environ.get('NUZKY_REPRO_JOBS', '2')), len(names))) if LINUX else 1
-    problems = preflight(names, jobs)
+    problems = preflight(names)
     if problems:
         print('repro cannot run:\n  ' + '\n  '.join(problems), file=sys.stderr)
         return 1
@@ -147,30 +187,29 @@ def main(args):
         result_file.unlink(missing_ok=True)
     shutil.rmtree(OUT / '.claims', ignore_errors=True)
     (OUT / '.claims').mkdir(parents=True)
-    # Checked again here: the port may have been taken while the app was building.
-    if port_busy(1420):
-        print('port 1420 is in use by another session', file=sys.stderr)
-        return 1
-    vite = start([shutil.which('npx'), 'vite', '--port', '1420', '--strictPort'], OUT / 'vite.log')
-    if not started(vite, 1420, 30):
-        stop(vite)
-        print('Vite did not start, see tmp-test/repro/vite.log', file=sys.stderr)
-        return 1
     where, log_name = ('in headless gamescope', 'gamescope') if LINUX else ('off screen' if MACOS else 'on the desktop', 'flows')
     logs = ', '.join(f'tmp-test/repro/{log_name}-{job}.log' for job in range(jobs)) if jobs > 1 else f'tmp-test/repro/{log_name}.log'
     print(f'Running {", ".join(names)} {where}{f" in {jobs} sessions" if jobs > 1 else ""}; the output goes to {logs}', flush=True)
     group = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {'start_new_session': True}
-    alone = [name for name in names if FLOWS[name][2].alone] if jobs > 1 else []
+    alone = [name for name in names if FLOWS[name][2].alone or FLOWS[name][2].manual or os.environ.get('NUZKY_REPRO_ALONE') == '1']
     beside = [name for name in names if name not in alone]
-    runners = []
+    places, runners, vite = Places(), [], None
     try:
         for batch, sessions in ((beside, min(jobs, len(beside))), (alone, 1)):
             if not batch:
                 continue
+            place = places.take(alone=batch is alone)
+            if not vite:
+                vite_port, = free_ports(1420, place)
+                vite = start([shutil.which('npx'), 'vite', '--port', str(vite_port), '--strictPort'], OUT / 'vite.log')
+                if not started(vite, vite_port, 30):
+                    print('Vite did not start, see tmp-test/repro/vite.log', file=sys.stderr)
+                    return 1
+            driver_ports = free_ports(DRIVER_PORT, place, sessions)
             inner = [sys.executable, '-X', 'utf8', __file__, *sorted(batch, key=lambda name: -last[name])]
             for job in range(sessions):
-                log = open(OUT / (f'{log_name}-{job}.log' if jobs > 1 else f'{log_name}.log'), 'w' if batch is beside else 'a')
-                env = dict(os.environ, NUZKY_REPRO_INNER='1', NUZKY_REPRO_DRIVER_PORT=str(DRIVER_PORT + job))
+                log = open(OUT / (f'{log_name}-{job}.log' if jobs > 1 else f'{log_name}.log'), 'a' if runners and batch is alone else 'w')
+                env = dict(os.environ, NUZKY_REPRO_INNER='1', NUZKY_REPRO_DRIVER_PORT=str(driver_ports[job]), NUZKY_DEV_PORT=str(vite_port))
                 runners.append(subprocess.Popen(['gamescope', '--backend', 'headless', '-W', '1440', '-H', '900', '--', *inner] if LINUX else inner,
                                                 cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, **group))
             for runner in runners:
@@ -179,7 +218,8 @@ def main(args):
         for runner in runners:
             if runner.poll() is None:
                 stop(runner, timeout=20)
-        stop(vite)
+        if vite:
+            stop(vite)
     failed = []
     for name in names:
         result_file = OUT / name / 'result.json'

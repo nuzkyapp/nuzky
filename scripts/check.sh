@@ -100,11 +100,11 @@ rerun_failed_flows() {
   echo
   echo "Running the failed UI flows again, one at a time:" $failed
   # shellcheck disable=SC2086 # one argument per flow
-  out=$(NUZKY_REPRO_JOBS=1 python3 scripts/repro.py $failed 2>&1)
+  out=$(NUZKY_REPRO_ALONE=1 python3 scripts/repro.py $failed 2>&1)
   status=$?
   printf '%s\n' "$out"
   passed=$(sed -n 's/^passed  \([^ ]*\) .*/\1/p' <<<"$out")
-  [ -z "$passed" ] || echo "These UI flows failed beside the others and passed on their own:" $passed >&2
+  [ -z "$passed" ] || echo "These UI flows failed beside the others and passed alone:" $passed >&2
   return "$status"
 }
 
