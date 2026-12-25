@@ -1,16 +1,17 @@
 name: Build and test
 
-# macOS and Windows build and test on every push to main; all three systems build installers for release tags
-# (through release.yml) and on request. checks.yml runs Linux checks; scripts/check.sh adds the local gate.
+# macOS and Windows build and test on main, one run at a time: of the merges that come meanwhile, only the newest is
+# tested. All three systems build installers for release tags (through release.yml) and on request. checks.yml runs Linux
+# checks; scripts/check.sh adds the local gate.
 on:
   push:
     branches: [main]
   workflow_dispatch:
   workflow_call:
 
-# One run on main at a time: of the merges that come meanwhile, only the newest waits.
+# A run on request has a group of its own, so it neither waits nor takes the place of a merge.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
   cancel-in-progress: false
 
 permissions:
