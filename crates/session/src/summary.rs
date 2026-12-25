@@ -164,18 +164,33 @@ pub fn cut(before: &Project, after: &Project) -> Cut {
     cut
 }
 
+/// Whether `new` can be what a cut left of `old`: what stays of a clip whose start goes gets a new id.
+fn rest_of(old: &Clip, new: &Clip) -> bool {
+    match (&old.content, &new.content) {
+        (ClipContent::Graphic { scene: a, .. }, ClipContent::Graphic { scene: b, .. }) => a == b,
+        (a, b) => match (source(old), source(new)) {
+            (Some((was, a0, a1)), Some((is, b0, b1))) => was == is && a0 < b1 && b0 < a1,
+            _ => a == b,
+        },
+    }
+}
+
 /// The clip of the earlier project that a clip of the later one comes from: the same clip, or
 /// the one playing most of the same source (a split piece gets a new id).
 fn origins<'a>(before: &'a Project, after: &'a Project) -> Vec<(&'a Clip, Option<&'a Clip>)> {
     let old: HashMap<&str, &Clip> = before.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.id.as_str(), c)).collect();
     let media: Vec<&Clip> = before.tracks.iter().flat_map(|t| &t.clips).filter(|c| source(c).is_some()).collect();
+    let kept: HashSet<&str> = after.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id.as_str()).collect();
     after
         .tracks
         .iter()
-        .flat_map(|t| &t.clips)
-        .map(|clip| {
+        .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
+        .map(|(track, clip)| {
             let origin = old.get(clip.id.as_str()).copied().or_else(|| {
-                let (asset, a, b) = source(clip)?;
+                let Some((asset, a, b)) = source(clip) else {
+                    let mut there = before.tracks.iter().filter(|t| t.id == track.id).flat_map(|t| &t.clips);
+                    return there.find(|c| !kept.contains(c.id.as_str()) && rest_of(c, clip));
+                };
                 media
                     .iter()
                     .filter_map(|c| {
@@ -316,6 +331,41 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
         let what = if *freeze { "Froze a frame of" } else { "Added" };
         out.push(line(format!("{what} {name}{place}"), clips));
     }
+    let old: HashSet<&str> = before.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id.as_str()).collect();
+    let mut removed: Vec<(String, bool, usize)> = Vec::new();
+    for track in before.tracks.iter().filter(|t| t.id != MAIN_TRACK) {
+        let now = || after.tracks.iter().filter(|t| t.id == track.id).flat_map(|t| &t.clips);
+        for clip in &track.clips {
+            if track_of.contains_key(clip.id.as_str())
+                || now().any(|c| !old.contains(c.id.as_str()) && rest_of(clip, c))
+            {
+                continue;
+            }
+            let what = match &clip.content {
+                ClipContent::Media { asset_id, .. } if track.kind == TrackKind::Audio => {
+                    format!("{} from an audio track", asset_name(asset_id))
+                }
+                ClipContent::Media { asset_id, .. } => format!("the overlay {}", asset_name(asset_id)),
+                ClipContent::Shape { kind, .. } => format!("the {}", kind.name().to_lowercase()),
+                ClipContent::Graphic { scene, .. } => {
+                    format!("the graphic {}", quote(nuzky_engine::graphics::name(scene)))
+                }
+                ClipContent::Adjustment { .. } => "an adjustment layer".to_owned(),
+                ClipContent::Text { .. } => continue,
+            };
+            let mut others = after.tracks.iter().filter(|t| t.kind == track.kind && t.id != MAIN_TRACK);
+            let file = source(clip).map(|s| s.0);
+            let plays_on = file.is_some() && others.any(|t| t.clips.iter().any(|c| source(c).map(|s| s.0) == file));
+            match removed.iter_mut().find(|(w, ..)| *w == what) {
+                Some((_, _, n)) => *n += 1,
+                None => removed.push((what, plays_on, 1)),
+            }
+        }
+    }
+    for (what, plays_on, n) in removed {
+        let of = if plays_on { format!("{} of ", count(n, "clip", "clips")) } else { String::new() };
+        out.push(line(format!("Removed {of}{what}"), &[]));
+    }
     let layers: Vec<&Clip> = pairs
         .iter()
         .filter(|(c, o)| o.is_none() && matches!(c.content, ClipContent::Adjustment { .. }))
@@ -423,7 +473,10 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
                 stem: st1,
                 stabilize: steady1,
                 enhance: sharp1,
-                ..
+                eye_contact: eye1,
+                asset_id: _,
+                source_in_us: _,
+                transform: _,
             },
             ClipContent::Media {
                 volume: v2,
@@ -452,6 +505,7 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
                 stem: st2,
                 stabilize: steady2,
                 enhance: sharp2,
+                eye_contact: eye2,
                 ..
             },
         ) = (&o.content, &clip.content)
@@ -579,6 +633,9 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
             if sharp1 != sharp2 {
                 push(if *sharp2 { "Enhanced" } else { "Turned off Enhance for" });
             }
+            if eye1 != eye2 {
+                push(if *eye2 { "Turned on Eye contact for" } else { "Turned off Eye contact for" });
+            }
             if c1 != c2 {
                 push(match (c1.is_none(), c2.is_none()) {
                     (true, false) => "Removed the green or blue screen of",
@@ -598,6 +655,16 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
             && s1 != s2
         {
             push("Changed the look of");
+        }
+        if clip.effects != o.effects {
+            push(match (o.effects.len(), clip.effects.len()) {
+                (was, now) if now > was => "Added an effect to",
+                (1, 0) => "Removed the effect of",
+                (_, 0) => "Removed the effects of",
+                (was, now) if now < was => "Removed an effect of",
+                (1, _) => "Changed the effect of",
+                _ => "Changed the effects of",
+            });
         }
         if clip.keyframes != o.keyframes {
             let same = |(k, was): (&Keyframe, &Keyframe)| k.t_us == was.t_us && k.transform == was.transform;
@@ -772,7 +839,10 @@ mod tests {
     #[test]
     fn a_rough_cut_says_what_was_cut_captioned_and_zoomed() {
         let mut e = editor();
+        apply(&mut e, json!({"type": "addClip", "assetId": "m", "startUs": 0, "trackId": null}));
         let before = e.project.clone();
+        let music = before.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().clips[0].id.clone();
+        apply(&mut e, json!({"type": "deleteClips", "clipIds": [music]}));
         apply(
             &mut e,
             json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": 2_000_000, "endUs": 4_000_000}, {"startUs": 10_000_000, "endUs": 12_500_000}]}),
@@ -787,6 +857,10 @@ mod tests {
             &mut e,
             json!({"type": "zoomRanges", "ranges": [{"startUs": 5_000_000, "endUs": 8_000_000, "scale": 1.2}]}),
         );
+        let first = e.project.tracks[0].clips[0].id.clone();
+        apply(&mut e, json!({"type": "updateClip", "clipId": first, "eyeContact": true}));
+        let glitch = json!({"plugin": "glitch", "effect": "glitch", "name": "Glitch"});
+        apply(&mut e, json!({"type": "setEffects", "clipId": first, "effects": [glitch]}));
 
         let changes = summarize(&before, &e.project);
         assert_eq!(
@@ -794,15 +868,44 @@ mod tests {
             [
                 "Shortened the video from 20.0 s to 15.5 s",
                 "Cut out 2 passages, 4.5 s in total",
+                "Removed lofi.mp3 from an audio track",
                 "Added 3 captions",
-                "Zoomed in on 1 place (1.20×)"
+                "Zoomed in on 1 place (1.20×)",
+                "Turned on Eye contact for 1 clip",
+                "Added an effect to 1 clip"
             ]
         );
         // Split pieces of the take are not new media, and each line points at its clips.
-        assert_eq!(changes[2].clip_ids.len(), 3);
-        assert_eq!(changes[2].at_us, Some(0));
-        let zoomed = &e.project.tracks[0].clips.iter().find(|c| c.id == changes[3].clip_ids[0]).unwrap();
-        assert_eq!(changes[3].at_us, Some(zoomed.start_us));
+        assert_eq!(changes[3].clip_ids.len(), 3);
+        assert_eq!(changes[3].at_us, Some(0));
+        let zoomed = &e.project.tracks[0].clips.iter().find(|c| c.id == changes[4].clip_ids[0]).unwrap();
+        assert_eq!(changes[4].at_us, Some(zoomed.start_us));
         assert!(scale(zoomed) > 1.1);
+
+        // What a cut leaves of a clip whose start it takes has a new id: nothing was removed or added.
+        let mut e = editor();
+        apply(
+            &mut e,
+            json!({"type": "addAdjustment", "startUs": 0, "durationUs": 8_000_000, "adjust": null, "effects": null}),
+        );
+        apply(&mut e, json!({"type": "addClip", "assetId": "m", "startUs": 0, "trackId": null}));
+        let music = |e: &Editor| {
+            let track = e.project.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap();
+            track.clips.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
+        };
+        let whole = music(&e)[0].clone();
+        apply(&mut e, json!({"type": "splitClip", "clipId": whole, "atUs": 5_000_000}));
+        let before = e.project.clone();
+        apply(&mut e, json!({"type": "rippleDeleteRanges", "ranges": [{"startUs": 0, "endUs": 1_000_000}]}));
+        let last = music(&e).pop().unwrap();
+        apply(&mut e, json!({"type": "deleteClips", "clipIds": [last]}));
+        assert_eq!(
+            texts(&summarize(&before, &e.project)),
+            [
+                "Shortened the video from 20.0 s to 19.0 s",
+                "Cut out 1 passage, 1.0 s in total",
+                "Removed 1 clip of lofi.mp3 from an audio track"
+            ]
+        );
     }
 }
