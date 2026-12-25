@@ -22,4 +22,4 @@ jobs:
           save: ${{ matrix.n == 1 }}
       - run: |
           ffmpeg -version | head -1; pkg-config --modversion libavcodec webkit2gtk-4.1 vulkan; qemu-x86_64-static --version | head -1; espeak-ng --version
-          dpkg --audit; dpkg -l | wc -l; du -sh ~/apt-cache; ls ~/apt-cache ~/apt-cache/archives | head
+          dpkg --audit; dpkg -l | wc -l; ls ~/apt-cache
