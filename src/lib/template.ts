@@ -85,13 +85,14 @@ export async function answerRights(agree: boolean) {
 /** Downloads Nuzky's own yt-dlp, then measures the link again. */
 export async function installYtdlp() {
   const { source, mode } = useTemplate.getState();
-  useTemplate.setState({ installing: 0, error: null });
+  useTemplate.setState({ installing: 0 });
   try {
     await api.installYtdlp();
-    useTemplate.setState({ installing: null });
+    useTemplate.setState({ installing: null, error: null });
     if (source?.link) await measure({ link: source.link }, mode);
   } catch (e) {
-    useTemplate.setState({ installing: null, error: errorText(e).startsWith("CANCELLED") ? null : errorText(e) });
+    const text = errorText(e);
+    useTemplate.setState(text.startsWith("CANCELLED") ? { installing: null } : { installing: null, error: text });
   }
 }
 
