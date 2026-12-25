@@ -109,7 +109,7 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
         }
     };
     let takes = takes::takes(&project, &derived);
-    let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
+    let found = derived.retakes();
     let deleted: Vec<[usize; 2]> = found.groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
     let attempts: Vec<[usize; 2]> =
         deleted.iter().copied().chain(found.unfinished.iter().map(|u| [u.from, u.to])).collect();
@@ -140,8 +140,8 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
         rough_pauses: rough.as_ref().map_or(0, |r| r.pauses),
         rough_cut_us: rough.as_ref().map_or(0, |r| r.removed_us),
         rough_cut_error: rough.err().map(explain),
-        untranscribed: derived.untranscribed,
-        unavailable: derived.unavailable,
+        untranscribed: derived.untranscribed.clone(),
+        unavailable: derived.unavailable.clone(),
         retakes: attempts.len(),
         // Words; a filler in an attempt that goes anyway is not counted twice.
         fillers: found
@@ -163,7 +163,7 @@ pub fn retake_ranges(
 ) -> Result<Vec<TimeRange>> {
     // An untranscribed clip could hold the attempt worth keeping.
     ensure!(derived.untranscribed.is_empty(), "TRANSCRIPT_MISSING: transcribe every heard clip first");
-    let delete = nuzky_analysis::retakes(&derived.words, &derived.languages).suggested_delete;
+    let delete = &derived.retakes().suggested_delete;
     transcript::tight_ranges(project, derived, Some(delete.as_slice()), tightness, true, hesitations)
 }
 
@@ -215,7 +215,7 @@ fn rough_cut(
     };
     // The words go first; the pauses left between the words that stay then play faster.
     ensure!(derived.untranscribed.is_empty(), "TRANSCRIPT_MISSING: transcribe every heard clip first");
-    let delete = nuzky_analysis::retakes(&derived.words, &derived.languages).suggested_delete;
+    let delete = &derived.retakes().suggested_delete;
     let ranges = transcript::tight_ranges(project, derived, Some(delete.as_slice()), tightness, false, hesitations)?;
     let mut rough = Rough::default();
     let mut after = (project.clone(), None);

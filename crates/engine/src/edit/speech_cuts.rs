@@ -42,14 +42,18 @@ impl Project {
             cut.tracks = cut_tracks.iter().map(|&ti| self.take(ti, *range, min)).collect();
         }
         // Which clips play the moments beside each cut once all are cut, so copies of one take are told apart.
+        let moments = Moments::of(self);
         let mut gone = 0;
         for (range, cut) in ranges.iter().zip(made.iter_mut()) {
             let at = range.start_us - gone;
             gone += range.end_us - range.start_us;
             for (edge, end) in [(&mut cut.before, true), (&mut cut.after, false)] {
                 if let Some(edge) = edge {
-                    edge.clip_id =
-                        self.moments(edge, end).into_iter().find(|(place, _)| *place == at).map(|(_, clip)| clip);
+                    edge.clip_id = moments
+                        .at(edge, end)
+                        .into_iter()
+                        .find(|(place, _)| *place == at)
+                        .map(|(_, clip)| clip.to_owned());
                 }
             }
         }
@@ -136,12 +140,13 @@ impl Project {
     /// whose moment before them it ends playing, to its second piece, which plays that end now. Returns its index.
     pub(super) fn split_keeping_cuts(&mut self, ti: usize, ci: usize, at_us: i64) -> usize {
         let parents = self.lineage(None);
+        let moments = Moments::of(self);
         let id = self.tracks[ti].clips[ci].id.clone();
         let held: Vec<usize> = (0..self.speech_cuts.len())
             .filter(|&i| {
                 self.speech_cuts[i].before.as_ref().is_some_and(|edge| {
                     edge.clip_id.as_deref().is_some_and(|named| descends(&parents, &id, named))
-                        && self.moments(edge, true).iter().any(|(_, clip)| *clip == id)
+                        && moments.at(edge, true).iter().any(|(_, clip)| *clip == id)
                 })
             })
             .collect();
@@ -158,7 +163,8 @@ impl Project {
     /// Where each kept cut lies on the timeline now (`locate_speech_cut`), in their order.
     pub fn speech_cut_places(&self) -> Vec<Option<i64>> {
         let parents = self.lineage(None);
-        self.speech_cuts.iter().map(|cut| self.locate(cut, &parents)).collect()
+        let moments = Moments::of(self);
+        self.speech_cuts.iter().map(|cut| self.locate(cut, &parents, &moments)).collect()
     }
 
     /// Where `cut` lies on the timeline now: where the clip it named beside it, or a piece of that clip a later cut
@@ -166,10 +172,10 @@ impl Project {
     /// place. A moment another clip plays only looks alike and never counts, so a cut whose clips are gone cannot come
     /// back. A cut that took the last media of the tracks it cut lies at 0 while they still have none.
     pub fn locate_speech_cut(&self, cut: &SpeechCut) -> Option<i64> {
-        self.locate(cut, &self.lineage(None))
+        self.locate(cut, &self.lineage(None), &Moments::of(self))
     }
 
-    fn locate(&self, cut: &SpeechCut, parents: &HashMap<String, String>) -> Option<i64> {
+    fn locate(&self, cut: &SpeechCut, parents: &HashMap<String, String>, moments: &Moments) -> Option<i64> {
         if cut.before.is_none() && cut.after.is_none() {
             let media = self
                 .tracks
@@ -182,8 +188,8 @@ impl Project {
         let holds = |edge: &Option<CutEdge>, end: bool| -> Option<Vec<i64>> {
             let edge = edge.as_ref()?;
             let named = edge.clip_id.as_deref()?;
-            let found: Vec<i64> = self
-                .moments(edge, end)
+            let found: Vec<i64> = moments
+                .at(edge, end)
                 .into_iter()
                 .filter(|(_, clip)| descends(parents, clip, named))
                 .map(|(at, _)| at)
@@ -208,20 +214,6 @@ impl Project {
             }
         }
         parents
-    }
-
-    /// Where media clips end playing `edge` (`end`) or start playing it, and which clip.
-    fn moments(&self, edge: &CutEdge, end: bool) -> Vec<(i64, String)> {
-        let mut found = Vec::new();
-        for clip in self.tracks.iter().flat_map(|t| &t.clips) {
-            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-            let Some(map) = Retime::of(clip).filter(|m| *asset_id == edge.asset_id && !m.reverse()) else { continue };
-            let (offset, at) = if end { (clip.duration_us, clip.end_us()) } else { (0, clip.start_us) };
-            if (map.source_at(offset as f64) - edge.source_us as f64).abs() <= SAME_MOMENT_US {
-                found.push((at, clip.id.clone()));
-            }
-        }
-        found
     }
 
     /// Brings back the cuts `ids`, newest first, so cuts made one after another come back as undoing them would.
@@ -340,6 +332,54 @@ impl Project {
             // A caption's stretch without words that joined nothing would show nothing.
             self.tracks[ti].clips.retain(|c| !matches!(&c.content, ClipContent::Text { text, .. } if text.is_empty()));
         }
+    }
+}
+
+struct Moments<'a> {
+    starts: HashMap<&'a str, Vec<Moment<'a>>>,
+    ends: HashMap<&'a str, Vec<Moment<'a>>>,
+}
+
+struct Moment<'a> {
+    source_us: f64,
+    timeline_order: usize,
+    at_us: i64,
+    clip_id: &'a str,
+}
+
+impl<'a> Moments<'a> {
+    fn of(project: &'a Project) -> Self {
+        let (mut starts, mut ends) = (HashMap::new(), HashMap::new());
+        for (timeline_order, clip) in project.tracks.iter().flat_map(|t| &t.clips).enumerate() {
+            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+            let Some(map) = Retime::of(clip).filter(|m| !m.reverse()) else { continue };
+            for (found, offset, at_us) in
+                [(&mut starts, 0, clip.start_us), (&mut ends, clip.duration_us, clip.end_us())]
+            {
+                let found: &mut Vec<Moment> = HashMap::entry(found, asset_id.as_str()).or_default();
+                found.push(Moment {
+                    source_us: map.source_at(offset as f64),
+                    timeline_order,
+                    at_us,
+                    clip_id: &clip.id,
+                });
+            }
+        }
+        for found in starts.values_mut().chain(ends.values_mut()) {
+            found.sort_by(|a, b| a.source_us.total_cmp(&b.source_us));
+        }
+        Self { starts, ends }
+    }
+
+    fn at(&self, edge: &CutEdge, end: bool) -> Vec<(i64, &'a str)> {
+        let Some(all) = if end { &self.ends } else { &self.starts }.get(edge.asset_id.as_str()) else {
+            return Vec::new();
+        };
+        let away = |m: &Moment| m.source_us - edge.source_us as f64;
+        let from = all.partition_point(|m| away(m) < -SAME_MOMENT_US);
+        let mut near: Vec<&Moment> = all[from..].iter().take_while(|m| away(m) <= SAME_MOMENT_US).collect();
+        near.sort_by_key(|m| m.timeline_order);
+        near.into_iter().map(|m| (m.at_us, m.clip_id)).collect()
     }
 }
 
