@@ -32,17 +32,29 @@ fi
 here=$(pwd -P)
 ours=$(same_inputs .)
 
-# The most recently built worktree, preferring one with the same Cargo.lock and profiles.
-donor='' best=''
+# The most recently built worktree among those with at least half as many built dependencies as the fullest one, as one
+# where only clippy ran or a build just began has next to none. One with the same Cargo.lock and profiles comes first,
+# then one that cargo is not building in.
+libraries() { find "$1/target/debug/deps" -maxdepth 1 -name '*.rlib' 2>/dev/null | wc -l; }
+idle() { (flock -s -n 6) 6<"$1/target/debug/.cargo-build-lock"; }
+donors=() fullest=0
 while read -r key path; do
   [ "$key" = worktree ] && [ -d "$path/target/debug/.fingerprint" ] || continue
   [ "$(cd "$path" && pwd -P)" = "$here" ] && continue
   [ "$(profiles "$path")" = "$(profiles .)" ] || continue
   # Across file systems macOS `cp -c` quietly copies every byte instead of cloning.
   [ "$(stat "${stat_device[@]}" "$path/target/debug/deps")" = "$(stat "${stat_device[@]}" .)" ] || continue
-  rank="$([ "$(same_inputs "$path")" = "$ours" ] && echo 1 || echo 0)$(stat "${stat_time[@]}" "$path/target/debug/deps")"
-  if [[ $rank > $best ]]; then best=$rank donor=$path; fi
+  built=$(($(libraries "$path")))
+  donors+=("$built $path")
+  if [ "$built" -gt "$fullest" ]; then fullest=$built; fi
 done < <(git worktree list --porcelain)
+donor='' best=''
+for candidate in ${donors[@]+"${donors[@]}"}; do
+  built=${candidate%% *} path=${candidate#* }
+  [ $((built * 2)) -ge "$fullest" ] || continue
+  rank="$([ "$(same_inputs "$path")" = "$ours" ] && echo 1 || echo 0)$(idle "$path" 2>/dev/null && echo 1 || echo 0)$(stat "${stat_time[@]}" "$path/target/debug/deps")"
+  if [[ $rank > $best ]]; then best=$rank donor=$path; fi
+done
 [ -n "$donor" ] || exit 0
 [ "$(fingerprints .)" -lt $(($(fingerprints "$donor") / 2)) ] || exit 0
 
