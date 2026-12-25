@@ -102,6 +102,7 @@ import { EFFORTS, chooseEffort, chooseModel, effortLabel, loadModels, ownDefault
 import type { AgentModel } from "../../lib/types";
 import { moveFloatBy, startMove } from "./AiDock";
 import { useKeyLabels } from "../../lib/keys";
+import { questionNeed } from "../../lib/modelQuestion";
 
 const INSTALL: Record<CliAgentId, WebPage> = { claude: "claudeCodeSetup", codex: "codexSetup", opencode: "openCodeSetup", antigravity: "antigravitySetup" };
 const COMMAND: Record<CliAgentId, string> = { claude: "claude", codex: "codex", opencode: "opencode", antigravity: "agy" };
@@ -849,44 +850,14 @@ export function Item({ item, collapsed, past, last }: { item: ChatItem; collapse
   }
 }
 
-/** What the card of each model an agent may wait for says, and what its download is called. */
+/** The card's icon for each model an agent may wait for, and what its download is called. */
 const MODELS = {
-  vision: {
-    icon: ScanFace,
-    text: "The AI needs them to find faces and the person in your video. They run on this computer, a one-time download.",
-    downloading: "Downloading face and person models",
-    stop: "The AI goes on without them",
-  },
-  scene: {
-    icon: ScanEye,
-    text: "The AI needs it to see what is in your clips and to follow what you name in them. It runs on this computer, a one-time download.",
-    downloading: "Downloading the scene model",
-    stop: "The AI goes on without it",
-  },
-  separation: {
-    icon: AudioWaveform,
-    text: "The AI needs it to split the voice from the music or noise behind it. It runs on this computer, a one-time download.",
-    downloading: "Downloading the voice separation model",
-    stop: "The AI goes on without it",
-  },
-  enhance: {
-    icon: Sparkles,
-    text: "The AI needs it to make small or old footage sharper and larger. It runs on this computer, a one-time download.",
-    downloading: "Downloading the enhancing model",
-    stop: "The AI goes on without it",
-  },
-  object: {
-    icon: Brush,
-    text: "The AI needs it to cut an object out of your clip. It runs on this computer, a one-time download.",
-    downloading: "Downloading the object model",
-    stop: "The AI goes on without it",
-  },
-  voice: {
-    icon: Speech,
-    text: "The AI needs it to read a commentary aloud. The voice speaks on this computer, a one-time download.",
-    downloading: "Downloading the voice",
-    stop: "The AI goes on without it",
-  },
+  vision: { icon: ScanFace, downloading: "Downloading face and person models" },
+  scene: { icon: ScanEye, downloading: "Downloading the scene model" },
+  separation: { icon: AudioWaveform, downloading: "Downloading the voice separation model" },
+  enhance: { icon: Sparkles, downloading: "Downloading the enhancing model" },
+  object: { icon: Brush, downloading: "Downloading the object model" },
+  voice: { icon: Speech, downloading: "Downloading the voice" },
 } as const;
 
 const ASKED = { vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion", object: "objectModelQuestion", voice: "voiceModelQuestion" } as const;
@@ -916,7 +887,7 @@ function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
           <span id={`${kind}-question-title`} className="text-[13px] font-semibold text-fg">
             {questionTitle(kind, question)}
           </span>
-          <span>{copy.text}</span>
+          <span>{questionNeed(kind)}</span>
           {/* The agent waits for this answer, so the AI lock does not hold it. */}
           <LockReason.Provider value={null}>
             {question.voice && <VoiceDetails voice={question.voice} />}
@@ -940,7 +911,7 @@ function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
         <span className="min-w-0 flex-1 truncate text-fg">{copy.downloading}</span>
         {job.progress > 0 && <span className="tabular text-muted">{Math.round(job.progress * 100)}%</span>}
         <LockReason.Provider value={null}>
-          <Button className="h-6 px-2 text-[12px]" title={copy.stop} onClick={() => void api.cancelJob(job.id)}>
+          <Button className="h-6 px-2 text-[12px]" title={`The AI goes on without ${kind === "vision" ? "them" : "it"}`} onClick={() => void api.cancelJob(job.id)}>
             Stop
           </Button>
         </LockReason.Provider>

@@ -502,6 +502,19 @@ function revokePreviews(thumbs: (string | null)[], strips: (Filmstrip | null)[])
   for (const url of [...thumbs, ...strips.map((f) => f?.url ?? null)]) if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
 }
 
+/** Loads a picture of an asset once per project and file, null when there is none; one that arrives after another project opened is dropped. */
+function loadPicture<T>(kind: "thumbs" | "filmstrips", assetId: string, ask: () => Promise<T | null>) {
+  const epoch = currentEpoch();
+  const path = assetPath(assetId);
+  const key = `${kind}:${epoch}:${assetId}:${path}`;
+  if (assetId in useEditor.getState()[kind] || pending.has(key)) return;
+  pending.add(key);
+  const keep = (picture: T | null) => currentEpoch() === epoch && assetPath(assetId) === path && useEditor.setState((s) => ({ [kind]: { ...s[kind], [assetId]: picture } }) as Partial<EditorState>);
+  ask()
+    .then(keep, () => keep(null))
+    .finally(() => pending.delete(key));
+}
+
 export const useEditor = create<EditorState>((set, get) => ({
   snap: null,
   previewUrl: "",
@@ -669,33 +682,8 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
 
-  // Loads are per project: a reply that arrives after another project opened is dropped.
-  loadThumb: (assetId) => {
-    const epoch = get().snap?.sessionEpoch;
-    const path = assetPath(assetId);
-    const key = `thumb:${epoch}:${assetId}:${path}`;
-    if (assetId in get().thumbs || pending.has(key)) return;
-    pending.add(key);
-    const keep = (url: string | null) => get().snap?.sessionEpoch === epoch && assetPath(assetId) === path && set({ thumbs: { ...get().thumbs, [assetId]: url } });
-    api
-      .thumbnail(assetId)
-      .then((url) => keep(url && blobUrl(url)), () => keep(null))
-      .finally(() => pending.delete(key));
-  },
-
-  loadFilmstrip: (assetId) => {
-    const epoch = get().snap?.sessionEpoch;
-    const path = assetPath(assetId);
-    const key = `strip:${epoch}:${assetId}:${path}`;
-    if (assetId in get().filmstrips || pending.has(key)) return;
-    pending.add(key);
-    const keep = (strip: Filmstrip | null) =>
-      get().snap?.sessionEpoch === epoch && assetPath(assetId) === path && set({ filmstrips: { ...get().filmstrips, [assetId]: strip } });
-    api
-      .filmstrip(assetId)
-      .then((strip) => keep(strip && { ...strip, url: blobUrl(strip.url) }), () => keep(null))
-      .finally(() => pending.delete(key));
-  },
+  loadThumb: (assetId) => loadPicture("thumbs", assetId, () => api.thumbnail(assetId).then((url) => url && blobUrl(url))),
+  loadFilmstrip: (assetId) => loadPicture("filmstrips", assetId, () => api.filmstrip(assetId).then((strip) => strip && { ...strip, url: blobUrl(strip.url) })),
 
   showWaveform: (assetId, first, last) => {
     const view = ++waveformView;

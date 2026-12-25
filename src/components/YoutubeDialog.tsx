@@ -35,6 +35,44 @@ function problem(error: string) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** Keeps "yt-dlp" whole, as a name split at its hyphen reads as two words. */
+export const Nowrap = ({ children }: { children: string }) => <span className="whitespace-nowrap">{children}</span>;
+
+/**
+ * Nuzky downloads yt-dlp itself, so a song or video from YouTube needs no terminal; it also replaces an outdated one the user installed.
+ * `installing` is how far the download is, null while there is none.
+ */
+export function GetYtdlp({ of, outdated, installing, onInstall, className }: { of: "song" | "video"; outdated: boolean; installing: number | null; onInstall: () => void; className: string }) {
+  return (
+    <div role="alert" className={`${className} flex items-center gap-2 text-[12px] text-muted`}>
+      <span className="min-w-0 flex-1">
+        {installing !== null ? (
+          <>
+            Downloading <Nowrap>yt-dlp</Nowrap>… <span className="tabular">{Math.round(installing * 100)}%</span>
+          </>
+        ) : outdated ? (
+          <>
+            The <Nowrap>yt-dlp</Nowrap> on this computer couldn't get this {of}, probably because it's out of date. Nuzky can download its own and keep it updated.
+          </>
+        ) : (
+          <>
+            {of === "song" ? "Music from YouTube comes" : "Videos from YouTube come"} through <Nowrap>yt-dlp</Nowrap>, a free tool. Nuzky can download it for you.
+          </>
+        )}
+      </span>
+      {installing !== null ? (
+        <Button className="h-7 shrink-0 text-[12px]" onClick={() => api.soundCancel("yt-dlp")}>
+          Stop
+        </Button>
+      ) : (
+        <Button variant="primary" className="h-7 shrink-0 text-[12px]" onClick={onInstall}>
+          Download yt-dlp
+        </Button>
+      )}
+    </div>
+  );
+}
+
 const isTyping = (el: EventTarget | null) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
 
 export function YoutubeDialog() {
@@ -230,33 +268,7 @@ function Dialog() {
 
         {step.kind === "error" &&
           (step.error.startsWith("YTDLP_MISSING") || step.error.startsWith("YTDLP_OUTDATED") ? (
-            <div role="alert" className="mt-3 flex items-center gap-2 text-[12px] text-muted">
-              <span className="min-w-0 flex-1">
-                {installing !== null ? (
-                  <>
-                    Downloading <span className="whitespace-nowrap">yt-dlp</span>… <span className="tabular">{Math.round(installing * 100)}%</span>
-                  </>
-                ) : step.error.startsWith("YTDLP_OUTDATED") ? (
-                  <>
-                    The <span className="whitespace-nowrap">yt-dlp</span> on this computer couldn't get this video, probably because it's out of date. Nuzky can download its own and keep it
-                    updated.
-                  </>
-                ) : (
-                  <>
-                    Videos from YouTube come through <span className="whitespace-nowrap">yt-dlp</span>, a free tool. Nuzky can download it for you.
-                  </>
-                )}
-              </span>
-              {installing !== null ? (
-                <Button className="h-7 shrink-0 text-[12px]" onClick={() => api.soundCancel("yt-dlp")}>
-                  Stop
-                </Button>
-              ) : (
-                <Button variant="primary" className="h-7 shrink-0 text-[12px]" onClick={() => installYtdlp(step.url)}>
-                  Download yt-dlp
-                </Button>
-              )}
-            </div>
+            <GetYtdlp of="video" className="mt-3" outdated={step.error.startsWith("YTDLP_OUTDATED")} installing={installing} onInstall={() => installYtdlp(step.url)} />
           ) : (
             <div role="alert" className="mt-3 flex items-start gap-2 text-[12px] text-muted">
               {step.error.startsWith("OFFLINE") ? <WifiOff size={14} className="mt-px shrink-0" /> : <AlertCircle size={14} className="mt-px shrink-0 text-warn" />}

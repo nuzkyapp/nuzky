@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api } from "./api";
 import { aiLocked, currentEpoch, setEnhance, useEditor, showError as fail } from "./store";
 import type { Clip, Enhancing } from "./types";
+import { useSettled } from "./settled";
 import { sameTimeline } from "./timelineViews";
 
 interface EnhanceState {
@@ -68,30 +69,13 @@ export function aboutTime(seconds: number): string {
   return rest === 60 ? `${Math.floor(minutes / 60) + 1} h` : `${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ""}`;
 }
 
-/** How long the edit rests before it is asked again, so a trim does not ask at every step. */
-const SETTLED_MS = 200;
+const askEnhancing = (ids: string, epoch: string | undefined) => api.enhancing(ids.split("\n"), epoch);
 
 /** What enhancing these clips takes and came to, asked again when the project changes, a copy is made or the model comes. */
 export function useEnhancing(clips: Clip[]): Enhancing | null {
-  const [found, setFound] = useState<Enhancing | null>(null);
   const finished = useEditor((s) => Object.values(s.jobs).filter((j) => j.kind === "enhance" && j.status !== "running").length);
   const revision = useEditor((s) => s.snap!.revision);
-  const key = clips.map((c) => c.id).join("\n");
-  useEffect(() => {
-    let current = true;
-    const epoch = currentEpoch();
-    const ask = setTimeout(() => {
-      api
-        .enhancing(key.split("\n"), epoch)
-        .then((f) => current && currentEpoch() === epoch && setFound(f))
-        .catch(() => current && setFound(null));
-    }, SETTLED_MS);
-    return () => {
-      current = false;
-      clearTimeout(ask);
-    };
-  }, [key, finished, revision]);
-  return found;
+  return useSettled(clips.map((c) => c.id).join("\n"), `${finished} ${revision}`, 200, askEnhancing);
 }
 
 /** Whether the model can run and is installed, and how far its download is. */

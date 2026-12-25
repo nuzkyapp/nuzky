@@ -1,9 +1,8 @@
 import { open as pickFile, save as pickSave } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
-import { useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
-import { useDock } from "./dock";
 import { newProjectFromTemplate, showHome, useLibrary } from "./library";
+import { openAi } from "./plugins";
 import { emptyShots, planFill } from "./shots";
 import { undoAction, useEditor, toast, showError as failed } from "./store";
 import { TRASH } from "./system";
@@ -201,9 +200,4 @@ export async function fillShots(assetIds: string[], from: string | null) {
 }
 
 /** Opens the AI panel with the request to fill the shots in its field, to send or change. */
-export function fillWithAi() {
-  useAgent.setState({ draft: FILL_WITH_AI });
-  useDock.setState({ open: true });
-  // The panel may only now be drawn.
-  window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('aside[aria-label="AI"] textarea')?.focus(), 0);
-}
+export const fillWithAi = () => openAi(FILL_WITH_AI);
