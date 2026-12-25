@@ -40,7 +40,7 @@ fn pcm_rates_layouts_length_level_and_reference_samples() {
             }
             let p = Pcm::open(&out).unwrap();
             assert_eq!(p.frames(), frames as usize);
-            assert!(!peaks(&p, 20).is_empty());
+            assert!(!peaks(p.samples()).is_empty());
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result};
 
 use crate::audio::lock_cache;
 use crate::gpu::{Texels, texture_uv};
-use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, shown_chunks, upright_pixels};
+use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, runs_of, shown_chunks, unmade, upright_pixels};
 use crate::media::{RgbaFrame, VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, ClipContent, Project};
 use crate::retime::NEAR_US;
@@ -161,15 +161,7 @@ pub(crate) fn shown_of(project: &Project, asset: &Asset) -> BTreeSet<i64> {
 
 /// What `needed` asks for that is not measured yet.
 pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    needed(project)
-        .into_iter()
-        .filter_map(|(asset, chunks)| {
-            let key = file_key(&asset.path);
-            let left: BTreeSet<i64> =
-                chunks.into_iter().filter(|&c| !chunk_path(cache_dir, &key, c).exists()).collect();
-            (!left.is_empty()).then_some((asset, left))
-        })
-        .collect()
+    unmade(needed(project), |_, key, c| chunk_path(cache_dir, key, c))
 }
 
 /// The face model: an upright RGBA frame with its width and height in, the 478 Face Mesh landmarks of its face in
@@ -199,13 +191,7 @@ pub fn prepare(
         return Ok(());
     }
     let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
-    let mut runs: Vec<(i64, i64)> = Vec::new();
-    for c in todo {
-        match runs.last_mut() {
-            Some(run) if run.1 + 1 == c => run.1 = c,
-            _ => runs.push((c, c)),
-        }
-    }
+    let runs = runs_of(todo);
     let fps = if asset.fps > 0.0 { asset.fps.min(240.0) } else { 30.0 };
     let total =
         runs.iter().map(|(a, b)| ((b - a + 1) * CHUNK_US + 2 * CONTEXT_US) as f64 / 1e6 * fps).sum::<f64>().max(1.0);

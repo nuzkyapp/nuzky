@@ -436,7 +436,7 @@ mod tests {
         let keep = kept(&cache, std::slice::from_ref(&open));
         let pcm = nuzky_engine::audio::pcm_path(&cache, &open);
         let peaks = nuzky_engine::audio::peaks_for(&pcm);
-        let cleaned = nuzky_engine::voice::voice_pcm_path(&cache, &open);
+        let cleaned = nuzky_engine::voice::path_for(&cache, &pcm);
         let proxy = nuzky_engine::proxy::proxy_path(&cache, Path::new(&open.path));
         for kept in [&pcm, &peaks, &cleaned, &proxy] {
             write(kept, 10);

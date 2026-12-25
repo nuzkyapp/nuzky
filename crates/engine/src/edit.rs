@@ -1584,10 +1584,7 @@ impl Project {
         second.anim_in = None;
         second.anim_loop = second.anim_loop.map(|looped| looped.later(offset));
         second.transition_in = None;
-        for k in &mut second.keyframes {
-            k.t_us -= offset;
-        }
-        shift_words(&mut second, offset);
+        shift_content(&mut second, offset);
         if let ClipContent::Graphic { offset_us, .. } = &mut second.content {
             *offset_us += offset;
         }
@@ -1930,16 +1927,7 @@ impl Project {
 
     /// Source length a media clip may read, or `None` for images, freeze frames and text, which have no end.
     fn source_limit(&self, clip: &Clip) -> Option<i64> {
-        match &clip.content {
-            ClipContent::Media { .. } if clip.is_freeze() => None,
-            ClipContent::Media { asset_id, .. } => {
-                self.asset(asset_id).filter(|a| a.kind != AssetKind::Image).map(|a| a.duration_us)
-            }
-            ClipContent::Text { .. }
-            | ClipContent::Adjustment { .. }
-            | ClipContent::Shape { .. }
-            | ClipContent::Graphic { .. } => None,
-        }
+        self.clip_asset(clip).filter(|a| !clip.is_freeze() && a.kind != AssetKind::Image).map(|a| a.duration_us)
     }
 
     fn caption_track(&mut self, track_id: &str) -> Result<usize> {
@@ -2781,10 +2769,7 @@ impl Project {
                 }
                 // Keyframes and spoken words stay attached to the content when the left edge moves.
                 let shift = start - old_start;
-                for k in &mut clip.keyframes {
-                    k.t_us -= shift;
-                }
-                shift_words(clip, shift);
+                shift_content(clip, shift);
                 clip.start_us = if main { old_start } else { start };
                 clip.duration_us = duration;
                 if let ClipContent::Graphic { scene_us, offset_us, .. } = &mut clip.content {
@@ -3028,16 +3013,8 @@ impl Project {
                     shape.is_none() || matches!(self.tracks[ti].clips[ci].content, ClipContent::Media { .. }),
                     "Only video and image clips have a shape"
                 );
-                let picture = match &self.tracks[ti].clips[ci].content {
-                    ClipContent::Media { asset_id, .. } => {
-                        self.tracks[ti].kind == TrackKind::Video
-                            && self.asset(asset_id).is_some_and(|a| a.kind != AssetKind::Audio)
-                    }
-                    ClipContent::Text { .. }
-                    | ClipContent::Adjustment { .. }
-                    | ClipContent::Shape { .. }
-                    | ClipContent::Graphic { .. } => false,
-                };
+                let picture = self.tracks[ti].kind == TrackKind::Video
+                    && self.clip_asset(&self.tracks[ti].clips[ci]).is_some_and(|a| a.kind != AssetKind::Audio);
                 let adjustment = matches!(self.tracks[ti].clips[ci].content, ClipContent::Adjustment { .. });
                 ensure!(
                     picture || log.is_none_or(|l| l.is_none()),
@@ -3063,12 +3040,7 @@ impl Project {
                     );
                 }
                 if eye_contact == Some(true) || stabilize.is_some_and(|s| !s.is_none()) {
-                    let video = match &self.tracks[ti].clips[ci].content {
-                        ClipContent::Media { asset_id, .. } => {
-                            self.asset(asset_id).is_some_and(|a| a.kind == AssetKind::Video)
-                        }
-                        _ => false,
-                    };
+                    let video = self.clip_asset(&self.tracks[ti].clips[ci]).is_some_and(|a| a.kind == AssetKind::Video);
                     ensure!(video || eye_contact != Some(true), "Only video clips have eye contact");
                     ensure!(
                         (video && picture) || stabilize.is_none_or(|s| s.is_none()),
@@ -3076,10 +3048,7 @@ impl Project {
                     );
                 }
                 if enhance == Some(true) {
-                    let asset = match &self.tracks[ti].clips[ci].content {
-                        ClipContent::Media { asset_id, .. } if picture => self.asset(asset_id),
-                        _ => None,
-                    };
+                    let asset = self.clip_asset(&self.tracks[ti].clips[ci]).filter(|_| picture);
                     let unfit = asset.map_or(Some("Only video and image clips can be enhanced"), crate::enhance::unfit);
                     ensure!(unfit.is_none(), "{}", unfit.unwrap_or_default());
                 }
@@ -3093,15 +3062,7 @@ impl Project {
                     }
                 }
                 if reverse == Some(true) || ramp.as_ref().is_some_and(|r| !r.is_empty()) {
-                    let timed = match &self.tracks[ti].clips[ci].content {
-                        ClipContent::Media { asset_id, .. } => {
-                            self.asset(asset_id).is_some_and(|a| a.kind != AssetKind::Image)
-                        }
-                        ClipContent::Text { .. }
-                        | ClipContent::Adjustment { .. }
-                        | ClipContent::Shape { .. }
-                        | ClipContent::Graphic { .. } => false,
-                    };
+                    let timed = self.clip_asset(&self.tracks[ti].clips[ci]).is_some_and(|a| a.kind != AssetKind::Image);
                     ensure!(timed, "Only video and sound clips play backwards or on a speed ramp");
                 }
                 // An empty ramp keeps the average speed.
@@ -3121,15 +3082,7 @@ impl Project {
                     || mono.is_some_and(|m| !m.is_off())
                 {
                     let clip = &self.tracks[ti].clips[ci];
-                    let sound = match &clip.content {
-                        ClipContent::Media { asset_id, .. } => {
-                            !clip.is_freeze() && self.asset(asset_id).is_some_and(crate::audio::has_audio)
-                        }
-                        ClipContent::Text { .. }
-                        | ClipContent::Adjustment { .. }
-                        | ClipContent::Shape { .. }
-                        | ClipContent::Graphic { .. } => false,
-                    };
+                    let sound = !clip.is_freeze() && self.clip_asset(clip).is_some_and(crate::audio::has_audio);
                     ensure!(sound, "This clip has no sound to change");
                 }
                 let limit = self.source_limit(&self.tracks[ti].clips[ci]);
@@ -3378,14 +3331,10 @@ impl Project {
             }
             EditCmd::SetEffects { clip_id, effects } => {
                 let (ti, ci) = self.find_clip(&clip_id).ok_or_else(|| anyhow!("Unknown clip"))?;
+                let clip = &self.tracks[ti].clips[ci];
                 let picture = self.tracks[ti].kind == TrackKind::Video
-                    && match &self.tracks[ti].clips[ci].content {
-                        ClipContent::Media { asset_id, .. } => {
-                            self.asset(asset_id).is_some_and(|a| a.kind != AssetKind::Audio)
-                        }
-                        ClipContent::Adjustment { .. } => true,
-                        ClipContent::Text { .. } | ClipContent::Shape { .. } | ClipContent::Graphic { .. } => false,
-                    };
+                    && (matches!(clip.content, ClipContent::Adjustment { .. })
+                        || self.clip_asset(clip).is_some_and(|a| a.kind != AssetKind::Audio));
                 ensure!(picture || effects.is_empty(), "Effects go on video, image and adjustment clips");
                 ensure!(effects.len() <= MAX_CLIP_EFFECTS, "A clip has at most {MAX_CLIP_EFFECTS} effects");
                 self.tracks[ti].clips[ci].effects = effects;
@@ -3819,13 +3768,7 @@ impl Project {
             MOTION_STRENGTHS.start(),
             MOTION_STRENGTHS.end()
         );
-        let picture = |p: &Project, c: &Clip| match &c.content {
-            ClipContent::Media { asset_id, .. } => p.asset(asset_id).is_some_and(|a| a.kind != AssetKind::Audio),
-            ClipContent::Text { .. }
-            | ClipContent::Adjustment { .. }
-            | ClipContent::Shape { .. }
-            | ClipContent::Graphic { .. } => false,
-        };
+        let picture = |p: &Project, c: &Clip| p.clip_asset(c).is_some_and(|a| a.kind != AssetKind::Audio);
         let targets: Vec<(usize, usize)> = match &clip_id {
             Some(id) => {
                 let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
@@ -3900,11 +3843,9 @@ impl Project {
         for (i, (id, cell)) in clip_ids.iter().zip(cells).enumerate() {
             let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
             let clip = &self.tracks[ti].clips[ci];
-            let asset = match &clip.content {
-                ClipContent::Media { asset_id, .. } if self.tracks[ti].kind == TrackKind::Video => self.asset(asset_id),
-                _ => None,
-            };
-            let asset = asset
+            let asset = self
+                .clip_asset(clip)
+                .filter(|_| self.tracks[ti].kind == TrackKind::Video)
                 .filter(|a| a.kind != AssetKind::Audio && a.width > 0 && a.height > 0)
                 .ok_or_else(|| anyhow!("Only video and image clips go in a split screen"))?;
             let opacity = crate::effects::framing_at(clip, clip.start_us).opacity;
@@ -3965,11 +3906,7 @@ impl Project {
             let (ti, ci) = self.find_clip(id).ok_or_else(|| anyhow!("Unknown clip"))?;
             let clip = &self.tracks[ti].clips[ci];
             let opacity = crate::effects::framing_at(clip, clip.start_us).opacity;
-            let asset = match &clip.content {
-                ClipContent::Media { asset_id, .. } => self.asset(asset_id).cloned(),
-                _ => None,
-            }
-            .ok_or_else(|| anyhow!("Unknown media"))?;
+            let asset = self.clip_asset(clip).cloned().ok_or_else(|| anyhow!("Unknown media"))?;
             let [top, bottom] = [0, 1].map(|i| SplitLayout::TopAndBottom.cells()[i]);
             let placed = match layout {
                 Layout::Fade => Transform { opacity, ..Transform::default() },
@@ -4157,13 +4094,7 @@ impl Project {
             let (ti, ci) = self.find_clip(&id).ok_or_else(|| anyhow!("Unknown clip"))?;
             let track = &self.tracks[ti];
             let (kind, caption) = (track.kind, track.is_captions());
-            let sound = match &track.clips[ci].content {
-                ClipContent::Media { asset_id, .. } => self.asset(asset_id).is_some_and(crate::audio::has_audio),
-                ClipContent::Text { .. }
-                | ClipContent::Adjustment { .. }
-                | ClipContent::Shape { .. }
-                | ClipContent::Graphic { .. } => false,
-            };
+            let sound = self.clip_asset(&track.clips[ci]).is_some_and(crate::audio::has_audio);
             let clip = &mut self.tracks[ti].clips[ci];
             let span = clip.duration_us;
             let stretch = |t_us: i64| (t_us as f64 * span as f64 / from.duration_us.max(1) as f64).round() as i64;
@@ -4683,15 +4614,11 @@ fn keep_side(clip: &mut Clip, before: bool, range: TimeRange) {
         return;
     }
     // Keyframes and spoken words stay on the kept text, as when a split drops the first half.
-    for k in &mut clip.keyframes {
-        k.t_us -= range.end_us - clip.start_us;
-    }
-    shift_words(clip, range.end_us - clip.start_us);
+    shift_content(clip, range.end_us - clip.start_us);
     clip.duration_us = clip.end_us() - range.end_us;
     clip.start_us = range.end_us;
 }
 
-/// Keeps a text clip's spoken words on the same moments when its start moves `by` later.
 /// Takes `range` out of a graphic that crosses it, keeping one clip: from inside it, the scene loses that time and its
 /// later times move with the footage; at its end or its start, it is trimmed there and keeps its entrance and exit.
 fn cut_graphic(clip: &mut Clip, range: TimeRange) {
@@ -4716,15 +4643,17 @@ fn cut_graphic(clip: &mut Clip, range: TimeRange) {
         clip.duration_us = from;
     } else {
         crate::graphics::retime_edges(scene_us, offset_us, old, (range.end_us, old.1));
-        for k in &mut clip.keyframes {
-            k.t_us -= to;
-        }
+        shift_content(clip, to);
         clip.start_us = range.end_us;
         clip.duration_us = old.1 - range.end_us;
     }
 }
 
-fn shift_words(clip: &mut Clip, by: i64) {
+/// Keeps a clip's keyframes and spoken words on the same moments when its start moves `by` later.
+fn shift_content(clip: &mut Clip, by: i64) {
+    for k in &mut clip.keyframes {
+        k.t_us -= by;
+    }
     if let ClipContent::Text { words, .. } = &mut clip.content {
         for word in words {
             word.start_us = word.start_us.saturating_sub(by);

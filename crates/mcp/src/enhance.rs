@@ -5,17 +5,13 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, Result, ensure};
 use nuzky_analysis::models_dir;
 use nuzky_engine::effects::source_time;
-use nuzky_engine::model::{Asset, Clip, ClipContent, Project};
+use nuzky_engine::model::{Asset, Clip, Project};
 use nuzky_vision::enhance::{Compared, compare};
 
 /// A clip and its file.
 pub(crate) fn clip<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a Asset)> {
     let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id).context("Unknown clip")?;
-    let asset = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id),
-        _ => None,
-    };
-    Ok((clip, asset.context("Only video and image clips can be enhanced")?))
+    Ok((clip, project.clip_asset(clip).context("Only video and image clips can be enhanced")?))
 }
 
 /// The picture the clip shows at `at_us` of the timeline, before and after.

@@ -20,7 +20,9 @@ use anyhow::{Context as _, Result};
 
 use crate::audio::lock_cache;
 use crate::effects::source_time;
-use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, shown_chunks, shown_span, upright_pixels};
+use crate::matte::{
+    CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, runs_of, shown_chunks, shown_span, unmade, upright_pixels,
+};
 use crate::media::{VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, Stabilize, Track};
 use crate::retime::NEAR_US;
@@ -64,15 +66,7 @@ pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
 
 /// What `needed` asks for that is not measured yet.
 pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
-    needed(project)
-        .into_iter()
-        .filter_map(|(asset, chunks)| {
-            let key = file_key(&asset.path);
-            let left: BTreeSet<i64> =
-                chunks.into_iter().filter(|&c| !chunk_path(cache_dir, &key, c).exists()).collect();
-            (!left.is_empty()).then_some((asset, left))
-        })
-        .collect()
+    unmade(needed(project), |_, key, c| chunk_path(cache_dir, key, c))
 }
 
 /// A chunk being measured.
@@ -97,13 +91,7 @@ pub fn prepare(
         return Ok(());
     }
     let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
-    let mut runs: Vec<(i64, i64)> = Vec::new();
-    for c in todo {
-        match runs.last_mut() {
-            Some(run) if run.1 + 1 == c => run.1 = c,
-            _ => runs.push((c, c)),
-        }
-    }
+    let runs = runs_of(todo);
     let (w, h) = decoder.source_size();
     let scale = (motion::LONG_SIDE as f32 / w.max(h).max(1) as f32).min(1.0);
     let size = ((w as f32 * scale).round().max(2.0) as u32, (h as f32 * scale).round().max(2.0) as u32);
@@ -297,8 +285,7 @@ impl Cameras {
     /// The steady camera of `clip`; `None` for a clip that is not stabilized.
     pub(crate) fn find(&mut self, project: &Project, clip: &Clip) -> Option<Found> {
         let how = of(&clip.content);
-        let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
-        let asset = project.asset(asset_id).filter(|a| a.kind == AssetKind::Video && a.width > 0 && a.height > 0)?;
+        let asset = project.clip_asset(clip).filter(|a| a.kind == AssetKind::Video && a.width > 0 && a.height > 0)?;
         if how.is_none() {
             return None;
         }

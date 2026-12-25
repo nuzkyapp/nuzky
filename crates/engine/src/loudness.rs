@@ -25,11 +25,12 @@ pub fn gain_to_db(gain: f32) -> f64 {
     20.0 * (gain as f64).log10()
 }
 
+/// Transposed direct form II in f64, which an 80 Hz corner at 48 kHz needs for precision.
 #[derive(Clone, Copy)]
 pub(crate) struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
+    pub(crate) b: [f64; 3],
+    pub(crate) a: [f64; 2],
+    pub(crate) z: [f64; 2],
 }
 
 impl Biquad {

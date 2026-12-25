@@ -189,8 +189,7 @@ pub struct EnhancedClip {
 pub fn enhancing(project: &Project, cache: &Path, clip_ids: &[String]) -> Enhancing {
     use nuzky_engine::enhance::{HELPS, enlarged, gain, missing, only, unfit_file};
     let about = |clip: &nuzky_engine::model::Clip| {
-        let nuzky_engine::model::ClipContent::Media { asset_id, .. } = &clip.content else { return None };
-        let asset = project.asset(asset_id)?;
+        let asset = project.clip_asset(clip)?;
         let unfit = unfit_file(asset).map(str::to_owned);
         let (to_width, to_height) = enlarged((asset.width, asset.height));
         let left = missing(cache, &only(project, std::slice::from_ref(&clip.id)));

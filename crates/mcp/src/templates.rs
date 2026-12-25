@@ -193,7 +193,7 @@ pub fn info(id: &str) -> Result<TemplateInfo> {
     let shots = shots
         .iter()
         .map(|clip| TemplateShot {
-            name: media(&project, clip).map(|a| a.name.clone()).unwrap_or_default(),
+            name: project.clip_asset(clip).map(|a| a.name.clone()).unwrap_or_default(),
             start_us: clip.start_us,
             duration_us: clip.duration_us,
         })
@@ -218,16 +218,9 @@ fn modified_ms(path: &Path) -> u64 {
     modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }
 
-fn media<'a>(project: &'a Project, clip: &Clip) -> Option<&'a Asset> {
-    match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id),
-        _ => None,
-    }
-}
-
 fn music(project: &Project) -> Option<&Asset> {
     let songs = project.tracks.iter().filter(|t| t.kind == TrackKind::Audio && stays_in_place(t));
-    songs.flat_map(|t| &t.clips).max_by_key(|c| c.duration_us).and_then(|c| media(project, c))
+    songs.flat_map(|t| &t.clips).max_by_key(|c| c.duration_us).and_then(|c| project.clip_asset(c))
 }
 
 /// What the look of `project` needs and this computer lacks, one line each.
@@ -253,11 +246,11 @@ fn clips(project: &Project) -> Vec<PlannedClip> {
     let mut out: Vec<PlannedClip> = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
         for (i, clip) in track.clips.iter().enumerate() {
-            let Some(asset) = media(project, clip) else { continue };
+            let Some(asset) = project.clip_asset(clip) else { continue };
             let covered = |c: &Clip| {
                 let over = project.tracks.iter().filter(|t| t.kind == TrackKind::Video && t.id != track.id);
                 over.flat_map(|t| &t.clips)
-                    .any(|o| same_time(o, c) && media(project, o).is_some_and(|a| a.id == asset.id))
+                    .any(|o| same_time(o, c) && project.clip_asset(o).is_some_and(|a| a.id == asset.id))
             };
             // A layer or Stack copy of a clip below it takes the same footage.
             let below = out
@@ -463,7 +456,7 @@ fn over_same_footage(project: &Project, track_id: &str, shot: &PlannedClip) -> b
     below.flat_map(|t| &t.clips).any(|c| {
         c.start_us < shot.start_us + shot.duration_us
             && c.end_us() > shot.start_us
-            && media(project, c).is_some_and(|a| a.id == shot.asset_id)
+            && project.clip_asset(c).is_some_and(|a| a.id == shot.asset_id)
     })
 }
 
@@ -812,7 +805,7 @@ pub fn to_beat(
     cache: &Path,
     cancelled: impl Fn() -> bool,
 ) -> Result<(Vec<EditCmd>, Option<Song>)> {
-    let song = crate::beats::music_clip(project, None).ok().and_then(|(_, clip)| media(project, clip)).cloned();
+    let song = crate::beats::music_clip(project, None).ok().and_then(|(_, clip)| project.clip_asset(clip)).cloned();
     let Some(song) = song else { return Ok((Vec::new(), None)) };
     let beats = nuzky_analysis::beats_cancellable(&song, cache, cancelled)?;
     let edits = on_beat(project, &beats)?;

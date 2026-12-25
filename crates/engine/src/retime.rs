@@ -213,12 +213,7 @@ pub fn checked_ramp(points: Vec<SpeedPoint>) -> Result<(Vec<SpeedPoint>, f32)> {
 
 /// Whether a ramp a project holds can be played: the shape `checked_ramp` gives.
 pub fn valid_ramp(points: &[SpeedPoint]) -> bool {
-    points.is_empty()
-        || ((2..=MAX_RAMP_POINTS).contains(&points.len())
-            && points[0].at == 0.0
-            && points[points.len() - 1].at == 1.0
-            && points.windows(2).all(|w| w[0].at < w[1].at)
-            && points.iter().all(|p| p.speed.is_finite() && (MIN_SPEED..=MAX_SPEED).contains(&p.speed)))
+    points.is_empty() || checked_ramp(points.to_vec()).is_ok()
 }
 
 /// Every point times `factor`, kept within the speed limits, and the new average.

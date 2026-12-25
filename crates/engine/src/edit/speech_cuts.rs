@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail, ensure};
 
-use super::{EditOutcome, SpeechCutRange, TimeRange, heard_sides, new_id, set_words, shift_words, stays_in_place};
+use super::{EditOutcome, SpeechCutRange, TimeRange, heard_sides, new_id, set_words, shift_content, stays_in_place};
 use crate::model::{
     CaptionWord, Clip, ClipContent, CutEdge, CutKind, CutTrack, MAX_SPEECH_CUTS, Project, SpeechCut, Track, word_ranges,
 };
@@ -379,10 +379,7 @@ fn slice(clip: &Clip, range: TimeRange, origin: i64) -> Option<Clip> {
     if to < clip.end_us() {
         piece.anim_out = None;
     }
-    for k in &mut piece.keyframes {
-        k.t_us -= offset;
-    }
-    shift_words(&mut piece, offset);
+    shift_content(&mut piece, offset);
     let part = Retime::of(clip).filter(|m| m.is_retimed()).map(|m| m.part(offset, offset + length));
     match &mut piece.content {
         ClipContent::Media { source_in_us, speed, ramp, fade_in_us, fade_out_us, .. } => {

@@ -238,14 +238,10 @@ fn video_clip<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a 
         .flat_map(|t| &t.clips)
         .find(|c| c.id == clip_id)
         .with_context(|| format!("CLIP_NOT_FOUND: {clip_id}"))?;
-    let asset = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind == AssetKind::Video),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => None,
-    }
-    .with_context(|| format!("INVALID_ARGUMENTS: {clip_id} is not a video clip"))?;
+    let asset = project
+        .clip_asset(clip)
+        .filter(|a| a.kind == AssetKind::Video)
+        .with_context(|| format!("INVALID_ARGUMENTS: {clip_id} is not a video clip"))?;
     Ok((clip, asset))
 }
 

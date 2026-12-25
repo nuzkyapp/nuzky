@@ -162,10 +162,7 @@ fn cut(
 fn picture_cuts(project: &Project, windows: &[TimeRange], cancelled: &dyn Fn() -> bool) -> Result<Vec<i64>> {
     let mut cuts = Vec::new();
     for clip in project.tracks.iter().filter(|t| t.id == MAIN_TRACK).flat_map(|t| &t.clips).filter(|c| !c.is_freeze()) {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.assets.iter().find(|a| &a.id == asset_id && a.kind == AssetKind::Video) else {
-            continue;
-        };
+        let Some(asset) = project.clip_asset(clip).filter(|a| a.kind == AssetKind::Video) else { continue };
         let Some(retime) = nuzky_engine::retime::Retime::of(clip) else { continue };
         let inside: Vec<_> = windows
             .iter()
