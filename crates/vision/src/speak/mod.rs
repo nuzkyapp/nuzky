@@ -235,10 +235,7 @@ fn read_with_supertonic(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Option<Said>>> {
     let czech = letters::Letters::new("cs");
-    let [length, text, codes, sound, letters] = voices::SUPERTONIC.map(|model| model.path(models));
-    let files =
-        supertonic::Files { length: &length, text: &text, codes: &codes, sound: &sound, letters: &letters, style };
-    let mut voice = supertonic::Supertonic::load(&files)?;
+    let mut voice = supertonic::Supertonic::load(style, models)?;
     let mut share = Share::new(pieces, 0.0, 1.0, progress);
     let read = |(i, piece): (usize, &Piece)| {
         check_cancel(cancel)?;

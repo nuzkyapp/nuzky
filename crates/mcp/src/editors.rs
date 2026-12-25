@@ -165,7 +165,6 @@ fn put_beside(timeline: &mut ImportedTimeline) -> Vec<Carried> {
     }
     for clip in timeline.tracks.iter_mut().flat_map(|track| &mut track.clips) {
         if let Some(beside) = clip.path.as_ref().and_then(|path| names.get(path)) {
-            clip.media = beside.to_string_lossy().into_owned();
             clip.path = Some(beside.clone());
         }
     }
@@ -346,7 +345,6 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             });
             clips.push(MediaClip {
                 name: asset.name.clone(),
-                media: path.to_string_lossy().into_owned(),
                 path: Some(path),
                 source_in_us: *source_in_us,
                 source_out_us: source_in_us + (clip.duration_us as f64 * speed).round() as i64,

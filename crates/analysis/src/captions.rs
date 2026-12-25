@@ -2,14 +2,12 @@
 
 use nuzky_engine::edit::{CaptionLayout, CaptionSegment};
 use nuzky_engine::model::CaptionWord;
-use serde::{Deserialize, Serialize};
 
 use crate::Word;
 use crate::phrasing::{Language, break_costs, ends_sentence};
 
 /// How captions are cut: the limits are hard, and within them captions end where the sense does.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Copy, Debug)]
 pub struct CaptionGrouping {
     /// Most words on screen at once.
     pub max_words: usize,

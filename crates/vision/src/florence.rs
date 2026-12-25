@@ -372,18 +372,9 @@ impl Tokenizer {
         for (rank, merge) in
             model["merges"].as_array().context("Florence-2's tokenizer has no merges")?.iter().enumerate()
         {
-            let pair = match merge {
-                serde_json::Value::String(text) => text.split_once(' ').map(|(a, b)| (a.to_owned(), b.to_owned())),
-                serde_json::Value::Array(pair) => match pair.as_slice() {
-                    [a, b] => {
-                        Some((a.as_str().unwrap_or_default().to_owned(), b.as_str().unwrap_or_default().to_owned()))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
-            let pair = pair.context("Florence-2's tokenizer has a broken merge")?;
-            merges.entry(pair).or_insert(rank);
+            let pair = merge.as_str().and_then(|text| text.split_once(' '));
+            let (a, b) = pair.context("Florence-2's tokenizer has a broken merge")?;
+            merges.entry((a.to_owned(), b.to_owned())).or_insert(rank);
         }
         let mut names: HashMap<i64, String> = vocabulary.iter().map(|(name, &id)| (id, name.clone())).collect();
         for added in json["added_tokens"].as_array().into_iter().flatten() {

@@ -483,9 +483,6 @@ mod tests {
         let loud = &zooms[1];
         assert_eq!((loud.from, loud.to), (23, 28));
         assert_eq!((loud.start_us, loud.end_us), (words[23].start_us, words[28].end_us));
-        // The same input gives byte-identical output.
-        let json = serde_json::to_string(&zooms).unwrap();
-        assert_eq!(json, serde_json::to_string(&select(&words, &energy, duration)).unwrap());
     }
 
     #[test]

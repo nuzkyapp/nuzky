@@ -10,8 +10,7 @@ use nuzky_engine::{
 use crate::Range;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Copy, Debug)]
 pub struct SceneParams {
     /// Minimum normalized RGB absolute difference, 0..=1. Default 0.18.
     pub threshold: f32,

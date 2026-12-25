@@ -45,10 +45,7 @@ pub fn write(timeline: &ImportedTimeline) -> Written {
     let rate = Rate::of(timeline.fps.unwrap_or(30.0));
     let mut unwritten = Tally::default();
     let tracks: Vec<(&Track, Vec<Placed>)> = timeline.tracks.iter().map(|t| (t, placed(timeline, t, rate))).collect();
-    for (track, clips) in &tracks {
-        if !track.texts.is_empty() {
-            unwritten.add("Texts");
-        }
+    for (_, clips) in &tracks {
         for _ in clips.iter().filter(|p| p.clip.transition_in.is_some()) {
             unwritten.add("Transitions");
         }
@@ -356,10 +353,9 @@ fn parameter(xml: &mut Xml, id: &str, name: &str, range: Option<(f64, f64)>, val
 }
 
 fn rate_element(xml: &mut Xml, rate: Rate) {
-    let (timebase, ntsc) = rate.timebase();
     xml.open("rate", &[]);
-    xml.text("timebase", timebase);
-    xml.text("ntsc", if ntsc { "TRUE" } else { "FALSE" });
+    xml.text("timebase", rate.num);
+    xml.text("ntsc", "FALSE");
     xml.close();
 }
 

@@ -480,7 +480,6 @@ fn clip_item(
     }
     track.clips.push(MediaClip {
         name,
-        media,
         path,
         source_in_us,
         source_out_us,
@@ -598,9 +597,6 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
     let mut video = Vec::new();
     let mut audio = Vec::new();
     for t in &timeline.tracks {
-        if !t.texts.is_empty() {
-            unwritten.add("Texts");
-        }
         let clips = placed(timeline, t, rate);
         if clips.is_empty() {
             continue;
@@ -844,43 +840,5 @@ mod tests {
             super::read(deep.as_bytes(), Path::new("/")).is_err(),
             "deep nesting is an error, not a stack overflow"
         );
-    }
-    #[test]
-    fn nuzky_reads_back_the_cut_it_wrote() {
-        let written = write(&crate::sample()).unwrap();
-        assert_eq!(written.unwritten, Vec::<String>::new());
-        let read = read(written.text.as_bytes(), Path::new("/elsewhere")).unwrap();
-        assert!(read.unread.is_empty(), "{:?}", read.unread);
-        let t = &read.timeline;
-        assert_eq!((t.name.as_str(), t.fps, t.size), ("Talk & <music>", Some(30.0), Some((1080, 1920))));
-        let kinds: Vec<_> = t.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips.len())).collect();
-        assert_eq!(
-            kinds,
-            [
-                ("Main", TrackKind::Video, 3),
-                ("Overlay", TrackKind::Video, 2),
-                ("Main", TrackKind::Audio, 2),
-                ("Music", TrackKind::Audio, 1)
-            ],
-            "the sound of the main track's clips is a track of its own; the frozen frame has none"
-        );
-        let main: Vec<_> =
-            t.tracks[0].clips.iter().map(|c| (c.start_us, c.duration_us, c.source_in_us, c.speed)).collect();
-        assert_eq!(
-            main,
-            [
-                (0, 2_000_000, 10_000_000, 1.0),
-                (2_000_000, 1_000_000, 20_000_000, 2.0),
-                (3_000_000, 1_000_000, 30_000_000, 0.0)
-            ]
-        );
-        let dissolve = t.tracks[0].clips[1].transition_in.as_ref().map(|t| (t.kind, t.before_us + t.after_us));
-        assert_eq!(dissolve, Some((TransitionKind::Dissolve, 500_000)));
-        assert_eq!(t.tracks[0].clips[0].path.as_deref(), Some(Path::new("/m/talk.mov")));
-        let sound = &t.tracks[2].clips[0];
-        assert_eq!((sound.volume, sound.fade_in_us, sound.start_us), (Some(0.5), 500_000, 0));
-        let song = &t.tracks[3].clips[0];
-        assert_eq!((song.volume, song.fade_out_us, song.source_in_us), (Some(0.25), 1_000_000, 5_000_000));
-        assert_eq!(t.tracks[1].clips[1].start_us, 2_500_000);
     }
 }

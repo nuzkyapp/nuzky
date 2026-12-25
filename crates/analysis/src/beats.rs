@@ -93,21 +93,6 @@ pub fn beats_cancellable(asset: &Asset, cache: &Path, cancelled: impl Fn() -> bo
     beats_of(frames, &cancelled)
 }
 
-/// Beats of interleaved stereo 48 kHz samples.
-pub fn beats_in(samples: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Beats> {
-    let mut rest = samples;
-    let frames = Envelope::read(
-        |chunk| {
-            let n = chunk.len().min(rest.len());
-            chunk[..n].copy_from_slice(&rest[..n]);
-            rest = &rest[n..];
-            Ok(n)
-        },
-        cancelled,
-    )?;
-    beats_of(frames, cancelled)
-}
-
 fn beats_of(frames: Envelope, cancelled: &dyn Fn() -> bool) -> Result<Beats> {
     let none = Beats {
         bpm: 0.0,
@@ -477,9 +462,6 @@ fn refine(onset: &[f64], beat: usize) -> f64 {
 /// The beat length in microseconds from a line through the beats, each numbered by the grid so a
 /// missed beat does not bend it.
 fn grid_period(times: &[f64], guess_us: f64) -> f64 {
-    if times.len() < 2 {
-        return guess_us;
-    }
     let numbers: Vec<f64> = times.iter().map(|t| ((t - times[0]) / guess_us).round()).collect();
     let count = times.len() as f64;
     let (mx, my) = (numbers.iter().sum::<f64>() / count, times.iter().sum::<f64>() / count);
@@ -524,9 +506,6 @@ fn downbeat_phase(beats_us: &[i64], beat_us: f64, low: &[f64], level: &Levels, o
 }
 
 fn percentile(mut values: Vec<f64>, q: f64) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
     values.sort_by(f64::total_cmp);
     let rank = q * (values.len() - 1) as f64;
     let (i, f) = (rank.floor() as usize, rank.fract());

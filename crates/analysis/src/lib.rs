@@ -25,10 +25,9 @@ mod windows;
 
 pub use align::{ALIGN_MODELS, AlignModel, Aligner, Followed, Heard, align_model};
 pub use audio::{
-    ProgramLoudness, SilenceParams, loudness, loudness_cancellable, program_loudness, program_loudness_cancellable,
-    silences, silences_cancellable,
+    ProgramLoudness, SilenceParams, loudness_cancellable, program_loudness_cancellable, silences_cancellable,
 };
-pub use beats::{BeatDrop, Beats, Section, beats_cancellable, beats_in};
+pub use beats::{BeatDrop, Beats, Section, beats_cancellable};
 pub use boundaries::{align_to_sound, align_words};
 pub use captions::{CaptionGrouping, Wrap, group_words};
 pub use card::{card_failed, small_card, tell_card_failed, use_card_again};
@@ -42,8 +41,7 @@ pub use retakes::{Attempt, Filler, RetakeGroup, Retakes, Review, retakes, token 
 pub use scenes::{SceneCut, SceneParams, picture_difference, scene_cuts, scene_cuts_cancellable, scene_cuts_in};
 pub use spectrum::{Hum, Spectrum, Tone, spectrum};
 pub use speech::{
-    AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region,
-    transcribe_with_regions, transcribe_words, transcribe_words_cancellable, use_gpu,
+    AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region, use_gpu,
 };
 pub use still::{STILL_US, still_ranges_cancellable};
 pub use voice_check::{VoiceCheck, voice_check};

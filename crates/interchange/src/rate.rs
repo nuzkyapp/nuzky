@@ -68,18 +68,9 @@ impl Rate {
         Time { num: (frames * 1000.0).round() as i128 * i128::from(self.den), den: i128::from(self.num) * 1000 }
     }
 
-    /// The timebase and NTSC flag Final Cut Pro 7 XML writes the rate as: 30 and true for 29.97.
-    pub fn timebase(self) -> (i64, bool) {
-        match self.den {
-            1 => (self.num, false),
-            1001 => (self.num / 1000, true),
-            _ => ((self.fps().round() as i64).max(1), false),
-        }
-    }
-
-    /// `frames` as a timecode, HH:MM:SS:FF, counting whole frames as non-drop timecode does.
+    /// `frames` of a whole rate, as every project has, as a timecode HH:MM:SS:FF.
     pub fn timecode(self, frames: i64) -> String {
-        let base = self.timebase().0.max(1);
+        let base = self.num;
         let frames = frames.max(0);
         let seconds = frames / base;
         format!("{:02}:{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60, frames % base)

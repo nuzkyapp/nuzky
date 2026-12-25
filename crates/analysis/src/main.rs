@@ -2,8 +2,8 @@ use std::{io::Write, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 use nuzky_analysis::{
-    AudioSource, SceneParams, SilenceParams, filler_words, loudness, program_loudness, scene_cuts, silences,
-    transcribe_with_regions,
+    AudioSource, SceneParams, SilenceParams, filler_words, loudness_cancellable, program_loudness_cancellable,
+    scene_cuts, silences_cancellable, transcribe_by_region,
 };
 
 const USAGE: &str = "nuzky-analyze <media> <loudness|silences|scenes|still|beats|words|fillers> [--lang auto|cs|en] [--model path] [--vad-model path] [--cache path] [--names \"Nůžky, Claude Code\"]";
@@ -53,13 +53,15 @@ fn main() -> Result<()> {
     let cache = cache.unwrap_or_else(|| std::env::temp_dir().join("nuzky-analysis"));
     let output = match command {
         Command::Loudness => {
-            let program = program_loudness(&asset, &cache)?;
+            let program = program_loudness_cancellable(&asset, &cache, || false)?;
             serde_json::json!({
-                "window_us": 100_000, "rms_dbfs": loudness(&asset, &cache, 100_000)?,
+                "window_us": 100_000, "rms_dbfs": loudness_cancellable(&asset, &cache, 100_000, || false)?,
                 "integrated_lufs": program.integrated_lufs, "true_peak_dbtp": program.true_peak_dbtp,
             })
         }
-        Command::Silences => serde_json::to_value(silences(&asset, &cache, SilenceParams::default())?)?,
+        Command::Silences => {
+            serde_json::to_value(silences_cancellable(&asset, &cache, SilenceParams::default(), || false)?)?
+        }
         Command::Still => serde_json::to_value(nuzky_analysis::still_ranges_cancellable(&asset, || false, |_| ())?)?,
         Command::Scenes => serde_json::to_value(scene_cuts(&asset, SceneParams::default())?)?,
         Command::Beats => serde_json::to_value(nuzky_analysis::beats_cancellable(&asset, &cache, || false)?)?,
@@ -71,7 +73,7 @@ fn main() -> Result<()> {
                 .or_else(|| model.parent().map(|p| p.join(nuzky_analysis::VAD_MODEL)).filter(|p| p.is_file()))
                 .or_else(|| find_model(nuzky_analysis::VAD_MODEL))
                 .context("Pass --vad-model with a local Silero model path")?;
-            let (transcript, _) = transcribe_with_regions(
+            let (transcript, _) = transcribe_by_region(
                 AudioSource::Asset { asset: &asset, cache: &cache },
                 &model,
                 &vad,
@@ -79,6 +81,7 @@ fn main() -> Result<()> {
                 &names,
                 || false,
                 |_| {},
+                |_, _| {},
             )?;
             match command {
                 Command::Words => serde_json::to_value(transcript)?,

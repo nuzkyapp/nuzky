@@ -6,8 +6,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use nuzky_analysis::{
-    AudioSource, Range, SceneParams, SilenceParams, beats_cancellable, loudness, scene_cuts, scene_cuts_in, silences,
-    silences_cancellable, transcribe_words_cancellable,
+    AudioSource, Range, SceneParams, SilenceParams, beats_cancellable, loudness_cancellable, scene_cuts, scene_cuts_in,
+    silences_cancellable, transcribe_by_region,
 };
 use nuzky_engine::media::probe;
 
@@ -140,10 +140,10 @@ fn pcm_cache_audio_api_and_cli_are_consistent() -> Result<()> {
         &path,
     )?;
     let asset = probe(&path, "tone".into())?;
-    let levels = loudness(&asset, &dir, 100_000)?;
+    let levels = loudness_cancellable(&asset, &dir, 100_000, || false)?;
     assert_eq!(levels.len(), 30);
     assert!((levels[0] + 21.074).abs() < 0.02);
-    let gaps = silences(&asset, &dir, SilenceParams::default())?;
+    let gaps = silences_cancellable(&asset, &dir, SilenceParams::default(), || false)?;
     assert_eq!(gaps.len(), 1);
     assert!((gaps[0].start_us - 1_120_000).abs() <= 30_000);
     assert!((gaps[0].end_us - 1_880_000).abs() <= 30_000);
@@ -189,7 +189,7 @@ fn cancelled_analysis_stops_preparing_audio_and_leaves_no_partial_cache() -> Res
         .collect::<std::io::Result<_>>()?;
     assert!(left.iter().all(|name| name.ends_with(".lock")), "partial cache left behind: {left:?}");
     // The next request prepares the audio from the start.
-    assert!(silences(&asset, &cache, SilenceParams::default())?.is_empty());
+    assert!(silences_cancellable(&asset, &cache, SilenceParams::default(), || false)?.is_empty());
     Ok(())
 }
 
@@ -243,18 +243,20 @@ fn cancelling_speech_recognition_half_way_reports_a_cancellation() -> Result<()>
     let asset = probe(&path, "speech".into())?;
     let cache = dir.join("cache");
     let recognise = |cancelled: &dyn Fn() -> bool| {
-        transcribe_words_cancellable(
+        transcribe_by_region(
             AudioSource::Asset { asset: &asset, cache: &cache },
             &models.join("ggml-small.bin"),
             &models.join("ggml-silero-v5.1.2.bin"),
             // A fixed language skips detection, whose encoder pass whisper.cpp cannot stop.
             "en",
+            &[],
             cancelled,
             |_| {},
+            |_, _| {},
         )
     };
     let polls = AtomicUsize::new(0);
-    let words = recognise(&|| polls.fetch_add(1, Ordering::Relaxed) == usize::MAX)?.words.len();
+    let words = recognise(&|| polls.fetch_add(1, Ordering::Relaxed) == usize::MAX)?.0.words.len();
     let total = polls.load(Ordering::Relaxed);
     assert!(words > 5, "{words} words");
     let polls = AtomicUsize::new(0);
