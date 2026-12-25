@@ -230,7 +230,8 @@ jobs:
         run: |
           if [[ -n $BASE && $BASE != 0000000000000000000000000000000000000000 ]] \
             && git fetch --quiet --no-tags --depth=1 origin "$BASE" \
-            && git diff --quiet "$BASE" HEAD -- mobile src assets .github/workflows/checks.yml; then
+            && git diff --quiet "$BASE" HEAD -- mobile src assets .github/workflows/checks.yml \
+            && [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -274,7 +275,8 @@ jobs:
         run: |
           if [[ -n $BASE && $BASE != 0000000000000000000000000000000000000000 ]] \
             && git fetch --quiet --no-tags --depth=1 origin "$BASE" \
-            && git diff --quiet "$BASE" HEAD -- account .github/workflows/checks.yml; then
+            && git diff --quiet "$BASE" HEAD -- account .github/workflows/checks.yml \
+            && [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
