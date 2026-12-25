@@ -15,7 +15,7 @@ use nuzky_engine::{
     model::*,
 };
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Command, sync::atomic::AtomicBool, time::Instant};
+use std::{path::PathBuf, sync::atomic::AtomicBool, time::Instant};
 
 /// H.264 with B-frames and a keyframe every two seconds, and sound no encoder moved.
 const H264: [&str; 13] = [
@@ -311,8 +311,7 @@ fn both_clips_play_on_through_a_transition() {
 
 /// Phone footage in HLG, which an HDR export needs.
 fn hdr_source(bench: &Bench) -> Option<Coded> {
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout;
-    String::from_utf8_lossy(&encoders).contains("libx265").then(|| {
+    has_encoder("libx265").then(|| {
         let x265 =
             "pools=1:frame-threads=1:log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc";
         let codec = ["-c:v", "libx265", "-preset", "veryfast", "-x265-params", x265, "-pix_fmt", "yuv420p10le"];

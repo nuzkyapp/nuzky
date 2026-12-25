@@ -518,18 +518,12 @@ mod tests {
                     id: words[0].asset_id.clone(),
                     name: "take.mov".into(),
                     path: "/nonexistent/take.mov".into(),
-                    kind: nuzky_engine::model::AssetKind::Video,
                     duration_us: 5_000_000,
                     width: 2,
                     height: 2,
                     fps: 30.0,
                     has_audio: true,
-                    rotation: 0,
-                    mirror: false,
-                    credit: None,
-                    part: None,
-                    empty_shot: false,
-                    speech: None,
+                    ..nuzky_engine::model::Asset::default()
                 }],
             })
             .unwrap();

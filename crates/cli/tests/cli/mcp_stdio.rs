@@ -1568,7 +1568,7 @@ fn place_transcribed_take(c: &mut Client, said: &[&str], run_id: &Value) {
 
 /// A take of `duration_us` whose words (text, start, end) are stored and placed as above.
 fn place_take(c: &mut Client, duration_us: i64, said: &[(&str, i64, i64)], run_id: &Value) {
-    use nuzky_engine::{model::Asset, model::AssetKind, speech::Word};
+    use nuzky_engine::{model::Asset, speech::Word};
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
     let path = c.dir.join("take.mov");
     std::fs::write(&path, b"take").unwrap();
@@ -1576,18 +1576,12 @@ fn place_take(c: &mut Client, duration_us: i64, said: &[(&str, i64, i64)], run_i
         id: "take".into(),
         name: "take.mov".into(),
         path: path.to_string_lossy().into(),
-        kind: AssetKind::Video,
         duration_us,
         width: 1080,
         height: 1920,
         fps: 30.0,
         has_audio: true,
-        rotation: 0,
-        mirror: false,
-        credit: None,
-        part: None,
-        empty_shot: false,
-        speech: None,
+        ..Asset::default()
     };
     let words = said
         .iter()

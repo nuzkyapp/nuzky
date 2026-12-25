@@ -11,7 +11,7 @@ use nuzky_engine::{
     voice::{ensure_voice_pcm, path_for},
 };
 use qa_support::*;
-use std::{path::Path, process::Command, sync::atomic::AtomicBool};
+use std::{path::Path, sync::atomic::AtomicBool};
 
 const SECOND: usize = SAMPLE_RATE as usize;
 
@@ -48,15 +48,6 @@ fn noisy_source(path: &Path) {
         ],
         path,
     );
-}
-
-/// The decoded sound of an exported file, 48 kHz stereo.
-fn decode(path: &Path) -> Vec<f32> {
-    let out = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]));
-    out.stdout.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
 }
 
 /// Level in dB of the left channel, and of 50 Hz hum and the 440 Hz tone in it: what AAC keeps,
@@ -148,7 +139,7 @@ fn clean_voice_plays_and_exports_the_cleaned_cache_and_raw_without_it() {
         export(project, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
         assert!(voice_path.exists(), "export {name} left the voice uncleaned");
         assert!(pcm(&voice_path) == voice, "cleaning again gave another sound");
-        let decoded = around(&decode(&out));
+        let decoded = around(&decode(&out, &[]));
         for (i, place) in ["before", "after"].into_iter().enumerate() {
             let (got, own, other) = (decoded[i], expected(own)[i], expected(other)[i]);
             eprintln!("QA voice: export {name} {place} the cut {got:.1?}, its cache {own:.1?}, the other {other:.1?}");

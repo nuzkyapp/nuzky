@@ -18,9 +18,7 @@ const SMALL: (u32, u32) = (480, 270);
 /// 30 fps, then 12 fps), with B-frames, and with the picture starting 101.667 ms after the sound. Its second
 /// keyframe, at 1.4 s, splits it into two parts where the GPU makes the proxy.
 fn phone_clip(d: &Path) -> Option<PathBuf> {
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
-    if !String::from_utf8_lossy(&encoders.stdout).contains("libx265") {
-        eprintln!("SKIP: ffmpeg without libx265");
+    if !has_encoder("libx265") {
         return None;
     }
     let stored = d.join("stored.mov");
@@ -170,10 +168,8 @@ fn proxy_of_8_bit_phone_video_has_the_pictures_ffmpeg_decodes() {
     let d = dir("proxy-8-bit");
     let cache = d.join("cache");
     std::fs::remove_dir_all(&cache).ok();
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
     for (encoder, tag) in [("libx264", "avc1"), ("libx265", "hvc1")] {
-        if !String::from_utf8_lossy(&encoders.stdout).contains(encoder) {
-            eprintln!("SKIP: ffmpeg without {encoder}");
+        if !has_encoder(encoder) {
             continue;
         }
         let (stored, clip) = (d.join(format!("{encoder}-stored.mov")), d.join(format!("{encoder}.mov")));

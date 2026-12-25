@@ -394,18 +394,11 @@ mod tests {
             id: "screen".into(),
             name: "Safari · Docs".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 30_000_000,
             width: 1920,
             height: 1080,
             fps: 30.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "screen".into(), start_us: None, track_id: None }).unwrap();

@@ -225,20 +225,6 @@ const ROWS: &str = "fn effect(p: Pixel) -> vec4<f32> {
 }
 ";
 
-/// RGBA `w`×`h` shrunk to half by averaging each 2×2 block.
-fn half(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w * h);
-    for y in (0..h).step_by(2) {
-        for x in (0..w).step_by(2) {
-            for c in 0..4 {
-                let at = |x: usize, y: usize| rgba[(y * w + x) * 4 + c] as u32;
-                out.push(((at(x, y) + at(x + 1, y) + at(x, y + 1) + at(x + 1, y + 1) + 2) / 4) as u8);
-            }
-        }
-    }
-    out
-}
-
 /// The effect draws on the clip's own grid in a preview at half size too, and the preview shrinks its picture, so
 /// stripes one canvas pixel high come out as the export's stripes seen from further away, not as one dark field.
 #[test]

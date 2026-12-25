@@ -1,18 +1,18 @@
 //! Reduce echo, Match loudness and Even out volume end to end in the engine: a clip with a setting plays
 //! and exports the sound its file's caches and measured blocks give, every sound on the sample it had,
 //! and a project without them sounds bit for bit as before.
-use crate::qa_support::*;
+use crate::{qa_export::options, qa_support::*};
 use nuzky_engine::{
     audio::{Chain, Mixer, pcm_path},
     edit::{EditCmd, TimeRange},
-    export::{ExportOptions, export},
+    export::export,
     level,
     loudness::Meter,
     media::probe,
     model::*,
 };
 use realfft::RealFftPlanner;
-use std::{f64::consts::TAU, path::Path, process::Command, sync::atomic::AtomicBool};
+use std::{f64::consts::TAU, path::Path, sync::atomic::AtomicBool};
 
 const RATE: f64 = SAMPLE_RATE as f64;
 const SECOND: usize = SAMPLE_RATE as usize;
@@ -158,15 +158,6 @@ fn left(stereo: &[f32]) -> Vec<f64> {
     stereo.iter().step_by(CHANNELS).map(|&s| s as f64).collect()
 }
 
-/// The decoded sound of an exported file, 48 kHz stereo.
-fn decode(path: &Path) -> Vec<f32> {
-    let out = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]));
-    out.stdout.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
-}
-
 fn lufs(stereo: &[f32]) -> f64 {
     let mut meter = Meter::new();
     meter.push(stereo);
@@ -179,10 +170,6 @@ fn tail_db(x: &[f64], phrases: &[(usize, usize)]) -> f64 {
     let (tail, voice) =
         phrases.iter().fold((0.0, 0.0), |(t, v), &(a, b)| (t + energy(b + 2_400, b + 14_400), v + energy(a, b)));
     10.0 * (tail / voice).log10()
-}
-
-fn options() -> ExportOptions {
-    ExportOptions { preset: "ultrafast".into(), replace_existing: true, ..ExportOptions::default() }
 }
 
 /// A video of a talking head in a ringing room, cut in a pause: Reduce echo plays and exports the sound
@@ -246,7 +233,7 @@ fn reduce_echo_takes_the_tail_out_and_keeps_every_sound_on_its_sample() {
     let (off, on) = (d.join("off.mp4"), d.join("on.mp4"));
     export(&p, &cache, &off, &options(), &AtomicBool::new(false), |_| {}).unwrap();
     export(&echo, &cache, &on, &options(), &AtomicBool::new(false), |_| {}).unwrap();
-    let (off, on) = (decode(&off), decode(&on));
+    let (off, on) = (decode(&off, &[]), decode(&on, &[]));
     assert_eq!(off.len(), on.len(), "the exports differ in length");
     let (before, after) = (tail_db(&left(&off), &placed[1..]), tail_db(&left(&on), &placed[1..]));
     eprintln!("QA echo: export tail {before:.1} dB, with Reduce echo {after:.1} dB");
@@ -290,7 +277,7 @@ fn match_loudness_brings_takes_10_db_apart_within_1_lu() {
     }
     let out = d.join("matched.mp4");
     export(&matched, &cache, &out, &options(), &AtomicBool::new(false), |_| {}).unwrap();
-    let [x, y] = takes(&decode(&out));
+    let [x, y] = takes(&decode(&out, &[]));
     eprintln!("QA match: exported takes at {x:.1} and {y:.1} LUFS");
     assert!((x - y).abs() < 1.0 && (x - level::MATCH_LUFS).abs() < 1.0);
     std::fs::remove_dir_all(d).unwrap();

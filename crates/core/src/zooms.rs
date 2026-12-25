@@ -80,7 +80,7 @@ mod tests {
         Project,
         audio::pcm_path,
         edit::new_id,
-        model::{Asset, AssetKind, CHANNELS, ClipContent},
+        model::{Asset, CHANNELS, ClipContent},
         speech,
     };
     use nuzky_session::{
@@ -98,18 +98,12 @@ mod tests {
             id: "talk".into(),
             name: "talk".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 30_000_000,
             width: 1080,
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let mut words = Vec::new();
         let mut samples = vec![0f32; 30 * 48_000 * CHANNELS];

@@ -84,16 +84,8 @@ mod tests {
             path: path.to_string_lossy().into(),
             kind: AssetKind::Audio,
             duration_us: 2_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         }
     }
 

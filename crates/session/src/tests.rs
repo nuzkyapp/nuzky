@@ -81,49 +81,16 @@ fn retries_are_idempotent_and_conflicting_content_is_rejected() {
     let f = Fixture::new();
     let s = f.open();
     let run = s.begin_run("a".into()).unwrap();
-    let rev = Some(run.stamp.revision);
-    let first = s
-        .apply_edits(
-            &run.run_id,
-            "req",
-            rename("First"),
-            Expect { revision: rev, speech_layout_key: None, ..Expect::default() },
-        )
-        .unwrap();
+    let revision = Some(run.stamp.revision);
+    let send = |name: &str| s.apply_edits(&run.run_id, "req", rename(name), Expect { revision, ..Expect::default() });
+    let first = send("First").unwrap();
     apply(&s, &run.run_id, "Second");
-    let retry = s
-        .apply_edits(
-            &run.run_id,
-            "req",
-            rename("First"),
-            Expect { revision: rev, speech_layout_key: None, ..Expect::default() },
-        )
-        .unwrap();
+    let retry = send("First").unwrap();
     assert_eq!(serde_json::to_value(first).unwrap(), serde_json::to_value(retry).unwrap());
     assert_eq!(f.disk().name, "Second");
-    assert!(
-        s.apply_edits(
-            &run.run_id,
-            "req",
-            rename("Other"),
-            Expect { revision: rev, speech_layout_key: None, ..Expect::default() }
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("REQUEST_CONFLICT")
-    );
+    assert!(send("Other").unwrap_err().to_string().contains("REQUEST_CONFLICT"));
     s.end_run(&run.run_id, EndAction::Keep).unwrap();
-    assert!(
-        s.apply_edits(
-            &run.run_id,
-            "req",
-            rename("First"),
-            Expect { revision: rev, speech_layout_key: None, ..Expect::default() }
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("INVALID_RUN")
-    );
+    assert!(send("First").unwrap_err().to_string().contains("INVALID_RUN"));
 }
 
 #[test]
@@ -131,17 +98,8 @@ fn stale_revision_and_wrong_or_expired_run_do_not_mutate() {
     let f = Fixture::new();
     let s = f.open();
     let r = s.begin_run("a".into()).unwrap();
-    assert!(
-        s.apply_edits(
-            &r.run_id,
-            "a",
-            rename("Bad"),
-            Expect { revision: Some(r.stamp.revision + 1), speech_layout_key: None, ..Expect::default() }
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("STALE_REVISION")
-    );
+    let stale = Expect { revision: Some(r.stamp.revision + 1), ..Expect::default() };
+    assert!(s.apply_edits(&r.run_id, "a", rename("Bad"), stale).unwrap_err().to_string().contains("STALE_REVISION"));
     assert!(s.apply_edits("wrong", "a", rename("Bad"), Expect::default()).is_err());
     s.end_run(&r.run_id, EndAction::Keep).unwrap();
     assert!(s.apply_edits(&r.run_id, "a", rename("Bad"), Expect::default()).is_err());
@@ -263,18 +221,12 @@ fn asset() -> Asset {
         id: "a".into(),
         name: "a".into(),
         path: std::env::temp_dir().join("missing.mov").to_string_lossy().into(),
-        kind: AssetKind::Video,
         duration_us: 10_000_000,
         width: 1080,
         height: 1920,
         fps: 30.0,
         has_audio: true,
-        rotation: 0,
-        mirror: false,
-        credit: None,
-        part: None,
-        empty_shot: false,
-        speech: None,
+        ..Asset::default()
     }
 }
 fn media_clip() -> Clip {
@@ -678,42 +630,16 @@ fn speech_expectation_allows_caption_restyle_but_rejects_moved_speech() {
         "style": {"fontSize": 80, "color": "#ffffff", "bold": true, "strokeWidth": 0, "strokeColor": "#000000"}
     }))
     .unwrap();
-    s.edit(vec![restyle], None, Expect { revision: None, speech_layout_key: Some(key.clone()), ..Expect::default() })
-        .unwrap();
+    let expect = || Expect { speech_layout_key: Some(key.clone()), ..Expect::default() };
+    s.edit(vec![restyle], None, expect()).unwrap();
     let run = s.begin_run("speech".into()).unwrap().run_id;
-    s.apply_edits(
-        &run,
-        "caption",
-        rename("Unrelated"),
-        Expect { revision: None, speech_layout_key: Some(key.clone()), ..Expect::default() },
-    )
-    .unwrap();
+    s.apply_edits(&run, "caption", rename("Unrelated"), expect()).unwrap();
     let speed = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": "c", "speed": 2})).unwrap();
-    s.apply_edits(
-        &run,
-        "speed",
-        vec![speed],
-        Expect { revision: None, speech_layout_key: Some(key.clone()), ..Expect::default() },
-    )
-    .unwrap();
-    assert!(
-        s.apply_edits(
-            &run,
-            "stale",
-            rename("Bad"),
-            Expect { revision: None, speech_layout_key: Some(key.clone()), ..Expect::default() }
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("SPEECH_CHANGED")
-    );
+    s.apply_edits(&run, "speed", vec![speed], expect()).unwrap();
+    let stale = s.apply_edits(&run, "stale", rename("Bad"), expect()).unwrap_err().to_string();
+    assert!(stale.contains("SPEECH_CHANGED"));
     s.end_run(&run, EndAction::Keep).unwrap();
-    assert!(
-        s.edit(rename("Bad"), None, Expect { revision: None, speech_layout_key: Some(key), ..Expect::default() })
-            .unwrap_err()
-            .to_string()
-            .contains("SPEECH_CHANGED")
-    );
+    assert!(s.edit(rename("Bad"), None, expect()).unwrap_err().to_string().contains("SPEECH_CHANGED"));
 }
 
 #[test]

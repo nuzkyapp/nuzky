@@ -222,7 +222,7 @@ pub fn file_text(list: &ChapterList) -> Option<String> {
 mod tests {
     use super::*;
     use crate::edit::EditCmd;
-    use crate::model::{Asset, AssetKind, Chapter};
+    use crate::model::{Asset, Chapter};
     use crate::speech::{Word, map_words};
     use serde_json::json;
 
@@ -245,18 +245,12 @@ mod tests {
             id: id.into(),
             name: format!("{id}.mov"),
             path: format!("/{id}.mov"),
-            kind: AssetKind::Video,
             duration_us,
             width: 1080,
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         }
     }
 

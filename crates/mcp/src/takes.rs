@@ -386,7 +386,7 @@ fn runs(numbers: impl Iterator<Item = usize>) -> Vec<[usize; 2]> {
 mod tests {
     use std::collections::HashMap;
 
-    use nuzky_engine::model::{Asset, AssetKind};
+    use nuzky_engine::model::Asset;
     use nuzky_engine::speech::Word;
 
     use super::*;
@@ -404,18 +404,12 @@ mod tests {
             id: "talk".into(),
             name: "talk".into(),
             path: std::env::temp_dir().join("takes-talk.mov").to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 12_000_000,
             width: 1080,
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }).unwrap();

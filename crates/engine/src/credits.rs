@@ -202,12 +202,7 @@ mod tests {
             path: format!("/sounds/{id}.mp3"),
             kind: AssetKind::Audio,
             duration_us: 10_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
             credit: Some(Credit {
                 source: source.into(),
                 id: id.into(),
@@ -222,9 +217,7 @@ mod tests {
                 },
                 url: format!("https://example.org/{id}"),
             }),
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         }
     }
 
