@@ -18,11 +18,11 @@ and FFmpeg that scripts/setup-windows-deps.ps1 sets up in the same PowerShell. O
 NUZKY_REPRO_JOBS headless sessions side by side (2 by default).
 Runs of several checkouts go side by side too, one for every six processors of the machine, and a further one waits
 for a place. Each place has its own ports for Vite and the WebDriver, and a port that something else holds, such as
-a dev server, is passed over. Flows that measure speed or how evenly frames come wait for every place, so nothing runs
-beside them, as does a run with NUZKY_REPRO_ALONE=1. On Windows, whose webview takes the debugging port 4445, there is
-one place.
+a dev server, is passed over. Flows that measure speed or how evenly frames come, or that use the person's own
+clipboard on macOS and Windows, wait for every place, so nothing runs beside them, as does a run with
+NUZKY_REPRO_ALONE=1. On Windows, whose webview takes the debugging port 4445, there is one place.
 """
-import importlib, json, os, shutil, signal, subprocess, sys, time
+import importlib, itertools, json, os, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 if sys.platform == 'win32' and not sys.flags.utf8_mode:
@@ -97,10 +97,10 @@ class Places:
 
 def free_ports(first, place, count=1):
     """`count` ports nothing listens on, out of the twenty that belong to `place`."""
-    ports = [port for port in range(first + 20 * place, first + 20 * place + 20) if not port_busy(port)]
+    ports = list(itertools.islice((port for port in range(first + 20 * place, first + 20 * place + 20) if not port_busy(port)), count))
     if len(ports) < count:
         sys.exit(f'no free port from {first + 20 * place} to {first + 20 * place + 19}')
-    return ports[:count]
+    return ports
 
 
 def preflight(names):
@@ -122,7 +122,6 @@ def preflight(names):
         needs = FLOWS[name][2].needs
         if needs and (missing := needs()):
             problems.append(f'{name}: {missing}')
-    problems += [f'port {DEBUG_PORT} is in use by another session'] if WINDOWS and port_busy(DEBUG_PORT) else []
     return problems
 
 
@@ -158,7 +157,9 @@ def main(args):
     _checkout = wait_for(lambda: locked(OUT / '.lock'), 'Another UI run writes to tmp-test/repro of this checkout; this one starts when it ends.')
     # Linux runs the flows in several headless gamescope sessions side by side, which share one Vite; each flow
     # waits mostly on the app and real time.
-    jobs = max(1, min(int(os.environ.get('NUZKY_REPRO_JOBS', '2')), len(names))) if LINUX else 1
+    alone = [name for name in names if FLOWS[name][2].alone or FLOWS[name][2].manual or os.environ.get('NUZKY_REPRO_ALONE') == '1']
+    beside = [name for name in names if name not in alone]
+    jobs = max(1, min(int(os.environ.get('NUZKY_REPRO_JOBS', '2')), len(beside))) if LINUX else 1
     problems = preflight(names)
     if problems:
         print('repro cannot run:\n  ' + '\n  '.join(problems), file=sys.stderr)
@@ -191,14 +192,15 @@ def main(args):
     logs = ', '.join(f'tmp-test/repro/{log_name}-{job}.log' for job in range(jobs)) if jobs > 1 else f'tmp-test/repro/{log_name}.log'
     print(f'Running {", ".join(names)} {where}{f" in {jobs} sessions" if jobs > 1 else ""}; the output goes to {logs}', flush=True)
     group = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {'start_new_session': True}
-    alone = [name for name in names if FLOWS[name][2].alone or FLOWS[name][2].manual or os.environ.get('NUZKY_REPRO_ALONE') == '1']
-    beside = [name for name in names if name not in alone]
     places, runners, vite = Places(), [], None
     try:
         for batch, sessions in ((beside, min(jobs, len(beside))), (alone, 1)):
             if not batch:
                 continue
             place = places.take(alone=batch is alone)
+            if WINDOWS and port_busy(DEBUG_PORT):
+                print(f'port {DEBUG_PORT} is in use by another session', file=sys.stderr)
+                return 1
             if not vite:
                 vite_port, = free_ports(1420, place)
                 vite = start([shutil.which('npx'), 'vite', '--port', str(vite_port), '--strictPort'], OUT / 'vite.log')

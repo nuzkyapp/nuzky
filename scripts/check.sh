@@ -18,7 +18,7 @@ fi
 bash scripts/seed-target.sh || exit 1
 
 # One gate at a time per machine, whichever checkout it runs in: two at once take longer than one after the
-# other, fail on timing checks and collide on the UI flows' ports. A second gate waits here. The lock sits with
+# other and fail on timing checks. A second gate waits here. The lock sits with
 # the build dependencies, not in XDG_RUNTIME_DIR, which a terminal running the app may have changed.
 command -v flock >/dev/null || { echo "check needs flock; on macOS: brew install flock" >&2; exit 1; }
 mkdir -p "$HOME/.cache/nuzky/deps"

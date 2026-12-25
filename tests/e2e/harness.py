@@ -1107,10 +1107,11 @@ def link_models(r, names=('ggml-small.bin', 'ggml-silero-v5.1.2.bin')):
 
 def share_recognition_lock(models):
     """The app recognises speech one file at a time on a computer, by a lock beside the models. One lock for every flow
-    keeps that true for the flows side by side, so a Stop still ends a recognition within seconds; a flow's recognition
-    may then wait its turn, so flows give it 600 s. The Rust tests keep their own, as their time limits do not allow
-    for the flows' turns."""
-    lock = OUT / '.recognition.lock'
+    of every checkout keeps that true for the flows side by side, so a Stop still ends a recognition within seconds; a
+    flow's recognition may then wait its turn, so flows give it 600 s. The Rust tests keep their own, as their time
+    limits do not allow for the flows' turns."""
+    lock = Path(os.environ.get('NUZKY_DEPS') or Path.home() / '.cache/nuzky/deps') / 'repro-recognition.lock'
+    lock.parent.mkdir(parents=True, exist_ok=True)
     lock.touch()
     try:
         os.link(lock, models / '.recognition.lock')
