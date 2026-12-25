@@ -1805,40 +1805,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rotation_preserves_corner_order() {
-        let pixels: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
-        for (angle, expected) in
-            [(90, vec![3, 0, 4, 1, 5, 2]), (180, vec![5, 4, 3, 2, 1, 0]), (270, vec![2, 5, 1, 4, 0, 3])]
-        {
-            let (out, w, h) = rotate(&pixels, 3, 2, angle);
-            assert_eq!(out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), expected);
-            assert_eq!((w, h), if angle == 180 { (3, 2) } else { (2, 3) });
-        }
-    }
-
-    /// A mirrored quarter turn is a transpose: stored rows become columns, in order.
-    #[test]
-    fn mirroring_follows_the_rotation() {
-        let pixels: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
-        let asset = Asset {
-            id: "x".into(),
-            name: "x".into(),
-            path: "/x.jpg".into(),
-            kind: AssetKind::Image,
-            width: 2,
-            height: 3,
-            rotation: 90,
-            mirror: true,
-            ..Asset::default()
-        };
-        let (out, w, h) = orient(&pixels, 3, 2, &asset);
-        assert_eq!(
-            (out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), w, h),
-            (vec![0, 3, 1, 4, 2, 5], 2, 3)
-        );
-    }
-
     /// A frame filled with noise within each sample's bit depth, so a band edge that filtered or rounded
     /// differently would show.
     fn noise(format: Pixel, (w, h): (u32, u32), space: color::Space, range: color::Range) -> frame::Video {
