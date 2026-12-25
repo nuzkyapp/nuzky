@@ -472,6 +472,17 @@ export function Timeline({ height }: { height: number }) {
     const timer = window.setTimeout(() => setSettled(drawn), SLIDES_MS);
     return () => window.clearTimeout(timer);
   }, [drawn]);
+  // For every clip, also those out of view, so their pictures are there when they come into it.
+  useEffect(() => {
+    const files = new Map(drawn?.assets.map((a) => [a.id, a]));
+    const { loadThumb, loadFilmstrip } = useEditor.getState();
+    for (const id of new Set(tracks.flatMap((t) => (t.kind === "audio" ? [] : t.clips.flatMap((c) => (c.content.type === "media" ? [c.content.assetId] : [])))))) {
+      const asset = files.get(id);
+      if (!asset || asset.kind === "audio" || asset.emptyShot) continue;
+      loadThumb(id);
+      if (asset.kind === "video") loadFilmstrip(id);
+    }
+  }, [drawn, tracks]);
   const cameFrom = useMemo(() => (settled && settled !== drawn ? new Map(allClips(settled).map((c) => [c.id, c])) : null), [settled, drawn]);
 
   // Media dropped on the middle of a clip that can show or play it goes in that clip; its ends insert beside it.

@@ -1,4 +1,4 @@
-import { memo, useEffect } from "react";
+import { memo } from "react";
 import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Plus, Rewind, Shapes, SlidersHorizontal, Snowflake, TriangleAlert, Type } from "lucide-react";
 import { retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
@@ -187,11 +187,6 @@ export const ClipView = memo(function ClipView({
   const visual = !!asset && !sound && !empty;
   const thumb = useEditor((s) => (visual ? s.thumbs[asset.id] : undefined));
   const strip = useEditor((s) => (visual && asset.kind === "video" ? s.filmstrips[asset.id] : undefined));
-  useEffect(() => {
-    if (!visual) return;
-    useEditor.getState().loadThumb(asset.id);
-    if (asset.kind === "video") useEditor.getState().loadFilmstrip(asset.id);
-  }, [asset, visual]);
 
   const { startUs, durationUs } = timing ?? clip;
   const c = clip.content;

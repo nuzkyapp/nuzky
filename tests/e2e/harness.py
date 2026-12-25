@@ -302,8 +302,14 @@ class Run:
         self.s.run(KEY, key, modifiers)
 
     def focus_clip(self, clip_id):
-        self.s.run("document.querySelector(`[data-clip-id='${arguments[0]}']`).focus();"
-                   "window.__nuzky.store.getState().select([arguments[0]]);", clip_id)
+        # Only clips in view are drawn.
+        self.s.run("""const { snap, zoom } = window.__nuzky.store.getState();
+            const clip = snap.project.tracks.flatMap((t) => t.clips).find((c) => c.id === arguments[0]);
+            if (!document.querySelector(`[data-clip-id='${clip.id}']`))
+              document.querySelector('[data-ruler]').closest('.overflow-auto').scrollLeft = (clip.startUs / 1e6) * zoom - 40;""", clip_id)
+        wait(lambda: self.s.run("""const clip = document.querySelector(`[data-clip-id='${arguments[0]}']`);
+            clip?.focus(); return !!clip""", clip_id), 5)
+        self.s.run("window.__nuzky.store.getState().select([arguments[0]])", clip_id)
 
     def seek(self, us):
         self.s.run('window.__nuzky.store.getState().seek(arguments[0])', us)
