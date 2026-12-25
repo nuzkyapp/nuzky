@@ -57,20 +57,16 @@ fn frame(p: &Project, t_us: i64, (w, h): (u32, u32), wait: Wait, playing: bool) 
     out
 }
 
-/// The size of an export, or a smaller one without a graphics card: `less` on Windows, whose software driver draws `busy`
-/// for 90 s at 1080×1920 and for over 6 minutes in 4K, and at most 1080×1920 on Linux, where 4K kept GitHub's tests
-/// waiting for half a minute after all others had ended.
-fn export_size(size: (u32, u32), less: (u32, u32)) -> (u32, u32) {
+/// The size of an export, or `less` with one of the software drivers of computers without a graphics card, which take
+/// too long for it: Windows' draws `busy` for 90 s at 1080×1920 and for over 6 minutes in 4K.
+fn export_size(size: (u32, u32), less: (u32, u32), too_slow: &[&str]) -> (u32, u32) {
     let renderer = Renderer::new().unwrap();
     let adapter = renderer.adapter_name();
-    if adapter.contains("Microsoft Basic Render Driver") {
-        less
-    } else if adapter.contains("llvmpipe") {
-        (size.0.min(1080), size.1.min(1920))
-    } else {
-        size
-    }
+    if too_slow.iter().any(|driver| adapter.contains(driver)) { less } else { size }
 }
+
+const WINDOWS: &str = "Microsoft Basic Render Driver";
+const LINUX: &str = "llvmpipe";
 
 fn mean(rgba: &[u8], w: u32, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> [f32; 3] {
     let mut sum = [0.0; 3];
@@ -101,7 +97,7 @@ fn difference(a: &[u8], (aw, ah): (u32, u32), b: &[u8], bw: u32, block: u32) -> 
 #[test]
 fn a_small_preview_and_playback_show_what_the_export_does() {
     let p = project("#000000", busy());
-    let size = export_size((1080, 1920), (540, 960));
+    let size = export_size((1080, 1920), (540, 960), &[WINDOWS]);
     let full = frame(&p, 1_000_000, size, Wait::Exact, false);
     let small = frame(&p, 1_000_000, (270, 480), Wait::Exact, false);
     let (average, most) = difference(&small, (270, 480), &full, size.0, 10);
@@ -114,7 +110,8 @@ fn a_small_preview_and_playback_show_what_the_export_does() {
 #[test]
 fn a_scene_draws_at_the_sizes_thumbnails_and_measuring_ask_for() {
     let p = project("#000000", busy());
-    for size in [(9, 16), (36, 64), (60, 106), export_size((2160, 3840), (270, 480))] {
+    let largest = export_size((2160, 3840), (270, 480), &[WINDOWS, LINUX]);
+    for size in [(9, 16), (36, 64), (60, 106), largest] {
         let out = frame(&p, 1_000_000, size, Wait::Exact, false);
         assert!(mean(&out, size.0, (0, 0, size.0, size.1))[1] > 40.0, "{size:?}");
     }

@@ -17,8 +17,8 @@ fn sound(id: &str) -> Asset {
     probe(&path, id.into()).unwrap()
 }
 
-/// A 20 s vertical talking-head take with a 440 Hz tone, cut at 2–4 s and 10–12.5 s, with the built-in swish.
-fn recap(dir: &Path) -> Recap {
+/// The first `length` of a 20 s vertical talking-head take with a 440 Hz tone, without `cuts`, with the built-in swish.
+fn recap(dir: &Path, length: i64, cuts: &[(i64, i64)]) -> Recap {
     let take = dir.join("take.mp4");
     if !take.exists() {
         let face = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/public/media/ugc.jpg");
@@ -52,13 +52,12 @@ fn recap(dir: &Path) -> Recap {
     }
     let mut before = Project::new("Recap QA");
     before.assets.push(probe(&take, "take".into()).unwrap());
-    before.tracks[0].clips.push(clip("take-clip", "take", 0, 20 * S));
+    before.tracks[0].clips.push(clip("take-clip", "take", 0, length));
     let mut editor = Editor::new(before.clone());
-    let cut = |a: i64, b: i64| TimeRange { start_us: a, end_us: b };
     editor
         .apply(
             EditCmd::RippleDeleteRanges {
-                ranges: vec![cut(2 * S, 4 * S), cut(10 * S, 12_500_000)],
+                ranges: cuts.iter().map(|&(start_us, end_us)| TimeRange { start_us, end_us }).collect(),
                 keep_track_ids: None,
             },
             None,
@@ -66,10 +65,10 @@ fn recap(dir: &Path) -> Recap {
         .unwrap();
     let text = "Dneska vám ukážu jak natočit video na mobil za deset minut potřebujete jen telefon a okno \
                 Okno je vaše nejlepší světlo postavte se k němu čelem a kameru dejte do výšky očí";
-    let cuts = [(2 * S, 4 * S), (10 * S, 12_500_000)];
     let words: Vec<RecapWord> = text
         .split(' ')
         .enumerate()
+        .take_while(|&(i, _)| i as i64 * 600_000 + 400_000 <= length)
         .map(|(i, text)| {
             let start_us = i as i64 * 600_000;
             let middle = start_us + 200_000;
@@ -85,10 +84,10 @@ fn recap(dir: &Path) -> Recap {
         words.iter().filter(|w| w.removed && a <= w.start_us + 200_000 && w.start_us + 200_000 < b).count()
     };
     Recap {
-        cuts: vec![
-            RecapCut { start_us: 2 * S, end_us: 4 * S, words: in_cut(cuts[0]), retakes: 1 },
-            RecapCut { start_us: 10 * S, end_us: 12_500_000, words: in_cut(cuts[1]), retakes: 0 },
-        ],
+        cuts: cuts
+            .iter()
+            .map(|&(start_us, end_us)| RecapCut { start_us, end_us, words: in_cut((start_us, end_us)), retakes: 0 })
+            .collect(),
         before,
         after: editor.project,
         words,
@@ -102,17 +101,17 @@ fn recap(dir: &Path) -> Recap {
 #[test]
 fn recap_replaces_files_only_when_asked_and_stops_when_cancelled() {
     let d = dir("recap-refuse");
-    let recap = recap(&d);
+    let long = recap(&d, 20 * S, &[(2 * S, 4 * S), (10 * S, 12_500_000)]);
     let out = d.join("existing.mp4");
     std::fs::write(&out, b"someone's video").unwrap();
     let options = RecapOptions::default();
-    let error = render(&recap, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap_err();
+    let error = render(&long, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap_err();
     assert!(error.to_string().contains("OUTPUT_EXISTS"), "{error:#}");
     assert_eq!(std::fs::read(&out).unwrap(), b"someone's video");
 
     let cancel = AtomicBool::new(false);
     let fresh = d.join("cancelled.mp4");
-    let error = render(&recap, &d.join("cache"), &fresh, &options, &cancel, |p| {
+    let error = render(&long, &d.join("cache"), &fresh, &options, &cancel, |p| {
         if p > 0.1 {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -126,7 +125,7 @@ fn recap_replaces_files_only_when_asked_and_stops_when_cancelled() {
 
     let credits = d.join("existing.credits.txt");
     std::fs::write(&credits, b"someone's notes").unwrap();
-    let mut credited = recap;
+    let mut credited = recap(&d, 2 * S, &[(S / 2, S)]);
     credited.after.assets.iter_mut().find(|a| a.id == "take").unwrap().credit = Some(Credit {
         source: "youtube".into(),
         id: "take".into(),

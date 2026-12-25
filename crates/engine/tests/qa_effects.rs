@@ -270,14 +270,16 @@ fn a_gpu_that_never_finishes_ends_the_frame_within_seconds() {
     }
     install("never-ends", "scanlines", &format!("{SCANLINES}// never ends\n"));
     let d = dir("effects-hung");
-    let p = with_effect(project(&rotated(&d), 400_000), "never-ends");
+    let plain = project(&rotated(&d), 400_000);
+    let shown = with_effect(plain.clone(), "never-ends");
     let (tx, rx) = std::sync::mpsc::channel();
-    let shown = p.clone();
     std::thread::spawn(move || {
         let mut renderer = Renderer::new().unwrap();
+        let (w, h) = (shown.canvas.width, shown.canvas.height);
+        // The first frame of a device has 10 s, which this test would only wait through.
+        renderer.render(&plain, 0, w, h, Wait::Exact, false).unwrap();
         renderer.set_gpu_timeout(Duration::from_millis(200));
         renderer.hang_gpu(2);
-        let (w, h) = (shown.canvas.width, shown.canvas.height);
         tx.send(renderer.render(&shown, 0, w, h, Wait::Exact, false).map(drop).map_err(|e| format!("{e:#}"))).ok();
     });
     // Three devices open on the way, which takes Windows without a graphics card ten seconds each on a busy computer.
@@ -353,6 +355,7 @@ fn a_plugin_transition_draws_between_two_clips_and_leaves_a_plain_one_without_it
     assert_eq!(draw(&swept, 400_000, w, h), half, "another version still draws");
 
     let mut stuck = Renderer::new().unwrap();
+    stuck.render(&plain, 400_000, w, h, Wait::Exact, false).unwrap();
     stuck.set_gpu_timeout(Duration::from_millis(200));
     stuck.hang_gpu(1);
     let without = stuck.render(&swept, 400_000, w, h, Wait::Exact, false).unwrap();

@@ -1978,7 +1978,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    /// A JPEG whose first frame header says 1x1 still decodes to the 6000x5000 frame after it, plain or JPEG-LS.
+    /// A JPEG whose first frame header says 1x1 still decodes to the 600x500 frame after it, plain or JPEG-LS.
     #[test]
     fn a_picture_measures_as_ffmpeg_decodes_it_and_never_past_the_limit() {
         let dir = std::env::temp_dir().join(format!("nuzky-picture-size-{}", uuid::Uuid::new_v4()));
@@ -2000,18 +2000,18 @@ mod tests {
             std::fs::write(&path, [&[0xff, 0xd8][..], &sof, &std::fs::read(real).unwrap()[2..]].concat()).unwrap();
             path
         };
-        let (limit, room) = (25_000_000, 32_000_000);
+        let (limit, room) = (250_000, 320_000);
         let small = make("small.png", "png", "64x48");
         assert_eq!(picture_size(&small, limit, || false).unwrap(), (64, 48));
-        let big = make("big.png", "png", "6000x5000");
+        let big = make("big.png", "png", "600x500");
         assert!(picture_size(&big, limit, || false).is_err());
-        assert_eq!(picture_size(&big, room, || false).unwrap(), (6000, 5000));
+        assert_eq!(picture_size(&big, room, || false).unwrap(), (600, 500));
         for (name, codec) in [("lying.jpg", "mjpeg"), ("lying-ls.jpg", "jpegls")] {
-            let lying = tiny_first(name, &make(&format!("real-{name}"), codec, "6000x5000"));
+            let lying = tiny_first(name, &make(&format!("real-{name}"), codec, "600x500"));
             assert!(picture_size(&lying, limit, || false).is_err(), "{name}");
             // FFmpeg 6.1 does not decode a JPEG-LS frame after a baseline header at all; 8.1 does.
             if codec == "mjpeg" {
-                assert_eq!(picture_size(&lying, room, || false).unwrap(), (6000, 5000), "{name}");
+                assert_eq!(picture_size(&lying, room, || false).unwrap(), (600, 500), "{name}");
             }
         }
         assert!(picture_size(&small, limit, || true).unwrap_err().to_string().starts_with("CANCELLED"));
