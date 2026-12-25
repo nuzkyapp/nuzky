@@ -13,6 +13,8 @@ mod clicks;
 mod commands;
 mod connect;
 mod cover;
+#[cfg(debug_assertions)]
+mod dev_port;
 mod diagnostics;
 mod editors;
 mod engine;
@@ -1634,8 +1636,10 @@ pub fn run() {
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]
     let (builder, context) = test_bridge::prepare(builder, context);
-    #[cfg(windows)]
+    #[cfg(any(windows, debug_assertions))]
     let mut context = context;
+    #[cfg(debug_assertions)]
+    dev_port::apply(context.config_mut());
     #[cfg(windows)]
     small_window::allow(context.config_mut());
     // Edge WebDriver opens the webview's debugging port through this variable, which the arguments wry always

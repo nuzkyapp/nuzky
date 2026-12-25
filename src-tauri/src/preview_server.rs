@@ -14,11 +14,13 @@ use tungstenite::http::StatusCode;
 use tungstenite::{Bytes, Message};
 
 const ALLOWED_ORIGINS: &[&str] = &["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
-/// The Vite dev server serves the UI only in debug builds.
-const DEV_ORIGIN: &str = "http://localhost:1420";
 
 fn allowed_origin(origin: &str) -> bool {
-    ALLOWED_ORIGINS.contains(&origin) || (cfg!(debug_assertions) && origin == DEV_ORIGIN)
+    #[cfg(debug_assertions)]
+    if origin == crate::dev_port::origin() {
+        return true;
+    }
+    ALLOWED_ORIGINS.contains(&origin)
 }
 
 /// Header layout (little endian): magic "CPF2", width u32, height u32, flags u32, time i64, the microseconds on this
@@ -142,7 +144,7 @@ mod tests {
     #[test]
     fn dev_server_origin_is_allowed_only_in_debug_builds() {
         assert!(allowed_origin("tauri://localhost"));
-        assert_eq!(allowed_origin(DEV_ORIGIN), cfg!(debug_assertions));
+        assert_eq!(allowed_origin("http://localhost:1420"), cfg!(debug_assertions));
         assert!(!allowed_origin("http://localhost:1421") && !allowed_origin(""));
     }
 }
