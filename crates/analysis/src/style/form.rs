@@ -141,7 +141,7 @@ pub fn split(title: &str, body: &str, settings: &[(String, String)]) -> Option<S
                 "Nuzky takes how many words a caption has, its look and its place from Settings when you leave them out. Captions sit with their middle at {place}.{look}"
             )
         }
-        "Zoom" if body.contains("The zoom changes") => {
+        "Zoom" if body.contains("transform: scale 1 fits the recording") => {
             let mut does = String::from("Scale 1 fits the recording, x and y move it by fractions of the frame.");
             let framed = "Every clip of the recording is framed at ";
             let base = between(body, framed, " unless zoomed.");
