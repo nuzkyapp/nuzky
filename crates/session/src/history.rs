@@ -391,6 +391,31 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     }
 }
 
+/// The version in a line as `line` writes it, with its project last and unchanged. The hash alone vouches for the
+/// project, whose text makes up nearly all of a long file and takes most of the time to parse; `None` for any other line.
+fn as_written(text: &str) -> Option<Version> {
+    let (about, project) = text.split_once(",\"project\":")?;
+    let project = project.strip_suffix('}')?;
+    let about = format!("{about}}}");
+    let line: Line = serde_json::from_str(&about).ok()?;
+    (sha256(project.as_bytes()) == line.hash).then(|| version(line, Arc::from(project)))
+}
+
+fn version(line: Line, json: Arc<str>) -> Version {
+    Version {
+        index: line.index,
+        hash: line.hash,
+        label: line.label,
+        at_ms: line.at_ms,
+        run_id: line.run_id,
+        since: line.since,
+        made: line.made,
+        beside: line.beside,
+        timeline: line.timeline,
+        json,
+    }
+}
+
 impl History {
     /// What the file holds. Lines that cannot be read are left out, and the next write replaces them.
     pub(crate) fn load(path: &Path) -> Self {
@@ -414,6 +439,13 @@ impl History {
         let mut projects: HashMap<String, Arc<str>> = HashMap::new();
         for text in text.lines() {
             history.lines += 1;
+            if let Some(version) = as_written(text) {
+                projects.insert(version.hash.clone(), version.json.clone());
+                history.stored.insert(version.hash.clone());
+                history.next = history.next.max(version.index.saturating_add(1));
+                history.versions.push(version);
+                continue;
+            }
             let line = serde_json::from_str::<Line>(text).ok().filter(|line| {
                 line.hash.len() == 64 && line.hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             });
@@ -433,18 +465,7 @@ impl History {
                 continue;
             };
             history.next = history.next.max(line.index.saturating_add(1));
-            history.versions.push(Version {
-                index: line.index,
-                hash: line.hash,
-                label: line.label,
-                at_ms: line.at_ms,
-                run_id: line.run_id,
-                since: line.since,
-                made: line.made,
-                beside: line.beside,
-                timeline: line.timeline,
-                json,
-            });
+            history.versions.push(version(line, json));
         }
         history.bytes = text.len();
         history.evict();
