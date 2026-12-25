@@ -1,5 +1,5 @@
 name: Linux and Rust
-description: Installs the pinned Rust and the Ubuntu packages of the Linux checks, and restores the build cache.
+description: Installs the pinned Rust and the Ubuntu packages of the Linux checks, QEMU and espeak-ng with them, and restores the build cache.
 
 inputs:
   save:
@@ -9,13 +9,26 @@ inputs:
 runs:
   using: composite
   steps:
-    # The packages and the cache each take about half a minute and need nothing from each other.
+    # With a mirror that hardly answers, the packages took over two minutes in every twelfth run and up to eight. They fit
+    # the image they were downloaded on, so its version is in the key; a new image downloads them once more.
+    - name: Image
+      id: image
+      shell: bash
+      run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: packages
+      with:
+        path: ~/apt-cache
+        key: ubuntu-packages-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/setup-ubuntu-deps.sh', '.github/actions/linux-rust/action.yml') }}
+    # The packages and the build cache each take about half a minute and need nothing from each other.
     - name: Start installing Linux dependencies
       shell: bash
+      env:
+        NUZKY_APT_CACHE: /home/runner/apt-cache
       run: |
         (
           set +e
-          bash scripts/setup-ubuntu-deps.sh
+          bash scripts/setup-ubuntu-deps.sh qemu-user-static espeak-ng
           echo "$?" > "$RUNNER_TEMP/linux-deps-status"
         ) > "$RUNNER_TEMP/linux-deps.log" 2>&1 < /dev/null &
     # rust-cache's key names every installed toolchain, so the runner's own one goes: with it, the cache was missed and
@@ -44,3 +57,8 @@ runs:
         cat "$RUNNER_TEMP/linux-deps.log"
         [[ -s $RUNNER_TEMP/linux-deps-status ]] || { echo '::error::The packages were not installed in 20 minutes.'; exit 1; }
         exit "$(cat "$RUNNER_TEMP/linux-deps-status")"
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.save == 'true' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
+      with:
+        path: ~/apt-cache
+        key: ${{ steps.packages.outputs.cache-primary-key }}

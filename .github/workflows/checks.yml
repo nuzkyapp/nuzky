@@ -98,9 +98,6 @@ jobs:
         run: cargo fmt --all --check
       - if: steps.changed.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Install QEMU and espeak-ng
-        if: steps.changed.outputs.rust == 'true'
-        run: sudo apt-get install -y qemu-user-static espeak-ng
       - name: ONNX Runtime
         if: steps.changed.outputs.rust == 'true'
         run: node scripts/fetch-onnxruntime.mjs
@@ -179,9 +176,6 @@ jobs:
       - if: steps.changed.outputs.rust == 'true'
         run: bash scripts/test-part.sh ${{ matrix.part }}
       # The rest of this job runs in the part that has built the tests of crates/vision.
-      - name: Install QEMU
-        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
-        run: sudo apt-get install -y qemu-user-static
       # The same files and checksums as scripts/fixtures.sh, only what the check without AVX2 needs.
       - name: Face models and stills
         if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
