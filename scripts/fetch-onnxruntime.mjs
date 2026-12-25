@@ -77,7 +77,7 @@ async function download(url) {
       return Buffer.from(await response.arrayBuffer());
     } catch (error) {
       if (attempt === 4) throw new Error(`Downloading ${url}: ${error.message}`, { cause: error });
-      console.error(`> attempt ${attempt} failed (${error.message}), trying again`);
+      console.error(`> attempt ${attempt} failed (${error.cause?.code ?? error.message}), trying again`);
       await new Promise((resolve) => setTimeout(resolve, attempt * 5000));
     }
   }
