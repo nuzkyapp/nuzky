@@ -425,11 +425,11 @@ fn run(
             Ok(Step::Piece { frames, .. }) if frames.is_empty() => {
                 st.error = Some("No picture in the video decodes".into());
             }
-            Ok(Step::Piece { frames, base, eof }) => {
+            Ok(Step::Piece { frames, base, eof, detached }) => {
                 st.frames = frames.into();
                 st.base_us = base;
                 st.eof = eof;
-                st.detached = false;
+                st.detached = detached;
             }
             // Only onto the piece it was decoded before; its start moves back even without a frame, so the next
             // piece starts earlier.
@@ -459,6 +459,8 @@ enum Step {
         frames: Vec<RgbaFrame>,
         base: i64,
         eof: bool,
+        /// They were kept from an earlier pass, so the decoder's next frame does not follow them.
+        detached: bool,
     },
     /// Frames before the queue's first frame `first`.
     Before {
@@ -513,7 +515,7 @@ impl Kept {
                 KeptPicture::Converted(frame) => frame.clone(),
             });
         }
-        Ok(Step::Piece { frames, base, eof: self.eof })
+        Ok(Step::Piece { frames, base, eof: self.eof, detached: reaches && !self.eof })
     }
 
     /// Decodes from the keyframe before `from` to the frame after `until`, keeping the last pictures that fit.
@@ -582,7 +584,7 @@ fn decode_piece(decoder: &mut VideoDecoder, from: i64, until: i64, size: (u32, u
     for (t, frame) in &decoded {
         frames.push(decoder.convert(frame, *t, size.0, size.1)?);
     }
-    Ok(Step::Piece { frames, base, eof: decoder.is_eof() })
+    Ok(Step::Piece { frames, base, eof: decoder.is_eof(), detached: false })
 }
 
 /// Seeks to the frame covering `want`, keeping any decoded successor.
@@ -595,7 +597,7 @@ fn seek_to(decoder: &mut VideoDecoder, want: i64, size: (u32, u32)) -> anyhow::R
     for (t, frame) in [covering, next].into_iter().flatten() {
         frames.push(decoder.convert(&frame, t, size.0, size.1)?);
     }
-    Ok(Step::Piece { frames, base: want, eof })
+    Ok(Step::Piece { frames, base: want, eof, detached: false })
 }
 
 fn decode_next(decoder: &mut VideoDecoder, size: (u32, u32)) -> anyhow::Result<Step> {
