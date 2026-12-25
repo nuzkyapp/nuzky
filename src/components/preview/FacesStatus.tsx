@@ -1,21 +1,17 @@
 import { useRef } from "react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
-import { useKey } from "../../lib/chromaKey";
-import { useObject } from "../../lib/object";
 import { CHECK_STALE, COVERED_KIND, NO_FREE_PLACE, describes } from "../../lib/covered";
 import { moveAll, show, useFaces } from "../../lib/faces";
-import { useFollow } from "../../lib/follow";
-import { useReframe } from "../../lib/reframe";
 import { AI_EDITING, undoAction, useAiLocked, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { openTimelineOf } from "../../lib/timelineViews";
 import { Button } from "../ui";
+import { CHIP } from "./ReframeStatus";
 
 /**
  * The face check in the cover's status chip, bottom middle of the preview area: its progress with Stop, then each
- * caption, text, sticker or graphic over a face with Next, Move all and Done, then what Move all did with Undo. Above Reframe's or Follow's
- * chip while that one shows. Stop, Next and Done change nothing, so an agent's run leaves them usable.
+ * caption, text, sticker or graphic over a face with Next, Move all and Done, then what Move all did with Undo. Stop, Next and Done change nothing, so an agent's run leaves them usable.
  */
 export function FacesStatus() {
   const id = useFaces((s) => s.job);
@@ -25,13 +21,6 @@ export function FacesStatus() {
   const job = useEditor((s) => (id ? s.jobs[id] : undefined));
   const snap = useEditor((s) => s.snap);
   const locked = useAiLocked();
-  // As ReframeStatus and FollowStatus decide whether their chip shows.
-  const reframeJob = useReframe((s) => s.job);
-  const reframeDone = useReframe((s) => s.done);
-  const followChip = useFollow((s) => !!s.picking || !!s.job || (!!s.done && !!undoAction(s.done.snap).valid?.()));
-  const marking = useObject((s) => !!s.marking);
-  const pickingScreen = useKey((s) => !!s.picking) || marking;
-  const reframing = pickingScreen || !!reframeJob || (!!reframeDone && !!undoAction(reframeDone.snap).valid?.()) || followChip;
   const ref = useRef<HTMLDivElement>(null);
   // Keyboard focus goes back to the button that started the check, not to the page, when the chip's button goes.
   const leave = () => {
@@ -41,7 +30,6 @@ export function FacesStatus() {
     leave();
     useFaces.setState({ found: null, moved: null });
   };
-  const chip = `absolute ${reframing ? "bottom-11" : "bottom-2"} left-1/2 z-20 flex h-7 max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-lg bg-black/70 pl-2 pr-1 text-[12px] text-fg`;
   const small = "h-5 shrink-0 px-2 text-[11px]";
   const done = (
     <Button pill className={small} onClick={close}>
@@ -50,7 +38,7 @@ export function FacesStatus() {
   );
   if (id)
     return (
-      <div ref={ref} className={chip} role="status">
+      <div ref={ref} className={CHIP} role="status">
         <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
         <span className="tabular truncate">
           {job?.phase ?? "Looking for faces"}
@@ -72,7 +60,7 @@ export function FacesStatus() {
     const undo = undoAction(moved.snap);
     if (!undo.valid?.()) return null;
     return (
-      <div ref={ref} className={chip} role="status">
+      <div ref={ref} className={CHIP} role="status">
         <span className="truncate" title={moved.text}>
           {moved.text}
         </span>
@@ -101,7 +89,7 @@ export function FacesStatus() {
   const stale = !describes(found, snap);
   const movable = found.covered.some((c) => c.suggestion);
   return (
-    <div ref={ref} className={chip} role="status">
+    <div ref={ref} className={CHIP} role="status">
       <span className="truncate" title={text}>
         {text}
       </span>
