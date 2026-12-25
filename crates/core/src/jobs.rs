@@ -141,6 +141,26 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
     jobs.contains_key(id) || jobs.iter().any(conflicts) || kind == "audio" && decoding() >= SOUNDS_AT_ONCE
 }
 
+/// What `work` makes of each of `items`, in their order, done on up to `at_once` threads.
+pub fn several<T: Send, R: Send>(items: Vec<T>, at_once: usize, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let count = items.len();
+    let items = Mutex::new(items.into_iter().enumerate());
+    let next = || items.lock().unwrap().next();
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..at_once.min(count))
+            .map(|_| {
+                scope.spawn(|| std::iter::from_fn(next).map(|(place, item)| (place, work(item))).collect::<Vec<_>>())
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    done.sort_by_key(|(place, _)| *place);
+    done.into_iter().map(|(_, made)| made).collect()
+}
+
 pub fn check_cancelled(cancel: &AtomicBool) -> anyhow::Result<()> {
     anyhow::ensure!(!cancel.load(Ordering::Relaxed), "CANCELLED: job cancelled");
     Ok(())

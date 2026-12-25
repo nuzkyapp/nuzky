@@ -22,12 +22,18 @@ use crate::jobs;
 /// The sound preview playing now, by its job id.
 static PREVIEW: Mutex<Option<String>> = Mutex::new(None);
 
+/// A photo is decoded whole while it is read, and phones have little memory.
+const FILES_READ_AT_ONCE: usize = 2;
+
 /// Probes the files the user picked, without adding them, which is an edit of the editor's. `silent` names the videos whose sound Nuzky cannot play, with why.
 pub fn probe(paths: Vec<String>) -> Value {
     let (mut assets, mut failed, mut silent) = (Vec::new(), Vec::new(), Vec::new());
-    for path in paths {
+    let read = nuzky_core::jobs::several(paths, FILES_READ_AT_ONCE, |path| {
         let probed = nuzky_session::local_media_path(&path)
             .and_then(|()| nuzky_engine::media::probe(Path::new(&path), new_id()));
+        (path, probed)
+    });
+    for (path, probed) in read {
         match probed {
             Ok(asset) => {
                 if asset.kind == AssetKind::Video

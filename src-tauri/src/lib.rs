@@ -751,38 +751,38 @@ fn resolve_recovery(state: State<'_, AppState>, action: String, expected_epoch: 
     current.snapshot(Vec::new())
 }
 
+/// A photo is decoded whole while it is read, so each one more takes memory for all its pixels.
+const FILES_READ_AT_ONCE: usize = 4;
+
 /// The media files that open, in the given order, why the others do not, and why videos among them open without
 /// their sound.
 async fn probe_media(
     paths: Vec<String>,
 ) -> CmdResult<(Vec<nuzky_engine::model::Asset>, Vec<ImportFailure>, Vec<ImportFailure>)> {
     let probed = tauri::async_runtime::spawn_blocking(move || {
-        paths
-            .into_iter()
-            .map(|p| {
-                // FFmpeg would open URLs and protocol prefixes; only local files are media.
-                let local = nuzky_session::local_media_path(&p).and_then(|()| {
-                    let path = Path::new(&p);
-                    // A file dropped on the window comes with its place alone, which the sandbox does not see.
-                    anyhow::ensure!(
-                        path.is_file() || nuzky_agent::hidden(path).is_none(),
-                        "Flatpak doesn't let Nuzky open a file dropped from there. Choose it with Import media, or drop \
+        nuzky_core::jobs::several(paths, FILES_READ_AT_ONCE, |p| {
+            // FFmpeg would open URLs and protocol prefixes; only local files are media.
+            let local = nuzky_session::local_media_path(&p).and_then(|()| {
+                let path = Path::new(&p);
+                // A file dropped on the window comes with its place alone, which the sandbox does not see.
+                anyhow::ensure!(
+                    path.is_file() || nuzky_agent::hidden(path).is_none(),
+                    "Flatpak doesn't let Nuzky open a file dropped from there. Choose it with Import media, or drop \
                          it from {}.",
-                        nuzky_agent::videos()
-                    );
-                    anyhow::ensure!(path.is_file(), "{p} is not a file");
-                    Ok(())
-                });
-                let result = local.and_then(|()| probe(Path::new(&p), new_id()));
-                let silent = match &result {
-                    Ok(a) if a.kind == nuzky_engine::model::AssetKind::Video && !a.has_audio => {
-                        unplayable_sound(Path::new(&p)).ok().flatten()
-                    }
-                    _ => None,
-                };
-                (p, result, silent)
-            })
-            .collect::<Vec<_>>()
+                    nuzky_agent::videos()
+                );
+                anyhow::ensure!(path.is_file(), "{p} is not a file");
+                Ok(())
+            });
+            let result = local.and_then(|()| probe(Path::new(&p), new_id()));
+            let silent = match &result {
+                Ok(a) if a.kind == nuzky_engine::model::AssetKind::Video && !a.has_audio => {
+                    unplayable_sound(Path::new(&p)).ok().flatten()
+                }
+                _ => None,
+            };
+            (p, result, silent)
+        })
     })
     .await
     .map_err(err)?;
