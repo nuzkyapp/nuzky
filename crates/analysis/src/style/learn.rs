@@ -1402,12 +1402,16 @@ fn zoom(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> {
     }
     if ins.len() >= MIN_EXAMPLES {
         let target = percentile(&in_scales, 0.5) as f32 / 1000.0;
+        let hold = if holds.is_empty() {
+            String::new()
+        } else {
+            format!(" A zoom in lasts a median of {} before zooming back out.", seconds(percentile(&holds, 0.5)))
+        };
         let _ = writeln!(
             out,
-            "### Zoom ins\n\n{} instant zoom ins to a median scale of {target:.2}, {} of them at a cut. A zoom in lasts a median of {} before zooming back out. Split the clip where the sentence starts and set its scale.\n\n{}",
+            "### Zoom ins\n\n{} instant zoom ins to a median scale of {target:.2}, {} of them at a cut.{hold} Split the clip where the sentence starts and set its scale.\n\n{}",
             ins.len(),
             percent(at_cut, ins.len()),
-            seconds(percentile(&holds, 0.5)),
             say(&ins)
         );
         let rate = ins.len() as f64 / minutes;
