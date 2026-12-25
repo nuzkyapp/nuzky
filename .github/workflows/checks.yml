@@ -21,40 +21,40 @@ permissions:
   contents: read
 
 jobs:
+  # What branch protection waits for: every job below it, whether it passed, failed or was cancelled. Without always(), a
+  # failed job would skip this one, and GitHub takes a skipped check for a passed one.
   checks:
     name: Checks
+    needs: [lint, tests, old-processors]
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null
+
+  lint:
+    name: Lint and builds
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/linux-rust
+        with:
+          cache: checks-lint
+          save: 'true'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
-      # rust-cache's key names every installed toolchain, so the runner's own one goes: with it, the cache was missed and
-      # would be again whenever GitHub updates its image.
-      - name: Install the pinned Rust
-        run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt --no-self-update && rustup default 1.101.0 && rustup toolchain uninstall stable
-      # rust-cache leaves the root Cargo.toml out of its key. Without its hash here, a change of the build profiles
-      # kept restoring a build cargo threw away, so every run compiled all dependencies again and saved nothing. Its
-      # version line stays out: with it, the first runs after a new version started from an empty cache.
-      - name: Build profiles
-        id: profiles
-        run: echo "hash=$(grep -v '^version = ' Cargo.toml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
-      # Only main saves; pull requests read main's cache and never push it out of the repository's 10 GB.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # ci.yml's Linux clippy and tests start from this cache too.
-          shared-key: checks-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install Linux dependencies
-        run: bash scripts/setup-ubuntu-deps.sh
-      - name: Install QEMU and espeak-ng
-        run: sudo apt-get install -y qemu-user-static espeak-ng
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
       - name: Rust advisories and licences
@@ -70,11 +70,36 @@ jobs:
       - run: npm run site:build
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  # One after the other, compiling and running the tests took 12 of the 18 minutes a pull request waited.
+  tests:
+    name: Rust tests (${{ matrix.part }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [engine-1, engine-2, cli, rest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/linux-rust
+        with:
+          cache: checks
+          save: ${{ matrix.part == 'rest' }}
       - name: ONNX Runtime
         run: node scripts/fetch-onnxruntime.mjs
-      - run: cargo test --workspace --locked --no-fail-fast
+      - run: bash scripts/test-part.sh ${{ matrix.part }}
+      # The rest of this job runs in the part that has built the tests of crates/vision.
+      - name: Install QEMU
+        if: matrix.part == 'rest'
+        run: sudo apt-get install -y qemu-user-static
       # The same files and checksums as scripts/fixtures.sh, only what the check without AVX2 needs.
       - name: Face models and stills
+        if: matrix.part == 'rest'
         run: |
           models=tmp-test/xdg/data/nuzky/models
           mkdir -p "$models"
@@ -94,8 +119,37 @@ jobs:
             -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-open.png
           ffmpeg -v error -y -ss 9.151 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
             -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-blink.png
-      # ONNX Runtime is opened at run time, never linked, so Nuzky starts on CPUs without AVX2.
-      - name: Starts and finds faces without AVX2
+      # ONNX Runtime is opened at run time, never linked, so Nuzky finds faces on CPUs without AVX2.
+      - name: Finds faces without AVX2
+        if: matrix.part == 'rest'
+        env:
+          XDG_DATA_HOME: ${{ github.workspace }}/tmp-test/xdg/data
+          XDG_CACHE_HOME: ${{ github.workspace }}/tmp-test/xdg/cache
+        run: |
+          ulimit -c 0
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64-static -cpu Nehalem" \
+            cargo test --locked --workspace --lib -- --include-ignored runtime:: the_face_models
+
+  old-processors:
+    name: Processors without AVX
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/linux-rust
+        with:
+          cache: checks
+      - name: Install QEMU and espeak-ng
+        run: sudo apt-get install -y qemu-user-static espeak-ng
+      - name: ONNX Runtime
+        run: node scripts/fetch-onnxruntime.mjs
+      # Naming one small test has cargo resolve the features of `cargo test`, whose dependencies are in the cache.
+      - run: cargo build --locked --workspace --bins --test analysis
+      - name: Starts without AVX2
         env:
           XDG_DATA_HOME: ${{ github.workspace }}/tmp-test/xdg/data
           XDG_CACHE_HOME: ${{ github.workspace }}/tmp-test/xdg/cache
@@ -103,13 +157,10 @@ jobs:
         run: |
           ulimit -c 0
           mkdir -p "$XDG_RUNTIME_DIR"
-          cargo build --locked --workspace --all-targets
           for program in nuzky-app nuzky; do
             said=$(qemu-x86_64-static -cpu Nehalem "target/debug/$program" mcp 2>&1) || true
             [[ $said == *INVALID_ARGUMENTS* ]] || { echo "$program does not start on a CPU without AVX2: $said" >&2; exit 1; }
           done
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64-static -cpu Nehalem" \
-            cargo test --locked --workspace --lib -- --include-ignored runtime:: the_face_models
       # ggml loads the processor code this CPU runs (crates/analysis/src/ggml.rs); code for a newer one stops the
       # process with an illegal instruction at the first call into ggml.
       - name: Recognises speech without AVX
@@ -119,6 +170,7 @@ jobs:
         run: |
           ulimit -c 0
           models=tmp-test/xdg/data/nuzky/models
+          mkdir -p "$models"
           curl --fail --location --silent --show-error --output "$models/ggml-tiny.bin" \
             https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin
           echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  $models/ggml-tiny.bin" | sha256sum --check
