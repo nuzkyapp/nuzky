@@ -221,6 +221,7 @@ fn load(path: &str) -> Result<Project> {
 fn read(path: &str) -> Result<Project> {
     let opened = nuzky_session::store::read_valid(Path::new(path)).with_context(|| format!("Cannot open {path}"))?;
     nuzky_session::network::check(&opened.project)?;
+    nuzky_session::used::record(&cache_dir(), Path::new(path), &opened.project);
     if opened.newer() {
         let by = opened.saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
         eprintln!(
@@ -271,6 +272,7 @@ fn open_to_edit(path: &Path, mode: nuzky_session::Mode) -> Result<Editing> {
     let session = nuzky_session::ProjectSession::open(path, mode, None)
         .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
     let project = session.state()?.project;
+    session.record_media(&cache_dir());
     let mut back_to = None;
     match TIMELINE.get() {
         Some(named) => {
@@ -291,6 +293,7 @@ fn timelines(path: &Path, rest: &[&str]) -> Result<()> {
     }
     let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
         .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    session.record_media(&cache_dir());
     let project = session.state()?.project;
     let id = |named: &str| project.find_timeline(named);
     let size = |side: &[&str]| -> Result<(Option<u32>, Option<u32>)> {

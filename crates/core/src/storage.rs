@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+use anyhow::{Context, Result};
 use nuzky_engine::model::{Asset, AssetKind};
-use nuzky_session::store;
+use nuzky_session::{store, used};
 use serde::{Deserialize, Serialize};
 
 /// The prepared 48 kHz sound with its peaks, loudness blocks, voice and background, cleaned and
@@ -23,6 +24,12 @@ const YOUTUBE: &[&str] = &["youtube"];
 const ENHANCED: &[&str] = &["enhanced"];
 /// A file being written is never removed under its writer; one left from a crash goes once it is this old.
 const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// What Nuzky prepares from a project's media, each file named after the one it was made from (`media::file_key`). One
+/// with another name, as the phone's filmstrips have, stays until the cache is cleared.
+const PREPARED: &[&str] =
+    &["pcm", "stems", "voice", "dereverb", "proxy", "strips", "matte", "held", "object", "eyes", "motion", "enhanced"];
+/// How long what was prepared for a deleted project stays, so one put back soon opens as it was.
+const UNUSED_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,7 +108,7 @@ pub fn blocked(busy: &Busy) -> Blocked {
 }
 
 /// `STORAGE_BUSY:` with what to wait for, when something uses `group` now.
-pub fn check_free(group: StorageGroupId, blocked: &Blocked) -> Result<(), String> {
+pub fn check_free(group: StorageGroupId, blocked: &Blocked) -> std::result::Result<(), String> {
     match blocked.iter().find(|(id, _)| *id == group) {
         Some((_, reason)) => Err(format!("STORAGE_BUSY: {reason}")),
         None => Ok(()),
@@ -132,7 +139,7 @@ pub fn clear_group(cache: &Path, group: StorageGroupId, blocked: &Blocked, keep:
 
 /// Clears every folder of `cache`, a cache that holds only what Nuzky makes again, by the rules `clear_group` keeps;
 /// the files at its top, such as the log, stay. Refused with `STORAGE_BUSY:` while anything blocks a group.
-pub fn clear_whole(cache: &Path, blocked: &Blocked, keep: &[String], left: &[&str]) -> Result<(), String> {
+pub fn clear_whole(cache: &Path, blocked: &Blocked, keep: &[String], left: &[&str]) -> std::result::Result<(), String> {
     if let Some((_, reason)) = blocked.first() {
         return Err(format!("STORAGE_BUSY: {reason}"));
     }
@@ -147,6 +154,100 @@ pub fn clear_whole(cache: &Path, blocked: &Blocked, keep: &[String], left: &[&st
         .collect();
     clear(cache, &folders.iter().map(String::as_str).collect::<Vec<_>>(), keep);
     Ok(())
+}
+
+/// Removes what Nuzky prepared from media of projects deleted in Nuzky, once no project was seen using that media for
+/// `UNUSED_AGE`, and files a crash left unfinished; answers the bytes that came free. Any project of `listed`, and any
+/// other opened on this computer, that names the media keeps it, in an unfinished AI edit or an earlier version too, and
+/// one that is away or damaged keeps what it was seen to use. Nothing goes while one of `listed` is neither readable nor
+/// recorded.
+pub fn sweep(cache: &Path, listed: impl FnOnce() -> Result<Vec<PathBuf>>) -> Result<u64> {
+    let _walk = WALK.lock().unwrap();
+    let now = SystemTime::now();
+    let older = |at: SystemTime, age| now.duration_since(at).is_ok_and(|passed| passed > age);
+    let mut prepared = Vec::new();
+    let mut freed = 0;
+    let mut remove = |path: &Path, bytes: u64| match std::fs::remove_file(path) {
+        Ok(()) => freed += bytes,
+        Err(error) => log::warn!("Kept {}: {error}", path.display()),
+    };
+    for folder in PREPARED {
+        walk(&cache.join(folder), &mut |path, meta| {
+            let (name, Ok(made)) = (name_of(path), meta.modified()) else { return };
+            match Prepared::of(&name) {
+                Some(Prepared::Unfinished) if older(made, UNFINISHED_AGE) => remove(path, meta.len()),
+                Some(Prepared::From(source)) => prepared.push((path.to_owned(), meta.len(), made, source.to_owned())),
+                _ => {}
+            }
+        });
+    }
+    let notes = used::notes(cache);
+    if !notes.iter().any(|note| older(note.at, UNUSED_AGE)) {
+        return Ok(freed);
+    }
+    let used = in_use(&listed()?, &used::records(cache))?;
+    for used::Note { media, at, projects } in &notes {
+        if used.contains(media) || projects.iter().any(|project| project.exists()) {
+            used::still_used(cache, media)?;
+        } else if older(*at, UNUSED_AGE) {
+            let ours = prepared.iter().filter(|(_, _, made, source)| source == media && made <= at);
+            ours.for_each(|(path, bytes, ..)| remove(path, *bytes));
+            used::forget(cache, media);
+        }
+    }
+    Ok(freed)
+}
+
+/// All media the projects use, by its `path_key`.
+fn in_use(listed: &[PathBuf], records: &[used::Record]) -> Result<used::Media> {
+    let mut used = used::Media::new();
+    for project in listed.iter().chain(records.iter().map(|record| &record.project)) {
+        let (media, whole) = used::media_of(project);
+        used.extend(media);
+        if !whole {
+            let canonical = dunce::canonicalize(project).unwrap_or_else(|_| project.clone());
+            let record = records.iter().find(|record| record.project == *project || record.project == canonical);
+            let record = record.with_context(|| format!("{} cannot be read", project.display()))?;
+            used.extend(record.media.iter().cloned());
+        }
+    }
+    Ok(used)
+}
+
+/// What the name of a file in the folders of `PREPARED` says, exactly as Nuzky writes it.
+enum Prepared<'a> {
+    /// Made from the media with this `path_key`.
+    From(&'a str),
+    /// Being written, or left by a crash.
+    Unfinished,
+}
+
+impl<'a> Prepared<'a> {
+    fn of(name: &'a str) -> Option<Self> {
+        // As in the name the Finder gives a copy.
+        if name.contains(' ') {
+            return None;
+        }
+        const ENDINGS: [&str; 8] = ["f32", "peaks", "blocks", "mp4", "png", "bin", "gain", "json"];
+        let mut parts = name.trim_start_matches('.').split('.');
+        // The sound's name starts with the id of the media in the project.
+        let source = parts.next().and_then(source_of).or_else(|| parts.next().and_then(source_of));
+        match (name.rsplit('.').next()?, source) {
+            ("part", source) if source.is_some() || name.starts_with(".nuzky-") => Some(Self::Unfinished),
+            (ending, Some(source)) if ENDINGS.contains(&ending) => Some(Self::From(source)),
+            _ => None,
+        }
+    }
+}
+
+/// The `path_key` that ends `part` when it is a whole `media::file_key`: size, time and path, or `missing` and path.
+fn source_of(part: &str) -> Option<&str> {
+    let (revision, source) = part.rsplit_once('-')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let time = |text: &str| text == "unknown" || digits(text.strip_prefix("pre").unwrap_or(text));
+    let known = revision == "missing" || revision.split_once('-').is_some_and(|(size, at)| digits(size) && time(at));
+    let key = source.len() == 16 && source.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (known && key).then_some(source)
 }
 
 /// Whether a job of `kind` may read or write the group. A kind not named here may use every group, so a new kind of job
@@ -345,6 +446,8 @@ fn walk_with_dirs(dir: &Path, dirs: &mut Vec<PathBuf>, file: &mut impl FnMut(&Pa
 
 #[cfg(test)]
 mod tests {
+    use nuzky_engine::media::path_key;
+
     use super::*;
 
     fn write(path: &Path, bytes: usize) {
@@ -417,6 +520,78 @@ mod tests {
         assert!(std::fs::symlink_metadata(cache.join("pcm/link.f32")).is_ok() && outside.exists());
         assert_eq!(measure(&cache, SOUND, &keep).0, 30 + 14);
         drop(lock);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Preparing an hour of sound or an enhanced copy again takes minutes, and a file of the user's is lost for good.
+    #[test]
+    fn sweeping_removes_only_what_was_made_for_deleted_projects() {
+        let root = std::env::temp_dir().join(format!("sweep-{}", nuzky_engine::edit::new_id()));
+        let cache = root.join("cache");
+        let old = SystemTime::now() - UNUSED_AGE - UNFINISHED_AGE;
+        let set_back = |path: &Path| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+        };
+        let made = |file: String| {
+            let path = cache.join(file);
+            write(&path, 10);
+            set_back(&path);
+            path
+        };
+        let from = |folder: &str, media: &str| {
+            made(format!("{folder}/9-9-{}.0.v1.{}", path_key(media), if folder == "proxy" { "mp4" } else { "bin" }))
+        };
+        let json = |media: &str| format!(r#"{{"assets": [{{"path": "{media}"}}]}}"#);
+        let project = |name: &str, media: &str| {
+            let path = root.join(name);
+            write(&path, 0);
+            std::fs::write(&path, json(media)).unwrap();
+            path
+        };
+        let deleted = project("deleted.nuzky", "/gone.mov");
+        let all = ["/listed.mov", "/by-ai.mov", "/version.mov", "/outside.mov", "/away.mov", "/damaged.mov"];
+        std::fs::write(store::sidecar(&deleted, ".checkpoint.json"), json("/gone-too.mov")).unwrap();
+        let versions = all.map(|media| format!(r#"{{"index":1,"project":{}}}"#, json(media))).join("\n");
+        std::fs::write(store::sidecar(&deleted, nuzky_session::HISTORY_SUFFIX), versions).unwrap();
+        let listed = project("listed.nuzky", "/listed.mov");
+        std::fs::write(store::sidecar(&listed, ".checkpoint.json"), json("/by-ai.mov")).unwrap();
+        std::fs::write(store::sidecar(&listed, nuzky_session::HISTORY_SUFFIX), json("/version.mov") + "\n").unwrap();
+        let open = |path: &Path| used::record(&cache, path, &nuzky_engine::Project::new("x"));
+        let outside = project("outside.nuzky", "/outside.mov");
+        let away = project("away.nuzky", "/away.mov");
+        let damaged = project("damaged.nuzky", "/damaged.mov");
+        [&outside, &away, &damaged].into_iter().for_each(|path| open(path));
+        std::fs::remove_file(&away).unwrap();
+        std::fs::write(&damaged, r#"{"assets": ["#).unwrap();
+
+        let gone = [from("proxy", "/gone.mov"), from("matte", "/gone-too.mov"), made("pcm/.nuzky-pcm-x.part".into())];
+        let stays = [
+            all.map(|media| from("matte", media)).to_vec(),
+            vec![
+                from("proxy", "/no-project-was-seen-with-it.mov"),
+                made(format!("proxy/clip-{}.mp4", path_key("/gone.mov"))),
+                made(format!("proxy/9-9-{}.mov", path_key("/gone.mov"))),
+                made(format!("proxy/9-9-{}.v3 copy.mp4", path_key("/gone.mov"))),
+                made("proxy/film.mov.part".into()),
+                made("enhanced/speed".into()),
+            ],
+        ]
+        .concat();
+        let sweep = || sweep(&cache, || Ok(vec![listed.clone(), damaged.clone()]));
+        used::deleted(&cache, &deleted).unwrap();
+        assert_eq!(sweep().unwrap(), 10, "only what the crash left goes in the first two weeks");
+        used::notes(&cache).iter().for_each(|note| set_back(&cache.join("used/deleted").join(&note.media)));
+        let unknown = super::sweep(&cache, || Ok(vec![root.join("never-seen.nuzky")]));
+        assert!(unknown.is_err() && gone[0].exists());
+        assert_eq!(sweep().unwrap(), 0, "a deleted project that is back uses its media again");
+        std::fs::remove_file(&deleted).unwrap();
+        used::notes(&cache).iter().for_each(|note| set_back(&cache.join("used/deleted").join(&note.media)));
+        assert_eq!(sweep().unwrap(), 20);
+        assert!(!gone.iter().any(|path| path.exists()));
+        for path in stays {
+            assert!(path.exists(), "{} went", path.display());
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

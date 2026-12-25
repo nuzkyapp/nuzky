@@ -140,6 +140,11 @@ fn take_rest(project: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The files of the projects in the Trash.
+pub fn projects(data: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir(data)).into_iter().flatten().flatten().filter_map(|entry| project_in(&entry.path())).collect()
+}
+
 /// The projects in the Trash, the one deleted last first.
 pub fn list(data: &Path) -> Vec<Trashed> {
     let now = now_ms();

@@ -7,6 +7,7 @@ mod snapshot;
 pub mod store;
 pub mod summary;
 pub mod turns;
+pub mod used;
 pub use snapshot::{Snapshot, snapshot_project};
 pub mod transcripts;
 
@@ -250,6 +251,15 @@ impl ProjectSession {
             (state.selection, state.playhead_us) = (Vec::new(), 0);
         }
         Ok(state)
+    }
+
+    /// Records from now on in `cache` which media the project uses (`used`), as long as it is open.
+    pub fn record_media(&self, cache: &Path) {
+        let inner = self.inner.lock().unwrap();
+        match &inner.writer {
+            Some(writer) => writer.record_media(cache, &inner.editor.project),
+            None => used::record(cache, &inner.path, &inner.editor.project),
+        }
     }
 
     pub fn keep_awake_with(&self, hook: KeepAwake) {

@@ -45,3 +45,12 @@ fn look(app: &AppHandle) -> CmdResult<Look> {
     let keep = state.project().map(|project| storage::kept(&cache, &project.assets)).unwrap_or_default();
     Ok((cache, blocked, keep))
 }
+
+/// Removes what was prepared from media of deleted projects, beside the start of the app.
+pub(crate) fn sweep(cache: std::path::PathBuf) {
+    std::thread::spawn(move || match storage::sweep(&cache, nuzky_core::library::known_projects) {
+        Ok(0) => {}
+        Ok(bytes) => log::info!("freed {bytes} bytes of prepared media no project uses"),
+        Err(error) => log::warn!("Prepared media no project uses stays: {error:#}"),
+    });
+}
