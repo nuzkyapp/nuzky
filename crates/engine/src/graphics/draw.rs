@@ -35,7 +35,7 @@ pub struct TextCache {
     shade_bytes: usize,
 }
 
-const MAX_TEXT_CACHE_BYTES: usize = 64 << 20;
+pub(super) const MAX_TEXT_CACHE_BYTES: usize = 64 << 20;
 const MAX_LAYER_CACHE_BYTES: usize = 64 << 20;
 const MAX_SHADE_CACHE_BYTES: usize = 64 << 20;
 const MAX_NUMBER_LAYOUTS: usize = 4096;
