@@ -2633,9 +2633,14 @@ impl Project {
                     None => track_id.and_then(|id| self.track_index(&id)).filter(|&i| self.tracks[i].kind == kind),
                 };
                 let target = match target {
-                    // The main track holds video and pictures only; an adjustment layer or a shape dropped on it goes
-                    // right above it.
-                    Some(0) if matches!(clip.content, ClipContent::Adjustment { .. } | ClipContent::Shape { .. }) => {
+                    // The main track holds video and pictures only; an adjustment layer, a shape or a graphic dropped on
+                    // it goes right above it.
+                    Some(0)
+                        if matches!(
+                            clip.content,
+                            ClipContent::Adjustment { .. } | ClipContent::Shape { .. } | ClipContent::Graphic { .. }
+                        ) =>
+                    {
                         self.insert_track(1, kind, keep)
                     }
                     Some(0) => {
