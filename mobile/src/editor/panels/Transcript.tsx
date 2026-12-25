@@ -1,5 +1,4 @@
 import {
-  Check,
   ChevronDown,
   ChevronUp,
   CircleCheck,
@@ -65,10 +64,10 @@ import {
 } from '../../transcript';
 import type { Clip, Project, TranscriptView } from '../../types';
 import { Button } from '../../ui';
-import { Action, Actions, ChipRow, LockNote, Note, Option, PanelTabs } from '../parts';
+import { Action, Actions, ChipRow, LockNote, Note, Option, PanelHead, PanelTabs } from '../parts';
 import { findLost, lostKind } from '../missing';
 import { editNext } from '../styles';
-import { mainClips, openPanel, projectDuration, useEditor, useLock, type TranscriptTab } from '../state';
+import { mainClips, projectDuration, useEditor, useLock, type TranscriptTab } from '../state';
 import { BrollTab, hasRecordings } from './Broll';
 import { ChaptersTab } from './Chapters';
 import { SelectionBar } from './Edit';
@@ -114,27 +113,26 @@ export function TranscriptTool({ project }: { project: Project }) {
     <View style={styles.screen}>
       <Strip project={project} />
       <View style={styles.sheet}>
-        <View style={styles.head}>
-          <Text accessibilityRole="header" style={styles.title}>
-            Transcript
-          </Text>
-          <Text style={styles.detail}>{words > 0 && count(words, 'word')}</Text>
-          {offersReels(project) && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Reels from this video"
-              hitSlop={7}
-              onPress={openReels}
-              style={styles.reels}>
-              <Clapperboard size={14} color={color.accent} />
-              <Text style={styles.reelsLabel}>Reels</Text>
-            </Pressable>
-          )}
-          {words > 0 && <More project={project} />}
-          <Pressable accessibilityRole="button" accessibilityLabel="Done" hitSlop={7} onPress={() => openPanel(null)} style={styles.check}>
-            <Check size={16} color="#000" strokeWidth={3} />
-          </Pressable>
-        </View>
+        <PanelHead
+          title="Transcript"
+          detail={count(words, 'word') ?? undefined}
+          right={
+            <>
+              {offersReels(project) && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Reels from this video"
+                  hitSlop={7}
+                  onPress={openReels}
+                  style={styles.reels}>
+                  <Clapperboard size={14} color={color.accent} />
+                  <Text style={styles.reelsLabel}>Reels</Text>
+                </Pressable>
+              )}
+              {words > 0 && <More project={project} />}
+            </>
+          }
+        />
         {tabs.length > 1 && (
           <PanelTabs tabs={tabs} value={shown} onChange={(id) => useEditor.setState({ transcriptTab: id })} label="Transcript" />
         )}
@@ -613,9 +611,6 @@ const styles = StyleSheet.create({
   film: { flex: 1, height: 24, borderRadius: 5, overflow: 'hidden', flexDirection: 'row', gap: 2 },
   stripHead: { position: 'absolute', top: 0, bottom: 0, width: 2, marginLeft: -1, backgroundColor: color.fg },
   sheet: { flex: 1, paddingTop: 14, paddingHorizontal: 20, gap: 12 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   reels: {
     height: 30,
     borderRadius: 15,
@@ -627,7 +622,6 @@ const styles = StyleSheet.create({
   },
   reelsLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
   more: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
-  check: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
   loading: { marginTop: 24 },
   start: { gap: 12 },
   nothing: { height: 32, flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 },

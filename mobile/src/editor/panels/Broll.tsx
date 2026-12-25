@@ -1,15 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatDuration } from '../../../../src/lib/time';
 import type { BrollSuggestions, SuggestedBroll } from '../../../../src/lib/types';
 import { clipsOf } from '../../../../src/lib/usage';
-import { acceptSnapshot, result, call, message, seek, sessionEpoch, useEngine } from '../../engine';
+import { acceptSnapshot, call, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { sayDone } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project, Snapshot } from '../../types';
 import { Button } from '../../ui';
+import { useAnswer } from '../exportQuality';
 import { Note, TickRow } from '../parts';
 import { useLock } from '../state';
 
@@ -40,25 +41,9 @@ export function BrollTab({ project }: { project: Project }) {
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
   const revision = useEngine((s) => s.snapshot?.revision);
   const heard = useEngine((s) => s.heard);
-  const [found, setFound] = useState<BrollSuggestions | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { answer: found, error } = useAnswer<BrollSuggestions>('suggestBroll', { epoch, revision, heard });
   const [skipped, setSkipped] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    result<BrollSuggestions>('suggestBroll').then(
-      (next) => {
-        if (!live) return;
-        setFound(next);
-        setError(null);
-      },
-      (e) => live && setError(message(e)),
-    );
-    return () => {
-      live = false;
-    };
-  }, [epoch, revision, heard]);
 
   if (error) return <Note text={error} />;
   if (!found) return <ActivityIndicator color={color.muted} style={styles.loading} />;

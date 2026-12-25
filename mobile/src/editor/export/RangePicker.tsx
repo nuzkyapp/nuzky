@@ -5,9 +5,9 @@ import { MIN_PART_US, fitPart } from '../../../../src/lib/exportOptions';
 import { US, clock, lengthText, nearestFrame, parseClock } from '../../../../src/lib/time';
 import type { TimeRange } from '../../../../src/lib/types';
 import { prompt } from '../../ActionSheet';
-import { result } from '../../engine';
 import { FIXED_TEXT, color, font } from '../../theme';
 import type { Project } from '../../types';
+import { useAnswer } from '../exportQuality';
 import { useExporting } from './exporting';
 
 type Props = {
@@ -36,20 +36,10 @@ const drag = (dragging: boolean) => useExporting.setState({ dragging });
 /** Chooses a part of the video on a strip of its pictures, by its ends or whole, or by typing the times. */
 export function RangePicker({ project, durationUs, part, onChange, onShow }: Props) {
   const [width, setWidth] = useState(0);
-  const [pictures, setPictures] = useState<string[]>([]);
   const { width: w, height: h, fps } = project.canvas;
-  useEffect(() => {
-    let live = true;
-    const k = (HEIGHT * 3) / h;
-    const size = { width: Math.max(2, Math.round(w * k) & ~1), height: HEIGHT * 3 };
-    result<string[]>('thumbs', { count: PICTURES, ...size }).then(
-      (paths) => live && setPictures(paths),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [w, h]);
+  const k = (HEIGHT * 3) / h;
+  const size = { width: Math.max(2, Math.round(w * k) & ~1), height: HEIGHT * 3 };
+  const pictures = useAnswer<string[]>('thumbs', { count: PICTURES, ...size }).answer ?? [];
   useEffect(() => () => drag(false), []);
 
   const track = Math.max(1, width - 2 * HANDLE);
