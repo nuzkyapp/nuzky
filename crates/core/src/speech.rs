@@ -386,7 +386,7 @@ pub fn run_speech(
     let mut cmd = Some(cmd);
     open.edit(SWITCHED, &mut |host| {
         let cmd = cmd.take().context("captions applied twice")?;
-        transcript::apply_captions(&host.session, cmd, &view)
+        host.session.edit(vec![cmd], None, view.same_speech()).context("Applying captions")
     })?;
     let clips = captions.clip_ids.as_ref().map(|ids| format!(" to {}", count_label(ids.len(), "clip", "clips")));
     Ok(Some(count_label(count, "caption", "captions") + &clips.unwrap_or_default() + note + &advice))

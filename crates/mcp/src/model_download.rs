@@ -164,7 +164,6 @@ pub fn download(
     if installed(path, expected, cancel)? {
         return Ok(path.to_path_buf());
     }
-    remove_old_parts(path);
     let part = sidecar(path, ".part");
     let mut resumed = std::fs::metadata(&part).is_ok_and(|file| file.len() > 0);
     loop {
@@ -188,19 +187,6 @@ pub fn download(
     check_cancel(cancel)?;
     std::fs::rename(&part, path).context("Installing downloaded model")?;
     Ok(path.to_path_buf())
-}
-
-/// Earlier versions downloaded into `<model>.<id>.part`, left behind by a crash.
-fn remove_old_parts(path: &Path) {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return };
-    let prefix = format!("{}.", name.to_string_lossy());
-    let current = format!("{prefix}part");
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let file = entry.file_name().to_string_lossy().into_owned();
-        if file.starts_with(&prefix) && file.ends_with(".part") && file != current {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 /// Completes `part` to the expected size, continuing from the bytes it already holds.
@@ -504,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn ignored_range_or_corrupt_part_restarts_from_zero_and_cleans_old_parts() {
+    fn ignored_range_or_corrupt_part_restarts_from_zero() {
         // The server ignores the range and sends the whole file, or the partial file was wrong:
         // the checksum fails and the download starts over.
         for (partial, ranges) in [(&b"mode"[..], &[true][..]), (b"XXXX", &[true, false])] {
@@ -519,8 +505,6 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("model.bin");
             std::fs::write(sidecar(&path, ".part"), partial).unwrap();
-            let old = sidecar(&path, ".0123456789abcdef.part");
-            std::fs::write(&old, b"left by a crash").unwrap();
             let foreign = path.with_extension("part");
             std::fs::write(&foreign, b"another model").unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -530,7 +514,7 @@ mod tests {
             let heads = server.join().unwrap();
             assert_eq!(heads.iter().map(|head| head.contains("range: bytes=4-")).collect::<Vec<_>>(), ranges);
             assert_eq!(std::fs::read(&path).unwrap(), b"model-v1");
-            assert!(!sidecar(&path, ".part").exists() && !old.exists());
+            assert!(!sidecar(&path, ".part").exists());
             assert_eq!(std::fs::read(&foreign).unwrap(), b"another model");
             std::fs::remove_dir_all(dir).unwrap();
         }

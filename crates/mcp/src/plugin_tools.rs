@@ -76,7 +76,7 @@ pub struct Call {
     pub args: Map<String, Value>,
 }
 
-enum Checked {
+pub(crate) enum Checked {
     Captions(Box<Captions>),
     Zooms(ApplyZooms),
     Motion(ApplyMotion),
@@ -92,7 +92,7 @@ fn located(i: usize, tool: &str, error: anyhow::Error) -> anyhow::Error {
 }
 
 /// The calls checked against the manifest and against each tool's own arguments, as the MCP tool checks them.
-fn check(declared: &[String], calls: &[Call]) -> Result<Vec<Checked>> {
+pub(crate) fn check(declared: &[String], calls: &[Call]) -> Result<Vec<Checked>> {
     ensure!(
         calls.len() <= MAX_CALLS,
         "PLUGIN_TOO_MANY_TOOLS: the plugin asked for {} tool calls; at most {MAX_CALLS} run at once",
@@ -145,12 +145,6 @@ fn long_text(value: &Value) -> bool {
         }
         _ => false,
     }
-}
-
-/// The tools the calls name, in order, after checking them; a preview names them without running them.
-pub fn names(declared: &[String], calls: &[Call]) -> Result<Vec<String>> {
-    check(declared, calls)?;
-    Ok(calls.iter().map(|call| call.tool.clone()).collect())
 }
 
 /// Where the plugin's process finds what the tools read, and the tracks the project had before the plugin's edits: a

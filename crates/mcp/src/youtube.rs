@@ -139,8 +139,6 @@ const LATEST: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest
 /// Every file Nuzky downloads comes from here.
 const DOWNLOADS: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/";
 const UNSUPPORTED: &str = "YTDLP_UNSUPPORTED: Nuzky gets music from YouTube with yt-dlp, which is not installed and which Nuzky can't download for this computer. Install it from github.com/yt-dlp/yt-dlp, then try again.";
-/// Tests serve the release from this host through `NUZKY_YTDLP_RELEASES`; nothing else replaces GitHub.
-const TEST_SERVER: &str = "http://127.0.0.1:";
 /// YouTube changes often enough to break an old yt-dlp.
 const REFRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 const RETRY: Duration = Duration::from_secs(10 * 60);
@@ -208,15 +206,14 @@ struct ReleaseFile {
 
 /// Where the newest release's `file` downloads from, with its size and SHA-256.
 fn newest(file: &str) -> Result<(String, u64, String)> {
-    let test = std::env::var("NUZKY_YTDLP_RELEASES").ok().filter(|url| url.starts_with(TEST_SERVER));
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(test.is_none())
+        .https_only(true)
         .max_redirects(5)
         .user_agent(crate::sounds::AGENT)
         .timeout_global(Some(Duration::from_secs(30)))
         .build()
         .into();
-    let mut response = agent.get(test.as_deref().unwrap_or(LATEST)).call().map_err(|error| match error {
+    let mut response = agent.get(LATEST).call().map_err(|error| match error {
         ureq::Error::StatusCode(403 | 429) => {
             anyhow!("RATE_LIMITED: GitHub gets too many requests from this network. Try again in an hour.")
         }
@@ -243,10 +240,7 @@ fn newest(file: &str) -> Result<(String, u64, String)> {
         .context("SOURCE_FAILED: GitHub gave no checksum for yt-dlp")?
         .to_ascii_lowercase();
     let url = found.browser_download_url;
-    ensure!(
-        url.starts_with(DOWNLOADS) || (test.is_some() && url.starts_with(TEST_SERVER)),
-        "SOURCE_FAILED: GitHub pointed yt-dlp somewhere else"
-    );
+    ensure!(url.starts_with(DOWNLOADS), "SOURCE_FAILED: GitHub pointed yt-dlp somewhere else");
     Ok((url, found.size, sha256))
 }
 

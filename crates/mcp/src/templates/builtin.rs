@@ -243,8 +243,13 @@ fn three_tips() -> Result<Project> {
     b.music("walking-away", 0.021, 0.35, 10.0)?;
     let pops = b.effect("bubble-pop", 0.5, &starts)?;
     b.track(TrackKind::Audio, "Sounds", false, pops);
-    let look: CaptionLook =
-        super::caption_look(caption_preset("Hormozi").context("no caption style Hormozi")?, 0.15, None);
-    b.project.caption_look = Some(look);
+    let captions = caption_preset("Hormozi").context("no caption style Hormozi")?;
+    b.project.caption_look = Some(CaptionLook {
+        style: captions.style.clone(),
+        anim_in: captions.anim_in,
+        anim_out: captions.anim_out,
+        transform: Transform { y: 0.15, ..Default::default() },
+        max_words: None,
+    });
     b.done()
 }
