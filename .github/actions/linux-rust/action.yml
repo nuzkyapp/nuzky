@@ -2,11 +2,8 @@ name: Linux and Rust
 description: Installs the pinned Rust and the Ubuntu packages of the Linux checks, and restores the build cache.
 
 inputs:
-  cache:
-    description: Name of the build cache. Jobs with one name start from the same dependencies.
-    required: true
   save:
-    description: Whether this job saves the cache on main. One job per name, the one that builds every dependency.
+    description: Whether this job saves the build cache on main, for all of them. Only the one that both lints and builds.
     default: 'false'
 
 runs:
@@ -36,8 +33,8 @@ runs:
     # Only main saves; pull requests read main's cache and never push it out of the repository's 10 GB.
     - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       with:
-        # ci.yml's Linux clippy and tests start from these caches too.
-        shared-key: ${{ inputs.cache }}-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
+        # ci.yml's Linux clippy and tests start from this cache too.
+        shared-key: checks-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
         save-if: ${{ inputs.save == 'true' && github.ref == 'refs/heads/main' }}
     - name: Finish installing Linux dependencies
       shell: bash

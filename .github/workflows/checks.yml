@@ -21,10 +21,10 @@ permissions:
   contents: read
 
 jobs:
-  # Lint and builds, and what branch protection waits for: its last step passes only when every other part of the Linux
-  # checks did. A job that `needs` them would not exist before they end. Until then a pull request that was a draft would
-  # count as checked, as GitHub takes the draft's skipped check for a passed one, and tools that wait for the required
-  # checks would see none missing.
+  # Lint, builds and processors without AVX, and what branch protection waits for: its last step passes only when all the
+  # parts of the Rust tests did. A job that `needs` them would not exist before they end. Until then a pull request that
+  # was a draft would count as checked, as GitHub takes the draft's skipped check for a passed one, and tools that wait
+  # for the required checks would see none missing.
   checks:
     name: Checks
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -49,7 +49,6 @@ jobs:
       - if: steps.changed.outputs.rust == 'true'
         uses: ./.github/actions/linux-rust
         with:
-          cache: checks-lint
           save: 'true'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -87,117 +86,6 @@ jobs:
         run: cargo fmt --all --check
       - if: steps.changed.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Every other part passed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          while true; do
-            parts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
-              [.jobs[] | select(.name | startswith("Rust tests (") or . == "Processors without AVX")]
-              | if length < 5 then "missing"
-                elif any(.[]; .conclusion != null and .conclusion != "success") then
-                  "failed: " + ([.[] | select(.conclusion != null and .conclusion != "success") | .name] | join(", "))
-                elif all(.[]; .conclusion == "success") then "passed"
-                else "running" end') || parts='unknown'
-            case $parts in
-              passed) exit 0 ;;
-              failed*) echo "::error::$parts"; exit 1 ;;
-            esac
-            sleep 10
-          done
-
-  # One after the other, compiling and running the tests took 12 of the 18 minutes a pull request waited.
-  tests:
-    name: Rust tests (${{ matrix.part }})
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [engine-1, engine-2, cli, rest]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Changed
-        id: changed
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          rust=$(bash scripts/rust-affected.sh)
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-      - if: steps.changed.outputs.rust == 'true'
-        uses: ./.github/actions/linux-rust
-        with:
-          cache: checks
-          save: ${{ matrix.part == 'rest' }}
-      - name: ONNX Runtime
-        if: steps.changed.outputs.rust == 'true'
-        run: node scripts/fetch-onnxruntime.mjs
-      - if: steps.changed.outputs.rust == 'true'
-        run: bash scripts/test-part.sh ${{ matrix.part }}
-      # The rest of this job runs in the part that has built the tests of crates/vision.
-      - name: Install QEMU
-        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
-        run: sudo apt-get install -y qemu-user-static
-      # The same files and checksums as scripts/fixtures.sh, only what the check without AVX2 needs.
-      - name: Face models and stills
-        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
-        run: |
-          models=tmp-test/xdg/data/nuzky/models
-          mkdir -p "$models"
-          while read -r file sha url; do
-            curl --fail --location --silent --show-error --retry 5 --retry-all-errors --output "$models/$file" "$url"
-            echo "$sha  $models/$file" | sha256sum --check
-          done <<'MODELS'
-          yunet-2026may.onnx ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0 https://media.githubusercontent.com/media/opencv/opencv_zoo/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet/face_detection_yunet_2026may.onnx
-          face-landmarks-v2.onnx 6fc4bae7e3e2c5c0870e8d1b764839c7dcefee7e96c874b454da8be514e19f47 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-landmarks-v2.onnx
-          face-blendshapes-v2.onnx 74029fcef4076695dd1129d9c45a3d766532745868bd1eb3cc1deff87e7d6d66 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-blendshapes-v2.onnx
-          MODELS
-          curl --fail --location --silent --show-error --retry 5 --retry-all-errors --range 0-10485759 --max-filesize 10485760 \
-            --output tmp-test/.epps-2019-10-04.mp4 \
-            https://images-assets.nasa.gov/video/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004~large.mp4
-          echo "0ceeb3bc5a834bbbc470b876ef959cf364da57d36a34b2b288704914202af105  tmp-test/.epps-2019-10-04.mp4" | sha256sum --check
-          ffmpeg -v error -y -ss 8.984 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
-            -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-open.png
-          ffmpeg -v error -y -ss 9.151 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
-            -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-blink.png
-      # ONNX Runtime is opened at run time, never linked, so Nuzky finds faces on CPUs without AVX2.
-      - name: Finds faces without AVX2
-        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
-        env:
-          XDG_DATA_HOME: ${{ github.workspace }}/tmp-test/xdg/data
-          XDG_CACHE_HOME: ${{ github.workspace }}/tmp-test/xdg/cache
-          # As scripts/test-part.sh built them.
-          CARGO_PROFILE_DEV_OPT_LEVEL: '0'
-        run: |
-          ulimit -c 0
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64-static -cpu Nehalem" \
-            cargo test --locked --workspace --lib -- --include-ignored runtime:: the_face_models
-
-  old-processors:
-    name: Processors without AVX
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Changed
-        id: changed
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          rust=$(bash scripts/rust-affected.sh)
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-      - if: steps.changed.outputs.rust == 'true'
-        uses: ./.github/actions/linux-rust
-        with:
-          cache: checks
       - name: Install QEMU and espeak-ng
         if: steps.changed.outputs.rust == 'true'
         run: sudo apt-get install -y qemu-user-static espeak-ng
@@ -246,6 +134,94 @@ jobs:
           echo "$said"
           jq -e '[.words[].text | ascii_downcase] | any(startswith("video")) and any(startswith("caption"))' <<<"$said" \
             || { echo "nuzky-analyze did not recognise the speech on a CPU without AVX" >&2; exit 1; }
+      - name: Every other part passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            parts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
+              [.jobs[] | select(.name | startswith("Rust tests ("))]
+              | if length < 3 then "missing"
+                elif any(.[]; .conclusion != null and .conclusion != "success") then
+                  "failed: " + ([.[] | select(.conclusion != null and .conclusion != "success") | .name] | join(", "))
+                elif all(.[]; .conclusion == "success") then "passed"
+                else "running" end') || parts='unknown'
+            case $parts in
+              passed) exit 0 ;;
+              failed*) echo "::error::$parts"; exit 1 ;;
+            esac
+            sleep 10
+          done
+
+  # One after the other, compiling and running the tests took 12 of the 18 minutes a pull request waited. More machines
+  # would each spend 3 minutes on setting up and compiling the engine again, and GitHub runs only 20 at a time for all
+  # pull requests together.
+  tests:
+    name: Rust tests (${{ matrix.part }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [engine, cli, rest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Changed
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          rust=$(bash scripts/rust-affected.sh)
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+      - if: steps.changed.outputs.rust == 'true'
+        uses: ./.github/actions/linux-rust
+      - name: ONNX Runtime
+        if: steps.changed.outputs.rust == 'true'
+        run: node scripts/fetch-onnxruntime.mjs
+      - if: steps.changed.outputs.rust == 'true'
+        run: bash scripts/test-part.sh ${{ matrix.part }}
+      # The rest of this job runs in the part that has built the tests of crates/vision.
+      - name: Install QEMU
+        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
+        run: sudo apt-get install -y qemu-user-static
+      # The same files and checksums as scripts/fixtures.sh, only what the check without AVX2 needs.
+      - name: Face models and stills
+        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
+        run: |
+          models=tmp-test/xdg/data/nuzky/models
+          mkdir -p "$models"
+          while read -r file sha url; do
+            curl --fail --location --silent --show-error --retry 5 --retry-all-errors --output "$models/$file" "$url"
+            echo "$sha  $models/$file" | sha256sum --check
+          done <<'MODELS'
+          yunet-2026may.onnx ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0 https://media.githubusercontent.com/media/opencv/opencv_zoo/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet/face_detection_yunet_2026may.onnx
+          face-landmarks-v2.onnx 6fc4bae7e3e2c5c0870e8d1b764839c7dcefee7e96c874b454da8be514e19f47 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-landmarks-v2.onnx
+          face-blendshapes-v2.onnx 74029fcef4076695dd1129d9c45a3d766532745868bd1eb3cc1deff87e7d6d66 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-blendshapes-v2.onnx
+          MODELS
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors --range 0-10485759 --max-filesize 10485760 \
+            --output tmp-test/.epps-2019-10-04.mp4 \
+            https://images-assets.nasa.gov/video/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004~large.mp4
+          echo "0ceeb3bc5a834bbbc470b876ef959cf364da57d36a34b2b288704914202af105  tmp-test/.epps-2019-10-04.mp4" | sha256sum --check
+          ffmpeg -v error -y -ss 8.984 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
+            -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-open.png
+          ffmpeg -v error -y -ss 9.151 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
+            -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-blink.png
+      # ONNX Runtime is opened at run time, never linked, so Nuzky finds faces on CPUs without AVX2.
+      - name: Finds faces without AVX2
+        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
+        env:
+          XDG_DATA_HOME: ${{ github.workspace }}/tmp-test/xdg/data
+          XDG_CACHE_HOME: ${{ github.workspace }}/tmp-test/xdg/cache
+          # As scripts/test-part.sh built them.
+          CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+        run: |
+          ulimit -c 0
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64-static -cpu Nehalem" \
+            cargo test --locked --workspace --lib -- --include-ignored runtime:: the_face_models
 
   phone:
     name: Phone app

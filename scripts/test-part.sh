@@ -5,9 +5,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# About half of the time of the engine's tests.
-heavy=(qa_three:: qa_recap:: qa_video:: qa_export::)
-
 targets=$(cargo metadata --format-version 1 --no-deps --locked |
   jq -r '.packages[] | .name as $package | .targets[] | select(.kind == ["test"]) | "\($package) \(.name)"' | tr -d '\r')
 
@@ -21,15 +18,7 @@ run() {
 }
 
 case ${1:-} in
-  engine-1) run '^nuzky-engine qa$' -- "${heavy[@]}" ;;
-  engine-2)
-    skip=()
-    for tests in "${heavy[@]}"; do skip+=(--skip "$tests"); done
-    failed=0
-    run '^nuzky-engine qa$' -- "${skip[@]}" || failed=1
-    run '^nuzky-engine qa_' || failed=1
-    exit "$failed"
-    ;;
+  engine) run '^nuzky-engine ' ;;
   cli) run '^nuzky-cli cli$' ;;
   rest)
     targets=$(grep -Ev '^(nuzky-engine |nuzky-cli cli$)' <<< "$targets")
@@ -37,7 +26,7 @@ case ${1:-} in
     CARGO_PROFILE_DEV_OPT_LEVEL=0 run . --lib --bins --examples
     ;;
   *)
-    echo "usage: scripts/test-part.sh engine-1|engine-2|cli|rest" >&2
+    echo "usage: scripts/test-part.sh engine|cli|rest" >&2
     exit 2
     ;;
 esac
