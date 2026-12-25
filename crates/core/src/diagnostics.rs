@@ -290,7 +290,7 @@ pub fn facts(computer: &Computer) -> serde_json::Value {
         "speechModels": computer.speech_models,
         "faceModels": computer.face_models,
         "crashedBefore": crashed_before(),
-        "crash": LAST_CRASH.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(Crash::facts),
+        "crash": LAST_CRASH.lock().unwrap_or_else(PoisonError::into_inner).as_ref(),
     })
 }
 

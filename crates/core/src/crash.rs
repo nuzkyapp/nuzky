@@ -13,7 +13,8 @@ mod recording;
 pub use recording::{Allocator, install};
 
 /// The record a crashed Nuzky left, as a report and Help improve Nuzky tell it.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Crash {
     pub kind: String,
     pub library: Option<String>,
@@ -89,13 +90,6 @@ impl Crash {
             text += &format!(" Before that, {} of memory could not be had.", size(bytes));
         }
         text
-    }
-
-    pub fn facts(&self) -> serde_json::Value {
-        serde_json::json!({
-            "kind": self.kind, "library": self.library, "offset": self.offset, "thread": self.thread,
-            "afterSeconds": self.after_seconds, "note": self.note, "failedAllocation": self.failed_allocation,
-        })
     }
 }
 

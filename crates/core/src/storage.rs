@@ -148,71 +148,26 @@ pub fn clear_whole(cache: &Path, blocked: &Blocked, keep: &[String], left: &[&st
     Ok(())
 }
 
-/// A running job that may read or write the group, named in the words the UI uses. Kinds not named here block both
-/// groups, so a new kind of job is safe before anyone thinks of it.
+/// Whether a job of `kind` may read or write the group. A kind not named here may use every group, so a new kind of job
+/// is safe before anyone thinks of it.
+fn uses(kind: &str, group: StorageGroupId) -> bool {
+    match kind {
+        "speech-model" | "models" | "vision-models" | "separation-model" | "enhance-model" | "object-model"
+        | "voice-model" | "own-voice" | "screen-recording" | "voiceover" | "signIn" | "account" | "soundSearch"
+        | "library" => false,
+        "audio" | "split" | "split-sound" | "speech" | "voice" | "dereverb" | "level" => group == StorageGroupId::Sound,
+        "enhance" | "enhance-look" | "cover-mask" | "cover-pick" | "faces" | "reframe" | "follow" => {
+            group != StorageGroupId::Sound
+        }
+        "proxy" | "matte" | "object" | "glance" | "eyes" | "stabilize" | "posters" | "thumbs" | "still"
+        | "filmstrip" | "map" => group == StorageGroupId::Pictures,
+        _ => true,
+    }
+}
+
+/// A running job that may read or write the group, named in the words the UI uses.
 fn job_blocks(group: StorageGroupId, kinds: &[String]) -> Option<String> {
-    let unrelated: &[&str] = match group {
-        StorageGroupId::Sound => &[
-            "proxy",
-            "matte",
-            "object",
-            "object-look",
-            "glance",
-            "eyes",
-            "stabilize",
-            "enhance",
-            "enhance-look",
-            "cover-mask",
-            "cover-pick",
-            "faces",
-            "reframe",
-            "follow",
-            "posters",
-            "thumbs",
-            "still",
-            "filmstrip",
-            "map",
-        ],
-        StorageGroupId::Enhanced => &[
-            "audio",
-            "split",
-            "split-sound",
-            "speech",
-            "voice",
-            "dereverb",
-            "level",
-            "proxy",
-            "matte",
-            "object",
-            "object-look",
-            "glance",
-            "eyes",
-            "stabilize",
-            "map",
-            "posters",
-            "thumbs",
-            "still",
-            "filmstrip",
-        ],
-        _ => &["audio", "split", "split-sound", "speech", "voice", "dereverb", "level"],
-    };
-    let never = [
-        "speech-model",
-        "models",
-        "vision-models",
-        "separation-model",
-        "enhance-model",
-        "object-model",
-        "voice-model",
-        "own-voice",
-        "screen-recording",
-        "voiceover",
-        "signIn",
-        "account",
-        "soundSearch",
-        "library",
-    ];
-    let kind = kinds.iter().find(|kind| !unrelated.contains(&kind.as_str()) && !never.contains(&kind.as_str()))?;
+    let kind = kinds.iter().find(|kind| uses(kind, group))?;
     let uses = match group {
         StorageGroupId::Sound => "the prepared sound",
         StorageGroupId::Enhanced => "these copies",

@@ -3876,16 +3876,7 @@ impl Backend {
         ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
         let still = Renderer::new().context("Starting frame renderer")?.still_within(&project, &asset.id, size)?;
         let (width, height) = (still.width, still.height);
-        let rendered = nuzky_engine::thumbnail::RenderedThumbnail {
-            width,
-            height,
-            rgba: std::sync::Arc::unwrap_or_clone(still.data),
-            hidden: Vec::new(),
-            bounds: Vec::new(),
-            frame_bounds: [[[0.0; 2]; 4]; 2],
-            overlay_bounds: Vec::new(),
-        };
-        let png = nuzky_engine::thumbnail::encode(&rendered, ImageKind::Png)?;
+        let png = nuzky_engine::thumbnail::encode_rgba(&still.data, width, height, ImageKind::Png)?;
         let (visible, colors) = media::image_colors(Path::new(&asset.path))?;
         let info = json!({"asset_id": asset.id, "name": asset.name, "width": width, "height": height,
             "visible": visible, "colors": colors});

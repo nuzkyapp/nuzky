@@ -47,25 +47,17 @@ pub fn remove_speech_model(jobs: &Jobs, others: Vec<&str>, id: &str) -> Result<V
     // Held while the files go, so no recognition or download in this app starts in between.
     let running = jobs.lock().unwrap();
     let mut kinds = running.keys().map(|id| kind(id)).chain(others);
-    let busy = |kind: &str| {
-        matches!(
-            kind,
-            "captions"
-                | "transcript"
-                | "transcribe"
-                | "transcription"
-                | "style"
-                | "speech-model"
-                | "models"
-                | "own-voice"
-        )
-    };
-    if let Some(kind) = kinds.find(|kind| busy(kind)) {
-        return Err(if matches!(kind, "speech-model" | "models") {
-            "MODEL_IN_USE: Wait for the speech model download to finish, then remove the model.".into()
-        } else {
-            "MODEL_IN_USE: Wait for speech recognition to finish, then remove the model.".into()
-        });
+    let in_use = kinds.find_map(|kind| match kind {
+        "speech-model" | "models" => {
+            Some("MODEL_IN_USE: Wait for the speech model download to finish, then remove the model.")
+        }
+        "captions" | "transcript" | "transcribe" | "transcription" | "style" | "own-voice" => {
+            Some("MODEL_IN_USE: Wait for speech recognition to finish, then remove the model.")
+        }
+        _ => None,
+    });
+    if let Some(why) = in_use {
+        return Err(why.into());
     }
     speech_models::remove(id).map_err(|e| format!("{e:#}"))?;
     Ok(speech_models())

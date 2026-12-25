@@ -7,12 +7,16 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
 
 /// In every script that starts Nuzky, so Nuzky knows it from another program's.
 const MARK: &str = "# Starts Nuzky, the video editor: https://nuzky.app";
 const FROM_SOURCE: &str = "This Nuzky was built from source, so it has no command to add";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "CommandState"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum State {
     /// `nuzky` in a new terminal runs this copy.
     Ready,

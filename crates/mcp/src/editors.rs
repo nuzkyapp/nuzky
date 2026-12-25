@@ -10,9 +10,13 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, Stem, TrackKind, Transform};
 pub use nuzky_interchange::Format;
 use nuzky_interchange::{self as timeline, ImportedTimeline, Media, MediaClip, Tally};
+use serde::Serialize;
 
 /// What a timeline export wrote, or would write.
-#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TimelineExport"))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Exported {
     pub path: PathBuf,
     /// The captions beside it, one file per language.

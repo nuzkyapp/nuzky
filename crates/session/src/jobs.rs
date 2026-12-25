@@ -331,9 +331,13 @@ impl Jobs {
 
     /// Stops the running jobs of `kind`, whoever started them.
     pub fn cancel_kind(&self, kind: &str) {
+        self.cancel_where(|s| s.kind == kind && s.status == "running");
+    }
+
+    fn cancel_where(&self, stops: impl Fn(&JobState) -> bool) {
         for state in self.entries.lock().unwrap().values() {
             let state = state.lock().unwrap();
-            if state.kind == kind && state.status == "running" {
+            if stops(&state) {
                 state.cancel.store(true, Ordering::Relaxed);
             }
         }
@@ -365,13 +369,8 @@ impl Jobs {
         if !conversation {
             lifecycle.disconnected_clients.insert(owner.into());
         }
-        for state in self.entries.lock().unwrap().values() {
-            let state = state.lock().unwrap();
-            // A reframe writes into the turn's run, which ends with the connection.
-            if state.owner == owner && state.status == "running" && (!conversation || state.kind == "reframe") {
-                state.cancel.store(true, Ordering::Relaxed);
-            }
-        }
+        // A reframe writes into the turn's run, which ends with the connection.
+        self.cancel_where(|s| s.owner == owner && s.status == "running" && (!conversation || s.kind == "reframe"));
     }
 
     /// Lets the jobs of `owner` run on after it disconnects, until the conversation ends.
@@ -392,20 +391,13 @@ impl Jobs {
     pub fn cancel_run(&self, run_id: &str) {
         let mut lifecycle = self.lifecycle.lock().unwrap();
         lifecycle.stopped_runs.insert(run_id.into());
-        for state in self.entries.lock().unwrap().values() {
-            let state = state.lock().unwrap();
-            if state.run_id.as_deref() == Some(run_id) {
-                state.cancel.store(true, Ordering::Relaxed);
-            }
-        }
+        self.cancel_where(|s| s.run_id.as_deref() == Some(run_id));
     }
 
     pub fn begin_shutdown(&self) {
         let mut lifecycle = self.lifecycle.lock().unwrap();
         lifecycle.closing = true;
-        for state in self.entries.lock().unwrap().values() {
-            state.lock().unwrap().cancel.store(true, Ordering::Relaxed);
-        }
+        self.cancel_where(|_| true);
     }
 
     pub fn shutdown(&self) {

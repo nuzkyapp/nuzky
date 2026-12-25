@@ -35,12 +35,13 @@ struct LastCut {
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Rhythm {
     /// A cut on every bar after the intro.
     Calm,
     /// The planner's default: every bar, then every beat from the first drop.
+    #[default]
     Builds,
     /// A cut on every beat after the intro.
     Fast,
@@ -80,7 +81,7 @@ pub struct SongDrop {
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RhythmPlan {
     rhythm: Rhythm,
@@ -354,21 +355,7 @@ pub fn plans(cuts: &BeatCuts, host: &Host, clip_id: &str) -> Result<Option<BeatP
                         error: None,
                     }
                 }
-                Err(error) => RhythmPlan {
-                    rhythm,
-                    clips: 0,
-                    cut_us: Vec::new(),
-                    end_us: 0,
-                    project_end_us: 0,
-                    past_end: PastEnd::default(),
-                    repeated: 0,
-                    continued: 0,
-                    beat_after_end: false,
-                    captions_removed: 0,
-                    intro_cut: false,
-                    same_as: None,
-                    error: Some(explain(error)),
-                },
+                Err(error) => RhythmPlan { rhythm, error: Some(explain(error)), ..RhythmPlan::default() },
             };
             rhythms.push(plan);
         }

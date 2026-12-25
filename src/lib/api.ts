@@ -256,7 +256,7 @@ export const api = {
   /** CC BY sounds and footage bring `<name>.credits.txt`; without `replaceCredits` an existing one fails with CREDITS_EXIST. */
   /** With `options.srt` the captions go beside it as `.srt`; without `replaceCaptions` existing ones fail with CAPTIONS_EXIST. */
   startExport: (path: string, options: ExportRequest, epoch: Epoch, replaceExisting: boolean, replaceCredits = false, replaceCaptions = false, replaceChapters = false) =>
-    invoke<string>("start_export", { path, options, expectedEpoch: epoch, replaceExisting, replaceCredits, replaceCaptions, replaceChapters }),
+    invoke<string>("start_exports", { files: [{ path, options }], expectedEpoch: epoch, replaceExisting, replaceCredits, replaceCaptions, replaceChapters }),
   /** Exports several timelines one after another as one job; each `replace` answers for all the files. */
   startExports: (files: ExportFile[], epoch: Epoch, replaceExisting: boolean, replaceCredits = false, replaceCaptions = false, replaceChapters = false) =>
     invoke<string>("start_exports", { files, expectedEpoch: epoch, replaceExisting, replaceCredits, replaceCaptions, replaceChapters }),

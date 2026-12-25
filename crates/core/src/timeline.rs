@@ -8,14 +8,15 @@ use nuzky_engine::text::TextRenderer;
 use nuzky_session::ProjectSession;
 use serde::Serialize;
 
-/// `project` with `cmds` applied, or `None` when they would not apply.
-pub fn with_edits(project: &Project, cmds: Vec<EditCmd>) -> Option<Project> {
+/// `project` with `cmds` applied, or why they would not apply.
+pub fn with_edits(project: &Project, cmds: Vec<EditCmd>) -> Result<Project> {
     let mut changed = project.clone();
     let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         cmds.into_iter().try_for_each(|cmd| changed.apply(cmd).map(drop))?;
         nuzky_session::validate(&changed)
     }));
-    matches!(applied, Ok(Ok(()))).then_some(changed)
+    applied.unwrap_or_else(|_| anyhow::bail!("the edits failed"))?;
+    Ok(changed)
 }
 
 /// Where a visual layer sits on the canvas at a given time, for selecting and dragging

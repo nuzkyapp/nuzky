@@ -21,11 +21,8 @@ pub fn preview_project(path: &Path, cache: &Path, stop: &AtomicBool) -> Result<(
     let asset = nuzky_engine::media::probe(path, PREVIEW.into())?;
     ensure!(asset.kind == AssetKind::Audio, "SOUND_UNAVAILABLE: this file is not a sound");
     nuzky_engine::audio::ensure_pcm(cache, &asset, |_| nuzky_session::jobs::check_cancel(stop))?;
-    let mut project = Project::new("Preview");
     let duration_us = asset.duration_us;
-    project.apply(EditCmd::AddAssets { assets: vec![asset] })?;
-    project.apply(EditCmd::AddClip { asset_id: PREVIEW.into(), start_us: Some(0), track_id: None })?;
-    Ok((project, duration_us))
+    Ok((crate::source_preview::project(asset)?, duration_us))
 }
 
 /// The asset of the project that already is the library's sound `id`, which adding it again places another clip of.

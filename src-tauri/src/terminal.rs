@@ -50,30 +50,12 @@ fn attach_console() {
     }
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CommandState {
-    /// `nuzky` in a new terminal runs this copy.
-    Ready,
-    Missing,
-    /// Added, in a folder terminals do not look in.
-    NotOnPath,
-    /// `nuzky` runs another copy of Nuzky, or one that is gone.
-    AnotherNuzky,
-    AnotherProgram,
-    /// Flatpak: the user runs `byHand` in a terminal.
-    ByHand,
-    /// The app runs from its disk image.
-    InDiskImage,
-}
-
 /// The `nuzky` command of the user's terminal.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalCommand {
-    pub state: CommandState,
+    pub state: State,
     /// The command found, or where it would go, with `~/` for the home folder.
     path: Option<String>,
     /// Whether adding it would make `nuzky` run this copy.
@@ -87,15 +69,7 @@ fn status() -> Option<TerminalCommand> {
     let status = command::status()?;
     let home = std::env::home_dir().unwrap_or_default();
     Some(TerminalCommand {
-        state: match status.state {
-            State::Ready => CommandState::Ready,
-            State::Missing => CommandState::Missing,
-            State::NotOnPath => CommandState::NotOnPath,
-            State::AnotherNuzky => CommandState::AnotherNuzky,
-            State::AnotherProgram => CommandState::AnotherProgram,
-            State::ByHand => CommandState::ByHand,
-            State::InDiskImage => CommandState::InDiskImage,
-        },
+        state: status.state,
         path: status.path.map(|path| crate::connect::tilde(&path.to_string_lossy(), &home)),
         addable: status.addable,
         removable: status.removable,

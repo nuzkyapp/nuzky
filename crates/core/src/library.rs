@@ -64,7 +64,7 @@ struct Index {
 /// A project on the home screen.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "LibraryProject"))]
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub path: String,
@@ -373,18 +373,11 @@ impl Library {
                         path: path_key,
                         name: newer.then(|| store::name_in(&path)).flatten().or_else(file_name).unwrap_or_default(),
                         modified_ms,
-                        duration_us: 0,
-                        width: 0,
-                        height: 0,
-                        cover: None,
-                        poster: String::new(),
                         collection,
                         state: Some(if newer { "newer" } else { "broken" }),
-                        missing: 0,
                         error: Some(format!("{error:#}")),
-                        imported_from: None,
-                        draft_modified_ms: None,
                         timelines: 1,
+                        ..Entry::default()
                     });
                     continue;
                 }

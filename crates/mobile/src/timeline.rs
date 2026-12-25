@@ -42,7 +42,7 @@ fn preview_edits(args: &Args, open: &Open) -> Result<Value> {
     let project = open.project()?;
     let shown = args
         .read::<Option<Vec<EditCmd>>>("cmds")?
-        .and_then(|cmds| timeline::with_edits(&project, cmds))
+        .and_then(|cmds| timeline::with_edits(&project, cmds).ok())
         .unwrap_or(project);
     open.preview(Msg::Project(Arc::new(shown)))
 }

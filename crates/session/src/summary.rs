@@ -55,12 +55,7 @@ fn caption_lines(out: &mut Vec<RunChange>, before: &[Clip], after: &[Clip], lang
     if before.is_empty() && !after.is_empty() {
         out.push(line(format!("Added {}", count(after.len(), &one, &many)), &after.iter().collect::<Vec<_>>()));
     } else if !before.is_empty() && after.is_empty() {
-        out.push(RunChange {
-            text: format!("Removed the {many}"),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Removed the {many}"), &[]));
     } else if !new.is_empty() && new.len() == after.len() {
         let again = match language {
             Some(name) => format!("Translated the captions into {name} again"),
@@ -197,33 +192,15 @@ fn origins<'a>(before: &'a Project, after: &'a Project) -> Vec<(&'a Clip, Option
 }
 
 fn scale(clip: &Clip) -> f32 {
-    match &clip.content {
-        ClipContent::Media { transform, .. }
-        | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. }
-        | ClipContent::Graphic { transform, .. } => transform.scale,
-        ClipContent::Adjustment { .. } => 1.0,
-    }
+    clip.own_transform().map_or(1.0, |t| t.scale)
 }
 
 fn position(clip: &Clip) -> (f32, f32) {
-    match &clip.content {
-        ClipContent::Media { transform, .. }
-        | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. }
-        | ClipContent::Graphic { transform, .. } => (transform.x, transform.y),
-        ClipContent::Adjustment { .. } => (0.0, 0.0),
-    }
+    clip.own_transform().map_or((0.0, 0.0), |t| (t.x, t.y))
 }
 
 fn crop(clip: &Clip) -> Option<Crop> {
-    match &clip.content {
-        ClipContent::Media { transform, .. }
-        | ClipContent::Text { transform, .. }
-        | ClipContent::Shape { transform, .. }
-        | ClipContent::Graphic { transform, .. } => transform.crop,
-        ClipContent::Adjustment { .. } => None,
-    }
+    clip.own_transform().and_then(|t| t.crop)
 }
 
 fn masks(clip: &Clip) -> &[Mask] {
@@ -257,12 +234,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
     let now: Vec<_> = after.list_timelines();
     let mut out = Vec::new();
     for timeline in &now {
-        let about = |text: String| RunChange {
-            text,
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: Some(timeline.id.clone()),
-        };
+        let about = |text: String| RunChange { timeline_id: Some(timeline.id.clone()), ..line(text, &[]) };
         let Some(old) = was.iter().find(|t| t.id == timeline.id) else {
             out.push(about(format!(
                 "Made the timeline {}, {} long",
@@ -285,12 +257,7 @@ pub fn summarize(before: &Project, after: &Project) -> Vec<RunChange> {
         }));
     }
     for gone in was.iter().filter(|t| now.iter().all(|n| n.id != t.id)) {
-        out.push(RunChange {
-            text: format!("Deleted the timeline {}", quote(&gone.name)),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Deleted the timeline {}", quote(&gone.name)), &[]));
     }
     out
 }
@@ -305,34 +272,22 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
     let (was, now) = (cut.before_us, cut.after_us);
     if (was - now).abs() >= 50_000 {
         let verb = if now < was { "Shortened" } else { "Lengthened" };
-        out.push(RunChange {
-            text: format!("{verb} the video from {} to {}", duration_text(was), duration_text(now)),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("{verb} the video from {} to {}", duration_text(was), duration_text(now)), &[]));
     }
 
     // What was cut out of the main track, and takes that left it entirely.
     let passages: Vec<_> = cut.passages.values().flatten().collect();
     if !passages.is_empty() {
         let total: i64 = passages.iter().map(|(a, b)| b - a).sum();
-        out.push(RunChange {
-            text: format!("Cut out {}, {} in total", count(passages.len(), "passage", "passages"), secs(total)),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(
+            format!("Cut out {}, {} in total", count(passages.len(), "passage", "passages"), secs(total)),
+            &[],
+        ));
     }
     let mut gone_takes: Vec<_> = cut.gone_assets.iter().map(|id| asset_name(id)).collect();
     gone_takes.sort();
     for name in gone_takes {
-        out.push(RunChange {
-            text: format!("Removed {name} from the main track"),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Removed {name} from the main track"), &[]));
     }
 
     let pairs = origins(before, after);
@@ -428,12 +383,7 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
         }
     }
     for b in titles_before.iter().filter(|b| !titles_after.iter().any(|t| t.id == b.id)) {
-        out.push(RunChange {
-            text: format!("Removed the text {}", quote(&text_of(b))),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Removed the text {}", quote(&text_of(b))), &[]));
     }
 
     // Changes to clips that were already there, grouped by what changed.
@@ -709,73 +659,33 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
         if let Some(b) = before.tracks.iter().find(|b| b.id == t.id) {
             let name = if t.name.is_empty() { "a track".to_owned() } else { format!("the {} track", t.name) };
             if b.muted != t.muted {
-                out.push(RunChange {
-                    text: format!("{} {name}", if t.muted { "Muted" } else { "Unmuted" }),
-                    clip_ids: Vec::new(),
-                    at_us: None,
-                    timeline_id: None,
-                });
+                out.push(line(format!("{} {name}", if t.muted { "Muted" } else { "Unmuted" }), &[]));
             }
             if b.hidden != t.hidden {
-                out.push(RunChange {
-                    text: format!("{} {name}", if t.hidden { "Hid" } else { "Showed" }),
-                    clip_ids: Vec::new(),
-                    at_us: None,
-                    timeline_id: None,
-                });
+                out.push(line(format!("{} {name}", if t.hidden { "Hid" } else { "Showed" }), &[]));
             }
         }
     }
     let (c1, c2) = (&before.canvas, &after.canvas);
     if (c1.width, c1.height) != (c2.width, c2.height) {
-        out.push(RunChange {
-            text: format!("Changed the format to {} × {}", c2.width, c2.height),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Changed the format to {} × {}", c2.width, c2.height), &[]));
     }
     if c1.fps != c2.fps {
-        out.push(RunChange {
-            text: format!("Changed the frame rate to {} fps", c2.fps),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Changed the frame rate to {} fps", c2.fps), &[]));
     }
     if c1.background != c2.background || c1.background_blur != c2.background_blur {
-        out.push(RunChange {
-            text: "Changed the background".into(),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line("Changed the background".into(), &[]));
     }
     let corrected = after.word_corrections.len() as i64 - before.word_corrections.len() as i64;
     if corrected > 0 {
-        out.push(RunChange {
-            text: format!("Corrected {}", count(corrected as usize, "word", "words")),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Corrected {}", count(corrected as usize, "word", "words")), &[]));
     } else if after.word_corrections != before.word_corrections {
-        out.push(RunChange {
-            text: "Changed word corrections".into(),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line("Changed word corrections".into(), &[]));
     }
     let on_timeline: HashSet<&str> =
         after.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| source(c).map(|s| s.0)).collect();
     for a in after.assets.iter().filter(|a| before.asset(&a.id).is_none() && !on_timeline.contains(a.id.as_str())) {
-        out.push(RunChange {
-            text: format!("Imported {} into the library", a.name),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Imported {} into the library", a.name), &[]));
     }
     for format in [ThumbnailFormat::Cover9x16, ThumbnailFormat::Youtube16x9] {
         let name = match format {
@@ -808,12 +718,7 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
     let removed = was.iter().filter(|o| !now.iter().any(|c| c.id == o.id)).count();
     for (n, what) in [(proposed, "Proposed"), (made, "Made"), (changed, "Changed"), (removed, "Removed")] {
         if n > 0 {
-            out.push(RunChange {
-                text: format!("{what} {}", count(n, "reel", "reels")),
-                clip_ids: Vec::new(),
-                at_us: None,
-                timeline_id: None,
-            });
+            out.push(line(format!("{what} {}", count(n, "reel", "reels")), &[]));
         }
     }
     let chapters = match (before.chapters.as_slice(), after.chapters.as_slice()) {
@@ -826,22 +731,12 @@ fn summarize_timeline(before: &Project, after: &Project) -> Vec<RunChange> {
         out.push(RunChange { text, clip_ids: Vec::new(), at_us: None, timeline_id: None });
     }
     if before.name != after.name {
-        out.push(RunChange {
-            text: format!("Renamed the project to {}", quote(&after.name)),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line(format!("Renamed the project to {}", quote(&after.name)), &[]));
     }
 
     // Anything else still says that something changed.
     if out.is_empty() && before != after {
-        out.push(RunChange {
-            text: "Changed the project".into(),
-            clip_ids: Vec::new(),
-            at_us: None,
-            timeline_id: None,
-        });
+        out.push(line("Changed the project".into(), &[]));
     }
     out
 }
