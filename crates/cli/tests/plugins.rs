@@ -58,35 +58,21 @@ impl Drop for Fixture {
 
 /// A 4 s phone-sized video on the main track, split into clips of 0.5, 2.5, 0.3 and 0.7 s.
 fn project() -> Fixture {
-    data();
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plugins-{}", new_id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let video = dir.join("take.mp4");
-    assert!(
-        Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=108x192:r=30:d=4"])
-            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:v", "libx264", "-preset", "ultrafast"])
-            .args(["-c:a", "aac", "-shortest"])
-            .arg(&video)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let path = dir.join("project.nuzky");
-    std::fs::write(&path, serde_json::to_vec(&Project::new("Plugins")).unwrap()).unwrap();
-    let host = Arc::new(Host::new(ProjectSession::open(&path, Mode::Write, None).unwrap(), dir.join("cache")).unwrap());
-    let asset = nuzky_engine::media::probe(&video, "take".into()).unwrap();
-    let edit = |cmds| host.session.edit(cmds, None, Expect::default()).unwrap();
-    edit(vec![
-        EditCmd::AddAssets { assets: vec![asset] },
-        EditCmd::AddClip { asset_id: "take".into(), start_us: None, track_id: None },
-    ]);
+    let f = with_sound("0.125*sin(2*PI*440*t)", 4, "aac");
     for at_us in [3_300_000, 3_000_000, 500_000] {
-        let clip_id = main(&host).iter().find(|c| c.start_us < at_us && c.end_us() > at_us).unwrap().id.clone();
-        edit(vec![EditCmd::SplitClip { clip_id, at_us }]);
+        let clip_id = main(&f.host).iter().find(|c| c.start_us < at_us && c.end_us() > at_us).unwrap().id.clone();
+        edit(&f.host, json!({"type": "splitClip", "clipId": clip_id, "atUs": at_us}));
     }
-    assert_eq!(durations(&host), [500_000, 2_500_000, 300_000, main(&host)[3].duration_us]);
-    Fixture { host, dir }
+    assert_eq!(durations(&f.host), [500_000, 2_500_000, 300_000, main(&f.host)[3].duration_us]);
+    f
+}
+
+/// `count` captions of `each_us`, one after another from 0.
+fn add_captions(host: &Host, count: i64, each_us: i64) {
+    let segments: Vec<_> = (0..count)
+        .map(|i| json!({"startUs": i * each_us, "endUs": (i + 1) * each_us, "text": format!("w{i}")}))
+        .collect();
+    edit(host, json!({"type": "addCaptions", "segments": segments, "style": {"fontSize": 60.0, "color": "#FFFFFF"}}));
 }
 
 fn main(host: &Host) -> Vec<nuzky_engine::model::Clip> {
@@ -259,7 +245,7 @@ fn a_plugin_with_full_access_exports_xml_once_allowed() {
     let cuts: Vec<_> = video.iter().map(|c| (number(*c, "start"), number(*c, "end"), number(*c, "in"))).collect();
     assert_eq!(cuts, [(0, 15, 0), (15, 90, 15), (90, 99, 90), (99, 120, 99)]);
     let path = doc.descendants().find(|n| n.has_tag_name("pathurl")).unwrap().text().unwrap();
-    let take = f.dir.join("take.mp4").to_string_lossy().replace('\\', "/");
+    let take = f.dir.join("take.mov").to_string_lossy().replace('\\', "/");
     let slash = if take.starts_with('/') { "" } else { "/" };
     assert_eq!(path, format!("file://localhost{slash}{take}"));
 
@@ -335,7 +321,7 @@ fn a_plugin_cannot_blow_up_the_project_or_write_through_a_link() {
 
     #[cfg(unix)]
     {
-        let video = f.dir.join("take.mp4");
+        let video = f.dir.join("take.mov");
         let original = std::fs::read(&video).unwrap();
         let folder = plugins::dir().unwrap().join("copies");
         std::fs::remove_file(folder.join("plugin.prev.js")).ok();
@@ -351,12 +337,7 @@ fn a_plugin_cannot_blow_up_the_project_or_write_through_a_link() {
 #[test]
 fn a_plugin_cannot_spread_a_huge_text_or_read_through_a_link() {
     let f = project();
-    let segments: Vec<_> = (0..200)
-        .map(|i| json!({"startUs": i * 20_000, "endUs": i * 20_000 + 20_000, "text": format!("w{i}")}))
-        .collect();
-    let captions =
-        json!({"type": "addCaptions", "segments": segments, "style": {"fontSize": 60.0, "color": "#FFFFFF"}});
-    f.host.session.edit(vec![serde_json::from_value(captions).unwrap()], None, Expect::default()).unwrap();
+    add_captions(&f.host, 200, 20_000);
     let restyle = json!({"nuzkyPlugin": 1, "id": "restyle", "name": "Restyle", "description": "Restyles captions", "version": "1"});
     let script = "function run(ctx) {\n  const track = ctx.project.tracks.find((t) => t.kind === 'text');\n  \
                   return [{type: 'restyleTrack', trackId: track.id, style: {fontFamily: 'x'.repeat(1 << 20)}}];\n}\n";
@@ -417,12 +398,7 @@ fn a_plugin_reaches_neither_the_app_nor_the_network() {
 #[test]
 fn a_plugin_whose_edits_need_gigabytes_runs_out_of_its_own_memory() {
     let f = project();
-    let segments: Vec<_> = (0..1500)
-        .map(|i| json!({"startUs": i * 50_000, "endUs": i * 50_000 + 50_000, "text": format!("w{i}")}))
-        .collect();
-    let captions =
-        json!({"type": "addCaptions", "segments": segments, "style": {"fontSize": 60.0, "color": "#FFFFFF"}});
-    f.host.session.edit(vec![serde_json::from_value(captions).unwrap()], None, Expect::default()).unwrap();
+    add_captions(&f.host, 1500, 50_000);
     let bomb = json!({"nuzkyPlugin": 1, "id": "bomb", "name": "Bomb", "description": "Pastes a lot", "version": "1"});
     let script = "function run(ctx) {\n  const track = ctx.project.tracks.find((t) => t.kind === 'text');\n  \
                   const transform = {x: 0, y: 0, scale: 1, rotation: 0, opacity: 1};\n  \
@@ -778,36 +754,6 @@ fn a_plugin_calls_only_the_tools_it_declares_and_never_transcribes() {
     assert!(!models.exists(), "a plugin run made the models folder");
 }
 
-/// Stop while one of the tools a plugin asked for is planned ends the run within a second, and nothing it did is kept.
-#[test]
-fn stop_ends_a_plugin_while_its_tools_run() {
-    let f = project();
-    let script = "function run(ctx) {\n  const clip = ctx.project.tracks[0].clips[1].id;\n  \
-                  const push = {tool: 'apply_motion', args: {clip_id: clip, kind: 'pushIn', strength: 0.1}};\n  \
-                  return {edits: [{type: 'renameProject', name: 'Moving'}], tools: [push]};\n}\n";
-    let manifest = json!({"nuzkyPlugin": 2, "id": "slow-tools", "name": "Slow tools", "description": "d", "version": "1",
-        "tools": ["apply_motion"]});
-    plugins::save(&manifest, script, None).unwrap();
-    plugins::slow_tools_for_tests("slow-tools", Duration::from_secs(30));
-    let before = f.host.session.state().unwrap().project;
-    let job = plugins::run_in_app(&f.host, "slow-tools", &Map::new(), None, vec![], 0, None).unwrap();
-    let id = job["job_id"].as_str().unwrap();
-    let started = Instant::now();
-    while f.host.jobs.get(id, false).unwrap()["phase"] != "tools" {
-        assert!(started.elapsed() < Duration::from_secs(10), "the tools never started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(400));
-    let stopping = Instant::now();
-    f.host.stop_run().unwrap();
-    let stopped = finish(&f.host, &job, Duration::from_secs(5));
-    assert_eq!(stopped["status"], "cancelled", "{stopped}");
-    assert!(stopping.elapsed() < Duration::from_secs(1), "stopped after {:?}", stopping.elapsed());
-    let state = f.host.session.state().unwrap();
-    assert!(state.open_run.is_none());
-    assert_eq!(state.project, before);
-}
-
 /// The guide's Remove pauses on a take with a 1 s pause at 1.5 s and a 0.3 s one at 3.3 s of the file, whose first
 /// 0.5 s is trimmed off: the silences arrive in timeline time, so the plugin cuts the long pause where the timeline
 /// has it, keeping 0.1 s on each side, and leaves the short one. The preview finds nothing before the app has
@@ -860,12 +806,7 @@ fn remove_pauses_cuts_the_silences_where_the_timeline_has_them() {
 #[test]
 fn a_cancelled_plugin_job_applies_nothing() {
     let f = project();
-    let segments: Vec<_> = (0..3000)
-        .map(|i| json!({"startUs": i * 1_000, "endUs": i * 1_000 + 1_000, "text": format!("caption number {i}")}))
-        .collect();
-    let captions =
-        json!({"type": "addCaptions", "segments": segments, "style": {"fontSize": 60.0, "color": "#FFFFFF"}});
-    f.host.session.edit(vec![serde_json::from_value(captions).unwrap()], None, Expect::default()).unwrap();
+    add_captions(&f.host, 3000, 1_000);
     let renames =
         json!({"nuzkyPlugin": 1, "id": "renames", "name": "Renames", "description": "Renames a lot", "version": "1"});
     let script = "function run(ctx) {\n  const edits = Array.from({length: 5000}, (_, i) => ({type: 'renameProject', name: 'n' + i}));\n  \

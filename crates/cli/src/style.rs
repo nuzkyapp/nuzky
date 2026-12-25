@@ -205,7 +205,6 @@ fn template(args: &[String], cache: &Path) -> Result<()> {
             None,
             nuzky_session::Expect::default(),
         )?;
-        session.flush()?;
         session.disconnect()?;
         eprintln!(
             "{} is cut like {} now; Versions in Nuzky bring back the project as it was",

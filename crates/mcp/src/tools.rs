@@ -894,12 +894,7 @@ impl Backend {
             "INVALID_ARGUMENTS: with clip_id give only times_us, width and safe_area"
         );
         let project = self.media_project(&state.project);
-        let clip = project
-            .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .find(|clip| clip.id == clip_id)
-            .with_context(|| format!("UNKNOWN_CLIP: {clip_id}"))?;
+        let clip = project.clip(clip_id).with_context(|| format!("UNKNOWN_CLIP: {clip_id}"))?;
         ensure!(
             matches!(clip.content, ClipContent::Graphic { .. }),
             "INVALID_ARGUMENTS: clip_id names a graphic; look at other clips with times_us"

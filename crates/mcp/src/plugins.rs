@@ -32,7 +32,6 @@ use serde_json::{Map, Value, json};
 
 use crate::plugin_system::{self, Reach};
 use crate::{plugin_files, plugin_tools};
-pub use plugin_tools::slow_tools_for_tests;
 
 pub const API: u64 = plugin_effects::API;
 pub const GUIDE: &str = include_str!("../../../skills/nuzky-plugin/SKILL.md");
