@@ -100,12 +100,12 @@ fn recap(dir: &Path) -> Recap {
 }
 
 #[test]
-fn recap_keeps_an_existing_file_and_stops_when_cancelled() {
+fn recap_replaces_files_only_when_asked_and_stops_when_cancelled() {
     let d = dir("recap-refuse");
     let recap = recap(&d);
     let out = d.join("existing.mp4");
     std::fs::write(&out, b"someone's video").unwrap();
-    let options = RecapOptions { end_card: false, replace_existing: false };
+    let options = RecapOptions::default();
     let error = render(&recap, &d.join("cache"), &out, &options, &AtomicBool::new(false), |_| {}).unwrap_err();
     assert!(error.to_string().contains("OUTPUT_EXISTS"), "{error:#}");
     assert_eq!(std::fs::read(&out).unwrap(), b"someone's video");
@@ -123,4 +123,26 @@ fn recap_keeps_an_existing_file_and_stops_when_cancelled() {
     assert!(
         !std::fs::read_dir(&d).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".nuzky-part-"))
     );
+
+    let credits = d.join("existing.credits.txt");
+    std::fs::write(&credits, b"someone's notes").unwrap();
+    let mut credited = recap;
+    credited.after.assets.iter_mut().find(|a| a.id == "take").unwrap().credit = Some(Credit {
+        source: "youtube".into(),
+        id: "take".into(),
+        title: "Take".into(),
+        author: "Someone".into(),
+        license: License::CcBy,
+        license_version: "4.0".into(),
+        license_url: "https://creativecommons.org/licenses/by/4.0/".into(),
+        url: String::new(),
+    });
+    let again =
+        |options: &RecapOptions| render(&credited, &d.join("cache"), &out, options, &AtomicBool::new(false), |_| {});
+    let options = RecapOptions { replace_existing: true, ..Default::default() };
+    let error = again(&options).unwrap_err();
+    assert!(error.to_string().contains("OUTPUT_EXISTS"), "{error:#}");
+    assert_eq!(std::fs::read(&credits).unwrap(), b"someone's notes");
+    again(&RecapOptions { replace_credits: true, ..options }).unwrap();
+    assert!(std::fs::read_to_string(&credits).unwrap().contains("Someone"));
 }

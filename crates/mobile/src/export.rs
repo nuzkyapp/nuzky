@@ -132,7 +132,7 @@ fn recap(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     nuzky_core::export::check_destination(&out, false).map_err(anyhow::Error::msg)?;
     let (host, cache) = (open.host.clone(), cache.to_path_buf());
     let run = args.maybe_text("runId").map(str::to_owned);
-    let options = RecapOptions { end_card: args.flag("endCard"), replace_existing: false };
+    let options = RecapOptions { end_card: args.flag("endCard"), ..Default::default() };
     jobs::spawn("recap", move |cancel, report| {
         let (recap, _) = nuzky_core::recap::build(&host, run.as_deref())?;
         ensure!(!recap.cuts.is_empty(), "Cut something first: a recap shows what the edit removed.");

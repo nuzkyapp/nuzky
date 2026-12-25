@@ -38,6 +38,7 @@ pub async fn start_recap(
     run_id: Option<String>,
     end_card: bool,
     replace_existing: bool,
+    replace_credits: bool,
     expected_epoch: Option<String>,
 ) -> Result<String, String> {
     check_destination(&out, replace_existing)?;
@@ -49,6 +50,9 @@ pub async fn start_recap(
         .map_err(crate::err)?;
     let now = host.session.state().map_err(crate::err)?.project;
     nuzky_core::recap::check_sources(&recap, &now, &out).map_err(crate::err)?;
+    if !replace_credits {
+        nuzky_core::export::check_credits(&recap.after, &out)?;
+    }
     let id = format!("export:{}", new_id());
     let state = app.state::<AppState>();
     let current = crate::lock_session(&state.session, expected_epoch.as_deref())?;
@@ -67,7 +71,7 @@ pub async fn start_recap(
                 recap,
                 &cache,
                 &out,
-                &RecapOptions { end_card, replace_existing },
+                &RecapOptions { end_card, replace_existing, replace_credits },
                 &cancel,
                 &mut |p, phase| rep.progress(p, phase),
                 &mut || crate::jobs::refresh_mattes(&worker),
