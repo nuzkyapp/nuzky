@@ -25,7 +25,7 @@
   --color-clip-audio: #17603c;
   --color-clip-captions: #4b3a80;
 
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-inter-czech), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-mono-face), ui-monospace, monospace;
   --font-anton: var(--font-anton-face), Impact, sans-serif;
 }
