@@ -21,7 +21,7 @@ case ${1:-} in
   rest)
     named='["qa", "cli"]'
     others=$(cargo metadata --format-version 1 --no-deps --locked |
-      jq -r --argjson named "$named" '.packages[].targets[] | select(.kind == ["test"]) | .name | select(IN($named[]) | not)')
+      jq -r --argjson named "$named" '.packages[].targets[] | select(.kind == ["test"]) | .name | select(IN($named[]) | not)' | tr -d '\r')
     args=()
     for test in $others; do args+=(--test "$test"); done
     run --lib --bins --examples "${args[@]}"
