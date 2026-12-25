@@ -796,6 +796,7 @@ async fn probe_media(
             Err(e) => failed.push(ImportFailure { path, error: format!("{e:#}") }),
         }
     }
+    nuzky_session::network::allow_picked(&assets).map_err(err)?;
     Ok((assets, failed, silent))
 }
 
@@ -1182,16 +1183,28 @@ async fn open_capcut_draft(app: AppHandle, path: String) -> CmdResult<Snapshot> 
     open_created(&app, store::new_project_path(), &project)
 }
 
+/// The servers the project at `path` has media on that the user has not allowed yet, which opening it refuses with
+/// NETWORK_MEDIA.
 #[tauri::command]
+fn project_servers(path: String) -> CmdResult<Vec<String>> {
+    store::load(std::path::Path::new(&path)).map(|project| nuzky_session::network::waiting(&project)).map_err(err)
+}
+
 /// `read_only` opens a project a newer Nuzky saved, which opening it to edit refuses with NEWER_PROJECT, to look at.
+/// `allow_servers` are what `project_servers` gave, once the user agreed to connect to them.
+#[tauri::command]
 fn open_project(
     state: State<'_, AppState>,
     panel: State<'_, agent_panel::AgentPanel>,
     path: String,
     read_only: Option<bool>,
+    allow_servers: Option<Vec<String>>,
 ) -> CmdResult<Snapshot> {
     log::info!(target: "action", "open project");
     let path = dunce::canonicalize(path).map_err(err)?;
+    if let Some(servers) = allow_servers {
+        nuzky_session::network::allow(servers).map_err(err)?;
+    }
     if state.session.lock().unwrap().path != path {
         // The panel's agent works on the open project only; never stopped while holding the session.
         panel.stop();
@@ -1535,6 +1548,8 @@ fn skipped_notice(name: &str, instead: Option<&str>, error: &anyhow::Error) -> S
         )
     } else if text.starts_with("NEWER_FORMAT:") {
         ("was saved by a newer Nuzky that this one can't read", "Update Nuzky to open it.")
+    } else if text.starts_with("NETWORK_MEDIA:") {
+        ("uses media on another computer", "Open it from Projects to say whether Nuzky may connect.")
     } else {
         let instead = instead.as_deref().unwrap_or("A new project opened instead.");
         return format!("“{name}” could not be opened ({error:#}). {instead}");
@@ -1856,6 +1871,7 @@ pub fn run() {
             templates::rename_template,
             templates::trash_template,
             open_project,
+            project_servers,
             library::library,
             library::project_poster,
             library::search_said,

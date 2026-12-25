@@ -153,7 +153,9 @@ export const api = {
   /** `readOnly` opens a project a newer Nuzky saved, which opening it to edit refuses with NEWER_PROJECT, to look at. */
   /** What was said about settings files Nuzky kept aside because they were not valid, once each. */
   settingsSetAside: () => invoke<string[]>("settings_set_aside"),
-  openProject: (path: string, readOnly?: boolean) => invoke<Snapshot>("open_project", { path, readOnly }),
+  openProject: (path: string, readOnly?: boolean, allowServers?: string[]) => invoke<Snapshot>("open_project", { path, readOnly, allowServers }),
+  /** The servers its media is on that the user has not allowed yet, which opening it refuses with NETWORK_MEDIA. */
+  projectServers: (path: string) => invoke<string[]>("project_servers", { path }),
   /** A new project with the media on its timeline, in the format of the first picture. */
   newProjectFromMedia: (paths: string[]) =>
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("new_project_from_media", { paths }),

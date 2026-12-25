@@ -2,6 +2,7 @@
 pub mod hash;
 pub mod host;
 pub mod jobs;
+pub mod network;
 mod snapshot;
 pub mod store;
 pub mod summary;
@@ -160,6 +161,7 @@ impl ProjectSession {
         let lock = if mode == Mode::Write { Some(lock_project(&path, true)?) } else { None };
         let bytes = fs::read(&path).context("Reading project")?;
         let opened = read(&bytes, migrations)?;
+        network::check(&opened.project)?;
         if mode == Mode::Write {
             if let Some(why) = opened.refusal() {
                 bail!("NEWER_PROJECT: {why}");

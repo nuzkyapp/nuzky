@@ -6,6 +6,7 @@ import { ExportDialog } from "./ExportDialog";
 import { HistoryDialog } from "./HistoryDialog";
 import { Launcher } from "./home/Launcher";
 import { NewerProjectDialog } from "./home/NewerProjectDialog";
+import { NetworkMediaDialog } from "./home/NetworkMediaDialog";
 import { OpenedDraftDialog } from "./home/OpenedDraftDialog";
 import { ImproveDialog } from "./ImproveDialog";
 import { GoBackDialog } from "./GoBackDialog";
@@ -38,6 +39,7 @@ export default function Dialogs() {
       <SaveTemplateDialog />
       <SwitchDialog />
       <NewerProjectDialog />
+      <NetworkMediaDialog />
       <ModelQuestionDialog kind="speech" />
       <ModelQuestionDialog kind="vision" />
       <ModelQuestionDialog kind="scene" />

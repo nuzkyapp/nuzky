@@ -127,6 +127,7 @@ pub const COMMANDS: &[&str] = &[
     "preview_window_action",
     "preview_window_boot",
     "project_poster",
+    "project_servers",
     "recap_info",
     "redo",
     "reel_bounds",

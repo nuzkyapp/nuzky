@@ -24,6 +24,7 @@ impl ProjectSession {
                     "NEWER_PROJECT: the unfinished AI edit was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Keep the project as it is, or update Nuzky to restore it."
                 );
             }
+            network::check(&checkpoint.project)?;
             inner.record();
             let revision = inner.editor.revision;
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -14,11 +14,12 @@ use base64::Engine as _;
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::media::VideoDecoder;
-use nuzky_engine::model::{Thumbnail, ThumbnailFormat};
+use nuzky_engine::model::{Asset, Thumbnail, ThumbnailFormat};
 use nuzky_engine::render::{Renderer, Wait};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_session::Expect;
 use nuzky_session::hash::{FNV_OFFSET, hash_bytes};
+use nuzky_session::network;
 use nuzky_session::store::{self, sidecar};
 use nuzky_session::transcripts::TranscriptStore;
 use serde::{Deserialize, Serialize};
@@ -391,7 +392,9 @@ impl Library {
             {
                 continue;
             }
-            let missing = project.assets.iter().filter(|a| !a.empty_shot && !Path::new(&a.path).exists()).count();
+            let asks = !network::waiting(&project).is_empty();
+            let gone = |a: &&Asset| !a.empty_shot && !Path::new(&a.path).exists();
+            let missing = if asks { 0 } else { project.assets.iter().filter(gone).count() };
             let duration_us = project.duration_us();
             let state = if path_key != current && busy(&path) {
                 Some("busy")
@@ -402,7 +405,7 @@ impl Library {
             } else {
                 None
             };
-            let shown = shown_cover(&project).filter(|c| duration_us > 0 && drawable(&project, c));
+            let shown = shown_cover(&project).filter(|c| duration_us > 0 && !asks && drawable(&project, c));
             let (cover, poster) = (shown.map(|c| c.format), poster_stamp(&meta, &project, shown));
             projects.push(Entry {
                 path: path_key,
@@ -734,6 +737,7 @@ impl Library {
         }
         let project = store::load(path).ok()?;
         nuzky_session::validate(&project).ok()?;
+        network::check(&project).ok()?;
         let heard = nuzky_mcp::transcript::heard_assets(&project);
         let mut sources = HashMap::new();
         let mut untranscribed = Vec::new();
@@ -852,7 +856,7 @@ impl Library {
         let meta = std::fs::metadata(path).context("The project file is gone")?;
         let project = store::load(path)?;
         nuzky_session::validate(&project)?;
-        if project.duration_us() == 0 {
+        if project.duration_us() == 0 || !network::waiting(&project).is_empty() {
             return Ok(None);
         }
         let shown = shown_cover(&project).filter(|c| drawable(&project, c));
@@ -899,6 +903,7 @@ impl Library {
 
     /// The frame a card of `project` shows, as a PNG, without keeping it; `None` when it cannot be drawn.
     pub fn picture_of(&self, project: Project) -> Option<Vec<u8>> {
+        network::check(&project).ok()?;
         self.render_poster(project, None).map(|poster| poster.png)
     }
 
