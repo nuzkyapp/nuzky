@@ -1353,7 +1353,7 @@ impl VideoDecoder {
         // SAFETY: the input owns its streams and their index while `self` is borrowed.
         let keyframe = unsafe {
             let stream = *(*self.input.as_ptr()).streams.add(self.stream_index);
-            let at = ff::ffi::av_index_search_timestamp(stream, ts, ff::ffi::AVSEEK_FLAG_BACKWARD as i32);
+            let at = ff::ffi::av_index_search_timestamp(stream, ts, ff::ffi::AVSEEK_FLAG_BACKWARD);
             ff::ffi::avformat_index_get_entry(stream, at).as_ref().map(|entry| entry.timestamp)
         };
         // An index still being read may not know a later keyframe, so a far jump seeks.
