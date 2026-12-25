@@ -68,7 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: ${{ runner.os == 'macOS' && format('{0}-{1}', matrix.os, steps.macos-deps.outputs.ffmpeg) || runner.os }}-${{ runner.arch }}-${{ matrix.part }}-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
-          shared-key: ${{ runner.os == 'Linux' && matrix.part != 'installers' && format('checks-ffmpeg-v1-{0}', steps.profiles.outputs.hash) || '' }}
+          shared-key: ${{ runner.os == 'Linux' && matrix.part != 'installers' && format('{0}-ffmpeg-v1-{1}', matrix.part == 'clippy' && 'checks-lint' || 'checks', steps.profiles.outputs.hash) || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
