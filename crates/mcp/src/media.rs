@@ -220,15 +220,7 @@ pub(crate) fn sheet(
             width - 12,
         );
     }
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, sheet_w, sheet_h);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder
-        .write_header()
-        .context("Writing PNG header")?
-        .write_image_data(&pixels)
-        .context("Encoding contact sheet")?;
-    Ok(png)
+    nuzky_engine::enhance::png(&pixels, sheet_w, sheet_h)
 }
 
 // A tiny fixed numeric font keeps timestamp labels independent of system fonts.

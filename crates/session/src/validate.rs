@@ -898,9 +898,7 @@ fn effects(clip: &Clip) -> Result<()> {
             let fits = match value {
                 EffectValue::Toggle(_) => true,
                 EffectValue::Number(n) => n.is_finite(),
-                EffectValue::Color(text) => {
-                    text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit())
-                }
+                EffectValue::Color(text) => nuzky_engine::plugin_effects::is_color(text),
             };
             ensure!(
                 (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && fits,

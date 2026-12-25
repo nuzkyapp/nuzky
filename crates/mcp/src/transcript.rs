@@ -573,21 +573,7 @@ pub(crate) fn recognition_slot(
 }
 
 pub fn heard_assets(project: &Project) -> HashSet<String> {
-    project
-        .tracks
-        .iter()
-        .flat_map(|track| {
-            track.clips.iter().filter_map(|clip| {
-                if is_heard(project, track, clip)
-                    && let ClipContent::Media { asset_id, .. } = &clip.content
-                {
-                    Some(asset_id.clone())
-                } else {
-                    None
-                }
-            })
-        })
-        .collect()
+    heard_assets_in(project, &[TimeRange { start_us: 0, end_us: i64::MAX }])
 }
 
 /// Why the words of a heard file do not show.
@@ -1994,19 +1980,12 @@ fn split_correction<'a>(
 
 /// Words of a caption text with their byte offsets.
 fn tokens(text: &str) -> Vec<(usize, &str)> {
-    let mut found = Vec::new();
-    let mut start = None;
-    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        match (c.is_whitespace(), start) {
-            (true, Some(from)) => {
-                found.push((from, &text[from..at]));
-                start = None;
-            }
-            (false, None) => start = Some(at),
-            _ => {}
-        }
-    }
-    found
+    let mut end = 0;
+    let pieces = text.split_inclusive(char::is_whitespace).map(|piece| {
+        end += piece.len();
+        (end - piece.len(), piece.trim_end())
+    });
+    pieces.filter(|(_, word)| !word.is_empty()).collect()
 }
 
 /// A caption word that reads as recognised takes the correction as it is. One edited by hand

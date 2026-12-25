@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    ImportedTimeline, Keyframe, MediaClip, Read, TextClip, TextShadow, TextStyle, Track, TrackKind, Transform,
-    Transition, TransitionKind, local_path,
+    ImportedTimeline, Keyframe, MediaClip, Read, Tally as Unread, TextClip, TextShadow, TextStyle, Track, TrackKind,
+    Transform, Transition, TransitionKind, local_path,
 };
 
 /// The timeline files of a draft, Windows' first.
@@ -241,20 +241,6 @@ struct CapKeyframe {
     time_offset: f64,
     #[serde(default)]
     values: Vec<f32>,
-}
-
-/// What was not read, counted by kind.
-#[derive(Default)]
-struct Unread(BTreeMap<String, usize>);
-
-impl Unread {
-    fn add(&mut self, what: impl Into<String>) {
-        *self.0.entry(what.into()).or_default() += 1;
-    }
-
-    fn lines(self) -> Vec<String> {
-        self.0.into_iter().map(|(what, n)| if n == 1 { what } else { format!("{what} ({n} times)") }).collect()
-    }
 }
 
 /// Reads a draft's timeline from its bytes; `folder` is the draft's, where its own copies of media are.

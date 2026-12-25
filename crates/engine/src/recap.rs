@@ -439,7 +439,7 @@ fn speed_text(speed: f64) -> String {
     if speed >= 9.95 { format!("{speed:.0}×") } else { format!("{speed:.1}×").replace(".0×", "×") }
 }
 
-fn count(n: usize, one: &str, many: &str) -> String {
+pub fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 

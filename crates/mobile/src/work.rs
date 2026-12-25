@@ -148,9 +148,7 @@ fn write_draft(file: &Path, png: &[u8]) -> Result<()> {
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.write_header()?.write_image_data(rgba)?;
+    std::fs::write(path, nuzky_engine::enhance::png(rgba, width, height)?)?;
     Ok(())
 }
 

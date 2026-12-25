@@ -179,7 +179,7 @@ pub(crate) fn placed<'a>(timeline: &'a ImportedTimeline, track: &'a Track, rate:
 
 /// Lines of what was left out, counted by kind.
 #[derive(Default)]
-pub(crate) struct Tally(BTreeMap<String, usize>);
+pub struct Tally(BTreeMap<String, usize>);
 
 impl Tally {
     pub fn add(&mut self, what: impl Into<String>) {

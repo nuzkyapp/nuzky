@@ -385,10 +385,7 @@ fn warn_effects(project: &Project) {
 }
 
 fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
-    let mut bytes = Vec::new();
-    let mut enc = png::Encoder::new(&mut bytes, w, h);
-    enc.set_color(png::ColorType::Rgba);
-    enc.write_header()?.write_image_data(rgba)?;
+    let bytes = nuzky_engine::enhance::png(rgba, w, h)?;
     // Renaming over the destination leaves a hard-linked source file untouched.
     let tmp = path.with_file_name(format!(".nuzky-frame-{}.png", new_id()));
     let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));

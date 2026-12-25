@@ -16,7 +16,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use nuzky_engine::{
     edit::new_id,
     model::AssetKind,
-    plugin_effects::{self, EffectKind},
+    plugin_effects::{self, EffectKind, listed},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -438,15 +438,6 @@ fn facts(manifest: &Manifest, runs: bool) -> Vec<Fact> {
     facts
 }
 
-/// "A", "A and B", "A, B and C".
-fn listed(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 fn sentence(fact: Fact, manifest: &Manifest, files: &[Listing]) -> String {
     match fact {
         Fact::Changes => "Can change anything in this project, as one step you can undo.".into(),
@@ -629,7 +620,7 @@ pub fn entries(gallery: &Gallery, plugins: &Path) -> Vec<Entry> {
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
     for listed in &gallery.plugins {
-        let Some(id) = listed.manifest.get("id").and_then(Value::as_str).filter(|id| plugins::is_id(id)) else {
+        let Some(id) = listed.manifest.get("id").and_then(Value::as_str).filter(|id| plugin_effects::is_id(id)) else {
             continue;
         };
         if !seen.insert(id) {

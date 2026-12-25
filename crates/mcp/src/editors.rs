@@ -4,13 +4,12 @@
 //! computer reaches, they name copies in a folder beside the timeline (`export_to_carry`). The captions go beside
 //! it as `.srt` files. What the other editor will not get is said in plain words, once per kind.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, Stem, TrackKind, Transform};
 pub use nuzky_interchange::Format;
-use nuzky_interchange::{self as timeline, ImportedTimeline, Media, MediaClip};
+use nuzky_interchange::{self as timeline, ImportedTimeline, Media, MediaClip, Tally};
 
 /// What a timeline export wrote, or would write.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,19 +178,6 @@ pub fn name(format: Format) -> &'static str {
         Format::Otio => "OpenTimelineIO",
         Format::Fcpxml => "Final Cut Pro XML",
         Format::Xmeml => "Premiere Pro XML",
-    }
-}
-
-#[derive(Default)]
-struct Tally(BTreeMap<String, usize>);
-
-impl Tally {
-    fn add(&mut self, what: impl Into<String>) {
-        *self.0.entry(what.into()).or_default() += 1;
-    }
-
-    fn lines(self) -> Vec<String> {
-        self.0.into_iter().map(|(what, n)| if n == 1 { what } else { format!("{what} ({n} times)") }).collect()
     }
 }
 

@@ -30,12 +30,7 @@ pub struct Filmstrip {
 
 /// The RGBA picture as a PNG data URL.
 pub fn png_url(rgba: &[u8], width: u32, height: u32) -> Result<String> {
-    let mut bytes = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut bytes, width, height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.write_header()?.write_image_data(rgba)?;
-    }
+    let bytes = nuzky_engine::enhance::png(rgba, width, height)?;
     Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 

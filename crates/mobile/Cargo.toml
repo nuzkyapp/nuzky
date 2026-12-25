@@ -25,7 +25,6 @@ anyhow.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 log.workspace = true
-png = "0.18.1"
 libc = "0.2.190"
 # The version candle brings, so the phone carries one.
 zip = { version = "9.3.0", default-features = false }

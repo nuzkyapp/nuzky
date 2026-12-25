@@ -192,10 +192,7 @@ pub(crate) fn plan(
     let (mut edits, mut planned) = (Vec::new(), 0);
     for (i, (call, checked)) in calls.iter().zip(checked).enumerate() {
         progress(i as f32 / calls.len() as f32);
-        let mut media = project.clone();
-        for asset in &mut media.assets {
-            asset.path = reach.dir.join(&asset.path).to_string_lossy().into_owned();
-        }
+        let media = crate::tools::with_full_paths(&project, &reach.dir);
         let edit =
             edit((&transcripts, &reach.cache), checked, &project, &media).map_err(|e| located(i, &call.tool, e))?;
         std::thread::sleep(reach.slow);

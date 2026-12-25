@@ -9,13 +9,9 @@ use anyhow::{Context, Result, bail};
 use nuzky_engine::{Project, format::Saved, replace::replace};
 use serde::{Serialize, de::DeserializeOwned};
 
-const HELD_PATIENCE: Duration = Duration::from_secs(1);
+pub(crate) use crate::store::sidecar;
 
-pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
-}
+const HELD_PATIENCE: Duration = Duration::from_secs(1);
 
 /// Temporary JSON writes live beside their destination, inside its sidecar namespace.
 pub fn json_temp_path(path: &Path) -> PathBuf {
