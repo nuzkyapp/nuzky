@@ -18,7 +18,7 @@ export const useCanvasRatio = () => useEditor((s) => (s.snap ? s.snap.project.ca
 export const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 /** The stills tiles on screen want, with how many tiles want each and the project they were asked in. */
-const wanted = new Map<string, { request: TileRequest; count: number; epoch: string | undefined }>();
+const wanted = new Map<string, { request: TileRequest; count: number; epoch: string | undefined; replaces: boolean }>();
 let timer = 0;
 let drawing = false;
 
@@ -33,7 +33,7 @@ async function draw() {
   const { stills } = usePictures.getState();
   const epoch = currentEpoch();
   // A tile of the project open before draws nothing: it is about to ask again for this one.
-  const keys = [...wanted].filter(([k, w]) => !(k in stills) && w.epoch === epoch).map(([k]) => k);
+  const keys = [...wanted].filter(([k, w]) => !(k in stills) && w.epoch === epoch && !(w.replaces && untilEditsRest)).map(([k]) => k);
   if (keys.length === 0) return;
   drawing = true;
   let frames: (TileFrame | null)[];
@@ -62,15 +62,31 @@ function forget<T>(pictures: Record<string, T>, keep = 300): Record<string, T> {
 
 const REST_MS = 300;
 
+let untilEditsRest = 0;
+useEditor.subscribe((s, prev) => {
+  if (s.snap?.revision === prev.snap?.revision) return;
+  window.clearTimeout(untilEditsRest);
+  untilEditsRest = window.setTimeout(() => {
+    untilEditsRest = 0;
+    schedule();
+  }, REST_MS);
+});
+
 /** Where the playhead rests, so tiles that show the picture there are not drawn again on every frame it passes. */
 export function useRestingPlayhead(): number {
   const [at, setAt] = useState(() => useEditor.getState().timeUs);
   useEffect(() => {
     let timer = 0;
+    let restedIn = currentEpoch();
+    const rest = () => {
+      restedIn = currentEpoch();
+      setAt(useEditor.getState().timeUs);
+    };
     const stop = useEditor.subscribe((s, prev) => {
-      if (s.timeUs === prev.timeUs && s.playing === prev.playing) return;
+      const justOpened = s.snap?.sessionEpoch !== restedIn;
+      if (s.timeUs === prev.timeUs && s.playing === prev.playing && !justOpened) return;
       window.clearTimeout(timer);
-      if (!s.playing) timer = window.setTimeout(() => setAt(useEditor.getState().timeUs), REST_MS);
+      if (!s.playing) timer = window.setTimeout(rest, justOpened ? 0 : REST_MS);
     });
     return () => {
       stop();
@@ -97,9 +113,12 @@ function useTileStill(shot: TileShot | null, epoch: string | undefined): TileFra
   request.current = shot?.request;
   useEffect(() => {
     if (!key || !request.current) return;
+    const replaces = last.current?.epoch === currentEpoch();
     const entry = wanted.get(key);
-    if (entry) entry.count++;
-    else wanted.set(key, { request: request.current(), count: 1, epoch: currentEpoch() });
+    if (entry) {
+      entry.count++;
+      entry.replaces &&= replaces;
+    } else wanted.set(key, { request: request.current(), count: 1, epoch: currentEpoch(), replaces });
     schedule();
     return () => {
       const left = wanted.get(key);
