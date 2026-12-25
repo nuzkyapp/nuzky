@@ -21,14 +21,28 @@ use nuzky_vision::models::{self, Model};
 use crate::jobs::{Jobs, check_cancelled};
 
 /// The files of `project` whose sound is not decoded into `cache` yet, each with its sound cache, leaving out those
-/// that `failed`.
+/// that `failed`. The files clips play come first, as only a few are decoded at a time.
 pub fn sound_to_decode(project: &Project, cache: &Path, failed: &HashSet<PathBuf>) -> Vec<(Asset, PathBuf)> {
-    project
+    let placed = placed(project);
+    let mut files: Vec<_> = project
         .assets
         .iter()
         .filter(|a| has_audio(a) && Path::new(&a.path).is_file())
         .map(|asset| (asset.clone(), nuzky_engine::audio::pcm_path(cache, asset)))
         .filter(|(_, path)| !path.exists() && !failed.contains(path))
+        .collect();
+    files.sort_by_key(|(asset, _)| !placed.contains(asset.id.as_str()));
+    files
+}
+
+/// The files the clips of `project` play, on all its timelines, by id.
+pub fn placed(project: &Project) -> HashSet<&str> {
+    let clips = project.all_tracks().flat_map(|t| &t.clips);
+    clips
+        .filter_map(|clip| match &clip.content {
+            ClipContent::Media { asset_id, .. } => Some(asset_id.as_str()),
+            _ => None,
+        })
         .collect()
 }
 

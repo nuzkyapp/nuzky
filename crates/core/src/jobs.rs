@@ -37,6 +37,10 @@ const PROJECT_WORK: [&str; 11] = [
     "speech",
 ];
 
+/// Files whose sound is decoded at the same time. Each holds four files open, and macOS lets an app started from the
+/// Finder open 256.
+const SOUNDS_AT_ONCE: usize = 4;
+
 /// The jobs running now, by id with the flag that stops each.
 #[derive(Default)]
 pub struct Jobs(Mutex<HashMap<String, Arc<AtomicBool>>>);
@@ -110,7 +114,8 @@ impl Jobs {
 
 /// Exports run one at a time; captions, transcripts and style learning share one recognition slot. Project work
 /// being stopped leaves its slot at once, so the project opened next can start its own: the lock beside the models
-/// (`transcript::recognise`) makes recognition wait until the last one has let go.
+/// (`transcript::recognise`) makes recognition wait until the last one has let go. Sound is decoded a few files at a
+/// time.
 fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
     let kind = self::kind(id);
     let conflicts = |(running, cancel): (&String, &Arc<AtomicBool>)| {
@@ -131,7 +136,9 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             _ => false,
         }
     };
-    jobs.contains_key(id) || jobs.iter().any(conflicts)
+    let decoding =
+        || jobs.iter().filter(|(id, stop)| self::kind(id) == "audio" && !stop.load(Ordering::Relaxed)).count();
+    jobs.contains_key(id) || jobs.iter().any(conflicts) || kind == "audio" && decoding() >= SOUNDS_AT_ONCE
 }
 
 pub fn check_cancelled(cancel: &AtomicBool) -> anyhow::Result<()> {
@@ -193,5 +200,17 @@ mod tests {
             "an export or a download keeps its slot until it ends"
         );
         assert!(busy(&jobs, "transcript:a"), "the stopping job keeps its own id until it ends");
+    }
+
+    /// macOS lets an app open 256 files, so decoding the sound of 100 imported ones at once left some without it.
+    #[test]
+    fn the_sound_of_many_files_is_decoded_a_few_at_a_time() {
+        let jobs = Jobs::default();
+        let running: Vec<_> = (0..100).filter_map(|file| jobs.register(&format!("audio:{file}"))).collect();
+        assert_eq!(running.len(), SOUNDS_AT_ONCE);
+        jobs.unregister("audio:0");
+        assert!(jobs.register("audio:50").is_some() && jobs.register("audio:51").is_none());
+        running[1].store(true, Ordering::Relaxed);
+        assert!(jobs.register("audio:51").is_some(), "a file that left the project holds nobody up");
     }
 }
