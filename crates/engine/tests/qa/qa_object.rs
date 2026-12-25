@@ -104,9 +104,6 @@ fn wrong(shown: &[u8], recorded: &[u8], inside: [u8; 3], outside: [u8; 3]) -> us
 
 #[test]
 fn an_object_is_cut_out_of_every_frame_alike_in_the_preview_and_the_export() {
-    if !available() {
-        return;
-    }
     const WHITE: [u8; 3] = [255; 3];
     const GREY: [u8; 3] = [80; 3];
     const GREEN: [u8; 3] = [0, 255, 0];

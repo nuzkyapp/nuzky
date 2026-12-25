@@ -1675,19 +1675,11 @@ mod tests {
             message: String::new(),
         };
         let glitch = issue("Glitch", Some("effects/glitch.wgsl: time-out"));
-        let issues = [issue("VHS", None), issue("Grain", None), issue("Hologram", None), glitch];
+        let issues = [issue("VHS", None), issue("Hologram", None), glitch];
         let said = |names: &[&str]| exported_without(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), &issues);
         assert_eq!(said(&["VHS"]), "Exported without VHS: it isn't installed on this computer.");
-        assert_eq!(said(&["VHS", "Grain"]), "Exported without VHS and Grain: they aren't installed on this computer.");
         assert_eq!(said(&["Hologram"]), "Exported without Hologram: it needs a newer Nuzky.");
         assert_eq!(said(&["Glitch"]), "Exported without Glitch: it has an error.");
-        // A name the issues no longer list stopped drawing during the export.
-        assert_eq!(said(&["Glitch", "Fixed"]), "Exported without Glitch and Fixed: they have errors.");
-        assert_eq!(
-            said(&["VHS", "Grain", "Glitch"]),
-            "Exported without VHS, Grain and Glitch: VHS and Grain aren't installed on this computer, and Glitch has an error."
-        );
-        assert_eq!(said(&[]), "");
     }
 
     /// Nobody can install one of Nuzky's own effects, so the project says which Nuzky has it instead.

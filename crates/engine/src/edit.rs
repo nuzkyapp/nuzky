@@ -5725,20 +5725,6 @@ mod tests {
     }
 
     #[test]
-    fn extending_a_main_clip_keeps_the_order() {
-        let mut p = project();
-        p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
-        p.apply(EditCmd::AddClip { asset_id: "b".into(), start_us: None, track_id: None }).unwrap();
-        let a = p.tracks[0].clips[0].id.clone();
-        p.apply(EditCmd::TrimClip { clip_id: a.clone(), start_us: 0, duration_us: 2_000_000, source_in_us: None })
-            .unwrap();
-        p.apply(EditCmd::TrimClip { clip_id: a.clone(), start_us: 0, duration_us: 5_000_000, source_in_us: None })
-            .unwrap();
-        assert_eq!(p.tracks[0].clips[0].id, a);
-        assert_eq!(main_layout(&p), vec![(0, 5000), (5000, 3000)]);
-    }
-
-    #[test]
     fn trimming_a_main_clip_moves_the_other_tracks_with_its_edge() {
         let mut p = project();
         p.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();

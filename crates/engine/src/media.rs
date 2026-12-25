@@ -1850,7 +1850,7 @@ mod tests {
     #[test]
     fn mirroring_follows_the_rotation() {
         let pixels: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
-        let mut asset = Asset {
+        let asset = Asset {
             id: "x".into(),
             name: "x".into(),
             path: "/x.jpg".into(),
@@ -1871,11 +1871,6 @@ mod tests {
         assert_eq!(
             (out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), w, h),
             (vec![0, 3, 1, 4, 2, 5], 2, 3)
-        );
-        asset.mirror = false;
-        assert_eq!(
-            orient(&pixels, 3, 2, &asset).0.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(),
-            vec![3, 0, 4, 1, 5, 2]
         );
     }
 

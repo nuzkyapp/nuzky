@@ -174,6 +174,8 @@ fn cut_moved_and_trimmed_clips_show_every_frame_once() {
     let a = bench.coded("a.mp4", Half::Top, 0, Timing::Steady(30, 1), 90);
     let b = bench.coded("b.mp4", Half::Bottom, 500, Timing::Steady(30, 1), 60);
     let mut p = timeline(&[&a, &b], 30);
+    let odd = (SIZE.0 + 1, SIZE.1 + 1);
+    (p.canvas.width, p.canvas.height) = odd;
     // Pictures 20 to 40 of the first video go, then 31 to 32 of what is left, one alone, and the start of the second.
     cut(&mut p, 20, 41);
     cut(&mut p, 31, 32);

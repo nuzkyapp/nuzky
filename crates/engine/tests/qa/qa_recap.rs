@@ -101,9 +101,6 @@ fn recap(dir: &Path) -> Recap {
 
 #[test]
 fn recap_keeps_an_existing_file_and_stops_when_cancelled() {
-    if !available() {
-        return;
-    }
     let d = dir("recap-refuse");
     let recap = recap(&d);
     let out = d.join("existing.mp4");

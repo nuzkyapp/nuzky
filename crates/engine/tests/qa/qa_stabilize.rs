@@ -68,9 +68,6 @@ fn darkest_edge(rgba: &[u8]) -> u8 {
 
 #[test]
 fn a_shaky_phone_video_stands_still_across_a_split_and_a_speed_change_in_the_preview_and_the_export() {
-    if !available() {
-        return;
-    }
     let dir = dir("stabilize");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
@@ -148,9 +145,6 @@ fn a_shaky_phone_video_stands_still_across_a_split_and_a_speed_change_in_the_pre
 
 #[test]
 fn a_pan_goes_on_without_the_shake() {
-    if !available() {
-        return;
-    }
     let dir = dir("stabilize");
     let cache = dir.join("cache-pan");
     let _ = std::fs::remove_dir_all(&cache);

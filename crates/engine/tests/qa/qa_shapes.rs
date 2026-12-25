@@ -40,9 +40,6 @@ fn at(x: f32, y: f32, scale: f32) -> Transform {
 
 #[test]
 fn the_export_draws_shapes_as_the_preview_does() {
-    if !available() {
-        return;
-    }
     let d = dir("shapes-export");
     let mut p = white(640, 360);
     add(&mut p, ShapeKind::Ellipse, outline(600.0, 120.0, "#0a84ff", 4.0), at(0.0, 0.0, 1.0));

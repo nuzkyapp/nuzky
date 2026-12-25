@@ -3,7 +3,6 @@ use nuzky_engine::media::describe;
 
 #[test]
 fn describe_phone_headers_without_private_metadata() {
-    assert!(available(), "ffmpeg is required for this test");
     let d = dir("describe-phone");
     let source = d.join("source.mov");
     ff(
