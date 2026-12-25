@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use crate::jobs::{self, Report};
 use crate::work::check_room;
 
-/// The size of each set of models and what of it is not on the phone yet, in bytes: `all` is what Get set up
-/// offers, the others what one feature reads.
+/// The size of each set of models and what of it is not on the phone yet, in bytes: `frames` is what Get set up
+/// offers, the others but `all` what one feature reads.
 pub fn models() -> Value {
     let dir = models_dir();
     let sizes = |set: &[Model]| {
@@ -45,7 +45,7 @@ pub fn get(set: &[Model], (label, phase): (&str, &str), cancel: &AtomicBool, rep
         .map_err(|error| download_failed(error, &label.to_lowercase()))
 }
 
-/// Downloads the models of `name` (`all`, `background`, `person`, `eyes` or `object`) that are missing, each checked against its pinned
+/// Downloads the models of `name` (`all`, `frames`, `background`, `person`, `eyes` or `object`) that are missing, each checked against its pinned
 /// SHA-256, continuing where a download stopped. What the open project's clips waited for them to find starts then.
 pub fn download(name: &str) -> Result<Value> {
     let set = nuzky_core::vision::set(Some(name));

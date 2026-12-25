@@ -32,15 +32,17 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { needsPerson, thumbnailOf } from '../../../src/lib/coverParts';
 import { isCaptionTrack } from '../../../src/lib/project';
 import { share } from '../../modules/nuzky-engine';
 import { saveCaptions } from '../captionFiles';
 import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
-import { fileUri, message, runJob, useEngine } from '../engine';
+import { call, fileUri, message, runJob, sessionEpoch, useEngine } from '../engine';
 import { fill, saveFile, saveToFolder } from '../files';
 import { say } from '../Messages';
-import { useSettings } from '../settings';
+import { getVision } from '../models';
+import { onCellular, useSettings } from '../settings';
 import { color, font, gallery, time } from '../theme';
 import { useChapterList } from '../transcript';
 import { Button, GlassButton, NavBar, Segmented } from '../ui';
@@ -184,6 +186,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
   const [credits] = useState(() => creditsOf(result.path));
   const captioned = useEngine((s) => !!s.snapshot?.project.tracks.some((t) => isCaptionTrack(t) && t.clips.length > 0));
   const chapters = useChapterList();
+  const download = useEngine((s) => Object.values(s.jobs).find((job) => job.kind === 'vision-models' && !job.done));
   const current = made[tab];
   const done = current?.state === 'done' ? current : null;
   const tabs: Tab[] = ['video', ...(cover ? (['cover'] as const) : [])];
@@ -191,10 +194,14 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
 
   const make = async (next: Tab) => {
     setTab(next);
-    if (next === 'video' || made[next]) return;
+    if (next === 'video' || (made[next] && made[next].state !== 'failed')) return;
+    const epoch = sessionEpoch();
     setMade((m) => ({ ...m, [next]: { state: 'making', progress: 0 } }));
     try {
-      const job = await runJob('exportCover', { format: cover, path: `${stem(result.path)} cover.jpg` });
+      const drawn = cover && thumbnailOf(useEngine.getState().snapshot?.project, cover);
+      if (drawn && needsPerson(drawn) && !(await getVision('mask', await onCellular()))) return showVideo();
+      if (epoch !== sessionEpoch()) return;
+      const job = await runJob('exportCover', { format: cover, path: `${stem(result.path)} cover.jpg`, epoch });
       if (job.error) throw new Error(job.error);
       const meta = [`${job.result.width} × ${job.result.height}`, fileSize(job.result.bytes, 1)].join(DOT);
       const aspect = job.result.width / job.result.height;
@@ -205,9 +212,13 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
     }
   };
 
-  const editCover = () => {
+  const showVideo = () => {
     setTab('video');
     setMade(({ video }) => ({ video }));
+  };
+
+  const editCover = () => {
+    showVideo();
     router.push('/cover');
   };
 
@@ -268,9 +279,16 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
       )}
       {card && done && !still && <Player key={done.path} path={done.path} durationUs={done.durationUs} size={card} sound={sound} />}
       {current?.state === 'making' && <ActivityIndicator color={color.fg} />}
+      {current?.state === 'making' && download && (
+        <>
+          <Text style={styles.failed}>{`Downloading the person model · ${Math.floor((download.progress ?? 0) * 100)} %`}</Text>
+          <Button kind="raised" height={44} label="Stop" onPress={() => call('cancel', { id: download.id }).catch(() => {})} />
+        </>
+      )}
       {current?.state === 'failed' && (
         <>
           <Text style={styles.failed}>{current.error}</Text>
+          <Button kind="raised" height={44} label="Try again" onPress={() => make(tab)} />
           <Button kind="raised" height={44} label="Edit the cover" onPress={editCover} />
         </>
       )}

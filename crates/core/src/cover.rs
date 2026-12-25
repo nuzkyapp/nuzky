@@ -432,13 +432,7 @@ impl CoverExport {
         renderer.wait_for_effects();
         let frame = renderer.thumbnail_frame_until(project, thumbnail, cancel)?;
         let mask = if thumbnail.needs_mask() {
-            nuzky_mcp::vision_models::download_models(
-                nuzky_vision::models::MASK,
-                false,
-                "Downloading cover models",
-                cancel,
-                |value, phase| report(value, Some(phase)),
-            )?;
+            crate::vision::download(Some("mask"), false, cancel, report)?;
             let size = (frame.width, frame.height);
             let (alpha, _) = nuzky_vision::subject_alpha(
                 &frame.data,

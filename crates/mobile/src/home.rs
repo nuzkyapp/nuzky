@@ -281,7 +281,8 @@ pub fn computer() -> Computer {
     Computer {
         memory_gb: memory_gb(),
         speech_models: models,
-        face_models: nuzky_vision::models::missing(nuzky_vision::models::ALL, &nuzky_analysis::models_dir()).is_empty(),
+        face_models: nuzky_vision::models::missing(nuzky_vision::models::FRAMES, &nuzky_analysis::models_dir())
+            .is_empty(),
     }
 }
 
