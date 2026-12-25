@@ -748,6 +748,12 @@ fn a_title_goes_in_by_style_name_placed_and_moving() {
         (&json!(40), &json!(600), &json!("#123456")),
         "a size alone keeps the rest of the look"
     );
+    let red_then_big = json!([
+        {"type": "restyleTrack", "trackId": state["tracks"][0]["id"], "style": {"color": "#ff0000"}},
+        {"type": "updateClip", "clipId": own["id"], "style": {"fontSize": 70.0}},
+    ]);
+    let why = c.error("apply_edits", json!({"run_id": run, "request_id": "both", "edits": red_then_big}));
+    assert!(why.contains("restyleTrack earlier in this call"), "{why}");
     let bare =
         json!({"type": "addText", "startUs": 0, "durationUs": 1_000_000, "text": "Hi", "style": {"maxWidth": 9}});
     let why = c.error("apply_edits", json!({"run_id": run, "request_id": "bare", "edits": [bare]}));

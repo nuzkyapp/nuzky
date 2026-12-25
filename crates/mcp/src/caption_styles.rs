@@ -218,13 +218,21 @@ pub(crate) fn write_out(edits: &mut Value, project: &Project) -> Result<()> {
         *edits = serde_json::from_str(sent).context("INVALID_ARGUMENTS: edits must be a JSON array of edits")?;
     }
     let mut looks: HashMap<String, Value> = HashMap::new();
+    let mut restyled = None;
     for (i, edit) in edits.as_array_mut().into_iter().flatten().enumerate() {
         let new = edit["type"] == "addText";
         let takes_one = new || edit["type"] == "updateClip";
+        restyled = restyled.or_else(|| RESTYLING.into_iter().find(|kind| edit["type"] == **kind));
         let Some(edit) = edit.as_object_mut() else { continue };
         let clip_id = edit.get("clipId").and_then(Value::as_str).map(str::to_owned);
         let Some(name) = edit.remove("stylePreset").filter(|name| !name.is_null()) else {
-            if takes_one && let Some(style) = edit.get_mut("style") {
+            if takes_one && let Some(style) = edit.get_mut("style").filter(|style| style.is_object()) {
+                ensure!(
+                    whole(style) || restyled.is_none(),
+                    "INVALID_ARGUMENTS: edits[{i}].style changes a part of a look that {} earlier in this call may \
+                     change too: send it in the next apply_edits",
+                    restyled.unwrap_or_default()
+                );
                 complete(style, i, clip_id.as_deref(), &looks, project)?;
                 looks.extend(clip_id.map(|id| (id, style.clone())));
             }
@@ -251,6 +259,14 @@ pub(crate) fn write_out(edits: &mut Value, project: &Project) -> Result<()> {
     Ok(())
 }
 
+/// The edits besides updateClip that change how texts already there look, or which texts are there.
+const RESTYLING: [&str; 5] = ["restyleTrack", "pasteAttributes", "setCanvas", "setLayout", "openTimeline"];
+
+/// Whether a style has what the engine cannot fill in, so it stands for a whole look.
+fn whole(style: &Value) -> bool {
+    style.get("fontSize").is_some() && style.get("color").is_some()
+}
+
 /// Fills a `style` that lacks what every style has with the rest of its text's look: the one an earlier edit of the
 /// same call gave it (`looks`), else the one in the project.
 fn complete(
@@ -260,8 +276,7 @@ fn complete(
     looks: &HashMap<String, Value>,
     project: &Project,
 ) -> Result<()> {
-    let whole = |style: &Value| style.get("fontSize").is_some() && style.get("color").is_some();
-    if !style.is_object() || whole(style) {
+    if whole(style) {
         return Ok(());
     }
     let clip_id = clip_id.with_context(|| {
