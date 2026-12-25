@@ -247,14 +247,15 @@ fn free_media(args: &Args, app: &App) -> Result<Value> {
     })
 }
 
-/// The copied videos and voiceovers there were when the app started. What came since may belong to a clip that is not
-/// placed or saved yet, so `tidy` never looks at it.
+/// The copied and downloaded videos and voiceovers there were when the app started. What came since may belong to a clip
+/// that is not placed or saved yet, so `tidy` never looks at it.
 static MEDIA_AT_START: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Deletes the projects whose time in the Trash is over, and once a day the copied videos and voiceovers no project
 /// names, such as those of clips that were replaced or of a project that was never made, and what was prepared from them.
 fn tidy(cache: &Path) -> Result<()> {
     crate::assistant::forget_exports(cache);
+    nuzky_mcp::videos::forget(cache);
     let data = store::data_dir();
     let mut freed = trash::expire(&data)?;
     let done = cache.join("tidied");

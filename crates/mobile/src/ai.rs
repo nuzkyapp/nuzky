@@ -25,10 +25,9 @@ use serde_json::{Value, json};
 
 use crate::{assistant, emit, jobs, trash};
 
-/// Tools that cannot work on the phone: plugins are compiled out, there is no yt-dlp, and a timeline for another editor
-/// names media by paths no other app can open.
-const LEFT_OUT: [&str; 6] =
-    ["list_plugins", "plugin_gallery", "save_plugin", "run_plugin", "add_youtube_video", "export_timeline"];
+/// Tools that cannot work on the phone: plugins are compiled out, and a timeline for another editor names media by
+/// paths no other app can open.
+const LEFT_OUT: [&str; 5] = ["list_plugins", "plugin_gallery", "save_plugin", "run_plugin", "export_timeline"];
 
 /// What the guide, written for a computer, does not know.
 const HERE: &str = "This Nuzky is the app on the user's phone. There is no terminal, no desktop window and no folder \
@@ -38,7 +37,8 @@ rate and the loudness, and the phone's encoder writes HEVC or H.264. Leave chapt
 them from Transcript, Chapters. Where the guide sends the user to Get set up or the Transcript tab for a model, say \
 Settings. Settings downloads only the face models, which reframe and analyze kind thumbnail_frames read; the larger person \
 model comes from the cover editor or when you ask again after the user's next message, so without it leave out only what \
-cuts out a person.";
+cuts out a person. YouTube links work without yt-dlp here, so never ask for it: when SOURCE_FAILED comes back twice, say \
+that YouTube changed something and a newer Nuzky may fix it.";
 
 pub static PANEL: LazyLock<AgentPanel> = LazyLock::new(AgentPanel::default);
 

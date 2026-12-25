@@ -89,11 +89,12 @@ private func read(_ json: String) -> [String: Any]? {
 }
 
 /// Apple wants files that can be had again left out of the user's iCloud backup: the models, which download again, and
-/// the videos copied from Photos. A project restored without its video asks for it. The file with the user's Freesound
-/// key stays out too; writing it again brings it back in, so this runs each time the app is left.
+/// the videos copied from Photos or downloaded from a link. A project restored without its video asks for it. The file
+/// with the user's Freesound key stays out too; writing it again brings it back in, so this runs each time the app is
+/// left.
 private func leaveOutOfBackup() {
   let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-  for folder in ["models", "media"] {
+  for folder in ["models", "media", "videos"] {
     var url = documents.appendingPathComponent("nuzky/\(folder)", isDirectory: true)
     var values = URLResourceValues()
     values.isExcludedFromBackup = true

@@ -20,11 +20,22 @@ const KEPT_DAYS: u64 = 30;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const NOTE: &str = "trashed.json";
 /// The folders of the data folder whose entries belong to the projects that name them: a folder of `media` for each
-/// copied video, a file of `recordings` for each voiceover.
-const OWNED: [&str; 2] = ["media", "recordings"];
+/// copied video, a file of `recordings` for each voiceover and of `videos` for each video from a YouTube link.
+const OWNED: [&str; 3] = ["media", "recordings", "videos"];
 /// Folders of the data folder whose files never name one of those.
-const NAME_NO_MEDIA: [&str; 10] =
-    ["media", "recordings", "models", "fonts", "samples", "transcripts", "sounds", "secrets", "style", "luts"];
+const NAME_NO_MEDIA: [&str; 11] = [
+    "media",
+    "recordings",
+    "videos",
+    "models",
+    "fonts",
+    "samples",
+    "transcripts",
+    "sounds",
+    "secrets",
+    "style",
+    "luts",
+];
 
 /// One change at a time: a project on its way into the Trash or out of it must not slip past the look for what projects
 /// name, or its videos would be freed.

@@ -192,6 +192,7 @@ impl Ui for Shell {
 
 /// Has the AI's tools ask the user for the models they lack, as the app starts.
 pub fn start() {
+    nuzky_mcp::youtube::go_without_ytdlp();
     nuzky_mcp::transcript::ask_for_model_with(|cancel, progress| model_question::ask_speech(&Shell, cancel, progress));
     nuzky_mcp::vision_models::ask_for_models_with(|needed, cancel, progress| {
         model_question::ask_vision(&Shell, needed, cancel, progress)

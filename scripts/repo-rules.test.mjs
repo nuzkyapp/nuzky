@@ -35,6 +35,7 @@ const REACHES_NETWORK = {
   'crates/mcp/src/sounds.rs': 'Openverse or Freesound search and the chosen sound, over https',
   'crates/mcp/src/web_image.rs': 'the one public https picture an agent names, at most 20 MB',
   'crates/mcp/src/youtube.rs': 'github.com yt-dlp releases, when the user downloads or updates yt-dlp',
+  'crates/mcp/src/youtube/direct.rs': 'youtube.com and googlevideo.com on the phone: the video of a link the user gave, without an account',
   'crates/oauth/src/lib.rs': 'the token and revoke addresses of the sign-in it serves',
   'crates/oauth/src/listener.rs': 'a loopback listener for browser sign-in redirects',
   'src-tauri/src/preview_server.rs': 'a loopback WebSocket that sends preview frames to the app window, with a secret and an origin check',

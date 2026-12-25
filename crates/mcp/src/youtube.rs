@@ -2,6 +2,9 @@
 //! Nuzky downloads from yt-dlp's own releases when the user asks; Nuzky does not ship it. yt-dlp only
 //! ever gets a watch address Nuzky built from the video's id, or on stdin what it printed for that address a
 //! moment before, so nothing else in a pasted link reaches it, and it ignores the user's yt-dlp configuration.
+//! The phone, which cannot run it, asks YouTube itself (`direct`).
+mod direct;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -24,6 +27,13 @@ const MAX_JSON_BYTES: u64 = 16 << 20;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS: &str =
     "download:nuzky %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s";
+
+static WITHOUT_YTDLP: AtomicBool = AtomicBool::new(false);
+
+/// Has Nuzky ask YouTube itself from now on, as on a phone, which runs no other programs.
+pub fn go_without_ytdlp() {
+    WITHOUT_YTDLP.store(true, Ordering::Relaxed);
+}
 
 pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -487,6 +497,9 @@ pub struct Video {
 /// minute. `cancel` stops yt-dlp within 50 ms.
 pub fn video(id: &str, format: &str, max_bytes: u64, cancel: &AtomicBool) -> Result<Video> {
     ensure!(valid_id(id), "INVALID_LINK: {id:?} is not a YouTube video id");
+    if WITHOUT_YTDLP.load(Ordering::Relaxed) {
+        return direct::video(id, format, max_bytes, cancel);
+    }
     let _running = running();
     let mut child = command(format, &["--skip-download", "--dump-single-json", "--no-warnings", "--", &watch_url(id)])?
         .spawn()
@@ -550,15 +563,22 @@ pub fn download(
 ) -> Result<()> {
     ensure!(valid_id(id), "INVALID_LINK: {id:?} is not a YouTube video id");
     let watch = watch_url(id);
+    let mut from = |info: Option<&[u8]>| {
+        if WITHOUT_YTDLP.load(Ordering::Relaxed) {
+            return direct::download(id, format, path, info, max_bytes, cancel, &mut progress);
+        }
+        let source: &[&str] = if info.is_some() { &["--load-info-json", "-"] } else { &["--", &watch] };
+        download_from(source, info, format, path, max_bytes, cancel, &mut progress)
+    };
     if let Some(info) = info.filter(|info| !info.is_empty()) {
-        match download_from(&["--load-info-json", "-"], Some(info), format, path, max_bytes, cancel, &mut progress) {
+        match from(Some(info)) {
             Err(error) if !cancel.load(Ordering::Relaxed) => {
                 log::warn!("Downloading from the looked-up video failed, looking it up again: {error:#}")
             }
             result => return result,
         }
     }
-    download_from(&["--", &watch], None, format, path, max_bytes, cancel, &mut progress)
+    from(None)
 }
 
 fn download_from(
