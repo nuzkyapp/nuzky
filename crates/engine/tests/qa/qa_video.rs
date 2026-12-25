@@ -442,9 +442,10 @@ fn patch_error(rgba: &[u8], (w, h): (usize, usize), want: &[[f64; 3]]) -> (f64, 
 #[test]
 fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
     let ((cols, rows), (fw, fh)) = (LEVEL_PATCHES, LEVEL_FRAME);
-    let h264 = ["-c:v", "libx264"];
+    let h264 = ["-c:v", "libx264", "-preset", "ultrafast"];
     // As an iPhone records SDR: HEVC tagged hvc1 in a QuickTime file.
-    let hevc = ["-c:v", "libx265", "-x265-params", "log-level=error:pools=1:frame-threads=1", "-tag:v", "hvc1"];
+    let x265 = "log-level=error:pools=1:frame-threads=1";
+    let hevc = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265, "-tag:v", "hvc1"];
     let mut files = vec![("h264.mp4", false, &h264[..]), ("h264-full.mp4", true, &h264[..])];
     if has_encoder("libx265") {
         files.push(("iphone-hevc.mov", false, &hevc[..]));
@@ -551,8 +552,8 @@ fn hdr_bt2020_matches_an_exact_conversion_at_every_size() {
         let tags =
             ["-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", transfer];
         let input = ["-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-s", "1920x1080", "-r", "30", "-stream_loop", "2"];
-        let x265 =
-            ["-c:v", "libx265", "-x265-params", "log-level=error:pools=1:frame-threads=1:crf=4", "-tag:v", "hvc1"];
+        let x265 = "log-level=error:pools=1:frame-threads=1:crf=4";
+        let x265 = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265, "-tag:v", "hvc1"];
         let output = ["-pix_fmt", "yuv420p10le", "-frames:v", "3"];
         ff(&[&input[..], &tags, &["-i", raw.to_str().unwrap()], &x265, &output, &tags].concat(), &path);
 

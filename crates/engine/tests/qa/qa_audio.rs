@@ -259,12 +259,12 @@ fn tone_db(samples: &[f32], hz: f64, at: f64, len: f64) -> f64 {
 }
 
 /// Music on an audio track with ducking goes down by its `duck_db` while the talking head speaks and comes
-/// back in the pause, smoothly, the same in playback-sized buffers as in one go, and in the Reels export
+/// back in the pause, smoothly, the same in playback-sized buffers as in one go, and in an export
 /// levelled to -14 LUFS. Speech is a voice-like sound in 0.5–2.5 s and 5–7 s; the music is a 5 kHz tone.
 #[test]
 fn music_ducks_under_speech_and_comes_back_in_the_pause() {
     use nuzky_engine::audio::Mixer;
-    use nuzky_engine::export::{Delivery, ExportOptions, export};
+    use nuzky_engine::export::{AudioLoudness, ExportOptions, export};
     use std::sync::atomic::AtomicBool;
     let d = dir("ducking");
     let (talk, music) = (d.join("talk.mkv"), d.join("music.wav"));
@@ -349,8 +349,13 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
     // the tone is too near zero to read; a click would jump.
     assert!(step < 0.002, "the gain jumps by {step} between two samples");
 
-    let out = d.join("ducked-reel.mp4");
-    let options = ExportOptions { delivery: Some(Delivery::Reels), replace_existing: true, ..ExportOptions::default() };
+    let out = d.join("ducked.wav");
+    let options = ExportOptions {
+        audio_only: true,
+        audio_loudness: AudioLoudness::Social,
+        replace_existing: true,
+        ..ExportOptions::default()
+    };
     export(&p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
     let decoded = decode(&out, &[]);
     let speech = [1.4, 5.9].map(|t| tone_db(&decoded, 5000.0, t, 0.2));
