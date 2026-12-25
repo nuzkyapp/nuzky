@@ -1369,7 +1369,7 @@ impl Maker<'_> {
             && cells.iter().all(|c| c.suffix == cells[0].suffix && c.prefix == cells[0].prefix);
         let most = cells.iter().filter_map(|c| c.value).fold(0.0, f64::max);
         let high = (bottom - top) / rows as f32;
-        const TURNS: [&str; 9] = ["main", "dark", "accent", "light", "main", "dark", "accent", "light", "main"];
+        const TURNS: [&str; 4] = ["main", "dark", "accent", "light"];
         for (k, spec) in cells.iter().enumerate() {
             let (row, column) = (k / columns, k % columns);
             // The last row shares the width its cells have.
@@ -1384,7 +1384,7 @@ impl Maker<'_> {
             let name = spec.color.as_deref().unwrap_or(if columns == 1 {
                 if measured { ["main", "light"][k % 2] } else { ["main", "light", "main", "light"][k % 4] }
             } else {
-                TURNS[(k + if columns % 4 == 0 { row } else { 0 }) % 9]
+                TURNS[(k + if columns == 4 { 3 * row } else { 0 }) % 4]
             });
             let color = self.palette.named(name).ok_or_else(|| {
                 format!("{path}.cells[{k}].color: dark, main, accent, light or #RRGGBB, not \"{name}\"")
