@@ -1,4 +1,4 @@
-import { memo, useEffect } from "react";
+import { memo } from "react";
 import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Plus, Rewind, Shapes, SlidersHorizontal, Snowflake, TriangleAlert, Type } from "lucide-react";
 import { retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
@@ -7,7 +7,7 @@ import { adjustmentName } from "../../lib/effects";
 import { MAIN_TRACK, isCaptionTrack, stemName, useEditor, waveformKey } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
-import type { Animation, Asset, Clip, Filmstrip, Project, Track } from "../../lib/types";
+import type { Animation, Asset, Clip, Filmstrip, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
 import { Waveform } from "./Waveform";
 
@@ -47,9 +47,38 @@ const FADE_HANDLE = 16;
 /** A sound clip's name row; its waveform starts below it. */
 const WAVE_TOP = 17;
 
-export function clipAsset(project: Project, clip: Clip): Asset | undefined {
+/** What a clip's look takes from its track, the same object while that stays, whatever happens to the other clips. */
+export type ClipTrack = { id: string; kind: Track["kind"]; hidden: boolean; captions: boolean };
+
+const clipTracks = new Map<string, ClipTrack>();
+export function clipTrack(track: Track): ClipTrack {
+  const known = clipTracks.get(track.id);
+  const now = { id: track.id, kind: track.kind, hidden: track.hidden, captions: isCaptionTrack(track) };
+  if (known && known.kind === now.kind && known.hidden === now.hidden && known.captions === now.captions) return known;
+  clipTracks.set(track.id, now);
+  return now;
+}
+
+const ends = new WeakMap<Track, Map<string, Clip[]>>();
+/** Whether a clip starting at `startUs` goes on from another of `track` cut from the same file, within a millisecond. */
+export function continuesOn(track: Track, clip: Clip, startUs: number): boolean {
   const c = clip.content;
-  return c.type === "media" ? project.assets.find((a) => a.id === c.assetId) : undefined;
+  if (c.type !== "media") return false;
+  let at = ends.get(track);
+  if (!at) {
+    at = new Map();
+    for (const o of track.clips) {
+      if (o.content.type !== "media") continue;
+      const key = `${o.content.assetId} ${Math.floor((o.startUs + o.durationUs) / 1000)}`;
+      const there = at.get(key);
+      if (there) there.push(o);
+      else at.set(key, [o]);
+    }
+    ends.set(track, at);
+  }
+  const slot = Math.floor(startUs / 1000);
+  for (const s of [slot, slot - 1, slot + 1]) if (at.get(`${c.assetId} ${s}`)?.some((o) => o !== clip && Math.abs(o.startUs + o.durationUs - startUs) < 1000)) return true;
+  return false;
 }
 
 /** Frames from the filmstrip sprite matching the source time under each tile. */
@@ -100,7 +129,11 @@ function FilmstripTiles({
 export const ClipView = memo(function ClipView({
   clip,
   track,
-  project,
+  asset,
+  missing,
+  follows,
+  nth,
+  of,
   zoom,
   height,
   selected,
@@ -117,8 +150,14 @@ export const ClipView = memo(function ClipView({
   onContextMenu,
 }: {
   clip: Clip;
-  track: Track;
-  project: Project;
+  track: ClipTrack;
+  asset: Asset | undefined;
+  missing: boolean;
+  /** Cut from the same file as the clip right before it. */
+  follows: boolean;
+  /** Which clip of its track it is, and of how many, as only those in view are drawn. */
+  nth?: number;
+  of?: number;
   zoom: number;
   height: number;
   selected: boolean;
@@ -139,22 +178,15 @@ export const ClipView = memo(function ClipView({
   replacing?: "replace" | "short";
   /** While Undo or Redo is hovered: the clip stays as it is, so it steps back for the ones that change. */
   dimmed?: boolean;
-  onPointerDown?: (e: React.PointerEvent, clip: Clip, track: Track) => void;
+  onPointerDown?: (e: React.PointerEvent, clip: Clip, trackId: string) => void;
   onContextMenu?: (e: React.MouseEvent, clip: Clip) => void;
 }) {
-  const asset = clipAsset(project, clip);
   // Detached sound keeps pointing at the video file; the audio track decides how it looks.
   const sound = track.kind === "audio" || asset?.kind === "audio";
   const empty = !!asset?.emptyShot;
   const visual = !!asset && !sound && !empty;
   const thumb = useEditor((s) => (visual ? s.thumbs[asset.id] : undefined));
   const strip = useEditor((s) => (visual && asset.kind === "video" ? s.filmstrips[asset.id] : undefined));
-  const missing = useEditor((s) => !!asset && !!s.snap?.missing.includes(asset.id));
-  useEffect(() => {
-    if (!visual) return;
-    useEditor.getState().loadThumb(asset.id);
-    if (asset.kind === "video") useEditor.getState().loadFilmstrip(asset.id);
-  }, [asset, visual]);
 
   const { startUs, durationUs } = timing ?? clip;
   const c = clip.content;
@@ -162,7 +194,7 @@ export const ClipView = memo(function ClipView({
   const left = (startUs / US) * zoom + 1;
   const width = Math.max(2, (durationUs / US) * zoom - 2);
   const innerH = height - 8;
-  const isCaption = c.type === "text" && isCaptionTrack(track);
+  const isCaption = c.type === "text" && track.captions;
   // Captions run the video's length, so they are a quiet tint of their colour with a full-colour top edge; selected, solid.
   const bg = c.type === "adjustment" ? "bg-clip-adjustment" : c.type === "shape" ? "bg-clip-shape" : c.type === "graphic" ? "bg-clip-graphic" : c.type === "text" ? (isCaption ? (selected ? "bg-clip-captions" : "bg-clip-captions/55 caption-edge") : "bg-clip-title") : sound ? "bg-clip-audio" : empty ? "bg-panel" : asset?.kind === "image" ? "bg-clip-image" : "bg-clip-video";
   const speed = c.type === "media" ? c.speed : 1;
@@ -174,8 +206,7 @@ export const ClipView = memo(function ClipView({
   const captionText = isCaption ? (fitWords(label, width - 8) ?? "") : "";
   // A piece cut from the same file as the clip right before it keeps only its length; the run's first piece, and a
   // selected one, name the file, so a row of cuts does not repeat one name over every picture.
-  const continues =
-    c.type === "media" && !selected && track.clips.some((o) => o !== clip && o.content.type === "media" && o.content.assetId === c.assetId && Math.abs(o.startUs + o.durationUs - startUs) < 1000);
+  const continues = follows && !selected;
   const sourceInUs = timing?.sourceInUs ?? (c.type === "media" ? c.sourceInUs : 0);
   const soundStrip = visual && c.type === "media" && asset.kind === "video" && asset.hasAudio && c.volume > 0;
   const local: [number, number] = [visible[0] - left, visible[1] - left];
@@ -194,8 +225,10 @@ export const ClipView = memo(function ClipView({
       data-peek={mark}
       role={ghost ? undefined : "option"}
       aria-selected={ghost ? undefined : selected}
+      aria-posinset={nth}
+      aria-setsize={of}
       tabIndex={ghost ? undefined : tabbable ? 0 : -1}
-      onPointerDown={onPointerDown ? (e) => onPointerDown(e, clip, track) : undefined}
+      onPointerDown={onPointerDown ? (e) => onPointerDown(e, clip, track.id) : undefined}
       onContextMenu={onContextMenu ? (e) => onContextMenu(e, clip) : undefined}
       className={`group absolute top-1 bottom-1 overflow-hidden ${"rounded-[4px]"} ${bg} ${ghost ? "z-30 opacity-85 shadow-[0_4px_12px_rgb(0_0_0/.5)]" : `[contain:layout_paint_style] ${onScreen ? "" : "[content-visibility:hidden]"} ${selected ? "z-10" : ""}`} ${
         track.hidden ? "opacity-40" : dimmed ? "opacity-35" : ""

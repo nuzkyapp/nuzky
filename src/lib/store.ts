@@ -9,6 +9,7 @@ import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, Stabilize, ModelQuestion, Stem, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import { shownKey } from "./keys";
+import { share } from "./share";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
 import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
@@ -592,6 +593,8 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (previous?.sessionEpoch === snap.sessionEpoch && snap.revision < previous.revision) return;
     // A late reply from the project open before must not switch the editor back to it.
     if (previous && previous.sessionEpoch !== snap.sessionEpoch && !opened) return;
+    // Clips, tracks and media the change left alone stay the same objects, so only what changed is drawn again.
+    if (previous?.sessionEpoch === snap.sessionEpoch) snap.project = share(previous.project, snap.project);
     const ids = new Set(allClips(snap.project).map((c) => c.id));
     const kept = keepSelection ? get().selection.filter((id) => ids.has(id)) : [];
     const { cut, snap: prev } = get();

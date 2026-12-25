@@ -276,7 +276,7 @@ while (performance.now() - start < 60000) {
   await frame();
   const s = st.getState(), now = performance.now() - start;
   const here = s.view === 'editor' && s.snap?.path === arguments[0];
-  if (here && shown === null && document.querySelectorAll('[data-timeline] [data-clip-id]').length > 20) shown = now;
+  if (here && shown === null && document.querySelectorAll('[data-timeline] [data-clip-id]').length > 0) shown = now;
   if (here && first === null && painted() > before && shown !== null) first = now;
   if (here && strips === null && shown !== null && s.snap.project.assets.filter((a) => a.kind === 'video').every((a) => s.filmstrips[a.id])) strips = now;
   if (shown !== null && first !== null && strips !== null) break;

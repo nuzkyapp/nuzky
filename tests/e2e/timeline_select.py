@@ -97,7 +97,8 @@ def timeline_select(r):
     r.s.run(SCROLL_TO, 0)
     view = r.s.run(VIEW)
     a = rect(first)
-    r.check('zoomed in, the second clip starts past the right edge', rect(second)[0] > view[2], (rect(second), view))
+    starts = a[0] + r.track()[1]['startUs'] / 1_000_000 * 200
+    r.check('zoomed in, the second clip starts past the right edge', starts > view[2], (starts, view))
     edge = (view[2] - 4, a[1] + 10)
     r.s.run(PRESS, a[0] + 100, a[3] + 16, {}, [(a[0] + 120, a[3] + 16), edge])
     reached = wait(lambda: second in r.s.run(SELECTION), 15)

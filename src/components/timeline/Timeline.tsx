@@ -42,7 +42,7 @@ import { usePreview } from "../../lib/preview";
 import { addDropResolver, type DropMedia } from "../panel/assets";
 import { IconButton, RangeInput } from "../ui";
 import { ClipMenu, type MenuAt } from "./ClipMenu";
-import { ClipView } from "./ClipView";
+import { ClipView, clipTrack, continuesOn } from "./ClipView";
 import { CutMarkers } from "./CutMarkers";
 import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
@@ -235,6 +235,8 @@ function focusClipIn(box: HTMLDivElement | null, id: string, lanesTop: number) {
 }
 
 const VISIBLE_STEP = 400;
+/** Longer than clips take to slide to where a change put them (`useCutMotion`, the agent's pointer). */
+const SLIDES_MS = 600;
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -413,6 +415,8 @@ export function Timeline({ height }: { height: number }) {
   const [focusId, setFocusId] = useState<string | null>(null);
   /** The focused clip, so focus can move on when it is deleted; null once focus left the clips. */
   const focusPlace = useRef<string | null>(null);
+  /** The clip that takes the focus of a deleted one once it is drawn. */
+  const focusNext = useRef<string | null>(null);
   /** A clip Alt+↑/↓ moved a layer, scrolled into view when it shows on its new track. */
   const restacked = useRef<string | null>(null);
   /** The project as last shown, where a deleted clip's neighbours are found. */
@@ -461,6 +465,25 @@ export function Timeline({ height }: { height: number }) {
   // each side, so scrolling re-renders the clips once per step instead of on every scroll event.
   const windowFrom = Math.floor(view.left / VISIBLE_STEP) * VISIBLE_STEP;
   const visible = useMemo<[number, number]>(() => [windowFrom - 200, windowFrom + view.width + VISIBLE_STEP + 200], [windowFrom, view.width]);
+  // Only the clips in that window are drawn. One a change moves out of it stays until it has slid away.
+  const inWindow = (at: { startUs: number; durationUs: number }) => ((at.startUs + at.durationUs) / US) * zoom >= visible[0] && (at.startUs / US) * zoom <= visible[1];
+  const [settled, setSettled] = useState(drawn);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(drawn), SLIDES_MS);
+    return () => window.clearTimeout(timer);
+  }, [drawn]);
+  // For every clip, also those out of view, so their pictures are there when they come into it.
+  useEffect(() => {
+    const files = new Map(drawn?.assets.map((a) => [a.id, a]));
+    const { loadThumb, loadFilmstrip } = useEditor.getState();
+    for (const id of new Set(tracks.flatMap((t) => (t.kind === "audio" ? [] : t.clips.flatMap((c) => (c.content.type === "media" ? [c.content.assetId] : [])))))) {
+      const asset = files.get(id);
+      if (!asset || asset.kind === "audio" || asset.emptyShot) continue;
+      loadThumb(id);
+      if (asset.kind === "video") loadFilmstrip(id);
+    }
+  }, [drawn, tracks]);
+  const cameFrom = useMemo(() => (settled && settled !== drawn ? new Map(allClips(settled).map((c) => [c.id, c])) : null), [settled, drawn]);
 
   // Media dropped on the middle of a clip that can show or play it goes in that clip; its ends insert beside it.
   // While Undo or Redo is hovered the clips are drawn where they were, so nothing is offered.
@@ -613,8 +636,15 @@ export function Timeline({ height }: { height: number }) {
     const next = [...clips.slice(at + 1), ...clips.slice(0, at).reverse()].find((c) => findClip(project, c.id));
     if (!next) return;
     select([next.id]);
-    scroller.current?.querySelector<HTMLElement>(`[data-clip-id="${next.id}"]`)?.focus({ preventScroll: true });
+    setFocusId(next.id);
+    focusNext.current = next.id;
   }, [project, select]);
+  // The clip after a deleted one may lie off screen, where only the tab stop is drawn.
+  useLayoutEffect(() => {
+    const id = focusNext.current;
+    focusNext.current = null;
+    if (id) scroller.current?.querySelector<HTMLElement>(`[data-clip-id="${id}"]`)?.focus({ preventScroll: true });
+  }, [focusId]);
 
   const placed = useRef({ project, selection });
   const placedOn = useRef(openKey);
@@ -626,10 +656,10 @@ export function Timeline({ height }: { height: number }) {
     if (placedOn.current !== openKey) return void (placedOn.current = openKey);
     const trackOf = (p: Project, id: string) => findClip(p, id)?.track.id;
     const id = [...(snap0?.select ?? []), ...prevSelection, ...selection].find((id) => trackOf(project, id) && trackOf(project, id) !== trackOf(prev, id));
-    const clip = id && el.querySelector<HTMLElement>(`[data-clip-id="${id}"]`);
-    if (!clip) return;
+    const lane = id && rows.current.get(trackOf(project, id)!);
+    if (!lane) return;
     const view = el.getBoundingClientRect();
-    const r = clip.getBoundingClientRect();
+    const r = lane.getBoundingClientRect();
     const [top, bottom] = [view.top + lanesTopNow.current, view.top + el.clientHeight];
     if (r.top < top) el.scrollTop -= top - r.top;
     else if (r.bottom > bottom) el.scrollTop += r.bottom - bottom;
@@ -682,6 +712,15 @@ export function Timeline({ height }: { height: number }) {
     : block && layout?.slotUs != null
       ? layout.slotUs - block.block[0].startUs
       : ghostTiming.startUs - (spread ?? [drag.clip])[0].startUs;
+  const assets = new Map(project.assets.map((a) => [a.id, a]));
+  const drawnAssets = drawn === project ? assets : new Map(drawn.assets.map((a) => [a.id, a]));
+  const missingIds = new Set(snap0?.missing);
+  const chosen = new Set(selection);
+  /** What a clip's view needs of the project around it. */
+  const around = (clip: Clip, track: Track, startUs = clip.startUs, from = assets) => {
+    const asset = clip.content.type === "media" ? from.get(clip.content.assetId) : undefined;
+    return { track: clipTrack(track), asset, missing: !!asset && missingIds.has(asset.id), follows: continuesOn(track, clip, startUs) };
+  };
   /** The ghosts of what the drag carries: the clip, or the selected clips of its track at their times. */
   const carried = (track: Track, height: number) =>
     drag &&
@@ -690,8 +729,7 @@ export function Timeline({ height }: { height: number }) {
       <ClipView
         key={clip.id}
         clip={clip}
-        track={track}
-        project={project}
+        {...around(clip, track, spread ? clip.startUs + groupShiftUs : ghostTiming.startUs)}
         zoom={zoom}
         height={height}
         visible={visible}
@@ -747,7 +785,17 @@ export function Timeline({ height }: { height: number }) {
   const known = (id: string | null | undefined) => !!id && allClips(project).some((c) => c.id === id);
   const tabStop = known(focusId) ? focusId : known(selection[0]) ? selection[0] : (mainClips(project)[0]?.id ?? tracks.find((t) => t.clips.length > 0)?.clips[0]?.id ?? null);
 
-  const focusClip = (id: string) => focusClipIn(scroller.current, id, lanesTop);
+  const focusClip = (id: string) => {
+    const el = scroller.current;
+    const to = findClip(project, id)?.clip;
+    // Only clips in view are drawn, so the one to focus comes into view first.
+    if (el && to && !el.querySelector(`[data-clip-id="${id}"]`)) {
+      const x = (to.startUs / US) * zoom;
+      el.scrollLeft = x < view.left ? Math.max(0, x - 24) : x - lanesShown + Math.min((to.durationUs / US) * zoom, lanesShown - 48) + 24;
+      readViewBeforePaint();
+    }
+    focusClipIn(el, id, lanesTop);
+  };
 
   // Arrows move between clips and select the one they reach, so Delete, S, Q, W and Ctrl+D act on
   // the clip with focus. Ctrl+arrows move focus only, to add clips with Shift+Enter; Alt+←/→
@@ -1051,7 +1099,10 @@ export function Timeline({ height }: { height: number }) {
                         Drag media here, or press + on a media item
                       </div>
                     )}
-                    {track.clips.map((clip) => {
+                    {track.clips.map((clip, i) => {
+                      const before = cameFrom?.get(clip.id);
+                      const drawnHere = inWindow((isMain && layout?.timing.get(clip.id)) || clip) || (before && inWindow(before));
+                      if (!drawnHere && clip.id !== tabStop && clip.id !== focusPlace.current && clip.id !== drag?.clip.id) return null;
                       if (drag?.moved && (drag.clip.id === clip.id || groupIds.has(clip.id) || blockIds.has(clip.id))) {
                         // Where the main track's layout places the clip, its old spot goes; otherwise it stays outlined.
                         if (isMain && layout) return null;
@@ -1067,12 +1118,13 @@ export function Timeline({ height }: { height: number }) {
                         <ClipView
                           key={clip.id}
                           clip={clip}
-                          track={track}
-                          project={drawn}
+                          {...around(clip, track, (isMain ? layout?.timing.get(clip.id)?.startUs : undefined) ?? clip.startUs, drawnAssets)}
+                          nth={i + 1}
+                          of={track.clips.length}
                           zoom={zoom}
                           height={h}
                           visible={visible}
-                          selected={!peekShown && selection.includes(clip.id)}
+                          selected={!peekShown && chosen.has(clip.id)}
                           locked={locked || !!peekShown}
                           mark={described?.marks.get(clip.id) ?? pluginMarks?.get(clip.id)}
                           replacing={clip.id === replacing?.clipId ? (replacing.short ? "short" : "replace") : undefined}
@@ -1095,7 +1147,7 @@ export function Timeline({ height }: { height: number }) {
                         <div className="pointer-events-none absolute -top-0.5 -bottom-0.5 z-20 w-0.5 -translate-x-1/2 rounded-full bg-accent" style={{ left: (layout.slotUs / US) * zoom }} />
                       </>
                     )}
-                    {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} />}
+                    {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} visible={visible} />}
                     {drag?.moved && ghostTrackId === track.id && !block && carried(track, h)}
                     {isMain &&
                       ghostTiming &&
@@ -1103,8 +1155,7 @@ export function Timeline({ height }: { height: number }) {
                         <ClipView
                           key={clip.id}
                           clip={clip}
-                          track={track}
-                          project={project}
+                          {...around(clip, track, ghostTiming.startUs + blockLength(block.block.slice(0, i)))}
                           zoom={zoom}
                           height={h}
                           visible={visible}
@@ -1120,7 +1171,7 @@ export function Timeline({ height }: { height: number }) {
                         {track.clips
                           .filter((clip) => groupIds.has(clip.id))
                           .map((clip) => (
-                            <ClipView key={clip.id} clip={clip} track={track} project={project} zoom={zoom} height={h} visible={visible} selected ghost />
+                            <ClipView key={clip.id} clip={clip} {...around(clip, track)} zoom={zoom} height={h} visible={visible} selected ghost />
                           ))}
                       </div>
                     )}
