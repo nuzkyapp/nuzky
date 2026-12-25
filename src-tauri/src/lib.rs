@@ -343,7 +343,7 @@ impl OpenSession {
                             "segment" | "matte" | "glance" => "Finding the person",
                             "object" => "Following the object",
                             "reframe" => "Reframing",
-                            "split" => "Splitting voice and background",
+                            "split-sound" => "Splitting voice and background",
                             "map" => "Looking at your videos",
                             "plugin" => "Running a plugin",
                             _ => "Working",
@@ -2177,6 +2177,25 @@ impl AppState {
     }
 }
 
+/// Preparing sound, a preview copy, a person outline or what an agent reads of the picture starts again with the
+/// project, and a look at Enhance is asked for again, so neither quitting nor a restart waits for them.
+const STARTS_AGAIN: &[&str] = &[
+    "audio",
+    "split",
+    "voice",
+    "dereverb",
+    "level",
+    "proxy",
+    "matte",
+    "glance",
+    "eyes",
+    "stabilize",
+    "enhance",
+    "enhance-look",
+    "object",
+    "map",
+];
+
 fn quit_question(kinds: &[String]) -> Option<&'static str> {
     if kinds.iter().any(|kind| kind == "export" || kind == "cover-export") {
         Some("An export is still running. Quitting cancels it and removes the unfinished file.")
@@ -2184,22 +2203,7 @@ fn quit_question(kinds: &[String]) -> Option<&'static str> {
         Some("A screen recording is not in the project yet. Quitting deletes it.")
     } else if kinds.iter().any(|kind| kind == "voiceover") {
         Some("A voiceover is not in the project yet. Quitting deletes it.")
-    } else if kinds.iter().any(|kind| {
-        !matches!(
-            kind.as_str(),
-            "audio"
-                | "proxy"
-                | "matte"
-                | "glance"
-                | "eyes"
-                | "stabilize"
-                | "enhance"
-                | "enhance-look"
-                | "object"
-                | "object-look"
-                | "map"
-        )
-    }) {
+    } else if kinds.iter().any(|kind| !STARTS_AGAIN.contains(&kind.as_str())) {
         Some("Speech recognition or analysis is still running. Quitting cancels it.")
     } else {
         None
@@ -2335,7 +2339,7 @@ mod ipc_lifecycle_tests {
     fn quitting_asks_about_real_work_and_waits_for_cancelled_jobs_to_clean_up() {
         let _children = crate::CHILD_SPAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let kinds = |list: &[&str]| list.iter().map(|kind| kind.to_string()).collect::<Vec<_>>();
-        assert_eq!(quit_question(&kinds(&["audio", "proxy"])), None);
+        assert_eq!(quit_question(&kinds(&["audio", "proxy", "split", "voice", "dereverb", "level"])), None);
         assert!(quit_question(&kinds(&["audio", "captions"])).unwrap().starts_with("Speech recognition"));
         assert!(quit_question(&kinds(&["transcription", "export"])).unwrap().starts_with("An export"));
         let dir = std::env::temp_dir().join(format!("nuzky-quit-{}", new_id()));
