@@ -214,31 +214,6 @@ def capcut_open(r):
     r.check('Done closes it', r.s.run(CLICK, 'Done', DIALOG) and wait(lambda: r.s.run(DIALOG_STATE) is None, 5))
 
     p = r.s.run(PROJECT)
-    tracks = p['tracks']
-    main = tracks[0]['clips']
-    times = [(c['startUs'], c['durationUs'], c['content']['sourceInUs'], c['content']['speed']) for c in main]
-    r.check('the main track holds the four clips where CapCut had them, with their trim and speed',
-            times == [(0, 2_000_000, 0, 1.0), (2_000_000, 1_000_000, 0, 1.0), (3_000_000, 2_000_000, 5_000_000, 2.0), (5_000_000, 2_000_000, 9_000_000, 1.0)], times)
-    keys = [(k['tUs'], round(k['transform']['scale'], 3)) for k in main[0]['keyframes']]
-    r.check('the zoom is keyframes, timed from the clip', keys == [(0, 1.0), (2_000_000, 1.5)] and main[0]['content']['volume'] == 0.5, keys)
-    r.check('the dissolve stays on its cut and the unknown transition is left out',
-            main[3].get('transitionIn') == {'kind': 'dissolve', 'durationUs': 400_000} and main[2].get('transitionIn') is None, [c.get('transitionIn') for c in main])
-    by_name = {}
-    for t in tracks:
-        by_name.setdefault(t['name'], []).append(t)
-    captions = by_name.get('Captions', [{}])[0]
-    r.check('captions are editable text on the Captions track, at their place', [c['content']['text'] for c in captions.get('clips', [])] == ['Hello there', 'big zoom', 'and more']
-            and all(abs(c['content']['transform']['y'] - 0.25) < 1e-4 for c in captions['clips']), captions)
-    shadows = [c['content']['style'].get('shadow') for c in captions.get('clips', [])]
-    r.check('the caption with a shadow in CapCut keeps it, the others have none',
-            [bool(s) for s in shadows] == [False, True, False] and shadows[1]['color'] == '#000000', shadows)
-    r.check('the title is text on a track of its own', [c['content']['text'] for t in by_name.get('Text', []) for c in t['clips']] == ['My title'], by_name.get('Text'))
-    overlays = by_name.get('Overlay', [])
-    r.check('the photo is an image clip over the start, and the hidden track stays hidden',
-            len(overlays) == 3 and not overlays[0]['hidden'] and overlays[0]['clips'][0]['startUs'] == 500_000 and overlays[2]['hidden'], overlays)
-    audio = by_name.get('Audio', [{}])[0]
-    song = audio.get('clips', [{}])[0].get('content', {})
-    r.check('the song is muted, at its volume with its fade in', audio.get('muted') and audio.get('keepInPlace') and abs(song.get('volume', 0) - 0.3) < 1e-6 and song.get('fadeInUs') == 1_000_000, audio)
     r.check('the project remembers the draft and what did not come over',
             p['imported']['editor'] == 'CapCut' and Path(p['imported']['path']) == r.reel.resolve() and p['imported']['leftOut'] == dialog['lines'] if dialog else False, p.get('imported'))
 

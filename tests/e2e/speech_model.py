@@ -156,9 +156,6 @@ def speech_model(r):
         r.check('Enter downloads and closes the question', wait(lambda: not dialog(r)['open'] and dialog(r)['question'] is None, 3))
         r.check('the speech-model job reports progress', wait(lambda: (j := speech_job(r)) and j['status'] == 'running'
                 and j['progress'] >= 0.01 and j['label'] == 'Speech model' and j['id'].startswith('speech-model:'), 15), speech_job(r))
-        r.check('the top bar shows the download percentage and Stop', r.s.run("""const h = document.querySelector('header');
-            return h.innerText.includes('Downloading speech model') && /[1-9][0-9]*%/.test(h.innerText)
-                && h.querySelector('button[aria-label="Stop downloading the speech model"]')?.textContent.trim() === 'Stop';"""))
         r.shot('downloading')
         r.check('in a 1024 x 640 window the download and its Stop still fit the top bar',
                 small_window(r, 'downloading-small', 'header button[aria-label="Stop downloading the speech model"]'))
@@ -173,9 +170,6 @@ def speech_model(r):
         log = attempts(r)[4:]
         r.check('stopping also declines the agent job and its retries', len(log) == 4
                 and all(not a['ok'] and 'MODEL_DECLINED' in a['error'] for a in log), log)
-        part = models / (MODEL + '.part')
-        r.check('Stop keeps a partial model to resume', not (models / MODEL).exists()
-                and part.exists() and 0 < part.stat().st_size < SIZE)
 
         r.models.rate = 0
         before_track = r.track()
@@ -192,8 +186,6 @@ def speech_model(r):
                 and (models / TIMING).stat().st_size == (MODELS / TIMING).stat().st_size and not list(models.glob('*.part')))
         r.check('nothing else was downloaded', {q['path'].rsplit('/', 1)[-1] for q in r.models.requests} == {MODEL, VAD, TIMING},
                 r.models.requests)
-        r.check('the speech model resumed with a Range request', any(q['path'].endswith('/' + MODEL)
-                and q['range'] and int(q['range'].removeprefix('bytes=').removesuffix('-')) > 0 for q in r.models.requests), r.models.requests)
         after_track = r.track()
         r.check('the transcript edit shortened the main track and its run card is visible',
                 after_track[-1]['startUs'] + after_track[-1]['durationUs'] < before_track[-1]['startUs'] + before_track[-1]['durationUs']

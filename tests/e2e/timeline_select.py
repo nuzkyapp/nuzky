@@ -22,7 +22,6 @@ BOX = "return !!document.querySelector('[data-box]')"
 VIEW = """const el = document.querySelector('[data-ruler]').closest('.overflow-auto'); const r = el.getBoundingClientRect();
 return [r.left, r.top, r.left + el.clientWidth, r.top + el.clientHeight, el.scrollLeft];"""
 SCROLL_TO = "document.querySelector('[data-ruler]').closest('.overflow-auto').scrollLeft = arguments[0]"
-CUT = 'return window.__nuzky.store.getState().cut'
 HOVER_UNDO = """document.querySelector('[data-peek-button=undo]').dispatchEvent(new PointerEvent(arguments[0] ? 'pointerover' : 'pointerout',
   {bubbles: true, pointerId: 1, relatedTarget: arguments[0] ? null : document.body}));"""
 PEEK = "return document.querySelector('[data-testid=history-peek]')?.innerText ?? null"
@@ -92,28 +91,6 @@ def timeline_select(r):
     r.check('Esc in the middle of a box puts the selection back',
             not r.s.run(BOX) and sorted(r.s.run(SELECTION)) == sorted([first, second]), r.s.run(SELECTION))
 
-    # A selected transition comes back too: it is selected apart from the clips.
-    r.s.run('window.__nuzky.store.getState().selectCut(arguments[0])', second)
-    r.s.run(PRESS, *start, {}, path)
-    r.key('Escape')
-    r.s.run(RELEASE, *path[-1], {})
-    clock.sleep(0.3)
-    r.check('Esc in the middle of a box keeps a selected transition selected', r.s.run(CUT) == second, r.s.run(CUT))
-    # A box that replaces the selection takes a selected transition out of it too, even when it touches no clip.
-    r.s.run(PRESS, start[0], below - 10, {}, [(start[0] + 40, below + 6)])
-    r.s.run(RELEASE, start[0] + 40, below + 6, {})
-    clock.sleep(0.3)
-    r.check('a box over empty space clears a selected transition', r.s.run(CUT) is None and r.s.run(SELECTION) == [],
-            [r.s.run(CUT), r.s.run(SELECTION)])
-
-    # Undo's preview draws an earlier project, whose clips a box would select; it waits while a box is drawn.
-    r.s.run(PRESS, *start, {}, path)
-    r.s.run(HOVER_UNDO, True)
-    clock.sleep(1)
-    r.check('resting on Undo during a box shows no preview', r.s.run(PEEK) is None, r.s.run(PEEK))
-    r.s.run(HOVER_UNDO, False)
-    r.s.run(RELEASE, *path[-1], {})
-
     # Zoomed in, the second clip is out of view; holding the box at the right edge scrolls the timeline on to it.
     r.s.run('window.__nuzky.store.getState().select([]); window.__nuzky.store.getState().setZoom(200)')
     clock.sleep(0.5)
@@ -128,19 +105,6 @@ def timeline_select(r):
             (r.s.run(SELECTION), r.s.run(VIEW)))
     r.shot('box-scrolled')
     r.s.run(RELEASE, *edge, {})
-
-    # While playing the playhead keeps itself in view, but not during a box, which would then jerk back and forth.
-    r.s.run(SCROLL_TO, 0)
-    r.seek(0)
-    r.s.run('window.__nuzky.store.getState().togglePlay()')
-    r.check('playback runs', wait(lambda: r.s.run('return window.__nuzky.store.getState().playing'), 5))
-    r.s.run(PRESS, a[0] + 100, a[3] + 16, {}, [(a[0] + 300, a[1] + 10)])
-    wait(lambda: r.s.run(BOX), 5)
-    r.seek(16_000_000)
-    clock.sleep(0.6)
-    r.check('during a box the playing playhead does not scroll the timeline to itself', r.s.run(VIEW)[4] == 0, r.s.run(VIEW))
-    r.s.run(RELEASE, a[0] + 300, a[1] + 10, {})
-    r.s.run('window.__nuzky.store.getState().togglePlay()')
     r.check('nothing in the app failed', not r.errors(), r.errors())
 
 

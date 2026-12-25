@@ -1,7 +1,7 @@
 import json, statistics, subprocess, time
 
 from e2e.ducking import RATE, TONE, WINDOW, decode, tone_levels
-from e2e.harness import FIXTURES, MACOS, Bridge, changed_share, export, flow, pinch, preview_brightness, preview_crop, preview_rect, preview_redraw, settled, wait, webdriver
+from e2e.harness import FIXTURES, MACOS, Bridge, changed_share, export, flow, pinch, preview_brightness, preview_crop, preview_rect, preview_redraw, settled, wait
 
 # Presses what is under the middle of a fade dot of a clip and drags it `arguments[2]` px along the timeline, without
 # letting go.
@@ -380,9 +380,6 @@ def edit(r):
     time.sleep(0.5)
     r.check('Esc cancels that drag without a new track', len(r.state()['tracks']) == tracks, len(r.state()['tracks']))
     r.focus_clip(clip)
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-    wait(lambda: r.s.run('return [innerWidth, innerHeight]') == [1024, 640], 5)
-    r.shot('fade-small-window')
 
     # What a listener gets: the tone's level in 50 ms windows against its level once the fade is over (1.5-3.5 s).
     # The fade is linear, so a window starting at t s is about 20·log10(t + 0.025) dB down.

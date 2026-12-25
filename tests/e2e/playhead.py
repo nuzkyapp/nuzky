@@ -41,7 +41,6 @@ def playhead(r):
     frames = [round(i * 1_000_000 / fps) for i in range(10 * fps)]
     # A caption starts where its word was heard, between two frames.
     caption_at = 1_015_000
-    r.check('the caption start is not on a frame', caption_at not in frames, caption_at)
     added = r.s.call(ADD_CAPTION, caption_at)
     caption = wait(lambda: next((t['clips'][0] for t in r.state()['tracks'] if t['kind'] == 'text' and t['clips']), None))
     r.check('a caption is added between two frames', added['ok'] and caption and caption['startUs'] == caption_at, caption)

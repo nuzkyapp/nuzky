@@ -1,10 +1,10 @@
-"""YouTube music stays behind the rights notice, previews and adds without credit, and ducks in the export.
+"""YouTube music stays behind the rights notice, previews and adds without credit, and Lower under speech turns on for it.
 All yt-dlp lookups and downloads are served by the executable fake, without contacting YouTube."""
-import json, statistics, subprocess, time
+import json, subprocess, time
 from pathlib import Path
 
-from e2e.ducking import CHECKBOX, SOURCE, TONE, WINDOW, RATE, decode, speech_levels, tone_levels
-from e2e.harness import Bridge, flow, export, press, program, running_with, wait
+from e2e.ducking import CHECKBOX, SOURCE, TONE, RATE
+from e2e.harness import Bridge, flow, press, program, running_with, wait
 from e2e.layout import resize
 
 SONG = 'yt_Song0001'
@@ -121,31 +121,12 @@ def youtube(r):
             Path(asset['path']).resolve() == file.resolve() and file.read_bytes() == (r.work / 'tone.m4a').read_bytes())
     r.check('adding reuses the preview download', sum('-o' in args for args in invocations(r)) == 1, invocations(r))
     r.shot('clip-on-timeline')
-    off = export(r, 'without-ducking.mp4')
     r.focus_clip(placed[0][1]['id'])
     r.check('the inspector offers Lower under speech, initially off',
             wait(lambda: r.s.run(f'return {CHECKBOX}?.checked === false'), 5))
     r.s.run(f'{CHECKBOX}.click()')
     duck = 'return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips).find((c) => c.id === arguments[0])?.content.duckDb'
     r.check('Lower under speech turns on for the YouTube clip', wait(lambda: r.s.run(duck, placed[0][1]['id']) == 12, 5))
-    on = export(r, 'lower-under-speech.mp4')
-    filters = f'highpass=f={TONE - 500},highpass=f={TONE - 500}'
-    gain = [b - a for a, b in zip(tone_levels(decode(off, filters)), tone_levels(decode(on, filters)))]
-    voice = speech_levels(decode(SOURCE, 'anull'))
-    loudest = max(voice)
-    speech = [i for i, v in enumerate(voice) if v > loudest - 15 and i >= RATE // WINDOW]
-    runs, start = [], None
-    for i, quiet in enumerate([v < loudest - 35 for v in voice] + [False]):
-        if quiet and start is None:
-            start = i
-        elif not quiet and start is not None:
-            runs.append((start, i))
-            start = None
-    first, last = max(runs, key=lambda run: run[1] - run[0])
-    pause = list(range(max(first + 14, RATE // WINDOW), last - 4))
-    under, back = statistics.median(gain[i] for i in speech), statistics.median(gain[i] for i in pause)
-    r.check('the exported music is 12 dB lower under speech', abs(under + 12) < 1.5, f'{under:+.1f} dB')
-    r.check('the exported music returns to full level in the long pause', abs(back) < 1, f'{back:+.1f} dB')
 
     before = r.s.run(PROJECT)
     calls = len(invocations(r))

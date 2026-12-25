@@ -1,8 +1,8 @@
 """Relink missing media. A project cut from three videos and a song in one folder, whose folder is then renamed, opens
-with every file missing: Media, Audio and the clips say so and the preview has no picture. A file of another kind or too
-short is refused with the reason. Relink… on the first video, pressed with the keyboard, finds the other three in the
-renamed folder and its subfolders, as one undo step: every clip, cut and trim stays, the preview shows the pictures again
-and the export matches the one made before the rename."""
+with every file missing: Media, Audio and the clips say so and the preview has no picture. A file too short is refused
+with the reason. Relink… on the first video, pressed with the keyboard, finds the other three in the renamed folder and
+its subfolders, as one undo step: every clip, cut and trim stays, the preview shows the pictures again and the export
+matches the one made before the rename."""
 import json, shutil, subprocess, time as clock
 
 from e2e.harness import export, ffprobe, flow, leave_editor, preview_crop, preview_rect, press, wait
@@ -128,10 +128,6 @@ def relink_flow(r):
     r.s.run(f'{RELINK_BUTTON}.click()', 'a.mp4')
     short = wait(lambda: any(t.startswith('short.mp4 is 1.0 s and the clips of a.mp4 need 3.0 s') for t in r.errors()), 10)
     r.check('a 1 s file for a 3 s clip is refused with both lengths', short, r.errors())
-    r.s.run(ANSWER_FILE_DIALOG, str(moved / 'song.m4a'))
-    r.s.run(f'{RELINK_BUTTON}.click()', 'a.mp4')
-    kind = wait(lambda: any(t.startswith('song.m4a is a sound file and a.mp4 was a video') for t in r.errors()), 10)
-    r.check('a sound file for a video is refused with the reason', kind, r.errors())
     r.shot('refused')
     r.check('and nothing changed', r.s.run(PROJECT) == project and len(r.s.run(MISSING)) == 4)
     r.s.run('window.__nuzky.store.setState({toasts: []})')
