@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use crate::qa_matte::phone_video;
 use crate::qa_support::*;
 use nuzky_engine::export::{ExportOptions, export};
 use nuzky_engine::media::probe;
@@ -16,46 +17,8 @@ const W: u32 = 360;
 const H: u32 = 640;
 const SQUARE: i64 = 120;
 const TOP: i64 = 260;
-const STEP: i64 = 30;
 const EDGE: i64 = 8;
 const SIDE: u32 = 256;
-
-/// The square over grey at 30 fps, stored sideways in HEVC with a rotation and frames left out, as phones record.
-fn phone_video(dir: &Path) -> std::path::PathBuf {
-    let (sideways, out) = (dir.join("sideways.mov"), dir.join("phone.mov"));
-    let picture = format!("color=0x505050:s={W}x{H}:r=30:d=5");
-    let square = format!("color=white:s={SQUARE}x{SQUARE}:r=30:d=5");
-    let moves = format!("[0:v][1:v]overlay=x='20+{STEP}*mod(n\\,8)':y={TOP},transpose=2,select='lt(mod(n\\,5)\\,3)'");
-    ff(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            &picture,
-            "-f",
-            "lavfi",
-            "-i",
-            &square,
-            "-filter_complex",
-            &moves,
-            "-fps_mode",
-            "vfr",
-            "-c:v",
-            "libx265",
-            "-preset",
-            "veryfast",
-            "-x265-params",
-            "log-level=error:crf=10",
-            "-tag:v",
-            "hvc1",
-            "-pix_fmt",
-            "yuv420p",
-        ],
-        &sideways,
-    );
-    ff(&["-display_rotation:v:0", "-90", "-i", sideways.to_str().unwrap(), "-c", "copy"], &out);
-    out
-}
 
 /// Follows the bright square along every track the project needs, in the order the model would see the frames.
 fn follow(cache: &Path, project: &Project) {
@@ -104,16 +67,13 @@ fn wrong(shown: &[u8], recorded: &[u8], inside: [u8; 3], outside: [u8; 3]) -> us
 
 #[test]
 fn an_object_is_cut_out_of_every_frame_alike_in_the_preview_and_the_export() {
-    if !available() {
-        return;
-    }
     const WHITE: [u8; 3] = [255; 3];
     const GREY: [u8; 3] = [80; 3];
     const GREEN: [u8; 3] = [0, 255, 0];
     let dir = dir("object");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
-    let asset = probe(&phone_video(&dir), "a".into()).unwrap();
+    let asset = probe(&phone_video(&dir, "phone.mov", 5, "0x505050"), "a".into()).unwrap();
     assert_eq!((asset.width, asset.height, asset.rotation), (W, H, 90), "{asset:?}");
     let mut project = Project::new("object");
     (project.canvas.width, project.canvas.height) = (W, H);

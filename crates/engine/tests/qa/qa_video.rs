@@ -1,16 +1,25 @@
-use crate::qa_support::*;
+use crate::{
+    qa_export::options,
+    qa_hdr_export::{PATCHES, phone_clip},
+    qa_retime::counter,
+    qa_support::*,
+};
 use nuzky_engine::{
     Renderer, Wait,
+    export::export,
     media::{VideoDecoder, decode_size, probe},
     model::*,
     worker::{Missed, Patience, VideoWorker},
 };
 use std::{
     path::Path,
-    process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+
+fn export_to(project: &Project, cache: &Path, out: &Path) {
+    export(project, cache, out, &options(), &AtomicBool::new(false), |_| {}).unwrap();
+}
 
 fn check_seek(path: &Path, extra_times: &[i64]) {
     let timestamps = pts(path);
@@ -61,36 +70,11 @@ fn check_seek(path: &Path, extra_times: &[i64]) {
 
 #[test]
 fn cfr_h264_long_gop_b_frames_seek_matches_ffmpeg_pts_and_pixels() {
-    if !available() {
-        return;
-    }
     let d = dir("seek-cfr");
     let mut failures = Vec::new();
     for rate in ["25", "30000/1001", "30", "60"] {
         let path = d.join(format!("counter-{}.mp4", rate.replace('/', "_")));
-        ff(
-            &[
-                "-f",
-                "lavfi",
-                "-i",
-                &format!("testsrc2=size=96x64:rate={rate}:duration={}", if rate == "25" { 10.4 } else { 3.0 }),
-                "-vf",
-                "drawtext=text='%{n}':x=4:y=4:fontsize=22:fontcolor=white:box=1:boxcolor=black",
-                "-c:v",
-                "libx264",
-                "-threads",
-                "2",
-                "-g",
-                "250",
-                "-bf",
-                "3",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-            ],
-            &path,
-        );
+        counter(&path, rate, if rate == "25" { 10.4 } else { 3.0 }, "250");
         if std::panic::catch_unwind(|| check_seek(&path, &[])).is_err() {
             failures.push(rate);
         }
@@ -99,12 +83,7 @@ fn cfr_h264_long_gop_b_frames_seek_matches_ffmpeg_pts_and_pixels() {
 }
 #[test]
 fn vfr_and_hevc_10_bit_seek_matches_ffmpeg() {
-    if !available() {
-        return;
-    }
     let d = dir("seek-vfr-hevc");
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
-    let has_x265 = String::from_utf8_lossy(&encoders.stdout).contains("libx265");
     let mut failures = Vec::new();
     for hevc in [false, true] {
         let path = d.join(if hevc { "hevc10.mp4" } else { "vfr.mp4" });
@@ -112,7 +91,7 @@ fn vfr_and_hevc_10_bit_seek_matches_ffmpeg() {
         let vaapi_filter = format!("{filter},format=p010le,hwupload");
         let mut args =
             vec!["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=30:duration=2", "-vf", filter, "-fps_mode", "vfr"];
-        if hevc && has_x265 {
+        if hevc && has_encoder("libx265") {
             // Centre-sited chroma: from FFmpeg 9.1 the CLI places the usual left-sited chroma where the file says, half
             // a pixel from where the engine's swscale context, which takes every file as centre-sited, draws it.
             args.extend([
@@ -141,21 +120,16 @@ fn vfr_and_hevc_10_bit_seek_matches_ffmpeg() {
 /// on the same frames as FFmpeg after every seek, also with B-frames.
 #[test]
 fn hevc_with_wavefronts_seeks_match_ffmpeg() {
-    if !available() {
-        return;
-    }
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
     let d = dir("seek-hevc-wavefronts");
     let source = ["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=2"];
     let mut checked = 0;
-    if encoders.contains("libx265") {
+    if has_encoder("libx265") {
         let path = d.join("x265.mp4");
         ff(&[&source[..], &["-c:v", "libx265", "-x265-params", "keyint=30:bframes=3:log-level=error"]].concat(), &path);
         check_seek(&path, &[]);
         checked += 1;
     }
-    if encoders.contains("hevc_videotoolbox") {
+    if has_encoder("hevc_videotoolbox") {
         let path = d.join("apple.mov");
         // GitHub's macOS runners have no hardware HEVC encoder; NV12 lets Apple's software one skip the pixel
         // conversion inside VideoToolbox, which fails there too (-12905).
@@ -189,9 +163,6 @@ fn hevc_with_wavefronts_seeks_match_ffmpeg() {
 }
 #[test]
 fn rotation_display_matrices_match_ffmpeg_autorotate() {
-    if !available() {
-        return;
-    }
     let d = dir("rotation");
     let source = d.join("base.mp4");
     ff(&["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=0.2", "-c:v", "libx264", "-threads", "2"], &source);
@@ -215,9 +186,6 @@ fn rotation_display_matrices_match_ffmpeg_autorotate() {
 }
 #[test]
 fn odd_tiny_and_4k_frames_decode_without_corruption() {
-    if !available() {
-        return;
-    }
     let d = dir("sizes");
     for (w, h) in [(1, 1), (3, 5), (1080, 1918), (3840, 2160)] {
         let p = d.join(format!("{w}x{h}.{}", if w == 3840 { "mp4" } else { "png" }));
@@ -269,9 +237,6 @@ fn odd_tiny_and_4k_frames_decode_without_corruption() {
 }
 #[test]
 fn full_range_444_rgb_alpha_and_gif() {
-    if !available() {
-        return;
-    }
     let d = dir("pixels");
     let mut failures = Vec::new();
     for (name, codec, pix) in [
@@ -324,9 +289,6 @@ fn full_range_444_rgb_alpha_and_gif() {
 // BT.709, which drew a screenshot's purple (254, 0, 253) as (255, 39, 255).
 #[test]
 fn saturated_png_colours_match_ffmpeg_in_preview_thumbnails_and_export() {
-    if !available() {
-        return;
-    }
     const COLOURS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [254, 0, 253]];
     let d = dir("png-colours");
     let middles = |frame: &[u8], w: u32, h: u32| -> Vec<[u8; 4]> {
@@ -372,13 +334,7 @@ fn saturated_png_colours_match_ffmpeg_in_preview_thumbnails_and_export() {
 
             // The export is BT.709 4:2:0 in limited range.
             let out = d.join(format!("{w}x{h}-{pix}.mp4"));
-            let options = nuzky_engine::export::ExportOptions {
-                preset: "ultrafast".into(),
-                replace_existing: true,
-                ..Default::default()
-            };
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            nuzky_engine::export::export(&timeline, &d.join("cache"), &out, &options, &cancel, |_| {}).unwrap();
+            export_to(&timeline, &d.join("cache"), &out);
             let through_yuv = format!(
                 "{over_black},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,scale=in_color_matrix=bt709:in_range=tv:flags={SWS_FLAGS}"
             );
@@ -485,20 +441,13 @@ fn patch_error(rgba: &[u8], (w, h): (usize, usize), want: &[[f64; 3]]) -> (f64, 
 // BT.709 of the decoded Y'CbCr, worked out by hand.
 #[test]
 fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
-    if !available() {
-        return;
-    }
     let ((cols, rows), (fw, fh)) = (LEVEL_PATCHES, LEVEL_FRAME);
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
     let h264 = ["-c:v", "libx264"];
     // As an iPhone records SDR: HEVC tagged hvc1 in a QuickTime file.
     let hevc = ["-c:v", "libx265", "-x265-params", "log-level=error:pools=1:frame-threads=1", "-tag:v", "hvc1"];
     let mut files = vec![("h264.mp4", false, &h264[..]), ("h264-full.mp4", true, &h264[..])];
-    if encoders.contains("libx265") {
+    if has_encoder("libx265") {
         files.push(("iphone-hevc.mov", false, &hevc[..]));
-    } else {
-        eprintln!("SKIP: HEVC, ffmpeg without libx265");
     }
     let d = dir("sdr-levels");
     let mut renderer = Renderer::new().unwrap();
@@ -549,13 +498,7 @@ fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
         // Exported smaller than the file, read back as BT.709 in limited range.
         (timeline.canvas.width, timeline.canvas.height) = (1280, 720);
         let out = d.join(format!("{name}-720p.mp4"));
-        let options = nuzky_engine::export::ExportOptions {
-            preset: "ultrafast".into(),
-            replace_existing: true,
-            ..Default::default()
-        };
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        nuzky_engine::export::export(&timeline, &d.join("cache"), &out, &options, &cancel, |_| {}).unwrap();
+        export_to(&timeline, &d.join("cache"), &out);
         let (_, e) = VideoDecoder::open(&out).unwrap().next_frame().unwrap().unwrap();
         assert_eq!(e.color_range(), ffmpeg_next::color::Range::MPEG);
         let to_rgba = |i: usize| bt709_rgb(yuv_at(&e, i % 1280, i / 1280), false).map(|c| c.round() as u8);
@@ -578,13 +521,7 @@ fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
 // BT.2020 of the decoded Y'CbCr, worked out by hand.
 #[test]
 fn hdr_bt2020_matches_an_exact_conversion_at_every_size() {
-    if !available() {
-        return;
-    }
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
-    if !encoders.contains("libx265") {
-        eprintln!("SKIP: ffmpeg without libx265");
+    if !has_encoder("libx265") {
         return;
     }
     let ((cols, rows), (fw, fh)) = (LEVEL_PATCHES, LEVEL_FRAME);
@@ -641,9 +578,6 @@ fn hdr_bt2020_matches_an_exact_conversion_at_every_size() {
 
 #[test]
 fn preview_decodes_new_media_after_a_clip_is_relinked() {
-    if !available() {
-        return;
-    }
     let d = dir("relink");
     let (blue, red) = (d.join("blue.mp4"), d.join("red.mp4"));
     ff(&["-f", "lavfi", "-i", "color=blue:s=64x64:r=25:d=0.2", "-c:v", "libx264", "-threads", "2"], &blue);
@@ -668,9 +602,6 @@ fn preview_decodes_new_media_after_a_clip_is_relinked() {
 
 #[test]
 fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
-    if !available() {
-        return;
-    }
     let d = dir("seek-keyframe-boundary");
     let path = d.join("gop10.mp4");
     ff(
@@ -694,43 +625,7 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
         ],
         &path,
     );
-    let truth = raw(&path, &[]);
-    let timestamps = pts(&path);
-    let mut failures = Vec::new();
-    for t in [399_900, 399_990, 399_999, 400_000, 400_001] {
-        let expected = timestamps.iter().rposition(|&p| p <= t).unwrap();
-        let mut decoder = VideoDecoder::open(&path).unwrap();
-        decoder.seek(t).unwrap();
-        let first = decoder.next_frame().unwrap().unwrap().0;
-        let mut worker = VideoWorker::spawn(path.clone());
-        let frame = worker.get(t, (96, 64), false, until_decoded(), false).unwrap().unwrap();
-        let error = mae(&frame.data, &truth[expected * 96 * 64 * 4..(expected + 1) * 96 * 64 * 4]);
-        eprintln!(
-            "QA keyframe boundary want={t} first_after_seek={first} worker={} expected={} exact={} MAE={error}",
-            frame.t_us, timestamps[expected], worker.exact
-        );
-        if frame.t_us != timestamps[expected] || error > 1.0 {
-            failures.push(format!(
-                "want={t}: returned {}, expected {}, exact={}",
-                frame.t_us, timestamps[expected], worker.exact
-            ));
-        }
-    }
-    // Diagnose the proposed repair without changing VideoDecoder: seek in stream ticks,
-    // explicitly rounding the upper bound down. A 1/12800 tick must not round up to .4s.
-    #[expect(clippy::disallowed_methods, reason = "the FFmpeg reference reads a file the test made")]
-    let mut input = ffmpeg_next::format::input(&path).unwrap();
-    let stream = input.streams().best(ffmpeg_next::media::Type::Video).unwrap();
-    let index = stream.index();
-    let tb = stream.time_base();
-    let tick = 399_999_i64 * tb.denominator() as i64 / (1_000_000 * tb.numerator() as i64);
-    let result =
-        unsafe { ffmpeg_next::ffi::avformat_seek_file(input.as_mut_ptr(), index as i32, i64::MIN, tick, tick, 0) };
-    assert_eq!(result, 0);
-    let first = input.packets().find(|(s, _)| s.index() == index).unwrap().1.pts().unwrap();
-    eprintln!("QA stream-tick diagnostic: time_base={tb}, floor_tick={tick}, first_packet_pts={first}");
-    assert!(first <= tick);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    check_seek(&path, &[400_001, 400_000, 399_999, 399_990, 399_900]);
 }
 
 /// A frame deep into a long keyframe interval takes its decoder a while. A caller that asks again gets `Pending` and
@@ -738,7 +633,6 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
 /// cancelled export or cover ends within seconds instead of after the seek.
 #[test]
 fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again() {
-    assert!(available(), "ffmpeg is required for this test");
     let path = dir("long-seek").join("long-gop.mp4");
     let grain = "testsrc2=s=1920x1080:r=60:d=12,noise=alls=4:allf=t";
     let gop = ["-g", "600", "-keyint_min", "600", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-colorspace", "bt709"];
@@ -800,9 +694,6 @@ fn with_exif_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
 }
 #[test]
 fn exif_orientation_of_still_images_matches_ffmpeg_autorotate() {
-    if !available() {
-        return;
-    }
     let d = dir("exif-orientation");
     let source = d.join("source.jpg");
     ff(&["-f", "lavfi", "-i", "testsrc2=size=96x64", "-frames:v", "1", "-q:v", "2"], &source);
@@ -835,34 +726,9 @@ fn exif_orientation_of_still_images_matches_ffmpeg_autorotate() {
 
 #[test]
 fn mpeg_ts_seek_matches_ffmpeg_pts_and_pixels() {
-    if !available() {
-        return;
-    }
     let d = dir("seek-mpegts");
     let path = d.join("counter.ts");
-    ff(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=96x64:rate=25:duration=10",
-            "-vf",
-            "drawtext=text='%{n}':x=4:y=4:fontsize=22:fontcolor=white:box=1:boxcolor=black",
-            "-c:v",
-            "libx264",
-            "-threads",
-            "2",
-            "-g",
-            "50",
-            "-bf",
-            "3",
-            "-crf",
-            "18",
-            "-pix_fmt",
-            "yuv420p",
-        ],
-        &path,
-    );
+    counter(&path, "25", 10.0, "50");
     // Keyframes every 2 s. Without an index the demuxer lands after the keyframe, so the decoder
     // used to start at the next one: up to a GOP late, or nothing at all in the last GOP.
     check_seek(&path, &[1_999_999, 3_960_000, 3_999_999, 4_000_000, 7_999_999, 9_000_000, 2_000_000]);
@@ -870,39 +736,10 @@ fn mpeg_ts_seek_matches_ffmpeg_pts_and_pixels() {
 
 #[test]
 fn hlg_and_pq_sources_are_tone_mapped_like_apples_hlg_conversion() {
-    if !available() {
+    if !has_encoder("libx265") {
         return;
     }
-    let encoders =
-        String::from_utf8_lossy(&run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout).into_owned();
-    if !encoders.contains("libx265") {
-        eprintln!("SKIP: ffmpeg without libx265");
-        return;
-    }
-    // HLG signal of a phone shot: greys from shadows to highlights, skin, a lit wall and a red that only
-    // looks saturated once converted from BT.2020. Phones put faces and walls around and above HDR
-    // reference white (75 %).
-    const PATCHES: [[f64; 3]; 8] = [
-        [0.25; 3],
-        [0.5; 3],
-        [0.75; 3],
-        [0.85; 3],
-        [0.95; 3],
-        [0.62, 0.55, 0.50],
-        [0.85, 0.83, 0.76],
-        [0.70, 0.30, 0.25],
-    ];
-    // The same light as PQ: HLG on its nominal 1000 nit display, then the PQ curve.
-    let hlg_to_pq = |e: [f64; 3]| -> [f64; 3] {
-        let scene =
-            e.map(|v| if v <= 0.5 { v * v / 3.0 } else { (((v - 0.55991073) / 0.17883277).exp() + 0.28466892) / 12.0 });
-        let luma = 0.2627 * scene[0] + 0.678 * scene[1] + 0.0593 * scene[2];
-        scene.map(|s| {
-            let y = (luma.powf(0.2) * s / 10.0).powf(0.1593017578125);
-            ((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y)).powf(78.84375)
-        })
-    };
-    // What Apple's SDR conversion shows for the HLG patches encoded as below: avconvert -p
+    // What Apple's SDR conversion shows for the HLG patches of `phone_clip`: avconvert -p
     // PresetHighestQuality on macOS 27.0.1, read back from the centres of its BT.709 patches. The checks run
     // on Linux, which has no AVFoundation.
     const APPLE: [[f64; 3]; 8] = [
@@ -918,30 +755,7 @@ fn hlg_and_pq_sources_are_tone_mapped_like_apples_hlg_conversion() {
     let d = dir("hdr");
     let mut renderer = Renderer::new().unwrap();
     for transfer in ["arib-std-b67", "smpte2084"] {
-        let pq = transfer == "smpte2084";
-        let source = d.join(format!("{transfer}.ppm"));
-        let mut ppm = b"P6\n640 80\n65535\n".to_vec();
-        for _ in 0..80 {
-            for x in 0..640 {
-                let patch = if pq { hlg_to_pq(PATCHES[x / 80]) } else { PATCHES[x / 80] };
-                ppm.extend(patch.iter().flat_map(|v| ((v * 65535.0).round() as u16).to_be_bytes()));
-            }
-        }
-        std::fs::write(&source, ppm).unwrap();
-        let path = d.join(format!("{transfer}.mp4"));
-        // PQ declares a 1000 nit peak like phone HDR10. Nuzky reads the light the same with any peak, as
-        // Apple does.
-        let metadata = if pq {
-            ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
-        } else {
-            ""
-        };
-        let x265 = format!(
-            "pools=1:frame-threads=1:log-level=error:crf=4:colorprim=bt2020:transfer={transfer}:colormatrix=bt2020nc:range=limited{metadata}"
-        );
-        let input = source.to_str().unwrap();
-        let yuv = "scale=in_range=pc:out_color_matrix=bt2020nc:out_range=tv,format=yuv420p10le";
-        ff(&["-i", input, "-vf", yuv, "-c:v", "libx265", "-x265-params", &x265, "-frames:v", "1"], &path);
+        let path = phone_clip(&d, transfer);
         let frame = renderer.render(&project(&path, 200_000), 0, 640, 80, Wait::Exact, false).unwrap();
         let patch = |rgba: &[u8], i: usize| -> [f64; 3] {
             let pixels: Vec<&[u8]> = (20..60)
@@ -965,14 +779,6 @@ fn hlg_and_pq_sources_are_tone_mapped_like_apples_hlg_conversion() {
     }
 }
 
-fn crop_and_shape(p: &mut Project, crop: Crop, shape: Option<Shape>) {
-    let ClipContent::Media { transform, shape: current, .. } = &mut p.tracks[0].clips[0].content else {
-        unreachable!()
-    };
-    transform.crop = Some(crop);
-    *current = shape;
-}
-
 fn masked(p: &mut Project, masks: Vec<Mask>) {
     let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
     transform.masks = Masks(masks);
@@ -988,9 +794,6 @@ fn ffmpeg_mask(source: &Path, a: &str) -> Vec<u8> {
 
 #[test]
 fn masks_alone_and_together_match_ffmpeg_in_preview_and_export() {
-    if !available() {
-        return;
-    }
     let d = dir("mask");
     let gradient = "color=black:s=320x180,format=rgb24,geq=r='X*255/W':g='Y*255/H':b=128";
     let source = d.join("gradient.png");
@@ -1056,13 +859,7 @@ fn masks_alone_and_together_match_ffmpeg_in_preview_and_export() {
 
     // The export draws the same masks: the frame through BT.709 4:2:0 as FFmpeg's reference goes through it.
     let out = d.join("masks.mp4");
-    let options = nuzky_engine::export::ExportOptions {
-        preset: "ultrafast".into(),
-        replace_existing: true,
-        ..Default::default()
-    };
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    nuzky_engine::export::export(&p, &d.join("cache"), &out, &options, &cancel, |_| {}).unwrap();
+    export_to(&p, &d.join("cache"), &out);
     let reference = d.join("masks-reference.png");
     std::fs::write(d.join("masks-reference.rgba"), &ours).unwrap();
     ff(
@@ -1091,9 +888,6 @@ fn masks_alone_and_together_match_ffmpeg_in_preview_and_export() {
 
 #[test]
 fn crop_follows_the_picture_as_shown_after_exif_rotation_and_mirroring() {
-    if !available() {
-        return;
-    }
     let d = dir("crop-orientation");
     let source = d.join("gradient.jpg");
     let gradient = "color=black:s=96x64,format=rgb24,geq=r='X*255/W':g='Y*255/H':b=128";
@@ -1106,7 +900,8 @@ fn crop_follows_the_picture_as_shown_after_exif_rotation_and_mirroring() {
         std::fs::write(&path, with_exif_orientation(&jpeg, orientation)).unwrap();
         let mut p = project(&path, 200_000);
         let (w, h) = (p.canvas.width, p.canvas.height);
-        crop_and_shape(&mut p, Crop { left: 0.25, top: 0.125, right: 0.125, bottom: 0.25 }, None);
+        let ClipContent::Media { transform, .. } = &mut p.tracks[0].clips[0].content else { unreachable!() };
+        transform.crop = Some(Crop { left: 0.25, top: 0.125, right: 0.125, bottom: 0.25 });
         let got = renderer.render(&p, 0, w, h, Wait::Exact, false).unwrap();
         let (left, top) = (w / 4, h / 8);
         let filter = format!("crop={}:{}:{left}:{top},pad={w}:{h}:{left}:{top}:black", w * 5 / 8, h * 5 / 8);
@@ -1164,9 +959,6 @@ fn caption_preview_error(name: &str, style: TextStyle, scale: f32) -> f64 {
 
 #[test]
 fn captions_in_a_small_preview_match_the_export_scaled_down_by_ffmpeg() {
-    if !available() {
-        return;
-    }
     let style = TextStyle {
         font_family: None,
         font_size: 110.0,
@@ -1197,9 +989,6 @@ fn captions_in_a_small_preview_match_the_export_scaled_down_by_ffmpeg() {
 #[test]
 fn a_freeze_frame_shows_the_frame_its_video_showed_at_the_playhead() {
     use nuzky_engine::edit::EditCmd;
-    if !available() {
-        return;
-    }
     let d = dir("freeze-frame");
     let stored = d.join("stored.mp4");
     let x265 = "pools=1:frame-threads=1:log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited";
@@ -1243,9 +1032,6 @@ fn a_freeze_frame_shows_the_frame_its_video_showed_at_the_playhead() {
 
 #[test]
 fn panorama_zoomed_past_the_gpu_texture_limit_renders_downscaled() {
-    if !available() {
-        return;
-    }
     let d = dir("panorama");
     let path = d.join("panorama.jpg");
     ff(&["-f", "lavfi", "-i", "color=red:s=20000x3000", "-frames:v", "1"], &path);

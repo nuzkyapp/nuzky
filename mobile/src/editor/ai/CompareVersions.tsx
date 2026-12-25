@@ -10,7 +10,7 @@ import { useReducedMotion } from '../../phone';
 import { FIXED_TEXT, color, font, time } from '../../theme';
 import type { Project } from '../../types';
 import { Button } from '../../ui';
-import { Slider } from '../panels/Slider';
+import { PlayheadSlider } from '../panels/Slider';
 import { togglePlay } from '../playback';
 import { Still, lookLine } from './Team';
 import { closeVersions, showVersion, stillKey, takeVersion, useVersions } from './versions';
@@ -241,11 +241,6 @@ function Picture({ version }: { version: number }) {
 function Transport({ left, right }: { left: number; right: number }) {
   const { tUs, playing } = useEngine((s) => s.transport);
   const durationUs = useVersions((s) => s.durationUs);
-  const seek = (fraction: number) => {
-    const tUs = Math.round(fraction * durationUs);
-    useEngine.setState((s) => ({ transport: { ...s.transport, tUs } }));
-    call('seek', { tUs }).catch(() => {});
-  };
   const Icon = playing ? Pause : Play;
   return (
     <View style={[styles.transport, { paddingLeft: left + 8, paddingRight: right + 20 }]}>
@@ -256,21 +251,7 @@ function Transport({ left, right }: { left: number; right: number }) {
         {time(tUs)}
       </Text>
       <View style={styles.scrub}>
-        <Slider
-          label="Playhead"
-          knob={16}
-          value={durationUs ? tUs / durationUs : 0}
-          text={time(tUs)}
-          onChange={(v) => {
-            useEngine.setState({ scrubbing: true });
-            if (playing) call('pause').catch(() => {});
-            seek(v);
-          }}
-          onDone={(v) => {
-            seek(v);
-            useEngine.setState({ scrubbing: false });
-          }}
-        />
+        <PlayheadSlider durationUs={durationUs} />
       </View>
       <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.time, styles.total]}>
         {time(durationUs)}

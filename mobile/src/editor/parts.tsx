@@ -28,12 +28,19 @@ import Svg, { Path } from 'react-native-svg';
 import { promptNumber } from '../ActionSheet';
 import { pickColor } from '../ColorPicker';
 import { toHex } from '../colors';
+import { useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import { Glass } from '../Glass';
 import { useKeyboardHeight } from '../phone';
-import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
+import { FIXED_TEXT, color, font, liquidGlass, timecode } from '../theme';
 import { Slider } from './panels/Slider';
 import { coverBottom, openPanel, useEditorWidth } from './state';
+
+/** The playhead's time, which changes every frame, on its own so the screen around it does not redraw. */
+export function Timecode() {
+  const tUs = useEngine((s) => s.transport.tUs);
+  return <>{timecode(tUs)}</>;
+}
 
 /** What stands over a panel beside the preview with the phone held sideways: the project's name and Export. */
 export const HEAD_SIDEWAYS = 64;

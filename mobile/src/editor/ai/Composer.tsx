@@ -13,7 +13,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -33,19 +33,16 @@ import { jobTitle } from '../../../../src/lib/agentSteps';
 import { MODE_NAMES } from '../../../../src/lib/agentTeam';
 import { showActionSheet } from '../../ActionSheet';
 import { CUT_LIKE, MAKE_COVER, attach, chosenClips, detach, providerName, send, steer, stop, teamBlocked, useAi, type AiAbout } from '../../ai';
-import { message, useEngine } from '../../engine';
+import { fail as tell, message, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
 import { stopUsing } from '../../template';
 import { FIXED_TEXT, color, font, gallery, timecode } from '../../theme';
 import type { ProjectTemplate } from '../../../../src/lib/types';
-import type { Job } from '../../types';
 import { useEditor, useLock } from '../state';
 import { useAsking } from './Questions';
 import { atWork, teamAtWork } from './Team';
-
-const tell = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** Something that goes with the message, with × to leave it out. */
 function Chip({
@@ -352,45 +349,22 @@ export function Doing() {
           ? 'Editing'
           : 'Working';
   return (
-    <Bar label={label} progress={agents ? null : progress} lock={editing} still={asking} all={agents > 0}>
-      {turn && started && !asking && !stopping && <Elapsed start={started} />}
-    </Bar>
-  );
-}
-
-function Bar({
-  label,
-  progress,
-  lock,
-  still,
-  all,
-  children,
-}: {
-  label: string;
-  progress: Job['progress'] | null;
-  lock: boolean;
-  still: boolean;
-  /** Stop ends several agents. */
-  all: boolean;
-  children: ReactNode;
-}) {
-  return (
     <View style={styles.doing}>
       <View style={styles.status}>
         <View style={styles.statusLine}>
-          {lock && <Lock size={13} color={color.muted} />}
+          {editing && <Lock size={13} color={color.muted} />}
           <Text numberOfLines={1} accessibilityLiveRegion="polite" style={styles.statusLabel}>
             {label}
           </Text>
-          {children}
+          {turn && started && !asking && !stopping && <Elapsed start={started} />}
         </View>
-        {!still && (
+        {!asking && (
           <View style={styles.track}>
-            {progress ? <View style={[styles.bar, { width: `${Math.min(1, progress) * 100}%` }]} /> : <Sweep />}
+            {progress && !agents ? <View style={[styles.bar, { width: `${Math.min(1, progress) * 100}%` }]} /> : <Sweep />}
           </View>
         )}
       </View>
-      <StopButton height={40} label={all ? 'Stop all' : 'Stop'} />
+      <StopButton height={40} label={agents > 0 ? 'Stop all' : 'Stop'} />
     </View>
   );
 }

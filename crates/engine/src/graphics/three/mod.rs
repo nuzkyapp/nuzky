@@ -422,12 +422,6 @@ pub struct Frame {
     pub detail: f32,
 }
 
-impl Frame {
-    pub fn triangles(&self) -> usize {
-        self.batches.iter().map(|b| b.mesh.indices.len() / 3 * b.count as usize).sum()
-    }
-}
-
 /// The picture of the person cut out of the main footage, as a material names it.
 pub const PERSON: &str = "@person";
 /// How much wider and higher than the frame that picture is.
@@ -713,6 +707,9 @@ impl Maker<'_> {
             let body = Measured { shape, dims, sides };
             let first = body.at(&plain, false);
             if varied {
+                if let Shape::Extrude(d) = &body.shape {
+                    drawn(d, 2.0)?;
+                }
                 return Ok(Kind::Varied(Box::new(body)));
             }
             let mesh = first?;
@@ -945,7 +942,7 @@ fn studio() -> Vec<SoftBox> {
 }
 
 fn formula(at: &[Num; 3], cells: usize, vars: &Vars) -> Mesh {
-    mesh::surface(cells, cells, |u, v| {
+    mesh::grid(cells, cells, mesh::FACE, |u, v| {
         let vars = Vars { u: u as f64, v: v as f64, ..*vars };
         [at[0].at(&vars), at[1].at(&vars), at[2].at(&vars)]
     })
@@ -1423,6 +1420,7 @@ impl Object {
         let m = &self.material;
         let opacity = m.opacity.at(vars).clamp(0.0, 1.0);
         if opacity <= 0.002
+            || mesh.indices.is_empty()
             || at.iter().all(flattened)
             || at.iter().flatten().flatten().any(|v| !v.is_finite())
             || !g.takes(mesh.indices.len() / 3)
@@ -1775,7 +1773,8 @@ mod tests {
         let scene = built(json!({"objects": [
             {"type": "group", "count": 200, "position": ["i", 0, 0], "children": [
                 {"type": "sphere", "radius": "0.5+0.5*rnd(1)"}]},
-            {"type": "cylinder", "radius": "1+t", "height": 2}]}))
+            {"type": "cylinder", "radius": "1+t", "height": 2},
+            {"type": "sphere", "radius": "max(0, t-2)"}]}))
         .unwrap();
         let mut fonts = Fonts::bundled();
         let frame = scene.frame(&mut fonts, 1.0);

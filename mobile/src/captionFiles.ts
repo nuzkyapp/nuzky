@@ -3,7 +3,7 @@ import { Platform, Share } from 'react-native';
 
 import { share } from '../modules/nuzky-engine';
 import { showActionSheet } from './ActionSheet';
-import { fileUri, message, result, sessionEpoch, useEngine } from './engine';
+import { fail, fileUri, result, sessionEpoch } from './engine';
 import { fileName, fill, freeName, saveFile, saveToFolder } from './files';
 import { say } from './Messages';
 
@@ -14,7 +14,6 @@ const nameOf = (path: string) => path.split('/').pop()!;
 const shareFile = (path: string) =>
   Platform.OS === 'android' ? share(new File(fileUri(path)).contentUri, SRT) : Share.share({ url: fileUri(path) });
 
-/** Saves one file where the user chooses, or every one into a folder. */
 async function toFiles([first, ...rest]: string[]) {
   const saved = await (rest.length === 0
     ? saveFile(nameOf(first), SRT, first)
@@ -31,7 +30,6 @@ let making = false;
 export async function saveCaptions(project: string) {
   if (making) return;
   making = true;
-  const fail = (e: unknown) => useEngine.setState({ error: message(e) });
   const epoch = sessionEpoch();
   try {
     const files = await result<string[]>('captionFiles', { name: fileName(project), epoch });

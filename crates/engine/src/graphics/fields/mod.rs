@@ -13,6 +13,7 @@ use serde_json::Value;
 use tiny_skia::{IntRect, Pixmap, PixmapPaint, Transform};
 
 use super::anim::Clock;
+use super::draw::MAX_TEXT_CACHE_BYTES;
 use super::scene::At;
 use super::text::{Fonts, Run, TextLayout, TextRaster, TextStyle, lay_out, raster};
 use super::three::expr::{Num, NumSpec, Vars};
@@ -1617,6 +1618,7 @@ fn grid(cells: &[CellSpec], wide: bool) -> (usize, usize) {
 #[derive(Default)]
 pub struct Cache {
     rasters: HashMap<(usize, u32), Arc<TextRaster>>,
+    bytes: usize,
     /// Keeps the layouts the pictures are keyed by alive.
     held: Vec<Arc<TextLayout>>,
     numbers: HashMap<(String, u32, String), Arc<TextLayout>>,
@@ -1630,11 +1632,14 @@ impl Cache {
         if let Some(found) = self.rasters.get(&key) {
             return found.clone();
         }
-        if self.rasters.len() >= MAX_RASTERS {
+        let made = Arc::new(raster(fonts, line, px, None, false));
+        let bytes = made.pix.data().len();
+        if self.rasters.len() >= MAX_RASTERS || self.bytes + bytes > MAX_TEXT_CACHE_BYTES {
             self.rasters.clear();
             self.held.clear();
+            self.bytes = 0;
         }
-        let made = Arc::new(raster(fonts, line, px, None, false));
+        self.bytes += bytes;
         self.held.push(line.clone());
         self.rasters.insert(key, made.clone());
         made

@@ -133,6 +133,15 @@ pub fn translated_segments(
     segments
 }
 
+/// The look of the captions in `track`, by the first of them.
+fn look_of(track: &Track) -> Option<CaptionPreset> {
+    track.clips.iter().find_map(|clip| {
+        let ClipContent::Text { style, .. } = &clip.content else { return None };
+        let style = style.clone();
+        Some(CaptionPreset { name: String::new(), style, anim_in: clip.anim_in, anim_out: clip.anim_out })
+    })
+}
+
 /// The look of new translated captions: the speech captions' own at 70 % of their size, without a highlight or
 /// key words, which need the spoken words, and their place beside the speech captions.
 pub fn translated_look(
@@ -140,25 +149,16 @@ pub fn translated_look(
     segments: &[CaptionSegment],
     canvas: &Canvas,
 ) -> (CaptionPreset, TransformPatch) {
-    let first = source.clips.iter().find(|c| matches!(c.content, ClipContent::Text { .. }));
-    let mut style = match first.map(|c| &c.content) {
-        Some(ClipContent::Text { style, .. }) => style.clone(),
-        _ => crate::params::default_look().style,
-    };
+    let mut preset = look_of(source).unwrap_or_else(crate::params::default_look);
+    let style = &mut preset.style;
     let place = crate::transcript::placement(source).unwrap_or_default();
     let (x, scale) = (place.x.unwrap_or(0.0), place.scale.unwrap_or(1.0));
     style.font_size *= TRANSLATION_SIZE;
     style.stroke_width *= TRANSLATION_SIZE;
     style.highlight = None;
     style.keywords = None;
-    let texts: Vec<_> = segments.iter().map(|s| (s.text.as_str(), &style, scale)).collect();
+    let texts: Vec<_> = segments.iter().map(|s| (s.text.as_str(), &preset.style, scale)).collect();
     let y = translation_y(source, &texts, canvas);
-    let preset = CaptionPreset {
-        name: String::new(),
-        style,
-        anim_in: first.and_then(|c| c.anim_in),
-        anim_out: first.and_then(|c| c.anim_out),
-    };
     let transform = TransformPatch { x: Some(x), y: Some(y), scale: Some(scale), ..TransformPatch::default() };
     (preset, transform)
 }
@@ -178,13 +178,8 @@ pub fn translation_edit(
         "INVALID_LANGUAGE: captions translate into cs, sk, en, de, pl, es, fr, it or uk"
     );
     ensure!(!segments.is_empty(), "NO_CAPTIONS: every translation is empty");
-    let kept = translation_track(project, language).and_then(|track| {
-        let clip = track.clips.iter().find(|c| matches!(c.content, ClipContent::Text { .. }))?;
-        let ClipContent::Text { style, .. } = &clip.content else { return None };
-        let look =
-            CaptionPreset { name: String::new(), style: style.clone(), anim_in: clip.anim_in, anim_out: clip.anim_out };
-        Some((track, look, crate::transcript::placement(track)))
-    });
+    let kept = translation_track(project, language)
+        .and_then(|track| Some((track, look_of(track)?, crate::transcript::placement(track))));
     Ok(match kept {
         Some((track, kept_look, place)) => {
             let CaptionPreset { style, anim_in, anim_out, .. } = look.unwrap_or(kept_look);

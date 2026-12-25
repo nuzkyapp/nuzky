@@ -57,11 +57,19 @@ fn frame(p: &Project, t_us: i64, (w, h): (u32, u32), wait: Wait, playing: bool) 
     out
 }
 
-/// The size of an export, or `less` on Windows without a graphics card, whose software driver draws `busy` for 90 s at
-/// 1080×1920 and for over 6 minutes in 4K.
+/// The size of an export, or a smaller one without a graphics card: `less` on Windows, whose software driver draws `busy`
+/// for 90 s at 1080×1920 and for over 6 minutes in 4K, and at most 1080×1920 on Linux, where 4K kept GitHub's tests
+/// waiting for half a minute after all others had ended.
 fn export_size(size: (u32, u32), less: (u32, u32)) -> (u32, u32) {
-    let software = Renderer::new().unwrap().adapter_name().contains("Microsoft Basic Render Driver");
-    if software { less } else { size }
+    let renderer = Renderer::new().unwrap();
+    let adapter = renderer.adapter_name();
+    if adapter.contains("Microsoft Basic Render Driver") {
+        less
+    } else if adapter.contains("llvmpipe") {
+        (size.0.min(1080), size.1.min(1920))
+    } else {
+        size
+    }
 }
 
 fn mean(rgba: &[u8], w: u32, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> [f32; 3] {

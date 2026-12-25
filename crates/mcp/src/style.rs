@@ -1734,10 +1734,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
 fn write_style(path: &Path, text: Option<&str>) -> Result<()> {
     match text {
         Some(text) => write_whole(path, text.as_bytes()),
-        None => match fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).context("Removing EDIT.md"),
-            _ => Ok(()),
-        },
+        None => crate::read_aloud::remove_if_there(path).context("Removing EDIT.md"),
     }
 }
 
@@ -2722,18 +2719,12 @@ mod tests {
             id: "talk".into(),
             name: "talk.mp4".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 30_000_000,
             width: 1080,
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let words = (0..6)
             .flat_map(|s: i64| {

@@ -13,7 +13,7 @@ const ABSOLUTE_GATE_LUFS: f64 = -70.0;
 const RELATIVE_GATE_LU: f64 = -10.0;
 
 /// Loudness of a mean square summed over channels (all weights 1.0 for left and right).
-pub(crate) fn lufs(power: f64) -> f64 {
+pub fn lufs(power: f64) -> f64 {
     -0.691 + 10.0 * power.log10()
 }
 
@@ -25,11 +25,12 @@ pub fn gain_to_db(gain: f32) -> f64 {
     20.0 * (gain as f64).log10()
 }
 
+/// Transposed direct form II in f64, which an 80 Hz corner at 48 kHz needs for precision.
 #[derive(Clone, Copy)]
 pub(crate) struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
+    pub(crate) b: [f64; 3],
+    pub(crate) a: [f64; 2],
+    pub(crate) z: [f64; 2],
 }
 
 impl Biquad {
@@ -222,18 +223,11 @@ fn interpolation_taps() -> [[f32; TAPS]; 3] {
 
 /// 4x oversampled peak detector, BS.1770-4 Annex 2. Every `push` takes one frame and returns the
 /// largest magnitude of all channels from the frame `DELAY` frames earlier up to the next one.
-#[derive(Clone)]
-pub struct TruePeak {
+struct TruePeak {
     taps: [[f32; TAPS]; 3],
     /// Each channel's last `TAPS` samples, written twice so they always read as one slice.
     history: [[f32; 2 * TAPS]; CHANNELS],
     next: usize,
-}
-
-impl Default for TruePeak {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl TruePeak {

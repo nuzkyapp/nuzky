@@ -93,7 +93,7 @@ Also on the App content page: no ads, no account needed for the app (App access:
 ## Before submitting
 
 - Deploy in this order: the account server (`account/deploy/README.md`), whose sign-in page must leave Google out for the phone and whose emails say how a Google account gets a password; then nuzky.app, whose privacy policy describes the phone's account and reports; then submit the app. Check that https://account.nuzky.app/sign-in?app=phone shows no Continue with Google.
-- Publish the source of the FFmpeg version Settings, Licences names, with `scripts/ios/build-ffmpeg.sh` and `scripts/android/build-ffmpeg.sh`, on the release the app is built from: its licence, the LGPL, asks for both.
+- Publish the source of the FFmpeg version Settings, Licences names, with `scripts/ios/build-ffmpeg.sh`, `scripts/android/build-ffmpeg.sh` and `scripts/fetch-archive.sh`, on the release the app is built from: its licence, the LGPL, asks for them.
 - iOS: `bash scripts/ios/testflight.sh` builds the Release configuration with EAS on the Mac and uploads it to TestFlight (see `mobile/README.md`). The version is `expo.version` in `mobile/app.json`, the workspace's in `Cargo.toml` without its `-alpha`; EAS raises the build number on every build. A version in a store can only go up.
 - iOS, once: add Increased Memory Limit to the App ID, or sign in to Apple when EAS asks, so the next profile has it.
 - Android: `bash scripts/android/play.sh` builds a signed App Bundle with EAS on the Mac and sends it to internal testing as a draft. EAS raises `versionCode`. Play requires 16 KB page alignment, which the engine's libraries have.

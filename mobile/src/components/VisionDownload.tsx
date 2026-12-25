@@ -29,7 +29,6 @@ export function VisionProgress() {
   return <ProgressLine done={done} total={total} onCancel={cancelVisionDownload} />;
 }
 
-/** Shows that the download stopped, and continues it where it stopped. */
 export function VisionStopped({ bottom }: { bottom?: number }) {
   const { error, done, total } = useVisionDownload();
   const { cellular } = useOnline();

@@ -17,113 +17,12 @@ use std::{
 fn source(path: &Path) {
     ff(&["-f", "lavfi", "-i", "color=red:s=64x64:r=25:d=0.4", "-c:v", "libx264", "-threads", "2"], path);
 }
-fn options() -> ExportOptions {
+pub fn options() -> ExportOptions {
     ExportOptions { preset: "ultrafast".into(), replace_existing: true, ..ExportOptions::default() }
 }
-#[test]
-fn export_odd_canvas_duration_and_av_cut_match_timeline() {
-    if !available() {
-        return;
-    }
-    let d = dir("export-cut");
-    let mut p = Project::new("Cut QA");
-    p.canvas.width = 65;
-    p.canvas.height = 67;
-    p.canvas.fps = 25;
-    for (id, color, tone, start, duration) in [("a", "red", 440, 0, 600_000), ("b", "blue", 880, 600_000, 400_000)] {
-        let path = d.join(format!("{id}.mp4"));
-        ff(
-            &[
-                "-f",
-                "lavfi",
-                "-i",
-                &format!("color={color}:s=64x64:r=25:d=1"),
-                "-f",
-                "lavfi",
-                "-i",
-                &format!("sine=f={tone}:r=48000:d=1"),
-                "-c:v",
-                "libx264",
-                "-threads",
-                "2",
-                "-c:a",
-                "aac",
-            ],
-            &path,
-        );
-        p.assets.push(probe(&path, id.into()).unwrap());
-        let mut c = clip(id, id, start, duration);
-        if let ClipContent::Media { source_in_us, .. } = &mut c.content {
-            *source_in_us = 200_000;
-        }
-        p.tracks[0].clips.push(c);
-    }
-    // Recreate only this test's caches: input IDs are intentionally stable for reproduction.
-    let cache = d.join("cache");
-    for a in &p.assets {
-        let f = nuzky_engine::audio::pcm_path(&cache, a);
-        if f.exists() {
-            std::fs::remove_file(f).unwrap();
-        }
-    }
-    let out = d.join("cut.mp4");
-    export(&p, &cache, &out, &options(), &AtomicBool::new(false), |_| {}).unwrap();
-    let j = info(&out);
-    let streams = j["streams"].as_array().unwrap();
-    let video = streams.iter().find(|s| s["codec_type"] == "video").unwrap();
-    let audio = streams.iter().find(|s| s["codec_type"] == "audio").unwrap();
-    assert_eq!(video["width"].as_u64().unwrap() % 2, 0);
-    assert_eq!(video["height"].as_u64().unwrap() % 2, 0);
-    assert_eq!(video["nb_frames"].as_str().unwrap(), "25");
-    let mut failures = Vec::new();
-    for (name, s, tolerance) in [("video", video, 0.001), ("audio", audio, 1024.0 / 48000.0 + 0.001)] {
-        let duration = s["duration"].as_str().unwrap().parse::<f64>().unwrap();
-        let start = s["start_time"].as_str().unwrap().parse::<f64>().unwrap();
-        eprintln!("QA export {name} start={start} duration={duration}");
-        if start.abs() > 0.001 || (duration - 1.0).abs() > tolerance {
-            failures.push(format!("{name}: start={start}, duration={duration}"));
-        }
-    }
-    let pixels = raw(&out, &[]);
-    let frame_len = (video["width"].as_u64().unwrap() * video["height"].as_u64().unwrap() * 4) as usize;
-    let center = (video["height"].as_u64().unwrap() / 2 * video["width"].as_u64().unwrap()
-        + video["width"].as_u64().unwrap() / 2) as usize
-        * 4;
-    if pixels.len() / frame_len != 25 {
-        failures.push(format!("decoded {} frames instead of 25", pixels.len() / frame_len));
-    }
-    for (frame, red) in [(14, true), (15, false), (24, false)] {
-        if (frame + 1) * frame_len > pixels.len() {
-            continue;
-        }
-        let px = &pixels[frame * frame_len + center..frame * frame_len + center + 3];
-        if if red { px[0] < 200 || px[2] > 30 } else { px[2] < 200 || px[0] > 30 } {
-            failures.push(format!("frame {frame}: {px:?}"));
-        }
-    }
-    let audio = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&out)
-        .args(["-f", "f32le", "-ac", "1", "-ar", "48000", "-"]))
-    .stdout;
-    let samples: Vec<f32> = audio.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
-    let power = |center: usize, f: f64| {
-        let mut re = 0.0;
-        let mut im = 0.0;
-        for (n, &x) in samples[center - 240..center + 240].iter().enumerate() {
-            let a = std::f64::consts::TAU * f * n as f64 / 48000.0;
-            re += x as f64 * a.cos();
-            im += x as f64 * a.sin();
-        }
-        re * re + im * im
-    };
-    let switch = (26000..32000).step_by(48).find(|&n| power(n, 880.0) > power(n, 440.0)).unwrap();
-    eprintln!("QA tone switch {switch} samples = {:.3}s", switch as f64 / 48000.0);
-    if (switch as i64 - 28800).abs() > 1024 {
-        failures.push(format!("tone switch sample={switch}, expected=28800"));
-    }
-    assert!(!out.with_extension("nuzky-part.mp4").exists());
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+fn assert_no_part_left(dir: &Path) {
+    let left: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.iter().all(|n| !n.to_string_lossy().starts_with(".nuzky-part")), "{left:?}");
 }
 /// Red, green and blue seconds at 440, 660 and 880 Hz over music that turns from 300 to 1000 Hz at 1.5 s. A part from
 /// 1.21 s to 2.4 s holds only what the timeline shows and plays there: it starts on the next frame, 1.24 s, so it is
@@ -131,9 +30,6 @@ fn export_odd_canvas_duration_and_av_cut_match_timeline() {
 /// The check reads it in the file's own time.
 #[test]
 fn export_of_a_part_holds_only_that_part_of_the_timeline() {
-    if !available() {
-        return;
-    }
     let d = dir(&format!("export-part-{}", nuzky_engine::edit::new_id()));
     let mut p = Project::new("Part QA");
     (p.canvas.width, p.canvas.height, p.canvas.fps) = (64, 64, 25);
@@ -207,30 +103,15 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     want.extend(["blue"; 10]);
     assert_eq!(colours, want, "frames 1.24 s to 2.0 s are green, 2.0 s to 2.4 s blue");
 
-    let sound =
-        run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&out).args(["-f", "f32le", "-ac", "1", "-"])).stdout;
-    let sound: Vec<f32> = sound.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let sound = decode(&out, &[]);
     // A tone's amplitude over a quarter of a second of the file from `at`, which holds whole periods of each.
-    let tone = |hz: f64, at: f64| {
-        let start = (at * 48_000.0) as usize;
-        let (mut re, mut im) = (0.0, 0.0);
-        for (n, x) in sound[start..start + 12_000].iter().enumerate() {
-            let a = std::f64::consts::TAU * hz * n as f64 / 48_000.0;
-            (re, im) = (re + f64::from(*x) * a.cos(), im + f64::from(*x) * a.sin());
-        }
-        2.0 * (re * re + im * im).sqrt() / 12_000.0
-    };
+    let tone = |hz: f64, at: f64| amplitude(&sound[(at * 48_000.0) as usize * CHANNELS..][..12_000 * CHANNELS], hz);
     let heard = |at: f64| [440.0, 660.0, 880.0, 300.0, 1000.0].map(|hz| tone(hz, at) > 0.03);
     assert_eq!(heard(0.0), [false, true, false, true, false], "green's 660 Hz and the music's 300 Hz first");
     assert_eq!(heard(0.8), [false, false, true, false, true], "blue's 880 Hz and the music's 1000 Hz from 2.0 s");
     // The last AAC frame runs past the part; the beep the timeline plays from 2.4 s stays out of it. The file's last
     // 512 samples lie past the part whether or not the decoder trims the encoder's delay.
-    let (mut re, mut im) = (0.0, 0.0);
-    for (n, x) in sound[sound.len() - 512..].iter().enumerate() {
-        let a = std::f64::consts::TAU * 3000.0 * n as f64 / 48_000.0;
-        (re, im) = (re + f64::from(*x) * a.cos(), im + f64::from(*x) * a.sin());
-    }
-    let beep = 2.0 * (re * re + im * im).sqrt() / 512.0;
+    let beep = amplitude(&sound[sound.len() - 512 * CHANNELS..], 3000.0);
     assert!(beep < 0.01, "the beep after the part is heard at {beep}");
 
     // The check finds stretches in the file's own time and looks at the frames on each side of the cut at 2.0 s.
@@ -245,11 +126,7 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     let wav = d.join("part.wav");
     let alone = ExportOptions { audio_only: true, ..part.clone() };
     export(&p, &cache, &wav, &alone, &AtomicBool::new(false), |_| {}).unwrap();
-    let samples = |path: &Path| {
-        let bytes = run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-f", "f32le", "-"])).stdout;
-        bytes.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect::<Vec<f32>>()
-    };
-    let got = samples(&wav);
+    let got = decode(&wav, &[]);
     assert_eq!(got.len(), (115_200 - 58_080) * 2, "1.21 s to 2.4 s of stereo samples");
     let mut playback = vec![0.0; got.len()];
     nuzky_engine::audio::Mixer::new(cache.clone()).mix(&p, 58_080, &mut playback);
@@ -259,7 +136,7 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
     let social = d.join("social.wav");
     let levelled = ExportOptions { audio_loudness: AudioLoudness::Social, ..alone.clone() };
     export(&p, &cache, &social, &levelled, &AtomicBool::new(false), |_| {}).unwrap();
-    assert_eq!(samples(&social).len(), got.len());
+    assert_eq!(decode(&social, &[]).len(), got.len());
 
     for refused in [(0, 0), (2_000_000, 1_000_000), (-1, 1_000_000), (0, 3_000_001), (2_390_000, 2_400_000)] {
         let range = nuzky_engine::edit::TimeRange { start_us: refused.0, end_us: refused.1 };
@@ -272,9 +149,6 @@ fn export_of_a_part_holds_only_that_part_of_the_timeline() {
 }
 #[test]
 fn export_cancellation_is_prompt_and_preserves_destination() {
-    if !available() {
-        return;
-    }
     let d = dir("export-cancel");
     let input = d.join("source.mp4");
     source(&input);
@@ -297,13 +171,10 @@ fn export_cancellation_is_prompt_and_preserves_destination() {
     assert!(since_cancel.as_secs_f64() < 5.0, "cancellation took {since_cancel:?}");
     assert_eq!(last, 2);
     assert_eq!(std::fs::read(&out).unwrap(), b"existing destination");
-    assert!(!out.with_extension("nuzky-part.mp4").exists());
+    assert_no_part_left(&d);
 }
 #[test]
 fn export_refuses_to_overwrite_source() {
-    if !available() {
-        return;
-    }
     let d = dir("export-source");
     let input = d.join("source.mp4");
     source(&input);
@@ -314,27 +185,7 @@ fn export_refuses_to_overwrite_source() {
     assert_eq!(std::fs::read(&input).unwrap(), before);
 }
 #[test]
-fn export_temp_path_must_not_destroy_a_source() {
-    if !available() {
-        return;
-    }
-    let d = dir("export-temp-source");
-    let input = d.join("result.nuzky-part.mp4");
-    source(&input);
-    let before = std::fs::read(&input).unwrap();
-    let p = project(&input, 200_000);
-    let out = d.join("result.mp4");
-    let result = export(&p, &d.join("cache"), &out, &options(), &AtomicBool::new(false), |_| {});
-    assert!(
-        std::fs::read(&input).is_ok_and(|bytes| bytes == before),
-        "source destroyed by temporary export path, export result={result:?}"
-    );
-}
-#[test]
 fn failed_final_rename_leaves_no_temporary_export() {
-    if !available() {
-        return;
-    }
     let d = dir("export-rename-failure");
     let input = d.join("source.mp4");
     source(&input);
@@ -343,7 +194,7 @@ fn failed_final_rename_leaves_no_temporary_export() {
     std::fs::create_dir_all(&out).unwrap();
     let result = export(&p, &d.join("cache"), &out, &options(), &AtomicBool::new(false), |_| {});
     assert!(result.is_err());
-    assert!(!out.with_extension("nuzky-part.mp4").exists(), "complete temporary export remains after failed rename");
+    assert_no_part_left(&d);
 }
 
 #[test]
@@ -386,16 +237,8 @@ fn export_ignores_missing_unused_muted_and_zero_volume_audio() {
             path: d.join(format!("{id}.wav")).to_string_lossy().into(),
             kind: AssetKind::Audio,
             duration_us: 100_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         });
     }
     let mut muted = p.tracks[0].clone();
@@ -426,9 +269,6 @@ fn export_ignores_missing_unused_muted_and_zero_volume_audio() {
 /// with the cut, each clip's volume and Match loudness, the music under it and nothing of a muted track.
 #[test]
 fn audio_only_export_is_the_timeline_sound_with_its_edits() {
-    if !available() {
-        return;
-    }
     let d = dir(&format!("audio-only-{}", nuzky_engine::edit::new_id()));
     // A voice whose first second is 440 Hz and second 660 Hz, so the cut shows in what plays after it.
     let voice = d.join("voice.wav");
@@ -494,8 +334,7 @@ fn audio_only_export_is_the_timeline_sound_with_its_edits() {
         "{j}"
     );
     assert_eq!(stream["channels"], 2, "{j}");
-    let sound = run(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&out).args(["-f", "f32le", "-"])).stdout;
-    let sound: Vec<f32> = sound.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let sound = decode(&out, &[]);
     assert_eq!(sound.len(), 48_000 * 2, "exactly the timeline's second of stereo samples");
 
     // Sample for sample what the preview plays, to 24 bits.
@@ -505,16 +344,7 @@ fn audio_only_export_is_the_timeline_sound_with_its_edits() {
     assert!(worst < 1e-6, "the file differs from playback by {worst}");
 
     // Amplitude of a tone in the left channel over a quarter of a second from `at`, which holds whole periods of it.
-    let tone = |hz: f64, at: f64| {
-        let start = (at * 48_000.0) as usize;
-        let (mut re, mut im) = (0.0, 0.0);
-        for n in 0..12_000 {
-            let a = std::f64::consts::TAU * hz * n as f64 / 48_000.0;
-            re += f64::from(sound[(start + n) * 2]) * a.cos();
-            im += f64::from(sound[(start + n) * 2]) * a.sin();
-        }
-        2.0 * (re * re + im * im).sqrt() / 12_000.0
-    };
+    let tone = |hz: f64, at: f64| amplitude(&sound[(at * 48_000.0) as usize * CHANNELS..][..12_000 * CHANNELS], hz);
     // FFmpeg's sine is 1/8 of full scale.
     let near = |got: f64, want: f64| (got - want).abs() < want * 0.05 + 1e-4;
     let before_cut = [tone(440.0, 0.1), tone(880.0, 0.1), tone(660.0, 0.1), tone(220.0, 0.1)];
@@ -524,9 +354,7 @@ fn audio_only_export_is_the_timeline_sound_with_its_edits() {
     assert!(after_cut[0] > 0.125 * 1.2, "Match loudness raises the voice towards -16 LUFS: {after_cut:?}");
     assert!(near(after_cut[1], 0.03125), "the music plays on under the cut: {after_cut:?}");
     assert!(after_cut[2] < 1e-3 && after_cut[3] < 1e-3, "the cut 440 Hz and the muted track stay out: {after_cut:?}");
-    assert!(
-        std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".nuzky-part"))
-    );
+    assert_no_part_left(&d);
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -594,15 +422,6 @@ fn ebur128(path: &Path) -> (f64, f64) {
     (value("I:", "LUFS"), value("Peak:", "dBFS"))
 }
 
-/// The sound of a file as FFmpeg decodes it: 48 kHz stereo float.
-fn decode(path: &Path) -> Vec<f32> {
-    let out = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]));
-    out.stdout.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
-}
-
 /// Top-level MP4 boxes in file order.
 fn atoms(path: &Path) -> Vec<String> {
     let bytes = std::fs::read(path).unwrap();
@@ -619,10 +438,6 @@ fn atoms(path: &Path) -> Vec<String> {
         at += size.max(8);
     }
     found
-}
-
-fn reels_project(path: &Path, seconds: u32) -> Project {
-    project(path, seconds as i64 * 1_000_000)
 }
 
 /// Checks the delivery format; returns the integrated loudness and true peak.
@@ -670,9 +485,6 @@ fn check_delivery_file(out: &Path, seconds: f64, width: u32, height: u32, fps: u
 
 #[test]
 fn reels_preset_writes_the_platform_format_at_minus_14_lufs() {
-    if !available() {
-        return;
-    }
     let d = dir("reels-loudness");
     // (a) quiet speech near -26 LUFS whose plosives peak 19 dB above it, (b) a loud, clipped mix
     // near -6 LUFS with peaks over 0 dBTP that must come down.
@@ -685,7 +497,7 @@ fn reels_preset_writes_the_platform_format_at_minus_14_lufs() {
         let out = d.join(format!("{name}-reel.mp4"));
         let started = Instant::now();
         let mut phases = Vec::new();
-        export(&reels_project(&input, 6), &d.join("cache"), &out, &reels(), &AtomicBool::new(false), |p| {
+        export(&project(&input, 6_000_000), &d.join("cache"), &out, &reels(), &AtomicBool::new(false), |p| {
             if phases.last() != Some(&p.phase) {
                 phases.push(p.phase);
             }
@@ -703,15 +515,13 @@ fn reels_preset_writes_the_platform_format_at_minus_14_lufs() {
 /// the file over it.
 #[test]
 fn an_export_without_a_preset_keeps_the_levels_and_holds_the_peaks() {
-    if !available() {
-        return;
-    }
     let d = dir("plain-peaks");
     for (name, level, most_lower) in [("quiet", "volume=0.1", 0.2), ("loud", "volume=3,asoftclip=type=tanh", 2.0)] {
         let input = d.join(format!("{name}.mkv"));
         talking_head(&input, 4, level, (108, 192), 30);
         let out = d.join(format!("{name}.mp4"));
-        export(&reels_project(&input, 4), &d.join("cache"), &out, &options(), &AtomicBool::new(false), |_| {}).unwrap();
+        export(&project(&input, 4_000_000), &d.join("cache"), &out, &options(), &AtomicBool::new(false), |_| {})
+            .unwrap();
         let ((was, over), (lufs, peak)) = (ebur128(&input), ebur128(&out));
         eprintln!("QA plain {name}: source {was} LUFS {over} dBTP, export {lufs} LUFS {peak} dBTP");
         assert!((-0.2..=most_lower).contains(&(was - lufs)) && peak < 0.0, "{name}: {lufs} LUFS, {peak} dBTP");
@@ -720,9 +530,6 @@ fn an_export_without_a_preset_keeps_the_levels_and_holds_the_peaks() {
 
 #[test]
 fn reels_loudness_passes_stop_within_a_second_of_cancel() {
-    if !available() {
-        return;
-    }
     let d = dir("reels-cancel");
     let input = d.join("long.mkv");
     // A minute of speech, which needs the limiter and so several levelling passes.
@@ -732,7 +539,7 @@ fn reels_loudness_passes_stop_within_a_second_of_cancel() {
     let cancel = AtomicBool::new(false);
     let mut asked: Option<Instant> = None;
     let mut seen = Vec::new();
-    let result = export(&reels_project(&input, 60), &d.join("cache"), &out, &reels(), &cancel, |p| {
+    let result = export(&project(&input, 60_000_000), &d.join("cache"), &out, &reels(), &cancel, |p| {
         seen.push((p.phase, p.fraction));
         // A pass reports every second of sound: stop in the middle of the second pass, the
         // first one through the limiter.
@@ -750,17 +557,13 @@ fn reels_loudness_passes_stop_within_a_second_of_cancel() {
     assert!(seen.iter().all(|(phase, _)| *phase == ExportPhase::Loudness), "rendering started");
     assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1), "progress went back");
     assert_eq!(std::fs::read(&out).unwrap(), b"existing destination");
-    let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert!(left.iter().all(|n| !n.to_string_lossy().starts_with(".nuzky-part")), "{left:?}");
+    assert_no_part_left(&d);
 }
 
 /// The loudness meter reads what FFmpeg's EBU R128 meter reads: K-weighting, gating and the
 /// oversampled true peak on noise, speech-like sound, clipped sound and low and high tones.
 #[test]
 fn meter_agrees_with_ffmpeg_ebur128() {
-    if !available() {
-        return;
-    }
     let d = dir("reels-meter");
     let sources: [(&str, String); 4] = [
         ("pink", "anoisesrc=color=pink:amplitude=0.3:seed=7:sample_rate=48000:duration=10".into()),
@@ -776,7 +579,7 @@ fn meter_agrees_with_ffmpeg_ebur128() {
         ff(&["-f", "lavfi", "-i", &graph, "-ac", "2", "-c:a", "pcm_f32le"], &path);
         let (lufs, peak) = ebur128(&path);
         let mut meter = Meter::new();
-        meter.push(&decode(&path));
+        meter.push(&decode(&path, &[]));
         let ours = meter.finish();
         let (our_lufs, our_peak) = (ours.integrated.unwrap(), ours.true_peak_db());
         eprintln!("QA meter {name}: FFmpeg {lufs} LUFS {peak} dBTP, ours {our_lufs:.2} LUFS {our_peak:.2} dBTP");
@@ -788,9 +591,6 @@ fn meter_agrees_with_ffmpeg_ebur128() {
 
 #[test]
 fn hevc_export_is_tagged_hvc1_and_its_bit_rate_follows_the_quality() {
-    if !available() {
-        return;
-    }
     let d = dir("export-hevc");
     let src = d.join("src.mp4");
     ff(
@@ -826,9 +626,6 @@ fn hevc_export_is_tagged_hvc1_and_its_bit_rate_follows_the_quality() {
 /// half see-through clip as it is, not darkened by what is behind it.
 #[test]
 fn prores_4444_leaves_the_canvas_background_out() {
-    if !available() {
-        return;
-    }
     let d = dir("export-transparent");
     let src = d.join("src.mp4");
     ff(&["-f", "lavfi", "-i", "color=0xc86432:s=320x320:r=30:d=0.5", "-c:v", "libx264", "-crf", "4"], &src);

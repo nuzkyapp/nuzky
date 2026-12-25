@@ -6,7 +6,7 @@ import type { ProjectTemplate, StyleView, TemplatePreview, TemplateView } from '
 import { useAi } from './ai';
 import { undoOffer } from './editor/clipActions';
 import { openPanel } from './editor/state';
-import { call, edit, isOpen, message, result, sessionEpoch, startJob, useEngine, waitJob } from './engine';
+import { call, edit, fail, isOpen, message, result, sessionEpoch, startJob, useEngine, waitJob } from './engine';
 import { say, sayDone } from './Messages';
 import { allowModel, letGo, pickVideo } from './picked';
 import { speechArgs } from './speech';
@@ -40,7 +40,6 @@ export const useTemplate = create<TemplateState>(() => ({ measuring: null, busy:
 
 const set = useTemplate.setState;
 const get = useTemplate.getState;
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** The screen that shows the template now, if any. */
 let shown: TemplateMode | null = null;

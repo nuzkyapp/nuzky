@@ -11,6 +11,7 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use nuzky_agent::executable;
 use nuzky_engine::edit::new_id;
 use serde::Deserialize;
 
@@ -94,18 +95,6 @@ fn search_dirs() -> Vec<PathBuf> {
     path.into_iter().chain(known_dirs()).collect()
 }
 
-fn executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
-}
-
 /// The first yt-dlp in `dirs`.
 fn locate(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
@@ -139,8 +128,6 @@ const LATEST: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest
 /// Every file Nuzky downloads comes from here.
 const DOWNLOADS: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/";
 const UNSUPPORTED: &str = "YTDLP_UNSUPPORTED: Nuzky gets music from YouTube with yt-dlp, which is not installed and which Nuzky can't download for this computer. Install it from github.com/yt-dlp/yt-dlp, then try again.";
-/// Tests serve the release from this host through `NUZKY_YTDLP_RELEASES`; nothing else replaces GitHub.
-const TEST_SERVER: &str = "http://127.0.0.1:";
 /// YouTube changes often enough to break an old yt-dlp.
 const REFRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 const RETRY: Duration = Duration::from_secs(10 * 60);
@@ -208,15 +195,14 @@ struct ReleaseFile {
 
 /// Where the newest release's `file` downloads from, with its size and SHA-256.
 fn newest(file: &str) -> Result<(String, u64, String)> {
-    let test = std::env::var("NUZKY_YTDLP_RELEASES").ok().filter(|url| url.starts_with(TEST_SERVER));
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(test.is_none())
+        .https_only(true)
         .max_redirects(5)
         .user_agent(crate::sounds::AGENT)
         .timeout_global(Some(Duration::from_secs(30)))
         .build()
         .into();
-    let mut response = agent.get(test.as_deref().unwrap_or(LATEST)).call().map_err(|error| match error {
+    let mut response = agent.get(LATEST).call().map_err(|error| match error {
         ureq::Error::StatusCode(403 | 429) => {
             anyhow!("RATE_LIMITED: GitHub gets too many requests from this network. Try again in an hour.")
         }
@@ -243,10 +229,7 @@ fn newest(file: &str) -> Result<(String, u64, String)> {
         .context("SOURCE_FAILED: GitHub gave no checksum for yt-dlp")?
         .to_ascii_lowercase();
     let url = found.browser_download_url;
-    ensure!(
-        url.starts_with(DOWNLOADS) || (test.is_some() && url.starts_with(TEST_SERVER)),
-        "SOURCE_FAILED: GitHub pointed yt-dlp somewhere else"
-    );
+    ensure!(url.starts_with(DOWNLOADS), "SOURCE_FAILED: GitHub pointed yt-dlp somewhere else");
     Ok((url, found.size, sha256))
 }
 
@@ -403,15 +386,9 @@ fn command(format: &str, args: &[&str]) -> Result<Command> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     #[cfg(windows)]
-    {
-        // A console program started from the app would otherwise flash a terminal window.
-        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
-    }
+    nuzky_agent::no_window(&mut command);
     Ok(command)
 }
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Stops yt-dlp with what it started: its standalone builds run Python as a child, and fixing a file runs ffmpeg.
 fn stop(child: &mut Child) {
@@ -421,12 +398,7 @@ fn stop(child: &mut Child) {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
     }
     #[cfg(windows)]
-    {
-        let mut taskkill = Command::new("taskkill");
-        taskkill.args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
-        std::os::windows::process::CommandExt::creation_flags(&mut taskkill, CREATE_NO_WINDOW);
-        taskkill.status().ok();
-    }
+    nuzky_agent::kill_tree(child.id());
     child.kill().ok();
     child.wait().ok();
 }

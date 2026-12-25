@@ -11,6 +11,7 @@ import {
   StepBack,
   StepForward,
   Undo2,
+  type LucideIcon,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { AccessibilityInfo, Alert, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
@@ -35,6 +36,7 @@ import { PreviewButtons, SafeZone } from '../src/editor/PreviewButtons';
 import { AiPanel, RunPill, useRoomOverAi } from '../src/editor/panels/Ai';
 import { FacesBar } from '../src/editor/panels/Faces';
 import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
+import { Timecode } from '../src/editor/parts';
 import type { Project } from '../src/types';
 import { fileName } from '../../src/lib/importText';
 import type { Asset as MediaAsset } from '../../src/lib/types';
@@ -66,7 +68,7 @@ import { nothingIn, renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useKeyboardHeight } from '../src/phone';
 import { useSpeechAfterDownload } from '../src/speech';
-import { FIXED_TEXT, color, font, liquidGlass, time, timecode, type } from '../src/theme';
+import { FIXED_TEXT, color, font, liquidGlass, time, type } from '../src/theme';
 import { Button, GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
 
@@ -79,12 +81,6 @@ const ABOVE_PANEL = 126;
 const SIDE_MIDDLE = 340;
 /** How long the line under the project's name says what Undo took back. */
 const UNDONE_MS = 2500;
-
-/** The playhead's time, which changes every frame, on its own so the editor around it does not redraw. */
-function Timecode() {
-  const tUs = useEngine((s) => s.transport.tUs);
-  return <>{timecode(tUs)}</>;
-}
 
 export default function Editor() {
   const insets = useSafeAreaInsets();
@@ -284,30 +280,23 @@ export default function Editor() {
       })
       .catch(() => {});
   };
+  const stepButton = (label: 'Undo' | 'Redo', can: boolean, Icon: LucideIcon, onPress: () => void) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint={lock ?? undefined}
+      accessibilityState={{ disabled: !can || !!lock }}
+      disabled={!can && !lock}
+      hitSlop={9}
+      onLongPress={() => tellStep(label === 'Redo')}
+      onPress={onPress}>
+      <Icon size={18} color={can ? color.fg : color.subtle} />
+    </Pressable>
+  );
   const undoRedo = (
     <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Undo"
-        accessibilityHint={lock ?? undefined}
-        accessibilityState={{ disabled: !snapshot.canUndo || !!lock }}
-        disabled={!snapshot.canUndo && !lock}
-        hitSlop={9}
-        onLongPress={() => tellStep(false)}
-        onPress={step('Undid', undo)}>
-        <Undo2 size={18} color={snapshot.canUndo ? color.fg : color.subtle} />
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Redo"
-        accessibilityHint={lock ?? undefined}
-        accessibilityState={{ disabled: !snapshot.canRedo || !!lock }}
-        disabled={!snapshot.canRedo && !lock}
-        hitSlop={9}
-        onLongPress={() => tellStep(true)}
-        onPress={step('Redid', redo)}>
-        <Redo2 size={18} color={snapshot.canRedo ? color.fg : color.subtle} />
-      </Pressable>
+      {stepButton('Undo', snapshot.canUndo, Undo2, step('Undid', undo))}
+      {stepButton('Redo', snapshot.canRedo, Redo2, step('Redid', redo))}
     </>
   );
   const playButton = (size: number) => (

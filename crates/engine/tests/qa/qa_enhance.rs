@@ -4,6 +4,7 @@ use nuzky_engine::{
     edit::TimeRange,
     enhance::{self, Made, enlarged},
     export::{ExportOptions, export},
+    matte,
     media::probe,
     model::*,
 };
@@ -39,9 +40,6 @@ fn inverted(rgba: &[u8], (w, h): (u32, u32), _first: bool) -> anyhow::Result<Mad
 /// of them; until all of it is made the clip shows the original, and stopping keeps what is done.
 #[test]
 fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made() {
-    if !available() {
-        return;
-    }
     let dir = dir("enhance");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
@@ -89,7 +87,7 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
     assert!(mae(&frame(&mut renderer, &project, 500_000), &frame(&mut renderer, &recorded, 500_000)) < 0.5);
 
     enhance::prepare(&cache, asset, chunks, &mut inverted, &mut |_| Ok(())).unwrap();
-    enhance::check(&cache, &project).unwrap();
+    matte::check(&cache, &project).unwrap();
     assert_eq!(enhance::gain(&cache, &project, "c"), Some(2.0));
     // Forwards over both joins, then jumps into the files, just before, at and just after where they begin.
     let steps = (0..100).map(|i| 200_000 + i * 33_000);
@@ -138,9 +136,6 @@ fn an_enhanced_phone_clip_shows_its_copy_frame_for_frame_once_all_of_it_is_made(
 /// A part of the timeline goes out as soon as the clips it shows are enhanced, those a transition brings into it included.
 #[test]
 fn an_export_of_a_part_waits_only_for_the_enhanced_clips_it_shows() {
-    if !available() {
-        return;
-    }
     let dir = dir("enhance-part");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);

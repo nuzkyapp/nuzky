@@ -895,12 +895,9 @@ pub fn mark_at(
 
 /// The clip with its file, for the tools and windows that mark an object in it.
 pub fn clip_of<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a Asset)> {
-    use nuzky_engine::model::{AssetKind, ClipContent, TrackKind};
+    use nuzky_engine::model::{AssetKind, TrackKind};
     let mut clips = project.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips);
     let clip = clips.find(|c| c.id == clip_id).context("Unknown clip")?;
-    let asset = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio),
-        _ => None,
-    };
+    let asset = project.clip_asset(clip).filter(|a| a.kind != AssetKind::Audio);
     Ok((clip, asset.context("Only video and image clips have an object to cut out")?))
 }

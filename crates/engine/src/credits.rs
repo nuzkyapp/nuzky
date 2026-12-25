@@ -30,9 +30,10 @@ struct Changes {
 }
 
 impl Changes {
-    fn describe(&self) -> String {
+    /// What was done, with `trimmed` as the word for a shorter file; empty when nothing was.
+    fn list(&self, trimmed: &str) -> String {
         let done: Vec<&str> = [
-            (self.trimmed, "trimmed"),
+            (self.trimmed, trimmed),
             (self.faded, "faded"),
             (self.volume, "volume changed"),
             (self.mono, "made mono"),
@@ -43,24 +44,17 @@ impl Changes {
         .into_iter()
         .filter_map(|(on, what)| on.then_some(what))
         .collect();
-        if done.is_empty() { "Synced to video.".into() } else { format!("Synced to video; {}.", done.join(", ")) }
+        done.join(", ")
+    }
+
+    fn describe(&self) -> String {
+        let done = self.list("trimmed");
+        if done.is_empty() { "Synced to video.".into() } else { format!("Synced to video; {done}.") }
     }
 
     /// For footage; nothing when it plays whole and as it is.
     fn describe_footage(&self) -> Option<String> {
-        let done: Vec<&str> = [
-            (self.trimmed, "cut"),
-            (self.faded, "faded"),
-            (self.volume, "volume changed"),
-            (self.mono, "made mono"),
-            (self.effects, "sound effects added"),
-            (self.speed, "speed changed"),
-            (self.reversed, "reversed"),
-        ]
-        .into_iter()
-        .filter_map(|(on, what)| on.then_some(what))
-        .collect();
-        let text = done.join(", ");
+        let text = self.list("cut");
         let mut chars = text.chars();
         Some(chars.next()?.to_uppercase().chain(chars).collect::<String>() + ".")
     }
@@ -173,8 +167,7 @@ pub fn credits(project: &Project) -> Option<String> {
             .map(|(heading, lines)| format!("{heading}:\n{lines}"))
             .collect();
     let computer = heard_clips(project).any(|clip| {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { return false };
-        let speech = project.asset(asset_id).and_then(|asset| asset.speech.as_ref());
+        let speech = project.clip_asset(clip).and_then(|asset| asset.speech.as_ref());
         speech.is_some_and(|speech| {
             SAID_BY_A_COMPUTER.contains(&speech.voice.as_str()) || speech.voice.starts_with(OWN_VOICE)
         })
@@ -209,12 +202,7 @@ mod tests {
             path: format!("/sounds/{id}.mp3"),
             kind: AssetKind::Audio,
             duration_us: 10_000_000,
-            width: 0,
-            height: 0,
-            fps: 0.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
             credit: Some(Credit {
                 source: source.into(),
                 id: id.into(),
@@ -229,9 +217,7 @@ mod tests {
                 },
                 url: format!("https://example.org/{id}"),
             }),
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         }
     }
 

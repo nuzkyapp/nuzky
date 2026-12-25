@@ -15,7 +15,7 @@ fn open_errors(path: &Path, out: &Path) -> Vec<String> {
         let results = [
             probe(&path, "remote".into()).map(drop),
             VideoDecoder::open(&path).map(drop),
-            extract_pcm(&path, &out, |_| Ok(())).map(drop),
+            extract_pcm(&path, &out, &out.with_extension("peaks"), |_| Ok(())).map(drop),
         ];
         tx.send(results.map(|r| r.map_err(|e| format!("{e:#}")))).ok();
     });
@@ -32,9 +32,6 @@ fn assert_untouched(listener: &TcpListener) {
 
 #[test]
 fn media_opens_never_reach_the_network_or_follow_playlists() {
-    if !available() {
-        return;
-    }
     let d = dir("no-network");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();

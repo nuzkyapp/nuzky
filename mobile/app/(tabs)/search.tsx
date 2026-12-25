@@ -85,7 +85,7 @@ export default function Search() {
     <SafeAreaView edges={['top']} style={styles.screen}>
       <View style={styles.top}>
         <View style={styles.titleRow}>
-          <ScreenTitle large>Search</ScreenTitle>
+          <ScreenTitle>Search</ScreenTitle>
         </View>
         <View style={styles.field}>
           <SearchIcon size={18} color={color.muted} />

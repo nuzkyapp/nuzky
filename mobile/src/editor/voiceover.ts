@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { microphone } from '../../modules/nuzky-engine';
 import { pictureEndUs, videoEndReason } from '../../../src/lib/soundPlace';
 import type { VoiceoverState } from '../../../src/lib/types';
-import { acceptLate, result, call, message, useEngine, useMic } from '../engine';
+import { acceptLate, result, call, message, sessionEpoch, useEngine, useMic } from '../engine';
 import { say } from '../Messages';
 import { useSettings } from '../settings';
 import { timecode } from '../theme';
@@ -77,7 +77,6 @@ const inTurn = <T>(work: () => Promise<T>) => {
   return next;
 };
 
-const epochNow = () => useEngine.getState().snapshot?.sessionEpoch;
 const frameUs = (project: Project) => 1e6 / project.canvas.fps;
 const endUs = (project: Project) => pictureEndUs(project) || projectDuration(project);
 /** Silences the preview for a take; after it the preview is as loud as the user keeps it. */
@@ -195,7 +194,7 @@ async function begin() {
     mute(false);
   };
   if (!counting()) return giveUp();
-  takeEpoch = epochNow();
+  takeEpoch = sessionEpoch();
   try {
     await call('voiceoverStart', { startUs: from, epoch: takeEpoch });
   } catch (e) {
@@ -243,7 +242,7 @@ async function settle(keep: boolean, recorded: boolean, why?: string) {
     mute(false);
   }
   try {
-    const snapshot = await result<Snapshot | null>('voiceoverStop', { keep, epoch: recorded ? takeEpoch : epochNow() });
+    const snapshot = await result<Snapshot | null>('voiceoverStop', { keep, epoch: recorded ? takeEpoch : sessionEpoch() });
     if (snapshot && acceptLate(snapshot)) say(why ? `${why} It is on the timeline.` : `Voiceover added at ${timecode(startUs)}`);
     if (!keep && recorded) {
       // The next take goes where this one started.

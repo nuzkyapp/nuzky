@@ -17,7 +17,7 @@ use nuzky_session::transcripts::{Record, Segment, TranscriptStore, VERSION};
 use nuzky_session::{ProjectSession, SessionState};
 use nuzky_vision::models::Model;
 use nuzky_vision::speak::{self, SpokenWord, VOICES, Voice};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -242,12 +242,7 @@ fn remove_models(models: impl IntoIterator<Item = Model>, apart: bool) -> Result
     let _downloads = downloads.collect::<Result<Vec<_>>>()?;
     for model in shared.into_values() {
         for path in [model.path(&dir), dir.join(format!("{}.part", model.file))] {
-            match std::fs::remove_file(&path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error).with_context(|| format!("Removing {}", path.display()));
-                }
-                _ => {}
-            }
+            remove_if_there(&path).with_context(|| format!("Removing {}", path.display()))?;
         }
     }
     if apart && dir.is_dir() {
@@ -271,20 +266,7 @@ pub fn sample(voice: &Voice, cache: &Path, cancel: &AtomicBool) -> Result<PathBu
 /// The sound of a text with a voice, in the cache.
 pub struct Made {
     pub path: PathBuf,
-    words: Vec<Said>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Said {
-    text: String,
-    start_us: i64,
-    end_us: i64,
-}
-
-impl From<SpokenWord> for Said {
-    fn from(word: SpokenWord) -> Self {
-        Self { text: word.text, start_us: word.start_us, end_us: word.end_us }
-    }
+    words: Vec<SpokenWord>,
 }
 
 /// How far reading aloud is.
@@ -328,16 +310,15 @@ pub fn make(
         })
     }?;
     check_cancel(cancel)?;
-    let words: Vec<Said> = spoken.words.into_iter().map(Said::from).collect();
     let mut sound = nuzky_engine::audio::wav_header(spoken.rate, spoken.samples.len() as u64).to_vec();
     sound.extend(spoken.samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()));
     write_whole(&path, &sound)?;
-    write_whole(&times, &serde_json::to_vec(&words)?)?;
+    write_whole(&times, &serde_json::to_vec(&spoken.words)?)?;
     if voice.is_own() && own_voices::find(&voice.id).is_none() {
         own_voices::remove(&voice.id, cache)?;
         bail!("UNKNOWN_VOICE: {} was deleted meanwhile", voice.name);
     }
-    Ok(Made { path, words })
+    Ok(Made { path, words: spoken.words })
 }
 
 /// One voice of nuzky-speaker speaks at a time on this computer, in the app, for an agent and on the command line: two would need
@@ -378,6 +359,13 @@ pub fn made(sound: &str, cache: &Path) -> Result<PathBuf> {
     let path = cache.join("speech").join(format!("{sound}.wav"));
     ensure!(path.is_file(), "SOUND_UNAVAILABLE: this speech was cleared; read it aloud again");
     Ok(path)
+}
+
+pub(crate) fn remove_if_there(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Writes a file under another name first, so nobody reads half of it.
@@ -674,7 +662,7 @@ mod tests {
         std::fs::write(&path, sound).unwrap();
         let mut asset = nuzky_engine::media::probe(&path, id.into()).unwrap();
         asset.speech = Some(Speech { text: words.into(), voice: "en-heart".into() });
-        let said = |(i, word): (usize, &&str)| Said {
+        let said = |(i, word): (usize, &&str)| SpokenWord {
             text: (*word).into(),
             start_us: i as i64 * 1_000_000,
             end_us: i as i64 * 1_000_000 + 800_000,

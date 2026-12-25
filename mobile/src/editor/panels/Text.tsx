@@ -6,7 +6,7 @@ import { create } from 'zustand';
 
 import { TONES, toned, type SkinTone } from '../../../../src/lib/emoji';
 import type { StickerCatalog, StickerItem } from '../../../../src/lib/types';
-import { acceptLate, call, edit, message, sessionEpoch, useEngine } from '../../engine';
+import { acceptLate, call, edit, fail, playhead, sessionEpoch, useEngine } from '../../engine';
 import { setSettings, useSettings } from '../../settings';
 import { color, font, timecode } from '../../theme';
 import type { Project, Snapshot } from '../../types';
@@ -55,9 +55,6 @@ async function loadThumbs(keys: string[], px: number) {
     missing.forEach((k) => drawing.delete(of(k)));
   }
 }
-
-const playhead = () => useEngine.getState().transport.tUs;
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 let adds = 0;
 

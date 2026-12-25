@@ -17,13 +17,13 @@ import {
 import type { Pt } from '../../../../src/lib/hit';
 import { transformAtPlayhead } from '../../../../src/lib/keyframes';
 import { findClip } from '../../../../src/lib/project';
-import { call, latestJob, runJob, seek, sessionEpoch, useEngine, type Offer } from '../../engine';
+import { call, fail, latestJob, playhead, runJob, seek, sessionEpoch, useEngine, type Offer } from '../../engine';
 import { say, sayDone } from '../../Messages';
 import { color } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Button } from '../../ui';
 import { undoOffer } from '../clipActions';
-import { HeadButton, fail, playhead, useReadout } from '../controls';
+import { HeadButton, useReadout } from '../controls';
 import { placeCanvas, useLayers } from '../layers';
 import { Note } from '../parts';
 import { openPanel, select, useEditor, useLock, type Item } from '../state';

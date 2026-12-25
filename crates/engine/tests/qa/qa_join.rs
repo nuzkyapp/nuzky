@@ -43,7 +43,7 @@ fn frame_at(path: &Path, t_us: i64) -> Vec<u8> {
 /// When each beep starts in the sound Nuzky hears from `path`, in microseconds from the file's start.
 fn beeps(d: &Path, path: &Path) -> Vec<i64> {
     let pcm_path = d.join("beeps.pcm");
-    extract_pcm(path, &pcm_path, |_| Ok(())).unwrap();
+    extract_pcm(path, &pcm_path, &d.join("beeps.peaks"), |_| Ok(())).unwrap();
     let pcm = pcm(&pcm_path);
     let mut onsets = Vec::new();
     let mut last = -1i64;
@@ -153,9 +153,6 @@ fn check_pair(d: &Path, video: &Path, audio: &Path) {
 
 #[test]
 fn join_copies_h264_and_aac_and_keeps_a_part_in_sync() {
-    if !available() {
-        return;
-    }
     let d = dir("join-h264");
     let vcodec = ["-c:v", "libx264", "-preset", "veryfast", "-bf", "3", "-sc_threshold", "0", "-crf", "12"];
     let (video, audio) = sources(&d, "video.mp4", "audio.m4a", &vcodec, &["-c:a", "aac", "-b:a", "192k"]);

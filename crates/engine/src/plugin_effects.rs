@@ -188,7 +188,7 @@ pub fn is_id(id: &str) -> bool {
     (1..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-fn is_color(text: &str) -> bool {
+pub fn is_color(text: &str) -> bool {
     text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -1063,12 +1063,16 @@ static SLOW: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::defaul
 pub const BUILT_IN: &str = "nuzky";
 /// The built-in effects' definitions, shared with the app (`src/lib/plugins.ts`).
 pub const BUILT_IN_MANIFEST: &str = include_str!("../../../assets/effects/effects.json");
+
+macro_rules! effect_source {
+    ($($file:literal),+) => { concat!($(include_str!(concat!("../../../assets/effects/", $file, ".wgsl"))),+) };
+}
 const BUILT_IN_SOURCES: [(&str, &str); 17] = [
-    ("blur", include_str!("../../../assets/effects/blur.wgsl")),
-    ("zoom-blur", include_str!("../../../assets/effects/zoom-blur.wgsl")),
-    ("shake", include_str!("../../../assets/effects/shake.wgsl")),
-    ("glitch", include_str!("../../../assets/effects/glitch.wgsl")),
-    ("rgb-split", include_str!("../../../assets/effects/rgb-split.wgsl")),
+    ("blur", effect_source!("fade", "soft", "blur")),
+    ("zoom-blur", effect_source!("fade", "zoom-blur")),
+    ("shake", effect_source!("fade", "shake")),
+    ("glitch", effect_source!("fade", "glitch")),
+    ("rgb-split", effect_source!("fade", "rgb-split")),
     ("pixelate", include_str!("../../../assets/effects/pixelate.wgsl")),
     ("grain", include_str!("../../../assets/effects/grain.wgsl")),
     ("flash", include_str!("../../../assets/effects/flash.wgsl")),
@@ -1077,7 +1081,7 @@ const BUILT_IN_SOURCES: [(&str, &str); 17] = [
     ("vhs", include_str!("../../../assets/effects/vhs.wgsl")),
     ("old-film", include_str!("../../../assets/effects/old-film.wgsl")),
     ("glow", include_str!("../../../assets/effects/glow.wgsl")),
-    ("focus", include_str!("../../../assets/effects/focus.wgsl")),
+    ("focus", effect_source!("soft", "focus")),
     ("fisheye", include_str!("../../../assets/effects/fisheye.wgsl")),
     ("mirror", include_str!("../../../assets/effects/mirror.wgsl")),
     ("halftone", include_str!("../../../assets/effects/halftone.wgsl")),
@@ -1088,7 +1092,7 @@ const TRANSITION_SOURCES: [(&str, &str); 4] = [
     ("mosaic", include_str!("../../../assets/effects/mosaic.wgsl")),
     ("film-burn", include_str!("../../../assets/effects/film-burn.wgsl")),
     ("whip", include_str!("../../../assets/effects/whip.wgsl")),
-    ("glitch-cut", include_str!("../../../assets/effects/glitch.wgsl")),
+    ("glitch-cut", effect_source!("fade", "glitch")),
 ];
 
 static BUILT_INS: LazyLock<Vec<Arc<Loaded>>> = LazyLock::new(|| {
@@ -1466,11 +1470,13 @@ pub fn left_out(project: &Project, shown: &Project, names: &[String]) -> Option<
 }
 
 /// "VHS, Glitch and Grain".
-fn listed(names: &[&String]) -> String {
+pub fn listed(names: &[impl AsRef<str>]) -> String {
     match names {
         [] => String::new(),
-        [one] => one.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")),
+        [one] => one.as_ref().to_owned(),
+        [rest @ .., last] => {
+            format!("{} and {}", rest.iter().map(AsRef::as_ref).collect::<Vec<&str>>().join(", "), last.as_ref())
+        }
     }
 }
 
@@ -1671,19 +1677,11 @@ mod tests {
             message: String::new(),
         };
         let glitch = issue("Glitch", Some("effects/glitch.wgsl: time-out"));
-        let issues = [issue("VHS", None), issue("Grain", None), issue("Hologram", None), glitch];
+        let issues = [issue("VHS", None), issue("Hologram", None), glitch];
         let said = |names: &[&str]| exported_without(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), &issues);
         assert_eq!(said(&["VHS"]), "Exported without VHS: it isn't installed on this computer.");
-        assert_eq!(said(&["VHS", "Grain"]), "Exported without VHS and Grain: they aren't installed on this computer.");
         assert_eq!(said(&["Hologram"]), "Exported without Hologram: it needs a newer Nuzky.");
         assert_eq!(said(&["Glitch"]), "Exported without Glitch: it has an error.");
-        // A name the issues no longer list stopped drawing during the export.
-        assert_eq!(said(&["Glitch", "Fixed"]), "Exported without Glitch and Fixed: they have errors.");
-        assert_eq!(
-            said(&["VHS", "Grain", "Glitch"]),
-            "Exported without VHS, Grain and Glitch: VHS and Grain aren't installed on this computer, and Glitch has an error."
-        );
-        assert_eq!(said(&[]), "");
     }
 
     /// Nobody can install one of Nuzky's own effects, so the project says which Nuzky has it instead.

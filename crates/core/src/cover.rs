@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Context as _;
 use nuzky_analysis::models_dir;
 use nuzky_engine::gpu::Image;
-use nuzky_engine::model::{ClipContent, Project, Thumbnail, ThumbnailFormat, TrackKind};
+use nuzky_engine::model::{Project, Thumbnail, ThumbnailFormat, TrackKind};
 use nuzky_engine::thumbnail::{ImageKind, RenderedThumbnail, picture};
 use nuzky_engine::{Pending, Renderer, Wait};
 use serde::Serialize;
@@ -223,8 +223,7 @@ pub fn missing(project: &Project, at: Option<i64>) -> Vec<String> {
     let mut names = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
         for clip in track.clips.iter().filter(|c| at.is_none_or(|t| c.start_us <= t && t < c.end_us())) {
-            if let ClipContent::Media { asset_id, .. } = &clip.content
-                && let Some(asset) = project.asset(asset_id)
+            if let Some(asset) = project.clip_asset(clip)
                 && !Path::new(&asset.path).is_file()
                 && !names.contains(&asset.name)
             {

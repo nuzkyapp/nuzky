@@ -16,8 +16,8 @@ import {
   type Split,
 } from '../../../../src/lib/splitScreen';
 import { clipFacts } from '../../../../src/lib/project';
-import { prompt, showActionSheet } from '../../ActionSheet';
-import { edit, message, useEngine } from '../../engine';
+import { promptText, showActionSheet } from '../../ActionSheet';
+import { edit, fail, useEngine } from '../../engine';
 import { sayDone, sayWhy } from '../../Messages';
 import { setSettings, useSettings } from '../../settings';
 import { color, font } from '../../theme';
@@ -28,8 +28,6 @@ import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { Framing, framed } from './Format';
 import { LayoutTile, type Cell } from './LayoutTile';
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** Puts the clips in a layout, and says when they never show in it together. */
 const share = (clips: Clip[], cmds: object[]) =>
@@ -57,22 +55,10 @@ export function MyLayouts({ project, clips }: { project: Project; clips: Clip[] 
   const layouts = all.filter((l) => l.parts.length === clips.length);
   const keep = (next: SavedLayout[]) => setSettings({ layouts: next });
   const ask = (title: string, value: string, done: (name: string) => string | null) =>
-    prompt(
-      title,
-      undefined,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Save',
-          isPreferred: true,
-          onPress: (typed?: string) => {
-            const why = done((typed ?? '').trim());
-            if (why) sayWhy(why);
-          },
-        },
-      ],
-      value,
-    );
+    promptText(title, undefined, value, 'Save', (name) => {
+      const why = done(name);
+      if (why) sayWhy(why);
+    });
   const free = () => {
     for (let n = 1; ; n++) if (!all.some((l) => l.name.toLowerCase() === `my layout ${n}`)) return `My layout ${n}`;
   };

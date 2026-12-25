@@ -2,7 +2,7 @@
 //! chooses stays in Nuzky's data folder for every project; until they choose, the step closest to the pauses and
 //! margins in the Settings of their style (EDIT.md) applies, else the middle one.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use nuzky_analysis::style::doc::Doc;
@@ -46,20 +46,10 @@ pub fn path() -> Result<PathBuf> {
 
 pub fn current() -> Result<CutLevel> {
     let style = std::fs::read_to_string(nuzky_analysis::style::style_path()).ok();
-    current_at(&path()?, style.as_deref())
-}
-
-/// Keeps `level` as the creator's choice for every project.
-pub fn set(level: u8) -> Result<CutLevel> {
-    let style = std::fs::read_to_string(nuzky_analysis::style::style_path()).ok();
-    set_at(&path()?, level, style.as_deref())
-}
-
-fn current_at(path: &Path, style: Option<&str>) -> Result<CutLevel> {
-    let saved: Saved = nuzky_session::read_settings(path, "How tight transcript cuts are").unwrap_or_default();
+    let saved: Saved = nuzky_session::read_settings(&path()?, "How tight transcript cuts are").unwrap_or_default();
     let (level, source) = match saved.level.filter(|&l| cut_level(l).is_ok()) {
         Some(level) => (level, CutLevelSource::Chosen),
-        None => match style.and_then(from_style) {
+        None => match style.as_deref().and_then(from_style) {
             Some(level) => (level, CutLevelSource::Style),
             None => (DEFAULT_CUT_LEVEL, CutLevelSource::Default),
         },
@@ -67,13 +57,15 @@ fn current_at(path: &Path, style: Option<&str>) -> Result<CutLevel> {
     Ok(CutLevel { level, source, tightness: cut_level(level)? })
 }
 
-fn set_at(path: &Path, level: u8, style: Option<&str>) -> Result<CutLevel> {
+/// Keeps `level` as the creator's choice for every project.
+pub fn set(level: u8) -> Result<CutLevel> {
+    let path = path()?;
     cut_level(level)?;
     std::fs::create_dir_all(path.parent().context("CUT_LEVEL_UNWRITABLE: no folder for Nuzky's settings")?)
         .context("CUT_LEVEL_UNWRITABLE: how tight cuts are could not be saved")?;
-    nuzky_session::write_json_atomic(path, &Saved { level: Some(level) })
+    nuzky_session::write_json_atomic(&path, &Saved { level: Some(level) })
         .context("CUT_LEVEL_UNWRITABLE: how tight cuts are could not be saved")?;
-    current_at(path, style)
+    current()
 }
 
 /// The step closest to the style's pause length and margins, counting each by how far apart the slider's ends set it;

@@ -9,7 +9,7 @@ import { allClips } from '../../src/lib/project';
 import { clipAssets } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
 import { ImportProgress } from '../src/components/ProgressRow';
-import { call, message, seek, useEngine } from '../src/engine';
+import { call, message, playhead, seek, useEngine } from '../src/engine';
 import { sayWhy } from '../src/Messages';
 import { findLost, lostKind, useFinding } from '../src/editor/missing';
 import { MediaPreview } from '../src/editor/panels/MediaPreview';
@@ -110,7 +110,6 @@ export default function AddMedia() {
     const clips = now ? allClips(now).filter((c) => ids.includes(c.id)) : [];
     if (clips.length > 0) seek(Math.min(...clips.map((c) => c.startUs)));
   };
-  const playhead = () => useEngine.getState().transport.tUs;
   const preview = (asset: Asset) => {
     call('pause').catch(() => {});
     setPreviewed(asset.id);

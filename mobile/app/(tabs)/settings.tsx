@@ -26,7 +26,7 @@ import { showActionSheet } from '../../src/ActionSheet';
 import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
 import { AccountRow } from '../../src/components/SignIn';
 import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
-import { call, message, result, useEngine } from '../../src/engine';
+import { call, fail, result, useEngine } from '../../src/engine';
 import { amount } from '../../src/errors';
 import {
   cancelVisionDownload,
@@ -62,7 +62,6 @@ export default function Settings() {
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [learns, setLearns] = useState<boolean | null>(null);
   const version = useEngine((s) => s.version);
-  const fail = (e: unknown) => useEngine.setState({ error: message(e) });
   const visit = (url: string) => Linking.openURL(url).catch(fail);
   const feedback = (kind: 'idea' | 'message') =>
     call<{ url: string }>('feedback', { kind })
@@ -122,7 +121,7 @@ export default function Settings() {
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}>
         <View style={styles.titleRow}>
-          <ScreenTitle large>Settings</ScreenTitle>
+          <ScreenTitle>Settings</ScreenTitle>
         </View>
         {!online && (
           <View style={styles.offline}>

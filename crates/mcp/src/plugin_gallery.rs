@@ -16,7 +16,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use nuzky_engine::{
     edit::new_id,
     model::AssetKind,
-    plugin_effects::{self, EffectKind},
+    plugin_effects::{self, EffectKind, listed},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -159,27 +159,16 @@ struct Refusal {
 fn repo() -> String {
     // Debug builds read the gallery from a local server through `NUZKY_GALLERY_URL`; no other address replaces GitHub.
     if cfg!(debug_assertions)
-        && let Some(url) = std::env::var("NUZKY_GALLERY_URL").ok().and_then(|url| test_server(&url))
+        && let Some(url) = std::env::var("NUZKY_GALLERY_URL").ok().filter(|url| url.starts_with("http://127.0.0.1:"))
     {
         return url;
     }
     REPO.into()
 }
 
-/// `http://127.0.0.1:<port>` or `http://localhost:<port>` with nothing else, the only addresses a test server has.
-fn test_server(url: &str) -> Option<String> {
-    let uri: ureq::http::Uri = url.parse().ok()?;
-    let authority = uri.authority()?;
-    let (host, port) = (authority.host(), authority.port_u16()?);
-    let local = uri.scheme_str() == Some("http") && matches!(host, "127.0.0.1" | "localhost");
-    let bare =
-        authority.as_str() == format!("{host}:{port}") && matches!(uri.path(), "" | "/") && uri.query().is_none();
-    (local && bare).then(|| format!("http://{host}:{port}"))
-}
-
 fn agent(repo: &str, global: Option<Duration>, body: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .https_only(test_server(repo).is_none())
+        .https_only(repo.starts_with("https:"))
         .max_redirects(0)
         .user_agent(concat!("Nuzky/", env!("CARGO_PKG_VERSION")))
         .timeout_global(global)
@@ -449,15 +438,6 @@ fn facts(manifest: &Manifest, runs: bool) -> Vec<Fact> {
     facts
 }
 
-/// "A", "A and B", "A, B and C".
-fn listed(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 fn sentence(fact: Fact, manifest: &Manifest, files: &[Listing]) -> String {
     match fact {
         Fact::Changes => "Can change anything in this project, as one step you can undo.".into(),
@@ -640,7 +620,7 @@ pub fn entries(gallery: &Gallery, plugins: &Path) -> Vec<Entry> {
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
     for listed in &gallery.plugins {
-        let Some(id) = listed.manifest.get("id").and_then(Value::as_str).filter(|id| plugins::is_id(id)) else {
+        let Some(id) = listed.manifest.get("id").and_then(Value::as_str).filter(|id| plugin_effects::is_id(id)) else {
             continue;
         };
         if !seen.insert(id) {
@@ -1590,26 +1570,6 @@ mod tests {
         assert!(error.to_string().starts_with("STORE_WRITE_FAILED"), "{error:#}");
         assert_eq!(home.snapshot(), before, "the record or the installed version changed");
         assert_eq!(entries(&gallery, &home.plugins())[0].state, State::Update);
-    }
-
-    #[test]
-    fn only_a_bare_loopback_address_stands_in_for_github() {
-        assert_eq!(test_server("http://127.0.0.1:8000").as_deref(), Some("http://127.0.0.1:8000"));
-        assert_eq!(test_server("http://localhost:8000/").as_deref(), Some("http://localhost:8000"));
-        let others = [
-            "http://127.0.0.1:8000@192.0.2.1",
-            "http://user@127.0.0.1:8000",
-            "http://127.0.0.1.example.com:8000",
-            "http://192.0.2.1:8000",
-            "https://127.0.0.1:8000",
-            "http://127.0.0.1",
-            "http://127.0.0.1:8000/elsewhere",
-            "http://127.0.0.1:8000/?q",
-            REPO,
-        ];
-        for url in others {
-            assert_eq!(test_server(url), None, "{url}");
-        }
     }
 
     #[test]

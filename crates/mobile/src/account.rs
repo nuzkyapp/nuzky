@@ -3,7 +3,6 @@
 //! (`nuzky_core::telemetry`). The shell gets who is signed in, never a token. What reaches the network is a job, as the
 //! engine answers one call at a time.
 
-use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -16,10 +15,9 @@ use nuzky_core::{style, telemetry};
 use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
-use crate::open::Open;
 use crate::{App, emit, home, jobs};
 
-pub const AREA: Area = Area { free, app, project };
+pub const AREA: Area = Area { free, app, project: |_, _, _, _| None };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -112,10 +110,6 @@ fn app(method: &str, _: &Args, app: &mut App) -> Option<Result<Value>> {
         }
         _ => return None,
     })
-}
-
-fn project(_: &str, _: &Args, _: &Open, _: &Path) -> Option<Result<Value>> {
-    None
 }
 
 /// Work that may wait for the network or for a renewal of the sign-in on another thread.

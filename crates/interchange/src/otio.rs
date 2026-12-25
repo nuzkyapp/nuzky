@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::rate::Rate;
 use crate::{
-    ImportedTimeline, Keyframe, Marker, MediaClip, Placed, Read, Tally, TextClip, Track, TrackKind, Transform,
-    Transition, TransitionKind, Written, local_path, placed,
+    ImportedTimeline, Keyframe, Marker, MediaClip, Placed, Read, Tally, Tally as Unread, TextClip, Track, TrackKind,
+    Transform, Transition, TransitionKind, Written, local_path, placed,
 };
 
 /// Times further from zero than this, eleven days, are no timeline's.
@@ -244,20 +244,6 @@ fn schema(value: &Value) -> &str {
 
 fn parse<'a, T: Deserialize<'a>>(value: &'a Value) -> Result<T> {
     Ok(T::deserialize(value)?)
-}
-
-/// What was not read, counted by kind.
-#[derive(Default)]
-struct Unread(BTreeMap<String, usize>);
-
-impl Unread {
-    fn add(&mut self, what: impl Into<String>) {
-        *self.0.entry(what.into()).or_default() += 1;
-    }
-
-    fn lines(self) -> Vec<String> {
-        self.0.into_iter().map(|(what, n)| if n == 1 { what } else { format!("{what} ({n} times)") }).collect()
-    }
 }
 
 /// Reads an .otio file's bytes; relative media paths are from `folder`, the file's own.

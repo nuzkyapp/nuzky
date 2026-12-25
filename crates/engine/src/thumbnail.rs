@@ -518,13 +518,7 @@ fn hidden_share(layer: &Layer, coverage: &[f32], (w, h): (u32, u32)) -> f32 {
 pub fn encode(rendered: &RenderedThumbnail, kind: ImageKind) -> Result<Vec<u8>> {
     let (w, h) = (rendered.width, rendered.height);
     match kind {
-        ImageKind::Png => {
-            let mut bytes = Vec::new();
-            let mut encoder = png::Encoder::new(&mut bytes, w, h);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.write_header()?.write_image_data(&rendered.rgba).context("Encoding the PNG")?;
-            Ok(bytes)
-        }
+        ImageKind::Png => crate::enhance::png(&rendered.rgba, w, h),
         ImageKind::Jpeg => {
             for quality in [2, 3, 4, 6, 9, 13, 20, 31] {
                 let bytes = jpeg(&rendered.rgba, w, h, quality)?;

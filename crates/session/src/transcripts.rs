@@ -179,7 +179,7 @@ fn hash_chunk(file: &mut File, offset: u64, buffer: &mut [u8], hash: &mut u64) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuzky_engine::{edit::new_id, model::AssetKind};
+    use nuzky_engine::edit::new_id;
 
     #[test]
     fn fingerprint_survives_copy_move_and_invalidates_changed_content() {
@@ -191,18 +191,12 @@ mod tests {
             id: "a".into(),
             name: "a".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 1,
             width: 1,
             height: 1,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let fingerprint = store.fingerprint(&asset).unwrap();
         let record = Record {
@@ -249,18 +243,12 @@ mod tests {
             id: "a".into(),
             name: "a".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 1_000_000,
             width: 1,
             height: 1,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let fingerprint = store.fingerprint(&asset).unwrap();
         let record = Record {

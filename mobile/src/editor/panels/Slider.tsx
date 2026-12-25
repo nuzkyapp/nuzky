@@ -1,7 +1,31 @@
 import { useRef, useState } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
 
-import { color } from '../../theme';
+import { call, seek, useEngine } from '../../engine';
+import { color, time } from '../../theme';
+
+/** Moves the playhead over the whole of a full screen preview, which pauses under the finger. */
+export function PlayheadSlider({ durationUs }: { durationUs: number }) {
+  const { tUs, playing } = useEngine((s) => s.transport);
+  const go = (share: number) => seek(Math.round(share * durationUs));
+  return (
+    <Slider
+      label="Playhead"
+      knob={16}
+      value={durationUs ? tUs / durationUs : 0}
+      text={time(tUs)}
+      onChange={(v) => {
+        useEngine.setState({ scrubbing: true });
+        if (playing) call('pause').catch(() => {});
+        go(v);
+      }}
+      onDone={(v) => {
+        go(v);
+        useEngine.setState({ scrubbing: false });
+      }}
+    />
+  );
+}
 
 type Props = {
   /** 0 to 1 along the track. */

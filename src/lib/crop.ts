@@ -1,4 +1,4 @@
-import { ownTransform, transformAtPlayhead } from "./keyframes";
+import { ownTransform, transformAtPlayhead, transformEdits } from "./keyframes";
 import { NO_CROP, NO_SHAPE } from "./presets";
 import type { Asset, Canvas, Clip, Crop, EditCmd, Project, Shape, Transform } from "./types";
 
@@ -50,13 +50,6 @@ function circleCrop(t: Transform, at: Transform, asset: Asset, canvas: Canvas): 
   return { ...t, crop: square, x: t.x + (dx * Math.cos(r) - dy * Math.sin(r)) / canvas.width, y: t.y + (dx * Math.sin(r) + dy * Math.cos(r)) / canvas.height };
 }
 
-/** The edits that change the clip's transform and that of its every keyframe, with `shape` as its edge when given. */
-function everywhere(clip: Clip, change: (t: Transform) => Transform, shape?: Shape): EditCmd[] {
-  const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: change(ownTransform(clip)), ...(shape ? { shape } : {}) }];
-  if (clip.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: change(k.transform) })) });
-  return cmds;
-}
-
 /** The edits that give a picture these corners; a circle crops the longer side in the same step, in every keyframe, and
  * goes to the side of the canvas the picture is nearer to at `timeUs`. */
 export function cornerEdits(clip: Clip, project: Project, timeUs: number, corners: Corners): EditCmd[] | null {
@@ -67,7 +60,7 @@ export function cornerEdits(clip: Clip, project: Project, timeUs: number, corner
   const asset = project.assets.find((a) => a.id === c.assetId);
   if (corners !== "circle" || !asset) return [{ type: "updateClip", clipId: clip.id, shape }];
   const at = transformAtPlayhead(clip, timeUs);
-  return everywhere(clip, (t) => circleCrop(t, at, asset, project.canvas), shape);
+  return transformEdits(clip, (t) => circleCrop(t, at, asset, project.canvas), shape);
 }
 
 /** Sets one edge, keeping a strip of the picture between it and the opposite edge. */
@@ -82,4 +75,4 @@ const cuts = (crop: Crop | null | undefined) => !!crop && Object.values(crop).so
 export const isCropped = (clip: Clip) => (clip.keyframes.length > 0 ? clip.keyframes.some((k) => cuts(k.transform.crop)) : cuts(ownTransform(clip).crop));
 
 /** The edits that show the whole picture again, in every keyframe too, with `shape` as its edge when given. */
-export const uncropEdits = (clip: Clip, shape?: Shape) => everywhere(clip, (t) => ({ ...t, crop: null }), shape);
+export const uncropEdits = (clip: Clip, shape?: Shape) => transformEdits(clip, (t) => ({ ...t, crop: null }), shape);

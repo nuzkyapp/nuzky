@@ -1,13 +1,15 @@
 import { Alert } from 'react-native';
 import { create } from 'zustand';
 
-import { prompt, showActionSheet } from './ActionSheet';
+import { promptText, showActionSheet } from './ActionSheet';
 import { AI_EDITING, chatsSaved, useAi } from './ai';
-import { call, closeProject, edit, loadProjects, message, openProject, result, useEngine } from './engine';
+import { call, closeProject, edit, fail, loadProjects, message, openProject, result, useEngine } from './engine';
 import { say, sayWhy } from './Messages';
 import { useReels } from './reels';
 import type { Collection, DeletedCollection, HomeProject, Snapshot } from './types';
 import { projectWork } from './work';
+
+export { fold, matches, periodOf } from '../../src/lib/projectList';
 
 type LibraryState = {
   /** The collection Home shows, or `null` for all projects. */
@@ -17,8 +19,6 @@ type LibraryState = {
 };
 
 export const useLibrary = create<LibraryState>(() => ({ collection: null, selection: null }));
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** Lists the projects again; Home shows why when that fails. */
 export const refresh = () => loadProjects().catch(() => {});
@@ -50,30 +50,6 @@ export const unreadable = (p: HomeProject) =>
 /** What the card of a project that cannot be opened says. */
 export const unreadableLabel = (p: HomeProject) => (p.state === 'newer' ? 'Needs a newer Nuzky' : 'Damaged file');
 
-/** Lowercase without accents, so "zapad" finds "Západ". */
-export const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-
-/** Every word of the query appears in the name or the collection's name. */
-export function matches(p: HomeProject, query: string, collections: Collection[]) {
-  const name = fold(`${p.name} ${collections.find((c) => c.id === p.collection)?.name ?? ''}`);
-  return fold(query)
-    .split(/\s+/)
-    .every((word) => name.includes(word));
-}
-
-const DAY = 86_400_000;
-const startOfDay = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
-
-/** The group a project falls in when sorted by when it was last opened or changed, as on the desktop. */
-export function periodOf(ms: number, now = Date.now()): string {
-  const days = Math.round((startOfDay(now) - startOfDay(ms)) / DAY);
-  if (days <= 0) return 'Today';
-  if (days < 7) return 'Previous 7 days';
-  if (days < 30) return 'Previous 30 days';
-  const year = new Date(ms).getFullYear() === new Date(now).getFullYear() ? undefined : ('numeric' as const);
-  return new Date(ms).toLocaleDateString('en', { month: 'long', year });
-}
-
 export const byName = (a: HomeProject, b: HomeProject) => a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' });
 
 /** The one project in quotes, or how many. */
@@ -81,19 +57,10 @@ const named = (projects: HomeProject[]) => (projects.length === 1 ? `“${projec
 
 /** Asks for a name, on one line, and gives it to `take` unless it stays the same. */
 function askName(title: string, name: string, label: string, take: (name: string) => Promise<unknown>) {
-  const done = (typed?: string) => {
-    const next = typed?.replace(/\s+/g, ' ').trim();
+  promptText(title, undefined, name, label, (typed) => {
+    const next = typed.replace(/\s+/g, ' ');
     if (next && next !== name) take(next).catch(fail);
-  };
-  prompt(
-    title,
-    undefined,
-    [
-      { text: 'Cancel', style: 'cancel' },
-      { text: label, isPreferred: true, onPress: done },
-    ],
-    name,
-  );
+  });
 }
 
 export const renameProject = (p: HomeProject) =>

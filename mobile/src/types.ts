@@ -22,14 +22,12 @@ export type Job = {
   error?: string;
   cancelled?: boolean;
   result?: any;
-  seconds?: number;
   /** The open project's revision when it ended. */
   revision?: number;
   /** Work the user may leave the phone to, which goes on outside the screen that started it. */
   lasting?: boolean;
   /** What it does, for the user, and for lasting work the project it is on. */
   label?: string;
-  title?: string;
   /** What it prepares: the path of a file or the id of its asset. */
   subject?: string;
   /** The system lets it go on only while Nuzky is on screen. */
@@ -42,8 +40,6 @@ export type VisionSet = 'all' | 'reframe' | 'frames' | 'mask' | 'background' | '
 export type VisionModels = Record<VisionSet, { bytes: number; missing: number }>;
 
 export type SpeechModels = {
-  /** Recognition runs on the phone's graphics chip. */
-  gpu: boolean;
   /** `kept` is how much of the model is on the phone, also of one only partly downloaded, in bytes; `needsGb` the memory
    * it needs when this phone has less. */
   models: { id: string; label: string; bytes: number; kept: number; installed: boolean; needsGb: number | null; wordsWrong: number | null }[];

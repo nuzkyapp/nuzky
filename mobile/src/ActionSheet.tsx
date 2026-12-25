@@ -20,12 +20,14 @@ import { create } from 'zustand';
 import { color, font } from './theme';
 
 type Prompt = { title: string; message?: string; buttons: AlertButton[]; value: string; keyboard?: KeyboardTypeOptions };
-type Open = { kind: 'sheet'; options: ActionSheetIOSOptions; pick: (index: number) => void } | ({ kind: 'prompt' } & Prompt) | null;
+/** Every sheet has Cancel, and at most one choice in red. */
+type SheetOptions = ActionSheetIOSOptions & { cancelButtonIndex: number; destructiveButtonIndex?: number };
+type Open = { kind: 'sheet'; options: SheetOptions; pick: (index: number) => void } | ({ kind: 'prompt' } & Prompt) | null;
 
 const useOpen = create<{ open: Open }>(() => ({ open: null }));
 
 /** ActionSheetIOS on iOS; the same choices in a sheet elsewhere, answering the same indexes. */
-export function showActionSheet(options: ActionSheetIOSOptions, pick: (index: number) => void) {
+export function showActionSheet(options: SheetOptions, pick: (index: number) => void) {
   if (Platform.OS === 'ios') ActionSheetIOS.showActionSheetWithOptions(options, pick);
   else useOpen.setState({ open: { kind: 'sheet', options, pick } });
 }
@@ -34,6 +36,12 @@ export function showActionSheet(options: ActionSheetIOSOptions, pick: (index: nu
 export function prompt(title: string, message: string | undefined, buttons: AlertButton[], value = '', keyboard?: KeyboardTypeOptions) {
   if (Platform.OS === 'ios') Alert.prompt(title, message, buttons, 'plain-text', value, keyboard);
   else useOpen.setState({ open: { kind: 'prompt', title, message, buttons, value, keyboard } });
+}
+
+/** Asks for a line of text, with Cancel and `label`, and gives it to `take` without the spaces around it. */
+export function promptText(title: string, message: string | undefined, value: string, label: string, take: (text: string) => unknown) {
+  const onPress = (typed?: string) => void take((typed ?? '').trim());
+  prompt(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: label, isPreferred: true, onPress }], value);
 }
 
 type Numbers = { min: number; max: number; format: (value: number) => string };
@@ -84,7 +92,7 @@ export function ActionSheetHost() {
     if (open.kind === 'sheet' && index !== undefined) open.pick(index);
   };
   const cancel = () => {
-    if (open.kind === 'sheet') return choose(open.options.cancelButtonIndex ?? open.options.options.length);
+    if (open.kind === 'sheet') return choose(open.options.cancelButtonIndex);
     close();
     open.buttons.find((b) => b.style === 'cancel')?.onPress?.();
   };
@@ -106,16 +114,14 @@ export function ActionSheetHost() {
                   disabled={off}
                   onPress={() => choose(i)}
                   style={[styles.option, off && styles.off]}>
-                  <Text style={[styles.label, destructive(open.options, i) && { color: color.danger }]}>{label}</Text>
+                  <Text style={[styles.label, i === open.options.destructiveButtonIndex && { color: color.danger }]}>{label}</Text>
                 </Pressable>
               );
             })}
           </ScrollView>
-          {open.options.cancelButtonIndex !== undefined && (
-            <Pressable accessibilityRole="button" onPress={cancel} style={styles.option}>
-              <Text style={[styles.label, styles.cancel]}>{open.options.options[open.options.cancelButtonIndex]}</Text>
-            </Pressable>
-          )}
+          <Pressable accessibilityRole="button" onPress={cancel} style={styles.option}>
+            <Text style={[styles.label, styles.cancel]}>{open.options.options[open.options.cancelButtonIndex]}</Text>
+          </Pressable>
         </View>
       ) : (
         <View style={styles.dialog}>
@@ -149,9 +155,6 @@ export function ActionSheetHost() {
     </Modal>
   );
 }
-
-const destructive = (options: ActionSheetIOSOptions, i: number) =>
-  Array.isArray(options.destructiveButtonIndex) ? options.destructiveButtonIndex.includes(i) : options.destructiveButtonIndex === i;
 
 const styles = StyleSheet.create({
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#00000099' },

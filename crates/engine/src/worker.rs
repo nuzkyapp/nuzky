@@ -407,14 +407,8 @@ fn run(
         }
         match result {
             // A seek that found no picture before the end decoded from the file's start, so none of it decodes.
-            Ok(Step::Seeked { frames, .. } | Step::Piece { frames, .. }) if frames.is_empty() => {
+            Ok(Step::Piece { frames, .. }) if frames.is_empty() => {
                 st.error = Some("No picture in the video decodes".into());
-            }
-            Ok(Step::Seeked { frames, eof }) => {
-                st.frames = frames.into();
-                st.base_us = want;
-                st.eof = eof;
-                st.detached = false;
             }
             Ok(Step::Piece { frames, base, eof }) => {
                 st.frames = frames.into();
@@ -445,11 +439,7 @@ fn run(
 }
 
 enum Step {
-    Seeked {
-        frames: Vec<RgbaFrame>,
-        eof: bool,
-    },
-    /// The frames from the one covering `base` on, for playing backwards.
+    /// The frames from the one covering `base` on: after a seek, or for playing backwards.
     Piece {
         frames: Vec<RgbaFrame>,
         base: i64,
@@ -497,7 +487,7 @@ fn seek_to(decoder: &mut VideoDecoder, want: i64, size: (u32, u32)) -> anyhow::R
     for (t, frame) in [covering, next].into_iter().flatten() {
         frames.push(decoder.convert(&frame, t, size.0, size.1)?);
     }
-    Ok(Step::Seeked { frames, eof })
+    Ok(Step::Piece { frames, base: want, eof })
 }
 
 fn decode_next(decoder: &mut VideoDecoder, size: (u32, u32)) -> anyhow::Result<Step> {

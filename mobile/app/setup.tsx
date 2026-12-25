@@ -61,7 +61,7 @@ export default function Setup() {
       <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 24, paddingBottom: insets.bottom }]}>
         <View style={styles.header}>
           <View style={styles.heading}>
-            <ScreenTitle large>Get Nuzky ready</ScreenTitle>
+            <ScreenTitle>Get Nuzky ready</ScreenTitle>
             <Text style={styles.count}>{Number(ready) + Number(faces.ready) + Number(aiReady)} of 3 done</Text>
           </View>
           <Text style={styles.intro}>

@@ -486,12 +486,7 @@ pub mod fixtures {
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         }
     }
 

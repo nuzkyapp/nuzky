@@ -76,11 +76,6 @@ pub fn blocks_of(samples: &[f32]) -> Vec<Block> {
     measure(samples, |_| Ok(())).unwrap_or_default()
 }
 
-/// Loudness in LUFS of a block power, or of a mean of them.
-pub fn power_lufs(power: f64) -> f64 {
-    lufs(power)
-}
-
 fn measure(samples: &[f32], mut progress: impl FnMut(f32) -> Result<()>) -> Result<Vec<Block>> {
     let mut weighting = [[SHELF, HIGH_PASS]; CHANNELS];
     let frames = samples.len() / CHANNELS;

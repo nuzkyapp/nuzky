@@ -15,12 +15,12 @@ import {
 } from '../../../../src/lib/motion';
 import { findClip } from '../../../../src/lib/project';
 import type { MotionKind, TimeRange } from '../../../../src/lib/types';
-import { edit, sessionEpoch, useEngine } from '../../engine';
+import { edit, fail, playhead, sessionEpoch, useEngine } from '../../engine';
 import { sayDone } from '../../Messages';
 import { readTranscript } from '../../transcript';
 import type { Project } from '../../types';
 import { undoOffer } from '../clipActions';
-import { Dimmed, Tiles, fail, playhead, type Tile } from '../controls';
+import { Dimmed, Tiles, type Tile } from '../controls';
 import { ChipRow } from '../parts';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';

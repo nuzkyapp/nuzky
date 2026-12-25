@@ -173,10 +173,6 @@ export async function cancelVisionDownload() {
   if (id) await call('cancel', { id });
 }
 
-export function chooseSpeech(change: { speechModel?: string; exactTiming?: boolean }) {
-  setSettings(change);
-}
-
 export async function cancelDownload() {
   const id = useModels.getState().download;
   if (id) await call('cancel', { id });

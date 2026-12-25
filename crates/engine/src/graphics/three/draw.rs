@@ -101,11 +101,7 @@ fn lens(frame: &Frame, size: [f32; 2], n: u32) -> [f32; 4] {
 }
 
 /// The camera of one sample: its matrix and where it stands.
-fn look(frame: &Frame, aspect: f32, size: [f32; 2], s: u32, n: u32) -> (Mat4, P3, f32) {
-    look_with(frame.eyes, frame, aspect, size, s, n)
-}
-
-fn look_with(eyes: [Eye; 2], frame: &Frame, aspect: f32, size: [f32; 2], s: u32, n: u32) -> (Mat4, P3, f32) {
+fn look(eyes: [Eye; 2], frame: &Frame, aspect: f32, size: [f32; 2], s: u32, n: u32) -> (Mat4, P3, f32) {
     let shutter = (((s * 5 + 2) % n) as f32 + 0.5) / n as f32;
     let [a, b] = eyes;
     let mix = |x: f32, y: f32| x + (y - x) * shutter;
@@ -142,7 +138,7 @@ fn look_with(eyes: [Eye; 2], frame: &Frame, aspect: f32, size: [f32; 2], s: u32,
 pub fn projection(frame: &Frame, aspect: f32) -> impl Fn(P3) -> Option<[f32; 2]> + use<> {
     let mut plain = frame.eyes;
     plain.iter_mut().for_each(|eye| eye.aperture = 0.0);
-    let (vp, ..) = look_with(plain, frame, aspect, [1000.0; 2], 0, 1);
+    let (vp, ..) = look(plain, frame, aspect, [1000.0; 2], 0, 1);
     move |p| {
         let at = |r: usize| vp[0][r] * p[0] + vp[1][r] * p[1] + vp[2][r] * p[2] + vp[3][r];
         let w = at(3);
@@ -1069,7 +1065,7 @@ impl Three {
     /// Everything one sample is drawn with, and the shadow maps it needs.
     fn sample(&self, on: &Canvas, frame: &Frame, size: [u32; 2], s: u32, n: u32) -> (Globals, Vec<(u32, Mat4)>) {
         let pixels = size.map(|v| v as f32);
-        let (vp, eye, shutter) = look(frame, pixels[0] / pixels[1], pixels, s, n);
+        let (vp, eye, shutter) = look(frame.eyes, frame, pixels[0] / pixels[1], pixels, s, n);
         let (centre, radius) = (frame.centre, frame.radius);
         let texel = 2.0 * radius * 1.05 / frame.shadow_side as f32;
         let from = |dir: P3, away: f32| {

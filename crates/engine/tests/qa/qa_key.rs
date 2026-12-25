@@ -84,9 +84,6 @@ fn off(a: [u8; 3], b: [u8; 3]) -> u8 {
 
 #[test]
 fn shades_of_the_screen_go_and_other_colours_stay() {
-    if !available() {
-        return;
-    }
     let dir = dir("key-colours");
     let mut renderer = Renderer::new().unwrap();
     let shade = |c: [u8; 3], light: f32| c.map(|v| (v as f32 * light).round().min(255.0) as u8);
@@ -119,9 +116,6 @@ fn shades_of_the_screen_go_and_other_colours_stay() {
 
 #[test]
 fn a_key_works_with_everything_else_on_the_clip() {
-    if !available() {
-        return;
-    }
     let dir = dir("key-with");
     let skin = [220, 170, 145];
     let mut project = over(&dir, &patches(&dir, "with", &[GREEN, skin, GREEN]), key(GREEN));
@@ -181,9 +175,6 @@ fn a_key_works_with_everything_else_on_the_clip() {
 /// Nuzky 0.1.15 and older would open the file and drop the key, so the file says a format they refuse.
 #[test]
 fn a_keyed_project_is_saved_in_a_format_older_nuzkys_refuse() {
-    if !available() {
-        return;
-    }
     let dir = dir("key-format");
     let mut project = over(&dir, &patches(&dir, "format", &[GREEN; 3]), key(GREEN));
     assert_eq!(project.format(), 6);
@@ -197,9 +188,6 @@ fn a_keyed_project_is_saved_in_a_format_older_nuzkys_refuse() {
 /// The left third of the upright picture is lit skin on top and grey below, the rest an unevenly lit screen.
 #[test]
 fn the_colour_is_found_and_picked_in_a_phones_sideways_video() {
-    if !available() {
-        return;
-    }
     let dir = dir("key-phone");
     let (w, h) = (360usize, 640usize);
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();

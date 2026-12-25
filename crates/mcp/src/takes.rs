@@ -391,7 +391,7 @@ fn runs(numbers: impl Iterator<Item = usize>) -> Vec<[usize; 2]> {
 mod tests {
     use std::collections::HashMap;
 
-    use nuzky_engine::model::{Asset, AssetKind};
+    use nuzky_engine::model::Asset;
     use nuzky_engine::speech::Word;
 
     use super::*;
@@ -399,28 +399,18 @@ mod tests {
     /// A talk said as "Kamera musí stát." "Kamera musí stát pevně na stativu." "Celé to zabere deset minut.": words of
     /// 0.3 s, 0.1 s apart, sentences 0.9 s apart.
     fn talk() -> (Project, HashMap<String, Vec<Word>>) {
-        said(&["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."])
-    }
-
-    /// `sentences` said one after another, as `talk` says them.
-    fn said(sentences: &[&str]) -> (Project, HashMap<String, Vec<Word>>) {
+        let sentences = ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."];
         let mut project = Project::new("takes");
         let asset = Asset {
             id: "talk".into(),
             name: "talk".into(),
             path: std::env::temp_dir().join("takes-talk.mov").to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 12_000_000,
             width: 1080,
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "talk".into(), start_us: None, track_id: None }).unwrap();
@@ -515,10 +505,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(choice.edits.as_slice(), [EditCmd::CutSpeech { .. }]), "nothing to bring back yet");
-        let mut short = project.clone();
-        for edit in choice.edits {
-            short.apply(edit).unwrap();
-        }
+        let short = apply(&project, choice.edits);
         let derived = derive(&short, &sources);
         assert_eq!(texts(&derived), "Kamera musí stát. Celé to zabere deset minut.");
         assert_eq!(choice.start_us, derived.words[0].start_us);
@@ -538,10 +525,7 @@ mod tests {
             matches!(choice.edits.as_slice(), [EditCmd::RestoreSpeechCuts { .. }, EditCmd::CutSpeech { .. }]),
             "the whole take comes back and the short one goes, as one edit"
         );
-        let mut whole = short.clone();
-        for edit in choice.edits {
-            whole.apply(edit).unwrap();
-        }
+        let whole = apply(&short, choice.edits);
         let derived = derive(&whole, &sources);
         assert_eq!(texts(&derived), "Kamera musí stát pevně na stativu. Celé to zabere deset minut.");
         assert_eq!(choice.start_us, derived.words[0].start_us);

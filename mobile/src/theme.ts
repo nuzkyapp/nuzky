@@ -1,6 +1,6 @@
 import { Platform, StyleSheet } from 'react-native';
 
-import { clock, formatLength } from '../../src/lib/time';
+import { clock, formatLength, formatTime } from '../../src/lib/time';
 
 export const color = {
   bg: '#060607',
@@ -60,17 +60,8 @@ export const type = StyleSheet.create({
   measure: { fontFamily: font.mono, fontSize: 12, color: color.muted },
 });
 
-/** Seconds of `us`, half a millisecond on: a changed speed leaves a length some microseconds short of a whole second. */
-const secondsOf = (us: number) => (Math.max(0, us) + 500) / 1e6;
-
 /** A length or a moment as people read it, rounded as on the desktop and in what the AI changed; with `tenths` to a tenth. */
 export const time = (us: number, tenths = false) => (tenths ? clock(us) : formatLength(us));
 
-export function timecode(us: number, fraction = true): string {
-  const total = secondsOf(us);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = Math.floor(total % 60);
-  const base = `${h > 0 ? `${h}:` : ''}${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  return fraction ? `${base}.${String(Math.floor((total * 100) % 100)).padStart(2, '0')}` : base;
-}
+/** Half a millisecond on: a changed speed leaves a length some microseconds short of a whole second. */
+export const timecode = (us: number, fraction = true) => formatTime(us + 500, fraction);

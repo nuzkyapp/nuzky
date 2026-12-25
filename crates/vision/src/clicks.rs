@@ -238,14 +238,10 @@ fn video_clip<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a 
         .flat_map(|t| &t.clips)
         .find(|c| c.id == clip_id)
         .with_context(|| format!("CLIP_NOT_FOUND: {clip_id}"))?;
-    let asset = match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id).filter(|a| a.kind == AssetKind::Video),
-        ClipContent::Text { .. }
-        | ClipContent::Adjustment { .. }
-        | ClipContent::Shape { .. }
-        | ClipContent::Graphic { .. } => None,
-    }
-    .with_context(|| format!("INVALID_ARGUMENTS: {clip_id} is not a video clip"))?;
+    let asset = project
+        .clip_asset(clip)
+        .filter(|a| a.kind == AssetKind::Video)
+        .with_context(|| format!("INVALID_ARGUMENTS: {clip_id} is not a video clip"))?;
     Ok((clip, asset))
 }
 
@@ -398,18 +394,11 @@ mod tests {
             id: "screen".into(),
             name: "Safari · Docs".into(),
             path: path.to_string_lossy().into(),
-            kind: AssetKind::Video,
             duration_us: 30_000_000,
             width: 1920,
             height: 1080,
             fps: 30.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         project.apply(EditCmd::AddAssets { assets: vec![asset] }).unwrap();
         project.apply(EditCmd::AddClip { asset_id: "screen".into(), start_us: None, track_id: None }).unwrap();

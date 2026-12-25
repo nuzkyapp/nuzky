@@ -2,15 +2,16 @@ import { useMemo, useState } from 'react';
 import { Image } from 'expo-image';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { ownTransform, transformAtPlayhead } from '../../../../src/lib/keyframes';
+import { transformAtPlayhead, transformEdits } from '../../../../src/lib/keyframes';
 import { sameStyle } from '../../../../src/lib/presets';
 import { clipFacts, resetEdits } from '../../../../src/lib/project';
 import { restyleClip, titleCmds, type StylePatch } from '../../../../src/lib/textStyle';
-import type { EditCmd, Mono, Transform } from '../../../../src/lib/types';
+import type { EditCmd, Transform } from '../../../../src/lib/types';
+import { fail, playhead } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips, type Change } from '../clipActions';
-import { HeadButton, Slide, Switch, fail, playhead, useReadout } from '../controls';
+import { HeadButton, Slide, Switch, useReadout } from '../controls';
 import { ChipRow, PanelTabs, SideRow } from '../parts';
 import { itemsOf, useLock, type Item } from '../state';
 import { canvasUnit, changing, editNext, useDrawnTexts, usePresets, useSamples, type TextPreset } from '../styles';
@@ -18,6 +19,8 @@ import { ToolPanel } from '../ToolPanel';
 import { LookPanels } from './Look';
 import { hasPace } from './Speed';
 import { StyleControls } from './TextStyle';
+import { DEREVERB, LEVELER } from './Voice';
+import { DUCK_DB, MAX_DUCK_DB, MONO_FROM } from './Volume';
 
 /** The settings of several clips at once: each shows the value they share, or that they differ, and one change is one undo step. */
 type Props = { project: Project; items: Item[] };
@@ -49,18 +52,8 @@ const KEYS = ['scale', 'x', 'y', 'rotation', 'opacity'] as const;
 /** One value for every clip, its keyframes included, so 110 % everywhere really is everywhere. */
 const setTransform =
   (patch: Partial<Transform>): Change =>
-  ({ clip }) => [
-    { type: 'updateClip', clipId: clip.id, transform: { ...ownTransform(clip), ...patch } },
-    ...(clip.keyframes.length > 0
-      ? [
-          {
-            type: 'setKeyframes' as const,
-            clipId: clip.id,
-            keyframes: clip.keyframes.map((k) => ({ ...k, transform: { ...k.transform, ...patch } })),
-          },
-        ]
-      : []),
-  ];
+  ({ clip }) =>
+    transformEdits(clip, (t) => ({ ...t, ...patch }));
 
 const resetTransform: Change = ({ clip, track }, project) => resetEdits(clip, track, playhead(), project.canvas);
 
@@ -93,18 +86,6 @@ export function SeveralTransform({ items }: Props) {
     </ToolPanel>
   );
 }
-
-/** How far a clip goes down under speech when that is turned on, in dB. */
-const DUCK_DB = 12;
-const MAX_DUCK_DB = 40;
-/** What Reduce echo and Even out volume start at when turned on. */
-const DEREVERB = 0.8;
-const LEVELER = 0.5;
-const SIDES: { id: Mono; label: string }[] = [
-  { id: 'both', label: 'Both sides' },
-  { id: 'left', label: 'Left' },
-  { id: 'right', label: 'Right' },
-];
 
 export function SeveralSound({ items }: Props) {
   const lock = useLock();
@@ -179,7 +160,7 @@ export function SeveralSound({ items }: Props) {
           {mono && (
             <ChipRow
               label="From"
-              items={SIDES}
+              items={MONO_FROM}
               current={sides.every((side) => side === sides[0]) ? sides[0] : null}
               disabled={!!lock}
               onPick={(side) => run(setMedia({ mono: side }))}

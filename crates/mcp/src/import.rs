@@ -14,7 +14,7 @@ use nuzky_engine::model::{
     Asset, AssetKind, BOX_RADIUS, CAPTIONS_TRACK, Clip, ClipContent, Imported, Keyframe, MAX_LEFT_OUT, Project,
     TextAlign, TextStyle, Track, TrackKind, Transform, Transition, TransitionKind,
 };
-use nuzky_interchange::{self as timeline, MediaClip, Read, TextClip};
+use nuzky_interchange::{self as timeline, MediaClip, Read, Tally as Left, TextClip};
 
 /// Clips this close count as back to back, as editors round their times.
 const JOIN_US: i64 = 1_000;
@@ -132,20 +132,6 @@ pub fn project(read: Read, editor: &str, from: &Path, modified_ms: i64, fonts: &
     project.apply(EditCmd::RenameProject { name })?;
     nuzky_session::validate(&project).context("The timeline makes a project Nuzky cannot open")?;
     Ok(project)
-}
-
-/// What did not come over, counted by kind.
-#[derive(Default)]
-struct Left(BTreeMap<String, usize>);
-
-impl Left {
-    fn add(&mut self, what: impl Into<String>) {
-        *self.0.entry(what.into()).or_default() += 1;
-    }
-
-    fn lines(self) -> Vec<String> {
-        self.0.into_iter().map(|(what, n)| if n == 1 { what } else { format!("{what} ({n} times)") }).collect()
-    }
 }
 
 /// The project's media by the file each clip names, one asset per file.

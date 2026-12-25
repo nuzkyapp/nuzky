@@ -92,12 +92,7 @@ pub fn started_anew() -> Result<bool> {
 
 /// Syncing merged the account's styles in.
 pub fn synced() -> Result<()> {
-    match std::fs::remove_file(anew_path()?) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).context("STORE_WRITE_FAILED: cannot save your caption styles")
-        }
-        _ => Ok(()),
-    }
+    crate::read_aloud::remove_if_there(&anew_path()?).context("STORE_WRITE_FAILED: cannot save your caption styles")
 }
 
 /// Held while My styles are read and written again, so the app, agents and syncing never write

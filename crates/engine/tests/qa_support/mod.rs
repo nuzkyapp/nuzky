@@ -30,6 +30,14 @@ pub fn run(cmd: &mut Command) -> Output {
     assert!(out.status.success(), "{cmd:?}\n{}", String::from_utf8_lossy(&out.stderr));
     out
 }
+pub fn has_encoder(name: &str) -> bool {
+    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"])).stdout;
+    let found = String::from_utf8_lossy(&encoders).contains(name);
+    if !found {
+        eprintln!("SKIP: ffmpeg without {name}");
+    }
+    found
+}
 pub fn ff(args: &[&str], out: &Path) {
     run(Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-filter_threads", "1"])
@@ -138,6 +146,39 @@ pub fn mae(a: &[u8], b: &[u8]) -> f64 {
 }
 pub fn pcm(path: &Path) -> Vec<f32> {
     std::fs::read(path).unwrap().as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
+}
+/// The sound of a file as FFmpeg decodes it: 48 kHz stereo float.
+pub fn decode(path: &Path, extra: &[&str]) -> Vec<f32> {
+    let out = run(Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .arg("-vn")
+        .args(extra)
+        .args(["-f", "f32le", "-ac", "2", "-ar", "48000", "-"]));
+    out.stdout.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
+}
+/// Amplitude of a tone in the left channel of 48 kHz stereo sound that holds whole periods of it.
+pub fn amplitude(stereo: &[f32], hz: f64) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (n, x) in stereo.iter().step_by(CHANNELS).enumerate() {
+        let a = std::f64::consts::TAU * hz * n as f64 / 48_000.0;
+        (re, im) = (re + f64::from(*x) * a.cos(), im + f64::from(*x) * a.sin());
+    }
+    2.0 * f64::hypot(re, im) / (stereo.len() / CHANNELS) as f64
+}
+/// RGBA `w`×`h` shrunk to half by averaging each 2×2 block.
+pub fn half(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let mut out = Vec::with_capacity(w * h);
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            for c in 0..4 {
+                let at = |x: usize, y: usize| rgba[(y * w + x) * 4 + c] as u32;
+                out.push(((at(x, y) + at(x + 1, y) + at(x, y + 1) + at(x + 1, y + 1) + 2) / 4) as u8);
+            }
+        }
+    }
+    out
 }
 pub struct Rng(pub u64);
 impl Rng {

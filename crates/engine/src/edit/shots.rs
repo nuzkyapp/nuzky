@@ -213,12 +213,7 @@ mod tests {
             height,
             fps: 30.0,
             has_audio: kind == AssetKind::Video,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         }
     }
 

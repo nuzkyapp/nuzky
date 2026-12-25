@@ -129,13 +129,13 @@ def main(args):
         os.environ.setdefault('PKG_CONFIG_PATH', brew('ffmpeg@8') + '/lib/pkgconfig')
     if not WINDOWS:
         subprocess.run(['bash', 'scripts/seed-target.sh'], cwd=ROOT, check=True)
-    # nuzky-analyze recognises an exported file again; with the CLI in the same build it gets the GPU too. Every target
-    # of the workspace resolves the features `cargo test` does, so this adds only the app's binary to its build.
+    # The programs the flows run, without the workspace's test programs. Naming one small test makes cargo
+    # resolve the features `cargo test` does; without it, cargo would build Tauri and others a second time.
     # NUZKY_REPRO_RELEASE=1 builds and runs the optimised app instead, for the flows that measure speed. Its app crate
     # keeps a debug build's test hooks, which drive it, and the pages still come from Vite.
     build = (['cargo', 'build', '--locked', '--release', '-p', 'nuzky-app', '--config',
               'profile.release.package.nuzky-app.debug-assertions=true'] if RELEASE
-             else ['cargo', 'build', '--locked', '--workspace', '--all-targets'])
+             else ['cargo', 'build', '--locked', '--workspace', '--bins', '--test', 'analysis'])
     subprocess.run(build, cwd=ROOT, check=True)
     # The debug app opens ONNX Runtime from the build dependencies when covers run.
     subprocess.run(['node', 'scripts/fetch-onnxruntime.mjs'], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)

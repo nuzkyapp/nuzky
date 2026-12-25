@@ -7,7 +7,7 @@ import type { Clip, LayerBounds, Mask, ShapeKind } from "./types";
 export type Pt = [number, number];
 
 /** Convex quad test: the point is on the same side of every edge. */
-function inQuad(p: Pt, q: Pt[]) {
+export function inQuad(p: Pt, q: Pt[]) {
   let sign = 0;
   for (let i = 0; i < q.length; i++) {
     const [ax, ay] = q[i];

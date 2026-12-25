@@ -6,10 +6,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MAX_CHAPTER_TITLE, MIN_CHAPTERS_VIDEO_US, currentChapter, renamed } from '../../../../src/lib/transcript';
 import type { PlacedChapter } from '../../../../src/lib/types';
-import { prompt } from '../../ActionSheet';
+import { promptText } from '../../ActionSheet';
 import { aiReady, loadStatus, useAi } from '../../ai';
 import { suggestChapters, useChapters } from '../../chapters';
-import { edit, message, seek, useEngine } from '../../engine';
+import { edit, fail, seek, useEngine } from '../../engine';
 import { fileName, saveText } from '../../files';
 import { say, sayWhy } from '../../Messages';
 import { useOnline } from '../../settings';
@@ -19,8 +19,6 @@ import type { Project } from '../../types';
 import { Button } from '../../ui';
 import { Action, Actions, Note } from '../parts';
 import { projectDuration, useLock } from '../state';
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /**
  * The chapters YouTube shows for the video: each with its time in the video as it plays now, which moves the playhead
@@ -56,28 +54,16 @@ export function ChaptersTab({ project }: { project: Project }) {
   };
   const rename = (i: number) => {
     if (lock) return sayWhy(lock);
-    prompt(
-      `Chapter ${i + 1}`,
-      undefined,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Save',
-          isPreferred: true,
-          onPress: (typed?: string) => {
-            const title = (typed ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_CHAPTER_TITLE);
-            const now = useEngine.getState().snapshot?.project.chapters ?? [];
-            if (now[i]?.title.trim() !== chapters[i].title) return fail('The chapters changed meanwhile. Change the title again.');
-            const next = renamed(
-              now,
-              now.map((c, j) => (j === i ? title : c.title)),
-            );
-            if (next) edit([{ type: 'setChapters', chapters: next }]).catch(fail);
-          },
-        },
-      ],
-      chapters[i].title,
-    );
+    promptText(`Chapter ${i + 1}`, undefined, chapters[i].title, 'Save', (typed) => {
+      const title = typed.replace(/\s+/g, ' ').slice(0, MAX_CHAPTER_TITLE);
+      const now = useEngine.getState().snapshot?.project.chapters ?? [];
+      if (now[i]?.title.trim() !== chapters[i].title) return fail('The chapters changed meanwhile. Change the title again.');
+      const next = renamed(
+        now,
+        now.map((c, j) => (j === i ? title : c.title)),
+      );
+      if (next) edit([{ type: 'setChapters', chapters: next }]).catch(fail);
+    });
   };
 
   if (stored === 0) {

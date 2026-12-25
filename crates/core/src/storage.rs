@@ -420,23 +420,17 @@ mod tests {
             id: "talk".into(),
             name: "take.mov".into(),
             path: outside.to_string_lossy().into_owned(),
-            kind: AssetKind::Video,
             duration_us: 1_000_000,
             width: 1080,
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         };
         let keep = kept(&cache, std::slice::from_ref(&open));
         let pcm = nuzky_engine::audio::pcm_path(&cache, &open);
         let peaks = nuzky_engine::audio::peaks_for(&pcm);
-        let cleaned = nuzky_engine::voice::voice_pcm_path(&cache, &open);
+        let cleaned = nuzky_engine::voice::path_for(&cache, &pcm);
         let proxy = nuzky_engine::proxy::proxy_path(&cache, Path::new(&open.path));
         for kept in [&pcm, &peaks, &cleaned, &proxy] {
             write(kept, 10);

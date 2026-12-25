@@ -1,6 +1,6 @@
 import { LIMITS } from "./limits";
 import { NO_CROP } from "./presets";
-import type { Canvas, Clip, Ease, Keyframe, Mask, MotionKind, Transform } from "./types";
+import type { Canvas, Clip, Ease, EditCmd, Keyframe, Mask, MotionKind, Shape, Transform } from "./types";
 import { US } from "./time";
 
 const UNMOVED: Transform = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
@@ -8,6 +8,13 @@ const UNMOVED: Transform = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
 /** The clip's own transform, without keyframes; an adjustment layer covers the whole picture unmoved. */
 export function ownTransform(clip: Clip): Transform {
   return clip.content.type === "adjustment" ? UNMOVED : clip.content.transform;
+}
+
+/** The edits that change the clip's transform and that of its every keyframe, with `shape` as its edge when given. */
+export function transformEdits(clip: Clip, change: (t: Transform) => Transform, shape?: Shape): EditCmd[] {
+  const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: change(ownTransform(clip)), ...(shape ? { shape } : {}) }];
+  if (clip.keyframes.length > 0) cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: change(k.transform) })) });
+  return cmds;
 }
 
 /** Keyframes closer than half a frame to the playhead count as "at the playhead". */

@@ -1,4 +1,4 @@
-import { clipOffset, cropAndMasks, keyframeTolerance, ownTransform, transformAt, transformAtPlayhead, upsertKeyframe } from "./keyframes";
+import { clipOffset, cropAndMasks, keyframeTolerance, ownTransform, transformAt, transformAtPlayhead, transformEdits, upsertKeyframe } from "./keyframes";
 import { LIMITS } from "./limits";
 import { DEFAULT_TRANSFORM } from "./presets";
 import { US } from "./time";
@@ -232,13 +232,9 @@ export function sideEdits(project: Project, ids: string[], side: "left" | "right
 /** The edits that turn a picture or text a quarter turn clockwise, its keyframes by the same angle; null for what cannot turn. */
 export function rotateEdits(clip: Clip, track: Track): EditCmd[] | null {
   if (track.kind === "audio" || clip.content.type === "adjustment") return null;
-  const { transform } = clip.content;
   // Past 180° the clip's own angle goes the short way round; keyframes move by the same amount so their sweep stays.
-  const turn = transform.rotation + 90 > 180 ? -270 : 90;
-  const cmds: EditCmd[] = [{ type: "updateClip", clipId: clip.id, transform: { ...transform, rotation: transform.rotation + turn } }];
-  if (clip.keyframes.length > 0)
-    cmds.push({ type: "setKeyframes", clipId: clip.id, keyframes: clip.keyframes.map((k) => ({ ...k, transform: { ...k.transform, rotation: k.transform.rotation + turn } })) });
-  return cmds;
+  const turn = clip.content.transform.rotation + 90 > 180 ? -270 : 90;
+  return transformEdits(clip, (t) => ({ ...t, rotation: t.rotation + turn }));
 }
 
 /** Where captions nobody moved sit and how large, as the engine's `caption_layout`. */

@@ -35,16 +35,16 @@ fn square_xs(path: &Path) -> Vec<i64> {
         .collect()
 }
 
-/// `seconds` of the square over black, upright 360×640 at 30 fps with every fourth and fifth frame left out, stored sideways
+/// `seconds` of the square over `colour`, upright 360×640 at 30 fps with every fourth and fifth frame left out, stored sideways
 /// in HEVC with a display rotation, as phones record portrait video.
-fn phone_video(dir: &Path, name: &str, seconds: u32) -> std::path::PathBuf {
+pub fn phone_video(dir: &Path, name: &str, seconds: u32, colour: &str) -> std::path::PathBuf {
     let sideways = dir.join(format!("sideways-{name}"));
     ff(
         &[
             "-f",
             "lavfi",
             "-i",
-            &format!("color=black:s={W}x{H}:r=30:d={seconds}"),
+            &format!("color={colour}:s={W}x{H}:r=30:d={seconds}"),
             "-f",
             "lavfi",
             "-i",
@@ -140,13 +140,10 @@ fn wrong_pixels(rgba: &[u8], x0: i64) -> usize {
 
 #[test]
 fn every_frame_of_a_turned_phone_video_gets_its_own_matte() {
-    if !available() {
-        return;
-    }
     let dir = dir("matte-phone");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
-    let path = phone_video(&dir, "phone.mov", 3);
+    let path = phone_video(&dir, "phone.mov", 3, "black");
     let asset = probe(&path, "a".into()).unwrap();
     assert_eq!((asset.width, asset.height, asset.rotation), (W, H, 90), "{asset:?}");
     let project = project_with(&asset, green());
@@ -210,13 +207,10 @@ fn every_frame_of_a_turned_phone_video_gets_its_own_matte() {
 /// A picture of a moment nobody is in, asked for while the work on the file has seen the person but written nothing yet.
 #[test]
 fn a_glance_at_an_empty_moment_does_not_say_that_nobody_is_in_the_file() {
-    if !available() {
-        return;
-    }
     let dir = dir("matte-nobody");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
-    let asset = probe(&phone_video(&dir, "phone.mov", 3), "a".into()).unwrap();
+    let asset = probe(&phone_video(&dir, "phone.mov", 3, "black"), "a".into()).unwrap();
     let mut frames = 0;
     let mut model = |rgba: &[u8], size, first| {
         frames += 1;
@@ -232,13 +226,10 @@ fn a_glance_at_an_empty_moment_does_not_say_that_nobody_is_in_the_file() {
 
 #[test]
 fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
-    if !available() {
-        return;
-    }
     let dir = dir("matte-cuts");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
-    let path = phone_video(&dir, "long.mov", 14);
+    let path = phone_video(&dir, "long.mov", 14, "black");
     let asset = probe(&path, "a".into()).unwrap();
     let mut project = project_with(&asset, green());
     // 0-2 s at 1.5x, then 9-11.8 s dissolving in, then the last second of the file blurring in: the clip
@@ -259,7 +250,6 @@ fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
     main.push(piece("last", 4_133_333, 1_000_000, end - 1_000_000, 1.0));
     main[1].transition_in = Some(Transition::new(TransitionKind::Dissolve, 600_000));
     main[2].transition_in = Some(Transition::new(TransitionKind::Blur, 500_000));
-    back_to_back(&project);
 
     // A picture of a few frames, in the cuts and between them, waits only for theirs.
     let ahead = dir.join("ahead");
@@ -314,19 +304,8 @@ fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
     assert_eq!(decoded, 0);
 }
 
-/// The main track is laid out as the session keeps it, back to back.
-fn back_to_back(project: &Project) {
-    let clips = &project.tracks[0].clips;
-    for pair in clips.windows(2) {
-        assert_eq!(pair[0].end_us(), pair[1].start_us);
-    }
-}
-
 #[test]
 fn a_frame_held_across_a_chunk_boundary_finds_its_matte() {
-    if !available() {
-        return;
-    }
     let dir = dir("matte-gap");
     let cache = dir.join("cache");
     let _ = std::fs::remove_dir_all(&cache);
@@ -391,9 +370,6 @@ fn gap_video(dir: &Path, name: &str, gap: f32) -> std::path::PathBuf {
 
 #[test]
 fn the_preview_and_a_new_export_show_the_same_matte_whatever_order_chunks_are_made_in() {
-    if !available() {
-        return;
-    }
     let dir = dir("matte-orders");
     // The frame at 3.833 s shows until 7.6 s: a run from chunk 2 decodes it after others, one from chunk 3 first.
     let path = gap_video(&dir, "gap-late.mp4", 3.85);

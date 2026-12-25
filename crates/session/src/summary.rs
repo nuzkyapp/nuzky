@@ -8,7 +8,7 @@ use nuzky_engine::model::{
     Background, Clip, ClipContent, Crop, Cutout, Keyframe, Mask, ReelStatus, ShapeKind, Thumbnail, ThumbnailFormat,
     Track, TrackKind, language_name,
 };
-use nuzky_engine::recap::duration_text;
+use nuzky_engine::recap::{count, duration_text};
 use nuzky_engine::retime::Retime;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -37,10 +37,6 @@ fn line(text: String, clips: &[&Clip]) -> RunChange {
 
 fn secs(us: i64) -> String {
     format!("{:.1} s", us as f64 / 1e6)
-}
-
-fn count(n: usize, one: &str, many: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
 fn quote(text: &str) -> String {

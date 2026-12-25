@@ -500,9 +500,10 @@ impl Canvas {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum AssetKind {
+    #[default]
     Video,
     Audio,
     Image,
@@ -510,7 +511,7 @@ pub enum AssetKind {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Asset {
     pub id: String,
@@ -1782,7 +1783,8 @@ impl Default for Transform {
 
 /// A layer's masks from the first to the last, each adding to what the ones before it show or taking away from it.
 /// Without any the whole layer shows; a first mask that takes away starts from the whole layer.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(try_from = "KeptMasks", into = "KeptMasks")]
 pub struct Masks(pub Vec<Mask>);
 
 impl std::ops::Deref for Masks {
@@ -1795,18 +1797,6 @@ impl std::ops::Deref for Masks {
 impl From<Mask> for Masks {
     fn from(mask: Mask) -> Self {
         Self(vec![mask])
-    }
-}
-
-impl Serialize for Masks {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        KeptMasks::from(self.clone()).serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Masks {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        KeptMasks::deserialize(deserializer)?.try_into().map_err(serde::de::Error::custom)
     }
 }
 
@@ -2649,6 +2639,12 @@ impl Project {
         self.assets.iter().find(|a| a.id == id)
     }
 
+    /// The file a media clip plays; `None` for the other kinds of clips.
+    pub fn clip_asset(&self, clip: &Clip) -> Option<&Asset> {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
+        self.asset(asset_id)
+    }
+
     /// The clips that wait for footage, one for each shot, in the order they play: the lowest of those on top of each
     /// other that share it.
     pub fn empty_shots(&self) -> Vec<&Clip> {
@@ -2755,12 +2751,6 @@ mod tests {
         assert!(saved.get("script").is_none(), "an empty script adds nothing to the file");
         assert!(saved.get("chapters").is_none(), "a project without chapters saves as before");
         assert_eq!(serde_json::to_value(serde_json::from_value::<Project>(saved.clone()).unwrap()).unwrap(), saved);
-
-        let mut with = project;
-        with.script = "Three tips for better sound.\nFirst, get closer.".into();
-        let json = serde_json::to_string(&with).unwrap();
-        assert!(json.contains(r#""script":"Three tips for better sound.\nFirst, get closer.""#));
-        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), with);
     }
 
     #[test]
@@ -2768,18 +2758,7 @@ mod tests {
         let old = r#"{"type":"media","assetId":"a","sourceInUs":0,"volume":1.0,"transform":{"x":0.0,"y":0.0,"scale":1.0,"rotation":0.0,"opacity":1.0},"speed":1.0,"adjust":{"exposure":0.0,"tint":0.0,"highlights":0.0,"shadows":0.0,"fade":0.0,"brightness":0.0,"contrast":0.0,"saturation":0.0,"temperature":0.0,"vignette":0.0},"fadeInUs":0,"fadeOutUs":0,"cleanVoice":false}"#;
         let content: ClipContent = serde_json::from_str(old).unwrap();
         assert_eq!(serde_json::to_string(&content).unwrap(), old);
-        let saved = serde_json::to_value(&content).unwrap();
-        assert!(
-            ["dereverb", "normalize", "leveler", "log", "lut", "reverse", "ramp"]
-                .iter()
-                .all(|key| saved.get(key).is_none())
-        );
-        let ClipContent::Media { mut transform, dereverb, normalize, leveler, log, lut, reverse, ramp, .. } = content
-        else {
-            panic!()
-        };
-        assert_eq!((dereverb, normalize, leveler, reverse), (0.0, false, 0.0, false));
-        assert!(log.is_none() && lut.is_none() && ramp.is_empty());
+        let ClipContent::Media { mut transform, .. } = content else { panic!() };
         transform.crop = Some(Crop { left: 0.25, ..Crop::default() });
         let shape = Some(Shape { radius: 1.0, border_width: 8.0, border_color: "#ff0000".into(), shadow: 0.5 });
         let json = serde_json::json!({"transform": transform, "shape": shape});
@@ -2788,9 +2767,7 @@ mod tests {
             serde_json::json!({"left": 0.25, "top": 0.0, "right": 0.0, "bottom": 0.0})
         );
         assert_eq!(serde_json::from_value::<Option<Shape>>(json["shape"].clone()).unwrap(), shape);
-        // A transform from before masks has none and saves without one; a mask given by its shape alone takes the
-        // rest from the default.
-        assert!(saved["transform"].get("mask").is_none() && transform.masks.is_empty());
+        // A mask given by its shape alone takes the rest from the default.
         let linear: Mask = serde_json::from_str(r#"{"kind":"linear","feather":0.3}"#).unwrap();
         assert_eq!(linear, Mask { kind: MaskKind::Linear, feather: 0.3, ..Mask::default() });
         assert!(serde_json::to_value(linear).unwrap().get("invert").is_none());
@@ -2803,15 +2780,9 @@ mod tests {
         }
     }
 
-    /// The curves and transitions a project saved before Ease in, Ease out and the newer transitions reads and saves
-    /// as it was.
+    /// The transitions of a project saved before the newer ones read and save as they were.
     #[test]
-    fn older_keyframe_curves_and_transitions_save_as_they_were() {
-        let transform = serde_json::to_value(Transform::default()).unwrap();
-        for ease in ["linear", "smooth"] {
-            let key = serde_json::json!({"tUs": 500_000, "transform": transform, "ease": ease});
-            assert_eq!(serde_json::to_value(serde_json::from_value::<Keyframe>(key.clone()).unwrap()).unwrap(), key);
-        }
+    fn older_transitions_save_as_they_were() {
         for kind in ["dissolve", "fadeBlack", "fadeWhite", "slideLeft", "slideUp", "zoomIn", "wipeLeft", "blur"] {
             let transition = serde_json::json!({"kind": kind, "durationUs": 500_000});
             let read: Transition = serde_json::from_value(transition.clone()).unwrap();

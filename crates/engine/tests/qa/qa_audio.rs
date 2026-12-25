@@ -8,9 +8,6 @@ use std::process::Command;
 
 #[test]
 fn pcm_rates_layouts_length_level_and_reference_samples() {
-    if !available() {
-        return;
-    }
     let d = dir("pcm-matrix");
     let mut failures = Vec::new();
     for rate in [8000, 11025, 22050, 44100, 48000, 96000] {
@@ -19,7 +16,7 @@ fn pcm_rates_layouts_length_level_and_reference_samples() {
             let expr = std::iter::repeat_n("0.25*sin(2*PI*440*t)", channels).collect::<Vec<_>>().join("|");
             ff(&["-f", "lavfi", "-i", &format!("aevalsrc={expr}:s={rate}:d=1"), "-c:a", "pcm_f32le"], &source);
             let out = d.join(format!("tone-{rate}-{channels}.f32"));
-            let frames = extract_pcm(&source, &out, |_| Ok(())).unwrap();
+            let frames = extract_pcm(&source, &out, &out.with_extension("peaks"), |_| Ok(())).unwrap();
             let samples = pcm(&out);
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-v", "error", "-i"]).arg(&source);
@@ -41,19 +38,15 @@ fn pcm_rates_layouts_length_level_and_reference_samples() {
                     reference.len() / 2
                 ));
             }
-            assert!(!out.with_extension("part").exists());
             let p = Pcm::open(&out).unwrap();
             assert_eq!(p.frames(), frames as usize);
-            assert!(!peaks(&p, 20).is_empty());
+            assert!(!peaks(p.samples()).is_empty());
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 #[test]
 fn aac_priming_and_nonzero_container_origin_preserve_alignment() {
-    if !available() {
-        return;
-    }
     let d = dir("aac-origin");
     let mut failures = Vec::new();
     for offset in [0, 5] {
@@ -72,7 +65,7 @@ fn aac_priming_and_nonzero_container_origin_preserve_alignment() {
             &source,
         );
         let out = d.join(format!("offset-{offset}.f32"));
-        let n = extract_pcm(&source, &out, |_| Ok(())).unwrap();
+        let n = extract_pcm(&source, &out, &out.with_extension("peaks"), |_| Ok(())).unwrap();
         let samples = pcm(&out);
         let onset = samples.as_chunks::<2>().0.iter().position(|s| s[0].abs() > 0.02).unwrap();
         // The container's origin can include the encoder priming packet at nonzero offset.
@@ -93,9 +86,6 @@ fn aac_priming_and_nonzero_container_origin_preserve_alignment() {
 }
 #[test]
 fn late_audio_is_padded_to_video_container_origin() {
-    if !available() {
-        return;
-    }
     let d = dir("late-audio");
     let source = d.join("late.mp4");
     ff(
@@ -135,9 +125,6 @@ fn late_audio_is_padded_to_video_container_origin() {
 }
 #[test]
 fn broken_audio_offset_is_rejected_without_writing_silence() {
-    if !available() {
-        return;
-    }
     let d = dir("broken-lead");
     let source = d.join("broken.mkv");
     // The container reports 100 001 s, so its duration cannot bound the lead-in silence.
@@ -162,7 +149,7 @@ fn broken_audio_offset_is_rejected_without_writing_silence() {
     );
     let out = d.join("broken.pcm");
     let _ = std::fs::remove_file(&out);
-    let error = extract_pcm(&source, &out, |_| Ok(())).unwrap_err();
+    let error = extract_pcm(&source, &out, &out.with_extension("peaks"), |_| Ok(())).unwrap_err();
     assert!(error.to_string().contains("timestamps look broken"), "{error}");
     assert!(!out.exists());
     let leftovers =
@@ -179,9 +166,6 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
     use nuzky_engine::export::{ExportOptions, export};
     use nuzky_engine::media::unplayable_sound;
     use std::sync::atomic::AtomicBool;
-    if !available() {
-        return;
-    }
     let d = dir("spatial-audio");
     let cache = d.join("cache");
     let tone = "if(lt(t\\,0.5)\\,0\\,0.25*sin(2*PI*440*t))";
@@ -214,14 +198,6 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
         std::fs::write(&path, bytes).unwrap();
         path
     };
-    let decoded = |path: &std::path::Path, map: &str| -> Vec<f32> {
-        let raw = run(Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(path)
-            .args(["-map", map, "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-        .stdout;
-        raw.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
-    };
     let onset = |samples: &[f32]| samples.as_chunks::<2>().0.iter().position(|s| s[0].abs() > 0.02).unwrap() as i64;
 
     let both = make("stereo-and-spatial", true);
@@ -231,7 +207,7 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
     let cached = nuzky_engine::audio::pcm_path(&cache, &asset);
     let _ = std::fs::remove_file(&cached);
     let samples = pcm(&ensure_pcm(&cache, &asset, |_| Ok(())).unwrap());
-    let reference = decoded(&both, "0:a:0");
+    let reference = decode(&both, &["-map", "0:a:0"]);
     let shared = samples.len().min(reference.len());
     let error = samples[..shared].iter().zip(&reference[..shared]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     eprintln!(
@@ -247,7 +223,7 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
     let out = d.join("stereo-and-spatial.mp4");
     let options = ExportOptions { replace_existing: true, ..ExportOptions::default() };
     export(&project(&both, 2_000_000), &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-    let exported = decoded(&out, "0:a");
+    let exported = decode(&out, &[]);
     let (heard, spatial_heard) = (tone_db(&exported, 440.0, 1.0, 0.5), tone_db(&exported, 880.0, 1.0, 0.5));
     eprintln!(
         "QA spatial audio export: onset {} vs {}, 440 Hz {heard:.2} dBFS, 880 Hz {spatial_heard:.2} dBFS",
@@ -262,7 +238,7 @@ fn iphone_spatial_audio_plays_the_stereo_track_beside_it() {
     assert!(!asset.has_audio, "a video whose only sound cannot play opens without sound");
     let why = unplayable_sound(&only).unwrap().expect("the reason it has no sound");
     assert!(why.contains("Apple spatial audio"), "{why}");
-    let error = extract_pcm(&only, &d.join("spatial-only.f32"), |_| Ok(())).unwrap_err();
+    let error = extract_pcm(&only, &d.join("spatial-only.f32"), &d.join("spatial-only.peaks"), |_| Ok(())).unwrap_err();
     assert!(error.to_string().contains("Apple spatial audio"), "{error}");
     let out = d.join("spatial-only.mp4");
     export(&project(&only, 2_000_000), &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
@@ -290,9 +266,6 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
     use nuzky_engine::audio::Mixer;
     use nuzky_engine::export::{Delivery, ExportOptions, export};
     use std::sync::atomic::AtomicBool;
-    if !available() {
-        return;
-    }
     let d = dir("ducking");
     let (talk, music) = (d.join("talk.mkv"), d.join("music.wav"));
     let voice = "(sin(2*PI*130*t)+0.7*sin(2*PI*260*t)+0.5*sin(2*PI*390*t)+0.35*sin(2*PI*700*t))\
@@ -379,12 +352,7 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
     let out = d.join("ducked-reel.mp4");
     let options = ExportOptions { delivery: Some(Delivery::Reels), replace_existing: true, ..ExportOptions::default() };
     export(&p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-    let decoded = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&out)
-        .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-    .stdout;
-    let decoded: Vec<f32> = decoded.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let decoded = decode(&out, &[]);
     let speech = [1.4, 5.9].map(|t| tone_db(&decoded, 5000.0, t, 0.2));
     let pause = tone_db(&decoded, 5000.0, 3.7, 0.2);
     eprintln!("QA ducking export: music {speech:.2?} dBFS under speech, {pause:.2} dBFS in the pause");
@@ -398,9 +366,6 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
 #[test]
 fn music_comes_back_between_the_words_of_somebody_beside_a_loud_roar() {
     use nuzky_engine::audio::Mixer;
-    if !available() {
-        return;
-    }
     let d = dir("ducking-roar");
     let (talk, music) = (d.join("talk.mkv"), d.join("music.wav"));
     let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/spotlight-effect.mp4");
@@ -515,9 +480,6 @@ fn speed_keeps_the_pitch_and_the_length() {
     use nuzky_engine::edit::EditCmd;
     use nuzky_engine::export::{ExportOptions, export};
     use std::sync::atomic::AtomicBool;
-    if !available() {
-        return;
-    }
     let d = dir("keep-pitch");
     let source = d.join("tone.mkv");
     ff(
@@ -582,12 +544,7 @@ fn speed_keeps_the_pitch_and_the_length() {
     let out = d.join("kept.mp4");
     let options = ExportOptions { replace_existing: true, ..ExportOptions::default() };
     export(&p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-    let decoded = run(Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&out)
-        .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-    .stdout;
-    let decoded: Vec<f32> = decoded.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+    let decoded = decode(&out, &[]);
     let length = decoded.len() as f64 / 2.0 / 48_000.0;
     let (at_440, at_550) = (tone_db(&decoded, 440.0, 1.0, 1.0), tone_db(&decoded, 550.0, 1.0, 1.0));
     eprintln!("QA keep pitch export: {length:.3} s, 440 Hz {at_440:.2} dBFS, 550 Hz {at_550:.2} dBFS");
@@ -608,9 +565,6 @@ fn speed_keeps_the_pitch_and_the_length() {
 fn keep_pitch_does_not_bring_back_cut_sound() {
     use nuzky_engine::audio::Mixer;
     use nuzky_engine::edit::EditCmd;
-    if !available() {
-        return;
-    }
     let d = dir("keep-pitch-cut");
     let source = d.join("tones.wav");
     let tone = "0.25*sin(2*PI*440*t)*(lt(t\\,1)+gte(t\\,2))";
@@ -649,9 +603,6 @@ fn mono_plays_one_side_in_both_ears() {
     use nuzky_engine::audio::{Mixer, sound_only_in};
     use nuzky_engine::export::{ExportOptions, export};
     use std::sync::atomic::AtomicBool;
-    if !available() {
-        return;
-    }
     let d = dir("mono");
     let cache = d.join("cache");
     let picture = ["-f", "lavfi", "-i", "color=c=0x2b3a4a:s=108x192:r=30:d=4"];
@@ -695,12 +646,7 @@ fn mono_plays_one_side_in_both_ears() {
         for (index, part) in mixed.chunks_mut(1024 * CHANNELS).enumerate() {
             mixer.mix(&p, (index * 1024) as i64, part);
         }
-        let reference = run(Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&wide)
-            .args(["-vn", "-af", pan, "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-        .stdout;
-        let reference: Vec<f32> = reference.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+        let reference = decode(&wide, &["-af", pan]);
         // Away from the 5 ms fades at the clip's edges.
         let span = 2400 * CHANNELS..(4 * 48_000 - 2400) * CHANNELS;
         let error = mixed[span.clone()].iter().zip(&reference[span]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
@@ -713,12 +659,7 @@ fn mono_plays_one_side_in_both_ears() {
         let out = d.join(name);
         let options = ExportOptions { replace_existing: true, ..ExportOptions::default() };
         export(p, &cache, &out, &options, &AtomicBool::new(false), |_| {}).unwrap();
-        let decoded = run(Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&out)
-            .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]))
-        .stdout;
-        let decoded: Vec<f32> = decoded.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+        let decoded = decode(&out, &[]);
         [tone_db(&decoded, 440.0, 1.0, 0.5), tone_db(&decoded[1..], 440.0, 1.0, 0.5)]
     };
     let [left, right] = levels(&p, "stereo.mp4");

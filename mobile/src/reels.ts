@@ -16,6 +16,7 @@ import { editNext } from './editor/styles';
 import {
   call,
   createProject,
+  fail,
   fileUri,
   latestJob,
   leaveWork,
@@ -103,7 +104,6 @@ export const useReels = create<ReelsState>(() => ({
 }));
 
 const set = useReels.setState;
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 const fileAt = (path: string) => new File(fileUri(path));
 
 /** Moments not made yet, in the order they are said. */

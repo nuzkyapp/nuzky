@@ -18,9 +18,7 @@ const SMALL: (u32, u32) = (480, 270);
 /// 30 fps, then 12 fps), with B-frames, and with the picture starting 101.667 ms after the sound. Its second
 /// keyframe, at 1.4 s, splits it into two parts where the GPU makes the proxy.
 fn phone_clip(d: &Path) -> Option<PathBuf> {
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
-    if !String::from_utf8_lossy(&encoders.stdout).contains("libx265") {
-        eprintln!("SKIP: ffmpeg without libx265");
+    if !has_encoder("libx265") {
         return None;
     }
     let stored = d.join("stored.mov");
@@ -97,16 +95,8 @@ fn worst_error(source: &Path, proxy: &Path, scale: &str, transfer: Transfer) -> 
     worst
 }
 
-/// Every frame of an export, as RGBA.
-fn frames(path: &Path) -> Vec<u8> {
-    raw(path, &[])
-}
-
 #[test]
 fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it() {
-    if !available() {
-        return;
-    }
     let d = dir("proxy");
     let Some(clip) = phone_clip(&d) else { return };
     let project = project(&clip, 2_700_000);
@@ -169,22 +159,17 @@ fn proxy_keeps_the_frame_times_colours_and_orientation_and_export_never_reads_it
     let (with, without) = (d.join("with-proxy.mp4"), d.join("without-proxy.mp4"));
     export(&project, &cache, &with, &options, &AtomicBool::new(false), |_| {}).unwrap();
     export(&project, &d.join("cache-without"), &without, &options, &AtomicBool::new(false), |_| {}).unwrap();
-    assert!(frames(&with) == frames(&without), "export reads the original whether a proxy exists or not");
+    assert!(raw(&with, &[]) == raw(&without, &[]), "export reads the original whether a proxy exists or not");
 }
 
 /// The 8-bit video phones record beside HDR: H.264 and HEVC at a variable frame rate, turned upright, with B-frames.
 #[test]
 fn proxy_of_8_bit_phone_video_has_the_pictures_ffmpeg_decodes() {
-    if !available() {
-        return;
-    }
     let d = dir("proxy-8-bit");
     let cache = d.join("cache");
     std::fs::remove_dir_all(&cache).ok();
-    let encoders = run(Command::new("ffmpeg").args(["-hide_banner", "-encoders"]));
     for (encoder, tag) in [("libx264", "avc1"), ("libx265", "hvc1")] {
-        if !String::from_utf8_lossy(&encoders.stdout).contains(encoder) {
-            eprintln!("SKIP: ffmpeg without {encoder}");
+        if !has_encoder(encoder) {
             continue;
         }
         let (stored, clip) = (d.join(format!("{encoder}-stored.mov")), d.join(format!("{encoder}.mov")));

@@ -18,6 +18,7 @@ use nuzky_session::transcripts::TranscriptStore;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::tools::with_full_paths;
 use crate::transcript::{self, Derived, PauseCut};
 
 pub const DEFAULT_MAX_DURATION_US: i64 = 60_000_000;
@@ -162,10 +163,7 @@ fn cut(
 fn picture_cuts(project: &Project, windows: &[TimeRange], cancelled: &dyn Fn() -> bool) -> Result<Vec<i64>> {
     let mut cuts = Vec::new();
     for clip in project.tracks.iter().filter(|t| t.id == MAIN_TRACK).flat_map(|t| &t.clips).filter(|c| !c.is_freeze()) {
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.assets.iter().find(|a| &a.id == asset_id && a.kind == AssetKind::Video) else {
-            continue;
-        };
+        let Some(asset) = project.clip_asset(clip).filter(|a| a.kind == AssetKind::Video) else { continue };
         let Some(retime) = nuzky_engine::retime::Retime::of(clip) else { continue };
         let inside: Vec<_> = windows
             .iter()
@@ -373,7 +371,7 @@ pub fn make(
     let named: HashSet<&str> = project.reel_candidates.iter().filter_map(|c| c.project_path.as_deref()).collect();
     // Found in the recording, where pauses still show where an attempt broke off, before a reel shortens them.
     let hesitations = match finish.clean {
-        true => transcript::hesitations(&media_of(project, dir), derived, stored.1),
+        true => transcript::hesitations(&with_full_paths(project, dir), derived, stored.1),
         false => Vec::new(),
     };
     let mut made = Vec::new();
@@ -493,7 +491,7 @@ fn finish_reel(
             return Ok(());
         }
         ensure!(!cancelled(), "CANCELLED: job cancelled");
-        match plan(&media_of(&reel, dir)) {
+        match plan(&with_full_paths(&reel, dir)) {
             Ok(Some(edit)) => {
                 reel.apply(edit)?;
             }
@@ -504,20 +502,7 @@ fn finish_reel(
         Ok(())
     };
     step(finish.captions, "Captions", &|media| {
-        let args = crate::params::Captions {
-            run_id: String::new(),
-            clip_ids: None,
-            style: None,
-            style_preset: None,
-            max_words: None,
-            max_chars: None,
-            pause_us: None,
-            hold_us: None,
-            anim_in: None,
-            anim_out: None,
-            transform: None,
-            project_name: None,
-        };
+        let args = crate::params::Captions::default();
         let mut edit = crate::tools::caption_plan(&args, media, media, (transcripts, cache), cancelled)?.0;
         transcript::keep_clear(&mut edit, media, false, &AtomicBool::new(false));
         Ok(Some(edit))
@@ -535,16 +520,6 @@ fn finish_reel(
     })?;
     nuzky_session::validate(&reel)?;
     Ok((reel, skipped))
-}
-
-/// The project with its media where the source's folder has them: the sound cache, the transcripts and the
-/// hesitations find a file by its path.
-fn media_of(project: &Project, dir: &Path) -> Project {
-    let mut media = project.clone();
-    for asset in &mut media.assets {
-        asset.path = dir.join(&asset.path).to_string_lossy().into_owned();
-    }
-    media
 }
 
 /// "SPEECH_CHANGED: the words moved" without its code, for the user to read.

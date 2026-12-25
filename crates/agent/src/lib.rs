@@ -28,7 +28,7 @@ pub use chatgpt::{ChatGptRequest, Tools};
 pub use codex::INSTRUCTED_VAR;
 #[cfg(unix)]
 pub use discover::terminal_path;
-pub use discover::{AgentId, AgentInfo, SignIn, find, run, run_with_input, run_without_path, signed_in};
+pub use discover::{AgentId, AgentInfo, SignIn, executable, find, run, run_with_input, run_without_path, signed_in};
 #[cfg(windows)]
 pub use discover::{kill_tree, no_window};
 pub use event::{AgentEvent, ErrorCode, ToolStatus};

@@ -1,6 +1,4 @@
-//! Shapes are drawn by the renderer at the output's own resolution: an edge is as sharp in a 4K frame as in a 1080p
-//! one, an outline is as wide on the picture at any resolution and however far the shape is scaled, fills, lines and
-//! arrows take their colours, and the export shows what the preview does.
+//! The export draws shapes as the preview does.
 use crate::qa_support::*;
 use nuzky_engine::{
     Renderer, Wait,
@@ -40,9 +38,6 @@ fn at(x: f32, y: f32, scale: f32) -> Transform {
 
 #[test]
 fn the_export_draws_shapes_as_the_preview_does() {
-    if !available() {
-        return;
-    }
     let d = dir("shapes-export");
     let mut p = white(640, 360);
     add(&mut p, ShapeKind::Ellipse, outline(600.0, 120.0, "#0a84ff", 4.0), at(0.0, 0.0, 1.0));

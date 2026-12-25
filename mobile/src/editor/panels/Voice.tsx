@@ -12,8 +12,8 @@ import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
 /** What Reduce echo and Even out volume start at when turned on. */
-const DEREVERB = 0.8;
-const LEVELER = 0.5;
+export const DEREVERB = 0.8;
+export const LEVELER = 0.5;
 
 const signedDb = (db: number) => `${db < -0.05 ? '−' : '+'}${Math.abs(db).toFixed(1)} dB`;
 

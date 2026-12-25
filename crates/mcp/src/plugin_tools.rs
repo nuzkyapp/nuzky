@@ -76,7 +76,7 @@ pub struct Call {
     pub args: Map<String, Value>,
 }
 
-enum Checked {
+pub(crate) enum Checked {
     Captions(Box<Captions>),
     Zooms(ApplyZooms),
     Motion(ApplyMotion),
@@ -92,7 +92,7 @@ fn located(i: usize, tool: &str, error: anyhow::Error) -> anyhow::Error {
 }
 
 /// The calls checked against the manifest and against each tool's own arguments, as the MCP tool checks them.
-fn check(declared: &[String], calls: &[Call]) -> Result<Vec<Checked>> {
+pub(crate) fn check(declared: &[String], calls: &[Call]) -> Result<Vec<Checked>> {
     ensure!(
         calls.len() <= MAX_CALLS,
         "PLUGIN_TOO_MANY_TOOLS: the plugin asked for {} tool calls; at most {MAX_CALLS} run at once",
@@ -147,12 +147,6 @@ fn long_text(value: &Value) -> bool {
     }
 }
 
-/// The tools the calls name, in order, after checking them; a preview names them without running them.
-pub fn names(declared: &[String], calls: &[Call]) -> Result<Vec<String>> {
-    check(declared, calls)?;
-    Ok(calls.iter().map(|call| call.tool.clone()).collect())
-}
-
 /// Where the plugin's process finds what the tools read, and the tracks the project had before the plugin's edits: a
 /// track made in the batch gets a new id when the batch applies.
 #[derive(Serialize, Deserialize)]
@@ -198,10 +192,7 @@ pub(crate) fn plan(
     let (mut edits, mut planned) = (Vec::new(), 0);
     for (i, (call, checked)) in calls.iter().zip(checked).enumerate() {
         progress(i as f32 / calls.len() as f32);
-        let mut media = project.clone();
-        for asset in &mut media.assets {
-            asset.path = reach.dir.join(&asset.path).to_string_lossy().into_owned();
-        }
+        let media = crate::tools::with_full_paths(&project, &reach.dir);
         let edit =
             edit((&transcripts, &reach.cache), checked, &project, &media).map_err(|e| located(i, &call.tool, e))?;
         std::thread::sleep(reach.slow);

@@ -70,9 +70,6 @@ fn pixel(rgba: &[u8], w: u32, x: u32, y: u32) -> [u8; 3] {
 
 #[test]
 fn a_split_screen_fills_each_cell_with_its_clip_without_a_seam() {
-    if !available() {
-        return;
-    }
     let d = dir("layout-split");
     let mut p = project(&phone(&d), LENGTH_US);
     (p.canvas.width, p.canvas.height, p.canvas.fps) = (108, 192, FPS as u32);
@@ -151,9 +148,6 @@ fn title(start: i64, duration: i64) -> Clip {
 
 #[test]
 fn an_adjustment_layer_grades_every_clip_below_it_and_nothing_above_it_or_after_it() {
-    if !available() {
-        return;
-    }
     let d = dir("layout-adjustment");
     let mut plain = project(&phone(&d), LENGTH_US);
     (plain.canvas.width, plain.canvas.height, plain.canvas.fps) = (64, 96, FPS as u32);
@@ -264,9 +258,6 @@ fn an_adjustment_layer_grades_every_clip_below_it_and_nothing_above_it_or_after_
 /// other, and the export shows what the preview does.
 #[test]
 fn fade_and_stack_lay_a_wide_video_out_on_a_vertical_canvas_as_the_export_does() {
-    if !available() {
-        return;
-    }
     let d = dir("layout-reel");
     let wide = d.join("wide.mp4");
     ff(&["-f", "lavfi", "-i", "testsrc2=size=160x80:rate=25:duration=0.4", "-c:v", "libx264", "-crf", "8"], &wide);

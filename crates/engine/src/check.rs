@@ -97,12 +97,8 @@ fn grid_size(w: u32, h: u32) -> (usize, usize) {
     if w >= h { (GRID_LONG, GRID_SHORT) } else { (GRID_SHORT, GRID_LONG) }
 }
 
-/// The average colour of each cell of `w` × `h` straight RGBA, read at a few points of every cell, as RGBA.
-fn grid(pixels: &[u8], w: u32, h: u32) -> Vec<u8> {
-    grid_of(pixels, w, h, false)
-}
-
-/// `grid` of 8-bit RGBA, or of 16-bit little-endian RGBA when `deep`, read by the high byte of each channel.
+/// The average colour of each cell of `w` × `h` straight RGBA, read at a few points of every cell, as RGBA. When `deep`
+/// the pixels are 16-bit little-endian, read by the high byte of each channel.
 fn grid_of(pixels: &[u8], w: u32, h: u32, deep: bool) -> Vec<u8> {
     let (texel, channel, high) = if deep { (8, 2, 1) } else { (4, 1, 0) };
     let (gw, gh) = grid_size(w, h);
@@ -416,7 +412,7 @@ pub fn review(
         let why = match why {
             Why::Plays(clips) if longest.contains(&index) => {
                 looked += 1;
-                let why = look(project, kind, &range, &clips, cancelled)?;
+                let why = look(project, kind, &range, fps, &clips, cancelled)?;
                 progress(looked as f32 / lookups.max(1) as f32);
                 why
             }
@@ -525,8 +521,7 @@ fn layers(project: &Project, t: i64) -> Vec<Layer<'_>> {
     let mut layers = Vec::new();
     for visible in project.tracks.iter().flat_map(|track| visible_clips(track, t)) {
         let clip = visible.clip;
-        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
-        let Some(asset) = project.asset(asset_id) else { continue };
+        let Some(asset) = project.clip_asset(clip) else { continue };
         if asset.kind == AssetKind::Audio || asset.width == 0 || asset.height == 0 {
             continue;
         }
@@ -631,6 +626,7 @@ fn look(
     project: &Project,
     kind: Kind,
     range: &Range<i64>,
+    fps: u32,
     clips: &[String],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Why> {
@@ -643,9 +639,14 @@ fn look(
             continue;
         };
         let asset = project.asset(asset_id).context("The clip's file is gone")?;
-        let from = source_time(clip, range.start);
-        // The first frame after the stretch starts there, or a little before.
-        let to = (source_time(clip, range.end) - 2 * NEAR_US).max(from + 1);
+        let (first, after) = (source_time(clip, range.start), source_time(clip, range.end));
+        let (from, to) = if after < first {
+            (source_time(clip, (range.end - frame_time_us(1, fps)).max(range.start)), first)
+        } else {
+            // The first frame after the stretch starts there, or a little before.
+            (first, after - 2 * NEAR_US)
+        };
+        let to = to.max(from + 1);
         let path = Path::new(&asset.path);
         match kind {
             Kind::Black => {
@@ -719,7 +720,7 @@ fn look_at_picture(path: &Path, from: i64, to: i64, need: Need, cancelled: &dyn 
         let (gw, gh) = grid_size(frame.width(), frame.height());
         let (w, h) = ((gw * CELL_SAMPLES) as u32, (gh * CELL_SAMPLES) as u32);
         let rgba = decoder.convert(frame, t, w, h)?;
-        let cells = grid(&rgba.data, rgba.width, rgba.height);
+        let cells = grid_of(&rgba.data, rgba.width, rgba.height, false);
         Ok(match need {
             Need::Dark => {
                 seen.dark &= dark_share(&cells) >= SOURCE_BLACK_SHARE;
@@ -860,7 +861,6 @@ fn hear(path: &Path, from: i64, to: i64, cancelled: &dyn Fn() -> bool) -> Result
 /// The sum over channels of each sample's square, for every sample of `frame`, in -1..1 full scale.
 fn powers(frame: &ff::util::frame::Audio) -> Vec<f64> {
     use ff::format::Sample;
-    use ff::format::sample::Type;
     let (n, channels) = (frame.samples(), frame.channels().max(1) as usize);
     let format = frame.format();
     let width = format.bytes();
@@ -876,15 +876,7 @@ fn powers(frame: &ff::util::frame::Audio) -> Vec<f64> {
         }
     };
     let mut powers = vec![0.0; n];
-    let planar = matches!(
-        format,
-        Sample::U8(Type::Planar)
-            | Sample::I16(Type::Planar)
-            | Sample::I32(Type::Planar)
-            | Sample::I64(Type::Planar)
-            | Sample::F32(Type::Planar)
-            | Sample::F64(Type::Planar)
-    );
+    let planar = frame.is_planar();
     for (k, power) in powers.iter_mut().enumerate() {
         for ch in 0..channels {
             let (plane, at) = if planar { (ch, k * width) } else { (0, (k * channels + ch) * width) };

@@ -19,7 +19,7 @@ use nuzky_engine::{
     Project,
     edit::{EditCmd, new_id},
     model::Asset,
-    plugin_effects::{self, EffectDef, EffectKind, Lookup},
+    plugin_effects::{self, EffectDef, EffectKind, Lookup, is_color, is_id},
 };
 use nuzky_session::{EndAction, Expect, SessionState, host::Host};
 use rquickjs::{
@@ -375,14 +375,6 @@ impl Input {
 fn picks(value: &Value) -> Option<Vec<&str>> {
     let picks = value.as_array()?.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
     (picks.iter().collect::<HashSet<_>>().len() == picks.len()).then_some(picks)
-}
-
-fn is_color(text: &str) -> bool {
-    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit())
-}
-
-pub(crate) fn is_id(id: &str) -> bool {
-    (1..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 pub(crate) fn manifest(value: &Value) -> Result<Manifest> {
@@ -1067,10 +1059,7 @@ pub(crate) fn prepare(
         "preview": reach != Reach::Live,
     });
     let dir = host.session.path().parent().map(Path::to_path_buf).unwrap_or_default();
-    let mut media = state.project.clone();
-    for asset in &mut media.assets {
-        asset.path = dir.join(&asset.path).to_string_lossy().into_owned();
-    }
+    let media = crate::tools::with_full_paths(&state.project, &dir);
     if reach != Reach::None {
         ctx["paths"] = plugin_system::paths(&host.session.path(), &folder, &media);
         ctx["file"] = json!(file);
@@ -1450,7 +1439,7 @@ pub fn dry_run_in_app(
     // The preview names the tools without planning them.
     let (output, after) = isolated(&prepared, &state.project, &cancel, |_, _| {}, None)?;
     let after = after.and_then(|after| {
-        plugin_tools::names(&prepared.manifest.tools, &output.tools).map(|_| after).map_err(|e| format!("{e:#}"))
+        plugin_tools::check(&prepared.manifest.tools, &output.tools).map(|_| after).map_err(|e| format!("{e:#}"))
     });
     let (mut answer, after) = dry((output, after), &prepared.files);
     answer["project"] = json!(after);
@@ -1606,7 +1595,8 @@ pub fn sandbox_main() -> Result<()> {
         let limit = libc::rlimit { rlim_cur: MEMORY_LIMIT, rlim_max: MEMORY_LIMIT };
         // SAFETY: setrlimit only reads the structure given.
         unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) };
-        disable_core_dump();
+        // SAFETY: prctl only changes a setting of this process.
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
     }
     // Should the app die without killing it.
     std::thread::spawn(move || {
@@ -1642,12 +1632,6 @@ pub fn sandbox_main() -> Result<()> {
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     serde_json::to_writer(&mut out, &answer)?;
     Ok(out.flush()?)
-}
-
-#[cfg(target_os = "linux")]
-fn disable_core_dump() {
-    // SAFETY: prctl only changes a setting of this process.
-    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
 }
 
 #[cfg(target_os = "linux")]

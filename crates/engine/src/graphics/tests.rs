@@ -9,18 +9,12 @@ fn talk() -> Asset {
         id: "talk".into(),
         name: "talk".into(),
         path: "/tmp/talk.mp4".into(),
-        kind: AssetKind::Video,
         duration_us: 20_000_000,
         width: 1920,
         height: 1080,
         fps: 30.0,
         has_audio: true,
-        rotation: 0,
-        mirror: false,
-        credit: None,
-        part: None,
-        empty_shot: false,
-        speech: None,
+        ..Asset::default()
     }
 }
 

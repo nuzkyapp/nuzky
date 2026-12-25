@@ -2,7 +2,8 @@
 //! rings, how much the speaker drifts, clipping and a microphone on one side. Measured from the sound alone, so an
 //! agent that cannot hear it reads what is wrong, and a clean recording is left as it is.
 use nuzky_engine::dereverb::{decays, middle_decay};
-use nuzky_engine::level::{Block, blocks_of, integrated_lufs, power_lufs};
+use nuzky_engine::level::{Block, blocks_of, integrated_lufs};
+use nuzky_engine::loudness::lufs;
 use nuzky_engine::model::{CHANNELS, SAMPLE_RATE};
 
 use crate::spectrum::{Spectrum, spectrum};
@@ -64,7 +65,7 @@ pub fn voice_check(samples: &[f32]) -> Option<VoiceCheck> {
             let spoken: Vec<f64> =
                 likely.iter().zip(blocks).filter(|(p, _)| **p >= SPEECH).map(|(_, block)| block[0] as f64).collect();
             if spoken.len() >= SPOKEN {
-                passages.push(power_lufs(spoken.iter().sum::<f64>() / spoken.len() as f64));
+                passages.push(lufs(spoken.iter().sum::<f64>() / spoken.len() as f64));
             }
         }
         reverb.extend(decays(part));
@@ -75,7 +76,7 @@ pub fn voice_check(samples: &[f32]) -> Option<VoiceCheck> {
     }
     let speech_lufs = loudness(&speech)?;
     every.sort_by(f32::total_cmp);
-    let under = |share: f64| speech_lufs - power_lufs(every[((every.len() - 1) as f64 * share) as usize] as f64);
+    let under = |share: f64| speech_lufs - lufs(every[((every.len() - 1) as f64 * share) as usize] as f64);
     let noise = Some(under(0.05)).filter(|noise| noise.is_finite() && under(0.02) - noise <= FLOOR_LU);
     let drift = if passages.len() >= 3 { spread(passages) } else { 0.0 };
     Some(VoiceCheck {
@@ -90,7 +91,7 @@ pub fn voice_check(samples: &[f32]) -> Option<VoiceCheck> {
 
 fn loudness(speech: &[Block]) -> Option<f64> {
     integrated_lufs(speech)
-        .or_else(|| Some(power_lufs(speech.iter().map(|b| b[0] as f64).sum::<f64>() / speech.len() as f64)))
+        .or_else(|| Some(lufs(speech.iter().map(|b| b[0] as f64).sum::<f64>() / speech.len() as f64)))
         .filter(|lufs| lufs.is_finite())
 }
 

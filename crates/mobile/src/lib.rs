@@ -34,7 +34,6 @@ mod trash;
 mod vision;
 mod words;
 mod work;
-mod zooms;
 
 pub type Listener = extern "C" fn(kind: *const c_char, json: *const c_char, data: *const u8, len: usize);
 
@@ -230,7 +229,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         }
         "visionModels" => Ok(vision::models()),
         "downloadVisionModels" => vision::download(args["set"].as_str().unwrap_or("all")),
-        "sounds" => Ok(media::built_in()),
+        "sounds" => Ok(json!(nuzky_mcp::sounds::built_in(""))),
         "searchSounds" => media::search(text("query")?, given.read("kind")?, args["page"].as_u64().unwrap_or(1) as u32),
         "playSound" => {
             let source = match args["path"].as_str() {
@@ -256,16 +255,16 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "undo" => open.undo(false, given.epoch()),
                 "redo" => open.undo(true, given.epoch()),
-                "suggestZooms" => zooms::suggest_zooms(&open.host).map_err(said(nuzky_core::zooms::explain)),
+                "suggestZooms" => {
+                    Ok(json!(nuzky_core::zooms::suggest(&open.host).map_err(said(nuzky_core::zooms::explain))?))
+                }
                 "applyZooms" => {
                     open.check_epoch(given.epoch())?;
                     let picked = given.read::<Vec<nuzky_mcp::zooms::WordZoom>>("zooms")?;
-                    let mut done = zooms::apply_zooms(&open.host, &text("key")?, &picked)
+                    let (changed, skipped) = nuzky_core::zooms::apply(&open.host, &text("key")?, &picked)
                         .map_err(said(nuzky_core::zooms::explain))?;
-                    done["snapshot"] = open.snapshot()?;
-                    Ok(done)
+                    Ok(json!({ "changed": changed, "skipped": skipped, "snapshot": open.snapshot()? }))
                 }
-                "tool" => open.tool(&text("name")?, args["args"].clone()),
                 "aiSend" => {
                     assistant::keep_speech(&given)?;
                     let send = ai::Send {
@@ -280,7 +279,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     ai::send(&open.host, &open.path, &cache, send)
                 }
                 "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
-                "peek" => open.preview(nuzky_preview::Msg::Project(std::sync::Arc::new(peeked(open, args)?))),
                 "peaks" => media::peaks(&open.project()?, &text("assetId")?, &cache),
                 "reframe" => {
                     open.check_epoch(given.epoch())?;
@@ -305,30 +303,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "thumbs" => {
                     let size = (int("width")? as u32, int("height")? as u32);
-                    let still = given.flag("still");
-                    work::thumbs(
-                        if still { "still" } else { "thumbs" },
-                        open.project()?,
-                        cache,
-                        int("count")? as usize,
-                        size,
-                    )
+                    work::thumbs(open.project()?, cache, int("count")? as usize, size)
                 }
                 _ => Err(anyhow!("Unknown method {method}")),
             }
         }
-    }
-}
-
-/// The project to show while a control is dragged, before its edit: the one given, or the session's again.
-fn peeked(open: &open::Open, args: &Value) -> Result<nuzky_engine::model::Project> {
-    match args.get("project") {
-        Some(project) if !project.is_null() => {
-            let project = serde_json::from_value(project.clone())?;
-            nuzky_session::validate(&project)?;
-            Ok(project)
-        }
-        _ => open.project(),
     }
 }
 

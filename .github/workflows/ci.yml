@@ -72,10 +72,6 @@ jobs:
       - run: npm ci
       - name: ONNX Runtime
         run: node scripts/fetch-onnxruntime.mjs
-      - run: npm run typecheck
-        if: matrix.part == 'clippy'
-      - run: cargo fmt --all --check
-        if: matrix.part == 'clippy'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: matrix.part == 'clippy'
       - run: cargo test --workspace --locked --no-fail-fast

@@ -18,7 +18,7 @@ use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, MAIN_TRACK, TemplateTimeline, new_id, stays_in_place};
 use nuzky_engine::export::frame_time_us;
 use nuzky_engine::model::{
-    Asset, AssetKind, Background, CaptionLook, Clip, ClipContent, Stabilize, Stem, Track, TrackKind, same_time,
+    Asset, AssetKind, Background, Clip, ClipContent, Stabilize, Stem, Track, TrackKind, same_time,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -193,7 +193,7 @@ pub fn info(id: &str) -> Result<TemplateInfo> {
     let shots = shots
         .iter()
         .map(|clip| TemplateShot {
-            name: media(&project, clip).map(|a| a.name.clone()).unwrap_or_default(),
+            name: project.clip_asset(clip).map(|a| a.name.clone()).unwrap_or_default(),
             start_us: clip.start_us,
             duration_us: clip.duration_us,
         })
@@ -218,16 +218,9 @@ fn modified_ms(path: &Path) -> u64 {
     modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }
 
-fn media<'a>(project: &'a Project, clip: &Clip) -> Option<&'a Asset> {
-    match &clip.content {
-        ClipContent::Media { asset_id, .. } => project.asset(asset_id),
-        _ => None,
-    }
-}
-
 fn music(project: &Project) -> Option<&Asset> {
     let songs = project.tracks.iter().filter(|t| t.kind == TrackKind::Audio && stays_in_place(t));
-    songs.flat_map(|t| &t.clips).max_by_key(|c| c.duration_us).and_then(|c| media(project, c))
+    songs.flat_map(|t| &t.clips).max_by_key(|c| c.duration_us).and_then(|c| project.clip_asset(c))
 }
 
 /// What the look of `project` needs and this computer lacks, one line each.
@@ -253,11 +246,11 @@ fn clips(project: &Project) -> Vec<PlannedClip> {
     let mut out: Vec<PlannedClip> = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
         for (i, clip) in track.clips.iter().enumerate() {
-            let Some(asset) = media(project, clip) else { continue };
+            let Some(asset) = project.clip_asset(clip) else { continue };
             let covered = |c: &Clip| {
                 let over = project.tracks.iter().filter(|t| t.kind == TrackKind::Video && t.id != track.id);
                 over.flat_map(|t| &t.clips)
-                    .any(|o| same_time(o, c) && media(project, o).is_some_and(|a| a.id == asset.id))
+                    .any(|o| same_time(o, c) && project.clip_asset(o).is_some_and(|a| a.id == asset.id))
             };
             // A layer or Stack copy of a clip below it takes the same footage.
             let below = out
@@ -463,7 +456,7 @@ fn over_same_footage(project: &Project, track_id: &str, shot: &PlannedClip) -> b
     below.flat_map(|t| &t.clips).any(|c| {
         c.start_us < shot.start_us + shot.duration_us
             && c.end_us() > shot.start_us
-            && media(project, c).is_some_and(|a| a.id == shot.asset_id)
+            && project.clip_asset(c).is_some_and(|a| a.id == shot.asset_id)
     })
 }
 
@@ -812,7 +805,7 @@ pub fn to_beat(
     cache: &Path,
     cancelled: impl Fn() -> bool,
 ) -> Result<(Vec<EditCmd>, Option<Song>)> {
-    let song = crate::beats::music_clip(project, None).ok().and_then(|(_, clip)| media(project, clip)).cloned();
+    let song = crate::beats::music_clip(project, None).ok().and_then(|(_, clip)| project.clip_asset(clip)).cloned();
     let Some(song) = song else { return Ok((Vec::new(), None)) };
     let beats = nuzky_analysis::beats_cancellable(&song, cache, cancelled)?;
     let edits = on_beat(project, &beats)?;
@@ -886,21 +879,6 @@ fn on_beat(project: &Project, beats: &Beats) -> Result<Vec<EditCmd>> {
         out.clear();
     }
     Ok(out)
-}
-
-/// The look of the captions of `project` with `look` for none yet, for a template's own caption style.
-pub(crate) fn caption_look(
-    preset: &nuzky_engine::edit::CaptionPreset,
-    y: f32,
-    max_words: Option<usize>,
-) -> CaptionLook {
-    CaptionLook {
-        style: preset.style.clone(),
-        anim_in: preset.anim_in,
-        anim_out: preset.anim_out,
-        transform: nuzky_engine::model::Transform { y, ..Default::default() },
-        max_words,
-    }
 }
 
 #[cfg(test)]

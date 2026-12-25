@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use nuzky_analysis::{Range, STILL_US, still_ranges_cancellable};
 use nuzky_engine::{
     Project,
-    model::{Asset, AssetKind, Clip, ClipContent},
+    model::{Asset, AssetKind, Clip},
     retime::Retime,
 };
 use serde_json::{Value, json};
@@ -21,10 +21,7 @@ fn clips(project: &Project) -> Vec<(&Clip, &Asset)> {
         .filter(|track| track.id == "main")
         .flat_map(|track| &track.clips)
         .filter(|clip| !clip.is_freeze())
-        .filter_map(|clip| {
-            let ClipContent::Media { asset_id, .. } = &clip.content else { return None };
-            Some((clip, project.asset(asset_id).filter(|asset| asset.kind == AssetKind::Video)?))
-        })
+        .filter_map(|clip| Some((clip, project.clip_asset(clip).filter(|asset| asset.kind == AssetKind::Video)?)))
         .collect()
 }
 

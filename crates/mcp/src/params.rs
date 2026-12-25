@@ -881,7 +881,7 @@ pub struct RoughCut {
     pub preset: Option<Delivery>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Captions {
     pub run_id: String,
@@ -910,20 +910,7 @@ pub struct Captions {
 impl Captions {
     /// Captions over these clips with everything else as the project and the creator's style have it.
     pub fn over(clip_ids: Vec<String>) -> Self {
-        Self {
-            run_id: String::new(),
-            clip_ids: Some(clip_ids),
-            style: None,
-            style_preset: None,
-            max_words: None,
-            max_chars: None,
-            pause_us: None,
-            hold_us: None,
-            anim_in: None,
-            anim_out: None,
-            transform: None,
-            project_name: None,
-        }
+        Self { clip_ids: Some(clip_ids), ..Self::default() }
     }
 }
 #[derive(Deserialize, JsonSchema)]
@@ -1119,9 +1106,4 @@ fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Resu
 /// The look captions get when nobody chose one: the first built-in style.
 pub fn default_look() -> CaptionPreset {
     nuzky_engine::edit::caption_presets()[0].clone()
-}
-
-#[cfg(test)]
-pub fn default_style() -> nuzky_engine::model::TextStyle {
-    default_look().style
 }

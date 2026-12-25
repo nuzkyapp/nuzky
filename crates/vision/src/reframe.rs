@@ -694,18 +694,11 @@ mod tests {
             id: "a".into(),
             name: "a.mp4".into(),
             path: "a.mp4".into(),
-            kind: AssetKind::Video,
             duration_us: 10_000_000,
             width,
             height,
             fps: 30.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         }
     }
 

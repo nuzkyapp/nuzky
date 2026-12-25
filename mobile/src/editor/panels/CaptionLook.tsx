@@ -23,8 +23,8 @@ import {
   type StylePatch,
 } from '../../../../src/lib/textStyle';
 import type { KeywordPick } from '../../../../src/lib/types';
-import { prompt, showActionSheet } from '../../ActionSheet';
-import { call, message, useEngine } from '../../engine';
+import { promptText, showActionSheet } from '../../ActionSheet';
+import { call, fail, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { color, font, liquidGlass } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
@@ -32,7 +32,7 @@ import { deleteOwnStyle, loadOwnStyles, renameOwnStyle, saveOwnStyle, sharedLook
 import { ChipRow, ColorRow, LockNote, PanelBody, PanelTabs, SideRow } from '../parts';
 import { useEditorWidth, useLock } from '../state';
 import { canvasUnit, changing, distinct, editNext, scaleStyle, useDrawnTexts, useSamples, type CaptionPreset } from '../styles';
-import { AnimationRows, PlaceRows, placingClip, useKeyedWhy, usePlace, usePlaces, type Place } from './TextPlace';
+import { AnimationRows, ClipPlace, PlaceRows, usePlaces, type Place } from './TextPlace';
 import { StyleControls } from './TextStyle';
 
 /** The engine's caption styles in the design's order: the one new captions start in, then its four, under the names it gives them. */
@@ -63,8 +63,6 @@ const REST = 440;
 const SAMPLE = 'the takeoff';
 const TILE_GAP = 8;
 const PANEL_PAD = 14;
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 export const lookOf = (preset: CaptionPreset): CaptionLook => ({
   style: preset.style,
@@ -208,25 +206,17 @@ export function CaptionLookTabs({
           )}
           {shown === 'position' && (
             <>
-              {clip ? <OnePlace clip={clip} home={homeOf(project)} /> : <EveryPlace track={track} home={homeOf(project)} />}
+              {clip ? (
+                <ClipPlace clip={clip} presets={PLACES} home={homeOf(project)} />
+              ) : (
+                <EveryPlace track={track} home={homeOf(project)} />
+              )}
               {placeRows}
             </>
           )}
           {shown === 'animation' && <AnimationRows clips={clips} />}
         </PanelBody>
       </View>
-    </>
-  );
-}
-
-function OnePlace({ clip, home }: { clip: Clip; home: Place }) {
-  const place = usePlace(clip);
-  const change = useMemo(() => placingClip(clip.id), [clip.id]);
-  const why = useKeyedWhy(clip);
-  return (
-    <>
-      <PlaceRows places={[place]} presets={PLACES} home={home} disabled={!!why} {...change} />
-      <LockNote reason={why} />
     </>
   );
 }
@@ -420,23 +410,10 @@ export function StyleTiles({
 
 /** Asks for a style's name and asks again, with the reason, while it cannot be used. */
 function askName(title: string, value: string, done: (name: string) => Promise<string | null> | null, why?: string) {
-  prompt(
-    title,
-    why,
-    [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Save',
-        isPreferred: true,
-        onPress: async (typed?: string) => {
-          const name = (typed ?? '').trim();
-          const refused = name && (await done(name));
-          if (refused) askName(title, name, done, refused);
-        },
-      },
-    ],
-    value,
-  );
+  promptText(title, why, value, 'Save', async (name) => {
+    const refused = name && (await done(name));
+    if (refused) askName(title, name, done, refused);
+  });
 }
 
 async function remove(name: string) {

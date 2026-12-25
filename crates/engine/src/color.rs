@@ -206,11 +206,7 @@ pub fn missing_luts(project: &Project, dir: Option<&Path>) -> Vec<String> {
 /// What an export says when it went without LUTs `missing_luts` named.
 pub fn exported_without_luts(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|n| format!("“{n}”")).collect();
-    let listed = match quoted.as_slice() {
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        [] => String::new(),
-    };
+    let listed = crate::plugin_effects::listed(&quoted);
     let (lut, it) = if names.len() == 1 { ("LUT", "it isn't") } else { ("LUTs", "they aren't") };
     format!("Exported without the {lut} {listed}: {it} on this computer. Import the .cube file in Filters to use it.")
 }
@@ -452,11 +448,6 @@ impl Conversion {
         });
         fit_bright(mul(self.to_709, display).map(|c| c.max(0.0))).map(|c| c.clamp(0.0, 1.0).powf(1.0 / 2.4) as f32)
     }
-}
-
-/// A picture recorded in `log`, 0..1 RGB as decoded, in normal colour for an SDR screen.
-pub fn convert(log: LogProfile, rgb: [f32; 3]) -> [f32; 3] {
-    Conversion::new(log).map_or(rgb, |c| c.apply(rgb))
 }
 
 /// What the compositor's `log_to_display` needs of a profile: its curve sampled over the 0..1 signal, and the

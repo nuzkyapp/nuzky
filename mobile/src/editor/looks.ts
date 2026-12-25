@@ -6,11 +6,9 @@ import { create } from 'zustand';
 
 import { lutEdit, lutOf, lookOf, type LutInfo } from '../../../src/lib/looks';
 import { perProject } from '../../../src/lib/project';
-import { call, latestJob, localPath, message, result, sessionEpoch, useEngine } from '../engine';
+import { call, fail, latestJob, localPath, message, result, sessionEpoch, useEngine } from '../engine';
 import { say } from '../Messages';
 import { changeClips } from './clipActions';
-
-const fail = (e: unknown) => useEngine.setState({ error: message(e) });
 
 /** The user's LUT library, null until it is read, and whether a file is being read into it. */
 export const useLuts = create<{ list: LutInfo[] | null; importing: boolean }>(() => ({ list: null, importing: false }));

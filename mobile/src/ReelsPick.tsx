@@ -181,7 +181,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
         onLayout={() => topicField.current?.isFocused() && scroll.current?.scrollToEnd()}>
         {!onBack && (
           <View style={styles.titleRow}>
-            <ScreenTitle large>Reels</ScreenTitle>
+            <ScreenTitle>Reels</ScreenTitle>
           </View>
         )}
         <View style={styles.block}>

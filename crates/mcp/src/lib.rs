@@ -857,12 +857,7 @@ impl ServerHandler for Server {
         if request.name != "edit_selected" {
             return Err(ErrorData::invalid_params("Unknown prompt", None));
         }
-        let goal = request
-            .arguments
-            .as_ref()
-            .and_then(|a| a.get("goal"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| ErrorData::invalid_params("goal is required", None))?;
+        let goal = argument("goal").ok_or_else(|| ErrorData::invalid_params("goal is required", None))?;
         Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, format!("{goal}\n\nRead get_state and use its selection. Headless selection is empty: use the whole timeline. Read the guide's topics for this goal with get_guide first.\n\n{}", briefing(&[])))]).into())
     }
 }

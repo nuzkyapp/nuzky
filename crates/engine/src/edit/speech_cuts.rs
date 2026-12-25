@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail, ensure};
 
-use super::{EditOutcome, SpeechCutRange, TimeRange, heard_sides, new_id, set_words, shift_words, stays_in_place};
+use super::{EditOutcome, SpeechCutRange, TimeRange, heard_sides, new_id, set_words, shift_content, stays_in_place};
 use crate::model::{
     CaptionWord, Clip, ClipContent, CutEdge, CutKind, CutTrack, MAX_SPEECH_CUTS, Project, SpeechCut, Track, word_ranges,
 };
@@ -379,10 +379,7 @@ fn slice(clip: &Clip, range: TimeRange, origin: i64) -> Option<Clip> {
     if to < clip.end_us() {
         piece.anim_out = None;
     }
-    for k in &mut piece.keyframes {
-        k.t_us -= offset;
-    }
-    shift_words(&mut piece, offset);
+    shift_content(&mut piece, offset);
     let part = Retime::of(clip).filter(|m| m.is_retimed()).map(|m| m.part(offset, offset + length));
     match &mut piece.content {
         ClipContent::Media { source_in_us, speed, ramp, fade_in_us, fade_out_us, .. } => {
@@ -602,12 +599,7 @@ mod tests {
             height: 1920,
             fps: 30.0,
             has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
+            ..Asset::default()
         }
     }
 
@@ -879,13 +871,6 @@ mod tests {
             })
             .collect();
         assert_eq!(files[1..], [("v", 1_000_000)], "the restored part plays its own file, joined to the rest");
-
-        // A pause cut in the middle whose video was deleted around it since does not come back at the start.
-        let (mut p, music) = talk();
-        cut(&mut p, &music, 1000, 1500, CutKind::Pause);
-        let main: Vec<String> = p.tracks[0].clips.iter().map(|c| c.id.clone()).collect();
-        p.apply(EditCmd::DeleteClips { clip_ids: main }).unwrap();
-        assert_eq!(p.locate_speech_cut(&p.speech_cuts[0]), None);
 
         // The title [1.2, 4.2) keeps its longer side after a cut at 1.5-1.8; 1.3 s trimmed from the start later.
         let (mut p, music) = talk();

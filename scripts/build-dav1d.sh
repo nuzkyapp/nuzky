@@ -12,13 +12,7 @@ ARCHIVE="$ROOT/dav1d-$VERSION.tar.xz"
 WORK="$PREFIX.dav1d"
 
 mkdir -p "$ROOT"
-if [ ! -f "$ARCHIVE" ]; then
-  curl --fail --location --connect-timeout 15 --max-time 120 --retry 2 \
-    "https://downloads.videolan.org/pub/videolan/dav1d/$VERSION/dav1d-$VERSION.tar.xz" --output "$ARCHIVE.part"
-  echo "$SHA256  $ARCHIVE.part" | shasum -a 256 --check
-  mv "$ARCHIVE.part" "$ARCHIVE"
-fi
-echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
+bash scripts/fetch-archive.sh "https://downloads.videolan.org/pub/videolan/dav1d/$VERSION/dav1d-$VERSION.tar.xz" "$SHA256" "$ARCHIVE"
 # dav1d builds with Meson and Ninja, kept beside it instead of installed on the computer.
 if [ ! -x "$ROOT/tools/bin/ninja" ]; then
   python3 -m venv "$ROOT/tools"

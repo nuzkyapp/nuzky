@@ -263,11 +263,6 @@ pub fn duration_us(recap: &Recap, end_card: bool) -> i64 {
     sections(recap, end_card).iter().sum()
 }
 
-/// When each piece of the bar shows in the recap; a piece holds one cut or several close together.
-pub fn cut_times(recap: &Recap) -> Vec<Range<i64>> {
-    Race::new(recap).shown.into_iter().map(|r| r.start + HOOK_US..r.end + HOOK_US).collect()
-}
-
 /// A length as the run summary writes it: "45.2 s" under a minute, "3:42" from a minute up.
 pub fn duration_text(us: i64) -> String {
     let tenths = (us.max(0) + 50_000) / 100_000;
@@ -444,7 +439,7 @@ fn speed_text(speed: f64) -> String {
     if speed >= 9.95 { format!("{speed:.0}×") } else { format!("{speed:.1}×").replace(".0×", "×") }
 }
 
-fn count(n: usize, one: &str, many: &str) -> String {
+pub fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
