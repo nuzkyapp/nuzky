@@ -361,7 +361,7 @@ pub fn review(
         let why = match why {
             Why::Plays(clips) if longest.contains(&index) => {
                 looked += 1;
-                let why = look(project, kind, &range, &clips, cancelled)?;
+                let why = look(project, kind, &range, fps, &clips, cancelled)?;
                 progress(looked as f32 / lookups.max(1) as f32);
                 why
             }
@@ -575,6 +575,7 @@ fn look(
     project: &Project,
     kind: Kind,
     range: &Range<i64>,
+    fps: u32,
     clips: &[String],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Why> {
@@ -587,9 +588,14 @@ fn look(
             continue;
         };
         let asset = project.asset(asset_id).context("The clip's file is gone")?;
-        let from = source_time(clip, range.start);
-        // The first frame after the stretch starts there, or a little before.
-        let to = (source_time(clip, range.end) - 2 * NEAR_US).max(from + 1);
+        let (first, after) = (source_time(clip, range.start), source_time(clip, range.end));
+        let (from, to) = if after < first {
+            (source_time(clip, (range.end - frame_time_us(1, fps)).max(range.start)), first)
+        } else {
+            // The first frame after the stretch starts there, or a little before.
+            (first, after - 2 * NEAR_US)
+        };
+        let to = to.max(from + 1);
         let path = Path::new(&asset.path);
         match kind {
             Kind::Black => {
