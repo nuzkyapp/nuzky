@@ -8,6 +8,7 @@ import { aiLocked, setBackground, useEditor, useJobs } from "../../lib/store";
 import type { Background, Clip } from "../../lib/types";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
 import { Button, ColorInput, Menu, ProgressBar, Section, Segmented, Slider, lockedProps, useLockReason } from "../ui";
+import { AGENT_VISION_MODELS } from "../ModelQuestionDialog";
 import { useFold } from "./folds";
 import { JobRow } from "./MediaSections";
 
@@ -242,15 +243,18 @@ export function GetPersonModel({ models, what, set }: { models: NonNullable<Retu
   );
 }
 
-/** Whether the models of `set` can run and are installed, and how far their download is; checked again after one and after an export. */
+/** The downloads that bring each set, by label: its own and those with the same files. */
+const DOWNLOADS = { background: ["Person model", "Person models", AGENT_VISION_MODELS], person: ["Person models", AGENT_VISION_MODELS] };
+
+/** Whether the models of `set` can run and are installed, and how far their download is; checked again after any download and after an export. */
 export function usePersonModel(set: "background" | "person" = "background") {
   const [status, setStatus] = useState<{ sizeMb: number; downloaded: boolean; unavailable: string | null } | null>(null);
   const downloading = useEditor((s) => {
-    const job = Object.values(s.jobs).find((j) => j.id.startsWith("vision-models:") && j.status === "running");
+    const job = Object.values(s.jobs).find((j) => j.kind === "vision-models" && j.status === "running" && DOWNLOADS[set].includes(j.label));
     return job ? job.progress : null;
   });
   const busy = downloading !== null;
-  const exported = useEditor((s) => Object.values(s.jobs).filter((j) => j.kind === "export" && j.status !== "running").length);
+  const ended = useEditor((s) => Object.values(s.jobs).filter((j) => (j.kind === "export" || j.kind === "vision-models") && j.status !== "running").length);
   useEffect(() => {
     if (busy) return;
     let current = true;
@@ -261,6 +265,6 @@ export function usePersonModel(set: "background" | "person" = "background") {
     return () => {
       current = false;
     };
-  }, [busy, exported, set]);
+  }, [busy, ended, set]);
   return status && { ...status, downloading };
 }

@@ -4,6 +4,7 @@ import { api, errorText, plainError } from "../../lib/api";
 import { setEyeContact, useEditor, useJobs } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { Button, ProgressBar, Section, Switch } from "../ui";
+import { AGENT_VISION_MODELS } from "../ModelQuestionDialog";
 import { useFold } from "./folds";
 import { JobRow } from "./MediaSections";
 
@@ -108,15 +109,18 @@ function useWaiting(paths: string[], wanted: boolean) {
   return wanted && paths.some((p) => missing.includes(p));
 }
 
-/** Whether the face models can run and are installed, and how far their download is; checked again after one and after an export. */
+/** The downloads that bring the face models, by label: their own and those with the same files. */
+const DOWNLOADS = ["Face models", "Cover models", AGENT_VISION_MODELS];
+
+/** Whether the face models can run and are installed, and how far their download is; checked again after any download and after an export. */
 function useFaceModels() {
   const [status, setStatus] = useState<{ sizeMb: number; downloaded: boolean; unavailable: string | null } | null>(null);
   const downloading = useEditor((s) => {
-    const job = Object.values(s.jobs).find((j) => j.id.startsWith("vision-models:") && j.status === "running");
+    const job = Object.values(s.jobs).find((j) => j.kind === "vision-models" && j.status === "running" && DOWNLOADS.includes(j.label));
     return job ? job.progress : null;
   });
   const busy = downloading !== null;
-  const exported = useEditor((s) => Object.values(s.jobs).filter((j) => j.kind === "export" && j.status !== "running").length);
+  const ended = useEditor((s) => Object.values(s.jobs).filter((j) => (j.kind === "export" || j.kind === "vision-models") && j.status !== "running").length);
   useEffect(() => {
     if (busy) return;
     let current = true;
@@ -127,6 +131,6 @@ function useFaceModels() {
     return () => {
       current = false;
     };
-  }, [busy, exported]);
+  }, [busy, ended]);
   return status && { ...status, downloading };
 }
