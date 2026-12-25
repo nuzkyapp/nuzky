@@ -84,6 +84,7 @@ impl State {
                 self.want_us < self.base_us
                     || (!self.eof && self.want_us > last.t_us + FORWARD_SEEK_US)
                     || (self.detached && (self.want_us > last.t_us || (!self.reads_backward() && self.needs_ahead())))
+                    || (self.reads_backward() && !self.eof && self.want_us >= last.t_us)
             }
             _ => true,
         }
