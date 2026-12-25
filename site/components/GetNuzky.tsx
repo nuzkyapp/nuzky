@@ -162,7 +162,13 @@ function CommandPill({ command, prompt = "$", className = "" }: { command: strin
         </button>
       </div>
       <p aria-live="polite" className={copied === "failed" ? "text-[13px] leading-[1.5] text-muted" : "sr-only"}>
-        {copied === "done" ? "Copied" : copied === "failed" ? "Couldn't copy. Press ⌘C to copy the selected command." : ""}
+        {copied === "done" && "Copied"}
+        {copied === "failed" && (
+          <>
+            Couldn&apos;t copy. Press <span data-show="mac intel">⌘C</span>
+            <span data-show="windows linux arm unknown">Ctrl+C</span> to copy the selected command.
+          </>
+        )}
       </p>
     </div>
   );
