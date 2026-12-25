@@ -1319,18 +1319,12 @@ impl Backend {
 
     /// The job's result when it finishes within a few seconds, else the job to wait for.
     fn answer_job(&self, job: &Value) -> Result<Value> {
-        let id = job["job_id"].as_str().context("Job has no id")?.to_owned();
-        let deadline = std::time::Instant::now() + ANSWER_WAIT;
-        loop {
-            let job = self.host.jobs.get(&id, false)?;
-            match job["status"].as_str() {
-                Some("done") => return Ok(job["result"].clone()),
-                Some("failed") => anyhow::bail!("{}", job["error"].as_str().unwrap_or("JOB_FAILED")),
-                Some("running") if std::time::Instant::now() < deadline && !self.closed.load(Ordering::Acquire) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                _ => return Ok(job),
-            }
+        let id = job["job_id"].as_str().context("Job has no id")?;
+        let job = self.host.jobs.wait_for(&self.client.id, id, ANSWER_WAIT, &self.closed)?;
+        match job["status"].as_str() {
+            Some("done") => Ok(job["result"].clone()),
+            Some("failed") => anyhow::bail!("{}", job["error"].as_str().unwrap_or("JOB_FAILED")),
+            _ => Ok(job),
         }
     }
 

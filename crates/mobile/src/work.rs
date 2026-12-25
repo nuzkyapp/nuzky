@@ -141,10 +141,7 @@ fn starts_here(path: &Path) -> bool {
 
 fn write_draft(file: &Path, png: &[u8]) -> Result<()> {
     std::fs::create_dir_all(file.parent().context("poster folder")?)?;
-    let part = file.with_extension("part");
-    std::fs::write(&part, png)?;
-    std::fs::rename(&part, file)?;
-    Ok(())
+    Ok(nuzky_engine::replace::write_whole(file, png)?)
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {

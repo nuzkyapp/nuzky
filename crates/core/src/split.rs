@@ -5,14 +5,10 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use nuzky_analysis::models_dir;
 use nuzky_engine::audio::has_audio;
 use nuzky_engine::edit::EditCmd;
 use nuzky_engine::model::{Asset, Clip, ClipContent, Project, Stem, Track};
-use nuzky_mcp::transcript::download_failed;
-use nuzky_mcp::vision_models::download_models;
 use nuzky_session::{SessionState, Stamp};
-use nuzky_vision::models::{self, SEPARATION};
 
 use crate::jobs::{Open, Report, check_cancelled};
 
@@ -49,12 +45,7 @@ fn to_split(before: &Project, asked: &[String], now: &Project) -> Vec<String> {
 pub fn get_model(cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
     nuzky_engine::stems::available()?;
     nuzky_vision::runtime::require()?;
-    if models::missing(SEPARATION, &models_dir()).is_empty() {
-        return Ok(());
-    }
-    let (label, phase) = crate::vision::set_label(Some("separation"));
-    download_models(SEPARATION, false, phase, cancel, |value, phase| report(value, Some(phase)))
-        .map_err(|error| download_failed(error, &label.to_lowercase()))
+    crate::vision::download(Some("separation"), false, cancel, report)
 }
 
 /// Splits the sound an export of `project` plays split and that is not split on this computer yet.

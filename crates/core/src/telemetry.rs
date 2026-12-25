@@ -274,9 +274,7 @@ impl State {
     fn save(&self) -> std::io::Result<()> {
         self.readable()?;
         std::fs::create_dir_all(&self.dir)?;
-        let temp = self.dir.join(format!("settings.json.{}", std::process::id()));
-        std::fs::write(&temp, serde_json::to_vec_pretty(&self.settings)?)?;
-        std::fs::rename(temp, self.dir.join("settings.json"))
+        nuzky_engine::replace::write_whole(&self.dir.join("settings.json"), serde_json::to_vec_pretty(&self.settings)?)
     }
 
     /// Before anything changes the choices, so they never differ from what the file holds.
@@ -346,13 +344,8 @@ impl State {
             if batch.len() == BATCH_EVENTS || bytes > BATCH_BYTES || n == last {
                 let name = format!("{}-{}-{n:03}.json", self.stamp, std::process::id());
                 let json = json!({ "version": self.version, "events": batch });
-                let part = queue.join(format!("{name}.part"));
-                if std::fs::write(&part, serde_json::to_vec(&json).unwrap_or_default())
-                    .and_then(|()| std::fs::rename(&part, queue.join(name)))
-                    .is_err()
-                {
-                    std::fs::remove_file(&part).ok();
-                }
+                nuzky_engine::replace::write_whole(&queue.join(name), serde_json::to_vec(&json).unwrap_or_default())
+                    .ok();
                 (batch, bytes) = (Vec::new(), 0);
             }
         }

@@ -404,9 +404,6 @@ enum Fact {
     OnClips,
 }
 
-/// What every plugin can and can't do, whatever its manifest says.
-const ALWAYS: [Fact; 4] = [Fact::Changes, Fact::Sealed, Fact::Preview, Fact::OnPress];
-
 /// In the order the detail says them: what it changes, what it brings, what it reads, then its limits.
 /// `runs`: it has a script.
 fn facts(manifest: &Manifest, runs: bool) -> Vec<Fact> {
@@ -504,13 +501,13 @@ fn summary(manifest: &Manifest, files: &[Listing], had: Option<&[Fact]>) -> Vec<
         .collect()
 }
 
-/// What the installed copy can do; one whose manifest no longer reads can only do what every plugin can.
+/// What the installed copy can do; nothing when its manifest no longer reads.
 fn installed_facts(folder: &Path) -> Vec<Fact> {
     std::fs::read(folder.join("plugin.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| plugins::manifest(&value).ok())
-        .map_or_else(|| ALWAYS.to_vec(), |manifest| facts(&manifest, folder.join(SCRIPT).is_file()))
+        .map_or_else(Vec::new, |manifest| facts(&manifest, folder.join(SCRIPT).is_file()))
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1354,21 +1351,6 @@ mod tests {
             [
                 "Adds 2 pictures and 1 sound of its own to your video and Media (4 KB).",
                 "Reads where the sound goes quiet.",
-            ]
-        );
-        // A copy edited until its manifest no longer reads could do only what every plugin can.
-        std::fs::write(home.plugins().join("beep/plugin.json"), "{").unwrap();
-        let entry = entries(&gallery, &home.plugins()).remove(0);
-        assert_eq!(entry.state, State::Changed);
-        let old: Vec<_> = entry.summary.iter().filter(|line| !line.new).map(|line| line.text.as_str()).collect();
-        assert_eq!(
-            old,
-            [
-                "Can change anything in this project, as one step you can undo.",
-                "Can't reach the internet, your files or other apps.",
-                "Installing runs nothing. Opening it shows a preview: its script runs without changing your project.",
-                "It changes your project only when you press its button, or by itself after import or before export if \
-                 you turn that on.",
             ]
         );
     }

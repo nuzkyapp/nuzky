@@ -160,15 +160,13 @@ pub fn start_cover_export(
     expected_epoch: Option<String>,
 ) -> CmdResult<String> {
     let out = PathBuf::from(path);
-    let kind = ImageKind::of(&out).ok_or("Save the cover as a .png or .jpg file.")?;
-    crate::jobs::check_destination(&out, replace_existing)?;
     let project = crate::lock_session(&app.state::<AppState>().session, expected_epoch.as_deref())?
         .host
         .session
         .state()
         .map_err(err)?
         .project;
-    let export = CoverExport::checked(project, format, out, kind, replace_existing)?;
+    let export = CoverExport::prepare(project, format, out, replace_existing)?;
     let cache = app.state::<AppState>().cache_dir.clone();
     let name = export.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     spawn(&app, "cover-export", format!("Exporting {name}"), "A cover is already being exported", move |cancel, rep| {

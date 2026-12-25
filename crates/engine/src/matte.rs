@@ -385,12 +385,7 @@ pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Su
     }
     let dir = path.parent().unwrap_or(cache_dir);
     std::fs::create_dir_all(dir).context("CACHE_UNAVAILABLE: writing what a person holds")?;
-    let tmp = path.with_extension(format!("{}.part", crate::edit::new_id()));
-    let written = std::fs::write(&tmp, &found).and_then(|()| std::fs::rename(&tmp, &path));
-    if written.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    written.context("CACHE_UNAVAILABLE: writing what a person holds")?;
+    crate::replace::write_whole(&path, &found).context("CACHE_UNAVAILABLE: writing what a person holds")?;
     remove_others(&path);
     Ok(())
 }
@@ -685,13 +680,7 @@ pub(crate) fn write_chunk(
         bytes.extend(*png);
     }
     bytes.extend(notes);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.part", crate::edit::new_id()));
-    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result.context("CACHE_UNAVAILABLE: writing an outline")?;
+    crate::replace::write_whole(path, &bytes).context("CACHE_UNAVAILABLE: writing an outline")?;
     remove_others(path);
     Ok(())
 }

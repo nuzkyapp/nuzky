@@ -43,12 +43,13 @@ pub struct VisionModels {
 }
 
 /// The models of a set: "background" for a clip's background, "person" for a person in a 3D scene, "eyes" for eye
-/// contact, "object" for cutting an object out of a clip, "separation" for splitting sound, "enhance" for enhancing clips, otherwise every model, which covers need.
+/// contact, "face" for Reframe, following a face and the face check, "object" for cutting an object out of a clip, "separation" for splitting sound, "enhance" for enhancing clips, otherwise every model, which covers need.
 pub fn set(set: Option<&str>) -> &'static [Model] {
     match set {
         Some("background") => vision::BACKGROUND,
         Some("person") => vision::PERSON,
         Some("eyes") => vision::EYES,
+        Some("face") => vision::REFRAME,
         Some("object") => vision::OBJECT,
         Some("separation") => vision::SEPARATION,
         Some("enhance") => vision::ENHANCE,
@@ -62,6 +63,7 @@ pub fn set_label(set: Option<&str>) -> (&'static str, &'static str) {
         Some("background") => ("Person model", "Downloading the person model"),
         Some("person") => ("Person models", "Downloading the person models"),
         Some("eyes") => ("Face models", "Downloading the face models"),
+        Some("face") => ("Face model", "Downloading the face model"),
         Some("object") => ("Object model", "Downloading the object model"),
         Some("separation") => ("Voice separation model", "Downloading the voice separation model"),
         Some("enhance") => ("Enhancing model", "Downloading the enhancing model"),
@@ -387,13 +389,7 @@ pub fn export_models(project: &Project, cache: &Path) -> ExportModels {
 
 /// Gets the face model Reframe, following a face and the face check read, as one job does.
 pub fn download_face_model(cancel: &AtomicBool, report: Report) -> anyhow::Result<()> {
-    nuzky_mcp::vision_models::download_models(
-        vision::REFRAME,
-        false,
-        "Downloading the face model",
-        cancel,
-        |value, phase| report(value, Some(phase)),
-    )
+    download(Some("face"), false, cancel, report)
 }
 
 /// An edit a job made on the project it was started for.

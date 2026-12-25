@@ -80,6 +80,19 @@ impl ModelKind {
         }
     }
 
+    /// The kind and label of the job that downloads it, as the shell shows the download.
+    pub fn job(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Speech => ("speech-model", "Speech model"),
+            Self::Vision => ("vision-models", "Face and person models"),
+            Self::Scene => ("scene-model", "Scene model"),
+            Self::Separation => ("separation-model", "Voice separation model"),
+            Self::Enhance => ("enhance-model", "Enhancing model"),
+            Self::Voice => ("voice-model", "Voice"),
+            Self::Object => ("object-model", "Object model"),
+        }
+    }
+
     fn what(self) -> &'static str {
         match self {
             Self::Speech => "the speech model",
@@ -258,19 +271,6 @@ pub struct Download {
 }
 
 impl Download {
-    /// The job's kind and label, as the shell shows the download.
-    pub fn job(&self) -> (&'static str, &'static str) {
-        match self.kind {
-            ModelKind::Speech => ("speech-model", "Speech model"),
-            ModelKind::Vision => ("vision-models", "Face and person models"),
-            ModelKind::Scene => ("scene-model", "Scene model"),
-            ModelKind::Separation => ("separation-model", "Voice separation model"),
-            ModelKind::Enhance => ("enhance-model", "Enhancing model"),
-            ModelKind::Voice => ("voice-model", "Voice"),
-            ModelKind::Object => ("object-model", "Object model"),
-        }
-    }
-
     /// The face and person models, or the scene model, it downloads; none for the speech model.
     pub fn models(&self) -> &[Model] {
         &self.vision
@@ -389,27 +389,15 @@ pub fn answer(
     {
         return Err(format!("TERMS_NOT_AGREED: Agree to the terms of the voice {} first.", voice.name));
     }
-    let (job_id, busy) = match kind {
-        ModelKind::Speech => (format!("speech-model:{id}"), "The speech model is already downloading"),
-        ModelKind::Vision => (format!("vision-models:{id}"), "The face and person models are already downloading"),
-        ModelKind::Scene => (format!("scene-model:{id}"), "The scene model is already downloading"),
-        ModelKind::Separation => {
-            (format!("separation-model:{id}"), "The voice separation model is already downloading")
-        }
-        ModelKind::Enhance => (format!("enhance-model:{id}"), "The enhancing model is already downloading"),
-        ModelKind::Object => (format!("object-model:{id}"), "The object model is already downloading"),
-        ModelKind::Voice => (
-            voice.as_ref().map_or_else(|| format!("voice-model:{id}"), download_job),
-            "The voice is already downloading",
-        ),
-    };
+    let named = voice.as_ref().filter(|_| kind == ModelKind::Voice);
+    let job_id = named.map_or_else(|| format!("{}:{id}", kind.job().0), download_job);
     // Another download of the same models runs, e.g. the cover editor's: the question stays until it ends.
     let Some(cancel) = jobs.register(&job_id) else {
         ui.show(kind, Some(&current.question));
         if kind == ModelKind::Voice && !jobs.lock().unwrap().contains_key(&job_id) {
             return Err("Another voice is downloading. Answer again once it is done.".into());
         }
-        return Err(format!("{busy}. The AI goes on once it is done."));
+        return Err(format!("Nuzky is already downloading {what}. The AI goes on once it is done."));
     };
     kind.close(ui);
     current.downloading = true;

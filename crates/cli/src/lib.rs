@@ -386,13 +386,7 @@ fn warn_effects(project: &Project) {
 
 fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
     let bytes = nuzky_engine::enhance::png(rgba, w, h)?;
-    // Renaming over the destination leaves a hard-linked source file untouched.
-    let tmp = path.with_file_name(format!(".nuzky-frame-{}.png", new_id()));
-    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.with_context(|| format!("Cannot write {}", path.display()))
+    nuzky_engine::replace::write_whole(path, &bytes).with_context(|| format!("Cannot write {}", path.display()))
 }
 
 fn resolved_path(path: &Path) -> Result<PathBuf> {
@@ -1293,14 +1287,9 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             clock.finish();
             eprintln!("Mask in {:.2} s{}", start.elapsed().as_secs_f64(), if mask.cached { " (cached)" } else { "" });
             let bytes = std::fs::read(&mask.path).context("Reading the cached mask")?;
-            // Renaming over the destination leaves a hard-linked source file untouched.
             let out = Path::new(out);
-            let tmp = out.with_file_name(format!(".nuzky-mask-{}.png", new_id()));
-            let written = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, out));
-            if written.is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-            written.with_context(|| format!("Cannot write {}", out.display()))?;
+            nuzky_engine::replace::write_whole(out, &bytes)
+                .with_context(|| format!("Cannot write {}", out.display()))?;
             println!("{}", serde_json::to_string_pretty(&mask)?);
         }
         ["thumbnail", project, format, out] => {

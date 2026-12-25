@@ -885,10 +885,7 @@ impl Library {
         }
         self.drafts.lock().unwrap().remove(&path_key);
         std::fs::create_dir_all(&dir).context("Creating the poster cache")?;
-        let part = sidecar(&file, &format!(".{}.part", new_id()));
-        std::fs::write(&part, &poster.png)
-            .and_then(|()| std::fs::rename(&part, &file))
-            .context("Caching the poster")?;
+        nuzky_engine::replace::write_whole(&file, &poster.png).context("Caching the poster")?;
         // Older posters of the same project are not needed any more.
         let prefix = format!("{path_hash:016x}-");
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
