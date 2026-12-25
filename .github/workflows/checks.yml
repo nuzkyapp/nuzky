@@ -1,6 +1,6 @@
 name: Checks
 
-# Lint, types, both builds, Rust tests, dependency audits and the checks without AVX on Linux for every
+# Lint, types, both builds, Rust tests, audits of changed dependencies and the checks without AVX on Linux for every
 # non-draft pull request and for main, where of the merges that come during a run only the newest is checked.
 # Public-repository runners are free. scripts/check.sh adds the full tests with media and models and the UI flows
 # locally before a release.
@@ -56,13 +56,28 @@ jobs:
       - name: Install QEMU and espeak-ng
         run: sudo apt-get install -y qemu-user-static espeak-ng
       - run: npm ci
-      - run: npm audit --omit=dev --audit-level=high
-      - name: Rust advisories and licences
+      # An advisory published today is no fault of a change that leaves the packages alone; advisories.yml finds it.
+      - name: Changed packages
+        id: packages
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/cargo-deny.tar.gz" \
-            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$HOME/.cargo/bin" --strip-components=1
+          changed() {
+            [[ -z $BASE || $BASE == 0000000000000000000000000000000000000000 ]] || ! git diff --quiet "$BASE" HEAD -- "$@"
+          }
+          [[ -z $BASE ]] || git fetch --quiet --no-tags --depth=1 origin "$BASE" || BASE=
+          if changed package.json package-lock.json site/package.json .github/workflows/checks.yml; then
+            echo "npm=true" >> "$GITHUB_OUTPUT"
+          fi
+          if changed Cargo.lock deny.toml '*Cargo.toml' .github/workflows/checks.yml; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.packages.outputs.npm == 'true'
+        run: npm audit --omit=dev --audit-level=high
+      - name: Rust advisories and licences
+        if: steps.packages.outputs.rust == 'true'
+        run: |
+          bash scripts/setup-cargo-deny.sh
           cargo deny --locked check advisories licenses
       - run: npm run lint
       - run: node --test 'scripts/*.test.mjs'
@@ -156,6 +171,9 @@ jobs:
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
+          if [[ -z $BASE ]] || ! git diff --quiet "$BASE" HEAD -- mobile/package.json mobile/package-lock.json; then
+            echo "packages=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.changed.outputs.run == 'true'
         with:
@@ -164,7 +182,7 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - if: steps.changed.outputs.run == 'true'
         run: npm ci
-      - if: steps.changed.outputs.run == 'true'
+      - if: steps.changed.outputs.packages == 'true'
         run: npm audit --omit=dev --audit-level=high
       - if: steps.changed.outputs.run == 'true'
         run: npx tsc --noEmit
@@ -197,6 +215,9 @@ jobs:
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
+          if [[ -z $BASE ]] || ! git diff --quiet "$BASE" HEAD -- account/package.json account/package-lock.json; then
+            echo "packages=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.changed.outputs.run == 'true'
         with:
@@ -205,7 +226,7 @@ jobs:
           cache-dependency-path: account/package-lock.json
       - if: steps.changed.outputs.run == 'true'
         run: npm ci
-      - if: steps.changed.outputs.run == 'true'
+      - if: steps.changed.outputs.packages == 'true'
         run: npm audit --audit-level=high
       - if: steps.changed.outputs.run == 'true'
         run: npm run typecheck
