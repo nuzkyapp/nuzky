@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../lib/api";
 import { usePreview } from "../lib/preview";
+import { MODELS } from "../lib/modelQuestion";
 import { useSpeech } from "../lib/speech";
 import { languageName } from "../lib/transcript";
 import { aboutTime, answerEnhance, useEnhance } from "../lib/enhance";
@@ -14,51 +15,14 @@ import { VoiceDetails } from "./VoiceTerms";
 
 const ofSize = (mb: number | null) => (mb === null ? "" : ` of ${formatBytes(mb * 1e6)}`);
 
-export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (asked?.voice?.natural ? "Download the natural voices?" : asked?.voice ? `Download the voice ${asked.voice.name}?` : MODEL_QUESTION[kind].title);
+export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (asked?.voice?.natural ? "Download the natural voices?" : `Download ${asked?.voice ? `the voice ${asked.voice.name}` : MODELS[kind].name}?`);
 
 /** What an agent's question says: of a voice, whose it is and what it is to read. */
-const questionText = (kind: ModelKind, asked: ModelQuestion & { spoken?: string }) =>
-  asked.voice
-    ? `The AI wants ${asked.voice.name} to read a commentary in ${asked.voice.speaks.split(" (")[0]}. The voice speaks on this computer, a one-time download${ofSize(asked.sizeMb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without a voice.`
-    : MODEL_QUESTION[kind].text(asked.sizeMb, asked.spoken);
-
-const MODEL_QUESTION: Record<ModelKind, { title: string; text: (mb: number | null, spoken?: string) => string }> = {
-  speech: {
-    title: "Download the speech model?",
-    text: (mb, spoken) =>
-      `The AI needs to know what is said in your video. Nuzky recognises speech on this computer with a speech model, a one-time download${ofSize(mb)}${spoken ? ` for ${spoken} speech` : ""}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without a transcript.`,
-  },
-  vision: {
-    title: "Download the face and person models?",
-    text: (mb) =>
-      `The AI needs them to find faces and cut out the person, for covers, reframing and backgrounds. They run on this computer, a one-time download${ofSize(mb)}. Once they are downloaded, the AI goes on by itself; with Not now, it goes on without them.`,
-  },
-  scene: {
-    title: "Download the scene model?",
-    text: (mb) =>
-      `The AI needs it to see what is in your clips and to follow what you name in them. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
-  },
-  separation: {
-    title: "Download the voice separation model?",
-    text: (mb) =>
-      `The AI needs it to split the voice from the music or noise behind it. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
-  },
-  enhance: {
-    title: "Download the enhancing model?",
-    text: (mb) =>
-      `The AI needs it to make small or old footage sharper and larger. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
-  },
-  object: {
-    title: "Download the object model?",
-    text: (mb) =>
-      `The AI needs it to cut an object out of your clip. It runs on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
-  },
-  voice: {
-    title: "Download a voice?",
-    text: (mb) =>
-      `The AI needs it to read a commentary aloud. The voice speaks on this computer, a one-time download${ofSize(mb)}. Once it is downloaded, the AI goes on by itself; with Not now, it goes on without it.`,
-  },
-};
+function questionText(kind: ModelKind, asked: ModelQuestion & { spoken?: string }) {
+  const need = asked.voice ? `The AI wants ${asked.voice.name} to read a commentary in ${asked.voice.speaks.split(" (")[0]}. The voice speaks on this computer` : MODELS[kind].need;
+  const without = asked.voice ? "a voice" : kind === "speech" ? "a transcript" : kind === "vision" ? "them" : "it";
+  return `${need}, a one-time download${ofSize(asked.sizeMb)}${asked.spoken ? ` for ${asked.spoken} speech` : ""}. Once ${kind === "vision" ? "they are" : "it is"} downloaded, the AI goes on by itself; with Not now, it goes on without ${without}.`;
+}
 
 /** The label of the download of the face and person models an agent asked for (src-tauri/src/model_question.rs). */
 export const AGENT_VISION_MODELS = "Face and person models";

@@ -15,7 +15,7 @@ type Answer = { peaks: number[]; complete: boolean; perSecond: number };
 type Peaks = { fine: Uint8Array; coarse: Uint8Array; complete: boolean; perSecond: number };
 
 /** Each sound's waveform by its file, as the engine wrote it beside the prepared sound. */
-const usePeaks = create<Record<string, Peaks>>(() => ({}));
+export const usePeaks = create<Record<string, Peaks>>(() => ({}));
 
 const BAR = 3;
 const SILENT = 3;
@@ -28,7 +28,7 @@ const COARSE = 32;
 const loading = new Map<string, string | undefined>();
 
 /** Loads the waveform of a file once for all its clips, again each second while its sound is still being prepared. */
-function loadPeaks(assetId: string, path: string) {
+export function loadPeaks(assetId: string, path: string) {
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
   if (loading.get(path) === epoch || usePeaks.getState()[path]?.complete) return;
   loading.set(path, epoch);

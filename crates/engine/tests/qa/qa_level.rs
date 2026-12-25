@@ -126,6 +126,7 @@ fn in_a_room(dry: &[f64]) -> Vec<f64> {
 
 fn media_project(sources: &[(&Path, &str)]) -> Project {
     let mut p = Project::new("voice");
+    (p.canvas.width, p.canvas.height) = (64, 64);
     let assets: Vec<Asset> = sources.iter().map(|(path, id)| probe(path, (*id).into()).unwrap()).collect();
     p.apply(EditCmd::AddAssets { assets: assets.clone() }).unwrap();
     // One after the other, as takes of a video are.

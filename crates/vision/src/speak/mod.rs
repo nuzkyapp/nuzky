@@ -235,10 +235,7 @@ fn read_with_supertonic(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Option<Said>>> {
     let czech = letters::Letters::new("cs");
-    let [length, text, codes, sound, letters] = voices::SUPERTONIC.map(|model| model.path(models));
-    let files =
-        supertonic::Files { length: &length, text: &text, codes: &codes, sound: &sound, letters: &letters, style };
-    let mut voice = supertonic::Supertonic::load(&files)?;
+    let mut voice = supertonic::Supertonic::load(style, models)?;
     let mut share = Share::new(pieces, 0.0, 1.0, progress);
     let read = |(i, piece): (usize, &Piece)| {
         check_cancel(cancel)?;
@@ -265,20 +262,13 @@ fn read_with_zonos(
     const FIRST: u64 = 5;
     /// Another try when the network lost its way in the text, which it does now and then.
     const TRIES: u64 = 4;
-    /// The network babbles on after a text of fewer letters, so it says one with a sentence before it that is cut off.
-    const SHORT: usize = 40;
-    const LEAD: &str = "Tak dobře, poslouchejte, prosím, tohle.";
     /// Codes made into sound at once: more takes less time a second, but more memory.
     const AT_ONCE: usize = 40 * zonos::RATE / zonos::HOP;
     let czech = letters::Letters::new("cs");
     let voice = std::array::from_fn(|i| {
         f32::from_le_bytes([voice[4 * i], voice[4 * i + 1], voice[4 * i + 2], voice[4 * i + 3]])
     });
-    let long = |text: letters::Said| {
-        let letters = text.text.chars().filter(|c| c.is_alphanumeric()).count();
-        if (1..SHORT).contains(&letters) { text.after(LEAD) } else { text }
-    };
-    let texts: Vec<letters::Said> = pieces.iter().map(|piece| long(czech.read(piece.text))).collect();
+    let texts: Vec<_> = pieces.iter().map(|piece| czech.read(piece.text).long_enough("cs")).collect();
     let mut takes = Vec::new();
     {
         let zonos = zonos::Zonos::load(&voices::ZONOS.path(models))?;

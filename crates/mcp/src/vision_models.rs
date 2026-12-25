@@ -106,6 +106,9 @@ pub fn download_models(
     let mut before = 0;
     for model in &missing {
         let integrity = crate::model_download::Integrity { size: model.size, sha256: model.sha256 };
+        if repair {
+            crate::model_download::doubt(&model.path(&dir));
+        }
         crate::model_download::download(
             &crate::model_download::huggingface(&crate::model_download::github(model.url)),
             &model.path(&dir),

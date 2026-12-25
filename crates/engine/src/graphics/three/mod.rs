@@ -671,8 +671,8 @@ impl Maker<'_> {
     fn body(&mut self, spec: &ObjectSpec) -> Result<Kind, String> {
         let sides = match &spec.size {
             None => Vec::new(),
-            Some(spec::Size::One(v)) => vec![Num::of(v, &self.clock)?],
-            Some(spec::Size::Each(all)) => all.iter().map(|v| Num::of(v, &self.clock)).collect::<Result<_, _>>()?,
+            Some(Sides::One(v)) => vec![Num::of(v, &self.clock)?],
+            Some(Sides::Each(all)) => all.iter().map(|v| Num::of(v, &self.clock)).collect::<Result<_, _>>()?,
         };
         let num = |v: &Option<NumSpec>| v.as_ref().map(|v| Num::of(v, &self.clock)).transpose();
         let dims = [

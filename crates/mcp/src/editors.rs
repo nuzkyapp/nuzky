@@ -10,9 +10,13 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, Stem, TrackKind, Transform};
 pub use nuzky_interchange::Format;
 use nuzky_interchange::{self as timeline, ImportedTimeline, Media, MediaClip, Tally};
+use serde::Serialize;
 
 /// What a timeline export wrote, or would write.
-#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TimelineExport"))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Exported {
     pub path: PathBuf,
     /// The captions beside it, one file per language.
@@ -165,7 +169,6 @@ fn put_beside(timeline: &mut ImportedTimeline) -> Vec<Carried> {
     }
     for clip in timeline.tracks.iter_mut().flat_map(|track| &mut track.clips) {
         if let Some(beside) = clip.path.as_ref().and_then(|path| names.get(path)) {
-            clip.media = beside.to_string_lossy().into_owned();
             clip.path = Some(beside.clone());
         }
     }
@@ -346,7 +349,6 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
             });
             clips.push(MediaClip {
                 name: asset.name.clone(),
-                media: path.to_string_lossy().into_owned(),
                 path: Some(path),
                 source_in_us: *source_in_us,
                 source_out_us: source_in_us + (clip.duration_us as f64 * speed).round() as i64,

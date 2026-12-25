@@ -1014,11 +1014,6 @@ svg.fill {
   font-size: 14px;
   cursor: default;
 }
-.li .chev {
-  color: var(--muted);
-  width: 16px;
-  height: 16px;
-}
 .seg {
   display: flex;
   padding: 3px;

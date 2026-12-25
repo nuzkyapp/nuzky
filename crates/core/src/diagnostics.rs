@@ -50,11 +50,6 @@ pub fn logs_dir() -> PathBuf {
     nuzky_session::store::data_dir().join("logs")
 }
 
-/// A file of the log in its folder: either log, or the note that names were left out of them.
-pub fn is_log(name: &std::ffi::OsStr) -> bool {
-    [LOG, OLDER_LOG, NAMES_LEFT_OUT].iter().any(|kept| name == *kept)
-}
-
 /// Logs to `terminal` as before, when there is one, and from the same records to the log file in `dir`; records
 /// panics. Without a terminal it logs from info up.
 pub fn init(dir: &Path, terminal: Option<env_logger::Logger>) {
@@ -295,7 +290,7 @@ pub fn facts(computer: &Computer) -> serde_json::Value {
         "speechModels": computer.speech_models,
         "faceModels": computer.face_models,
         "crashedBefore": crashed_before(),
-        "crash": LAST_CRASH.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(Crash::facts),
+        "crash": LAST_CRASH.lock().unwrap_or_else(PoisonError::into_inner).as_ref(),
     })
 }
 

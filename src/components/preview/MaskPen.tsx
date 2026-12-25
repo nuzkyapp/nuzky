@@ -3,8 +3,8 @@ import { api } from "../../lib/api";
 import { alongQuad, type Pt } from "../../lib/hit";
 import { LIMITS } from "../../lib/limits";
 import { addPoint, finishDrawing, stopDrawing, undoPoint, useMaskUi, whyNotDrawn } from "../../lib/maskUi";
-import { findClip, useEditor } from "../../lib/store";
-import { CHIP, ChipButton } from "./ReframeStatus";
+import { useEditor } from "../../lib/store";
+import { CHIP, ChipButton, useChoosing } from "./ReframeStatus";
 
 /** How near the first point a click closes the shape, in screen pixels. */
 const CLOSE = 12;
@@ -136,13 +136,7 @@ function cancel() {
 export function MaskPenStatus() {
   const drawing = useMaskUi((s) => s.drawing);
   const clipId = drawing?.clipId ?? null;
-  const clip = useEditor((s) => (clipId && s.snap ? findClip(s.snap.project, clipId)?.clip : undefined));
-  const alone = useEditor((s) => s.selection.length === 1 && s.selection[0] === clipId);
-  const over = useEditor((s) => !!clip && s.timeUs >= clip.startUs && s.timeUs < clip.startUs + clip.durationUs);
-  const stopped = useEditor((s) => s.playing || !!s.aiRun);
-  useEffect(() => {
-    if (clipId && (!alone || stopped)) stopDrawing();
-  }, [clipId, alone, stopped]);
+  const { over } = useChoosing(clipId, stopDrawing);
   if (!drawing) return null;
   const why = whyNotDrawn(drawing);
   const count = drawing.points.length;

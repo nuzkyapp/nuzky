@@ -2645,6 +2645,10 @@ impl Project {
         self.asset(asset_id)
     }
 
+    pub fn clip(&self, id: &str) -> Option<&Clip> {
+        self.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id)
+    }
+
     /// The clips that wait for footage, one for each shot, in the order they play: the lowest of those on top of each
     /// other that share it.
     pub fn empty_shots(&self) -> Vec<&Clip> {

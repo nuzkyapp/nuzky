@@ -4,7 +4,9 @@ import { api, errorText, plainError } from "../../lib/api";
 import { setEyeContact, useEditor, useJobs } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { Button, ProgressBar, Section, Switch } from "../ui";
+import { AGENT_VISION_MODELS } from "../ModelQuestionDialog";
 import { useFold } from "./folds";
+import { JobRow } from "./MediaSections";
 
 const isOn = (clip: Clip) => clip.content.type === "media" && !!clip.content.eyeContact;
 
@@ -78,21 +80,10 @@ export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold
           )}
         </div>
       )}
-      {job?.progress != null && (
-        <div className="flex flex-col gap-1.5" role="status">
-          <span className="tabular text-[12px] text-muted">Measuring the eyes{job.progress > 0 && ` · ${Math.round(job.progress * 100)}%`}</span>
-          <ProgressBar value={job.progress} label="Measuring the eyes" />
-        </div>
-      )}
+      <JobRow kind="eyes" assetIds={paths} doing="Measuring the eyes" failed="The eyes could not be measured" meanwhile="The clip shows as recorded; turn Eye contact off to export." />
       {waiting && (
         <p role="status" className="text-[12px] text-muted">
           Waiting to measure the eyes
-        </p>
-      )}
-      {job?.failed != null && (
-        <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
-          <AlertTriangle size={14} className="mt-px shrink-0 text-danger" />
-          {`The eyes could not be measured: ${plainError(job.failed).split(": ").pop()}. The clip shows as recorded; turn Eye contact off to export.`}
         </p>
       )}
     </Section>
@@ -118,15 +109,18 @@ function useWaiting(paths: string[], wanted: boolean) {
   return wanted && paths.some((p) => missing.includes(p));
 }
 
-/** Whether the face models can run and are installed, and how far their download is; checked again after one and after an export. */
+/** The downloads that bring the face models, by label: their own and those with the same files. */
+const DOWNLOADS = ["Face models", "Cover models", AGENT_VISION_MODELS];
+
+/** Whether the face models can run and are installed, and how far their download is; checked again after any download and after an export. */
 function useFaceModels() {
   const [status, setStatus] = useState<{ sizeMb: number; downloaded: boolean; unavailable: string | null } | null>(null);
   const downloading = useEditor((s) => {
-    const job = Object.values(s.jobs).find((j) => j.id.startsWith("vision-models:") && j.status === "running");
+    const job = Object.values(s.jobs).find((j) => j.kind === "vision-models" && j.status === "running" && DOWNLOADS.includes(j.label));
     return job ? job.progress : null;
   });
   const busy = downloading !== null;
-  const exported = useEditor((s) => Object.values(s.jobs).filter((j) => j.kind === "export" && j.status !== "running").length);
+  const ended = useEditor((s) => Object.values(s.jobs).filter((j) => (j.kind === "export" || j.kind === "vision-models") && j.status !== "running").length);
   useEffect(() => {
     if (busy) return;
     let current = true;
@@ -137,6 +131,6 @@ function useFaceModels() {
     return () => {
       current = false;
     };
-  }, [busy, exported]);
+  }, [busy, ended]);
   return status && { ...status, downloading };
 }

@@ -149,10 +149,12 @@ fn parts(recording: &Recording, from: usize, to: usize) -> Vec<Part> {
 }
 
 fn groups(recording: &Recording, derived: &Derived) -> Vec<(TakeGroup, Vec<[usize; 2]>)> {
-    let on_timeline = nuzky_analysis::retakes(&derived.words, &derived.languages).groups;
-    nuzky_analysis::retakes(&recording.words, &derived.languages)
-        .groups
-        .into_iter()
+    let on_timeline = &derived.retakes().groups;
+    let said = match recording.cuts.is_empty() {
+        true => on_timeline.clone(),
+        false => nuzky_analysis::retakes(&recording.words, &derived.languages).groups,
+    };
+    said.into_iter()
         .map(|group| {
             let takes: Vec<Take> = group
                 .sentences
@@ -289,6 +291,7 @@ pub fn choose(
         originals: derived.originals.clone(),
         languages: derived.languages.clone(),
         estimated: derived.estimated,
+        ..Derived::default()
     };
     let after = recording(&restored, &derived_after);
     // Recognition writes a word with the space before it; the words a cut took read trimmed.

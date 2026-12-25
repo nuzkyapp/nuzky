@@ -17,7 +17,7 @@ fn fixture(name: &str) -> PathBuf {
     dunce::canonicalize(&path).unwrap_or_else(|_| panic!("{} is missing: run scripts/fixtures.sh", path.display()))
 }
 
-fn models() -> PathBuf {
+pub fn models() -> PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME").expect("run with scripts/isolated.sh");
     PathBuf::from(data).join("nuzky/models")
 }
@@ -120,6 +120,13 @@ fn reference(width: u32, height: u32) -> Vec<bool> {
     inside
 }
 
+fn iou(mask: impl Iterator<Item = bool>, person: &[bool]) -> f32 {
+    let (both, either) = mask
+        .zip(person)
+        .fold((0u32, 0u32), |(both, either), (m, &p)| (both + (m && p) as u32, either + (m || p) as u32));
+    both as f32 / either as f32
+}
+
 fn read_mask(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader =
         png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap())).read_info().unwrap();
@@ -141,11 +148,7 @@ fn the_mask_follows_the_person() {
     let (width, height, alpha) = read_mask(&mask.path);
     assert_eq!((width, height), (1080, 1920));
     let person = reference(width, height);
-    let (both, either) = alpha.iter().zip(&person).fold((0u32, 0u32), |(both, either), (&a, &p)| {
-        let m = a >= 128;
-        (both + (m && p) as u32, either + (m || p) as u32)
-    });
-    let iou = both as f32 / either as f32;
+    let iou = iou(alpha.iter().map(|&a| a >= 128), &person);
     assert!(iou > 0.95, "IoU {iou} against the hand-drawn outline");
     let share = person.iter().filter(|&&p| p).count() as f32 / person.len() as f32;
     assert!((mask.subject_share - share).abs() < 0.03, "{mask:?} against {share}");
@@ -184,19 +187,16 @@ fn missing_models_fail_with_a_code_before_any_work() {
     assert!(format!("{error:#}").contains("person outline (rvm-mobilenetv3.onnx)"), "{error:#}");
 }
 
-/// A clip of `name` from `from` to `to` with `background`, rendered strictly, after finding the person with the
-/// real model.
-fn background_clip(name: &str, from: i64, to: i64, background: Background, cache: &Path) -> (Project, Renderer) {
-    let mut project = timeline(&[(name, from, to)]);
-    let clip = &mut project.tracks[0].clips[0];
-    if let ClipContent::Media { background: b, .. } = &mut clip.content {
-        *b = background;
+/// A renderer that draws `project` strictly, its first clip over green, after finding the person with the real model.
+fn over_green(project: &mut Project, cache: &Path) -> Renderer {
+    if let ClipContent::Media { background, .. } = &mut project.tracks[0].clips[0].content {
+        *background = Background::Color { color: "#00ff00".into() };
     }
-    nuzky_vision::matte::prepare(&project, cache, &models(), &AtomicBool::new(false), &mut |_| {}).unwrap();
-    assert!(nuzky_engine::matte::missing(cache, &project).is_empty());
+    nuzky_vision::matte::prepare(project, cache, &models(), &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert!(nuzky_engine::matte::missing(cache, project).is_empty());
     let mut renderer = Renderer::new().unwrap();
     renderer.use_mattes(cache.to_path_buf(), Pending::Fail);
-    (project, renderer)
+    renderer
 }
 
 /// Pure green is what shows behind the person.
@@ -209,52 +209,32 @@ fn is_green(p: &[u8]) -> bool {
 fn a_background_goes_behind_the_person_along_their_outline_and_holds_still() {
     let cache =
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tmp-test/matte-cache-{}", std::process::id()));
-    let green = Background::Color { color: "#00ff00".into() };
     // face-thumb.mp4 from 6 s on is face-open.png held still: the outline drawn by hand on it is the reference.
-    let (project, mut renderer) = background_clip("face-thumb.mp4", 6_000_000, 12_000_000, green.clone(), &cache);
+    let mut project = timeline(&[("face-thumb.mp4", 6_000_000, 12_000_000)]);
+    let mut renderer = over_green(&mut project, &cache);
     let frame = renderer.render(&project, 1_500_000, 1080, 1920, Wait::Exact, false).unwrap();
     let person = reference(1080, 1920);
-    let (both, either) = frame.as_chunks::<4>().0.iter().zip(&person).fold((0u32, 0u32), |(both, either), (p, &r)| {
-        let m = !is_green(p);
-        (both + (m && r) as u32, either + (m || r) as u32)
-    });
-    let iou = both as f32 / either as f32;
+    let iou = iou(frame.as_chunks::<4>().0.iter().map(|p| !is_green(p)), &person);
     eprintln!("still: IoU {iou:.4} against the hand-drawn outline");
     assert!(iou > 0.99, "IoU {iou} against the hand-drawn outline");
     // The same picture frame after frame: no pixel of the outline changes visibly, by a quarter of its cover.
-    let at = |renderer: &mut Renderer, t: i64| -> Vec<u8> {
-        renderer
-            .render(&project, t, 270, 480, Wait::Exact, false)
-            .unwrap()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(cover_over_green)
-            .collect()
-    };
-    let first = at(&mut renderer, 300_000);
+    let first = cover(&mut renderer, &project, 300_000);
     for t in (333_333..5_000_000).step_by(333_333) {
-        let moved = at(&mut renderer, t).iter().zip(&first).filter(|(a, b)| a.abs_diff(**b) > 64).count();
+        let moved = cover(&mut renderer, &project, t).iter().zip(&first).filter(|(a, b)| a.abs_diff(**b) > 64).count();
         assert!(moved <= 20, "{moved} pixels of the outline moved at {t} us on a still picture");
     }
 
     // A phone video of the person talking, stored sideways: the outline follows them without flicker. Flicker is
     // the outline changing where the picture did not.
-    let (project, mut renderer) = background_clip("talking-head.mov", 0, 8_000_000, green, &cache);
+    let mut project = timeline(&[("talking-head.mov", 0, 8_000_000)]);
+    let mut renderer = over_green(&mut project, &cache);
     let (w, h) = (270usize, 480usize);
     let source = nuzky_engine::matte::without_backgrounds(&project);
     let mut plain = Renderer::new().unwrap();
     let (mut changed, mut band, mut previous) = (0f64, 0u64, None::<(Vec<u8>, Vec<u8>)>);
     for i in 0..240 {
         let t = i * 33_333 + 16_000;
-        let alpha: Vec<u8> = renderer
-            .render(&project, t, w as u32, h as u32, Wait::Exact, false)
-            .unwrap()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(cover_over_green)
-            .collect();
+        let alpha = cover(&mut renderer, &project, t);
         let picture: Vec<u8> = plain
             .render(&source, t, w as u32, h as u32, Wait::Exact, false)
             .unwrap()
@@ -280,9 +260,10 @@ fn a_background_goes_behind_the_person_along_their_outline_and_holds_still() {
     std::fs::remove_dir_all(cache).unwrap();
 }
 
-/// How much of a pixel over green is the person, 0 to 255.
-fn cover_over_green(p: &[u8; 4]) -> u8 {
-    255 - p[1].saturating_sub(p[0].max(p[2]))
+/// How much of each pixel of the frame at `t`, 270 by 480 over green, is the person, 0 to 255.
+fn cover(renderer: &mut Renderer, project: &Project, t: i64) -> Vec<u8> {
+    let frame = renderer.render(project, t, 270, 480, Wait::Exact, false).unwrap();
+    frame.as_chunks::<4>().0.iter().map(|p| 255 - p[1].saturating_sub(p[0].max(p[2]))).collect()
 }
 
 #[test]
@@ -291,12 +272,7 @@ fn a_wide_shot_keeps_none_of_the_room_beside_the_person() {
     let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tmp-test/matte-wide-{}", std::process::id()));
     let mut project = timeline(&[("wide-head.mp4", 0, 10_000_000)]);
     (project.canvas.width, project.canvas.height) = (1920, 1080);
-    if let ClipContent::Media { background, .. } = &mut project.tracks[0].clips[0].content {
-        *background = Background::Color { color: "#00ff00".into() };
-    }
-    nuzky_vision::matte::prepare(&project, &cache, &models(), &AtomicBool::new(false), &mut |_| {}).unwrap();
-    let mut renderer = Renderer::new().unwrap();
-    renderer.use_mattes(cache.clone(), Pending::Fail);
+    let mut renderer = over_green(&mut project, &cache);
     let (w, h) = (960usize, 540usize);
     // She sits a third of the way across for 5 s, slides to two thirds and stays: the wall and the NASA logo to her
     // right, the top 45 % of the picture past 55 % of its width and then past 86 %, are room in every frame.

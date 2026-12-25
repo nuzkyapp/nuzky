@@ -213,20 +213,9 @@ fn answer(args: &Args) -> Result<Value> {
     };
     let cancel = jobs::JOBS.lock().unwrap().get(&id).cloned().context("The download did not start")?;
     // Clips that show the person waited for these models too.
-    jobs::run(cancel, id.clone(), id, kind_of(kind), work, prepare::go_on)
+    let label = (kind == ModelKind::Vision).then_some("Downloading face and person models");
+    jobs::run(cancel, id.clone(), id, kind.job().0, label, work, prepare::go_on)
         .inspect_err(|error| kind.not_started(&format!("{error:#}")))
-}
-
-fn kind_of(kind: ModelKind) -> &'static str {
-    match kind {
-        ModelKind::Speech => "speech-model",
-        ModelKind::Vision => "vision-models",
-        ModelKind::Scene => "scene-model",
-        ModelKind::Separation => "separation-model",
-        ModelKind::Enhance => "enhance-model",
-        ModelKind::Voice => "voice-model",
-        ModelKind::Object => "object-model",
-    }
 }
 
 fn has_room(download: &Download, speech: Option<&str>) -> Result<()> {

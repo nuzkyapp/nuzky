@@ -6,10 +6,9 @@ step, that a reel whose words moved fails with advice, and that Export… opens 
 import json, subprocess, time
 from pathlib import Path
 
-from e2e.harness import AI_EDITING, CLI, FIXTURES, WINDOWS, Bridge, deny, flow, link_models, wait, webdriver
+from e2e.harness import AI_EDITING, CLI, FIXTURES, STAND_INS, WINDOWS, Bridge, deny, flow, link_models, wait, webdriver
 from e2e.reel import MODEL, poll
 
-FAKE = Path(__file__).resolve().parent / 'fake_agent'
 CANDIDATES = """const p = window.__nuzky.store.getState().snap.project;
 return (p.reelCandidates ?? []).map((c) => ({id: c.id, from: c.from, to: c.to, durationUs: c.durationUs, status: c.status,
   score: c.score, title: c.title, hook: c.hook, projectPath: c.projectPath ?? null, pause: c.shortenPausesUs ?? null}));"""
@@ -38,8 +37,7 @@ def setup(r):
                     '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(video)], check=True)
     project = r.work / 'data/nuzky/projects/long-talk.nuzky'
     subprocess.run([str(CLI), 'new', str(project), str(video)], env=r.env, check=True, capture_output=True)
-    # The fake stands in for Claude Code; Codex is deliberately missing, whatever this machine has.
-    r.env.update(NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_AGENT_CODEX=str(r.work / 'no-codex'), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
+    r.env.update(NUZKY_AGENT_CLAUDE=str(STAND_INS), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
 
 
 def candidates(r):
@@ -167,11 +165,6 @@ def trim(r):
     r.check('Shift-click on a word before the reel starts it there', word and longer and shorter and longer['durationUs'] > shorter['durationUs'],
             [word, now()])
     r.check('a trimmed reel stays checked', now()['status'] == 'picked', now())
-    # How long measuring a trim takes on this three-minute talk, which the length waits for.
-    took = r.s.call(f"""(async () => {{ const t = []; for (let i = 0; i < 5; i++) {{ const s = performance.now();
-        await window.__nuzky.api.reelBounds(arguments[0], {c['from']}, {c['to']} - i); t.push(performance.now() - s); }}
-        return t.map((x) => x.toFixed(1)).join(' '); }})()""", c['id'])
-    print(f"  measuring a trim took {took.get('value')} ms", flush=True)
     r.shot('trimmed')
 
 

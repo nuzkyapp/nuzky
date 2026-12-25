@@ -168,13 +168,7 @@ fn write_chunk(cache_dir: &Path, key: &str, measured: Measuring) -> Result<()> {
         }
         bytes.push(*cut as u8);
     }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.part", crate::edit::new_id()));
-    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
-    if result.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    result.context("CACHE_UNAVAILABLE: writing the measured camera motion")?;
+    crate::replace::write_whole(&path, &bytes).context("CACHE_UNAVAILABLE: writing the measured camera motion")?;
     remove_others(&path);
     Ok(())
 }

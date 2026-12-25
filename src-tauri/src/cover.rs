@@ -8,7 +8,7 @@ use base64::Engine as _;
 use nuzky_core::cover::{CoverExport, MaskOf};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{Project, Thumbnail, ThumbnailFormat};
-use nuzky_engine::thumbnail::{ImageKind, RenderedThumbnail};
+use nuzky_engine::thumbnail::ImageKind;
 use nuzky_vision::models;
 use tauri::{AppHandle, Manager};
 
@@ -37,12 +37,7 @@ pub async fn cover_view(
         let state = app.state::<AppState>();
         let mut covers = state.covers.lock().unwrap();
         let (view, rgba) = covers.view(&project, format, width, refresh_mask, &state.cache_dir).map_err(err)?;
-        let info = serde_json::to_vec(&view).map_err(err)?;
-        let mut bytes = Vec::with_capacity(4 + info.len() + rgba.len());
-        bytes.extend((info.len() as u32).to_le_bytes());
-        bytes.extend(info);
-        bytes.extend(rgba);
-        Ok(tauri::ipc::Response::new(bytes))
+        crate::packed(&view, &rgba)
     })
     .await
     .map_err(err)?
@@ -118,7 +113,7 @@ pub fn start_cover_pick(app: AppHandle, format: ThumbnailFormat, expected_epoch:
             let report = &mut |p, phase: Option<&str>| rep.progress(p, phase);
             let pick = nuzky_core::cover::pick(&project, format, (&cache, true), cancel, report, &mut jpeg_url)?;
             if let Some(best) = pick.candidates.first() {
-                nuzky_core::cover::mask_best(&project, best.time_us, &cache, cancel, report)?;
+                nuzky_core::cover::mask(&project, &MaskOf::Frame(best.time_us), (&cache, false), cancel, report)?;
             }
             Ok(Some(serde_json::to_string(&pick)?))
         },
@@ -126,16 +121,7 @@ pub fn start_cover_pick(app: AppHandle, format: ThumbnailFormat, expected_epoch:
 }
 
 fn jpeg_url(width: u32, height: u32, rgba: Vec<u8>) -> anyhow::Result<String> {
-    let rendered = RenderedThumbnail {
-        width,
-        height,
-        rgba,
-        hidden: Vec::new(),
-        bounds: Vec::new(),
-        frame_bounds: [[[0.0; 2]; 4]; 2],
-        overlay_bounds: Vec::new(),
-    };
-    let bytes = nuzky_engine::thumbnail::encode(&rendered, ImageKind::Jpeg)?;
+    let bytes = nuzky_engine::thumbnail::encode_rgba(&rgba, width, height, ImageKind::Jpeg)?;
     Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
@@ -174,15 +160,13 @@ pub fn start_cover_export(
     expected_epoch: Option<String>,
 ) -> CmdResult<String> {
     let out = PathBuf::from(path);
-    let kind = ImageKind::of(&out).ok_or("Save the cover as a .png or .jpg file.")?;
-    crate::jobs::check_destination(&out, replace_existing)?;
     let project = crate::lock_session(&app.state::<AppState>().session, expected_epoch.as_deref())?
         .host
         .session
         .state()
         .map_err(err)?
         .project;
-    let export = CoverExport::checked(project, format, out, kind, replace_existing)?;
+    let export = CoverExport::prepare(project, format, out, replace_existing)?;
     let cache = app.state::<AppState>().cache_dir.clone();
     let name = export.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     spawn(&app, "cover-export", format!("Exporting {name}"), "A cover is already being exported", move |cancel, rep| {

@@ -977,12 +977,7 @@ impl Backend {
             "INVALID_ARGUMENTS: with clip_id give only times_us, width and safe_area"
         );
         let project = self.media_project(&state.project);
-        let clip = project
-            .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .find(|clip| clip.id == clip_id)
-            .with_context(|| format!("UNKNOWN_CLIP: {clip_id}"))?;
+        let clip = project.clip(clip_id).with_context(|| format!("UNKNOWN_CLIP: {clip_id}"))?;
         ensure!(
             matches!(clip.content, ClipContent::Graphic { .. }),
             "INVALID_ARGUMENTS: clip_id names a graphic; look at other clips with times_us"
@@ -1391,18 +1386,12 @@ impl Backend {
 
     /// The job's result when it finishes within a few seconds, else the job to wait for.
     fn answer_job(&self, job: &Value) -> Result<Value> {
-        let id = job["job_id"].as_str().context("Job has no id")?.to_owned();
-        let deadline = std::time::Instant::now() + ANSWER_WAIT;
-        loop {
-            let job = self.host.jobs.get(&id, false)?;
-            match job["status"].as_str() {
-                Some("done") => return Ok(job["result"].clone()),
-                Some("failed") => anyhow::bail!("{}", job["error"].as_str().unwrap_or("JOB_FAILED")),
-                Some("running") if std::time::Instant::now() < deadline && !self.closed.load(Ordering::Acquire) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                _ => return Ok(job),
-            }
+        let id = job["job_id"].as_str().context("Job has no id")?;
+        let job = self.host.jobs.wait_for(&self.client.id, id, ANSWER_WAIT, &self.closed)?;
+        match job["status"].as_str() {
+            Some("done") => Ok(job["result"].clone()),
+            Some("failed") => anyhow::bail!("{}", job["error"].as_str().unwrap_or("JOB_FAILED")),
+            _ => Ok(job),
         }
     }
 
@@ -1451,6 +1440,7 @@ impl Backend {
                         probe(&kept(dunce::canonicalize(&path).context("Resolving media path")?)?, new_id())
                     })
                     .collect::<Result<Vec<_>>>()?;
+                nuzky_session::network::allow_picked(&assets)?;
                 entry.insert(PreparedImport { paths: args.paths, assets, expect: state.unchanged() })
             }
         };
@@ -2046,7 +2036,7 @@ impl Backend {
         let cache = self.host.cache_dir.clone();
         let run_id = args.run_id.clone();
         let there = state.same_timeline();
-        self.start_job(state, "split", move |cancel, progress| {
+        self.start_job(state, "split-sound", move |cancel, progress| {
             vision_models::ensure(nuzky_vision::models::SEPARATION, &refused, &cancel, &progress)?;
             for (index, asset) in files.iter().enumerate() {
                 nuzky_engine::stems::ensure_stem(&cache, asset, Stem::Voice, |part| {
@@ -4033,16 +4023,7 @@ impl Backend {
         ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
         let still = Renderer::new().context("Starting frame renderer")?.still_within(&project, &asset.id, size)?;
         let (width, height) = (still.width, still.height);
-        let rendered = nuzky_engine::thumbnail::RenderedThumbnail {
-            width,
-            height,
-            rgba: std::sync::Arc::unwrap_or_clone(still.data),
-            hidden: Vec::new(),
-            bounds: Vec::new(),
-            frame_bounds: [[[0.0; 2]; 4]; 2],
-            overlay_bounds: Vec::new(),
-        };
-        let png = nuzky_engine::thumbnail::encode(&rendered, ImageKind::Png)?;
+        let png = nuzky_engine::thumbnail::encode_rgba(&still.data, width, height, ImageKind::Png)?;
         let (visible, colors) = media::image_colors(Path::new(&asset.path))?;
         let info = json!({"asset_id": asset.id, "name": asset.name, "width": width, "height": height,
             "visible": visible, "colors": colors});

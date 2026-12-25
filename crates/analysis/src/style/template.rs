@@ -362,13 +362,12 @@ fn measure_picture(
             _ => cuts.push(f),
         }
     }
-    let keep_rows_sync = |row: usize| keep_rows(row);
     stop()?;
     let kinds: Vec<Kind> = cuts
         .par_iter()
         .map(|&f| {
             // Stopped, the rest is skipped, and the result goes unused.
-            if cancelled() { Kind::Cut } else { kind_of(fit(&grey(frames, f - 1), &grey(frames, f), &keep_rows_sync)) }
+            if cancelled() { Kind::Cut } else { kind_of(fit(&grey(frames, f - 1), &grey(frames, f), &keep_rows)) }
         })
         .collect();
     stop()?;
@@ -452,7 +451,7 @@ fn measure_picture(
             merged
                 .iter()
                 .take(3)
-                .position(|(rep, ..)| fit(&grey(frames, *rep), &grey(frames, group.0), &keep_rows_sync).score >= SAME)
+                .position(|(rep, ..)| fit(&grey(frames, *rep), &grey(frames, group.0), &keep_rows).score >= SAME)
         } else {
             None
         };
@@ -492,18 +491,17 @@ fn measure_picture(
 
     stop()?;
     // Slow zooms: a shot of the main picture that ends larger or smaller than it starts, without a cut.
-    let slow_zooms: Vec<(i64, f32)> = main_shots
+    let mut slow_zooms: Vec<(i64, f32)> = main_shots
         .par_iter()
         .filter(|&&shot| shots[shot] >= SLOW_SHOT_US && !cancelled())
         .filter_map(|&shot| {
             let (from, to) = (frame_at(bounds[shot] + 250_000), frame_at(bounds[shot + 1] - 250_000));
-            match kind_of(fit(&grey(frames, from), &grey(frames, to), &keep_rows_sync)) {
+            match kind_of(fit(&grey(frames, from), &grey(frames, to), &keep_rows)) {
                 Kind::Zoom(scale) => Some((bounds[shot], scale)),
                 _ => None,
             }
         })
         .collect();
-    let mut slow_zooms = slow_zooms;
     slow_zooms.sort_by_key(|z| z.0);
 
     stop()?;
@@ -687,17 +685,16 @@ fn write(facts: Facts) -> Template {
                 choices.push(Choice::number("First cut", seconds(change), change as f64 / 1e6, 0.5));
             }
             let start = match word {
-                Some(word) if word <= 500_000 => " Start on the first word, with nothing before it,",
-                Some(_) => " Leave the lead-in before the first word about as long,",
-                None => "",
+                Some(word) if word <= 500_000 => Some("start on the first word, with nothing before it".to_owned()),
+                Some(_) => Some("leave the lead-in before the first word about as long".to_owned()),
+                None => None,
             };
-            let cut = match change {
-                Some(change) => format!(" and cut or zoom by {}.", seconds(change)),
-                None => ".".to_owned(),
-            };
+            let cut = change.map(|change| format!("cut or zoom by {}", seconds(change)));
+            let mut advice = start.into_iter().chain(cut).collect::<Vec<_>>().join(", and ");
+            advice[..1].make_ascii_uppercase();
             let mut summary = summary.join(", ");
             summary[..1].make_ascii_uppercase();
-            rules.push(rule("Opening", summary, format!("{}.{start}{cut}", said.join("; ")), Vec::new(), choices));
+            rules.push(rule("Opening", summary, format!("{}. {advice}.", said.join("; ")), Vec::new(), choices));
         }
     }
 
@@ -792,8 +789,7 @@ fn write(facts: Facts) -> Template {
             vec![Choice::text("Zoom unasked", "no")],
         ));
     } else {
-        let mut scales: Vec<i64> = ins.iter().map(|s| (s * 1000.0).round() as i64).collect();
-        scales.sort_unstable();
+        let scales: Vec<i64> = ins.iter().map(|s| (s * 1000.0).round() as i64).collect();
         let scale = (!scales.is_empty()).then(|| percentile(&scales, 0.5) as f64 / 1000.0);
         numbers.zoom_in_scale = scale;
         let rate = per_minute(numbers.zoom_ins, measured_us);
@@ -910,7 +906,7 @@ fn write(facts: Facts) -> Template {
         None => missing("Music under the voice", "The video has no sound."),
         Some(Sound { levels, beats }) => {
             let at = |t: i64| levels.get((t / LOUDNESS_WINDOW_US) as usize).map(|&v| f64::from(v));
-            let mut voice: Vec<i64> = words
+            let voice: Vec<i64> = words
                 .iter()
                 .filter_map(|w| at((w.start_us + w.end_us) / 2))
                 .map(|v| (v * 10.0).round() as i64)
@@ -934,7 +930,6 @@ fn write(facts: Facts) -> Template {
                     t += LOUDNESS_WINDOW_US;
                 }
             }
-            voice.sort_unstable();
             let beat = beats.filter(|(_, confidence)| *confidence >= BEAT_CONFIDENCE).map(|(bpm, _)| bpm.round());
             if words.is_empty() {
                 let level =

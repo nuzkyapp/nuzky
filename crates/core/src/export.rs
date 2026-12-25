@@ -197,6 +197,16 @@ pub struct Exported {
     pub options: ExportOptions,
 }
 
+/// Fails when the credits file that CC BY sounds and footage of `project` bring beside `out` is already there.
+pub fn check_credits(project: &Project, out: &Path) -> Result<(), String> {
+    let credits = nuzky_engine::credits::credits_path(out);
+    if nuzky_engine::credits::credits(project).is_some() && credits.symlink_metadata().is_ok() {
+        let name = credits.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Err(format!("CREDITS_EXIST: {name} already exists"));
+    }
+    Ok(())
+}
+
 /// Fails where Flatpak lets Nuzky write only the file the user named: a file beside it would vanish unseen.
 pub fn takes_files_beside(out: &Path) -> Result<(), String> {
     if nuzky_agent::one_file_only(out) {
@@ -250,13 +260,8 @@ pub fn prepare(
         });
     }
     // CC BY sounds and footage bring a credits file beside the video; replacing one there is asked on its own.
-    let credits = nuzky_engine::credits::credits_path(&out);
-    if nuzky_engine::credits::credits(&project).is_some()
-        && !options.replace_credits
-        && credits.symlink_metadata().is_ok()
-    {
-        let name = credits.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return Err(format!("CREDITS_EXIST: {name} already exists"));
+    if !options.replace_credits {
+        check_credits(&project, &out)?;
     }
     if srt || chapters || nuzky_engine::credits::credits(&project).is_some() {
         takes_files_beside(&out)?;

@@ -65,7 +65,6 @@ pub fn find_beats(app: AppHandle, clip_id: String, expected_epoch: Option<String
     Ok(Some(id))
 }
 
-/// What each rhythm would cut; null while the song's beat is not known yet.
 #[tauri::command]
 pub async fn beat_plans(
     app: AppHandle,

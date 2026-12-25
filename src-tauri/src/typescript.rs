@@ -142,8 +142,8 @@ fn generate() -> String {
     types.visit::<nuzky_core::export::ExportRequest>();
     types.visit::<crate::jobs::ExportFile>();
     types.visit::<nuzky_engine::export::FormatOffer>();
-    types.visit::<crate::editors::TimelineExport>();
-    types.visit::<crate::editors::TimelineFormat>();
+    types.visit::<nuzky_mcp::editors::Exported>();
+    types.visit::<nuzky_mcp::editors::Format>();
     types.visit::<nuzky_core::recap::RecapInfo>();
     types.visit::<nuzky_core::speech::SpeechModel>();
     types.visit::<nuzky_core::speech::SpeechSetup>();
@@ -225,6 +225,7 @@ fn generate() -> String {
     types.visit::<nuzky_account::Status>();
     types.visit::<nuzky_account::Provider>();
     types.visit::<nuzky_core::sync::SyncStatus>();
+    types.visit::<nuzky_account::Revision>();
     types.visit::<nuzky_core::sync::RevisionView>();
     let mut out = HEADER.to_string();
     for declaration in types.by_name.values() {

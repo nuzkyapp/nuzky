@@ -138,10 +138,11 @@ pub fn find(text: &str) -> Result<Pick> {
     }) {
         bail!("STICKER_UNKNOWN: pass one emoji at a time");
     }
-    let query = name.to_lowercase();
+    let letters = |name: &str| name.to_lowercase().chars().collect::<Vec<_>>();
+    let query = letters(name);
     let mut close: Vec<_> = search(text, 5).into_iter().filter_map(by_key).collect();
     if close.is_empty() {
-        let mut distances: Vec<_> = items().map(|i| (distance(&query, &i.name.to_lowercase()), i)).collect();
+        let mut distances: Vec<_> = items().map(|i| (nuzky_analysis::distance(&query, &letters(&i.name)), i)).collect();
         distances.sort_by_key(|&(score, _)| score);
         close = distances.into_iter().take(5).map(|(_, i)| i).collect();
     }
@@ -151,20 +152,6 @@ pub fn find(text: &str) -> Result<Pick> {
         .collect::<Vec<_>>()
         .join(", ");
     bail!("STICKER_UNKNOWN: {text:?} is not an emoji or a sticker Nuzky has. Close: {suggestions}");
-}
-
-fn distance(a: &str, b: &str) -> usize {
-    let mut row: Vec<_> = (0..=b.chars().count()).collect();
-    for (i, ac) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, bc) in b.chars().enumerate() {
-            let old = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(ac != bc)).min(row[j] + 1).min(old + 1);
-            diagonal = old;
-        }
-    }
-    *row.last().unwrap()
 }
 
 fn range(bytes: &[u8], start: usize, len: usize) -> Result<&[u8]> {
@@ -224,18 +211,8 @@ fn picture(pick: Pick, dir: &Path) -> Result<PathBuf> {
         let png = render(svg, 1024)?;
         std::fs::create_dir_all(dir)
             .with_context(|| format!("Could not create the sticker library {}", dir.display()))?;
-        let tmp = dir.join(format!(".nuzky-part-{}", new_id()));
-        let result = (|| -> Result<()> {
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(&png)?;
-            file.sync_all()?;
-            if !path.exists() {
-                std::fs::rename(&tmp, &path)?;
-            }
-            Ok(())
-        })();
-        std::fs::remove_file(&tmp).ok();
-        result.with_context(|| format!("Could not save the sticker's picture in {}", dir.display()))?;
+        crate::sounds::publish(&path, |file| Ok(file.write_all(&png)?))
+            .with_context(|| format!("Could not save the sticker's picture in {}", dir.display()))?;
     }
     dunce::canonicalize(path).context("Resolving sticker PNG")
 }

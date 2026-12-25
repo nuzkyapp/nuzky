@@ -1,4 +1,4 @@
-import { plural } from "./beatText";
+import { listed, plural } from "./beatText";
 import { formatLength, when, type HourCycle } from "./time";
 import type { StyleConfidence, StyleFrozen, StylePairResult, StyleRuleState, StyleSource, StyleView, TemplatePreview, TemplateView } from "./types";
 
@@ -104,9 +104,6 @@ export function measuredText(view: TemplateView) {
   const length = view.measuredUs < view.durationUs ? `first ${formatLength(view.measuredUs)} of ${formatLength(view.durationUs)} measured` : formatLength(view.durationUs);
   return [shape, length].filter(Boolean).join(" · ");
 }
-
-/** "zoom and captions", "pauses, zoom and captions". */
-const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
 /** What adding a template changes: "Adds zoom and captions; replaces your pauses." */
 export function addingText(view: TemplateView, preview: Pick<TemplatePreview, "replaces"> & { leaveOut: string[] }) {

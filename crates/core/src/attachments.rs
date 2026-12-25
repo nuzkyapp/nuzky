@@ -3,7 +3,7 @@
 
 use crate::thumbs;
 use nuzky_engine::model::{Asset, AssetKind};
-use nuzky_engine::thumbnail::{ImageKind, RenderedThumbnail};
+use nuzky_engine::thumbnail::ImageKind;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -92,19 +92,8 @@ pub fn model_image(cache: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     let asset: Asset = nuzky_engine::media::probe(path, String::new())?;
     let (rgba, width, height) = thumbs::frame(cache, &asset, asset.height.max(1) as f32, MODEL_SIDE)?
         .ok_or_else(|| anyhow::anyhow!("No picture"))?;
-    let rendered = RenderedThumbnail {
-        width,
-        height,
-        rgba,
-        hidden: Vec::new(),
-        bounds: Vec::new(),
-        frame_bounds: [[[0.0; 2]; 4]; 2],
-        overlay_bounds: Vec::new(),
-    };
-    let bytes = nuzky_engine::thumbnail::encode(&rendered, ImageKind::Jpeg)?;
+    let bytes = nuzky_engine::thumbnail::encode_rgba(&rgba, width, height, ImageKind::Jpeg)?;
     std::fs::create_dir_all(out.parent().unwrap())?;
-    let part = out.with_extension(format!("part-{}", uuid::Uuid::new_v4()));
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, &out)?;
+    nuzky_engine::replace::write_whole(&out, bytes)?;
     Ok(out)
 }

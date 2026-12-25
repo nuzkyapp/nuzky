@@ -121,14 +121,11 @@ return !f.hidden && f.complete && f.naturalWidth > 0 && document.querySelectorAl
 def on_phone(r, url, page):
     phone = Phone(r)
     try:
-        began = time.monotonic()
         phone.open(url)
         loaded = wait(lambda: phone.run(LOADED), 30, step=0.05)
-        took = time.monotonic() - began
         timing = phone.run("""return performance.getEntriesByType('resource').concat(performance.getEntriesByType('navigation'))
             .map((e) => [e.name.replace(location.origin, ''), Math.round(e.startTime), Math.round(e.duration), e.encodedBodySize])""")
         r.check('the page opens on a phone with the preview and the clips', loaded, timing)
-        print(f'  phone page ready in {took:.2f} s: {timing}', flush=True)
         wait(lambda: phone.run(THUMBS) >= 2, 10)
         fetched = phone.run(THUMBS)
         # Each seek publishes a new state and a new frame, as playing does several times a second.
@@ -191,7 +188,7 @@ def share(r):
             len(kept) == 1 and kept[0].stat().st_size == (FIXTURES / 'talk.mp4').stat().st_size
             and not list((r.work / 'data/nuzky/shared').glob('*/.nuzky-part-*')), kept)
     seen = page_state(page, lambda s: len(s['clips']) == 2)
-    r.check('the page sees the two clips', seen and [c['assetId'] for c in seen['clips']] == [c['assetId'] for c in clips], seen)
+    r.check('the page sees the two clips', seen and seen['clips'] == [c['id'] for c in clips], seen)
     status, headers, png = page.request('GET', f"/thumb/{clips[0]['assetId']}")
     r.check('the page gets each clip\'s thumbnail', status == 200 and png.startswith(b'\x89PNG'), status)
 

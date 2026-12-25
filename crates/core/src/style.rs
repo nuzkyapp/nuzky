@@ -59,6 +59,18 @@ pub struct TimelineLessons {
     pub version: u64,
 }
 
+/// Reports a `stage` of hearing a video, from `from` of the job on: recognising its words takes `half` of the job, timing
+/// them another.
+fn hear(stage: transcript::Stage, from: f32, half: f32, report: Report) {
+    match stage {
+        transcript::Stage::Waiting => report(from, Some("Waiting for another transcription")),
+        transcript::Stage::Recognising(part) => report(from + part * half, Some("Recognising speech")),
+        transcript::Stage::Heard(_) => {}
+        transcript::Stage::DownloadingAligner(_) => report(from + half, Some("Downloading word timing model")),
+        transcript::Stage::Aligning(part) => report(from + (1.0 + part) * half, Some("Recognising speech")),
+    }
+}
+
 /// Learns from 1 to 3 pairs of job `job_id`, heard as `hearing` says, keeping what each teaches; a pair that does not
 /// match is skipped and `pair` hears why.
 pub fn learn_pairs(
@@ -80,18 +92,10 @@ pub fn learn_pairs(
         let at = |part: f32| (index as f32 + part) / pairs.len() as f32;
         let result = (|| {
             let mut video = |path: &str, from: f32, to: f32| {
-                let half = (to - from) / 2.0;
+                let half = (to - from) / 2.0 / pairs.len() as f32;
                 report(at(from), Some("Recognising speech"));
-                style::video(Path::new(path), "auto", hearing, &transcripts, cache, cancel, |stage| match stage {
-                    transcript::Stage::Waiting => report(at(from), Some("Waiting for another transcription")),
-                    transcript::Stage::Recognising(part) => report(at(from + part * half), Some("Recognising speech")),
-                    transcript::Stage::Heard(_) => {}
-                    transcript::Stage::DownloadingAligner(_) => {
-                        report(at(from + half), Some("Downloading word timing model"))
-                    }
-                    transcript::Stage::Aligning(part) => {
-                        report(at(from + (1.0 + part) * half), Some("Recognising speech"))
-                    }
+                style::video(Path::new(path), "auto", hearing, &transcripts, cache, cancel, |stage| {
+                    hear(stage, at(from), half, report)
                 })
             };
             let recording = video(&pair.recording, 0.0, 0.4)?;
@@ -149,16 +153,8 @@ pub fn learn_timelines(
                     let half = 0.5 / count / paths.len() as f32;
                     read += 1;
                     report(at, Some("Recognising speech"));
-                    style::video(media, "auto", &hearing, &transcripts, cache, cancel, |stage| match stage {
-                        transcript::Stage::Waiting => report(at, Some("Waiting for another transcription")),
-                        transcript::Stage::Recognising(part) => report(at + part * half, Some("Recognising speech")),
-                        transcript::Stage::Heard(_) => {}
-                        transcript::Stage::DownloadingAligner(_) => {
-                            report(at + half, Some("Downloading word timing model"))
-                        }
-                        transcript::Stage::Aligning(part) => {
-                            report(at + (1.0 + part) * half, Some("Recognising speech"))
-                        }
+                    style::video(media, "auto", &hearing, &transcripts, cache, cancel, |stage| {
+                        hear(stage, at, half, report)
                     })
                 });
             match taught {
@@ -211,16 +207,7 @@ pub fn measure_template(
         hearing,
         cache,
         cancel,
-        |stage| {
-            let mut report = report.borrow_mut();
-            match stage {
-                transcript::Stage::Waiting => report(start, Some("Waiting for another transcription")),
-                transcript::Stage::Recognising(part) => report(start + part * half, Some("Recognising speech")),
-                transcript::Stage::Heard(_) => {}
-                transcript::Stage::DownloadingAligner(_) => report(start + half, Some("Downloading word timing model")),
-                transcript::Stage::Aligning(part) => report(start + (1.0 + part) * half, Some("Recognising speech")),
-            }
-        },
+        |stage| hear(stage, start, half, &mut **report.borrow_mut()),
         &mut |part| report.borrow_mut()(0.4 + part * 0.55, Some("Reading the picture")),
     )
 }

@@ -9,6 +9,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use ffmpeg_next::frame;
+
 use crate::media::{Activity, DecodedFrame, RgbaFrame, VideoDecoder};
 
 const LOOKAHEAD_PLAYING: usize = 4;
@@ -29,6 +31,9 @@ const LET_GO: Duration = Duration::from_secs(2);
 /// 4 frames, and keeps about two pieces, so playback neither seeks for every frame nor holds a whole file's frames.
 const BACKWARD_BYTES: usize = 48 << 20;
 const BACKWARD_FRAMES: std::ops::RangeInclusive<usize> = 4..=32;
+/// What an export keeps of the pictures decoded on the way to a piece played backwards, for the pieces before it. Enough
+/// that a long keyframe interval is decoded a few times instead of once for every piece.
+const KEPT_BYTES: usize = if cfg!(any(target_os = "ios", target_os = "android")) { 96 << 20 } else { 250 << 20 };
 
 #[derive(Default)]
 struct State {
@@ -37,6 +42,8 @@ struct State {
     playing: bool,
     /// The clip plays its file backwards, so frames before the wanted one are decoded ahead.
     backward: bool,
+    /// Every frame is waited for, as in an export, so decoding many ahead delays none that would show in time.
+    unhurried: bool,
     /// Ascending by time. frames[i] is shown for [frames[i].t, frames[i+1].t).
     frames: VecDeque<RgbaFrame>,
     /// Where what can be read starts: later than 0 in a copy made of a part of a video.
@@ -77,6 +84,7 @@ impl State {
                 self.want_us < self.base_us
                     || (!self.eof && self.want_us > last.t_us + FORWARD_SEEK_US)
                     || (self.detached && (self.want_us > last.t_us || (!self.reads_backward() && self.needs_ahead())))
+                    || (self.reads_backward() && !self.eof && self.want_us >= last.t_us)
             }
             _ => true,
         }
@@ -261,6 +269,7 @@ impl VideoWorker {
         st.want_us = t_us;
         st.playing = playing;
         st.backward = backward;
+        st.unhurried = wait.as_ref().is_some_and(|wait| wait.within.is_none());
         loop {
             if let Some((idx, exact)) = st.covering(t_us) {
                 // Drop frames that can no longer be shown: those already passed, and played backwards those after
@@ -363,8 +372,9 @@ fn run(
         }
     };
 
+    let mut kept = Kept::default();
     loop {
-        let (want, size, seek, epoch, backward, first, span, start) = {
+        let (want, size, seek, epoch, backward, unhurried, first, span, start, each) = {
             let mut st = shared.state.lock().unwrap();
             while !st.shutdown && !st.has_work() {
                 st = shared.cv.wait(st).unwrap();
@@ -379,24 +389,38 @@ fn run(
                 st.needs_seek(),
                 st.epoch,
                 st.reads_backward(),
+                st.unhurried,
                 st.frames.front().map(|f| f.t_us),
                 span,
                 st.start_us,
+                // A decoder that plays late still shows each frame it gets to, instead of none until it caught up.
+                st.frames.back().is_some_and(|f| f.t_us >= st.want_us) || (st.playing && !st.unhurried),
             )
         };
 
+        if !backward || !unhurried {
+            kept = Kept::default();
+        }
+        let leads = decoder.leads_to(want);
+        let mut piece = |from, until| match unhurried {
+            true => kept.piece(&mut decoder, from, until, size),
+            false => decode_piece(&mut decoder, from, until, size),
+        };
         let result = match (seek, backward, first) {
-            (true, true, _) => decode_piece(&mut decoder, (want - span).max(start), want, size),
+            (true, true, _) => piece((want - span).max(start), want),
+            (true, false, _) if leads => match decode_on(&mut decoder, want, size) {
+                Ok(Step::Next(_)) => seek_to(&mut decoder, want, size),
+                on => on,
+            },
             (true, false, _) => seek_to(&mut decoder, want, size),
-            (false, true, Some(first)) => {
-                decode_piece(&mut decoder, (first - span).max(start), first - 1, size).map(|step| match step {
-                    Step::Piece { frames, base, .. } => {
-                        Step::Before { frames: frames.into_iter().filter(|f| f.t_us < first).collect(), base, first }
-                    }
-                    other => other,
-                })
-            }
-            (false, _, _) => decode_next(&mut decoder, size),
+            (false, true, Some(first)) => piece((first - span).max(start), first - 1).map(|step| match step {
+                Step::Piece { frames, base, .. } => {
+                    Step::Before { frames: frames.into_iter().filter(|f| f.t_us < first).collect(), base, first }
+                }
+                other => other,
+            }),
+            (false, _, _) if each => decode_next(&mut decoder, size),
+            (false, _, _) => decode_on(&mut decoder, want, size),
         };
         let mut st = shared.state.lock().unwrap();
         if st.shutdown {
@@ -410,11 +434,11 @@ fn run(
             Ok(Step::Piece { frames, .. }) if frames.is_empty() => {
                 st.error = Some("No picture in the video decodes".into());
             }
-            Ok(Step::Piece { frames, base, eof }) => {
+            Ok(Step::Piece { frames, base, eof, detached }) => {
                 st.frames = frames.into();
                 st.base_us = base;
                 st.eof = eof;
-                st.detached = false;
+                st.detached = detached;
             }
             // Only onto the piece it was decoded before; its start moves back even without a frame, so the next
             // piece starts earlier.
@@ -444,6 +468,8 @@ enum Step {
         frames: Vec<RgbaFrame>,
         base: i64,
         eof: bool,
+        /// They were kept from an earlier pass, so the decoder's next frame does not follow them.
+        detached: bool,
     },
     /// Frames before the queue's first frame `first`.
     Before {
@@ -452,6 +478,99 @@ enum Step {
         first: i64,
     },
     Next(Option<RgbaFrame>),
+}
+
+/// The last pictures decoded before a piece played backwards, ascending by time.
+#[derive(Default)]
+struct Kept {
+    pictures: VecDeque<(i64, KeptPicture)>,
+    size: (u32, u32),
+    /// The file has no frames after `pictures`.
+    eof: bool,
+}
+
+/// Whichever takes less memory.
+enum KeptPicture {
+    Decoded(frame::Video),
+    Converted(RgbaFrame),
+}
+
+fn decoded_bytes(f: &frame::Video) -> usize {
+    (0..f.planes()).map(|plane| f.data(plane).len()).sum()
+}
+
+impl Kept {
+    /// What `decode_piece` gives, decoding only when the pictures kept do not reach back to `from`.
+    fn piece(&mut self, decoder: &mut VideoDecoder, from: i64, until: i64, size: (u32, u32)) -> anyhow::Result<Step> {
+        let reaches = self.size == size
+            && self.pictures.front().is_some_and(|(t, _)| *t <= from)
+            && (self.eof || self.pictures.back().is_some_and(|(t, _)| *t > until));
+        if !reaches {
+            self.fill(decoder, from, until, size)?;
+        }
+        if let Some(after) = self.pictures.iter().position(|(t, _)| *t > until)
+            && after + 1 < self.pictures.len()
+        {
+            self.pictures.truncate(after + 1);
+            self.eof = false;
+        }
+        let covering = self.pictures.iter().rposition(|(t, _)| *t <= from).unwrap_or(0);
+        let first = covering.max(self.pictures.len().saturating_sub(*BACKWARD_FRAMES.end() * 2));
+        let base = self.pictures.get(first).map_or(from, |(t, _)| (*t).min(from));
+        let mut frames = Vec::with_capacity(self.pictures.len() - first);
+        for (t, picture) in self.pictures.range(first..) {
+            frames.push(match picture {
+                KeptPicture::Decoded(frame) => decoder.convert(frame, *t, size.0, size.1)?,
+                KeptPicture::Converted(frame) => frame.clone(),
+            });
+        }
+        Ok(Step::Piece { frames, base, eof: self.eof, detached: reaches && !self.eof })
+    }
+
+    /// Decodes from the keyframe before `from` to the frame after `until`, keeping the last pictures that fit.
+    fn fill(&mut self, decoder: &mut VideoDecoder, from: i64, until: i64, size: (u32, u32)) -> anyhow::Result<()> {
+        *self = Self { size, ..Self::default() };
+        decoder.seek(from)?;
+        let converted_bytes = size.0 as usize * size.1 as usize * if decoder.deep { 8 } else { 4 };
+        let fit = (KEPT_BYTES / converted_bytes.max(1)) as i64 * decoder.frame_duration_us.max(1);
+        let mut bytes = VecDeque::new();
+        // Pictures that would not stay are not converted, except the last of them, which may cover `from`.
+        let mut passed: Option<DecodedFrame> = None;
+        while self.pictures.back().is_none_or(|(t, _)| *t <= until) {
+            let next = decoder.next_frame()?;
+            let ended = next.is_none();
+            let keep = match next {
+                Some((t, frame)) if converted_bytes < decoded_bytes(&frame) && t < from.min(until - fit) => {
+                    passed = Some((t, frame));
+                    continue;
+                }
+                next => [passed.take(), next],
+            };
+            for (t, frame) in keep.into_iter().flatten() {
+                let decoded = decoded_bytes(&frame);
+                bytes.push_back(decoded.min(converted_bytes));
+                self.pictures.push_back((
+                    t,
+                    match converted_bytes < decoded {
+                        true => KeptPicture::Converted(decoder.convert(&frame, t, size.0, size.1)?),
+                        false => KeptPicture::Decoded(frame),
+                    },
+                ));
+            }
+            while bytes.iter().sum::<usize>() > KEPT_BYTES
+                && (self.pictures.get(1).is_some_and(|(t, _)| *t <= from)
+                    || self.pictures.len() > *BACKWARD_FRAMES.end() * 2)
+            {
+                bytes.pop_front();
+                self.pictures.pop_front();
+            }
+            if ended {
+                break;
+            }
+        }
+        self.eof = decoder.is_eof();
+        Ok(())
+    }
 }
 
 /// Decodes from the frame covering `from` up to the frame after `until`, or to the end of the file, and converts
@@ -474,7 +593,7 @@ fn decode_piece(decoder: &mut VideoDecoder, from: i64, until: i64, size: (u32, u
     for (t, frame) in &decoded {
         frames.push(decoder.convert(frame, *t, size.0, size.1)?);
     }
-    Ok(Step::Piece { frames, base, eof: decoder.is_eof() })
+    Ok(Step::Piece { frames, base, eof: decoder.is_eof(), detached: false })
 }
 
 /// Seeks to the frame covering `want`, keeping any decoded successor.
@@ -487,7 +606,18 @@ fn seek_to(decoder: &mut VideoDecoder, want: i64, size: (u32, u32)) -> anyhow::R
     for (t, frame) in [covering, next].into_iter().flatten() {
         frames.push(decoder.convert(&frame, t, size.0, size.1)?);
     }
-    Ok(Step::Piece { frames, base: want, eof })
+    Ok(Step::Piece { frames, base: want, eof, detached: false })
+}
+
+/// Decodes on from where the decoder is up to the frame after `want`, converting only the frames that show: a piece
+/// from the frame covering `want` on, or the next frame alone where the one decoded last covers it.
+fn decode_on(decoder: &mut VideoDecoder, want: i64, size: (u32, u32)) -> anyhow::Result<Step> {
+    let [covering, next] = decoder.frame_covering(want, [None, None])?;
+    let next = next.map(|(t, frame)| decoder.convert(&frame, t, size.0, size.1)).transpose()?;
+    let Some((base, frame)) = covering else { return Ok(Step::Next(next)) };
+    let eof = next.is_none() && decoder.is_eof();
+    let shown = decoder.convert(&frame, base, size.0, size.1)?;
+    Ok(Step::Piece { frames: std::iter::once(shown).chain(next).collect(), base, eof, detached: false })
 }
 
 fn decode_next(decoder: &mut VideoDecoder, size: (u32, u32)) -> anyhow::Result<Step> {

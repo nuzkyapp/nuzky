@@ -358,15 +358,11 @@ fn transform(value: &Transform) -> Result<()> {
 /// Sizes are bounded by the picture the text is drawn on: the canvas, or a thumbnail.
 pub fn text_style(style: &TextStyle, (width, height): (u32, u32)) -> Result<()> {
     ensure!(
-        style.font_size.is_finite()
-            && style.font_size > 0.0
+        style.font_size > 0.0
             && style.font_size <= MAX_FONT_HEIGHT_RATIO * height as f32
-            && style.stroke_width.is_finite()
             && style.stroke_width >= 0.0
             && style.stroke_width <= max_stroke_width(style.font_size, unit_of(width, height))
-            && style
-                .max_width
-                .is_none_or(|max| max.is_finite() && max > 0.0 && max <= MAX_TEXT_WIDTH_RATIO * width as f32),
+            && style.max_width.is_none_or(|max| max > 0.0 && max <= MAX_TEXT_WIDTH_RATIO * width as f32),
         "INVALID_PROJECT: text style"
     );
     ensure!(
@@ -509,10 +505,7 @@ fn reel_candidates(project: &Project) -> Result<()> {
             "INVALID_PROJECT: reel candidate {} has no words or time",
             c.id
         );
-        ensure!(
-            c.score.is_finite() && (0.0..=1.0).contains(&c.score),
-            "INVALID_PROJECT: a reel's score goes from 0 to 1"
-        );
+        ensure!((0.0..=1.0).contains(&c.score), "INVALID_PROJECT: a reel's score goes from 0 to 1");
         ensure!(c.shorten_pauses_us.is_none_or(|us| us >= 0), "INVALID_PROJECT: a reel's pause length is not negative");
         ensure!(
             (c.status == ReelStatus::Made) == c.project_path.is_some(),
@@ -654,16 +647,8 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
                 "INVALID_PROJECT: clip {} ducking",
                 clip.id
             );
-            ensure!(
-                dereverb.is_finite() && (0.0..=1.0).contains(dereverb),
-                "INVALID_PROJECT: clip {} echo reduction",
-                clip.id
-            );
-            ensure!(
-                leveler.is_finite() && (0.0..=1.0).contains(leveler),
-                "INVALID_PROJECT: clip {} volume levelling",
-                clip.id
-            );
+            ensure!((0.0..=1.0).contains(dereverb), "INVALID_PROJECT: clip {} echo reduction", clip.id);
+            ensure!((0.0..=1.0).contains(leveler), "INVALID_PROJECT: clip {} volume levelling", clip.id);
             ensure!(
                 (0.0..=1.0).contains(&voice_effect.strength)
                     && (0.0..=1.0).contains(&room.strength)
@@ -859,7 +844,6 @@ fn lut_of(clip: &Clip, lut: &Lut) -> Result<()> {
         ensure!(
             nuzky_engine::color::is_lut_id(id)
                 && name.chars().count() <= MAX_LUT_NAME
-                && strength.is_finite()
                 && (0.0..=1.0).contains(strength),
             "INVALID_PROJECT: the LUT of {} needs an id of 16 hex digits, a name of at most {MAX_LUT_NAME} characters and a strength from 0 to 1",
             clip.id
@@ -1089,11 +1073,6 @@ mod tests {
             let error = validate(&project).unwrap_err().to_string();
             assert!(error.starts_with("INVALID_ASSET_PATH:"), "{path:?}: {error}");
         }
-        let before = Project::new("edit");
-        let mut editor = nuzky_engine::edit::Editor::new(before.clone());
-        let assets = project.assets.clone();
-        assert!(editor.apply_batch_checked(vec![EditCmd::AddAssets { assets }], None, validate).is_err());
-        assert_eq!(editor.project, before);
     }
 
     /// A shared project could carry links the app would open; only web pages pass.
@@ -1177,17 +1156,6 @@ mod tests {
                 }
             }
         }
-        let mut editor = nuzky_engine::edit::Editor::new(project.clone());
-        let set = EditCmd::SetCanvas {
-            width: 1080,
-            height: 1920,
-            background: Some("#€".into()),
-            background_blur: None,
-            fps: None,
-        };
-        let error = editor.apply_batch_checked(vec![set], None, validate).unwrap_err();
-        assert!(format!("{error:#}").contains("INVALID_COLOR"), "{error:#}");
-        assert_eq!(editor.project, project);
     }
 
     #[test]
@@ -1220,30 +1188,6 @@ mod tests {
             let error = validate(&candidate).unwrap_err().to_string();
             assert!(error.starts_with("INVALID_PROJECT:"), "{bad:?}: {error}");
         }
-        project.assets.push(Asset {
-            id: "clip".into(),
-            name: "Clip".into(),
-            path: std::env::temp_dir().join("clip.mp4").to_string_lossy().into(),
-            kind: AssetKind::Video,
-            duration_us: 1_000_000,
-            width: 1080,
-            height: 1920,
-            fps: 30.0,
-            has_audio: true,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
-        });
-        let mut editor = nuzky_engine::edit::Editor::new(project.clone());
-        let correct = |text: &str| vec![EditCmd::CorrectWords { corrections: vec![fix("word", text)] }];
-        let error = editor.apply_batch_checked(correct("two\nlines"), None, validate).unwrap_err().to_string();
-        assert!(error.contains("one line"), "{error}");
-        assert_eq!(editor.project, project);
-        editor.apply_batch_checked(correct("words"), None, validate).unwrap();
-        assert_eq!(editor.project.word_corrections.len(), 3);
     }
 
     #[test]

@@ -1,11 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { getOAuthProviderApi } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin, GenericEndpointContext } from "better-auth";
-import { createAuthEndpoint } from "better-auth/api";
+import { createAuthEndpoint, getIP } from "better-auth/api";
 import { history, isKind, KINDS, readDocument, readRevision, writeDocument, type Origin } from "./sync";
 
-/** Every Nuzky app asks once a minute, and a team behind one address shares the limit. */
+/** Every Nuzky app asks every five minutes, and a team behind one address shares the limit. */
 const REQUESTS_PER_MINUTE = 120;
+const MINUTE_MS = 60 * 1000;
+const SYNC_PATH = /^\/api\/auth\/sync(\/|$)/;
 
 function answer(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
@@ -27,6 +29,29 @@ function unauthorized(): Response {
   return answer({ code: "UNAUTHORIZED" }, 401, { "WWW-Authenticate": 'Bearer error="invalid_token"' });
 }
 
+function limitPerAddress() {
+  const windows = new Map<string, { start: number; count: number }>();
+  return (address: string): Response | null => {
+    const now = performance.now();
+    for (const [key, { start }] of windows) {
+      if (now - start < MINUTE_MS) break;
+      windows.delete(key);
+    }
+    const window = windows.get(address) ?? { start: now, count: 0 };
+    if (window.count >= REQUESTS_PER_MINUTE) return tooMany(Math.ceil((window.start + MINUTE_MS - now) / 1000));
+    window.count++;
+    windows.set(address, window);
+    return null;
+  };
+}
+
+function tooMany(seconds: number): Response {
+  return Response.json(
+    { message: "Too many requests. Please try again later." },
+    { status: 429, statusText: "Too Many Requests", headers: { "X-Retry-After": String(seconds) } },
+  );
+}
+
 /**
  * The account's documents for the desktop app `clientId`, which reaches them with an access token that has the `nuzky`
  * scope: `GET /sync?style=3` answers each kind's revision, with its body only where the app's revision is another, and
@@ -34,6 +59,8 @@ function unauthorized(): Response {
  * kept, and `GET /sync/<kind>/history/<revision>` answers one with its body.
  */
 export function sync(database: DatabaseSync, clientId: string) {
+  const limited = limitPerAddress();
+
   async function owner(ctx: GenericEndpointContext): Promise<string | null> {
     const token = /^Bearer (\S+)$/.exec(ctx.headers?.get("authorization") ?? "")?.[1];
     const provider = ctx.context.getPlugin("oauth-provider");
@@ -92,6 +119,10 @@ export function sync(database: DatabaseSync, clientId: string) {
         return found ? answer(found) : answer({ code: "NOT_FOUND" }, 404);
       }),
     },
-    rateLimit: [{ pathMatcher: (path: string) => path === "/sync" || path.startsWith("/sync/"), window: 60, max: REQUESTS_PER_MINUTE }],
+    onRequest: async (request, ctx) => {
+      if (!SYNC_PATH.test(new URL(request.url).pathname)) return;
+      const response = limited(getIP(request, ctx.options) ?? "");
+      if (response) return { response };
+    },
   } satisfies BetterAuthPlugin;
 }

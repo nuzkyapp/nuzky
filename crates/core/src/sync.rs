@@ -92,7 +92,6 @@ pub enum CaptionChange {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevisionView {
-    pub revision: Revision,
     /// For Your style: EDIT.md in that revision and now; none without a style.
     pub text: Option<String>,
     pub now_text: Option<String>,
@@ -148,12 +147,11 @@ pub fn history(kind: &str) -> Result<Vec<Revision>> {
 /// A revision as the History dialog previews it.
 pub fn revision(kind: &str, revision: u64) -> Result<RevisionView> {
     let kind = self::kind(kind)?;
-    let (revision, body) = kept(kind, revision)?;
+    let (_, body) = kept(kind, revision)?;
     if kind == STYLE {
         let then: Shared = serde_json::from_value(body).context("NEWER_NUZKY: reading that version")?;
         let now = Store::default().shared()?;
         return Ok(RevisionView {
-            revision,
             text: then.text().map(str::to_owned),
             now_text: now.text().map(str::to_owned),
             caption_styles: vec![],
@@ -179,7 +177,7 @@ pub fn revision(kind: &str, revision: u64) -> Result<RevisionView> {
         now.iter().filter(|n| !then.iter().any(|t| key(t) == key(n))).map(|n| (n.name.clone(), CaptionChange::Goes)),
     );
     let same = changes.iter().all(|(_, change)| *change == CaptionChange::Same);
-    Ok(RevisionView { revision, text: None, now_text: None, caption_styles: changes, same, seen: fingerprint(&now) })
+    Ok(RevisionView { text: None, now_text: None, caption_styles: changes, same, seen: fingerprint(&now) })
 }
 
 /// Makes a revision the style or My caption styles again, as a change of this computer's, which then
@@ -313,8 +311,8 @@ fn run(window: &impl Window, account: &Account) {
     set(&|s| s.syncing = true);
     match once(account, &dir) {
         Ok(None) => set(&|s| *s = SyncStatus::default()),
-        Ok(Some(changed)) => {
-            if changed.captions {
+        Ok(Some(captions_changed)) => {
+            if captions_changed {
                 window.captions_changed();
             }
             set(&|s| *s = SyncStatus { syncing: false, synced_ms: Some(now_ms()), error: None });
@@ -372,12 +370,8 @@ impl State {
     }
 }
 
-struct Changed {
-    captions: bool,
-}
-
-/// One sync of both documents; none when signed out.
-fn once(account: &Account, dir: &std::path::Path) -> Result<Option<Changed>> {
+/// One sync of both documents, and whether it changed My caption styles; none when signed out.
+fn once(account: &Account, dir: &std::path::Path) -> Result<Option<bool>> {
     let mut state = State::load(dir);
     let known = |state: &State| {
         let mut known = vec![];
@@ -401,7 +395,7 @@ fn once(account: &Account, dir: &std::path::Path) -> Result<Option<Changed>> {
     let captions = sync_captions(account, &documents.subject, &mut state.caption_styles, remote(CAPTIONS));
     state.save(dir)?;
     style?;
-    Ok(Some(Changed { captions: captions? }))
+    Ok(Some(captions?))
 }
 
 /// The document's body as this computer reads it: the one it kept when the revision is the same.

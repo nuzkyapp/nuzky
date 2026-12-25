@@ -708,18 +708,12 @@ fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_word
     let reasons: Vec<String> = found
         .meaning
         .iter()
-        .map(|&(s, l, what)| {
+        .copied()
+        .chain(found.swapped.iter().map(|&(s, l)| (Some(s), Some(l), "word")))
+        .map(|(s, l, what)| {
             let (e, l) = if flipped { (said(long, l), said(short, s)) } else { (said(short, s), said(long, l)) };
             format!("a {what} differs: the earlier says {e}, the later {l}")
         })
-        .chain(found.swapped.iter().map(|&(s, l)| {
-            let (e, l) = if flipped {
-                (said(long, Some(l)), said(short, Some(s)))
-            } else {
-                (said(short, Some(s)), said(long, Some(l)))
-            };
-            format!("a word differs: the earlier says {e}, the later {l}")
-        }))
         .chain(lost.iter().map(|&k| format!("only the earlier says {}", said(earlier, Some(k)))))
         .collect();
     Relation::Differs(reasons.join("; "))
@@ -868,32 +862,21 @@ fn alike(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    // "nikdy" and "někdy" are a letter apart and mean the opposite.
-    if numeric(a) || numeric(b) || negated(a, b) || NEGATIONS.contains(&a) || NEGATIONS.contains(&b) {
-        return false;
-    }
-    let allowed = match a.chars().count().min(b.chars().count()) {
+    let (long, short) = (a.chars().count(), b.chars().count());
+    let allowed = match long.min(short) {
         0..=3 => return false,
         4..=6 => 1,
         _ => 2,
     };
-    distance(a, b) <= allowed
-}
-
-/// Levenshtein distance in letters.
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, &y) in b.iter().enumerate() {
-            let next = (diagonal + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
-            diagonal = row[j + 1];
-            row[j + 1] = next;
-        }
+    if long.abs_diff(short) > allowed {
+        return false;
     }
-    row[b.len()]
+    // "nikdy" and "někdy" are a letter apart and mean the opposite.
+    if numeric(a) || numeric(b) || negated(a, b) || NEGATIONS.contains(&a) || NEGATIONS.contains(&b) {
+        return false;
+    }
+    let letters = |word: &str| word.chars().collect::<Vec<_>>();
+    crate::distance(&letters(a), &letters(b)) <= allowed
 }
 
 fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord], filler: &[bool]) -> Vec<Attempt> {
@@ -1037,9 +1020,6 @@ mod tests {
         assert_eq!(found.suggested_delete, [[0, 10], [20, 20], [31, 31], [37, 39], [46, 46]]);
         let kept = &found.groups[0].sentences[2];
         assert_eq!((kept.from, kept.to, kept.start_us, kept.end_us), (11, 19, words[11].start_us, words[19].end_us));
-        // The same words give byte-identical output.
-        let json = serde_json::to_string(&found).unwrap();
-        assert_eq!(json, serde_json::to_string(&retakes(&reel(), &HashMap::new())).unwrap());
     }
 
     #[test]

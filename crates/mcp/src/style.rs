@@ -346,8 +346,6 @@ pub struct TemplateView {
     pub name: String,
     pub duration_us: i64,
     pub measured_us: i64,
-    pub width: u32,
-    pub height: u32,
     pub rules: Vec<TemplateLesson>,
     pub unmeasured: Vec<TemplateGap>,
 }
@@ -372,8 +370,6 @@ impl TemplateView {
             name: template.name.clone(),
             duration_us: template.duration_us,
             measured_us: template.measured_us,
-            width: template.width,
-            height: template.height,
             rules: template
                 .rules
                 .iter()
@@ -1719,16 +1715,8 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Writes beside the target first, so a reader never sees half a file.
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
-    let name = path.file_name().context("A style file needs a name")?.to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
-    fs::write(&tmp, bytes)
-        .and_then(|()| fs::rename(&tmp, path))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })
-        .with_context(|| format!("Cannot write {}", path.display()))
+    nuzky_engine::replace::write_whole(path, bytes).with_context(|| format!("Cannot write {}", path.display()))
 }
 
 fn write_style(path: &Path, text: Option<&str>) -> Result<()> {
@@ -2492,7 +2480,7 @@ mod tests {
             "only what was shown is accepted"
         );
         let view = store.act(StyleAction::Accept { titles: titles(&view), seen }).unwrap();
-        let cli = learning::learn(&[evidence("talk", 120_000).source()]);
+        let cli = learning::learned(&[evidence("talk", 120_000).source()]).document();
         assert_eq!(file(&dir).unwrap(), cli, "accepting every suggestion gives the CLI's EDIT.md byte for byte");
         assert!(view.suggestions.is_empty() && view.versions[0].label.starts_with("Accepted "), "{:?}", view.versions);
         assert!(view.rules.iter().all(|r| r.confidence.is_some() && r.state == RuleState::Backed), "{:?}", view.rules);
@@ -3019,7 +3007,7 @@ mod tests {
     #[test]
     fn an_edit_md_from_before_keeps_the_creators_own_text() {
         let (store, dir) = store();
-        let cli = learning::learn(&[evidence("talk", 120_000).source()]);
+        let cli = learning::learned(&[evidence("talk", 120_000).source()]).document();
         let mine = cli
             .replacen("## What gets cut", "Always keep my intro.\n\n## What gets cut", 1)
             .replace("## Pauses\n", "## My brand\n\nSay Nuzky, never Nůžky.\n\n## Pauses\n");

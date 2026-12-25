@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { usedBefore } from "./launch";
 import { compareVersions, isVersion, newVersions, parseNotes, type Notes } from "./notes";
+import { stored } from "./stored";
 
 export type { Notes };
 
@@ -52,21 +53,13 @@ const KEY = "nuzky.whatsNew";
 export const useWhatsNew = create<WhatsNew>(() => ({ version: "", since: null, open: null }));
 
 function load(): Partial<Saved> {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    return v && typeof v === "object" ? v : {};
-  } catch {
-    return {};
-  }
+  const v = stored<Partial<Saved>>(KEY);
+  return v && typeof v === "object" ? v : {};
 }
 
 function versionThatLastChecked(): string | null {
-  try {
-    const by = JSON.parse(localStorage.getItem("nuzky.updates") ?? "null")?.by;
-    return typeof by === "string" && by ? by : null;
-  } catch {
-    return null;
-  }
+  const by = stored<{ by?: unknown }>("nuzky.updates")?.by;
+  return typeof by === "string" && by ? by : null;
 }
 
 /** The versions with notes after `since`, up to this one, newest first; none while this version has no notes to open on. */

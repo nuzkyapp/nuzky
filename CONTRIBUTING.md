@@ -88,7 +88,8 @@ A new Tauri command goes into `src-tauri/src/commands.rs` as well as `generate_h
 
 - Branch from a fresh `main`, keep one change per pull request, and rebase before opening it.
 - Fill in the template: the problem, the solution and how you verified it. A change you can see needs a screenshot from `tmp-test/repro/<flow>/`; motion needs a short video.
-- GitHub runs lint, both builds, the Rust tests and the dependency audits on every pull request that is not a draft (`.github/workflows/checks.yml`). The maintainer runs `scripts/check.sh` with the UI flows before a release. Run the flows your change touches before you send it.
+- GitHub runs lint, both builds, the Rust tests and the audits of changed dependencies on every pull request that is not a draft (`.github/workflows/checks.yml`), what concerns Rust only when the pull request changes something Rust reads (`scripts/rust-affected.sh`). The maintainer runs `scripts/check.sh` with the UI flows before a release. Run the flows your change touches before you send it.
+- The Checks and Build and test workflows use the Rust version named in `.github/actions/linux-rust/action.yml` and `.github/workflows/ci.yml`, not the newest one, so a new Rust release neither fails every open pull request on new lints nor empties the build cache. Raise it in both files in a pull request of its own. `scripts/check.sh` uses the Rust of your machine, and the `.rpm` and the Flatpak use Fedora's and Flathub's.
 - A change of behaviour or keys goes into [docs/INTERACTION.md](docs/INTERACTION.md) in the same pull request, a visual change into [DESIGN.md](DESIGN.md).
 
 By contributing you agree that your contribution is licensed under GPL-3.0-or-later, like the rest of Nuzky.

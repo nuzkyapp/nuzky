@@ -442,9 +442,10 @@ fn patch_error(rgba: &[u8], (w, h): (usize, usize), want: &[[f64; 3]]) -> (f64, 
 #[test]
 fn sdr_bt709_matches_an_exact_conversion_at_every_size() {
     let ((cols, rows), (fw, fh)) = (LEVEL_PATCHES, LEVEL_FRAME);
-    let h264 = ["-c:v", "libx264"];
+    let h264 = ["-c:v", "libx264", "-preset", "ultrafast"];
     // As an iPhone records SDR: HEVC tagged hvc1 in a QuickTime file.
-    let hevc = ["-c:v", "libx265", "-x265-params", "log-level=error:pools=1:frame-threads=1", "-tag:v", "hvc1"];
+    let x265 = "log-level=error:pools=1:frame-threads=1";
+    let hevc = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265, "-tag:v", "hvc1"];
     let mut files = vec![("h264.mp4", false, &h264[..]), ("h264-full.mp4", true, &h264[..])];
     if has_encoder("libx265") {
         files.push(("iphone-hevc.mov", false, &hevc[..]));
@@ -551,8 +552,8 @@ fn hdr_bt2020_matches_an_exact_conversion_at_every_size() {
         let tags =
             ["-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", transfer];
         let input = ["-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-s", "1920x1080", "-r", "30", "-stream_loop", "2"];
-        let x265 =
-            ["-c:v", "libx265", "-x265-params", "log-level=error:pools=1:frame-threads=1:crf=4", "-tag:v", "hvc1"];
+        let x265 = "log-level=error:pools=1:frame-threads=1:crf=4";
+        let x265 = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265, "-tag:v", "hvc1"];
         let output = ["-pix_fmt", "yuv420p10le", "-frames:v", "3"];
         ff(&[&input[..], &tags, &["-i", raw.to_str().unwrap()], &x265, &output, &tags].concat(), &path);
 
@@ -629,8 +630,10 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
 }
 
 /// A frame deep into a long keyframe interval takes its decoder a while. A caller that asks again gets `Pending` and
-/// later the exact frame, Stop ends the wait at once, and the decoder's thread stops its seek at the next packet, so a
-/// cancelled export or cover ends within seconds instead of after the seek.
+/// later the exact frame, Stop ends the wait before the frame comes, and the decoder's thread stops its seek at the next
+/// packet, so a cancelled export or cover ends within seconds instead of after the seek: in less than half of the time
+/// the seek still needed, as computers decode at very different speeds, or of the 2 s after which a worker leaves its
+/// decoder behind.
 #[test]
 fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again() {
     let path = dir("long-seek").join("long-gop.mp4");
@@ -645,11 +648,13 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     let mut worker = VideoWorker::spawn(path.clone());
     let stop = AtomicBool::new(false);
     let soon = Patience { stop: &stop, within: Some(Duration::from_millis(1)) };
+    let seeking = Instant::now();
     assert_eq!(worker.get(t, size, false, Some(soon), false).map(|_| ()), Err(Missed::Pending));
     let frame = worker.get(t, size, false, until_decoded(), false).unwrap().unwrap();
+    let whole = seeking.elapsed();
     assert!(worker.exact && frame.t_us == t, "got the frame at {} for {t}", frame.t_us);
     // Used until the frame came, so a renderer does not drop it as idle after a long wait and seek all over again.
-    assert!(worker.last_used.elapsed() < Duration::from_millis(50), "last used {:?} ago", worker.last_used.elapsed());
+    assert!(worker.last_used.elapsed() < whole / 2, "last used {:?} ago", worker.last_used.elapsed());
     let truth = raw(&path, &["-vf", &format!("select=eq(n\\,{index})"), "-frames:v", "1"]);
     assert!(mae(&frame.data, &truth) < 1.0, "differs from FFmpeg's frame by {}", mae(&frame.data, &truth));
 
@@ -673,12 +678,12 @@ fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again
     });
     let mut late = Vec::new();
     for (stopped, dropped) in tries {
-        if stopped < Duration::from_millis(400) && dropped < Duration::from_millis(60) {
+        if dropped < whole.saturating_sub(stopped).min(Duration::from_secs(2)) / 2 {
             return;
         }
         late.push((stopped, dropped));
     }
-    panic!("Stop ended the wait and the decoder let go after {late:?}");
+    panic!("Stop ended the wait and the decoder let go after {late:?}, the whole seek takes {whole:?}");
 }
 
 /// Inserts a big-endian EXIF APP1 segment with only an Orientation tag after the JPEG SOI marker.

@@ -56,11 +56,7 @@ pub fn ensure_blocks(cache: &Path, mut progress: impl FnMut(f32) -> Result<()>) 
     if !path.exists() {
         let pcm = Pcm::open(cache).with_context(|| format!("Reading {}", cache.display()))?;
         let blocks = measure(pcm.samples(), progress)?;
-        let tmp = path.with_file_name(format!(".nuzky-blocks-{}.part", crate::edit::new_id()));
-        std::fs::write(&tmp, bytemuck::cast_slice(&blocks))?;
-        std::fs::rename(&tmp, &path).inspect_err(|_| {
-            std::fs::remove_file(&tmp).ok();
-        })?;
+        crate::replace::write_whole(&path, bytemuck::cast_slice(&blocks))?;
     }
     Ok(path)
 }

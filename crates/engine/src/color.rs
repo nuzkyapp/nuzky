@@ -547,8 +547,8 @@ mod tests {
         assert!((half.sample([0.5, 0.25, 1.0])[0] - 1.0).abs() < 1e-6);
         assert!((half.sample([0.5, 0.25, 1.0])[1] - 0.5).abs() < 1e-6);
         assert!((half.sample([0.5, 0.25, 1.0])[2] - 1.0).abs() < 1e-6);
-        let fine = Lut3d::from_fn(129, |rgb| rgb);
-        let mut text = String::from("LUT_3D_SIZE 129\n");
+        let fine = Lut3d::from_fn(MAX_DRAWN_SIZE + 1, |rgb| rgb);
+        let mut text = format!("LUT_3D_SIZE {}\n", fine.size);
         for [r, g, b] in &fine.data {
             text += &format!("{r} {g} {b}\n");
         }

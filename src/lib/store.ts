@@ -9,6 +9,7 @@ import { soundStart } from "./soundPlace";
 import { clipAssets } from "./usage";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, Stabilize, ModelQuestion, Stem, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import { shownKey } from "./keys";
+import { share } from "./share";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import { usePreview } from "./preview";
 import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
@@ -323,6 +324,10 @@ export function notedOpening(before: Snapshot, after: Snapshot) {
 /** The revision of the last change to `snap`, as opening another timeline makes a revision but changes nothing. */
 export const editedAt = ({ revision, sessionEpoch }: Snapshot) => (onlyOpened.epoch === sessionEpoch && onlyOpened.to === revision ? onlyOpened.from : revision);
 
+export const toast = (t: Omit<Toast, "id">) => useEditor.getState().toast(t);
+/** A toast with what went wrong, in plain words. */
+export const showError = (e: unknown) => toast({ kind: "error", text: plainError(errorText(e)) });
+
 /**
  * Undo for a toast about the step that produced `snap`. It undoes only while that step is still
  * the newest one, so a later edit is never undone in its place, and the toast hides it once the
@@ -429,6 +434,23 @@ export async function switchProject(open: () => Promise<Snapshot>) {
   useEditor.getState().setSnap(await open(), false, true);
 }
 
+/** Runs `open` once the video is paused: playing ends choosing in the preview, so a playing one pauses first. */
+export function whenPaused(open: () => void) {
+  if (!useEditor.getState().playing) return open();
+  const paused = useEditor.subscribe((s) => {
+    if (s.playing) return;
+    paused();
+    open();
+  });
+  useEditor.getState().togglePlay();
+}
+
+/** Hands the job `id` to `handler` when it has ended already, as one that fails at once can end before its id comes back. */
+export function ifEnded(id: string, handler: (job: JobEvent) => unknown) {
+  const job = useEditor.getState().jobs[id];
+  if (job && job.status !== "running") handler(job);
+}
+
 /** Resolves once every edit queued before it has been confirmed. */
 export function whenIdle(): Promise<void> {
   return enqueue(async () => null).then(() => undefined);
@@ -479,6 +501,42 @@ export function leftBehind(job: JobEvent): boolean {
 /** Frees the blob URLs of previews dropped from the caches. */
 function revokePreviews(thumbs: (string | null)[], strips: (Filmstrip | null)[]) {
   for (const url of [...thumbs, ...strips.map((f) => f?.url ?? null)]) if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+}
+
+/** Each thumbnail decodes a file of its own, so hundreds at once would take gigabytes of memory. */
+const THUMBS_AT_ONCE = 4;
+let drawing = 0;
+const undrawn: (() => Promise<void>)[] = [];
+
+function drawNext() {
+  while (drawing < THUMBS_AT_ONCE && undrawn.length > 0) {
+    drawing++;
+    void undrawn.shift()!().finally(() => {
+      drawing--;
+      drawNext();
+    });
+  }
+}
+
+/** Loads a picture of an asset once per project and file, null when there is none; one that arrives after another project opened is dropped. */
+function loadPicture<T>(kind: "thumbs" | "filmstrips", assetId: string, ask: () => Promise<T | null>) {
+  const epoch = currentEpoch();
+  const path = assetPath(assetId);
+  const key = `${kind}:${epoch}:${assetId}:${path}`;
+  if (assetId in useEditor.getState()[kind] || pending.has(key)) return;
+  pending.add(key);
+  const wanted = () => currentEpoch() === epoch && assetPath(assetId) === path;
+  const load = async () => {
+    try {
+      const picture = wanted() ? await ask().catch(() => null) : null;
+      if (wanted()) useEditor.setState((s) => ({ [kind]: { ...s[kind], [assetId]: picture } }) as Partial<EditorState>);
+    } finally {
+      pending.delete(key);
+    }
+  };
+  if (kind === "filmstrips") return void load();
+  undrawn.push(load);
+  drawNext();
 }
 
 export const useEditor = create<EditorState>((set, get) => ({
@@ -535,6 +593,8 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (previous?.sessionEpoch === snap.sessionEpoch && snap.revision < previous.revision) return;
     // A late reply from the project open before must not switch the editor back to it.
     if (previous && previous.sessionEpoch !== snap.sessionEpoch && !opened) return;
+    // Clips, tracks and media the change left alone stay the same objects, so only what changed is drawn again.
+    if (previous?.sessionEpoch === snap.sessionEpoch) snap.project = share(previous.project, snap.project);
     const ids = new Set(allClips(snap.project).map((c) => c.id));
     const kept = keepSelection ? get().selection.filter((id) => ids.has(id)) : [];
     const { cut, snap: prev } = get();
@@ -648,33 +708,8 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
 
-  // Loads are per project: a reply that arrives after another project opened is dropped.
-  loadThumb: (assetId) => {
-    const epoch = get().snap?.sessionEpoch;
-    const path = assetPath(assetId);
-    const key = `thumb:${epoch}:${assetId}:${path}`;
-    if (assetId in get().thumbs || pending.has(key)) return;
-    pending.add(key);
-    const keep = (url: string | null) => get().snap?.sessionEpoch === epoch && assetPath(assetId) === path && set({ thumbs: { ...get().thumbs, [assetId]: url } });
-    api
-      .thumbnail(assetId)
-      .then((url) => keep(url && blobUrl(url)), () => keep(null))
-      .finally(() => pending.delete(key));
-  },
-
-  loadFilmstrip: (assetId) => {
-    const epoch = get().snap?.sessionEpoch;
-    const path = assetPath(assetId);
-    const key = `strip:${epoch}:${assetId}:${path}`;
-    if (assetId in get().filmstrips || pending.has(key)) return;
-    pending.add(key);
-    const keep = (strip: Filmstrip | null) =>
-      get().snap?.sessionEpoch === epoch && assetPath(assetId) === path && set({ filmstrips: { ...get().filmstrips, [assetId]: strip } });
-    api
-      .filmstrip(assetId)
-      .then((strip) => keep(strip && { ...strip, url: blobUrl(strip.url) }), () => keep(null))
-      .finally(() => pending.delete(key));
-  },
+  loadThumb: (assetId) => loadPicture("thumbs", assetId, () => api.thumbnail(assetId).then((url) => url && blobUrl(url))),
+  loadFilmstrip: (assetId) => loadPicture("filmstrips", assetId, () => api.filmstrip(assetId).then((strip) => strip && { ...strip, url: blobUrl(strip.url) })),
 
   showWaveform: (assetId, first, last) => {
     const view = ++waveformView;
@@ -1135,9 +1170,13 @@ export function setEnhance(ids: string[], enhance: boolean) {
   return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, enhance } : null));
 }
 
-/** Stops the jobs `kind` of the files at `paths` once `off` took them off the open timeline, as a closed one may need them too. */
-async function stopPreparing(kind: "enhance" | "stabilize", paths: string[], off: Promise<unknown>) {
-  await off;
+/** Stops the jobs `kind` of the files at `paths` once `off` took their clips that are `on` off the open timeline, as a closed one may need them too. */
+async function stopPreparing(kind: "enhance" | "stabilize", paths: string[], on: (clip: Clip) => boolean, off: (ids: string[]) => Promise<unknown>) {
+  const project = useEditor.getState().snap?.project;
+  if (!project) return;
+  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && on(c));
+  await off(clips.map((c) => c.id));
   for (const path of paths) void api.cancelJob(`${kind}:${path}`);
 }
 
@@ -1145,24 +1184,10 @@ async function stopPreparing(kind: "enhance" | "stabilize", paths: string[], off
  * Stops enhancing the files at `paths`: every clip of them on the open timeline shows its original again, as one undo step.
  * What is made stays, and a closed timeline that shows them enhanced goes on once it opens.
  */
-export function stopEnhancing(paths: string[]) {
-  const project = useEditor.getState().snap?.project;
-  if (!project) return;
-  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
-  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && c.content.enhance);
-  const ids = clips.map((c) => c.id);
-  void stopPreparing("enhance", paths, setEnhance(ids, false));
-}
+export const stopEnhancing = (paths: string[]) => void stopPreparing("enhance", paths, (c) => c.content.type === "media" && !!c.content.enhance, (ids) => setEnhance(ids, false));
 
 /** Stops measuring how the camera moved in the files at `paths`, as `stopEnhancing` stops enhancing them. */
-export function stopStabilizing(paths: string[]) {
-  const project = useEditor.getState().snap?.project;
-  if (!project) return;
-  const files = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
-  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && files.has(c.content.assetId) && stabilizeOf(c).type !== "none");
-  const ids = clips.map((c) => c.id);
-  void stopPreparing("stabilize", paths, setStabilize(ids, { type: "none" }));
-}
+export const stopStabilizing = (paths: string[]) => void stopPreparing("stabilize", paths, (c) => stabilizeOf(c).type !== "none", (ids) => setStabilize(ids, { type: "none" }));
 
 /**
  * The jobs `${kind}:${key}` of these keys, such as finding the person in files for their clips' backgrounds (`matte`)

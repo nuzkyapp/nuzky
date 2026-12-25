@@ -47,25 +47,17 @@ pub fn remove_speech_model(jobs: &Jobs, others: Vec<&str>, id: &str) -> Result<V
     // Held while the files go, so no recognition or download in this app starts in between.
     let running = jobs.lock().unwrap();
     let mut kinds = running.keys().map(|id| kind(id)).chain(others);
-    let busy = |kind: &str| {
-        matches!(
-            kind,
-            "captions"
-                | "transcript"
-                | "transcribe"
-                | "transcription"
-                | "style"
-                | "speech-model"
-                | "models"
-                | "own-voice"
-        )
-    };
-    if let Some(kind) = kinds.find(|kind| busy(kind)) {
-        return Err(if matches!(kind, "speech-model" | "models") {
-            "MODEL_IN_USE: Wait for the speech model download to finish, then remove the model.".into()
-        } else {
-            "MODEL_IN_USE: Wait for speech recognition to finish, then remove the model.".into()
-        });
+    let in_use = kinds.find_map(|kind| match kind {
+        "speech-model" | "models" => {
+            Some("MODEL_IN_USE: Wait for the speech model download to finish, then remove the model.")
+        }
+        "captions" | "transcript" | "transcribe" | "transcription" | "style" | "own-voice" => {
+            Some("MODEL_IN_USE: Wait for speech recognition to finish, then remove the model.")
+        }
+        _ => None,
+    });
+    if let Some(why) = in_use {
+        return Err(why.into());
     }
     speech_models::remove(id).map_err(|e| format!("{e:#}"))?;
     Ok(speech_models())
@@ -159,9 +151,6 @@ pub struct CaptionRequest {
     /// else what suits the shape of the video.
     #[serde(default)]
     pub max_words: Option<u8>,
-    /// Most characters per caption; `None` follows the words.
-    #[serde(default)]
-    pub max_chars: Option<u8>,
     /// Makes captions only over these clips, keeping the other captions; `None` captions the whole video.
     #[serde(default)]
     pub clip_ids: Option<Vec<String>>,
@@ -194,10 +183,9 @@ impl CaptionScope {
     }
 }
 
-/// How Generate groups words into captions of `project`: at most `max_words` and `max_chars`, else as `CaptionRequest`
-/// says.
-pub fn grouping(project: &Project, max_words: Option<u8>, max_chars: Option<u8>) -> CaptionGrouping {
-    nuzky_mcp::caption_choices::grouping(project, max_words.map(usize::from), max_chars.map(usize::from))
+/// How Generate groups words into captions of `project`: at most `max_words`, else as `CaptionRequest` says.
+pub fn grouping(project: &Project, max_words: Option<u8>) -> CaptionGrouping {
+    nuzky_mcp::caption_choices::grouping(project, max_words.map(usize::from))
 }
 
 /// What a recognition job does; captions are built from the words once they are all there.
@@ -376,7 +364,7 @@ pub fn run_speech(
         &view,
         &derived,
         look,
-        grouping(&view.project, captions.max_words, captions.max_chars),
+        grouping(&view.project, captions.max_words),
         scope.ranges.as_deref(),
         cache,
         cancel,

@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
-import { changeStyle, useStyle } from "../../lib/style";
+import { changeStyle, toastUndo, useStyle } from "../../lib/style";
 import { REWRITTEN, rewrittenNews } from "../../lib/styleText";
-import { useEditor } from "../../lib/store";
 import type { StyleView } from "../../lib/types";
 import { StyleDiff } from "../HistoryDialog";
 import { Button, IconButton, trapTab } from "../ui";
@@ -21,11 +20,7 @@ export function RewrittenCard({ view }: { view: StyleView }) {
     const now = view.version;
     if (!(await changeStyle({ type: "restore", index: news.before }))) return;
     setComparing(false);
-    useEditor.getState().toast({
-      kind: "success",
-      text: "Your style is as it was before",
-      action: { label: "Undo", run: () => void changeStyle({ type: "restore", index: now }) },
-    });
+    toastUndo("Your style is as it was before", now);
   };
   return (
     <section aria-labelledby="style-rewritten-title" className="flex flex-col gap-3 rounded-xl bg-white/[.055] px-3.5 py-3 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">

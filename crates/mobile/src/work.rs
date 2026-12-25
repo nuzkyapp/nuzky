@@ -141,10 +141,7 @@ fn starts_here(path: &Path) -> bool {
 
 fn write_draft(file: &Path, png: &[u8]) -> Result<()> {
     std::fs::create_dir_all(file.parent().context("poster folder")?)?;
-    let part = file.with_extension("part");
-    std::fs::write(&part, png)?;
-    std::fs::rename(&part, file)?;
-    Ok(())
+    Ok(nuzky_engine::replace::write_whole(file, png)?)
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
@@ -299,6 +296,16 @@ pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &P
     let path = dir.join(format!("{}.png", new_id()));
     write_png(&path, width & !1, height & !1, &rgba)?;
     Ok(json!(path))
+}
+
+/// Deletes the pictures `frame` drew before the app started, which nothing shows any more. The first frames of media stay,
+/// as the editor asks for them again by name.
+pub fn forget_frames(cache: &Path) {
+    for file in std::fs::read_dir(cache.join("frames")).into_iter().flatten().flatten() {
+        if !file.file_name().to_string_lossy().starts_with("asset-") {
+            std::fs::remove_file(file.path()).ok();
+        }
+    }
 }
 
 const MOMENTS: i64 = 8;

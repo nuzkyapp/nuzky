@@ -91,10 +91,10 @@ pub struct MadeReel {
     pub fonts: BTreeSet<String>,
 }
 
-/// A full stop, question or exclamation mark, an ellipsis or a pause of 600 ms ends a sentence; a comma does
-/// not, so a reel never stops halfway through one.
+/// A full stop, question or exclamation mark or an ellipsis, perhaps inside quotes or brackets, or a pause of 600 ms
+/// ends a sentence; a comma does not, so a reel never stops halfway through one.
 fn ends_sentence(words: &[TimelineWord], i: usize) -> bool {
-    words[i].text.trim_end().ends_with(['.', '!', '?', '…'])
+    transcript::ends_sentence(&words[i].text)
         || words.get(i + 1).is_none_or(|next| next.start_us - words[i].end_us >= transcript::SENTENCE_GAP_US)
 }
 
@@ -592,6 +592,7 @@ mod tests {
         for (i, word) in sources.get_mut("talk").unwrap().iter_mut().enumerate() {
             word.start_us = 500_000 + i as i64 * 500_000;
             word.end_us = word.start_us + 400_000;
+            word.text = word.text.replace('.', ".“");
         }
         let derived = Derived::new(&project, sources, vec![]);
         let proposal = ReelProposal { from: 0, to: 2, title: "First".into(), why: "Why".into(), score: 0.5 };

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 
 pub mod capcut;
 pub mod fcpxml;
@@ -22,13 +23,17 @@ const MAX_FILE: u64 = 64 << 20;
 const READ_BACK_US: f64 = 10.0;
 
 /// The files other editors read a timeline from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TimelineFormat"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Format {
     /// OpenTimelineIO's own JSON (.otio): DaVinci Resolve, Premiere Pro 26.5 and later, Kdenlive, and Nuzky.
     Otio,
     /// Final Cut Pro XML 1.10 (.fcpxml): Final Cut Pro and DaVinci Resolve.
     Fcpxml,
     /// Final Cut Pro 7 XML (.xml), which Premiere Pro reads in every version.
+    #[serde(rename = "xml")]
     Xmeml,
 }
 
@@ -201,7 +206,6 @@ pub struct ImportedTimeline {
     pub size: Option<(u32, u32)>,
     /// Bottom to top: the lowest video track is the main one, those above lie over it.
     pub tracks: Vec<Track>,
-    pub markers: Vec<Marker>,
     /// The files its clips play, for writing it; empty when read.
     pub media: Vec<Media>,
 }
@@ -242,9 +246,7 @@ pub struct Track {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaClip {
     pub name: String,
-    /// The media as the file names it: a path or an address.
-    pub media: String,
-    /// The local file it names, a relative path from the timeline file's folder; none for anything
+    /// The local file the timeline names, a relative path from the timeline file's folder; none for anything
     /// else, such as a web address.
     pub path: Option<PathBuf>,
     /// From the start of the media file.
@@ -279,7 +281,7 @@ impl MediaClip {
 
 /// As Nuzky has it: scale 1 fits the frame, x and y move the picture by fractions of the frame,
 /// down for y, and rotation turns it clockwise in degrees.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Transform {
     pub scale: f32,
     pub x: f32,
@@ -287,9 +289,11 @@ pub struct Transform {
     pub rotation: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Keyframe {
     pub at_us: i64,
+    #[serde(flatten)]
     pub transform: Transform,
 }
 
@@ -364,15 +368,6 @@ pub struct TextShadow {
     pub distance: f32,
     /// -180 to 180 degrees counterclockwise from the right: -45 falls down and to the right.
     pub angle: f32,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Marker {
-    pub name: String,
-    pub start_us: i64,
-    pub duration_us: i64,
-    pub color: String,
-    pub comment: String,
 }
 
 /// A timeline file as read: the timeline, and one line for each kind of thing in it that was not read.
@@ -537,7 +532,6 @@ pub(crate) fn sample() -> ImportedTimeline {
     };
     let clip = |path: &str, start_us, duration_us, source_in_us, speed: f64| MediaClip {
         name: Path::new(path).file_name().unwrap().to_string_lossy().into_owned(),
-        media: path.into(),
         path: Some(path.into()),
         source_in_us,
         source_out_us: source_in_us + (duration_us as f64 * speed) as i64,
@@ -583,7 +577,6 @@ pub(crate) fn sample() -> ImportedTimeline {
             track("Overlay", TrackKind::Video, vec![clip("/m/broll.mov", 1_000_000, 1_000_000, 0, 1.0), photo]),
             track("Music", TrackKind::Audio, vec![song]),
         ],
-        markers: Vec::new(),
         media: vec![
             media("/m/talk.mov", 60_000_000, Some(29.97), Some((1920, 1080)), false, 2, 0),
             media("/m/broll.mov", 10_000_000, Some(30.0), Some((1080, 1920)), false, 0, 0),
@@ -652,6 +645,7 @@ mod tests {
             tracks,
             [("Main", TrackKind::Video, 3), ("Overlay", TrackKind::Video, 2), ("Music", TrackKind::Audio, 1)]
         );
+        assert_eq!((read.timeline.name.as_str(), read.timeline.size), ("Talk & <music>", Some((1080, 1920))));
         let main: Vec<_> = read.timeline.tracks[0].clips.iter().map(|c| (c.volume, c.fade_in_us)).collect();
         assert_eq!(main, [(Some(0.5), 500_000), (Some(1.0), 0), (Some(0.0), 0)], "the frozen frame has no sound");
         assert_eq!(read.timeline.tracks[1].clips[0].volume, Some(0.0), "the B-roll's sound was never on the timeline");

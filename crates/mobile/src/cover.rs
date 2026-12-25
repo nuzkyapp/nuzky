@@ -89,7 +89,7 @@ fn mask(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     cover::check_mask(&project, &of).map_err(Error::msg)?;
     let cache = cache.to_owned();
     jobs::spawn("cover-mask", move |cancel, report| {
-        vision::get(models::MASK, cancel, report)?;
+        vision::get(models::MASK, nuzky_core::vision::set_label(None), cancel, report)?;
         cover::mask(&project, &of, (&cache, false), cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))
     })
 }
@@ -104,7 +104,7 @@ fn pick(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     }
     let cache = cache.to_owned();
     jobs::spawn("cover-pick", move |cancel, report| {
-        vision::get(models::FRAMES, cancel, report)?;
+        vision::get(models::FRAMES, nuzky_core::vision::set_label(None), cancel, report)?;
         let dir = cache.join("cover-picks");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir)?;

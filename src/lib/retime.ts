@@ -13,8 +13,6 @@ export interface Retime {
   sourceAt(offset: number): number;
   /** The offset at which source time `source` plays. */
   offsetOf(source: number): number;
-  reverse: boolean;
-  retimed: boolean;
 }
 
 export function isRetimed(c: Timing): boolean {
@@ -31,8 +29,6 @@ export function retime(c: Timing, durationUs: number): Retime {
   const travel = (u: number) => (ramp.length ? (d * speed * (area(ramp, u / d) - area(ramp, 0))) / mean : u * speed);
   const offsetFor = (dist: number) => (ramp.length ? areaInverse(ramp, (dist * mean) / (d * speed) + area(ramp, 0)) * d : dist / speed);
   return {
-    reverse,
-    retimed: reverse || ramp.length > 0,
     sourceAt: (u) => (reverse ? end - travel(u) : c.sourceInUs + travel(u)),
     offsetOf: (s) => offsetFor(reverse ? end - s : s - c.sourceInUs),
   };
@@ -49,11 +45,6 @@ export function rampSpeed(points: SpeedPoint[], x: number): number {
   const p = points[i];
   const q = points[i + 1];
   return p.speed + ((q.speed - p.speed) * (x - p.at)) / (q.at - p.at);
-}
-
-/** The average speed of a ramp from 0 to 1: the clip's speed with it. */
-export function rampMean(points: SpeedPoint[]): number {
-  return area(points, 1) - area(points, 0);
 }
 
 function area(points: SpeedPoint[], x: number): number {

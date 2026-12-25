@@ -2,10 +2,12 @@
 pub mod hash;
 pub mod host;
 pub mod jobs;
+pub mod network;
 mod snapshot;
 pub mod store;
 pub mod summary;
 pub mod turns;
+pub mod used;
 pub use snapshot::{Snapshot, snapshot_project};
 pub mod transcripts;
 
@@ -106,12 +108,17 @@ struct Inner {
 }
 
 /// The project an undo or redo step would restore and what the step was called.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryPeek {
     pub label: String,
     /// The step is a whole AI run.
     pub ai: bool,
+    /// The revision the step was read at; it describes undo or redo only while the project is still there.
     pub revision: u64,
     /// With the timeline open that the step would show.
+    #[serde(serialize_with = "snapshot_project")]
     pub project: Project,
     /// The timelines it would go to or change besides the open one.
     pub shown: Shown,
@@ -155,6 +162,7 @@ impl ProjectSession {
         let lock = if mode == Mode::Write { Some(lock_project(&path, true)?) } else { None };
         let bytes = fs::read(&path).context("Reading project")?;
         let opened = read(&bytes, migrations)?;
+        network::check(&opened.project)?;
         if mode == Mode::Write {
             if let Some(why) = opened.refusal() {
                 bail!("NEWER_PROJECT: {why}");
@@ -243,6 +251,15 @@ impl ProjectSession {
             (state.selection, state.playhead_us) = (Vec::new(), 0);
         }
         Ok(state)
+    }
+
+    /// Records from now on in `cache` which media the project uses (`used`), as long as it is open.
+    pub fn record_media(&self, cache: &Path) {
+        let inner = self.inner.lock().unwrap();
+        match &inner.writer {
+            Some(writer) => writer.record_media(cache, &inner.editor.project),
+            None => used::record(cache, &inner.path, &inner.editor.project),
+        }
     }
 
     pub fn keep_awake_with(&self, hook: KeepAwake) {

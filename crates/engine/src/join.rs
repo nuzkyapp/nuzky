@@ -65,7 +65,7 @@ pub fn join(
     }
 
     let mut kept = None;
-    write_beside(out, false, cancel, |tmp| {
+    write_beside(out, "mp4", false, cancel, |tmp| {
         let mut octx = ff::format::output_as(tmp, "mp4").with_context(|| format!("Cannot create {}", tmp.display()))?;
         for (&(i, s), &tb) in map.iter().zip(&time_bases) {
             let mut stream = octx.add_stream(ff::encoder::find(ff::codec::Id::None))?;

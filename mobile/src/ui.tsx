@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp,
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
+import { amount } from './errors';
 import { Glass } from './Glass';
 import { sayWhy } from './Messages';
 import { FIXED_TEXT, LARGE_TEXT, color, font, liquidGlass } from './theme';
@@ -210,11 +211,14 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
 
 export function Toggle({
   value,
+  reason,
   onChange,
   disabled,
   label,
 }: {
   value: boolean;
+  /** Why it is off now, which pressing it says. */
+  reason?: string | null;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label: string;
@@ -223,10 +227,11 @@ export function Toggle({
     <Pressable
       accessibilityRole="switch"
       accessibilityLabel={label}
-      accessibilityState={{ checked: value, disabled }}
+      accessibilityHint={reason ?? undefined}
+      accessibilityState={{ checked: value, disabled: disabled || !!reason }}
       disabled={disabled}
       hitSlop={8}
-      onPress={() => onChange(!value)}
+      onPress={() => (reason ? sayWhy(reason) : onChange(!value))}
       style={[styles.switch, value && styles.switchOn]}>
       <View style={[styles.knob, value && styles.knobOn]} />
     </Pressable>
@@ -343,8 +348,7 @@ export function Progress({ value }: { value: number }) {
   );
 }
 
-export const megabytes = (bytes: number) =>
-  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}\u00a0GB` : `${Math.round(bytes / 1024 ** 2)}\u00a0MB`;
+export { amount as megabytes };
 
 const styles = StyleSheet.create({
   screenTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 34, letterSpacing: -0.8 },

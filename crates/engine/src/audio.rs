@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use memmap2::Mmap;
@@ -353,7 +353,7 @@ pub struct Mixer {
     cache_dir: PathBuf,
     /// Keyed by cache file, which names the source revision, so media rebound under the same
     /// asset id plays its own sound.
-    sources: HashMap<PathBuf, Option<Arc<Pcm>>>,
+    sources: Arc<Mutex<HashMap<PathBuf, Option<Arc<Pcm>>>>>,
     /// How far each cut's crossfade reads past its clips, measured once from the files.
     cuts: HashMap<CutKey, (i64, i64)>,
     /// What tells speech in each raw cache, and which of its 10 ms blocks are speech, found once when ducking first
@@ -366,6 +366,8 @@ pub struct Mixer {
     levels: HashMap<LevelKey, Arc<Vec<f32>>>,
     /// The effects of the clips played last, with the sound they made, the latest first.
     racks: Vec<(RackKey, Playing)>,
+    /// How many of them stay for the next buffer.
+    racks_kept: usize,
     /// Mixes only this track, by its place in the project, as it sounds in the whole mix, ducking included.
     pub(crate) only: Option<usize>,
 }
@@ -374,14 +376,21 @@ impl Mixer {
     pub fn new(cache_dir: PathBuf) -> Self {
         Self {
             cache_dir,
-            sources: HashMap::new(),
+            sources: Default::default(),
             cuts: HashMap::new(),
             speech: HashMap::new(),
             stretches: HashMap::new(),
             levels: HashMap::new(),
             racks: Vec::new(),
+            racks_kept: 16,
             only: None,
         }
+    }
+
+    /// A mixer for another thread that reads the files this one has open.
+    fn beside(&self) -> Self {
+        let racks_kept = self.racks_kept;
+        Self { sources: self.sources.clone(), racks_kept, ..Self::new(self.cache_dir.clone()) }
     }
 
     /// The sound `stem` of `asset` plays with: the best of `played` that is ready. Only cache files change hands
@@ -421,7 +430,8 @@ impl Mixer {
     }
 
     fn open(&mut self, path: PathBuf, asset: &Asset) -> Option<Arc<Pcm>> {
-        if let Some(Some(pcm)) = self.sources.get(&path) {
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Some(pcm)) = sources.get(&path) {
             return Some(pcm.clone());
         }
         // Missing caches are retried, since extraction or cleaning may still be running. Another
@@ -434,17 +444,15 @@ impl Mixer {
             name.split_once('.').map(|(_, kind)| kind.to_owned())
         };
         let own = kind(&path);
-        self.sources.retain(|other, _| other.parent() != path.parent() || kind(other).is_none() || kind(other) != own);
-        self.sources.insert(path, pcm.clone());
+        sources.retain(|other, _| other.parent() != path.parent() || kind(other).is_none() || kind(other) != own);
+        sources.insert(path, pcm.clone());
         pcm
     }
 
     /// Mixes `out.len() / 2` stereo frames starting at timeline sample `start`.
     pub fn mix(&mut self, project: &Project, start: i64, out: &mut [f32]) {
         self.mix_unclipped(project, start, out);
-        for s in out.iter_mut() {
-            *s = s.clamp(-1.0, 1.0);
-        }
+        clip_at_full_scale(out);
     }
 
     /// The mix before it is clipped at full scale, for a limiter to hold its peaks instead.
@@ -565,6 +573,92 @@ impl Mixer {
                 }
             }
         }
+    }
+}
+
+/// Frames a mixer of `Mixers` takes at once, 5 s.
+const AHEAD: usize = SAMPLE_RATE as usize * 5;
+
+/// The timeline mix read straight through, by several mixers side by side where nothing else needs the processor: each
+/// mixes a part of what comes next. A mix does not depend on where a buffer starts, so it is the one a single mixer makes.
+pub(crate) struct Mixers {
+    mixers: Vec<Mixer>,
+    /// The mix of the parts from timeline frame `from` on.
+    ahead: Vec<f32>,
+    from: i64,
+}
+
+impl Mixers {
+    pub(crate) fn one(cache_dir: &Path) -> Self {
+        Self::new(cache_dir, 1)
+    }
+
+    /// One mixer for each core, at most eight. Only one where memory is short: on a phone, and for a clip played backwards
+    /// or on a ramp whose pitch moves, of which every mixer holds about a minute (`Playing::retimed`).
+    pub(crate) fn several(cache_dir: &Path, project: &Project) -> Self {
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        let holds_sound = |clip: &Clip| {
+            crate::retime::is_retimed(clip) && Effects::of(clip).is_some_and(|effects| effects.pitch() != 1.0)
+        };
+        let one = phone || project.tracks.iter().flat_map(|track| &track.clips).any(holds_sound);
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        Self::new(cache_dir, if one { 1 } else { cores })
+    }
+
+    fn new(cache_dir: &Path, count: usize) -> Self {
+        let mut first = Mixer::new(cache_dir.to_path_buf());
+        if count > 1 {
+            // A part is one buffer, so only the clip at its end may play on.
+            first.racks_kept = 1;
+        }
+        let others: Vec<Mixer> = (1..count).map(|_| first.beside()).collect();
+        Self { mixers: std::iter::once(first).chain(others).collect(), ahead: Vec::new(), from: 0 }
+    }
+
+    /// Mixes only the track at `place` of the project from now on (`Mixer::only`).
+    pub(crate) fn only(&mut self, place: usize) {
+        self.mixers.iter_mut().for_each(|mixer| mixer.only = Some(place));
+        self.ahead.clear();
+    }
+
+    /// `Mixer::mix`.
+    pub(crate) fn mix(&mut self, project: &Project, start: i64, out: &mut [f32]) {
+        self.mix_unclipped(project, start, out);
+        clip_at_full_scale(out);
+    }
+
+    /// `Mixer::mix_unclipped`.
+    pub(crate) fn mix_unclipped(&mut self, project: &Project, mut start: i64, mut out: &mut [f32]) {
+        if let [mixer] = &mut self.mixers[..] {
+            return mixer.mix_unclipped(project, start, out);
+        }
+        while !out.is_empty() {
+            if !(self.from..self.from + (self.ahead.len() / CHANNELS) as i64).contains(&start) {
+                self.mix_ahead(project, start);
+            }
+            let ready = &self.ahead[(start - self.from) as usize * CHANNELS..];
+            let (now, rest) = out.split_at_mut(ready.len().min(out.len()));
+            now.copy_from_slice(&ready[..now.len()]);
+            start += (now.len() / CHANNELS) as i64;
+            out = rest;
+        }
+    }
+
+    fn mix_ahead(&mut self, project: &Project, from: i64) {
+        self.from = from;
+        self.ahead.resize(self.mixers.len() * AHEAD * CHANNELS, 0.0);
+        std::thread::scope(|scope| {
+            let parts = self.ahead.chunks_mut(AHEAD * CHANNELS);
+            for ((mixer, part), start) in self.mixers.iter_mut().zip(parts).zip((from..).step_by(AHEAD)) {
+                scope.spawn(move || mixer.mix_unclipped(project, start, part));
+            }
+        });
+    }
+}
+
+fn clip_at_full_scale(samples: &mut [f32]) {
+    for s in samples {
+        *s = s.clamp(-1.0, 1.0);
     }
 }
 
@@ -877,7 +971,7 @@ impl Mixer {
             i = (n + 1) * GRID as i64;
         }
         self.racks.insert(0, (key, playing));
-        self.racks.truncate(16);
+        self.racks.truncate(self.racks_kept);
     }
 }
 
@@ -1891,6 +1985,11 @@ mod tests {
                 mixer.mix(&project, index as i64 * 1000, part);
             }
             assert!(backwards == whole, "{voice} {how}: the sound depends on the buffers");
+            // The first two parts meet inside the clip.
+            let early = AHEAD - SAMPLE_RATE as usize / 2;
+            let mut side_by_side = vec![0.0; early * CHANNELS + whole.len()];
+            Mixers::new(&cache, 3).mix(&project, -(early as i64), &mut side_by_side);
+            assert!(side_by_side[early * CHANNELS..] == whole, "{voice} {how}: mixers side by side sound different");
             let id = project.tracks[0].clips[0].id.clone();
             let at_us = project.duration_us() * 2 / 5;
             project.apply(crate::edit::EditCmd::SplitClip { clip_id: id, at_us }).unwrap();

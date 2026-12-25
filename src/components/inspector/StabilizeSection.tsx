@@ -1,14 +1,13 @@
-import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { api, plainError } from "../../lib/api";
-import { currentEpoch, setStabilize, stabilizeOf, stopStabilizing, useEditor, useJobs } from "../../lib/store";
+import { setStabilize, stabilizeOf, stopStabilizing, useEditor, useJobs } from "../../lib/store";
+import { useSettled } from "../../lib/settled";
 import type { Clip, Stabilizing } from "../../lib/types";
 import { Button, ProgressBar, Section, Segmented, Slider, Switch } from "../ui";
 import { useFold } from "./folds";
 
 const DEFAULT_STRENGTH = 0.5;
-/** How long the strength rests before the section asks what came of it, so dragging it does not ask at every step. */
-const SETTLED_MS = 150;
+const askStabilizing = (ids: string, epoch: string | undefined) => api.stabilizing(ids.split("\n"), epoch);
 
 /**
  * Stabilization for one or more video clips: the camera's shake goes, or the picture stands still as on a tripod
@@ -105,24 +104,7 @@ export function StabilizeSection({ clips, fold = false }: { clips: Clip[]; fold?
 
 /** What came of stabilizing these clips and which files wait to be measured, asked again when the clips change or a file is measured. */
 function useStabilizing(clips: Clip[], wanted: boolean): Stabilizing | null {
-  const [found, setFound] = useState<Stabilizing | null>(null);
   const finished = useEditor((s) => Object.values(s.jobs).filter((j) => j.kind === "stabilize" && j.status !== "running").length);
   const revision = useEditor((s) => s.snap!.revision);
-  const key = clips.map((c) => c.id).join("\n");
-  useEffect(() => {
-    if (!wanted) return;
-    let current = true;
-    const epoch = currentEpoch();
-    const ask = setTimeout(() => {
-      api
-        .stabilizing(key.split("\n"), epoch)
-        .then((f) => current && currentEpoch() === epoch && setFound(f))
-        .catch(() => current && setFound(null));
-    }, SETTLED_MS);
-    return () => {
-      current = false;
-      clearTimeout(ask);
-    };
-  }, [wanted, key, finished, revision]);
-  return wanted ? found : null;
+  return useSettled(wanted ? clips.map((c) => c.id).join("\n") : null, `${finished} ${revision}`, 150, askStabilizing);
 }

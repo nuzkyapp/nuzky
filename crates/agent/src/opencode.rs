@@ -186,10 +186,6 @@ fn isolate(c: &mut Command, cwd: &Path, major: Major) {
     }
 }
 
-fn tool_name(raw: &str) -> String {
-    raw.split_once('_').map_or_else(|| raw.to_owned(), |(n, t)| n.to_owned() + "." + t)
-}
-
 /// The conversation to name to OpenCode. OpenCode 2 also starts a new one under the id it is given, so a turn stopped
 /// before OpenCode said anything goes on with it; OpenCode 1 picks its own.
 fn session(req: &TurnRequest) -> Option<String> {
@@ -499,14 +495,14 @@ impl Parser {
             return None;
         }
         let raw = part["tool"].as_str().unwrap_or("");
-        if !raw.starts_with("nuzky_") {
+        let Some(tool) = raw.strip_prefix("nuzky_") else {
             return Some(Step::Fail(
                 ErrorCode::AgentFailed,
                 format!(
                     "OpenCode used a tool Nuzky did not give it ({raw}), so Nuzky stopped it. Update OpenCode and Nuzky."
                 ),
             ));
-        }
+        };
         self.unproven = false;
         let (status, input) = match part["state"]["status"].as_str() {
             Some("completed") => (ToolStatus::Done, Some(part["state"]["input"].clone())),
@@ -514,7 +510,7 @@ impl Parser {
         };
         Some(Step::Event(AgentEvent::Tool {
             id: part["callID"].as_str().or(part["id"].as_str()).unwrap_or_default().to_owned(),
-            name: tool_name(raw),
+            name: format!("nuzky.{tool}"),
             status,
             input,
         }))

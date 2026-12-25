@@ -1713,7 +1713,7 @@ export type HeardWords = {
 };
 
 /**
- * The project an undo or redo step would restore, for the timeline to show before the click.
+ * The project an undo or redo step would restore and what the step was called.
  */
 export type HistoryPeek = {
   label: string,
@@ -1725,6 +1725,9 @@ export type HistoryPeek = {
    * The revision the step was read at; it describes undo or redo only while the project is still there.
    */
   revision: number,
+  /**
+   * With the timeline open that the step would show.
+   */
   project: Project,
   /**
    * The timelines it would go to or change besides the open one.
@@ -2329,7 +2332,6 @@ export type ProjectVersion = {
 export type Quality = "high" | "recommended" | "small";
 
 export type RecapInfo = {
-  totals: RecapTotals,
   /**
    * The lengths and what went, written as the run summary writes them.
    */
@@ -2348,23 +2350,6 @@ export type RecapInfo = {
    * Files a cut touches that have no transcript.
    */
   untranscribed: Array<string>,
-};
-
-/**
- * What a recap counts, the same numbers the run summary gives.
- */
-export type RecapTotals = {
-  beforeUs: number,
-  afterUs: number,
-  /**
-   * `None` while a file a cut touches has no transcript.
-   */
-  words: number | null,
-  retakes: number | null,
-  /**
-   * Cuts without a word.
-   */
-  pauses: number | null,
 };
 
 /**
@@ -2447,7 +2432,6 @@ export type ReelStatus = "proposed" | "picked" | "rejected" | "made";
  * A revision as the History dialog previews it.
  */
 export type RevisionView = {
-  revision: SyncRevision,
   /**
    * For Your style: EDIT.md in that revision and now; none without a style.
    */
@@ -3031,10 +3015,6 @@ export type StorageGroup = {
    */
   keptBytes: number,
   /**
-   * Nuzky makes the group again by itself, so Settings offers Clear; models and data are never cleared there.
-   */
-  clearable: boolean,
-  /**
    * Why Clear cannot run now, as a sentence that says what to do.
    */
   blocked: string | null,
@@ -3308,10 +3288,6 @@ export type SuggestedBroll = {
   text: string,
   assetId: string,
   assetName: string,
-  /**
-   * The words heard that name the recording.
-   */
-  said: Array<string>,
 };
 
 /**
@@ -3326,7 +3302,6 @@ export type SuggestedZoom = {
   startUs: number,
   endUs: number,
   text: string,
-  score: number,
   scale: number,
 };
 
@@ -3568,8 +3543,6 @@ export type TemplateView = {
   name: string,
   durationUs: number,
   measuredUs: number,
-  width: number,
-  height: number,
   rules: Array<TemplateLesson>,
   unmeasured: Array<TemplateGap>,
 };
@@ -3867,8 +3840,6 @@ export type Tightness = {
 export type TileFrame = {
   url: string,
   atUs: number,
-  width: number,
-  height: number,
   frames: number,
   fps: number,
 };
@@ -3904,7 +3875,6 @@ export type TileScene = {
   look: TileLook,
   atUs: number,
   maxWords?: number | null,
-  maxChars?: number | null,
   clipIds?: Array<string> | null,
 };
 
@@ -3922,19 +3892,19 @@ export type TimeRange = {
 export type TimelineExport = {
   path: string,
   /**
-   * The captions beside it, one `.srt` per language.
+   * The captions beside it, one file per language.
    */
   captions: Array<string>,
   /**
-   * What the other editor does not get, once per kind; media missing from this computer first.
+   * What the other editor does not get, once per kind with how often; missing media first.
    */
   leftOut: Array<string>,
 };
 
 /**
- * The editor the timeline is for, by the file it reads.
+ * The files other editors read a timeline from.
  */
-export type TimelineFormat = "xml" | "fcpxml" | "otio";
+export type TimelineFormat = "otio" | "fcpxml" | "xml";
 
 /**
  * A timeline as a list of them shows it.
@@ -4151,7 +4121,6 @@ export type TranscriptWord = {
   startUs: number,
   endUs: number,
   text: string,
-  p: number,
   /**
    * What recognition wrote, when the user corrected the word.
    */
@@ -4376,10 +4345,6 @@ export type VoiceoverState = {
    * The microphone listened to, or null while it is closed.
    */
   microphone: string | null,
-  /**
-   * Where on the timeline the take being recorded starts.
-   */
-  recordingFromUs: number | null,
   /**
    * A take the project refused, as while the AI edits, kept until it is added or deleted.
    */

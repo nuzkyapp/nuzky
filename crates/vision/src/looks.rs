@@ -195,12 +195,7 @@ fn save(cache_dir: &Path, asset: &Asset, found: Looks) -> Result<()> {
     all.said.extend(found.said);
     let dir = path.parent().context("No looks directory")?;
     std::fs::create_dir_all(dir).context("CACHE_UNAVAILABLE: creating the looks cache")?;
-    let tmp = dir.join(format!(".{}.part", nuzky_engine::edit::new_id()));
-    let written = std::fs::write(&tmp, serde_json::to_vec(&all)?).and_then(|()| std::fs::rename(&tmp, &path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written.context("CACHE_UNAVAILABLE: saving looks")
+    nuzky_engine::replace::write_whole(&path, serde_json::to_vec(&all)?).context("CACHE_UNAVAILABLE: saving looks")
 }
 
 /// Those of `times` not looked at yet with what `eyes` can see.
@@ -263,16 +258,13 @@ pub fn look(
 }
 
 /// Says in words what `asset` shows, reads the writing in it and saves both.
+#[derive(Default)]
 pub struct Teller {
     florence: Option<Florence>,
     source: Option<(String, Source)>,
 }
 
 impl Teller {
-    pub fn new() -> Self {
-        Self { florence: None, source: None }
-    }
-
     pub fn tell(
         &mut self,
         asset: &Asset,
@@ -338,12 +330,6 @@ fn held_thing(about: &str) -> Option<String> {
     let named =
         words.last().is_some_and(|w| !["object", "objects", "something", "hand", "hands", "it", ""].contains(w));
     named.then(|| words.join(" "))
-}
-
-impl Default for Teller {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 fn see(frame: &Frame, next: Option<&Frame>, models: &mut Models, cancel: &AtomicBool) -> Result<Look> {

@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc,
-    atomic::{AtomicU8, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicU8, AtomicUsize, Ordering},
     mpsc::{self, RecvTimeoutError},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nuzky_engine::{
@@ -31,10 +31,14 @@ const VERSION: u64 = 1;
 const MAX_INDEX_BYTES: u64 = 1 << 20;
 const INDEX_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_FILE_BYTES: u64 = 20 << 20;
-/// A file's body may take this long plus a second per `SLOWEST` bytes; then the download stops, so a server that goes
-/// silent mid-file never keeps the download's thread and its folder.
+/// A file's body may take this long plus a second per `SLOWEST` bytes of the whole plugin; then the download stops, so
+/// a server that goes silent mid-file never keeps the download's thread and its folder.
 const BODY_GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 const SLOWEST: u64 = 16 << 10;
+/// An install that receives nothing for this long fails, however much time its files have left.
+const STALL: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+/// Files of one plugin downloaded at the same time.
+const AT_ONCE: usize = 4;
 const MAX_TOTAL_BYTES: u64 = 50 << 20;
 const MAX_FILES: usize = 32;
 /// Which installed plugins came from the gallery and what their files were, beside the plugins folder, so a plugin
@@ -51,6 +55,7 @@ pub const REFUSED: &str =
 const README: &str = "README.md";
 const CORRUPT: &str =
     "GALLERY_CORRUPT: A file didn't arrive as the gallery lists it, so nothing was installed. Try again.";
+const DISCONNECTED: &str = "OFFLINE: The download stopped. Check your internet connection.";
 const FAILED: &str = "STORE_WRITE_FAILED: Couldn't save the plugin";
 const SCRIPT: &str = "plugin.js";
 const STALE: &str = "GALLERY_STALE: The gallery changed since you opened this plugin. Look at it again.";
@@ -170,6 +175,7 @@ fn agent(repo: &str, global: Option<Duration>, body: Option<Duration>) -> ureq::
     ureq::Agent::config_builder()
         .https_only(repo.starts_with("https:"))
         .max_redirects(0)
+        .max_idle_connections_per_host(AT_ONCE)
         .user_agent(concat!("Nuzky/", env!("CARGO_PKG_VERSION")))
         .timeout_global(global)
         .timeout_recv_body(body)
@@ -404,9 +410,6 @@ enum Fact {
     OnClips,
 }
 
-/// What every plugin can and can't do, whatever its manifest says.
-const ALWAYS: [Fact; 4] = [Fact::Changes, Fact::Sealed, Fact::Preview, Fact::OnPress];
-
 /// In the order the detail says them: what it changes, what it brings, what it reads, then its limits.
 /// `runs`: it has a script.
 fn facts(manifest: &Manifest, runs: bool) -> Vec<Fact> {
@@ -504,13 +507,13 @@ fn summary(manifest: &Manifest, files: &[Listing], had: Option<&[Fact]>) -> Vec<
         .collect()
 }
 
-/// What the installed copy can do; one whose manifest no longer reads can only do what every plugin can.
+/// What the installed copy can do; nothing when its manifest no longer reads.
 fn installed_facts(folder: &Path) -> Vec<Fact> {
     std::fs::read(folder.join("plugin.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| plugins::manifest(&value).ok())
-        .map_or_else(|| ALWAYS.to_vec(), |manifest| facts(&manifest, folder.join(SCRIPT).is_file()))
+        .map_or_else(Vec::new, |manifest| facts(&manifest, folder.join(SCRIPT).is_file()))
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -693,7 +696,7 @@ pub fn preview(gallery: &Gallery, id: &str, look: &str) -> Result<Vec<u8>> {
     let kind = checked(listed)?.effects.iter().find(|e| e.id == look).context("GALLERY_GONE: no such look")?.kind;
     let path = preview_file(look);
     let file = listed.files.iter().find(|file| file.path == path).context("GALLERY_GONE: no preview")?;
-    let response = request(gallery, id, file, Some(INDEX_TIMEOUT))?;
+    let response = request(&agent(&gallery.repo, None, Some(INDEX_TIMEOUT)), gallery, id, file)?;
     let mut bytes = Vec::new();
     response.into_body().into_reader().take(file.size + 1).read_to_end(&mut bytes).map_err(|_| anyhow!(CORRUPT))?;
     let sum: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
@@ -710,13 +713,13 @@ fn find<'a>(gallery: &'a Gallery, id: &str) -> Result<&'a Listed> {
 }
 
 fn request(
+    agent: &ureq::Agent,
     gallery: &Gallery,
     id: &str,
     file: &Listing,
-    body: Option<Duration>,
 ) -> Result<ureq::http::Response<ureq::Body>> {
     let url = format!("{}/{}/plugins/{id}/{}", gallery.repo, gallery.commit, file.path);
-    get(&agent(&gallery.repo, None, body), &url)
+    get(agent, &url)
         .map_err(|error| if error.to_string().starts_with("GALLERY_FAILED") { anyhow!(CORRUPT) } else { error })
 }
 
@@ -791,7 +794,7 @@ enum Step {
 /// replaced only when `replacing` names its state as the user saw it; its folder goes to the Trash through `trash`.
 /// Nothing is requested before every name and size is checked, the files are written into a folder of Nuzky's own
 /// beside `plugins` and moved into place only once each matches the list, and `cancelled` stops this within 100 ms,
-/// whether the server is silent or still sending.
+/// whether the server is silent or still sending. A server silent for `STALL` fails it.
 #[allow(clippy::too_many_arguments)]
 pub fn install(
     gallery: &Gallery,
@@ -845,68 +848,67 @@ pub fn install(
         tx.send(Step::Done(result)).ok();
     };
     std::thread::Builder::new().name("gallery-install".into()).spawn(worker).context(FAILED)?;
+    let stop = || flag.compare_exchange(RUNNING, STOPPED, Ordering::SeqCst, Ordering::SeqCst) != Err(SWAPPING);
+    let mut heard = Instant::now();
     loop {
         let step = rx.recv_timeout(Duration::from_millis(100));
         if let Ok(Step::Done(result)) = step {
             return result;
         }
         // Once the files are being moved into place, the install finishes.
-        if cancelled() && flag.compare_exchange(RUNNING, STOPPED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        if cancelled() && stop() {
             bail!("CANCELLED: the install stopped");
         }
         match step {
-            Ok(Step::Progress(p)) => progress(p),
+            Ok(Step::Progress(p)) => {
+                heard = Instant::now();
+                progress(p);
+            }
+            Err(RecvTimeoutError::Timeout) if heard.elapsed() >= STALL && stop() => bail!(DISCONNECTED),
             Err(RecvTimeoutError::Disconnected) => bail!("{FAILED}: the install stopped unexpectedly"),
             _ => {}
         }
     }
 }
 
+/// Downloads the plugin's files into `staging`, a few at a time over connections they share, and checks them. The first
+/// that fails stops the others.
 fn download(
     gallery: &Gallery,
     listed: &Listed,
     staging: &Path,
     flag: &AtomicU8,
-    mut progress: impl FnMut(f32),
+    progress: impl Fn(f32) + Sync,
 ) -> Result<()> {
     let id = listed.manifest["id"].as_str().context("an id")?;
     let total = listed.files.iter().map(|f| f.size).sum::<u64>().max(1);
-    let mut done = 0;
-    let mut buffer = vec![0; 1 << 16];
-    for file in &listed.files {
-        let stopped = || flag.load(Ordering::SeqCst) != RUNNING;
-        ensure!(!stopped(), "CANCELLED: the install stopped");
-        let body = BODY_GRACE + Duration::from_secs(file.size / SLOWEST);
-        let response = request(gallery, id, file, Some(body))?;
-        let path = staging.join(&file.path);
-        if let Some((folder, _)) = file.path.split_once('/') {
-            match std::fs::create_dir(staging.join(folder)) {
-                Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error).context(FAILED),
-                _ => {}
-            }
+    // The files share the line, so each may take as long as all of them.
+    let agent = agent(&gallery.repo, None, Some(BODY_GRACE + Duration::from_secs(total / SLOWEST)));
+    let done = Mutex::new(0);
+    let received = |bytes: u64| {
+        let mut done = done.lock().unwrap();
+        *done += bytes;
+        progress((*done as f32 / total as f32).min(1.0));
+    };
+    let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
+    std::thread::scope(|scope| {
+        for _ in 0..AT_ONCE.min(listed.files.len()) {
+            scope.spawn(|| {
+                while let Some(file) = listed.files.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    if let Err(error) = download_file(&agent, gallery, id, file, staging, flag, &received) {
+                        if flag.compare_exchange(RUNNING, STOPPED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                            *failed.lock().unwrap() = Some(error);
+                        }
+                        return;
+                    }
+                }
+            });
         }
-        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).context(FAILED)?;
-        let mut reader = response.into_body().into_reader().take(file.size + 1);
-        let (mut hash, mut length) = (Sha256::new(), 0u64);
-        loop {
-            ensure!(!stopped(), "CANCELLED: the install stopped");
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|_| anyhow!("OFFLINE: The download stopped. Check your internet connection."))?;
-            if read == 0 {
-                break;
-            }
-            length += read as u64;
-            ensure!(length <= file.size, CORRUPT);
-            hash.update(&buffer[..read]);
-            out.write_all(&buffer[..read]).context(FAILED)?;
-            done += read as u64;
-            progress((done as f32 / total as f32).min(1.0));
-        }
-        let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        ensure!(length == file.size && sum == file.sha256, CORRUPT);
-        out.sync_all().context(FAILED)?;
+    });
+    if let Some(error) = failed.into_inner().unwrap() {
+        return Err(error);
     }
+    ensure!(flag.load(Ordering::SeqCst) == RUNNING, "CANCELLED: the install stopped");
     // The list shows what the plugin does from its manifest, so the plugin must be the one it describes.
     let downloaded: Value = serde_json::from_slice(&std::fs::read(staging.join("plugin.json")).context(FAILED)?)
         .map_err(|_| anyhow!(CORRUPT))?;
@@ -922,6 +924,45 @@ fn download(
         ensure!(!picture.exists() || is_preview(effect.kind, &std::fs::read(&picture).context(FAILED)?), CORRUPT);
     }
     Ok(())
+}
+
+fn download_file(
+    agent: &ureq::Agent,
+    gallery: &Gallery,
+    id: &str,
+    file: &Listing,
+    staging: &Path,
+    flag: &AtomicU8,
+    received: &impl Fn(u64),
+) -> Result<()> {
+    let stopped = || flag.load(Ordering::SeqCst) != RUNNING;
+    ensure!(!stopped(), "CANCELLED: the install stopped");
+    let response = request(agent, gallery, id, file)?;
+    let path = staging.join(&file.path);
+    if let Some((folder, _)) = file.path.split_once('/') {
+        match std::fs::create_dir(staging.join(folder)) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error).context(FAILED),
+            _ => {}
+        }
+    }
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).context(FAILED)?;
+    let mut reader = response.into_body().into_reader().take(file.size + 1);
+    let (mut hash, mut length, mut buffer) = (Sha256::new(), 0u64, vec![0; 1 << 16]);
+    loop {
+        ensure!(!stopped(), "CANCELLED: the install stopped");
+        let read = reader.read(&mut buffer).map_err(|_| anyhow!(DISCONNECTED))?;
+        if read == 0 {
+            break;
+        }
+        length += read as u64;
+        ensure!(length <= file.size, CORRUPT);
+        hash.update(&buffer[..read]);
+        out.write_all(&buffer[..read]).context(FAILED)?;
+        received(read as u64);
+    }
+    let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    ensure!(length == file.size && sum == file.sha256, CORRUPT);
+    out.sync_all().context(FAILED)
 }
 
 /// Puts the checked files in place of the plugin's folder, whose old version goes to the Trash.
@@ -1354,21 +1395,6 @@ mod tests {
             [
                 "Adds 2 pictures and 1 sound of its own to your video and Media (4 KB).",
                 "Reads where the sound goes quiet.",
-            ]
-        );
-        // A copy edited until its manifest no longer reads could do only what every plugin can.
-        std::fs::write(home.plugins().join("beep/plugin.json"), "{").unwrap();
-        let entry = entries(&gallery, &home.plugins()).remove(0);
-        assert_eq!(entry.state, State::Changed);
-        let old: Vec<_> = entry.summary.iter().filter(|line| !line.new).map(|line| line.text.as_str()).collect();
-        assert_eq!(
-            old,
-            [
-                "Can change anything in this project, as one step you can undo.",
-                "Can't reach the internet, your files or other apps.",
-                "Installing runs nothing. Opening it shows a preview: its script runs without changing your project.",
-                "It changes your project only when you press its button, or by itself after import or before export if \
-                 you turn that on.",
             ]
         );
     }

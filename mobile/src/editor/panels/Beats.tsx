@@ -10,9 +10,9 @@ import { color, font } from '../../theme';
 import type { Project } from '../../types';
 import { Button, Progress } from '../../ui';
 import { cutToBeat, findAgain, loadBeats, useBeats } from '../beats';
+import { Switch } from '../controls';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
-import { SwitchRow } from './Voice';
 
 /** Short enough for a third of the panel. */
 const SHORT = { calm: 'Calm', builds: 'To the drop', fast: 'Fast' };
@@ -161,12 +161,7 @@ export function BeatsPanel({ project, item }: { project: Project; item: Item }) 
             plan && <Consequences plan={plan} plans={plans} song={song} keepSound={keepSound} />
           )}
         </View>
-        <SwitchRow
-          label="Keep the videos' own sound"
-          value={keepSound}
-          lock={lock}
-          onChange={(on) => useBeats.setState({ keepSound: on })}
-        />
+        <Switch label="Keep the videos' own sound" on={[keepSound]} onChange={(on) => useBeats.setState({ keepSound: on })} />
         {!current && (
           <Button
             Icon={Scissors}

@@ -67,12 +67,7 @@ impl Part {
 pub fn part(project: &Project, clip_id: Option<&str>, asset_id: Option<&str>, range: Option<[i64; 2]>) -> Result<Part> {
     let (asset, clip) = match (clip_id, asset_id) {
         (Some(id), None) => {
-            let clip = project
-                .tracks
-                .iter()
-                .flat_map(|t| &t.clips)
-                .find(|c| c.id == id)
-                .with_context(|| format!("UNKNOWN_CLIP: {id}"))?;
+            let clip = project.clip(id).with_context(|| format!("UNKNOWN_CLIP: {id}"))?;
             let ClipContent::Media { asset_id, source_in_us, speed, reverse, ramp, .. } = &clip.content else {
                 bail!("INVALID_ARGUMENTS: {id} is a text clip; give a video, image or sound clip");
             };

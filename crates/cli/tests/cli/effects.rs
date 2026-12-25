@@ -1,8 +1,9 @@
 //! A project whose clip has a plugin effect, through `nuzky frame` and `nuzky render`: on a computer without the
 //! plugin it still saves frames and exports, says what it drew without, and looks as the project without the effect.
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 
+use super::capcut_open::run;
 use nuzky_engine::{
     Project,
     edit::{EditCmd, new_id},
@@ -15,19 +16,18 @@ fn ffmpeg_available() -> bool {
 }
 
 /// The CLI with Nuzky's data, cache and home of its own under `home`.
-fn nuzky(home: &Path, args: &[&Path]) -> Output {
+pub(crate) fn nuzky(home: &Path, args: &[impl AsRef<std::ffi::OsStr>]) -> Command {
     let mut cli = Command::new(env!("CARGO_BIN_EXE_nuzky"));
     cli.env("HOME", home)
         .env("NUZKY_DATA_DIR", home.join("data"))
         .env("XDG_DATA_HOME", home.join("xdg-data"))
         .env("XDG_CACHE_HOME", home.join("xdg-cache"))
-        .env("XDG_RUNTIME_DIR", home.join("run"));
-    let out = cli.args(args).output().unwrap();
-    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    out
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .args(args);
+    cli
 }
 
-fn decoded(path: &Path) -> Vec<u8> {
+pub(crate) fn decoded(path: &Path) -> Vec<u8> {
     let out = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
@@ -38,7 +38,7 @@ fn decoded(path: &Path) -> Vec<u8> {
     out.stdout
 }
 
-fn mae(a: &[u8], b: &[u8]) -> f64 {
+pub(crate) fn mae(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
     a.iter().zip(b).map(|(&x, &y)| (x as f64 - y as f64).abs()).sum::<f64>() / a.len() as f64
 }
@@ -86,7 +86,7 @@ fn a_project_whose_plugin_is_missing_saves_frames_and_exports_without_the_effect
     let time = Path::new("0.2");
     let frame = |project: &Path, name: &str| {
         let out = dir.join(name);
-        let run = nuzky(&home, &[Path::new("frame"), project, time, &out]);
+        let run = run(&mut nuzky(&home, &[Path::new("frame"), project, time, &out]));
         (decoded(&out), String::from_utf8_lossy(&run.stderr).into_owned())
     };
     let (expected, quiet) = frame(&plain, "plain.png");
@@ -100,7 +100,7 @@ fn a_project_whose_plugin_is_missing_saves_frames_and_exports_without_the_effect
 
     let export = |project: &Path, name: &str| {
         let out = dir.join(name);
-        let run = nuzky(&home, &[Path::new("render"), project, &out]);
+        let run = run(&mut nuzky(&home, &[Path::new("render"), project, &out]));
         (decoded(&out), String::from_utf8_lossy(&run.stderr).into_owned())
     };
     let (exported_plain, _) = export(&plain, "plain.mp4");

@@ -191,9 +191,6 @@ export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock:
 
 /** Every text style, the text's own marked; one brings its animations along. */
 function Styles({ project, clip, style }: { project: Project; clip: Clip; style: TextStyle }) {
-  const presets = usePresets()?.texts ?? null;
-  const samples = useSamples(presets && presets.map((p) => ['Aa', p.style]), 60);
-  const unit = canvasUnit(project.canvas);
   const pick = async (preset: TextPreset) => {
     const done = await editNext((now) => {
       const text = findClip(now, clip.id)?.clip;
@@ -201,18 +198,25 @@ function Styles({ project, clip, style }: { project: Project; clip: Clip; style:
     });
     if (done && preset.animIn) passEntry(done, [clip.id]);
   };
+  return <StyleTiles looks={[style]} unit={canvasUnit(project.canvas)} onPick={(preset) => pick(preset).catch(fail)} />;
+}
+
+/** Every text style as a tile, marked when all the `looks` have it. */
+export function StyleTiles({ looks, unit, onPick }: { looks: TextStyle[]; unit: number; onPick: (preset: TextPreset) => void }) {
+  const presets = usePresets()?.texts ?? null;
+  const samples = useSamples(presets && presets.map((p) => ['Aa', p.style]), 60);
   return (
     <SideRow>
       {(reveal) =>
         presets?.map((preset, i) => {
-          const on = sameStyle(preset.style, style, unit);
+          const on = looks.every((look) => sameStyle(preset.style, look, unit));
           return (
             <Pressable
               key={preset.name}
               accessibilityRole="radio"
               accessibilityLabel={`Style ${preset.name}`}
               accessibilityState={{ selected: on }}
-              onPress={() => pick(preset).catch(fail)}
+              onPress={() => onPick(preset)}
               onLayout={on ? reveal : undefined}
               style={[styles.preset, on && styles.presetOn]}>
               {samples[i] ? (

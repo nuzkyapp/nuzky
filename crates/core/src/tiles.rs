@@ -45,13 +45,7 @@ pub enum TileScene {
     /// at the one said at `at_us` or next; the sample video and its words when the project has no picture or no
     /// transcript.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-    Captions {
-        look: Box<TileLook>,
-        at_us: i64,
-        max_words: Option<u8>,
-        max_chars: Option<u8>,
-        clip_ids: Option<Vec<String>>,
-    },
+    Captions { look: Box<TileLook>, at_us: i64, max_words: Option<u8>, clip_ids: Option<Vec<String>> },
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -71,8 +65,6 @@ pub struct TileRequest {
 pub struct TileFrame {
     pub url: String,
     pub at_us: i64,
-    pub width: u32,
-    pub height: u32,
     pub frames: u32,
     pub fps: f32,
 }
@@ -225,7 +217,7 @@ impl Worker {
                     TileScene::Edits { cmds, at_us, from_us, until_us } => {
                         edits_shot(&job.project, waiting, cmds, *at_us, (*from_us, *until_us))
                     }
-                    TileScene::Captions { look, at_us, max_words, max_chars, clip_ids } => {
+                    TileScene::Captions { look, at_us, max_words, clip_ids } => {
                         let words = words
                             .entry(clip_ids.clone())
                             .or_insert_with(|| {
@@ -235,7 +227,7 @@ impl Worker {
                             })
                             .as_ref();
                         words.context("no words").and_then(|words| {
-                            let grouping = crate::speech::grouping(&words.project, *max_words, *max_chars);
+                            let grouping = crate::speech::grouping(&words.project, *max_words);
                             captions_shot(words, look, *at_us, grouping, clip_ids.as_deref())
                         })
                     }
@@ -345,8 +337,6 @@ impl Worker {
         Ok(TileFrame {
             url: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)),
             at_us: shot.at_us,
-            width: w,
-            height: h,
             frames: count,
             fps,
         })
@@ -422,15 +412,7 @@ fn motion_times(project: &Project, from_us: i64, until_us: i64) -> Vec<i64> {
 /// The key names the project after `cmds`, not the edits: once one tile of a list is chosen, the others would leave the
 /// project as they would have before, so their pictures stay.
 fn edits_shot(base: &Project, waiting: usize, cmds: &[EditCmd], at_us: i64, window: (i64, i64)) -> Result<Shot> {
-    let mut project = base.clone();
-    let applied = catch_unwind(AssertUnwindSafe(|| {
-        cmds.iter().cloned().try_for_each(|cmd| project.apply(cmd).map(drop))?;
-        nuzky_session::validate(&project)
-    }));
-    match applied {
-        Ok(result) => result?,
-        Err(_) => bail!("the edits failed"),
-    }
+    let project = crate::timeline::with_edits(base, cmds.to_vec())?;
     let effects = nuzky_engine::plugin_effects::stamp(&project);
     let key = hash(&(waiting, serde_json::to_vec(&project)?, effects, at_us, window));
     let at_us = on_frame(&project, at_us);

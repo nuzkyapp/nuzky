@@ -230,7 +230,7 @@ pub(crate) fn plan_for(
     })
 }
 
-fn video_clip<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a Asset)> {
+pub(crate) fn video_clip<'a>(project: &'a Project, clip_id: &str) -> Result<(&'a Clip, &'a Asset)> {
     let clip = project
         .tracks
         .iter()

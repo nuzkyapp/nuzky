@@ -22,8 +22,7 @@ import {
   newOutline,
   overlayPlace,
   presetText,
-  selectOverlay,
-  selectText,
+  selectPart,
   selectedOverlay,
   thumbnailOf,
   useCover,
@@ -140,7 +139,7 @@ function AddImage({ format, count }: { format: ThumbnailFormat; count: number })
 
 function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cover: Thumbnail; draft: boolean }) {
   const f = coverFormat(format);
-  const hidden = useCoverHidden();
+  const hidden = useCover((s) => s.hidden);
   const models = useCover((s) => s.models);
   // Clicking the picture on the cover selects it, which opens its zoom and position.
   const frameSelected = useCover((s) => s.selected === "frame");
@@ -182,7 +181,7 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
                 <li key={i}>
                   <button
                     type="button"
-                    onClick={() => void selectText(format, i)}
+                    onClick={() => void selectPart(format, i)}
                     className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08]"
                     title="Select this text"
                   >
@@ -266,7 +265,7 @@ function OverlayList({ format, cover }: { format: ThumbnailFormat; cover: Thumbn
           <li key={i}>
             <button
               type="button"
-              onClick={() => void selectOverlay(format, i)}
+              onClick={() => void selectPart(format, `overlay:${i}`)}
               className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08]"
               title="Select this image"
             >
@@ -317,16 +316,11 @@ function OverlayInspector({ format, index }: { format: ThumbnailFormat; index: n
   );
 }
 
-/** The share of each text of the open cover the person covers, from the cover on screen. */
-function useCoverHidden(): number[] {
-  return useCover((s) => s.hidden);
-}
-
 function TextInspector({ format, index }: { format: ThumbnailFormat; index: number }) {
   const { withKey } = useKeyLabels();
   const [position, setPosition] = useState(false);
   const text = useEditor((s) => thumbnailOf(s.snap?.project, format)?.texts[index]);
-  const hidden = useCoverHidden()[index] ?? 0;
+  const hidden = useCover((s) => s.hidden)[index] ?? 0;
   if (!text) return null;
   const setStyle = (patch: StylePatch, key: string) => void editText(format, index, (t) => ({ ...t, style: patched(t.style, patch) }), `style:${key}`);
   const setTransform = (patch: Partial<Thumbnail["frame"]>, key: string) => void editText(format, index, (t) => ({ ...t, transform: { ...t.transform, ...patch } }), `transform:${key}`);

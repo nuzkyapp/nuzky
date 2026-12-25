@@ -288,27 +288,17 @@ pub fn read(bytes: &[u8], folder: &Path) -> Result<Read> {
             }
         };
         let kind = match track.kind.as_str() {
-            "video" => TrackKind::Video,
+            "video" | "text" | "subtitle" => TrackKind::Video,
             "audio" => TrackKind::Audio,
-            "text" | "subtitle" => TrackKind::Video,
-            "effect" => {
-                unread.add("Effects");
-                continue;
-            }
-            "filter" => {
-                unread.add("Filters");
-                continue;
-            }
-            "adjust" => {
-                unread.add("Adjustment layers");
-                continue;
-            }
-            "sticker" => {
-                unread.add("Stickers");
-                continue;
-            }
             other => {
-                unread.add(format!("A {} track", if other.is_empty() { "nameless" } else { other }));
+                unread.add(match other {
+                    "effect" => "Effects".to_owned(),
+                    "filter" => "Filters".to_owned(),
+                    "adjust" => "Adjustment layers".to_owned(),
+                    "sticker" => "Stickers".to_owned(),
+                    "" => "A nameless track".to_owned(),
+                    other => format!("A {other} track"),
+                });
                 continue;
             }
         };
@@ -617,7 +607,6 @@ fn media_clip(
     };
     Ok(Some(MediaClip {
         name,
-        media,
         path,
         source_in_us,
         source_out_us: source_in_us + source_us,

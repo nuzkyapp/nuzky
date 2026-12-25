@@ -186,7 +186,7 @@ fn edit(host: &Host, run_id: &str, samples: &[Asset], breath: Duration) -> Resul
         &keys,
         &state.project,
         look,
-        crate::speech::grouping(&state.project, None, None),
+        crate::speech::grouping(&state.project, None),
     )?;
     let expect = state.unchanged();
     host.session.apply_edits(run_id, &new_id(), vec![captions], expect)?;
@@ -208,6 +208,18 @@ mod tests {
         (dir, store, asset)
     }
 
+    /// Tries for up to 10 s: a program another test starts holds a copy of a project's lock for a moment.
+    fn once_unlocked<T>(mut attempt: impl FnMut() -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(done) = attempt() {
+                return done;
+            }
+            assert!(std::time::Instant::now() < deadline, "the project stayed locked");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn a_new_tour_removes_the_earlier_tours_projects_but_the_open_one() {
         let (dir, _, asset) = installed("again");
@@ -219,11 +231,14 @@ mod tests {
         std::fs::write(&history, "{}").unwrap();
         let reel = tours.join(format!("{}-reel-1.nuzky", new_id()));
         store::create(&reel, &project).unwrap();
-        let open = tour_project(&tours);
+        let open = once_unlocked(|| {
+            let open = tour_project(&tours);
+            (!earlier.exists()).then_some(open)
+        });
         assert!(!earlier.exists() && !history.exists() && !store::sidecar(&earlier, ".lock").exists());
         assert!(reel.exists() && !is_tour_project(&reel) && is_tour_project(&open));
         store::create(&open, &project).unwrap();
-        let session = ProjectSession::open(&open, Mode::Write, None).unwrap();
+        let session = once_unlocked(|| ProjectSession::open(&open, Mode::Write, None).ok());
         let next = tour_project(&tours);
         assert!(open.exists() && next != open);
         drop(session);

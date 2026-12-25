@@ -8,6 +8,7 @@ import { closeSource } from "./source";
 import { actionOf, chordsOf } from "./keys";
 import { atPictureEnd, videoEndReason } from "./soundPlace";
 import { stopPreview, useSounds } from "./sounds";
+import { queue, until } from "./waiting";
 import type { MicLevel } from "./types";
 
 /**
@@ -69,12 +70,7 @@ function listenOnce() {
 }
 
 /** Opening and closing the microphone, one after the other, so a quick close never overtakes an open. */
-let microphoneCalls: Promise<unknown> = Promise.resolve();
-const inTurn = <T>(call: () => Promise<T>) => {
-  const next = microphoneCalls.then(call, call);
-  microphoneCalls = next.catch(() => {});
-  return next;
-};
+const inTurn = queue();
 
 /** Shows the voiceover in the library's place; to record, it opens the microphone for its meter. */
 export async function openVoiceover() {
@@ -169,20 +165,6 @@ export function cancelCountdown() {
   if (useVoiceover.getState().phase === "countdown") useVoiceover.setState({ phase: "ready" });
 }
 
-/** Resolves whether `ok` came true within `ms`. */
-function until(ok: () => boolean, ms: number) {
-  return new Promise<boolean>((resolve) => {
-    if (ok()) return resolve(true);
-    const done = (result: boolean) => {
-      stop();
-      window.clearTimeout(timeout);
-      resolve(result);
-    };
-    const stop = useEditor.subscribe(() => ok() && done(true));
-    const timeout = window.setTimeout(() => done(ok()), ms);
-  });
-}
-
 async function begin() {
   const { startUs } = useVoiceover.getState();
   // The microphone would hear the video from the speakers.
@@ -192,7 +174,7 @@ async function begin() {
   if (project && startUs < projectDuration(project) - US / project.canvas.fps) void api.play();
   // The picture waits for the sound card before it moves, so the take starts with the first moving frame and goes
   // where that frame is; on an empty timeline or at its end, nothing moves and it starts where the playhead stands.
-  const moving = await until(() => useEditor.getState().playing && useEditor.getState().timeUs > startUs, 600);
+  const moving = await until(useEditor, () => useEditor.getState().playing && useEditor.getState().timeUs > startUs, 600);
   const unmute = () => void api.setPreviewMuted(usePreview.getState().muted);
   if (useVoiceover.getState().phase !== "countdown") {
     void api.pause();

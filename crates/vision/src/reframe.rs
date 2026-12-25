@@ -804,7 +804,7 @@ mod tests {
     }
 
     /// A wide clip of `file` in tmp-test on a 16:9 project, reframed to 9:16, and the face models.
-    fn reframed(file: &str, split_at: Option<i64>) -> (Project, Reframe, std::path::PathBuf) {
+    fn reframed(file: &str) -> (Project, Reframe, std::path::PathBuf) {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test").join(file);
         let path = dunce::canonicalize(&path)
             .unwrap_or_else(|_| panic!("tmp-test/{file} is missing: run scripts/fixtures.sh"));
@@ -818,10 +818,6 @@ mod tests {
             EditCmd::AddClip { asset_id: "wide".into(), start_us: None, track_id: None },
         ] {
             project.apply(cmd).unwrap();
-        }
-        if let Some(at_us) = split_at {
-            let first = project.tracks[0].clips[0].id.clone();
-            project.apply(EditCmd::SplitClip { clip_id: first, at_us }).unwrap();
         }
         let reframed =
             reframe(&project, &models, (1080, 1920), None, &std::env::temp_dir(), &AtomicBool::new(false), &mut |_| {})
@@ -861,7 +857,7 @@ mod tests {
     #[test]
     #[ignore = "Requires scripts/fixtures.sh media and models; run with scripts/isolated.sh"]
     fn a_letterboxed_film_with_a_cut_fills_a_vertical_frame_and_jumps_with_the_cut() {
-        let (project, reframed, models) = reframed("wide-cut.mp4", None);
+        let (project, reframed, models) = reframed("wide-cut.mp4");
         assert_eq!((reframed.followed.len(), reframed.centred.len()), (1, 0));
         let clip = &project.tracks[0].clips[0];
         let keys: Vec<i64> = clip.keyframes.iter().map(|k| k.t_us).collect();

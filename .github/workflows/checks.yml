@@ -1,8 +1,9 @@
 name: Checks
 
-# Lint, types, both builds, Rust tests, dependency audits and the checks without AVX on Linux for every
-# non-draft pull request and push to main. Public-repository runners are free. scripts/check.sh adds
-# the full tests with media and models and the UI flows locally before a release.
+# Lint, types, both builds, Rust tests, audits of changed dependencies and the checks without AVX on Linux for every
+# non-draft pull request, those of Rust only when it changes something Rust reads, and for main, where of the merges that
+# come during a run only the newest is checked. Public-repository runners are free. scripts/check.sh adds the full tests
+# with media and models and the UI flows locally before a release.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -11,86 +12,103 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.ref || github.run_id }}
+  # On main a run finishes, or a row of merges would leave none to save the build cache the pull requests start from.
+  # A run on request has a group of its own, so it neither waits nor takes the place of a merge.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  # What branch protection waits for: it passes only when the jobs it needs did. GitHub takes a skipped check for a passed
+  # one, so always() has it run after a failed or cancelled job too. On a draft it has another name: a `Checks` skipped
+  # there would count for the same commit once the pull request is ready, until the real one starts minutes later.
+  # It must not wait on a machine of its own: GitHub runs 20 at a time, and that many waiting would leave none for the
+  # jobs they wait for.
   checks:
-    name: Checks
+    name: ${{ github.event.pull_request.draft && 'Draft, not checked' || 'Checks' }}
+    needs: [lint, tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        if: ${{ !github.event.pull_request.draft }}
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null
+
+  lint:
+    name: Lint, builds and old processors
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Changed
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          rust=$(bash scripts/rust-affected.sh)
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+      - if: steps.changed.outputs.rust == 'true'
+        uses: ./.github/actions/linux-rust
+        with:
+          save: 'true'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
-      - name: Install Rust
-        run: rustup update stable --no-self-update && rustup default stable
-      # rust-cache leaves the root Cargo.toml out of its key. Without its hash here, a change of the build profiles
-      # kept restoring a build cargo threw away, so every run compiled all dependencies again and saved nothing. Its
-      # version line stays out: with it, the first runs after a new version started from an empty cache.
-      - name: Build profiles
-        id: profiles
-        run: echo "hash=$(grep -v '^version = ' Cargo.toml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
-      # Only main saves; pull requests read main's cache and never push it out of the repository's 10 GB.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # ci.yml's Linux clippy and tests start from this cache too.
-          shared-key: checks-ffmpeg-v1-${{ steps.profiles.outputs.hash }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install Linux dependencies
-        run: bash scripts/setup-ubuntu-deps.sh
-      - name: Install QEMU and espeak-ng
-        run: sudo apt-get install -y qemu-user-static espeak-ng
       - run: npm ci
-      - run: npm audit --omit=dev --audit-level=high
-      - name: Rust advisories and licences
+      # An advisory published today is no fault of a change that leaves the packages alone; advisories.yml finds it.
+      - name: Changed packages
+        id: packages
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/cargo-deny.tar.gz" \
-            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$HOME/.cargo/bin" --strip-components=1
+          changed() {
+            [[ -z $BASE || $BASE == 0000000000000000000000000000000000000000 ]] || ! git diff --quiet "$BASE" HEAD -- "$@"
+          }
+          [[ -z $BASE ]] || git fetch --quiet --no-tags --depth=1 origin "$BASE" || BASE=
+          if changed package.json package-lock.json site/package.json .github/workflows/checks.yml; then
+            echo "npm=true" >> "$GITHUB_OUTPUT"
+          fi
+          if changed Cargo.lock deny.toml '*Cargo.toml' scripts/setup-cargo-deny.sh .github/workflows/checks.yml; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.packages.outputs.npm == 'true'
+        run: npm audit --omit=dev --audit-level=high
+      - name: Rust advisories and licences
+        if: steps.packages.outputs.rust == 'true'
+        run: |
+          bash scripts/setup-cargo-deny.sh
           cargo deny --locked check advisories licenses
       - run: npm run lint
       - run: node --test 'scripts/*.test.mjs'
       - run: npm run build
       - run: npm run site:build
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: steps.changed.outputs.rust == 'true'
+        run: cargo fmt --all --check
+      - if: steps.changed.outputs.rust == 'true'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: ONNX Runtime
+        if: steps.changed.outputs.rust == 'true'
         run: node scripts/fetch-onnxruntime.mjs
-      - run: cargo test --workspace --locked --no-fail-fast
-      # The same files and checksums as scripts/fixtures.sh, only what the check without AVX2 needs.
-      - name: Face models and stills
-        run: |
-          models=tmp-test/xdg/data/nuzky/models
-          mkdir -p "$models"
-          while read -r file sha url; do
-            curl --fail --location --silent --show-error --output "$models/$file" "$url"
-            echo "$sha  $models/$file" | sha256sum --check
-          done <<'MODELS'
-          yunet-2026may.onnx ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0 https://media.githubusercontent.com/media/opencv/opencv_zoo/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet/face_detection_yunet_2026may.onnx
-          face-landmarks-v2.onnx 6fc4bae7e3e2c5c0870e8d1b764839c7dcefee7e96c874b454da8be514e19f47 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-landmarks-v2.onnx
-          face-blendshapes-v2.onnx 74029fcef4076695dd1129d9c45a3d766532745868bd1eb3cc1deff87e7d6d66 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-blendshapes-v2.onnx
-          MODELS
-          curl --fail --location --silent --show-error --range 0-10485759 --max-filesize 10485760 \
-            --output tmp-test/.epps-2019-10-04.mp4 \
-            https://images-assets.nasa.gov/video/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004~large.mp4
-          echo "0ceeb3bc5a834bbbc470b876ef959cf364da57d36a34b2b288704914202af105  tmp-test/.epps-2019-10-04.mp4" | sha256sum --check
-          ffmpeg -v error -y -ss 8.984 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
-            -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-open.png
-          ffmpeg -v error -y -ss 9.151 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
-            -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-blink.png
-      # ONNX Runtime is opened at run time, never linked, so Nuzky starts on CPUs without AVX2.
-      - name: Starts and finds faces without AVX2
+      # Naming one small test has cargo resolve the features of `cargo test`, whose dependencies are in the cache. Without
+      # optimising Nuzky's own crates this takes half as long; whisper.cpp and the other dependencies stay optimised.
+      - if: steps.changed.outputs.rust == 'true'
+        run: cargo build --locked --workspace --bins --test analysis
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      - name: Starts without AVX2
+        if: steps.changed.outputs.rust == 'true'
         env:
           XDG_DATA_HOME: ${{ github.workspace }}/tmp-test/xdg/data
           XDG_CACHE_HOME: ${{ github.workspace }}/tmp-test/xdg/cache
@@ -98,26 +116,25 @@ jobs:
         run: |
           ulimit -c 0
           mkdir -p "$XDG_RUNTIME_DIR"
-          cargo build --locked --workspace --all-targets
           for program in nuzky-app nuzky; do
             said=$(qemu-x86_64-static -cpu Nehalem "target/debug/$program" mcp 2>&1) || true
             [[ $said == *INVALID_ARGUMENTS* ]] || { echo "$program does not start on a CPU without AVX2: $said" >&2; exit 1; }
           done
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64-static -cpu Nehalem" \
-            cargo test --locked --workspace --lib -- --include-ignored runtime:: the_face_models
       # ggml loads the processor code this CPU runs (crates/analysis/src/ggml.rs); code for a newer one stops the
       # process with an illegal instruction at the first call into ggml.
       - name: Recognises speech without AVX
+        if: steps.changed.outputs.rust == 'true'
         env:
           XDG_DATA_HOME: ${{ github.workspace }}/tmp-test/xdg/data
           XDG_CACHE_HOME: ${{ github.workspace }}/tmp-test/xdg/cache
         run: |
           ulimit -c 0
           models=tmp-test/xdg/data/nuzky/models
-          curl --fail --location --silent --show-error --output "$models/ggml-tiny.bin" \
+          mkdir -p "$models"
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors --output "$models/ggml-tiny.bin" \
             https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin
           echo "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  $models/ggml-tiny.bin" | sha256sum --check
-          curl --fail --location --silent --show-error --output "$models/ggml-silero-v5.1.2.bin" \
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors --output "$models/ggml-silero-v5.1.2.bin" \
             https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin
           echo "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf  $models/ggml-silero-v5.1.2.bin" | sha256sum --check
           espeak-ng -v en-us -s 150 -w tmp-test/nehalem.wav "Nuzky cuts the video and writes the captions."
@@ -126,6 +143,73 @@ jobs:
           echo "$said"
           jq -e '[.words[].text | ascii_downcase] | any(startswith("video")) and any(startswith("caption"))' <<<"$said" \
             || { echo "nuzky-analyze did not recognise the speech on a CPU without AVX" >&2; exit 1; }
+
+  # One after the other, compiling and running the tests took 12 of the 18 minutes a pull request waited. More machines
+  # would each spend 3 minutes on setting up and compiling the engine again, and GitHub runs only 20 at a time for all
+  # pull requests together.
+  tests:
+    name: Rust tests (${{ matrix.part }})
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [engine, cli, rest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Changed
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          rust=$(bash scripts/rust-affected.sh)
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+      - if: steps.changed.outputs.rust == 'true'
+        uses: ./.github/actions/linux-rust
+      - name: ONNX Runtime
+        if: steps.changed.outputs.rust == 'true'
+        run: node scripts/fetch-onnxruntime.mjs
+      - if: steps.changed.outputs.rust == 'true'
+        run: bash scripts/test-part.sh ${{ matrix.part }}
+      # The rest of this job runs in the part that has built the tests of crates/vision.
+      # The same files and checksums as scripts/fixtures.sh, only what the check without AVX2 needs.
+      - name: Face models and stills
+        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
+        run: |
+          models=tmp-test/xdg/data/nuzky/models
+          mkdir -p "$models"
+          while read -r file sha url; do
+            curl --fail --location --silent --show-error --retry 5 --retry-all-errors --output "$models/$file" "$url"
+            echo "$sha  $models/$file" | sha256sum --check
+          done <<'MODELS'
+          yunet-2026may.onnx ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0 https://media.githubusercontent.com/media/opencv/opencv_zoo/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet/face_detection_yunet_2026may.onnx
+          face-landmarks-v2.onnx 6fc4bae7e3e2c5c0870e8d1b764839c7dcefee7e96c874b454da8be514e19f47 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-landmarks-v2.onnx
+          face-blendshapes-v2.onnx 74029fcef4076695dd1129d9c45a3d766532745868bd1eb3cc1deff87e7d6d66 https://raw.githubusercontent.com/tomasmach/nuzky-models/a4f7e3c99e0b1b971d69595a1c3efb64fbc18730/face-blendshapes-v2.onnx
+          MODELS
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors --range 0-10485759 --max-filesize 10485760 \
+            --output tmp-test/.epps-2019-10-04.mp4 \
+            https://images-assets.nasa.gov/video/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004~large.mp4
+          echo "0ceeb3bc5a834bbbc470b876ef959cf364da57d36a34b2b288704914202af105  tmp-test/.epps-2019-10-04.mp4" | sha256sum --check
+          ffmpeg -v error -y -ss 8.984 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
+            -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-open.png
+          ffmpeg -v error -y -ss 9.151 -i tmp-test/.epps-2019-10-04.mp4 -frames:v 1 \
+            -vf 'crop=396:704:447:8,scale=1080:1920:flags=lanczos,format=rgb24' tmp-test/face-blink.png
+      # ONNX Runtime is opened at run time, never linked, so Nuzky finds faces on CPUs without AVX2.
+      - name: Finds faces without AVX2
+        if: matrix.part == 'rest' && steps.changed.outputs.rust == 'true'
+        env:
+          XDG_DATA_HOME: ${{ github.workspace }}/tmp-test/xdg/data
+          XDG_CACHE_HOME: ${{ github.workspace }}/tmp-test/xdg/cache
+          # As scripts/test-part.sh built them.
+          CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+        run: |
+          ulimit -c 0
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64-static -cpu Nehalem" \
+            cargo test --locked --workspace --lib -- --include-ignored runtime:: the_face_models
 
   phone:
     name: Phone app
@@ -146,10 +230,14 @@ jobs:
         run: |
           if [[ -n $BASE && $BASE != 0000000000000000000000000000000000000000 ]] \
             && git fetch --quiet --no-tags --depth=1 origin "$BASE" \
-            && git diff --quiet "$BASE" HEAD -- mobile src assets .github/workflows/checks.yml; then
+            && git diff --quiet "$BASE" HEAD -- mobile src assets .github/workflows/checks.yml \
+            && [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -z $BASE ]] || ! git diff --quiet "$BASE" HEAD -- mobile/package.json mobile/package-lock.json .github/workflows/checks.yml; then
+            echo "packages=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.changed.outputs.run == 'true'
@@ -159,7 +247,7 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - if: steps.changed.outputs.run == 'true'
         run: npm ci
-      - if: steps.changed.outputs.run == 'true'
+      - if: steps.changed.outputs.packages == 'true'
         run: npm audit --omit=dev --audit-level=high
       - if: steps.changed.outputs.run == 'true'
         run: npx tsc --noEmit
@@ -187,10 +275,14 @@ jobs:
         run: |
           if [[ -n $BASE && $BASE != 0000000000000000000000000000000000000000 ]] \
             && git fetch --quiet --no-tags --depth=1 origin "$BASE" \
-            && git diff --quiet "$BASE" HEAD -- account; then
+            && git diff --quiet "$BASE" HEAD -- account .github/workflows/checks.yml \
+            && [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -z $BASE ]] || ! git diff --quiet "$BASE" HEAD -- account/package.json account/package-lock.json .github/workflows/checks.yml; then
+            echo "packages=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.changed.outputs.run == 'true'
@@ -200,7 +292,7 @@ jobs:
           cache-dependency-path: account/package-lock.json
       - if: steps.changed.outputs.run == 'true'
         run: npm ci
-      - if: steps.changed.outputs.run == 'true'
+      - if: steps.changed.outputs.packages == 'true'
         run: npm audit --audit-level=high
       - if: steps.changed.outputs.run == 'true'
         run: npm run typecheck

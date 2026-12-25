@@ -3,9 +3,10 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_session::jobs::check_cancel;
@@ -104,7 +105,36 @@ fn checksum(hash: Sha256) -> String {
     hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The models whose checksum this process found right, each with the size and time its file had then.
+static VERIFIED: Mutex<Vec<(PathBuf, String, u64, SystemTime)>> = Mutex::new(Vec::new());
+
+/// Whether the model at `path` is whole. Hundreds of megabytes are read for it once while Nuzky runs, and again when the
+/// file changed.
 pub(crate) fn installed(path: &Path, expected: Integrity<'_>, cancel: &AtomicBool) -> Result<bool> {
+    check_cancel(cancel)?;
+    let seen = || {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((path.to_owned(), expected.sha256.to_owned(), meta.len(), meta.modified().ok()?))
+    };
+    let before = seen();
+    if before.as_ref().is_some_and(|file| VERIFIED.lock().unwrap().contains(file)) {
+        return Ok(true);
+    }
+    let whole = matches(path, expected, cancel)?;
+    if whole && let Some(file) = seen().filter(|now| before.as_ref() == Some(now)) {
+        let mut verified = VERIFIED.lock().unwrap();
+        verified.retain(|(other, ..)| other != path);
+        verified.push(file);
+    }
+    Ok(whole)
+}
+
+/// Has the model at `path` read again the next time, as when someone asks for a repair.
+pub(crate) fn doubt(path: &Path) {
+    VERIFIED.lock().unwrap().retain(|(other, ..)| other != path);
+}
+
+fn matches(path: &Path, expected: Integrity<'_>, cancel: &AtomicBool) -> Result<bool> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -156,7 +186,7 @@ pub fn download(
     let mut resumed = std::fs::metadata(&part).is_ok_and(|file| file.len() > 0);
     loop {
         let result = transfer(url, &part, expected, cancel, &mut progress).and_then(|()| {
-            ensure!(installed(&part, expected, cancel)?, "MODEL_INVALID: checksum mismatch");
+            ensure!(matches(&part, expected, cancel)?, "MODEL_INVALID: checksum mismatch");
             Ok(())
         });
         match result {

@@ -7,16 +7,8 @@ import { maxCaptionWords, useSpeech } from "../../lib/speech";
 import type { CaptionLook } from "../../lib/textStyle";
 import { previewHandlers, useEditor, type EditInput } from "../../lib/store";
 import type { CaptionPreset, Clip, EditCmd, Project } from "../../lib/types";
-import { frameIn, reducedMotion, useCanvasRatio, type TileSource } from "../../lib/tiles";
+import { frameIn, reducedMotion, useCanvasRatio, useRestingPlayhead, type TileSource } from "../../lib/tiles";
 import { Button, IconButton, Menu, PictureGrid, TilePicture, lockedProps, useLockReason } from "../ui";
-
-/** The playhead while paused; playing keeps the moment it started from, so tiles are not drawn again every frame. */
-export function usePausedPlayhead(): number {
-  const at = useEditor((s) => (s.playing ? null : s.timeUs));
-  const last = useRef(0);
-  if (at !== null) last.current = at;
-  return last.current;
-}
 
 /** How long a caption style tile plays at most from the caption it shows: that caption and the next ones. */
 const PLAYS_US = 3_000_000;
@@ -31,7 +23,7 @@ export function useGenerateSource(clipIds: string[] | null): (look: CaptionLook)
   const revision = useEditor((s) => s.snap?.revision);
   const stored = useSpeech((s) => s.stored);
   const words = useSpeech((s) => s.captionWords);
-  const atUs = usePausedPlayhead();
+  const atUs = useRestingPlayhead();
   const maxWords = maxCaptionWords(words);
   return (look) => ({
     key: `generate ${epoch} ${revision} ${stored} ${atUs} ${maxWords} ${clipIds?.join(" ")} ${JSON.stringify(look)}`,
@@ -49,7 +41,7 @@ export function useRestyleSource(clip: Clip): (look: CaptionLook, scope: string,
   const revision = useEditor((s) => s.snap?.revision);
   const fps = useEditor((s) => s.snap?.project.canvas.fps || 30);
   const frameUs = 1e6 / fps;
-  const playhead = usePausedPlayhead();
+  const playhead = useRestingPlayhead();
   const end = clip.startUs + clip.durationUs;
   const on = playhead >= clip.startUs && playhead < end;
   const words = clip.content.type === "text" ? (clip.content.words ?? []) : [];

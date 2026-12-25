@@ -13,8 +13,9 @@ import {
   overlayPlace,
   thumbnailOf,
 } from "./coverParts";
+import { selectUntilTouched } from "./selectField";
 import { useSetup } from "./setup";
-import { aiLocked, currentEpoch, openExport, projectDuration, undoAction, useEditor } from "./store";
+import { aiLocked, currentEpoch, openExport, projectDuration, undoAction, useEditor, ifEnded } from "./store";
 import type { CoverCandidate, CoverPick, JobEvent, Project, Thumbnail, ThumbnailFormat, ThumbnailOverlay, ThumbnailText, VisionModels } from "./types";
 import { openTimelineOf, sameTimeline } from "./timelineViews";
 
@@ -219,7 +220,10 @@ export async function addText(format: ThumbnailFormat) {
   if (!snap || count === 0) return snap;
   useCover.setState({ selected: count - 1 });
   // The inspector shows the new text's field only now.
-  window.setTimeout(() => document.querySelector<HTMLTextAreaElement>("[data-cover-text]")?.select(), 0);
+  window.setTimeout(() => {
+    const field = document.querySelector<HTMLTextAreaElement>("[data-cover-text]");
+    if (field) selectUntilTouched(field);
+  }, 0);
   return snap;
 }
 
@@ -255,10 +259,10 @@ export function editOverlay(format: ThumbnailFormat, index: number, change: (ove
   );
 }
 
-/** Selects an image on the cover; one on the cover not made yet makes it first, so the inspector can edit it. */
-export async function selectOverlay(format: ThumbnailFormat, index: number) {
+/** Selects a text or an image on the cover; one on the cover not made yet makes it first, so the inspector can edit it. */
+export async function selectPart(format: ThumbnailFormat, part: number | `overlay:${number}`) {
   if (!thumbnailOf(useEditor.getState().snap?.project, format)) await chooseFrame(format, useEditor.getState().timeUs);
-  useCover.setState({ selected: `overlay:${index}` });
+  useCover.setState({ selected: part });
 }
 
 /** Takes an image off the cover, with Undo in a toast; it stays in the project. */
@@ -290,12 +294,6 @@ export function editText(format: ThumbnailFormat, index: number, change: (text: 
     },
     coalesce && `text:${index}:${coalesce}`,
   );
-}
-
-/** Selects a text of the cover; a text of the cover not made yet makes it first, so the inspector can edit it. */
-export async function selectText(format: ThumbnailFormat, index: number) {
-  if (!thumbnailOf(useEditor.getState().snap?.project, format)) await chooseFrame(format, useEditor.getState().timeUs);
-  useCover.setState({ selected: index });
 }
 
 /** Removes a text of the cover, with Undo in a toast. */
@@ -356,9 +354,7 @@ export async function downloadModels(then?: () => void) {
   try {
     const id = await api.startVisionModels(repair);
     useCover.setState({ modelsJob: id });
-    // Checking models that are all there can end before its id arrives here.
-    const job = useEditor.getState().jobs[id];
-    if (job && job.status !== "running") onCoverJob(job);
+    ifEnded(id, onCoverJob);
   } catch (e) {
     useCover.setState({ failed: plainError(errorText(e)), afterModels: null });
   } finally {

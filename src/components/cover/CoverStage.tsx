@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
-import { COVER_FORMATS, frameAt, chooseFrame, coverFormat, downloadModels, draftCover, editCover, editOverlay, editText, mask, selectOverlay, selectText, switchFormat, thumbnailOf, useCover } from "../../lib/cover";
+import { COVER_FORMATS, frameAt, chooseFrame, coverFormat, downloadModels, draftCover, editCover, editOverlay, editText, mask, selectPart, switchFormat, thumbnailOf, useCover } from "../../lib/cover";
 import { useEffectsVersion } from "../../lib/plugins";
 import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
@@ -142,8 +142,8 @@ export function CoverStage({ format, box }: { format: ThumbnailFormat; box: { w:
       id === null || id === "frame"
         ? useCover.setState({ selected: id })
         : id.startsWith(OVERLAY)
-          ? void selectOverlay(format, Number(id.slice(OVERLAY.length)))
-          : void selectText(format, Number(id)),
+          ? void selectPart(format, `overlay:${Number(id.slice(OVERLAY.length))}`)
+          : void selectPart(format, Number(id)),
     transform: (id) => {
       const c = cover();
       if (id.startsWith(OVERLAY)) return c?.overlays?.[Number(id.slice(OVERLAY.length))]?.transform ?? null;

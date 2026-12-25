@@ -252,7 +252,7 @@ fn free_media(args: &Args, app: &App) -> Result<Value> {
 static MEDIA_AT_START: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Deletes the projects whose time in the Trash is over, and once a day the copied videos and voiceovers no project
-/// names, such as those of clips that were replaced or of a project that was never made.
+/// names, such as those of clips that were replaced or of a project that was never made, and what was prepared from them.
 fn tidy(cache: &Path) -> Result<()> {
     crate::assistant::forget_exports(cache);
     let data = store::data_dir();
@@ -263,10 +263,17 @@ fn tidy(cache: &Path) -> Result<()> {
         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(24 * 60 * 60)));
     if !recent {
         freed += trash::free(&data, std::mem::take(&mut *MEDIA_AT_START.lock().unwrap()))?;
+        let projects = || Ok([nuzky_core::library::known_projects()?, trash::projects(&data)].concat());
+        match storage::sweep(cache, projects) {
+            Ok(bytes) => freed += bytes,
+            Err(error) => log::warn!("prepared media no project uses stays: {error:#}"),
+        }
         std::fs::write(&done, "")?;
     }
     if freed > 0 {
-        log::info!("freed {freed} bytes of copied videos, voiceovers and deleted projects");
+        log::info!(
+            "freed {freed} bytes of copied videos, voiceovers, deleted projects and what was prepared from them"
+        );
     }
     Ok(())
 }
@@ -281,7 +288,8 @@ pub fn computer() -> Computer {
     Computer {
         memory_gb: memory_gb(),
         speech_models: models,
-        face_models: nuzky_vision::models::missing(nuzky_vision::models::ALL, &nuzky_analysis::models_dir()).is_empty(),
+        face_models: nuzky_vision::models::missing(nuzky_vision::models::FRAMES, &nuzky_analysis::models_dir())
+            .is_empty(),
     }
 }
 
@@ -368,7 +376,8 @@ pub fn in_front(on: bool) {
 }
 
 /// Runs once as the app starts, before anything reads settings or adds media.
-pub fn start(library: &Library) {
+pub fn start(library: &Library, cache: &Path) {
+    crate::work::forget_frames(cache);
     *MEDIA_AT_START.lock().unwrap() = trash::owned(&store::data_dir());
     if let Err(error) = follow_data_dir(library) {
         log::warn!("moving the collections: {error:#}");

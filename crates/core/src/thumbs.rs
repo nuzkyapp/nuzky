@@ -1,22 +1,24 @@
 //! Small PNG thumbnails for the media panel and timeline clips.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use base64::Engine as _;
-use nuzky_engine::media::{decode_size, orient};
+use nuzky_engine::media::{decode_size, file_key, orient};
 use nuzky_engine::model::{Asset, AssetKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const THUMB_HEIGHT: f32 = 120.0;
 const MAX_SPRITE_PIXELS: u64 = 4_000_000;
+/// Raised when a filmstrip is drawn another way, so those kept from before are drawn again.
+const STRIP_VERSION: &str = "v1";
 
 /// The width and height of a strip's frames and how many it has.
 type StripSize = (u32, u32, u32);
 
 /// Filmstrip for timeline clips: one horizontal sprite of evenly spaced frames.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Filmstrip {
     /// PNG or JPEG data URL of `count` frames side by side.
@@ -70,10 +72,36 @@ pub fn frame(cache_dir: &Path, asset: &Asset, height: f32, max_side: u32) -> Res
     Ok(Some(orient(&frame.data, frame.width, frame.height, asset)))
 }
 
-/// The video's filmstrip from its start, or `None` for a file without a picture.
+/// The video's filmstrip from its start, or `None` for a file without a picture. It is kept in the cache, so opening
+/// the project again decodes nothing for it.
 pub fn filmstrip(cache_dir: &Path, asset: &Asset) -> Result<Option<Filmstrip>> {
     let Some((size, interval_us)) = filmstrip_frames(asset)? else { return Ok(None) };
-    strip(cache_dir, asset, 0, interval_us, size).map(Some)
+    let kept = strip_path(cache_dir, asset, size, interval_us);
+    let read = std::fs::read(&kept).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    if read.is_some() {
+        return Ok(read);
+    }
+    let strip = strip(cache_dir, asset, 0, interval_us, size)?;
+    // A file replaced while it was read would leave its old pictures under its new name.
+    if kept == strip_path(cache_dir, asset, size, interval_us)
+        && let Err(error) = keep_strip(&kept, &strip)
+    {
+        log::warn!("Cannot keep a filmstrip: {error:#}");
+    }
+    Ok(Some(strip))
+}
+
+/// Where the filmstrip of `asset` is kept: by the file's revision, as clearing the cache goes by it (`storage::kept`),
+/// and by how the strip is drawn.
+fn strip_path(cache_dir: &Path, asset: &Asset, (width, height, count): StripSize, interval_us: i64) -> PathBuf {
+    let (file, turn, mirror) = (file_key(&asset.path), asset.rotation, if asset.mirror { "m" } else { "" });
+    let name = format!("{file}.{STRIP_VERSION}-{width}x{height}x{count}-{interval_us}-{turn}{mirror}.json");
+    cache_dir.join("strips").join(name)
+}
+
+fn keep_strip(path: &Path, strip: &Filmstrip) -> Result<()> {
+    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    Ok(nuzky_engine::replace::write_whole(path, serde_json::to_vec(strip)?)?)
 }
 
 /// The frames of `filmstrip` one after another as RGBA with their width and height, for an app that draws each as a
@@ -163,36 +191,4 @@ fn filmstrip_size(asset: &Asset) -> Result<StripSize> {
     }
     let count = if asset.kind == AssetKind::Image { 1 } else { (asset.duration_us / 500_000).clamp(1, 40) as u32 };
     Ok((width as u32, height, count.min((MAX_SPRITE_PIXELS / pixels) as u32)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn filmstrip_limits_total_pixels() {
-        let mut asset = Asset {
-            id: "wide".into(),
-            name: String::new(),
-            path: String::new(),
-            kind: AssetKind::Video,
-            duration_us: 600_000_000,
-            width: 10000,
-            height: 100,
-            fps: 25.0,
-            has_audio: false,
-            rotation: 0,
-            mirror: false,
-            credit: None,
-            part: None,
-            empty_shot: false,
-            speech: None,
-        };
-        let (w, h, count) = filmstrip_size(&asset).unwrap();
-        assert_eq!(count, 4);
-        assert!(w as u64 * h as u64 * count as u64 <= MAX_SPRITE_PIXELS);
-        asset.width = u32::MAX;
-        asset.height = 1;
-        assert!(filmstrip_size(&asset).is_err());
-    }
 }

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use nuzky_analysis::models_dir;
 use nuzky_core::jobs::Open;
 use nuzky_engine::edit::new_id;
@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use crate::jobs::{self, Report};
 use crate::work::check_room;
 
-/// The size of each set of models and what of it is not on the phone yet, in bytes: `all` is what Get set up
-/// offers, the others what one feature reads.
+/// The size of each set of models and what of it is not on the phone yet, in bytes: `frames` is what Get set up
+/// offers, the others but `all` what one feature reads.
 pub fn models() -> Value {
     let dir = models_dir();
     let sizes = |set: &[Model]| {
@@ -34,24 +34,29 @@ pub fn models() -> Value {
     })
 }
 
-/// Downloads the models of `set` the phone lacks.
-pub fn get(set: &[Model], cancel: &AtomicBool, report: Report) -> Result<()> {
+/// What the phone calls the face models, and the phase their download reports.
+pub const FACES: (&str, &str) = ("Face models", "Downloading the face models");
+
+/// Downloads the models of `set` the phone lacks, called `label` and reporting `phase`.
+pub fn get(set: &[Model], (label, phase): (&str, &str), cancel: &AtomicBool, report: Report) -> Result<()> {
     let dir = models_dir();
     check_room(models::missing(set, &dir).iter().map(|model| (model.path(&dir), model.size)))?;
-    download_models(set, false, "Downloading the face models", cancel, |part, phase| report(part, phase))
-        .map_err(|error| download_failed(error, "face models"))
+    download_models(set, false, phase, cancel, |part, phase| report(part, phase))
+        .map_err(|error| download_failed(error, &label.to_lowercase()))
 }
 
-/// Downloads the models of `name` (`all`, `background`, `person`, `eyes` or `object`) that are missing, each checked against its pinned
+/// Downloads the models of `name` (`all`, `frames`, `background`, `person`, `eyes` or `object`) that are missing, each checked against its pinned
 /// SHA-256, continuing where a download stopped. What the open project's clips waited for them to find starts then.
 pub fn download(name: &str) -> Result<Value> {
     let set = nuzky_core::vision::set(Some(name));
+    let called = if name == "all" { FACES } else { nuzky_core::vision::set_label(Some(name)) };
     let id = format!("vision-models:{}", new_id());
     let work = move |cancel: &AtomicBool, report: Report| {
-        get(set, cancel, report)?;
+        get(set, called, cancel, report)?;
         Ok(models())
     };
-    jobs::spawn_as(id.clone(), id, "vision-models", work, crate::prepare::go_on)
+    let cancel = jobs::JOBS.register(&id).ok_or_else(|| anyhow!(jobs::refused("vision-models")))?;
+    jobs::run(cancel, id.clone(), id, "vision-models", Some(called.1), work, crate::prepare::go_on)
 }
 
 /// The open project, as a job started for it reaches it: while it is still the open one.
@@ -89,7 +94,7 @@ pub fn reframe(host: Arc<Host>, size: (u32, u32), clip_ids: Option<Vec<String>>)
     let view = host.session.state()?;
     let open = Opened::of(host);
     jobs::spawn("reframe", move |cancel, report| {
-        get(models::REFRAME, cancel, report)?;
+        get(models::REFRAME, FACES, cancel, report)?;
         let placed = nuzky_core::vision::reframe(&open, &view, size, clip_ids.as_deref(), cancel, &mut |p, phase| {
             report(p, phase.unwrap_or_default())
         })?;

@@ -100,44 +100,11 @@ pub struct Transcript {
 /// Local transcription, greedy decoding without random temperature fallback.
 /// Silero VAD compaction is explicitly mapped back to source time. Token times are
 /// Whisper estimates, not forced alignment; inspect before destructive editing.
-pub fn transcribe_words(
-    source: AudioSource<'_>,
-    model_path: &Path,
-    vad_model_path: &Path,
-    language: &str,
-) -> Result<Transcript> {
-    transcribe_words_cancellable(source, model_path, vad_model_path, language, || false, |_| {})
-}
-
-pub fn transcribe_words_cancellable(
-    source: AudioSource<'_>,
-    model_path: &Path,
-    vad_model_path: &Path,
-    language: &str,
-    cancelled: impl Fn() -> bool,
-    progress: impl FnMut(f32),
-) -> Result<Transcript> {
-    transcribe_with_regions(source, model_path, vad_model_path, language, &[], cancelled, progress).map(|(t, _)| t)
-}
-
-/// Recognition plus its original VAD regions, retained only while measuring a new transcript. `names` are the
+/// Also returns the original VAD regions, retained only while measuring a new transcript. `names` are the
 /// user's spellings of names, oldest first, which Whisper reads as text heard just before each region: it then
 /// tends to write a name it hears that way. A hint, not a rule: it never adds a name nobody said.
-#[allow(clippy::too_many_arguments)]
-pub fn transcribe_with_regions(
-    source: AudioSource<'_>,
-    model_path: &Path,
-    vad_model_path: &Path,
-    language: &str,
-    names: &[String],
-    cancelled: impl Fn() -> bool,
-    progress: impl FnMut(f32),
-) -> Result<(Transcript, Vec<(usize, usize)>)> {
-    transcribe_by_region(source, model_path, vad_model_path, language, names, cancelled, progress, |_, _| {})
-}
-
-/// [`transcribe_with_regions`] that hands `recognised` the transcript so far after each region, and whether Whisper
-/// recognises more of them, beside which the word timing model can hear these words (`Aligner::hear_closed`).
+/// `recognised` gets the transcript so far after each region, and whether Whisper recognises more of them, beside
+/// which the word timing model can hear these words (`Aligner::hear_closed`).
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_by_region(
     source: AudioSource<'_>,

@@ -1,7 +1,7 @@
 //! The scene model on the sample video built into Nuzky (assets/sample, CC BY): a woman on a chair with a dog in
 //! her lap, a laptop and a cup on the desk. Run it with
 //! `scripts/isolated.sh cargo test --workspace --test vision scene:: -- --ignored`.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -10,10 +10,7 @@ use nuzky_vision::florence::Tokenizer;
 use nuzky_vision::models::FLORENCE_TOKENIZER;
 use nuzky_vision::scene::{describe, track};
 
-fn models() -> PathBuf {
-    let data = std::env::var_os("XDG_DATA_HOME").expect("run with scripts/isolated.sh");
-    PathBuf::from(data).join("nuzky/models")
-}
+use crate::vision::models;
 
 fn sample() -> nuzky_engine::model::Asset {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/spotlight-effect.mp4");

@@ -10,6 +10,7 @@ import { SONG, useTour } from "../../lib/tour";
 import type { Sound, SoundKind } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
 import { Button, Chip, IconButton, LockReason, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
+import { GetYtdlp, Nowrap } from "../YoutubeDialog";
 
 /** Round row action, as on the project's own audio. */
 const ACTION = "flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40";
@@ -238,12 +239,29 @@ function OnlineResults({ kind, titled = kind === "effect" }: { kind: SoundKind; 
   );
 }
 
+/** Sounds under their heading with how many there are, without it unless `titled`; nothing when there are none. */
+function SoundList({ title, titled = true, sounds, className = "", showKind }: { title: string; titled?: boolean; sounds: Sound[]; className?: string; showKind?: boolean }) {
+  const inProject = useInProject();
+  if (sounds.length === 0) return null;
+  return (
+    <section aria-label={title} className={`flex flex-col gap-0.5 ${className}`}>
+      {titled && (
+        <h3 className="mx-1.5 mb-1 flex items-baseline gap-1.5 text-[13px] font-semibold text-fg">
+          {title} <span className="tabular text-[12px] font-normal text-muted">{sounds.length}</span>
+        </h3>
+      )}
+      {sounds.map((sound) => (
+        <SoundRow key={sound.id} sound={sound} inProject={inProject.has(sound.id)} showKind={showKind} />
+      ))}
+    </section>
+  );
+}
+
 function Effects() {
   const all = useSounds((s) => s.builtIn);
   const builtIn = all.filter((s) => s.kind === "effect");
   const query = useSounds((s) => s.search.effect.query.trim().toLowerCase());
   const [category, setCategory] = useState<string | null>(null);
-  const inProject = useInProject();
   const categories = [...new Set(builtIn.map((s) => s.category ?? ""))];
   const shown = builtIn.filter((s) => (query ? [s.title, s.category ?? ""].some((t) => t.toLowerCase().includes(query)) : !category || s.category === category));
   // Kinds and the list scroll together, so the smallest window still shows several sounds.
@@ -258,18 +276,7 @@ function Effects() {
           ))}
         </div>
       )}
-      {shown.length > 0 && (
-        <section aria-label="Built in" className="flex flex-col gap-0.5">
-          {query && (
-            <h3 className="mx-1.5 mb-1 flex items-baseline gap-1.5 text-[13px] font-semibold text-fg">
-              Built in <span className="tabular text-[12px] font-normal text-muted">{shown.length}</span>
-            </h3>
-          )}
-          {shown.map((sound) => (
-            <SoundRow key={sound.id} sound={sound} inProject={inProject.has(sound.id)} showKind={!!query || !category} />
-          ))}
-        </section>
-      )}
+      <SoundList title="Built in" titled={!!query} sounds={shown} showKind={!!query || !category} />
       <OnlineResults kind="effect" />
     </div>
   );
@@ -328,6 +335,8 @@ function LinkField() {
 
 /** The video of the pasted link as a row to play and add, or why it can't be. */
 function LinkResult() {
+  const installing = useSounds((s) => s.installing);
+  const progress = useSounds((s) => s.progress["yt-dlp"] ?? 0);
   const link = useSounds((s) => s.link);
   const inProject = useInProject();
   if (link.loading)
@@ -342,8 +351,8 @@ function LinkResult() {
     );
   if (link.sound) return <SoundRow sound={link.sound} inProject={inProject.has(link.sound.id)} />;
   if (!link.error) return null;
-  if (link.error.startsWith("YTDLP_MISSING")) return <GetYtdlp />;
-  if (link.error.startsWith("YTDLP_OUTDATED")) return <GetYtdlp outdated />;
+  if (/^YTDLP_(MISSING|OUTDATED)/.test(link.error))
+    return <GetYtdlp of="song" className="mx-1.5 mb-1" outdated={link.error.startsWith("YTDLP_OUTDATED")} installing={installing ? progress : null} onInstall={() => installYtdlp(true)} />;
   const offline = link.error.startsWith("OFFLINE");
   return (
     <div role="alert" className="mx-1.5 mb-1 flex items-start gap-2 text-[12px] text-muted">
@@ -356,43 +365,6 @@ function LinkResult() {
       {!link.error.startsWith("INVALID_LINK") && !link.error.startsWith("PLAYLIST") && (
         <Button className="h-7 shrink-0 text-[12px]" onClick={() => openLink(link.url)}>
           Try again
-        </Button>
-      )}
-    </div>
-  );
-}
-
-/** Keeps "yt-dlp" whole, as a name split at its hyphen reads as two words. */
-const Nowrap = ({ children }: { children: string }) => <span className="whitespace-nowrap">{children}</span>;
-
-/** Nuzky downloads yt-dlp itself, so music from YouTube needs no terminal; it also replaces an outdated one the user installed. */
-function GetYtdlp({ outdated = false }: { outdated?: boolean }) {
-  const installing = useSounds((s) => s.installing);
-  const progress = useSounds((s) => s.progress["yt-dlp"] ?? 0);
-  return (
-    <div role="alert" className="mx-1.5 mb-1 flex items-center gap-2 text-[12px] text-muted">
-      <span className="min-w-0 flex-1">
-        {installing ? (
-          <>
-            Downloading <Nowrap>yt-dlp</Nowrap>… <span className="tabular">{Math.round(progress * 100)}%</span>
-          </>
-        ) : outdated ? (
-          <>
-            The <Nowrap>yt-dlp</Nowrap> on this computer couldn't get this song, probably because it's out of date. Nuzky can download its own and keep it updated.
-          </>
-        ) : (
-          <>
-            Music from YouTube comes through <Nowrap>yt-dlp</Nowrap>, a free tool. Nuzky can download it for you.
-          </>
-        )}
-      </span>
-      {installing ? (
-        <Button className="h-7 shrink-0 text-[12px]" onClick={() => api.soundCancel("yt-dlp")}>
-          Stop
-        </Button>
-      ) : (
-        <Button variant="primary" className="h-7 shrink-0 text-[12px]" onClick={() => installYtdlp(true)}>
-          Download yt-dlp
         </Button>
       )}
     </div>
@@ -463,7 +435,6 @@ function Music() {
   const linked = useSounds((s) => s.link.sound?.id);
   const downloaded = useSounds((s) => s.downloaded);
   const builtIn = useSounds((s) => s.builtIn);
-  const inProject = useInProject();
   // A song the user or an agent adds from a link joins the list with the asset.
   const assets = useEditor((s) => s.snap?.project.assets.length);
   useEffect(() => {
@@ -485,26 +456,8 @@ function Music() {
           ))}
         </div>
       )}
-      {songs.length > 0 && (
-        <section aria-label="Built in" className="flex flex-col gap-0.5">
-          <h3 className="mx-1.5 mb-1 flex items-baseline gap-1.5 text-[13px] font-semibold text-fg">
-            Built in <span className="tabular text-[12px] font-normal text-muted">{songs.length}</span>
-          </h3>
-          {songs.map((sound) => (
-            <SoundRow key={sound.id} sound={sound} inProject={inProject.has(sound.id)} />
-          ))}
-        </section>
-      )}
-      {shown.length > 0 && (
-        <section aria-label="From YouTube" className={`flex flex-col gap-0.5 ${songs.length > 0 ? "mt-2" : ""}`}>
-          <h3 className="mx-1.5 mb-1 flex items-baseline gap-1.5 text-[13px] font-semibold text-fg">
-            From YouTube <span className="tabular text-[12px] font-normal text-muted">{shown.length}</span>
-          </h3>
-          {shown.map((sound) => (
-            <SoundRow key={sound.id} sound={sound} inProject={inProject.has(sound.id)} />
-          ))}
-        </section>
-      )}
+      <SoundList title="Built in" sounds={songs} />
+      <SoundList title="From YouTube" sounds={shown} className={songs.length > 0 ? "mt-2" : ""} />
       {words && <OnlineResults kind="music" titled={shown.length + songs.length > 0} />}
     </div>
   );

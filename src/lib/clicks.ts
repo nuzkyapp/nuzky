@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "./api";
+import { plural } from "./beatText";
 import { aiLocked, enqueue, findClip, undoAction, useEditor } from "./store";
 import type { Snapshot, ZoomedOnClicks } from "./types";
 
@@ -20,8 +21,6 @@ useEditor.subscribe((s, prev) => {
   );
 });
 
-const clicks = (n: number) => `${n} click${n === 1 ? "" : "s"}`;
-
 async function zoom(clipIds: string[], fresh: boolean) {
   if (aiLocked()) return;
   const out: { done?: ZoomedOnClicks } = {};
@@ -29,7 +28,7 @@ async function zoom(clipIds: string[], fresh: boolean) {
   const done = out.done;
   const { toast } = useEditor.getState();
   if (!done) return;
-  if (done.snapshot) toast({ kind: "info", text: `Zoomed in on ${clicks(done.clicks)}`, action: undoAction(done.snapshot) });
+  if (done.snapshot) toast({ kind: "info", text: `Zoomed in on ${plural(done.clicks, "click")}`, action: undoAction(done.snapshot) });
   else if (!fresh) toast({ kind: "info", text: done.zooms > 0 ? "It already zooms in on its clicks" : "No clicks in this clip to zoom on" });
 }
 

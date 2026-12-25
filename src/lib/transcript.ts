@@ -1,4 +1,5 @@
 /** What the Transcript, its chapters and speech recognition show and say. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
+import { listed, plural } from "./beatText";
 import { US, formatDuration } from "./time";
 import type { Asset, Chapter, CutKind, Project, TakeGroup, TranscriptCutView, TranscriptView } from "./types";
 
@@ -90,9 +91,6 @@ export const noPauses = (view: TranscriptView) =>
 /** "2 retakes", "1 retake", or null for none. */
 export const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);
 
-/** "a, b and c". */
-const listed = (parts: string[]) => parts.slice(0, -1).join(", ") + (parts.length > 1 ? " and " : "") + parts[parts.length - 1];
-
 /**
  * What removing retakes does, "Removed 2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s", or with pauses
  * sped up "Removed 2 retakes and sped up pauses over 0.5 s 4x"; null when nothing.
@@ -106,27 +104,18 @@ export function retakeParts(view: TranscriptView, pauses: number): string | null
   return sped ? `Removed ${parts.join(", ")} and ${sped}` : `Removed ${listed(parts)}`;
 }
 
-/** What each kind of cut is called, one and several. */
-const CUT_NAMES: Record<CutKind, [string, string]> = {
-  retake: ["retake", "retakes"],
-  filler: ["filler word", "filler words"],
-  hesitation: ["hesitation", "hesitations"],
-  pause: ["pause", "pauses"],
-  manual: ["deleted passage", "deleted passages"],
-};
+/** What one of each kind of cut is called. */
+const CUT_NAMES: Record<CutKind, string> = { retake: "retake", filler: "filler word", hesitation: "hesitation", pause: "pause", manual: "deleted passage" };
 
 /** The kinds in the order Restore lists them: what the AI judged first, the user's own deletions last. */
 export const CUT_KINDS: CutKind[] = ["retake", "filler", "hesitation", "pause", "manual"];
 
 /** "3 retakes", or "1 cut" for cuts of several kinds. */
-export function cutCount(n: number, kind: CutKind | null): string {
-  const [one, many] = kind ? CUT_NAMES[kind] : ["cut", "cuts"];
-  return `${n} ${n === 1 ? one : many}`;
-}
+export const cutCount = (n: number, kind: CutKind | null): string => plural(n, kind ? CUT_NAMES[kind] : "cut");
 
 /** What a cut took out, for its tooltip and the screen reader: "Retake: “Dneska vám ukážu”, 1.2 s". */
 export function cutLabel(cut: Pick<TranscriptCutView, "kind" | "words" | "durationUs">): string {
-  const name = CUT_NAMES[cut.kind][0];
+  const name = CUT_NAMES[cut.kind];
   const said = cut.words.length > 0 ? `: “${cut.words.join(" ")}”` : "";
   return `Cut ${name}${said}, ${formatDuration(cut.durationUs)}`;
 }
@@ -157,12 +146,9 @@ const TOKEN_NAMES: Record<Token["kind"], string> = { word: "word", pause: "pause
 
 /** "3 words, 1 hesitation", or "1 pause, 1 hesitation"; pause chips count only without words, which take their gaps anyway. */
 export function tokenCounts(tokens: Token[]): string {
-  const count = (kind: Token["kind"]) => {
-    const n = tokens.filter((t) => t.kind === kind).length;
-    return n > 0 ? `${n} ${TOKEN_NAMES[kind]}${n === 1 ? "" : "s"}` : null;
-  };
-  const words = count("word");
-  return [words, words ? null : count("pause"), words ? null : count("sped"), count("hesitation")].filter((p) => p !== null).join(", ");
+  const of = (kind: Token["kind"]) => count(tokens.filter((t) => t.kind === kind).length, TOKEN_NAMES[kind]);
+  const words = of("word");
+  return [words, words ? null : of("pause"), words ? null : of("sped"), of("hesitation")].filter((p) => p !== null).join(", ");
 }
 
 /** Words, pauses and hesitations in timeline order, with the cuts where they lie when `cuts`. */

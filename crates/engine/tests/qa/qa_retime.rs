@@ -169,7 +169,8 @@ fn reversed_and_ramped_clips_show_the_frames_ffmpeg_decodes_there_in_preview_and
 }
 
 /// Played backwards, the decoder serves frames from pieces it decoded forwards; a playhead that jumps back on the
-/// timeline (later in the file) or pauses there still gets the exact frame, never the last one it had.
+/// timeline (later in the file) or pauses there still gets the exact frame, never the last one it had. Nor does a clip
+/// that goes on forwards from where a fast one played backwards ended, whose decoder an export gives it.
 #[test]
 fn backwards_playback_that_jumps_or_pauses_shows_the_frame_there() {
     let d = dir("retime-jump");
@@ -177,7 +178,7 @@ fn backwards_playback_that_jumps_or_pauses_shows_the_frame_there() {
     counter(&source, "30", 4.0, "60");
     let pts = pts(&source);
     let frame_of = |t: i64| pts[pts.iter().rposition(|&p| p <= t).unwrap()];
-    let mut worker = VideoWorker::spawn(source);
+    let mut worker = VideoWorker::spawn(source.clone());
     let mut failures = Vec::new();
     let mut ask = |t: i64, playing: bool| {
         let got = worker.get(t, (96, 64), playing, until_decoded(), true).unwrap().unwrap();
@@ -198,5 +199,31 @@ fn backwards_playback_that_jumps_or_pauses_shows_the_frame_there() {
     ask(2_150_000, true);
     ask(2_600_000, false);
     ask(3_500_000, false);
+    for ahead in [1, 15] {
+        let mut worker = VideoWorker::spawn(source.clone());
+        for t in [pts[60], pts[60 + ahead]] {
+            let got = worker.get(t, (96, 64), true, until_decoded(), true).map(|frame| frame.map(|f| f.t_us));
+            if got != Ok(Some(t)) {
+                failures.push(format!("{ahead} frames after the first one, at {t} µs: {got:?}"));
+            }
+        }
+    }
+    for speed in [5, 7, 10] {
+        let mut worker = VideoWorker::spawn(source.clone());
+        let back = (0..60 / speed).map(|i| (3_500_000 - i * speed * 33_333, true));
+        let last = 3_500_000 - (60 / speed - 1) * speed * 33_333;
+        for (t, backward) in back.chain((1..40).map(|i| (last + i * 33_333, false))) {
+            let got = worker.get(t, (1920, 1080), true, until_decoded(), backward).unwrap().unwrap();
+            if got.t_us != frame_of(t) {
+                failures.push(format!(
+                    "{speed}x, backwards {backward}, at {t} µs: frame {}, not {}",
+                    got.t_us,
+                    frame_of(t)
+                ));
+            }
+            // As an export draws and encodes the frame, the decoder reads ahead.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

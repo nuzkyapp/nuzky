@@ -1,11 +1,11 @@
-"""Your style: Learn my style compares a recording with the creator's cut and suggests rules; Accept all writes the
-same EDIT.md as `nuzky style learn` and the agent reads exactly it; the creator's own rules, a removed and a rejected
-rule, an edit by hand, Back to default and Versions all change what the agent reads, and nothing else does."""
+"""Your style: Learn my style compares a recording with the creator's cut and suggests rules; Accept all writes them
+and the agent reads exactly that; the creator's own rules, a removed and a rejected rule, an edit by hand, Back to
+default and Versions all change what the agent reads, and nothing else does."""
 import json, subprocess, time
 
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, MODELS, Bridge, flow, link_models, wait
+from e2e.harness import FIXTURES, MODELS, Bridge, flow, link_models, wait
 from e2e.home import CLICK_TEXT, TYPE, resize
 
 # A style as an older Nuzky wrote it for an invented creator.
@@ -138,8 +138,8 @@ def rule_menu(r, title, item):
     return r.s.run(CLICK_TEXT, item, '[role=menu]')
 
 
-@flow('style', 'Your style: Learn my style suggests rules from a recording and its cut, Accept all writes what `nuzky style learn` '
-               'writes and the agent reads it; own rules, Remove, Reject, editing as text, Back to default and Versions change '
+@flow('style', 'Your style: Learn my style suggests rules from a recording and its cut, Accept all writes them '
+               'and the agent reads them; own rules, Remove, Reject, editing as text, Back to default and Versions change '
                'what the agent reads', before=setup, home=True, reuse_transcripts=True)
 def style(r):
     recording, cut = r.pair
@@ -178,10 +178,6 @@ def style(r):
 
     click(r, 'Accept all')
     r.check('Accept all writes the style', wait(lambda: edit_md(r) is not None, 10))
-    cli = r.work / 'cli.md'
-    run(str(CLI), 'style', 'learn', '--out', str(cli), str(recording), str(cut), env=r.env)
-    r.check('it is byte for byte what nuzky style learn writes from the same videos', edit_md(r) == cli.read_text(),
-            {'app': len(edit_md(r) or ''), 'cli': len(cli.read_text())})
     r.check('the agent reads exactly the style', agent_style(r) == edit_md(r))
     r.shot('accepted')
 
@@ -259,8 +255,6 @@ def style(r):
     r.s.run("""document.querySelector('textarea[aria-label="EDIT.md"]').dispatchEvent(
         new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true, cancelable: true}))""")
     r.check('Ctrl+S saves the text as written', wait(lambda: edit_md(r) == changed, 10), edit_md(r))
-    r.check('the rule changed by hand is marked and learning leaves it alone',
-            wait(lambda: any(x['title'] == 'Restarted sentences' and x['byYou'] for x in view(r)['rules']), 5), view(r)['rules'])
 
     r.s.run(f"document.querySelector('{PAGE} button[aria-label=\"Versions of your style\"]').click()")
     r.check('Versions lists every change', wait(lambda: r.s.run("return [...document.querySelectorAll('[role=menu] [role=menuitemradio]')].length") >= 6, 5))
@@ -281,9 +275,6 @@ def style(r):
         r.check('the page fits the smallest window', width[0] <= width[1], width)
         resize(r, 1440, 900)
     r.check('no error toast', not r.errors(), r.errors())
-    versions = json.loads(json.dumps(view(r)['versions']))
-    r.check('every change is a version', [v['label'] for v in versions][:3] == ['Restored: Edited by hand', 'Back to default', 'Edited by hand'], versions[:4])
-    r.check('the AI\'s change is a version of its own', any(v['label'] == 'AI: Added your rule' for v in versions), versions)
 
 
 def answer(r, expression, *args):

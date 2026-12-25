@@ -240,9 +240,10 @@ export function useTimelineGestures({
   finishRef.current = finish;
 
   const startClipDrag = useCallback(
-    (e: PointerEvent, clip: Clip, track: Track) => {
+    (e: PointerEvent, clip: Clip, trackId: string) => {
       const { project } = live.current;
-      if (e.button !== 0 || !project) return;
+      const track = project?.tracks.find((t) => t.id === trackId);
+      if (e.button !== 0 || !project || !track) return;
       e.stopPropagation();
       stopDrag.current?.();
       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -400,9 +401,15 @@ export function useTimelineGestures({
         setBox(b);
         const [x0, y0] = [b.left + r.left - el.scrollLeft, b.top + r.top - el.scrollTop];
         const hit: string[] = [];
-        for (const c of el.querySelectorAll<HTMLElement>("[data-clip-id]")) {
-          const cr = c.getBoundingClientRect();
-          if (cr.right > x0 && cr.left < x0 + b.width && cr.bottom > y0 && cr.top < y0 + b.height) hit.push(c.dataset.clipId!);
+        const { project, zoom } = live.current;
+        for (const row of el.querySelectorAll<HTMLElement>("[data-track-id]")) {
+          const lane = row.getBoundingClientRect();
+          // A clip is inset by 4 px above and below and by 1 px at its sides, as ClipView draws it.
+          if (lane.bottom - 4 <= y0 || lane.top + 4 >= y0 + b.height) continue;
+          for (const c of project?.tracks.find((t) => t.id === row.dataset.trackId)?.clips ?? []) {
+            const from = lane.left + (c.startUs / US) * zoom + 1;
+            if (from + Math.max(2, (c.durationUs / US) * zoom - 2) > x0 && from < x0 + b.width) hit.push(c.id);
+          }
         }
         const ids = [...base, ...hit.filter((id) => !base.includes(id))];
         const { selection: sel, cut } = useEditor.getState();

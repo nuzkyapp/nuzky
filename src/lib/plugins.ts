@@ -3,6 +3,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { create } from "zustand";
 import { send, sendBlocked, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
+import { listed as names } from "./beatText";
 import { useDock } from "./dock";
 import { PLUGIN_RUN, aiLocked, editClips, editedAt, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
 import { openTimeline } from "./timelines";
@@ -517,9 +518,6 @@ const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 /** "Removed 6 pauses." read on after "ran after import: ". */
 const continued = (text: string) => (/^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text);
 
-/** "A", "A and B", "A, B and C". */
-const names = (list: string[]) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`);
-
 /** What the plugin's script threw, as a person reads it: without the code, the place in plugin.js and a bare "Error: ". */
 export const readableError = (text: string) => plainDetail(text).replace(/^plugin\.js(?::\d+)*: /, "").replace(/^Error: /, "");
 
@@ -868,7 +866,8 @@ export async function runBeforeExport(timelines?: string[]) {
   }
 }
 
-function openAi(draft?: string) {
+/** Opens the AI panel with `draft` in its field, the caret at its end. */
+export function openAi(draft?: string) {
   if (draft !== undefined) useAgent.setState({ draft });
   useDock.setState({ open: true });
   window.setTimeout(() => {

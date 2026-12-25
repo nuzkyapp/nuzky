@@ -261,7 +261,7 @@ pub async fn restart_to_update(app: AppHandle, updates: State<'_, Updates>, note
             return Err("UPDATE_BUSY: The update isn't downloaded yet.".into());
         }
         if let Some(work) = busy(&app) {
-            return Err(format!("UPDATE_BUSY: {}", wait_for(work)));
+            return Err(format!("UPDATE_BUSY: Restart when {work} finishes."));
         }
         match std::mem::replace(&mut *stage, Stage::Installing) {
             Stage::Ready(ready) => Some(ready),
@@ -316,10 +316,6 @@ pub async fn restart_to_update(app: AppHandle, updates: State<'_, Updates>, note
 /// Whether an install is under way; the window then stays open, so quitting doesn't cut it short.
 pub fn installing(app: &AppHandle) -> bool {
     matches!(*app.state::<Updates>().0.lock().unwrap(), Stage::Installing)
-}
-
-fn wait_for(work: &str) -> String {
-    format!("Restart when {work} finishes.")
 }
 
 fn trusted(url: &str) -> bool {
@@ -536,8 +532,6 @@ fn busy(app: &AppHandle) -> Option<&'static str> {
     work_of(&state.running_kinds())
 }
 
-/// Preparing sound, a preview copy, a person outline or what an agent reads of the picture starts again after the
-/// restart.
 fn work_of(kinds: &[String]) -> Option<&'static str> {
     let any = |names: &[&str]| kinds.iter().any(|kind| names.contains(&kind.as_str()));
     if any(&["export", "cover-export"]) {
@@ -553,23 +547,7 @@ fn work_of(kinds: &[String]) -> Option<&'static str> {
     } else if any(&["voiceover"]) {
         Some("the voiceover recording")
     } else {
-        let restarts = [
-            "audio",
-            "split",
-            "voice",
-            "dereverb",
-            "level",
-            "proxy",
-            "matte",
-            "glance",
-            "eyes",
-            "stabilize",
-            "enhance",
-            "object",
-            "object-look",
-            "map",
-        ];
-        kinds.iter().any(|kind| !restarts.contains(&kind.as_str())).then_some("the analysis")
+        kinds.iter().any(|kind| !crate::STARTS_AGAIN.contains(&kind.as_str())).then_some("the analysis")
     }
 }
 

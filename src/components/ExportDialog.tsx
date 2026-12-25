@@ -644,7 +644,7 @@ export function ExportDialog() {
         }
       } else if (kind === "recap") {
         startedAt.current = Date.now();
-        useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace) });
+        useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace, credits) });
       } else {
         if (srt) started.captions = (await api.captionFiles(path)).map(fileName);
         const request = kind === "audio" ? soundOnly : { ...made, srt, chapters, range: span };
@@ -825,7 +825,7 @@ export function ExportDialog() {
             onChange={setWhat}
             options={[
               { id: "video", label: "Video" },
-              { id: "audio", label: "Audio", title: "The sound alone, as a WAV file" },
+              { id: "audio", label: "Audio", title: "The sound alone, as WAV, FLAC, M4A or MP3" },
               { id: "timeline", label: "Timeline", title: "The cut for Premiere Pro, Final Cut Pro or DaVinci Resolve, to finish it there" },
               { id: "cover", label: "Cover" },
               { id: "recap", label: "Recap", title: "A short vertical video of how the video was cut" },

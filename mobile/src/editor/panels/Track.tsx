@@ -6,8 +6,8 @@ import { edit, fail } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project, Track } from '../../types';
-import { Toggle } from '../../ui';
 import { pickTracks } from '../clipActions';
+import { Switch } from '../controls';
 import { useEditor, useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
@@ -18,12 +18,7 @@ export function TrackPanel({ project, item }: { project: Project; item: Item }) 
   const change = (patch: Partial<Pick<Track, 'hidden' | 'muted' | 'keepInPlace'>>) =>
     edit([{ type: 'updateTrack', trackId: track.id, ...patch }]).catch(fail);
   const adjusting = track.clips.every((c) => c.content.type === 'adjustment');
-  const row = (label: string, value: boolean, onChange: (on: boolean) => void) => (
-    <View style={styles.row}>
-      <Text style={styles.label}>{label}</Text>
-      <Toggle label={label} value={value} disabled={!!lock} onChange={onChange} />
-    </View>
-  );
+  const row = (label: string, value: boolean, onChange: (on: boolean) => void) => <Switch label={label} on={[value]} onChange={onChange} />;
   const layer = (up: boolean) => {
     const cmd = restackEdit(project, track, [clip.id], up);
     const why = lock ?? (cmd ? null : up ? 'This is the top layer already.' : 'Nothing goes under the main video.');
@@ -69,8 +64,6 @@ function Action({ Icon, label, why, onPress }: { Icon: LucideIcon; label: string
 }
 
 const styles = StyleSheet.create({
-  row: { height: 32, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  label: { color: color.fg, fontFamily: font.regular, fontSize: 14, marginLeft: 2 },
   actions: { flexDirection: 'row', gap: 8, paddingTop: 4 },
   action: {
     flex: 1,

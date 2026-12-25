@@ -21,8 +21,6 @@ pub struct SuggestedBroll {
     text: String,
     asset_id: String,
     asset_name: String,
-    /// The words heard that name the recording.
-    said: Vec<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -61,7 +59,6 @@ pub fn suggest(host: &Host) -> Result<BrollSuggestions> {
             text: b.text,
             asset_id: b.asset_id,
             asset_name: b.asset_name,
-            said: b.said,
         })
         .collect();
     let recordings = broll::recordings(&project).len();

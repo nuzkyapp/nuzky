@@ -60,9 +60,7 @@ pub fn import_named(dir: &Path, path: &Path, named: &Path) -> Result<LutInfo, St
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't make Nuzky's LUT folder: {e}."))?;
     let file = color::lut_file(dir, &id).expect("a hash is an id");
     if !file.is_file() {
-        let part = dir.join(format!(".nuzky-part-{}-{id}.cube", std::process::id()));
-        std::fs::write(&part, &text)
-            .and_then(|()| std::fs::rename(&part, &file))
+        nuzky_engine::replace::write_whole(&file, &text)
             .map_err(|e| format!("Couldn't copy the LUT into Nuzky's folder: {e}."))?;
     }
     let info = match list.iter().find(|l| l.id == id) {

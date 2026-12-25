@@ -5,6 +5,7 @@ import time
 
 from e2e.harness import FIXTURES, MACOS, flow, press, wait
 from e2e.home import resize
+from e2e.relink import ANSWER_FILE_DIALOG
 
 OPEN = "return !!document.querySelector('[role=dialog][data-settings]')"
 # Settings is open on its Keyboard pane.
@@ -29,11 +30,6 @@ return all.flatMap((el) => [el.title, el.getAttribute('aria-label'), el.getAttri
 SPLIT_TIP = "return document.querySelector('[aria-label^=\"Split at playhead\"]')?.getAttribute('aria-label')"
 STATUS = "return document.querySelector('[role=dialog] [role=status]')?.textContent ?? null"
 LAUNCHER = 'return window.__nuzky.store.getState().launcherOpen'
-# The native file dialog cannot be driven, so it answers with the given path (as in home.py).
-ANSWER_FILE_DIALOG = """const fetch = window.__realFetch ?? (window.__realFetch = window.fetch), picked = arguments[0];
-window.fetch = (url, init) => decodeURIComponent(String(url)).includes('plugin:dialog|open')
-  ? Promise.resolve(new Response(JSON.stringify(picked), {headers: {'Content-Type': 'application/json', 'Tauri-Response': 'ok'}}))
-  : fetch(url, init);"""
 
 
 def kys(items):

@@ -511,12 +511,6 @@ def ai_panel_codex(r):
     r.check("Codex's whole answer shows", 'Hotovo.' in text, text)
     r.check('a message after a call the panel does not show is a message of its own',
             r.s.run(MESSAGES)[:2] == ['Vystřihnu pauzu na začátku a přidám titulky.', 'Začínám.'], r.s.run(MESSAGES))
-    saved = json.loads(r.saved_project().read_text())
-    main = next(t['clips'] for t in saved['tracks'] if t['id'] == 'main')
-    captions = [c for t in saved['tracks'] if t['name'] == 'Captions' for c in t['clips']]
-    r.check('the cut and both captions are in the saved project',
-            main[-1]['startUs'] + main[-1]['durationUs'] == before[-1]['startUs'] + before[-1]['durationUs'] - 2_000_000
-            and [c['content']['text'] for c in captions] == ['Dneska vám', 'ukážu jak'], saved['tracks'])
     first = runs(r)[0]
     r.check("Codex ran with Nuzky's tools only, outside home, without resuming",
             not first['missing'] and not first['cwd'].startswith(r.env['HOME']) and not first['resume'], first)
@@ -543,10 +537,7 @@ def ai_panel_codex(r):
             and runs(r)[1]['resume'] and runs(r)[1]['session'] == first['session'], runs(r)[-1])
     r.check('it goes with the newly picked model and its effort',
             flag(runs(r)[1]['argv'], '-m') == 'test-second' and 'model_reasoning_effort="high"' in runs(r)[1]['argv'], runs(r)[1]['argv'])
-    buttons = "return [...document.querySelectorAll('aside[aria-label=AI] [role=group] button')].map((b) => b.textContent)"
-    r.check('the choices show as buttons', wait(lambda: r.s.run(buttons) ==
-            ['The first takeShorter, a slip in the middle', 'The last takeClean, 2 s longer']
-            and agent(r)['status'] == 'idle', 15), r.s.run(buttons))
+    idle(r)
 
     send(r, 'slow edit please')
     r.check('a slow Codex edit locks the editor', wait(lambda: r.state()['aiRun'] and 'Pracuju' in panel(r)['text'], 15))

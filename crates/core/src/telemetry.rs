@@ -127,30 +127,13 @@ pub fn init(version: String) {
     if uuid::Uuid::parse_str(&settings.install).is_err() {
         settings.install = new_install();
     }
-    *state() = Some(State {
-        dir,
-        settings,
-        version,
-        system: String::new(),
-        events: Vec::new(),
-        actions: VecDeque::new(),
-        usage: BTreeMap::new(),
-        errors: 0,
-        last_error: String::new(),
-        started: false,
-        booted: false,
-        stamp: 0,
-        unreadable,
-    });
+    *state() = Some(State { dir, settings, version, unreadable, ..State::default() });
 }
 
-/// Starts sending once the app knows its version. `computer` tells what the app knows of the computer.
-pub fn start(version: String, computer: impl Fn() -> Computer + Send + 'static) {
+/// Starts sending. `computer` tells what the app knows of the computer.
+pub fn start(computer: impl Fn() -> Computer + Send + 'static) {
     let system = crate::feedback::system();
-    with(|s| {
-        s.version = version;
-        s.system = system;
-    });
+    with(|s| s.system = system);
     let (first, every) = rounds();
     std::thread::Builder::new()
         .name("telemetry".into())
@@ -291,9 +274,7 @@ impl State {
     fn save(&self) -> std::io::Result<()> {
         self.readable()?;
         std::fs::create_dir_all(&self.dir)?;
-        let temp = self.dir.join(format!("settings.json.{}", std::process::id()));
-        std::fs::write(&temp, serde_json::to_vec_pretty(&self.settings)?)?;
-        std::fs::rename(temp, self.dir.join("settings.json"))
+        nuzky_engine::replace::write_whole(&self.dir.join("settings.json"), serde_json::to_vec_pretty(&self.settings)?)
     }
 
     /// Before anything changes the choices, so they never differ from what the file holds.
@@ -363,13 +344,8 @@ impl State {
             if batch.len() == BATCH_EVENTS || bytes > BATCH_BYTES || n == last {
                 let name = format!("{}-{}-{n:03}.json", self.stamp, std::process::id());
                 let json = json!({ "version": self.version, "events": batch });
-                let part = queue.join(format!("{name}.part"));
-                if std::fs::write(&part, serde_json::to_vec(&json).unwrap_or_default())
-                    .and_then(|()| std::fs::rename(&part, queue.join(name)))
-                    .is_err()
-                {
-                    std::fs::remove_file(&part).ok();
-                }
+                nuzky_engine::replace::write_whole(&queue.join(name), serde_json::to_vec(&json).unwrap_or_default())
+                    .ok();
                 (batch, bytes) = (Vec::new(), 0);
             }
         }

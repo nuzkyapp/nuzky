@@ -199,7 +199,14 @@ export function acceptSnapshot(snapshot: Snapshot) {
   const current = useEngine.getState().snapshot;
   if (current && current.sessionEpoch === snapshot.sessionEpoch && current.revision > snapshot.revision) return;
   if (current?.sessionEpoch !== snapshot.sessionEpoch) forgetRecognition();
-  set({ snapshot, saved: snapshot.saved ?? false });
+  set({ snapshot: keepingEqual(current, snapshot), saved: snapshot.saved ?? false });
+}
+
+function keepingEqual(current: Snapshot | null, next: Snapshot): Snapshot {
+  if (current?.sessionEpoch !== next.sessionEpoch || current.revision !== next.revision) return next;
+  const { project, timelines } = current;
+  const missing = current.missing.join() === next.missing.join() ? current.missing : next.missing;
+  return { ...next, project, timelines, missing };
 }
 
 /** Lets go of how recognition ended, so another project does not show why it failed in this one. */

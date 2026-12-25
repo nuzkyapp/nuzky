@@ -52,18 +52,23 @@ def menu_item(r, start):
     return click(r, f"[...document.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.trim().startsWith({start!r}))")
 
 
-@flow('transcript-cuts', 'What a transcript cut takes out stays struck through in the text and comes back one by one, '
-      'by kind or all at once, each as one undo step, with the timeline and captions as they were', before=setup,
-      reuse_transcripts=True)
-def transcript_cuts(r):
+def open_transcript(r, words):
+    """The take on the timeline and its words, which the script `words` reads, in the Transcript tab."""
     r.import_media(TAKE)
     r.add_clip('reel-2.mp4')
     r.s.run("window.__nuzky.speech.setState({model: arguments[0], language: 'cs'})", MODEL)
     r.s.run("document.querySelector('[data-tab=transcript]').click()")
     if not r.check('the Transcript tab offers to transcribe', wait(lambda: r.s.run("return !!document.querySelector('[data-transcribe]')"), 10)):
-        return
+        return False
     r.s.run("document.querySelector('[data-transcribe]').click()")
-    if not r.check('the transcript shows the words', wait(lambda: len(r.s.run(WORDS, retries=3) or []) > 12, 600, 1)):
+    return r.check('the transcript shows the words', wait(lambda: len(r.s.run(words, retries=3) or []) > 12, 600, 1), r.s.run(words, retries=3))
+
+
+@flow('transcript-cuts', 'What a transcript cut takes out stays struck through in the text and comes back one by one, '
+      'by kind or all at once, each as one undo step, with the timeline and captions as they were', before=setup,
+      reuse_transcripts=True)
+def transcript_cuts(r):
+    if not open_transcript(r, WORDS):
         return
     r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions').click()")
     generate = "return [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Generate captions') && !b.disabled)"

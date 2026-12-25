@@ -810,13 +810,7 @@ fn relink_media_finds_the_rest_of_a_renamed_folder_over_stdio() {
 #[test]
 fn zoom_on_clicks_plans_and_applies_a_recordings_zooms_over_stdio() {
     let mut c = Client::new(true);
-    let screen = c.dir.join("screen.mov");
-    let made = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=64x36:r=30:d=6", "-c:v", "libx264"])
-        .arg(&screen)
-        .status()
-        .unwrap();
-    assert!(made.success());
+    let screen = ffmpeg_media(&c, "screen.mov", &["color=s=64x36:r=30:d=6"], &["-c:v", "libx264"]);
     let pointer =
         json!({"version": 1, "moves": [[0, 0.5, 0.5], [1_500_000, 0.8, 0.2]], "clicks": [[1_500_000, 0.8, 0.2]]});
     std::fs::write(c.dir.join("screen.mov.pointer.json"), pointer.to_string()).unwrap();
@@ -850,11 +844,7 @@ fn export_timeline_writes_the_cut_for_another_editor_over_stdio() {
     let mut c = Client::new(true);
     let picture = c.dir.join("shot.ppm");
     std::fs::write(&picture, [b"P6\n2 2\n255\n".as_slice(), &[200; 12]].concat()).unwrap();
-    let run = c.call("begin_run", json!({"label":"timeline"}));
-    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[picture]}))["asset_ids"].clone();
-    let add = json!({"run_id":run["run_id"],"request_id":"a","edits":[{"type":"addClip","assetId":ids[0]}]});
-    c.call("apply_edits", add);
-    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    place_file(&mut c, &picture);
     let written = c.call("export_timeline", json!({"path":"cut.fcpxml"}));
     assert_eq!(
         (written["editor"].as_str(), written["left_out"].as_array().map(Vec::len)),
@@ -877,36 +867,9 @@ fn find_broll_suggests_the_screen_recording_named_in_a_sentence_over_stdio() {
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
 
     let mut c = Client::start(true, None, Some(None));
-    let ffmpeg = |args: &[&str], out: &PathBuf| {
-        assert!(
-            Command::new("ffmpeg")
-                .args(["-hide_banner", "-loglevel", "error"])
-                .args(args)
-                .arg(out)
-                .status()
-                .unwrap()
-                .success()
-        );
-    };
-    let (talk, screen) = (c.dir.join("talk.mp4"), c.dir.join("screen.mov"));
-    ffmpeg(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "color=s=16x16:r=30:d=6",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=duration=6",
-            "-c:v",
-            "libx264",
-            "-c:a",
-            "aac",
-        ],
-        &talk,
-    );
-    ffmpeg(&["-f", "lavfi", "-i", "color=c=red:s=32x16:r=30:d=4", "-c:v", "libx264", "-an"], &screen);
+    let sources = ["color=s=16x16:r=30:d=6", "sine=duration=6"];
+    let talk = ffmpeg_media(&c, "talk.mp4", &sources, &["-c:v", "libx264", "-c:a", "aac"]);
+    let screen = ffmpeg_media(&c, "screen.mov", &["color=c=red:s=32x16:r=30:d=4"], &["-c:v", "libx264", "-an"]);
     let talk = nuzky_engine::media::probe(&talk, "talk".into()).unwrap();
     let mut recording = nuzky_engine::media::probe(&screen, "claude".into()).unwrap();
     recording.name = "Ghostty · ✳ Claude Code".into();
@@ -981,14 +944,12 @@ fn get_cuts_gives_forty_cuts_with_every_word_in_pages_and_in_one_file_over_stdio
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
 
     let mut c = Client::start(true, None, Some(None));
-    let talk = c.dir.join("talk.mp4");
-    let encoded = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=16x16:r=30:d=400"])
-        .args(["-f", "lavfi", "-i", "sine=duration=400", "-c:v", "libx264", "-c:a", "aac"])
-        .arg(&talk)
-        .status()
-        .unwrap();
-    assert!(encoded.success());
+    let talk = ffmpeg_media(
+        &c,
+        "talk.mp4",
+        &["color=s=16x16:r=30:d=400", "sine=duration=400"],
+        &["-c:v", "libx264", "-c:a", "aac"],
+    );
     let talk = nuzky_engine::media::probe(&talk, "talk".into()).unwrap();
     let said = |k: usize| format!("spoken{k:04}{}", if k % 10 == 9 { "." } else { "" });
     let words = (0..4000)
@@ -1618,38 +1579,19 @@ fn recovery_tool_resolves_both_choices_over_stdio() {
 fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
     let mut c = Client::start(true, None, Some(None));
-    let mut samples = vec![0i16; 3 * 48_000];
-    let mut sound = |from_us: i64, to_us: i64, hz: f64| {
-        let first = (from_us * 48 / 1000) as usize;
-        for (i, sample) in samples[first..(to_us * 48 / 1000) as usize].iter_mut().enumerate() {
-            *sample = (0.4 * (i as f64 * hz / 48_000.0 * std::f64::consts::TAU).sin() * 32_767.0) as i16;
-        }
-    };
     let said = [
         (" Kamera", 300_000, 700_000),
         (" ehm", 800_000, 1_000_000),
         (" stojí", 1_100_000, 1_500_000),
         (" pevně.", 2_100_000, 2_500_000),
     ];
-    for (_, from, to) in said {
-        sound(from, to, 440.0);
-    }
-    sound(1_650_000, 1_950_000, 220.0);
+    let mut tones: Vec<_> = said.iter().map(|&(_, from, to)| (from, to, 440, 0.4)).collect();
+    tones.push((1_650_000, 1_950_000, 220, 0.4));
     let words: Vec<Value> = said
         .iter()
         .map(|(text, from, to)| json!({"start_us":from,"end_us":to,"text":text,"probability":0.9}))
         .collect();
-    let wav = c.dir.join("speech.wav");
-    std::fs::write(&wav, wav_bytes(&samples)).unwrap();
-    let video = c.dir.join("talk.mp4");
-    let status = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=3", "-i"])
-        .arg(&wav)
-        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
-        .arg(&video)
-        .status()
-        .expect("ffmpeg makes the test video");
-    assert!(status.success());
+    let video = tone_talk(&c, "640x360", 3, &tones);
     let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
     let asset_id = c.call("import_media", json!({"run_id":run,"paths":[video]}))["asset_ids"][0].clone();
     c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}));
@@ -1965,39 +1907,17 @@ fn a_part_typed_over_by_hand_is_never_overwritten_over_stdio() {
 fn emphasis_suggests_and_apply_zooms_punches_in_as_one_undo_over_stdio() {
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
     let mut c = Client::start(true, None, Some(None));
-    let mut samples = vec![0i16; 12 * 48_000];
-    let mut words = Vec::new();
+    let (mut tones, mut words) = (Vec::new(), Vec::new());
     for sentence in 0..3i64 {
         for word in 0..4i64 {
             let start = 1_000_000 + sentence * 4_000_000 + word * 500_000;
-            let level = if sentence == 1 { 0.4 } else { 0.1 };
-            let first = (start * 48 / 1000) as usize;
-            for (i, sample) in samples[first..first + 19_200].iter_mut().enumerate() {
-                *sample = (level * (i as f64 * 440.0 / 48_000.0 * std::f64::consts::TAU).sin() * 32_767.0) as i16;
-            }
+            tones.push((start, start + 400_000, 440, if sentence == 1 { 0.4 } else { 0.1 }));
             let end = if word == 3 { "." } else { "" };
             words.push(json!({"start_us": start, "end_us": start + 400_000, "text": format!(" w{sentence}{word}{end}"), "probability": 0.9}));
         }
     }
-    let wav = c.dir.join("speech.wav");
-    std::fs::write(&wav, wav_bytes(&samples)).unwrap();
-    let video = c.dir.join("talk.mp4");
-    let status = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=12", "-i"])
-        .arg(&wav)
-        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
-        .arg(&video)
-        .status()
-        .expect("ffmpeg makes the test video");
-    assert!(status.success());
-
-    let run = c.call("begin_run", json!({"label":"place"}));
-    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[video]}))["asset_ids"].clone();
-    c.call(
-        "apply_edits",
-        json!({"run_id":run["run_id"],"request_id":"place","edits":[{"type":"addClip","assetId":ids[0]}]}),
-    );
-    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    let video = tone_talk(&c, "360x640", 12, &tones);
+    place_file(&mut c, &video);
     assert!(c.error("analyze", json!({"kind":"emphasis"})).contains("TRANSCRIPT_MISSING"));
     let asset: nuzky_engine::model::Asset =
         serde_json::from_value(c.call("get_state", json!({}))["assets"][0].clone()).unwrap();
@@ -2084,14 +2004,7 @@ fn transcribe_edit_and_caption_real_media_over_stdio() {
             .unwrap()
             .success()
     );
-    let run = c.call("begin_run", json!({"label":"import"}));
-    let assets = c.call("import_media", json!({"run_id":run["run_id"],"paths":[media]}));
-    let asset_id = &assets["asset_ids"][0];
-    c.call(
-        "apply_edits",
-        json!({"run_id":run["run_id"],"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}),
-    );
-    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    let asset_id = place_file(&mut c, &media);
     let job = c.call("transcribe", json!({"asset_ids":[asset_id],"model":"small"}));
     let deadline = std::time::Instant::now() + Duration::from_secs(600);
     let (mut recognising, mut measuring, mut estimate) = (false, false, false);
@@ -2222,30 +2135,13 @@ fn get_waveform_shows_what_a_cut_threw_away_over_stdio() {
     use base64::Engine as _;
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
     let mut c = Client::start(true, None, Some(None));
-    let mut samples = vec![0i16; 4 * 48_000];
-    let mut words = Vec::new();
+    let (mut tones, mut words) = (Vec::new(), Vec::new());
     for (word, start) in [1_000_000i64, 1_600_000, 2_100_000, 3_000_000].into_iter().enumerate() {
-        let first = (start * 48 / 1000) as usize;
-        for (i, sample) in samples[first..first + 19_200].iter_mut().enumerate() {
-            *sample = (0.5 * (i as f64 * 440.0 / 48_000.0 * std::f64::consts::TAU).sin() * 32_767.0) as i16;
-        }
+        tones.push((start, start + 400_000, 440, 0.5));
         words.push(json!({"start_us":start,"end_us":start + 400_000,"text":format!(" w{word}"),"probability":0.9}));
     }
-    let wav = c.dir.join("speech.wav");
-    std::fs::write(&wav, wav_bytes(&samples)).unwrap();
-    let video = c.dir.join("talk.mp4");
-    let status = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=4", "-i"])
-        .arg(&wav)
-        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
-        .arg(&video)
-        .status()
-        .expect("ffmpeg makes the test video");
-    assert!(status.success());
-    let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
-    let asset_id = c.call("import_media", json!({"run_id":run,"paths":[video]}))["asset_ids"][0].clone();
-    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":asset_id}]}));
-    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    let video = tone_talk(&c, "360x640", 4, &tones);
+    place_file(&mut c, &video);
     let asset: nuzky_engine::model::Asset =
         serde_json::from_value(c.call("get_state", json!({}))["assets"][0].clone()).unwrap();
     let store = TranscriptStore::at(c.dir.join("data/nuzky/transcripts")).unwrap();
@@ -2286,16 +2182,10 @@ fn get_waveform_shows_what_a_cut_threw_away_over_stdio() {
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
 
     let args = json!({"range_us":[500_000,2_000_000],"width":800});
-    let result = c.rpc("tools/call", json!({"name":"get_waveform","arguments":args}));
-    assert_ne!(result["result"]["isError"], true, "{result}");
-    let content = &result["result"]["content"];
-    let info: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let (info, frame, rgba) = picture_of(&mut c, "get_waveform", args);
     assert_eq!(info["cuts"], json!([{"t_us":1_200_000,"split_words":["w0","w1"]}]), "{info}");
     assert_eq!(info["untranscribed"], json!([]));
     assert_eq!(info["range_us"], json!([500_000, 2_000_000]));
-    assert_eq!(content[1]["mimeType"], "image/png");
-    let bytes = base64::prelude::BASE64_STANDARD.decode(content[1]["data"].as_str().unwrap()).unwrap();
-    let (frame, rgba) = decode_png(&bytes);
     assert_eq!((frame.width, frame.height), (800, 216));
     let each = c.rpc("tools/call", json!({"name":"get_waveform","arguments":{"each_cut":true}}));
     let pictures = each["result"]["content"].as_array().unwrap();
@@ -2355,13 +2245,7 @@ fn activity_and_changes_find_what_happens_and_page_without_repeats_over_stdio() 
         .status()
         .expect("ffmpeg makes the test video");
     assert!(status.success());
-    let music = c.dir.join("music.wav");
-    let status = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1"])
-        .arg(&music)
-        .status()
-        .expect("ffmpeg makes the music");
-    assert!(status.success());
+    let music = ffmpeg_media(&c, "music.wav", &["sine=frequency=440:duration=1"], &[]);
     let run = c.call("begin_run", json!({"label":"place"}));
     let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[video, music]}))["asset_ids"].clone();
     let edits = json!([{"type":"addClip","assetId":ids[0]},{"type":"addClip","assetId":ids[1],"startUs":12_500_000}]);
@@ -2444,18 +2328,22 @@ fn activity_and_changes_find_what_happens_and_page_without_repeats_over_stdio() 
     c.finish();
 }
 
-/// 16-bit mono WAV at 48 kHz: the RIFF header, the format chunk and the samples.
-fn wav_bytes(samples: &[i16]) -> Vec<u8> {
-    let mut bytes = b"RIFF".to_vec();
-    bytes.extend_from_slice(&(36 + samples.len() as u32 * 2).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    for field in [16u32, 1 | (1 << 16), 48_000, 96_000, 2 | (16 << 16)] {
-        bytes.extend_from_slice(&field.to_le_bytes());
-    }
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
-    bytes.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
-    bytes
+/// A test picture of `size` whose sound is `tones`, each from one time to another in microseconds, at a frequency and
+/// level.
+fn tone_talk(c: &Client, size: &str, seconds: u32, tones: &[(i64, i64, u32, f64)]) -> PathBuf {
+    let sound: Vec<String> = tones
+        .iter()
+        .map(|&(from, to, hz, level)| {
+            let (from, to) = (from as f64 / 1e6, to as f64 / 1e6);
+            format!(r"{level}*between(t\,{from}\,{to})*sin(2*PI*{hz}*t)")
+        })
+        .collect();
+    ffmpeg_media(
+        c,
+        "talk.mp4",
+        &[&format!("testsrc2=s={size}:r=30:d={seconds}"), &format!("aevalsrc={}:s=48000:d={seconds}", sound.join("+"))],
+        &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"],
+    )
 }
 
 /// Polls a job until `done` says it is finished or `timeout` passes; returns the last state.
@@ -2471,17 +2359,20 @@ fn wait_job(c: &mut Client, job: &Value, timeout: Duration, done: impl Fn(&Value
     }
 }
 
+/// Puts the file at `path` on the main track in a run of its own. Returns the id of its asset.
+fn place_file(c: &mut Client, path: &std::path::Path) -> Value {
+    let run = c.call("begin_run", json!({"label":"place"}))["run_id"].clone();
+    let id = c.call("import_media", json!({"run_id":run,"paths":[path]}))["asset_ids"][0].clone();
+    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":id}]}));
+    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    id
+}
+
 /// A still on the main track, so the timeline has a picture.
 fn place_still(c: &mut Client) {
     let image = c.dir.join("still.ppm");
     std::fs::write(&image, b"P6\n2 2\n255\nabcdefghijkl").unwrap();
-    let run = c.call("begin_run", json!({"label":"still"}));
-    let ids = c.call("import_media", json!({"run_id":run["run_id"],"paths":[image]}))["asset_ids"].clone();
-    c.call(
-        "apply_edits",
-        json!({"run_id":run["run_id"],"request_id":"place","edits":[{"type":"addClip","assetId":ids[0]}]}),
-    );
-    c.call("end_run", json!({"run_id":run["run_id"],"action":"keep"}));
+    place_file(c, &image);
 }
 
 /// A push-in on one clip and one over a "sentence" across a cut, with no keyframes to work out:
@@ -2682,9 +2573,7 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     let still = c.call("get_state", json!({}))["tracks"][0]["clips"][0]["id"].clone();
     let silent = c.error("split_voice", json!({"run_id":run,"clip_ids":[still]}));
     assert!(silent.contains("INVALID_ARGUMENTS"), "{silent}");
-    let wav = c.dir.join("tone.wav");
-    let sine = Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1"]).arg(&wav).status();
-    assert!(sine.unwrap().success());
+    let wav = ffmpeg_media(&c, "tone.wav", &["sine=duration=1"], &[]);
     let sound = c.call("import_media", json!({"run_id":run,"paths":[wav]}))["asset_ids"][0].clone();
     let add = json!([{"type":"addClip","assetId":sound}]);
     let placed = c.call("apply_edits", json!({"run_id":run,"request_id":"s","edits":add}))["created"][0][0].clone();
@@ -2724,13 +2613,14 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     c.finish();
 }
 
-/// The PNG of an inspect_thumbnail answer, with the answer's text.
-fn inspect_thumbnail(c: &mut Client, args: Value) -> (Value, png::OutputInfo, Vec<u8>) {
+/// What `tool` answers in words, and the first picture that comes with it.
+fn picture_of(c: &mut Client, tool: &str, args: Value) -> (Value, png::OutputInfo, Vec<u8>) {
     use base64::Engine as _;
-    let result = c.rpc("tools/call", json!({"name":"inspect_thumbnail","arguments":args}));
+    let result = c.rpc("tools/call", json!({"name":tool,"arguments":args}));
     assert_ne!(result["result"]["isError"], true, "{result}");
     let content = &result["result"]["content"];
     let info: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(content[1]["mimeType"], "image/png");
     let bytes = base64::prelude::BASE64_STANDARD.decode(content[1]["data"].as_str().unwrap()).unwrap();
     let (frame, rgba) = decode_png(&bytes);
     (info, frame, rgba)
@@ -2792,7 +2682,7 @@ fn thumbnails_are_set_drawn_exported_and_undone_over_stdio() {
     let state = c.call("get_state", json!({}));
     assert_eq!(state["thumbnails"].as_array().unwrap().len(), 2, "{state}");
 
-    let (info, frame, rgba) = inspect_thumbnail(&mut c, json!({"format":"cover_9x16","width":270}));
+    let (info, frame, rgba) = picture_of(&mut c, "inspect_thumbnail", json!({"format":"cover_9x16","width":270}));
     assert_eq!((frame.width, frame.height, &info["width"], &info["height"]), (270, 480, &json!(270), &json!(480)));
     assert_eq!(info["texts"], json!([{"text":"HOOK","behind":false,"hidden":0.0}]));
     // The hook a quarter of the height above the middle, the grey frame elsewhere.
@@ -2805,7 +2695,8 @@ fn thumbnails_are_set_drawn_exported_and_undone_over_stdio() {
     assert_eq!(green(&rgba, 270, 0..90) + green(&rgba, 270, 150..480), 0);
     assert_eq!(pixel(&rgba, 270, 135, 300), [128, 128, 128]);
     // The like and comment rail on the right is tinted red, the middle not.
-    let (_, _, zones) = inspect_thumbnail(&mut c, json!({"format":"cover_9x16","width":270,"safe_zones":true}));
+    let (_, _, zones) =
+        picture_of(&mut c, "inspect_thumbnail", json!({"format":"cover_9x16","width":270,"safe_zones":true}));
     let tinted = pixel(&zones, 270, 260, 240);
     assert!(tinted[0] > 150 && tinted[2] < 140, "{tinted:?}");
     assert_eq!(pixel(&zones, 270, 135, 300), [128, 128, 128]);
@@ -2841,7 +2732,6 @@ fn thumbnails_are_set_drawn_exported_and_undone_over_stdio() {
 /// and marks the white it sits on as the backdrop.
 #[test]
 fn inspect_image_names_a_logos_colours_over_stdio() {
-    use base64::Engine as _;
     let mut c = Client::new(true);
     let logo = |name: &str, around: [u8; 4]| {
         let (w, h) = (400, 200);
@@ -2863,22 +2753,14 @@ fn inspect_image_names_a_logos_colours_over_stdio() {
     let paths = [logo("logo.png", [0; 4]), logo("card.png", [255; 4])];
     let run = c.call("begin_run", json!({"label":"brand"}))["run_id"].clone();
     let ids = c.call("import_media", json!({"run_id":run,"paths":paths}))["asset_ids"].clone();
-    let mut inspect = |id: &Value| {
-        let shown = c.rpc("tools/call", json!({"name":"inspect_image","arguments":{"asset_id":id}}));
-        let content = &shown["result"]["content"];
-        let info: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
-        let png = base64::prelude::BASE64_STANDARD.decode(content[1]["data"].as_str().unwrap()).unwrap();
-        (info, decode_png(&png))
-    };
-
-    let (info, (image, rgba)) = inspect(&ids[0]);
+    let (info, image, rgba) = picture_of(&mut c, "inspect_image", json!({"asset_id":ids[0]}));
     assert_eq!((&info["width"], &info["height"]), (&json!(400), &json!(200)), "{info}");
     assert_eq!((pixel(&rgba, image.width, 5, 5), pixel(&rgba, image.width, 150, 100)), ([0; 3], [0xe5, 0x09, 0x14]));
     // Only the logo's red: no black from the transparency and no darker shades of its edges.
     assert_eq!(info["colors"], json!([{"hex": "#e50914", "share": 1.0}]), "{info}");
     assert_eq!(info["visible"], 0.23, "the transparency does not show: {info}");
 
-    let (info, _) = inspect(&ids[1]);
+    let (info, ..) = picture_of(&mut c, "inspect_image", json!({"asset_id":ids[1]}));
     assert_eq!(info["visible"], 1.0, "{info}");
     let (white, red) = (&info["colors"][0], &info["colors"][1]);
     assert_eq!((&white["hex"], &white["background"]), (&json!("#ffffff"), &json!(true)), "{info}");
@@ -2891,42 +2773,13 @@ fn inspect_image_names_a_logos_colours_over_stdio() {
 
 fn long_talk(c: &mut Client) -> Vec<Value> {
     use nuzky_session::transcripts::{Record, TranscriptStore, VERSION};
-    let video = c.dir.join("long-talk.mp4");
-    let status = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=s=192x108:r=2",
-            "-f",
-            "lavfi",
-            "-i",
-            "anullsrc=r=8000:cl=stereo",
-            "-t",
-            "1060",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-        ])
-        .arg(&video)
-        .status()
-        .expect("ffmpeg makes the long test video");
-    assert!(status.success());
-    let run = c.call("begin_run", json!({"label": "Place long talk"}))["run_id"].clone();
-    let ids = c.call("import_media", json!({"run_id": run, "paths": [video]}))["asset_ids"].clone();
-    c.call(
-        "apply_edits",
-        json!({"run_id": run, "request_id": "place", "edits": [{"type": "addClip", "assetId": ids[0]}]}),
+    let video = ffmpeg_media(
+        c,
+        "long-talk.mp4",
+        &["color=s=192x108:r=2", "anullsrc=r=8000:cl=stereo"],
+        &["-t", "1060", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"],
     );
-    c.call("end_run", json!({"run_id": run, "action": "keep"}));
+    place_file(c, &video);
     let mut words = Vec::new();
     let mut start = 0i64;
     for i in 0..2200 {
@@ -3116,17 +2969,6 @@ fn tone_video(c: &Client, name: &str, seconds: u32, look: &str, hz: u32, sound_s
     )
 }
 
-fn sheet_of(c: &mut Client, args: Value) -> (Value, png::OutputInfo, Vec<u8>) {
-    use base64::Engine as _;
-    let result = c.rpc("tools/call", json!({"name":"inspect_frames","arguments":args}));
-    assert_ne!(result["result"]["isError"], true, "{result}");
-    let content = &result["result"]["content"];
-    let info: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
-    let bytes = base64::prelude::BASE64_STANDARD.decode(content[1]["data"].as_str().unwrap()).unwrap();
-    let (frame, rgba) = decode_png(&bytes);
-    (info, frame, rgba)
-}
-
 /// Defects planted on purpose come back as findings and look-alikes the project makes on purpose do not: a title
 /// running past the last clip leaves a black tail, a clip whose picture ends before its sound holds its last frame,
 /// and a broken sound cache exports silence where the file has sound. A second of black in the footage, a fade through
@@ -3228,10 +3070,10 @@ fn an_export_is_checked_for_black_frozen_and_silent_stretches_over_stdio() {
     c.call("apply_edits", json!({"run_id":run,"request_id":"red","edits":edits}));
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
     let corner = |rgba: &[u8], width: u32, tile: u32| pixel(rgba, width, tile * 96 + 8, 8);
-    let (_, timeline, rgba) = sheet_of(&mut c, json!({"times_us":[8_500_000],"width":96}));
+    let (_, timeline, rgba) = picture_of(&mut c, "inspect_frames", json!({"times_us":[8_500_000],"width":96}));
     assert_eq!(corner(&rgba, timeline.width, 0), [255, 0, 0]);
     let args = json!({"export_job_id":job["job_id"],"times_us":[8_500_000, 500_000, 7_500_000],"width":96});
-    let (info, file, rgba) = sheet_of(&mut c, args);
+    let (info, file, rgba) = picture_of(&mut c, "inspect_frames", args);
     assert_eq!(info["path"], json!(dunce::canonicalize(&out).unwrap()), "{info}");
     assert_eq!(info["times_us"], json!([8_500_000, 500_000, 7_500_000]));
     assert_eq!((file.width, file.height), (3 * 96, 170 + 24));
@@ -3267,10 +3109,7 @@ fn stopping_an_export_while_it_is_checked_keeps_the_video_over_stdio() {
         &["color=c=gray:s=1920x1080:r=30:d=60"],
         &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"],
     );
-    let run = c.call("begin_run", json!({"label":"still"}))["run_id"].clone();
-    let ids = c.call("import_media", json!({"run_id":run,"paths":[still]}))["asset_ids"].clone();
-    c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":ids[0]}]}));
-    c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    place_file(&mut c, &still);
 
     let stop_in = |c: &mut Client, path: &PathBuf, phase: &str| {
         let job = c.call("export_video", json!({"path":path,"resolution":360,"fps":30}));
@@ -3735,7 +3574,7 @@ fn phone_take(c: &Client) -> PathBuf {
 }
 
 /// The frame of `path` at `t_us` as FFmpeg shows it, upright, at `width`×`height`.
-fn ffmpeg_frame(path: &std::path::Path, t_us: i64, width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn ffmpeg_frame(path: &std::path::Path, t_us: i64, width: u32, height: u32) -> Vec<u8> {
     let out = Command::new("ffmpeg")
         .args(["-v", "error", "-ss", &format!("{:.6}", t_us as f64 / 1e6), "-i"])
         .arg(path)
@@ -3782,15 +3621,10 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     assert!(rows[1]["recorded_at"].is_null() && rows[1]["location"].is_null(), "{meta}");
 
     // The file's own frames, upright as FFmpeg shows them, labelled with file and timeline times.
-    let result = c.rpc("tools/call", json!({"name":"frame_sheet","arguments":{"clip_id":clip,"count":4,"width":180}}));
-    assert_ne!(result["result"]["isError"], true, "{result}");
-    let content = &result["result"]["content"];
-    let info: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let args = json!({"clip_id":clip,"count":4,"width":180});
+    let (info, sheet, rgba) = picture_of(&mut c, "frame_sheet", args);
     assert_eq!(info["times_us"], json!([375_000, 1_125_000, 1_875_000, 2_625_000]), "{info}");
     assert_eq!(info["timeline_us"], json!([375_000, 1_125_000, 1_875_000, 2_625_000]), "{info}");
-    use base64::Engine as _;
-    let bytes = base64::prelude::BASE64_STANDARD.decode(content[1]["data"].as_str().unwrap()).unwrap();
-    let (sheet, rgba) = decode_png(&bytes);
     // Turned a quarter: 180 wide shows a 180×320 picture, four in a row, each over its 24 px label.
     assert_eq!((sheet.width, sheet.height), (720, 344));
     let reference = ffmpeg_frame(&take, 1_125_000, 180, 320);

@@ -3985,6 +3985,7 @@ dependencies = [
  "roxmltree 0.21.1",
  "serde",
  "serde_json",
+ "ts-rs",
  "uds_windows",
  "windows-sys 0.61.2",
 ]
@@ -4064,6 +4065,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "ts-rs",
 ]
 
 [[package]]

@@ -154,11 +154,12 @@ pub fn split(title: &str, body: &str, settings: &[(String, String)]) -> Option<S
             let mut moves = Vec::new();
             if let Some(ins) = under(body, "### Zoom ins") {
                 let to = between(ins, "to a median scale of ", ",")?;
-                let hold = between(ins, "A zoom in lasts a median of ", " before")?;
+                let hold = between(ins, "A zoom in lasts a median of ", " before").filter(|hold| *hold != "0.0 s");
+                let back = hold.map_or(String::new(), |hold| format!(", and back out after about {hold}"));
                 let rate = setting(settings, "Zoom in").and_then(|row| between(row, ", ", " per minute"));
                 let often = rate.map_or(String::new(), |rate| format!(", about {rate} times a minute"));
                 moves.push(format!(
-                    "- Zoom in at a cut to scale {to}{often}, and back out after about {hold}. Split the clip where the sentence starts and set its scale."
+                    "- Zoom in at a cut to scale {to}{often}{back}. Split the clip where the sentence starts and set its scale."
                 ));
                 let scale = base.and_then(|base| between(base, "scale ", ",")).and_then(|scale| scale.parse::<f64>().ok());
                 if let (Some(rate), Some(scale), Ok(to)) = (rate, scale, to.parse::<f64>())

@@ -37,6 +37,9 @@ function loadCatalog() {
     );
 }
 
+/** The side of a sticker's tile; its picture is drawn at twice that. */
+const STICKER = 56;
+
 const drawing = new Set<string>();
 /** How many pictures one call draws, so the first ones of a long group show at once and other calls get their turn. */
 const DRAWN = 40;
@@ -156,19 +159,15 @@ function TextStyles({ project }: { project: Project }) {
   );
 }
 
-function StickerTile({ item, size }: { item: StickerItem; size: number }) {
-  const px = size * 2;
-  const url = useStickers((s) => s.thumbs[`${item.key}@${px}`]);
-  useEffect(() => {
-    loadThumbs([item.key], px).catch(() => {});
-  }, [item.key, px]);
+function StickerTile({ item }: { item: StickerItem }) {
+  const url = useStickers((s) => s.thumbs[`${item.key}@${2 * STICKER}`]);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`Add ${item.name}`}
       onPress={() => addSticker(item.key)}
-      style={[styles.sticker, { width: size, height: size, borderRadius: size > 40 ? 10 : 8 }]}>
-      {url && <Image source={{ uri: url }} contentFit="contain" style={{ width: size * 0.56, height: size * 0.56 }} />}
+      style={styles.sticker}>
+      {url && <Image source={{ uri: url }} contentFit="contain" style={{ width: STICKER * 0.56, height: STICKER * 0.56 }} />}
     </Pressable>
   );
 }
@@ -179,13 +178,13 @@ function StickerGrid() {
     if (items?.length)
       loadThumbs(
         items.map((i) => i.key),
-        112,
+        2 * STICKER,
       ).catch(() => {});
   }, [items]);
   return (
     <View style={styles.wrap}>
       {items?.map((item) => (
-        <StickerTile key={item.key} item={item} size={56} />
+        <StickerTile key={item.key} item={item} />
       ))}
     </View>
   );
@@ -340,7 +339,14 @@ const styles = StyleSheet.create({
   },
   presetName: { color: color.muted, fontFamily: font.medium, fontSize: 11, lineHeight: 14 },
   sample: { width: '100%', height: 30 },
-  sticker: { backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  sticker: {
+    width: STICKER,
+    height: STICKER,
+    borderRadius: 10,
+    backgroundColor: color.raised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chips: { gap: 6 },
   chip: { height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: color.raised, justifyContent: 'center' },

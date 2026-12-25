@@ -246,7 +246,7 @@ let account = 0;
 export async function loadStatus(renew = false) {
   const asked = account;
   const [status, claude] = await Promise.all([
-    call<ChatGptStatus>('chatgptStatus', { renew }),
+    result<ChatGptStatus>('chatgptStatus', { renew }),
     call<ClaudeStatus>('claudeStatus').catch(() => null),
   ]);
   if (asked === account) set({ status, claude });
@@ -261,11 +261,22 @@ function keyChanged({ status: claude, ended }: KeyChange) {
   if (providerOf(useSettings.getState().aiModel) === 'claude' && (chat || items.length > 0)) set({ ...NO_CHAT, turn: null });
 }
 
+let lastKeyChange: Promise<unknown> = Promise.resolve();
+
+/** Each change waits for the one before, so a key still being checked is never kept after it was removed or replaced. */
+function changeKey(change: () => Promise<KeyChange>): Promise<void> {
+  const changed = lastKeyChange.then(async () => {
+    await saved;
+    keyChanged(await change());
+  });
+  lastKeyChange = changed.catch(() => {});
+  return changed;
+}
+
 /** Keeps the key once Anthropic accepts it and edits with Claude from then on; resolves with why it did not work, or null. */
 export async function setClaudeKey(key: string): Promise<string | null> {
   try {
-    await saved;
-    keyChanged(await call<KeyChange>('claudeSetKey', { key }));
+    await changeKey(() => result('claudeSetKey', { key }));
   } catch (e) {
     return message(e);
   }
@@ -275,8 +286,7 @@ export async function setClaudeKey(key: string): Promise<string | null> {
 }
 
 export async function forgetClaudeKey() {
-  await saved;
-  keyChanged(await call<KeyChange>('claudeForget'));
+  await changeKey(() => call('claudeForget'));
   await loadModels();
 }
 
@@ -293,14 +303,15 @@ export async function signIn(anotherAccount = false): Promise<string | null> {
 
 export async function signOut() {
   if (useAi.getState().turn) await stop();
+  const status = await result<ChatGptStatus>('chatgptSignOut');
   account++;
-  set({ status: await call<ChatGptStatus>('chatgptSignOut'), models: null });
+  set({ status, models: null });
 }
 
 export async function loadModels() {
   const asked = account;
   try {
-    const models = await call<AiModel[]>('aiModels');
+    const models = await result<AiModel[]>('aiModels');
     if (asked !== account) return;
     set({ models, modelsError: null });
     const chosen = useSettings.getState().aiModel;

@@ -37,6 +37,10 @@ const PROJECT_WORK: [&str; 11] = [
     "speech",
 ];
 
+/// Files whose sound is decoded at the same time. Each holds four files open, and macOS lets an app started from the
+/// Finder open 256.
+const SOUNDS_AT_ONCE: usize = 4;
+
 /// The jobs running now, by id with the flag that stops each.
 #[derive(Default)]
 pub struct Jobs(Mutex<HashMap<String, Arc<AtomicBool>>>);
@@ -110,7 +114,8 @@ impl Jobs {
 
 /// Exports run one at a time; captions, transcripts and style learning share one recognition slot. Project work
 /// being stopped leaves its slot at once, so the project opened next can start its own: the lock beside the models
-/// (`transcript::recognise`) makes recognition wait until the last one has let go.
+/// (`transcript::recognise`) makes recognition wait until the last one has let go. Sound is decoded a few files at a
+/// time.
 fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
     let kind = self::kind(id);
     let conflicts = |(running, cancel): (&String, &Arc<AtomicBool>)| {
@@ -119,24 +124,41 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
         match kind {
             "export" => running == "export",
             _ if RECOGNITION.contains(&kind) => RECOGNITION.contains(&running) && !stopping,
-            // The phone shows one sign-in page at a time, whoever's it is.
-            "signIn" => running == "signIn",
             "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model"
             | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow" | "faces" | "reels"
-            | "split-sound" | "speech" | "own-voice" => running == kind && !stopping,
+            | "split-sound" | "speech" | "own-voice"
+            // The phone shows one sign-in page at a time, whoever's it is.
+            | "signIn"
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.
-            "proxy" => running == "proxy",
-            "matte" => running == "matte",
-            "object" => running == "object",
-            "eyes" => running == "eyes",
-            "stabilize" => running == "stabilize",
-            // Another file's copy waits, and so does a second look at one picture.
-            "enhance" => running == "enhance",
-            "enhance-look" => running == "enhance-look",
+            | "proxy" | "matte" | "object" | "eyes" | "stabilize" | "enhance" | "enhance-look" => {
+                running == kind && !stopping
+            }
             _ => false,
         }
     };
-    jobs.contains_key(id) || jobs.iter().any(conflicts)
+    let decoding =
+        || jobs.iter().filter(|(id, stop)| self::kind(id) == "audio" && !stop.load(Ordering::Relaxed)).count();
+    jobs.contains_key(id) || jobs.iter().any(conflicts) || kind == "audio" && decoding() >= SOUNDS_AT_ONCE
+}
+
+/// What `work` makes of each of `items`, in their order, done on up to `at_once` threads.
+pub fn several<T: Send, R: Send>(items: Vec<T>, at_once: usize, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let count = items.len();
+    let items = Mutex::new(items.into_iter().enumerate());
+    let next = || items.lock().unwrap().next();
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..at_once.min(count))
+            .map(|_| {
+                scope.spawn(|| std::iter::from_fn(next).map(|(place, item)| (place, work(item))).collect::<Vec<_>>())
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    done.sort_by_key(|(place, _)| *place);
+    done.into_iter().map(|(_, made)| made).collect()
 }
 
 pub fn check_cancelled(cancel: &AtomicBool) -> anyhow::Result<()> {
@@ -198,5 +220,17 @@ mod tests {
             "an export or a download keeps its slot until it ends"
         );
         assert!(busy(&jobs, "transcript:a"), "the stopping job keeps its own id until it ends");
+    }
+
+    /// macOS lets an app open 256 files, so decoding the sound of 100 imported ones at once left some without it.
+    #[test]
+    fn the_sound_of_many_files_is_decoded_a_few_at_a_time() {
+        let jobs = Jobs::default();
+        let running: Vec<_> = (0..100).filter_map(|file| jobs.register(&format!("audio:{file}"))).collect();
+        assert_eq!(running.len(), SOUNDS_AT_ONCE);
+        jobs.unregister("audio:0");
+        assert!(jobs.register("audio:50").is_some() && jobs.register("audio:51").is_none());
+        running[1].store(true, Ordering::Relaxed);
+        assert!(jobs.register("audio:51").is_some(), "a file that left the project holds nobody up");
     }
 }

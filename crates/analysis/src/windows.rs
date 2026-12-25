@@ -82,7 +82,8 @@ fn spelled(words: &[Word]) -> Vec<String> {
     words.iter().map(letters).filter(|word: &String| !word.is_empty()).collect()
 }
 
-fn distance(a: &[char], b: &[char]) -> usize {
+/// Levenshtein distance: the fewest items to replace, add or leave out to turn `a` into `b`.
+pub fn distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, a) in a.iter().enumerate() {
         let mut diagonal = std::mem::replace(&mut row[0], i + 1);

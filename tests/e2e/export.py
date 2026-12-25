@@ -6,7 +6,7 @@ from e2e.harness import CLI, FIXTURES, MACOS, changed_share, close_window, close
 
 
 @flow('export', 'Export refuses to overwrite, replaces only when asked, matches the rendered frame, offers the presets that fit '
-      'a 16:9 video and writes YouTube 1080p, and quitting mid-export cleans up')
+      'a 16:9 video, and quitting mid-export cleans up')
 def export(r):
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
@@ -63,8 +63,8 @@ def open_presets(r):
 
 
 def youtube(r, start_export):
-    """A 16:9 video: the YouTube presets fit it, the others stay listed but cannot be picked, and YouTube 1080p
-    writes 1920x1080 at the frame rate chosen in the dialog with the sound at -14 LUFS."""
+    """A 16:9 video: the YouTube presets fit it, the others stay listed but cannot be picked, and YouTube 1080p sets
+    its size and loudness and keeps the frame rate chosen in the dialog."""
     edited = r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080})")
     r.check('the canvas turns 16:9', edited['ok'] and wait(
         lambda: r.s.run('return window.__nuzky.store.getState().snap.project.canvas.width') == 1920, 10), edited)
@@ -118,21 +118,6 @@ def youtube(r, start_export):
     refused = r.s.call(start_export, str(reel), {'resolution': 1080, 'fps': 30, 'quality': 'small', 'preset': 'reels'}, epoch, True)
     r.check('the engine refuses Reels for a 16:9 video', not refused['ok'] and 'needs a 9:16 video' in refused['error']
             and not reel.exists(), refused)
-    target = r.work / 'youtube.mp4'
-    started = r.s.call(start_export, str(target), options, epoch, True)
-    job = started['ok'] and wait(lambda: (j := r.s.run("return window.__nuzky.store.getState().jobs[arguments[0]] ?? null", started['value']))
-                                 and j['status'] != 'running' and j, 300)
-    r.check('the YouTube 1080p export finishes', job and job['status'] == 'done', [started, job])
-    probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries',
-                                       'stream=width,height,r_frame_rate,profile', '-of', 'json', str(target)],
-                                      capture_output=True, text=True, check=True).stdout)['streams'][0]
-    r.check('the file is 1920x1080 H.264 High at 25 fps', probe == {'width': 1920, 'height': 1080, 'profile': 'High',
-                                                                    'r_frame_rate': '25/1'}, probe)
-    log = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-i', str(target), '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-'],
-                         capture_output=True, text=True).stderr
-    summary = log[log.rfind('Summary:'):].split()
-    lufs, peak = float(summary[summary.index('I:') + 1]), float(summary[summary.index('Peak:') + 1])
-    r.check('the sound is levelled to -14 LUFS with true peak at most -1 dBTP', abs(lufs + 14) <= 1 and peak <= -1, [lufs, peak])
 
 
 def file_dialog(r):

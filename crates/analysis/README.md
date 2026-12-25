@@ -1,17 +1,21 @@
 # nuzky-analysis
 
-Local, synchronous analysis for editing proposals. All public results and parameter
-structs implement serde. Times are integer microseconds relative to the media's
+Local, synchronous analysis for editing proposals. All public results
+implement serde. Times are integer microseconds relative to the media's
 container origin; ranges are half-open.
 Functions return `anyhow::Result` except the lexical `filler_words` helper.
 
 ```rust,ignore
-loudness(asset: &Asset, cache: &Path, window_us: i64) -> Result<Vec<f32>>
-program_loudness(asset: &Asset, cache: &Path) -> Result<ProgramLoudness>
-silences(asset: &Asset, cache: &Path, params: SilenceParams) -> Result<Vec<Range>>
+loudness_cancellable(asset: &Asset, cache: &Path, window_us: i64, cancelled: impl Fn() -> bool)
+    -> Result<Vec<f32>>
+program_loudness_cancellable(asset: &Asset, cache: &Path, cancelled: impl Fn() -> bool)
+    -> Result<ProgramLoudness>
+silences_cancellable(asset: &Asset, cache: &Path, params: SilenceParams, cancelled: impl Fn() -> bool)
+    -> Result<Vec<Range>>
 scene_cuts(asset: &Asset, params: SceneParams) -> Result<Vec<SceneCut>>
-transcribe_words(source: AudioSource<'_>, model: &Path, vad: &Path, language: &str)
-    -> Result<Transcript>
+transcribe_by_region(source: AudioSource<'_>, model: &Path, vad: &Path, language: &str, names: &[String],
+    cancelled: impl Fn() -> bool, progress: impl FnMut(f32), recognised: impl FnMut(&Transcript, bool))
+    -> Result<(Transcript, Vec<(usize, usize)>)>
 align_to_sound(words: &mut [Word], asset: &Asset, cache: &Path, aligner: Option<&Aligner>,
     cancelled: impl Fn() -> bool, progress: impl FnMut(f32)) -> Result<bool>
 filler_words(transcript: &Transcript, language: &str) -> Vec<Range>
@@ -28,7 +32,7 @@ that preserves both size and mtime is not detected; this is not a content hash.
 ## Behaviour and limits
 
 - Loudness is non-overlapping RMS dBFS, including the final partial window. Channels
-  contribute equally; silence is a finite -120 dBFS. `program_loudness` is ITU-R
+  contribute equally; silence is a finite -120 dBFS. `program_loudness_cancellable` is ITU-R
   BS.1770-4 / EBU R128 from the engine's `loudness::Meter`, the one the Reels export levels
   with: `integrated_lufs` (K-weighted, gated; `None` when nothing passes the -70 LUFS gate)
   and `true_peak_dbtp` (4x oversampled; -120 for digital silence). It agrees with FFmpeg's

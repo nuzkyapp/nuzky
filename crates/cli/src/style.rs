@@ -205,7 +205,6 @@ fn template(args: &[String], cache: &Path) -> Result<()> {
             None,
             nuzky_session::Expect::default(),
         )?;
-        session.flush()?;
         session.disconnect()?;
         eprintln!(
             "{} is cut like {} now; Versions in Nuzky bring back the project as it was",
@@ -239,17 +238,10 @@ fn project_keeps(path: &Path, recording: &style::Video, store: &TranscriptStore)
     Ok(recording.record.words.iter().map(|w| heard.contains(&w.start_us)).collect())
 }
 
-/// Writes beside the target first, so a failure never leaves half a file.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).with_context(|| format!("Cannot create {}", parent.display()))?;
     }
-    let tmp = path
-        .with_file_name(format!(".{}.part", path.file_name().context("Output needs a file name")?.to_string_lossy()));
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
-        .with_context(|| format!("Cannot write {}", path.display()))
+    path.file_name().context("Output needs a file name")?;
+    nuzky_engine::replace::write_whole(path, bytes).with_context(|| format!("Cannot write {}", path.display()))
 }

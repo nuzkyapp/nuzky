@@ -36,7 +36,9 @@ the user can open. Give export_video and export_thumbnail only a file name as pa
 under your answer with Save and Share, so say that it is there and never name a path. A preset sets the size, the frame \
 rate and the loudness, and the phone's encoder writes HEVC or H.264. Leave chapters out of an export: the user shares \
 them from Transcript, Chapters. Where the guide sends the user to Get set up or the Transcript tab for a model, say \
-Settings.";
+Settings. Settings downloads only the face models, which reframe and analyze kind thumbnail_frames read; the larger person \
+model comes from the cover editor or when you ask again after the user's next message, so without it leave out only what \
+cuts out a person.";
 
 pub static PANEL: LazyLock<AgentPanel> = LazyLock::new(AgentPanel::default);
 

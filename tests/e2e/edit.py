@@ -1,7 +1,7 @@
 import json, statistics, subprocess, time
 
 from e2e.ducking import RATE, TONE, WINDOW, decode, tone_levels
-from e2e.harness import FIXTURES, MACOS, Bridge, changed_share, export, flow, pinch, preview_brightness, preview_crop, preview_rect, preview_redraw, settled, wait, webdriver
+from e2e.harness import FIXTURES, MACOS, Bridge, changed_share, export, flow, pinch, preview_brightness, preview_crop, preview_rect, preview_redraw, settled, wait
 
 # Presses what is under the middle of a fade dot of a clip and drags it `arguments[2]` px along the timeline, without
 # letting go.
@@ -14,20 +14,14 @@ document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2).dispatchEv
 window.dispatchEvent(at('pointermove', arguments[2]));
 return true;"""
 RELEASE = "window.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, button: 0, pointerId: 1}))"
-# Presses a clip just inside its right edge and drags that edge `arguments[1]` px along the timeline, without letting go.
-TRIM_RIGHT = """const el = document.querySelector(`[data-clip-id='${arguments[0]}']`);
-const b = el.getBoundingClientRect();
+# Presses a clip just inside its `arguments[1]` edge, left or right, and drags that edge `arguments[2]` px along the
+# timeline, without letting go.
+TRIM = """const el = document.querySelector(`[data-clip-id='${arguments[0]}']`);
+const b = el.getBoundingClientRect(), x = arguments[1] === 'left' ? b.left + 3 : b.right - 3;
 const at = (type, dx) => new PointerEvent(type, {bubbles: true, button: 0, pointerId: 1,
-  clientX: b.right - 3 + dx, clientY: b.top + b.height / 2});
+  clientX: x + dx, clientY: b.top + b.height / 2});
 el.dispatchEvent(at('pointerdown', 0));
-window.dispatchEvent(at('pointermove', arguments[1]));"""
-# Presses a clip just inside its left edge and drags that edge `arguments[1]` px along the timeline, without letting go.
-TRIM_LEFT = """const el = document.querySelector(`[data-clip-id='${arguments[0]}']`);
-const b = el.getBoundingClientRect();
-const at = (type, dx) => new PointerEvent(type, {bubbles: true, button: 0, pointerId: 1,
-  clientX: b.left + 3 + dx, clientY: b.top + b.height / 2});
-el.dispatchEvent(at('pointerdown', 0));
-window.dispatchEvent(at('pointermove', arguments[1]));"""
+window.dispatchEvent(at('pointermove', arguments[2]));"""
 # The left edge of the clip `arguments[0]` and of the ghost a drag draws, in window pixels.
 LEFTS = """const ghost = document.querySelector('section[aria-label=Timeline] .opacity-85');
 return {next: document.querySelector(`[data-clip-id='${arguments[0]}']`).getBoundingClientRect().left,
@@ -193,7 +187,7 @@ def edit(r):
     r.shot('trim-right-before')
     at_start = preview_crop(r.work / 'trim-right-before.png', preview_rect(r))
     r.s.run(WATCH_MOTION)
-    r.s.run(TRIM_RIGHT, undone[0]['id'], 100)
+    r.s.run(TRIM, undone[0]['id'], 'right', 100)
     # The pointer rests on the edge for 2 s before letting go; meanwhile the preview shows the frame at the edge, as in
     # CapCut, so the person sees where the clip will end.
     time.sleep(2)
@@ -222,7 +216,6 @@ def edit(r):
     r.s.run('window.__nuzky.store.getState().setZoom(40)')
     r.shot('trim-moves-title')
     # Undo clicked while its preview shows: the preview was the result, so nothing slides into it again.
-    peek = "document.querySelector('[data-peek-button=undo]').dispatchEvent(new PointerEvent(arguments[0], {bubbles: true, pointerId: 1, relatedTarget: null}))"
     r.s.run(peek, 'pointerover')
     previewed = wait(lambda: r.s.run("return !!document.querySelector('[data-testid=history-peek]')"), 5)
     r.s.run(WATCH_MOTION)
@@ -246,7 +239,7 @@ def edit(r):
     first_frames = wait(lambda: r.s.run(TILES, undone[0]['id']), 5)
     r.shot('trim-left-before')
     at_zero = preview_crop(r.work / 'trim-left-before.png', preview_rect(r))
-    r.s.run(TRIM_LEFT, undone[0]['id'], 50)
+    r.s.run(TRIM, undone[0]['id'], 'left', 50)
     time.sleep(0.3)
     during = r.s.run(LEFTS, undone[1]['id'])
     # The main track packs the trimmed clip where it starts, so the preview shows its new first frame there.
@@ -380,9 +373,6 @@ def edit(r):
     time.sleep(0.5)
     r.check('Esc cancels that drag without a new track', len(r.state()['tracks']) == tracks, len(r.state()['tracks']))
     r.focus_clip(clip)
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
-    wait(lambda: r.s.run('return [innerWidth, innerHeight]') == [1024, 640], 5)
-    r.shot('fade-small-window')
 
     # What a listener gets: the tone's level in 50 ms windows against its level once the fade is over (1.5-3.5 s).
     # The fade is linear, so a window starting at t s is about 20·log10(t + 0.025) dB down.

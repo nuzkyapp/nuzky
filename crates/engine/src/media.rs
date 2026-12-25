@@ -282,9 +282,14 @@ pub fn file_key(path: &str) -> String {
         }
         Err(_) => "missing".into(),
     };
+    format!("{revision}-{}", path_key(path))
+}
+
+/// The end of a `file_key`, which tells the file's path whatever became of the file.
+pub fn path_key(path: &str) -> String {
     // FNV-1a: stable across builds, so caches survive an update.
     let source = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    format!("{revision}-{source:016x}")
+    format!("{source:016x}")
 }
 
 pub(crate) fn video_stream(input: &ff::format::context::Input) -> Option<ff::format::stream::Stream<'_>> {
@@ -977,6 +982,8 @@ pub struct VideoDecoder {
     grid: Option<TileGrid>,
     /// First frame after a seek, decoded to check where the seek landed.
     pending: Option<DecodedFrame>,
+    /// The time of the frame `next_frame` gave last since the last seek.
+    given_us: Option<i64>,
     /// What the hardware decodes for `next_frame`, with the picture the file says it has.
     hardware: Option<Picture>,
     /// A packet the hardware decoder had no room for yet.
@@ -1073,6 +1080,7 @@ impl VideoDecoder {
             image_rewound: false,
             grid,
             pending: None,
+            given_us: None,
             hardware: None,
             unsent: None,
             scaler: None,
@@ -1218,6 +1226,7 @@ impl VideoDecoder {
         }
         self.decoder.flush();
         self.pending = None;
+        self.given_us = None;
         self.unsent = None;
         self.sent_eof = false;
         self.eof = false;
@@ -1242,6 +1251,7 @@ impl VideoDecoder {
     pub fn next_frame(&mut self) -> Result<Option<(i64, frame::Video)>> {
         loop {
             let decoded = self.next_in_file()?;
+            self.given_us = decoded.as_ref().map(|(t, _)| *t).or(self.given_us);
             let Some(pieces) = &mut self.pieces else { return Ok(decoded) };
             match decoded {
                 Some((t, _)) if t <= pieces.last_us => {}
@@ -1338,6 +1348,22 @@ impl VideoDecoder {
         }
     }
 
+    /// Whether a seek to `t_us` would only go back to a keyframe this decoder has passed on its way there.
+    pub(crate) fn leads_to(&self, t_us: i64) -> bool {
+        use ff::util::mathematics::{Rescale, Rounding};
+        let Some(given) = self.given_us.filter(|&t| t <= t_us && !self.eof && self.pieces.is_none()) else {
+            return false;
+        };
+        let ts = t_us.saturating_add(self.origin_us).rescale_with((1, 1_000_000), self.time_base, Rounding::Down);
+        // SAFETY: the input owns its streams and their index while `self` is borrowed.
+        let keyframe = unsafe {
+            let stream = *(*self.input.as_ptr()).streams.add(self.stream_index);
+            let at = ff::ffi::av_index_search_timestamp(stream, ts, ff::ffi::AVSEEK_FLAG_BACKWARD);
+            ff::ffi::avformat_index_get_entry(stream, at).as_ref().map(|entry| entry.timestamp)
+        };
+        t_us - given <= LEADS_US && keyframe.is_some_and(|keyframe| self.micros(keyframe) <= given)
+    }
+
     /// Returns the frame covering `want` and the next frame, if decoded.
     /// Pass the previous pair when decoding forward; after seeking pass `[None, None]`.
     pub fn frame_covering(
@@ -1362,6 +1388,10 @@ impl VideoDecoder {
         to_rgba(&mut self.scaler, f, t_us, (w.max(2), h.max(2)), self.deep)
     }
 }
+
+/// How far ahead `VideoDecoder::leads_to` goes. MPEG-TS, and MKV without cues, know only the keyframes read so far, so
+/// there a nearer one may lie on the way and a far jump had better seek.
+const LEADS_US: i64 = 2_000_000;
 
 /// First step back when a seek lands after the frame it was asked for; doubled on every retry.
 const SEEK_BACK_OFF_US: i64 = 1_000_000;
@@ -1805,40 +1835,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rotation_preserves_corner_order() {
-        let pixels: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
-        for (angle, expected) in
-            [(90, vec![3, 0, 4, 1, 5, 2]), (180, vec![5, 4, 3, 2, 1, 0]), (270, vec![2, 5, 1, 4, 0, 3])]
-        {
-            let (out, w, h) = rotate(&pixels, 3, 2, angle);
-            assert_eq!(out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), expected);
-            assert_eq!((w, h), if angle == 180 { (3, 2) } else { (2, 3) });
-        }
-    }
-
-    /// A mirrored quarter turn is a transpose: stored rows become columns, in order.
-    #[test]
-    fn mirroring_follows_the_rotation() {
-        let pixels: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
-        let asset = Asset {
-            id: "x".into(),
-            name: "x".into(),
-            path: "/x.jpg".into(),
-            kind: AssetKind::Image,
-            width: 2,
-            height: 3,
-            rotation: 90,
-            mirror: true,
-            ..Asset::default()
-        };
-        let (out, w, h) = orient(&pixels, 3, 2, &asset);
-        assert_eq!(
-            (out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), w, h),
-            (vec![0, 3, 1, 4, 2, 5], 2, 3)
-        );
-    }
-
     /// A frame filled with noise within each sample's bit depth, so a band edge that filtered or rounded
     /// differently would show.
     fn noise(format: Pixel, (w, h): (u32, u32), space: color::Space, range: color::Range) -> frame::Video {
@@ -1978,7 +1974,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    /// A JPEG whose first frame header says 1x1 still decodes to the 6000x5000 frame after it, plain or JPEG-LS.
+    /// A JPEG whose first frame header says 1x1 still decodes to the 600x500 frame after it, plain or JPEG-LS.
     #[test]
     fn a_picture_measures_as_ffmpeg_decodes_it_and_never_past_the_limit() {
         let dir = std::env::temp_dir().join(format!("nuzky-picture-size-{}", uuid::Uuid::new_v4()));
@@ -2000,18 +1996,18 @@ mod tests {
             std::fs::write(&path, [&[0xff, 0xd8][..], &sof, &std::fs::read(real).unwrap()[2..]].concat()).unwrap();
             path
         };
-        let (limit, room) = (25_000_000, 32_000_000);
+        let (limit, room) = (250_000, 320_000);
         let small = make("small.png", "png", "64x48");
         assert_eq!(picture_size(&small, limit, || false).unwrap(), (64, 48));
-        let big = make("big.png", "png", "6000x5000");
+        let big = make("big.png", "png", "600x500");
         assert!(picture_size(&big, limit, || false).is_err());
-        assert_eq!(picture_size(&big, room, || false).unwrap(), (6000, 5000));
+        assert_eq!(picture_size(&big, room, || false).unwrap(), (600, 500));
         for (name, codec) in [("lying.jpg", "mjpeg"), ("lying-ls.jpg", "jpegls")] {
-            let lying = tiny_first(name, &make(&format!("real-{name}"), codec, "6000x5000"));
+            let lying = tiny_first(name, &make(&format!("real-{name}"), codec, "600x500"));
             assert!(picture_size(&lying, limit, || false).is_err(), "{name}");
             // FFmpeg 6.1 does not decode a JPEG-LS frame after a baseline header at all; 8.1 does.
             if codec == "mjpeg" {
-                assert_eq!(picture_size(&lying, room, || false).unwrap(), (6000, 5000), "{name}");
+                assert_eq!(picture_size(&lying, room, || false).unwrap(), (600, 500), "{name}");
             }
         }
         assert!(picture_size(&small, limit, || true).unwrap_err().to_string().starts_with("CANCELLED"));

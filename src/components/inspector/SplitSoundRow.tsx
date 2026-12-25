@@ -57,7 +57,7 @@ export function StemNeeds({ assetId }: { assetId: string }) {
   const toast = useEditor((s) => s.toast);
   const job = useJobs("split", [assetId]);
   const downloading = useEditor((s) => {
-    const download = Object.values(s.jobs).find((j) => j.kind === "vision-models" && j.status === "running");
+    const download = Object.values(s.jobs).find((j) => j.kind === "vision-models" && j.label === "Voice separation model" && j.status === "running");
     return download ? download.progress : null;
   });
   const finished = useEditor((s) => Object.values(s.jobs).filter((j) => j.status !== "running" && (j.id.startsWith("split:") || j.kind === "vision-models" || j.kind === "export")).length);

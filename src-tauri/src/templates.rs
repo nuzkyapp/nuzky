@@ -8,7 +8,7 @@ use nuzky_mcp::templates::{self, EmptyClip, TemplateInfo, TemplatePlan};
 use tauri::{AppHandle, Manager};
 
 use crate::library::key;
-use crate::{AppState, CmdResult, Snapshot, agent_panel, err, store};
+use crate::{AppState, CmdResult, Snapshot, err, store};
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(err)?
@@ -21,7 +21,12 @@ fn project_at(app: &AppHandle, path: &str) -> CmdResult<Project> {
         let current = state.session.lock().unwrap();
         key(&current.path) == key(Path::new(path))
     };
-    if open { state.project() } else { store::load(Path::new(path)).map_err(err) }
+    if open {
+        return state.project();
+    }
+    let project = store::load(Path::new(path)).map_err(err)?;
+    nuzky_session::network::check(&project).map_err(err)?;
+    Ok(project)
 }
 
 #[tauri::command]
@@ -64,12 +69,7 @@ pub async fn save_template(
 pub async fn new_project_from_template(app: AppHandle, id: String) -> CmdResult<Snapshot> {
     log::info!(target: "action", "new project from a template");
     let project = blocking(move || templates::timeline(&id).and_then(templates::project).map_err(err)).await?;
-    let path = store::new_project_path();
-    store::create(&path, &project).map_err(err)?;
-    // The panel's agent works on the open project only; never stopped while holding the session.
-    app.state::<agent_panel::AgentPanel>().stop();
-    let state = app.state::<AppState>();
-    state.replace_project(&mut state.session.lock().unwrap(), path, false)
+    crate::open_created(&app, store::new_project_path(), &project)
 }
 
 #[tauri::command]

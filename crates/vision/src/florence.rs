@@ -15,12 +15,10 @@ use ort::value::{DynValue, Tensor};
 
 use crate::frame::Frame;
 use crate::models::{FLORENCE_DECODER, FLORENCE_EMBED, FLORENCE_ENCODER, FLORENCE_TOKENIZER, FLORENCE_VISION};
-use crate::nets::{cancellable, ort_error, session};
+use crate::nets::{cancellable, normalised, ort_error, session};
 
 /// The picture side the model was trained on; any picture is squeezed to it.
 const SIDE: u32 = 768;
-const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-const STD: [f32; 3] = [0.229, 0.224, 0.225];
 const LAYERS: usize = 6;
 const HEADS: usize = 12;
 const HEAD_SIZE: usize = 64;
@@ -83,13 +81,7 @@ impl Florence {
 
     pub fn look(&mut self, frame: &Frame, cancel: &AtomicBool) -> Result<Look> {
         let picture = frame.resized(SIDE, SIDE);
-        let plane = (SIDE * SIDE) as usize;
-        let mut input = vec![0f32; 3 * plane];
-        for (i, p) in picture.rgba.as_chunks::<4>().0.iter().enumerate() {
-            for c in 0..3 {
-                input[c * plane + i] = (f32::from(p[c]) / 255.0 - MEAN[c]) / STD[c];
-            }
-        }
+        let input = normalised(&picture.rgba);
         let side = SIDE as usize;
         let mut outputs =
             run(&mut self.vision, vec![("pixel_values", tensor(vec![1, 3, side, side], input)?)], cancel)?;
@@ -372,18 +364,9 @@ impl Tokenizer {
         for (rank, merge) in
             model["merges"].as_array().context("Florence-2's tokenizer has no merges")?.iter().enumerate()
         {
-            let pair = match merge {
-                serde_json::Value::String(text) => text.split_once(' ').map(|(a, b)| (a.to_owned(), b.to_owned())),
-                serde_json::Value::Array(pair) => match pair.as_slice() {
-                    [a, b] => {
-                        Some((a.as_str().unwrap_or_default().to_owned(), b.as_str().unwrap_or_default().to_owned()))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
-            let pair = pair.context("Florence-2's tokenizer has a broken merge")?;
-            merges.entry(pair).or_insert(rank);
+            let pair = merge.as_str().and_then(|text| text.split_once(' '));
+            let (a, b) = pair.context("Florence-2's tokenizer has a broken merge")?;
+            merges.entry((a.to_owned(), b.to_owned())).or_insert(rank);
         }
         let mut names: HashMap<i64, String> = vocabulary.iter().map(|(name, &id)| (id, name.clone())).collect();
         for added in json["added_tokens"].as_array().into_iter().flatten() {
@@ -491,9 +474,8 @@ fn pieces(text: &str) -> Vec<&str> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let end = |i: usize| chars.get(i).map_or(text.len(), |c| c.0);
     let (n, mut out, mut i) = (chars.len(), Vec::new(), 0);
-    let letter = |c: char| c.is_alphabetic();
-    let number = |c: char| c.is_numeric();
-    let other = |c: char| !c.is_whitespace() && !c.is_alphabetic() && !c.is_numeric();
+    let classes: [fn(char) -> bool; 3] =
+        [|c| c.is_alphabetic(), |c| c.is_numeric(), |c| !c.is_whitespace() && !c.is_alphabetic() && !c.is_numeric()];
     while i < n {
         let c = chars[i].1;
         if c == '\'' {
@@ -510,13 +492,7 @@ fn pieces(text: &str) -> Vec<&str> {
             }
         }
         let j = if c == ' ' && i + 1 < n && !chars[i + 1].1.is_whitespace() { i + 1 } else { i };
-        let class: Option<fn(char) -> bool> = match chars.get(j).map(|c| c.1) {
-            Some(c) if letter(c) => Some(|c| c.is_alphabetic()),
-            Some(c) if number(c) => Some(|c| c.is_numeric()),
-            Some(c) if other(c) => Some(|c| !c.is_whitespace() && !c.is_alphabetic() && !c.is_numeric()),
-            _ => None,
-        };
-        if let Some(class) = class {
+        if let Some(class) = classes.iter().find(|class| chars.get(j).is_some_and(|c| class(c.1))) {
             let mut k = j;
             while k < n && class(chars[k].1) {
                 k += 1;

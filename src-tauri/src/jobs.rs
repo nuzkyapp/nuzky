@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use nuzky_engine::audio::{Chain, ensure_pcm};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::export::ExportOptions;
-use nuzky_engine::model::{Asset, Project};
+use nuzky_engine::model::Project;
 use nuzky_engine::proxy;
 use nuzky_session::host::Host;
 use serde::Serialize;
@@ -129,10 +129,12 @@ pub fn prepare_media(state: &AppState, project: &Project) {
         let (app, cache) = (app.clone(), state.cache_dir.clone());
         std::thread::spawn(move || {
             let mut rep = Reporter::new(&app, &id, "audio", format!("Preparing audio for {}", asset.name));
-            let result = ensure_pcm(&cache, &asset, |p| {
-                check_cancelled(&flag)?;
-                rep.progress(p, None);
-                Ok(())
+            let result = catching(|| {
+                ensure_pcm(&cache, &asset, |p| {
+                    check_cancelled(&flag)?;
+                    rep.progress(p, None);
+                    Ok(())
+                })
             })
             .map(|_| None);
             let ok = result.is_ok();
@@ -145,20 +147,11 @@ pub fn prepare_media(state: &AppState, project: &Project) {
             if ok {
                 app.emit("audio-ready", asset.id.clone()).ok();
             }
-            // A project opened meanwhile can use this asset id for another file (a copy keeps the
-            // ids), or the project stopped for it opened again; its request found this job running and was skipped,
-            // so it is made now.
+            // The next file was waiting for this one, or its project opened again while this one was being stopped.
             let state = app.state::<AppState>();
             let quitting = state.session.lock().unwrap().stopped.load(Ordering::Acquire);
-            let again = |a: &Asset| {
-                a.id == asset.id && (cancelled && !quitting || nuzky_engine::audio::pcm_path(&cache, a) != path)
-            };
-            if let Ok(open) = state.project() {
-                if open.assets.iter().any(again) {
-                    prepare_media(&state, &open);
-                } else {
-                    ensure_sound(&state, &open);
-                }
+            if !quitting && let Ok(open) = state.project() {
+                prepare_media(&state, &open);
             }
         });
     }
@@ -361,12 +354,6 @@ pub struct ExportFile {
     options: ExportRequest,
 }
 
-impl ExportFile {
-    pub fn open(path: String, options: ExportRequest) -> Self {
-        Self { timeline_id: None, path, options }
-    }
-}
-
 /// `request`, chosen for other timelines than the open one, as the one it is for can have it: HDR needs its footage and a
 /// chapters file its chapters.
 fn suited(host: &Host, timeline_id: Option<&str>, request: ExportRequest) -> Result<ExportRequest, String> {
@@ -470,8 +457,6 @@ pub fn start_export(
     Ok(id)
 }
 
-/// Saves only the captions, as `.srt` files beside `base` (`reel.srt`, or `reel.cs.srt` and `reel.en.srt`), and
-/// returns where. An existing file is replaced only with `replace_existing`.
 pub fn export_captions(
     app: &AppHandle,
     base: PathBuf,
@@ -842,12 +827,13 @@ pub use nuzky_core::style::StylePair;
 /// Learns the creator's style from 1 to 3 pairs the way `nuzky style learn` does, so the same
 /// files teach the same. A pair that does not match is skipped and says why; the style changes
 /// only when the creator accepts what was learned.
-pub fn start_style_learning(app: &AppHandle, pairs: Vec<StylePair>) -> Result<String, String> {
+#[tauri::command]
+pub fn start_style_learning(app: AppHandle, pairs: Vec<StylePair>) -> Result<String, String> {
     if !(1..=3).contains(&pairs.len()) {
         return Err("Choose 1 to 3 recordings, each with the video you cut from it.".into());
     }
     let id = format!("style:{}", new_id());
-    let cancel = register(app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
+    let cancel = register(&app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
     let (app, cache, job_id) = (app.clone(), app.state::<AppState>().cache_dir.clone(), id.clone());
     std::thread::Builder::new()
         .name("style".into())
@@ -877,12 +863,13 @@ pub fn start_style_learning(app: &AppHandle, pairs: Vec<StylePair>) -> Result<St
 /// Learns the creator's style from timelines they cut in another editor, the way
 /// `nuzky style learn --from` does, and ends with EDIT.md as it would be. Nothing of the style
 /// changes, not even what was learned before, until the creator uses it (`style_use_learned`).
-pub fn start_timeline_learning(app: &AppHandle, paths: Vec<String>) -> Result<String, String> {
+#[tauri::command]
+pub fn start_timeline_learning(app: AppHandle, paths: Vec<String>) -> Result<String, String> {
     if paths.is_empty() {
         return Err("Choose a project to learn from.".into());
     }
     let id = format!("style:{}", new_id());
-    let cancel = register(app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
+    let cancel = register(&app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
     let (app, cache, job_id) = (app.clone(), app.state::<AppState>().cache_dir.clone(), id.clone());
     std::thread::Builder::new()
         .name("style".into())
@@ -914,12 +901,13 @@ pub fn start_timeline_learning(app: &AppHandle, paths: Vec<String>) -> Result<St
 /// Measures a finished video as a template, the way `nuzky style template` does: a file on this computer, or a YouTube
 /// link downloaded into the cache and deleted once measured. Nothing of the style or the project changes until the
 /// creator uses what it measured.
-pub fn start_template_learning(app: &AppHandle, path: Option<String>, link: Option<String>) -> Result<String, String> {
+#[tauri::command]
+pub fn start_template_learning(app: AppHandle, path: Option<String>, link: Option<String>) -> Result<String, String> {
     if path.is_some() == link.is_some() {
         return Err("Choose a finished video or paste a link.".into());
     }
     let id = format!("style:{}", new_id());
-    let cancel = register(app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
+    let cancel = register(&app, &id).ok_or("Speech is already being recognised. Try again when it is done.")?;
     let (app, cache, job_id) = (app.clone(), app.state::<AppState>().cache_dir.clone(), id.clone());
     let label = match &path {
         Some(path) => format!("Measuring {}", Path::new(path).file_name().unwrap_or_default().to_string_lossy()),

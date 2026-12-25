@@ -18,6 +18,7 @@ import { StyleSection } from "./TextSection";
 import { useKeyLabels } from "../../lib/keys";
 import { byPart, overlapping, placeIn, savedLayouts } from "../../lib/savedLayouts";
 import { MyLayouts } from "./MyLayouts";
+import { plural } from "../../lib/beatText";
 
 type Found = { clip: Clip; track: Track };
 
@@ -25,8 +26,6 @@ type Found = { clip: Clip; track: Track };
 function shared(values: number[]) {
   return { value: values[0] ?? 0, mixed: values.some((v) => Math.abs(v - values[0]) > 1e-4) };
 }
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** Nouns for the selection summary: "2 videos · 3 captions · 1 audio clip". */
 const KIND_NOUNS: Record<string, string> = { video: "video", image: "image", caption: "caption", text: "text clip", audio: "audio clip", adjustment: "adjustment layer", shape: "shape", graphic: "graphic" };

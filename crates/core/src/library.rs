@@ -14,11 +14,12 @@ use base64::Engine as _;
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::media::VideoDecoder;
-use nuzky_engine::model::{Thumbnail, ThumbnailFormat};
+use nuzky_engine::model::{Asset, Thumbnail, ThumbnailFormat};
 use nuzky_engine::render::{Renderer, Wait};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_session::Expect;
 use nuzky_session::hash::{FNV_OFFSET, hash_bytes};
+use nuzky_session::network;
 use nuzky_session::store::{self, sidecar};
 use nuzky_session::transcripts::TranscriptStore;
 use serde::{Deserialize, Serialize};
@@ -64,7 +65,7 @@ struct Index {
 /// A project on the home screen.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "LibraryProject"))]
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub path: String,
@@ -252,6 +253,21 @@ fn index_path() -> PathBuf {
     store::data_dir().join("library.json")
 }
 
+/// Every project Nuzky lists: those in the projects folder and those opened from elsewhere, there or not.
+pub fn known_projects() -> Result<Vec<PathBuf>> {
+    let index: Index = match std::fs::read(index_path()) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("Reading library.json")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Index::default(),
+        Err(error) => return Err(error).context("Reading library.json"),
+    };
+    let mut projects: Vec<PathBuf> = index.external.iter().map(PathBuf::from).collect();
+    for entry in std::fs::read_dir(store::projects_dir()).context("Reading the projects folder")? {
+        projects.push(entry?.path());
+        projects.pop_if(|path| path.extension().is_none_or(|x| x != store::EXTENSION));
+    }
+    Ok(projects)
+}
+
 fn modified(meta: &std::fs::Metadata) -> u128 {
     meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
 }
@@ -373,18 +389,11 @@ impl Library {
                         path: path_key,
                         name: newer.then(|| store::name_in(&path)).flatten().or_else(file_name).unwrap_or_default(),
                         modified_ms,
-                        duration_us: 0,
-                        width: 0,
-                        height: 0,
-                        cover: None,
-                        poster: String::new(),
                         collection,
                         state: Some(if newer { "newer" } else { "broken" }),
-                        missing: 0,
                         error: Some(format!("{error:#}")),
-                        imported_from: None,
-                        draft_modified_ms: None,
                         timelines: 1,
+                        ..Entry::default()
                     });
                     continue;
                 }
@@ -398,7 +407,9 @@ impl Library {
             {
                 continue;
             }
-            let missing = project.assets.iter().filter(|a| !a.empty_shot && !Path::new(&a.path).exists()).count();
+            let asks = !network::waiting(&project).is_empty();
+            let gone = |a: &&Asset| !a.empty_shot && !Path::new(&a.path).exists();
+            let missing = if asks { 0 } else { project.assets.iter().filter(gone).count() };
             let duration_us = project.duration_us();
             let state = if path_key != current && busy(&path) {
                 Some("busy")
@@ -409,7 +420,7 @@ impl Library {
             } else {
                 None
             };
-            let shown = shown_cover(&project).filter(|c| duration_us > 0 && drawable(&project, c));
+            let shown = shown_cover(&project).filter(|c| duration_us > 0 && !asks && drawable(&project, c));
             let (cover, poster) = (shown.map(|c| c.format), poster_stamp(&meta, &project, shown));
             projects.push(Entry {
                 path: path_key,
@@ -612,6 +623,9 @@ impl Library {
     fn move_to_trash(&self, path: &Path) -> Result<()> {
         // Nobody may be editing it: another window or an agent could have opened it meanwhile.
         let lock = nuzky_session::lock_project(path, true)?;
+        if let Err(error) = nuzky_session::used::deleted(&self.shell.cache, path) {
+            log::warn!("What was prepared for a deleted project stays: {error:#}");
+        }
         // Named by the project's canonical path, which is gone once the project is in the Trash.
         let chats = self.shell.chats_dir.map(|chats_dir| chats_dir(path));
         let to_trash = self.shell.to_trash;
@@ -741,6 +755,7 @@ impl Library {
         }
         let project = store::load(path).ok()?;
         nuzky_session::validate(&project).ok()?;
+        network::check(&project).ok()?;
         let heard = nuzky_mcp::transcript::heard_assets(&project);
         let mut sources = HashMap::new();
         let mut untranscribed = Vec::new();
@@ -859,7 +874,7 @@ impl Library {
         let meta = std::fs::metadata(path).context("The project file is gone")?;
         let project = store::load(path)?;
         nuzky_session::validate(&project)?;
-        if project.duration_us() == 0 {
+        if project.duration_us() == 0 || !network::waiting(&project).is_empty() {
             return Ok(None);
         }
         let shown = shown_cover(&project).filter(|c| drawable(&project, c));
@@ -892,10 +907,7 @@ impl Library {
         }
         self.drafts.lock().unwrap().remove(&path_key);
         std::fs::create_dir_all(&dir).context("Creating the poster cache")?;
-        let part = sidecar(&file, &format!(".{}.part", new_id()));
-        std::fs::write(&part, &poster.png)
-            .and_then(|()| std::fs::rename(&part, &file))
-            .context("Caching the poster")?;
+        nuzky_engine::replace::write_whole(&file, &poster.png).context("Caching the poster")?;
         // Older posters of the same project are not needed any more.
         let prefix = format!("{path_hash:016x}-");
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -909,6 +921,7 @@ impl Library {
 
     /// The frame a card of `project` shows, as a PNG, without keeping it; `None` when it cannot be drawn.
     pub fn picture_of(&self, project: Project) -> Option<Vec<u8>> {
+        network::check(&project).ok()?;
         self.render_poster(project, None).map(|poster| poster.png)
     }
 

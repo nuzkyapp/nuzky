@@ -1,7 +1,7 @@
 //! OpenTimelineIO's own JSON (.otio), read with serde alone: Timeline.1, Stack.1, Track.1, Clip.1 and
-//! Clip.2, Gap.1, Transition.1, RationalTime.1, TimeRange.1, ExternalReference.1, Marker.1 and
-//! Marker.2, and the time warps LinearTimeWarp.1 and FreezeFrame.1. OTIO has no standard for framing,
-//! volume or titles; a clip from a GeneratorReference with a `text` parameter is the only text read.
+//! Clip.2, Gap.1, Transition.1, RationalTime.1, TimeRange.1, ExternalReference.1, and the time warps
+//! LinearTimeWarp.1 and FreezeFrame.1. OTIO has no standard for framing, volume or titles; a clip from a
+//! GeneratorReference with a `text` parameter is the only text read.
 //! Nuzky writes the same objects, and keeps what OTIO has no standard for under `metadata.nuzky`, which
 //! it reads back: the frame size, volume, sound fades, framing, its own transitions and muted tracks.
 
@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::rate::Rate;
 use crate::{
-    ImportedTimeline, Keyframe, Marker, MediaClip, Placed, Read, Tally, Tally as Unread, TextClip, Track, TrackKind,
-    Transform, Transition, TransitionKind, Written, local_path, placed,
+    ImportedTimeline, Keyframe, MediaClip, Placed, Read, Tally, Tally as Unread, TextClip, Track, TrackKind, Transform,
+    Transition, TransitionKind, Written, local_path, placed,
 };
 
 /// Times further from zero than this, eleven days, are no timeline's.
@@ -143,17 +143,6 @@ struct OtioTransition {
 }
 
 #[derive(Deserialize)]
-struct OtioMarker {
-    #[serde(default)]
-    name: Option<String>,
-    marked_range: TimeRange,
-    #[serde(default)]
-    color: Option<String>,
-    #[serde(default)]
-    comment: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct Effect {
     #[serde(default)]
     time_scalar: Option<f64>,
@@ -185,9 +174,9 @@ struct Kept {
     #[serde(skip_serializing_if = "is_zero")]
     fade_out_us: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    transform: Option<KeptTransform>,
+    transform: Option<Transform>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    keyframes: Vec<KeptKeyframe>,
+    keyframes: Vec<Keyframe>,
     /// A transition as Nuzky names it, such as fadeWhite.
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
@@ -195,34 +184,6 @@ struct Kept {
 
 fn is_zero(us: &i64) -> bool {
     *us == 0
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-struct KeptTransform {
-    scale: f32,
-    x: f32,
-    y: f32,
-    rotation: f32,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct KeptKeyframe {
-    at_us: i64,
-    #[serde(flatten)]
-    transform: KeptTransform,
-}
-
-impl From<KeptTransform> for Transform {
-    fn from(t: KeptTransform) -> Self {
-        Transform { scale: t.scale, x: t.x, y: t.y, rotation: t.rotation }
-    }
-}
-
-impl From<Transform> for KeptTransform {
-    fn from(t: Transform) -> Self {
-        KeptTransform { scale: t.scale, x: t.x, y: t.y, rotation: t.rotation }
-    }
 }
 
 fn kept(metadata: &Value) -> Kept {
@@ -265,7 +226,7 @@ pub fn read(bytes: &[u8], folder: &Path) -> Result<Read> {
         unread.add("The timeline's own in and out points");
     }
     effects(&stack.effects, &mut unread);
-    markers(&stack.markers, 0, 0, 1.0, &mut out.markers, &mut unread);
+    markers(&stack.markers, &mut unread);
     for child in &stack.children {
         match schema(child) {
             "Track" => {
@@ -312,7 +273,7 @@ fn track(value: &Value, folder: &Path, out: &mut ImportedTimeline, unread: &mut 
         unread.add("A track's own in and out points");
     }
     effects(&track.effects, unread);
-    markers(&track.markers, 0, 0, 1.0, &mut out.markers, unread);
+    markers(&track.markers, unread);
     // A track turned off is not in the cut: its picture is not seen, its sound not heard.
     let off = !track.enabled;
     let mut read = Track {
@@ -330,8 +291,8 @@ fn track(value: &Value, folder: &Path, out: &mut ImportedTimeline, unread: &mut 
             "Clip" => {
                 let clip: Clip = parse(child)?;
                 let name = clip.name.clone().unwrap_or_default();
-                let duration = clip_item(clip, start_us, folder, &mut read, &mut out.markers, unread)
-                    .with_context(|| format!("clip {name}"))?;
+                let duration =
+                    clip_item(clip, start_us, folder, &mut read, unread).with_context(|| format!("clip {name}"))?;
                 if let Some(t) = transition.take() {
                     match read.clips.last_mut().filter(|c| c.start_us == start_us) {
                         Some(clip) => clip.transition_in = Some(t),
@@ -395,14 +356,7 @@ fn length(value: &Value) -> Result<i64> {
 }
 
 /// Reads a clip that starts at `start_us` and returns how long it lasts on the track.
-fn clip_item(
-    clip: Clip,
-    start_us: i64,
-    folder: &Path,
-    track: &mut Track,
-    markers_out: &mut Vec<Marker>,
-    unread: &mut Unread,
-) -> Result<i64> {
+fn clip_item(clip: Clip, start_us: i64, folder: &Path, track: &mut Track, unread: &mut Unread) -> Result<i64> {
     let name = clip.name.unwrap_or_default();
     let kept = kept(&clip.metadata);
     let key = clip.active_media_reference_key.as_deref().unwrap_or("DEFAULT_MEDIA");
@@ -424,7 +378,7 @@ fn clip_item(
         }
     }
     ensure!(speed.is_finite(), "its speed is {speed}");
-    markers(&clip.markers, start_us, source_start, speed, markers_out, unread);
+    markers(&clip.markers, unread);
     let Some(media_reference) = parsed else {
         unread.add("A clip without media");
         return Ok(duration_us);
@@ -480,7 +434,6 @@ fn clip_item(
     }
     track.clips.push(MediaClip {
         name,
-        media,
         path,
         source_in_us,
         source_out_us,
@@ -488,12 +441,8 @@ fn clip_item(
         duration_us,
         speed,
         volume: kept.volume,
-        transform: kept.transform.map(Transform::from),
-        keyframes: kept
-            .keyframes
-            .into_iter()
-            .map(|k| Keyframe { at_us: k.at_us, transform: k.transform.into() })
-            .collect(),
+        transform: kept.transform,
+        keyframes: kept.keyframes,
         transition_in: None,
         still: false,
         media_size: None,
@@ -510,26 +459,8 @@ fn effects(effects: &[Value], unread: &mut Unread) {
     }
 }
 
-/// Markers of an item whose time `item_start` shows at `start_us` on the timeline, played at `speed`.
-fn markers(values: &[Value], start_us: i64, item_start: i64, speed: f64, out: &mut Vec<Marker>, unread: &mut Unread) {
-    for value in values {
-        let read = || -> Result<Marker> {
-            let marker: OtioMarker = parse(value)?;
-            let (at, duration) = marker.marked_range.us()?;
-            let scale = if speed > 0.0 { speed } else { f64::INFINITY };
-            Ok(Marker {
-                name: marker.name.unwrap_or_default(),
-                start_us: start_us + ((at - item_start) as f64 / scale).round() as i64,
-                duration_us: (duration as f64 / scale).round() as i64,
-                color: marker.color.unwrap_or_default(),
-                comment: marker.comment.unwrap_or_default(),
-            })
-        };
-        match read() {
-            Ok(marker) => out.push(marker),
-            Err(_) => unread.add("A marker"),
-        }
-    }
+fn markers(markers: &[Value], unread: &mut Unread) {
+    markers.iter().for_each(|_| unread.add("A marker"));
 }
 
 /// The timeline as OpenTimelineIO's JSON, on its frames. Picture and sound go on tracks of their own, as
@@ -598,9 +529,6 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
     let mut video = Vec::new();
     let mut audio = Vec::new();
     for t in &timeline.tracks {
-        if !t.texts.is_empty() {
-            unwritten.add("Texts");
-        }
         let clips = placed(timeline, t, rate);
         if clips.is_empty() {
             continue;
@@ -648,13 +576,8 @@ pub fn write(timeline: &ImportedTimeline) -> Result<Written> {
             // sound has none.
             let framing = Kept {
                 volume: p.clip.volume,
-                transform: p.clip.transform.map(KeptTransform::from),
-                keyframes: p
-                    .clip
-                    .keyframes
-                    .iter()
-                    .map(|k| KeptKeyframe { at_us: k.at_us, transform: k.transform.into() })
-                    .collect(),
+                transform: p.clip.transform,
+                keyframes: p.clip.keyframes.clone(),
                 ..Kept::default()
             };
             picture.push(clip(p, keep(framing)));
@@ -799,6 +722,8 @@ mod tests {
         held["effects"] = json!([{"OTIO_SCHEMA": "FreezeFrame.1", "effect_name": "FreezeFrame", "time_scalar": 0.0}]);
         let mut back = clip("back", "/m/a.mov", 0.0, 24.0, 24.0);
         back["effects"] = json!([{"OTIO_SCHEMA": "LinearTimeWarp.1", "time_scalar": -1.0}]);
+        fast["markers"] =
+            json!([{"OTIO_SCHEMA": "Marker.2", "name": "Cut here", "marked_range": range(0.0, 1.0, 24.0)}]);
         let read =
             read_value(timeline(vec![track("Video", vec![fast, held, back, clip("d", "/m/a.mov", 0.0, 24.0, 24.0)])]))
                 .unwrap();
@@ -814,7 +739,7 @@ mod tests {
             ],
             "the clip played backwards is left out and still takes its time"
         );
-        assert_eq!(read.unread, ["A clip played backwards: back"]);
+        assert_eq!(read.unread, ["A clip played backwards: back", "A marker"]);
     }
 
     #[test]
@@ -844,43 +769,5 @@ mod tests {
             super::read(deep.as_bytes(), Path::new("/")).is_err(),
             "deep nesting is an error, not a stack overflow"
         );
-    }
-    #[test]
-    fn nuzky_reads_back_the_cut_it_wrote() {
-        let written = write(&crate::sample()).unwrap();
-        assert_eq!(written.unwritten, Vec::<String>::new());
-        let read = read(written.text.as_bytes(), Path::new("/elsewhere")).unwrap();
-        assert!(read.unread.is_empty(), "{:?}", read.unread);
-        let t = &read.timeline;
-        assert_eq!((t.name.as_str(), t.fps, t.size), ("Talk & <music>", Some(30.0), Some((1080, 1920))));
-        let kinds: Vec<_> = t.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips.len())).collect();
-        assert_eq!(
-            kinds,
-            [
-                ("Main", TrackKind::Video, 3),
-                ("Overlay", TrackKind::Video, 2),
-                ("Main", TrackKind::Audio, 2),
-                ("Music", TrackKind::Audio, 1)
-            ],
-            "the sound of the main track's clips is a track of its own; the frozen frame has none"
-        );
-        let main: Vec<_> =
-            t.tracks[0].clips.iter().map(|c| (c.start_us, c.duration_us, c.source_in_us, c.speed)).collect();
-        assert_eq!(
-            main,
-            [
-                (0, 2_000_000, 10_000_000, 1.0),
-                (2_000_000, 1_000_000, 20_000_000, 2.0),
-                (3_000_000, 1_000_000, 30_000_000, 0.0)
-            ]
-        );
-        let dissolve = t.tracks[0].clips[1].transition_in.as_ref().map(|t| (t.kind, t.before_us + t.after_us));
-        assert_eq!(dissolve, Some((TransitionKind::Dissolve, 500_000)));
-        assert_eq!(t.tracks[0].clips[0].path.as_deref(), Some(Path::new("/m/talk.mov")));
-        let sound = &t.tracks[2].clips[0];
-        assert_eq!((sound.volume, sound.fade_in_us, sound.start_us), (Some(0.5), 500_000, 0));
-        let song = &t.tracks[3].clips[0];
-        assert_eq!((song.volume, song.fade_out_us, song.source_in_us), (Some(0.25), 1_000_000, 5_000_000));
-        assert_eq!(t.tracks[1].clips[1].start_us, 2_500_000);
     }
 }

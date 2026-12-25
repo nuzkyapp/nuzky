@@ -57,6 +57,9 @@ const T60_DEFAULT: f64 = 0.5;
 /// Part of the progress bar the cache it reads takes when that is made first.
 const SOURCE_SHARE: f32 = 0.1;
 
+/// Files up to this long take turns among themselves, so none waits for an hour of talk.
+const SHORT_US: i64 = 120_000_000;
+
 /// Where the sound of the raw cache at `raw` is cached without its reverb.
 pub fn path_for(cache_dir: &Path, raw: &Path) -> PathBuf {
     let stem = raw.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -64,7 +67,8 @@ pub fn path_for(cache_dir: &Path, raw: &Path) -> PathBuf {
 }
 
 /// Takes the reverb out of the sound of `stem` of `asset` unless that is done already, making the cache it is in
-/// first when needed. Concurrent callers wait for one of them; an error from `progress` stops the work.
+/// first when needed. Concurrent callers wait for one of them; an error from `progress` stops the work. One file takes
+/// every core, so one short and one long file are worked on at a time and the others wait.
 pub fn ensure_dereverb_pcm(
     cache_dir: &Path,
     asset: &Asset,
@@ -74,6 +78,11 @@ pub fn ensure_dereverb_pcm(
     let source_share = if stem_path(cache_dir, asset, stem).exists() { 0.0 } else { SOURCE_SHARE };
     let source = ensure_stem(cache_dir, asset, stem, |p| progress(p * source_share))?;
     let path = path_for(cache_dir, &source);
+    if path.exists() {
+        return Ok(path);
+    }
+    let turn = if asset.duration_us > SHORT_US { "dereverb/turn-long" } else { "dereverb/turn-short" };
+    let _turn = lock_cache(&cache_dir.join(turn), &mut |_| progress(source_share))?;
     let _lock = lock_cache(&path, &mut |_| progress(source_share))?;
     if !path.exists() {
         rewrite(&source, &path, |samples, out| {

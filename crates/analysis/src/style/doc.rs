@@ -643,22 +643,11 @@ pub fn edited(old: &Doc, new: &Doc) -> BTreeSet<String> {
     if old.preamble() != new.preamble() {
         out.insert("header".to_owned());
     }
-    for (heading, name) in [(OVERVIEW, "overview"), (RARE, "rare")] {
+    let evidence = EVIDENCE_OF.iter().map(|(_, heading)| heading.as_str());
+    let titled = evidence.chain([EVIDENCE]).chain(RULES.iter().copied()).map(|heading| (heading, title(heading)));
+    for (heading, name) in [(OVERVIEW, "overview"), (RARE, "rare")].into_iter().chain(titled) {
         if old.get(heading) != new.get(heading) {
             out.insert(name.to_owned());
-        }
-    }
-    for (_, heading) in EVIDENCE_OF.iter() {
-        if old.get(heading) != new.get(heading) {
-            out.insert(title(heading).to_owned());
-        }
-    }
-    if old.get(EVIDENCE) != new.get(EVIDENCE) {
-        out.insert(title(EVIDENCE).to_owned());
-    }
-    for heading in RULES {
-        if old.get(heading) != new.get(heading) {
-            out.insert(title(heading).to_owned());
         }
     }
     let rows = |doc: &Doc, owner: &str| -> Vec<(String, String)> {

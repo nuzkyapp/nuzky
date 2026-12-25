@@ -5,9 +5,10 @@ import { stopPickingScreen, useKey } from "./chromaKey";
 import { stopPicking, useFollow } from "./follow";
 import { usePreview } from "./preview";
 import { useReframe } from "./reframe";
-import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle } from "./store";
+import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle, whenPaused, showError as fail } from "./store";
 import { cutoutOf, reversed, strokePoints, withStroke, type Pt } from "./cutout";
 import type { Clip, Cutout, CutoutMark, Following } from "./types";
+import { useSettled } from "./settled";
 import { sameTimeline } from "./timelineViews";
 
 export { cutoutOf } from "./cutout";
@@ -56,7 +57,6 @@ useEditor.subscribe((s, prev) => {
 useFollow.subscribe((s) => void (s.picking && stopMarking()));
 useKey.subscribe((s) => void (s.picking && stopMarking()));
 
-const fail = (e: unknown) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
 const change = (part: Partial<Marking>) => useObject.setState((s) => (s.marking ? { marking: { ...s.marking, ...part } } : s));
 
 /** Counts the looks asked for, so only the last one's answer counts. */
@@ -81,13 +81,7 @@ export function startMarking(clipId: string, atUs?: number) {
     useObject.setState({ wanted: null, marking: { clipId, taking: false, mark: null, atUs: at, selected: null, before: [], kept: null, changed: {}, busy: true, problem: null } });
     void readFrame(at);
   };
-  if (!useEditor.getState().playing) return open();
-  const paused = useEditor.subscribe((s) => {
-    if (s.playing) return;
-    paused();
-    open();
-  });
-  useEditor.getState().togglePlay();
+  whenPaused(open);
 }
 
 export function stopMarking() {
@@ -246,12 +240,10 @@ export function useObjectModel() {
   return status && { ...status, downloading };
 }
 
-/** How long the edit rests before it is asked again, so a trim does not ask at every step. */
-const SETTLED_MS = 200;
+const askFollowing = (id: string, epoch: string | undefined) => api.following([id], epoch);
 
 /** How far following the object of this clip is and where it needs a look, asked again when the project changes and as it goes on. */
 export function useFollowing(clipId: string, wanted: boolean): Following | null {
-  const [found, setFound] = useState<Following | null>(null);
   const revision = useEditor((s) => s.snap!.revision);
   // Every tenth of the way, so parts it is not sure of show while it goes on.
   const steps = useEditor((s) => {
@@ -259,20 +251,5 @@ export function useFollowing(clipId: string, wanted: boolean): Following | null 
     for (const j of Object.values(s.jobs)) if (j.kind === "object") sum += j.status === "running" ? Math.floor(j.progress * 10) : 100;
     return sum;
   });
-  useEffect(() => {
-    if (!wanted) return;
-    let current = true;
-    const epoch = currentEpoch();
-    const ask = setTimeout(() => {
-      api
-        .following([clipId], epoch)
-        .then((f) => current && currentEpoch() === epoch && setFound(f))
-        .catch(() => current && setFound(null));
-    }, SETTLED_MS);
-    return () => {
-      current = false;
-      clearTimeout(ask);
-    };
-  }, [clipId, wanted, revision, steps]);
-  return wanted ? found : null;
+  return useSettled(wanted ? clipId : null, `${revision} ${steps}`, 200, askFollowing);
 }

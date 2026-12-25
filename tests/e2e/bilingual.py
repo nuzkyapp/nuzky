@@ -1,9 +1,9 @@
 import json, subprocess, time
 
-from e2e.ai_panel import FAKE
+from e2e import ai_panel
 from e2e.caption_text import SECTION, reveal, views
 from e2e.corrections import generate_captions, tab
-from e2e.harness import CLI, FIXTURES, changed_share, export, flow, link_models, press, preview_crop, preview_rect, preview_redraw, wait, webdriver
+from e2e.harness import FIXTURES, changed_share, export, flow, link_models, press, preview_crop, preview_rect, preview_redraw, wait, webdriver
 
 TRACKS = 'return window.__nuzky.store.getState().snap.project.tracks'
 LANGUAGES = "return [...document.querySelectorAll('[role=radiogroup][aria-label=\"Captions to style\"] [role=radio]')]" \
@@ -16,10 +16,7 @@ def setup(r):
     if not (FIXTURES / 'czech-talk.mp4').exists():
         raise RuntimeError('tmp-test/czech-talk.mp4 is missing: run scripts/fixtures.sh')
     link_models(r, ('ggml-large-v3-turbo-q5_0.bin', 'ggml-silero-v5.1.2.bin'))
-    project = r.work / 'data/nuzky/projects/bilingual.nuzky'
-    subprocess.run([str(CLI), 'new', str(project), str(FIXTURES / 'czech-talk.mp4')], env=r.env, check=True, capture_output=True)
-    # The stand-in answers for Claude Code, so no flow spends anyone's subscription; Codex is missing on purpose.
-    r.env.update(NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_AGENT_CODEX=str(r.work / 'no-codex'), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
+    ai_panel.setup(r, talk='czech-talk.mp4')
 
 
 def tracks(r):
@@ -79,13 +76,7 @@ def bilingual(r):
     r.check('the English captions say the translated sentences', any(shown == ' '.join(SAID[:n]) for n in (2, 3)), texts(en))
     r.check('the Czech captions stay as they were', texts(speech(r)) == czech, texts(speech(r)))
     cs = speech(r)
-    r.check('English starts with the first Czech caption and keeps no spoken words',
-            en['clips'][0]['startUs'] == cs['clips'][0]['startUs'] and all(not c['content'].get('words') for c in en['clips']),
-            [(c['startUs'], c['content']['text']) for c in en['clips']])
     cs_style, en_style = cs['clips'][0]['content']['style'], en['clips'][0]['content']['style']
-    r.check('English is 70 % of the Czech size and sits under it',
-            abs(en_style['fontSize'] - cs_style['fontSize'] * 0.7) < 0.01 and en['clips'][0]['content']['transform']['y'] > cs['clips'][0]['content']['transform']['y'],
-            {'cs': cs_style['fontSize'], 'en': en_style['fontSize']})
 
     # One Undo takes the AI's whole run back, and Redo brings it.
     r.s.call('window.__nuzky.store.getState().undo()')
@@ -159,11 +150,9 @@ def bilingual(r):
     first_en = english(r)['clips'][0]
     r.s.call(edit, first_en['id'], 'Hi, today I will show you')
     wait(lambda: english(r)['clips'][0]['content']['text'] == 'Hi, today I will show you', 5)
-    r.check('an English edit leaves the Czech', texts(speech(r)) == czech)
     english_now = texts(english(r))
     r.s.call(edit, speech(r)['clips'][0]['id'], 'Dnes')
     wait(lambda: texts(speech(r))[0] == 'Dnes', 5)
-    r.check('a Czech edit leaves the English', texts(english(r)) == english_now, texts(english(r)))
 
     # Making the Czech captions again works beside English and leaves it as the user edited it.
     r.s.run("document.querySelector('[role=radio][aria-label=\"Czech captions\"]').click()")

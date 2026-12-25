@@ -220,6 +220,8 @@ fn load(path: &str) -> Result<Project> {
 /// A project a newer Nuzky saved is read as far as this one understands it, and says so.
 fn read(path: &str) -> Result<Project> {
     let opened = nuzky_session::store::read_valid(Path::new(path)).with_context(|| format!("Cannot open {path}"))?;
+    nuzky_session::network::check(&opened.project)?;
+    nuzky_session::used::record(&cache_dir(), Path::new(path), &opened.project);
     if opened.newer() {
         let by = opened.saved_by.as_deref().map_or_else(|| "a newer Nuzky".into(), |v| format!("Nuzky {v}"));
         eprintln!(
@@ -270,6 +272,7 @@ fn open_to_edit(path: &Path, mode: nuzky_session::Mode) -> Result<Editing> {
     let session = nuzky_session::ProjectSession::open(path, mode, None)
         .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
     let project = session.state()?.project;
+    session.record_media(&cache_dir());
     let mut back_to = None;
     match TIMELINE.get() {
         Some(named) => {
@@ -290,6 +293,7 @@ fn timelines(path: &Path, rest: &[&str]) -> Result<()> {
     }
     let session = nuzky_session::ProjectSession::open(path, nuzky_session::Mode::Write, None)
         .with_context(|| format!("Cannot open {} for writing; close it in Nuzky first", path.display()))?;
+    session.record_media(&cache_dir());
     let project = session.state()?.project;
     let id = |named: &str| project.find_timeline(named);
     let size = |side: &[&str]| -> Result<(Option<u32>, Option<u32>)> {
@@ -386,13 +390,7 @@ fn warn_effects(project: &Project) {
 
 fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
     let bytes = nuzky_engine::enhance::png(rgba, w, h)?;
-    // Renaming over the destination leaves a hard-linked source file untouched.
-    let tmp = path.with_file_name(format!(".nuzky-frame-{}.png", new_id()));
-    let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.with_context(|| format!("Cannot write {}", path.display()))
+    nuzky_engine::replace::write_whole(path, &bytes).with_context(|| format!("Cannot write {}", path.display()))
 }
 
 fn resolved_path(path: &Path) -> Result<PathBuf> {
@@ -459,14 +457,19 @@ fn install_models(models: &[nuzky_vision::models::Model]) -> Result<()> {
         let mut shown = 0;
         let integrity = nuzky_mcp::model_download::Integrity { size: model.size, sha256: model.sha256 };
         nuzky_mcp::model_download::download(model.url, &model.path(&dir), integrity, &cancel, |done| {
-            let pct = (done * 100.0) as u32;
-            if pct >= shown + 10 {
-                shown = pct;
-                eprintln!("{pct}%");
-            }
+            say_progress(&mut shown, done, "");
         })?;
     }
     Ok(())
+}
+
+/// Prints the percentage `done` is, followed by `what`, each time it has grown by ten since `shown`.
+fn say_progress(shown: &mut u32, done: f32, what: &str) {
+    let pct = (done * 100.0) as u32;
+    if pct >= *shown + 10 {
+        *shown = pct;
+        eprintln!("{pct}%{what}");
+    }
 }
 
 /// Splits the sound of the clips `ids`, or of every main-track clip with sound, in the project file, and prints the new
@@ -482,10 +485,10 @@ fn split_voice(path: &Path, ids: &[&str]) -> Result<()> {
     };
     let clips: Vec<&Clip> = match ids {
         [] => project.tracks[0].clips.iter().filter(|clip| heard(clip).is_some()).collect(),
-        ids => {
-            let find = |id: &&str| project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == **id);
-            ids.iter().map(|id| find(id).with_context(|| format!("Unknown clip {id}"))).collect::<Result<_>>()?
-        }
+        ids => ids
+            .iter()
+            .map(|id| project.clip(id).with_context(|| format!("Unknown clip {id}")))
+            .collect::<Result<_>>()?,
     };
     ensure!(!clips.is_empty(), "No clip on the main track has sound to split");
     let commands: Vec<_> = clips.iter().map(|clip| EditCmd::SplitSound { clip_id: clip.id.clone() }).collect();
@@ -499,11 +502,7 @@ fn split_voice(path: &Path, ids: &[&str]) -> Result<()> {
     for asset in files.values() {
         let (start, mut shown) = (Instant::now(), 0);
         nuzky_engine::stems::ensure_stem(&cache_dir(), asset, Stem::Voice, |done| {
-            let pct = (done * 100.0) as u32;
-            if pct >= shown + 10 {
-                shown = pct;
-                eprintln!("{pct}%  Splitting voice and background");
-            }
+            say_progress(&mut shown, done, "  Splitting voice and background");
             Ok(())
         })?;
         let (took, long) = (start.elapsed().as_secs_f64(), asset.duration_us as f64 / 1e6);
@@ -514,7 +513,6 @@ fn split_voice(path: &Path, ids: &[&str]) -> Result<()> {
     let split: Vec<_> =
         clips.iter().zip(made).map(|(clip, [voice, background])| serde_json::json!({"clipId": clip.id, "voice": voice, "background": background})).collect();
     println!("{}", serde_json::to_string_pretty(&split)?);
-    session.flush()?;
     session.disconnect()?;
     Ok(())
 }
@@ -536,11 +534,7 @@ fn download_speech_model(model: &str, language: &str) -> Result<()> {
     let size = speech_models::check_setup(model, language)?;
     let mut shown = 0;
     speech_models::download_setup(model, size, language, &AtomicBool::new(false), &mut |done, phase| {
-        let pct = (done * 100.0) as u32;
-        if pct >= shown + 10 {
-            shown = pct;
-            eprintln!("{pct}%  {}", phase.unwrap_or_default());
-        }
+        say_progress(&mut shown, done, &format!("  {}", phase.unwrap_or_default()))
     })
 }
 
@@ -613,11 +607,7 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
             read_aloud::Reading::Waiting => return eprintln!("Waiting for another natural voice to finish"),
             read_aloud::Reading::At(done) => done,
         };
-        let pct = (done * 100.0) as u32;
-        if pct >= shown + 10 {
-            shown = pct;
-            eprintln!("{pct}%  Reading aloud");
-        }
+        say_progress(&mut shown, done, "  Reading aloud");
     })?;
     let transcripts = nuzky_session::transcripts::TranscriptStore::open()?;
     let asset = read_aloud::keep(&made, &text, &voice, &transcripts)?;
@@ -632,7 +622,6 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
         "{}",
         serde_json::to_string_pretty(&read_aloud::answer(&session.state()?.project, &asset, &transcripts)?)?
     );
-    session.flush()?;
     session.disconnect()?;
     Ok(())
 }
@@ -641,8 +630,7 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
 fn chroma_key(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let project = session.state()?.project;
-    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
-    let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
+    let clip = project.clip(clip_id).with_context(|| format!("Unknown clip {clip_id}"))?;
     let ClipContent::Media { chroma_key: now, .. } = &clip.content else {
         bail!("Only video and image clips have a screen")
     };
@@ -689,7 +677,6 @@ fn chroma_key(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     println!("{}", serde_json::to_string(&key)?);
     let edit = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": clip_id, "chromaKey": key}))?;
     session.edit(vec![edit], None, nuzky_session::Expect::default())?;
-    session.flush()?;
     session.disconnect()?;
     Ok(())
 }
@@ -738,8 +725,7 @@ fn sound_effects(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     let mode = if listen.is_some() { nuzky_session::Mode::ReadOnly } else { nuzky_session::Mode::Write };
     let session = open_to_edit(path, mode)?;
     let project = session.state()?.project;
-    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
-    let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
+    let clip = project.clip(clip_id).with_context(|| format!("Unknown clip {clip_id}"))?;
     let ClipContent::Media { voice_effect: now, room: now_in, .. } = &clip.content else {
         bail!("Only clips with sound have sound effects")
     };
@@ -825,12 +811,10 @@ fn cutout(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     }
     let edit = serde_json::json!({"type": "updateClip", "clipId": clip_id, "cutout": cutout});
     session.edit(vec![serde_json::from_value(edit)?], None, nuzky_session::Expect::default())?;
-    session.flush()?;
     let project = session.state()?.project;
     session.disconnect()?;
     prepare_mattes(&project)?;
-    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
-    let report = clip.and_then(|clip| report(&cache_dir(), &project, clip));
+    let report = project.clip(clip_id).and_then(|clip| report(&cache_dir(), &project, clip));
     let seconds = |parts: Vec<(i64, i64)>| -> Vec<[f64; 2]> {
         parts.into_iter().map(|(from, to)| [from as f64 / 1e6, to as f64 / 1e6]).collect()
     };
@@ -855,12 +839,11 @@ fn stabilize(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     };
     let edit = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": clip_id, "stabilize": how}))?;
     session.edit(vec![edit], None, nuzky_session::Expect::default())?;
-    session.flush()?;
     let project = session.state()?.project;
     session.disconnect()?;
     prepare_mattes(&project)?;
-    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
-    let result = clip.and_then(|c| nuzky_engine::stabilize::Cameras::new(cache_dir()).result(&project, c));
+    let result =
+        project.clip(clip_id).and_then(|c| nuzky_engine::stabilize::Cameras::new(cache_dir()).result(&project, c));
     println!("{}", serde_json::json!({"stabilize": how, "result": result}));
     Ok(())
 }
@@ -876,8 +859,7 @@ fn curve(path: &Path, clip_id: &str, keyframe: &str, ease: &str) -> Result<()> {
     };
     let session = open_to_edit(path, nuzky_session::Mode::Write)?;
     let project = session.state()?.project;
-    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
-    let mut keyframes = clip.with_context(|| format!("Unknown clip {clip_id}"))?.keyframes.clone();
+    let mut keyframes = project.clip(clip_id).with_context(|| format!("Unknown clip {clip_id}"))?.keyframes.clone();
     let moves = keyframes.len().saturating_sub(1);
     ensure!(moves > 0, "The clip needs two keyframes to move between");
     let chosen = if keyframe == "all" {
@@ -890,7 +872,6 @@ fn curve(path: &Path, clip_id: &str, keyframe: &str, ease: &str) -> Result<()> {
     keyframes[chosen].iter_mut().for_each(|k| k.ease = ease);
     let edit = EditCmd::SetKeyframes { clip_id: clip_id.to_owned(), keyframes: keyframes.clone() };
     session.edit(vec![edit], None, nuzky_session::Expect::default())?;
-    session.flush()?;
     session.disconnect()?;
     let eases: Vec<_> = keyframes[..moves].iter().map(|k| k.ease).collect();
     println!("{}", serde_json::json!({"curves": eases}));
@@ -902,8 +883,7 @@ fn clip_masks(path: &Path, clip_id: &str, masks: Option<&str>) -> Result<()> {
     let mode = if masks.is_some() { nuzky_session::Mode::Write } else { nuzky_session::Mode::ReadOnly };
     let session = open_to_edit(path, mode)?;
     let project = session.state()?.project;
-    let clip = project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
-    let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?;
+    let clip = project.clip(clip_id).with_context(|| format!("Unknown clip {clip_id}"))?;
     let ClipContent::Media { transform, .. } = &clip.content else { bail!("Only video and image clips have masks") };
     let Some(given) = masks else {
         let shown = clip.keyframes.first().map_or(transform, |k| &k.transform);
@@ -923,7 +903,6 @@ fn clip_masks(path: &Path, clip_id: &str, masks: Option<&str>) -> Result<()> {
         edits.push(EditCmd::SetKeyframes { clip_id: clip_id.to_owned(), keyframes });
     }
     session.edit(edits, None, nuzky_session::Expect::default())?;
-    session.flush()?;
     session.disconnect()?;
     println!("{}", serde_json::json!({"masks": masks.0}));
     Ok(())
@@ -938,8 +917,7 @@ fn enhance(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
     let mut after = session.state()?.project;
     let on = !matches!(rest, ["off"]);
     after.apply(serde_json::from_value(set(on))?)?;
-    let clip = after.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == clip_id);
-    let clip = clip.with_context(|| format!("Unknown clip {clip_id}"))?.clone();
+    let clip = after.clip(clip_id).with_context(|| format!("Unknown clip {clip_id}"))?.clone();
     let ClipContent::Media { asset_id, .. } = &clip.content else {
         bail!("Only video and image clips can be enhanced")
     };
@@ -973,7 +951,6 @@ fn enhance(path: &Path, clip_id: &str, rest: &[&str]) -> Result<()> {
         bail!("{reason}");
     }
     session.edit(vec![serde_json::from_value(set(on))?], None, nuzky_session::Expect::default())?;
-    session.flush()?;
     session.disconnect()?;
     if !on {
         println!("{}", serde_json::json!({"enhance": false}));
@@ -1032,11 +1009,7 @@ fn prepare_mattes(project: &Project) -> Result<()> {
     let seconds = seconds + objects.iter().map(followed).sum::<usize>();
     let (start, cancel, mut shown) = (Instant::now(), AtomicBool::new(false), 0);
     nuzky_vision::matte::prepare(project, &cache_dir(), &nuzky_analysis::models_dir(), &cancel, &mut |done| {
-        let pct = (done * 100.0) as u32;
-        if pct >= shown + 10 {
-            shown = pct;
-            eprintln!("{pct}%  {what}");
-        }
+        say_progress(&mut shown, done, &format!("  {what}"))
     })?;
     let took = start.elapsed().as_secs_f64();
     eprintln!(
@@ -1161,6 +1134,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             let mut project = Project::new("CLI project");
             for m in media {
                 let asset = probe(Path::new(m), new_id())?;
+                nuzky_session::network::allow_picked(std::slice::from_ref(&asset))?;
                 let id = asset.id.clone();
                 project.apply(EditCmd::AddAssets { assets: vec![asset] })?;
                 project.apply(EditCmd::AddClip { asset_id: id, start_us: None, track_id: None })?;
@@ -1318,14 +1292,9 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             clock.finish();
             eprintln!("Mask in {:.2} s{}", start.elapsed().as_secs_f64(), if mask.cached { " (cached)" } else { "" });
             let bytes = std::fs::read(&mask.path).context("Reading the cached mask")?;
-            // Renaming over the destination leaves a hard-linked source file untouched.
             let out = Path::new(out);
-            let tmp = out.with_file_name(format!(".nuzky-mask-{}.png", new_id()));
-            let written = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, out));
-            if written.is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-            written.with_context(|| format!("Cannot write {}", out.display()))?;
+            nuzky_engine::replace::write_whole(out, &bytes)
+                .with_context(|| format!("Cannot write {}", out.display()))?;
             println!("{}", serde_json::to_string_pretty(&mask)?);
         }
         ["thumbnail", project, format, out] => {

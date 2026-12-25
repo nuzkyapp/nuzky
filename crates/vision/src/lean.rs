@@ -32,18 +32,10 @@ fn fields(bytes: &[u8]) -> Option<Vec<Field<'_>>> {
                 varint(bytes, &mut at)?;
                 from
             }
-            1 => {
-                at += 8;
-                at - 8
-            }
             2 => {
                 let length = usize::try_from(varint(bytes, &mut at)?).ok()?;
                 at = at.checked_add(length)?;
                 at - length
-            }
-            5 => {
-                at += 4;
-                at - 4
             }
             _ => return None,
         };

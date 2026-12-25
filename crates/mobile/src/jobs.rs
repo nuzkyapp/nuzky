@@ -32,7 +32,7 @@ pub fn check(cancel: &AtomicBool) -> Result<()> {
 }
 
 /// Why a job of `kind` did not start: one like it is running.
-fn refused(kind: &str) -> &'static str {
+pub fn refused(kind: &str) -> &'static str {
     match kind {
         "export" | "exportSound" | "exportReels" => "An export is already running",
         "captions" | "transcribe" => "Speech recognition is already running",
@@ -75,9 +75,10 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
     })
 }
 
-/// Says that `id` runs, when the user may leave the phone to it.
-fn announce(id: &str, kind: &str) {
-    if let Some((label, gpu)) = lasting(kind) {
+/// Says that `id` runs, when the user may leave the phone to it, as `label` when its kind alone does not name it.
+fn announce(id: &str, kind: &str, label: Option<&str>) {
+    if let Some((usual, gpu)) = lasting(kind) {
+        let label = label.unwrap_or(usual);
         let title = if APP_JOBS.contains(&kind) { "Nuzky".to_owned() } else { PROJECT.lock().unwrap().clone() };
         let start = json!({ "id": id, "kind": kind, "lasting": true, "gpu": gpu, "label": label, "title": title });
         emit("job", &start, &[]);
@@ -109,15 +110,17 @@ pub fn spawn_as(
     then: impl FnOnce() + Send + 'static,
 ) -> Result<Value> {
     let cancel = JOBS.register(&key).ok_or_else(|| anyhow!(refused(kind)))?;
-    run(cancel, key, id, kind, work, then)
+    run(cancel, key, id, kind, None, work, then)
 }
 
-/// `spawn_as` for a job that holds its slot `key` already, with the flag `cancel` that stops it.
+/// `spawn_as` for a job that holds its slot `key` already, with the flag `cancel` that stops it, and with the `label`
+/// the system shows when the job's kind alone does not name it.
 pub fn run(
     cancel: Arc<AtomicBool>,
     key: String,
     id: String,
     kind: &'static str,
+    label: Option<&'static str>,
     work: impl FnOnce(&AtomicBool, Report) -> Result<Value> + Send + 'static,
     then: impl FnOnce() + Send + 'static,
 ) -> Result<Value> {
@@ -139,7 +142,7 @@ pub fn run(
     if !UNTOLD.contains(&kind) {
         log::info!(target: "action", "job {kind} started");
     }
-    announce(&id, kind);
+    announce(&id, kind, label);
     if let Some((_, subject)) = key.split_once(':').filter(|_| key != id) {
         emit("job", &json!({ "id": id, "kind": kind, "subject": subject }), &[]);
     }
@@ -207,7 +210,7 @@ fn ai(turn: &str) -> String {
 
 /// Says that the AI works on the message `turn`: its thread is the agent's own, and to the shell it is work like a job.
 pub fn ai_started(turn: &str) {
-    announce(&ai(turn), "ai");
+    announce(&ai(turn), "ai", None);
 }
 
 /// The AI's answer to `turn` ended, but not the job `kind` it left running, which its work is until that ends.

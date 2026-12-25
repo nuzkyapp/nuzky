@@ -387,6 +387,3 @@ def colour_fields_flow(r):
     time.sleep(2)
     r.shot('fields-number')
     r.check('its share of the field changes with it', changed_share(six, preview(r)) > 0.02, None)
-    r.seek(9_000_000)
-    time.sleep(1)
-    r.shot('fields-after')

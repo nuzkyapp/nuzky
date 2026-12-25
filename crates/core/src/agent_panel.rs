@@ -425,7 +425,8 @@ impl AgentPanel {
         }
     }
 
-    fn job_owner(&self, host: &Arc<Host>) -> String {
+    /// The owner of the conversation's jobs, whose runs for one message are one undo step.
+    pub fn job_owner(&self, host: &Arc<Host>) -> String {
         let mut jobs = self.jobs.lock().unwrap();
         if let Some((owner, on)) = jobs.as_ref()
             && on.ptr_eq(&Arc::downgrade(host))
@@ -459,11 +460,6 @@ impl AgentPanel {
             return Err(BUSY.into());
         }
         Ok(stops)
-    }
-
-    /// The owner of the conversation's jobs, whose runs for one message are one undo step.
-    pub fn owner(&self, host: &Arc<Host>) -> String {
-        self.job_owner(host)
     }
 
     /// The chat `chat` with `agent` on the project at `path` for the user's next message, new when it was with another

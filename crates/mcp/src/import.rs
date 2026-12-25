@@ -70,6 +70,8 @@ pub fn project(read: Read, editor: &str, from: &Path, modified_ms: i64, fonts: &
     // Media that does not play leads the list: it is what a creator notices first.
     let mut missing = Left::default();
     let assets = assets(&timeline, &project, &mut missing);
+    // A timeline's media on a server is never read, but a drive's letter may stand for one the user connected.
+    nuzky_session::network::allow_picked(&assets.list)?;
     let mut tracks: Vec<Track> = Vec::new();
     let mut main: Option<(Vec<Clip>, &timeline::Track)> = None;
     let mut captions = false;

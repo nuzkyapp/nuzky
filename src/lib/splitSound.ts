@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { api, errorText, plainError } from "./api";
-import { aiLocked, currentEpoch, splitSoundBlocker, useEditor, whenIdle, findClip } from "./store";
+import { api, plainError } from "./api";
+import { aiLocked, currentEpoch, splitSoundBlocker, useEditor, whenIdle, findClip, ifEnded, showError as fail } from "./store";
 import type { JobEvent, Snapshot } from "./types";
 import { sameTimeline } from "./timelineViews";
 
@@ -28,8 +28,6 @@ export const SPLITTING = "Another sound is being split";
 
 /** Between a click and the job's id, when a second click would start another. */
 let starting = false;
-
-const fail = (e: unknown) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) });
 
 /**
  * Splits the sound of these clips into the voice and the background, each a clip on an audio track, as one undo step
@@ -64,9 +62,7 @@ async function start(clipIds: string[], epoch: string | undefined) {
   const id = await api.startSplitSound(clipIds, epoch).finally(() => (starting = false));
   if (currentEpoch() !== epoch) return;
   useSplitSound.setState({ job: id, clipIds });
-  // A job that failed at once may have ended before its id came back.
-  const ended = useEditor.getState().jobs[id];
-  if (ended && ended.status !== "running") onSplitSoundJob(ended);
+  ifEnded(id, onSplitSoundJob);
 }
 
 /** The answer to the question about the model; the job downloads it first. */
@@ -79,9 +75,10 @@ export function answerSplitSound(download: boolean) {
 /** Scrolls the timeline down to a clip under its edge, such as the background on its new track, and never sideways. */
 export function showLane(clipId: string) {
   const timeline = document.querySelector<HTMLElement>("[data-timeline]");
-  const clip = timeline?.querySelector(`[data-clip-id="${CSS.escape(clipId)}"]`);
-  if (!timeline || !clip) return;
-  const below = clip.getBoundingClientRect().bottom - timeline.getBoundingClientRect().top - timeline.clientHeight;
+  const track = findClip(useEditor.getState().snap!.project, clipId)?.track;
+  const lane = track && timeline?.querySelector(`[data-track-id="${CSS.escape(track.id)}"]`);
+  if (!timeline || !lane) return;
+  const below = lane.getBoundingClientRect().bottom - timeline.getBoundingClientRect().top - timeline.clientHeight;
   if (below > 0) timeline.scrollTop += below + 4;
 }
 

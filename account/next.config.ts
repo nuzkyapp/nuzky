@@ -9,8 +9,8 @@ const securityHeaders = [
   { key: "Referrer-Policy", value: "same-origin" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
-  { key: "Cache-Control", value: "no-store" },
 ];
+const noStore = [{ key: "Cache-Control", value: "no-store" }];
 
 const config: NextConfig = {
   output: "standalone",
@@ -18,7 +18,13 @@ const config: NextConfig = {
   turbopack: { root: process.cwd() },
   poweredByHeader: false,
   serverExternalPackages: ["@node-rs/argon2"],
-  headers: async () => (process.env.NODE_ENV === "production" ? [{ source: "/:path*", headers: securityHeaders }] : []),
+  headers: async () =>
+    process.env.NODE_ENV === "production"
+      ? [
+          { source: "/:path*", headers: securityHeaders },
+          { source: "/((?!_next/static/).*)", headers: noStore },
+        ]
+      : [],
 };
 
 export default config;

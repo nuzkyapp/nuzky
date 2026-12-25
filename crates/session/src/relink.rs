@@ -39,6 +39,7 @@ pub fn relink(project: &Project, asset_id: &str, path: &Path) -> Result<Vec<Asse
             }
         }
     }
+    crate::network::allow_picked(&assets)?;
     Ok(assets)
 }
 

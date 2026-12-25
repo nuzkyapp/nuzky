@@ -69,6 +69,7 @@ minisign-verify = "0.3.0"
 nuzky-engine = { workspace = true, features = ["ts"] }
 nuzky-mcp = { workspace = true, features = ["ts"] }
 nuzky-chatgpt = { workspace = true, features = ["ts"] }
+nuzky-cli = { workspace = true, features = ["ts"] }
 nuzky-account = { workspace = true, features = ["ts"] }
 nuzky-core = { workspace = true, features = ["ts", "fixtures"] }
 

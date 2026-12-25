@@ -21,7 +21,6 @@ pub struct SuggestedZoom {
     start_us: i64,
     end_us: i64,
     text: String,
-    score: f64,
     scale: f64,
 }
 
@@ -45,7 +44,6 @@ pub fn suggest(host: &Host) -> Result<ZoomSuggestions> {
             start_us: z.start_us,
             end_us: z.end_us,
             text: z.text,
-            score: z.score,
             scale: z.scale,
         })
         .collect();

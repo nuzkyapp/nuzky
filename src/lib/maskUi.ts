@@ -8,7 +8,7 @@ import { addMask, drawnMask, maskShape, newMask, redrawMask } from "./mask";
 import { stopMarking, useObject } from "./object";
 import { usePreview } from "./preview";
 import { useReframe } from "./reframe";
-import { aiLocked, editClip, findClip, useEditor } from "./store";
+import { aiLocked, editClip, findClip, useEditor, whenPaused } from "./store";
 import type { Asset, MaskKind } from "./types";
 
 interface Drawing {
@@ -98,13 +98,7 @@ function startDrawing(clipId: string, index: number | null) {
     usePreview.setState({ compare: null });
     useMaskUi.setState({ drawing: { clipId, index, points: [] } });
   };
-  if (!useEditor.getState().playing) return open();
-  const paused = useEditor.subscribe((s) => {
-    if (s.playing) return;
-    paused();
-    open();
-  });
-  useEditor.getState().togglePlay();
+  whenPaused(open);
 }
 
 export function stopDrawing() {

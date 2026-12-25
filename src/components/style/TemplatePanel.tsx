@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { open } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Film, Link2, MinusCircle } from "lucide-react";
 import { api, plainError } from "../../lib/api";
 import { useEditor } from "../../lib/store";
@@ -17,10 +16,9 @@ import {
   cutProjectLikeIt,
   useTemplate,
 } from "../../lib/template";
+import { pickVideo } from "../panel/assets";
 import { AiLock, Button, Checkbox, ProgressBar } from "../ui";
-import { Rights } from "../YoutubeDialog";
-
-const VIDEO_EXTENSIONS = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts"];
+import { GetYtdlp, Rights } from "../YoutubeDialog";
 
 function Footer({ children, note }: { children: React.ReactNode; note?: string }) {
   return (
@@ -32,28 +30,13 @@ function Footer({ children, note }: { children: React.ReactNode; note?: string }
 }
 
 function Problem({ error }: { error: string }) {
-  const ytdlp = /^YTDLP_(MISSING|OUTDATED)/.test(error);
   const installing = useTemplate((s) => s.installing);
+  if (/^YTDLP_(MISSING|OUTDATED)/.test(error))
+    return <GetYtdlp of="video" className="mt-4" outdated={error.startsWith("YTDLP_OUTDATED")} installing={installing} onInstall={() => void installYtdlp()} />;
   return (
     <div className="mt-4 flex items-start gap-2 text-[12px] text-fg" role="alert">
       <AlertTriangle size={14} className="mt-px shrink-0 text-danger" />
-      <span className="min-w-0 flex-1">
-        {ytdlp
-          ? installing !== null
-            ? `Downloading yt-dlp… ${Math.round(installing * 100)}%`
-            : "Videos from YouTube come through yt-dlp, a free tool. Nuzky can download it for you."
-          : plainError(error)}
-      </span>
-      {ytdlp && installing === null && (
-        <Button variant="primary" className="h-7 shrink-0 text-[12px]" onClick={() => void installYtdlp()}>
-          Download yt-dlp
-        </Button>
-      )}
-      {ytdlp && installing !== null && (
-        <Button className="h-7 shrink-0 text-[12px]" onClick={() => void api.soundCancel("yt-dlp")}>
-          Stop
-        </Button>
-      )}
+      <span className="min-w-0 flex-1">{plainError(error)}</span>
     </div>
   );
 }
@@ -64,8 +47,8 @@ function Choose({ mode }: { mode: TemplateMode }) {
   const rights = useTemplate((s) => s.rights);
   const error = useTemplate((s) => s.error);
   const chooseFile = async () => {
-    const picked = await open({ multiple: false, filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }] });
-    if (typeof picked === "string") void measure({ path: picked }, mode);
+    const picked = await pickVideo();
+    if (picked) void measure({ path: picked }, mode);
   };
   return (
     <div className="flex flex-col items-center gap-4 px-6 py-6 text-center">

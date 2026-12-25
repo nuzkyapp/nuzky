@@ -18,7 +18,7 @@ use ort::value::Tensor;
 use crate::frame::Frame;
 use crate::matte::give_way;
 use crate::models;
-use crate::nets::{cancellable, check_cancel, ort_error, session};
+use crate::nets::{cancellable, check_cancel, normalised, ort_error, session};
 
 /// The side of the square the model looks at a frame in, of the outlines it answers and of its smallest features.
 const SIDE: usize = 1024;
@@ -105,14 +105,7 @@ impl Encoder {
     }
 
     fn look(&mut self, square: &[u8], cancel: &AtomicBool) -> Result<Features> {
-        const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-        const STD: [f32; 3] = [0.229, 0.224, 0.225];
-        let mut input = vec![0f32; 3 * SIDE * SIDE];
-        for (c, plane) in input.as_chunks_mut::<{ SIDE * SIDE }>().0.iter_mut().enumerate() {
-            let table: [f32; 256] = std::array::from_fn(|v| (v as f32 / 255.0 - MEAN[c]) / STD[c]);
-            plane.iter_mut().zip(square.as_chunks::<4>().0).for_each(|(out, p)| *out = table[p[c] as usize]);
-        }
-        let input = tensor(&[1, 3, SIDE, SIDE], input)?;
+        let input = tensor(&[1, 3, SIDE, SIDE], normalised(square))?;
         let session = &mut self.0;
         cancellable(cancel, |options| {
             let out = session.run_with_options(ort::inputs!["pixel_values" => input], options).map_err(ort_error)?;
@@ -458,12 +451,8 @@ impl Trail {
                 put(&frame.tokens);
             }
         }
-        let part = path.with_extension(format!("{}.part", nuzky_engine::edit::new_id()));
-        let written = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
-        if written.is_err() {
-            std::fs::remove_file(&part).ok();
-        }
-        written.context("CACHE_UNAVAILABLE: writing what the model remembers of an object")
+        nuzky_engine::replace::write_whole(path, bytes)
+            .context("CACHE_UNAVAILABLE: writing what the model remembers of an object")
     }
 
     /// `None` when there is none or it is damaged, so the track starts at its mark again.

@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from e2e.account import CLICK, shot
 from e2e.harness import Session, close_window, leave_editor, flow, wait
 
 CLIENT = 'oaiapp_nuzky_e2e'
@@ -139,16 +140,8 @@ def view(r):
     return r.s.run(VIEW, DIALOG) or {}
 
 
-def shot(r, name):
-    time.sleep(0.5)  # The off-screen window must paint the dialog before capture.
-    r.shot(name)
-
-
 def click(r, label):
-    found = r.s.run("""const d = document.querySelector(arguments[0]);
-        const b = [...d.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[1]);
-        if (!b || b.getAttribute('aria-disabled') === 'true') return false;
-        b.click(); return true;""", DIALOG, label)
+    found = r.s.run(CLICK, DIALOG, label)
     require(found, f'{label} is available in the dialog')
 
 

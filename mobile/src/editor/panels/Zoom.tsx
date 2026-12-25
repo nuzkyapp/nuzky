@@ -7,6 +7,7 @@ import { sayWhy } from '../../Messages';
 import { color, font, time } from '../../theme';
 import { readTranscript } from '../../transcript';
 import type { Project, Snapshot } from '../../types';
+import { Button } from '../../ui';
 import { mainClips, useLock } from '../state';
 import { Chip, TickRow } from '../parts';
 import { ToolPanel } from '../ToolPanel';
@@ -99,21 +100,15 @@ export function ZoomTool({ project }: { project: Project }) {
           })}
         </ScrollView>
         <View style={styles.buttons}>
-          <Pressable accessibilityRole="button" onPress={() => setFound(null)} style={styles.secondary}>
-            <Text style={styles.secondaryLabel}>Dismiss</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: n === 0 || !!lock || !!busy }}
+          <Button label="Dismiss" kind="raised" height={44} onPress={() => setFound(null)} />
+          <Button
+            label={busy === 'apply' ? 'Zooming…' : n === 0 ? 'Pick a sentence' : `Apply ${n} ${n === 1 ? 'zoom' : 'zooms'}`}
+            height={44}
             disabled={n === 0 || !!busy}
+            reason={lock}
             onPress={run('apply', apply)}
-            style={[styles.primary, (n === 0 || lock) && styles.off]}>
-            {busy === 'apply' ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.primaryLabel}>{n === 0 ? 'Pick a sentence' : `Apply ${n} ${n === 1 ? 'zoom' : 'zooms'}`}</Text>
-            )}
-          </Pressable>
+            style={styles.apply}
+          />
         </View>
       </ToolPanel>
     );
@@ -127,14 +122,14 @@ export function ZoomTool({ project }: { project: Project }) {
             <Chip key={s} label={label(s)} on={s === scale} onPress={() => setScale(s)} style={styles.scale} />
           ))}
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ disabled: !!lock || !!busy }}
+        <Button
+          label={busy === 'punch' ? 'Zooming…' : 'Zoom in here'}
+          height={44}
           disabled={!!busy}
+          reason={lock}
           onPress={run('punch', () => punchIn(project, scale))}
-          style={[styles.primary, styles.punchButton, lock && styles.off]}>
-          {busy === 'punch' ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryLabel}>Zoom in here</Text>}
-        </Pressable>
+          style={styles.punchButton}
+        />
       </View>
       <Pressable
         accessibilityRole="button"
@@ -153,7 +148,7 @@ const styles = StyleSheet.create({
   punch: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   scales: { flex: 1, flexDirection: 'row', gap: 6 },
   scale: { flex: 1, alignItems: 'center' },
-  punchButton: { flex: 0, paddingHorizontal: 16 },
+  punchButton: { paddingHorizontal: 12 },
   suggest: {
     height: 44,
     borderRadius: 22,
@@ -167,9 +162,5 @@ const styles = StyleSheet.create({
   list: { maxHeight: 220 },
   listItems: { gap: 4 },
   buttons: { flexDirection: 'row', gap: 10 },
-  secondary: { height: 44, borderRadius: 22, paddingHorizontal: 18, backgroundColor: color.raised, justifyContent: 'center' },
-  secondaryLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
-  primary: { flex: 1, height: 44, borderRadius: 22, backgroundColor: color.accentStrong, alignItems: 'center', justifyContent: 'center' },
-  primaryLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 14 },
-  off: { opacity: 0.4 },
+  apply: { flex: 1 },
 });

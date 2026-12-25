@@ -1064,7 +1064,7 @@
           "arguments": {"run_id": "RUN_ID", "clip_ids": ["CLIP_ID"]},
           "result": {
             "job_id": "JOB_ID",
-            "kind": "split",
+            "kind": "split-sound",
             "status": "done",
             "result": {
               "clips": [{"background": "BACKGROUND_CLIP_ID", "clip_id": "CLIP_ID", "voice": "VOICE_CLIP_ID"}],

@@ -40,15 +40,12 @@ pub struct Snapshot {
 }
 
 pub fn snapshot_project<S: serde::Serializer>(project: &Project, serializer: S) -> Result<S::Ok, S::Error> {
-    let mut value = serde_json::to_value(project).map_err(serde::ser::Error::custom)?;
+    // The clips transcript cuts keep would grow every snapshot; the Transcript reads the cuts from its view.
+    // `Snapshot::timelines` lists the timelines; the clips of those not open would grow every snapshot too.
+    let shown = Project { speech_cuts: Vec::new(), timelines: Vec::new(), ..project.clone() };
+    let mut value = serde_json::to_value(&shown).map_err(serde::ser::Error::custom)?;
     value["canvas"]["safeArea"] =
         serde_json::to_value(project.canvas.safe_area()).map_err(serde::ser::Error::custom)?;
-    // The clips transcript cuts keep would grow every snapshot; the Transcript reads the cuts from its view.
-    if let Some(object) = value.as_object_mut() {
-        object.remove("speechCuts");
-        // `Snapshot::timelines` lists them; the clips of those not open would grow every snapshot too.
-        object.remove("timelines");
-    }
     value.serialize(serializer)
 }
 

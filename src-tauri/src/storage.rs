@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use nuzky_core::storage::{self, Blocked, Busy, StorageUsage};
+use nuzky_core::storage::{self, Blocked, Busy, StorageGroupId, StorageUsage};
 use tauri::{AppHandle, Manager};
 
 use crate::{AppState, CmdResult, err};
@@ -17,11 +17,12 @@ pub async fn storage_usage(app: AppHandle) -> CmdResult<StorageUsage> {
 /// Clears one group Nuzky makes again by itself and returns the usage after it. `STORAGE_BUSY:` says what to wait
 /// for; files another program holds open, as Windows refuses to remove, stay and are still counted.
 #[tauri::command]
-pub async fn clear_storage(app: AppHandle, group: String) -> CmdResult<StorageUsage> {
-    let id = storage::clearable(&group)?;
+pub async fn clear_storage(app: AppHandle, group: StorageGroupId) -> CmdResult<StorageUsage> {
     let (cache, blocked, keep) = look(&app)?;
-    storage::check_free(id, &blocked)?;
-    tauri::async_runtime::spawn_blocking(move || storage::clear_group(&cache, id, &blocked, &keep)).await.map_err(err)
+    storage::check_free(group, &blocked)?;
+    tauri::async_runtime::spawn_blocking(move || storage::clear_group(&cache, group, &blocked, &keep))
+        .await
+        .map_err(err)
 }
 
 /// What is needed from the app's state, taken at once: the cache, why each group cannot be cleared now, and the file
@@ -43,4 +44,13 @@ fn look(app: &AppHandle) -> CmdResult<Look> {
     let cache = state.cache_dir.clone();
     let keep = state.project().map(|project| storage::kept(&cache, &project.assets)).unwrap_or_default();
     Ok((cache, blocked, keep))
+}
+
+/// Removes what was prepared from media of deleted projects, beside the start of the app.
+pub(crate) fn sweep(cache: std::path::PathBuf) {
+    std::thread::spawn(move || match storage::sweep(&cache, nuzky_core::library::known_projects) {
+        Ok(0) => {}
+        Ok(bytes) => log::info!("freed {bytes} bytes of prepared media no project uses"),
+        Err(error) => log::warn!("Prepared media no project uses stays: {error:#}"),
+    });
 }
