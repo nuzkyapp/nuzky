@@ -268,9 +268,17 @@ fn write_chunk(path: &Path, frames: &[(i64, EyeFrame)]) -> Result<()> {
     Ok(())
 }
 
-/// A chunk as read back; a damaged file reads as missing and is measured again.
+/// A chunk as read back; a damaged file reads as missing and is removed, so it is measured again.
 fn read_chunk(path: &Path) -> Option<Vec<(i64, EyeFrame)>> {
     let bytes = std::fs::read(path).ok()?;
+    let frames = parsed(&bytes);
+    if frames.is_none() {
+        std::fs::remove_file(path).ok();
+    }
+    frames
+}
+
+fn parsed(bytes: &[u8]) -> Option<Vec<(i64, EyeFrame)>> {
     if bytes.get(..4)? != MAGIC {
         return None;
     }
