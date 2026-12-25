@@ -125,6 +125,8 @@ jobs:
         env:
           XDG_DATA_HOME: ${{ github.workspace }}/tmp-test/xdg/data
           XDG_CACHE_HOME: ${{ github.workspace }}/tmp-test/xdg/cache
+          # As scripts/test-part.sh built them.
+          CARGO_PROFILE_DEV_OPT_LEVEL: '0'
         run: |
           ulimit -c 0
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="qemu-x86_64-static -cpu Nehalem" \

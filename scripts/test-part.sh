@@ -5,26 +5,32 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The engine's tests that draw and export the most, about half of the time of its `qa` tests.
+# The engine's tests that draw and export the most.
 heavy=(qa_video:: qa_export::)
 
-run() { cargo test --workspace --locked --no-fail-fast "$@"; }
+targets=$(cargo metadata --format-version 1 --no-deps --locked |
+  jq -r '.packages[] | .name as $package | .targets[] | select(.kind == ["test"]) | "\($package) \(.name)"' | tr -d '\r')
+
+# Runs the test programs the pattern selects among the lines `<package> <program>` with the arguments after it.
+run() {
+  local tests=()
+  while read -r _ name; do tests+=(--test "$name"); done < <(grep -E "$1" <<< "$targets")
+  shift
+  cargo test --workspace --locked --no-fail-fast "${tests[@]}" "$@"
+}
 
 case ${1:-} in
-  engine-1) run --test qa -- "${heavy[@]}" ;;
+  engine-1) run '^nuzky-engine qa$' -- "${heavy[@]}" ;;
   engine-2)
     skip=()
     for tests in "${heavy[@]}"; do skip+=(--skip "$tests"); done
-    run --test qa -- "${skip[@]}"
+    run '^nuzky-engine ' -- "${skip[@]}"
     ;;
-  cli) run --test cli ;;
+  cli) run '^nuzky-cli cli$' ;;
   rest)
-    named='["qa", "cli"]'
-    others=$(cargo metadata --format-version 1 --no-deps --locked |
-      jq -r --argjson named "$named" '.packages[].targets[] | select(.kind == ["test"]) | .name | select(IN($named[]) | not)' | tr -d '\r')
-    args=()
-    for test in $others; do args+=(--test "$test"); done
-    run --lib --bins --examples "${args[@]}"
+    targets=$(grep -Ev '^(nuzky-engine |nuzky-cli cli$)' <<< "$targets")
+    # Compiling takes most of this part and its tests draw little, so Nuzky's own crates are not optimised here.
+    CARGO_PROFILE_DEV_OPT_LEVEL=0 run . --lib
     ;;
   *)
     echo "usage: scripts/test-part.sh engine-1|engine-2|cli|rest" >&2
