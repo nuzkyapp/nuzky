@@ -2746,7 +2746,7 @@ Split a recording into the voice and everything else, each on a track of its own
 ```json
 {
   "job_id": "JOB_ID",
-  "kind": "split",
+  "kind": "split-sound",
   "result": {
     "clips": [{"background": "BACKGROUND_CLIP_ID", "clip_id": "CLIP_ID", "voice": "VOICE_CLIP_ID"}],
     "revision": 5

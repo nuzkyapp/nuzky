@@ -1972,7 +1972,7 @@ impl Backend {
         let cache = self.host.cache_dir.clone();
         let run_id = args.run_id.clone();
         let there = state.same_timeline();
-        self.start_job(state, "split", move |cancel, progress| {
+        self.start_job(state, "split-sound", move |cancel, progress| {
             vision_models::ensure(nuzky_vision::models::SEPARATION, &refused, &cancel, &progress)?;
             for (index, asset) in files.iter().enumerate() {
                 nuzky_engine::stems::ensure_stem(&cache, asset, Stem::Voice, |part| {
