@@ -128,8 +128,16 @@ export function selections(project: Project, clipIds: string[]): Selection[] {
 /** A picture of the first frame of each video or picture, made once by the engine. */
 export const useThumbs = create<Record<string, string>>(() => ({}));
 
+let lastDrawn: Promise<void> = Promise.resolve();
+
+/** Videos are drawn one after another: the engine answers calls in turn, so thirty asked for at once hold up Play and Undo. */
 export async function loadThumb(asset: Asset) {
-  if (useThumbs.getState()[asset.path]) return;
-  const uri = asset.kind === 'image' ? `file://${asset.path}` : `file://${await call<string>('assetThumb', { asset })}`;
-  useThumbs.setState({ [asset.path]: uri });
+  const known = () => !!useThumbs.getState()[asset.path];
+  if (known()) return;
+  if (asset.kind === 'image') return useThumbs.setState({ [asset.path]: `file://${asset.path}` });
+  const drawn = lastDrawn.then(async () => {
+    if (!known()) useThumbs.setState({ [asset.path]: `file://${await call<string>('assetThumb', { asset })}` });
+  });
+  lastDrawn = drawn.catch(() => {});
+  await drawn;
 }
