@@ -49,7 +49,7 @@ function streamed(endpoint: string, body: string): Promise<number | "reset"> {
   return new Promise((resolve, reject) => {
     const request = httpRequest(
       new URL(endpoint, stack.url),
-      { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": uniqueIp() } },
+      { agent: false, method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": uniqueIp() } },
       (response) => {
         response.resume();
         resolve(response.statusCode!);
