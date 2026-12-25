@@ -21,19 +21,31 @@ permissions:
   contents: read
 
 jobs:
-  # Lint, builds and processors without AVX, and what branch protection waits for: its last step passes only when all the
-  # parts of the Rust tests did. A job that `needs` them would not exist before they end. Until then a pull request that
-  # was a draft would count as checked, as GitHub takes the draft's skipped check for a passed one, and tools that wait
-  # for the required checks would see none missing.
+  # What branch protection waits for: it passes only when the jobs it needs did. GitHub takes a skipped check for a passed
+  # one, so always() has it run after a failed or cancelled job too. On a draft it has another name: a `Checks` skipped
+  # there would count for the same commit once the pull request is ready, until the real one starts minutes later.
+  # It must not wait on a machine of its own: GitHub runs 20 at a time, and that many waiting would leave none for the
+  # jobs they wait for.
   checks:
-    name: Checks
+    name: ${{ github.event.pull_request.draft && 'Draft, not checked' || 'Checks' }}
+    needs: [lint, tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        if: ${{ !github.event.pull_request.draft }}
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null
+
+  lint:
+    name: Lint, builds and old processors
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    # Longer than a part may take after waiting for a machine.
-    timeout-minutes: 75
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
@@ -134,24 +146,6 @@ jobs:
           echo "$said"
           jq -e '[.words[].text | ascii_downcase] | any(startswith("video")) and any(startswith("caption"))' <<<"$said" \
             || { echo "nuzky-analyze did not recognise the speech on a CPU without AVX" >&2; exit 1; }
-      - name: Every other part passed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          while true; do
-            parts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
-              [.jobs[] | select(.name | startswith("Rust tests ("))]
-              | if length < 3 then "missing"
-                elif any(.[]; .conclusion != null and .conclusion != "success") then
-                  "failed: " + ([.[] | select(.conclusion != null and .conclusion != "success") | .name] | join(", "))
-                elif all(.[]; .conclusion == "success") then "passed"
-                else "running" end') || parts='unknown'
-            case $parts in
-              passed) exit 0 ;;
-              failed*) echo "::error::$parts"; exit 1 ;;
-            esac
-            sleep 10
-          done
 
   # One after the other, compiling and running the tests took 12 of the 18 minutes a pull request waited. More machines
   # would each spend 3 minutes on setting up and compiling the engine again, and GitHub runs only 20 at a time for all
