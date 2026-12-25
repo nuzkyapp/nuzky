@@ -1133,7 +1133,7 @@ fn place_effects(
         let near = near.filter(|(at, _)| (at - effect.at_us).abs() <= SNAP_US);
         let (at_us, what) =
             near.min_by_key(|(at, _)| (at - effect.at_us).abs()).unwrap_or((effect.at_us, String::new()));
-        wanted.push((Moment { at_us, what, family: "", weight: 0 }, effect.sound.trim().to_lowercase()));
+        wanted.push((Moment { at_us, what, family: "", weight: 0 }, effect.sound.trim().to_owned()));
     }
     if let Some(per_min) = ask.auto_effects.filter(|&per_min| per_min > 0.0) {
         let kinds = &ask.effect_kinds;
@@ -1155,7 +1155,7 @@ fn place_effects(
     let mut used = std::collections::HashMap::<&str, usize>::new();
     for (moment, sound) in &wanted {
         going()?;
-        let family = FAMILIES.iter().find(|family| family.name == sound);
+        let family = FAMILIES.iter().find(|family| family.name.eq_ignore_ascii_case(sound));
         let id = match family {
             Some(family) => {
                 let turn = used.entry(family.name).or_default();
