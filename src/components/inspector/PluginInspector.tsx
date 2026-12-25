@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { Eye, MoreHorizontal, Sparkles, X } from "lucide-react";
 import { describePeek } from "../../lib/peek";
 import { whereAdded, allowPlugin, fixable, fixWithAi, own, plainDetail, pluginBlocked, previewPlugin, runPlugin, setAuto, setValue, shownInputs, toolsLine, usePlugins, valuesFor, type Plugin, type PluginInput, type PluginRow, type PluginValue, type Trigger } from "../../lib/plugins";
@@ -126,8 +126,8 @@ function useOutcome(p: Plugin, key: string, running: boolean) {
 
 const OUTSIDE = "Works outside the project, so the preview can’t show it";
 
-/** Asking the person to allow full access before its first run, with Cancel focused so Enter keeps it off. */
-function AllowAccess({ plugin: p, label, onCancel, onAllow }: { plugin: Plugin; label: string; onCancel: () => void; onAllow: () => void }) {
+/** A question before something happens, with Cancel focused so Enter keeps it from happening. */
+export function AskFirst({ text, go, onCancel, onGo }: { text: string; go: ReactNode; onCancel: () => void; onGo: () => void }) {
   const choice = useRef<HTMLDivElement>(null);
   useEffect(() => choice.current?.querySelector("button")?.focus(), []);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -136,18 +136,31 @@ function AllowAccess({ plugin: p, label, onCancel, onAllow }: { plugin: Plugin; 
     onCancel();
   };
   return (
-    <div className="flex flex-col gap-2.5" data-plugin-allow>
+    <>
       <p className="text-[12px] text-fg" role="alert">
-        {p.name} gets full access to your computer: it can read, change and delete your files, use the internet and run other apps. Allow it only if you trust it. Nuzky asks again if it changes.
+        {text}
       </p>
       <div ref={choice} className="flex gap-2" onKeyDown={onKeyDown}>
         <Button pill className="h-8 flex-1" onClick={onCancel}>
           Cancel
         </Button>
-        <Button variant="primary" pill className="h-8 flex-1 px-3" onClick={onAllow}>
-          <span className="truncate">Allow and {label.charAt(0).toLowerCase() + label.slice(1)}</span>
+        <Button variant="primary" pill className="h-8 flex-1 px-3" onClick={onGo}>
+          {go}
         </Button>
       </div>
+    </>
+  );
+}
+
+function AllowAccess({ plugin: p, label, onCancel, onAllow }: { plugin: Plugin; label: string; onCancel: () => void; onAllow: () => void }) {
+  return (
+    <div className="flex flex-col gap-2.5" data-plugin-allow>
+      <AskFirst
+        text={`${p.name} gets full access to your computer: it can read, change and delete your files, use the internet and run other apps. Allow it only if you trust it. Nuzky asks again if it changes.`}
+        go={<span className="truncate">Allow and {label.charAt(0).toLowerCase() + label.slice(1)}</span>}
+        onCancel={onCancel}
+        onGo={onAllow}
+      />
     </div>
   );
 }

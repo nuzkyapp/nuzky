@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { AlertCircle, Loader2, Mail, X } from "lucide-react";
+import { AlertCircle, Mail, X } from "lucide-react";
 import { cancelSignIn, signIn, useAccount } from "../../lib/account";
-import { GoogleButton } from "../settings/AccountPane";
+import { GoogleButton, Waiting } from "../settings/AccountPane";
 import { Button, IconButton } from "../ui";
 
 const KEY = "nuzky.styleSignIn";
@@ -36,13 +36,7 @@ export function SignInCard() {
         </IconButton>
       </div>
       {action === "signingIn" ? (
-        <div role="status" className="flex h-8 items-center gap-2.5 text-[13px] text-fg">
-          <Loader2 size={16} className="shrink-0 animate-spin text-accent" />
-          <span className="flex-1">Continue in your browser…</span>
-          <Button pill onClick={cancelSignIn}>
-            Cancel
-          </Button>
-        </div>
+        <Waiting height="h-8" main={false} onCancel={cancelSignIn} />
       ) : (
         <div className="flex flex-wrap gap-2">
           <GoogleButton size="h-8 text-[13px]" />
