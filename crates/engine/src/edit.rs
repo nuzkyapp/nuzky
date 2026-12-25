@@ -2348,6 +2348,7 @@ impl Project {
                 self.tracks[track].clips.push(clip);
             }
             EditCmd::AddGraphic { start_us, duration_us, scene, values, cues, transform } => {
+                crate::graphics::scene::check_eases(&scene).map_err(|why| anyhow!("GRAPHIC_BROKEN: {why}"))?;
                 let start = start_us.max(0);
                 let duration = duration_us.unwrap_or(GRAPHIC_DURATION_US).max(min);
                 let content = ClipContent::Graphic {
@@ -2377,6 +2378,9 @@ impl Project {
                         .map_err(|why| anyhow!("GRAPHIC_BROKEN: set \"{path}\": {why}"))?;
                 }
                 if let Some(mut scene) = scene {
+                    if crate::graphics::scene::check_eases(was).is_ok() {
+                        crate::graphics::scene::check_eases(&scene).map_err(|why| anyhow!("GRAPHIC_BROKEN: {why}"))?;
+                    }
                     crate::graphics::keep_head(was, &mut scene);
                     crate::graphics::settle_values(was, &mut scene, kept);
                     kept.retain(|name, value| crate::graphics::scene::takes(&scene, name, value));

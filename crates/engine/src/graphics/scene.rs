@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::anim::EASES;
 use crate::model::GraphicValue;
 
 #[derive(Deserialize, Clone, Debug)]
@@ -66,6 +67,19 @@ impl PresetSpec {
             PresetSpec::Name(n) => PresetFull { preset: n.clone(), ..Default::default() },
             PresetSpec::Full(f) => f.clone(),
         }
+    }
+}
+
+/// Fails for an ease of an entrance or exit that is none of `EASES`. Only an edit asks: a saved scene with one is drawn
+/// with `out` in its place.
+pub fn check_eases(scene: &Value) -> Result<(), String> {
+    fn unknown(node: &Value) -> Option<&str> {
+        let own = ["enter", "exit"].iter().filter_map(|k| node[k]["ease"].as_str()).find(|e| !EASES.contains(e));
+        own.or_else(|| node["children"].as_array()?.iter().find_map(unknown))
+    }
+    match unknown(&scene["root"]).or_else(|| unknown(&scene["portrait"]["root"])) {
+        Some(ease) => Err(format!("unknown ease \"{ease}\" (eases: {})", EASES.join(", "))),
+        None => Ok(()),
     }
 }
 
