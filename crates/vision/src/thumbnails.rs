@@ -197,10 +197,9 @@ pub fn thumbnail_frames(
     let canvas = picture.canvas.clone();
     let format = format.unwrap_or(Format::of(&canvas));
     let unsettled = timeline::unsettled(&picture);
-    let times: Vec<i64> = timeline::times(&picture, LOOK_EVERY_US, MAX_LOOKS)
-        .into_iter()
-        .filter(|&t| timeline::settled(&unsettled, t))
-        .collect();
+    let every = timeline::times(&picture, LOOK_EVERY_US, MAX_LOOKS);
+    let settled: Vec<i64> = every.iter().copied().filter(|&t| timeline::settled(&unsettled, t)).collect();
+    let times = if settled.is_empty() { every } else { settled };
 
     // Cheap round over the whole timeline.
     let look_size = timeline::size(&picture, LOOK_SIDE);
