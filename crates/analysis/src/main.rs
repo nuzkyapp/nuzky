@@ -77,7 +77,7 @@ fn main() -> Result<()> {
                 AudioSource::Asset { asset: &asset, cache: &cache },
                 &model,
                 &vad,
-                &language,
+                language.as_str(),
                 &names,
                 || false,
                 |_| {},

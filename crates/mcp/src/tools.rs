@@ -2370,7 +2370,8 @@ impl Backend {
             }
         }
         let refused = self.model_refused.clone();
-        let language = args.language.or(speech.map(|speech| speech().language)).unwrap_or_else(|| "auto".into());
+        let chosen = || speech.map_or_else(crate::speech_models::picked_language, |speech| Some(speech().language));
+        let language = args.language.or_else(chosen).unwrap_or_else(|| "auto".into());
         let store = self.host.transcripts.clone();
         let mut unchanged = Vec::new();
         if !args.again && model_paths.is_some() {
@@ -2427,15 +2428,20 @@ impl Backend {
                     }
                 };
                 let timing = speech.map_or(transcript::Timing::Download, |speech| speech().timing);
-                let record =
-                    transcript::recognise(&store, &asset, &cache, &name, models, &language, timing, &cancel, stage)?;
+                let record = transcript::recognise(
+                    &store, &asset, &cache, &name, models, &language, false, timing, &cancel, stage,
+                )?;
                 done += weight;
-                recognised.push(json!({
+                let mut said = json!({
                     "asset_id": asset.id,
                     "words": record.words.len(),
                     "language": record.language,
                     "word_times": if record.alignment.is_some() { "measured" } else { "estimated" },
-                }));
+                });
+                if let Some(spoken) = record.mistaken_for() {
+                    said["sounds_like"] = json!(spoken);
+                }
+                recognised.push(said);
             }
             let mut result = json!({"assets":recognised,"skipped":skipped});
             if !unchanged.is_empty() {

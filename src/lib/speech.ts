@@ -7,25 +7,25 @@ import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, findClip, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES } from "./presets";
 import { loadNames, rememberName, useNames } from "./names";
-import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, sameView } from "./transcript";
+import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, sameView, weakModels } from "./transcript";
 import { formatDuration } from "./time";
 import type { CaptionLook } from "./textStyle";
 import type { CutLevelSource, HeardWord, HeardWords, Project, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 const LANGUAGE_KEY = "nuzky.speechLanguage";
 
-/** The language picked last, else the computer's language when it is offered, else detection. */
-function initialLanguage(): string {
-  const offered = (id: string | null | undefined) => !!id && SPEECH_LANGUAGES.some(([code]) => code === id);
-  const saved = localStorage.getItem(LANGUAGE_KEY);
-  if (offered(saved)) return saved!;
-  const system = (navigator.languages?.[0] ?? navigator.language ?? "").slice(0, 2).toLowerCase();
-  return offered(system) ? system : "auto";
+const languagePicked = () => SPEECH_LANGUAGES.find(([code]) => code === localStorage.getItem(LANGUAGE_KEY))?.[0];
+
+/** Agents recognise speech in the language picked too, so Nuzky's data folder has it as well. */
+export function shareLanguage() {
+  const language = languagePicked();
+  if (language) saved = saved.then(() => api.pickSpeechLanguage(language)).catch(() => {});
 }
 
 /** Picks the spoken language for Captions and Transcript and remembers it for next time. */
 export function setSpeechLanguage(language: string) {
   localStorage.setItem(LANGUAGE_KEY, language);
+  shareLanguage();
   useSpeech.setState({ language });
   void followModel();
 }
@@ -119,7 +119,8 @@ export function setShowCuts(show: boolean) {
 
 export const useSpeech = create<SpeechState>(() => ({
   model: "large-v3-turbo-q5_0",
-  language: initialLanguage(),
+  // Until the user picks one, each video is recognised in the language heard in it.
+  language: languagePicked() ?? "auto",
   captionWords: 0,
   captionLines: null,
   captionLook: { style: { ...CAPTION_STYLES[0].style, fontFamily: null }, animIn: CAPTION_STYLES[0].animIn ?? null, animOut: CAPTION_STYLES[0].animOut ?? null },
@@ -257,7 +258,7 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
 }
 
 /** What each transcript or captions job was asked for and in which project, so Try again repeats that job there. */
-const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; epoch: string | undefined }>();
+const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; anyModel: boolean; epoch: string | undefined }>();
 
 /** Words per caption for whole phrases. */
 export const PHRASE_WORDS = 12;
@@ -267,9 +268,9 @@ export const maxCaptionWords = (words: number) => words || null;
 
 /**
  * Starts recognition for the transcript, of every heard file with `refresh`, or for captions in `captions`, only over
- * `clipIds` when given.
+ * `clipIds` when given. `anyModel` goes on with a model that writes nonsense in the language heard.
  */
-export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null) {
+export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null, anyModel = false) {
   // Captions change the project; a transcript only reads it.
   if (captions && aiLocked()) return;
   // Taken before waiting, so a project opened meanwhile refuses the request instead of running it.
@@ -281,9 +282,9 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
   forgetHeard();
   try {
     const job = captions
-      ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, epoch)
-      : await api.startTranscript(model, language, refresh, epoch);
-    asked.set(job, { captions, refresh, clipIds, epoch });
+      ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, anyModel, epoch)
+      : await api.startTranscript(model, language, refresh, anyModel, epoch);
+    asked.set(job, { captions, refresh, clipIds, anyModel, epoch });
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: errorText(e) });
   }
@@ -293,9 +294,34 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
 export const canRetrySpeech = (job: string) => (asked.get(job)?.epoch ?? currentEpoch()) === currentEpoch();
 
 /** Starts a failed transcript or captions job again as it was asked for, in the same project. */
-export function retrySpeech(job: string) {
+export function retrySpeech(job: string, anyModel = false) {
   const request = asked.get(job);
-  if (request && canRetrySpeech(job)) void startSpeech(request.captions, request.refresh, request.clipIds);
+  if (request && canRetrySpeech(job)) void startSpeech(request.captions, request.refresh, request.clipIds, anyModel || request.anyModel);
+}
+
+/**
+ * Offers the better model after a job stopped because the one used writes nonsense in the language heard, which `message`
+ * names both of, or going on with the one used. False when the job failed for another reason.
+ */
+export async function offerBetterModel(job: string, message: string): Promise<boolean> {
+  const [used, better] = weakModels(message);
+  if (!better) return false;
+  const models = await api.speechModels().catch(() => []);
+  const label = (id: string) => models.find((m) => m.id === id)?.label ?? id;
+  const missing = models.find((m) => m.id === better && !m.downloaded);
+  const valid = () => canRetrySpeech(job);
+  if (!valid()) return true;
+  useEditor.getState().toast({
+    kind: "warning",
+    text: plainError(message.slice(message.indexOf("MODEL_WEAK"))),
+    action: {
+      label: missing ? `Download ${label(better)} (${missing.sizeMb} MB)` : `Use ${label(better)}`,
+      run: () => void setSpeechModel(better).then(() => retrySpeech(job)),
+      valid,
+    },
+    secondary: { label: `Use ${label(used)} anyway`, run: () => retrySpeech(job, true) },
+  });
+  return true;
 }
 
 /**

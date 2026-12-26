@@ -84,12 +84,15 @@ fn language<'a>(args: &Args<'a>) -> &'a str {
 
 /// The speech models, the voice detector and the word timing model of `language`, null for a language without one, each
 /// with its size and whether it is on the phone, and whether every word timing model is; `kept` is how much of a model
-/// is, also of one only partly downloaded, and `needsGb` the memory it needs when this phone has less.
+/// is, also of one only partly downloaded, and `needsGb` the memory it needs when this phone has less. `language` in the
+/// answer is the one all of it is for, with `auto` the phone's.
 fn models(language: &str) -> Value {
+    let language = speech_models::likely(language);
     let dir = models_dir();
     let kept = |file: &Path, size: u64| size - missing_model_bytes(file, size);
     let sizes = |file: &str, size: u64| json!({ "bytes": size, "installed": kept(&dir.join(file), size) == size });
     json!({
+        "language": language,
         "models": MODELS.iter().map(|(id, label, integrity)| {
             let kept = kept(&model_path(id), integrity.size);
             json!({
@@ -110,7 +113,7 @@ fn models(language: &str) -> Value {
 fn download(args: &Args) -> Result<Value> {
     let model = args.text("model")?;
     let language = language(args).to_owned();
-    let needed = if args.flag("wordTiming") { language.clone() } else { "auto".into() };
+    let needed = if args.flag("wordTiming") { speech_models::likely(&language).to_owned() } else { "auto".into() };
     let size = speech::check_setup(&model, &needed).map_err(Error::msg)?;
     jobs::spawn("models", move |cancel, report| {
         speech::download_setup(&model, size, &needed, cancel, &mut |p, phase| report(p, phase.unwrap_or_default()))?;
@@ -158,6 +161,7 @@ fn recognise(args: &Args, open: &Open, cache: &Path, captions: Option<CaptionReq
         model: args.text("model")?,
         language: language(args).to_owned(),
         refresh: args.flag("refresh"),
+        any_model: args.flag("anyModel") || !holds_every_model(),
         timing: args.read::<Option<Timing>>("timing")?.unwrap_or_default(),
         captions,
     };
@@ -175,6 +179,11 @@ fn recognise(args: &Args, open: &Open, cache: &Path, captions: Option<CaptionReq
             .map_err(said(explain_recognition))?;
         Ok(json!({ "note": note }))
     })
+}
+
+/// Whether this phone has the memory for the most accurate model, so it can be offered where a smaller one is poor.
+fn holds_every_model() -> bool {
+    MODELS.iter().all(|(.., file)| platform::lacks_memory(file.size).is_none())
 }
 
 fn explain_recognition(error: Error) -> String {

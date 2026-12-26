@@ -43,7 +43,7 @@ pub use scenes::{SceneCut, SceneParams, picture_difference, scene_cuts, scene_cu
 pub use sentence_case::{capitalised, finishes};
 pub use spectrum::{Hum, Spectrum, Tone, spectrum};
 pub use speech::{
-    AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region, use_gpu,
+    AudioSource, Segment, Spoken, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region, use_gpu,
 };
 pub use still::{STILL_US, still_ranges_cancellable};
 pub use voice_check::{VoiceCheck, voice_check};

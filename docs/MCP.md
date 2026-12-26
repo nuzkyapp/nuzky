@@ -1265,7 +1265,7 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 
 **Output:** A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`.
 
-**Errors:** `CANCELLED`, `MEDIA_MISSING`, `MODEL_DECLINED`, `MODEL_MISSING`
+**Errors:** `CANCELLED`, `MEDIA_MISSING`, `MODEL_DECLINED`, `MODEL_MISSING`, `MODEL_WEAK`
 
 **Example**
 
@@ -1288,7 +1288,7 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Recognise source files locally and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. language defaults to auto. model defaults to the one the user picked in Settings, else the most accurate installed (list_speech_models); an absolute local model path is accepted. When none is installed and model is left out, the open Nuzky app asks the user whether to download one: the job's phase is waiting_for_user, then downloading_speech_model, and it goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once, then word times are measured in the sound; without it they are Whisper's estimates aligned to pauses. Returns job_id; wait with job action wait and call it again while running (phases transcribing, downloading_word_timing_model, measuring_word_times). Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists heard assets left out because their file cannot be read, {asset_id, error} (MEDIA_MISSING: relink it with relink_media). Then use get_transcript.
+Recognise source files locally and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. Leave language out unless the user names it: it is the one they chose in Nuzky, else the one heard in each file. sounds_like in the result: the file sounds like another language than the one used, so its words are wrong; ask the user before you pass that language. MODEL_WEAK: the model writes nonsense in the language heard; ask the user to pick the model it names in Settings › Models, or pass the language to use this one anyway. model defaults to the one the user picked in Settings, else the most accurate installed (list_speech_models); an absolute local model path is accepted. When none is installed and model is left out, the open Nuzky app asks the user whether to download one: the job's phase is waiting_for_user, then downloading_speech_model, and it goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once, then word times are measured in the sound; without it they are Whisper's estimates aligned to pauses. Returns job_id; wait with job action wait and call it again while running (phases transcribing, downloading_word_timing_model, measuring_word_times). Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists heard assets left out because their file cannot be read, {asset_id, error} (MEDIA_MISSING: relink it with relink_media). Then use get_transcript.
 
 </details>
 
@@ -3979,6 +3979,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `MEDIA_MISSING` | A file is not where it was. Find it with `relink_media`. |
 | `MODEL_DECLINED` | The person said no to downloading the model. Go on without tools that need it. |
 | `MODEL_MISSING` | A model is not on this computer. Without the app nobody can be asked, so the message says how to get it. |
+| `MODEL_WEAK` | The model gets a third of the words or more wrong in the language spoken, so nothing was transcribed. The message names a better one. Name the language to go on with the same model. |
 | `MUSIC_AFTER_END` | The song starts after the footage ends. |
 | `MUSIC_AMBIGUOUS` | There are several songs. Name one with `music_clip_id`. |
 | `MUSIC_MISSING` | There is no song on the timeline. |

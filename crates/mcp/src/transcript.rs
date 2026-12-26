@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
-use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, Language, Wrap, capitalised, finishes, group_words};
+use nuzky_analysis::{
+    AudioSource, CaptionGrouping, HESITATION_US, Language, Spoken, Wrap, capitalised, finishes, group_words,
+};
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
@@ -304,6 +306,8 @@ pub enum Timing {
 /// Recognises the whole file in its own time and stores its words, replacing an older record.
 /// Word times are measured with the word timing model of the recognised language, had as `timing`
 /// says; without it, offline, or when it fails, they are Whisper's estimates aligned to pauses.
+/// With `language` "auto" it is the one heard in the file, or the computer's when that is not clear, and a `model` that
+/// writes nonsense in the one heard is refused (`speech_models::suits`) unless `any_model`.
 #[allow(clippy::too_many_arguments)]
 pub fn recognise(
     store: &TranscriptStore,
@@ -312,6 +316,7 @@ pub fn recognise(
     model: &str,
     (model_path, vad): &(PathBuf, PathBuf),
     language: &str,
+    any_model: bool,
     timing: Timing,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
@@ -328,7 +333,9 @@ pub fn recognise(
     // Measured on a Mac, where Whisper waits for the GPU and leaves the cores idle; elsewhere recognition may run on the
     // CPU, and a phone would hold a second word timing model in memory.
     let hear_early = timing != Timing::Off && cfg!(target_os = "macos") && nuzky_analysis::use_gpu();
-    recognise_with(store, asset, cache, model, (model_path, vad), language, cancel, stage, &source, hear_early)
+    let accept = |heard: &str| if any_model { Ok(()) } else { crate::speech_models::suits(model, heard) };
+    let spoken = Spoken { language, likely: crate::speech_models::computer_language(), accept: &accept };
+    recognise_with(store, asset, cache, model, (model_path, vad), spoken, cancel, stage, &source, hear_early)
 }
 
 /// The words of `sound`, mono at 16 kHz, as `model` hears them. They are kept nowhere. `waiting`
@@ -361,7 +368,7 @@ fn recognise_with(
     cache: &Path,
     model: &str,
     (model_path, vad): (&PathBuf, &PathBuf),
-    language: &str,
+    spoken: Spoken<'_>,
     cancel: &AtomicBool,
     stage: impl FnMut(Stage),
     aligner: &AlignerSource<'_>,
@@ -396,7 +403,7 @@ fn recognise_with(
             AudioSource::Asset { asset, cache },
             model_path,
             vad,
-            language,
+            spoken,
             &names,
             || cancel.load(Ordering::Relaxed),
             |part| stage(Stage::Recognising(part)),

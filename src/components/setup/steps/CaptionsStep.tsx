@@ -106,7 +106,8 @@ function Step({ manage }: { manage: boolean }) {
   const askedNow = asked?.model === model && asked.language === language;
   const again = job && askedNow ? job.status : null;
   const busy = running ? "Wait for the download to finish" : null;
-  const name = languageName(language);
+  // With Detect automatically it is the computer's language, which the first download gets ready for.
+  const name = languageName(setup.language);
   const picked = models.find((m) => m.id === model);
   const parts = (
     [
@@ -170,11 +171,12 @@ function Step({ manage }: { manage: boolean }) {
         <Field
           label="Spoken language"
           hint={
-            language === "auto"
+            setup.language === "auto"
               ? "Word times are measured in Czech and English; pick one to download its word timing model now."
-              : setup.wordTimingMb === null
-                ? `Word times in ${name} are estimates, so a cut between words can land slightly off.`
-                : `${name} has a word timing model, so cuts land between words.`
+              : (language === "auto" ? `Nuzky hears what each video is spoken in, and goes with ${name} when it can't tell. ` : "") +
+                (setup.wordTimingMb === null
+                  ? `Word times in ${name} are estimates, so a cut between words can land slightly off.`
+                  : `${name} has a word timing model, so cuts land between words.`)
           }
         >
           <Select value={language} disabled={!!(lock ?? busy)} title={lock ?? busy ?? undefined} onChange={(e) => {
@@ -225,7 +227,7 @@ function Step({ manage }: { manage: boolean }) {
                       {m.id === setup.recommended && <span className="text-[12px] font-medium text-fg/70">Recommended</span>}
                       <span className="tabular ml-auto text-[12px] text-muted">{m.sizeMb} MB</span>
                     </span>
-                    {manage && <span className="tabular mb-0.5 block text-[12px] leading-4 text-fg/85 empty:hidden">{wholeNote(facts, setup.spoken)}</span>}
+                    {manage && <span className="tabular mb-0.5 block text-[12px] leading-4 text-fg/85 empty:hidden">{wholeNote(facts, setup.language)}</span>}
                     <span className="flex items-center gap-2 text-[12px] leading-4 text-muted">
                       <span className="tabular min-w-0 flex-1">{manage ? goodIn(facts) : note(facts)}</span>
                       {m.downloaded ? (

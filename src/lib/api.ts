@@ -294,6 +294,8 @@ export const api = {
   speechModels: () => invoke<SpeechModel[]>("speech_models"),
   /** What Get set up needs to know to offer the models for `language`: the GPU, the word timing model, what is missing and the free space. */
   speechSetup: (language: string) => invoke<SpeechSetup>("speech_setup", { language }),
+  /** Keeps the spoken language the user picked, in which agents recognise speech too. */
+  pickSpeechLanguage: (language: string) => invoke<void>("pick_speech_language", { language }),
   /** Keeps the model the user picked, for agents too; the one Nuzky would use for `language` lets Nuzky choose again. */
   pickSpeechModel: (model: string, language: string) => invoke<void>("pick_speech_model", { model, language }),
   /** Whether to say now that a crash moved speech recognition to the processor; true once a crash. */
@@ -378,8 +380,9 @@ export const api = {
     look: { style: TextStyle; animIn: Animation | null; animOut: Animation | null },
     maxWords: number | null,
     clipIds: string[] | null,
+    anyModel: boolean,
     epoch: Epoch,
-  ) => invoke<string>("start_captions", { request: { model, language, ...look, maxWords, clipIds }, expectedEpoch: epoch }),
+  ) => invoke<string>("start_captions", { request: { model, language, ...look, maxWords, clipIds }, anyModel, expectedEpoch: epoch }),
   /** The user's own caption styles, kept beside the projects; each change returns the list. */
   captionStyles: () => invoke<CaptionPreset[]>("caption_styles"),
   saveCaptionStyle: (style: CaptionPreset) => invoke<CaptionPreset[]>("save_caption_style", { style }),
@@ -390,8 +393,9 @@ export const api = {
   saveName: (name: string) => invoke<string[]>("save_name", { name }),
   renameName: (from: string, to: string) => invoke<string[]>("rename_name", { from, to }),
   deleteName: (name: string) => invoke<string[]>("delete_name", { name }),
-  /** Recognises the heard media without a transcript, or all of it with `refresh`. */
-  startTranscript: (model: string, language: string, refresh: boolean, epoch: Epoch) => invoke<string>("start_transcript", { model, language, refresh, expectedEpoch: epoch }),
+  /** Recognises the heard media without a transcript, or all of it with `refresh`; stops with MODEL_WEAK when the model writes nonsense in the language heard, unless `anyModel`. */
+  startTranscript: (model: string, language: string, refresh: boolean, anyModel: boolean, epoch: Epoch) =>
+    invoke<string>("start_transcript", { model, language, refresh, anyModel, expectedEpoch: epoch }),
   /**
    * The timeline's speech, its pauses and what Remove retakes and pauses cuts at the slider's step `level`, with pauses
    * `speed` times faster instead of cut unless it is null.
