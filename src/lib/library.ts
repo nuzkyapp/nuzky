@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
-import { open as pickFiles } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "./pick";
 import { api, errorText, plainError } from "./api";
 import { runAutomatically } from "./plugins";
 import { fold } from "./projectList";

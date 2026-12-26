@@ -1,6 +1,6 @@
 import { Fragment, useRef, useState, type KeyboardEvent } from "react";
 import { AlertCircle, Check, ChevronDown, RotateCcw } from "lucide-react";
-import { open as pickFile } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "../../lib/pick";
 import { api, errorText } from "../../lib/api";
 import { ACTIONS, PRESETS, choosePreset, chordsOf, keysOf, reserved, resetKey, setKey, systemKey, takeImported, useKeys, type ActionId, type PresetId, type Saved } from "../../lib/keys";
 import { Button, IconButton, Menu, SearchField } from "../ui";
@@ -47,7 +47,7 @@ export function KeysPane() {
   };
 
   const importFile = async () => {
-    const path = await pickFile({ multiple: false, filters: [{ name: "Premiere Pro, Final Cut Pro or DaVinci Resolve keys", extensions: ["kys", "commandset", "txt"] }] });
+    const path = await pickFiles({ multiple: false, filters: [{ name: "Premiere Pro, Final Cut Pro or DaVinci Resolve keys", extensions: ["kys", "commandset", "txt"] }] });
     if (typeof path !== "string") return;
     setPending(null);
     setNote(null);

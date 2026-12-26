@@ -1,4 +1,4 @@
-import { open as pickFile, save as pickSave } from "@tauri-apps/plugin-dialog";
+import { pickFiles, pickSavePath } from "./pick";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { newProjectFromTemplate, showHome, useLibrary } from "./library";
@@ -87,7 +87,7 @@ export function startFromTemplate(template: TemplateInfo) {
 
 /** Adds a template from a file and shows it. */
 export async function importTemplate(path?: string) {
-  const picked = path ?? (await pickFile({ multiple: false, title: "Open a template", filters: [{ name: "Nuzky template", extensions: [TEMPLATE_EXTENSION] }] }));
+  const picked = path ?? (await pickFiles({ multiple: false, title: "Open a template", filters: [{ name: "Nuzky template", extensions: [TEMPLATE_EXTENSION] }] }));
   if (typeof picked !== "string") return;
   try {
     const added = await api.importTemplate(picked);
@@ -103,7 +103,7 @@ export async function importTemplate(path?: string) {
 
 export async function exportTemplate({ id, name }: TemplateInfo) {
   const file = name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Template";
-  const path = await pickSave({ title: "Save the template to a file", defaultPath: `${file}.${TEMPLATE_EXTENSION}`, filters: [{ name: "Nuzky template", extensions: [TEMPLATE_EXTENSION] }] });
+  const path = await pickSavePath({ title: "Save the template to a file", defaultPath: `${file}.${TEMPLATE_EXTENSION}`, filters: [{ name: "Nuzky template", extensions: [TEMPLATE_EXTENSION] }] });
   if (!path) return;
   try {
     await api.exportTemplate(id, path);

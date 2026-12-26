@@ -30,6 +30,7 @@ mod model_question;
 #[cfg(windows)]
 mod one_window;
 mod own_voice;
+mod picker;
 mod plugins;
 #[cfg(target_os = "linux")]
 mod portal;
@@ -1961,6 +1962,7 @@ pub fn run() {
             connect_agent,
             agent_setup,
             updates::show_in_folder,
+            picker::file_dialog_start,
             agent_access,
             set_agent_access,
             agent_panel::agent_list,

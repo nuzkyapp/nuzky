@@ -232,6 +232,8 @@ class Run:
         # A data folder the person chose for their own work would win over XDG_DATA_HOME.
         self.env.pop('NUZKY_DATA_DIR', None)
         self.checks, self.shots, self.s, self.app, self.driver = [], [], None, None, None
+        # Programs a flow starts beside the app, stopped after it.
+        self.helpers = []
         # Arguments for the app, such as the system language on macOS (`-AppleLanguages (cs)`).
         self.args = []
         if MACOS:
@@ -448,6 +450,8 @@ def run_flow(name):
             stop(r.driver)
         if r.app:
             stop(r.app)
+        for helper in r.helpers:
+            stop(helper)
         shutil.rmtree(runtime, ignore_errors=True)
     # The store holds only finished recognitions, so they count even when a later check failed.
     if body.reuse_transcripts:

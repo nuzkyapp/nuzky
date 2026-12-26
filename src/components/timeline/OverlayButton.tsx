@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "../../lib/pick";
 import { Layers2, Plus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { AI_EDITING, aiLocked, currentEpoch, useEditor } from "../../lib/store";
@@ -11,7 +11,7 @@ const TITLE = "Put a video or picture over the video";
 async function importOverlay() {
   if (aiLocked()) return;
   const epoch = currentEpoch();
-  const picked = await open({ multiple: true, filters: [{ name: "Video and images", extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] }] });
+  const picked = await pickFiles({ multiple: true, filters: [{ name: "Video and images", extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] }] });
   if (!picked || currentEpoch() !== epoch) return;
   const startUs = Math.round(useEditor.getState().timeUs);
   await importPaths(Array.isArray(picked) ? picked : [picked], { trackId: null, startUs, replaceId: null, over: "overlay" });

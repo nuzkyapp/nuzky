@@ -41,7 +41,7 @@ import {
   X,
   LayoutTemplate,
 } from "lucide-react";
-import { open as openFiles } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "../../lib/pick";
 import {
   agentName,
   missingAgent,
@@ -1120,7 +1120,7 @@ export function Elapsed() {
 const MAX_PASTE_BYTES = 100 * 1024 * 1024;
 
 async function pickAttachments() {
-  const picked = await openFiles({ multiple: true, filters: [{ name: "Pictures and videos", extensions: [...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS] }] });
+  const picked = await pickFiles({ multiple: true, filters: [{ name: "Pictures and videos", extensions: [...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS] }] });
   if (picked) await attach(Array.isArray(picked) ? picked : [picked]);
 }
 
