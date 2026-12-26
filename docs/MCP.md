@@ -3979,7 +3979,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `MEDIA_MISSING` | A file is not where it was. Find it with `relink_media`. |
 | `MODEL_DECLINED` | The person said no to downloading the model. Go on without tools that need it. |
 | `MODEL_MISSING` | A model is not on this computer. Without the app nobody can be asked, so the message says how to get it. |
-| `MODEL_WEAK` | The model gets a third of the words or more wrong in the language spoken, so nothing was transcribed. The message names a better one. Name the language to go on with the same model. |
+| `MODEL_WEAK` | The model gets a third of the words or more wrong in the language spoken, so the file was not transcribed. The message names a better one. Name the language to go on with the same model. |
 | `MUSIC_AFTER_END` | The song starts after the footage ends. |
 | `MUSIC_AMBIGUOUS` | There are several songs. Name one with `music_clip_id`. |
 | `MUSIC_MISSING` | There is no song on the timeline. |
