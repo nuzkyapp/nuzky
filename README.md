@@ -72,7 +72,7 @@ Download the installer for your system from [Releases](https://github.com/nuzkya
 | System | Download | First open |
 |---|---|---|
 | macOS 15 or newer, Apple Silicon | `.dmg` | Drag Nuzky to Applications. When macOS asks whether to open an app downloaded from the internet, click Open. |
-| Windows 10 or 11, x64 | `-setup.exe` | When SmartScreen says "Windows protected your PC", click More info, then Run anyway. The installer downloads Microsoft WebView2 if it is missing. |
+| Windows 10 or 11, x64 | `-setup.exe` | If Edge says the file isn't commonly downloaded, choose Keep in the menu beside it, then Keep anyway under the arrow beside Delete. When SmartScreen says "Windows protected your PC", click More info, then Run anyway. The installer downloads Microsoft WebView2 if it is missing. |
 | Ubuntu 24.04, x86_64 | `.deb` | `sudo apt install ./Nuzky_*.deb` |
 | Fedora 45, x86_64 | `.rpm`, from 0.1.22 on | `sudo dnf install ./Nuzky_*.rpm` |
 | Any Linux with Flatpak, x86_64 | `.flatpak`, from 0.1.22 on | `flatpak install ./Nuzky_*.flatpak` |
@@ -80,7 +80,9 @@ Download the installer for your system from [Releases](https://github.com/nuzkya
 
 On a Mac with Homebrew, `brew install nuzkyapp/tap/nuzky` installs the same app.
 
-From 0.1.22 on, Nuzky also brings `nuzky`, a command to edit and export from a terminal or a script. On Windows, with the `.deb` or `.rpm`, from the AUR and with Homebrew it is there after the install. With the `.dmg` and the AppImage, press Add in Settings › General › Terminal; for the Flatpak the same place gives you a command to copy. [More about it](docs/AUTOMATION.md#the-command-line).
+Nuzky isn't in the AUR yet. On Arch Linux and distributions based on it, use the `.AppImage`, which needs `fuse3` (`sudo pacman -S fuse3`), or the `.flatpak`, which needs `flatpak` and a file dialog for it, such as `xdg-desktop-portal-gtk`. When Export in the 0.1.22 AppImage offers a folder in `/tmp`, choose one of yours.
+
+From 0.1.22 on, Nuzky also brings `nuzky`, a command to edit and export from a terminal or a script. On Windows, with the `.deb` or `.rpm` and with Homebrew it is there after the install. With the `.dmg` and the AppImage, press Add in Settings › General › Terminal; for the Flatpak the same place gives you a command to copy. [More about it](docs/AUTOMATION.md#the-command-line).
 
 The Flatpak keeps its projects apart from any other Nuzky on the computer and can't start Claude Code or Codex in its AI panel until you let it with one command, which the panel shows. [docs/BUILDING.md](docs/BUILDING.md#flatpak-permissions) lists what it may do and why.
 

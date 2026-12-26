@@ -1,4 +1,4 @@
-import { join, videoDir } from "@tauri-apps/api/path";
+import { homeDir, join, videoDir } from "@tauri-apps/api/path";
 import { save, type DialogFilter } from "@tauri-apps/plugin-dialog";
 import { ONE_FILE_FOLDER } from "./folder";
 import { useEditor } from "./store";
@@ -16,12 +16,8 @@ function folders(): Record<string, string> {
 
 async function exportPath(name: string) {
   const saved = folders();
-  const folder = saved[useEditor.getState().snap?.path ?? ""] ?? saved[""];
-  try {
-    return await join(folder ?? (await videoDir()), name);
-  } catch {
-    return name; // no Videos folder; the dialog falls back to its default location
-  }
+  const folder = saved[useEditor.getState().snap?.path ?? ""] ?? saved[""] ?? (await videoDir().catch(homeDir));
+  return join(folder, name);
 }
 
 /** The save dialogs a WebDriver flow answered, by the path each offered; see `answerNextSave`. */
@@ -38,7 +34,7 @@ export function answerNextSave(path?: string) {
 
 /**
  * Asks where to save an export, named `name`. Every export, the video, its captions, the cover, the recap and the transcript, starts
- * in the folder this project last exported to, else the one any project did, else Videos, so they land together;
+ * in the folder this project last exported to, else the one any project did, else Videos, or home on a system without one, so they land together;
  * the folder chosen is remembered. Null when cancelled.
  */
 export async function askExportPath(name: string, filters: DialogFilter[]) {
