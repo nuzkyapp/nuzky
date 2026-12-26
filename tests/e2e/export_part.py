@@ -111,10 +111,13 @@ def export_part(r):
     r.shot('export-part-typed')
 
     target = r.work / 'part.mp4'
+    if LINUX:
+        # What Nuzky 0.1.22 remembers from an AppImage's failed export.
+        r.s.run("""localStorage.setItem('nuzky.exportFolders', JSON.stringify({'': '/tmp/.mount_Nuzky_fCMAaf/usr'}))""")
     offered, job = export_to(r, target)
     r.check('Export… names the file after the project and the part', offered and offered.endswith('0m11s-0m15s.mp4'), offered)
     if LINUX:
-        r.check('without a Videos folder Export… starts in the home folder', offered and Path(offered).parent == Path.home(), offered)
+        r.check('without a Videos folder Export… starts in the home folder, not in the AppImage it once failed in', offered and Path(offered).parent == Path.home(), offered)
     r.check('the part exports', job and job['status'] == 'done' and target.exists(), job)
     r.shot('export-part-done')
     probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames,duration,r_frame_rate',

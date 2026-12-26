@@ -4,6 +4,8 @@ import { ONE_FILE_FOLDER } from "./folder";
 import { useEditor } from "./store";
 
 const KEY = "nuzky.exportFolders";
+/** Where a running AppImage keeps its own read-only files. Nuzky 0.1.22 could offer it for an export and remember it. */
+const APPIMAGE_MOUNT = /\/\.mount_[^/]+(\/|$)/;
 
 /** The folder each project last exported to, by its file; "" holds the one any project last exported to. */
 function folders(): Record<string, string> {
@@ -16,7 +18,8 @@ function folders(): Record<string, string> {
 
 async function exportPath(name: string) {
   const saved = folders();
-  const folder = saved[useEditor.getState().snap?.path ?? ""] ?? saved[""] ?? (await videoDir().catch(homeDir));
+  const last = [saved[useEditor.getState().snap?.path ?? ""], saved[""]].find((folder) => folder && !APPIMAGE_MOUNT.test(folder));
+  const folder = last ?? (await videoDir().catch(homeDir));
   return join(folder, name);
 }
 
