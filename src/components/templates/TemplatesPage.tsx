@@ -1,3 +1,5 @@
+import { CAPSULE, CARD_GRID, PageHeader } from "../home/PageHeader";
+import { CARD_BOX } from "../home/ProjectCard";
 import { useEffect, useState } from "react";
 import { FileUp, FolderOpen, LayoutTemplate, Pencil, Plus, Trash2 } from "lucide-react";
 import { exportTemplate, importTemplate, loadTemplates, openSaveTemplate, startFromTemplate, trashTemplate, useTemplates } from "../../lib/templates";
@@ -15,9 +17,9 @@ function items(template: TemplateInfo): MenuEntry[] {
   const own = template.builtIn ? BUILT_IN : null;
   const broken = template.error ? "This file can't be opened." : null;
   return [
-    { label: "Start a video", icon: <Plus size={15} />, shortcut: "Enter", run: () => startFromTemplate(template), disabled: broken },
+    { label: "Start a video", icon: <Plus size={15} />, keys: "Enter", run: () => startFromTemplate(template), disabled: broken },
     { label: "Save to a file…", icon: <FileUp size={15} />, run: () => void exportTemplate(template), disabled: broken },
-    { label: "Rename", icon: <Pencil size={15} />, shortcut: "F2", run: () => useTemplates.setState({ renaming: template.id }), disabled: own ?? broken },
+    { label: "Rename", icon: <Pencil size={15} />, keys: "F2", run: () => useTemplates.setState({ renaming: template.id }), disabled: own ?? broken },
     "separator",
     { label: `Move to ${TRASH}`, icon: <Trash2 size={15} />, danger: true, run: () => void trashTemplate(template), disabled: own },
   ];
@@ -31,7 +33,7 @@ function Grid({ templates, label }: { templates: TemplateInfo[]; label: string }
 
   return (
     <>
-      <div role="group" aria-label={label} onKeyDown={gridKeys("[data-template]")} className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-5 [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(140px,156px))]">
+      <div role="group" aria-label={label} onKeyDown={gridKeys("[data-template]")} className={CARD_GRID}>
         {templates.map((t) => (
           <TemplateCard
             key={t.id}
@@ -91,29 +93,28 @@ export function TemplatesPage() {
 
   return (
     <>
-      <div className="flex h-16 shrink-0 items-center gap-2 pl-6 pr-4">
-        <h1 className="shrink-0 text-[17px] font-semibold text-fg">Templates</h1>
-        <div className="min-w-4 flex-1" />
-        <Button variant="ghost" onClick={() => void importTemplate()} className="shrink-0">
-          <FolderOpen size={15} /> Open a template file…
-        </Button>
+      <PageHeader title="Templates">
+        <button type="button" onClick={() => void importTemplate()} className={`${CAPSULE} shrink-0 px-3.5`}>
+          <FolderOpen size={15} className="text-muted" /> Open a template file…
+        </button>
         <Button
           variant="primary"
+          pill
           data-save-template
           disabled={!project}
           disabledReason="Open a project with something on its timeline first."
           title={project ? `Keep “${project.name}” as a template` : undefined}
           onClick={() => project && openSaveTemplate(project)}
-          className="min-w-0 max-w-[320px] shrink"
+          className="h-[34px] max-w-[320px] min-w-0 shrink gap-[7px]"
         >
           <LayoutTemplate size={15} className="shrink-0" /> <span className="truncate">{project ? `Save “${project.name}” as a template…` : "Save a project as a template…"}</span>
         </Button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-24">
+      </PageHeader>
+      <div className="min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
         {list === null ? (
-          <div aria-busy aria-label="Loading templates" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-5 pt-1 [@media(max-height:720px)]:grid-cols-[repeat(auto-fill,minmax(140px,156px))]">
+          <div aria-busy aria-label="Loading templates" className={`${CARD_GRID} pt-1`}>
             {Array.from({ length: 3 }, (_, i) => (
-              <div key={i} className="w-full rounded-[10px] bg-white/[.04]" style={{ aspectRatio: "4 / 5" }} />
+              <div key={i} className="w-full rounded-[10px] bg-white/[.04]" style={{ aspectRatio: CARD_BOX }} />
             ))}
           </div>
         ) : (

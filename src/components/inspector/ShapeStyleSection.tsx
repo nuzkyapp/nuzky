@@ -42,7 +42,7 @@ export function ShapeStyleSection({ clip, content }: { clip: Clip; content: Draw
           </>
         ) : (
           <>
-            <Checkbox label="Fill" checked={!!style.fill} onChange={(on) => set((s) => withFill(s, on, canvas), "fill")} />
+            <Checkbox toggle label="Fill" checked={!!style.fill} onChange={(on) => set((s) => withFill(s, on, canvas), "fill")} />
             {style.fill && <ColorInput label="Fill color" value={style.fill} onChange={(v) => set({ fill: v }, "fillColor")} />}
             <Slider label="Outline" value={style.strokeWidth} min={style.fill ? 0 : 1} max={thickestOutline(canvas)} step={1} unit="px" format={px} onChange={(v) => set({ strokeWidth: v }, "stroke")} />
             {style.strokeWidth > 0 && <ColorInput label="Outline color" value={style.strokeColor} onChange={(v) => set({ strokeColor: v }, "strokeColor")} />}

@@ -87,7 +87,7 @@ impl Project {
     pub(super) fn place_translations(&mut self, languages: &[String]) {
         for language in languages {
             let of_language = |t: &&Track| t.is_captions() && t.translation.as_ref() == Some(language);
-            let Some(track) = self.tracks.iter().find(of_language) else { continue };
+            let Some(track) = self.tracks.iter().find(of_language).filter(|t| !t.locked) else { continue };
             let Some((was, now)) = usual_y(track).zip(self.translation_place(track)) else { continue };
             let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).map(|t| &mut t.track);
             let tracks = self.tracks.iter_mut().chain(kept).filter(|t| of_language(&&**t));

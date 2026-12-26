@@ -160,7 +160,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "edits",
         "Runs and low-level edits",
-        "apply_edits, transforms, track order, undo and history, fonts",
+        "apply_edits, transforms, flips, track order, undo and history, fonts",
         &["apply_edits"],
     ),
     topic(

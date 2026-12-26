@@ -2,7 +2,8 @@
 over, as the save dialog allows, into a folder that stops taking files, so the export fails and the finished file stays."""
 import subprocess
 
-from e2e.export_formats import DIALOG, DIALOG_BUTTON, exported, save
+from e2e.export import EXPORT, EXPORTS, save_as
+from e2e.export_formats import DIALOG, DIALOG_BUTTON, exported, retried, save
 from e2e.export_part import PART, PRESSED, close_dialog, open_dialog
 from e2e.harness import FIXTURES, Bridge, deny, flow, wait
 from e2e.home import make
@@ -44,7 +45,6 @@ def export_retry(r):
         save(r, target)
         job = exported(r)
         r.check(f'{folder.name}: the first export is finished', job.get('status') == 'done', job)
-        close_dialog(r)
         return {f: f.read_bytes() for f in folder.iterdir()}
 
     def fails(folder, target, both=False):
@@ -53,10 +53,14 @@ def export_retry(r):
         open_dialog(r)
         if both:
             r.s.run(CHECK, 'Timeline 1')
-        save(r, target)
-        if both:
+            save_as(r, target)
+            before = r.s.run(EXPORTS)
+            r.s.run(f'{EXPORT}.click()')
             wait(lambda: r.s.run(DIALOG_BUTTON, 'Replace'), 5)
-        wait(lambda: len(list(folder.iterdir())) > there and r.s.run(DIALOG_BUTTON, 'Keep editing'), 20, 0.05)
+            r.exporting = wait(lambda: next((i for i in r.s.run(EXPORTS) if i not in before), None), 15)
+        else:
+            save(r, target)
+        wait(lambda: len(list(folder.iterdir())) > there, 20, 0.05)
         allow = deny(folder, 0o500)
         job = exported(r)
         allow()
@@ -66,7 +70,7 @@ def export_retry(r):
         """The dialog on the failure, with something else open: a Retry there would write that under the name of `files`."""
         said, offered = r.s.run(DIALOG), r.s.run(OFFERED)
         r.shot(what)
-        r.check(f'{what}: the dialog says whose export failed and offers only a new name', whose in said and 'Export…' in offered
+        r.check(f'{what}: the dialog says whose export failed and offers only a new name', whose in said and 'Export' in offered
                 and not {'Retry', 'Replace'} & set(offered), [said, offered])
         if r.s.run(DIALOG_BUTTON, 'Retry'):
             wait(lambda: 'Saved' in r.s.run(DIALOG), 60)
@@ -82,8 +86,8 @@ def export_retry(r):
     wait(lambda: 'Export failed' in r.s.run(DIALOG), 5)
     kept('another-project', files, 'This was an export of “Talk”')
     show(r.talk, 'Talk')
-    back = wait(lambda: r.s.run(DIALOG_BUTTON, 'Retry'), 5)
-    r.check('its own project open again, Retry writes it', back and exported(r).get('status') == 'done' and seconds(single / 'talk.mp4') == length,
+    back = wait(lambda: 'Retry' in r.s.run(OFFERED), 5)
+    r.check('its own project open again, Retry writes it', back and retried(r).get('status') == 'done' and seconds(single / 'talk.mp4') == length,
             [r.s.run(DIALOG), seconds(single / 'talk.mp4'), length])
     r.shot('own-project')
     close_dialog(r)
@@ -124,7 +128,8 @@ def export_retry(r):
     r.s.run(SIDE, 'timeline')
     allow = deny(cut, 0o500)
     wait(lambda: 'Export…' in r.s.run(OFFERED), 5)
-    save(r, cut / 'talk.xml')
+    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(cut / 'talk.xml'))
+    r.s.run(DIALOG_BUTTON, 'Export…')
     failed = wait(lambda: 'Retry' in r.s.run(OFFERED), 10)
     allow()
     r.check('the file for another editor fails with Retry', failed, r.s.run(DIALOG))
@@ -156,8 +161,8 @@ def export_retry(r):
     show(r.other, 'Other')
     gone = wait(lambda: 'Retry' not in r.s.run(OFFERED), 3)
     show(r.talk, 'Talk')
-    back = wait(lambda: r.s.run(PRESSED, 'Range') == 'Part' and r.s.run(DIALOG_BUTTON, 'Retry'), 5)
-    r.check('back in its project, Retry of a part writes the part', failed and gone and back and exported(r).get('status') == 'done'
+    back = wait(lambda: r.s.run(PRESSED, 'Range') == 'Part' and 'Retry' in r.s.run(OFFERED), 5)
+    r.check('back in its project, Retry of a part writes the part', failed and gone and back and retried(r).get('status') == 'done'
             and seconds(part / 'part.mp4') == 10, [failed, gone, back, seconds(part / 'part.mp4'), r.s.run(DIALOG)])
     close_dialog(r)
 
@@ -175,7 +180,7 @@ def export_retry(r):
     allow()
     r.check('the cover fails with Retry', failed, r.s.run(DIALOG))
     r.s.run(SIDE, 'youtube_16x9')
-    gone = wait(lambda: 'Retry' not in r.s.run(OFFERED) and 'Export…' in r.s.run(OFFERED), 3)
+    gone = wait(lambda: 'Retry' not in r.s.run(OFFERED) and 'Export' in r.s.run(OFFERED), 3)
     r.shot('cover-another-format')
     r.check('another format asks for a file of its own', gone and 'Export failed' not in r.s.run(DIALOG)
             and (cover / 'talk cover.png').read_text() == 'finished', r.s.run(DIALOG))

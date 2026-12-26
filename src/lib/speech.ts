@@ -5,7 +5,7 @@ import { api, errorText, plainError } from "./api";
 import { copyText } from "./clipboard";
 import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, findClip, undoAction, useEditor, whenIdle } from "./store";
-import { CAPTION_STYLES } from "./presets";
+import { CAPTION_STYLES, scaleStyle } from "./presets";
 import { loadNames, rememberName, useNames } from "./names";
 import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, sameView } from "./transcript";
 import { formatDuration } from "./time";
@@ -203,9 +203,15 @@ type ViewRequest = { at: string; epoch: string | undefined; level: number; speed
 let running: ViewRequest | null = null;
 let waiting: ViewRequest | null = null;
 
+let known: { epoch: string | undefined; view: TranscriptView } | null = null;
+
+/** The timeline's speech as last fetched for the open project, or null before it arrives. */
+export const knownTranscriptView = () => (known && known.epoch === currentEpoch() ? known.view : null);
+
 function run(request: ViewRequest) {
   running = request;
   const finish = (answer: Answer) => {
+    if (answer.view) known = { epoch: request.epoch, view: answer.view };
     if (request.epoch === currentEpoch()) for (const show of request.shows) show(answer);
     if (running !== request) return;
     running = null;
@@ -256,6 +262,55 @@ export function useTranscriptView(): { view: TranscriptView | null; error: strin
   return state.epoch === epoch ? state : { view: null, error: null };
 }
 
+/** The look Generate gives: that of the captions on the timeline, or the one waiting, made for 1080p like a preset. */
+export function captionLook(onTimeline: CaptionLook | null, unit: number): CaptionLook {
+  const { captionLook: chosen, captionLookFor, captionLines } = useSpeech.getState();
+  // A project made from a template waits with the captions of the template until a style is picked.
+  const { snap } = useEditor.getState();
+  const ofTemplate = captionLookFor === (snap?.sessionEpoch ?? null) ? null : snap?.project.captionLook;
+  const pending = ofTemplate ? { style: scaleStyle(ofTemplate.style, 1 / unit), animIn: ofTemplate.animIn ?? null, animOut: ofTemplate.animOut ?? null } : chosen;
+  const look = onTimeline ?? { ...pending, style: scaleStyle(pending.style, unit) };
+  return { ...look, style: { ...look.style, maxLines: (captionLines ?? look.style.maxLines) || null } };
+}
+
+const count = (n: number, what: string) => (n > 0 ? `${n} ${what}${n === 1 ? "" : "s"}` : null);
+
+/**
+ * What Remove retakes and pauses cuts, "2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s", or null when
+ * nothing; `pauses` counts the pauses over the view's pause length.
+ */
+export function cleanupSummary(view: TranscriptView, pauses: number): string | null {
+  const parts = [
+    count(view.retakes, "retake"),
+    count(view.fillers, "filler word"),
+    count(view.hesitations.length, "hesitation"),
+    pauses > 0 ? `pauses over ${formatDuration(view.tightness.pauseUs)}` : null,
+  ].filter((p) => p !== null);
+  return parts.length ? parts.slice(0, -1).join(", ") + (parts.length > 1 ? " and " : "") + parts[parts.length - 1] : null;
+}
+
+/**
+ * How many MB recognition still has to download for the model and language picked, or null while unknown; asked again
+ * when a download or recognition ends.
+ */
+export function useSpeechSetupMissing(): number | null {
+  const model = useSpeech((s) => s.model);
+  const language = useSpeech((s) => s.language);
+  const ended = useEditor((s) => Object.values(s.jobs).filter((j) => (j.kind === "speech-model" || j.kind === "transcript" || j.kind === "captions") && j.status !== "running").length);
+  const [missing, setMissing] = useState<{ at: string; mb: number } | null>(null);
+  const at = `${model} ${language}`;
+  useEffect(() => {
+    let live = true;
+    api.speechSetup(language).then(
+      (s) => live && setMissing({ at, mb: (s.models.find((m) => m.id === model)?.missingMb ?? 0) + s.voiceDetectorMissingMb + s.wordTimingMissingMb }),
+      () => live && setMissing(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [at, model, language, ended]);
+  return missing?.at === at ? missing.mb : null;
+}
 /** What each transcript or captions job was asked for and in which project, so Try again repeats that job there. */
 const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; epoch: string | undefined }>();
 

@@ -1,4 +1,4 @@
-"""The home screen and the launcher. Nuzky starts on every project, with the last one open behind it: pictures
+"""The home screen and the palette. Nuzky starts on every project, with the last one open behind it: pictures
 rendered like the export, a project's cover when it has one, collections, Rename, Duplicate, the Trash with Undo,
 and search through names and through what was said. Over the editor, the launcher opens recent projects, starts new
 ones and searches the same way. Opening another project while an agent edits asks whether to keep or undo its
@@ -14,6 +14,8 @@ CARDS = """return [...document.querySelectorAll('[role=listbox][aria-label=Proje
   path: c.dataset.path, name: c.querySelector('[data-name]')?.textContent ?? c.querySelector('input')?.value,
   meta: c.querySelector('[data-meta]').textContent, selected: c.getAttribute('aria-selected') === 'true',
   disabled: c.getAttribute('aria-disabled') === 'true'}));"""
+COLLECTION_OF = """const l = window.__nuzky.library.getState(); const p = (l.projects ?? []).find((p) => p.path === arguments[0]);
+return l.collections.find((c) => c.id === p?.collection)?.name ?? null;"""
 SECTIONS = "return [...document.querySelectorAll('[role=listbox][aria-label=Projects] section > h2')].map((h) => h.textContent);"
 # A poster that shows the test pattern has many colours; an empty or black frame has a few.
 POSTER_COLOURS = """const img = document.querySelector(`[data-path="${CSS.escape(arguments[0])}"] img`);
@@ -31,9 +33,12 @@ const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height
 const g = c.getContext('2d'); g.drawImage(img, 0, 0);
 const d = g.getImageData(0, 0, c.width, c.height).data; const [red, green, blue] = arguments[1]; let n = 0;
 for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - red) < 40 && Math.abs(d[i + 1] - green) < 40 && Math.abs(d[i + 2] - blue) < 40) n++;
-const frame = img.parentElement.getBoundingClientRect();
-return {share: n / (d.length / 4), image: img.naturalWidth / img.naturalHeight, frame: frame.width / frame.height, src: img.src,
+const frame = img.parentElement.getBoundingClientRect(), shown = img.getBoundingClientRect(), style = getComputedStyle(img);
+const fills = style.objectFit === 'cover' && style.objectPosition === '50% 50%'
+  && ['left', 'top', 'width', 'height'].every((k) => Math.abs(shown[k] - frame[k]) < 1);
+return {share: n / (d.length / 4), image: img.naturalWidth / img.naturalHeight, frame: frame.width / frame.height, fills, src: img.src,
         png: arguments[2] ? c.toDataURL('image/png') : null};"""
+CARD_BOX = 267 / 250
 MAGENTA, YELLOW = (255, 0, 255), (255, 255, 0)
 TYPE = """const el = document.querySelector(arguments[0]); el.focus();
 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, arguments[1]);
@@ -48,6 +53,12 @@ if (!el) return false; el.click(); return true;"""
 BAR_START = "return Math.round(document.querySelector(arguments[0]).getBoundingClientRect().left);"
 AFTER_WINDOW_BUTTONS = 92
 VIEW = "const s = window.__nuzky.store.getState(); return {view: s.view, launcher: s.launcherOpen, name: s.snap.project.name, path: s.snap.path, timeUs: s.timeUs, tab: s.panelTab, aiRun: s.aiRun, canvas: [s.snap.project.canvas.width, s.snap.project.canvas.height]};"
+
+
+def home_search(r, text):
+    """Shows the home screen's results for `text`, as Show all results in the palette hands a search over."""
+    r.s.run('window.__nuzky.library.setState({handoffQuery: arguments[0]})', text)
+    wait(lambda: r.s.run("return document.querySelector('main h1')?.textContent") == f'Results for “{text}”', 3)
 
 
 def projects_dir(r):
@@ -193,7 +204,7 @@ def home(r):
     r.check('an empty untitled project nobody has open is cleared away', not (projects_dir(r) / 'empty.nuzky').exists())
     r.check('the damaged project says why and cannot open', (card(r, 'broken.nuzky') or {}).get('meta') == 'Damaged file'
             and card(r, 'broken.nuzky')['disabled'], card(r, 'broken.nuzky'))
-    r.check('the open project says its shape and that it is open', (card(r, 'Talk to camera') or {}).get('meta') == '9:16 · Open now', card(r, 'Talk to camera'))
+    r.check('the open project says that it is open and its shape', (card(r, 'Talk to camera') or {}).get('meta') == 'Open now · 9:16', card(r, 'Talk to camera'))
     sections = r.s.run(SECTIONS)
     order = [c['name'] for c in cards(r)]
     r.check('a few projects show newest first, without date groups', sections == [] and order[0] == 'Talk to camera'
@@ -201,28 +212,28 @@ def home(r):
     talk = card(r, 'Talk to camera')['path']
     colours = wait(lambda: r.s.run(POSTER_COLOURS, talk) > 40 and r.s.run(POSTER_COLOURS, talk), 40)
     r.check('a project without a cover shows a frame, rendered like the export', colours, colours)
-    upright = lambda p: abs(p['image'] - 9 / 16) < 0.02 and abs(p['frame'] - 9 / 16) < 0.02
-    wide = lambda p: abs(p['image'] - 16 / 9) < 0.02 and abs(p['frame'] - 16 / 9) < 0.02
+    fills = lambda p: p['fills'] and abs(p['frame'] - CARD_BOX) < 0.02
+    upright = lambda p: abs(p['image'] - 9 / 16) < 0.02 and fills(p)
+    wide = lambda p: abs(p['image'] - 16 / 9) < 0.02 and fills(p)
     reel = card(r, 'Morning reel')['path']
     # The frame is told apart from the magenta cover by its many colours and less magenta.
     is_frame = lambda: r.s.run(POSTER_COLOURS, reel) > 40 and (p := r.s.run(PICTURE, reel, MAGENTA)) and p['share'] < 0.5 and p
     frame = wait(is_frame, 40)
     r.check('a cover whose logo file is gone leaves the card its frame, kept like any poster', frame and wide(frame)
             and poster_cached(r, reel), {'frame': frame, 'cached': poster_cached(r, reel)})
-    # The logo is back but does not open, so the cover cannot be drawn, as its export cannot: the card keeps its frame, in
-    # the frame's shape, though the list expected the cover's.
     logo = r.work / 'logo.png'
     logo.write_bytes(b'not a picture')
     r.s.call('window.__nuzky.refreshLibrary()')
     again = wait(lambda: (p := is_frame()) and p['src'] != frame['src'] and p, 20)
-    r.check('a cover whose logo does not open leaves the card its frame, not cut to the shape of the cover', again
+    r.check('a cover whose logo does not open leaves the card its frame, as the cover cannot be drawn for its export either', again
             and wide(again), again or r.s.run(PICTURE, reel, MAGENTA))
     # The logo that opens is back in its place: the next list shows the cover, with the logo where its export has it.
     (r.work / 'logo-away.png').replace(logo)
     r.s.call('window.__nuzky.refreshLibrary()')
     cover = lambda: (p := r.s.run(PICTURE, reel, MAGENTA)) and p['share'] > 0.85 and upright(p) and p
     shown = wait(cover, 20)
-    r.check('once its logo opens, a reel with a cover made from a generated image shows that cover in its 9:16 shape',
+    r.check('once its logo opens, a reel with a cover made from a generated image shows that cover, drawn in its 9:16 shape and '
+            'cut from its middle to fill the card',
             shown, r.s.run(PICTURE, reel, MAGENTA))
     exported = r.work / 'reel-cover.png'
     made = subprocess.run([str(CLI), 'thumbnail', str(projects_dir(r) / 'reel.nuzky'), 'cover_9x16', str(exported)], env=r.env,
@@ -286,7 +297,7 @@ def home(r):
     library = r.work / 'data/nuzky/library.json'
     r.check('the project is in the collection, saved in library.json',
             wait(lambda: library.exists() and croatia in json.loads(library.read_text())['members'], 5)
-            and wait(lambda: 'Client work' in card(r, 'Croatia day 2')['meta'], 5), card(r, 'Croatia day 2'))
+            and wait(lambda: r.s.run(COLLECTION_OF, croatia) == 'Client work', 5), r.s.run(COLLECTION_OF, croatia))
     count = r.s.run("return [...document.querySelectorAll('nav[aria-label=Collections] [data-drop]')].map((b) => b.textContent)")
     r.check('the sidebar counts it', count == ['Client work1'], count)
 
@@ -302,7 +313,7 @@ def home(r):
     focus_card(r, 'Croatia day two')
     r.key('d', ctrlKey=True)
     copy = wait(lambda: card(r, 'Croatia day two copy'), 5)
-    r.check('Ctrl+D duplicates into the same collection and focuses the copy', copy and 'Client work' in copy['meta']
+    r.check('Ctrl+D duplicates into the same collection and focuses the copy', copy and r.s.run(COLLECTION_OF, copy['path']) == 'Client work'
             and wait(lambda: r.s.run('return document.activeElement?.dataset.path') == copy['path'], 3), copy)
 
     # Recognised while the Trash takes its time, for the search below.
@@ -367,7 +378,7 @@ def home(r):
     # Nuzky opened it on start and it was closed unchanged, so it keeps the day it last changed instead of moving to Today.
     talk_card = card(r, 'Talk to camera') or {}
     r.check('a project opened on start and closed unchanged keeps the day it last changed',
-            os.stat(open_card).st_mtime == changed and not any(w in talk_card.get('meta', '') for w in ('ago', 'Just now')),
+            os.stat(open_card).st_mtime == changed and not any(w in talk_card.get('meta', '').lower() for w in ('ago', 'just now')),
             {'changed': changed, 'now': os.stat(open_card).st_mtime, 'card': talk_card})
     r.shot('closed-unchanged')
     r.s.run("window.__nuzky.openProject({path: arguments[0], name: 'Talk to camera'})", open_card)
@@ -375,10 +386,10 @@ def home(r):
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
 
     # Search: names at once, then what was said.
-    r.s.run(TYPE, 'main input[type=search]', 'croatia')
+    home_search(r, 'croatia')
     names = wait(lambda: [c['name'] for c in cards(r)] == ['Croatia day two'] and [c['name'] for c in cards(r)], 3)
     r.check('typing a name shows only the projects that match', names, [c['name'] for c in cards(r)])
-    r.s.run(TYPE, 'main input[type=search]', 'laptop')
+    home_search(r, 'laptop')
     quote = """const s = document.querySelector('section[aria-label="Said in your videos"]');
         return s && [...s.querySelectorAll('button')].map((b) => ({text: b.textContent, mark: b.querySelector('mark')?.textContent}));"""
     hits = wait(lambda: (r.s.run(quote) or None), 20)
@@ -397,11 +408,11 @@ def home(r):
     client = r.s.run("return window.__nuzky.library.getState().collections.find((c) => c.name === 'Client work').id")
     r.s.call('window.__nuzky.api.setCollection([arguments[0]], arguments[1]).then(() => window.__nuzky.refreshLibrary())', talk, client)
     click(r, 'Client work', 'nav[aria-label=Collections]')
-    r.s.run(TYPE, 'main input[type=search]', 'the')
+    home_search(r, 'the')
     hits = wait(lambda: (r.s.run(quote) or None), 20)
     r.check('in a collection, a word said in its project is found although newer projects elsewhere say it more',
             hits and any('Talk to camera' in h['text'] for h in hits), hits)
-    r.s.run(TYPE, 'main input[type=search]', 'laptop')
+    home_search(r, 'laptop')
     wait(lambda: (r.s.run(quote) or [{}])[0].get('mark', '').lower().startswith('laptop'), 20)
     r.s.run("document.querySelector('section[aria-label=\"Said in your videos\"] button').click()")
     v = wait(lambda: view(r)['view'] == 'editor' and view(r), 5)
@@ -563,7 +574,7 @@ def launcher(r):
         r.check('its toast says the AI edit was undone and offers no Undo, which would take back the change before it',
                 ended and all('Undid the AI edit' in t['text'] and not t['undo'] for t in ended), ended)
 
-        # Undo changes that cannot be saved: the run stays, and Stop and edit later still takes it back.
+        # Undo changes that cannot be saved: the run stays, and the run's Stop later still takes it back.
         run = bridge.call('begin_run', {'label': 'Split once more'})
         wait(lambda: view(r)['aiRun'], 10)
         bridge.call('apply_edits', {'run_id': run['run_id'], 'request_id': 'more', 'edits': [{'type': 'splitClip', 'clipId': r.track()[0]['id'], 'atUs': 3_000_000}]})
@@ -578,11 +589,11 @@ def launcher(r):
         finally:
             allow()
         r.check('Undo changes that cannot be saved says so and leaves the run open', refused and view(r)['aiRun'], refused)
-        click(r, 'Stop and edit')
+        click(r, 'Stop', '[data-tour=run-bar]')
         more = """return [...document.querySelectorAll('[data-toast]')].filter((t) => t.textContent.includes('Split once more'))
             .map((t) => ({text: t.textContent, undo: [...t.querySelectorAll('button')].some((b) => b.textContent === 'Undo')}));"""
         ended = wait(lambda: r.s.run(more), 10)
-        r.check('Stop and edit afterwards still takes the AI edit back, and offers no Undo of the change before it',
+        r.check('Stop afterwards still takes the AI edit back, and offers no Undo of the change before it',
                 ended and all('Undid the AI edit' in t['text'] and not t['undo'] for t in ended) and len(r.track()) == 1
                 and view(r)['name'] == 'Croatia, day 2', ended)
         r.s.run("window.__nuzky.store.setState({toasts: []})")
@@ -703,5 +714,5 @@ def first_run(r):
     r.check('it opens the editor with the video on the timeline', v and assets and 'talk' in assets[0], (view(r), assets))
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
     r.check('after the first video, home shows the project instead of the first start',
-            wait(lambda: OPEN_VIDEO not in text() and any(c['path'] == view(r)['path'] and c['meta'].endswith('Open now') for c in cards(r)), 10), (text(), cards(r)))
+            wait(lambda: OPEN_VIDEO not in text() and any(c['path'] == view(r)['path'] and c['meta'].startswith('Open now') for c in cards(r)), 10), (text(), cards(r)))
     r.shot('home-after-first-video')

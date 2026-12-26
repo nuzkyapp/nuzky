@@ -24,7 +24,7 @@ use crate::matte::{
     CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, runs_of, shown_chunks, shown_span, unmade, upright_pixels,
 };
 use crate::media::{VideoDecoder, file_key};
-use crate::model::{Asset, AssetKind, Clip, ClipContent, Project, Stabilize, Track};
+use crate::model::{Asset, AssetKind, Clip, ClipContent, Flips, Project, Stabilize, Track};
 use crate::retime::NEAR_US;
 use motion::{Camera, Moved, Picture, Similar};
 
@@ -230,6 +230,20 @@ impl Warp {
         let m = &self.0;
         [m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5]]
     }
+
+    /// The same camera on the picture mirrored by `flips`, both pictures mirrored alike.
+    pub fn flipped(self, [horizontal, vertical]: Flips) -> Warp {
+        let m = self.0;
+        let [(sx, tx), (sy, ty)] = [horizontal, vertical].map(|flip| if flip { (-1.0, 1.0) } else { (1.0, 0.0) });
+        Warp([
+            m[0],
+            sx * sy * m[1],
+            sx * (m[0] * tx + m[1] * ty + m[2]) + tx,
+            sx * sy * m[3],
+            m[4],
+            sy * (m[3] * tx + m[4] * ty + m[5]) + ty,
+        ])
+    }
 }
 
 impl Route {
@@ -402,4 +416,25 @@ fn stretch(project: &Project, clip: &Clip, asset: &Asset) -> Option<(i64, i64)> 
         last += 1;
     }
     (first..=last).map(|i| shown_span(&track.clips, i, asset, main)).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The camera's motion was once taken out of a flipped picture the wrong way round, so it shook twice as much.
+    #[test]
+    fn a_flipped_picture_is_steadied_as_the_recorded_one_seen_in_a_mirror() {
+        let warp = Warp([0.98, 0.03, 0.02, -0.04, 0.97, 0.05]);
+        for flips in [[true, false], [false, true], [true, true]] {
+            let mirror = |[u, v]: [f32; 2]| [if flips[0] { 1.0 - u } else { u }, if flips[1] { 1.0 - v } else { v }];
+            for at in [[0.1, 0.2], [0.8, 0.35], [1.0, 0.0]] {
+                let (flipped, seen) = (warp.flipped(flips).recorded(at), mirror(warp.recorded(mirror(at))));
+                assert!(
+                    flipped.iter().zip(seen).all(|(a, b)| (a - b).abs() < 1e-5),
+                    "{flips:?}: {flipped:?}, not {seen:?}"
+                );
+            }
+        }
+    }
 }

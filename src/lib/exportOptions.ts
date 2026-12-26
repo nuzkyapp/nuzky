@@ -106,10 +106,10 @@ export function presetOptions(id: Delivery, canvas: Canvas): Partial<ExportReque
   const { resolution, fps } = presetOf(id);
   return { resolution, fps: fps ?? (FRAME_RATES.includes(canvas.fps) ? canvas.fps : 30), quality: "recommended", preset: id, ...H264 };
 }
-/** The size of the video a preset writes, "1080×1920", with the frame rate it fixes. */
+/** The size of the video a preset writes, "1080 × 1920", with the frame rate it fixes. */
 export function presetSize({ ratio: [width, height], resolution, fps }: (typeof PRESETS)[number]) {
   const { w, h } = outputSize({ width, height }, resolution);
-  return `${w}×${h}${fps ? ` · ${fps} fps` : ""}`;
+  return `${w} × ${h}${fps ? ` · ${fps} fps` : ""}`;
 }
 
 /** Output size for a short side, keeping the canvas aspect and even dimensions. */

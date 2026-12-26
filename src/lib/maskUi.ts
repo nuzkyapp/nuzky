@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { stopPickingScreen, useKey } from "./chromaKey";
+import { flipTransform, flipsOf } from "./flip";
 import { stopPicking, useFollow } from "./follow";
 import type { Pt } from "./hit";
 import { masksOf, transformAtPlayhead } from "./keyframes";
@@ -79,7 +80,7 @@ export function changeShape(clipId: string, index: number, kind: MaskKind) {
 function masksNow(clipId: string) {
   const { snap, timeUs } = useEditor.getState();
   const clip = snap && findClip(snap.project, clipId)?.clip;
-  return clip ? masksOf(transformAtPlayhead(clip, timeUs)) : [];
+  return clip ? masksOf(flipTransform(transformAtPlayhead(clip, timeUs), flipsOf(clip))) : [];
 }
 
 /** Opens the pen over the clip at the playhead, or at its start. A playing video pauses first. */

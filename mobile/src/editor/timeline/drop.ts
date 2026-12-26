@@ -48,7 +48,7 @@ export function targetAt(project: Project, rows: Rows, gap: number, m: Moving & 
     if (y < own[0].top - gap / 2) return null;
   } else if (y >= own[own.length - 1].bottom) return null;
   const hit = lanes.find((lane) => y >= lane.top && y < lane.bottom)?.track;
-  return hit && hit.id !== m.trackId && fits(hit, m) ? hit.id : undefined;
+  return hit && hit.id !== m.trackId && !hit.locked && fits(hit, m) ? hit.id : undefined;
 }
 
 /** The main-track clips `m` puts in and where: before `others[at]`, from `slotUs` on; null when it does not go on the main track. */

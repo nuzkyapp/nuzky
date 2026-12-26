@@ -18,6 +18,7 @@ mod dev_port;
 mod diagnostics;
 mod editors;
 mod engine;
+mod export_destination;
 #[cfg(target_os = "macos")]
 mod file_dialogs;
 #[cfg(target_os = "macos")]
@@ -1894,6 +1895,8 @@ pub fn run() {
             editors::export_timeline,
             export_formats,
             export_hdr_unavailable,
+            export_destination::export_destination,
+            export_destination::open_export,
             recap::recap_info,
             recap::start_recap,
             filmstrip,
@@ -1946,7 +1949,7 @@ pub fn run() {
             transcripts::set_cut_level,
             clicks::recorded_clicks,
             clicks::zoom_on_clicks,
-            zooms::suggest_zooms,
+            zooms::start_zoom_suggestions,
             zooms::apply_zooms,
             beats::find_beats,
             beats::beat_plans,

@@ -302,6 +302,7 @@ def edit(r):
     # Cutting them and pasting them back at the same place puts every caption back over its picture.
     r.key('z', ctrlKey=True)
     wait(lambda: len(captions()) == 2, 5)
+    settled(r)
     r.s.run(CLICK_CLIP, piece['id'], {})
     r.s.run(CLICK_CLIP, caption, add)
     wait(lambda: r.s.run(SELECTION) == [piece['id'], caption], 5)

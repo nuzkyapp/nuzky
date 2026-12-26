@@ -73,8 +73,8 @@ export function JobChip({
     close();
   };
   return (
-    <div ref={ref} className={CHIP} role="status">
-      <span className="truncate" title={done.text}>
+    <div ref={ref} className={`${CHIP} @max-[460px]:h-auto @max-[460px]:flex-wrap @max-[460px]:justify-center @max-[460px]:py-1`} role="status">
+      <span className="truncate @max-[460px]:basis-full @max-[460px]:text-center" title={done.text}>
         {done.text}
       </span>
       {action}

@@ -39,8 +39,8 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// voice effects, equalizers and rooms (`ClipContent::Media::voice_effect`, `equalizer`, `room`), 14 objects cut out
 /// of clips (`ClipContent::Media::cutout`), 15 several masks on a clip, the mirror, heart, star and path among their
 /// shapes, and masks that take away (`Transform::masks`), 16 more than one timeline
-/// (`Project::timelines`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+/// (`Project::timelines`), 17 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -476,6 +476,26 @@ mod tests {
                 "content": {"type": "graphic", "sceneUs": 1_000_000, "scene": scene}}]);
             assert_eq!(read(&serde_json::to_vec(&file).unwrap()).unwrap().project.version, format, "{scene}");
         }
+    }
+
+    #[test]
+    fn locked_tracks_save_in_format_17_and_a_file_without_the_lock_opens_unlocked() {
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        assert!(project.tracks.iter().all(|t| !t.locked));
+        let lock = |on: bool| crate::edit::EditCmd::UpdateTrack {
+            track_id: "t".into(),
+            muted: None,
+            hidden: None,
+            keep_in_place: None,
+            locked: Some(on),
+        };
+        project.apply(lock(true)).unwrap();
+        let saved = serde_json::to_value(Saved::new(&project)).unwrap();
+        assert_eq!((saved["version"].clone(), saved["tracks"][1]["locked"].clone()), (17.into(), true.into()));
+        let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(opened.project.tracks[1].locked && !opened.migrated() && !opened.newer());
+        project.apply(lock(false)).unwrap();
+        assert_eq!(serde_json::to_value(Saved::new(&project)).unwrap(), today());
     }
 
     #[test]

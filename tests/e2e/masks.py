@@ -68,7 +68,7 @@ def masks(r):
     show('shapes')
     tile('heart')
     r.check('a tile adds its shape in the middle', wait(lambda: rows() == ['heart'] and now()[0]['x'] == 0, 5), now())
-    r.check('and its handles take the place of the clip’s', wait(lambda: r.s.run("return document.querySelectorAll('[data-mask-handle]').length") == 10, 5) and not r.s.run("return !!document.querySelector('[data-handle=rotate]')"))
+    r.check('and its handles take the place of the clip’s', wait(lambda: r.s.run("return document.querySelectorAll('[data-mask-handle]').length") == 10, 5) and not r.s.run("return !!document.querySelector('[data-handle=scale]')"))
     drag('[data-mask-handle=corner]', (.12, .07), 2)
     r.check('a corner sizes it', wait(lambda: now()[0]['width'] > .6, 5), now())
     drag('[data-mask-body]', (.01, -.12))
@@ -124,7 +124,7 @@ def masks(r):
             document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete', bubbles: true, cancelable: true}))""")
     r.check('and Delete removes the point in focus, not the clip', wait(lambda: len(now()[2]['points']) == 4 and r.s.run("return document.activeElement.hasAttribute('data-mask-point')"), 5) and len(r.track()) == 1, now()[2])
     r.key('Escape')
-    r.check('Esc gives the handles back to the clip', wait(lambda: r.s.run("return !!document.querySelector('[data-handle=rotate]') && !document.querySelector('[data-mask-handle]')"), 5) and r.s.run('return window.__nuzky.store.getState().selection') == [clip])
+    r.check('Esc gives the handles back to the clip', wait(lambda: r.s.run("return !!document.querySelector('[data-handle=scale]') && !document.querySelector('[data-mask-handle]')"), 5) and r.s.run('return window.__nuzky.store.getState().selection') == [clip])
 
     menu('Draw')
     wait(lambda: r.s.run(PEN), 5)

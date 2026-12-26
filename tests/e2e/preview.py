@@ -142,7 +142,7 @@ def preview(r):
     alone = r.s.run(RUN_LAYOUT)
     r.s.run("window.__nuzky.store.setState({aiRun: 'Cutting pauses'})")
     run_bar = r.s.run("return document.querySelector('section[aria-label=Preview] [role=status]')?.textContent")
-    r.check('an AI run shows what it does and its Stop in the full screen preview', 'Stop and edit' in (run_bar or ''), run_bar)
+    r.check('an AI run shows what it does and its Stop in the full screen preview', (run_bar or '').endswith('Stop'), run_bar)
     time.sleep(0.2)
     run = r.s.run(RUN_LAYOUT)
     r.check('the run sits left of the transport, so the video keeps the size it has without it',

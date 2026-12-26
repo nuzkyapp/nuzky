@@ -10,7 +10,9 @@ import { clipAssets } from "./usage";
 import type { Animation, Asset, Background, Clip, CopiedClip, Delivery, EditCmd, Filmstrip, JobEvent, Project, ProjectVersion, ShapeKind, Snapshot, Stabilize, ModelQuestion, Stem, Track, Transform, Transition, TransitionKind, ZoomsApplied } from "./types";
 import { shownKey } from "./keys";
 import { share } from "./share";
-import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
+import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lockedClips, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
+import type { ExportOrigin } from "./exportOrigin";
+import { flipsOf, type FlipAxis } from "./flip";
 import { usePreview } from "./preview";
 import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
 import { keyWordEdits, type CaptionWordRef } from "./keywords";
@@ -34,13 +36,39 @@ export interface Toast {
 }
 
 /** A media item being dragged from the media panel onto the timeline. */
+/** An export as it was asked for: the file and the picture it writes, kept apart from the project open now. */
+export interface ExportStarted {
+  /** The project it exports, which may no longer be the one open. */
+  projectPath: string | null;
+  path: string;
+  /** The file's name with its extension. */
+  name: string;
+  folder: string;
+  /** How many files it writes, when several timelines go out at once. */
+  files?: number;
+  /** The project and timeline a cover was of. */
+  origin?: ExportOrigin;
+  /** The picture's size and frame rate; 0 for the sound alone. */
+  w: number;
+  h: number;
+  fps: number;
+  durationUs: number;
+  startedAtMs: number;
+}
+
+export interface LastExport extends ExportStarted {
+  finishedAtMs: number;
+  /** The file's size once known. */
+  bytes: number | null;
+}
+
 export interface AssetDrag {
   assetId: string;
   x: number;
   y: number;
 }
 
-export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "effects" | "filters" | "plugins";
+export type PanelTab = "media" | "audio" | "text" | "captions" | "transcript" | "transitions" | "effects" | "filters" | "plugins" | "tools";
 
 interface EditorState {
   snap: Snapshot | null;
@@ -88,7 +116,15 @@ interface EditorState {
   /** Open the export dialog on this preset, such as Reels & TikTok for a reel just made, without remembering it. */
   exportPreset: Delivery | null;
   exportJobId: string | null;
+  /** What each export the dialog started writes, by its job, while it runs; Home and the export popover show it. */
+  exportStarted: Record<string, ExportStarted>;
+  /** The export that finished last, in any project, for the export popover. */
+  lastExport: LastExport | null;
+  /** The popover of the export capsule, which takes Export's place while an export runs. */
+  exportPopover: boolean;
   panelTab: PanelTab;
+  /** The library opened over the preview from its rail, while the AI panel takes the library's room. */
+  libraryOpen: boolean;
   ratioOpen: boolean;
   /** The home screen with every project, or the editor of the open project behind it. */
   view: "home" | "editor";
@@ -482,7 +518,7 @@ export function blobUrl(url: string): string {
 function stopsFor(job: JobEvent, project: Project): boolean {
   const at = job.id.indexOf(":");
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
-  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound", "speech"].includes(kind)) return true;
+  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound", "speech", "zooms"].includes(kind)) return true;
   if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
   if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize" || kind === "enhance" || kind === "object") return !project.assets.some((a) => a.path === key);
   return false;
@@ -569,7 +605,11 @@ export const useEditor = create<EditorState>((set, get) => ({
   exportRecap: null,
   exportPreset: null,
   exportJobId: null,
+  exportStarted: {},
+  lastExport: null,
+  exportPopover: false,
   panelTab: "media",
+  libraryOpen: false,
   ratioOpen: false,
   view: "home",
   launcherOpen: false,
@@ -596,6 +636,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     // Clips, tracks and media the change left alone stay the same objects, so only what changed is drawn again.
     if (previous?.sessionEpoch === snap.sessionEpoch) snap.project = share(previous.project, snap.project);
     const ids = new Set(allClips(snap.project).map((c) => c.id));
+    const fixed = lockedClips(snap.project);
     const kept = keepSelection ? get().selection.filter((id) => ids.has(id)) : [];
     const { cut, snap: prev } = get();
     // Opening loads a durable project. Only a new revision waits for a saved event.
@@ -616,7 +657,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     for (const job of Object.values(get().jobs)) if (stops(job) && job.status === "running") stopping.add(job.id);
     set({
       snap,
-      selection: snap.select.length > 0 ? snap.select : kept,
+      selection: (snap.select.length > 0 ? snap.select : kept).filter((id) => !fixed.has(id)),
       cut: snap.select.length === 0 && keepSelection && cut && mainCuts(snap.project).some((c) => c.clipId === cut) ? cut : null,
       saveState: switched ? "saved" : changed ? "saving" : get().saveState,
       timeUs: Math.min(get().timeUs, projectDuration(snap.project)),
@@ -665,7 +706,11 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (!aiLocked()) await enqueue(async (epoch) => (get().snap?.canRedo ? api.redo(epoch) : null));
   },
 
-  select: (ids) => set({ selection: ids, cut: null }),
+  select: (ids) => {
+    const project = get().snap?.project;
+    const fixed = project ? lockedClips(project) : null;
+    set({ selection: fixed?.size ? ids.filter((id) => !fixed.has(id)) : ids, cut: null });
+  },
 
   selectCut: (clipId) => set({ cut: clipId, selection: [] }),
 
@@ -771,8 +816,6 @@ export const readoutTime = (s: { playing: boolean; timeUs: number }) => (s.playi
 
 /** Assets the timeline shows, as a clip, as the picture behind a person or in a graphic. */
 export const usedAssets: (project: Project) => Set<string> = perProject((project) => new Set(allClips(project).flatMap(clipAssets)));
-/** Ids of the project's pictures. */
-export const pictureAssets: (project: Project) => Set<string> = perProject((project) => new Set(project.assets.filter((a) => a.kind === "image").map((a) => a.id)));
 
 /**
  * Where sound added at the playhead starts: at the playhead, or at the start of the video while the playhead stands
@@ -811,7 +854,12 @@ export function effectTarget(project: Project, selection: string[], timeUs: numb
 /** Selects the cut before `clipId` and opens the Transitions tab on it. */
 export function openCut(clipId: string) {
   useEditor.getState().selectCut(clipId);
-  useEditor.setState({ panelTab: "transitions" });
+  openLibrary("transitions");
+}
+
+/** Shows the library on `tab`, also where it is folded into its rail. */
+export function openLibrary(tab: PanelTab) {
+  useEditor.setState({ panelTab: tab, libraryOpen: true });
 }
 
 /** Puts `kind` on the cut before `clipId`, at the length the cut has or the default one, then opens the cut. */
@@ -933,7 +981,9 @@ function freezeTarget(project: Project, selection: string[], timeUs: number): Cl
 
 /** Why Freeze has no frame of `clip` (by default the one under the playhead) to hold, as what to do next; null when it has one. */
 export function freezeBlocker(project: Project, selection: string[], timeUs: number, clip = freezeTarget(project, selection, timeUs)): string | null {
-  if (!clip || clip.content.type !== "media" || findClip(project, clip.id)?.track.kind !== "video") return "move the playhead over a video clip to freeze its frame";
+  const track = clip && findClip(project, clip.id)?.track;
+  if (!clip || clip.content.type !== "media" || track?.kind !== "video") return "move the playhead over a video clip to freeze its frame";
+  if (track.locked) return `unlock the ${track.name || "Video"} track to freeze its frame`;
   const { assetId } = clip.content;
   if (isFreeze(clip)) return "this clip is already a freeze frame";
   if (project.assets.find((a) => a.id === assetId)?.kind !== "video") return "an image is already still; move the playhead over a video clip";
@@ -1118,16 +1168,58 @@ export function addShape(kind: ShapeKind) {
   return edit({ type: "addShape", startUs: Math.round(timeUs), durationUs: null, kind, style: null, transform: null });
 }
 
-/** Adds an adjustment layer from the playhead for 3 s and selects it, so the inspector shows its Adjust tab. */
+/** Adds an adjustment layer from the playhead for 3 s and selects it, so the inspector shows its Color tab. */
 export function addAdjustmentLayer() {
   const { edit, timeUs } = useEditor.getState();
   return edit({ type: "addAdjustment", startUs: Math.round(timeUs), durationUs: null, adjust: null });
+}
+
+/** Why the selection has no media to replace, or null when it is one media clip that takes other media. */
+export function replaceBlocker(project: Project, selection: string[]): string | null {
+  if (selection.length === 0) return "Select a clip first";
+  if (selection.length > 1) return "Select one clip to replace its media";
+  const clip = findClip(project, selection[0])?.clip;
+  if (!clip) return "Select a clip first";
+  if (clip.content.type !== "media") return "Only video, image and sound clips take other media";
+  if (isFreeze(clip)) return "A freeze frame holds a frame of its video; freeze a frame of the other media instead";
+  return null;
+}
+
+/** Why Rotate 90° has nothing to turn in the selection, or null. */
+export function rotateBlocker(project: Project, selection: string[]): string | null {
+  if (selection.length === 0) return "Select a clip first";
+  const kinds = selection.map((id) => findClip(project, id)?.track.kind);
+  return kinds.some((k) => k && k !== "audio") ? null : "Audio has no picture to turn";
 }
 
 /** Turns the selected pictures and texts a quarter turn clockwise, keyframes by the same angle, as one undo step. */
 export function rotateSelection() {
   return editClips(useEditor.getState().selection, rotateEdits);
 }
+
+/** A video or image: media on a video track, which only takes pictures. */
+const flippable = (found: { clip: Clip; track: Track } | null) => !!found && found.track.kind === "video" && found.clip.content.type === "media";
+
+/** Why Flip has no picture to mirror in the selection, or null. */
+export function flipBlocker(project: Project, selection: string[]): string | null {
+  if (selection.length === 0) return "Select a clip first";
+  return selection.some((id) => flippable(findClip(project, id))) ? null : "Only videos and images flip";
+}
+
+/**
+ * Mirrors the videos and images among `ids` left to right or top to bottom, as one undo step; when every one of them
+ * already is, it flips them back.
+ */
+export function flipClips(ids: string[], axis: FlipAxis) {
+  return useEditor.getState().edit((project) => {
+    const clips = ids.map((id) => findClip(project, id)).filter(flippable).map((found) => found!.clip);
+    if (clips.length === 0) return null;
+    const on = !clips.every((clip) => flipsOf(clip)[axis === "horizontal" ? 0 : 1]);
+    return clips.map((clip): EditCmd => (axis === "horizontal" ? { type: "updateClip", clipId: clip.id, flipHorizontal: on } : { type: "updateClip", clipId: clip.id, flipVertical: on }));
+  });
+}
+
+export const flipSelection = (axis: FlipAxis) => flipClips(useEditor.getState().selection, axis);
 
 export type VoiceChange = { cleanVoice?: boolean; dereverb?: number; normalize?: boolean; leveler?: number };
 
@@ -1350,8 +1442,22 @@ export function openRecap(runId: string | null) {
   useEditor.setState({ exportOpen: true, exportRecap: { runId } });
 }
 
+/** The exports and cover exports running now, the dialog's first. */
+export function runningExports(jobs: Record<string, JobEvent>, first: string | null = null): JobEvent[] {
+  const running = Object.values(jobs).filter((j) => j.status === "running" && (j.kind === "export" || j.id.startsWith("cover-export:")));
+  return running.sort((a, b) => Number(b.id === first) - Number(a.id === first));
+}
+
+/** "8 s left" or "3 min left" from how far a job got since it started; null until that says something. */
+export function exportEta(progress: number, startedAtMs: number | undefined, nowMs = Date.now()) {
+  if (!startedAtMs || progress < 0.03 || progress >= 1) return null;
+  const left = ((nowMs - startedAtMs) / 1000 / progress) * (1 - progress);
+  return left < 60 ? `${Math.max(1, Math.ceil(left))} s left` : `${Math.ceil(left / 60)} min left`;
+}
+
+/** Export, also Ctrl+E: while an export runs its popover opens, where it can be followed or cancelled; else the dialog. */
 export function openExport() {
-  const { snap, exportJobId, jobs } = useEditor.getState();
-  const running = exportJobId && jobs[exportJobId]?.status === "running";
-  if (running || (snap && projectDuration(snap.project) > 0)) useEditor.setState({ exportOpen: true });
+  const { snap, jobs } = useEditor.getState();
+  if (runningExports(jobs).length) useEditor.setState({ exportPopover: true });
+  else if (snap && projectDuration(snap.project) > 0) useEditor.setState({ exportOpen: true });
 }

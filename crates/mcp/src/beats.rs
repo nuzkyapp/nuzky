@@ -361,6 +361,7 @@ pub fn plan(project: &Project, beats: &Beats, options: &Options) -> Result<Plan>
             muted: None,
             hidden: None,
             keep_in_place: Some(true),
+            locked: None,
         });
     }
     edits.push(EditCmd::ReplaceMainClips { clips });
@@ -449,6 +450,8 @@ fn fade_out(clip_id: &str, fade_out_us: i64) -> EditCmd {
         log: None,
         lut: None,
         shape_style: None,
+        flip_horizontal: None,
+        flip_vertical: None,
     }
 }
 

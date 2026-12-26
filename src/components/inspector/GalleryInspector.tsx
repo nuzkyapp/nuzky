@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, WifiOff, X } from "lucide-react";
 import { galleryError, installGalleryPlugin, openGalleryPlugin, REFUSED, size, stopInstall, useGallery, type GalleryPlugin } from "../../lib/gallery";
 import { openPlugin, usePlugins } from "../../lib/plugins";
-import { PluginMark } from "../panel/PluginsTab";
 import { UpdateNuzkyButton } from "../Updates";
 import { Button, IconButton, ProgressBar, Section } from "../ui";
 import { TRASH } from "../../lib/system";
+import { BODY, PluginHeader } from "./Header";
 import { AskFirst } from "./PluginInspector";
 
 /** The plugin whose button the user just used, so the button that takes its place also takes the focus. */
@@ -114,21 +114,22 @@ function Action({ plugin: p }: { plugin: GalleryPlugin }) {
 export function GalleryInspector({ plugin: p }: { plugin: GalleryPlugin }) {
   return (
     <>
-      <div className="flex shrink-0 items-start gap-2.5 px-4 pt-4 pb-3">
-        <PluginMark plugin={{ name: p.name, error: null }} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] leading-5 font-semibold tracking-[-0.015em] text-fg">{p.name}</div>
-          <div className="mt-[3px] truncate text-[12px] text-muted">
+      <PluginHeader
+        plugin={{ name: p.name, error: null }}
+        detail={
+          <div className="mt-0.5 truncate text-[12px] leading-4 text-muted">
             {p.author ? `By ${p.author}` : "From the gallery"}
             {p.version && ` · ${p.version}`}
             {p.license && ` · ${p.license}`}
           </div>
-        </div>
-        <IconButton label="Close plugin" className="size-7 shrink-0" onClick={() => openGalleryPlugin(null)}>
-          <X size={16} />
-        </IconButton>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto border-t border-white/[.07]" data-gallery-detail={p.id}>
+        }
+        actions={
+          <IconButton label="Close plugin" className="size-7 rounded-md" quiet onClick={() => openGalleryPlugin(null)}>
+            <X size={16} />
+          </IconButton>
+        }
+      />
+      <div className={BODY} data-gallery-detail={p.id}>
         {p.summary.length > 0 && (
           <Section title="What Nuzky lets it do">
             <ul className="flex flex-col gap-1.5 text-[12px] text-fg/85" data-gallery-summary>
@@ -141,9 +142,9 @@ export function GalleryInspector({ plugin: p }: { plugin: GalleryPlugin }) {
             </ul>
           </Section>
         )}
-        <section className="border-b border-white/[.07] px-4 py-4">
+        <Section>
           <Action key={p.state} plugin={p} />
-        </section>
+        </Section>
         {p.description && (
           <Section title="From the author">
             <p className="text-[12px] whitespace-pre-line text-fg/85 select-text" data-gallery-author>

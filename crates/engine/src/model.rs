@@ -10,7 +10,7 @@ use crate::timelines::Timeline;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 16;
+pub const PROJECT_VERSION: u32 = 17;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -645,6 +645,8 @@ pub struct Track {
     /// made for audio files, off for everything else, including sound detached from a video.
     #[serde(default)]
     pub keep_in_place: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     pub clips: Vec<Clip>,
     /// A captions track holding the speech captions translated into this language, an ISO 639-1 code such as
     /// "en". Its captions have no spoken words, so nothing made from the transcript writes into it. `None` on the
@@ -1155,6 +1157,26 @@ impl Clip {
     pub fn is_freeze(&self) -> bool {
         matches!(self.content, ClipContent::Media { speed, .. } if speed == 0.0)
     }
+
+    /// Whether the picture is mirrored left to right and top to bottom; only video and image clips can be.
+    pub fn flips(&self) -> Flips {
+        match self.content {
+            ClipContent::Media { flip_horizontal, flip_vertical, .. } => [flip_horizontal, flip_vertical],
+            ClipContent::Text { .. }
+            | ClipContent::Adjustment { .. }
+            | ClipContent::Shape { .. }
+            | ClipContent::Graphic { .. } => [false; 2],
+        }
+    }
+}
+
+/// A clip's picture mirrored left to right, then top to bottom, inside its box (`Clip::flips`).
+pub type Flips = [bool; 2];
+
+/// The clockwise quarter turns and mirroring an image is drawn with in its box (`gpu::texture_uv`) once its picture is
+/// also flipped: a left-right mirror is one more mirror, a top-bottom one a mirror and a half turn.
+pub fn flipped_orientation((rotation, mirror): (u32, bool), [horizontal, vertical]: Flips) -> (u32, bool) {
+    (if vertical { (rotation + 180) % 360 } else { rotation }, mirror ^ horizontal ^ vertical)
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1258,6 +1280,13 @@ pub enum ClipContent {
         /// the adjustments.
         #[serde(default, skip_serializing_if = "Lut::is_none")]
         lut: Lut,
+        /// Mirrors the picture left to right (video and image clips), inside the clip's box before its rotation; the
+        /// crop and the mask stay on the same part of the picture. Keyframes leave it as it is.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_horizontal: bool,
+        /// Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip_vertical: bool,
         /// Chroma key: takes a green or blue screen out of the picture (video and image clips), so the tracks below
         /// show through, or the colour or image of `background`, which then needs no person's outline.
         #[serde(default, skip_serializing_if = "ChromaKey::is_none")]
@@ -2019,6 +2048,46 @@ impl Crop {
         let c = crop.unwrap_or_default();
         [c.left, c.top, 1.0 - c.right, 1.0 - c.bottom]
     }
+
+    /// The same crop on the picture mirrored by `flips`; flipping twice gives it back.
+    pub fn flipped(self, [horizontal, vertical]: Flips) -> Crop {
+        let (left, right) = if horizontal { (self.right, self.left) } else { (self.left, self.right) };
+        let (top, bottom) = if vertical { (self.bottom, self.top) } else { (self.top, self.bottom) };
+        Crop { left, top, right, bottom }
+    }
+}
+
+impl Mask {
+    /// The same mask on the picture mirrored by `flips`: it stays on the same part of the picture and turns the other
+    /// way. A top-bottom flip is a left-right one turned half round, and only a path has sides to swap left to right.
+    /// Flipped twice, it shows as before.
+    pub fn flipped(self, [horizontal, vertical]: Flips) -> Mask {
+        let mirrored = horizontal != vertical;
+        let rotation = if mirrored { -self.rotation } else { self.rotation };
+        // The other shapes look the same half round, so their angle stays small.
+        let turns = matches!(self.kind, MaskKind::Linear | MaskKind::Heart | MaskKind::Star | MaskKind::Path);
+        Mask {
+            x: if horizontal { -self.x } else { self.x },
+            y: if vertical { -self.y } else { self.y },
+            rotation: if vertical && turns { rotation + 180.0 } else { rotation },
+            points: if mirrored { self.points.iter().map(|[x, y]| [1.0 - x, *y]).collect() } else { self.points },
+            ..self
+        }
+    }
+}
+
+impl Transform {
+    /// The same place with the crop and the masks on the picture mirrored by `flips`, as the clip's box shows them.
+    pub fn flipped(self, flips: Flips) -> Transform {
+        if flips == [false; 2] {
+            return self;
+        }
+        Transform {
+            crop: self.crop.map(|crop| crop.flipped(flips)),
+            masks: Masks(self.masks.0.into_iter().map(|mask| mask.flipped(flips)).collect()),
+            ..self
+        }
+    }
 }
 
 /// The edge of a video or image layer.
@@ -2563,6 +2632,7 @@ impl Project {
                 muted: false,
                 hidden: false,
                 keep_in_place: false,
+                locked: false,
                 clips: Vec::new(),
                 translation: None,
             }],
@@ -2580,8 +2650,10 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 15 while it keeps a list of timelines, else 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12 while
-    /// a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
+    /// The oldest format that holds the project: 17 while a track is locked or a clip's picture is flipped on any
+    /// timeline, else 16 while it keeps a list of timelines, else 15 while a clip has masks older Nuzky cannot draw, else
+    /// 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12
+    /// while a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
     /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
     /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
     /// else 5 while one loops an animation or is a graphic older Nuzky cannot draw (`graphics::scene::needs_format_5`),
@@ -2596,7 +2668,11 @@ impl Project {
         let new_graphic = |c: &Clip| matches!(&c.content, ClipContent::Graphic { scene, .. } if needs_format_5(scene));
         let curved = |c: &Clip| c.keyframes.iter().any(|k| matches!(k.ease, Ease::Curve(_)));
         let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
-        if !self.timelines.is_empty() {
+        let flipped = |c: &Clip| c.flips() != [false; 2];
+        let closed = || self.closed().map(|(_, content)| content);
+        if self.all_tracks().any(|t| t.locked) || clips().chain(closed().flat_map(|c| c.clips())).any(flipped) {
+            17
+        } else if !self.timelines.is_empty() {
             16
         } else if clips().any(|c| c.transforms().any(|t| t.masks.len() > 1 || !t.masks.iter().all(Mask::is_plain))) {
             15

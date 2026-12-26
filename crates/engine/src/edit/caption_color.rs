@@ -25,8 +25,10 @@ impl Project {
             .collect();
         graphics.sort_by_key(|(start, _)| *start);
         let Some((_, accent)) = graphics.into_iter().next() else { return };
+        let locked = self.locked_ids();
         let kept = self.speech_cuts.iter_mut().flat_map(|c| &mut c.tracks).map(|t| &mut t.track);
-        for clip in self.tracks.iter_mut().chain(kept).filter(|t| t.is_speech_captions()).flat_map(|t| &mut t.clips) {
+        let captions = self.tracks.iter_mut().chain(kept).filter(|t| t.is_speech_captions() && !locked.contains(&t.id));
+        for clip in captions.flat_map(|t| &mut t.clips) {
             if let ClipContent::Text { style, .. } = &mut clip.content
                 && let Some(keywords) = style.keywords.as_mut().filter(|k| k.color == usual)
             {

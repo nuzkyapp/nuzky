@@ -5,7 +5,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomSuggestions, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -13,6 +13,8 @@ import { WINDOWS } from "./system";
  * another project opens is refused instead of landing in the wrong project.
  */
 type Epoch = string | undefined;
+
+export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
 export type FeedbackKind = "idea" | "message";
 export type WebPage = "chatGptUsage" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
@@ -279,6 +281,10 @@ export const api = {
   exportFormats: (options: ExportRequest) => invoke<FormatOffer[]>("export_formats", { options }),
   /** Why the project cannot export in HDR, as a sentence; null when it can. */
   exportHdrUnavailable: () => invoke<string | null>("export_hdr_unavailable"),
+  /** What is already at `path`, which an export would replace only when asked to; null when nothing is there. */
+  exportDestination: (path: string) => invoke<ExportDestination | null>("export_destination", { path }),
+  /** Opens a file an export wrote in the system's app for it; any other file is refused. */
+  openExport: (path: string) => invoke<void>("open_export", { path }),
   filmstrip: (assetId: string) => invoke<Filmstrip | null>("filmstrip", { assetId }),
   /** The colour of the green or blue screen of each clip; null where none is found. */
   findScreens: (clipIds: string[], epoch: Epoch) => invoke<(string | null)[]>("find_screens", { clipIds, expectedEpoch: epoch }),
@@ -306,11 +312,11 @@ export const api = {
   answerModelQuestion: (id: string, download: boolean, model?: string) => invoke<void>("answer_model_question", { id, download, model }),
   /** Whether the face and person models covers need, or with "background" the person model of clip backgrounds,
    * can run here, are installed and what is left to download. */
-  visionModels: (set?: "background" | "person" | "eyes" | "separation" | "enhance" | "object") => invoke<VisionModels>("vision_models", { set }),
+  visionModels: (set?: "background" | "person" | "eyes" | "face" | "separation" | "enhance" | "object") => invoke<VisionModels>("vision_models", { set }),
   /** The person and face models exporting the open project would download first, as its clip backgrounds and eye contact need them. */
   exportModels: (epoch: Epoch) => invoke<ExportModels>("export_models", { expectedEpoch: epoch }),
   /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
-  startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "separation" | "enhance" | "object") => invoke<string>("start_vision_models", { repair, set }),
+  startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "face" | "separation" | "enhance" | "object") => invoke<string>("start_vision_models", { repair, set }),
   /** The voices that read text aloud; fails when none can speak on this computer. */
   voices: () => invoke<VoiceInfo[]>("voices"),
   /** Has the voice say its sample, which comes with Nuzky, as `soundPreview` plays a sound under the name `id`. */
@@ -437,6 +443,7 @@ export const api = {
   /** The weights a text in `family` can pick, 100 to 900; those of the font drawn instead when it is missing. */
   fontWeights: (family: string | null) => invoke<number[]>("font_weights", { family }),
   /** Sentences of the timeline said with emphasis, for a punch-in. */
+  startZoomSuggestions: (epoch: Epoch) => invoke<string>("start_zoom_suggestions", { expectedEpoch: epoch }),
   /** The project's videos recorded with Record screen, with how many clicks each kept. */
   recordedClicks: () => invoke<RecordedClicks[]>("recorded_clicks"),
   /**
@@ -444,7 +451,6 @@ export const api = {
    * zoomed only when they are recordings with clicks and no keyframes.
    */
   zoomOnClicks: (clipIds: string[], fresh: boolean, epoch: Epoch) => invoke<ZoomedOnClicks>("zoom_on_clicks", { clipIds, fresh, expectedEpoch: epoch }),
-  suggestZooms: () => invoke<ZoomSuggestions>("suggest_zooms"),
   /** Punch-ins on inclusive word ranges of the view with `key`, as one undo step. */
   applyZooms: (key: string, zooms: { from: number; to: number; scale: number }[], epoch: Epoch) =>
     invoke<ZoomsApplied>("apply_zooms", { key, zooms, expectedEpoch: epoch }),

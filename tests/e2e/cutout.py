@@ -34,7 +34,7 @@ def green_share(picture, box):
     return float((np.abs(part - np.array(GREEN)).max(axis=2) < 45).mean())
 
 
-FACE, CORNER = (.42, .3, .62, .45), (0, 0, .12, .08)
+FACE, CORNER = (.42, .3, .62, .45), (.05, .04, .15, .1)
 
 
 @flow('cutout', 'Cut an object out of a clip: the brush selects it in one frame, it is followed through the clip with Stop while '

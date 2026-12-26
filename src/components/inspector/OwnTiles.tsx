@@ -176,7 +176,7 @@ export function OwnTiles<T extends { name: string }>({
             setMenu(null);
           }}
           items={[
-            { label: "Rename", shortcut: "F2", run: () => setNaming({ from: menu.name }) },
+            { label: "Rename", keys: "F2", run: () => setNaming({ from: menu.name }) },
             { label: "Delete", danger: true, run: () => remove(menu.name) },
           ]}
         />

@@ -55,13 +55,13 @@ return w && {tag: w.tagName, role: w.getAttribute('role'), text: w.textContent, 
              opacity: getComputedStyle(w).opacity, width: Math.round(w.getBoundingClientRect().width),
              shown: [...w.querySelectorAll('span')].filter((e) => e.getBoundingClientRect().width > 1).map((e) => e.textContent)};"""
 MUTED = 'rgb(161, 161, 169)'
-# Where the top bar's update control, the project's name, its save state and the AI run capsule are, left to right.
+# Where the top bar's update control, the project's name, its save state and an AI run capsule are, left to right.
 HEADER = """const h = document.querySelector('header'), x = (e) => e && [Math.round(e.getBoundingClientRect().left), Math.round(e.getBoundingClientRect().right)];
 const statuses = [...h.querySelectorAll('[role=status]')];
 return {update: x(h.querySelector('[data-update-button], [data-update-waiting], [data-update-progress]')),
         name: x(h.querySelector(':scope > div:nth-child(2) > div')?.firstElementChild),
         saved: x(statuses.find((s) => /^(Saved|Saving)/.test(s.textContent.trim()))),
-        run: x(statuses.find((s) => s.textContent.includes('AI is editing')))};"""
+        run: x(h.querySelector('[data-tour=run-bar]'))};"""
 # The sidebar row's text, percentage and Stop as drawn: hidden or covered, the percentage is not what a point on it hits.
 ROW_PROGRESS = """const b = document.querySelector('[data-version]'), stop = b.parentElement.querySelector('button:not([data-version])');
 const pct = [...b.querySelectorAll('span')].find((s) => !s.children.length && /^\\d+%$/.test(s.textContent)), label = pct?.parentElement;
@@ -237,7 +237,7 @@ def updates(r):
                 row(r).get('text') == f'Nuzky {version}' and server.requests == 0, (row(r), server.requests))
 
         r.check('about 10 s after start it finds the newer version and says so in the sidebar',
-                wait(lambda: row(r).get('text') == 'Update available99.0.0', 20) and server.requests == 1, (row(r), server.requests))
+                wait(lambda: row(r).get('text') == 'Nuzky 99.0.0 is available', 20) and server.requests == 1, (row(r), server.requests))
         r.check('the automatic check shows no toast', toasts(r) == [], toasts(r))
         r.shot('update-available')
 
@@ -258,8 +258,8 @@ def updates(r):
         if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
             r.check('in a 1024 x 640 window the notice still sits at the foot of the sidebar, in full',
                     r.s.run("""const b = document.querySelector('[data-version]').getBoundingClientRect();
-                               const nav = document.querySelector('nav[aria-label=Collections]').getBoundingClientRect();
-                               return b.bottom <= window.innerHeight - 6 && b.top >= nav.bottom && b.width > 180;"""))
+                               const list = document.querySelector('[data-sidebar-list]').getBoundingClientRect();
+                               return b.bottom <= window.innerHeight - 6 && b.top >= list.bottom && b.width > 180;"""))
             r.shot('update-available-small')
         webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
         wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
@@ -298,8 +298,8 @@ def updates(r):
 
         server.serve('99.1.0-alpha.12')
         manual_check(r)
-        r.check('a long pre-release version shows whole under Update available',
-                wait(lambda: r.s.run(ROW_LINES), 5) == [{'text': 'Update available', 'cut': False}, {'text': '99.1.0-alpha.12', 'cut': False}],
+        r.check('a long pre-release version shows whole in the card',
+                wait(lambda: r.s.run(ROW_LINES), 5) == [{'text': 'Nuzky 99.1.0-alpha.12 is available', 'cut': False}],
                 r.s.run(ROW_LINES))
         r.shot('update-available-long')
 
@@ -364,7 +364,7 @@ def updates(r):
         r.s.run("document.querySelector('[data-setting=auto-update] [role=switch]').click()")
         r.key('Escape')
         r.check('turned on again a day after the last check, it asks at once and finds the newer version',
-                wait(lambda: row(r).get('text') == 'Update available99.0.0', 15) and server.requests == asked + 1 and toasts(r) == [],
+                wait(lambda: row(r).get('text') == 'Nuzky 99.0.0 is available', 15) and server.requests == asked + 1 and toasts(r) == [],
                 (row(r), server.requests, toasts(r)))
         # Another day passes, on a slow connection; Check for updates is chosen while the automatic check runs.
         asked, server.delay = server.requests, 3
@@ -472,7 +472,7 @@ def install(r, server, version):
     answer = choices_after(r, lambda: from_row(r, 'Update'))
     r.check("a download whose signature doesn't match is not installed; the toast says the copy is unchanged and offers a bug report, not GitHub",
             answer == {'kind': 'error', 'text': "The update's signature doesn't match, so Nuzky didn't install it. Your copy is unchanged.",
-                       'choices': ['Report a bug…']} and row(r).get('text') == 'Update available99.0.0', (answer, row(r)))
+                       'choices': ['Report a bug…']} and row(r).get('text') == 'Nuzky 99.0.0 is available', (answer, row(r)))
     r.shot('update-bad-signature')
     r.s.run(TOAST_BUTTON, 'Report a bug…')
     r.check('its Report a bug… opens the bug report', wait(lambda: r.s.run(BUG_TEXT) is not None, 5) and opened(r) == [RELEASE_PAGE], opened(r))
@@ -537,7 +537,7 @@ def install(r, server, version):
     r.s.run("document.querySelector('[data-version]').focus()")
     r.shot('update-downloading')
     r.s.run("document.querySelector('[data-version]').parentElement.querySelector('button:not([data-version])').click()")
-    r.check('and stops the download', wait(lambda: r.s.run(INSTALL) is None and row(r).get('text') == 'Update available99.0.0', 5), row(r))
+    r.check('and stops the download', wait(lambda: r.s.run(INSTALL) is None and row(r).get('text') == 'Nuzky 99.0.0 is available', 5), row(r))
 
     # A download that fails, and Try again while an agent edits: the package is kept for when the AI is done.
     server.pace = 0
@@ -677,9 +677,9 @@ def install(r, server, version):
     r.check('the top bar offers Restart to update', button and button['label'] == 'Restart to update' and not button['disabled'], button)
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
-        button = wait(lambda: (b := r.s.run(EDITOR_BUTTON)) and b['width'] == 32 and b, 3) or r.s.run(EDITOR_BUTTON)
-        r.check('in a 1024 px window as a round 32 px button named in its tooltip',
-                button and button['label'] == 'Restart to update to Nuzky 99.0.0' and button['width'] == 32
+        button = wait(lambda: (b := r.s.run(EDITOR_BUTTON)) and b['width'] == 34 and b, 3) or r.s.run(EDITOR_BUTTON)
+        r.check('in a 1024 px window as a round 34 px button named in its tooltip',
+                button and button['label'] == 'Restart to update to Nuzky 99.0.0' and button['width'] == 34
                 and r.s.run("return document.querySelector('[data-update-button]').title") == button['label']
                 and (h := r.s.run(HEADER))['update'][1] <= h['name'][0], (button, r.s.run(HEADER)))
         r.shot('restart-to-update-small')
@@ -759,7 +759,7 @@ def install(r, server, version):
     button = wait(lambda: r.s.run(EDITOR_BUTTON), 5)
     r.check('once the export stops, the top bar offers Restart to update again', button and button['label'] == 'Restart to update' and not button['disabled'], button)
     home(r)
-    r.check('and so does the sidebar foot', wait(lambda: row(r).get('text') == 'Restart to update99.0.0', 3), row(r))
+    r.check('and so does the sidebar foot', wait(lambda: row(r).get('text') == 'Nuzky 99.0.0 is ready', 3), row(r))
     editor(r)
 
     # Restart to update, with the AI panel's draft and the editor to come back to.
@@ -966,7 +966,7 @@ def go_back(r):
         press('Tab')
         ready = wait(lambda: next((t for t in r.s.run(SHOWN) or [] if t['text'] == f'Nuzky {target} is ready.'), None), 30)
         r.check('touched while it downloads, it waits for the restart, naming the version it goes back to',
-                ready and ready['buttons'] == ['Restart now', 'Dismiss'] and row(r).get('text') == f'Restart to go back{target}', (ready, row(r)))
+                ready and ready['buttons'] == ['Restart now', 'Dismiss'] and row(r).get('text') == f'Nuzky {target} is ready', (ready, row(r)))
         r.s.run(OPEN_MENU)
         menu = [i['label'] for i in wait(lambda: r.s.run(MENU), 3) or []]
         r.check('its menu restarts or stays on this version', menu[:2] == ['Restart to go back', f'Stay on Nuzky {version}'], menu)
@@ -1005,7 +1005,7 @@ def go_back(r):
                 server.requests == asked and row(r).get('text') == f'Nuzky {version}' and toasts(r) == [], (server.requests, asked, row(r), toasts(r)))
         answer = manual_check(r)
         r.check('but Check for updates offers it at once',
-                answer == {'kind': 'info', 'text': AVAILABLE} and row(r).get('text') == 'Update available99.0.0', (answer, row(r)))
+                answer == {'kind': 'info', 'text': AVAILABLE} and row(r).get('text') == 'Nuzky 99.0.0 is available', (answer, row(r)))
         r.check('no other error on the way', not r.errors(), r.errors())
     finally:
         server.http.shutdown()

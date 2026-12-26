@@ -154,6 +154,7 @@ impl Project {
 /// Places a picture of the size `to` in `clip` so that it covers what a picture of the size `from` covered: the whole
 /// frame, as far zoomed in as before, or the same box on it, cut evenly to its shape.
 fn frame_as(canvas: &Canvas, from: (u32, u32), to: (u32, u32), clip: &mut Clip) {
+    let flips = clip.flips();
     let ClipContent::Media { transform, .. } = &mut clip.content else { return };
     let mut places: Vec<&mut Transform> =
         std::iter::once(transform).chain(clip.keyframes.iter_mut().map(|k| &mut k.transform)).collect();
@@ -181,7 +182,7 @@ fn frame_as(canvas: &Canvas, from: (u32, u32), to: (u32, u32), clip: &mut Clip) 
             (t.x, t.y) = (t.x.clamp(-x, x), t.y.clamp(-y, y));
             continue;
         }
-        let [left, top, right, bottom] = Crop::visible(t.crop);
+        let [left, top, right, bottom] = Crop::visible(t.crop.map(|crop| crop.flipped(flips)));
         // The box the picture showed and how far its middle was from the picture's, in shares of the canvas.
         let (w, h) = (old.0 * t.scale * (right - left), old.1 * t.scale * (bottom - top));
         let off =

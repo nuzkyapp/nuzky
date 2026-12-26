@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, GalleryVerticalEnd, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors, SlidersHorizontal } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors, SlidersHorizontal } from "lucide-react";
 import {
   chooseTake,
   copyTranscript,
@@ -19,7 +19,6 @@ import {
 } from "../../lib/speech";
 import { CUT_KINDS, CUT_LEVEL_NAMES, PAUSE_SPEEDS, count, cutCount, cutsText, missingClips, noPauses, removablePauses, retakeParts, speechBlocker, tokenCounts, tokenize, type Token } from "../../lib/transcript";
 import { captionWordsIn } from "../../lib/keywords";
-import { offersReels, openReels } from "../../lib/reels";
 import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import type { Clip, Project, Tightness, TranscriptCutView, TranscriptView, UnavailableKind } from "../../lib/types";
@@ -173,7 +172,7 @@ function CutSettings({ view, children, pauseButton }: { view: TranscriptView; ch
     };
   }, [open]);
   const toggle = (e: MouseEvent) => setOpen(open ? null : { keyboard: e.detail === 0 });
-  const summary = `${CUT_LEVEL_NAMES[level - 1]} · pauses over ${formatDuration(view.tightness.pauseUs)}, ${speed ? `${speed}x` : "cut"}`;
+  const summary = `${CUT_LEVEL_NAMES[level - 1]} · pauses over ${formatDuration(view.tightness.pauseUs)}, ${speed ? `${speed}×` : "cut"}`;
   return (
     <div className="relative flex flex-col gap-1" ref={box}>
       <div className="flex items-stretch gap-2">
@@ -211,16 +210,6 @@ function CutSettings({ view, children, pauseButton }: { view: TranscriptView; ch
         </div>
       )}
     </div>
-  );
-}
-
-/** Reels from a long video, for a recording long enough to hold several. */
-function ReelsButton({ project, className = "" }: { project: Project; className?: string }) {
-  if (!offersReels(project)) return null;
-  return (
-    <Button className={`h-7 px-2 text-[12px] ${className}`} title="Reels from a long video: your AI finds moments that work on their own, you pick and make them" onClick={openReels}>
-      <GalleryVerticalEnd size={14} /> Reels…
-    </Button>
   );
 }
 
@@ -383,7 +372,6 @@ export function TranscriptTab() {
           {errorNote}
           {!reading && (
             <div className="flex gap-2 self-start">
-              <ReelsButton project={project} />
               <ChaptersButton />
             </div>
           )}
@@ -407,7 +395,6 @@ export function TranscriptTab() {
           </IconButton>
         </div>
         <div className="flex gap-2 [&>*]:min-w-0 [&>*]:flex-1">
-          <ReelsButton project={project} />
           <SuggestZoomsButton state={zooms} blocker={cutBlocker ?? (busy ? "Wait for speech recognition to finish" : null)} />
           <SuggestBrollButton state={broll} blocker={busy ? "Wait for speech recognition to finish" : null} />
         </div>

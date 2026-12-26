@@ -882,4 +882,29 @@ mod tests {
                             "files": { "…": "….png" } });
         assert_eq!(clean_input(&input), clean);
     }
+
+    /// A failed Suggest zooms job sends its error as every job does. Its errors name a file by its whole path, so no folder or
+    /// name is left, whatever the name holds.
+    #[test]
+    fn a_failed_zooms_job_sends_no_file_name_or_folder() {
+        for (error, sent) in [
+            ("MEDIA_MISSING: /Users/jana/Videa/Svatba Novákovi/záběr 3.mov", "MEDIA_MISSING: ….mov"),
+            (
+                "MEDIA_MISSING: /Volumes/Disk/Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4",
+                "MEDIA_MISSING: ….mp4",
+            ),
+            (r"MEDIA_MISSING: C:\Users\Jana\Videos\zoom take 2.mp4", "MEDIA_MISSING: ….mp4"),
+            ("MEDIA_MISSING: /Users/jana/Jo.mov", "MEDIA_MISSING: ….mov"),
+            (
+                "Preparing the sound of /Users/jana/Videa/záběr 3.mov: Cannot open /Users/jana/Videa/záběr 3.mov: Invalid data found",
+                "Preparing the sound of ….mov: Invalid data found",
+            ),
+            (
+                "Preparing the sound of /home/jana/Klient Novák/Výlet 1.mp4: ~/Library/Caches/nuzky/audio/7f3a.wav: Broken pipe",
+                "Preparing the sound of ….wav: Broken pipe",
+            ),
+        ] {
+            assert_eq!(clean(error), sent);
+        }
+    }
 }

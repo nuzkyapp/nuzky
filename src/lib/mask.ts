@@ -1,3 +1,4 @@
+import { flipMask, flipsOf, NO_FLIPS, type Flips } from "./flip";
 import { alongMask, alongQuad, maskHalf, sidesOf, type Pt } from "./hit";
 import { masksOf, transformEdits, withMasks } from "./keyframes";
 import { LIMITS } from "./limits";
@@ -35,9 +36,11 @@ export function newMask(kind: MaskKind, asset: Asset): Mask {
  */
 const everywhere = (clip: Clip, change: (masks: Mask[]) => Mask[]) => transformEdits(clip, (t) => ({ ...t, ...withMasks(change(masksOf(t))) }));
 
-export const addMask = (clip: Clip, mask: Mask) => everywhere(clip, (all) => [...all, mask]);
+/** Adds the mask, given as the clip's box shows it once its picture is flipped, as every mask below is. */
+export const addMask = (clip: Clip, mask: Mask) => everywhere(clip, (all) => [...all, flipMask(mask, flipsOf(clip))]);
 export const removeMask = (clip: Clip, index: number) => everywhere(clip, (all) => all.filter((_, i) => i !== index));
-export const changeMask = (clip: Clip, index: number, change: (mask: Mask) => Mask) => everywhere(clip, (all) => all.map((m, i) => (i === index ? change(m) : m)));
+export const changeMask = (clip: Clip, index: number, change: (mask: Mask) => Mask) =>
+  everywhere(clip, (all) => all.map((m, i) => (i === index ? flipMask(change(flipMask(m, flipsOf(clip))), flipsOf(clip)) : m)));
 
 export function moveMask(clip: Clip, from: number, to: number) {
   return everywhere(clip, (all) => {
@@ -51,8 +54,9 @@ export const maskShape = (clip: Clip, index: number, kind: MaskKind) => changeMa
 export const maskMode = (clip: Clip, index: number, mode: MaskMode) => changeMask(clip, index, (m) => ({ ...m, mode }));
 export const maskInvert = (clip: Clip, index: number, invert: boolean) => changeMask(clip, index, (m) => ({ ...m, invert }));
 
-/** The transform's masks with the mask at `index` changed, as a keyframe can hold it. */
-export const maskValues = (t: Transform, index: number, values: Partial<Mask>) => withMasks(masksOf(t).map((m, i) => (i === index ? { ...m, ...values } : m)));
+/** The transform's masks with the mask at `index` changed, as a keyframe can hold it; `values` are those the box of a clip with `flips` shows. */
+export const maskValues = (t: Transform, index: number, values: Partial<Mask>, flips: Flips = NO_FLIPS) =>
+  withMasks(masksOf(t).map((m, i) => (i === index ? flipMask({ ...flipMask(m, flips), ...values }, flips) : m)));
 
 /** The picture's sides in shares of the shorter one, in which a mask's width and height read. */
 export function maskSides(asset: Asset) {

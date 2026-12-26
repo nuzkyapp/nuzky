@@ -15,7 +15,7 @@ import { canRetrySpeech, followModel, forgetHeard, loadCutLevel, onSpeechHeard, 
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
-import { currentEpoch, leftBehind, PLUGIN_RUN, runWasDiscarded, undoAction, useEditor } from "./lib/store";
+import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, undoAction, useEditor } from "./lib/store";
 import { formatDuration } from "./lib/time";
 import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_LOOKS, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
 import type { Asset, HeardWords, JobEvent, ProjectSummary, Snapshot, ModelQuestion, Transport } from "./lib/types";
@@ -33,7 +33,7 @@ import { listenPreviewWindow, usePreviewWindow } from "./lib/previewWindow";
 import { togglePanel, useDock, useDockLayout, useWindowSize } from "./lib/dock";
 import { checkYtdlp, useSetup } from "./lib/setup";
 import { useTour } from "./lib/tour";
-import { paneLayout, usePanes } from "./lib/layout";
+import { GAP, MARGIN, RAIL, paneLayout, usePanes } from "./lib/layout";
 import { Button, DisabledHint, Tooltip } from "./components/ui";
 import { Home } from "./components/home/Home";
 import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
@@ -50,17 +50,19 @@ import { addProjects, findDrafts, listenStyle, loadStyle, useStyle } from "./lib
 import { listenTemplate, measure, useTemplate } from "./lib/template";
 import { TEMPLATE_EXTENSION, importTemplate } from "./lib/templates";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
-import { answerNextSave, savesAsked } from "./lib/exportFolder";
+import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./lib/exportFolder";
 import { candidateOf, closeReels, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
 import { closeLooks, stepLook, useLooks } from "./lib/compareLooks";
 import { useChapters } from "./lib/chapters";
 import { onBeatsFound } from "./lib/beats";
+import { onZoomsJob } from "./lib/zooms";
 import { closeSource, useSource } from "./lib/source";
 import { appWindow, toggleFullPreview, usePreview } from "./lib/preview";
 import { titleWindow } from "./lib/window";
 import { actionOf, chordsOf, suppressSpaceRelease, useKeys } from "./lib/keys";
 import { useKeysQuestion } from "./lib/keysQuestion";
 import { openSettings, useSettings } from "./lib/settings";
+import { useAccount } from "./lib/account";
 import { useMicLevel, useVoiceover } from "./lib/voiceover";
 
 const isMedia = (path: string) => MEDIA_EXTENSIONS.includes(path.split(".").pop()?.toLowerCase() ?? "");
@@ -231,12 +233,13 @@ function onJob(job: JobEvent) {
   if (job.kind === "own-voice") void onOwnVoiceJob(job);
   if (job.id.startsWith("split:") && job.status === "done") useEditor.getState().reloadWaveform(job.id.slice("split:".length));
   if (job.kind === "reels") onReelsJob(job);
+  if (job.kind === "zooms") onZoomsJob(job);
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });
   if (job.kind === "captions" && job.status === "done") toastSpeech(`Added ${job.output ?? "captions"}`);
-  // The dialog says what an export was drawn without; with it closed a toast does, unless one already names it.
+  // The dialog closes once an export starts, so a toast says what it was drawn without, unless one already names it.
   const exported = job.kind === "export" || job.id.startsWith("cover-export:");
-  if (exported && job.status === "done" && job.message && !exportOpen) warnExported(job.message);
+  if (exported && job.status === "done" && job.message) warnExported(job.message);
   // An effect the export gave up on is no longer only too slow for the preview.
   if (exported && job.status === "done" && job.message) void loadEffectIssues();
   // The panel shows the failure too, with Open logs folder. In another project the toast goes.
@@ -283,6 +286,12 @@ function onJob(job: JobEvent) {
       text: `${job.label} failed: ${plainError(job.message ?? "")}`,
       action: { label: "Try again", run: () => api.startVisionModels(false, "eyes").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
     });
+  if (job.kind === "vision-models" && job.label === "Face model" && job.status === "failed")
+    toast({
+      kind: "error",
+      text: `${job.label} failed: ${plainError(job.message ?? "")}`,
+      action: { label: "Try again", run: () => api.startVisionModels(false, "face").catch((e) => toast({ kind: "error", text: plainError(errorText(e)) })) },
+    });
   // Get set up and the cover editor show their own download's failure while they are on screen.
   if (job.kind === "vision-models" && job.label === "Cover models" && job.status === "failed" && !showsVisionDownload(job.id) && !useCover.getState().open)
     toast({ kind: "error", text: `Face and person models failed: ${plainError(job.message ?? "")}`, action: { label: "Get set up", run: () => (useSetup.getState().showStep("vision"), useSetup.getState().openSetup()) } });
@@ -299,14 +308,34 @@ function onJob(job: JobEvent) {
   if (job.kind === "scene-model" && job.status === "failed") toast({ kind: "error", text: `Scene model failed: ${plainError(job.message ?? "")}` });
   // A cover shows the background once the person behind whom it goes is found, and the eyes and a steady picture once they are measured.
   if ((job.kind === "matte" || job.kind === "eyes" || job.kind === "stabilize" || job.kind === "enhance" || job.kind === "object") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
-  // The dialog shows the result itself; with it closed, a toast reports it.
-  if (job.kind === "export" && job.id === exportJobId && !exportOpen) {
-    if (job.status === "done") {
-      toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });
-      useEditor.setState({ exportJobId: null });
-    }
-    if (job.status === "failed") toast({ kind: "error", text: `Export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
+  if (job.kind === "export" || job.id.startsWith("cover-export:")) endExport(job);
+  // The dialog closes once an export starts, so a toast reports the result; a failure the open dialog shows itself.
+  if (job.kind === "export" && job.id === exportJobId) {
+    if (job.status === "done") toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });
+    if (job.status === "done" || job.status === "cancelled") useEditor.setState({ exportJobId: null });
+    if (job.status === "failed" && !exportOpen) toast({ kind: "error", text: `Export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
   }
+}
+
+function endExport(job: JobEvent) {
+  if (job.status === "running") return;
+  const { exportStarted, jobs } = useEditor.getState();
+  if (job.status !== "done" && !runningExports(jobs).length) useEditor.setState({ exportPopover: false });
+  const started = exportStarted[job.id];
+  if (job.status !== "failed" && started) {
+    const { [job.id]: _, ...rest } = exportStarted;
+    useEditor.setState({ exportStarted: rest });
+  }
+  if (job.status !== "done" || !job.output) return;
+  const path = job.output;
+  const name = started?.files ? started.name : path.split(/[\\/]/).pop() || path;
+  const folder = path.replace(/[\\/][^\\/]*$/, "");
+  const facts = started ?? { projectPath: null, w: 0, h: 0, fps: 0, durationUs: 0, startedAtMs: Date.now() };
+  useEditor.setState({ lastExport: { ...facts, path, name, folder, finishedAtMs: Date.now(), bytes: null } });
+  api.exportDestination(path).then(
+    (at) => at && useEditor.setState((s) => (s.lastExport?.path === path ? { lastExport: { ...s.lastExport, bytes: at.bytes } } : {})),
+    () => {},
+  );
 }
 
 function useBackendEvents() {
@@ -560,7 +589,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked },
   });
 
 async function startEditor() {
@@ -700,12 +729,14 @@ export default function App() {
   const projectName = useEditor((s) => s.snap?.project.name ?? null);
   useEffect(() => titleWindow(view === "editor" ? projectName : null), [view, projectName]);
   const setupOpen = useSetup((s) => s.open);
+  const launcherOpen = useEditor((s) => s.launcherOpen);
   const dock = useDockLayout();
   const win = useWindowSize();
-  // A column docked at either edge narrows the editor; in the inspector's place the panel is the inspector's width.
-  const column = dock.open && (dock.mode === "left" || dock.mode === "right") ? dock.width + 6 : 0;
+  // A column docked at either edge narrows the editor; sharing the inspector's column, the panel is the inspector's width.
+  const side = dock.open && (dock.mode === "left" || dock.mode === "right");
+  const column = side ? dock.width + MARGIN : 0;
   const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
-  const panes = paneLayout(usePanes(), win.w - column, win.h, tabs);
+  const panes = paneLayout(usePanes(), win.w - column, win.h, dock.folded, side, tabs);
   useShortcuts();
   useBackendEvents();
   useUiContext();
@@ -725,7 +756,7 @@ export default function App() {
         </Suspense>
       )}
       {home && (
-        <div className="fixed inset-0 z-[60]" inert={snap.recovery || setupOpen}>
+        <div className="fixed inset-0 z-[60]" inert={snap.recovery || setupOpen || launcherOpen}>
           <Home />
         </div>
       )}
@@ -735,8 +766,13 @@ export default function App() {
         </Suspense>
       )}
       {drawn && <Tour />}
-      {/* On the home screen they sit at the grid's left edge, clear of the sidebar; in the editor, clear of a panel docked left. */}
-      {home ? <Toasts bottom={18} left={268} /> : <Toasts bottom={panes.timeline + 18} left={dock.open && dock.mode === "left" ? dock.width + 24 : 18} room={panes.library - 24} />}
+      {/* On the home screen at the grid's left edge, clear of the sidebar; in the editor over the library, clear of the rail, or with the
+          library folded, over the timeline's start; always clear of a panel docked left. */}
+      <Toasts
+        bottom={home || dock.folded ? 18 : panes.timeline + 18}
+        left={home ? 268 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (dock.folded || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
+        room={home || dock.folded ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
+      />
       <DisabledHint />
       <Tooltip />
       {snap.recovery && <RecoveryDialog key={snap.sessionEpoch} />}

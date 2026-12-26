@@ -9,7 +9,8 @@ clipboard is the page's own, never the system's."""
 import re, subprocess, time, urllib.parse
 from pathlib import Path
 
-from e2e.export_part import EXPORT, open_dialog
+from e2e.export import save_as, press_export
+from e2e.export_part import open_dialog
 from e2e.harness import MACOS, WINDOWS, close_window, deny, flow, kill_hard, leave_editor, Session, wait, win32
 
 # The page's clipboard keeps what is copied, so the flow neither reads nor overwrites the person's own.
@@ -20,6 +21,7 @@ TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => ({kind: t.kin
 DIALOG_BUTTONS = "return [...document.querySelectorAll('[role=dialog] button')].map((b) => b.textContent.trim())"
 CLICK = """const b = [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === arguments[1]);
 if (!b) return false; b.click(); return true;"""
+JOB = "return window.__nuzky.store.getState().jobs[arguments[0]]?.status ?? null"
 ALERT = "return document.querySelector('[role=dialog] [role=alert]')?.textContent ?? ''"
 MENU = """const m = document.querySelector('[role=menu][aria-label="Send feedback"]');
 return m && [...m.querySelectorAll('[role^=menuitem]')].map((i) => i.textContent);"""
@@ -91,8 +93,10 @@ def diagnostics(r):
     allow = deny(locked, 0o500)
     target = locked / 'out.mp4'
     open_dialog(r)
-    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(target))
-    r.s.run(f'{EXPORT}.click()')
+    save_as(r, target)
+    export = press_export(r)
+    wait(lambda: r.s.run(JOB, export) == 'failed', 60)
+    r.key('e', ctrlKey=True)
     alert = wait(lambda: r.s.run(ALERT), 60)
     r.check('the export fails saying the folder cannot be written to and what to do, without a code or the folder',
             alert == "Export failed: Nuzky isn't allowed to save in that folder. Export to another folder.Open logs folder" and not re.search(r'\b[A-Z_]{4,}:', alert) and secret_free(r, alert), alert)
@@ -107,9 +111,8 @@ def diagnostics(r):
 
     allow()
     r.s.run(CLICK, '[role=dialog]', 'Retry')
-    done = wait(lambda: 'Saved to' in (r.s.run("return document.querySelector('[role=dialog]')?.textContent ?? ''") or ''), 120)
-    r.check('once the folder can be written the same export succeeds', done and target.stat().st_size > 1000)
-    r.s.run(CLICK, '[role=dialog]', 'Done')
+    done = wait(lambda: target.exists() and target.stat().st_size > 1000, 120)
+    r.check('once the folder can be written the same export succeeds', done and wait(lambda: not r.s.run(ALERT), 5))
 
     # A speech model download that fails at once: Nuzky may not write to its models folder, so nothing goes online.
     models = r.work / 'data/nuzky/models'

@@ -22,6 +22,10 @@ export function perProject<T>(derive: (project: Project) => T): (project: Projec
 
 export const allClips: (project: Project) => Clip[] = perProject((project) => project.tracks.flatMap((t) => t.clips));
 
+export const lockedClips: (project: Project) => Set<string> = perProject((project) => new Set(project.tracks.flatMap((t) => (t.locked ? t.clips.map((c) => c.id) : []))));
+
+const lockedMain = (project: Project) => project.tracks.find((t) => t.id === MAIN_TRACK && t.locked);
+
 /** How long each room rings on after its clip, as in the engine (`Room::tail_us`). */
 export const ROOM_TAIL_US: Record<RoomKind, number> = { none: 0, echo: 2_000_000, smallRoom: 400_000, largeRoom: 1_000_000, hall: 2_300_000 };
 
@@ -106,12 +110,15 @@ export function canSplitClip(clip: Clip, timeUs: number, fps: number) {
 export function splitTargets(project: Project, selection: string[], timeUs: number): Clip[] {
   const touched = allClips(project).filter((c) => selection.includes(c.id) && timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
   const under = (c: Clip) => canSplitClip(c, timeUs, project.canvas.fps);
-  return (touched.length > 0 ? touched : mainClips(project)).filter(under);
+  return (touched.length > 0 ? touched : lockedMain(project) ? [] : mainClips(project)).filter(under);
 }
 
 /** Why `S`, `Q` and `W` have no clip to act on, as what to do next; null when they have one. */
 export function splitBlocker(project: Project, selection: string[], timeUs: number): string | null {
   if (splitTargets(project, selection, timeUs).length > 0) return null;
+  const main = lockedMain(project);
+  const touched = allClips(project).some((c) => selection.includes(c.id) && timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
+  if (main && !touched && main.clips.some((c) => canSplitClip(c, timeUs, project.canvas.fps))) return `unlock the ${main.name || "Video"} track`;
   const candidates = [...allClips(project).filter((c) => selection.includes(c.id)), ...mainClips(project)];
   const atEdge = candidates.some((c) => timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs);
   return atEdge ? "move the playhead at least a frame away from the clip's edge" : "move the playhead over a clip";
@@ -247,12 +254,12 @@ export function captionPlace(canvas: Project["canvas"]) {
 /**
  * The edits that put a picture or text back where a new one goes and take its keyframes off. New text is centred;
  * captions sit low in the frame, where the engine puts them. The crop and masks at `timeUs` stay: they have sections and
- * resets of their own.
+ * resets of their own. A flipped picture shows as recorded again.
  */
 export function resetEdits(clip: Clip, track: Track, timeUs: number, canvas: Project["canvas"]): EditCmd[] {
   const transform = { ...DEFAULT_TRANSFORM, ...(isCaptionTrack(track) ? captionPlace(canvas) : {}), ...cropAndMasks(transformAtPlayhead(clip, timeUs)) };
   return [
-    { type: "updateClip", clipId: clip.id, transform },
+    { type: "updateClip", clipId: clip.id, transform, ...(clip.content.type === "media" && { flipHorizontal: false, flipVertical: false }) },
     { type: "setKeyframes", clipId: clip.id, keyframes: [] },
   ];
 }

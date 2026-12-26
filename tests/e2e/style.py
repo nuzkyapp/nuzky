@@ -188,7 +188,7 @@ def style(r):
     r.check('and the agent reads it', rule in (agent_style(r) or ''))
 
     # Talking it through with the AI: what they agree on shows on the page at once, with Undo.
-    r.s.run("[...document.querySelectorAll('[aria-label=Projects] > header button')].find((b) => b.textContent.trim() === 'AI').click()")
+    r.s.run("[...document.querySelectorAll('[aria-label=Projects] > header button')].find((b) => b.textContent.trim() === 'Ask AI').click()")
     r.check('AI opens beside the style', wait(lambda: r.s.run(f"return !!document.querySelector('{CHAT}')"), 5))
     chip = r.s.run(f"return document.querySelector('{CHAT}').innerText")
     r.check('the message will be about the style, not the open video', 'Your style' in chip and 'Playhead' not in chip, chip)

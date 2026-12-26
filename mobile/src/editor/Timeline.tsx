@@ -34,6 +34,7 @@ import {
 } from '../../../src/lib/moves';
 import { MIN_ZOOM, clipEdges, contentEnd, findClip } from '../../../src/lib/project';
 import { formatDuration, lastFrame, nearestFrame, tickStep } from '../../../src/lib/time';
+import { showActionSheet } from '../ActionSheet';
 import { call, edit, holdPlayhead, message, playhead, sessionEpoch, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import type { Clip, Project, Track } from '../types';
@@ -134,6 +135,18 @@ function lanesOf(tracks: Track[], compact: boolean | undefined, chapters: boolea
 /** How long Android takes to lay the timeline out anew. */
 const GROWN_MS = 120;
 
+function offerUnlock(track: Track) {
+  const name = isCaptionTrack(track) ? 'Captions' : track.name || 'This track';
+  showActionSheet(
+    { title: `${name} is locked, so its clips stay as they are.`, options: ['Unlock track', 'Cancel'], cancelButtonIndex: 1, userInterfaceStyle: 'dark' },
+    (i) => {
+      if (i !== 0) return;
+      if (useEngine.getState().snapshot?.openRunLabel) return sayWhy(AI_EDITING);
+      edit([{ type: 'updateTrack', trackId: track.id, locked: false }]).catch((e) => useEngine.setState({ error: message(e) }));
+    },
+  );
+}
+
 export function Timeline({ project, bottomInset, compact, missing, onMissing, onSeek, onScrubbing }: Props) {
   const width = useEditorWidth();
   const half = width / 2;
@@ -218,6 +231,10 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     const row = found && rows.get(found.track.id);
     if (!found || !row || useTrim.getState().trim || refused()) return false;
     const { clip, track } = found;
+    if (track.locked) {
+      offerUnlock(track);
+      return false;
+    }
     let picked = useEditor.getState().picked;
     if (picked && !picked.includes(clip.id)) useEditor.setState({ picked: (picked = [...picked, clip.id]) });
     const chosen = (c: Clip) => !!picked?.includes(c.id);
@@ -389,6 +406,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     const { project, missing, onMissing } = live.current;
     const found = findClip(project, clipId);
     if (!found) return;
+    if (found.track.locked) return offerUnlock(found.track);
     const { picked } = useEditor.getState();
     if (picked) return useEditor.setState({ picked: picked.includes(clipId) ? picked.filter((id) => id !== clipId) : [...picked, clipId] });
     const { content } = found.clip;

@@ -53,7 +53,7 @@ function useWhy() {
 }
 
 /** The first way to a second timeline, beside the timeline's other tools; the tabs take over once there are two. */
-export function NewTimelineButton() {
+export function NewTimelineButton({ className }: { className?: string }) {
   const only = useEditor((s) => (s.snap?.timelines.length === 1 ? s.snap.timelines[0] : null));
   const { change } = useWhy();
   const [menu, setMenu] = useState<{ at: At; keyboard: boolean } | null>(null);
@@ -64,6 +64,7 @@ export function NewTimelineButton() {
       <IconButton
         ref={button}
         round
+        className={className}
         aria-haspopup="menu"
         aria-expanded={!!menu}
         data-new-timeline
@@ -225,7 +226,7 @@ export function TimelineTabs() {
   const of = menu && timelines.find((t) => t.id === menu.id);
   const at = of ? timelines.indexOf(of) : 0;
   const items = (t: TimelineInfo): MenuEntry[] => [
-    { label: "Rename", shortcut: "F2", icon: <Pencil size={14} />, disabled: why.change, run: () => rename(t.id, !!menu?.keyboard) },
+    { label: "Rename", keys: "F2", icon: <Pencil size={14} />, disabled: why.change, run: () => rename(t.id, !!menu?.keyboard) },
     { label: "Duplicate", icon: <Copy size={14} />, disabled: why.change, run: () => void duplicateTimeline(t) },
     { label: "Duplicate in", icon: <Ratio size={14} />, disabled: why.change, submenu: copyAs(t) },
     { label: "Export…", icon: <Download size={14} />, disabled: t.clips === 0 ? NOTHING_ON_IT : why.open, run: () => void exportTimeline(t.id) },

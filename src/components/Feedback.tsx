@@ -1,11 +1,10 @@
-import { useState, type MouseEvent } from "react";
-import { AtSign, Bug, ClipboardCopy, FolderOpen, Lightbulb, Megaphone } from "lucide-react";
+import { useState } from "react";
+import { AtSign, Bug, ClipboardCopy, FolderOpen, Lightbulb, MessageSquareHeart } from "lucide-react";
 import { api, errorText, type FeedbackKind } from "../lib/api";
 import { copyDiagnostics, openLogs, reportBug } from "../lib/diagnostics";
+import { TOP_ICON } from "../lib/layout";
 import { useEditor } from "../lib/store";
 import { IconButton, Menu, type MenuEntry } from "./ui";
-
-type ShowMenu = (items: MenuEntry[], at: { x: number; y: number; above?: boolean }, label: string, keyboard: boolean) => void;
 
 function open(kind: FeedbackKind) {
   api.openFeedback(kind).catch((e) => useEditor.getState().toast({ kind: "error", text: `Couldn't open the browser: ${errorText(e)}` }));
@@ -25,29 +24,10 @@ const feedbackMenu = (): MenuEntry[] => [
   { label: "Message me on X…", icon: <AtSign size={15} />, run: () => open("message") },
 ];
 
-export function FeedbackRow({ showMenu }: { showMenu: ShowMenu }) {
-  const openMenu = (e: MouseEvent<HTMLButtonElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    showMenu(feedbackMenu(), { x: r.left, y: r.top - 6, above: true }, "Send feedback", e.detail === 0);
-  };
-  return (
-    <button
-      type="button"
-      data-feedback
-      aria-haspopup="menu"
-      onClick={openMenu}
-      className="flex h-8 w-full shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.05] hover:text-fg"
-    >
-      <Megaphone size={16} className="shrink-0" /> Send feedback
-    </button>
-  );
-}
-
 export function FeedbackButton() {
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; keyboard: boolean; back: HTMLElement } | null>(null);
   return (
     <>
-      {/* An icon in the top bar's capsule beside Edit from your phone; the home sidebar names it in full. */}
       <IconButton
         round
         label="Send feedback"
@@ -58,9 +38,9 @@ export function FeedbackButton() {
           const r = e.currentTarget.getBoundingClientRect();
           setMenu({ at: { x: r.left, y: r.bottom + 6 }, keyboard: e.detail === 0, back: e.currentTarget });
         }}
-        className={menu ? "bg-white/[.13]" : ""}
+        className={`${TOP_ICON} ${menu ? "bg-white/[.13] text-fg!" : ""}`}
       >
-        <Megaphone size={16} />
+        <MessageSquareHeart size={17} />
       </IconButton>
       {menu && (
         <Menu

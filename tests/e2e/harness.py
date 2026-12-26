@@ -229,6 +229,13 @@ class Run:
                         # Nor does it run the person's own agents; a flow that needs one puts a stand-in there.
                         NUZKY_AGENT_CLAUDE=str(self.work / 'no-agent'), NUZKY_AGENT_CODEX=str(self.work / 'no-agent'),
                         NUZKY_AGENT_AGY=str(self.work / 'no-agent'), NUZKY_AGENT_OPENCODE=str(self.work / 'no-agent'), PYTHONDONTWRITEBYTECODE='1')
+        if LINUX:
+            # Exports start in the person's Videos folder, which Linux names in this file.
+            videos, config = self.work / 'Videos', self.work / 'config'
+            videos.mkdir()
+            config.mkdir()
+            (config / 'user-dirs.dirs').write_text(f'XDG_VIDEOS_DIR="{videos}"\n')
+            self.env['XDG_CONFIG_HOME'] = str(config)
         # A data folder the person chose for their own work would win over XDG_DATA_HOME.
         self.env.pop('NUZKY_DATA_DIR', None)
         self.checks, self.shots, self.s, self.app, self.driver = [], [], None, None, None
@@ -471,10 +478,22 @@ FOLD = ("const b = [...document.querySelectorAll('aside[aria-label=Inspector] se
         ".find((b) => b.querySelector('h3')?.textContent === arguments[0]);")
 
 
+MORE = ("const m = document.querySelector('aside[aria-label=Inspector] button[data-more]');"
+        " if (m?.getAttribute('aria-expanded') === 'false') m.click(); return m?.getAttribute('aria-expanded') === 'true';")
+
+
+def open_more(r):
+    """Opens More at the foot of the inspector's tab, where the seldom needed sections wait, and says whether it is open."""
+    return wait(lambda: r.s.run(MORE), 10)
+
+
 def unfold(r, title):
-    """Opens the inspector's folded section `title`, such as Crop and shape, and says whether it is open."""
-    if not wait(lambda: r.s.run(FOLD + ' return !!b', title), 10):
-        return False
+    """Opens the inspector's folded section `title`, such as Crop and shape, opening More first when it waits there,
+    and says whether it is open."""
+    if not wait(lambda: r.s.run(FOLD + ' return !!b', title), 3):
+        open_more(r)
+        if not wait(lambda: r.s.run(FOLD + ' return !!b', title), 10):
+            return False
     r.s.run(FOLD + " if (b.getAttribute('aria-expanded') === 'false') b.click()", title)
     return wait(lambda: r.s.run(FOLD + " return b?.getAttribute('aria-expanded') === 'true'", title), 5)
 

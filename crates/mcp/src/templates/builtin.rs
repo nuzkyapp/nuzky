@@ -82,6 +82,7 @@ impl Builder {
             muted: false,
             hidden: false,
             keep_in_place,
+            locked: false,
             clips,
             translation: None,
         });

@@ -202,8 +202,14 @@ mod tests {
         p.apply(EditCmd::AddClip { asset_id: "song".into(), start_us: Some(0), track_id: None }).unwrap();
         let song_words = HashMap::from([("song".to_string(), words["v"].clone())]);
         assert!(map_words(&p, &song_words).is_empty());
-        p.apply(EditCmd::UpdateTrack { track_id: "main".into(), muted: Some(true), hidden: None, keep_in_place: None })
-            .unwrap();
+        p.apply(EditCmd::UpdateTrack {
+            track_id: "main".into(),
+            muted: Some(true),
+            hidden: None,
+            keep_in_place: None,
+            locked: None,
+        })
+        .unwrap();
         assert!(map_words(&p, &words).is_empty());
     }
 
@@ -276,6 +282,8 @@ mod tests {
             log: None,
             lut: None,
             shape_style: None,
+            flip_horizontal: None,
+            flip_vertical: None,
         })
         .unwrap();
         assert_eq!(speech_layout_key(&p), key);

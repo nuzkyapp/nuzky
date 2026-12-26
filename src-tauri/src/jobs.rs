@@ -29,7 +29,7 @@ pub struct JobEvent {
     #[cfg_attr(
         test,
         ts(
-            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats""#
+            type = r#""audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats" | "zooms""#
         )
     )]
     pub kind: &'static str,
@@ -106,6 +106,7 @@ impl Reporter {
         let error = (self.event.status == "failed").then(|| self.event.message.clone()).flatten();
         let seconds = self.started.elapsed().as_secs_f64();
         crate::telemetry::job(&self.app, self.event.kind, self.event.status, seconds, error);
+        crate::export_destination::remember(&self.event);
         self.app.emit("job", &self.event).ok();
     }
 }

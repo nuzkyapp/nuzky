@@ -299,7 +299,7 @@ export function MyStyles({ look, mine, tile }: { look: CaptionLook; mine: Return
             setMenu(null);
           }}
           items={[
-            { label: "Rename", shortcut: "F2", run: () => setNaming({ from: menu.name }) },
+            { label: "Rename", keys: "F2", run: () => setNaming({ from: menu.name }) },
             { label: "Delete", danger: true, run: () => void remove(menu.name) },
           ]}
         />

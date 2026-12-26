@@ -2,13 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useFrameStream, useKeptShape } from "../../lib/frameStream";
 import { glowFade, makeGlow, type GlowLayout } from "../../lib/glow";
-import { AudioLines, Maximize, Minimize, Pause, Play, SkipBack, SkipForward, ScreenShare, Smartphone, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Maximize2, Minimize2, Repeat, SkipBack, SkipForward, ScreenShare, SquareDashed, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { useCover } from "../../lib/cover";
 import { stopPickingScreen, useKey } from "../../lib/chromaKey";
 import { stopPicking, useFollow } from "../../lib/follow";
 import { stopMarking, useObject } from "../../lib/object";
-import { toggleCompare, toggleFullPreview, toggleMuted, usePreview } from "../../lib/preview";
+import { toggleCompare, toggleFullPreview, toggleLoop, toggleMuted, usePreview } from "../../lib/preview";
 import { isGraded } from "../../lib/looks";
 import { useMaskUi } from "../../lib/maskUi";
 import { togglePreviewWindow, usePreviewWindow } from "../../lib/previewWindow";
@@ -18,9 +18,11 @@ import { projectDuration, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { CoverBar, CoverStage } from "../cover/CoverStage";
 import { CropGuide, ReelBar } from "../reels/ReelBar";
-import { AiRunBar } from "../TopBar";
+import { AiRunCapsule } from "../AiRunCapsule";
 import { CompareDivider } from "./CompareDivider";
+import { PlayButton, TimeFace } from "./Transport";
 import { IconButton, LockReason, RangeInput, trapTab } from "../ui";
+import { TRANSPORT, TRANSPORT_FG, TRANSPORT_ICON } from "../../lib/layout";
 import { KindIcon } from "../panel/assets";
 import { FollowPicker, FollowStatus } from "./FollowPicker";
 import { LayerOverlay } from "./LayerOverlay";
@@ -50,16 +52,7 @@ const followPlayhead = (t: number, playing: boolean, generation: number) => {
 
 /** Playhead time and length; the only part of the preview that follows playback frame by frame. */
 function Timecode({ duration }: { duration: number }) {
-  const now = formatTime(useEditor((s) => s.timeUs));
-  return (
-    <span className="tabular truncate pl-3 text-[13px]">
-      <span className="text-[15px] font-semibold text-fg @max-[560px]:text-[13px]">
-        {now.slice(0, -3)}
-        <span className="font-medium text-muted">{now.slice(-3)}</span>
-      </span>
-      <span className="text-muted @max-[560px]:hidden"> / {formatTime(duration)}</span>
-    </span>
-  );
+  return <TimeFace now={formatTime(useEditor((s) => s.timeUs))} length={formatTime(duration)} lengthClass="@max-[620px]:hidden" />;
 }
 
 /** The media item's transport, laid out as the timeline's so Play stays where the hand expects it. */
@@ -69,40 +62,28 @@ function SourceTransport({ children }: { children: React.ReactNode }) {
   const timeUs = useSource((s) => s.timeUs);
   const duration = useSource(sourceDuration);
   const picture = useSource((s) => s.asset?.kind === "image");
-  const now = formatTime(timeUs);
   const idle = duration === 0;
   return (
-    <div className="bar grid h-11 w-full max-w-[620px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full px-1.5">
-      <span className="tabular truncate pl-3 text-[13px]">
-        {!picture && (
-          <>
-            <span className="text-[15px] font-semibold text-fg @max-[560px]:text-[13px]">
-              {now.slice(0, -3)}
-              <span className="font-medium text-muted">{now.slice(-3)}</span>
-            </span>
-            <span className="text-muted @max-[560px]:hidden"> / {formatTime(duration)}</span>
-          </>
-        )}
-      </span>
-      <div className="flex items-center gap-2.5">
-        <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seekSource(0)} disabled={idle} className="@max-[440px]:hidden">
-          <SkipBack size={16} />
-        </IconButton>
-        <button
-          type="button"
-          aria-label={withKey(playing ? "Pause" : "Play", "playPause")}
-          title={picture ? "A picture does not play" : withKey(playing ? "Pause" : "Play", "playPause")}
-          disabled={idle}
-          onClick={toggleSourcePlay}
-          className="flex h-[38px] w-[38px] items-center justify-center rounded-full bg-fg text-black shadow-[0_1px_3px_rgb(0_0_0/.4)] transition-transform duration-[120ms] ease-out active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" className="translate-x-px" />}
-        </button>
-        <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seekSource(duration)} disabled={idle} className="@max-[440px]:hidden">
-          <SkipForward size={16} />
+    <div data-transport className={TRANSPORT}>
+      <div className="flex min-w-0 items-center justify-between gap-2 pr-2">
+        {picture ? <span /> : <TimeFace now={formatTime(timeUs)} length={formatTime(duration)} lengthClass="@max-[620px]:hidden" />}
+        <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seekSource(0)} disabled={idle} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+          <SkipBack size={18} />
         </IconButton>
       </div>
-      <div className="flex items-center justify-end gap-1">{children}</div>
+      <PlayButton
+        playing={playing}
+        label={withKey(playing ? "Pause" : "Play", "playPause")}
+        title={picture ? "A picture does not play" : withKey(playing ? "Pause" : "Play", "playPause")}
+        disabled={idle}
+        onClick={toggleSourcePlay}
+      />
+      <div className="flex min-w-0 items-center justify-between gap-1.5 pr-2 pl-2.5">
+        <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seekSource(duration)} disabled={idle} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+          <SkipForward size={18} />
+        </IconButton>
+        <div className="ml-auto flex items-center">{children}</div>
+      </div>
     </div>
   );
 }
@@ -169,7 +150,7 @@ export function Preview() {
   const looks = useEditor((s) => s.comparing !== null);
   const home = useEditor((s) => s.view === "home");
   const adjusted = useEditor((s) => !!s.snap && isGraded(s.snap.project));
-  const { muted, full, compare } = usePreview();
+  const { muted, loop, full, compare } = usePreview();
   const windowOpen = usePreviewWindow((s) => s.open);
   const picking = useFollow((s) => !!s.picking);
   const pickingScreen = useKey((s) => !!s.picking);
@@ -299,22 +280,25 @@ export function Preview() {
   const sourceBox = { w: box.w, h: Math.max(0, box.h - scrub) };
   const sourceFit = sourceBox.w / sourceBox.h > sourceAspect ? { h: sourceBox.h, w: sourceBox.h * sourceAspect } : { w: sourceBox.w, h: sourceBox.w / sourceAspect };
   const muteButton = (
-    <IconButton round label={withKey(muted ? "Unmute the preview" : "Mute the preview", "mute")} active={muted} onClick={toggleMuted}>
-      {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+    <IconButton round label={withKey(muted ? "Unmute the preview" : "Mute the preview", "mute")} active={muted} onClick={toggleMuted} className={TRANSPORT_FG}>
+      {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
     </IconButton>
   );
-  // The window only shows the video, so it opens while an agent edits too. The smallest preview leaves it to Shift+F.
-  const windowButton = (
+  // The window only shows the video, so it opens while an agent edits too. A narrow preview leaves it to Shift+F.
+  const windowButton = (hide: string) => (
     <LockReason.Provider value={null}>
-      <IconButton round label={withKey(windowOpen ? "Close the preview window" : "Open the preview window", "previewWindow")} active={windowOpen} onClick={() => void togglePreviewWindow()} className="@max-[440px]:hidden" data-preview-window>
-        <ScreenShare size={16} />
+      <IconButton round label={withKey(windowOpen ? "Close the preview window" : "Open the preview window", "previewWindow")} active={windowOpen} onClick={() => void togglePreviewWindow()} className={`${TRANSPORT_FG} ${hide}`} data-preview-window>
+        <ScreenShare size={18} />
       </IconButton>
     </LockReason.Provider>
   );
   const fullButton = (
-    <IconButton round label={withKey(full ? "Exit full screen" : "Full screen", "fullScreen")} onClick={() => void toggleFullPreview()}>
-      {full ? <Minimize size={16} /> : <Maximize size={16} />}
-    </IconButton>
+    <>
+      <span aria-hidden className="mr-1.5 ml-0.5 h-4 w-px shrink-0 bg-white/15" />
+      <IconButton round label={withKey(full ? "Exit full screen" : "Full screen", "fullScreen")} onClick={() => void toggleFullPreview()} className={TRANSPORT_ICON}>
+        {full ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+      </IconButton>
+    </>
   );
 
   return (
@@ -322,11 +306,11 @@ export function Preview() {
       ref={sectionRef}
       tabIndex={full ? -1 : undefined}
       onKeyDown={full ? trapTab : undefined}
-      className={`@container flex min-w-0 flex-col outline-none ${full ? "fixed inset-0 z-[70] bg-black" : "flex-1 rounded-xl bg-stage shadow-[inset_0_0_0_1px_rgb(255_255_255/.05)]"}`}
+      className={`@container flex min-w-0 flex-col outline-none ${full ? "fixed inset-0 z-[70] bg-black" : "flex-1 rounded-xl bg-stage"}`}
       aria-label="Preview"
     >
       {/* Clips the selection box of a layer scaled or rotated past the frame to the preview area. */}
-      <div ref={boxRef} className="relative mx-4 mt-3 min-h-0 flex-1 overflow-hidden">
+      <div ref={boxRef} className="relative mx-1 mt-1.5 min-h-0 flex-1 overflow-hidden">
         {cover && box.w > 0 && <CoverStage format={cover} box={box} />}
         {!cover && (
           <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex flex-col-reverse items-center gap-2">
@@ -373,8 +357,8 @@ export function Preview() {
               {reels && crop && canvas && picture > 0 && <CropGuide width={canvas.width} height={canvas.height} picture={picture} />}
               {empty && !engineError && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-6 text-center">
-                  <p className="text-[13px] text-fg">Your video appears here</p>
-                  <p className="text-[12px] text-muted">Add media to the timeline to start editing.</p>
+                  <p className="text-[13px] text-balance text-fg">Your video appears here</p>
+                  <p className="text-[12px] text-balance text-muted">Add media to the timeline to start editing.</p>
                 </div>
               )}
               {!connected && !engineError && <div className="skeleton absolute inset-0 opacity-60" aria-label="Connecting to preview" />}
@@ -403,78 +387,87 @@ export function Preview() {
           </div>
         </div>
       </div>
-      <div className={`flex shrink-0 justify-center px-5 py-2.5 @max-[460px]:px-2 ${full ? "relative flex-col items-center gap-2 @min-[1280px]:flex-row" : ""}`}>
-        {/* The top bar is hidden; what the AI is doing and its Stop stay in view beside the transport, where they take
+      <div className={`flex shrink-0 justify-center px-2 pt-[11px] pb-2.5 ${full ? "relative flex-col items-center gap-2 @min-[1280px]:flex-row" : ""}`}>
+        {/* The top bar and the timeline are hidden; what the AI is doing and its Stop stay in view beside the transport, where they take
             nothing from the video. A screen too narrow for both puts them above it. */}
         {full && (
           <div
             className="flex empty:hidden @min-[1280px]:absolute @min-[1280px]:inset-y-0 @min-[1280px]:right-[calc(50%+var(--transport-half)+12px)] @min-[1280px]:max-w-[calc(50%-var(--transport-half)-32px)] @min-[1280px]:items-center"
-            style={{ "--transport-half": cover || reels || source ? "310px" : "380px" } as React.CSSProperties}
+            style={{ "--transport-half": "372px" } as React.CSSProperties}
           >
-            <AiRunBar />
+            <AiRunCapsule />
           </div>
         )}
         {cover ? <CoverBar format={cover} /> : reels ? <ReelBar /> : source ? (
           <SourceTransport>
             {muteButton}
-            {windowButton}
+            {windowButton("@max-[460px]:hidden")}
             {fullButton}
           </SourceTransport>
-        ) : <div className="bar grid h-11 w-full max-w-[760px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full px-1.5">
-          <div className="flex min-w-0 items-center justify-between gap-1">
-            <Timecode duration={duration} />
-            {/* The speed changes nothing in the project, so it stays open to the user while an agent edits. */}
-            <LockReason.Provider value={null}>
-              <SpeedMenu disabled={empty} />
-            </LockReason.Provider>
+        ) : (
+          <div data-transport className={TRANSPORT}>
+            <div className="flex min-w-0 items-center justify-between gap-2 pr-2">
+              <Timecode duration={duration} />
+              <div className="flex items-center gap-2">
+                <IconButton round label={withKey(loop ? "Stop looping" : "Loop", "loop")} active={loop} onClick={toggleLoop} className={`${TRANSPORT_ICON} @max-[540px]:hidden`} data-loop>
+                  <Repeat size={18} />
+                </IconButton>
+                <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seek(0)} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+                  <SkipBack size={18} />
+                </IconButton>
+              </div>
+            </div>
+            <PlayButton playing={playing} label={withKey(playing ? "Pause" : "Play", "playPause")} title={withKey(playing ? "Pause" : "Play", "playPause")} disabled={empty} onClick={togglePlay} />
+            <div className="flex min-w-0 items-center justify-between gap-1.5 pr-2 pl-2.5">
+              <div className="flex items-center gap-1.5">
+                <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seek(duration)} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+                  <SkipForward size={18} />
+                </IconButton>
+                {/* The speed changes nothing in the project, so it stays open to the user while an agent edits. */}
+                <LockReason.Provider value={null}>
+                  <div className="@max-[460px]:hidden">
+                    <SpeedMenu disabled={empty} />
+                  </div>
+                </LockReason.Provider>
+              </div>
+              <div className="flex items-center">
+                {muteButton}
+                <IconButton
+                  round
+                  label={area ? (showSafe ? "Hide the safe zones for Reels and TikTok" : "Show the safe zones for Reels and TikTok") : "The safe zones apply to vertical videos"}
+                  active={showSafe && !!area}
+                  disabled={!area}
+                  onClick={toggleSafe}
+                  className={`${TRANSPORT_FG} @max-[620px]:hidden`}
+                  data-safe-zone
+                >
+                  <SquareDashed size={18} />
+                </IconButton>
+                {canvas && (
+                  <div className="@max-[340px]:hidden">
+                    <RatioMenu />
+                  </div>
+                )}
+                {/* Comparing changes nothing in the project, so it stays open to the user while an agent edits. */}
+                <LockReason.Provider value={null}>
+                  <IconButton
+                    round
+                    label={compare !== null ? "Stop comparing" : adjusted ? "Compare before and after the color" : "Nothing to compare: no clip has Log, a LUT, a filter or adjustments"}
+                    active={compare !== null}
+                    disabled={compare === null && !adjusted}
+                    onClick={toggleCompare}
+                    className={`${TRANSPORT_FG} @max-[680px]:hidden`}
+                    data-compare
+                  >
+                    <SquareSplitHorizontal size={18} />
+                  </IconButton>
+                </LockReason.Provider>
+                {windowButton("@max-[740px]:hidden")}
+                {fullButton}
+              </div>
+            </div>
           </div>
-          <div className="flex items-center gap-2.5">
-            <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seek(0)} disabled={empty} className="@max-[440px]:hidden">
-              <SkipBack size={16} />
-            </IconButton>
-            <button
-              type="button"
-              aria-label={withKey(playing ? "Pause" : "Play", "playPause")}
-              title={withKey(playing ? "Pause" : "Play", "playPause")}
-              disabled={empty}
-              onClick={togglePlay}
-              className="flex h-[38px] w-[38px] items-center justify-center rounded-full bg-fg text-black shadow-[0_1px_3px_rgb(0_0_0/.4)] transition-transform duration-[120ms] ease-out active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" className="translate-x-px" />}
-            </button>
-            <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seek(duration)} disabled={empty} className="@max-[440px]:hidden">
-              <SkipForward size={16} />
-            </IconButton>
-          </div>
-          <div className="flex items-center justify-end gap-1">
-            {muteButton}
-            {/* Comparing changes nothing in the project, so it stays open to the user while an agent edits. */}
-            <LockReason.Provider value={null}>
-              <IconButton
-                round
-                label={compare !== null ? "Stop comparing" : adjusted ? "Compare before and after the color" : "Nothing to compare: no clip has Log, a LUT, a filter or adjustments"}
-                active={compare !== null}
-                disabled={compare === null && !adjusted}
-                onClick={toggleCompare}
-                data-compare
-              >
-                <SquareSplitHorizontal size={16} />
-              </IconButton>
-            </LockReason.Provider>
-            <IconButton
-              round
-              label={area ? (showSafe ? "Hide the Reels and TikTok safe zone" : "Show the Reels and TikTok safe zone") : "The safe zone applies to vertical videos"}
-              active={showSafe && !!area}
-              disabled={!area}
-              onClick={toggleSafe}
-            >
-              <Smartphone size={16} />
-            </IconButton>
-            {canvas && <RatioMenu />}
-            {windowButton}
-            {fullButton}
-          </div>
-        </div>}
+        )}
       </div>
       {/* Last, so it never comes before the frame among the preview's canvases; it draws under everything. */}
       {glowing && (

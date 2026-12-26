@@ -49,7 +49,7 @@ def export(r):
     r.check('quitting removes the unfinished export', gone, [p.name for p in r.work.glob('.nuzky-part-*')])
 
 
-DIALOG = "return document.querySelector('[role=dialog]')?.textContent ?? ''"
+DIALOG = "return (document.querySelector('[role=dialog]')?.textContent ?? '').replace(/\\s*·\\s*/g, ' · ')"
 PRESETS = """return [...document.querySelectorAll('[role=menu][aria-label=Preset] [role=menuitemradio]')]
   .map((i) => ({text: i.textContent, disabled: i.getAttribute('aria-disabled') === 'true', reason: i.title}))"""
 PICK = """[...document.querySelectorAll('[role=menu][aria-label=Preset] [role=menuitemradio]')]
@@ -74,7 +74,7 @@ def youtube(r, start_export):
     items = open_presets(r)
     usable = [i['text'] for i in items if not i['disabled']]
     r.check('the preset menu offers Custom and the YouTube presets first, with their sizes',
-            usable == ['Custom', 'YouTube 1080p1920×1080', 'YouTube 4K3840×2160'], usable)
+            usable == ['Custom', 'YouTube 1080p1920 × 1080', 'YouTube 4K3840 × 2160'], usable)
     blocked = {i['text']: i['reason'] for i in items if i['disabled']}
     r.check('the presets for other formats are listed after them, disabled, each saying what it needs',
             [i['disabled'] for i in items] == [False] * 3 + [True] * 4
@@ -105,10 +105,9 @@ def youtube(r, start_export):
                'fps': int(r.s.run(PRESSED, 'Frame rate')), 'quality': 'recommended',
                'preset': json.loads(r.s.run("return localStorage.getItem('nuzky.export')"))['preset']}
     r.check('YouTube 1080p sets 1920x1080 with -14 LUFS and keeps 25 fps, ready to export',
-            'YouTube 1080p' in dialog and '1920×1080' in dialog and 'Loudness up to −14 LUFS' in dialog
+            'YouTube 1080p' in dialog and '1920 × 1080' in dialog and 'Loudness up to −14 LUFS' in dialog
             and options == {'resolution': 1080, 'fps': 25, 'quality': 'recommended', 'preset': 'youtube_1080p'}
-            and r.s.run("return [...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Export…')"
-                        ".getAttribute('aria-disabled') !== 'true'"), [options, dialog[:300]])
+            and r.s.run(f"return {EXPORT}.getAttribute('aria-disabled') !== 'true'"), [options, dialog[:300]])
     r.shot('export-youtube-1080p')
     r.key('Escape')
     r.check('Esc then closes the dialog', wait(lambda: not r.s.run(DIALOG), 5))
@@ -123,7 +122,7 @@ def youtube(r, start_export):
 def file_dialog(r):
     sheet = r.s.path + '/nuzky/sheet'
     toasts = "return document.querySelector('[aria-label=Notifications]').textContent"
-    export = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Export…').click()"
+    export = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Change…').click()"
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
     r.key('e', ctrlKey=True)
@@ -142,7 +141,7 @@ def file_dialog(r):
     # before the first check and must still be open after it.
     clicked = time.monotonic()
     r.s.run(export)
-    r.check('Export… opens the save dialog again', wait(lambda: webdriver('GET', sheet), 5))
+    r.check('Change… opens the folder dialog again', wait(lambda: webdriver('GET', sheet), 5))
     first = time.monotonic()
     time.sleep(0.6)
     webdriver('POST', sheet + '/cancel')
@@ -168,8 +167,48 @@ def file_dialog(r):
 
 
 if MACOS:
-    flow('file_dialog', 'On macOS a save dialog macOS leaves off the screen closes within seconds and a toast says to '
-         'reopen Nuzky, while one it shows stays open')(file_dialog)
+    flow('file_dialog', 'On macOS a file dialog macOS leaves off the screen, here Save to\'s Change… in the export dialog, closes '
+         'within seconds and a toast says to reopen Nuzky, while one it shows stays open')(file_dialog)
+
+
+EXPORT = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Export')"
+SET_NAME = """const i = document.getElementById('export-file-name');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, arguments[0]);
+    i.dispatchEvent(new Event('input', {bubbles: true}));"""
+CAPSULE = "return document.querySelector('header [data-export-capsule]')?.textContent ?? ''"
+EXPORTS = "return Object.values(window.__nuzky.store.getState().jobs).filter((j) => j.kind === 'export').map((j) => j.id)"
+
+
+def press_export(r):
+    """Presses Export in the open dialog and returns the id of the export the press added: the dialog forgets its job as
+    soon as the export ends, which a short sound alone does between two polls."""
+    before = r.s.run(EXPORTS)
+    r.s.run(f'{EXPORT}.click()')
+    return wait(lambda: next((i for i in r.s.run(EXPORTS) if i not in before), None), 15)
+
+
+def start_export(r, path):
+    """Exports from the open dialog to `path`, over a file already there, and returns the export's id."""
+    save_as(r, path)
+    r.s.run("document.querySelector('[role=dialog] [role=alert] input[type=checkbox]:not(:checked)')?.click()")
+    wait(lambda: r.s.run(f"return {EXPORT}.getAttribute('aria-disabled') !== 'true'"), 5)
+    return press_export(r)
+
+
+def export_now(r, timeout=300):
+    """Presses Export in the open dialog and returns the export's job once it ends."""
+    job_id = press_export(r)
+    return job_id and wait(lambda: (j := r.s.run('return window.__nuzky.store.getState().jobs[arguments[0]] ?? null', job_id))
+                           and j['status'] != 'running' and j, timeout)
+
+
+def save_as(r, path):
+    """Points the open Export dialog at `path`: Save to its folder through Change…, File name its name without the extension."""
+    r.s.run('window.__nuzky.answerNextFolder(arguments[0])', str(path.parent))
+    r.s.run("[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Change…').click()")
+    wait(lambda: r.s.run("return [...document.querySelectorAll('[role=dialog] [title]')].some((e) => e.title === arguments[0])", str(path.parent)), 5)
+    r.s.run(SET_NAME, path.stem)
+    time.sleep(0.4)  # what is already there is looked up once the name rests
 
 
 def sound_of(path):

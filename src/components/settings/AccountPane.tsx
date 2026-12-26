@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, ExternalLink, Loader2, Mail, RefreshCw } from "lucide-react";
+import { AlertCircle, AlertTriangle, ArrowUpRight, Check, HardDrive, Loader2, Mail, RefreshCw, Scissors, UserRound } from "lucide-react";
 import { cancelSignIn, check, initial, manage, signIn, signOut, syncNow, useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
 import { syncedLabel } from "../../lib/revisions";
 import type { AccountStatus } from "../../lib/types";
 import { GoogleLogo } from "../GoogleLogo";
 import { Button } from "../ui";
+import { Group, Item } from "./parts";
 
-const CARD = "rounded-xl bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]";
+const CARD = "rounded-[10px] border border-white/[.05] bg-white/[.024]";
+const THIS_COMPUTER = navigator.userAgent.includes("Mac") ? "this Mac" : "this computer";
 
 /** Google's own Sign in with Google button in its dark format, as Google's branding guidelines ask. */
 export function GoogleButton({ size = "h-10 w-[236px] text-[14px]" }: { size?: string }) {
@@ -84,7 +86,7 @@ function SignedOut({ email }: { email: string | null }) {
 }
 
 /** "Synced 12 min ago", kept current while it shows. */
-function useSyncedLabel(ms: number | null) {
+export function useSyncedLabel(ms: number | null) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -93,47 +95,46 @@ function useSyncedLabel(ms: number | null) {
   return ms === null ? null : syncedLabel(ms, now);
 }
 
-/** Your style and caption styles: when they last synced, or why they didn't, and Sync now. */
+/** Your style and caption styles: when they last synced, or why they didn't, History… and Sync now. */
 function SyncRow() {
   const sync = useAccount((s) => s.sync);
   const synced = useSyncedLabel(sync?.syncedMs ?? null);
   const syncing = !sync || sync.syncing;
+  const state =
+    sync?.error && !syncing ? (
+      <span role="status" className="flex items-start gap-1.5 leading-[18px] text-fg">
+        <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />
+        {sync.error}
+      </span>
+    ) : (
+      <span role="status" className="flex items-center gap-1.5">
+        {!syncing && synced && <Check size={12} strokeWidth={2.5} className="shrink-0 text-ok" />}
+        {syncing ? "Syncing…" : (synced ?? "The same on every computer you sign in on")}
+      </span>
+    );
   return (
-    <div className="flex min-h-[44px] items-center gap-3 border-t border-white/[.06] px-3.5 py-2.5">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-[13px] font-medium text-fg">Your style and caption styles</span>
-        {sync?.error && !syncing ? (
-          <span role="status" className="flex items-start gap-1.5 text-[12px] leading-[18px] text-fg">
-            <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />
-            {sync.error}
-          </span>
-        ) : (
-          <span role="status" className="text-[12px] text-muted">
-            {syncing ? "Syncing…" : (synced ?? "The same on every computer you sign in on")}
-          </span>
-        )}
-      </div>
+    <Item icon={<Scissors size={15} />} title="Your style and caption styles" detail={state}>
       <Button pill onClick={() => openHistory()}>
         History…
       </Button>
-      <Button pill disabled={syncing} disabledReason="Syncing…" onClick={syncNow}>
+      <Button pill disabled={syncing} disabledReason="Syncing…" onClick={syncNow} className="gap-1.5">
         <RefreshCw size={12} className={syncing ? "animate-spin" : undefined} />
         Sync now
       </Button>
-    </div>
+    </Item>
   );
 }
 
 function SignedIn({ status }: { status: Extract<AccountStatus, { state: "signedIn" }> }) {
   const action = useAccount((s) => s.action);
   return (
-    <div role="group" aria-label="Nuzky account" className={`flex flex-col ${CARD}`}>
-      <div className="flex min-h-[64px] items-center gap-3 px-3.5 py-3">
-        <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/[.14] text-[16px] font-semibold text-fg">
+    <div className="flex flex-col gap-4">
+      <div role="group" aria-label="Nuzky account" className={`flex min-h-[76px] items-center gap-3.5 p-4 ${CARD}`}>
+        <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-avatar text-[18px] font-semibold text-white">
           {initial(status)}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13px] font-medium text-fg" title={status.name ?? status.email}>
+        <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
+          <span className="truncate text-[15px] font-semibold text-fg" title={status.name ?? status.email}>
             {status.name ?? status.email}
           </span>
           {status.name && (
@@ -147,20 +148,22 @@ function SignedIn({ status }: { status: Extract<AccountStatus, { state: "signedI
           disabled={action !== null}
           disabledReason={action === "signingOut" ? "Signing out…" : "Finish signing in first"}
           onClick={() => void signOut()}
+          className="h-7 px-3 text-[12px] font-semibold shadow-none"
         >
           {action === "signingOut" ? "Signing out…" : "Sign out"}
         </Button>
       </div>
-      <SyncRow />
-      <div className="flex min-h-[44px] items-center gap-3 border-t border-white/[.06] px-3.5 py-2.5">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-[13px] font-medium text-fg">Manage account</span>
-          <span className="text-[12px] text-muted">Set or change your password, or delete your account</span>
-        </div>
-        <Button pill data-autofocus onClick={() => void manage()}>
-          Open <ExternalLink size={12} />
-        </Button>
-      </div>
+      <Group title="Synced to your account">
+        <SyncRow />
+        <Item icon={<HardDrive size={15} />} title="Projects and footage" detail={`Stay on ${THIS_COMPUTER}. Only your style syncs.`} />
+      </Group>
+      <Group title="Account">
+        <Item icon={<UserRound size={15} />} title="Manage account" detail="Set or change your password, or delete your account">
+          <Button pill data-autofocus onClick={() => void manage()} className="gap-1.5">
+            Open in browser <ArrowUpRight size={12} />
+          </Button>
+        </Item>
+      </Group>
     </div>
   );
 }

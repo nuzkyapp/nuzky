@@ -1,3 +1,4 @@
+import { flipTransform, flipsOf } from "../../lib/flip";
 import { useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ChevronDown, GripVertical, Minus, Plus, X } from "lucide-react";
 import { followPointer } from "../../lib/drag";
@@ -117,7 +118,8 @@ function MaskList({ clip, masks, chosen }: { clip: Clip; masks: Mask[]; chosen: 
  * shares of its width and height.
  */
 export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
-  const shown = useEditor((s) => JSON.stringify(masksOf(transformAtPlayhead(clip, readoutTime(s)))));
+  const flips = flipsOf(clip);
+  const shown = useEditor((s) => JSON.stringify(masksOf(flipTransform(transformAtPlayhead(clip, readoutTime(s)), flips))));
   const masks = useMemo(() => JSON.parse(shown) as Mask[], [shown]);
   const drawing = useMaskUi((s) => (s.drawing?.clipId === clip.id ? s.drawing : null));
   const picked = useChosenMask(clip.id, masks.length);
@@ -133,7 +135,7 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
     const r = e.currentTarget.getBoundingClientRect();
     setMenu({ x: r.right, y: r.bottom + 4, keyboard: e.detail === 0, change });
   };
-  const set = (key: Value, value: number) => setClipTransform(clip.id, (t) => maskValues(t, chosen, { [key]: value }), `${clip.id}:mask:${chosen}:${key}`);
+  const set = (key: Value, value: number) => setClipTransform(clip.id, (t) => maskValues(t, chosen, { [key]: value }, flips), `${clip.id}:mask:${chosen}:${key}`);
 
   return (
     <Section
@@ -194,7 +196,7 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
           )}
           <Slider label="Rotation" name="Mask rotation" neutral={0} value={mask.rotation} min={-180} max={180} step={1} unit="°" format={pct} onChange={(v) => set("rotation", v)} />
           <Slider label="Feather" name="Mask feather" neutral={0} value={mask.feather * 100} min={0} max={100} step={1} unit="%" format={pct} onChange={(v) => set("feather", v / 100)} />
-          <Checkbox label="Invert" checked={!!mask.invert} title="Swap the inside of the shape and the outside" onChange={(invert) => void editClip(clip.id, (c) => maskInvert(c, chosen, invert))} />
+          <Checkbox toggle label="Invert" checked={!!mask.invert} title="Swap the inside of the shape and the outside" onChange={(invert) => void editClip(clip.id, (c) => maskInvert(c, chosen, invert))} />
         </div>
       )}
       {menu && (

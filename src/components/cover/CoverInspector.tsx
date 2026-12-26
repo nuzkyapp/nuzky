@@ -31,10 +31,10 @@ import {
 import { DEFAULT_TRANSFORM, sameStyle } from "../../lib/presets";
 import { aiLocked, patched, undoAction, useEditor, type StylePatch } from "../../lib/store";
 import type { Thumbnail, ThumbnailFormat } from "../../lib/types";
-import { InspectorHeader } from "../inspector/Header";
+import { BODY, InspectorHeader } from "../inspector/Header";
 import { MainStyle, MoreStyleFold } from "../inspector/TextSection";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
-import { AiLock, Button, ColorInput, Disclosure, IconButton, Menu, PresetTile, Section, Segmented, Slider, Switch, TextSwatch, useLockReason } from "../ui";
+import { AiLock, Button, ColorInput, IconButton, Menu, PresetTile, Section, Segmented, Slider, Switch, TextSwatch, useLockReason } from "../ui";
 import { useShownCover } from "./CoverStage";
 import { useKeyLabels } from "../../lib/keys";
 
@@ -48,12 +48,12 @@ function PersonSwitch({ label, checked, onChange }: { label: string; checked: bo
   const models = useCover((s) => s.models);
   const download = !checked && !!models && !models.downloaded && !models.unavailable;
   return (
-    <div className="flex min-h-6 items-center justify-between gap-2">
-      <span className="text-[13px] text-fg">{label}</span>
+    <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+      <span className="text-[13px] whitespace-nowrap text-fg">{label}</span>
       {download ? (
         <Button
           pill
-          className="h-6 shrink-0 gap-1 px-2.5 text-[12px]"
+          className="h-6 shrink-0 gap-1 px-2 text-[12px]"
           title={`${label} needs the cover models, downloaded once`}
           onClick={() => {
             onChange(true);
@@ -166,8 +166,8 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cover-inspector">
-      <InspectorHeader icon={ImageIcon} title={title} detail={`${f.width}×${f.height}`} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <InspectorHeader icon={ImageIcon} title={title} detail={`${f.width} × ${f.height}`} />
+      <div className={BODY}>
         <Section>
           <div className="grid grid-cols-2 gap-2">
             <Button className="w-full" onClick={() => void addText(format)}>
@@ -226,13 +226,16 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
             </>
           )}
         </Section>
-        <Disclosure
+        <Section
           title="Picture"
-          summary="Zoom, position, rotation"
-          open={zoomOpen}
-          onToggle={() => {
-            setZoom(!zoomOpen);
-            if (zoomOpen && frameSelected) useCover.setState({ selected: null });
+          fold={{
+            open: zoomOpen,
+            summary: "Zoom, position, rotation",
+            set: false,
+            onToggle: () => {
+              setZoom(!zoomOpen);
+              if (zoomOpen && frameSelected) useCover.setState({ selected: null });
+            },
           }}
         >
           <Slider label="Zoom" value={cover.frame.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => void frame({ scale: v / 100 }, "scale")} />
@@ -242,13 +245,11 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
           <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" onClick={() => void frame(DEFAULT_TRANSFORM, "reset")}>
             <RotateCcw size={13} /> Reset
           </Button>
-        </Disclosure>
+        </Section>
         {!draft && (
-          <div className="px-4 py-3">
-            <Button variant="ghost" className="h-7 px-2 text-[12px]" onClick={() => void removeCover()}>
-              <Trash2 size={13} /> Remove {format === "cover_9x16" ? "cover" : "thumbnail"}
-            </Button>
-          </div>
+          <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" onClick={() => void removeCover()}>
+            <Trash2 size={13} /> Remove {format === "cover_9x16" ? "cover" : "thumbnail"}
+          </Button>
         )}
       </div>
     </div>
@@ -289,15 +290,17 @@ function OverlayInspector({ format, index }: { format: ThumbnailFormat; index: n
   const t = overlay.transform;
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cover-image-inspector">
-      <div className="flex items-start justify-between pr-2">
-        <InspectorHeader icon={ImageIcon} title="Image" detail={asset?.name ?? "Missing image"} />
-        <div className="flex items-center gap-0.5 pt-3">
-          <IconButton label={withKey("Delete image", "delete")} onClick={() => void deleteOverlay(format, index)}>
+      <InspectorHeader
+        icon={ImageIcon}
+        title="Image"
+        detail={asset?.name ?? "Missing image"}
+        actions={
+          <IconButton label={withKey("Delete image", "delete")} className="size-7 rounded-md" quiet onClick={() => void deleteOverlay(format, index)}>
             <Trash2 size={15} />
           </IconButton>
-        </div>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+        }
+      />
+      <div className={BODY}>
         <Section>
           {/* 100 % is as large as fits on the cover; dragging a corner goes no smaller than 10 % either. */}
           <Slider label="Size" value={t.scale * 100} min={10} max={200} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
@@ -333,18 +336,22 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
   const t = text.transform;
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cover-text-inspector">
-      <div className="flex items-start justify-between pr-2">
-        <InspectorHeader icon={Type} title="Text" detail={`On the ${format === "cover_9x16" ? "9:16 cover" : "YouTube thumbnail"}`} />
-        <div className="flex items-center gap-0.5 pt-3">
-          <IconButton label="Duplicate text" onClick={() => void duplicate()}>
-            <Copy size={15} />
-          </IconButton>
-          <IconButton label={withKey("Delete text", "delete")} onClick={() => void remove()}>
-            <Trash2 size={15} />
-          </IconButton>
-        </div>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <InspectorHeader
+        icon={Type}
+        title="Text"
+        detail={`On the ${format === "cover_9x16" ? "9:16 cover" : "YouTube thumbnail"}`}
+        actions={
+          <>
+            <IconButton label="Duplicate text" className="size-7 rounded-md" quiet onClick={() => void duplicate()}>
+              <Copy size={15} />
+            </IconButton>
+            <IconButton label={withKey("Delete text", "delete")} className="size-7 rounded-md" quiet onClick={() => void remove()}>
+              <Trash2 size={15} />
+            </IconButton>
+          </>
+        }
+      />
+      <div className={BODY}>
         <Section>
           <CoverTextField format={format} index={index} text={text.text} />
           <div className="grid grid-cols-3 gap-2">
@@ -376,7 +383,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
           <MainStyle style={text.style} setStyle={setStyle} scale={text.transform.scale} maxSize={maxTextSize(format)} />
         </Section>
         <MoreStyleFold style={text.style} setStyle={setStyle} />
-        <Disclosure title="Position" summary="Scale, rotation, opacity" open={position} onToggle={() => setPosition(!position)}>
+        <Section title="Position" fold={{ open: position, summary: "Scale, rotation, opacity", set: false, onToggle: () => setPosition(!position) }}>
           <Slider label="Scale" value={t.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => setTransform({ scale: v / 100 }, "scale")} />
           <Slider label="Position X" value={t.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => setTransform({ x: v / 100 }, "x")} />
           <Slider label="Position Y" value={t.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => setTransform({ y: v / 100 }, "y")} />
@@ -385,7 +392,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
           <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" onClick={() => setTransform(DEFAULT_TRANSFORM, "reset")}>
             <RotateCcw size={13} /> Reset
           </Button>
-        </Disclosure>
+        </Section>
       </div>
     </div>
   );

@@ -8,9 +8,11 @@ import { currentEpoch, projectDuration, useEditor } from "../lib/store";
 import { formatTime } from "../lib/time";
 import { NO_CLIPS, TIMELINE_FORMATS, leftOutLine } from "../lib/timelineFormats";
 import type { TimelineExport as Exported, TimelineFormat } from "../lib/types";
+import { EXPORT_LABEL, FORM } from "./ExportFile";
 import { Button, Notice, Segmented } from "./ui";
 
 const FORMAT_KEY = "nuzky.export.timeline";
+const PRIMARY = "h-[34px] px-[18px] shadow-[inset_0_1px_0_rgb(255_255_255/.12)]";
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Nuzky export";
 
@@ -22,7 +24,7 @@ function savedFormat(): TimelineFormat {
 /** What did not come over, as the opened draft lists it: missing media with a warning, the rest muted. */
 function LeftOut({ lines }: { lines: string[] }) {
   return (
-    <ul aria-label="Stays in Nuzky" className="max-h-[min(220px,calc(100vh-420px))] overflow-y-auto rounded-xl bg-white/[.055] px-3 py-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,.06)]">
+    <ul aria-label="Stays in Nuzky" className="max-h-[min(220px,calc(100vh-420px))] overflow-y-auto rounded-[10px] bg-white/[.055] px-3 py-1 shadow-[inset_0_0_0_1px_rgba(255,255,255,.06)]">
       {lines.map((line) => {
         const { what, count, missing } = leftOutLine(line);
         return (
@@ -122,38 +124,34 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
   const blocked = empty ?? (shown?.error ? plainError(shown.error) : null);
   const leftOut = saved ? saved.leftOut : (shown?.result?.leftOut ?? null);
   return (
-    <div ref={root} className="flex flex-col">
-      <fieldset disabled={!!saved || busy} className="min-w-0 disabled:opacity-50">
-        <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
-          <span className="text-right text-[13px] text-muted">Editor</span>
-          <Segmented
-            label="Editor"
-            value={format}
-            onChange={(id) => {
-              setFormat(id);
-              localStorage.setItem(FORMAT_KEY, id);
-              setError(null);
-              setExists(null);
-            }}
-            options={TIMELINE_FORMATS.map(({ id, label, title }) => ({ id, label, title }))}
-          />
-          <span className="text-right text-[13px] text-muted">Captions</span>
-          <p className="min-w-0 break-words text-[13px] text-fg">
-            {captions.length === 0 ? <span className="text-muted">No captions to save</span> : `${captions.join(" · ")}, beside the .${format}`}
-          </p>
-        </div>
-      </fieldset>
-
-      <div className="mt-4 flex flex-col gap-3 empty:hidden">
-        {!saved && blocked && (
-          <Notice kind="warn">{blocked}</Notice>
-        )}
-        {/* Once saved, the list stays, quieter: it is what to do again in the other editor. */}
+    <div ref={root} className="contents">
+      <div className="flex min-h-0 flex-col gap-3.5 overflow-y-scroll border-t border-white/[.07] py-5 pr-2.5 pl-5">
+        <fieldset disabled={!!saved || busy} className="min-w-0 disabled:opacity-50">
+          <div className={FORM}>
+            <span className={EXPORT_LABEL}>Editor</span>
+            <Segmented
+              label="Editor"
+              value={format}
+              onChange={(id) => {
+                setFormat(id);
+                localStorage.setItem(FORMAT_KEY, id);
+                setError(null);
+                setExists(null);
+              }}
+              options={TIMELINE_FORMATS.map(({ id, label, title }) => ({ id, label, title }))}
+            />
+            <span className={EXPORT_LABEL}>Captions</span>
+            <p className="min-w-0 text-[13px] break-words text-fg">
+              {captions.length === 0 ? <span className="text-muted">No captions to save</span> : `${captions.join(" · ")}, beside the .${format}`}
+            </p>
+          </div>
+        </fieldset>
+        {!saved && blocked && <Notice kind="warn">{blocked}</Notice>}
         {leftOut && (
-          <div className={`flex flex-col gap-3 ${saved ? "opacity-50" : ""}`}>
+          <div className={`flex flex-col gap-2.5 ${saved ? "opacity-50" : ""}`}>
             {leftOut.length > 0 ? (
               <>
-                <p className="text-[13px] text-muted">These stay in Nuzky:</p>
+                <p className="text-[12px] font-medium text-muted">These stay in Nuzky</p>
                 <LeftOut lines={leftOut} />
               </>
             ) : (
@@ -165,7 +163,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
           </div>
         )}
         {saved && (
-          <div className="flex items-start gap-2 rounded-xl bg-ok/10 p-3 text-[13px] text-fg" role="status">
+          <div className="flex items-start gap-2 rounded-[10px] border border-ok/30 bg-ok/10 p-3 text-[12px] font-medium text-fg" role="status">
             <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="break-all">{savedTo(saved.path)}</span>
@@ -179,7 +177,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
           </Notice>
         )}
         {error && (
-          <div className="flex items-start gap-2 rounded-xl bg-danger/10 p-3 text-[13px] text-danger" role="alert">
+          <div className="flex items-start gap-2 rounded-[10px] border border-danger/30 bg-danger/10 p-3 text-[12px] font-medium text-danger" role="alert">
             <AlertCircle size={16} className="mt-px shrink-0" />
             <span className="flex min-w-0 flex-col gap-1">
               <span className="break-words">Export failed: {plainError(error)}</span>
@@ -189,36 +187,36 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
         )}
       </div>
 
-      <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-white/[.08] pt-4">
+      <div data-tips-end className="flex shrink-0 items-center justify-end gap-2 border-t border-white/[.07] px-5 py-3.5">
         {saved ? (
           <>
-            <Button pill onClick={() => showInFolder(saved.path)}>
+            <Button pill className="h-[34px] px-4" onClick={() => showInFolder(saved.path)}>
               Show in folder
             </Button>
-            <Button pill variant="primary" data-autofocus onClick={close}>
+            <Button pill variant="primary" data-autofocus className={PRIMARY} onClick={close}>
               Done
             </Button>
           </>
         ) : exists && own ? (
           <>
-            <Button pill data-autofocus onClick={() => (setExists(null), pickAndRun())}>
+            <Button pill data-autofocus className="h-[34px] px-4" onClick={() => (setExists(null), pickAndRun())}>
               Choose another name…
             </Button>
-            <Button pill variant="danger" onClick={() => run(own.path, true, true, own.format)}>
+            <Button pill variant="danger" className="h-[34px] px-[18px]" onClick={() => run(own.path, true, true, own.format)}>
               Replace
             </Button>
           </>
         ) : (
           <>
-            <Button pill onClick={close}>
+            <Button pill className="h-[34px] px-4" onClick={close}>
               Close
             </Button>
             {error && own ? (
-              <Button pill variant="primary" data-autofocus disabled={busy} onClick={() => run(own.path, own.replaceTimeline, false, own.format)}>
+              <Button pill variant="primary" data-autofocus className={PRIMARY} disabled={busy} onClick={() => run(own.path, own.replaceTimeline, false, own.format)}>
                 Retry
               </Button>
             ) : (
-              <Button pill variant="primary" data-autofocus disabled={busy || !!blocked} disabledReason={blocked ?? undefined} onClick={pickAndRun}>
+              <Button pill variant="primary" data-autofocus className={PRIMARY} disabled={busy || !!blocked} disabledReason={blocked ?? undefined} onClick={pickAndRun}>
                 Export…
               </Button>
             )}

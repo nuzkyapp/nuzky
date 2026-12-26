@@ -3,7 +3,7 @@ import os
 import subprocess
 import time
 
-from e2e.export_part import EXPORT
+from e2e.export import CAPSULE, EXPORTS, start_export
 from e2e.harness import FIXTURES, flow, wait
 from e2e.home import resize
 
@@ -22,8 +22,8 @@ GROUP = """return (([g]) => g && {on: g.querySelector('[aria-pressed=true]')?.te
 PRESS = """[...document.querySelectorAll(`[role=dialog] [role=group][aria-label='${arguments[0]}'] button`)]
   .find((b) => b.textContent === arguments[1]).click()"""
 FITS = """return (({top, bottom}) => top >= 0 && bottom <= innerHeight)(document.querySelector('[role=dialog]').getBoundingClientRect())
-  && [...document.querySelectorAll('[role=dialog] button')].some((b) => b.textContent === 'Export…' && b.getBoundingClientRect().bottom <= innerHeight)"""
-SEEN = """return ((g) => g.getBoundingClientRect().bottom <= g.closest('.overflow-y-auto').getBoundingClientRect().bottom + 1)(
+  && [...document.querySelectorAll('[role=dialog] button')].some((b) => b.textContent.trim() === 'Export' && b.getBoundingClientRect().bottom <= innerHeight)"""
+SEEN = """return ((g) => g.getBoundingClientRect().bottom <= g.closest('.overflow-y-scroll').getBoundingClientRect().bottom + 1)(
   document.querySelector(`[role=dialog] [role=group][aria-label='${arguments[0]}']`))"""
 TYPE = """(() => { const i = document.querySelector("[role=dialog] input[aria-label^='Bit rate']"); i.focus();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, arguments[0]);
@@ -43,10 +43,10 @@ def pick(r, name):
 
 
 def save(r, target):
-    """Clicks Export…, answers the save dialog with `target` and returns what the app offered there."""
-    count = r.s.run('window.__nuzky.answerNextSave(arguments[0]); return window.__nuzky.savesAsked.length', str(target))
-    r.s.run(f'{EXPORT}.click()')
-    return wait(lambda: r.s.run('return window.__nuzky.savesAsked[arguments[0]] ?? null', count), 5)
+    """Points the dialog at `target`, allows replacing a file there and presses Export; returns the file name it showed."""
+    offered = r.s.run("return document.getElementById('export-file-name')?.parentElement.parentElement.textContent ?? null")
+    r.exporting = start_export(r, target)
+    return offered
 
 
 def group(r, name, settled=lambda g: True):
@@ -58,8 +58,20 @@ b?.click(); return !!b"""
 
 
 def exported(r):
-    job = wait(lambda: (j := r.s.run('const s = window.__nuzky.store.getState(); return s.jobs[s.exportJobId] ?? null')) and j['status'] != 'running' and j, 300)
+    job = r.exporting and wait(lambda: (j := r.s.run('return window.__nuzky.store.getState().jobs[arguments[0]] ?? null', r.exporting)) and j['status'] != 'running' and j, 300)
     return job or {}
+
+
+def retried(r):
+    """Presses Retry and returns the job it started once it ends."""
+    before = r.s.run(EXPORTS)
+    r.s.run(DIALOG_BUTTON, 'Retry')
+    r.exporting = wait(lambda: next((i for i in r.s.run(EXPORTS) if i not in before), None), 15)
+    return exported(r)
+
+
+def shown_format(r):
+    return r.s.run("return document.querySelector(\"[role=dialog] button[aria-label^='Format:']\")?.getAttribute('aria-label') ?? null")
 
 
 def video(path):
@@ -82,7 +94,7 @@ def export_formats(r):
     wait(lambda: r.s.run(DIALOG), 5)
     fold = wait(lambda: r.s.run(ADVANCED), 5)
     r.check('Advanced is folded, says what is in it, and the export starts as H.264', fold and not fold['open']
-            and 'Format, bit rate, encoder' in fold['text'] and 'MP4 · H.264 + AAC' in r.s.run(DIALOG), [fold, r.s.run(DIALOG)[:200]])
+            and 'Bit rate, encoder' in fold['text'] and shown_format(r) == 'Format: MP4 · H.264 · AAC', [fold, r.s.run(DIALOG)[:200]])
     r.shot('formats-folded')
     r.s.run(TOGGLE)
     encoder = group(r, 'Encoder', lambda g: 'Looking' not in g['reason'])
@@ -91,7 +103,7 @@ def export_formats(r):
     r.s.run(OPEN_FORMATS)
     items = wait(lambda: r.s.run(FORMATS), 5) or []
     r.check('the formats are listed, each one that cannot be written with its reason', [i['text'].split('MP4')[0].split('MOV')[0] for i in items]
-            == ['H.264', 'HEVC', 'AV1', 'ProRes 422', 'ProRes 4444'] and all(not i['disabled'] or i['reason'] for i in items), items)
+            == ['H.264', 'HEVC', 'AV1', 'ProRes 422', 'ProRes 4444', 'HEVC HDR'] and all(not i['disabled'] or i['reason'] for i in items), items)
     r.shot('formats-menu')
     r.s.run(PICK, 'AV1')
 
@@ -99,7 +111,7 @@ def export_formats(r):
     r.s.run(PRESS, 'Bit rate', 'Custom')
     wait(lambda: r.s.run("return !!document.querySelector(\"[role=dialog] input[aria-label^='Bit rate']\")"), 5)
     r.s.run(TYPE, '8')
-    said = wait(lambda: 'about 15 MB' in r.s.run(DIALOG).replace('\n', ' '), 5)
+    said = wait(lambda: 'About 15 MB' in r.s.run(DIALOG).replace('\n', ' '), 5)
     r.check('a custom bit rate sets the estimated size and no quality is chosen', said and group(r, 'Quality')['on'] is None,
             [r.s.run(DIALOG), group(r, 'Quality')])
     r.shot('formats-bitrate')
@@ -110,7 +122,7 @@ def export_formats(r):
         r.check('unfolding Advanced there scrolls it into view', r.s.run(SEEN, 'Encoder'))
         r.shot('formats-small')
         resize(r, 1440, 900)
-    r.s.run(PRESS, 'Quality', 'Recommended')
+    r.s.run(PRESS, 'Quality', 'Balanced')
     r.check('choosing a quality takes the bit rate back', group(r, 'Bit rate')['on'] == 'By quality', group(r, 'Bit rate'))
 
     pick(r, 'ProRes 4444')
@@ -121,9 +133,9 @@ def export_formats(r):
     hardware = group(r, 'Encoder', lambda g: 'Looking' not in g['reason'])['on'] == 'Hardware'
     target = r.work / 'title.mov'
     offered = save(r, target)
-    r.check('Export… offers a .mov', offered and offered.endswith('.mov'), offered)
+    r.check('the file name ends in .mov', offered and offered.endswith('.mov'), offered)
     if hardware:
-        r.check('the progress says that the hardware encoder failed', wait(lambda: 'Hardware encoder failed, rendering again' in r.s.run(DIALOG), 60), r.s.run(DIALOG))
+        r.check('the progress says that the hardware encoder failed', wait(lambda: (r.s.run('return window.__nuzky.store.getState().jobs[arguments[0]]', r.exporting) or {}).get('phase') == 'Hardware encoder failed, rendering again', 60), r.s.run(CAPSULE))
         r.shot('formats-again')
     job = exported(r)
     r.check('the export finishes', job.get('status') == 'done', job)
@@ -146,7 +158,7 @@ def export_formats(r):
     wait(lambda: r.s.run("return !!document.querySelector('[role=menu][aria-label=Preset]')"), 5)
     r.s.run("[...document.querySelectorAll('[role=menu][aria-label=Preset] [role=menuitemradio]')].find((i) => i.textContent.startsWith('Reels')).click()")
     time.sleep(0.3)
-    r.check('a preset goes back to H.264', 'MP4 · H.264 + AAC' in r.s.run(DIALOG), r.s.run(DIALOG)[:200])
+    r.check('a preset goes back to H.264', shown_format(r) == 'Format: MP4 · H.264 · AAC', shown_format(r))
 
     # A reel starts in H.264 whatever format this computer remembers. The dialog is closed while it exports, and the export
     # fails once its folder takes no files.
@@ -159,17 +171,16 @@ def export_formats(r):
     folder.mkdir()
     reel = folder / 'reel.mp4'
     save(r, reel)
-    wait(lambda: any(folder.iterdir()) and r.s.run(DIALOG_BUTTON, 'Keep editing'), 20)
+    wait(lambda: any(folder.iterdir()), 20, 0.05)
     os.chmod(folder, 0o500)
     job = exported(r)
     os.chmod(folder, 0o700)
     r.check('the export of the reel fails while the dialog is closed', job.get('status') == 'failed' and not r.s.run(DIALOG), job)
     r.key('e', ctrlKey=True)
     wait(lambda: 'Export failed' in r.s.run(DIALOG), 5)
-    r.check('opened again, the dialog names the format of the reel, not the remembered one', 'MP4 · H.264 + AAC' in r.s.run(DIALOG), r.s.run(DIALOG)[:200])
+    r.check('opened again, the dialog names the format of the reel, not the remembered one', shown_format(r) == 'Format: MP4 · H.264 · AAC', shown_format(r))
     r.shot('formats-reopened')
-    r.s.run(DIALOG_BUTTON, 'Retry')
-    job = wait(lambda: (j := exported(r)).get('status') == 'done' and j, 60)
+    job = retried(r)
     r.check('and Retry writes it in that format', job and [s['codec_name'] for s in video(reel)] == ['h264', 'aac'], [r.s.run(DIALOG)[:300], video(reel) if reel.exists() else None])
     r.key('Escape')
     wait(lambda: not r.s.run(DIALOG), 5)

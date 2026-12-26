@@ -1,5 +1,6 @@
-import { join, videoDir } from "@tauri-apps/api/path";
-import { save, type DialogFilter } from "@tauri-apps/plugin-dialog";
+import { homeDir, join, sep, videoDir } from "@tauri-apps/api/path";
+import { open, save, type DialogFilter } from "@tauri-apps/plugin-dialog";
+import { api, type ExportDestination } from "./api";
 import { ONE_FILE_FOLDER } from "./folder";
 import { useEditor } from "./store";
 
@@ -14,14 +15,103 @@ function folders(): Record<string, string> {
   }
 }
 
-async function exportPath(name: string) {
+function rememberFolder(folder: string) {
+  localStorage.setItem(KEY, JSON.stringify({ ...folders(), [useEditor.getState().snap?.path ?? ""]: folder, "": folder }));
+}
+
+/**
+ * The folder every export of the open project starts in: the one it last exported to, else the one any project did,
+ * else Videos, so the files of one video land together. Null without a Videos folder.
+ */
+export async function exportFolder(): Promise<string | null> {
   const saved = folders();
   const folder = saved[useEditor.getState().snap?.path ?? ""] ?? saved[""];
+  if (folder) return folder;
   try {
-    return await join(folder ?? (await videoDir()), name);
+    return await videoDir();
   } catch {
-    return name; // no Videos folder; the dialog falls back to its default location
+    return null;
   }
+}
+
+let home: string | null = null;
+void homeDir().then(
+  (dir) => (home = dir.replace(/[\\/]+$/, "")),
+  () => {},
+);
+
+/** A folder as the Save to row shows it: its name, and its path with the home folder as `~`. */
+export function folderLabel(folder: string) {
+  const trimmed = folder.replace(/[\\/]+$/, "") || folder;
+  const name = trimmed.split(/[\\/]/).pop() || trimmed;
+  const path = home && (trimmed === home || trimmed.startsWith(home + sep())) ? `~${trimmed.slice(home.length)}` : trimmed;
+  return { name, path };
+}
+
+const UNSAFE = /[\\/:*?"<>|\u0000-\u001f]/;
+
+/** The project's or a part's name as a file name: what a file name cannot hold becomes a dash. */
+export const safeName = (name: string, fallback = "Nuzky export") => name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").trim() || fallback;
+
+/** Why `stem` cannot name a file, or null. Only a name, never a path: the folder comes from Save to. */
+export function nameProblem(stem: string): string | null {
+  const name = stem.trim();
+  if (!name) return "Type a name for the file.";
+  if (UNSAFE.test(name)) return 'A file name cannot hold / \\ : * ? " < > |';
+  if (/^\.+$/.test(name)) return "Type a name for the file.";
+  return null;
+}
+
+/** `stem` without the extension typed after it, as the field shows the extension itself. */
+export const stemOf = (stem: string, ext: string) => stem.trim().replace(new RegExp(`\\.${ext}$`, "i"), "").trim();
+
+/** The file an export writes: only `folder`, the name and the extension, so a typed name never leaves the folder. */
+export async function exportFile(folder: string, stem: string, ext: string) {
+  const name = stemOf(stem, ext);
+  if (nameProblem(name)) throw new Error(nameProblem(name)!);
+  return join(folder, `${name}.${ext}`);
+}
+
+/** The folders a WebDriver flow chose, by the folder each picker started in; see `answerNextFolder`. */
+export const foldersAsked: string[] = [];
+let folderAnswer: string | null = null;
+
+/** Makes the next Change… of an export choose `path`, for a WebDriver flow in a development build. */
+export function answerNextFolder(path: string) {
+  folderAnswer = path;
+}
+
+/** Change… in Save to: a folder picker that starts in `current`, the choice remembered for this project and the next. */
+export async function chooseExportFolder(current: string | null) {
+  const answered = import.meta.env.DEV ? folderAnswer : null;
+  folderAnswer = null;
+  if (answered) foldersAsked.push(current ?? "");
+  const picked = answered ?? (await open({ directory: true, defaultPath: current ?? undefined, title: "Save exports to" }));
+  if (typeof picked !== "string") return null;
+  rememberFolder(picked);
+  return picked;
+}
+
+/** Keeps `folder` as where this project and the next export, once an export started in it. */
+export const keepExportFolder = rememberFolder;
+
+/**
+ * What is at `path` once the name stops changing for a moment: `onAnswer` gets it, or null for nothing there. An answer
+ * for a path no longer asked about is dropped. Returns a function that stops waiting.
+ */
+export function watchDestination(path: string | null, onAnswer: (path: string, found: ExportDestination | null) => void, delayMs = 200) {
+  if (!path) return () => {};
+  let live = true;
+  const timer = window.setTimeout(() => {
+    api.exportDestination(path).then(
+      (found) => live && onAnswer(path, found),
+      () => live && onAnswer(path, null),
+    );
+  }, delayMs);
+  return () => {
+    live = false;
+    window.clearTimeout(timer);
+  };
 }
 
 /** The save dialogs a WebDriver flow answered, by the path each offered; see `answerNextSave`. */
@@ -29,29 +119,26 @@ export const savesAsked: string[] = [];
 let answer: string | true | null = null;
 
 /**
- * Makes the next save dialog of an export return `path`, or the path it offers as Save does, for a WebDriver flow in a
- * development build: on macOS the dialog runs in another process, which the flow cannot press.
+ * Makes the next save dialog return `path`, or the path it offers as Save does, for a WebDriver flow in a development
+ * build: on macOS the dialog runs in another process, which the flow cannot press.
  */
 export function answerNextSave(path?: string) {
   answer = path ?? true;
 }
 
 /**
- * Asks where to save an export, named `name`. Every export, the video, its captions, the cover, the recap and the transcript, starts
- * in the folder this project last exported to, else the one any project did, else Videos, so they land together;
- * the folder chosen is remembered. Null when cancelled.
+ * Asks where to save a file that goes beside the exports, named `name`: the captions alone and the transcript. It starts
+ * in the export folder (see `exportFolder`); the folder chosen is remembered. Null when cancelled.
  */
 export async function askExportPath(name: string, filters: DialogFilter[]) {
-  const defaultPath = await exportPath(name);
+  const folder = await exportFolder();
+  const defaultPath = folder ? await join(folder, name).catch(() => name) : name;
   const answered = import.meta.env.DEV ? answer : null;
   answer = null;
   if (answered) savesAsked.push(defaultPath);
   const picked = answered ? (answered === true ? defaultPath : answered) : await save({ defaultPath, filters });
-  const folder = picked?.replace(/[\\/][^\\/]*$/, "");
+  const chosen = picked?.replace(/[\\/][^\\/]*$/, "");
   // A Flatpak gets a file outside the folders it sees in a folder made for that file alone, which takes no other export.
-  const forOneFile = ONE_FILE_FOLDER.test(folder ?? "");
-  if (picked && folder && folder !== picked && !forOneFile) {
-    localStorage.setItem(KEY, JSON.stringify({ ...folders(), [useEditor.getState().snap?.path ?? ""]: folder, "": folder }));
-  }
+  if (picked && chosen && chosen !== picked && !ONE_FILE_FOLDER.test(chosen)) rememberFolder(chosen);
   return picked;
 }

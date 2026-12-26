@@ -154,11 +154,12 @@ export async function pickAndImport(audioOnly = false) {
 /** Opens the file picker for media to put in a clip, keeping everything else about the clip. */
 export async function pickAndReplace(clipId: string, audioOnly: boolean) {
   if (aiLocked()) return;
+  const epoch = currentEpoch();
   const picked = await open({
     multiple: false,
     filters: [audioOnly ? { name: "Audio", extensions: [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS] } : { name: "Video and images", extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] }],
   });
-  if (typeof picked === "string") await importPaths([picked], { replaceId: clipId });
+  if (typeof picked === "string" && currentEpoch() === epoch) await importPaths([picked], { replaceId: clipId });
 }
 
 /** Opens the file picker for footage of the empty shots, from the one of the clip `from` on; one file for one shot, or several in a row. */

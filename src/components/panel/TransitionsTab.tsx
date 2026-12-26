@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, ArrowUpToLine, Ban, Blend, ChevronsDown, ChevronsLeft, ChevronsRight, ChevronsUp, Circle, Droplet, FastForward, Flame, Focus, Grid2x2, Moon, Rewind, RotateCw, Sun, Trash2, UnfoldHorizontal, Zap, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { DEFAULT_TRANSITION_US, TRANSITIONS } from "../../lib/presets";
-import { applyToAllBlocker, applyTransitionToAll, deleteSelection, editClip, mainClips, mainCuts, transitionTarget, useEditor, type Cut } from "../../lib/store";
+import { applyToAllBlocker, applyTransitionToAll, deleteSelection, editClip, mainClips, mainCuts, openLibrary, transitionTarget, useEditor, type Cut } from "../../lib/store";
 import { US, formatTime } from "../../lib/time";
 import { effectOf, sameEffect, shownParam, withParam, type PluginEffect } from "../../lib/effects";
 import { loadPlugins, plainDetail, pluginLooks, useEffectIssues, usePlugins } from "../../lib/plugins";
@@ -13,7 +13,7 @@ import { IssueRow } from "../inspector/IssueRow";
 import { Control } from "../inspector/PluginInspector";
 import { GalleryLink, SharedLooks } from "./SharedLooks";
 import { useToastsAbove } from "../Toasts";
-import { Button, PictureGrid, PresetTile, Slider } from "../ui";
+import { Button, PictureGrid, PresetTile, Section, Slider } from "../ui";
 import type { TileSource } from "../../lib/tiles";
 import { transitionScene } from "../../lib/tileScenes";
 import { useKeyLabels } from "../../lib/keys";
@@ -168,12 +168,12 @@ export function TransitionSettings({ cut }: { cut: Cut }) {
   const def = named ? pluginLooks(list, "transition").find((e) => sameEffect(named, e)) : undefined;
   if (!cut.transition)
     return (
-      <div className="flex flex-col items-start gap-3 p-4">
+      <Section>
         <p className="text-[12px] text-muted">This cut has no transition.</p>
-        <Button onClick={() => useEditor.setState({ panelTab: "transitions" })}>
+        <Button onClick={() => openLibrary("transitions")}>
           <Blend size={14} /> Choose a transition
         </Button>
-      </div>
+      </Section>
     );
   const { look } = cut.transition;
   const setLook = (id: string, value: EffectValue) =>
@@ -183,7 +183,7 @@ export function TransitionSettings({ cut }: { cut: Cut }) {
       `${cut.clipId}:transition:${id}`,
     );
   return (
-    <div className="flex flex-col gap-3 p-4">
+    <Section>
       {issue && <IssueRow issue={issue} />}
       {look &&
         (!issue || issue.installed || issue.slow) &&
@@ -192,7 +192,7 @@ export function TransitionSettings({ cut }: { cut: Cut }) {
       <Button variant="danger" onClick={deleteSelection} title={withKey("Remove transition", "delete")}>
         <Trash2 size={14} /> Remove transition
       </Button>
-    </div>
+    </Section>
   );
 }
 

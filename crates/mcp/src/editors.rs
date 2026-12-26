@@ -259,6 +259,8 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 enhance,
                 log,
                 lut,
+                flip_horizontal,
+                flip_vertical,
                 chroma_key,
                 cutout,
                 stem,
@@ -304,6 +306,7 @@ fn neutral(project: &Project, folder: &Path, format: Format, probe: bool, left: 
                 (!chroma_key.is_none(), "Chroma key"),
                 (!cutout.is_none(), "Cut out objects"),
                 (shape.is_some(), "Rounded corners, borders and shadows"),
+                (*flip_horizontal || *flip_vertical, "Flips"),
             ] {
                 if on {
                     left.kinds.add(what);

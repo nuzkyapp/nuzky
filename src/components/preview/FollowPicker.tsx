@@ -177,7 +177,8 @@ export function FollowStatus() {
     const why = !over ? "Move the playhead back over the clip" : picking.hidden ? "The clip isn't shown at the playhead" : undefined;
     return (
       <div className={CHIP} role="status">
-        <span className="truncate">Put the box around what to follow</span>
+        <span className="truncate @max-[400px]:hidden">Put the box around what to follow</span>
+        <span className="hidden truncate @max-[400px]:inline">Box what to follow</span>
         <ChipButton data-follow-go disabled={!!why || !ready} disabledReason={why} title="Enter · arrow keys move the box, + and − resize it" onClick={followPicked}>
           Follow
         </ChipButton>

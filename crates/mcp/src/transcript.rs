@@ -4,13 +4,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{AudioSource, CaptionGrouping, HESITATION_US, Language, Wrap, capitalised, finishes, group_words};
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
     edit::{
-        CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, caption_layout, merge_ranges, stays_in_place,
+        CaptionPreset, EditCmd, SpeechCutRange, TimeRange, TransformPatch, caption_layout, merge_ranges, refused,
+        stays_in_place,
     },
     effects::source_time,
     model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, TrackKind, WordCorrection},
@@ -1919,6 +1920,8 @@ fn caption_edits(captions: Vec<(String, String)>) -> Vec<EditCmd> {
         log: None,
         lut: None,
         shape_style: None,
+        flip_horizontal: None,
+        flip_vertical: None,
     }));
     edits
 }
@@ -2181,6 +2184,15 @@ fn kept_tracks(project: &Project, derived: &Derived) -> Vec<String> {
 }
 
 fn planned_cut(project: &Project, derived: &Derived, ranges: Vec<TimeRange>, edit: EditCmd) -> Result<Cut> {
+    let cut_on = |id: &str| {
+        derived
+            .words
+            .iter()
+            .any(|w| w.clip_id == id && ranges.iter().any(|r| r.start_us < w.end_us && w.start_us < r.end_us))
+    };
+    if let Some(track) = project.tracks.iter().find(|t| t.locked && t.clips.iter().any(|c| cut_on(&c.id))) {
+        bail!("EDIT_REJECTED: {}", refused(track));
+    }
     let mut preview = project.clone();
     preview.apply(edit.clone()).context("EDIT_REJECTED: preview failed")?;
     nuzky_session::validate(&preview)?;
@@ -2741,6 +2753,7 @@ pub(crate) mod tests {
             muted: false,
             hidden: false,
             keep_in_place: false,
+            locked: false,
             clips: vec![overlay],
             translation: None,
         });

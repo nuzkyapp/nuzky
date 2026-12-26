@@ -4,8 +4,7 @@ and the Reels preset. What it checks is what the viewer gets: the picture uprigh
 that say exactly what is still heard, every kept phrase whole, no filler or "eee" left inside a sentence, no word
 clipped at a cut, and a file Instagram and TikTok take as it is.
 
-The save panel of Export… is native and cannot be driven, so the export starts with the options the dialog
-saved once Reels & TikTok was picked."""
+The export starts with the options the dialog saved once Reels & TikTok was picked, into the flow's own folder."""
 import difflib, json, subprocess, time
 
 from e2e.corrections import Hands
@@ -299,7 +298,7 @@ def first_reel(r):
     r.shot('export-dialog')
     dialog = r.s.run("return document.querySelector('[role=dialog]')?.textContent ?? ''")
     r.check('the export dialog offers Reels & TikTok at 1080x1920 with Reels loudness, ready to export',
-            enabled(r, 'Export…') and '1080×1920' in dialog and 'Loudness up to −14 LUFS' in dialog, dialog[:300])
+            enabled(r, 'Export') and '1080 × 1920' in dialog and 'Loudness up to −14 LUFS' in dialog, dialog[:300])
     options = json.loads(r.s.run("return localStorage.getItem('nuzky.export')"))
     r.key('Escape')
     out = r.work / 'first-reel.mp4'

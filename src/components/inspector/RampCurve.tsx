@@ -10,7 +10,7 @@ const H = 112;
 const PAD = 8;
 const toY = (speed: number) => PAD + (1 - speedShare(speed)) * (H - 2 * PAD);
 const fromY = (y: number) => speedOfShare(1 - (y - PAD) / (H - 2 * PAD));
-const speedLabel = (s: number) => `${Number(s.toFixed(2))}x`;
+const speedLabel = (s: number) => `${Number(s.toFixed(2))}×`;
 
 /**
  * The speed of a ramp along the clip on a logarithmic scale from 0.1x to 10x, its points draggable: double-click adds

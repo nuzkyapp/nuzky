@@ -160,7 +160,8 @@ const editBlocked = () => {
 /** A clip action from the page, on the clip it names, as if it was selected and clicked here. */
 function onClip(clipId: string, run: () => unknown) {
   const snap = useEditor.getState().snap;
-  if (!snap || editBlocked() || !findClip(snap.project, clipId)) return;
+  const found = snap && findClip(snap.project, clipId);
+  if (!found || editBlocked() || found.track.locked) return;
   useEditor.getState().select([clipId]);
   void run();
 }
@@ -287,6 +288,7 @@ function pageTracks() {
       const asset = t.kind === "audio" ? undefined : media;
       const why: Record<string, string> = {};
       if (locked) for (const k of ["split", "duplicate", "detachAudio", "delete"]) why[k] = locked;
+      else if (t.locked) for (const k of ["split", "duplicate", "detachAudio", "delete"]) why[k] = `${t.name || "This track"} is locked. Unlock it in Nuzky on the computer to change its clips.`;
       else {
         if (!canSplitClip(c, timeUs, project.canvas.fps)) why.split = "Move the playhead into this clip to split it";
         const detach = detachBlocker(project, c);

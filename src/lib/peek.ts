@@ -73,6 +73,8 @@ const FIELDS: Record<string, string> = {
   mono: "Mono",
   log: "Log",
   lut: "LUT",
+  flipHorizontal: "Flip",
+  flipVertical: "Flip",
 };
 const CLIP_FIELDS: [keyof Clip, string][] = [
   ["keyframes", "Keyframes"],

@@ -1,13 +1,16 @@
 //! Suggested zooms in the Transcript panel: punch-ins on the sentences said with emphasis, planned
 //! and applied exactly as for agents (`analyze(kind: "emphasis")`, `apply_zooms`).
 
-use anyhow::Result;
+use std::path::Path;
+
+use anyhow::{Result, ensure};
+use nuzky_engine::Project;
 use nuzky_engine::edit::EditCmd;
 use nuzky_mcp::{
     transcript,
     zooms::{self, WordZoom},
 };
-use nuzky_session::host::Host;
+use nuzky_session::{host::Host, transcripts::TranscriptStore};
 use serde::Serialize;
 
 /// A sentence said with emphasis, proposed for a punch-in.
@@ -31,12 +34,31 @@ pub struct ZoomSuggestions {
     /// The transcript key the word numbers belong to; applying is refused once it changed.
     key: String,
     zooms: Vec<SuggestedZoom>,
+    /// The project the zooms are for, so an answer that comes after another one opened is not shown.
+    session_epoch: String,
 }
 
 pub fn suggest(host: &Host) -> Result<ZoomSuggestions> {
-    let project = host.session.state()?.project;
-    let derived = transcript::derive(&project, &host.transcripts)?;
-    let zooms = zooms::suggest(&project, &derived, &host.cache_dir)?
+    let state = host.session.state()?;
+    let epoch = state.stamp.session_epoch;
+    suggest_cancellable(&state.project, &host.transcripts, &host.cache_dir, epoch, || false, |_| {})
+}
+
+/// `suggest` for a project read before, which stops when `cancelled` says so and tells how far it is, 0 to 1.
+pub fn suggest_cancellable(
+    project: &Project,
+    transcripts: &TranscriptStore,
+    cache: &Path,
+    session_epoch: String,
+    cancelled: impl Fn() -> bool,
+    progress: impl FnMut(f32),
+) -> Result<ZoomSuggestions> {
+    let heard = transcript::heard_assets(project);
+    for asset in project.assets.iter().filter(|a| heard.contains(&a.id)) {
+        ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
+    }
+    let derived = transcript::derive(project, transcripts)?;
+    let zooms = zooms::suggest_cancellable(project, &derived, cache, cancelled, progress)?
         .into_iter()
         .map(|z| SuggestedZoom {
             from: z.from,
@@ -47,7 +69,7 @@ pub fn suggest(host: &Host) -> Result<ZoomSuggestions> {
             scale: z.scale,
         })
         .collect();
-    Ok(ZoomSuggestions { key: transcript::word_key(&project, &derived.words), zooms })
+    Ok(ZoomSuggestions { key: transcript::word_key(project, &derived.words), zooms, session_epoch })
 }
 
 /// Applies the zooms as one user edit. Returns whether the project changed and how many clips with
@@ -149,7 +171,15 @@ mod tests {
     fn suggested_zooms_apply_as_one_undo_step_and_refuse_stale_words() {
         let (dir, host) = fixture();
         let before = host.session.state().unwrap().project;
-        let found = suggest(&host).unwrap();
+        let epoch = host.session.stamp().session_epoch;
+        let find = |cancelled: bool, progress: &mut dyn FnMut(f32)| {
+            suggest_cancellable(&before, &host.transcripts, &host.cache_dir, epoch.clone(), || cancelled, progress)
+        };
+        let stopped = find(true, &mut |_| {}).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(stopped.starts_with("CANCELLED"), "{stopped}");
+        let mut reached = 0.0;
+        let found = find(false, &mut |p| reached = p).unwrap();
+        assert_eq!((reached, found.session_epoch.as_str()), (1.0, epoch.as_str()));
         // The hook and the loud fourth sentence; 30 s allows three, but the rest says nothing louder.
         let picked: Vec<_> = found.zooms.iter().map(|z| (z.from, z.to, z.scale)).collect();
         assert_eq!(picked, [(0, 3, 1.17), (12, 15, 1.24)]);

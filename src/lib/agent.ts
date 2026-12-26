@@ -7,11 +7,14 @@ import { forgetChatGptModels, loadModels as loadAgentModels, resolved, useModels
 import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
 import { languageName } from "./transcript";
-import { HIDDEN, OFFER, chatTitle, describeContext, jobTitle, offered, settled, toolName, withCall, type AiTask, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
+import { HIDDEN, OFFER, chatTitle, jobTitle, offered, settled, toolName, withCall, type AiTask, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
 import { isTeamEvent, teamContext, withTeam, withTeamsEnded, type LooksItem, type TeamAsk, type TeamEvent, type TeamItem, type TeamMode } from "./agentTeam";
 import { useEditor } from "./store";
+import { graphicName } from "./graphics";
+import { formatTime } from "./time";
+import { shapeName } from "./shapes";
 import { useSandbox } from "./system";
-import type { Snapshot } from "./types";
+import type { Clip, Project, Snapshot } from "./types";
 
 export type { AiTask, Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
@@ -383,6 +386,24 @@ export function detach(path: string) {
   useAgent.setState((s) => ({ attachments: s.attachments.filter((a) => a.path !== path) }));
 }
 
+export function clipName(clip: Clip, project: Project): string {
+  const c = clip.content;
+  if (c.type === "media") return project.assets.find((a) => a.id === c.assetId)?.name ?? "Missing media";
+  if (c.type === "text") return c.text.trim().split("\n")[0].trim() || "Title";
+  return c.type === "shape" ? shapeName(c.kind) : c.type === "graphic" ? graphicName(c.scene) : "Adjustment layer";
+}
+
+/** What went with a message, in the words under it; one selected clip by its name. */
+function contextLine(c: PromptContext): string | null {
+  if (c.style) return "Your style";
+  const parts: string[] = c.thumbnail ? ["Make a thumbnail"] : [];
+  const project = useEditor.getState().snap?.project;
+  const one = c.selection?.length === 1 && project ? project.tracks.flatMap((t) => t.clips).find((clip) => clip.id === c.selection![0]) : undefined;
+  if (c.selection) parts.push(one && project ? clipName(one, project) : c.selection.length === 1 ? "1 clip" : `${c.selection.length} clips`);
+  if (c.playheadUs !== null) parts.push(`${c.frame ? "Frame" : "Playhead"} ${formatTime(c.playheadUs)}`);
+  return parts.length ? parts.join("  ·  ") : null;
+}
+
 /** Why the panel can't run an agent that has no path. */
 export const missingAgent = (id: AgentId) => (useSandbox.getState().allowPrograms ? `Flatpak keeps Nuzky from starting ${agentName(id)}` : `${agentName(id)} is not installed`);
 
@@ -402,7 +423,7 @@ export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string |
   if (useEditor.getState().comparing !== null) return "Use a version or keep the project as it is first";
   const last = s.items[s.items.length - 1];
   if (last?.kind === "error" && last.code === "SESSION_GONE") return "Start a new chat to send this";
-  if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the top bar";
+  if (useEditor.getState().aiRun) return "Another agent is editing. Wait for it, or stop it in the timeline";
   const models = useCover.getState().models;
   if (thumbnail && models?.unavailable) return "Finding faces doesn't work on this computer, so the AI can't make a thumbnail here";
   if (thumbnail && models && !models.downloaded) return `Download the cover models first (${models.sizeMb} MB)`;
@@ -460,6 +481,25 @@ export function translateCaptions(language: string) {
   if (useAgent.getState().status === "working") useAgent.setState({ translating: language });
 }
 
+/**
+ * The palette's Ask: goes to the editor, as the AI works on the open project, and opens the AI panel. It sends `text`
+ * when the agent can take a message now; otherwise `text` waits in an empty field, which takes the keyboard, so
+ * nothing typed there before is lost.
+ */
+export async function askAgent(text: string) {
+  useEditor.setState({ view: "editor", launcherOpen: false });
+  useDock.setState({ open: true });
+  if (useAgent.getState().agents === null) await loadAgents();
+  if (anyAgent() && !sendBlocked()) {
+    void send(text, "project", []);
+    return;
+  }
+  const s = useAgent.getState();
+  if (!s.draft.trim()) useAgent.setState({ draft: text });
+  else useEditor.getState().toast({ kind: "info", text: "Your unsent message stays in the AI field. Send or clear it first." });
+  window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('aside[aria-label="AI"] textarea')?.focus(), 0);
+}
+
 /** `attachments`: what goes with it; by default the draft's, when it sends the draft. `task`: the button that asks. */
 export async function send(text = useAgent.getState().draft.trim(), about: AiAbout = useAgent.getState().about, attachments?: Attachment[], task?: AiTask) {
   const s = useAgent.getState();
@@ -470,7 +510,7 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
   const thumbnailOnly = !text && context.thumbnail;
   // A cover, or a talk about the style, is one agent's work.
   const team = s.agentCount > 1 && !teamBlocked(s.agent) && about === "project" && !context.thumbnail ? { agents: s.agentCount, mode: s.teamMode } : null;
-  const under = [describeContext(thumbnailOnly ? { ...context, thumbnail: false } : context), team && teamContext(team)].filter(Boolean).join(" · ");
+  const under = [contextLine(thumbnailOnly ? { ...context, thumbnail: false } : context), team && teamContext(team)].filter(Boolean).join(" · ");
   useAgent.setState({
     // Earlier problems are over once a new message goes; their Try again would send this one.
     items: [
@@ -513,7 +553,7 @@ export async function steer(text = useAgent.getState().draft.trim()) {
   const attached = fromDraft ? s.attachments : [];
   if ((!text && !attached.length) || s.status !== "working" || !s.turn || steerBlocked()) return;
   const context = promptContext(s.about, attached);
-  const shown = { kind: "user" as const, text, context: describeContext(context), at: Date.now(), ...(attached.length ? { attachments: attached } : {}) };
+  const shown = { kind: "user" as const, text, context: contextLine(context), at: Date.now(), ...(attached.length ? { attachments: attached } : {}) };
   useAgent.setState({
     items: [...s.items, shown],
     draft: fromDraft ? "" : s.draft,
@@ -672,7 +712,7 @@ function onEvent(e: AgentEvent) {
     fail(e.code, e.message);
     void watchJobs();
   } else {
-    // Codex stops for a message sent while it worked, which then goes next; the user's Stop, also Stop and edit, sends nothing more.
+    // Codex stops for a message sent while it worked, which then goes next; the user's Stop, also the one in the timeline, sends nothing more.
     const next = s.status === "working" && (!e.stopped || s.next?.stopped) ? s.next : null;
     const stopped = e.stopped && !next;
     // A stopped turn marks the step it was on; one that changed nothing says so.
@@ -680,7 +720,7 @@ function onEvent(e: AgentEvent) {
     const turnStart = marked.map((it) => it.kind).lastIndexOf("user") + 1;
     const turn = marked.slice(turnStart);
     // What the turn changed comes last, after the agent's closing words.
-    // A run of a stopped turn was stopped, whether by the panel's Stop or Stop and edit in the top bar.
+    // A run of a stopped turn was stopped, whether by the panel's Stop or the one in the timeline.
     const runs = turn.filter((it) => it.kind === "run").map((it) => (stopped ? { ...it, stopped: true } : it));
     const looks = turn.filter((it) => it.kind === "looks");
     const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run" && it.kind !== "looks"), ...runs, ...looks];

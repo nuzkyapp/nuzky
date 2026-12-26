@@ -181,7 +181,7 @@ function ClipRow({ clip, checked, onChange, name, unnamed, onName }: { clip: Pla
             value={name}
             maxLength={80}
             onChange={(e) => onName(e.target.value)}
-            className="-mx-1.5 h-6 rounded-md border border-white/[.08] bg-transparent px-1.5 text-[13px] text-fg outline-none placeholder:text-muted hover:border-white/15 focus:border-accent focus:bg-white/[.055]"
+            className="h-6 rounded-md border border-white/[.08] bg-transparent px-1.5 text-[13px] text-fg outline-none placeholder:text-muted hover:border-white/15 focus:border-accent focus:bg-white/[.055]"
           />
         ) : (
           <span className="flex h-6 items-center text-[13px] text-fg">Stays in the template</span>

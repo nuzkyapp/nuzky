@@ -22,8 +22,8 @@ const RECOGNITION: [&str; 4] = ["captions", "transcript", "transcribe", "style"]
 
 /// Work on the open project whose result only that project can take: recognition (files recognised by then keep their
 /// transcript), Reframe, following, the face check, picking the cover and finding its person, making reels, splitting
-/// sound and reading text aloud.
-const PROJECT_WORK: [&str; 11] = [
+/// sound, reading text aloud and finding moments to zoom on.
+const PROJECT_WORK: [&str; 12] = [
     "captions",
     "transcript",
     "transcribe",
@@ -35,6 +35,7 @@ const PROJECT_WORK: [&str; 11] = [
     "cover-mask",
     "split-sound",
     "speech",
+    "zooms",
 ];
 
 /// Files whose sound is decoded at the same time. Each holds four files open, and macOS lets an app started from the
@@ -126,7 +127,7 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             _ if RECOGNITION.contains(&kind) => RECOGNITION.contains(&running) && !stopping,
             "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model"
             | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow" | "faces" | "reels"
-            | "split-sound" | "speech" | "own-voice"
+            | "split-sound" | "speech" | "own-voice" | "zooms"
             // The phone shows one sign-in page at a time, whoever's it is.
             | "signIn"
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.

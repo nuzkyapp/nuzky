@@ -85,13 +85,13 @@ def keys(r):
     r.s.run(RECORD, 'split')
     r.key('k', ctrlKey=True)
     conflict = wait(lambda: r.s.run(CONFLICT), 3)
-    r.check('Ctrl+K asks first, as Projects holds it', conflict and f'{CTRL}+K is the key of Projects' in conflict and 'Projects will have no key' in conflict, conflict)
+    r.check('Ctrl+K asks first, as the search holds it', conflict and f'{CTRL}+K is the key of Search projects, actions and settings' in conflict and 'settings will have no key' in conflict, conflict)
     r.check('nothing moves before the answer', r.s.run(KEYS)['changed'].get('split') == ['Ctrl+B'], r.s.run(KEYS))
     time.sleep(0.5)
     r.shot('conflict')
     r.s.run(CLICK_TEXT, 'Use it here')
     state = r.s.run(KEYS)
-    r.check('Use it here gives Ctrl+K to Split and leaves Projects without a key',
+    r.check('Use it here gives Ctrl+K to Split and leaves the palette without a key',
             state['changed'].get('split') == ['Ctrl+K'] and state['changed'].get('projects') == [], state)
     r.check('the keys stay for the next launch', r.s.run(SAVED) == state, r.s.run(SAVED))
 
@@ -143,7 +143,7 @@ def keys(r):
     if left:
         r.key('z', ctrlKey=True)
 
-    # A Premiere Pro file: Split on X, Duplicate on W (which Premiere's set gives Delete right), Export on Ctrl+M.
+    # A Premiere Pro file: Split on X, Duplicate on W (which Premiere's set gives Trim right), Export on Ctrl+M.
     path = r.work / 'mine.kys'
     path.write_text(kys([('cmd.sequence.razorateditline', False, 'X'), ('cmd.edit.duplicate', False, 'W'),
                          ('cmd.file.export.movie', True, 'M')]))
@@ -154,7 +154,7 @@ def keys(r):
     status = wait(lambda: r.s.run(STATUS), 5)
     state = r.s.run(KEYS)
     r.check('the file says what it took and which action lost its key',
-            status == "Imported 3 keys from “mine.kys” over Premiere Pro's keys. Delete right of the playhead has no key now.Undo", status)
+            status == "Imported 3 keys from “mine.kys” over Premiere Pro's keys. Trim right of the playhead has no key now.Undo", status)
     r.check('its keys go over Premiere Pro\'s set', state['preset'] == 'premiere' and state['changed'].get('split') == ['X']
             and state['changed'].get('duplicate') == ['W'] and state['changed'].get('deleteRight') == [], state)
     r.shot('imported')
@@ -184,7 +184,7 @@ def keys(r):
     # The home screen's Settings row opens the same window.
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
     time.sleep(1)
-    r.s.run("[...document.querySelectorAll('nav[aria-label=Collections] button')].find((b) => b.textContent.trim() === 'Settings')?.click()")
+    r.s.run("[...document.querySelectorAll('nav[aria-label=Collections] button')].find((b) => b.textContent.startsWith('Settings'))?.click()")
     r.check("the home screen's Settings row opens it", wait(lambda: r.s.run(DIALOG), 5))
     time.sleep(0.5)
     r.shot('home')

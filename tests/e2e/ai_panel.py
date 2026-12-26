@@ -12,7 +12,7 @@ SEARCHES = ['Spotify logo svg', 'Spotify brand colors']
 SEARCH_TOOL = {'type': 'web_search', 'external_web_access': False}
 PANEL = """const p = document.querySelector('aside[aria-label=AI]'); if (!p) return null; const b = p.getBoundingClientRect();
 return {left: Math.round(b.left), top: Math.round(b.top), width: Math.round(b.width), right: Math.round(window.innerWidth - b.right),
-        bottom: Math.round(window.innerHeight - b.bottom), text: p.innerText, slot: p.dataset.dockSlot ?? null,
+        bottom: Math.round(window.innerHeight - b.bottom), text: p.innerText, slot: p.closest('[data-dock-slot]')?.dataset.dockSlot ?? null,
         inspector: !!document.querySelector('aside[aria-label=Inspector]'), windowWidth: window.innerWidth};"""
 CLICK = """const scope = arguments[1] ? document.querySelector(arguments[1]) : document;
 const all = [...scope.querySelectorAll('button, [role^=menuitem]')];
@@ -80,11 +80,13 @@ def alive(pid):
         return False
 
 
-MODEL = "return document.querySelector('aside[aria-label=AI] button[title=\"Choose the agent, model and effort\"]')?.textContent.trim()"
+MODEL = """const b = document.querySelector('aside[aria-label=AI] button[title="Choose the agent, model and effort"]');
+return b && [...b.children].map((c) => (c.matches('span[aria-hidden]') && !c.textContent ? '·' : c.textContent.trim())).join('')"""
 MODELS = "return [...document.querySelectorAll('[role=menu][aria-label=Model] [role^=menuitem]')].map((b) => b.textContent.trim())"
 EFFORT = """return [...document.querySelectorAll('[role=menu][aria-label=Model] [role=group][aria-label=Effort] button')]
   .map((b) => [b.textContent.trim(), b.getAttribute('aria-pressed')])"""
 MENU = '[role=menu][aria-label=Model]'
+LAST_CARD = "return [...document.querySelectorAll('aside[aria-label=AI] [data-run-card]')].at(-1)?.innerText ?? ''"
 
 
 def open_models(r):
@@ -98,9 +100,9 @@ def flag(argv, name):
 
 MESSAGES = "return window.__nuzky.agent.getState().items.filter((i) => i.kind === 'agent').map((i) => i.text)"
 WORKING_ROW = """const p = document.querySelector('aside[aria-label=AI]'); const field = p.querySelector('[data-tour=ai-field]');
-const row = [...p.querySelectorAll('[role=status]')].find((s) => s.textContent === 'Working');
-return {row: !!row, outsideField: !!row && !field.contains(row), time: row?.nextElementSibling?.textContent ?? null, field: field.innerText,
-        copies: p.querySelectorAll('button[aria-label="Copy reply"]').length};"""
+const row = [...p.querySelectorAll('[role=status]')].find((s) => s.textContent.startsWith('Working'));
+return {row: !!row, inField: !!row && field.contains(row), time: row?.textContent.match(/(\\d+:\\d\\d)$/)?.[1] ?? null,
+        conversation: p.querySelector('.overflow-y-auto').innerText, copies: p.querySelectorAll('button[aria-label="Copy reply"]').length};"""
 JUMP = "return !!document.querySelector('aside[aria-label=AI] button[aria-label=\"Go to the latest message\"]')"
 BELOW = "const el = document.querySelector('aside[aria-label=AI] .overflow-y-auto'); return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);"
 # The blocks of the answer that starts "Here is what went wrong:", each list as the number or bullet shown before each item.
@@ -588,7 +590,7 @@ def ai_panel_codex(r):
             {'runs': [(x['pid'], x['prompt'][:20]) for x in runs(r)[6:]], 'text': panel(r)['text'][-300:]})
     idle(r)
 
-    # Stop and edit while a message waits stops for good: the message goes back to the field.
+    # The run's Stop in the timeline while a message waits stops for good: the message goes back to the field.
     r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => b.textContent.trim() === 'Undo').at(-1).click()")
     wait(lambda: r.track() == before, 10)
     send(r, 'think first, then a slow edit')
@@ -600,8 +602,8 @@ def ai_panel_codex(r):
             and agent(r)['draft'] == 'And this', {'draft': agent(r)['draft']})
     r.s.run("window.__nuzky.agent.setState({draft: ''})")
     r.check('the waiting Codex opens its run', wait(lambda: r.state()['aiRun'], 15))
-    click(r, 'Stop and edit', 'header')
-    r.check('Stop and edit sends nothing more and puts the waiting message back into the field',
+    click(r, 'Stop', '[data-tour=run-bar]')
+    r.check('the run\'s Stop sends nothing more and puts the waiting message back into the field',
             wait(lambda: not r.state()['aiRun'] and agent(r)['status'] == 'idle' and agent(r)['draft'] == 'Then that', 10)
             and not wait(lambda: len(runs(r)) > 9, 3), {'runs': len(runs(r)), 'agent': agent(r)})
     r.s.run("window.__nuzky.agent.setState({draft: ''})")
@@ -822,14 +824,15 @@ def ai_panel_chats(r):
       'offers choices, stops at once and keeps a failed message',
       before=setup, alone=not LINUX)
 def ai_panel(r):
-    r.check('the panel starts closed, with AI in the top bar', panel(r) is None and r.s.run(
-        "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'AI')"))
+    r.check('the panel starts closed, with Ask AI in the top bar', panel(r) is None and r.s.run(
+        "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Ask AI')"))
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
     p = wait(lambda: panel(r), 5)
-    r.check("Ctrl+J opens it in the inspector's place, under the top bar to the bottom, as wide as the inspector",
-            p and p['right'] == 6 and p['top'] == 48 and p['bottom'] == 6 and p['width'] == round(p['windowWidth'] * 0.22)
-            and p['slot'] == 'inspector' and not p['inspector'], p)
+    r.check('Ctrl+J opens it as a column at the right edge, under the top bar to the bottom, beside the inspector',
+            p and p['right'] == 8 and p['top'] == 60 and p['bottom'] == 8 and p['width'] == 336 and p['slot'] is None and p['inspector'], p)
+    r.check('beside it the library folds into its rail',
+            r.s.run("return !!document.querySelector('[role=tablist][aria-label=Library][data-folded]') && !document.querySelector('[data-library-pane]')"))
     r.check('the field takes focus', wait(lambda: r.s.run('return document.activeElement?.tagName') == 'TEXTAREA', 3))
     agents = wait(lambda: r.s.run('return window.__nuzky.agent.getState().agents'), 10) or []
     r.check('Claude Code is found and Codex, OpenCode and Gemini are not installed',
@@ -840,7 +843,7 @@ def ai_panel(r):
     r.s.run("window.__nuzky.agent.setState({draft: ''})")
     clip = r.track()[0]
     r.s.run('window.__nuzky.store.getState().select([arguments[0]])', clip['id'])
-    r.check('the selection shows as a chip that goes with the message', wait(lambda: '1 clip' in panel(r)['text'], 5), panel(r)['text'])
+    r.check('the selection shows as a chip that goes with the message', wait(lambda: "Don't send the selected clips" in r.s.run(CHIPS), 5), r.s.run(CHIPS))
     click(r, "Don't send the playhead")
     click(r, 'Show the agent the frame at the playhead')
     r.check('the camera button shows the agent the frame: the playhead comes back as a Frame chip with ×',
@@ -863,11 +866,11 @@ def ai_panel(r):
     r.check('the editor locks while the agent edits', wait(lambda: r.state()['aiRun'], 15))
     r.check('its steps show live with plain titles', wait(lambda: 'Read the project' in panel(r)['text'], 10), panel(r)['text'])
     live = r.s.run(WORKING_ROW)
-    r.check('the conversation ends with a live row saying it works and for how long, the field no longer says it, and the turn has no Copy yet',
-            live['row'] and live['outsideField'] and re.fullmatch(r'\d+:\d\d', live['time'] or '') and 'Working' not in live['field'] and live['copies'] == 0, live)
+    r.check('beside Stop the field says it works and for how long, the conversation has no live row, and the turn has no Copy yet',
+            live['row'] and live['inField'] and re.fullmatch(r'\d+:\d\d', live['time'] or '') and 'Working' not in live['conversation'] and live['copies'] == 0, live)
     r.shot('working')
     wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30)
-    r.check('the live row goes when the turn ends', not r.s.run(WORKING_ROW)['row'], r.s.run(WORKING_ROW))
+    r.check('Working goes when the turn ends', not r.s.run(WORKING_ROW)['row'], r.s.run(WORKING_ROW))
     text = panel(r)['text']
     r.check('a card lists exactly what changed, from the project itself',
             'Shortened the video from' in text and 'Cut out 1 passage, 2.0 s in total' in text and 'Added 2 captions' in text, text)
@@ -1013,7 +1016,7 @@ def ai_panel(r):
     r.check('it goes back to the end and hides', wait(lambda: r.s.run(BELOW) <= 2 and not r.s.run(JUMP), 3), r.s.run(BELOW))
     r.s.run('window.__nuzky.store.getState().select([arguments[0]])', r.track()[0]['id'])
     r.check('a chip that makes the field taller keeps the end of the conversation in view',
-            wait(lambda: '1 clip' in panel(r)['text'], 5) and wait(lambda: r.s.run(BELOW) <= 2, 3), r.s.run(BELOW))
+            wait(lambda: "Don't send the selected clips" in r.s.run(CHIPS), 5) and wait(lambda: r.s.run(BELOW) <= 2, 3), r.s.run(BELOW))
     r.s.run('window.__nuzky.store.getState().select([])')
 
     # A message while it works steers the same agent process, inside the same run.
@@ -1042,7 +1045,8 @@ def ai_panel(r):
     r.check('it is answered once, by that process', len(runs(r)) == count and 'Rozumím: also split' not in panel(r)['text'],
             {'runs': len(runs(r)), 'text': panel(r)['text']})
     text = panel(r)['text']
-    r.check('both splits are one run with one card', text.count('Steerable edit') == 1 and 'Split talk.mp4\n0:02' in text and '0:04' in text
+    r.check('both splits are one run with one card', text.count('Steerable edit') == 1
+            and (card := r.s.run(LAST_CARD)).startswith('Steerable edit') and 'Split talk.mp4\n00:02.00' in card and 'Split talk.mp4\n00:04.00' in card
             and len(r.track()) == len(before) + 2, text)
     r.check('once it has finished, the answer before that message and the reply to it each end with a Copy', r.s.run(copies) == before_copies + 2,
             {'before': before_copies, 'after': r.s.run(copies)})
@@ -1050,20 +1054,20 @@ def ai_panel(r):
     r.s.run("[...document.querySelectorAll('aside[aria-label=AI] button')].filter((b) => b.textContent.trim() === 'Undo').at(-1).click()")
     r.check("the card's Undo takes back both splits at once", wait(lambda: len(r.track()) == len(before), 10), r.track())
 
-    # Stop, in the panel and in the top bar.
-    for where in ('Stop', 'Stop and edit'):
+    # Stop, in the panel and in the timeline.
+    for where in ('Stop', 'the run\'s Stop'):
         send(r, 'slow edit please')
         r.check(f'a slow edit locks the editor ({where})', wait(lambda: r.state()['aiRun'] and 'Pracuju' in panel(r)['text'], 15))
         pid = runs(r)[-1]['pid']
         bridge = next(b['bridge'] for b in bridges(r) if b['pid'] == pid)
         started = time.time()
-        click(r, where, 'aside[aria-label=AI]' if where == 'Stop' else 'header')
+        click(r, 'Stop', 'aside[aria-label=AI]' if where == 'Stop' else '[data-tour=run-bar]')
         gone = wait(lambda: not alive(pid) and not alive(bridge), 5, 0.05)
         took = round(time.time() - started, 2)
         r.check(f'{where} ends the agent and the bridge it started within seconds and unlocks the editor',
                 gone and wait(lambda: not r.state()['aiRun'], 3), {'seconds': took, 'agent': alive(pid), 'bridge': alive(bridge)})
         r.check(f'what it did so far stays, and the stopped card says what ({where})',
-                wait(lambda: idle(r) and 'Stopped: Slow edit' in panel(r)['text'] and 'Split talk.mp4\n0:02' in panel(r)['text'], 5), panel(r)['text'])
+                wait(lambda: idle(r) and (card := r.s.run(LAST_CARD)).startswith('Stopped: Slow edit') and 'Split talk.mp4\n00:02.00' in card, 5), r.s.run(LAST_CARD))
         if where == 'Stop':
             r.shot('stopped')
         r.s.run('window.__nuzky.store.getState().undo()')

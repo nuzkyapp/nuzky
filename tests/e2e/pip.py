@@ -6,7 +6,7 @@ import json, subprocess, time
 
 from PIL import Image, ImageStat
 
-from e2e.harness import CLI, FIXTURES, FOLD, changed_share, flow, press, preview_crop, preview_rect, preview_redraw, unfold, wait, webdriver
+from e2e.harness import CLI, FIXTURES, FOLD, changed_share, flow, open_more, press, preview_crop, preview_rect, preview_redraw, unfold, wait, webdriver
 
 AT_US = 1_000_000
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
@@ -119,6 +119,7 @@ def pip(r):
     select(r, [clip['id']])
 
     # The inspector: Circle crops the 16:9 video to a square; the border is typed with the keyboard.
+    open_more(r)
     if not r.check('the inspector has a Crop and shape section', wait(lambda: r.s.run(
             f"return [...document.querySelectorAll('{SECTION} h3')].some((h) => h.textContent === 'Crop and shape')"), 5)):
         r.shot('inspector-missing')

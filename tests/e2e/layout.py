@@ -4,7 +4,8 @@ from e2e.harness import wait, webdriver
 # Nulls while the editor is still drawing after a reload.
 SIZES = """const width = (e) => e ? Math.round(e.getBoundingClientRect().width) : null;
 const timeline = document.querySelector('section[aria-label=Timeline]');
-return {library: width(document.querySelector('[role=tablist][aria-label=Library]')?.closest('aside')),
+return {library: width(document.querySelector('[data-library-pane]')),
+        rail: width(document.querySelector('[role=tablist][aria-label=Library]')),
         inspector: width(document.querySelector('aside[aria-label=Inspector]')),
         preview: width(document.querySelector('section[aria-label=Preview]')),
         timeline: timeline ? Math.round(timeline.getBoundingClientRect().height) : null,
