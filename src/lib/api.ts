@@ -507,6 +507,8 @@ export const api = {
   reportBug: (description: string) => invoke<{ name: string; openError: string | null }>("report_bug", { description }),
   /** Shows a file in the system's file manager; `showInFolder` in folder.ts says when it cannot. */
   showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
+  /** The folder a file dialog starts in, null to leave it to the system; `pickFiles` in pick.ts asks. Fails with FILE_DIALOG_MISSING: when the desktop has no file dialog. */
+  fileDialogStart: (dialog: "files" | "folder" | "save", last: string | null) => invoke<string | null>("file_dialog_start", { dialog, last }),
   /** Shows the saved report in the file manager. */
   showBugReport: () => invoke<void>("show_bug_report"),
   openLogs: () => invoke<void>("open_logs"),
@@ -591,7 +593,7 @@ export function errorText(e: unknown): string {
 const PLAIN: ErrorWords = {
   ...SHARED_WORDS,
   ...asItIs(
-    "SCREEN_PERMISSION", "SCREEN_UNSUPPORTED", "MIC_MISSING", "MIC_PERMISSION", "VOICEOVER_BUSY", "SETTINGS_UNWRITABLE", "FLATPAK_FOLDER",
+    "SCREEN_PERMISSION", "SCREEN_UNSUPPORTED", "MIC_MISSING", "MIC_PERMISSION", "VOICEOVER_BUSY", "SETTINGS_UNWRITABLE", "FLATPAK_FOLDER", "FILE_DIALOG_MISSING",
     "VOICES_UNAVAILABLE", "TIMELINE_GONE", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "NOTHING_TO_SAY", "TEXT_TOO_LONG", "LANGUAGE_NOT_SPOKEN",
     "VOICE_NOT_DOWNLOADED", "NOTHING_HEARD", "NOT_AGREED", "OTHER_TEXT", "OTHER_PERSON", "NOT_ALIKE", "TEXT_MISSING", "TERMS_NOT_AGREED",
     "YTDLP_UNSUPPORTED", "YTDLP_CORRUPT", "NO_PICTURE",

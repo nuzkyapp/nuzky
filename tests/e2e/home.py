@@ -6,7 +6,7 @@ changes."""
 import json, os, subprocess, time
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, LINUX, MACOS, TRASH, Bridge, changed_share, close_window, deny, flow, link_models, wait, webdriver
+from e2e.harness import CLI, FIXTURES, LINUX, MACOS, TRASH, Bridge, changed_share, close_window, deny, flow, link_models, start, wait, webdriver
 from e2e.relink import ANSWER_FILE_DIALOG
 
 DAY = 86_400
@@ -664,12 +664,37 @@ CONNECT_OPEN = "return !!document.querySelector('[role=dialog][data-settings] [d
 SETUP_OPEN = "return !!document.querySelector('[role=dialog][aria-labelledby=setup-title]')"
 
 
+FILE_DIALOG_INSTALLED = """const fetch = window.fetch;
+window.fetch = (url, init) => String(url).includes('file_dialog_start')
+  ? Promise.resolve(new Response('null', {headers: {'Content-Type': 'application/json', 'Tauri-Response': 'ok'}})) : fetch(url, init);"""
+
+
+def without_file_dialog(r):
+    """On Linux, a Flatpak on a desktop whose portal has no file dialog: a session bus with nothing on it."""
+    if not LINUX:
+        return
+    config = r.work / 'bus.conf'
+    config.write_text(f"""<busconfig><type>session</type><listen>unix:path={r.work / 'bus'}</listen>
+<policy context="default"><allow user="*"/><allow own="*"/><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/></policy></busconfig>""")
+    r.helpers.append(start(['dbus-daemon', f'--config-file={config}', '--nofork'], r.work / 'bus.log'))
+    if not wait(lambda: (r.work / 'bus').exists(), 5):
+        raise RuntimeError('dbus-daemon did not start, see bus.log')
+    r.env.update(DBUS_SESSION_BUS_ADDRESS=f"unix:path={r.work / 'bus'}", GTK_USE_PORTAL='1')
+
+
 @flow('first-run', 'The first start offers a video, the sample and AI to cut it; the video '
-      'starts a project, and a format still shapes the project Nuzky made instead of leaving a second empty file', home=True)
+      'starts a project, and a format still shapes the project Nuzky made instead of leaving a second empty file. '
+      'On Linux without a file dialog Open a video says what to install', before=without_file_dialog, home=True)
 def first_run(r):
     text = lambda: r.s.run(FIRST_RUN_TEXT) or ''
     r.check('the first start offers Open a video', wait(lambda: OPEN_VIDEO in text(), 10), text())
     r.shot('first-run')
+    if LINUX:
+        r.check('without a file dialog Open a video says which package to install',
+                click(r, OPEN_VIDEO, 'main') and wait(lambda: any('xdg-desktop-portal-gtk' in t for t in r.errors()), 10), r.errors())
+        r.shot('first-run-no-file-dialog')
+        r.s.run('window.__nuzky.store.setState({toasts: []})')
+        r.s.run(FILE_DIALOG_INSTALLED)
     if r.check('the window goes to its smallest size', resize(r, 1024, 640)):
         time.sleep(0.5)
         clipped = r.s.run(CLIPPED)

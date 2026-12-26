@@ -1,6 +1,7 @@
 import { homeDir, join, videoDir } from "@tauri-apps/api/path";
-import { save, type DialogFilter } from "@tauri-apps/plugin-dialog";
+import type { DialogFilter } from "@tauri-apps/plugin-dialog";
 import { ONE_FILE_FOLDER } from "./folder";
+import { pickSavePath } from "./pick";
 import { useEditor } from "./store";
 
 const KEY = "nuzky.exportFolders";
@@ -45,7 +46,7 @@ export async function askExportPath(name: string, filters: DialogFilter[]) {
   const answered = import.meta.env.DEV ? answer : null;
   answer = null;
   if (answered) savesAsked.push(defaultPath);
-  const picked = answered ? (answered === true ? defaultPath : answered) : await save({ defaultPath, filters });
+  const picked = answered ? (answered === true ? defaultPath : answered) : await pickSavePath({ defaultPath, filters });
   const folder = picked?.replace(/[\\/][^\\/]*$/, "");
   // A Flatpak gets a file outside the folders it sees in a folder made for that file alone, which takes no other export.
   const forOneFile = ONE_FILE_FOLDER.test(folder ?? "");

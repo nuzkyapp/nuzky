@@ -256,6 +256,7 @@ pub const COMMANDS: &[&str] = &[
     "telemetry_not_now",
     "telemetry_status",
     "export_template",
+    "file_dialog_start",
     "import_template",
     "list_templates",
     "new_project_from_template",

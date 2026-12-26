@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { pickFiles, pickSavePath } from "./pick";
 import { create } from "zustand";
 import { send, sendBlocked, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
@@ -596,11 +596,11 @@ async function askFile(ask: NonNullable<PluginAction["ask"]>): Promise<string | 
   const filters = ask.extensions?.length ? [{ name: ask.extensions.map((e) => e.toUpperCase()).join(", "), extensions: ask.extensions }] : undefined;
   if (ask.kind === "save") {
     const project = useEditor.getState().snap?.path.split(/[\\/]/).pop()?.replace(/\.nuzky$/, "") ?? "Untitled";
-    const picked = await saveDialog({ defaultPath: ask.name?.replaceAll("{project}", project), filters });
+    const picked = await pickSavePath({ defaultPath: ask.name?.replaceAll("{project}", project), filters });
     if (!picked || !ask.extensions?.length || ask.extensions.some((e) => picked.toLowerCase().endsWith(`.${e.toLowerCase()}`))) return picked;
     return `${picked}.${ask.extensions[0]}`;
   }
-  const picked = await openDialog({ directory: ask.kind === "folder", multiple: false, filters });
+  const picked = await pickFiles({ directory: ask.kind === "folder", multiple: false, filters });
   return typeof picked === "string" ? picked : null;
 }
 

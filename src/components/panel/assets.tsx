@@ -1,4 +1,4 @@
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "../../lib/pick";
 import { AudioLines, Film, Image as ImageIcon, Plus, X } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { zoomPlaced } from "../../lib/clicks";
@@ -19,7 +19,7 @@ export const MEDIA_EXTENSIONS = [...VIDEO_EXTENSIONS, ...AUDIO_EXTENSIONS, ...IM
 
 /** One video the user picks, or null. */
 export async function pickVideo(): Promise<string | null> {
-  const picked = await open({ multiple: false, filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }] });
+  const picked = await pickFiles({ multiple: false, filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }] });
   return typeof picked === "string" ? picked : null;
 }
 
@@ -144,7 +144,7 @@ export function ImportTile({
 
 export async function pickAndImport(audioOnly = false) {
   if (aiLocked()) return;
-  const picked = await open({
+  const picked = await pickFiles({
     multiple: true,
     filters: [audioOnly ? { name: "Audio", extensions: AUDIO_EXTENSIONS } : { name: "Video, audio and images", extensions: MEDIA_EXTENSIONS }],
   });
@@ -154,7 +154,7 @@ export async function pickAndImport(audioOnly = false) {
 /** Opens the file picker for media to put in a clip, keeping everything else about the clip. */
 export async function pickAndReplace(clipId: string, audioOnly: boolean) {
   if (aiLocked()) return;
-  const picked = await open({
+  const picked = await pickFiles({
     multiple: false,
     filters: [audioOnly ? { name: "Audio", extensions: [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS] } : { name: "Video and images", extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] }],
   });
@@ -165,7 +165,7 @@ export async function pickAndReplace(clipId: string, audioOnly: boolean) {
 export async function pickAndFill(from: string, multiple: boolean) {
   if (aiLocked()) return;
   const epoch = currentEpoch();
-  const picked = await open({ multiple, filters: [{ name: "Video and images", extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] }] });
+  const picked = await pickFiles({ multiple, filters: [{ name: "Video and images", extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] }] });
   if (picked && currentEpoch() === epoch) await importPaths(Array.isArray(picked) ? picked : [picked], { trackId: null, startUs: 0, replaceId: null, fillId: from });
 }
 
@@ -186,7 +186,7 @@ export async function refreshMissing() {
 export async function pickAndRelink(asset: Asset) {
   if (aiLocked()) return;
   const epoch = currentEpoch();
-  const picked = await open({
+  const picked = await pickFiles({
     multiple: false,
     title: `Where is ${asset.name} now?`,
     filters: [{ name: asset.name, extensions: [...new Set([...KIND_EXTENSIONS[asset.kind], extension(asset.path)])] }],
