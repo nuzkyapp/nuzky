@@ -308,7 +308,7 @@ def home(r):
     # Recognised while the Trash takes its time, for the search below.
     models = r.s.call('window.__nuzky.api.speechModels().then((m) => JSON.stringify(m))')
     small = next(m['id'] for m in json.loads(models['value']) if 'small' in m['id'] and m['downloaded'])
-    job = r.s.call("window.__nuzky.api.startTranscript(arguments[0], 'en', false, window.__nuzky.store.getState().snap.sessionEpoch)", small)
+    job = r.s.call("window.__nuzky.api.startTranscript(arguments[0], 'en', false, false, window.__nuzky.store.getState().snap.sessionEpoch)", small)
 
     # The Trash, with Undo; after a while the file really goes to the system Trash, the videos stay.
     r.s.run("document.querySelector(`[data-path=\"${CSS.escape(arguments[0])}\"]`).focus()", copy['path'])

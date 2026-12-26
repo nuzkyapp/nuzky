@@ -98,7 +98,7 @@ pub fn suits(model: &str, language: &str) -> Result<()> {
     let better = trusted(language);
     bail!(
         "MODEL_WEAK: The speech is in {}, where {} ({model}) gets about {:.0} of 100 words wrong and {} ({better}) \
-         {:.0}. Nothing was transcribed.",
+         {:.0}. This file was not transcribed.",
         language_name(language).unwrap_or(language),
         name(model),
         wrong(model).round(),

@@ -182,7 +182,7 @@ fn recognise(args: &Args, open: &Open, cache: &Path, captions: Option<CaptionReq
 }
 
 /// Whether this phone has the memory for the most accurate model, so it can be offered where a smaller one is poor.
-fn holds_every_model() -> bool {
+pub fn holds_every_model() -> bool {
     MODELS.iter().all(|(.., file)| platform::lacks_memory(file.size).is_none())
 }
 

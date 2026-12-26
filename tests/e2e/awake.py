@@ -8,7 +8,7 @@ from e2e.diagnostics import app_pid
 from e2e.harness import LINUX, MACOS, WINDOWS, flow, kill_hard, wait
 
 START_EXPORT = 'window.__nuzky.api.startExport(arguments[0], arguments[1], arguments[2], arguments[3])'
-START_TRANSCRIPT = 'window.__nuzky.api.startTranscript(arguments[0], arguments[1], arguments[2], arguments[3])'
+START_TRANSCRIPT = 'window.__nuzky.api.startTranscript(arguments[0], arguments[1], arguments[2], false, arguments[3])'
 REASON = 'Finishing an export, a transcription or an AI edit'
 JOBS = "return Object.values(window.__nuzky.store.getState().jobs).map((j) => ({id: j.id, kind: j.kind, status: j.status}))"
 

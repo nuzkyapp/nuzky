@@ -31,28 +31,33 @@ const onPhone = (text: string) =>
     .replace('under Accuracy', 'under Recognition')
     .replace(/\b(Fast|Balanced|Most accurate)\b(?= gets| \d| under|,)/g, (name) => SPEECH_CHOICES[['Fast', 'Balanced', 'Most accurate'].indexOf(name)].label);
 
-/** Asks whether to go on with a better model after the one used turned out to write nonsense in the language heard, as `error` says. */
-function askModel(request: SpeechRequest, epoch: string | undefined, error: string) {
-  const [used, better] = weakModels(error);
-  const again = (change: Partial<SpeechRequest>) => {
-    if (epoch === sessionEpoch()) startSpeech({ ...request, ...change }).catch((e) => useEngine.setState({ error: speechMessage(e) }));
-  };
-  Alert.alert(`Use the ${choiceLabel(better)} model?`, speechMessage(error), [
-    { text: 'Cancel', style: 'cancel' },
-    { text: `Use ${choiceLabel(used)} anyway`, onPress: () => again({ anyModel: true }) },
-    {
-      text: `Use ${choiceLabel(better)}`,
-      isPreferred: true,
-      onPress: () => {
-        setSettings({ speechModel: better });
-        again({});
-      },
-    },
-  ]);
-}
-
 /** What the engine says about recognition that ended, for this phone. */
 export const speechMessage = (error: unknown) => onPhone(message(error));
+
+/** Asks whether to go on with a better model after the one used turned out to write nonsense in the language heard, as `error`
+ * says. Resolves whether to start again, with the better one then chosen, or with any model; null when the user leaves it. */
+export function askModel(error: string): Promise<{ anyModel: boolean } | null> {
+  const [used, better] = weakModels(error);
+  return new Promise((resolve) =>
+    Alert.alert(
+      `Use the ${choiceLabel(better)} model?`,
+      speechMessage(error),
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(null) },
+        { text: `Use ${choiceLabel(used)} anyway`, onPress: () => resolve({ anyModel: true }) },
+        {
+          text: `Use ${choiceLabel(better)}`,
+          isPreferred: true,
+          onPress: () => {
+            setSettings({ speechModel: better });
+            resolve({ anyModel: false });
+          },
+        },
+      ],
+      { onDismiss: () => resolve(null) },
+    ),
+  );
+}
 
 /** Why the last recognition of the `kind` failed, until the project changes, as it may not fail any more. */
 export function useSpeechFailure(kind: 'captions' | 'transcribe') {
@@ -80,8 +85,10 @@ export async function startSpeech(request: SpeechRequest) {
     const seen = panel === (captions ? 'captions' : 'transcript');
     const note: string | undefined = job.result?.note;
     if (note && (!seen || note.includes('. '))) say(onPhone(`${captions ? 'Added' : 'Transcribed'} ${note}`).replace(/\.?$/, '.'));
-    if (job.error?.includes('MODEL_WEAK')) askModel(request, epoch, job.error);
-    else if (job.error && !job.cancelled && !seen) useEngine.setState({ error: speechMessage(job.error) });
+    if (job.error?.includes('MODEL_WEAK')) {
+      const answer = epoch === sessionEpoch() ? await askModel(job.error) : null;
+      if (answer && epoch === sessionEpoch()) await startSpeech({ ...request, ...answer });
+    } else if (job.error && !job.cancelled && !seen) useEngine.setState({ error: speechMessage(job.error) });
   } catch (e) {
     if (!String(e).includes('MODEL_MISSING')) throw e;
     await refreshModels();
