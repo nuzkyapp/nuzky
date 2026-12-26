@@ -11,7 +11,7 @@ import { loadOwnSetup, OWN_DOWNLOAD, onOwnDownload, onOwnVoiceJob } from "./lib/
 import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
 import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
-import { canRetrySpeech, followModel, forgetHeard, loadCutLevel, onSpeechHeard, retrySpeech, useSpeech } from "./lib/speech";
+import { canRetrySpeech, followModel, forgetHeard, loadCutLevel, offerBetterModel, onSpeechHeard, retrySpeech, shareLanguage, useSpeech } from "./lib/speech";
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
@@ -241,9 +241,11 @@ function onJob(job: JobEvent) {
   if (exported && job.status === "done" && job.message) void loadEffectIssues();
   // The panel shows the failure too, with Open logs folder. In another project the toast goes.
   const retry = { label: "Try again", run: () => retrySpeech(job.id), valid: () => canRetrySpeech(job.id) };
-  if (job.kind === "captions" && job.status === "failed") toast({ kind: "error", text: `Captions failed: ${plainError(job.message ?? "")}`, action: retry });
+  if ((job.kind === "captions" || job.kind === "transcript") && job.status === "failed")
+    void offerBetterModel(job.id, job.message ?? "").then((offered) => {
+      if (!offered) toast({ kind: "error", text: `${job.kind === "captions" ? "Captions" : "Transcript"} failed: ${plainError(job.message ?? "")}`, action: retry });
+    });
   if (job.kind === "transcript" && job.status === "done") toastSpeech(`Transcript ready: ${job.output ?? "words"}`);
-  if (job.kind === "transcript" && job.status === "failed") toast({ kind: "error", text: `Transcript failed: ${plainError(job.message ?? "")}`, action: retry });
   if (job.kind === "audio" && job.status === "failed") toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   // Get set up's download finishes its step, also when the step was skipped or Get set up closed meanwhile.
   if (job.id === "speech-model:setup" && job.status === "done") useSetup.getState().finishStep("captions");
@@ -575,6 +577,7 @@ async function startEditor() {
   startUpdates(boot.version, boot.updateChecks, boot.updateWay, boot.updateNote);
   startTelemetry(boot.telemetry);
   void checkYtdlp();
+  shareLanguage();
   void followModel();
   void sayCardFailed();
   // A warning stays until dismissed, so the reason a different project opened is not missed.

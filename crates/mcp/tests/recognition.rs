@@ -37,6 +37,7 @@ fn recognition_keeps_both_attempts_of_a_restarted_sentence() -> Result<()> {
         "large-v3-turbo-q5_0",
         &(models.join("ggml-large-v3-turbo-q5_0.bin"), models.join(nuzky_analysis::VAD_MODEL)),
         "cs",
+        false,
         Timing::Download,
         &AtomicBool::new(false),
         |stage| {
@@ -84,6 +85,7 @@ fn recognition_keeps_both_attempts_of_a_restarted_sentence() -> Result<()> {
         "large-v3-turbo-q5_0",
         &(models.join("ggml-large-v3-turbo-q5_0.bin"), models.join(nuzky_analysis::VAD_MODEL)),
         "cs",
+        false,
         Timing::Download,
         &cancel,
         |stage| {

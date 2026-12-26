@@ -501,6 +501,12 @@ pub async fn pick_speech_model(model: String, language: String) -> CmdResult<()>
     nuzky_mcp::speech_models::pick(&model, &language).map_err(crate::err)
 }
 
+/// Keeps the spoken language the user picked, in which agents recognise speech too.
+#[tauri::command]
+pub async fn pick_speech_language(language: String) -> CmdResult<()> {
+    nuzky_mcp::speech_models::pick_language(&language).map_err(crate::err)
+}
+
 /// Whether to say now that a crash moved recognition from the graphics card to the processor; true once a crash.
 #[tauri::command]
 pub async fn speech_card_notice() -> bool {
@@ -515,6 +521,7 @@ pub async fn use_speech_card() -> CmdResult<()> {
 
 #[tauri::command]
 pub fn start_speech_setup(app: AppHandle, model: String, language: String) -> Result<String, String> {
+    let language = nuzky_mcp::speech_models::likely(&language).to_owned();
     let speech_size = nuzky_core::speech::check_setup(&model, &language)?;
     let id = "speech-model:setup".to_owned();
     let cancel = register(&app, &id).ok_or("The speech model is already downloading")?;
@@ -781,12 +788,13 @@ pub fn start_face_check(app: AppHandle, expected_epoch: Option<String>) -> Resul
 pub fn start_captions(
     app: AppHandle,
     request: CaptionRequest,
+    any_model: bool,
     expected_epoch: Option<String>,
 ) -> Result<String, String> {
     let (model, language) = (request.model.clone(), request.language.clone());
     start_speech(
         app,
-        SpeechRequest { model, language, refresh: false, timing: Timing::Download, captions: Some(request) },
+        SpeechRequest { model, language, refresh: false, any_model, timing: Timing::Download, captions: Some(request) },
         expected_epoch.as_deref(),
     )
 }
@@ -797,10 +805,12 @@ pub fn start_transcript(
     model: String,
     language: String,
     refresh: bool,
+    any_model: bool,
     expected_epoch: Option<String>,
 ) -> Result<String, String> {
     let timing = Timing::Download;
-    start_speech(app, SpeechRequest { model, language, refresh, timing, captions: None }, expected_epoch.as_deref())
+    let request = SpeechRequest { model, language, refresh, any_model, timing, captions: None };
+    start_speech(app, request, expected_epoch.as_deref())
 }
 
 fn start_speech(app: AppHandle, request: SpeechRequest, expected_epoch: Option<&str>) -> Result<String, String> {

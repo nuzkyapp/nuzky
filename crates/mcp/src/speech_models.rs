@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, models_dir};
+use nuzky_engine::model::language_name;
 use nuzky_vision::speak::Voice;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +38,9 @@ const QUICKER: &[(&str, [u8; 2])] = &[(FAST, [3, 6]), (BALANCED, [2, 3])];
 /// A model with fewer words out of 100 wrong than this counts as good in a language.
 const GOOD: f64 = 15.0;
 
+/// A model with at least this many words out of 100 wrong writes nonsense.
+const POOR: f64 = 33.0;
+
 /// Whether recognition runs on the graphics card. With `NUZKY_TEST_SPEECH_CPU` a debug build says the processor, so the
 /// UI flows check a computer without a graphics card on any machine; recognition itself does not change.
 pub fn on_gpu() -> bool {
@@ -50,7 +54,7 @@ pub fn on_gpu() -> bool {
 /// The model for this computer and `language`: on a graphics card with enough memory the most accurate one is quick
 /// enough; elsewhere a smaller one, the quickest where it is good in the language.
 pub fn recommended(language: &str) -> &'static str {
-    recommend(language, on_gpu() && !nuzky_analysis::small_card())
+    recommend(likely(language), on_gpu() && !nuzky_analysis::small_card())
 }
 
 fn recommend(language: &str, strong_card: bool) -> &'static str {
@@ -61,6 +65,51 @@ fn recommend(language: &str, strong_card: bool) -> &'static str {
     } else {
         BALANCED
     }
+}
+
+/// The language of this computer when Whisper knows it: what speech is taken for when it is not clear what is spoken.
+pub fn computer_language() -> Option<&'static str> {
+    static LANGUAGE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let read = || {
+        let locale = sys_locale::get_locale()?;
+        let language = locale.split(['-', '_', '.']).next()?.to_lowercase();
+        (language != "auto" && nuzky_analysis::check_language(&language).is_ok()).then_some(language)
+    };
+    LANGUAGE.get_or_init(read).as_deref()
+}
+
+/// The language to get ready for: `language`, and for "auto" the computer's when the app offers it.
+pub fn likely(language: &str) -> &str {
+    let computer = || computer_language().filter(|code| language_name(code).is_some());
+    if language == "auto" { computer().unwrap_or(language) } else { language }
+}
+
+/// Whether `model` writes nonsense in `language`.
+pub fn poor(model: &str, language: &str) -> bool {
+    words_wrong(model, language).is_some_and(|wrong| wrong >= POOR)
+}
+
+/// Fails with `MODEL_WEAK` when `model` writes nonsense in `language` and Nuzky recommends a better one for it here.
+pub fn suits(model: &str, language: &str) -> Result<()> {
+    let wrong = |id| words_wrong(id, language).unwrap_or_default();
+    if !poor(model, language) || wrong(recommended(language)) >= wrong(model) {
+        return Ok(());
+    }
+    let better = trusted(language);
+    bail!(
+        "MODEL_WEAK: The speech is in {}, where {} ({model}) gets about {:.0} of 100 words wrong and {} ({better}) \
+         {:.0}. This file was not transcribed.",
+        language_name(language).unwrap_or(language),
+        name(model),
+        wrong(model).round(),
+        name(better),
+        wrong(better).round(),
+    )
+}
+
+/// What the app calls `model`.
+pub fn name(model: &str) -> &str {
+    MODELS.iter().find(|(id, ..)| *id == model).map_or(model, |(_, name, _)| name)
 }
 
 /// Words out of 100 `model` gets wrong in `language`, where that was measured.
@@ -121,10 +170,17 @@ pub fn ready() -> Option<&'static str> {
     picked().filter(|id| missing(id) == 0).or_else(most_accurate_downloaded)
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+}
+
+fn saved() -> Saved {
+    let Ok(path) = choice_path() else { return Saved::default() };
+    nuzky_session::read_settings(&path, "The captions model").unwrap_or_default()
 }
 
 fn choice_path() -> Result<PathBuf> {
@@ -135,24 +191,42 @@ fn choice_path() -> Result<PathBuf> {
 
 /// The model the user picked for captions and transcripts; none while Nuzky chooses.
 pub fn picked() -> Option<&'static str> {
-    let saved: Saved = nuzky_session::read_settings(&choice_path().ok()?, "The captions model").unwrap_or_default();
+    let saved = saved();
     MODELS.iter().map(|(id, ..)| *id).find(|id| saved.model.as_deref() == Some(id))
+}
+
+/// The spoken language the user picked, "auto" too; none until they picked one.
+pub fn picked_language() -> Option<String> {
+    saved().language.filter(|language| nuzky_analysis::check_language(language).is_ok())
+}
+
+/// Keeps the spoken language the user picked, which agents and the command line recognise in too.
+pub fn pick_language(language: &str) -> Result<()> {
+    nuzky_analysis::check_language(language)?;
+    keep(Saved { language: Some(language.to_owned()), ..saved() })
 }
 
 /// Keeps the user's pick for captions and transcripts. Picking the model Nuzky would use for `language` lets Nuzky
 /// choose again, so the choice goes on following the language and what is downloaded.
 pub fn pick(model: &str, language: &str) -> Result<()> {
-    keep(Some(known(model)?).filter(|id| *id != automatic(language)))
+    keep_model(Some(known(model)?).filter(|id| *id != automatic(language)))
 }
 
-fn keep(model: Option<&str>) -> Result<()> {
-    let path = choice_path()?;
+fn keep_model(model: Option<&str>) -> Result<()> {
     if model == picked() {
+        return Ok(());
+    }
+    keep(Saved { model: model.map(str::to_owned), ..saved() })
+}
+
+fn keep(choice: Saved) -> Result<()> {
+    let path = choice_path()?;
+    if choice == saved() {
         return Ok(());
     }
     std::fs::create_dir_all(path.parent().context("SPEECH_MODEL_UNWRITABLE: no folder for Nuzky's settings")?)
         .context("SPEECH_MODEL_UNWRITABLE: the captions model could not be saved")?;
-    nuzky_session::write_json_atomic(&path, &Saved { model: model.map(str::to_owned) })
+    nuzky_session::write_json_atomic(&path, &choice)
         .context("SPEECH_MODEL_UNWRITABLE: the captions model could not be saved")
 }
 
@@ -251,7 +325,7 @@ pub fn remove(id: &str) -> Result<()> {
     let _downloads = downloads.collect::<Result<Vec<_>>>()?;
     remove_files(&dir, id)?;
     if picked() == Some(id) {
-        keep(None)?;
+        keep_model(None)?;
     }
     Ok(())
 }

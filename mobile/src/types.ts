@@ -40,6 +40,8 @@ export type VisionSet = 'all' | 'reframe' | 'frames' | 'mask' | 'background' | '
 export type VisionModels = Record<VisionSet, { bytes: number; missing: number }>;
 
 export type SpeechModels = {
+  /** The language all of this is for: the one asked about, and for `auto` the phone's when Nuzky offers it. */
+  language: string;
   /** `kept` is how much of the model is on the phone, also of one only partly downloaded, in bytes; `needsGb` the memory
    * it needs when this phone has less. */
   models: { id: string; label: string; bytes: number; kept: number; installed: boolean; needsGb: number | null; wordsWrong: number | null }[];

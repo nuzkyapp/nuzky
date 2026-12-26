@@ -2862,6 +2862,10 @@ export type SpeechModel = {
  */
 export type SpeechSetup = {
   /**
+   * The language all of this is for: the one asked about, and for "auto" the computer's when the app offers it.
+   */
+  language: string,
+  /**
    * Recognition runs on the GPU: Metal on macOS, Vulkan on Linux and Windows.
    */
   gpu: boolean,

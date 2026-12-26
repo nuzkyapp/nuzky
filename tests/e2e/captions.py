@@ -1,13 +1,18 @@
 import time
 
-from e2e.harness import FIXTURES, changed_share, flow, link_models, preview_crop, preview_rect, preview_redraw, wait
+from e2e.harness import FIXTURES, changed_share, flow, link_models, missing_locale, preview_crop, preview_rect, preview_redraw, system_locale, wait
 
 
-@flow('captions', 'Whisper on this computer captions the spoken words of a video', before=link_models)
+def before(r):
+    link_models(r)
+    system_locale(r, 'cs_CZ')
+
+
+@flow('captions', 'Whisper on this computer captions the spoken words of a video, English on a Czech system without a word about it',
+      before=before, needs=lambda: missing_locale('cs_CZ'))
 def captions(r):
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
-    r.s.run("window.__nuzky.speech.setState({model: 'small', language: 'en'})")
     r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions').click()")
     time.sleep(0.5)
     offered = r.s.run("return document.querySelector('[data-generate-captions]').innerText.trim()")

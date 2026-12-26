@@ -60,7 +60,7 @@ function useSpeechQuestion(question: ModelQuestion | null) {
     api.speechSetup(language).then(
       (s) => {
         const sizeMb = (s.models.find((m) => m.id === model)?.missingMb ?? 0) + s.voiceDetectorMissingMb + s.wordTimingMissingMb;
-        const spoken = language === "auto" ? undefined : languageName(language);
+        const spoken = s.language === "auto" ? undefined : languageName(s.language);
         if (live) setKnown({ ...question, model, sizeMb, spoken });
       },
       () => live && setKnown({ ...question, model }),

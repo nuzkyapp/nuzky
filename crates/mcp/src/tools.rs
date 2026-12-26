@@ -2370,12 +2370,35 @@ impl Backend {
             }
         }
         let refused = self.model_refused.clone();
-        let language = args.language.or(speech.map(|speech| speech().language)).unwrap_or_else(|| "auto".into());
+        let chosen = || speech.map_or_else(crate::speech_models::picked_language, |speech| Some(speech().language));
+        let chosen = chosen().unwrap_or_else(|| "auto".into());
+        // The user's choice takes a transcript already there only from a wrong language to that of the speech, as in the app.
+        let (asked, again) = (args.language, args.again);
+        let language_for = move |stored: Option<&nuzky_session::transcripts::Record>| match (&asked, stored) {
+            (Some(language), _) => language.clone(),
+            (None, Some(stored))
+                if !again
+                    && chosen != "auto"
+                    && stored.language != "auto"
+                    && stored.mistaken_for() != Some(&chosen) =>
+            {
+                stored.language.clone()
+            }
+            _ => chosen.clone(),
+        };
         let store = self.host.transcripts.clone();
         let mut unchanged = Vec::new();
         if !args.again && model_paths.is_some() {
             assets.retain(|asset| match store.get(asset) {
-                Ok(Some(record)) if transcript::same_again(&store, asset, &record, named.as_deref(), &language) => {
+                Ok(Some(record))
+                    if transcript::same_again(
+                        &store,
+                        asset,
+                        &record,
+                        named.as_deref(),
+                        &language_for(Some(&record)),
+                    ) =>
+                {
                     unchanged
                         .push(json!({"asset_id": asset.id, "words": record.words.len(), "language": record.language}));
                     false
@@ -2427,15 +2450,22 @@ impl Backend {
                     }
                 };
                 let timing = speech.map_or(transcript::Timing::Download, |speech| speech().timing);
-                let record =
-                    transcript::recognise(&store, &asset, &cache, &name, models, &language, timing, &cancel, stage)?;
+                let language = language_for(store.get(&asset).ok().flatten().as_ref());
+                let any_model = speech.is_some_and(|speech| speech().any_model);
+                let record = transcript::recognise(
+                    &store, &asset, &cache, &name, models, &language, any_model, timing, &cancel, stage,
+                )?;
                 done += weight;
-                recognised.push(json!({
+                let mut said = json!({
                     "asset_id": asset.id,
                     "words": record.words.len(),
                     "language": record.language,
                     "word_times": if record.alignment.is_some() { "measured" } else { "estimated" },
-                }));
+                });
+                if let Some(spoken) = record.mistaken_for() {
+                    said["sounds_like"] = json!(spoken);
+                }
+                recognised.push(said);
             }
             let mut result = json!({"assets":recognised,"skipped":skipped});
             if !unchanged.is_empty() {

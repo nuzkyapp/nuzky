@@ -40,7 +40,7 @@ import { keep } from './importMedia';
 import { say } from './Messages';
 import { onScreen } from './phone';
 import { useSettings } from './settings';
-import { speechArgs, speechMessage } from './speech';
+import { askModel, speechArgs, speechMessage } from './speech';
 import { gallery } from './theme';
 import type { Project, Snapshot } from './types';
 
@@ -172,15 +172,19 @@ export async function openSource() {
 }
 
 /** Recognises the long video's speech on the phone, which finding moments needs; resolves with why not, or null. */
-export async function transcribe(): Promise<string | null> {
+export async function transcribe(anyModel = false): Promise<string | null> {
   await openSource();
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
   set({ phase: 'transcribing' });
   try {
-    const id = await startJob('transcribe', { ...(await speechArgs()), epoch });
+    const id = await startJob('transcribe', { ...(await speechArgs()), anyModel, epoch });
     set({ transcribing: id });
     const job = await waitJob(id);
     set({ phase: 'idle', transcribing: null });
+    if (job.error?.includes('MODEL_WEAK')) {
+      const answer = await askModel(job.error);
+      return answer && epoch === useEngine.getState().snapshot?.sessionEpoch ? transcribe(answer.anyModel) : null;
+    }
     if (job.error) return job.cancelled ? null : speechMessage(job.error);
     set({ transcribed: useReels.getState().source?.path ?? null });
     return null;

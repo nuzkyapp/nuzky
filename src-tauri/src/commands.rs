@@ -119,6 +119,7 @@ pub const COMMANDS: &[&str] = &[
     "pause",
     "peek_history",
     "pick_screen_color",
+    "pick_speech_language",
     "pick_speech_model",
     "play",
     "play_at",

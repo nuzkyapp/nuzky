@@ -97,6 +97,23 @@ pub struct Transcript {
     pub heard: Option<String>,
 }
 
+/// The language speech is recognised in: the one asked for, or with "auto" the one Whisper hears.
+#[derive(Clone, Copy)]
+pub struct Spoken<'a> {
+    /// ISO code, or "auto".
+    pub language: &'a str,
+    /// What "auto" takes the speech for when Whisper is not sure of what it hears, as the computer's own language.
+    pub likely: Option<&'a str>,
+    /// Can refuse the language "auto" clearly heard, before a word is recognised in it.
+    pub accept: &'a dyn Fn(&str) -> Result<()>,
+}
+
+impl<'a> From<&'a str> for Spoken<'a> {
+    fn from(language: &'a str) -> Self {
+        Self { language, likely: None, accept: &|_| Ok(()) }
+    }
+}
+
 /// Local transcription, greedy decoding without random temperature fallback.
 /// Silero VAD compaction is explicitly mapped back to source time. Token times are
 /// Whisper estimates, not forced alignment; inspect before destructive editing.
@@ -106,11 +123,11 @@ pub struct Transcript {
 /// `recognised` gets the transcript so far after each region, and whether Whisper recognises more of them, beside
 /// which the word timing model can hear these words (`Aligner::hear_closed`).
 #[allow(clippy::too_many_arguments)]
-pub fn transcribe_by_region(
+pub fn transcribe_by_region<'a>(
     source: AudioSource<'_>,
     model_path: &Path,
     vad_model_path: &Path,
-    language: &str,
+    spoken: impl Into<Spoken<'a>>,
     names: &[String],
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(f32),
@@ -121,6 +138,7 @@ pub fn transcribe_by_region(
         Ok::<_, anyhow::Error>(())
     };
     check()?;
+    let Spoken { language, likely, accept } = spoken.into();
     crate::check_language(language)?;
     ensure!(model_path.is_file(), "Speech model not found: {}", model_path.display());
     let converted;
@@ -165,7 +183,7 @@ pub fn transcribe_by_region(
         recogniser.new_state()?;
         let abort: &dyn Fn() -> bool = &cancelled;
         let threads = recogniser.threads();
-        let detect = recogniser.recognise(&speech, abort, "Detecting the spoken language", None, || {
+        recogniser.recognise(&speech, abort, "Detecting the spoken language", None, || {
             // Without the names, which are often English and would pull a Czech take towards English.
             let mut params = recognition_params("auto", &[], threads);
             params.set_detect_language(true);
@@ -173,10 +191,13 @@ pub fn transcribe_by_region(
             unsafe { stop_on(&mut params, &abort) };
             params
         })?;
-        transcript.language =
-            whisper_rs::get_lang_str(detect.full_lang_id_from_state()).context("Missing detected language")?.into();
-        transcript.heard = Some(transcript.language.clone());
+        let (language, sure) = decide(&recogniser.chances()?, likely);
         check()?;
+        if sure {
+            accept(language)?;
+            transcript.heard = Some(language.into());
+        }
+        transcript.language = language.into();
     } else if recogniser.on_gpu {
         // On the processor this would take a short file about as long as its words.
         transcript.heard = recogniser.hears(&speech)?;
@@ -195,6 +216,27 @@ pub fn transcribe_by_region(
         &mut recognised,
     )?;
     Ok((transcript, regions))
+}
+
+/// The chance from which Whisper counts as sure of a language.
+const SURE: f32 = 0.8;
+/// How many times likelier than the computer's language another one has to be. Whisper is sure of a wrong language mostly
+/// among ones alike, Slovak heard as Polish, and then still gives the right one a few hundredths. With both conditions
+/// none of 324 recordings of 5 s and more in nine languages was taken for another than the computer's when it was in that
+/// one, and no English one for the computer's; of 288 up to 3 s it was 11.
+const CLEARLY: f32 = 50.0;
+
+/// The language to recognise speech in and whether Whisper is sure of it: the likeliest of `chances`, but `likely` when
+/// that is not clearly another one.
+fn decide<'a>(chances: &[(&'a str, f32)], likely: Option<&str>) -> (&'a str, bool) {
+    let (heard, chance) = chances.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or(("en", 0.0));
+    let expected = chances.iter().copied().find(|(language, _)| Some(*language) == likely);
+    match expected {
+        Some((language, other)) if language != heard && (chance < SURE || chance < other * CLEARLY) => {
+            (language, false)
+        }
+        _ => (heard, chance >= SURE),
+    }
 }
 
 /// Whisper with its model on the graphics card or the processor. When the card fails without ending the app, as one
@@ -310,9 +352,23 @@ impl<'a> Recogniser<'a> {
         Ok((said, tokens, sure / tokens.max(1) as f32))
     }
 
+    /// How likely each language is after `recognise` detected it, from the same pass whisper.cpp chose the likeliest in.
+    fn chances(&self) -> Result<Vec<(&'static str, f32)>> {
+        let state = self.state.as_ref().expect("recognise comes first");
+        let logits = state.get_logits().context("Reading the detected language")?;
+        let heard: Vec<_> = (0..=whisper_rs::get_lang_max_id())
+            .filter_map(|id| {
+                let token = usize::try_from(self.context().token_lang(id)).ok()?;
+                Some((whisper_rs::get_lang_str(id)?, *logits.get(token)?))
+            })
+            .collect();
+        let most = heard.iter().map(|(_, logit)| *logit).fold(f32::NEG_INFINITY, f32::max);
+        let sum: f32 = heard.iter().map(|(_, logit)| (logit - most).exp()).sum();
+        Ok(heard.into_iter().map(|(language, logit)| (language, (logit - most).exp() / sum)).collect())
+    }
+
     /// The language Whisper is sure `speech` is in. Leaves the state unfit for recognising.
     fn hears(&mut self, speech: &[f32]) -> Result<Option<String>> {
-        const SURE: f32 = 0.8;
         self.new_state()?;
         let state = self.state.as_mut().expect("new_state comes first");
         let Ok((id, chances)) = state.pcm_to_mel(speech, 4).and_then(|()| state.lang_detect(0, 4)) else {
@@ -734,6 +790,17 @@ fn is_annotation(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_clearly_in_another_language_than_the_computer_is_recognised_in_its_own() {
+        let clear = [("cs", 0.001), ("en", 0.97), ("pl", 0.01)];
+        assert_eq!(decide(&clear, Some("cs")), ("en", true));
+        let alike = [("cs", 0.03), ("pl", 0.93), ("en", 0.01)];
+        assert_eq!(decide(&alike, Some("cs")), ("cs", false));
+        let unclear = [("cs", 0.001), ("pl", 0.6), ("en", 0.3)];
+        assert_eq!(decide(&unclear, Some("cs")), ("cs", false));
+        assert_eq!(decide(&unclear, None), ("pl", false));
+    }
 
     #[test]
     #[ignore = "requires the Silero model in tmp-test/xdg/data/nuzky/models"]

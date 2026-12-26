@@ -84,6 +84,8 @@ pub struct SpeechSetupModel {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechSetup {
+    /// The language all of this is for: the one asked about, and for "auto" the computer's when the app offers it.
+    pub language: String,
     /// Recognition runs on the GPU: Metal on macOS, Vulkan on Linux and Windows.
     pub gpu: bool,
     /// That card has little memory, so a smaller model is recommended, as on the processor.
@@ -105,8 +107,10 @@ pub struct SpeechSetup {
 }
 
 pub fn speech_setup(language: &str) -> SpeechSetup {
+    let language = speech_models::likely(language);
     let align = nuzky_analysis::align_model(language);
     SpeechSetup {
+        language: language.to_owned(),
         gpu: speech_models::on_gpu(),
         small_card: nuzky_analysis::small_card(),
         card_failed: nuzky_analysis::card_failed(),
@@ -194,6 +198,8 @@ pub struct SpeechRequest {
     pub language: String,
     /// Recognise every heard file again, not only those without a transcript.
     pub refresh: bool,
+    /// Go on with the model also where it writes nonsense in the language heard.
+    pub any_model: bool,
     pub timing: Timing,
     pub captions: Option<CaptionRequest>,
 }
@@ -267,6 +273,17 @@ impl SpeechRequest {
     }
 }
 
+/// What to do about a transcript whose model writes nonsense in its language.
+fn weak_advice(stored: &Record) -> String {
+    format!(
+        ". {} gets about {:.0}% of {} words wrong: choose {} under Accuracy, then Transcribe again in Transcript",
+        speech_models::name(&stored.model),
+        speech_models::words_wrong(&stored.model, &stored.language).unwrap_or_default().round(),
+        language_name(&stored.language).unwrap_or("these"),
+        speech_models::name(speech_models::trusted(&stored.language)),
+    )
+}
+
 /// Words the running job has just recognised, where the timeline plays them now, for the shell to show before the
 /// transcript is ready. Their times are estimates until then.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -324,9 +341,18 @@ pub fn run_speech(
 ) -> anyhow::Result<Option<String>> {
     const SWITCHED: &str = "Another project was opened, so the speech recognition result was not applied.";
     let unheard = request.unheard(store, assets.clone());
+    let poor = |stored: &Record| speech_models::poor(&stored.model, &stored.language);
+    let recognised = unheard.clone();
     let estimated = recognise(open, (store, cache), unheard, request, cancel, &mut *report, heard)?;
     check_cancelled(cancel)?;
-    let advice = request.advice(store, &assets);
+    let mut advice = request.advice(store, &assets);
+    let stored = |asset| store.get(asset).ok().flatten();
+    if advice.is_empty()
+        && !request.any_model
+        && let Some(weak) = recognised.iter().filter_map(stored).find(|stored| !stored.words.is_empty() && poor(stored))
+    {
+        advice = weak_advice(&weak);
+    }
     // Recognition goes on without the word timing model, for example offline; say so.
     let note = match request.timing {
         _ if !estimated => "",
@@ -424,9 +450,10 @@ fn recognise(
                 report(fraction(heard + part * (1.0 - heard)), Some("Measuring word times"))
             }
         };
-        let (language, timing) = (&request.language, request.timing);
+        let SpeechRequest { model, language, any_model, timing, .. } = request;
+        let (any_model, timing) = (*any_model, *timing);
         let record =
-            transcript::recognise(store, asset, cache, &request.model, &models, language, timing, cancel, stage)
+            transcript::recognise(store, asset, cache, model, &models, language, any_model, timing, cancel, stage)
                 .with_context(|| format!("Transcribing {}", asset.name))?;
         done += weight;
         estimated |= timing != Timing::Off
@@ -461,6 +488,7 @@ mod tests {
             model: "fixture".into(),
             language: language.into(),
             refresh: false,
+            any_model: false,
             timing: Timing::Off,
             captions: None,
         };
