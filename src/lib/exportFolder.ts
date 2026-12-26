@@ -1,9 +1,11 @@
-import { join, videoDir } from "@tauri-apps/api/path";
+import { homeDir, join, videoDir } from "@tauri-apps/api/path";
 import { save, type DialogFilter } from "@tauri-apps/plugin-dialog";
 import { ONE_FILE_FOLDER } from "./folder";
 import { useEditor } from "./store";
 
 const KEY = "nuzky.exportFolders";
+/** Where a running AppImage keeps its own read-only files. Nuzky 0.1.22 could offer it for an export and remember it. */
+const APPIMAGE_MOUNT = /\/\.mount_[^/]+(\/|$)/;
 
 /** The folder each project last exported to, by its file; "" holds the one any project last exported to. */
 function folders(): Record<string, string> {
@@ -16,12 +18,9 @@ function folders(): Record<string, string> {
 
 async function exportPath(name: string) {
   const saved = folders();
-  const folder = saved[useEditor.getState().snap?.path ?? ""] ?? saved[""];
-  try {
-    return await join(folder ?? (await videoDir()), name);
-  } catch {
-    return name; // no Videos folder; the dialog falls back to its default location
-  }
+  const last = [saved[useEditor.getState().snap?.path ?? ""], saved[""]].find((folder) => folder && !APPIMAGE_MOUNT.test(folder));
+  const folder = last ?? (await videoDir().catch(homeDir));
+  return join(folder, name);
 }
 
 /** The save dialogs a WebDriver flow answered, by the path each offered; see `answerNextSave`. */
@@ -38,7 +37,7 @@ export function answerNextSave(path?: string) {
 
 /**
  * Asks where to save an export, named `name`. Every export, the video, its captions, the cover, the recap and the transcript, starts
- * in the folder this project last exported to, else the one any project did, else Videos, so they land together;
+ * in the folder this project last exported to, else the one any project did, else Videos, or home on a system without one, so they land together;
  * the folder chosen is remembered. Null when cancelled.
  */
 export async function askExportPath(name: string, filters: DialogFilter[]) {
