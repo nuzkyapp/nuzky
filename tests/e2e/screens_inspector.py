@@ -12,7 +12,7 @@ DETAIL = "return document.querySelector('aside[aria-label=Inspector] > div:first
 PROJECT = """const a = document.querySelector('aside[aria-label=Inspector]');
 return a && {ratio: a.querySelector('[role=group][aria-label="Aspect ratio"] [aria-pressed=true]')?.textContent ?? null,
   fps: a.querySelector('[role=group][aria-label="Frame rate"] [aria-pressed=true]')?.textContent ?? null,
-  status: !!a.querySelector('ul[aria-label="Project status"]'), music: !!a.querySelector('button[aria-label="Add music"], button[aria-label="Edit music"]')}"""
+  music: !!a.querySelector('button[aria-label="Add music"], button[aria-label="Edit music"]')}"""
 CANVAS = f'return (({{width, height, fps}}) => ({{width, height, fps}}))({ST}.snap.project.canvas)'
 
 
@@ -50,8 +50,8 @@ def screens_inspector(r):
         select(r, None)
         step(r, f'{width}x{height}-project-empty', lambda: time.sleep(0.5))
     project = r.s.run(PROJECT)
-    r.check('nothing selected shows Aspect ratio and Frame rate with the project\'s values, Music, and no Project status',
-            project and project['ratio'] and project['fps'] and project['music'] and not project['status'], project)
+    r.check('nothing selected shows Aspect ratio and Frame rate with the project\'s values and Music',
+            project and project['ratio'] and project['fps'] and project['music'], project)
     before = r.s.run(CANVAS)
     other = next(f for f in ('16:9', '9:16') if f != project['ratio'])
     r.s.run("[...document.querySelectorAll('[role=group][aria-label=\"Aspect ratio\"] button')].find((b) => b.textContent === arguments[0]).click()", other)

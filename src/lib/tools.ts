@@ -2,42 +2,22 @@ import { AudioLines, AudioWaveform, Captions, Clapperboard, ScanFace, ZoomIn, ty
 import { api, errorText, plainError } from "./api";
 import { useBeats } from "./beats";
 import { RHYTHMS } from "./beatText";
-import { musicClipOf } from "./projectStatus";
+import { captionsOf, counted, musicClipOf, zoomedClips } from "./projectStatus";
 import { showInspector } from "./dock";
-import { CAPTION_STYLES, FORMATS, canvasSize, canvasUnit, formatLabel, isLook } from "./presets";
+import { FORMATS, canvasSize, canvasUnit, formatLabel } from "./presets";
 import { useReframe, reframe, whyNotReframe } from "./reframe";
 import { captionLook, cleanupSummary, knownTranscriptView, startSpeech } from "./speech";
 import { speechBlocker } from "./transcript";
-import { AI_EDITING, isCaptionTrack, mainClips, openLibrary, openRecap, undoAction, useEditor, type PanelTab } from "./store";
-import type { BeatPlans, Clip, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
+import { AI_EDITING, openLibrary, openRecap, undoAction, useEditor, type PanelTab } from "./store";
+import type { BeatPlans, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
 import { stopFindingZooms, suggestZooms, useZooms } from "./zooms";
 
 export type ToolId = "cleanup" | "captions" | "zooms" | "beat" | "reframe" | "recap";
 
-export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 export const withPeriod = (why: string) => (/[.!?…]$/.test(why) ? why : `${why}.`);
 
 const BUSY = "Wait for speech recognition to finish";
 const NEEDS_SOUND = "Needs a video with sound";
-
-/** The captions on the timeline and the name of their style when every one has the same built-in one. */
-export function captionsOf(project: Project) {
-  const clips = project.tracks.filter(isCaptionTrack).flatMap((t) => t.clips);
-  const looks = clips.map(({ content: c, animIn, animOut }) => (c.type === "text" ? CAPTION_STYLES.find((p) => isLook(p, c.style, animIn, animOut, canvasUnit(project.canvas))) : undefined));
-  const style = looks.every((l) => l === looks[0]) ? looks[0]?.name : undefined;
-  return { count: clips.length, style };
-}
-
-/**
- * Main-track clips that zoom: a punch-in scales a piece above the clips around it, a camera move keys its transform.
- * Framing the whole video bigger alike is not a zoom.
- */
-export function zoomedClips(project: Project) {
-  const clips = mainClips(project).filter((c) => c.content.type === "media");
-  const scaleOf = (c: Clip) => (c.content.type === "media" ? c.content.transform.scale : 1);
-  const base = Math.min(...clips.filter((c) => !c.keyframes.length).map(scaleOf));
-  return clips.filter((c) => c.keyframes.length || scaleOf(c) > base + 0.005).length;
-}
 
 let waiting = 0;
 
@@ -160,7 +140,7 @@ function captions(x: ToolInputs): ToolState {
   if (job?.kind === "captions") return { line: null, job: jobOf(job, "Making captions", "Stop making captions"), action: null };
   if (made.count > 0)
     return {
-      line: { text: `Done · ${count(made.count, "line")}`, tone: "ok" },
+      line: { text: `Done · ${counted(made.count, "line")}`, tone: "ok" },
       job: null,
       action: { label: "Open", name: "Open captions", title: "Open Captions", why: null, anytime: true, run: () => openPlace("captions") },
     };
@@ -177,7 +157,7 @@ function captions(x: ToolInputs): ToolState {
 function zooms(x: ToolInputs): ToolState {
   const zoomed = zoomedClips(x.project);
   // Suggesting again would scale the zoomed pieces once more.
-  if (zoomed > 0) return { line: { text: count(zoomed, "zoomed clip"), tone: "ok" }, job: null, action: null };
+  if (zoomed > 0) return { line: { text: counted(zoomed, "zoomed clip"), tone: "ok" }, job: null, action: null };
   const suggest = (why: string | null): ToolAction => ({
     label: "Suggest",
     name: "Suggest zooms",
@@ -189,7 +169,7 @@ function zooms(x: ToolInputs): ToolState {
     return { line: null, job: { text: "Finding moments", progress: x.findingZooms.progress, stop: { label: "Stop finding moments", run: stopFindingZooms } }, action: suggest("Finding moments to zoom on…") };
   if (x.zoomsFound)
     return {
-      line: muted(`${count(x.zoomsFound, "sentence")} marked`),
+      line: muted(`${counted(x.zoomsFound, "sentence")} marked`),
       job: null,
       action: { label: "Review", name: "Review suggested zooms", title: "Open Transcript on the marked sentences", why: null, anytime: true, run: () => openPlace("transcript", "[data-zoom-apply]") },
     };
@@ -259,7 +239,7 @@ function recap(x: ToolInputs): ToolState {
   if (x.recap.error) return { line: { text: x.recap.error, tone: "danger" }, job: null, action: make };
   const cuts = x.recap.info?.cuts ?? 0;
   if (cuts === 0) return { line: muted("Nothing cut yet"), job: null, action: { ...make, why: "Cut something first" } };
-  return { line: muted(`${count(cuts, "change")} to show`), job: null, action: make };
+  return { line: muted(`${counted(cuts, "change")} to show`), job: null, action: make };
 }
 
 export const TOOL_STATE: Record<ToolId, (x: ToolInputs) => ToolState> = { cleanup, captions, zooms, beat, reframe: reframeTool, recap };

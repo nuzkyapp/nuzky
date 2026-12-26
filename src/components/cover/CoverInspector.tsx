@@ -34,7 +34,7 @@ import type { Thumbnail, ThumbnailFormat } from "../../lib/types";
 import { BODY, InspectorHeader } from "../inspector/Header";
 import { MainStyle, MoreStyleFold } from "../inspector/TextSection";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
-import { AiLock, Button, ColorInput, Disclosure, IconButton, Menu, PresetTile, Section, Segmented, Slider, Switch, TextSwatch, useLockReason } from "../ui";
+import { AiLock, Button, ColorInput, IconButton, Menu, PresetTile, Section, Segmented, Slider, Switch, TextSwatch, useLockReason } from "../ui";
 import { useShownCover } from "./CoverStage";
 import { useKeyLabels } from "../../lib/keys";
 
@@ -226,13 +226,16 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
             </>
           )}
         </Section>
-        <Disclosure
+        <Section
           title="Picture"
-          summary="Zoom, position, rotation"
-          open={zoomOpen}
-          onToggle={() => {
-            setZoom(!zoomOpen);
-            if (zoomOpen && frameSelected) useCover.setState({ selected: null });
+          fold={{
+            open: zoomOpen,
+            summary: "Zoom, position, rotation",
+            set: false,
+            onToggle: () => {
+              setZoom(!zoomOpen);
+              if (zoomOpen && frameSelected) useCover.setState({ selected: null });
+            },
           }}
         >
           <Slider label="Zoom" value={cover.frame.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => void frame({ scale: v / 100 }, "scale")} />
@@ -242,7 +245,7 @@ function CoverSettings({ format, cover, draft }: { format: ThumbnailFormat; cove
           <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" onClick={() => void frame(DEFAULT_TRANSFORM, "reset")}>
             <RotateCcw size={13} /> Reset
           </Button>
-        </Disclosure>
+        </Section>
         {!draft && (
           <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" onClick={() => void removeCover()}>
             <Trash2 size={13} /> Remove {format === "cover_9x16" ? "cover" : "thumbnail"}
@@ -380,7 +383,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
           <MainStyle style={text.style} setStyle={setStyle} scale={text.transform.scale} maxSize={maxTextSize(format)} />
         </Section>
         <MoreStyleFold style={text.style} setStyle={setStyle} />
-        <Disclosure title="Position" summary="Scale, rotation, opacity" open={position} onToggle={() => setPosition(!position)}>
+        <Section title="Position" fold={{ open: position, summary: "Scale, rotation, opacity", set: false, onToggle: () => setPosition(!position) }}>
           <Slider label="Scale" value={t.scale * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => setTransform({ scale: v / 100 }, "scale")} />
           <Slider label="Position X" value={t.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => setTransform({ x: v / 100 }, "x")} />
           <Slider label="Position Y" value={t.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => setTransform({ y: v / 100 }, "y")} />
@@ -389,7 +392,7 @@ function TextInspector({ format, index }: { format: ThumbnailFormat; index: numb
           <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" onClick={() => setTransform(DEFAULT_TRANSFORM, "reset")}>
             <RotateCcw size={13} /> Reset
           </Button>
-        </Disclosure>
+        </Section>
       </div>
     </div>
   );

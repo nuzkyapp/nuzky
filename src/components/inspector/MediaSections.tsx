@@ -9,7 +9,7 @@ import { api, plainError } from "../../lib/api";
 import { detachAudio, detachBlocker, editClip, editClips, findClip, maxFadeUs, setVoice, useEditor, useJobs, type VoiceChange } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import type { Adjust, Asset, Clip, Mono, SpeedPoint } from "../../lib/types";
-import { Button, Checkbox, GROUP, IconButton, PresetTile, ProgressBar, Section, Segmented, Slider } from "../ui";
+import { Button, Checkbox, IconButton, PresetTile, ProgressBar, Section, Segmented, Slider } from "../ui";
 import { useFold } from "./folds";
 import { SplitSoundRow, StemNeeds } from "./SplitSoundRow";
 import { PeekBeforeAfter } from "./Peek";
@@ -132,7 +132,7 @@ export function AdjustSection({ clip, content }: { clip: Clip; content: Graded }
       >
         <PeekBeforeAfter clip={clip}>
           {GROUPS.map((g, i) => (
-            <div key={g.name} role="group" aria-label={g.name} className={`${GROUP} ${i > 0 ? "mt-1" : ""}`}>
+            <div key={g.name} role="group" aria-label={g.name} className={`flex flex-col gap-2 ${i > 0 ? "mt-1" : ""}`}>
               <span className="text-[12px] text-muted">{g.name}</span>
               {g.keys.map((k) => (
                 <AdjustRow key={k} clip={clip} adjust={adjust} k={k} />

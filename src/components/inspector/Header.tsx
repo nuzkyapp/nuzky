@@ -1,11 +1,29 @@
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import type { Plugin } from "../../lib/plugins";
+import { PluginMark } from "../panel/PluginsTab";
 import { FadeImg } from "../ui";
 
 /** The quiet 24 px icon buttons of a section header: keyframes and reset. */
 export const QUIET = "size-6 rounded-md";
 
 export const BODY = "scroll-shown flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-scroll pt-2.5 pb-2.5 pl-2.5";
+
+/** The header of a plugin's settings or gallery page: its mark, its name, what is under it, and buttons at the right. */
+export function PluginHeader({ plugin, detail, actions }: { plugin: Pick<Plugin, "name" | "error">; detail?: ReactNode; actions: ReactNode }) {
+  return (
+    <div className="mt-2.5 flex min-h-9 shrink-0 items-start gap-2.5 px-2.5">
+      <PluginMark plugin={plugin} size={32} />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[15px] leading-5 font-semibold tracking-[-0.015em] text-fg" title={plugin.name}>
+          {plugin.name}
+        </div>
+        {detail}
+      </div>
+      <div className="-mr-1 flex shrink-0 items-center gap-0.5">{actions}</div>
+    </div>
+  );
+}
 
 export function InspectorHeader({
   icon: Icon,

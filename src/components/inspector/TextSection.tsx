@@ -12,7 +12,7 @@ import { FontPicker } from "../FontPicker";
 import { useSpeechLanguage } from "../panel/CaptionLanguages";
 import { MyStyles, StyleTile, useMyStyles, useRestyleSource, type Tile } from "./CaptionStyles";
 import { useFontWeights } from "../../lib/fonts";
-import { Button, Checkbox, Chip, ColorInput, Disclosure, LockReason, PictureGrid, ROW_LABEL, Section, Segmented, Slider, TextSwatch, lockedProps, useLockReason } from "../ui";
+import { Button, Checkbox, Chip, ColorInput, LockReason, PictureGrid, ROW_LABEL, Section, Segmented, Slider, TextSwatch, lockedProps, useLockReason } from "../ui";
 import { captionKeys, keyAsText } from "../../lib/keywords";
 import { MoreFold } from "./More";
 
@@ -327,11 +327,11 @@ export type SetStyle = (patch: StylePatch, key: string) => void;
 type StyleProps = { style: TextStyle; styles?: TextStyle[]; setStyle: SetStyle; unit?: number; scale?: number; scales?: number[] };
 
 /** What a text needs most, then the rest folded under More style. */
-export function StyleSection({ style, styles, setStyle, unit, scale, scales, maxSize = 300 }: StyleProps & { maxSize?: number }) {
+export function StyleSection({ style, styles, setStyle, unit, scale, scales }: StyleProps) {
   return (
     <>
       <Section title="Style">
-        <MainStyle style={style} styles={styles} setStyle={setStyle} unit={unit} scale={scale} scales={scales} maxSize={maxSize} />
+        <MainStyle style={style} styles={styles} setStyle={setStyle} unit={unit} scale={scale} scales={scales} />
       </Section>
       <MoreStyleFold style={style} styles={styles} setStyle={setStyle} unit={unit} />
     </>
@@ -455,12 +455,12 @@ function WordMarks({ clip }: { clip: Clip }) {
 }
 
 /** More style, folded until someone opens it, and open wherever it shows once they have. */
-export function MoreStyleFold({ flush, ...props }: StyleProps & { flush?: boolean }) {
+export function MoreStyleFold(props: StyleProps) {
   const open = useStyleUi((s) => s.more);
   return (
-    <Disclosure title="More style" summary={MORE_SUMMARY} open={open} onToggle={() => useStyleUi.setState({ more: !open })} flush={flush}>
+    <Section title="More style" fold={{ open, summary: MORE_SUMMARY, set: false, onToggle: () => useStyleUi.setState({ more: !open }) }}>
       <MoreStyle {...props} />
-    </Disclosure>
+    </Section>
   );
 }
 
@@ -544,7 +544,7 @@ const PLACE = ["x", "y", "scale", "rotation", "opacity"] as const;
  * Where every caption sits, folded until someone opens it. A caption with keyframes keeps its own motion, as
  * the engine leaves it; the values shown are those of the captions without.
  */
-export function CaptionPosition({ clips, trackId, title = "Position", flush }: { clips: Clip[]; trackId?: string; title?: string; flush?: boolean }) {
+export function CaptionPosition({ clips, trackId, title = "Position" }: { clips: Clip[]; trackId?: string; title?: string }) {
   const open = useStyleUi((s) => s.position);
   const free = clips.filter((c) => c.keyframes.length === 0);
   const keyed = clips.length - free.length;
@@ -557,13 +557,7 @@ export function CaptionPosition({ clips, trackId, title = "Position", flush }: {
   const why = none ? "Every caption has keyframes, which decide where it is" : undefined;
   const [x, y, scale, rotation, opacity] = PLACE.map(field);
   return (
-    <Disclosure
-      title={title}
-      summary="Scale, position, rotation, opacity"
-      open={open}
-      onToggle={() => useStyleUi.setState({ position: !open })}
-      flush={flush}
-    >
+    <Section title={title} fold={{ open, summary: "Scale, position, rotation, opacity", set: false, onToggle: () => useStyleUi.setState({ position: !open }) }}>
       {keyed > 0 && !none && <p className="-mt-1 text-[12px] text-muted">{`${keyed} ${keyed === 1 ? "caption" : "captions"} with keyframes keep their own position.`}</p>}
       <Slider label="Scale" disabled={none} title={why} mixed={scale.mixed} value={scale.value * 100} min={10} max={400} step={1} unit="%" format={percent} onChange={(v) => set({ scale: v / 100 }, "scale")} />
       <Slider label="Position X" disabled={none} title={why} mixed={x.mixed} value={x.value * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ x: v / 100 }, "x")} />
@@ -573,6 +567,6 @@ export function CaptionPosition({ clips, trackId, title = "Position", flush }: {
       <Button variant="ghost" className="h-7 self-start px-2 text-[12px]" disabled={none} disabledReason={why} onClick={() => set({ x: 0, ...captionPlace(useEditor.getState().snap!.project.canvas), rotation: 0, opacity: 1 }, "reset")}>
         <RotateCcw size={13} /> Reset
       </Button>
-    </Disclosure>
+    </Section>
   );
 }

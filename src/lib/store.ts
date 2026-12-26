@@ -816,8 +816,6 @@ export const readoutTime = (s: { playing: boolean; timeUs: number }) => (s.playi
 
 /** Assets the timeline shows, as a clip, as the picture behind a person or in a graphic. */
 export const usedAssets: (project: Project) => Set<string> = perProject((project) => new Set(allClips(project).flatMap(clipAssets)));
-/** Ids of the project's pictures. */
-export const pictureAssets: (project: Project) => Set<string> = perProject((project) => new Set(project.assets.filter((a) => a.kind === "image").map((a) => a.id)));
 
 /**
  * Where sound added at the playhead starts: at the playhead, or at the start of the video while the playhead stands

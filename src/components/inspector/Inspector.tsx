@@ -17,7 +17,7 @@ import type { Asset, Clip } from "../../lib/types";
 import { CoverInspector } from "../cover/CoverInspector";
 import { resolutionName } from "../../lib/exportOptions";
 import { TransitionSettings } from "../panel/TransitionsTab";
-import { AiLock, IconButton, InspectorLook, TabBar, TabPanel } from "../ui";
+import { AiLock, IconButton, SmallSegments, TabBar, TabPanel } from "../ui";
 import { AnimationSection } from "./AnimationSection";
 import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
@@ -297,7 +297,7 @@ export function Inspector({ width }: { width: number }) {
 
   return (
     <aside className="pane flex shrink-0 flex-col overflow-hidden" style={{ width }} aria-label="Inspector" data-dock-slot="inspector">
-      <InspectorLook value={!plugin && !shared}>{body}</InspectorLook>
+      <SmallSegments value={true}>{body}</SmallSegments>
     </aside>
   );
 }

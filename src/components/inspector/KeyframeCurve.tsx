@@ -101,7 +101,7 @@ export function KeyframeCurve({ clip, index }: { clip: Clip; index: number }) {
           Use on all moves
         </Button>
       )}
-      <Disclosure flush title="Curve" summary={fold.summary} set={fold.set} open={fold.open} onToggle={toggle}>
+      <Disclosure title="Curve" summary={fold.summary} set={fold.set} open={fold.open} onToggle={toggle}>
         <CurveEditor
           key={`${clip.id}:${tUs}`}
           clip={clip}

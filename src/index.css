@@ -351,19 +351,6 @@ input[type="range"].range:disabled {
   background: #55555b;
   box-shadow: none;
 }
-/* Locked while an AI agent edits: read-only rather than off, so the values it changes stay readable. */
-.range.range-locked:disabled::-webkit-slider-runnable-track {
-  background: linear-gradient(
-    to right,
-    rgb(255 255 255 / 0.1) var(--fill-from),
-    rgb(41 151 255 / 0.6) var(--fill-from),
-    rgb(41 151 255 / 0.6) var(--fill-to),
-    rgb(255 255 255 / 0.1) var(--fill-to)
-  );
-}
-.range.range-locked:disabled::-webkit-slider-thumb {
-  background: #8e8e93;
-}
 .range-zoom .range::-webkit-slider-runnable-track {
   background: linear-gradient(to right, rgb(242 242 245 / 0.8) var(--fill-to), rgb(255 255 255 / 0.12) var(--fill-to));
 }
@@ -377,6 +364,10 @@ input[type="range"].range:disabled {
 }
 .range-zoom .range:enabled:hover::-webkit-slider-thumb {
   background: #fff;
+}
+/* Locked while an AI agent edits: dimmed whole with its fill, by itself or with the panel around it ([data-ai-dim]). */
+.range.range-dim:disabled {
+  opacity: 0.4;
 }
 .range.range-dim:disabled::-webkit-slider-runnable-track {
   background: linear-gradient(

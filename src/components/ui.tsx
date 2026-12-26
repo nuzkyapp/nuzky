@@ -6,7 +6,7 @@ import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
 import { parseNumber } from "../lib/numbers";
 import { weightOf } from "../lib/presets";
-import { AI_EDITING, COMPARING, previewHandlers, useAiLocked, useEditor, type EditInput } from "../lib/store";
+import { AI_EDITING, COMPARING, useAiLocked, useEditor } from "../lib/store";
 import { reducedMotion, useCanvasRatio, useTilePicture, type TileSource } from "../lib/tiles";
 import type { AnimationKind, TextShadow, TextStyle } from "../lib/types";
 
@@ -33,7 +33,8 @@ const idle = (classes: string) => classes.split(" ").filter((c) => !c.startsWith
 export const LockReason = createContext<string | null>(null);
 export const useLockReason = () => useContext(LockReason);
 
-export const InspectorLook = createContext(false);
+/** The inspector draws its segmented controls 28 px tall, a step under the 32 px of forms and the library. */
+export const SmallSegments = createContext(false);
 export const ROW_LABEL = "w-[var(--label-w,62px)] shrink-0 text-[13px] leading-4";
 
 /** For a plain button inside an `AiLock`: focusable, inert to clicks, the reason as its tooltip. */
@@ -474,7 +475,6 @@ export function NumberInput({
   const cancel = useRef(false);
   const typed = useRef(false);
   const lock = useLockReason();
-  const look = useContext(InspectorLook);
   disabled = disabled || !!lock;
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -499,9 +499,7 @@ export function NumberInput({
       className={
         bare
           ? `tabular h-full min-w-0 flex-1 bg-transparent text-right text-fg outline-none ${className}`
-          : `tabular rounded-md border text-right text-[12px] outline-offset-0 focus:border-accent ${look ? "h-[26px] px-2 font-medium" : "h-6 px-1.5"} ${
-              lock && !look ? "border-transparent bg-transparent text-fg/80" : "border-white/[.08] bg-white/[.055] text-fg disabled:opacity-40"
-            } ${className}`
+          : `tabular h-[26px] rounded-md border border-white/[.08] bg-white/[.055] px-2 text-right text-[12px] font-medium text-fg outline-offset-0 focus:border-accent disabled:opacity-40 ${className}`
       }
       value={draft ?? (mixed ? "—" : format(value))}
       onFocus={(e) => {
@@ -574,7 +572,6 @@ export function RangeInput({
   className?: string;
 }) {
   const lock = useLockReason();
-  const look = useContext(InspectorLook);
   disabled = disabled || !!lock;
   const frac = (v: number) => (max > min ? Math.max(0, Math.min(1, (v - min) / (max - min))) : 0);
   const twoSided = min < 0 && max > 0;
@@ -595,7 +592,7 @@ export function RangeInput({
         aria-valuetext={valueText}
         disabled={disabled}
         onChange={(e) => onChange(Number(e.target.value))}
-        className={`range relative w-full ${lock ? (look ? "range-dim" : "range-locked") : ""} ${tint ? "range-tint" : ""}`}
+        className={`range relative w-full ${lock ? "range-dim" : ""} ${tint ? "range-tint" : ""}`}
         style={{ "--fill-from": twoSided ? at(lo) : "0px", "--fill-to": at(hi), ...(tint ? { "--tint": tint } : {}) } as CSSProperties}
       />
     </span>
@@ -649,15 +646,14 @@ export function Slider({
   title?: string;
 }) {
   const lock = useLockReason();
-  const look = useContext(InspectorLook);
   disabled = disabled || !!lock;
   const inline = !narrow && !stacked && label.length <= INLINE_LABEL;
   const changed = !disabled && neutral !== undefined && (mixed || format(value) !== format(neutral));
   return (
-    <div data-peek-row className={inline ? `flex items-center gap-2 ${look ? "min-h-[26px]" : "min-h-7"}` : `flex flex-col ${look ? "gap-1.5" : "gap-0.5"}`} title={lock ?? title}>
+    <div data-peek-row className={inline ? "flex min-h-[26px] items-center gap-2" : "flex flex-col gap-1.5"} title={lock ?? title}>
       <span
-        data-row-label={(look && inline) || undefined}
-        className={`truncate ${look ? (inline ? ROW_LABEL : "text-[12px] leading-4 font-medium") : `text-[12px] leading-4 ${inline ? "w-20 shrink-0" : ""}`} ${disabled && !lock ? "text-subtle" : changed ? "text-fg" : "text-muted"}`}
+        data-row-label={inline || undefined}
+        className={`truncate ${inline ? ROW_LABEL : "text-[12px] leading-4 font-medium"} ${disabled && !lock ? "text-subtle" : changed ? "text-fg" : "text-muted"}`}
       >
         {label}
       </span>
@@ -674,23 +670,13 @@ export function Slider({
           tint={tint}
           className="min-w-0 flex-1"
         />
-        {look ? (
-          <PropertyField className={narrow ? "w-14" : "w-16"} unit={unit}>
-            <NumberInput bare label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} />
-          </PropertyField>
-        ) : (
-          <span className="relative flex shrink-0 items-center">
-            <NumberInput label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} className={`${narrow ? "w-12" : "w-16"} ${unit.length > 1 ? "pr-6" : unit ? "pr-[18px]" : ""}`} />
-            {unit && <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-muted">{unit}</span>}
-          </span>
-        )}
+        <PropertyField className={narrow ? "w-14" : "w-16"} unit={unit}>
+          <NumberInput bare label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} />
+        </PropertyField>
       </div>
     </div>
   );
 }
-
-/** A section's controls sit straight on the pane: the section's title and the hairline between sections group them. */
-export const GROUP = "flex flex-col gap-2";
 
 /** A section that folds to its title and what is set in it: `summary` in `fg` while something is (`set`), else `muted`. */
 export interface Fold {
@@ -714,8 +700,8 @@ export function Summary({ items, className = "" }: { items: string | string[]; c
 }
 
 /**
- * The title above the controls; without one, for controls the inspector's header already names. With `fold`, the
- * title folds the section, and its actions show only while it is open.
+ * A quiet box with its title above the controls; without one, for controls the inspector's header already names. With
+ * `fold`, the title folds the section, and its actions show only while it is open.
  */
 export function Section({
   title,
@@ -730,49 +716,9 @@ export function Section({
   tag?: string;
   children: ReactNode;
   actions?: ReactNode;
-  /** One quiet control under its title, such as Format's menu; it looks as any other section now. */ bare?: boolean;
   ref?: Ref<HTMLElement>;
   fold?: Fold;
 }) {
-  const closed = fold && !fold.open;
-  const look = useContext(InspectorLook);
-  if (look) return <BoxSection {...{ title, tag, actions, ref, fold }}>{children}</BoxSection>;
-  return (
-    <section
-      ref={ref}
-      className={`flex flex-col gap-2 px-4 [&+&]:border-t [&+&]:border-white/[.06] last:pb-7 ${
-        !fold ? "pt-3 pb-3.5 [@media(max-height:720px)]:pt-2.5 [@media(max-height:720px)]:pb-3" : closed ? "py-2" : "pt-2 pb-3.5 [@media(max-height:720px)]:pb-3"
-      }`}
-    >
-      {title && (
-        <div className="flex min-h-6 items-center justify-between gap-2">
-          {fold ? (
-            <button
-              type="button"
-              aria-expanded={fold.open}
-              onClick={fold.onToggle}
-              className="-mx-2 flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left transition-colors duration-[120ms] ease-out hover:bg-white/[.05]"
-            >
-              {fold.open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
-              <h3 className="shrink-0 text-[13px] font-semibold text-fg">{title}</h3>
-              {tag && <span className="shrink-0 text-[11px] text-muted">{tag}</span>}
-              {!fold.open && <Summary items={fold.summary} className={`tabular text-[12px] ${fold.set ? "text-fg" : "text-muted"}`} />}
-            </button>
-          ) : (
-            <div className="flex items-baseline gap-1.5">
-              <h3 className="text-[13px] font-semibold text-fg">{title}</h3>
-              {tag && <span className="text-[11px] text-muted">{tag}</span>}
-            </div>
-          )}
-          {actions && !closed && <div className="-mr-1 flex items-center gap-0.5">{actions}</div>}
-        </div>
-      )}
-      {!closed && <div className={GROUP}>{children}</div>}
-    </section>
-  );
-}
-
-function BoxSection({ title, tag, children, actions, ref, fold }: { title?: string; tag?: string; children: ReactNode; actions?: ReactNode; ref?: Ref<HTMLElement>; fold?: Fold }) {
   const closed = fold && !fold.open;
   const box = useRef<HTMLElement | null>(null);
   const fitted = useRef("");
@@ -852,31 +798,21 @@ export function Notice({ kind, children, className = "", role = "alert" }: { kin
   );
 }
 
-/**
- * A section folded to its title and a summary of what is inside, for settings that are seldom needed. `flush` drops
- * the section's own padding and line, for a fold inside a padded column such as the library's.
- */
-export function Disclosure({ title, summary, set = false, open, onToggle, flush = false, children }: { title: string; summary: string | string[]; /** The summary names what is set inside rather than what can be. */ set?: boolean; open: boolean; onToggle: () => void; flush?: boolean; children: ReactNode }) {
-  const look = useContext(InspectorLook);
-  if (look && !flush)
-    return (
-      <BoxSection title={title} fold={{ open, onToggle, summary, set }}>
-        {children}
-      </BoxSection>
-    );
+/** A fold inside a padded form or section, such as Export's Advanced: its title and a summary of what is inside. */
+export function Disclosure({ title, summary, set = false, open, onToggle, children }: { title: string; summary: string | string[]; /** The summary names what is set inside rather than what can be. */ set?: boolean; open: boolean; onToggle: () => void; children: ReactNode }) {
   return (
-    <section className={`flex flex-col ${flush ? "gap-3" : "gap-2 px-4 pt-2.5 pb-3 [section+&]:border-t [section+&]:border-white/[.06] last:pb-7"}`}>
+    <section className="flex flex-col gap-3">
       <button
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className={`flex h-8 min-w-0 items-center gap-1.5 rounded-md text-left text-[13px] font-semibold text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.05] -mx-2 px-2`}
+        className="-mx-2 flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[13px] font-semibold text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.05]"
       >
         {open ? <ChevronDown size={14} className="shrink-0 text-muted" /> : <ChevronRight size={14} className="shrink-0 text-muted" />}
         <span className="shrink-0">{title}</span>
         {!open && <Summary items={summary} className={`text-[12px] font-normal ${set ? "text-fg" : "text-muted"}`} />}
       </button>
-      {open && <div className={flush ? "flex flex-col gap-3" : GROUP}>{children}</div>}
+      {open && <div className="flex flex-col gap-3">{children}</div>}
     </section>
   );
 }
@@ -884,48 +820,24 @@ export function Disclosure({ title, summary, set = false, open, onToggle, flush 
 /** `mixed`: several clips with different colours; it shows a dash until one is picked for all of them. */
 export function ColorInput({ label, name = label, value, onChange, mixed = false }: { label: string; /** As Slider's. */ name?: string; value: string; onChange: (v: string) => void; mixed?: boolean }) {
   const lock = useLockReason();
-  const look = useContext(InspectorLook);
-  if (look)
-    return (
-      <label className="flex min-h-[26px] items-center gap-2 has-[:disabled]:opacity-40" title={lock ?? undefined}>
-        <span data-row-label className={`${ROW_LABEL} text-muted`}>
-          {label}
-        </span>
-        {/* The swatch, the hex and the chevron are one button over a see-through colour well, as WebKitGTK draws the well like a switch. */}
-        <span className="relative ml-auto flex h-6 items-center gap-2 rounded-lg pr-1 pl-1 has-[:enabled:hover]:bg-white/[.05] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-accent">
-          <span className="h-5 w-8 rounded-[5px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)]" style={{ background: mixed ? "transparent" : value.slice(0, 7) }} />
-          <span className="tabular text-[12px] font-medium text-muted">{mixed ? "—" : value.slice(0, 7).toUpperCase()}</span>
-          <ChevronDown size={14} className="text-muted" />
-          <input
-            type="color"
-            aria-label={name}
-            disabled={!!lock}
-            value={value.slice(0, 7)}
-            onChange={(e) => onChange(e.target.value + value.slice(7))}
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-          />
-        </span>
-      </label>
-    );
   return (
-    <label className="flex items-center justify-between gap-2 has-[:disabled]:opacity-40" title={lock ?? undefined}>
-      <span className="text-[12px] text-muted">{label}</span>
-      <span className="flex items-center gap-2">
-        <span className="tabular text-[12px] text-muted">{mixed ? "—" : value.slice(0, 7).toUpperCase()}</span>
-        {/* WebKitGTK draws the colour well like a switch, so a plain swatch sits over a see-through input. */}
-        <span
-          className="relative h-5 w-8 rounded-[5px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.28)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
-          style={{ background: mixed ? "transparent" : value.slice(0, 7) }}
-        >
-          <input
-            type="color"
-            aria-label={name}
-            disabled={!!lock}
-            value={value.slice(0, 7)}
-            onChange={(e) => onChange(e.target.value + value.slice(7))}
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-          />
-        </span>
+    <label className="flex min-h-[26px] items-center gap-2 has-[:disabled]:opacity-40" title={lock ?? undefined}>
+      <span data-row-label className={`${ROW_LABEL} text-muted`}>
+        {label}
+      </span>
+      {/* The swatch, the hex and the chevron are one button over a see-through colour well, as WebKitGTK draws the well like a switch. */}
+      <span className="relative ml-auto flex h-6 items-center gap-2 rounded-lg pr-1 pl-1 has-[:enabled:hover]:bg-white/[.05] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-accent">
+        <span className="h-5 w-8 rounded-[5px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)]" style={{ background: mixed ? "transparent" : value.slice(0, 7) }} />
+        <span className="tabular text-[12px] font-medium text-muted">{mixed ? "—" : value.slice(0, 7).toUpperCase()}</span>
+        <ChevronDown size={14} className="text-muted" />
+        <input
+          type="color"
+          aria-label={name}
+          disabled={!!lock}
+          value={value.slice(0, 7)}
+          onChange={(e) => onChange(e.target.value + value.slice(7))}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+        />
       </span>
     </label>
   );
@@ -1235,7 +1147,7 @@ export function Segmented<T extends string | number>({
 }) {
   const reasonId = useId();
   const lock = useLockReason();
-  const look = useContext(InspectorLook) && variant === "track";
+  const small = useContext(SmallSegments) && variant === "track";
   disabled = disabled || !!lock;
   const reason = lock ?? (disabled ? disabledReason : undefined);
   const bar = variant === "bar";
@@ -1246,10 +1158,10 @@ export function Segmented<T extends string | number>({
       className={
         bar
           ? "relative flex h-[34px] items-center gap-0.5 rounded-full bg-white/[.043] p-0.5 shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]"
-          : `seg-track relative flex gap-0.5 p-0.5 ${look ? "rounded-lg" : "rounded-[9px]"}`
+          : `seg-track relative flex gap-0.5 p-0.5 ${small ? "rounded-lg" : "rounded-[9px]"}`
       }
     >
-      <SegThumb value={value} className={`${bar ? "rounded-full shadow-none" : look ? "rounded-md" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
+      <SegThumb value={value} className={`${bar ? "rounded-full shadow-none" : small ? "rounded-md" : "rounded-[7px]"} ${disabled ? "opacity-40" : ""}`} />
       {options.map((o, i) => {
         const off = disabled || !!o.disabled;
         const why = disabled ? reason : (o.disabled ?? undefined);
@@ -1262,8 +1174,8 @@ export function Segmented<T extends string | number>({
             aria-label={o.name}
             title={off ? why : (o.title ?? o.name)}
             {...disabledProps(off, () => onChange(o.id), why ? `${reasonId}-${i}` : undefined)}
-            className={`tabular relative flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${bar ? "h-[30px]" : look ? "h-6" : "h-7"} ${
-              bar ? "flex-none rounded-full px-3.5 text-[13px]" : `flex-1 ${look ? "rounded-md" : "rounded-[7px]"} ${compact ? "px-1" : "px-2"} text-[12px]`
+            className={`tabular relative flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${bar ? "h-[30px]" : small ? "h-6" : "h-7"} ${
+              bar ? "flex-none rounded-full px-3.5 text-[13px]" : `flex-1 ${small ? "rounded-md" : "rounded-[7px]"} ${compact ? "px-1" : "px-2"} text-[12px]`
             } ${o.id === value ? "font-semibold text-fg" : `font-medium text-muted ${off ? "" : "enabled:hover:text-fg"}`}`}
           >
             {o.label}
@@ -1387,10 +1299,8 @@ export function PresetTile({
   onClick,
   disabled,
   title,
-  named = false,
   short = false,
   menuItem = false,
-  preview,
   canvas = false,
   picture,
   checkLeft = false,
@@ -1402,10 +1312,6 @@ export function PresetTile({
   onClick: () => void;
   disabled?: boolean;
   title?: string;
-  /** The change the preview draws while the tile is pointed at or focused, before a click applies it. */
-  preview?: EditInput | null;
-  /** The preview names itself, as a caption style's name drawn in the style: a 48 px tile without a label under it. */
-  named?: boolean;
   /** A 36 px drawing over its label, as a speed ramp's shape, where a picture's 4:3 would only add height. */
   short?: boolean;
   /** An item of a menu, which ↑ and ↓ reach, rather than a toggle. */
@@ -1424,7 +1330,6 @@ export function PresetTile({
   disabled = disabled || !!lock;
   const ratio = useCanvasRatio();
   const [playing, setPlaying] = useState(false);
-  const shown = previewHandlers(disabled ? null : preview);
   const play = (on: boolean) => picture && setPlaying(on && !reducedMotion.matches);
   return (
     <button
@@ -1433,27 +1338,14 @@ export function PresetTile({
       title={lock ?? title ?? label}
       data-look={mark}
       {...disabledProps(disabled, onClick)}
-      {...shown}
-      onPointerEnter={() => {
-        play(true);
-        shown.onPointerEnter?.();
-      }}
-      onPointerLeave={() => {
-        play(false);
-        shown.onPointerLeave();
-      }}
-      onFocus={(e) => {
-        if (e.currentTarget.matches(":focus-visible")) play(true);
-        shown.onFocus?.();
-      }}
-      onBlur={() => {
-        play(false);
-        shown.onBlur();
-      }}
+      onPointerEnter={() => play(true)}
+      onPointerLeave={() => play(false)}
+      onFocus={(e) => e.currentTarget.matches(":focus-visible") && play(true)}
+      onBlur={() => play(false)}
       className={`group flex min-w-0 flex-col gap-1.5 rounded-[10px] text-left ${menuItem ? "focus-visible:outline-offset-[3px]" : ""} disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
     >
       <span
-        className={`relative block w-full overflow-hidden rounded-[10px] border ${canvas || picture ? "bg-bg" : named ? "h-12 bg-white/[.06]" : short ? "h-9 bg-white/[.06]" : "aspect-[4/3] bg-bg"} ${
+        className={`relative block w-full overflow-hidden rounded-[10px] border ${canvas || picture ? "bg-bg" : short ? "h-9 bg-white/[.06]" : "aspect-[4/3] bg-bg"} ${
           selected ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : disabled ? "border-white/[.08]" : "border-white/[.08] group-enabled:group-hover:border-white/30"
         }`}
       >
@@ -1466,7 +1358,7 @@ export function PresetTile({
           </span>
         )}
       </span>
-      {!named && <span className={`truncate text-[11px] ${selected ? "font-medium text-fg" : "text-muted"}`}>{label}</span>}
+      <span className={`truncate text-[11px] ${selected ? "font-medium text-fg" : "text-muted"}`}>{label}</span>
     </button>
   );
 }
@@ -1622,15 +1514,12 @@ export function TextSwatch({
   style,
   label,
   size = 15,
-  lines = 1,
   fit = false,
 }: {
   style: TextStyle;
   label: string;
   /** Font size in px. */
   size?: number;
-  /** A long label wraps onto two. */
-  lines?: 1 | 2;
   /** Shrinks the label until it fits the width of the nearest `@container`, so a wide style is not cut to "W I …". */
   fit?: boolean;
 }) {
@@ -1666,7 +1555,7 @@ export function TextSwatch({
   return (
     <span
       ref={ref}
-      className={`inline-block max-w-full rounded px-1 ${lines === 2 ? "line-clamp-2 text-center leading-[15px]" : "truncate leading-6"}`}
+      className="inline-block max-w-full truncate rounded px-1 leading-6"
       style={{
         ...swatchCss(style, size),
         // The swatch's own 8 px of padding and a few pixels for rounding stay out of the room the label gets.

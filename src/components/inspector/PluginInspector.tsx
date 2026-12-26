@@ -6,13 +6,17 @@ import { useSpeech, useTranscriptView } from "../../lib/speech";
 import { errorText, plainError } from "../../lib/api";
 import { useEditor } from "../../lib/store";
 import { Select } from "../panel/SpeechControls";
-import { PluginMark, pluginMenu } from "../panel/PluginsTab";
-import { AiLock, Button, Checkbox, ColorInput, IconButton, LockReason, Menu, Section, Segmented, Slider, Switch, useLockReason } from "../ui";
+import { pluginMenu } from "../panel/PluginsTab";
+import { BODY, PluginHeader } from "./Header";
+import { AiLock, Button, Checkbox, ColorInput, IconButton, LockReason, Menu, Notice, Section, Segmented, Slider, Switch, useLockReason } from "../ui";
 import { ariaKeys, systemKey } from "../../lib/keys";
 
 /** How long the settings rest before the plugin runs again without changing anything, so dragging a slider does not run it per pixel. */
 const PREVIEW_DELAY_MS = 300;
 
+
+const LABEL = "text-[12px] leading-4 font-medium text-muted";
+const TOGGLE = "flex min-h-[26px] items-center justify-between gap-2 text-[13px] leading-4";
 
 const LOOKING = <span className="text-[12px] text-muted">Looking…</span>;
 
@@ -24,8 +28,8 @@ export function Control({ input, value, rows, onChange }: { input: PluginInput; 
       return <Slider label={input.label} value={value as number} min={input.min} max={input.max} step={input.step} unit={input.unit} onChange={onChange} />;
     case "toggle":
       return (
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[12px] text-muted">{input.label}</span>
+        <div className={TOGGLE}>
+          <span className={value && !lock ? "text-fg" : "text-muted"}>{input.label}</span>
           <Switch label={input.label} checked={value as boolean} onChange={onChange} />
         </div>
       );
@@ -34,7 +38,7 @@ export function Control({ input, value, rows, onChange }: { input: PluginInput; 
       const options = input.options === "dynamic" ? rows : input.options;
       return (
         <div className="flex flex-col gap-1.5">
-          <span className="text-[12px] text-muted">{input.label}</span>
+          <span className={LABEL}>{input.label}</span>
           {options === undefined ? (
             LOOKING
           ) : !looked && options.length <= 4 ? (
@@ -57,7 +61,7 @@ export function Control({ input, value, rows, onChange }: { input: PluginInput; 
       const checked = value as string[];
       return (
         <div role="group" aria-label={input.label} className="flex flex-col gap-2">
-          <span className="text-[12px] text-muted">{input.label}</span>
+          <span className={LABEL}>{input.label}</span>
           {options === undefined && LOOKING}
           {options?.length === 0 && <span className="text-[12px] text-muted">None found.</span>}
           {!!options?.length && (
@@ -73,7 +77,7 @@ export function Control({ input, value, rows, onChange }: { input: PluginInput; 
     case "text":
       return (
         <label className="flex flex-col gap-1.5">
-          <span className="text-[12px] text-muted">{input.label}</span>
+          <span className={LABEL}>{input.label}</span>
           <input
             type="text"
             maxLength={500}
@@ -81,7 +85,7 @@ export function Control({ input, value, rows, onChange }: { input: PluginInput; 
             title={lock ?? undefined}
             value={value as string}
             onChange={(e) => onChange(e.target.value)}
-            className="h-8 rounded-lg bg-white/[.09] px-2.5 text-[13px] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.06),inset_0_1px_0_rgb(255_255_255/.06)] disabled:opacity-40"
+            className="h-7 rounded-lg border border-white/[.08] bg-white/[.055] px-2.5 text-[13px] text-fg outline-offset-0 focus:border-accent disabled:opacity-40"
           />
         </label>
       );
@@ -224,26 +228,32 @@ function PluginBody({ plugin: p, primary }: { plugin: Plugin; primary: RefObject
   const said = outcome.lines && `${outcome.lines.join(". ")}.`;
   return (
     <>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className={BODY}>
         {p.fullAccess && (
-          <p className="border-b border-white/[.07] px-4 py-3 text-[12px] text-warn" data-plugin-full-access>
-            Full access: it can read, change and delete your files, use the internet and run other apps.
-          </p>
+          <div data-plugin-full-access>
+            <Notice kind="warn" role="status">
+              Full access: it can read, change and delete your files, use the internet and run other apps.
+            </Notice>
+          </div>
         )}
-        {groups.map((g, i) => (
-          <Section key={i} title={g.label}>
-            {g.inputs.map((input) => (
-              <Control key={input.id} input={input} value={all[input.id]} rows={rows ? (own(rows, input.id) ?? []) : undefined} onChange={(v) => setValue(p.id, input.id, v)} />
+        {groups.length > 0 && (
+          <div data-ai-dim={lock ? true : undefined} className="flex flex-col gap-2.5">
+            {groups.map((g, i) => (
+              <Section key={i} title={g.label}>
+                {g.inputs.map((input) => (
+                  <Control key={input.id} input={input} value={all[input.id]} rows={rows ? (own(rows, input.id) ?? []) : undefined} onChange={(v) => setValue(p.id, input.id, v)} />
+                ))}
+              </Section>
             ))}
-          </Section>
-        ))}
+          </div>
+        )}
         <LockReason.Provider value={null}>
           {p.effects.length > 0 && <PluginEffects plugin={p} />}
           <AutoSwitches plugin={p} />
         </LockReason.Provider>
       </div>
       {/* Pinned under the settings, so the buttons are in view however many there are. */}
-      <div className="flex shrink-0 flex-col gap-2.5 border-t border-white/[.07] px-4 py-3.5">
+      <div className="flex shrink-0 flex-col gap-2.5 border-t border-white/[.07] p-2.5">
         <div className={`text-[12px] transition-opacity duration-[120ms] ${outcome.stale ? "opacity-50" : ""}`}>
           {outcome.blocked ? (
             <p className="text-muted">{outcome.blocked}</p>
@@ -302,8 +312,8 @@ function PluginBody({ plugin: p, primary }: { plugin: Plugin; primary: RefObject
 function AutoSwitch({ plugin: p, trigger, label }: { plugin: Plugin; trigger: Trigger; label: string }) {
   const on = usePlugins((s) => s.auto[trigger].includes(p.id));
   return (
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-[12px] text-muted">{label}</span>
+    <div className={TOGGLE}>
+      <span className={on ? "text-fg" : "text-muted"}>{label}</span>
       <Switch label={label} checked={on} onChange={(v) => setAuto(p.id, trigger, v)} />
     </div>
   );
@@ -313,11 +323,11 @@ function AutoSwitch({ plugin: p, trigger, label }: { plugin: Plugin; trigger: Tr
 function AutoSwitches({ plugin: p }: { plugin: Plugin }) {
   const on = usePlugins((s) => s.auto.import.includes(p.id) || s.auto.export.includes(p.id));
   return (
-    <section className="flex flex-col gap-2 border-b border-white/[.07] px-4 py-3 last:border-b-0">
+    <Section>
       <AutoSwitch plugin={p} trigger="import" label="Run after import" />
       <AutoSwitch plugin={p} trigger="export" label="Run before export" />
       {on && <p className="text-[12px] text-muted">{p.inputs.length ? "Runs on the whole project with these settings." : "Runs on the whole project."}</p>}
-    </section>
+    </Section>
   );
 }
 
@@ -358,39 +368,42 @@ export function PluginInspector({ plugin: p }: { plugin: Plugin }) {
   };
   return (
     <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
-      <div className="flex shrink-0 items-start gap-2.5 px-4 pt-4 pb-3">
-        <PluginMark plugin={p} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] leading-5 font-semibold tracking-[-0.015em] text-fg">{p.name}</div>
-          {p.description && (
-            <div className="mt-[3px] line-clamp-2 text-[12px] text-muted" title={p.description}>
+      <PluginHeader
+        plugin={p}
+        detail={
+          p.description && (
+            <div className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-muted" title={p.description}>
               {p.description}
             </div>
-          )}
-        </div>
-        <IconButton label={`More for ${p.name}`} className="size-7 shrink-0" onClick={showMenu}>
-          <MoreHorizontal size={16} />
-        </IconButton>
-        <IconButton label="Close plugin" className="size-7 shrink-0" onClick={() => usePlugins.setState({ open: null, preview: null })}>
-          <X size={16} />
-        </IconButton>
-        {menu && <Menu items={pluginMenu(p)} at={{ x: menu.x, y: menu.y, align: "end" }} label={p.name} keyboard={menu.keyboard} onClose={() => setMenu(null)} />}
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col border-t border-white/[.07]">
+          )
+        }
+        actions={
+          <>
+            <IconButton label={`More for ${p.name}`} className="size-7 rounded-md" quiet onClick={showMenu}>
+              <MoreHorizontal size={16} />
+            </IconButton>
+            <IconButton label="Close plugin" className="size-7 rounded-md" quiet onClick={() => usePlugins.setState({ open: null, preview: null })}>
+              <X size={16} />
+            </IconButton>
+          </>
+        }
+      />
+      {menu && <Menu items={pluginMenu(p)} at={{ x: menu.x, y: menu.y, align: "end" }} label={p.name} keyboard={menu.keyboard} onClose={() => setMenu(null)} />}
+      <div className="flex min-h-0 flex-1 flex-col">
         {p.error ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className={BODY}>
             <AutoSwitches plugin={p} />
-            <section className="flex flex-col items-start gap-3 px-4 py-4">
+            <Section>
               <p className="text-[12px] text-danger">Can’t load: {plainDetail(p.error)}</p>
               {fixable(p.error) && (
-                <Button className="h-8 gap-1.5 px-3" onClick={() => fixWithAi(p, p.error ?? "")}>
+                <Button className="h-8 gap-1.5 self-start px-3" onClick={() => fixWithAi(p, p.error ?? "")}>
                   <Sparkles size={14} className="text-accent" /> Fix with AI
                 </Button>
               )}
-            </section>
+            </Section>
           </div>
         ) : !p.runs ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className={BODY}>
             <PluginEffects plugin={p} />
           </div>
         ) : (

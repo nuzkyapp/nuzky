@@ -5,7 +5,7 @@ import { isRecordedVoiceover } from "./soundPlace";
 import { removablePauses, speechBlocker } from "./transcript";
 import type { Clip, Project, TranscriptView } from "./types";
 
-// Which steps of a finished video a project has, for Project status on the computer and the phone, so nothing here may
+// Which steps of a finished video a project has, for Tools on the computer and Project on the phone, so nothing here may
 // reach for Tauri, the page or the store.
 
 export const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;

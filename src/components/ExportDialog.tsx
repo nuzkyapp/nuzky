@@ -1149,7 +1149,7 @@ export function ExportDialog() {
               {onlyOn((t) => t.chapters) && <p className="col-start-2 -mt-1 text-[12px] text-muted">{onlyOn((t) => t.chapters)}</p>}
             </div>
             <div ref={advancedBox} className="mt-3.5 border-t border-white/[.06] pt-2">
-              <Disclosure flush title="Advanced" summary={setAside.join(" · ") || "Bit rate, encoder"} set={setAside.length > 0} open={advanced} onToggle={toggleAdvanced}>
+              <Disclosure title="Advanced" summary={setAside.join(" · ") || "Bit rate, encoder"} set={setAside.length > 0} open={advanced} onToggle={toggleAdvanced}>
                 <div className={FORM}>
                   <span className={label}>Bit rate</span>
                   <Segmented

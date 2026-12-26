@@ -1,8 +1,8 @@
-import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { AlertTriangle, Check, ChevronDown } from "lucide-react";
 import { fontCss, useFontFamilies } from "../lib/fonts";
 import { DEFAULT_FONT, WEIGHT_NAMES } from "../lib/textStyle";
-import { InspectorLook, useLockReason } from "./ui";
+import { useLockReason } from "./ui";
 
 const MENU_W = 260;
 const MENU_H = 360;
@@ -21,8 +21,6 @@ export function FontPicker({
   mixedWeight = false,
   onChange,
   onWeight,
-  disabled,
-  disabledReason,
 }: {
   value: string | null | undefined;
   weight: number;
@@ -31,13 +29,8 @@ export function FontPicker({
   mixedWeight?: boolean;
   onChange: (family: string) => void;
   onWeight: (weight: number) => void;
-  disabled?: boolean;
-  disabledReason?: string;
 }) {
   const lock = useLockReason();
-  const look = useContext(InspectorLook);
-  disabled = disabled || !!lock;
-  disabledReason = lock ?? disabledReason;
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const { fonts } = useFontFamilies();
@@ -57,11 +50,11 @@ export function FontPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Font: ${mixed ? "mixed" : name}`}
-        title={disabled ? disabledReason : missing ? `${current} is not installed on this computer, so ${DEFAULT_FONT} is used` : mixed ? undefined : name}
-        aria-disabled={disabled || undefined}
-        onClick={disabled ? undefined : () => setOpen(!open)}
-        className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg pr-2 pl-2.5 text-left text-fg transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
-          look ? `h-7 bg-white/[.05] ${disabled ? "" : "hover:bg-white/[.08]"}` : `h-8 bg-white/[.09] shadow-[inset_0_1px_0_rgb(255_255_255/.06),inset_0_0_0_1px_rgb(255_255_255/.06)] ${disabled ? "" : "hover:bg-white/[.14]"}`
+        title={lock ?? (missing ? `${current} is not installed on this computer, so ${DEFAULT_FONT} is used` : mixed ? undefined : name)}
+        aria-disabled={!!lock || undefined}
+        onClick={lock ? undefined : () => setOpen(!open)}
+        className={`flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-white/[.05] pr-2 pl-2.5 text-left text-fg transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
+          lock ? "" : "hover:bg-white/[.08]"
         }`}
       >
         <span className="min-w-0 flex-1 truncate text-[13px] leading-5" style={{ fontFamily: mixed ? undefined : fontCss(current), fontWeight: mixed || mixedWeight ? undefined : shown }}>
