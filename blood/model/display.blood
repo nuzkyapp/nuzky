@@ -1,0 +1,36 @@
+namespace nz.model
+
+/// `x` as Rust's `{}` writes it: the shortest digits that read back, never an exponent and no `.0` on a whole number.
+/// `short` is the same number as Blood shows it, which for an `f32` has the digits of an `f32`.
+priv fn plain(short: str) -> str {
+    let negative = short.starts_with("-")
+    let body = short[(if negative { 1u64 } else { 0u64 })..short.len()].clone()
+    let e = std.text.find_byte_in(body, 0, body.len(), 'e')
+    let mantissa = body[0..e].clone()
+    let exponent: i64 = if e < body.len() { std.num.parse_i64(body[e + 1..body.len()].clone().replace("+", "")) ?? 0 } else { 0 }
+    let dot = std.text.find_byte_in(mantissa, 0, mantissa.len(), '.')
+    let digits = mantissa.replace(".", "")
+    let point = dot.to_i64() + exponent
+    let out: str = if negative { "-" } else { "" }
+    if point <= 0 {
+        out.push("0.")
+        for _ in point..0 { out.push("0") }
+        out.push(digits)
+    } else {
+        for i in 0..digits.len() {
+            if i.to_i64() == point { out.push(".") }
+            out.push(digits[i..i + 1])
+        }
+        for _ in digits.len().to_i64()..point { out.push("0") }
+    }
+    if std.text.find_byte_in(out, 0, out.len(), '.') < out.len() {
+        let end = out.len()
+        while out.byte(end - 1) == '0' { end -= 1 }
+        if out.byte(end - 1) == '.' { end -= 1 }
+        return out[0..end].clone()
+    }
+    out
+}
+
+pub fn display_f64(x: f64) -> str { if x.is_nan() { "NaN" } else if x.is_infinite() { if x > 0.0 { "inf" } else { "-inf" } } else { plain("$x") } }
+pub fn display_f32(x: f32) -> str { if x.is_nan() { "NaN" } else if x.is_infinite() { if x > 0.0 { "inf" } else { "-inf" } } else { plain("$x") } }

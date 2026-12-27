@@ -1,0 +1,16 @@
+namespace nz.model.enhance
+
+/// A picture larger than this, Full HD with some room, needs no enlarging.
+pub const MAX_PIXELS: u64 = 2_350_000
+
+pub fn is_on(clip: nz.model.Clip) -> bool { clip.content is .Media(m) && m.enhance }
+
+/// Why a file cannot be enhanced, as far as the project knows it.
+pub fn unfit(asset: nz.model.Asset) -> Option<str> {
+    if asset.kind is .Audio { return .Some("Only video and image clips can be enhanced") }
+    if asset.empty_shot { return .Some("This shot is still empty") }
+    if asset.width.to_u64() * asset.height.to_u64() > MAX_PIXELS {
+        return .Some("This clip is larger than Full HD, so it needs no enlarging")
+    }
+    .None
+}

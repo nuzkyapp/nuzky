@@ -1,0 +1,243 @@
+/// The project file as Nuzky reads and writes it.
+namespace nz.model.format
+
+/// This Nuzky, as the files it saves name it.
+pub const NUZKY_VERSION: str = "0.1.22-alpha"
+
+/// One step from format `from` to the next, on the file's JSON before it is read as a project.
+@derive(Copy)
+pub struct Migration {
+    pub from: u32
+    pub run: fn(mut nz.serde.Sorted<nz.serde.Value>) -> Result<(), nz.model.Error>
+}
+
+/// Formats that only add what files of the format before leave out.
+priv fn adds_only(version: u32) -> bool { version >= 2 && version <= 17 }
+
+priv fn steps(version: u32) -> Vec<u32> {
+    [from for from in version..std.num.max(version, nz.model.PROJECT_VERSION) if !adds_only(from + 1)]
+}
+
+/// The project as its file holds it, with the Nuzky that saves it.
+@derive(nz.serde.Serde)
+pub struct Saved {
+    @nz.serde.Serde(flatten: true)
+    pub project: nz.model.Project
+    pub saved_by: str
+}
+
+/// The bytes a save writes.
+pub fn write(project: nz.model.Project) -> str {
+    std.json.encode_pretty(Saved { project: project.clone(), saved_by: NUZKY_VERSION })
+}
+
+/// A project file as this Nuzky reads it.
+@derive(Show)
+pub struct Opened {
+    pub project: nz.model.Project
+    pub version: u32
+    pub saved_by: Option<str>
+    /// Where the file holds what this Nuzky does not know, such as `tracks[1].clips[0].content.glow`.
+    pub unknown: Vec<str>
+}
+
+pub fn Opened.migrated(o: Opened) -> bool { !steps(o.version).is_empty() }
+pub fn Opened.newer(o: Opened) -> bool { o.version > nz.model.PROJECT_VERSION || !o.unknown.is_empty() }
+
+priv fn by(saved_by: Option<str>) -> str {
+    match saved_by { .Some(v) => "Nuzky $v", .None => "a newer Nuzky" }
+}
+
+/// Why this Nuzky must not save the project, in words for the person; none when it may.
+pub fn Opened.refusal(o: Opened) -> Option<str> {
+    if !o.newer() { return .None }
+    .Some("“${o.project.name}” was saved by ${by(o.saved_by)} with things this Nuzky ($NUZKY_VERSION) doesn't know, which saving it here would lose. Update Nuzky to edit it.")
+}
+
+/// The project once `check` finds it sound; one a newer Nuzky saved that fails it is not damaged, only unreadable
+/// here, and says so.
+pub fn Opened.checked(move o: Opened, check: nz.model.Project -> Result<(), nz.model.Error>) -> Opened
+    needs { std.Log } fails { nz.model.Error } {
+    if check(o.project) is .Err(why) {
+        if by_newer(o.version, o.saved_by) { fail unreadable(o.project.name, o.version, o.saved_by, why.full()) }
+        fail why.clone()
+    }
+    o
+}
+
+priv fn numbers(version: str) -> Option<Vec<u64>> {
+    let end: u64 = 0
+    while end < version.len() && version.byte(end) != '-' && version.byte(end) != '+' { end += 1 }
+    let out: Vec<u64> = []
+    let plain = version[0..end].clone()
+    for part in plain.split(".") {
+        let n: Option<u64> = try std.num.parse_u64(part)
+        let .Some(n) = n else { return .None }
+        out.push(n)
+    }
+    .Some(out)
+}
+
+/// Whether the Nuzky `by` is newer than this one; one that does not say its numbers counts as newer.
+pub fn newer_than_this(by: str) -> bool {
+    match (numbers(by), numbers(NUZKY_VERSION)) {
+        (.Some(them), .Some(this)) => them.cmp(this) is .Greater
+        _ => true
+    }
+}
+
+priv fn by_newer(version: u32, saved_by: Option<str>) -> bool {
+    version > nz.model.PROJECT_VERSION || (saved_by is .Some(v) && newer_than_this(v))
+}
+
+/// What a person reads about a newer Nuzky's project that this one cannot read; `why` goes to the log.
+priv fn unreadable(name: str, version: u32, saved_by: Option<str>, why: str) -> nz.model.Error needs { std.Log } {
+    let by = by(saved_by)
+    std.Log.warn("Cannot read a project of format $version from $by: $why")
+    nz.model.Error.new("NEWER_FORMAT: “$name” was saved by $by, and this Nuzky ($NUZKY_VERSION) can't read it. Update Nuzky to open it.")
+}
+
+priv fn parsing(why: str) -> nz.model.Error { nz.model.Error { message: "Parsing project", causes: [why.clone()] } }
+
+/// The project in `bytes`, brought up to this Nuzky's format.
+pub fn read(bytes: [u8]) -> Opened needs { std.Log } fails { nz.model.Error } { read_with(bytes, [])? }
+
+/// As `read`, with `migrations` in place of Nuzky's own.
+pub fn read_with(bytes: [u8], migrations: Vec<Migration>) -> Opened needs { std.Log } fails { nz.model.Error } {
+    let value = try { nz.serde.parse(bytes)? } catch {
+        std.json.Bad { at, field, expected, found } => {
+            fail parsing(nz.serde.syntax_error(bytes) ?? nz.serde.message(std.json.Bad { at, field, expected, found }, bytes))
+        }
+    }
+    read_value_with(value, migrations)?
+}
+
+/// As `read_with`, of a project another file holds.
+pub fn read_value_with(move value: nz.serde.Value, migrations: Vec<Migration>) -> Opened needs { std.Log } fails { nz.model.Error } {
+    let .Object(file) = move value else { fail nz.model.Error.new("Parsing project: not a project") }
+    let saved_by: Option<str> = match file.remove("savedBy") { .Some(.Text(s)) => .Some(s), _ => .None }
+    let version = match file.get("version") {
+        .Some(.Unsigned(n)) if n <= 4_294_967_295 => n.to_u32()
+        _ => fail nz.model.Error.new("Parsing project: no format version")
+    }
+    for from in steps(version) {
+        let ran = false
+        for step in migrations {
+            if step.from == from && !ran {
+                let run = step.run
+                match run(mut file) {
+                    .Ok(_) => ()
+                    .Err(why) => fail why.clone().context("Bringing the project up from format $from")
+                }
+                ran = true
+            }
+        }
+        if !ran { fail nz.model.Error.new("INVALID_PROJECT: unsupported version") }
+        file.insert("version", nz.serde.Value.Unsigned((from + 1).to_u64()))
+    }
+    let name: str = match file.get("name") { .Some(.Text(s)) => s.clone(), _ => "This project" }
+    let whole = nz.serde.Value.Object(file)
+    let text = std.json.encode(whole)
+    let project = try { std.json.decode<nz.model.Project>(text)? } catch {
+        std.json.Bad { at, field, expected, found } => {
+            let why = nz.serde.message(std.json.Bad { at, field, expected, found }, std.bytes.of_str(text))
+            if by_newer(version, saved_by) { fail unreadable(name, version, saved_by, why) }
+            fail parsing(why)
+        }
+    }
+    project.version = project.format()
+    let unknown = unknown(whole, project)
+    Opened { project, version, saved_by, unknown }
+}
+
+priv struct Absent {
+    steps: Vec<nz.serde.Step>
+    path: str
+    /// The same field of every clip, word or track, which needs checking once.
+    pattern: str
+}
+
+priv fn Absent.key(a: Absent, kind: str, key: str) -> Absent {
+    let steps = a.steps.clone()
+    steps.push(nz.serde.Step.Key(key.clone()))
+    Absent { steps, path: if a.path.is_empty() { key.clone() } else { "${a.path}.$key" }, pattern: "${a.pattern}$kind.$key" }
+}
+
+priv fn Absent.item(a: Absent, i: u64) -> Absent {
+    let steps = a.steps.clone()
+    steps.push(nz.serde.Step.Item(i))
+    Absent { steps, path: "${a.path}[$i]", pattern: "${a.pattern}[]" }
+}
+
+/// The same key can be a field of one kind of clip and not of another.
+priv fn kind(object: nz.serde.Value) -> str {
+    match object.get("type") { .Some(.Text(t)) => "<$t>", _ => "" }
+}
+
+/// The keys of `file` that the project read from it does not keep, less those it knows and leaves out at their default.
+priv fn unknown(file: nz.serde.Value, project: nz.model.Project) -> Vec<str> {
+    let kept = std.json.decode<nz.serde.Value>(std.json.encode(project)) ?? nz.serde.Value.Null
+    let absent: std.VecDeque<Absent> = std.VecDeque.new()
+    walk(file, kept, Absent { steps: [], path: "", pattern: "" }, mut absent)
+    let known: Map<str, bool> = Map.new()
+    let unknown: Vec<str> = []
+    while absent.pop_front() is .Some(field) {
+        let knows = match known.lookup(field.pattern) {
+            .Some(yes) => yes
+            .None => {
+                let yes = knows(file, field.steps)
+                known.insert(field.pattern.clone(), yes)
+                yes
+            }
+        }
+        if !knows {
+            unknown.push(field.path.clone())
+        } else if file.at(field.steps) is .Some(value) {
+            keys(value, field, mut absent)
+        }
+    }
+    unknown
+}
+
+priv fn walk(file: nz.serde.Value, kept: nz.serde.Value, at: Absent, mut out: std.VecDeque<Absent>) {
+    match (file, kept) {
+        (.Object(f), .Object(k)) => {
+            let kind = kind(file)
+            for i in 0..f.keys.len() {
+                let field = at.key(kind, f.keys[i])
+                match k.get(f.keys[i]) {
+                    .Some(there) => walk(f.values[i], there, field, mut out)
+                    .None => out.push_back(field)
+                }
+            }
+        }
+        (.List(f), .List(k)) => {
+            for i in 0..std.num.min(f.len(), k.len()) { walk(f[i], k[i], at.item(i), mut out) }
+        }
+        _ => ()
+    }
+}
+
+priv fn keys(value: nz.serde.Value, at: Absent, mut out: std.VecDeque<Absent>) {
+    match value {
+        .Object(object) => {
+            let kind = kind(value)
+            for key in object.keys { out.push_back(at.key(kind, key)) }
+        }
+        .List(items) => { for i in 0..items.len() { keys(items[i], at.item(i), mut out) } }
+        _ => ()
+    }
+}
+
+/// Whether the project knows the field at `steps`: a field it knows refuses one of two values no field takes both of.
+priv fn knows(file: nz.serde.Value, steps: Vec<nz.serde.Step>) -> bool {
+    let object = nz.serde.Sorted.new<nz.serde.Value>()
+    object.insert("\u{0}nuzky", nz.serde.Value.Unsigned(0))
+    for probe in [nz.serde.Value.Text("\u{0}nuzky"), nz.serde.Value.Object(object)] {
+        let value = file.clone()
+        if !value.put(steps, probe.clone()) { return false }
+        let read = try std.json.decode<nz.model.Project>(std.json.encode(value))
+        if read is .Err(_) { return true }
+    }
+    false
+}

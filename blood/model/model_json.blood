@@ -1,0 +1,204 @@
+namespace nz.model
+
+/// `[x, y]`.
+@derive(Copy, Eq, Show, Default)
+pub struct XY { pub x: f32, pub y: f32 }
+
+/// `[x1, y1, x2, y2]` of a CSS `cubic-bezier`.
+@derive(Copy, Eq, Show, Default)
+pub struct Handles { pub x1: f32, pub y1: f32, pub x2: f32, pub y2: f32 }
+
+priv fn floats(bytes: [u8], mut at: u64, depth: u64, n: u64) -> Vec<f32> fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    let end = start
+    let token = std.json.lex(bytes, mut end)
+    if !(token is .OpenList) { fail std.json.Bad { at: start, field: .None, expected: "an array of length $n", found: token } }
+    let list: Vec<f32> = std.Json.from_json_at(bytes, mut at, depth)?
+    if list.len() != n {
+        fail std.json.Bad { at: start, field: .None, expected: "invalid length ${list.len()}, expected an array of length $n", found: .OpenList }
+    }
+    list
+}
+
+impl std.Json for XY {
+    fn to_json(p: Self, mut out: [u8], mut at: u64) { std.Json.to_json([p.x, p.y].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let p = floats(bytes, mut at, depth, 2)?
+        XY { x: p[0], y: p[1] }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "XY") }
+}
+
+impl std.Json for Handles {
+    fn to_json(h: Self, mut out: [u8], mut at: u64) { std.Json.to_json([h.x1, h.y1, h.x2, h.y2].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let h = floats(bytes, mut at, depth, 4)?
+        Handles { x1: h[0], y1: h[1], x2: h[2], y2: h[3] }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Handles") }
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Transform {
+    /// Offset of the layer centre from the canvas centre, as a fraction of canvas width.
+    /// Positive moves right; 0.5 puts the centre on the right edge.
+    pub x: f32
+    /// Offset of the layer centre from the canvas centre, as a fraction of canvas height.
+    /// Positive moves down; 0.5 puts the centre on the bottom edge.
+    pub y: f32
+    /// 1.0 fits media inside the canvas and draws text at its style's sizes, which scale with it.
+    pub scale: f32
+    /// Degrees, clockwise.
+    pub rotation: f32
+    /// 0 is invisible, 1 opaque.
+    pub opacity: f32
+    /// Edges cut off the layer. Part of the transform, so keyframes can animate it.
+    @nz.serde.Serde(skip: true)
+    pub crop: Option<Crop>
+    /// The shapes that show only part of the layer. Part of the transform, so keyframes can animate them.
+    @nz.serde.Serde(flatten: true)
+    pub masks: Masks
+}
+
+impl std.Default for Transform {
+    fn default() -> Self { Transform { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, crop: .None, masks: Masks { list: [] } } }
+}
+
+/// A layer's masks from the first to the last, each adding to what the ones before it show or taking away from it.
+/// Without any the whole layer shows; a first mask that takes away starts from the whole layer.
+@derive(Eq, Show, Default)
+pub struct Masks { pub list: Vec<Mask> }
+
+@derive(nz.serde.Serde)
+priv struct KeptMasks {
+    /// A single mask; several go in `masks`.
+    @nz.serde.Serde(skip: true)
+    mask: Option<Mask>
+    /// Up to 8 masks in the order they apply: each adds to what the ones before it show or takes away from it. Give
+    /// either `mask` or `masks`.
+    @nz.serde.Serde(skip: true, default: true)
+    masks: Vec<Mask>
+}
+
+impl std.Json for Masks {
+    fn to_json(m: Self, mut out: [u8], mut at: u64) {
+        let kept = if m.list.len() == 1 {
+            KeptMasks { mask: .Some(m.list[0].clone()), masks: [] }
+        } else {
+            KeptMasks { mask: .None, masks: m.list.clone() }
+        }
+        std.Json.to_json(kept, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let KeptMasks { mask, masks } = std.Json.from_json_at<KeptMasks>(bytes, mut at, depth)?
+        match move mask {
+            .None => Masks { list: masks }
+            .Some(one) => {
+                if !masks.is_empty() {
+                    fail std.json.Bad { at: start, field: .None, expected: "a transform takes either `mask` or `masks`, not both", found: .Open }
+                }
+                Masks { list: [one] }
+            }
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { Masks { list: [] } }
+}
+
+impl std.Json for EffectValue {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Toggle(b) => std.Json.to_json(b, mut out, mut at)
+            .Number(n) => std.Json.to_json(n, mut out, mut at)
+            .Color(s) => std.Json.to_json(s, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        match std.Json.from_json_at<nz.serde.Value>(bytes, mut at, depth)? {
+            .Bool(b) => EffectValue.Toggle(b)
+            .Unsigned(n) => EffectValue.Number(n.to_f64())
+            .Signed(n) => EffectValue.Number(n.to_f64())
+            .Float(n) => EffectValue.Number(n)
+            .Text(s) => EffectValue.Color(s)
+            _ => fail std.json.Bad { at: start, field: .None, expected: "data did not match any variant of untagged enum EffectValue", found: .Other }
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "EffectValue") }
+}
+
+impl std.Json for GraphicValue {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Number(n) => std.Json.to_json(n, mut out, mut at)
+            .Text(s) => std.Json.to_json(s, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        match std.Json.from_json_at<nz.serde.Value>(bytes, mut at, depth)? {
+            .Unsigned(n) => GraphicValue.Number(n.to_f64())
+            .Signed(n) => GraphicValue.Number(n.to_f64())
+            .Float(n) => GraphicValue.Number(n)
+            .Text(s) => GraphicValue.Text(s)
+            _ => fail std.json.Bad { at: start, field: .None, expected: "data did not match any variant of untagged enum GraphicValue", found: .Other }
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "GraphicValue") }
+}
+
+impl std.Default for VoiceEffect { fn default() -> Self { VoiceEffect { kind: .None, strength: 0.7 } } }
+impl std.Default for Room { fn default() -> Self { Room { kind: .None, strength: 0.5 } } }
+impl std.Default for ThumbnailBackground {
+    fn default() -> Self { ThumbnailBackground { picture: true, blur: 0.0, dim: 0.0, color: "#000000" } }
+}
+
+impl nz.serde.Skip for VoiceEffect { fn skip(x: Self) -> bool { x.kind is .None } }
+impl nz.serde.Skip for Room { fn skip(x: Self) -> bool { x.kind is .None } }
+impl nz.serde.Skip for Equalizer { fn skip(x: Self) -> bool { x.bass_db == 0.0 && x.mid_db == 0.0 && x.treble_db == 0.0 } }
+impl nz.serde.Skip for Background { fn skip(x: Self) -> bool { x is .None } }
+impl nz.serde.Skip for Stabilize { fn skip(x: Self) -> bool { x is .None } }
+impl nz.serde.Skip for ChromaKey { fn skip(x: Self) -> bool { x is .None } }
+impl nz.serde.Skip for Cutout { fn skip(x: Self) -> bool { x is .None } }
+impl nz.serde.Skip for LogProfile { fn skip(x: Self) -> bool { x is .None } }
+impl nz.serde.Skip for Lut { fn skip(x: Self) -> bool { x is .None } }
+impl nz.serde.Skip for Stem { fn skip(x: Self) -> bool { x is .Full } }
+impl nz.serde.Skip for Mono { fn skip(x: Self) -> bool { x is .Off } }
+impl nz.serde.Skip for MaskMode { fn skip(x: Self) -> bool { x is .Add } }
+impl nz.serde.Skip for LetterCase { fn skip(x: Self) -> bool { x is .None } }
+impl nz.serde.Skip for TextAlign { fn skip(x: Self) -> bool { x is .Center } }
+
+/// How a caption marks its key words. Needs the clip's `words`, like `highlight`.
+@derive(Eq, Show)
+pub struct Keywords {
+    /// `#rrggbb` fill of the key words.
+    pub color: str
+    /// Which words are key besides those marked by hand; `null` only those (Manual). Left out, Emphasis, as
+    /// projects saved before there was a choice have it.
+    pub pick: Option<KeywordPick>
+}
+
+impl std.Json for Keywords {
+    fn to_json(k: Self, mut out: [u8], mut at: u64) {
+        let opened = nz.serde.open(mut out, mut at)
+        nz.serde.key(mut out, mut at, opened, "color")
+        std.Json.to_json(k.color, mut out, mut at)
+        nz.serde.key(mut out, mut at, opened, "pick")
+        std.Json.to_json(k.pick, mut out, mut at)
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let f = nz.serde.scan(bytes, mut at, depth, "struct Keywords")?
+        Keywords {
+            color: nz.serde.required<str>(f, bytes, "color", depth)?,
+            pick: nz.serde.usual<Option<KeywordPick>>(f, bytes, "pick", depth, .Some(.Emphasis))?,
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Keywords") }
+}

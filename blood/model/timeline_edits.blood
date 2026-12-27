@@ -1,0 +1,131 @@
+namespace nz.model.timelines
+
+/// Nothing on it yet, on a canvas like `canvas`.
+fn TimelineContent.empty(move canvas: nz.model.Canvas) -> TimelineContent {
+    let project = nz.model.Project.new("")
+    project.canvas = canvas
+    project.take_content()
+}
+
+/// The list of timelines a project with one keeps only once it needs it.
+fn nz.model.Project.keep_list(mut p: nz.model.Project) {
+    if p.timelines.is_empty() {
+        p.timelines.push(Timeline { id: FIRST_TIMELINE, name: FIRST_TIMELINE_NAME, content: .None })
+    }
+}
+
+/// A project left with one timeline under the name it had at first is as it was before the second.
+fn nz.model.Project.drop_list(mut p: nz.model.Project) {
+    if p.timelines.len() == 1 && p.timelines[0].id == FIRST_TIMELINE && p.timelines[0].name == FIRST_TIMELINE_NAME {
+        p.timelines.clear()
+    }
+}
+
+priv fn taken(p: nz.model.Project, name: str) -> bool {
+    for t in p.timelines { if t.name == name { return true } }
+    false
+}
+
+/// "Timeline 3", the first such name no timeline has.
+fn nz.model.Project.free_name(p: nz.model.Project) -> str {
+    let n = p.timelines.len() + 1
+    while taken(p, "Timeline $n") { n += 1 }
+    "Timeline $n"
+}
+
+/// "Reel copy" for a copy of the timeline "Reel", or "Reel copy 2" and on.
+fn nz.model.Project.copy_name(p: nz.model.Project, name: str) -> str {
+    let short = nz.model.first_chars(name, MAX_TIMELINE_NAME_CHARS - 10)
+    let out: str = "$short copy"
+    let n: u64 = 2
+    while taken(p, out) {
+        out = "$short copy $n"
+        n += 1
+    }
+    out
+}
+
+fn nz.model.Project.insert_timeline(mut p: nz.model.Project, at: u64, move name: str, move content: TimelineContent)
+    needs { nz.model.edit.Ids } fails { nz.model.Error } {
+    if p.timelines.len() >= MAX_TIMELINES { fail nz.model.Error.new("A project holds at most $MAX_TIMELINES timelines") }
+    let id = nz.model.edit.Ids.new_id()
+    let timeline = Timeline { id: id.clone(), name, content: .Some(Closed { content }) }
+    p.timelines.insert(std.num.min(at, p.timelines.len()), timeline) ?? ()
+    p.open(id)?
+}
+
+/// Gives the clips of the open timeline ids of their own when a closed one has any of them, as two timelines made
+/// from one template would.
+fn nz.model.Project.tell_clips_apart(mut p: nz.model.Project) needs { nz.model.edit.Ids } {
+    let shared = false
+    for t in p.timelines {
+        let .Some(closed) = t.content else { continue }
+        for c in closed.content.clips() { if p.find_clip(c.id) is .Some(_) { shared = true } }
+    }
+    if !shared { return }
+    let content = p.take_content()
+    content.renew_clip_ids()
+    p.put_content(content)
+}
+
+fn nz.model.Project.rename_timeline(mut p: nz.model.Project, id: str, name: str) fails { nz.model.Error } {
+    p.keep_list()
+    let at = p.timeline_at(id)?
+    p.timelines[at].name = timeline_name(name)?
+    p.drop_list()
+}
+
+fn nz.model.Project.move_timeline(mut p: nz.model.Project, id: str, to: u64) fails { nz.model.Error } {
+    p.keep_list()
+    let at = p.timeline_at(id)?
+    if p.timelines.try_remove(at) is .Some(timeline) {
+        p.timelines.insert(std.num.min(to, p.timelines.len()), timeline.clone()) ?? ()
+    }
+    p.drop_list()
+}
+
+/// Deletes a timeline. When it is the open one, the one after it opens, or the one before the last.
+fn nz.model.Project.delete_timeline(mut p: nz.model.Project, id: str) fails { nz.model.Error } {
+    if !p.has_timelines() { fail nz.model.Error.new("The only timeline of a project cannot be deleted") }
+    let at = p.timeline_at(id)?
+    if p.timelines[at].content is .None {
+        let next = p.timelines[if at + 1 < p.timelines.len() { at + 1 } else { at - 1 }].id.clone()
+        p.open(next)?
+    }
+    let _ = p.timelines.try_remove(at)
+    p.drop_list()
+}
+
+/// The name of a timeline as the project keeps it.
+fn timeline_name(name: str) -> str fails { nz.model.Error } {
+    let kept = nz.model.trimmed(name).to_owned()
+    if kept.is_empty() { fail nz.model.Error.new("A timeline needs a name") }
+    if nz.model.count_chars(kept) > MAX_TIMELINE_NAME_CHARS {
+        fail nz.model.Error.new("The name of a timeline has at most $MAX_TIMELINE_NAME_CHARS characters")
+    }
+    kept
+}
+
+/// Gives every clip an id of its own, so an edit meant for the timeline it was copied from never lands on this one.
+fn TimelineContent.renew_clip_ids(mut c: TimelineContent) needs { nz.model.edit.Ids } {
+    let ids: Map<str, str> = Map.new()
+    for clip in c.clips() { ids.insert(clip.id.clone(), nz.model.edit.Ids.new_id()) }
+    for cut in mut c.speech_cuts {
+        cut.before = renewed_edge(cut.before, ids)
+        cut.after = renewed_edge(cut.after, ids)
+        for t in mut cut.tracks {
+            for i in 0..t.joins.len() { if t.joins[i] is .Some(id) { t.joins[i] = .Some(renewed(id, ids)) } }
+            for clip in mut t.track.clips { clip.id = renewed(clip.id, ids) }
+        }
+    }
+    for t in mut c.tracks { for clip in mut t.clips { clip.id = renewed(clip.id, ids) } }
+}
+
+priv fn renewed(id: str, ids: Map<str, str>) -> str { ids.lookup(id) ?? id.clone() }
+
+priv fn renewed_edge(edge: Option<nz.model.CutEdge>, ids: Map<str, str>) -> Option<nz.model.CutEdge> {
+    let .Some(found) = edge else { return .None }
+    let out = found.clone()
+    if found.clip_id is .Some(id) { out.clip_id = .Some(renewed(id, ids)) }
+    .Some(out)
+}

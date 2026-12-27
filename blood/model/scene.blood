@@ -1,0 +1,322 @@
+/// What edits, the session and the tools do with a graphic's scene without drawing it.
+///
+/// Time: the clip shows the scene from `offset_us` for its length, and the scene is `scene_us` long, so its entrance
+/// plays at its start and its exit before its end. Trimming an edge where the scene starts or ends changes its length
+/// and keeps both; a split leaves two clips of one scene that carry its motion on; a ripple cut or insert inside it
+/// moves the scene's later times with the footage. A cue is a moment of a media file, found on the timeline when the
+/// frame is drawn.
+namespace nz.model.scene
+
+/// The scene format this Nuzky draws; a scene with a higher `api` draws nothing and says so.
+pub const API: u32 = 3
+/// The first format with a 3D part.
+pub const THREE_API: u32 = 2
+/// The largest scene, as JSON.
+pub const MAX_SCENE_BYTES: u64 = 65_536
+pub const MAX_CUES: u64 = 32
+
+/// How keyframes, entrances and exits can move.
+pub fn eases() -> Vec<str> { ["linear", "in", "out", "inOut", "outQuint", "outExpo", "outBack", "spring", "hold"] }
+
+/// A graphic's parts, borrowed from its clip.
+@derive(Copy)
+pub struct Parts {
+    pub scene: view nz.serde.Value
+    pub values: view nz.serde.Sorted<nz.model.GraphicValue>
+    pub cues: [nz.model.Cue]
+    pub scene_us: i64
+    pub offset_us: i64
+}
+
+pub fn Parts.of(clip: nz.model.Clip) -> Option<Parts> from { clip } {
+    let .Graphic(g) = clip.content else { return .None }
+    .Some(Parts { scene: g.scene, values: g.values, cues: g.cues, scene_us: g.scene_us, offset_us: g.offset_us })
+}
+
+/// Fails for an ease of an entrance or exit that is none of `eases`. Only an edit asks: a saved scene with one is drawn
+/// with `out` in its place.
+pub fn check_eases(scene: nz.serde.Value) fails { nz.model.Error } {
+    for root in roots(scene) {
+        let .Some(ease) = unknown_ease(root) else { continue }
+        fail nz.model.Error.new("unknown ease \"$ease\" (eases: ${std.text.join(eases(), ", ")})")
+    }
+}
+
+priv fn unknown_ease(node: nz.serde.Value) -> Option<str> {
+    for key in ["enter", "exit"] {
+        let .Some(motion) = node.get(key) else { continue }
+        if motion.text("ease") is .Some(ease) && !eases().contains(ease) { return .Some(ease.to_owned()) }
+    }
+    for child in list(node, "children") { if unknown_ease(child) is .Some(ease) { return .Some(ease) } }
+    .None
+}
+
+/// The flat part's top node in each of the scene's layouts.
+priv fn roots(scene: nz.serde.Value) -> Vec<view nz.serde.Value> from { scene } {
+    let out: Vec<view nz.serde.Value> = []
+    if scene.get("root") is .Some(root) { out.push(move root) }
+    if scene.get("portrait") is .Some(portrait) && portrait.get("root") is .Some(root) { out.push(move root) }
+    out
+}
+
+priv fn list(node: nz.serde.Value, key: str) -> Vec<view nz.serde.Value> from { node } {
+    let out: Vec<view nz.serde.Value> = []
+    if node.get(key) is .Some(held) && held.as_list() is .Some(items) {
+        for i in 0..items.len() {
+            let item: view nz.serde.Value = items[i]
+            out.push(item)
+        }
+    }
+    out
+}
+
+/// The objects at the top of the 3D part.
+priv fn objects(scene: nz.serde.Value) -> Vec<view nz.serde.Value> from { scene } {
+    if scene.get("three") is .Some(three) { list(three, "objects") } else { [] }
+}
+
+/// The node, or the first of those under it, with the id.
+priv fn find_node(node: nz.serde.Value, id: str) -> Option<view nz.serde.Value> from { node } {
+    if node.text("id") is .Some(own) && own == id { return .Some(node) }
+    for child in list(node, "children") { if find_node(child, id) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+/// Whether `scene` has an input `name` that takes `value`: a number for a number node, a text for a text node.
+pub fn takes(scene: nz.serde.Value, name: str, value: nz.model.GraphicValue) -> bool {
+    if scene.get("fields") is .Some(fields) { return nz.model.fields.takes(fields, name, value) }
+    let .Some(inputs) = scene.get("inputs") else { return false }
+    let .Some(id) = inputs.text(name) else { return false }
+    let number = value is .Number(_)
+    for top in objects(scene) {
+        if find_node(top, id) is .Some(object) { return (object.get("value") is .Some(_)) == number }
+    }
+    for root in roots(scene) {
+        if find_node(root, id) is .Some(node) && node.text("type") is .Some(kind) {
+            if (kind == "number" && number) || (kind == "text" && !number) { return true }
+        }
+    }
+    false
+}
+
+/// Whether the scene holds what Nuzky 0.1.21 cannot read, so it would show and export the video without the graphic and
+/// not say so: a 3D part, colour fields, marked parts of an image or no artboard.
+pub fn needs_format_5(scene: nz.serde.Value) -> bool {
+    if scene.get("three") is .Some(_) || scene.get("fields") is .Some(_) || scene.get("artboard") is .None { return true }
+    for root in roots(scene) { if marked(root) { return true } }
+    false
+}
+
+priv fn marked(node: nz.serde.Value) -> bool {
+    if node.get("parts") is .Some(_) || node.get("mark") is .Some(_) { return true }
+    for child in list(node, "children") { if marked(child) { return true } }
+    false
+}
+
+/// The media every image node of the scene shows, in both of its layouts, sorted by id.
+pub fn images(scene: nz.serde.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for root in roots(scene) { image_nodes(root, mut out) }
+    for object in objects(scene) { maps(object, mut out) }
+    out.sort()
+    out.dedup()
+    out
+}
+
+priv fn image_nodes(node: nz.serde.Value, mut out: Vec<str>) {
+    if node.text("type") is .Some(kind) && kind == "image" && node.text("assetId") is .Some(id) { out.push(id.to_owned()) }
+    for child in list(node, "children") { image_nodes(child, mut out) }
+}
+
+priv fn maps(object: nz.serde.Value, mut out: Vec<str>) {
+    if object.text("map") is .Some(id) { out.push(id.to_owned()) }
+    for child in list(object, "children") { maps(child, mut out) }
+}
+
+/// Puts `value` at `path` in the scene: keys and list places from its top, `three.lights[1].haze`, or from the node or
+/// object with an id, `#lamp.position`, or that whole object, `#lamp`. Null takes the part out; `[+]` adds to a list.
+/// The error says where it ends.
+pub fn set(mut scene: nz.serde.Value, path: str, move value: nz.serde.Value) fails { nz.model.Error } {
+    let from: Vec<nz.serde.Step> = []
+    let rest = path.clone()
+    if path.starts_with("#") {
+        let end: u64 = 1
+        while end < path.len() && path.byte(end) != '.' && path.byte(end) != '[' { end += 1 }
+        let id = path[1..end].clone()
+        while end < path.len() && path.byte(end) == '.' { end += 1 }
+        rest = path[end..path.len()].clone()
+        if rest.is_empty() && value.is_null() {
+            if remove_id(mut scene, id) { return }
+            fail nz.model.Error.new("nothing has the id \"$id\"")
+        }
+        let .Some(found) = path_to(scene, id) else { fail nz.model.Error.new("nothing has the id \"$id\"") }
+        if rest.is_empty() {
+            let .Object(new) = move value else { fail nz.model.Error.new("\"#$id\" takes a whole object") }
+            if new.get("id") is .None { new.insert("id", nz.serde.Value.Text(id)) }
+            let _ = scene.put(found, nz.serde.Value.Object(new))
+            return
+        }
+        from = found
+    }
+    let steps: Vec<str> = []
+    for part in rest.replace("[", ".").split(".") {
+        let end = part.len()
+        while end > 0 && part.byte(end - 1) == ']' { end -= 1 }
+        if end > 0 { steps.push(part[0..end].clone()) }
+    }
+    if steps.is_empty() { fail nz.model.Error.new("give the part of the scene to change") }
+    let .Some(found) = scene.at(from) else { return }
+    let node = found.to_owned()
+    let missing = put(mut node, steps, value)
+    let _ = scene.put(from, node)
+    if missing is .Some(step) { fail nz.model.Error.new("there is no $step") }
+}
+
+/// Puts `value` where `steps` lead from `at`, through objects made on the way; the step that leads nowhere otherwise.
+priv fn put(mut at: nz.serde.Value, steps: [str], move value: nz.serde.Value) -> Option<str> {
+    let step = steps[0]
+    let place = list_place(step)
+    let missing: Option<str> = .None
+    at = match move at {
+        .List(list) => {
+            let known = place is .Some(k) && k < list.len()
+            let k = place ?? 0
+            if steps.len() > 1 {
+                if known { missing = put(mut list[k], steps[1..steps.len()], value) } else { missing = .Some(step.clone()) }
+            } else if known {
+                if value.is_null() { let _ = list.try_remove(k) } else { list[k] = value }
+            } else if (step == "+" || place == .Some(list.len())) && !value.is_null() {
+                list.push(value)
+            } else {
+                missing = .Some(step.clone())
+            }
+            nz.serde.Value.List(list)
+        }
+        .Object(map) => {
+            if steps.len() > 1 {
+                if map.get(step) is .None { map.insert(step.clone(), nz.serde.Value.new_object()) }
+                if map.find(step) is .Some(i) { missing = put(mut map.values[i], steps[1..steps.len()], value) }
+            } else if !value.is_null() {
+                map.insert(step.clone(), value)
+            } else if map.remove(step) is .None {
+                missing = .Some(step.clone())
+            }
+            nz.serde.Value.Object(map)
+        }
+        other => {
+            missing = .Some(step.clone())
+            other
+        }
+    }
+    missing
+}
+
+/// The place in a list a step names.
+fn list_place(step: str) -> Option<u64> {
+    let from: u64 = if step.starts_with("+") { 1 } else { 0 }
+    if step.len() == from { return .None }
+    for i in from..step.len() { if step.byte(i) < '0' || step.byte(i) > '9' { return .None } }
+    try std.num.parse_u64(step[from..step.len()].clone())
+}
+
+/// Takes the member of a list with the id out, and says whether there was one.
+priv fn remove_id(mut value: nz.serde.Value, id: str) -> bool {
+    let done = false
+    value = match move value {
+        .Object(map) => {
+            for held in mut map.values { if !done { done = remove_id(mut held, id) } }
+            nz.serde.Value.Object(map)
+        }
+        .List(list) => {
+            for k in 0..list.len() {
+                if list[k].text("id") is .Some(own) && own == id {
+                    let _ = list.try_remove(k)
+                    done = true
+                    break
+                }
+            }
+            for held in mut list { if !done { done = remove_id(mut held, id) } }
+            nz.serde.Value.List(list)
+        }
+        other => other
+    }
+    done
+}
+
+/// The steps to the first value with the id, itself before what it holds.
+priv fn path_to(value: nz.serde.Value, id: str) -> Option<Vec<nz.serde.Step>> {
+    if value.text("id") is .Some(own) && own == id { return .Some([]) }
+    if value.as_object() is .Some(map) {
+        for i in 0..map.keys.len() {
+            if path_to(map.values[i], id) is .Some(rest) { return .Some(before(nz.serde.Step.Key(map.keys[i].clone()), rest)) }
+        }
+    }
+    if value.as_list() is .Some(items) {
+        for i in 0..items.len() {
+            if path_to(items[i], id) is .Some(rest) { return .Some(before(nz.serde.Step.Item(i), rest)) }
+        }
+    }
+    .None
+}
+
+priv fn before(move first: nz.serde.Step, rest: Vec<nz.serde.Step>) -> Vec<nz.serde.Step> {
+    let out: Vec<nz.serde.Step> = [first]
+    for step in rest { out.push(step.clone()) }
+    out
+}
+
+/// The name a scene gives itself, for the timeline and history.
+pub fn name(scene: nz.serde.Value) -> str {
+    if scene.text("name") is .Some(name) && !nz.model.trimmed(name).is_empty() { name.to_owned() } else { "Graphic" }
+}
+
+priv fn has(clip: nz.model.Clip, part: str) -> bool {
+    clip.content is .Graphic(g) && g.scene.get(part) is .Some(held) && !held.is_null()
+}
+
+pub fn has_three(clip: nz.model.Clip) -> bool { has(clip, "three") }
+pub fn has_fields(clip: nz.model.Clip) -> bool { has(clip, "fields") }
+
+/// Whether the scene has colour fields, which are laid out by where the speaker's head is.
+pub fn wants_head(scene: nz.serde.Value) -> bool { scene.get("fields") is .Some(fields) && fields.as_object() is .Some(_) }
+
+/// Gives colour fields written anew the speaker's head that was measured for the ones before.
+pub fn keep_head(was: nz.serde.Value, mut scene: nz.serde.Value) {
+    let .Some(were) = was.get("fields") else { return }
+    if !wants_head(scene) { return }
+    for key in ["head", "shots"] {
+        let .Some(kept) = were.get(key) else { continue }
+        let _ = scene.edit("fields") { mut fields => {
+            let _ = fields.edit_object { mut map => map.insert(key.clone(), kept.to_owned()) }
+        } }
+    }
+}
+
+/// Settles what the user typed into colour fields before `scene` takes their place: their words belong to a beat by its
+/// number, which would put them over newer words or into another beat.
+pub fn settle_values(was: nz.serde.Value, mut scene: nz.serde.Value, mut values: nz.serde.Sorted<nz.model.GraphicValue>) {
+    let .Some(were) = was.get("fields") else { return }
+    let there = scene.edit("fields") { mut now => nz.model.fields.carry_values(were, mut now, values) }
+    if there { values = nz.serde.Sorted.new<nz.model.GraphicValue>() }
+}
+
+/// After a trim of a graphic from `old` to `new` (start and end on the timeline): an edge where the scene starts or
+/// ends takes the scene's start or end with it, so its entrance and exit stay whole; an edge a split made shows more
+/// or less of the scene.
+@overflow(wrap)
+pub fn retime_edges(mut scene_us: i64, mut offset_us: i64, old: (i64, i64), new: (i64, i64)) {
+    let (left, right) = (new.0 - old.0, new.1 - old.1)
+    let starts_scene = offset_us == 0
+    let ends_scene = offset_us + (old.1 - old.0) >= scene_us
+    if left != 0 {
+        if starts_scene {
+            scene_us -= left
+        } else {
+            let offset = offset_us + left
+            scene_us -= std.num.min(offset, 0)
+            offset_us = std.num.max(offset, 0)
+        }
+    }
+    if right != 0 && ends_scene { scene_us += right }
+    scene_us = std.num.max(std.num.max(scene_us, offset_us + new.1 - new.0), 1)
+}

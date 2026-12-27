@@ -1,0 +1,181 @@
+namespace nz.model.scene
+
+/// Where `cue`'s moment of its file plays on the timeline nearest `near_us`, if anywhere.
+@overflow(wrap)
+pub fn cue_on_timeline(p: nz.model.Project, cue: nz.model.Cue, near_us: i64) -> Option<i64> {
+    if cue.asset_id.is_empty() { return .None }
+    let best: Option<i64> = .None
+    for clip in nz.model.speech.heard_clips(p) {
+        let .Some(at) = nz.model.speech.plays_at(clip, cue.asset_id, cue.source_us) else { continue }
+        if best is .Some(b) && !(distance(at, near_us) < distance(b, near_us)) { continue }
+        best = .Some(at)
+    }
+    best
+}
+
+@overflow(wrap)
+priv fn distance(a: i64, b: i64) -> i64 { if a < b { b - a } else { a - b } }
+
+/// The scene time of each cue in seconds: where its word plays nearest the time it had, so a repeated shot keeps the
+/// occurrence it was tied to, or that time while the word plays nowhere.
+@overflow(wrap)
+pub fn cue_times(p: nz.model.Project, clip: nz.model.Clip) -> nz.serde.Sorted<f64> {
+    let out = nz.serde.Sorted.new<f64>()
+    let .Some(parts) = Parts.of(clip) else { return out }
+    let scene_start = clip.start_us - parts.offset_us
+    for cue in parts.cues {
+        let at = match cue_on_timeline(p, cue, scene_start + cue.at_us) { .Some(t) => t - scene_start, .None => cue.at_us }
+        out.insert(cue.name.clone(), at.to_f64() / 1e6)
+    }
+    out
+}
+
+/// Whether the cue's word plays anywhere on the timeline; a cue without a file has no word.
+pub fn cue_heard(p: nz.model.Project, clip: nz.model.Clip, cue: nz.model.Cue) -> bool {
+    cue.asset_id.is_empty() || cue_on_timeline(p, cue, clip.start_us) is .Some(_)
+}
+
+/// The moment of speech heard at timeline time `t_us`, the main track's first: its file and its time in it.
+@overflow(wrap)
+pub fn speech_at(p: nz.model.Project, t_us: i64) -> Option<(str, i64)> {
+    for on_main in [true, false] {
+        for track in p.tracks {
+            if (track.id == nz.model.edit.MAIN_TRACK) != on_main { continue }
+            for clip in track.clips {
+                if !clip.contains(t_us) || !nz.model.speech.is_heard(p, track, clip) { continue }
+                let .Media(m) = clip.content else { continue }
+                if m.reverse { continue }
+                let .Some(map) = nz.model.retime.Retime.of(clip) else { continue }
+                return .Some((m.asset_id.clone(), map.source_at((t_us - clip.start_us).to_f64()).round().to_i64()))
+            }
+        }
+    }
+    .None
+}
+
+/// Ties each cue an edit gave by its time on the timeline to the speech heard then, and gives every cue the scene time
+/// its word plays at now, which it keeps for when the word no longer plays.
+pub fn settle_cues(p: nz.model.Project, mut clip: nz.model.Clip) {
+    let start_us = clip.start_us
+    let _ = clip.edit_graphic { mut g => settle(p, mut g, start_us) }
+}
+
+@overflow(wrap)
+priv fn settle(p: nz.model.Project, mut g: nz.model.GraphicClip, start_us: i64) {
+    let scene_start = start_us - g.offset_us
+    for cue in mut g.cues {
+        if cue.time_us.take() is .Some(t) {
+            let (asset_id, source_us) = speech_at(p, t) ?? ("", 0)
+            cue.asset_id = asset_id
+            cue.source_us = source_us
+            cue.at_us = t - scene_start
+        }
+        if cue_on_timeline(p, cue, scene_start + cue.at_us) is .Some(t) { cue.at_us = t - scene_start }
+    }
+}
+
+/// Where a ripple edit from `from` on by `by` seconds puts a time.
+priv fn moved(t: f64, from: f64, by: f64) -> f64 { if t < from { t } else { std.f64.max(t + by, from) } }
+
+/// Moves every time of a graphic's scene and cues from `from_us` on by `by_us`, as a ripple cut (`by_us` below 0,
+/// clamping the times it removes to `from_us`) or insert does to the footage under it. Times measured from the scene's
+/// end follow by themselves.
+@overflow(wrap)
+pub fn shift_scene(mut scene: nz.serde.Value, mut cues: Vec<nz.model.Cue>, from_us: i64, by_us: i64) {
+    shift(mut scene, from_us.to_f64() / 1e6, by_us.to_f64() / 1e6)
+    for cue in mut cues { if cue.at_us >= from_us { cue.at_us = std.num.max(cue.at_us + by_us, from_us) } }
+}
+
+priv fn shift(mut value: nz.serde.Value, from: f64, by: f64) {
+    value = match move value {
+        .Object(map) => {
+            for i in 0..map.keys.len() {
+                if map.keys[i] == "three" { shift_expressions(mut map.values[i], from, by) }
+                if map.keys[i] == "at" { shift_at(mut map.values[i], from, by) } else { shift(mut map.values[i], from, by) }
+            }
+            nz.serde.Value.Object(map)
+        }
+        .List(items) => {
+            for item in mut items { shift(mut item, from, by) }
+            nz.serde.Value.List(items)
+        }
+        other => other
+    }
+}
+
+/// A time that stands under `at`: a number of seconds, or a text such as "1.2" or "start+0.5".
+priv fn shift_at(mut value: nz.serde.Value, from: f64, by: f64) {
+    if value.as_f64() is .Some(t) {
+        value = nz.serde.Value.from_f64(moved(t, from, by))
+        return
+    }
+    let .Some(held) = value.as_str() else { return }
+    let text = held.to_owned()
+    let time = text.replace(" ", "")
+    let seconds: Option<f64> = if time == "start" {
+        .Some(0.0)
+    } else if time.starts_with("start") {
+        try std.num.parse_f64(time[5..time.len()])
+    } else {
+        try std.num.parse_f64(time)
+    }
+    let .Some(t) = seconds else { return }
+    value = nz.serde.Value.Text(nz.model.display_f64(moved(t, from, by)))
+}
+
+/// Moves the scene times written in expressions as a ripple edit moves the rest of the scene.
+pub fn shift_expressions(mut value: nz.serde.Value, from: f64, by: f64) {
+    let own: Vec<str> = ["at", "text", "d", "shader", "id", "map", "prefix", "suffix"]
+    value = match move value {
+        .Object(map) => {
+            for i in 0..map.keys.len() { if !own.contains(map.keys[i]) { shift_expressions(mut map.values[i], from, by) } }
+            nz.serde.Value.Object(map)
+        }
+        .List(items) => {
+            for item in mut items { shift_expressions(mut item, from, by) }
+            nz.serde.Value.List(items)
+        }
+        .Text(text) => nz.serde.Value.Text(if text.contains("(") { shift_times(text, from, by) } else { text })
+        other => other
+    }
+}
+
+priv fn in_word(c: u8) -> bool { (c >= '0' && c <= '9') || std.text.is_ascii_alpha(c) || c == '_' }
+
+/// `text` with the scene times written into its easing functions, such as `rise(1.2)`, moved as a ripple edit moves
+/// the scene. A cue moves with its word, so only plain numbers change.
+pub fn shift_times(text: str, from: f64, by: f64) -> str {
+    let known = eases()
+    let out: str = ""
+    let at: u64 = 0
+    while at < text.len() {
+        if !in_word(text.byte(at)) {
+            let next = at + std.text.decode_char(text, at).len
+            out.push(text[at..next])
+            at = next
+            continue
+        }
+        let end = at
+        while end < text.len() && in_word(text.byte(end)) { end += 1 }
+        let name = text[at..end].clone()
+        out.push(name)
+        at = end
+        while end < text.len() {
+            let next = std.text.decode_char(text, end)
+            if !std.text.is_whitespace(next.c) { break }
+            end += next.len
+        }
+        if !known.contains(name) || end >= text.len() || text.byte(end) != '(' { continue }
+        out.push(text[at..end + 1])
+        at = end + 1
+        end = at
+        while end < text.len() && ((text.byte(end) >= '0' && text.byte(end) <= '9') || text.byte(end) == '.' || text.byte(end) == ' ') { end += 1 }
+        if end >= text.len() { continue }
+        let after = text.byte(end)
+        if after != ',' && after != ')' && after != '+' && after != '-' { continue }
+        let .Ok(time) = try std.num.parse_f64(nz.model.trimmed(text[at..end])) else { continue }
+        out.push(nz.model.display_f64((moved(time, from, by) * 1e4).round() / 1e4))
+        at = end
+    }
+    out
+}

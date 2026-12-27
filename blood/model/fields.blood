@@ -1,0 +1,94 @@
+/// The words and numbers of a graphic's colour fields a person can type over, by the names the interface gives them:
+/// `title 2` and `note 2` of the second beat, `text 2.1` and `number 2.1` of its first cell.
+namespace nz.model.fields
+
+/// Where the word or number `name` stands, and whether it is a number.
+priv fn input(fields: nz.serde.Value, name: str) -> Option<(Vec<nz.serde.Step>, bool)> {
+    let space = std.text.find_byte_in(name, 0, name.len(), ' ')
+    if space >= name.len() { return .None }
+    let kind = name[0..space].clone()
+    let place = name[space + 1..name.len()].clone().split(".")
+    let beat = nth(place, 0)?
+    let steps: Vec<nz.serde.Step> = [nz.serde.Step.Key("beats"), nz.serde.Step.Item(beat)]
+    if kind == "title" || kind == "note" {
+        steps.push(nz.serde.Step.Key(kind))
+        let held = fields.at(steps)?
+        return if held.as_str() is .Some(_) { .Some((steps, false)) } else { .None }
+    }
+    if kind != "text" && kind != "number" { return .None }
+    steps.push(nz.serde.Step.Key("cells"))
+    steps.push(nz.serde.Step.Item(nth(place, 1)?))
+    steps.push(nz.serde.Step.Key(if kind == "text" { "text" } else { "value" }))
+    let _ = fields.at(steps)?
+    .Some((steps, kind == "number"))
+}
+
+/// The number at `i`, which counts from 1, as a place, which counts from 0.
+priv fn nth(place: Vec<str>, i: u64) -> Option<u64> {
+    if i >= place.len() { return .None }
+    let n = nz.model.scene.list_place(place[i])?
+    if n == 0 { .None } else { .Some(n - 1) }
+}
+
+/// Whether the beats have the word or number `name` that takes `value`.
+pub fn takes(fields: nz.serde.Value, name: str, value: nz.model.GraphicValue) -> bool {
+    let .Some(found) = input(fields, name) else { return false }
+    found.1 == (value is .Number(_))
+}
+
+/// The names of all inputs of the beats.
+pub fn inputs(fields: nz.serde.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(held) = fields.get("beats") else { return out }
+    let .Some(beats) = held.as_list() else { return out }
+    for k in 0..beats.len() {
+        out.push("title ${k + 1}")
+        out.push("note ${k + 1}")
+        let .Some(cells) = beats[k].get("cells") else { continue }
+        let .Some(cells) = cells.as_list() else { continue }
+        for c in 0..cells.len() {
+            out.push("text ${k + 1}.${c + 1}")
+            out.push("number ${k + 1}.${c + 1}")
+        }
+    }
+    out
+}
+
+priv fn read(fields: nz.serde.Value, name: str) -> Option<nz.serde.Value> {
+    let (steps, _) = input(fields, name)?
+    match fields.at(steps) { .Some(held) => .Some(held.to_owned()), .None => .None }
+}
+
+priv fn kind(name: str) -> str { name[0..std.text.find_byte_in(name, 0, name.len(), ' ')].clone() }
+
+/// Writes the user's words and numbers into fields written anew, wherever what they replaced is still there; what was
+/// rewritten since then is newer than theirs.
+pub fn carry_values(was: nz.serde.Value, mut now: nz.serde.Value, values: nz.serde.Sorted<nz.model.GraphicValue>) {
+    let names = inputs(now)
+    let before = now.clone()
+    for i in 0..values.len() {
+        let name = values.keys[i]
+        let replaced = read(was, name)
+        if replaced is .None { continue }
+        let same: Vec<str> = [other.clone() for other in names if kind(other) == kind(name) && read(before, other) == replaced]
+        let moved: Vec<str> = [other.clone() for other in same if read(was, other) != replaced]
+        let to = if same.contains(name) { name.clone() } else if moved.len() == 1 { moved[0].clone() } else { continue }
+        if (try apply_value(mut now, to, values.values[i])) is .Err(_) { continue }
+    }
+}
+
+/// Puts the user's words and numbers into the beats.
+pub fn apply_values(mut fields: nz.serde.Value, values: nz.serde.Sorted<nz.model.GraphicValue>) fails { nz.model.Error } {
+    for i in 0..values.len() { apply_value(mut fields, values.keys[i], values.values[i])? }
+}
+
+priv fn apply_value(mut fields: nz.serde.Value, name: str, value: nz.model.GraphicValue) fails { nz.model.Error } {
+    let .Some(found) = input(fields, name) else { fail nz.model.Error.new("the scene has no input \"$name\"") }
+    let (steps, number) = found
+    let new = match value {
+        .Text(text) if !number => nz.serde.Value.Text(text.clone())
+        .Number(n) if number => nz.serde.Value.from_f64(n)
+        _ => fail nz.model.Error.new("input \"$name\" needs a ${if number { "number" } else { "text" }}")
+    }
+    let _ = fields.put(steps, new)
+}

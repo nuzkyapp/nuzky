@@ -1,0 +1,96 @@
+namespace nz.model.render
+
+/// Corner positions (top left, top right, bottom right, bottom left) in output pixels for a layer of `size` output pixels.
+pub fn quad(t: nz.model.Transform, size: (f32, f32), cw: f32, ch: f32, k: f32) -> [[f32; 2]; 4] {
+    let cx = (cw / 2.0 + t.x * cw) * k
+    let cy = (ch / 2.0 + t.y * ch) * k
+    let (hw, hh) = (size.0 / 2.0, size.1 / 2.0)
+    let (s, c) = nz.model.to_radians(t.rotation).sin_cos()
+    [
+        [cx + -hw * c - -hh * s, cy + -hw * s + -hh * c],
+        [cx + hw * c - -hh * s, cy + hw * s + -hh * c],
+        [cx + hw * c - hh * s, cy + hw * s + hh * c],
+        [cx + -hw * c - hh * s, cy + -hw * s + hh * c],
+    ]
+}
+
+/// The part of a quad between the edges `rect` (left, top, right and bottom in 0..1).
+pub fn sub_quad(q: [[f32; 2]; 4], rect: [f32; 4]) -> [[f32; 2]; 4] {
+    if rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == 1.0 && rect[3] == 1.0 { return q }
+    [at(q, rect[0], rect[1]), at(q, rect[2], rect[1]), at(q, rect[2], rect[3]), at(q, rect[0], rect[3])]
+}
+
+priv fn at(q: [[f32; 2]; 4], u: f32, v: f32) -> [f32; 2] {
+    [
+        q[0][0] + u * (q[1][0] - q[0][0]) + v * (q[3][0] - q[0][0]),
+        q[0][1] + u * (q[1][1] - q[0][1]) + v * (q[3][1] - q[0][1]),
+    ]
+}
+
+/// The size of a video or picture fitted inside the canvas, in canvas pixels.
+pub fn fitted(project: nz.model.Project, asset: nz.model.Asset) -> (f32, f32) {
+    let (w, h) = (asset.width.to_f32(), asset.height.to_f32())
+    let fit = std.f32.min(project.canvas.width.to_f32() / w, project.canvas.height.to_f32() / h)
+    (w * fit, h * fit)
+}
+
+/// How much larger a video or picture is drawn for its loop: 1 without one, and while the canvas shows around it
+/// anyway, at rest or at any of its keyframes, so its size never jumps between two of them.
+pub fn headroom(project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset) -> f32 {
+    let .Some(looped) = clip.anim_loop else { return 1.0 }
+    let .Media(m) = clip.content else { return 1.0 }
+    if clip.keyframes.is_empty() { return needed(project, clip, asset, looped.kind, m.transform) ?? 1.0 }
+    let most: f32 = 1.0
+    for t in nz.model.effects.extremes(clip) {
+        let .Some(room) = needed(project, clip, asset, looped.kind, t) else { return 1.0 }
+        most = std.f32.max(most, room)
+    }
+    most
+}
+
+priv fn needed(
+    project: nz.model.Project,
+    clip: nz.model.Clip,
+    asset: nz.model.Asset,
+    kind: nz.model.LoopKind,
+    framing: nz.model.Transform,
+) -> Option<f32> {
+    let (w, h) = (project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    let size = fitted(project, asset)
+    let t = framing.clone().flipped(clip.flips())
+    let shown = sub_quad(quad(t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0), nz.model.Crop.visible(t.crop))
+    let (first, last) = (shown[0], shown[2])
+    let covers = t.masks.list.is_empty() && t.rotation.rem_euclid(360.0) < 0.01
+        && first[0] <= 1.0 && first[1] <= 1.0 && last[0] >= w - 1.0 && last[1] >= h - 1.0
+    if !covers { return .None }
+    let half: [f32; 2] = [(last[0] - first[0]) / 2.0, (last[1] - first[1]) / 2.0]
+    let (x, y) = (first[0] + half[0], first[1] + half[1])
+    .Some(nz.model.effects.loop_headroom(kind, [-x, -y, w - x, h - y], half, [w, h]))
+}
+
+priv fn turn(degrees: f32, p: [f32; 2]) -> [f32; 2] {
+    let (sin, cos) = nz.model.to_radians(degrees).sin_cos()
+    [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos]
+}
+
+/// How far a layer of `size` that rests as `rest` moves, in canvas pixels, so that the middle of what its crop leaves
+/// stays where it is while the layer is `grown` times as wide and high and `turned` degrees further about its own middle.
+pub fn hold_middle(rest: nz.model.Transform, size: (f32, f32), turned: f32, grown: [f32; 2]) -> [f32; 2] {
+    let edges = nz.model.Crop.visible(rest.crop)
+    let x = ((edges[0] + edges[2]) / 2.0 - 0.5) * size.0 * rest.scale
+    let y = ((edges[1] + edges[3]) / 2.0 - 0.5) * size.1 * rest.scale
+    let before = turn(rest.rotation, [x, y])
+    let after = turn(rest.rotation + turned, [x * grown[0], y * grown[1]])
+    [before[0] - after[0], before[1] - after[1]]
+}
+
+/// `shown`, a still of the looping `clip`, as large as the loop draws the clip.
+pub fn as_looped(project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset, move shown: nz.model.Transform) -> nz.model.Transform {
+    let grown = headroom(project, clip, asset)
+    let still = shown.clone().flipped(clip.flips())
+    let moved = hold_middle(still, fitted(project, asset), 0.0, [grown, grown])
+    shown.x += moved[0] / std.num.max(project.canvas.width, 1).to_f32()
+    shown.y += moved[1] / std.num.max(project.canvas.height, 1).to_f32()
+    shown.scale *= grown
+    shown
+}

@@ -1,0 +1,130 @@
+namespace nz.model.effects
+
+priv fn clip() -> nz.model.Clip fails { std.json.Bad } {
+    std.json.decode<nz.model.Clip>(r#"{"id":"test","startUs":1000000,"durationUs":4000000,"content":{"type":"media","assetId":"a","sourceInUs":500000,"speed":2.0}}"#)?
+}
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() < by }
+
+priv fn key(t_us: i64, transform: nz.model.Transform, ease: nz.model.Ease) -> nz.model.Keyframe {
+    nz.model.Keyframe { t_us, transform: transform.clone(), ease }
+}
+
+test "source speed and keyframe holds" {
+    let c = clip()?
+    let near_us = nz.model.retime.NEAR_US
+    assert nz.model.retime.source_time(c, 2_000_000) == 2_500_000 + near_us
+    assert nz.model.retime.source_time(c, 0) == 500_000 + near_us
+    let usual = std.json.decode<nz.model.Mask>("{}")?
+    let circle = nz.model.Mask { x: 0.1, width: 0.2, height: 0.4, feather: 0.2, ..usual.clone() }
+    let a = nz.model.Transform {
+        x: -0.5, y: 0.2, scale: 0.5, rotation: -90.0, opacity: 0.2,
+        crop: .Some(nz.model.Crop { left: 0.2, top: 0.0, right: 0.4, bottom: 0.1 }), masks: nz.model.Masks.of(circle),
+    }
+    let wide = nz.model.Mask { x: 0.3, width: 0.6, rotation: 90.0, ..circle.clone() }
+    let b = nz.model.Transform { x: 0.5, y: 0.6, scale: 1.5, rotation: 90.0, opacity: 0.8, crop: .None, masks: nz.model.Masks.of(wide) }
+    c.keyframes = [key(0, a, .Linear), key(2_000_000, b, .Linear)]
+    assert transform_at(c, 0).0 == a
+    assert transform_at(c, 5_000_000).0 == b
+    let mid = transform_at(c, 2_000_000).0
+    assert mid.x == 0.0 && mid.scale == 1.0 && mid.rotation == 0.0 && mid.opacity == 0.5
+    assert near(mid.y, 0.4, 1e-6)
+    assert mid.crop == .Some(nz.model.Crop { left: 0.1, top: 0.0, right: 0.2, bottom: 0.05 })
+    c.keyframes[0].transform.crop = .None
+    assert transform_at(c, 2_000_000).0.crop == .None
+
+    let m = mid.masks.list[0].clone()
+    assert near(m.x, 0.2, 1e-6) && near(m.width, 0.4, 1e-6) && m.rotation == 45.0 && m.height == 0.4
+    let round = nz.model.Masks.of(circle)
+    let linear = nz.model.Masks.of(nz.model.Mask { kind: .Linear, ..wide.clone() })
+    c.keyframes[1].transform.masks = linear.clone()
+    assert transform_at(c, 2_000_000).0.masks == round
+    assert transform_at(c, 2_999_999).0.masks == round
+    assert transform_at(c, 3_000_000).0.masks == linear
+    c.keyframes[1].transform.masks = nz.model.Masks.of(nz.model.Mask { invert: true, ..wide.clone() })
+    assert transform_at(c, 2_000_000).0.masks == round
+    let line = nz.model.Mask { kind: .Linear, x: 0.0, ..usual.clone() }
+    let other_line = nz.model.Mask { invert: true, x: 1.0, ..line.clone() }
+    c.keyframes[0].transform.masks = nz.model.Masks { list: [line, circle.clone()] }
+    c.keyframes[1].transform.masks = nz.model.Masks { list: [other_line, wide.clone()] }
+    let both = transform_at(c, 2_000_000).0.masks
+    assert both.list[0].x == 0.0 && both.list[1].rotation == 45.0
+    c.keyframes[1].transform.masks = nz.model.Masks.of(wide)
+    assert transform_at(c, 2_000_000).0.masks.list.len() == 2
+    c.keyframes[0].transform.masks = round
+
+    c.keyframes[0].ease = .Smooth
+    assert near(transform_at(c, 1_500_000).0.scale, 0.65625, 1e-6)
+    assert near(transform_at(c, 2_000_000).0.scale, 1.0, 1e-6)
+    let eased: Vec<(nz.model.Ease, f32, f32)> = [(.EaseIn, 0.515625, 0.625), (.EaseOut, 1.078125, 1.375)]
+    for case in eased {
+        c.keyframes[0].ease = case.0
+        assert near(transform_at(c, 1_500_000).0.scale, case.1, 1e-6)
+        assert near(transform_at(c, 2_000_000).0.scale, case.2, 1e-6)
+        assert transform_at(c, 3_000_000).0 == b
+    }
+    for i in 0i64..40 {
+        let t_us = 1_000_000 + i * 50_000
+        c.keyframes[0].ease = .Smooth
+        let smooth = transform_at(c, t_us).0.scale
+        c.keyframes[0].ease = .Curve(nz.model.Handles { x1: 1.0 / 3.0, y1: 0.0, x2: 2.0 / 3.0, y2: 1.0 })
+        assert near(transform_at(c, t_us).0.scale, smooth, 1e-5)
+    }
+}
+
+test "a curve overshoots and stops where a layer cannot be drawn" {
+    let none = nz.model.Crop { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    let still: nz.model.Transform = std.Default.default()
+    let from = nz.model.Transform { scale: 2.0, opacity: 0.0, crop: .Some(nz.model.Crop { left: 0.4, ..none }), ..still.clone() }
+    let to = nz.model.Transform { x: 0.5, scale: 0.1, opacity: 1.0, crop: .Some(nz.model.Crop { right: 0.9, ..none }), ..still.clone() }
+    let c = clip()?
+    let ease = nz.model.Ease.Curve(nz.model.Handles { x1: 0.0, y1: 1.6, x2: 0.4, y2: 1.6 })
+    c.keyframes = [key(0, from, ease), key(1_000_000, to, ease)]
+    let furthest: f32 = 0.0
+    for i in 0i64..=100 {
+        let t = transform_at(c, 1_000_000 + i * 10_000).0
+        furthest = std.f32.max(furthest, t.x)
+        let crop = t.crop ?? none
+        assert t.scale > 0.0 && t.opacity >= 0.0 && t.opacity <= 1.0
+        assert crop.left >= 0.0 && crop.right >= 0.0 && crop.left + crop.right < 1.0
+    }
+    assert near(furthest, 0.5 * ease.reach().1, 1e-3) && furthest > 0.6
+    let reached = false
+    for t in extremes(c) { if near(t.x, furthest, 1e-3) { reached = true } }
+    assert reached
+    assert transform_at(c, 1_000_000).0 == from && transform_at(c, 2_000_000).0 == to
+}
+
+priv fn alike(a: Pose, b: Pose) -> bool {
+    let turn = (a.transform.rotation - b.transform.rotation).rem_euclid(360.0)
+    std.f32.min(turn, 360.0 - turn) < 0.05
+        && near(a.transform.x, b.transform.x, 1e-3)
+        && near(a.transform.y, b.transform.y, 1e-3)
+        && near(a.transform.scale, b.transform.scale, 1e-3)
+        && near(a.transform.opacity, b.transform.opacity, 1e-3)
+        && near(a.stretch.x, b.stretch.x, 1e-3)
+        && near(a.stretch.y, b.stretch.y, 1e-3)
+}
+
+test "a loop starts at rest, repeats and goes on across a split" {
+    for kind in nz.model.LoopKind.all() {
+        let c = clip()?
+        let looped = nz.model.LoopAnimation { kind, duration_us: 1_200_000, offset_us: 0 }
+        c.anim_loop = .Some(looped)
+        let start = c.start_us
+        let rest = pose_at(c, start)
+        assert alike(rest, Pose.still(std.Default.default()))
+        assert !alike(rest, pose_at(c, start + 200_000)) || !alike(rest, pose_at(c, start + 900_000))
+        assert alike(pose_at(c, start + 400_000), pose_at(c, start + 1_600_000))
+        assert alike(pose_at(c, start + 1_199_999), pose_at(c, start + 1_200_001))
+        let second = c.clone()
+        second.start_us += 1_700_000
+        second.anim_loop = .Some(looped.later(1_700_000))
+        for u in [0i64, 333_333, 900_000] {
+            assert alike(pose_at(second, second.start_us + u), pose_at(c, start + 1_700_000 + u))
+        }
+    }
+    let c = clip()?
+    c.anim_loop = .Some(nz.model.LoopAnimation { kind: .Spin, duration_us: 0, offset_us: -5 })
+    assert pose_at(c, 1_300_000).transform.rotation.is_finite()
+}

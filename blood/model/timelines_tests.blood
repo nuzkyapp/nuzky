@@ -1,0 +1,113 @@
+namespace nz.model.timelines
+
+priv fn after(text: str) -> nz.model.Project { nz.model.recorded_tests.project(text) }
+
+priv fn clips(p: nz.model.Project) -> u64 {
+    let n: u64 = 0
+    for t in p.tracks { n += t.clips.len() }
+    n
+}
+
+/// `to` in place of `from`, as an undo or a redo puts it there.
+priv fn replaced(to: nz.model.Project, from: nz.model.Project) -> (nz.model.Project, Shown) {
+    let project = to.clone()
+    let shown = project.show_change(from)
+    (project, shown)
+}
+
+test "an edit stays on its timeline and undo goes to where it was made" {
+    let long = after(nz.model.recorded_tests.long())
+    let copied = after(nz.model.recorded_tests.long_and_short())
+    let (short, name) = copied.open_timeline()
+    assert name == "Short" && copied.canvas.width == 1080 && copied.duration_us() == 20_000_000
+    for c in copied.tracks[0].clips { for old in long.tracks[0].clips { assert c.id != old.id } }
+
+    let cut = after(nz.model.recorded_tests.short_cut())
+    let looking = cut.viewing(FIRST_TIMELINE)?
+    assert looking.tracks == long.tracks && looking.canvas == long.canvas
+    assert looking == after(nz.model.recorded_tests.short_cut_long_open())
+    assert looking.same_as(cut) && looking != cut
+
+    let (undone, shown) = replaced(copied, looking)
+    assert shown.opened == .Some("Short") && undone.open_timeline().0 == short
+    assert undone.tracks[0].clips.len() == 2
+    let (redone, shown) = replaced(cut, undone.viewing(FIRST_TIMELINE)?)
+    assert shown.opened == .Some("Short") && redone.tracks[0].clips.len() == 1
+    assert replaced(copied, redone).1 == std.Default.default()
+
+    let (back, shown) = replaced(long, copied)
+    assert shown.opened == .Some(FIRST_TIMELINE_NAME) && shown.gone.is_empty()
+    assert back == long
+    let deleted = copied.clone()
+    deleted.delete_timeline(short)?
+    deleted.version = deleted.format()
+    assert deleted == long
+    assert (try deleted.delete_timeline(FIRST_TIMELINE)) is .Err(_)
+}
+
+test "media belongs to every timeline" {
+    let copied = after(nz.model.recorded_tests.long_and_short())
+    let without = after(nz.model.recorded_tests.without_a())
+    for info in without.list_timelines() { assert info.asset_ids == ["b"] && info.duration_us == 10_000_000 }
+    let (undone, shown) = replaced(copied, without)
+    assert shown.opened == .None && shown.also == [FIRST_TIMELINE_NAME]
+    assert undone == copied
+
+    let short = copied.only(copied.open_timeline().0)?
+    assert short.timelines.is_empty() && short.version == 1
+    short.assets.clear()
+    let merged = copied.with_open(short)
+    assert [a.id.clone() for a in merged.assets] == ["a", "b"]
+    assert merged.timelines == copied.timelines && merged.version == 16
+}
+
+test "clips copied to another timeline land after its end at the same size" {
+    let empty = after(nz.model.recorded_tests.second_empty())
+    let (other, name) = empty.open_timeline()
+    assert name == "Timeline 2" && clips(empty) == 0
+    let here = empty.viewing(FIRST_TIMELINE)?
+    let copied = after(nz.model.recorded_tests.copied_twice())
+    assert copied.tracks == here.tracks && copied.open_timeline() == here.open_timeline()
+    let there = copied.viewing(other)?
+    assert clips(there) == 4 && there.duration_us() == 20_000_000
+    assert here.tracks[1].clips[0].content is .Text(title) && there.tracks[1].clips[0].content is .Text(copy)
+        && copy.style.font_size == 2.0 * title.style.font_size
+    assert here.with_timeline(other, copied)?.same_as(copied)
+}
+
+test "a project with timelines says format 16 and reads back whole" {
+    assert !std.json.encode(after(nz.model.recorded_tests.long())).contains("timelines")
+    let project = after(nz.model.recorded_tests.long_and_short())
+    let saved = nz.model.format.write(project)
+    provide { std.Log.Null } {
+        let opened = nz.model.format.read(saved)?
+        assert opened.version == 16 && opened.unknown.is_empty() && opened.project == project
+        let newer = nz.serde.parse(saved)?
+        nz.model.scene.set(mut newer, "timelines[0].content.tracks[0].glow", nz.serde.Value.Unsigned(1))?
+        assert nz.model.format.read(std.json.encode(newer))?.unknown == ["timelines[0].content.tracks[0].glow"]
+    }
+}
+
+test "a timeline is found by its id or its name, renamed, moved and kept apart" {
+    let project = after(nz.model.recorded_tests.long_and_short())
+    let short = project.open_timeline().0
+    assert project.find_timeline(" short ")? == short && project.find_timeline(FIRST_TIMELINE)? == FIRST_TIMELINE
+    assert (try project.find_timeline("Reel")) is .Err(why)
+        && why.message == "UNKNOWN_TIMELINE: the project has no timeline “Reel”, only “Timeline 1” (timeline-1), “Short” ($short)"
+    project.move_timeline(short, 0)?
+    assert [t.name.clone() for t in project.timelines] == ["Short", "Timeline 1"]
+    project.rename_timeline(short, "  Timeline 1 ")?
+    assert (try project.find_timeline("timeline 1")) is .Err(why) && why.message.contains("several timelines")
+    assert (try project.rename_timeline(short, "  ")) is .Err(_)
+    assert project.free_name() == "Timeline 3" && project.copy_name("Timeline 1") == "Timeline 1 copy"
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let same = project.viewing(FIRST_TIMELINE)?
+        let before = same.tracks[0].clips[0].id.clone()
+        same.tell_clips_apart()
+        assert same.tracks[0].clips[0].id == before
+        same.insert_timeline(1, "Again", TimelineContent { canvas: same.canvas.clone(), tracks: same.tracks.clone(), thumbnails: [], reel_candidates: [], chapters: [], imported: .None, script: "", unlinked: false, speech_cuts: [], caption_look: .None })?
+        assert same.open_timeline().1 == "Again" && same.tracks[0].clips[0].id == before
+        same.tell_clips_apart()
+        assert same.tracks[0].clips[0].id == "000000000002"
+    }
+}

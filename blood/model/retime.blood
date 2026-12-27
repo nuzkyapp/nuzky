@@ -1,0 +1,227 @@
+/// Where in its file a media clip plays at each moment of the timeline: its speed, a speed ramp and playing backwards.
+namespace nz.model.retime
+
+pub const MIN_SPEED: f32 = 0.1
+pub const MAX_SPEED: f32 = 10.0
+/// The most points a ramp has.
+pub const MAX_RAMP_POINTS: u64 = 18
+/// Moments this close are the same one for a picture.
+pub const NEAR_US: i64 = 1_000
+
+/// A media clip's map from timeline offset (µs from its start) to source time (µs in its file).
+@derive(Copy)
+pub struct Retime {
+    source_in: f64
+    duration: f64
+    speed: f64
+    reverse: bool
+    ramp: [nz.model.SpeedPoint]
+    mean: f64
+}
+
+/// The map of a media clip with a speed; none for text and freeze frames.
+pub fn Retime.of(clip: nz.model.Clip) -> Option<Retime> from { clip } {
+    let .Media(m) = clip.content else { return .None }
+    if !(m.speed > 0.0) { return .None }
+    .Some(Retime.new(m.source_in_us, clip.duration_us, m.speed, m.reverse, m.ramp))
+}
+
+pub fn Retime.new(source_in_us: i64, duration_us: i64, speed: f32, reverse: bool, ramp: [nz.model.SpeedPoint]) -> Retime from { ramp } {
+    let mean = if ramp.len() == 0 { 1.0 } else { area(ramp, 1.0) - area(ramp, 0.0) }
+    Retime {
+        source_in: source_in_us.to_f64(),
+        duration: std.num.max(duration_us, 1).to_f64(),
+        speed: speed.to_f64(),
+        reverse,
+        ramp,
+        mean: if mean > 0.0 { mean } else { 1.0 },
+    }
+}
+
+pub fn Retime.is_retimed(m: Retime) -> bool { m.reverse || m.ramp.len() > 0 }
+
+priv fn Retime.travel(m: Retime, offset: f64) -> f64 {
+    if m.ramp.len() == 0 { return offset * m.speed }
+    let x = offset / m.duration
+    m.duration * m.speed * (area(m.ramp, x) - area(m.ramp, 0.0)) / m.mean
+}
+
+priv fn Retime.offset_for(m: Retime, distance: f64) -> f64 {
+    if m.ramp.len() == 0 { return distance / m.speed }
+    let target = distance * m.mean / (m.duration * m.speed) + area(m.ramp, 0.0)
+    area_inverse(m.ramp, target) * m.duration
+}
+
+priv fn Retime.source_end(m: Retime) -> f64 { m.source_in + m.duration * m.speed }
+
+/// Source time at `offset`, unclamped and unrounded.
+pub fn Retime.source_at(m: Retime, offset: f64) -> f64 {
+    if m.reverse { m.source_end() - m.travel(offset) } else { m.source_in + m.travel(offset) }
+}
+
+/// The timeline offset at which source time `source` plays, unclamped.
+pub fn Retime.offset_of(m: Retime, source: f64) -> f64 {
+    m.offset_for(if m.reverse { m.source_end() - source } else { source - m.source_in })
+}
+
+/// The time of the file whose frame shows at `offset`, `NEAR_US` into it.
+@overflow(wrap)
+pub fn Retime.frame_at(m: Retime, offset: i64) -> i64 {
+    let played = std.num.max(offset, 0).to_f64()
+    let at = m.source_at(played).round().to_i64()
+    let shown = if m.reverse { at - 1 - NEAR_US } else { at + NEAR_US }
+    if played >= m.duration { return std.num.max(shown, 0) }
+    let (first, last) = (m.source_in.round().to_i64() + NEAR_US, m.source_end().round().to_i64() - NEAR_US)
+    std.num.max(std.num.min(shown, last), first)
+}
+
+/// How fast the clip plays at `offset`, never negative.
+pub fn Retime.speed_at(m: Retime, offset: f64) -> f64 {
+    if m.ramp.len() == 0 { return m.speed }
+    m.speed * shape(m.ramp, offset / m.duration) / m.mean
+}
+
+priv fn Retime.point(m: Retime, x: f64, at: f32) -> nz.model.SpeedPoint {
+    nz.model.SpeedPoint { at, speed: std.f32.clamp((m.speed * shape(m.ramp, x) / m.mean).to_f32(), MIN_SPEED, MAX_SPEED) }
+}
+
+/// The clip cut down to timeline offsets `from..to` of this one: its source start, average speed and ramp.
+@overflow(wrap)
+pub fn Retime.part(m: Retime, from: i64, to: i64) -> (i64, f32, Vec<nz.model.SpeedPoint>) {
+    let (a, b) = (from.to_f64(), std.num.max(to, from + 1).to_f64())
+    let (start, end) = (m.travel(a), m.travel(b))
+    let source_in = (if m.reverse { m.source_end() - end } else { m.source_in + start }).round().to_i64()
+    if m.ramp.len() == 0 { return (source_in, m.speed.to_f32(), []) }
+    let speed = ((end - start) / (b - a)).to_f32()
+    let (xa, xb) = (a / m.duration, b / m.duration)
+    let ramp: Vec<nz.model.SpeedPoint> = [m.point(xa, 0.0)]
+    for p in m.ramp {
+        if xa < p.at.to_f64() && p.at.to_f64() < xb {
+            let at = ((p.at.to_f64() - xa) / (xb - xa)).to_f32()
+            if at > ramp[ramp.len() - 1].at && at < 1.0 { ramp.push(m.point(p.at.to_f64(), at)) }
+        }
+    }
+    ramp.push(m.point(xb, 1.0))
+    let i: u64 = 1
+    while i + 1 < ramp.len() {
+        if ramp[i - 1].speed == ramp[i].speed && ramp[i].speed == ramp[i + 1].speed {
+            let _ = ramp.try_remove(i)
+        } else {
+            i += 1
+        }
+    }
+    (source_in, std.f32.clamp(speed, MIN_SPEED, MAX_SPEED), ramp)
+}
+
+/// The source time to show at timeline time `t_us`, for a media clip.
+@overflow(wrap)
+pub fn source_time(clip: nz.model.Clip, t_us: i64) -> i64 {
+    if Retime.of(clip) is .Some(map) { return map.frame_at(t_us - clip.start_us) }
+    match clip.content { .Media(m) => m.source_in_us, _ => 0 }
+}
+
+/// Whether a media clip plays at more than a steady speed forwards.
+pub fn is_retimed(clip: nz.model.Clip) -> bool {
+    match clip.content { .Media(m) => m.reverse || !m.ramp.is_empty(), _ => false }
+}
+
+/// Whether `next` starts where `clip` ends and plays on in the same file from where it stops.
+@overflow(wrap)
+pub fn plays_on(clip: nz.model.Clip, next: nz.model.Clip, tolerance_us: f64) -> bool {
+    let same = match (clip.content, next.content) {
+        (.Media(a), .Media(b)) => a.asset_id == b.asset_id
+        _ => false
+    }
+    let .Some(x) = Retime.of(clip) else { return false }
+    let .Some(y) = Retime.of(next) else { return false }
+    let end = clip.duration_us.to_f64()
+    same && clip.start_us + clip.duration_us == next.start_us && x.reverse == y.reverse
+        && (x.source_at(end) - y.source_at(0.0)).abs() <= tolerance_us
+        && (x.speed_at(end) - y.speed_at(0.0)).abs() <= 1e-3 * x.speed_at(end)
+}
+
+/// A ramp as an edit sets it, and its average.
+pub fn checked_ramp(move points: Vec<nz.model.SpeedPoint>) -> (Vec<nz.model.SpeedPoint>, f32) fails { nz.model.Error } {
+    let n = points.len()
+    if n < 2 || n > MAX_RAMP_POINTS {
+        fail nz.model.Error.new("A speed ramp has 2 to $MAX_RAMP_POINTS points, or none to play at one speed")
+    }
+    if points[0].at != 0.0 || points[n - 1].at != 1.0 {
+        fail nz.model.Error.new("A speed ramp's first point is at 0, its start, and its last at 1, its end")
+    }
+    for i in 0..n {
+        if !points[i].at.is_finite() || (i > 0 && !(points[i - 1].at < points[i].at)) {
+            fail nz.model.Error.new("A speed ramp's points go in order along the clip, each after the one before")
+        }
+    }
+    for p in points {
+        if !(p.speed >= MIN_SPEED && p.speed <= MAX_SPEED) {
+            fail nz.model.Error.new("A speed ramp's speeds are from 0.1x to 10x")
+        }
+    }
+    let mean = (area(points, 1.0) - area(points, 0.0)).to_f32()
+    (points, std.f32.clamp(mean, MIN_SPEED, MAX_SPEED))
+}
+
+/// Whether a ramp a project holds can be played.
+pub fn valid_ramp(points: [nz.model.SpeedPoint]) -> bool {
+    if points.len() == 0 { return true }
+    let checked = try checked_ramp(points.to_vec())
+    checked is .Ok(_)
+}
+
+/// Every point times `factor`, kept within the speed limits, and the new average.
+pub fn scaled_ramp(points: [nz.model.SpeedPoint], factor: f32) -> (Vec<nz.model.SpeedPoint>, f32) {
+    let scaled = [nz.model.SpeedPoint { at: p.at, speed: std.f32.clamp(p.speed * factor, MIN_SPEED, MAX_SPEED) } for p in points]
+    let mean = (area(scaled, 1.0) - area(scaled, 0.0)).to_f32()
+    (scaled, std.f32.clamp(mean, MIN_SPEED, MAX_SPEED))
+}
+
+priv fn shape(points: [nz.model.SpeedPoint], x: f64) -> f64 {
+    let (first, last) = (points[0], points[points.len() - 1])
+    if x <= first.at.to_f64() { return first.speed.to_f64() }
+    if x >= last.at.to_f64() { return last.speed.to_f64() }
+    let i: u64 = 0
+    while i + 1 < points.len() && points[i + 1].at.to_f64() <= x { i += 1 }
+    let (p, q) = (points[i], points[i + 1])
+    let t = (x - p.at.to_f64()) / (q.at - p.at).to_f64()
+    p.speed.to_f64() + (q.speed - p.speed).to_f64() * t
+}
+
+priv fn area(points: [nz.model.SpeedPoint], x: f64) -> f64 {
+    let first = points[0]
+    if x <= first.at.to_f64() { return first.speed.to_f64() * (x - first.at.to_f64()) }
+    let sum = 0.0
+    for i in 1..points.len() {
+        let (p, q) = (points[i - 1], points[i])
+        let (a, b) = (p.at.to_f64(), q.at.to_f64())
+        if x <= b {
+            let w = x - a
+            let slope = (q.speed - p.speed).to_f64() / (b - a)
+            return sum + p.speed.to_f64() * w + slope * w * w / 2.0
+        }
+        sum += (p.speed + q.speed).to_f64() / 2.0 * (b - a)
+    }
+    let last = points[points.len() - 1]
+    sum + last.speed.to_f64() * (x - last.at.to_f64())
+}
+
+priv fn area_inverse(points: [nz.model.SpeedPoint], target: f64) -> f64 {
+    let first = points[0]
+    if target <= 0.0 { return first.at.to_f64() + target / first.speed.to_f64() }
+    let sum = 0.0
+    for i in 1..points.len() {
+        let (p, q) = (points[i - 1], points[i])
+        let (a, b) = (p.at.to_f64(), q.at.to_f64())
+        let piece = (p.speed + q.speed).to_f64() / 2.0 * (b - a)
+        if target <= sum + piece {
+            let rest = target - sum
+            let v = p.speed.to_f64()
+            let slope = (q.speed - p.speed).to_f64() / (b - a)
+            return a + 2.0 * rest / (v + std.f64.max(v * v + 2.0 * slope * rest, 0.0).sqrt())
+        }
+        sum += piece
+    }
+    let last = points[points.len() - 1]
+    last.at.to_f64() + (target - sum) / last.speed.to_f64()
+}
