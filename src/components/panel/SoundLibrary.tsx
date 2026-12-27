@@ -266,7 +266,7 @@ function LengthMenu({ kind, seconds, onChange }: { kind: SoundKind; seconds: num
           const r = e.currentTarget.getBoundingClientRect();
           setMenu({ x: r.right, y: r.bottom + 4, align: "end", keyboard: e.detail === 0, opener: e.currentTarget });
         }}
-        className="tabular flex h-7 shrink-0 items-center gap-1 rounded-md pr-1.5 pl-2 text-[12px] font-medium text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg aria-expanded:bg-white/[.08] aria-expanded:text-fg"
+        className="tabular flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg aria-expanded:bg-white/[.08] aria-expanded:text-fg"
       >
         {lengthLabel(seconds)}
         <ChevronDown size={12} />
@@ -338,7 +338,7 @@ function MakeSound({ kind }: { kind: SoundKind }) {
                   ChatGPT · <ElapsedSince start={here.startedAt} />
                 </>
               ) : (
-                "With ChatGPT"
+                "ChatGPT"
               )}
             </span>
           </div>
@@ -347,12 +347,12 @@ function MakeSound({ kind }: { kind: SoundKind }) {
               Stop
             </Button>
           ) : (
-            <>
+            <div className="flex shrink-0 items-center gap-1">
               <LengthMenu kind={kind} seconds={seconds} onChange={setSeconds} />
-              <Button className="h-7 shrink-0 text-[12px]" aria-label={`Make ${typed} with ChatGPT`} title="Uses some of your ChatGPT plan" onClick={() => makeSound(kind, typed, seconds)} {...lockedProps(busy)}>
+              <Button className="h-7 px-2.5 text-[12px]" aria-label={`Make ${typed} with ChatGPT`} title="Uses some of your ChatGPT plan" onClick={() => makeSound(kind, typed, seconds)} {...lockedProps(busy)}>
                 Make
               </Button>
-            </>
+            </div>
           )}
         </div>
         {error && (
