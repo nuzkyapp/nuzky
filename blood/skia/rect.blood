@@ -49,6 +49,19 @@ pub fn IntRect.intersect(r: IntRect, other: IntRect) -> Option<IntRect> {
     )
 }
 
+fn IntRect.inset(r: IntRect, dx: i32, dy: i32) -> Option<IntRect> {
+    IntRect.from_ltrb(r.x + dx, r.y + dy, r.right() - dx, r.bottom() - dy)
+}
+
+fn IntRect.make_outset(r: IntRect, dx: i32, dy: i32) -> Option<IntRect> {
+    IntRect.from_ltrb(
+        std.i32.saturating_sub(r.x, dx),
+        std.i32.saturating_sub(r.y, dy),
+        std.i32.saturating_add(r.right(), dx),
+        std.i32.saturating_add(r.bottom(), dy),
+    )
+}
+
 pub fn IntRect.translate(r: IntRect, tx: i32, ty: i32) -> Option<IntRect> {
     let x = std.i32.checked_add(r.x, tx) ?? return .None
     let y = std.i32.checked_add(r.y, ty) ?? return .None

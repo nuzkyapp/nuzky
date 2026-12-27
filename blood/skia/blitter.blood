@@ -1,19 +1,37 @@
 namespace nz.skia
 
-/// What a blitter reads besides itself: the coverage of a clip mask, empty without one.
-@derive(Copy) struct BlitFrom { mask: [u8] }
+/// What a blitter reads besides itself: the coverage of a clip mask and the pixels of a pattern, each empty without one.
+@derive(Copy) struct BlitFrom { mask: [u8], source: [u8] }
 
 /// Takes spans of whole pixels.
 trait SpanBlitter { fn blit_h(mut b: Self, from: BlitFrom, x: u32, y: u32, width: u32) }
 
 /// Draws on pixels. Everything it is given lies inside the part of the picture it is aimed at.
 trait Blitter {
-    fn aim(mut b: Self, tile: ScreenIntRect)
-    /// A row from `x` on with the coverage of `runs`.
-    fn blit_anti_h(mut b: Self, from: BlitFrom, x: u32, y: u32, runs: AlphaRuns)
+    /// `sampler` reads a pattern as it lies on that part.
+    fn aim(mut b: Self, tile: ScreenIntRect, sampler: Option<Sampler>)
+    /// Pixels in a row that are covered alike.
+    fn blit_run(mut b: Self, from: BlitFrom, x: u32, y: u32, width: u32, alpha: u8)
     /// A column one pixel wide.
     fn blit_v(mut b: Self, from: BlitFrom, x: u32, y: u32, height: u32, alpha: u8)
     fn blit_rect(mut b: Self, from: BlitFrom, rect: ScreenIntRect)
+}
+
+/// What only thin lines need.
+trait HairBlitter {
+    /// Two pixels side by side.
+    fn blit_anti_h2(mut b: Self, from: BlitFrom, x: u32, y: u32, alpha0: u8, alpha1: u8)
+    /// Whether the picture has data for a pixel, which may lie just outside of the part it is aimed at.
+    fn holds(b: Self, x: u32, y: u32) -> bool
+}
+
+/// A row from `x` on with the coverage of `runs`.
+fn blit_anti_h<B: Blitter>(mut b: B, from: BlitFrom, x: u32, y: u32, runs: AlphaRuns) {
+    let at: u64 = 0
+    while runs.runs[at] != 0 {
+        b.blit_run(from, x + at.to_u32(), y, runs.runs[at].to_u32(), runs.alpha[at])
+        at += runs.runs[at].to_u64()
+    }
 }
 
 /// Where a part of a picture lies in its data, in pixels.
@@ -27,7 +45,7 @@ fn Area.moved_to(a: Area, tile: ScreenIntRect) -> Area {
 
 fn div255(v: u32) -> u32 { (v + 255) >> 8 }
 
-/// Fills with one colour over what is there.
+/// Fills with one colour over what is there, as `RasterPipelineBlitter` would but faster.
 struct ColorBlitter { data: Vec<u8>, area: Area, masked: bool, color: [u32; 4], opaque: bool }
 
 /// `alpha` is the coverage, 255 for all of the pixel.
@@ -70,13 +88,9 @@ impl SpanBlitter for ColorBlitter {
 }
 
 impl Blitter for ColorBlitter {
-    fn aim(mut b: ColorBlitter, tile: ScreenIntRect) { b.area = b.area.moved_to(tile) }
-    fn blit_anti_h(mut b: ColorBlitter, from: BlitFrom, x: u32, y: u32, runs: AlphaRuns) {
-        let at: u64 = 0
-        while runs.runs[at] != 0 {
-            b.blend(from, x + at.to_u32(), y, runs.runs[at].to_u32(), runs.alpha[at].to_u32())
-            at += runs.runs[at].to_u64()
-        }
+    fn aim(mut b: ColorBlitter, tile: ScreenIntRect, _sampler: Option<Sampler>) { b.area = b.area.moved_to(tile) }
+    fn blit_run(mut b: ColorBlitter, from: BlitFrom, x: u32, y: u32, width: u32, alpha: u8) {
+        b.blend(from, x, y, width, alpha.to_u32())
     }
     fn blit_v(mut b: ColorBlitter, from: BlitFrom, x: u32, y: u32, height: u32, alpha: u8) {
         for i in 0..height { b.blend(from, x, y + i, 1, alpha.to_u32()) }
@@ -84,6 +98,14 @@ impl Blitter for ColorBlitter {
     fn blit_rect(mut b: ColorBlitter, from: BlitFrom, rect: ScreenIntRect) {
         for y in rect.y..rect.bottom() { b.blend(from, rect.x, y, rect.width, 255) }
     }
+}
+
+impl HairBlitter for ColorBlitter {
+    fn blit_anti_h2(mut b: ColorBlitter, from: BlitFrom, x: u32, y: u32, alpha0: u8, alpha1: u8) {
+        b.blend(from, x, y, 1, alpha0.to_u32())
+        b.blend(from, x + 1, y, 1, alpha1.to_u32())
+    }
+    fn holds(b: ColorBlitter, x: u32, y: u32) -> bool { b.area.at(x, y) * 4 < b.data.len() }
 }
 
 /// Adds coverage to a mask.
@@ -102,13 +124,9 @@ impl SpanBlitter for MaskBlitter {
 }
 
 impl Blitter for MaskBlitter {
-    fn aim(mut b: MaskBlitter, tile: ScreenIntRect) { b.area = b.area.moved_to(tile) }
-    fn blit_anti_h(mut b: MaskBlitter, _from: BlitFrom, x: u32, y: u32, runs: AlphaRuns) {
-        let at: u64 = 0
-        while runs.runs[at] != 0 {
-            b.blend(x + at.to_u32(), y, runs.runs[at].to_u32(), runs.alpha[at].to_u32())
-            at += runs.runs[at].to_u64()
-        }
+    fn aim(mut b: MaskBlitter, tile: ScreenIntRect, _sampler: Option<Sampler>) { b.area = b.area.moved_to(tile) }
+    fn blit_run(mut b: MaskBlitter, _from: BlitFrom, x: u32, y: u32, width: u32, alpha: u8) {
+        b.blend(x, y, width, alpha.to_u32())
     }
     fn blit_v(mut b: MaskBlitter, _from: BlitFrom, x: u32, y: u32, height: u32, alpha: u8) {
         for i in 0..height { b.blend(x, y + i, 1, alpha.to_u32()) }

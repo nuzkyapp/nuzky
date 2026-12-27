@@ -36,7 +36,7 @@ test "mask circle_bottom_right_aa" {
 test "mask stroke" {
     let pixmap = square(100)
     let mask = covering(inner()?, false)?
-    stroke_path(mut pixmap, inner()?, blue(false), Stroke { width: 10.0 }, Transform.identity(), .Some(mask))?
+    pixmap.stroke_path(inner()?, blue(false), Stroke { width: 10.0 }, Transform.identity(), .Some(mask))
     assert digest(pixmap.data) == 0xf17d8475d948c135
 }
 

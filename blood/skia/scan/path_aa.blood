@@ -57,7 +57,7 @@ priv fn SuperBlitter.flush<B: nz.skia.Blitter>(mut s: SuperBlitter<B>, from: nz.
     let top = s.area.y.to_i32()
     if s.curr_iy < top { return }
     if !s.runs.is_empty() {
-        s.real.blit_anti_h(from, s.area.x, s.curr_iy.to_u32(), s.runs)
+        nz.skia.blit_anti_h(mut s.real, from, s.area.x, s.curr_iy.to_u32(), s.runs)
         s.runs.reset(s.area.width)
         s.offset_x = 0
     }

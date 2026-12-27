@@ -17,6 +17,13 @@ test "int_rect_aa" { assert filled_rect(xywh(10.0, 15.0, 80.0, 70.0)?, true) == 
 
 test "float_rect_aa" { assert filled_rect(xywh(10.3, 15.4, 80.5, 70.6)?, true) == 0xc8fbd1f4e965794d }
 
+test "float_rect_aa_highp" {
+    let pixmap = square(100)
+    let paint = Paint { force_hq_pipeline: true, ..blue(true) }
+    pixmap.fill_rect(xywh(10.3, 15.4, 80.5, 70.6)?, paint, Transform.identity(), .None)
+    assert digest(pixmap.data) == 0x44dc9b109f31048c
+}
+
 priv fn tiny(anti_alias: bool) -> Pixmap fails { std.NotFound } {
     let pixmap = square(3)
     pixmap.fill_rect(xywh(1.3, 1.4, 0.5, 0.6)?, blue(anti_alias), Transform.identity(), .None)
@@ -94,6 +101,14 @@ test "aa_endless_loop" {
     assert filled("M 2.1537175 11.560721 Q 1.9999998 10.787931 2 10", Paint {}, .Winding)? != EMPTY
 }
 
+test "clear_aa" {
+    let pixmap = square(100)
+    pixmap.fill(Color.from_rgba8(50, 127, 150, 200))
+    let circle = PathBuilder.from_circle(50.0, 50.0, 40.0).get()?
+    pixmap.fill_path(circle, Paint { blend_mode: .Clear }, .Winding, Transform.identity(), .None)
+    assert digest(pixmap.data) == 0x2c6d1c24a4a5c364
+}
+
 test "line_curve" {
     let pixmap = square(200)
     pixmap.fill_path(path("M 100 20 C 100 40 100 160 100 180")?, Paint {}, .Winding, Transform.identity(), .None)
@@ -118,22 +133,22 @@ test "fill_rect" {
 
 priv const MAX_DIM: u32 = 8191
 
-priv fn tile(x: u32, y: u32, width: u32, height: u32) -> ScreenIntRect { ScreenIntRect { x, y, width, height } }
+priv fn tile_rect(x: u32, y: u32, width: u32, height: u32) -> ScreenIntRect { ScreenIntRect { x, y, width, height } }
 
-test "skip" { assert draw_tiles(100, 500) == [tile(0, 0, 100, 500)] }
+test "skip" { assert draw_tiles(100, 500) == [tile_rect(0, 0, 100, 500)] }
 
 test "horizontal" {
-    assert draw_tiles(10000, 500) == [tile(0, 0, MAX_DIM, 500), tile(MAX_DIM, 0, 10000 - MAX_DIM, 500)]
+    assert draw_tiles(10000, 500) == [tile_rect(0, 0, MAX_DIM, 500), tile_rect(MAX_DIM, 0, 10000 - MAX_DIM, 500)]
 }
 
 test "vertical" {
-    assert draw_tiles(500, 10000) == [tile(0, 0, 500, MAX_DIM), tile(0, MAX_DIM, 500, 10000 - MAX_DIM)]
+    assert draw_tiles(500, 10000) == [tile_rect(0, 0, 500, MAX_DIM), tile_rect(0, MAX_DIM, 500, 10000 - MAX_DIM)]
 }
 
 test "rect" {
     let rest = 10000 - MAX_DIM
     assert draw_tiles(10000, 10000) == [
-        tile(0, 0, MAX_DIM, MAX_DIM), tile(MAX_DIM, 0, rest, MAX_DIM), tile(0, MAX_DIM, MAX_DIM, rest),
-        tile(MAX_DIM, MAX_DIM, rest, rest),
+        tile_rect(0, 0, MAX_DIM, MAX_DIM), tile_rect(MAX_DIM, 0, rest, MAX_DIM), tile_rect(0, MAX_DIM, MAX_DIM, rest),
+        tile_rect(MAX_DIM, MAX_DIM, rest, rest),
     ]
 }

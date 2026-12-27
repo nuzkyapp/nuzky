@@ -6,7 +6,7 @@ priv const COMPLEX: str =
 /// The digest of a stroked path.
 priv fn stroked(side: u32, d: str, paint: Paint, stroke: Stroke) -> u64 fails { std.NotFound, std.Malformed } {
     let pixmap = square(side)
-    stroke_path(mut pixmap, path(d)?, paint, stroke, Transform.identity(), .None)?
+    pixmap.stroke_path(path(d)?, paint, stroke, Transform.identity(), .None)
     digest(pixmap.data)
 }
 
@@ -80,14 +80,14 @@ test "round_caps_and_large_scale" {
     let pixmap = square(200)
     let p = path("M 3.75 6.25 L 8.75 6.25")?
     let stroke = Stroke { width: 6.0, line_cap: .Round }
-    stroke_path(mut pixmap, p, blue(true), stroke, Transform.from_scale(16.0, 16.0), .None)?
+    pixmap.stroke_path(p, blue(true), stroke, Transform.from_scale(16.0, 16.0), .None)
     assert digest(pixmap.data) == 0xa31a593f83823d09
 }
 
 test "stroked circle" {
     let pixmap = square(200)
     let p = PathBuilder.from_circle(100.0, 100.0, 50.0).get()?
-    stroke_path(mut pixmap, p, blue(true), Stroke { width: 2.0 }, Transform.identity(), .None)?
+    pixmap.stroke_path(p, blue(true), Stroke { width: 2.0 }, Transform.identity(), .None)
     assert digest(pixmap.data) == 0x3d724503be76df37
 }
 
@@ -143,6 +143,11 @@ test "dash quad" { assert stroked(100, "M 10 20 Q 35 75 90 80", blue(false), das
 
 test "dash cubic" {
     assert stroked(100, "M 10 20 C 95 35 0 75 75 90", blue(false), dashed(5.0, 10.0, 0.0))? == 0xfc42c6f07329fafd
+}
+
+test "dash hairline" {
+    let stroke = Stroke { width: 0.5, dash: StrokeDash.new([5.0, 10.0], 0.0) }
+    assert stroked(100, "M 10 20 C 95 35 0 75 75 90", blue(true), stroke)? == 0xffa83819a1db8a80
 }
 
 test "dash complex" { assert stroked(200, COMPLEX, blue(true), dashed(10.0, 5.0, 2.0))? == 0xac9843bfd986c231 }

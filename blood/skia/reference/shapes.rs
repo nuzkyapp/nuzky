@@ -1,6 +1,7 @@
 //! Draws the random shapes of `shapes_tests.blood` with tiny-skia 0.12 and prints a digest of the outlines and one of the
-//! pixels for each: `shapes FROM TO`, with a third argument for coordinates of any size. It needs only the crates
-//! `tiny-skia` and `tiny-skia-path`, built in release mode, in which their numbers may overflow.
+//! pixels for each: `shapes FROM TO`, with a third argument `any` for coordinates of any size, `painted` for the random
+//! paintings of `painted_tests.blood`, which have one digest, or `painted-any`. It needs only the crates `tiny-skia` and
+//! `tiny-skia-path`, built in release mode, in which their numbers may overflow.
 //!
 //! About 2 of 1,000 drawings differ from Blood's on a Mac: its `acos` and `cos` are often off by the last bit, which
 //! moves the cut of a cubic curve at the edge of the picture. Built with the feature `no-std-float` and a `libm` that
@@ -309,11 +310,174 @@ fn one(seed: u64, extreme: bool) -> String {
     format!("{:016x} {:016x}", lines.0, pixels.0)
 }
 
+fn picture(r: &mut Rng, w: u32, h: u32, extreme: bool) -> Pixmap {
+    let mut pix = Pixmap::new(w, h).unwrap();
+    let k = r.pick(8);
+    if k == 0 {
+        for x in pix.data_mut() {
+            *x = r.pick(256) as u8
+        }
+        return pix;
+    }
+    if k < 6 {
+        let c = color(r);
+        pix.fill(c)
+    }
+    for _ in 0..r.pick(3) {
+        let (p, f, t) = (shape(r, extreme), rule(r), transform(r));
+        let mut paint = Paint::default();
+        paint.set_color(color(r));
+        if let Some(p) = p {
+            pix.fill_path(&p, &paint, f, t, None)
+        }
+    }
+    pix
+}
+
+fn quality(r: &mut Rng) -> FilterQuality {
+    match r.pick(3) {
+        0 => FilterQuality::Nearest,
+        1 => FilterQuality::Bilinear,
+        _ => FilterQuality::Bicubic,
+    }
+}
+
+fn blend(r: &mut Rng) -> BlendMode {
+    match r.pick(10) {
+        0 => BlendMode::Clear,
+        1 => BlendMode::Source,
+        2 | 3 => BlendMode::Multiply,
+        4 | 5 => BlendMode::Screen,
+        _ => BlendMode::SourceOver,
+    }
+}
+
+fn placed(r: &mut Rng) -> Transform {
+    match r.pick(4) {
+        0 => {
+            let (x, y) = (r.pick(60) as f32 - 20.0, r.pick(60) as f32 - 20.0);
+            Transform::from_translate(x, y)
+        }
+        1 => {
+            let k = r.num(0.05, 1.2);
+            Transform::from_scale(k, k)
+        }
+        _ => transform(r),
+    }
+}
+
+fn opacity(r: &mut Rng) -> f32 {
+    if r.pick(2) == 0 {
+        1.0
+    } else {
+        r.num(-0.1, 1.1)
+    }
+}
+
+fn painting(seed: u64, extreme: bool) -> String {
+    let mut r = Rng(seed.wrapping_mul(0xD1342543DE82EF95) ^ 0x5851F42D4C957F2D);
+    let r = &mut r;
+    let mut pixels = Digest::new();
+    let most = if r.pick(6) == 0 { 4 } else { 130 };
+    let (mut w, mut h) = (1 + r.pick(most) as u32, 1 + r.pick(most) as u32);
+    let wide = r.pick(400);
+    if wide == 0 {
+        w += 8150
+    }
+    if wide == 1 {
+        h += 8150
+    }
+    let mut pix = picture(r, w, h, extreme);
+    let (a, b) = (1 + r.pick(60) as u32, 1 + r.pick(60) as u32);
+    let source = picture(r, a, b, extreme);
+    let mask = if r.pick(3) == 0 {
+        let mut m = Mask::new(w, h).unwrap();
+        for _ in 0..1 + r.pick(2) {
+            let (p, f, aa, t) = (shape(r, extreme), rule(r), r.pick(2) == 0, transform(r));
+            if let Some(p) = p {
+                m.fill_path(&p, f, aa, t)
+            }
+        }
+        if r.pick(4) == 0 {
+            m.invert()
+        }
+        Some(m)
+    } else {
+        None
+    };
+    for _ in 0..1 + r.pick(4) {
+        let kind = r.pick(8);
+        let t = placed(r);
+        let mode = blend(r);
+        if kind < 2 {
+            let (x, y) = (r.pick(140) as i32 - 40, r.pick(140) as i32 - 40);
+            let (opacity, quality) = (opacity(r), quality(r));
+            let paint = PixmapPaint { opacity, blend_mode: mode, quality };
+            pix.draw_pixmap(x, y, source.as_ref(), &paint, t, mask.as_ref());
+            pixels.bytes(pix.data());
+            continue;
+        }
+        let mut paint = Paint::default();
+        paint.set_color(color(r));
+        paint.blend_mode = mode;
+        paint.anti_alias = r.pick(4) != 0;
+        paint.force_hq_pipeline = r.pick(4) == 0;
+        if r.pick(2) == 0 {
+            let spread = match r.pick(3) {
+                0 => SpreadMode::Pad,
+                1 => SpreadMode::Reflect,
+                _ => SpreadMode::Repeat,
+            };
+            let (quality, opacity, place) = (quality(r), opacity(r), placed(r));
+            paint.shader = Pattern::new(source.as_ref(), spread, quality, opacity, place);
+        }
+        if kind == 2 {
+            let (x, y, a, b) = (coord(r, 1), coord(r, 1), r.num(0.0, 150.0), r.num(0.0, 150.0));
+            if let Some(rect) = Rect::from_xywh(x, y, a, b) {
+                pix.fill_rect(rect, &paint, t, mask.as_ref())
+            }
+        } else if kind == 3 {
+            let (p, f) = (shape(r, extreme), rule(r));
+            if let Some(p) = p {
+                pix.fill_path(&p, &paint, f, t, mask.as_ref())
+            }
+        } else {
+            let p = shape(r, extreme);
+            let width = match r.pick(6) {
+                0 => 0.0,
+                1 => r.num(-0.1, 20.0),
+                _ => r.num(0.0, 1.0),
+            };
+            let line_cap = match r.pick(3) {
+                0 => LineCap::Butt,
+                1 => LineCap::Round,
+                _ => LineCap::Square,
+            };
+            let dashed = r.pick(4) == 0;
+            let (on, off, offset) = (r.num(0.0, 30.0), r.num(0.0, 30.0), r.num(-60.0, 60.0));
+            if let Some(p) = p {
+                let small = p.bounds().width() + p.bounds().height() <= 40000.0;
+                let dash = if dashed && small { StrokeDash::new(vec![on, off], offset) } else { None };
+                let stroke = Stroke { width, line_cap, dash, ..Default::default() };
+                pix.stroke_path(&p, &paint, &stroke, t, mask.as_ref())
+            }
+        }
+        pixels.bytes(pix.data());
+    }
+    format!("{:016x}", pixels.0)
+}
+
 fn main() {
-    let args: Vec<u64> = std::env::args().skip(1).map(|x| x.parse().unwrap()).collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (from, to): (u64, u64) = (args[0].parse().unwrap(), args[1].parse().unwrap());
+    let kind = args.get(2).map_or("", String::as_str);
     std::panic::set_hook(Box::new(|_| {}));
-    for seed in args[0]..args[1] {
-        let line = std::panic::catch_unwind(|| one(seed, args.len() > 2)).unwrap_or("panic".into());
-        println!("{seed} {line}");
+    for seed in from..to {
+        let line = std::panic::catch_unwind(|| match kind {
+            "painted" => painting(seed, false),
+            "painted-any" => painting(seed, true),
+            _ => one(seed, kind == "any"),
+        });
+        println!("{seed} {}", line.unwrap_or("panic".into()));
     }
 }

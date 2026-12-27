@@ -15,9 +15,18 @@ pub fn Color.from_rgba8(r: u8, g: u8, b: u8, a: u8) -> Color {
 
 pub fn Color.is_opaque(c: Color) -> bool { c.a == 1.0 }
 
+/// Multiplies the alpha by `opacity`, which is held between 0 and 1.
+pub fn Color.apply_opacity(mut c: Color, opacity: f32) {
+    c.a = nz.skia.scalar.normalized(c.a * nz.skia.scalar.bound(opacity, 0.0, 1.0))
+}
+
+/// The parts multiplied by the alpha, from 0 to 1.
+fn Color.premultiply(c: Color) -> [f32; 4] { [c.r * c.a, c.g * c.a, c.b * c.a, c.a] }
+
 /// The parts multiplied by the alpha, from 0 to 255.
 fn Color.premultiplied(c: Color) -> [u32; 4] {
-    [level(c.r * c.a), level(c.g * c.a), level(c.b * c.a), level(c.a)]
+    let p = c.premultiply()
+    [level(p[0]), level(p[1]), level(p[2]), level(p[3])]
 }
 
 priv fn level(part: f32) -> u32 { (part * 255.0 + 0.5).to_u32() }
