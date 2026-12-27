@@ -1,0 +1,19 @@
+/// wgpu-native, whose WGSL is that of the Rust engine's wgpu, behind a small C layer. The headers and the static library
+/// are in `vendor/`, outside git: copied from an unpacked release by `vendor.sh`.
+Package {
+    name: "nz.gpu"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["nz_gpu_*", "wgpuCommandBufferRelease", "wgpuCommandEncoderRelease", "wgpuRenderPassEncoderDraw", "wgpuRenderPassEncoderDrawIndexed", "wgpuRenderPassEncoderSetPipeline", "wgpuRenderPassEncoderSetScissorRect"]
+        common: Link {
+            c_sources: ["native/gpu.c"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-std=c23"]
+            libs: ["wgpu_native"]
+            lib_dirs: ["vendor/lib"]
+        }
+        macos: Link { frameworks: ["Metal", "QuartzCore", "CoreGraphics", "Foundation", "CoreFoundation", "AppKit"], libs: ["objc"] }
+    }
+}

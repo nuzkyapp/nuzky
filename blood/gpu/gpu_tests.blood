@@ -1,0 +1,379 @@
+namespace nz.gpu
+
+/// `the_next_adapter_draws_when_one_does_not_open` of the Rust engine.
+test "the next adapter draws when one does not open" {
+    let names: Vec<str> = ["Vulkan", "DirectX", "software"]
+    let cases: Vec<(Vec<str>, Vec<str>, str)> = [
+        (["Vulkan", "DirectX", "software"], ["Vulkan"], "Vulkan"),
+        (["DirectX", "software"], ["Vulkan", "DirectX"], "DirectX"),
+        (["software"], ["Vulkan", "DirectX", "software"], "software"),
+        ([], ["Vulkan", "DirectX", "software"], "Nuzky cannot draw with any graphics driver on this computer. Update the graphics driver."),
+    ]
+    for (working, tried, drawn) in cases {
+        let (opened, said): (Vec<str>, Vec<str>) = ([], [])
+        let got = try {
+            open_first<str>(names, 0, { at =>
+                opened.push(names[at].clone())
+                if working.contains(names[at]) { .Ok(names[at].clone()) } else { .Err("no device") }
+            }, { line => said.push(line.clone()) })?
+        } catch { Error.NoDevice { why } => why, e => e.message() }
+        assert got == drawn
+        assert opened == tried
+        assert said.len() == if working.len() == 0 { 3 } else if tried.len() == 1 { 0 } else { tried.len() }
+    }
+    let refused = open_first<u64>(names, 2, { at => .Ok(at) }, { _ => })?
+    assert refused == 2
+}
+
+/// `a_backend_name_wgpu_does_not_know_is_ignored` of the Rust engine.
+test "a backend name wgpu does not know is ignored" {
+    provide { Wgpu } {
+        let every = Wgpu.backends()
+        for unknown in ["dx11", "", "noop"] {
+            assert backends(.Some("$unknown")) == every && !knows_backend("$unknown")
+        }
+        assert backends(.None) == every
+        let (here, one) = if every == Wgpu.backend(2) { ("Metal", 2u32) } else { ("dx11, vk", 0u32) }
+        assert backends(.Some("$here")) == Wgpu.backend(one) && knows_backend("$here")
+    }
+}
+
+/// Fills the whole of what it draws into with the colour in its uniform, or that times the one below.
+priv const FILL: str = r#"
+@group(0) @binding(0) var<uniform> color: vec4<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 2.0 - 1.0, 1.0 - f32(i >> 1u) * 2.0, 0.5, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> { return color; }
+"#
+
+priv const NEVER_NS: u64 = 20_000_000_000
+
+/// Draws `color` on black and reads it back.
+priv fn drawn(d: Device, format: Format, w: u32, h: u32, color: [f32; 4]) -> Vec<u8> needs { Wgpu } fails { Error } {
+    let layout = d.layout([.Uniform])
+    let line = d.pipeline([layout], FILL, .{ vs: "vs", fs: .Some("fs"), format: .Some(format), blend: .Over })?
+    let uniform = d.uniform_f32([color[0], color[1], color[2], color[3]])
+    let group = d.bind(layout, [(0, .Uniform { buffer: uniform })])
+    let picture = d.texture(.{ size: (w, h, 1), format, drawn: true })
+    let view = d.view(picture, .None, .None)
+    let texel = format.bytes().to_u32()
+    let back = d.readback(readback_bytes(w, h, texel))
+    let e = d.encoder()
+    let pass = Encoder.pass(mut e, .{ color: .Some((view, .None, .Some([0.0, 0.0, 0.0, 1.0]))) })
+    Pass.draw(mut pass, line, group, 4)
+    Pass.end(move pass)
+    Encoder.read_back(mut e, picture, back)
+    d.submit(move e)?
+    let out: Vec<u8> = []
+    d.read(back, w, h, texel, .Some(NEVER_NS), std.sync.Atomic.new(false), mut out)?
+    d.free_bind(group)
+    d.free_buffer(uniform)
+    d.free_buffer(back)
+    d.free_view(view)
+    d.free_texture(picture)
+    d.free_pipeline(line)
+    out
+}
+
+/// `adapters_draw_alike_in_the_order_wgpu_prefers` of the Rust engine: the first adapter is the one wgpu would choose,
+/// and every one that opens draws the same frame, SDR and HDR.
+test "adapters draw alike in the order wgpu prefers" {
+    provide { Wgpu } {
+        let all = adapters(.None)
+        if all.len() == 0 { std.test.skip("this computer has no GPU adapter") }
+        let list = Wgpu.adapters(Wgpu.backends())
+        let name = room()
+        let n = Wgpu.preferred(list, mut name.slice_mut(0, 8192))
+        Wgpu.adapters_free(list)
+        std.test.assert_eq_str("the first adapter", all[0].name, said(name, n))
+        for a in all {
+            let d = Device.open(a)?
+            defer Device.close(move d)
+            assert d.max_side() == 8192 && d.name() == a.label()
+            assert drawn(d, .Rgba8, 3, 2, [1.0, 1.0, 1.0, 1.0])? == Vec.filled<u8>(24, 255)
+            let halves = drawn(d, .Rgba16Float, 3, 2, [1.0, 1.0, 1.0, 1.0])?
+            assert halves.len() == 48
+            for i in 0..24u64 { assert halves[i * 2] == 0 && halves[i * 2 + 1] == 0x3c }
+        }
+    }
+}
+
+priv fn first_device() -> Device needs { Wgpu, std.test.Asserts } fails { Error } {
+    let all = adapters(.None)
+    if all.len() == 0 { std.test.skip("this computer has no GPU adapter") }
+    Device.open(all[0])?
+}
+
+test "what the GPU refuses is said, and the device draws on" {
+    provide { Wgpu } {
+        let d = first_device()?
+        defer Device.close(move d)
+        let layout = d.layout([.Uniform])
+        let broken = try { let _ = d.pipeline([layout], FILL.replace("color; }", "nothing; }"), .{ vs: "vs", fs: .Some("fs"), format: .Some(.Rgba8) })?; "" } catch { Error.Refused { why } => why, e => e.message() }
+        let unbound = try { let _ = d.pipeline([], FILL, .{ vs: "vs", fs: .Some("fs"), format: .Some(.Rgba8) })?; "" } catch { Error.Refused { why } => why, e => e.message() }
+        d.check()?
+        let _ = d.texture(.{ size: (9000, 1, 1), format: .Rgba8 })
+        let large = try { d.check()?; "" } catch { Error.Refused { why } => why, e => e.message() }
+        let e = d.encoder()
+        let small = d.texture(.{ size: (4, 4, 1), format: .Rgba8, drawn: true })
+        let pass = Encoder.pass(mut e, .{ color: .Some((d.view(small, .None, .None), .None, .None)) })
+        Pass.scissor(mut pass, 0, 0, 5, 5)
+        Pass.end(move pass)
+        assert (try d.submit(move e)) is .Err(.Refused { .. })
+        std.test.assert_msg(broken.contains("no definition in scope for identifier: `nothing`"), broken)
+        std.test.assert_msg(unbound.contains("layout"), unbound)
+        std.test.assert_msg(large.contains("9000") && large.contains("8192"), large)
+        assert drawn(d, .Rgba8, 1, 1, [1.0, 0.0, 0.0, 1.0])? == [255, 0, 0, 255]
+    }
+}
+
+test "a lost device is an error with its reason at the next frame and every one after" {
+    provide { Wgpu } {
+        let d = first_device()?
+        defer Device.close(move d)
+        let _ = drawn(d, .Rgba8, 2, 2, [0.0, 1.0, 0.0, 1.0])?
+        d.destroy()
+        let first = try { let _ = drawn(d, .Rgba8, 2, 2, [0.0, 1.0, 0.0, 1.0])?; "" } catch { e => e.message() }
+        let second = try { d.check()?; "" } catch { e => e.message() }
+        std.test.assert_msg(first.starts_with("the GPU stopped while drawing it (Destroyed: "), first)
+        assert second == first
+    }
+}
+
+/// Keeps the GPU busy for each pixel.
+priv const SLOW: str = r#"
+@group(0) @binding(0) var<uniform> color: vec4<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 2.0 - 1.0, 1.0 - f32(i >> 1u) * 2.0, 0.5, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    var x = at.x;
+    for (var i = 0u; i < 100000u; i++) { x = fract(sin(x * 12.9898 + at.y) * 43758.5453); }
+    return color * x;
+}
+"#
+
+/// Why waiting for a slow frame ended and after how many milliseconds.
+priv fn waited(limit_ns: Option<u64>, stop: bool) -> (str, u64) needs { Wgpu, std.test.Asserts } fails { Error } {
+    let d = first_device()?
+    defer Device.close(move d)
+    let layout = d.layout([.Uniform])
+    let line = d.pipeline([layout], SLOW, .{ vs: "vs", fs: .Some("fs"), format: .Some(.Rgba8) })?
+    let group = d.bind(layout, [(0, .Uniform { buffer: d.uniform_f32([1.0, 1.0, 1.0, 1.0]) })])
+    let picture = d.texture(.{ size: (256, 256, 1), format: .Rgba8, drawn: true })
+    let back = d.readback(readback_bytes(256, 256, 4))
+    let e = d.encoder()
+    let pass = Encoder.pass(mut e, .{ color: .Some((d.view(picture, .None, .None), .None, .Some([0.0, 0.0, 0.0, 0.0]))) })
+    Pass.draw(mut pass, line, group, 4)
+    Pass.end(move pass)
+    Encoder.read_back(mut e, picture, back)
+    let out: Vec<u8> = []
+    d.submit(move e)?
+    let began = std.perf.now_ns()
+    let why = try { d.read(back, 256, 256, 4, limit_ns, std.sync.Atomic.new(stop), mut out)?; "" } catch { e => e.message() }
+    (why, (std.perf.now_ns() - began) / 1_000_000)
+}
+
+test "waiting for a slow frame ends at its limit and at a stop" {
+    provide { Wgpu } {
+        let (late, took) = waited(.Some(5_000_000), false)?
+        std.test.assert_msg(late == "the GPU took longer than 0.005 s to draw it" && took >= 5 && took < 100, "$late after $took ms")
+        let (stopped, _) = waited(.None, true)?
+        assert stopped == "CANCELLED: stopped while the GPU drew the frame"
+        assert Error.Timeout { seconds: 10.0 }.message() == "the GPU took longer than 10 s to draw it"
+    }
+}
+
+/// `renderers_start_and_stop_while_others_draw` of the Rust engine: the preview keeps drawing while an export or an
+/// agent's contact sheet starts a device of its own.
+priv fn keep_drawing(move job: (std.sync.Shared<std.sync.Atomic<bool>>, u64)) -> str needs { Wgpu } {
+    let (done, starts) = move job
+    let why = try {
+        for round in 0..std.num.max(starts, 1) {
+            let _ = round
+            let d = Device.open(adapters(.None)[0])?
+            let wrong = false
+            while true {
+                let frame = try drawn(d, .Rgba8, 1, 1, [80u8.to_f32() / 255.0, 100u8.to_f32() / 255.0, 120u8.to_f32() / 255.0, 1.0])
+                let right = if frame is .Ok(bytes) { bytes == [80, 100, 120, 255] } else { false }
+                if !right { wrong = true }
+                if wrong || starts > 0 || std.sync.Shared.with(done, { flag => flag.load(.Relaxed) }) { break }
+            }
+            Device.close(move d)
+            if wrong { fail Error.Stopped }
+        }
+        ""
+    } catch { e => e.message() }
+    std.sync.Shared.release_atomic(move done)
+    why
+}
+
+test "devices start and stop while others draw" {
+    provide { std.sys.Host, std.sys.Threads.Live, Wgpu } {
+        if adapters(.None).len() == 0 { std.test.skip("this computer has no GPU adapter") }
+        let done = std.sync.Shared.new_atomic(false)
+        let (drawing, starting): (Vec<std.sys.Thread<str>>, Vec<std.sys.Thread<str>>) = (Vec.new_linear(), Vec.new_linear())
+        for i in 0..8u64 {
+            match std.sys.Thread.spawn((done.share(), if i < 4 { 0u64 } else { 8u64 }), .{}, { move job => keep_drawing(move job) }) {
+                .Ok(t) => if i < 4 { drawing.push_linear(move t) } else { starting.push_linear(move t) },
+                .Err(e) => {
+                    let std.sys.Thread.SpawnError { arg, .. } = move e
+                    std.sync.Shared.release_atomic(move arg.0)
+                    assert false
+                }
+            }
+        }
+        let said: Vec<str> = []
+        starting.drain_with { move t => said.push(std.sys.Thread.join(move t)) }
+        std.sync.Shared.with(done, { flag => flag.store(true, .Relaxed) })
+        drawing.drain_with { move t => said.push(std.sys.Thread.join(move t)) }
+        std.sync.Shared.release_atomic(move done)
+        assert said == Vec.filled<str>(8, "")
+    }
+}
+
+priv const DEPTH_ONLY: str = r#"
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 2.0 - 1.0, 1.0 - f32(i >> 1u) * 2.0, 0.5, 1.0);
+}
+"#
+
+/// Pixel by pixel what each kind of texture and sampler gives.
+priv const EVERY_KIND: str = r#"
+@group(0) @binding(0) var curve: texture_1d<f32>;
+@group(0) @binding(1) var cube: texture_3d<f32>;
+@group(0) @binding(2) var layers: texture_2d_array<f32>;
+@group(0) @binding(3) var smooth_: sampler;
+@group(0) @binding(4) var depths: texture_depth_2d_array;
+@group(0) @binding(5) var nearer: sampler_comparison;
+@group(0) @binding(6) var small: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 2.0 - 1.0, 1.0 - f32(i >> 1u) * 2.0, 0.5, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let middle = vec2<f32>(0.5);
+    switch u32(at.x) {
+        case 0u: { return vec4<f32>(textureLoad(curve, 1, 0).r); }
+        case 1u: { return textureLoad(cube, vec3<i32>(1, 0, 1), 0); }
+        case 2u: { return textureSampleLevel(layers, smooth_, middle, 1, 0.0); }
+        case 3u: { return vec4<f32>(textureSampleCompareLevel(depths, nearer, middle, 1, 0.4)); }
+        case 4u: { return vec4<f32>(textureSampleCompareLevel(depths, nearer, middle, 1, 0.6)); }
+        default: { return textureLoad(small, vec2<i32>(0), 0); }
+    }
+}
+"#
+
+test "every kind of texture, view and sampler a scene needs reaches its shader" {
+    provide { Wgpu } {
+        let d = first_device()?
+        defer Device.close(move d)
+        let bare = d.layout([])
+        let shadow = d.pipeline([bare], DEPTH_ONLY, .{ vs: "vs", fs: .None, format: .None, depth: .Some(.{ write: true, constant_bias: 0 }) })?
+        let kinds = d.layout([
+            .Texture { dimension: .D1, filterable: false }, .Texture { dimension: .D3, filterable: false }, .Texture { dimension: .D2Array, filterable: true },
+            .Filtering, .Depth { dimension: .D2Array, multisampled: false }, .Comparison, .Texture { dimension: .D2, filterable: true },
+        ])
+        let line = d.pipeline([kinds], EVERY_KIND, .{ vs: "vs", fs: .Some("fs"), format: .Some(.Rgba8) })?
+
+        let curve = d.texture(.{ dimension: .D1, size: (2, 1, 1), format: .R32Float })
+        d.write_texture_f32(curve, 0, 0, [0.0, 0.4])
+        let cube = d.texture(.{ dimension: .D3, size: (2, 2, 2), format: .Rgba32Float })
+        let texels = Vec.filled<f32>(32, 0.0)
+        for i in 0..4u64 { texels[(4 + 1) * 4 + i] = 0.2 * (i + 1).to_f32() }
+        d.write_texture_f32(cube, 0, 0, texels)
+        let layers = d.texture(.{ size: (2, 1, 2), format: .Rgba8 })
+        d.write_texture(layers, 0, 0, [255, 255, 255, 255, 255, 255, 255, 255])
+        d.write_texture(layers, 0, 1, [0, 0, 0, 0, 200, 100, 50, 20])
+        let small = d.texture(.{ size: (2, 2, 1), format: .Rgba8, mips: 2 })
+        d.write_texture(small, 0, 0, Vec.filled<u8>(16, 9))
+        d.write_texture(small, 1, 0, [11, 22, 33, 44])
+        let depths = d.texture(.{ dimension: .D2Array, size: (4, 4, 2), format: .Depth32Float, drawn: true })
+
+        let e = d.encoder()
+        for layer in 0..2u32 {
+            let pass = Encoder.pass(mut e, .{ color: .None, depth: .Some((d.view(depths, .None, .Some(layer)), .Some(0.1))) })
+            if layer == 1 {
+                Pass.end(move pass)
+                pass = Encoder.pass(mut e, .{ color: .None, depth: .Some((d.view(depths, .None, .Some(layer)), .Some(1.0))) })
+                Pass.draw_instances(mut pass, shadow, [], 4, (0, 1))
+            }
+            Pass.end(move pass)
+        }
+        let group = d.bind(kinds, [
+            (0, .Texture { view: d.view(curve, .None, .None) }), (1, .Texture { view: d.view(cube, .None, .None) }),
+            (2, .Texture { view: d.view(layers, .None, .None) }), (3, .Sampler { sampler: d.sampler(false) }),
+            (4, .Texture { view: d.view(depths, .None, .None) }), (5, .Sampler { sampler: d.sampler(true) }),
+            (6, .Texture { view: d.view(small, .Some(1), .Some(0)) }),
+        ])
+        let picture = d.texture(.{ size: (6, 1, 1), format: .Rgba8, drawn: true })
+        let pass = Encoder.pass(mut e, .{ color: .Some((d.view(picture, .None, .None), .None, .Some([0.0, 0.0, 0.0, 0.0]))) })
+        Pass.draw(mut pass, line, group, 4)
+        Pass.end(move pass)
+        let back = d.readback(readback_bytes(6, 1, 4))
+        Encoder.read_back(mut e, picture, back)
+        d.submit(move e)?
+        let out: Vec<u8> = []
+        d.read(back, 6, 1, 4, .Some(NEVER_NS), std.sync.Atomic.new(false), mut out)?
+        assert out == [102, 102, 102, 102, 51, 102, 153, 204, 100, 50, 25, 10, 255, 255, 255, 255, 0, 0, 0, 0, 11, 22, 33, 44]
+    }
+}
+
+/// Squares that each instance moves, colours and puts at a depth.
+priv const SQUARES: str = r#"
+@group(0) @binding(0) var<uniform> strength: vec4<f32>;
+@group(1) @binding(0) var<uniform> tint: vec4<f32>;
+struct Seen { @builtin(position) at: vec4<f32>, @location(0) color: vec4<f32> }
+@vertex fn vs(@location(0) corner: vec2<f32>, @location(1) place: vec4<f32>, @location(2) color: vec4<f32>) -> Seen {
+    return Seen(vec4<f32>(corner.x * place.x + place.y, corner.y, place.z, 1.0), color);
+}
+@fragment fn fs(seen: Seen) -> @location(0) vec4<f32> { return seen.color * strength * tint; }
+"#
+
+test "instances of a mesh hide each other by depth, are smoothed at their edges and add up" {
+    provide { Wgpu } {
+        let d = first_device()?
+        defer Device.close(move d)
+        let one = d.layout([.Uniform])
+        let vertices: Vec<VertexLayout> = [
+            VertexLayout { stride: 8, per_instance: false, floats: [(0, 0, 2)] }, VertexLayout { stride: 32, per_instance: true, floats: [(1, 0, 4), (2, 16, 4)] },
+        ]
+        let solid = d.pipeline([one, one], SQUARES, .{
+            vs: "vs", fs: .Some("fs"), format: .Some(.Rgba8), strip: false, samples: 4, depth: .Some(.{ write: true }), vertices: vertices.clone(),
+        })?
+        let sum = d.pipeline([one, one], SQUARES, .{ vs: "vs", fs: .Some("fs"), format: .Some(.Rgba8), blend: .Constant, strip: false, vertices })?
+        let mesh = d.vertices_f32([-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0])
+        let corners = d.indices([0, 1, 2, 0, 2, 3])
+        let instances = d.vertices_f32([
+            1.0, 0.0, 0.9, 0.0, 0.0, 0.0, 1.0, 1.0,
+            0.375, -0.625, 0.2, 0.0, 0.0, 1.0, 0.0, 1.0,
+            1.0, 0.0, 0.8, 0.0, 1.0, 0.0, 0.0, 1.0,
+        ])
+        let whole = d.bind(one, [(0, .Uniform { buffer: d.uniform_f32([1.0, 1.0, 1.0, 1.0]) })])
+        let samples = d.texture(.{ size: (4, 1, 1), format: .Rgba8, samples: 4, drawn: true })
+        let depth = d.texture(.{ size: (4, 1, 1), format: .Depth32Float, samples: 4, drawn: true })
+        let picture = d.texture(.{ size: (4, 1, 1), format: .Rgba8, drawn: true })
+        let shown = d.view(picture, .None, .None)
+        let e = d.encoder()
+        let pass = Encoder.pass(mut e, .{
+            color: .Some((d.view(samples, .None, .None), .Some(shown), .Some([0.0, 0.0, 0.0, 0.0]))), depth: .Some((d.view(depth, .None, .None), .Some(1.0))),
+        })
+        Pass.draw_indexed(mut pass, solid, [whole, whole], [mesh, instances], corners, 6, (1, 2))
+        Pass.end(move pass)
+        let pass = Encoder.pass(mut e, .{ color: .Some((shown, .None, .None)) })
+        Pass.viewport(mut pass, 4.0, 1.0)
+        Pass.scissor(mut pass, 3, 0, 1, 1)
+        Pass.blend_constant(mut pass, 0.2)
+        Pass.draw_indexed(mut pass, sum, [whole, whole], [mesh, instances], corners, 6, (0, 1))
+        Pass.end(move pass)
+        let back = d.readback(readback_bytes(4, 1, 4))
+        Encoder.read_back(mut e, picture, back)
+        d.submit(move e)?
+        let out: Vec<u8> = []
+        d.read(back, 4, 1, 4, .Some(NEVER_NS), std.sync.Atomic.new(false), mut out)?
+        let (green, edge, red, blue): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = (out.slice(0, 4), out.slice(4, 8), out.slice(8, 12), out.slice(12, 16))
+        assert green == [0, 255, 0, 255] && red == [255, 0, 0, 255] && blue == [255, 0, 51, 255]
+        for half in edge.slice(0, 2) { assert half == 127 || half == 128 }
+        assert edge[2] == 0 && edge[3] == 255
+    }
+}

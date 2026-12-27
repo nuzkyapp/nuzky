@@ -1,0 +1,193 @@
+namespace nz.ff
+
+/// What a frame holds: a picture, or `samples` of sound for each channel.
+pub struct FrameFacts {
+    pub width: u32,
+    pub height: u32,
+    /// The pixel or sample format as FFmpeg names it, such as `yuv420p` or `fltp`; empty for a frame without either.
+    pub format: str,
+    pub colors: Colors,
+    pub samples: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+    /// Which channels these are, as a mask; 0 when the file does not say.
+    pub layout: u64,
+    /// The time its packet gave it, in the units of the stream.
+    pub pts: Option<i64>,
+    /// The time FFmpeg works out where a packet has none or a wrong one.
+    pub time: Option<i64>,
+    pub is_key: bool,
+    pub display_matrix: Option<[i32; 9]>,
+}
+
+/// A frame for a decoder to fill.
+pub fn Frame.new() -> Frame needs { Ff } fails { Error } {
+    let .Some(f) = Ff.frame() else { fail error(Ff.no_memory()) }
+    f
+}
+
+/// A picture with room for its pixels, which hold anything until they are written.
+pub fn Frame.video(format: str, width: u32, height: u32) -> Frame needs { Ff } fails { Error } {
+    let pixel = pixel_format(format)?
+    let (w, h) = (side(width)?, side(height)?)
+    let code: i32 = 0
+    let .Some(f) = Ff.video_frame(pixel, w, h, mut code) else { fail error(code) }
+    f
+}
+
+priv fn side(n: u32) -> i32 needs { Ff } fails { Error } {
+    if n > std.i32.MAX.to_u32() { fail error(Ff.invalid_argument()) }
+    n.to_i32()
+}
+
+/// Room for `samples` of 48 kHz stereo.
+pub fn Frame.stereo(format: str, samples: u32) -> Frame needs { Ff } fails { Error } {
+    let sample = sample_format(format)?
+    let n = side(samples)?
+    let code: i32 = 0
+    let .Some(f) = Ff.stereo_frame(sample, n, mut code) else { fail error(code) }
+    f
+}
+
+priv fn raw_facts(f: Frame) -> RawFrame needs { Ff } {
+    let raw = RawFrame {}
+    Ff.frame_facts(f, mut raw)
+    raw
+}
+
+priv fn colors_of(raw: RawFrame) -> Colors {
+    Colors { matrix: raw.matrix, primaries: raw.primaries, transfer: raw.transfer, range: raw.range }
+}
+
+pub fn Frame.facts(f: Frame) -> FrameFacts needs { Ff } {
+    let raw = raw_facts(f)
+    let name = if raw.samples > 0 { Ff.sample_name(raw.format) } else { Ff.pixel_name(raw.format) }
+    FrameFacts {
+        width: raw.width.to_u32(),
+        height: raw.height.to_u32(),
+        format: name ?? "",
+        colors: colors_of(raw),
+        samples: raw.samples.to_u32(),
+        sample_rate: raw.sample_rate.to_u32(),
+        channels: raw.channels.to_u32(),
+        layout: raw.layout,
+        pts: some_time(raw.pts),
+        time: some_time(if raw.best == Ff.no_time() { raw.pts } else { raw.best }),
+        is_key: raw.key != 0,
+        display_matrix: if raw.turned != 0 { .Some(raw.display) } else { .None },
+    }
+}
+
+pub fn Frame.set_pts(mut f: Frame, pts: i64) needs { Ff } { Ff.frame_set_pts(f, pts) }
+
+pub fn Frame.set_colors(mut f: Frame, c: Colors) needs { Ff } { Ff.frame_set_colors(f, c.matrix, c.primaries, c.transfer, c.range) }
+
+/// The quality an encoder opened with `VideoOptions.quality` gives this picture.
+pub fn Frame.set_quality(mut f: Frame, quality: i32) needs { Ff } { Ff.frame_set_quality(f, quality) }
+
+/// Times, colours and the rest of what `from_` says of its picture, without the picture.
+pub fn Frame.copy_props(mut f: Frame, from_: Frame) -> () needs { Ff } fails { Error } { done(Ff.frame_copy_props(f, from_))? }
+
+/// Another reference to the same picture or sound.
+pub fn Frame.share(f: Frame) -> Frame needs { Ff } fails { Error } {
+    let other = Frame.new()?
+    errdefer Frame.close(move other)
+    done(Ff.frame_ref(other, f))?
+    other
+}
+
+/// Whether no one else holds this picture, such as an encoder with frames in flight.
+pub fn Frame.is_writable(f: Frame) -> bool needs { Ff } { Ff.frame_is_writable(f) > 0 }
+
+@derive(Copy) priv struct Plane { row: i32, rows: i32, stride: i32 }
+
+priv fn plane_of(f: Frame, plane: u32) -> Option<Plane> needs { Ff } {
+    let p = Plane { row: 0, rows: 0, stride: 0 }
+    if Ff.frame_plane(f, plane, mut p.row, mut p.rows, mut p.stride) == 0 { return .None }
+    .Some(p)
+}
+
+/// The bytes in a row of a plane, without its padding, and how many rows it has: (0, 0) for a plane the frame has not.
+/// Sound has one row for each plane.
+pub fn Frame.plane(f: Frame, plane: u32) -> (u64, u64) needs { Ff } {
+    let .Some(p) = plane_of(f, plane) else { return (0, 0) }
+    (p.row.to_u64(), p.rows.to_u64())
+}
+
+priv fn plane_for(f: Frame, plane: u32, bytes: u64) -> Plane needs { Ff } {
+    let found = plane_of(f, plane)
+    assert found is .Some(_)
+    let p = found ?? Plane { row: 0, rows: 0, stride: 0 }
+    assert p.row.to_u64() * p.rows.to_u64() == bytes
+    p
+}
+
+/// Copies a plane out, its rows one after another. `out` has the size `Frame.plane` tells.
+pub fn Frame.read_plane(f: Frame, plane: u32, mut out: [u8]) needs { Ff } {
+    let p = plane_for(f, plane, out.len())
+    Ff.frame_read(f, plane, p.row, p.rows, p.stride, mut out)
+}
+
+/// Fills a plane from rows one after another, of the size `Frame.plane` tells.
+pub fn Frame.write_plane(mut f: Frame, plane: u32, data: [u8]) needs { Ff } {
+    let p = plane_for(f, plane, data.len())
+    Ff.frame_write(f, plane, p.row, p.rows, p.stride, data)
+}
+
+/// `Frame.write_plane` for sound in 32-bit floats.
+pub fn Frame.write_floats(mut f: Frame, plane: u32, data: [f32]) needs { Ff } {
+    let p = plane_for(f, plane, data.len() * 4)
+    Ff.frame_write_floats(f, plane, p.row, p.rows, p.stride, data)
+}
+
+/// `Frame.write_plane` for sound in 32-bit integers.
+pub fn Frame.write_ints(mut f: Frame, plane: u32, data: [i32]) needs { Ff } {
+    let p = plane_for(f, plane, data.len() * 4)
+    Ff.frame_write_ints(f, plane, p.row, p.rows, p.stride, data)
+}
+
+/// Makes the picture black in its own range.
+pub fn Frame.fill_black(mut f: Frame) -> () needs { Ff } fails { Error } { done(Ff.frame_fill_black(f))? }
+
+/// Copies the picture of `from_` in with its top left corner at `x`, `y`, as much of it as fits. `false`, with nothing
+/// copied, when the formats differ, the corner is outside, or it would cut a sample of chroma in two.
+pub fn Frame.paste(mut f: Frame, from_: Frame, x: u32, y: u32) -> bool needs { Ff } {
+    let (to, tile) = (raw_facts(f), raw_facts(from_))
+    let .Some(pixel) = pixel_of(to.format) else { return false }
+    let (canvas_width, canvas_height) = (to.width.to_u32(), to.height.to_u32())
+    if tile.format != to.format || x >= canvas_width || y >= canvas_height { return false }
+    if x % (1u32 << pixel.chroma_width) != 0 || y % (1u32 << pixel.chroma_height) != 0 { return false }
+    let width = std.num.min(tile.width.to_u32(), canvas_width - x)
+    let height = std.num.min(tile.height.to_u32(), canvas_height - y)
+    for plane in 0..pixel.planes {
+        let (left, row) = (Ff.line_bytes(to.format, x.to_i32(), plane.to_i32()), Ff.line_bytes(to.format, width.to_i32(), plane.to_i32()))
+        let shift = if plane == 1 || plane == 2 { pixel.chroma_height } else { 0 }
+        let (top, count) = (y >> shift, (height + (1u32 << shift) - 1) >> shift)
+        Ff.frame_copy_part(f, from_, plane, left, top.to_i32(), row, count.to_i32())
+    }
+    true
+}
+
+/// Cuts pixels off the sides, without copying the rest.
+pub fn Frame.crop(mut f: Frame, left: u32, top: u32, right: u32, bottom: u32) -> () needs { Ff } fails { Error } {
+    done(Ff.frame_crop(f, left, top, right, bottom))?
+}
+
+/// The picture a hardware decoder left in its own memory: read in place, or with `copy` copied out of a graphics card.
+/// Fails for a frame that is not in hardware.
+pub fn Frame.from_hardware(f: Frame, copy: bool) -> Frame needs { Ff } fails { Error } {
+    let picture = Frame.new()?
+    errdefer Frame.close(move picture)
+    if copy {
+        done(Ff.frame_transfer(picture, f, 0))?
+        done(Ff.frame_copy_props(picture, f))?
+    } else {
+        done(Ff.frame_map(picture, f))?
+    }
+    picture
+}
+
+pub fn Frame.close(move f: Frame) needs { Ff } {
+    Ff.free_frame(f)
+    let Frame { .. } = move f
+}

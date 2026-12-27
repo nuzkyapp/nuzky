@@ -1,0 +1,237 @@
+namespace nz.ff
+
+/// Demuxers that open other files or addresses named inside the media, or run scripts.
+priv const INDIRECT: [str; 10] = ["hls", "dash", "concat", "imf", "sdp", "rtsp", "rtp", "sap", "avisynth", "vapoursynth"]
+
+pub struct Stream {
+    pub index: u32,
+    /// `.None` for subtitles, data and attachments.
+    pub medium: Option<Medium>,
+    pub codec: str,
+    pub codec_tag: u32,
+    pub attached_picture: bool,
+    pub is_default: bool,
+    pub width: u32,
+    pub height: u32,
+    /// The pixel format as FFmpeg names it; empty when it is unknown.
+    pub pixel: str,
+    pub colors: Colors,
+    pub profile: Option<str>,
+    pub time_base: Rational,
+    /// The lowest rate that holds the times of all its frames.
+    pub rate: Rational,
+    pub average_rate: Rational,
+    pub start_time: Option<i64>,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub display_matrix: Option<[i32; 9]>,
+    pub extradata: Vec<u8>,
+    pub tags: Vec<(str, str)>,
+}
+
+/// The tiles a HEIC photo is stored in: the stream of each and where its top left corner goes on the canvas.
+pub struct TileGrid {
+    pub primary: bool,
+    pub tiles: Vec<(u32, i32, i32)>,
+    pub canvas: (i32, i32),
+    /// The part of the canvas that is the picture: left, top, width, height.
+    pub picture: [i32; 4],
+    /// Read by FFmpeg 8.0 and later.
+    pub display_matrix: Option<[i32; 9]>,
+}
+
+/// Every demuxer except the indirect ones, as a list for FFmpeg.
+priv fn direct_formats() -> str needs { Ff } {
+    let names: Vec<str> = []
+    let at: u64 = 0
+    while Ff.demuxer(mut at) is .Some(name) {
+        let direct = true
+        for one in name.split(",") {
+            for other in INDIRECT { if one == other { direct = false } }
+        }
+        if direct { names.push(name.clone()) }
+    }
+    std.text.join(names, ",")
+}
+
+/// Opens a local file. Nothing it names inside is followed over the network, and playlists and scripts are refused.
+/// `formats` narrows the demuxers, as in `mp3,wav`. `find_info` also decodes some frames for what the header leaves out.
+pub fn Input.open(path: str, formats: Option<str>, find_info: bool) -> Input needs { Ff } fails { Error } {
+    let allowed = if formats is .Some(some) { some.clone() } else { direct_formats() }
+    let options = packed([("protocol_whitelist", "file"), ("format_whitelist", allowed)])?
+    let code: i32 = 0
+    let opened = provide { std.mem.Arena } { Ff.open(c_text(path)?, options, flag(find_info), mut code) }
+    let .Some(input) = opened else { fail error(code) }
+    input
+}
+
+/// The demuxer's names, such as `mov,mp4,m4a,3gp,3g2,mj2`.
+pub fn Input.format(i: Input) -> str needs { Ff } { Ff.format(i) ?? "" }
+
+/// Negative when it is unknown.
+pub fn Input.duration_us(i: Input) -> i64 needs { Ff } { Ff.duration(i) }
+
+/// 0 when the file does not say.
+pub fn Input.start_us(i: Input) -> i64 needs { Ff } { some_time(Ff.start(i)) ?? 0 }
+
+pub fn Input.tags(i: Input) -> Vec<(str, str)> needs { Ff } { tags(i, -1) }
+
+priv fn tags(i: Input, stream: i32) -> Vec<(str, str)> needs { Ff } {
+    let all: Vec<(str, str)> = []
+    let at = Ff.tag(i, stream, .None)
+    while at is .Some(tag) {
+        let none: Vec<u8> = []
+        let key = Vec.filled<u8>(Ff.tag_key(tag, mut none.slice_mut(0, 0)), 0)
+        let _ = Ff.tag_key(tag, mut key.slice_mut(0, key.len()))
+        let value = Vec.filled<u8>(Ff.tag_value(tag, mut none.slice_mut(0, 0)), 0)
+        let _ = Ff.tag_value(tag, mut value.slice_mut(0, value.len()))
+        all.push((std.text.from_utf8_lossy(key), std.text.from_utf8_lossy(value)))
+        at = Ff.tag(i, stream, .Some(tag))
+    }
+    all
+}
+
+pub fn Input.streams(i: Input) -> Vec<Stream> needs { Ff } { [stream_of(i, at) for at in 0..Ff.streams(i)] }
+
+priv fn stream_of(i: Input, at: u32) -> Stream needs { Ff } {
+    let raw = RawStream {}
+    Ff.stream(i, at, mut raw)
+    let medium: Option<Medium> = match raw.medium { 0 => .Some(.Video), 1 => .Some(.Audio), _ => .None }
+    let extradata = Vec.filled<u8>(std.num.max(raw.extradata, 0).to_u64(), 0)
+    if extradata.len() > 0 { Ff.stream_extradata(i, at, mut extradata.slice_mut(0, extradata.len())) }
+    Stream {
+        index: at,
+        medium,
+        codec: Ff.codec_name(raw.codec) ?? "",
+        codec_tag: raw.tag.to_u32(),
+        attached_picture: raw.disposition & ATTACHED_PICTURE != 0,
+        is_default: raw.disposition & DEFAULT != 0,
+        width: std.num.max(raw.width, 0).to_u32(),
+        height: std.num.max(raw.height, 0).to_u32(),
+        pixel: if medium == .Some(.Video) { Ff.pixel_name(raw.format) ?? "" } else { "" },
+        colors: Colors { matrix: raw.matrix, primaries: raw.primaries, transfer: raw.transfer, range: raw.range },
+        profile: Ff.profile_name(raw.codec, raw.profile),
+        time_base: raw.base,
+        rate: raw.rate,
+        average_rate: raw.average,
+        start_time: some_time(raw.start),
+        sample_rate: std.num.max(raw.sample_rate, 0).to_u32(),
+        channels: std.num.max(raw.channels, 0).to_u32(),
+        display_matrix: if raw.turned != 0 { .Some(raw.display) } else { .None },
+        extradata,
+        tags: tags(i, at.to_i32()),
+    }
+}
+
+priv const DEFAULT: i32 = 1
+priv const ATTACHED_PICTURE: i32 = 1024
+
+pub fn Input.grids(i: Input) -> Vec<TileGrid> needs { Ff } {
+    let grids: Vec<TileGrid> = []
+    for at in 0..Ff.groups(i) {
+        let raw = RawGroup {}
+        Ff.group(i, at, mut raw)
+        if Ff.is_grid(raw.kind) == 0 { continue }
+        let tiles: Vec<(u32, i32, i32)> = []
+        for tile in 0..std.num.max(raw.tiles, 0).to_u32() {
+            let (stream, x, y): (i32, i32, i32) = (0, 0, 0)
+            Ff.tile(i, at, tile, mut stream, mut x, mut y)
+            tiles.push((stream.to_u32(), x, y))
+        }
+        grids.push(TileGrid {
+            primary: raw.disposition & DEFAULT != 0,
+            tiles,
+            canvas: (raw.coded_width, raw.coded_height),
+            picture: [raw.left, raw.top, raw.width, raw.height],
+            display_matrix: if raw.turned != 0 { .Some(raw.display) } else { .None },
+        })
+    }
+    grids
+}
+
+priv fn medium_number(m: Medium) -> i32 { match m { .Video => 0, .Audio => 1 } }
+
+/// The stream FFmpeg finds best among those it can decode.
+pub fn Input.best(i: Input, medium: Medium) -> Option<u32> needs { Ff } { best(i, medium, true) }
+
+/// `Input.best` also among the streams FFmpeg cannot decode.
+pub fn Input.best_of_any(i: Input, medium: Medium) -> Option<u32> needs { Ff } { best(i, medium, false) }
+
+priv fn best(i: Input, medium: Medium, decodable: bool) -> Option<u32> needs { Ff } {
+    let at = Ff.best(i, medium_number(medium), flag(decodable))
+    if at < 0 { .None } else { .Some(at.to_u32()) }
+}
+
+/// The next packet of any stream.
+pub fn Input.read(mut i: Input, mut p: Packet) -> Step needs { Ff } fails { Error } {
+    Ff.unref(p)
+    step(Ff.read(i, p))?
+}
+
+/// The next packet of any stream, past those the demuxer finds broken; `false` at the end, and where the file cannot be
+/// read any further.
+pub fn Input.next(mut i: Input, mut p: Packet) -> bool needs { Ff } {
+    while true {
+        Ff.unref(p)
+        let code = Ff.read(i, p)
+        if code >= 0 { return true }
+        if code != Ff.invalid_data() { return false }
+    }
+    false
+}
+
+/// Goes to the keyframe nearest to `at` between `min` and `max`, in the units of `stream` or, without one, in
+/// microseconds. Decoders of the file have to be flushed.
+pub fn Input.seek(mut i: Input, stream: Option<u32>, min: i64, at: i64, max: i64) -> () needs { Ff } fails { Error } {
+    let index: i32 = if stream is .Some(s) { s.to_i32() } else { -1 }
+    done(Ff.seek(i, index, min, at, max, 0))?
+}
+
+/// The time of the last keyframe at or before `ts` that the file's index knows, in the units of `stream`.
+pub fn Input.keyframe_before(i: Input, stream: u32, ts: i64) -> Option<i64> needs { Ff } {
+    assert stream < Ff.streams(i)
+    some_time(Ff.keyframe_before(i, stream, ts))
+}
+
+pub fn Input.close(move i: Input) needs { Ff } {
+    Ff.close(i)
+    let Input { .. } = move i
+}
+
+pub fn Packet.new() -> Packet needs { Ff } fails { Error } {
+    let .Some(p) = Ff.packet() else { fail error(Ff.no_memory()) }
+    p
+}
+
+@derive(Copy) priv struct PacketFacts { stream: i32 = 0, key: i32 = 0, pts: i64 = 0, dts: i64 = 0, duration: i64 = 0, size: i32 = 0 }
+
+priv fn packet_facts(p: Packet) -> PacketFacts needs { Ff } {
+    let f = PacketFacts {}
+    Ff.packet_facts(p, mut f.stream, mut f.key, mut f.pts, mut f.dts, mut f.duration, mut f.size)
+    f
+}
+
+pub fn Packet.stream(p: Packet) -> u32 needs { Ff } { packet_facts(p).stream.to_u32() }
+
+/// When it is shown, when it is decoded and how long it lasts, in the units of its stream.
+pub fn Packet.times(p: Packet) -> (Option<i64>, Option<i64>, i64) needs { Ff } {
+    let f = packet_facts(p)
+    (some_time(f.pts), some_time(f.dts), f.duration)
+}
+
+pub fn Packet.set_times(mut p: Packet, pts: Option<i64>, dts: Option<i64>, duration: i64) needs { Ff } {
+    Ff.packet_set_times(p, time_of(pts), time_of(dts), duration)
+}
+
+pub fn Packet.is_key(p: Packet) -> bool needs { Ff } { packet_facts(p).key != 0 }
+
+pub fn Packet.bytes(p: Packet) -> Vec<u8> needs { Ff } {
+    let bytes = Vec.filled<u8>(std.num.max(packet_facts(p).size, 0).to_u64(), 0)
+    if bytes.len() > 0 { Ff.packet_bytes(p, mut bytes.slice_mut(0, bytes.len())) }
+    bytes
+}
+
+pub fn Packet.close(move p: Packet) needs { Ff } {
+    Ff.free_packet(p)
+    let Packet { .. } = move p
+}

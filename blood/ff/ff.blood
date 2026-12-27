@@ -1,0 +1,272 @@
+/// FFmpeg. Every type is a linear owner of one libav object, so none is freed twice or forgotten, and no address leaves
+/// this package. Only `nz.engine` depends on it.
+namespace nz.ff
+
+/// `code` is libav's own number, `text` what it says of it.
+@derive(std.Eq, std.Show) pub struct Error { pub code: i32, pub text: str }
+
+@derive(Copy, std.Eq, std.Show) pub enum Medium { Video, Audio }
+
+@repr(C) @derive(Copy, std.Eq, std.Show) pub struct Rational { pub num: i32, pub den: i32 }
+
+/// Zero without a denominator, as an unknown rate is.
+pub fn Rational.to_f64(r: Rational) -> f64 { if r.den == 0 { 0.0 } else { r.num.to_f64() / r.den.to_f64() } }
+
+/// The numbers of `nz.ff.color`.
+@derive(Copy, std.Eq, std.Show) pub struct Colors { pub matrix: i32, pub primaries: i32, pub transfer: i32, pub range: i32 }
+
+/// How many threads decode or encode, each a frame of its own or a slice of one frame. 0 is one for each processor.
+@derive(Copy, std.Eq, std.Show) pub enum Threading { Frame { count: u32 }, Slice { count: u32 } }
+
+/// What a decoder, encoder or file answered.
+@derive(Copy, std.Eq, std.Show) pub enum Step {
+    Done,
+    /// It wants to be read from, or written to, before it goes on.
+    Again,
+    End,
+}
+
+@repr(transparent) pub linear struct Input { priv raw: u64 }
+@repr(transparent) pub linear struct Output { priv raw: u64 }
+@repr(transparent) pub linear struct Decoder { priv raw: u64 }
+@repr(transparent) pub linear struct Encoder { priv raw: u64 }
+@repr(transparent) pub linear struct Parameters { priv raw: u64 }
+@repr(transparent) pub linear struct Packet { priv raw: u64 }
+@repr(transparent) pub linear struct Frame { priv raw: u64 }
+@repr(transparent) pub linear struct Scaler { priv raw: u64 }
+
+@repr(transparent) @derive(Copy) priv struct Tag { priv raw: u64 }
+@repr(transparent) @derive(Copy) priv struct Ptr { priv raw: u64 }
+
+@repr(C) priv struct RawStream {
+    start: i64 = 0, duration: i64 = 0,
+    medium: i32 = 0, codec: i32 = 0, tag: i32 = 0, disposition: i32 = 0, width: i32 = 0, height: i32 = 0, format: i32 = 0,
+    matrix: i32 = 0, primaries: i32 = 0, transfer: i32 = 0, range: i32 = 0, profile: i32 = 0,
+    base: Rational = Rational { num: 0, den: 1 }, rate: Rational = Rational { num: 0, den: 1 }, average: Rational = Rational { num: 0, den: 1 },
+    sample_rate: i32 = 0, channels: i32 = 0, extradata: i32 = 0, turned: i32 = 0,
+    display: [i32; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0],
+}
+
+@repr(C) priv struct RawFrame {
+    pts: i64 = 0, best: i64 = 0, layout: u64 = 0,
+    width: i32 = 0, height: i32 = 0, format: i32 = 0, matrix: i32 = 0, primaries: i32 = 0, transfer: i32 = 0, range: i32 = 0,
+    samples: i32 = 0, sample_rate: i32 = 0, channels: i32 = 0, key: i32 = 0, turned: i32 = 0,
+    display: [i32; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0],
+}
+
+@repr(C) priv struct RawGroup {
+    kind: i32 = 0, disposition: i32 = 0, tiles: i32 = 0, coded_width: i32 = 0, coded_height: i32 = 0,
+    left: i32 = 0, top: i32 = 0, width: i32 = 0, height: i32 = 0, turned: i32 = 0,
+    display: [i32; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0],
+}
+
+@repr(C) priv struct RawVideo {
+    bit_rate: i64, max_rate: i64, buffer_size: i32, width: i32, height: i32, format: i32, base: Rational, rate: Rational,
+    matrix: i32, primaries: i32, transfer: i32, range: i32, profile: i32, gop: i32, b_frames: i32, threads: i32, thread_type: i32,
+    quality: i32, global_header: i32,
+}
+
+/// Every call into libav. It keeps no state, so any thread may use it.
+pub shareable extern service Ff {
+    priv fn eagain() -> i32 = "nz_ff_eagain"
+    priv fn eof() -> i32 = "nz_ff_eof"
+    priv fn invalid_data() -> i32 = "nz_ff_invalid_data"
+    priv fn invalid_argument() -> i32 = "nz_ff_invalid_argument"
+    priv fn no_memory() -> i32 = "nz_ff_no_memory"
+    priv fn no_encoder() -> i32 = "nz_ff_no_encoder"
+    priv fn no_device() -> i32 = "nz_ff_no_device"
+    priv fn error(code: i32, mut out: [u8]) -> u64 = "nz_ff_error"
+
+    priv fn demuxer(mut at: u64) -> Option<str> = "nz_ff_demuxer"
+    priv fn open(path: std.ffi.CStr, options: [u8], find_info: i32, mut code: i32) -> Option<Input> = "nz_ff_open"
+    priv fn close(i: Input) = "nz_ff_close"
+    priv fn format(i: Input) -> Option<str> = "nz_ff_format"
+    priv fn duration(i: Input) -> i64 = "nz_ff_duration"
+    priv fn start(i: Input) -> i64 = "nz_ff_start"
+    priv fn no_time() -> i64 = "nz_ff_no_time"
+    priv fn streams(i: Input) -> u32 = "nz_ff_streams"
+    priv fn groups(i: Input) -> u32 = "nz_ff_groups"
+    priv fn tag(i: Input, stream: i32, before: Option<Tag>) -> Option<Tag> = "nz_ff_tag"
+    priv fn tag_key(t: Tag, mut out: [u8]) -> u64 = "nz_ff_tag_key"
+    priv fn tag_value(t: Tag, mut out: [u8]) -> u64 = "nz_ff_tag_value"
+    priv fn stream(i: Input, at: u32, mut out: RawStream) = "nz_ff_stream"
+    priv fn stream_extradata(i: Input, at: u32, mut out: [u8]) = "nz_ff_stream_extradata"
+    priv fn group(i: Input, at: u32, mut out: RawGroup) = "nz_ff_group"
+    priv fn is_grid(kind: i32) -> i32 = "nz_ff_is_grid"
+    priv fn tile(i: Input, group: u32, at: u32, mut stream: i32, mut x: i32, mut y: i32) = "nz_ff_tile"
+    priv fn best(i: Input, medium: i32, decodable: i32) -> i32 = "nz_ff_best"
+    priv fn keyframe_before(i: Input, stream: u32, ts: i64) -> i64 = "nz_ff_keyframe_before"
+    priv fn read(i: Input, p: Packet) -> i32 = "av_read_frame"
+    priv fn seek(i: Input, stream: i32, min: i64, at: i64, max: i64, flags: i32) -> i32 = "avformat_seek_file"
+
+    priv fn codec_name(codec: i32) -> Option<str> = "avcodec_get_name"
+    priv fn profile_name(codec: i32, profile: i32) -> Option<str> = "avcodec_profile_name"
+    priv fn pixel_name(format: i32) -> Option<str> = "av_get_pix_fmt_name"
+    priv fn pixel_format(name: std.ffi.CStr) -> i32 = "av_get_pix_fmt"
+    priv fn sample_name(format: i32) -> Option<str> = "av_get_sample_fmt_name"
+    priv fn sample_format(name: std.ffi.CStr) -> i32 = "av_get_sample_fmt"
+    priv fn pixel(format: i32, mut planes: i32, mut flags: u64, mut chroma_width: i32, mut chroma_height: i32) -> i32 = "nz_ff_pixel"
+    priv fn line_bytes(format: i32, width: i32, plane: i32) -> i32 = "av_image_get_linesize"
+    priv fn flag_alpha() -> u64 = "nz_ff_flag_alpha"
+    priv fn flag_rgb() -> u64 = "nz_ff_flag_rgb"
+
+    priv fn videotoolbox() -> i32 = "nz_ff_videotoolbox"
+    priv fn d3d11() -> i32 = "nz_ff_d3d11"
+    priv fn decodes_on(codec: i32, device: i32) -> i32 = "nz_ff_decodes_on"
+    priv fn decoder(i: Input, stream: u32, threads: i32, thread_type: i32, max_pixels: i64, device: i32, explode: i32, mut code: i32) -> Option<Decoder> = "nz_ff_decoder"
+    priv fn decoder_facts(d: Decoder, mut out: RawFrame) = "nz_ff_decoder_facts"
+    priv fn send_packet(d: Decoder, p: Option<Ptr>) -> i32 = "avcodec_send_packet"
+    priv fn receive_frame(d: Decoder, f: Frame) -> i32 = "avcodec_receive_frame"
+    priv fn flush(d: Decoder) = "avcodec_flush_buffers"
+    priv fn free_decoder(d: Decoder) = "nz_ff_free_codec"
+
+    priv fn packet() -> Option<Packet> = "av_packet_alloc"
+    priv fn free_packet(p: Packet) = "nz_ff_free_packet"
+    priv fn unref(p: Packet) = "av_packet_unref"
+    priv fn packet_facts(p: Packet, mut stream: i32, mut key: i32, mut pts: i64, mut dts: i64, mut duration: i64, mut size: i32) = "nz_ff_packet_facts"
+    priv fn packet_set_times(p: Packet, pts: i64, dts: i64, duration: i64) = "nz_ff_packet_set_times"
+    priv fn packet_bytes(p: Packet, mut out: [u8]) = "nz_ff_packet_bytes"
+
+    priv fn frame() -> Option<Frame> = "av_frame_alloc"
+    priv fn free_frame(f: Frame) = "nz_ff_free_frame"
+    priv fn video_frame(format: i32, width: i32, height: i32, mut code: i32) -> Option<Frame> = "nz_ff_video_frame"
+    priv fn stereo_frame(format: i32, samples: i32, mut code: i32) -> Option<Frame> = "nz_ff_stereo_frame"
+    priv fn frame_facts(f: Frame, mut out: RawFrame) = "nz_ff_frame_facts"
+    priv fn frame_set_pts(f: Frame, pts: i64) = "nz_ff_frame_set_pts"
+    priv fn frame_set_quality(f: Frame, quality: i32) = "nz_ff_frame_set_quality"
+    priv fn frame_set_colors(f: Frame, matrix: i32, primaries: i32, transfer: i32, range: i32) = "nz_ff_frame_set_colors"
+    priv fn frame_ref(to: Frame, from_: Frame) -> i32 = "av_frame_ref"
+    priv fn frame_copy_props(to: Frame, from_: Frame) -> i32 = "av_frame_copy_props"
+    priv fn frame_is_writable(f: Frame) -> i32 = "av_frame_is_writable"
+    priv fn frame_plane(f: Frame, plane: u32, mut row: i32, mut rows: i32, mut stride: i32) -> i32 = "nz_ff_frame_plane"
+    priv fn frame_read(f: Frame, plane: u32, row: i32, rows: i32, stride: i32, @ptr mut out: [u8]) = "nz_ff_frame_read"
+    priv fn frame_write(f: Frame, plane: u32, row: i32, rows: i32, stride: i32, @ptr data: [u8]) = "nz_ff_frame_write"
+    priv fn frame_write_floats(f: Frame, plane: u32, row: i32, rows: i32, stride: i32, @ptr data: [f32]) = "nz_ff_frame_write"
+    priv fn frame_write_ints(f: Frame, plane: u32, row: i32, rows: i32, stride: i32, @ptr data: [i32]) = "nz_ff_frame_write"
+    priv fn frame_copy_part(to: Frame, from_: Frame, plane: u32, left: i32, top: i32, row: i32, rows: i32) = "nz_ff_frame_copy_part"
+    priv fn frame_fill_black(f: Frame) -> i32 = "nz_ff_fill_black"
+    priv fn frame_crop(f: Frame, left: u32, top: u32, right: u32, bottom: u32) -> i32 = "nz_ff_frame_crop"
+    priv fn frame_map(to: Frame, from_: Frame) -> i32 = "nz_ff_frame_map"
+    priv fn frame_transfer(to: Frame, from_: Frame, flags: i32) -> i32 = "av_hwframe_transfer_data"
+
+    priv fn scaler() -> Option<Scaler> = "sws_alloc_context"
+    priv fn scaler_set(s: Scaler, name: std.ffi.CStr, value: i64) -> i32 = "nz_ff_set_int"
+    priv fn scaler_init(s: Scaler) -> i32 = "nz_ff_scaler_init"
+    priv fn scaler_spaces(s: Scaler, from_: i32, from_full: i32, to: i32, to_full: i32) = "nz_ff_scaler_spaces"
+    priv fn scale(s: Scaler, to: Frame, from_: Frame) -> i32 = "sws_scale_frame"
+    priv fn free_scaler(s: Scaler) = "sws_freeContext"
+
+    priv fn resampler(layout: u64, channels: i32, format: i32, rate: i32, to_channels: i32, to_rate: i32, mut code: i32) -> Option<Ptr> = "nz_ff_resampler"
+    priv fn resample(s: Ptr, f: Option<Ptr>, @ptr mut out: [f32], samples: i32) -> i32 = "nz_ff_resample"
+    priv fn resampler_delay(s: Ptr, rate: i64) -> i64 = "swr_get_delay"
+    priv fn free_resampler(s: Ptr) = "nz_ff_free_resampler"
+
+    priv fn encoder_named(name: std.ffi.CStr) -> Option<str> = "nz_ff_encoder_named"
+    priv fn encoder_of(codec: std.ffi.CStr) -> Option<str> = "nz_ff_encoder_of"
+    priv fn video_encoder(name: std.ffi.CStr, o: RawVideo, options: [u8], mut code: i32) -> Option<Encoder> = "nz_ff_video_encoder"
+    priv fn sound_encoder(name: std.ffi.CStr, format: i32, bit_rate: i64, raw_bits: i32, global_header: i32, mut code: i32) -> Option<Encoder> = "nz_ff_sound_encoder"
+    priv fn frame_size(e: Encoder) -> i32 = "nz_ff_frame_size"
+    priv fn send_frame(e: Encoder, f: Option<Ptr>) -> i32 = "avcodec_send_frame"
+    priv fn receive_packet(e: Encoder, p: Packet) -> i32 = "avcodec_receive_packet"
+    priv fn free_encoder(e: Encoder) = "nz_ff_free_codec"
+    priv fn parameters(e: Encoder, mut code: i32) -> Option<Parameters> = "nz_ff_parameters"
+    priv fn free_parameters(p: Parameters) = "nz_ff_free_parameters"
+    priv fn extradata_size(p: Parameters) -> i32 = "nz_ff_extradata_size"
+    priv fn extradata(p: Parameters, mut out: [u8]) = "nz_ff_extradata"
+
+    priv fn create(path: std.ffi.CStr, muxer: std.ffi.CStr, mut code: i32) -> Option<Output> = "nz_ff_create"
+    priv fn output_streams(o: Output) -> u32 = "nz_ff_streams"
+    priv fn wants_global_header(o: Output) -> i32 = "nz_ff_wants_global_header"
+    priv fn add_stream(o: Output, p: Parameters, base_num: i32, base_den: i32, tag: u32, set_tag: i32) -> i32 = "nz_ff_add_stream"
+    priv fn add_copied(o: Output, i: Input, stream: u32) -> i32 = "nz_ff_add_copied"
+    priv fn header(o: Output, options: [u8]) -> i32 = "nz_ff_header"
+    priv fn time_base(o: Output, stream: u32, mut num: i32, mut den: i32) = "nz_ff_time_base"
+    priv fn write(o: Output, p: Packet, stream: u32, from_num: i32, from_den: i32, interleaved: i32) -> i32 = "nz_ff_write"
+    priv fn trailer(o: Output) -> i32 = "av_write_trailer"
+    priv fn close_output(o: Output) -> i32 = "nz_ff_close_output"
+
+    priv fn rescale(value: i64, from_num: i32, from_den: i32, to_num: i32, to_den: i32, down: i32) -> i64 = "nz_ff_rescale"
+}
+
+/// `value` in units of `from_` in units of `to`, rounded to the nearest, halves away from zero, or `down`.
+pub fn rescale(value: i64, from_: Rational, to: Rational, down: bool) -> i64 needs { Ff } {
+    Ff.rescale(value, from_.num, from_.den, to.num, to.den, flag(down))
+}
+
+priv fn flag(on: bool) -> i32 { if on { 1 } else { 0 } }
+
+priv fn error(code: i32) -> Error needs { Ff } {
+    let bytes = Vec.filled<u8>(128, 0)
+    let n = Ff.error(code, mut bytes.slice_mut(0, 128))
+    Error { code, text: std.text.from_utf8_lossy(bytes.view_of()[0..n]) }
+}
+
+priv fn done(code: i32) -> () needs { Ff } fails { Error } { if code < 0 { fail error(code) } }
+
+priv fn step(code: i32) -> Step needs { Ff } fails { Error } {
+    if code >= 0 { return .Done }
+    if code == Ff.eagain() { return .Again }
+    if code == Ff.eof() { return .End }
+    fail error(code)
+}
+
+priv fn some_time(t: i64) -> Option<i64> needs { Ff } { if t == Ff.no_time() { .None } else { .Some(t) } }
+
+priv fn time_of(t: Option<i64>) -> i64 needs { Ff } { t ?? Ff.no_time() }
+
+/// Text for C, which a NUL inside would cut short.
+priv fn c_text(s: str) -> std.ffi.CStr needs { std.mem.Arena, Ff } fails { Error } {
+    std.ffi.CStr.from_str(s) catch { _ => fail error(Ff.invalid_argument()) }
+}
+
+/// Keys and values, each ended by a NUL, as the C layer makes a dictionary of them.
+priv fn packed(options: [(str, str)]) -> Vec<u8> needs { Ff } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    for (key, value) in options {
+        if key.contains("\0") || value.contains("\0") { fail error(Ff.invalid_argument()) }
+        out.push_str(key)
+        out.push_byte(0)
+        out.push_str(value)
+        out.push_byte(0)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// What a pixel format holds.
+@derive(Copy, std.Eq, std.Show) pub struct Pixel {
+    pub planes: u32,
+    pub alpha: bool,
+    /// Red, green and blue or a palette of them, not a matrix.
+    pub rgb: bool,
+    /// How many pixels, as a power of two, one sample of chroma covers across and down.
+    pub chroma_width: u32,
+    pub chroma_height: u32,
+}
+
+/// The facts of a pixel format by FFmpeg's name, such as `yuv420p10le`; `.None` when it has none of that name.
+pub fn pixel(name: str) -> Option<Pixel> needs { Ff } {
+    let format = pixel_format(name) catch { Error { .. } => return .None }
+    pixel_of(format)
+}
+
+priv fn pixel_of(format: i32) -> Option<Pixel> needs { Ff } {
+    let (planes, chroma_width, chroma_height): (i32, i32, i32) = (0, 0, 0)
+    let flags: u64 = 0
+    if Ff.pixel(format, mut planes, mut flags, mut chroma_width, mut chroma_height) == 0 { return .None }
+    .Some(Pixel {
+        planes: planes.to_u32(), alpha: flags & Ff.flag_alpha() != 0, rgb: flags & Ff.flag_rgb() != 0,
+        chroma_width: chroma_width.to_u32(), chroma_height: chroma_height.to_u32(),
+    })
+}
+
+priv fn pixel_format(name: str) -> i32 needs { Ff } fails { Error } {
+    let format = provide { std.mem.Arena } { Ff.pixel_format(c_text(name)?) }
+    if format < 0 { fail error(Ff.invalid_argument()) }
+    format
+}
+
+priv fn sample_format(name: str) -> i32 needs { Ff } fails { Error } {
+    let format = provide { std.mem.Arena } { Ff.sample_format(c_text(name)?) }
+    if format < 0 { fail error(Ff.invalid_argument()) }
+    format
+}

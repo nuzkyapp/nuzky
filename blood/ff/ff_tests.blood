@@ -1,0 +1,791 @@
+namespace nz.ff
+
+/// Runs FFmpeg's own program, which makes files here and tells what is in them.
+priv fn ffmpeg(args: [str]) -> str needs { std.sys.Process, std.test.Asserts } {
+    let command = std.sys.command("ffmpeg")
+    command.args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    for arg in args { command.args.push(arg.clone()) }
+    try { std.sys.Process.run(command)?.stdout } catch {
+        std.sys.IoError { kind, .. } => std.test.fail_msg_tag("ffmpeg does not start: $kind"),
+        std.sys.Nonzero { .. } => std.test.fail_msg_tag("ffmpeg failed: ${std.text.join(args.to_vec(), " ")}"),
+    }
+}
+
+/// One decoded frame, its planes after each other without padding.
+priv struct Shot { facts: FrameFacts, data: Vec<u8> }
+
+priv fn shot(f: Frame) -> Shot needs { Ff } {
+    let data: Vec<u8> = []
+    for plane in 0..4u32 {
+        let (row, rows) = f.plane(plane)
+        if row == 0 { break }
+        let part = Vec.filled<u8>(row * rows, 0)
+        f.read_plane(plane, mut part.slice_mut(0, row * rows))
+        data.push_bytes(part)
+    }
+    Shot { facts: f.facts(), data }
+}
+
+/// Every frame of the file's best stream of `medium`, past what does not decode.
+priv fn decoded(path: str, medium: Medium, options: DecoderOptions) -> Vec<Shot> needs { Ff } fails { Error } {
+    let input = Input.open(path, .None, true)?
+    defer Input.close(move input)
+    let stream = input.best(medium) ?? 0
+    let decoder = Decoder.open(input, stream, options)?
+    defer Decoder.close(move decoder)
+    let packet = Packet.new()?
+    defer Packet.close(move packet)
+    let frame = Frame.new()?
+    defer Frame.close(move frame)
+    let shots: Vec<Shot> = []
+    let more = true
+    while more {
+        more = input.next(mut packet)
+        if more && packet.stream() != stream { continue }
+        let _ = decoder.send(if more { .Some(packet) } else { .None }) ?? .Done
+        while true {
+            let step = decoder.receive(mut frame) catch { Error { .. } => if more { break } else { continue } }
+            if step != .Done { break }
+            if options.hardware is .Some(_) {
+                let picture = Frame.from_hardware(frame, false)?
+                shots.push(shot(picture))
+                Frame.close(move picture)
+            } else {
+                shots.push(shot(frame))
+            }
+        }
+    }
+    shots
+}
+
+priv struct Kind { name: str, input: str, args: Vec<str>, pixel: str }
+
+/// Videos as phones and other editors make them: 8 bits, HLG in 10 bits, ProRes and AV1.
+priv fn kinds() -> Vec<Kind> {
+    let sdr = "testsrc2=s=322x182:r=10:d=1.2"
+    [
+        Kind { name: "h264.mp4", input: sdr.clone(), args: ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "2"], pixel: "yuv420p" },
+        Kind {
+            name: "hlg.mov",
+            input: "$sdr,format=yuv420p10le,setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67:range=tv",
+            args: ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params", "log-level=error:keyint=4"],
+            pixel: "yuv420p10le",
+        },
+        Kind { name: "prores.mov", input: sdr.clone(), args: ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"], pixel: "yuv422p10le" },
+        Kind { name: "alpha.mov", input: "$sdr,format=yuva444p10le", args: ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"], pixel: "yuva444p12le" },
+        Kind { name: "av1.mp4", input: sdr.clone(), args: ["-c:v", "libsvtav1", "-preset", "12", "-pix_fmt", "yuv420p10le"], pixel: "yuv420p10le" },
+    ]
+}
+
+priv fn made(kind: Kind, path: str) needs { std.sys.Process, std.test.Asserts } {
+    let args: Vec<str> = ["-f", "lavfi", "-i", kind.input.clone()]
+    for arg in kind.args { args.push(arg.clone()) }
+    args.push(path.clone())
+    let _ = ffmpeg(args)
+}
+
+/// What FFmpeg's own program decodes, every frame in the format it has.
+priv fn reference(path: str, pixel: str, raw: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let _ = ffmpeg(["-i", "$path", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "$pixel", "$raw"])
+    std.sys.Fs.read(raw)?
+}
+
+test "every frame has the bytes and the time FFmpeg's own program gives it" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        for kind in kinds() {
+            let path = dir.join(kind.name)?
+            made(kind, path)
+            let want = reference(path, kind.pixel, dir.join("raw")?)?
+            let all: Vec<u8> = []
+            let times: Vec<i64> = []
+            let shots = decoded(path, .Video, .{})?
+            let input = Input.open(path, .None, true)?
+            let base = input.streams()[0].time_base
+            Input.close(move input)
+            for one in shots {
+                std.test.assert_eq_str(kind.name, one.facts.format, kind.pixel)
+                all.push_bytes(one.data)
+                times.push(rescale(one.facts.time ?? -1, base, .{ num: 1, den: 10 }, false))
+            }
+            std.test.assert_msg(times == [t for t in 0..12i64], "${kind.name}: frames at $times")
+            std.test.assert_msg(all == want, "${kind.name}: other bytes than ffmpeg's")
+        }
+    }
+}
+
+/// The picture of VideoToolbox as the software decoder lays it out: chroma apart and 10 bits in the lower ones.
+priv fn laid_out(s: Shot) -> Vec<u8> {
+    let deep = s.facts.format == "p010le"
+    let size: u64 = if deep { 2 } else { 1 }
+    let luma = s.facts.width.to_u64() * s.facts.height.to_u64() * size
+    let chroma = (s.data.len() - luma) / 2
+    let out = Vec.filled<u8>(s.data.len(), 0)
+    for i in 0..luma { out[i] = s.data[i] }
+    for i in 0..chroma / size {
+        for b in 0..size {
+            out[luma + i * size + b] = s.data[luma + i * size * 2 + b]
+            out[luma + chroma + i * size + b] = s.data[luma + i * size * 2 + size + b]
+        }
+    }
+    if deep {
+        for i in 0..out.len() / 2 {
+            let sample = (out[i * 2].to_u32() | out[i * 2 + 1].to_u32() << 8) >> 6
+            out[i * 2] = (sample & 255).to_u8()
+            out[i * 2 + 1] = (sample >> 8).to_u8()
+        }
+    }
+    out
+}
+
+@target(os: "macos")
+test "VideoToolbox gives the pictures, times and colours of the software decoder" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        for (at, format) in [(0u64, "nv12"), (1u64, "p010le")] {
+            let kind = kinds()[at].clone()
+            let path = dir.join(kind.name)?
+            made(kind, path)
+            let soft = decoded(path, .Video, .{})?
+            let hard = decoded(path, .Video, .{ threading: .Frame { count: 1 }, hardware: .Some(.VideoToolbox) })?
+            assert hard.len() == soft.len()
+            for i in 0..soft.len() {
+                let a = soft[i]
+                let b = hard[i]
+                std.test.assert_eq_str(kind.name, b.facts.format, format)
+                std.test.assert_msg(a.facts.time == b.facts.time && a.facts.colors == b.facts.colors, "${kind.name}: frame $i has other facts")
+                std.test.assert_msg(laid_out(b) == a.data, "${kind.name}: frame $i differs")
+            }
+        }
+        let path = dir.join(kinds()[0].name)?
+        let bytes = std.sys.Fs.read(path)?
+        for i in bytes.len() / 2..bytes.len() / 2 + bytes.len() / 10 { bytes[i] = (i * 37 % 251).to_u8() }
+        std.sys.Fs.write(path, bytes)?
+        assert decoded(path, .Video, .{ hardware: .Some(.VideoToolbox) })?.len() < 12
+        let jpeg = dir.join("mjpeg.mov")?
+        let _ = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=64x64:d=0.1", "-c:v", "mjpeg", "$jpeg"])
+        let refused = try { let _ = decoded(jpeg, .Video, .{ hardware: .Some(.VideoToolbox) })?; "" } catch { Error { text, .. } => text }
+        assert refused == "Operation not supported by device"
+    }
+}
+
+/// What a film shows: colours, colours that fade out to one side, or white in 16 bits.
+@derive(Copy, std.Eq) priv enum Paint { Colours, Fading, White }
+
+/// Frame `i` of a film whose colours run across the picture and change with time.
+priv fn painted(i: u64, w: u64, h: u64, alpha: bool) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            out.push((40 + x * 160 / w).to_u8())
+            out.push((40 + y * 160 / h).to_u8())
+            out.push((60 + i * 20).to_u8())
+            out.push(if alpha { (x * 255 / w).to_u8() } else { 255u8 })
+        }
+    }
+    out
+}
+
+/// Converts a picture between RGBA and what a video holds, in BT.709 of limited range or, for `hdr`, in BT.2020.
+priv fn converted(from_: Frame, to: str, hdr: bool) -> Frame needs { Ff } fails { Error } {
+    let f = from_.facts()
+    let size = (f.width, f.height)
+    let matrix = if hdr { nz.ff.space.BT2020 } else { nz.ff.space.ITU709 }
+    let (rgb, yuv) = ((nz.ff.space.DEFAULT, true), (matrix, false))
+    let encoding = f.format.starts_with("rgba")
+    let scaler = Scaler.new(.{
+        from_format: f.format, from_size: size, to_format: to.clone(), to_size: size,
+        flags: if encoding { nz.ff.scale.BICUBIC } else { nz.ff.scale.BILINEAR | nz.ff.scale.FULL_CHR_H_INT }, threads: 1,
+        from_space: if encoding { rgb } else { yuv }, to_space: if encoding { yuv } else { rgb },
+    })?
+    defer Scaler.close(move scaler)
+    let out = Frame.video(to, f.width, f.height)?
+    errdefer Frame.close(move out)
+    Frame.set_colors(mut out, if hdr { HLG_COLORS } else { SDR_COLORS })
+    Scaler.run(mut scaler, from_, mut out)?
+    out
+}
+
+priv const SDR_COLORS: Colors = Colors { matrix: 1, primaries: 1, transfer: 1, range: 1 }
+priv const HLG_COLORS: Colors = Colors { matrix: 9, primaries: 9, transfer: 18, range: 1 }
+
+priv fn drained(mut e: Encoder, mut p: Packet, mut to: Output, stream: u32, base: Rational) -> () needs { Ff } fails { Error } {
+    while Encoder.receive(mut e, mut p)? == .Done {
+        let (pts, dts, _) = p.times()
+        Packet.set_times(mut p, pts, dts, 1)
+        Output.write(mut to, mut p, stream, base, true)?
+    }
+}
+
+/// Writes `frames` painted pictures as an export does.
+priv fn filmed(path: str, muxer: str, o: VideoOptions, tag: Option<str>, frames: u64, paint: Paint) -> () needs { Ff } fails { Error } {
+    let to = Output.create(path, muxer)?
+    match (try film(mut to, o, tag, frames, paint)) {
+        .Ok(_) => Output.finish(move to)?,
+        .Err(e) => {
+            Output.abandon(move to)
+            fail e
+        }
+    }
+}
+
+priv fn film(mut to: Output, o: VideoOptions, tag: Option<str>, frames: u64, paint: Paint) -> () needs { Ff } fails { Error } {
+    let e = Encoder.video(.{ global_header: to.wants_global_header(), ..o.clone() })?
+    defer Encoder.close(move e)
+    let stream = Output.add_encoded(mut to, e, o.time_base, tag)?
+    Output.header(mut to, [])?
+    let packet = Packet.new()?
+    defer Packet.close(move packet)
+    for i in 0..frames {
+        let rgba = Frame.video(if paint == .White { "rgba64le" } else { "rgba" }, o.width, o.height)?
+        defer Frame.close(move rgba)
+        let (w, h) = (o.width.to_u64(), o.height.to_u64())
+        Frame.write_plane(mut rgba, 0, if paint == .White { Vec.filled<u8>(w * h * 8, 255) } else { painted(i, w, h, paint == .Fading) })
+        let yuv = converted(rgba, o.format, o.colors.matrix == 9)?
+        defer Frame.close(move yuv)
+        Frame.set_pts(mut yuv, i.to_i64())
+        let _ = Encoder.send(mut e, .Some(yuv))?
+        drained(mut e, mut packet, mut to, stream, o.time_base)?
+    }
+    let _ = Encoder.send(mut e, .None)?
+    drained(mut e, mut packet, mut to, stream, o.time_base)?
+}
+
+priv struct Written {
+    name: str, format: str, colors: Colors = SDR_COLORS, private: Vec<(str, str)> = [], bit_rate: Option<i64> = .None,
+    level: Option<i32> = .None, tag: Option<str> = .None, codec: str, profile: str, decoded: str, code: str, hardware: bool = false, alpha: bool = false,
+}
+
+/// Every encoder an export uses, as `encoder.rs` opens it.
+priv fn encoders() -> Vec<Written> {
+    let hvc1: Option<str> = .Some("hvc1")
+    [
+        Written { name: "libx264", format: "yuv420p", private: [("preset", "medium"), ("profile", "high"), ("crf", "18")], codec: "h264", profile: "High", decoded: "yuv420p", code: "avc1" },
+        Written { name: "libx265", format: "yuv420p", private: [("preset", "medium"), ("x265-params", "log-level=error"), ("crf", "18")], tag: hvc1.clone(), codec: "hevc", profile: "Main", decoded: "yuv420p", code: "hvc1" },
+        Written { name: "libx265", format: "yuv420p10le", colors: HLG_COLORS, private: [("preset", "medium"), ("x265-params", "log-level=error"), ("crf", "18")], tag: hvc1.clone(), codec: "hevc", profile: "Main 10", decoded: "yuv420p10le", code: "hvc1" },
+        Written { name: "libsvtav1", format: "yuv420p", private: [("preset", "8"), ("crf", "22")], codec: "av1", profile: "Main", decoded: "yuv420p", code: "av01" },
+        Written { name: "prores_ks", format: "yuv422p10le", private: [("profile", "3"), ("vendor", "apl0")], codec: "prores", profile: "HQ", decoded: "yuv422p10le", code: "apch" },
+        Written { name: "prores_ks", format: "yuva444p10le", private: [("profile", "4"), ("vendor", "apl0")], codec: "prores", profile: "4444", decoded: "yuva444p12le", code: "ap4h", alpha: true },
+        Written { name: "h264_videotoolbox", format: "yuv420p", bit_rate: .Some(4_000_000), codec: "h264", profile: "High", decoded: "yuv420p", code: "avc1", hardware: true },
+        Written { name: "hevc_videotoolbox", format: "yuv420p", bit_rate: .Some(4_000_000), level: .Some(1), tag: hvc1.clone(), codec: "hevc", profile: "Main", decoded: "yuv420p", code: "hvc1", hardware: true },
+        Written { name: "hevc_videotoolbox", format: "p010le", colors: HLG_COLORS, bit_rate: .Some(4_000_000), level: .Some(2), tag: move hvc1, codec: "hevc", profile: "Main 10", decoded: "yuv420p10le", code: "hvc1", hardware: true },
+        Written { name: "prores_videotoolbox", format: "p210le", private: [("profile", "3")], codec: "prores", profile: "HQ", decoded: "yuv422p10le", code: "apch", hardware: true },
+        Written { name: "prores_videotoolbox", format: "ayuv64le", private: [("profile", "4")], codec: "prores", profile: "4444", decoded: "yuva444p12le", code: "ap4h", hardware: true, alpha: true },
+    ]
+}
+
+priv fn four_letters(tag: u32) -> str {
+    let out = ""
+    for i in 0..4u32 { out.push_byte((tag >> (i * 8) & 127).to_u8()) }
+    out
+}
+
+/// The mean and the largest difference of two pictures.
+priv fn apart(a: [u8], b: [u8]) -> (f64, u8) {
+    let (sum, most): (u64, u8) = (0, 0)
+    for i in 0..a.len() {
+        let d = if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }
+        sum += d.to_u64()
+        most = std.num.max(most, d)
+    }
+    (sum.to_f64() / a.len().to_f64(), most)
+}
+
+test "every encoder of an export writes a file that holds its pictures, colours and codec" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        let all = encoders()
+        for at in 0..all.len() {
+            let w = all[at]
+            if encoder([w.name.clone()]) is .None {
+                std.test.assert_msg(w.hardware, "${w.name} is missing")
+                continue
+            }
+            let muxer = if w.codec == "prores" { "mov" } else { "mp4" }
+            let path = dir.join("$at.$muxer")?
+            let label = "${w.name} ${w.format}"
+            let options = VideoOptions {
+                name: w.name.clone(), width: 640, height: 360, format: w.format.clone(), time_base: .{ num: 1, den: 30 }, frame_rate: .{ num: 30, den: 1 },
+                colors: w.colors, bit_rate: w.bit_rate, profile: w.level, private: w.private.clone(),
+            }
+            let failed = try { filmed(path, muxer, options, w.tag, 6, if w.alpha { .Fading } else { .Colours })?; "" } catch { Error { text, .. } => text }
+            std.test.assert_eq_str(label, failed, "")
+            let input = Input.open(path, .None, true)?
+            let s = input.streams()[0].clone()
+            Input.close(move input)
+            std.test.assert_eq_str(label, s.codec, w.codec)
+            std.test.assert_eq_str(label, four_letters(s.codec_tag), w.code)
+            std.test.assert_eq_str(label, s.profile ?? "", w.profile)
+            std.test.assert_msg(s.colors == w.colors, "$label says ${s.colors}")
+            let shots = decoded(path, .Video, .{})?
+            std.test.assert_msg(shots.len() == 6, "$label has ${shots.len()} frames")
+            for i in 0..shots.len() {
+                let one = shots[i]
+                std.test.assert_eq_str(label, one.facts.format, w.decoded)
+                let back = rgba(one, w.colors.matrix == 9)?
+                let (mean, most) = apart(back, painted(i, 640, 360, w.alpha))
+                std.test.assert_msg(mean < 2.0, "$label: frame $i is off by $mean, at most $most")
+            }
+        }
+    }
+}
+
+priv fn rgba(s: Shot, hdr: bool) -> Vec<u8> needs { Ff } fails { Error } {
+    let f = Frame.video(s.facts.format, s.facts.width, s.facts.height)?
+    defer Frame.close(move f)
+    let at: u64 = 0
+    for plane in 0..4u32 {
+        let (row, rows) = f.plane(plane)
+        if row == 0 { break }
+        Frame.write_plane(mut f, plane, s.data[at..at + row * rows])
+        at += row * rows
+    }
+    let out = converted(f, "rgba", hdr)?
+    defer Frame.close(move out)
+    shot(out).data
+}
+
+/// `videotoolbox_writes_hdr_in_ten_bits` of the Rust engine, and the same of the software encoder.
+test "white of an HDR export is 940 in ten bits" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        for (name, format) in [("libx265", "yuv420p10le"), ("hevc_videotoolbox", "p010le")] {
+            if encoder(["$name"]) is .None { continue }
+            let path = dir.join("$name.mp4")?
+            let options = VideoOptions {
+                name: "$name", width: 640, height: 360, format: "$format", time_base: .{ num: 1, den: 30 }, frame_rate: .{ num: 30, den: 1 },
+                colors: HLG_COLORS, profile: .Some(nz.ff.profile.HEVC_MAIN_10), bit_rate: .Some(2_000_000),
+                private: if name == "libx265" { [("x265-params", "log-level=error")] } else { [] },
+            }
+            filmed(path, "mp4", options, .Some("hvc1"), 3, .White)?
+            let shots = decoded(path, .Video, .{})?
+            assert shots.len() == 3
+            for one in shots {
+                assert one.facts.colors == HLG_COLORS && one.facts.format == "yuv420p10le"
+                let luma = one.data[0].to_u32() | one.data[1].to_u32() << 8
+                std.test.assert_msg(luma >= 932 && luma <= 948, "$name: white is $luma")
+            }
+        }
+    }
+}
+
+/// Why the file does not open, or the frames it gives.
+priv fn opened(path: str) -> Result<u64, str> needs { Ff } {
+    try { .Ok(decoded(path, .Video, .{})?.len()) } catch { Error { text, .. } => .Err(text) }
+}
+
+test "a file that is missing, broken or cut short says why or gives the frames it still has" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        let invalid: Result<u64, str> = .Err("Invalid data found when processing input")
+        assert opened(dir.join("nowhere.mp4")?) == .Err("No such file or directory")
+        assert opened("a\0b") == .Err("Invalid argument")
+        let bad = dir.join("bad.mp4")?
+        std.sys.Fs.write(bad, [])?
+        assert opened(bad) == invalid
+        std.sys.write_text(bad, "This is a letter, not a video.\n".repeat(50))?
+        assert opened(bad) == invalid
+
+        let film = dir.join("film.mp4")?
+        let source: Vec<str> = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=6", "-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p"]
+        let plain = source.clone()
+        plain.push("$film")
+        let _ = ffmpeg(plain)
+        let bytes = std.sys.Fs.read(film)?
+        std.sys.Fs.write(bad, bytes.slice(0, bytes.len() / 2))?
+        assert opened(bad) == invalid
+
+        let first = source.clone()
+        for arg in ["-movflags", "+faststart"] { first.push("$arg") }
+        first.push("$film")
+        let _ = ffmpeg(first)
+        let bytes = std.sys.Fs.read(film)?
+        std.sys.Fs.write(bad, bytes.slice(0, bytes.len() / 2))?
+        let .Ok(left) = opened(bad) else { assert false; return }
+        std.test.assert_msg(left > 10 && left < 50, "half a film has $left of 60 frames")
+
+        let stream = dir.join("film.mkv")?
+        let other = source.clone()
+        other.push("$stream")
+        let _ = ffmpeg(other)
+        let bytes = std.sys.Fs.read(stream)?
+        let middle = bytes.len() / 2
+        for i in middle..middle + bytes.len() / 10 { bytes[i] = (i * 37 % 251).to_u8() }
+        std.sys.Fs.write(bad, bytes)?
+        let .Ok(left) = opened(bad) else { assert false; return }
+        std.test.assert_msg(left > 20 && left < 60, "a damaged film has $left of 60 frames")
+
+        let list = dir.join("list.m3u8")?
+        std.sys.write_text(list, "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n$film\n#EXT-X-ENDLIST\n")?
+        assert opened(list) == .Err("Invalid argument")
+        let list = dir.join("list.ffconcat")?
+        std.sys.write_text(list, "ffconcat version 1.0\nfile '$film'\n")?
+        assert opened(list) == .Err("Invalid argument")
+    }
+}
+
+/// What an encoder, a file or a converter refuses.
+priv fn refusal(name: str, format: str, width: u32) -> str needs { Ff } {
+    try {
+        Encoder.close(Encoder.video(.{
+            name: name.clone(), width, height: 90, format: format.clone(), time_base: .{ num: 1, den: 30 }, frame_rate: .{ num: 30, den: 1 }, colors: SDR_COLORS,
+        })?)
+        ""
+    } catch { Error { text, .. } => text }
+}
+
+test "what cannot be made is refused with its reason" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        assert refusal("libnothing", "yuv420p", 160) == "Encoder not found"
+        assert refusal("libx264", "nothing", 160) == "Invalid argument"
+        assert refusal("libx264", "yuv420p", 0) == "Invalid argument"
+        assert refusal("libx264", "p210le", 160) == "Invalid argument"
+        let nowhere = try { Output.abandon(Output.create(dir.join("no/a.mp4")?, "mp4")?); "" } catch { Error { text, .. } => text, std.sys.IoError { .. } => "?" }
+        assert nowhere == "No such file or directory"
+        let muxer = try { Output.abandon(Output.create(dir.join("a.mp4")?, "nothing")?); "" } catch { Error { text, .. } => text, std.sys.IoError { .. } => "?" }
+        assert muxer == "Invalid argument"
+        let picture = dir.join("big.png")?
+        let _ = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=400x300", "-frames:v", "1", "$picture"])
+        assert decoded(picture, .Video, .{ max_pixels: .Some(400 * 300) })?.len() == 1
+        let larger = try { let _ = decoded(picture, .Video, .{ max_pixels: .Some(400 * 300 - 1) })?; "" } catch { Error { text, .. } => text }
+        assert larger == "Invalid argument"
+        let f = Frame.video("yuv420p", 16, 16)?
+        defer Frame.close(move f)
+        assert (try Frame.crop(mut f, 16, 0, 0, 0)) is .Err(_)
+        assert try { Frame.close(Frame.from_hardware(f, false)?); false } catch { Error { .. } => true }
+        assert encoder(["libnothing", "libx264"]) == .Some("libx264")
+        assert encoder_of("mjpeg") == .Some("mjpeg") && encoder_of("nothing") == .None
+        assert pixel("yuva444p10le") == .Some(Pixel { planes: 4, alpha: true, rgb: false, chroma_width: 0, chroma_height: 0 })
+        assert pixel("pal8") == .Some(Pixel { planes: 1, alpha: true, rgb: true, chroma_width: 0, chroma_height: 0 }) && pixel("nothing") == .None
+    }
+}
+
+/// A tone of 440 Hz at half of full scale, `n` samples of 48 kHz for each ear, the right one upside down.
+priv fn tone(n: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(n * 2)
+    for i in 0..n {
+        let s = std.f64.sin(i.to_f64() * 440.0 * std.f64.TAU / 48000.0).to_f32() * 0.5
+        out.push(s)
+        out.push(-s)
+    }
+    out
+}
+
+priv fn sounded(path: str, muxer: str, o: SoundOptions, sound: Vec<f32>) -> () needs { Ff } fails { Error } {
+    let to = Output.create(path, muxer)?
+    match (try voiced(mut to, o, sound)) {
+        .Ok(_) => Output.finish(move to)?,
+        .Err(e) => {
+            Output.abandon(move to)
+            fail e
+        }
+    }
+}
+
+priv fn voiced(mut to: Output, o: SoundOptions, sound: Vec<f32>) -> () needs { Ff } fails { Error } {
+    let e = Encoder.sound(.{ global_header: to.wants_global_header(), ..o.clone() })?
+    defer Encoder.close(move e)
+    let base = Rational { num: 1, den: 48000 }
+    let stream = Output.add_encoded(mut to, e, base, .None)?
+    Output.header(mut to, [])?
+    let packet = Packet.new()?
+    defer Packet.close(move packet)
+    let step: u64 = if e.frame_size() == 0 { 4096 } else { e.frame_size().to_u64() }
+    let at: u64 = 0
+    while at < sound.len() / 2 {
+        let n = std.num.min(step, sound.len() / 2 - at)
+        let f = Frame.stereo(o.format, n.to_u32())?
+        defer Frame.close(move f)
+        if o.format == "fltp" {
+            for ear in 0..2u32 { Frame.write_floats(mut f, ear, [sound[(at + i) * 2 + ear.to_u64()] for i in 0..n]) }
+        } else {
+            Frame.write_ints(mut f, 0, [std.f32.round(sound[at * 2 + i] * 8388607.0).to_i32() << 8 for i in 0..n * 2])
+        }
+        Frame.set_pts(mut f, at.to_i64())
+        let _ = Encoder.send(mut e, .Some(f))?
+        spoken(mut e, mut packet, mut to, stream, base)?
+        at += n
+    }
+    let _ = Encoder.send(mut e, .None)?
+    spoken(mut e, mut packet, mut to, stream, base)?
+}
+
+priv fn spoken(mut e: Encoder, mut p: Packet, mut to: Output, stream: u32, base: Rational) -> () needs { Ff } fails { Error } {
+    while Encoder.receive(mut e, mut p)? == .Done { Output.write(mut to, mut p, stream, base, true)? }
+}
+
+/// The sound of a file at 48 kHz in `channels`; `format` is what its decoder gives.
+priv fn heard(path: str, format: str, channels: u32) -> Vec<f32> needs { Ff } fails { Error } {
+    let input = Input.open(path, .None, true)?
+    defer Input.close(move input)
+    let stream = input.best(.Audio) ?? 0
+    let decoder = Decoder.open(input, stream, .{})?
+    defer Decoder.close(move decoder)
+    let packet = Packet.new()?
+    defer Packet.close(move packet)
+    let frame = Frame.new()?
+    defer Frame.close(move frame)
+    let facts = input.streams()[stream.to_u64()].clone()
+    let sound = FrameFacts {
+        width: 0, height: 0, format: "$format", colors: SDR_COLORS, samples: 0, sample_rate: facts.sample_rate, channels: facts.channels, layout: 0,
+        pts: .None, time: .None, is_key: false, display_matrix: .None,
+    }
+    let r = Resampler.new(sound, 48000, channels)?
+    defer Resampler.close(move r)
+    let out: Vec<f32> = []
+    let part = Vec.filled<f32>(32768, 0.0)
+    let more = true
+    while more {
+        more = input.next(mut packet)
+        if more && packet.stream() != stream { continue }
+        let _ = decoder.send(if more { .Some(packet) } else { .None })?
+        while decoder.receive(mut frame)? == .Done {
+            let n = Resampler.run(mut r, .Some(frame), mut part.slice_mut(0, part.len()))?
+            for i in 0..n * channels.to_u64() { out.push(part[i]) }
+        }
+    }
+    while true {
+        let n = Resampler.run(mut r, .None, mut part.slice_mut(0, part.len()))?
+        if n == 0 { break }
+        for i in 0..n * channels.to_u64() { out.push(part[i]) }
+    }
+    out
+}
+
+/// The mean power of the middle half of a sound. The tone here has 0.125, and LAME makes it 0.1176, also in FFmpeg's own
+/// program.
+priv fn power(sound: [f32], channel: u64, channels: u64) -> f64 {
+    let (sum, n): (f64, u64) = (0.0, sound.len() / channels)
+    for i in n / 4..n * 3 / 4 {
+        let s = sound[i * channels + channel].to_f64()
+        sum += s * s
+    }
+    sum / (n / 2).to_f64()
+}
+
+test "sound comes back from every encoder of an export, and mono at its own level" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        let sound = tone(48000)
+        let exact: Vec<(str, SoundOptions)> = [
+            ("wav", SoundOptions { name: "pcm_s24le", format: "s32" }),
+            ("flac", SoundOptions { name: "flac", format: "s32", raw_bits: .Some(24) }),
+        ]
+        for (muxer, o) in exact {
+            let path = dir.join("a.$muxer")?
+            sounded(path, muxer, o, sound)?
+            let back = heard(path, o.format, 2)?
+            assert back.len() == sound.len()
+            let most: f32 = 0.0
+            for i in 0..back.len() { most = std.f32.max(most, std.f32.abs(back[i] - sound[i])) }
+            std.test.assert_msg(most < 0.0000002, "$muxer is off by $most")
+        }
+        let lossy: Vec<(str, SoundOptions, f64)> = [
+            ("mp4", SoundOptions { name: "aac", format: "fltp", bit_rate: .Some(192000) }, 0.125),
+            ("mp3", SoundOptions { name: "libmp3lame", format: "fltp", bit_rate: .Some(192000) }, 0.1176),
+        ]
+        for (muxer, o, level) in lossy {
+            let path = dir.join("b.$muxer")?
+            sounded(path, muxer, o, sound)?
+            let back = heard(path, o.format, 2)?
+            for ear in 0..2u64 {
+                let p = power(back, ear, 2)
+                std.test.assert_msg(std.f64.abs(p - level) < 0.001, "$muxer has a power of $p")
+            }
+        }
+        let mono = dir.join("mono.wav")?
+        let _ = ffmpeg(["-f", "lavfi", "-i", "aevalsrc=0.5*sin(440*2*PI*t):s=44100:d=1", "-c:a", "pcm_s16le", "$mono"])
+        let back = heard(mono, "s16", 1)?
+        std.test.assert_msg(back.len() == 48000, "a second of 44.1 kHz became ${back.len()} samples")
+        let p = power(back, 0, 1)
+        std.test.assert_msg(p > 0.1249 && p < 0.1251, "mono has a power of $p")
+    }
+}
+
+/// A path is a video whose packets go into a new MP4 as they are, as a downloaded picture and sound are joined.
+priv fn copied(from_: str, path: str) -> () needs { Ff } fails { Error } {
+    let input = Input.open(from_, .None, true)?
+    defer Input.close(move input)
+    let to = Output.create(path, "mp4")?
+    match (try copy(mut input, mut to)) {
+        .Ok(_) => Output.finish(move to)?,
+        .Err(e) => {
+            Output.abandon(move to)
+            fail e
+        }
+    }
+}
+
+priv fn copy(mut input: Input, mut to: Output) -> () needs { Ff } fails { Error } {
+    let base = input.streams()[0].time_base
+    let stream = Output.add_copied(mut to, input, 0)?
+    Output.header(mut to, [])?
+    let packet = Packet.new()?
+    defer Packet.close(move packet)
+    while Input.next(mut input, mut packet) { Output.write(mut to, mut packet, stream, base, true)? }
+}
+
+test "packets copied into another file decode to the same pictures, and a seek lands on the keyframe before" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        let from_ = dir.join("a.mkv")?
+        let to = dir.join("b.mp4")?
+        let _ = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=5", "-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p", "-metadata", "title=Léto", "$from_"])
+        copied(from_, to)?
+        let a = decoded(from_, .Video, .{})?
+        let b = decoded(to, .Video, .{})?
+        assert a.len() == 50 && b.len() == 50
+        for i in 0..50u64 { assert a[i].data == b[i].data }
+
+        let input = Input.open(from_, .None, true)?
+        defer Input.close(move input)
+        assert input.format() == "matroska,webm"
+        assert input.duration_us() == 5_000_000 && input.start_us() == 0
+        let title = false
+        for (key, value) in input.tags() { if key == "title" && value == "Léto" { title = true } }
+        assert title
+        let base = input.streams()[0].time_base
+        let packet = Packet.new()?
+        defer Packet.close(move packet)
+        for (at, key) in [(2_350_000i64, 2_000_000i64), (4_000_000, 4_000_000), (900_000, 0)] {
+            let ts = rescale(at, .{ num: 1, den: 1_000_000 }, base, true)
+            Input.seek(mut input, .Some(0), std.i64.MIN, ts, ts)?
+            assert Input.read(mut input, mut packet)? == .Done
+            let (pts, _, _) = packet.times()
+            assert packet.is_key() && rescale(pts ?? -1, base, .{ num: 1, den: 1_000_000 }, false) == key
+            let known = input.keyframe_before(0, ts)
+            assert rescale(known ?? -1, base, .{ num: 1, den: 1_000_000 }, false) == key
+        }
+        while Input.read(mut input, mut packet)? == .Done {}
+        assert Input.read(mut input, mut packet)? == .End
+    }
+}
+
+@target(os: "macos")
+test "the tiles of a HEIC photo join to the picture FFmpeg's own program joins" {
+    provide { std.sys.Host, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        let png = dir.join("a.png")?
+        let photo = dir.join("a.heic")?
+        let _ = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=1300x900", "-frames:v", "1", "$png"])
+        let sips = std.sys.command("sips")
+        sips.args = ["-s", "format", "heic", "$png", "--out", "$photo"]
+        let _ = std.sys.Process.run(sips)?
+        let input = Input.open(photo, .None, true)?
+        defer Input.close(move input)
+        let grids = input.grids()
+        assert grids.len() == 1
+        let grid = grids[0].clone()
+        assert grid.primary && grid.picture == [0, 0, 1300, 900] && grid.tiles.len() == 6
+        let decoder = Decoder.open(input, grid.tiles[0].0, .{})?
+        defer Decoder.close(move decoder)
+        let format = decoder.facts().pixel
+        let canvas = Frame.video(format, grid.canvas.0.to_u32(), grid.canvas.1.to_u32())?
+        defer Frame.close(move canvas)
+        Frame.set_colors(mut canvas, decoder.facts().colors)
+        Frame.fill_black(mut canvas)?
+        let packet = Packet.new()?
+        defer Packet.close(move packet)
+        let tile = Frame.new()?
+        defer Frame.close(move tile)
+        let more = true
+        while more {
+            more = Input.next(mut input, mut packet)
+            if more { Packet.set_times(mut packet, .Some(packet.stream().to_i64()), .None, 0) }
+            let _ = Decoder.send(mut decoder, if more { .Some(packet) } else { .None })?
+            while Decoder.receive(mut decoder, mut tile)? == .Done {
+                for (stream, x, y) in grid.tiles {
+                    if tile.facts().pts == .Some(stream.to_i64()) { assert Frame.paste(mut canvas, tile, x.to_u32(), y.to_u32()) }
+                }
+            }
+        }
+        assert !Frame.paste(mut canvas, tile, 5000, 0)
+        Frame.crop(mut canvas, 0, 0, (grid.canvas.0 - 1300).to_u32(), (grid.canvas.1 - 900).to_u32())?
+        assert shot(canvas).data == reference(photo, format, dir.join("raw")?)?
+    }
+}
+
+/// Reads a whole file on a thread of its own, as the preview does.
+priv fn counted(move path: str) -> u64 needs { Ff } { opened(path).ok() ?? 0 }
+
+test "a file decodes on another thread, and its frame goes on to a third" {
+    provide { std.sys.Host, std.sys.Threads.Live, Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        let path = dir.join("a.mp4")?
+        let _ = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "$path"])
+        let threads: Vec<std.sys.Thread<u64>> = Vec.new_linear()
+        for _ in 0..3 {
+            match std.sys.Thread.spawn(path.clone(), .{}, { move p => counted(move p) }) {
+                .Ok(t) => threads.push_linear(move t),
+                .Err(_) => assert false
+            }
+        }
+        threads.drain_with { move t => assert std.sys.Thread.join(move t) == 20 }
+        let f = Frame.video("rgba", 2, 2)?
+        Frame.write_plane(mut f, 0, Vec.filled<u8>(16, 7))
+        let t = std.sys.Thread.spawn(move f, .{}, { move f => { let s = shot(f); Frame.close(move f); s.data } })
+        match move t {
+            .Ok(t) => { assert std.sys.Thread.join(move t) == Vec.filled<u8>(16, 7) }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                Frame.close(move arg)
+                assert false
+            }
+        }
+    }
+}
+
+/// A JPEG of 16 x 16 painted pixels at `quality`, as covers are saved.
+priv fn jpeg(quality: i32) -> Vec<u8> needs { Ff } fails { Error } {
+    let full = Colors { matrix: nz.ff.color.BT470BG, primaries: nz.ff.color.UNSPECIFIED, transfer: nz.ff.color.UNSPECIFIED, range: nz.ff.color.FULL }
+    let e = Encoder.video(.{
+        name: "mjpeg", width: 64, height: 64, format: "yuv420p", time_base: .{ num: 1, den: 1 }, frame_rate: .{ num: 0, den: 1 }, colors: full,
+        quality: .Some(quality),
+    })?
+    defer Encoder.close(move e)
+    let picture = Frame.video("rgba", 64, 64)?
+    defer Frame.close(move picture)
+    Frame.write_plane(mut picture, 0, painted(0, 64, 64, false))
+    let scaler = Scaler.new(.{
+        from_format: "rgba", from_size: (64, 64), to_format: "yuv420p", to_size: (64, 64), flags: nz.ff.scale.BICUBIC, threads: 1,
+        from_space: (nz.ff.space.DEFAULT, true), to_space: (nz.ff.space.ITU601, true),
+    })?
+    defer Scaler.close(move scaler)
+    let yuv = Frame.video("yuv420p", 64, 64)?
+    defer Frame.close(move yuv)
+    Scaler.run(mut scaler, picture, mut yuv)?
+    Frame.set_colors(mut yuv, full)
+    Frame.set_pts(mut yuv, 0)
+    Frame.set_quality(mut yuv, quality)
+    let _ = Encoder.send(mut e, .Some(yuv))?
+    let _ = Encoder.send(mut e, .None)?
+    let packet = Packet.new()?
+    defer Packet.close(move packet)
+    let _ = Encoder.receive(mut e, mut packet)?
+    packet.bytes()
+}
+
+test "a picture becomes a JPEG of the quality asked for" {
+    provide { std.sys.Host, Ff } {
+        let (best, small) = (jpeg(2)?, jpeg(31)?)
+        assert best[0] == 0xff && best[1] == 0xd8 && best.len() > small.len()
+        let dir = std.r#test.TempDir.with_prefix("nz-ff")?
+        defer dir.close()?
+        let path = dir.join("a.jpg")?
+        std.sys.Fs.write(path, best)?
+        let raw = reference(path, "rgba", dir.join("raw")?)?
+        let (mean, most) = apart(raw, painted(0, 64, 64, false))
+        std.test.assert_msg(mean < 2.0, "the JPEG is off by $mean, at most $most")
+    }
+}

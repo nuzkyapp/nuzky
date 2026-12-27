@@ -1,0 +1,72 @@
+namespace nz.ff
+
+/// The numbers of `nz.ff.scale` and, for the matrices with whether each side has the full range, of `nz.ff.space`.
+pub struct ScalerOptions {
+    pub from_format: str,
+    pub from_size: (u32, u32),
+    pub to_format: str,
+    pub to_size: (u32, u32),
+    pub flags: i32,
+    /// Each converts a band of rows.
+    pub threads: u32,
+    pub from_space: (i32, bool),
+    pub to_space: (i32, bool),
+}
+
+/// Converts pictures of one size and format into another.
+pub fn Scaler.new(o: ScalerOptions) -> Scaler needs { Ff } fails { Error } {
+    let (from_format, to_format) = (pixel_format(o.from_format)?, pixel_format(o.to_format)?)
+    let .Some(scaler) = Ff.scaler() else { fail error(Ff.no_memory()) }
+    errdefer Scaler.close(move scaler)
+    done(Ff.scaler_set(scaler, c"srcw", o.from_size.0.to_i64()))?
+    done(Ff.scaler_set(scaler, c"srch", o.from_size.1.to_i64()))?
+    done(Ff.scaler_set(scaler, c"src_format", from_format.to_i64()))?
+    done(Ff.scaler_set(scaler, c"dstw", o.to_size.0.to_i64()))?
+    done(Ff.scaler_set(scaler, c"dsth", o.to_size.1.to_i64()))?
+    done(Ff.scaler_set(scaler, c"dst_format", to_format.to_i64()))?
+    done(Ff.scaler_set(scaler, c"sws_flags", o.flags.to_i64()))?
+    done(Ff.scaler_set(scaler, c"threads", o.threads.to_i64()))?
+    done(Ff.scaler_init(scaler))?
+    Ff.scaler_spaces(scaler, o.from_space.0, flag(o.from_space.1), o.to_space.0, flag(o.to_space.1))
+    scaler
+}
+
+pub fn Scaler.run(mut s: Scaler, from_: Frame, mut to: Frame) -> () needs { Ff } fails { Error } { done(Ff.scale(s, to, from_))? }
+
+pub fn Scaler.close(move s: Scaler) needs { Ff } {
+    Ff.free_scaler(s)
+    let Scaler { .. } = move s
+}
+
+/// Turns sound into 32-bit floats, the channels of a sample beside each other.
+pub linear struct Resampler { priv at: Ptr, priv channels: u32, priv rate: u32 }
+
+/// `from_` are the facts of a frame of the sound. More channels than `to_channels` are mixed as FFmpeg does, and mono
+/// into two loses 3 dB.
+pub fn Resampler.new(from_: FrameFacts, to_rate: u32, to_channels: u32) -> Resampler needs { Ff } fails { Error } {
+    let format = sample_format(from_.format)?
+    let code: i32 = 0
+    let made = Ff.resampler(
+        from_.layout, from_.channels.to_i32(), format, from_.sample_rate.to_i32(), to_channels.to_i32(), to_rate.to_i32(), mut code,
+    )
+    let .Some(at) = made else { fail error(code) }
+    Resampler { at, channels: to_channels, rate: to_rate }
+}
+
+/// Writes to `out` and answers for how many samples of each channel. What does not fit is kept for the next call;
+/// without a frame it gives what it still holds, 0 when that is all.
+pub fn Resampler.run(mut r: Resampler, f: Option<view Frame>, mut out: [f32]) -> u64 needs { Ff } fails { Error } {
+    let frame: Option<Ptr> = if f is .Some(some) { .Some(Ptr { raw: some.raw }) } else { .None }
+    let room = std.num.min(out.len() / r.channels.to_u64(), std.i32.MAX.to_u64()).to_i32()
+    let n = Ff.resample(r.at, frame, mut out, room)
+    done(n)?
+    n.to_u64()
+}
+
+/// How many samples at the new rate it still holds.
+pub fn Resampler.delay(r: Resampler) -> i64 needs { Ff } { Ff.resampler_delay(r.at, r.rate.to_i64()) }
+
+pub fn Resampler.close(move r: Resampler) needs { Ff } {
+    Ff.free_resampler(r.at)
+    let Resampler { .. } = move r
+}

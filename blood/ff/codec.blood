@@ -1,0 +1,187 @@
+namespace nz.ff
+
+@derive(Copy, std.Eq, std.Show) pub enum Hardware { VideoToolbox, D3d11 }
+
+@derive(Copy) pub struct DecoderOptions {
+    pub threading: Threading = .Frame { count: 4 },
+    /// Pictures of more pixels are refused before there is room made for them.
+    pub max_pixels: Option<i64> = .None,
+    /// Decodes there and leaves the pictures there, see `Frame.from_hardware`. What the hardware refuses is decoded in
+    /// software, and its frames have another format.
+    pub hardware: Option<Hardware> = .None,
+    /// Fails on errors that a decoder otherwise only writes to its log.
+    pub explode: bool = false,
+}
+
+/// The size, format and colours a decoder knows of its pictures before it has one and after each.
+pub struct DecoderFacts { pub width: u32, pub height: u32, pub pixel: str, pub colors: Colors }
+
+priv fn device_number(h: Hardware) -> i32 needs { Ff } { match h { .VideoToolbox => Ff.videotoolbox(), .D3d11 => Ff.d3d11() } }
+
+/// Whether this FFmpeg can decode the stream on `hardware`; a computer without it still fails in `Decoder.open`.
+pub fn Input.decodes_on(i: Input, stream: u32, hardware: Hardware) -> bool needs { Ff } {
+    assert stream < Ff.streams(i)
+    let raw = RawStream {}
+    Ff.stream(i, stream, mut raw)
+    Ff.decodes_on(raw.codec, device_number(hardware)) != 0
+}
+
+priv fn threads_of(t: Threading) -> (i32, i32) { match t { .Frame { count } => (count.to_i32(), 1), .Slice { count } => (count.to_i32(), 2) } }
+
+pub fn Decoder.open(i: Input, stream: u32, options: DecoderOptions) -> Decoder needs { Ff } fails { Error } {
+    assert stream < Ff.streams(i)
+    let device: i32 = -1
+    if options.hardware is .Some(hardware) {
+        if !Input.decodes_on(i, stream, hardware) { fail error(Ff.no_device()) }
+        device = device_number(hardware)
+    }
+    let (count, kind) = threads_of(options.threading)
+    let code: i32 = 0
+    let opened = Ff.decoder(i, stream, count, kind, options.max_pixels ?? -1, device, flag(options.explode), mut code)
+    let .Some(decoder) = opened else { fail error(code) }
+    decoder
+}
+
+pub fn Decoder.facts(d: Decoder) -> DecoderFacts needs { Ff } {
+    let raw = RawFrame {}
+    Ff.decoder_facts(d, mut raw)
+    DecoderFacts {
+        width: raw.width.to_u32(), height: raw.height.to_u32(), pixel: Ff.pixel_name(raw.format) ?? "", colors: colors_of(raw),
+    }
+}
+
+/// Hands over a packet, or with `.None` says that no more come. `.Again` means it was not taken: receive first.
+pub fn Decoder.send(mut d: Decoder, p: Option<view Packet>) -> Step needs { Ff } fails { Error } {
+    let packet: Option<Ptr> = if p is .Some(some) { .Some(Ptr { raw: some.raw }) } else { .None }
+    step(Ff.send_packet(d, packet))?
+}
+
+pub fn Decoder.receive(mut d: Decoder, mut f: Frame) -> Step needs { Ff } fails { Error } { step(Ff.receive_frame(d, f))? }
+
+/// Forgets what it was decoding, after a seek.
+pub fn Decoder.flush(mut d: Decoder) needs { Ff } { Ff.flush(d) }
+
+pub fn Decoder.close(move d: Decoder) needs { Ff } {
+    Ff.free_decoder(d)
+    let Decoder { .. } = move d
+}
+
+/// The first of `names` this FFmpeg has an encoder for.
+pub fn encoder(names: [str]) -> Option<str> needs { Ff } {
+    for name in names {
+        if encoder_named(name) is .Some(found) { return .Some(found.clone()) }
+    }
+    .None
+}
+
+priv fn encoder_named(name: str) -> Option<str> needs { Ff } {
+    provide { std.mem.Arena } { Ff.encoder_named(c_text(name) catch { Error { .. } => return .None }) }
+}
+
+/// The encoder FFmpeg takes for a codec, such as `h264`, when none is named.
+pub fn encoder_of(codec: str) -> Option<str> needs { Ff } {
+    provide { std.mem.Arena } { Ff.encoder_of(c_text(codec) catch { Error { .. } => return .None }) }
+}
+
+pub struct VideoOptions {
+    pub name: str,
+    pub width: u32,
+    pub height: u32,
+    pub format: str,
+    pub time_base: Rational,
+    pub frame_rate: Rational,
+    pub colors: Colors,
+    pub bit_rate: Option<i64> = .None,
+    pub max_rate: Option<i64> = .None,
+    pub buffer_size: Option<i32> = .None,
+    pub profile: Option<i32> = .None,
+    pub gop: Option<u32> = .None,
+    pub max_b_frames: Option<u32> = .None,
+    pub threading: Option<Threading> = .None,
+    /// A fixed quality for each picture, 2 the best and 31 the smallest, as JPEG has it.
+    pub quality: Option<i32> = .None,
+    /// Assigned, not added: the encoder's default flags go, libx264's closed GOP among them.
+    pub global_header: bool = false,
+    /// The encoder's own options, such as `crf`; those it does not know are ignored.
+    pub private: Vec<(str, str)> = [],
+}
+
+pub fn Encoder.video(o: VideoOptions) -> Encoder needs { Ff } fails { Error } {
+    let (threads, thread_type) = if o.threading is .Some(t) { threads_of(t) } else { (-1i32, 0i32) }
+    let raw = RawVideo {
+        bit_rate: o.bit_rate ?? -1, max_rate: o.max_rate ?? -1, buffer_size: o.buffer_size ?? -1,
+        width: side(o.width)?, height: side(o.height)?, format: pixel_format(o.format)?,
+        base: o.time_base, rate: o.frame_rate,
+        matrix: o.colors.matrix, primaries: o.colors.primaries, transfer: o.colors.transfer, range: o.colors.range,
+        profile: o.profile ?? -1, gop: count_of(o.gop), b_frames: count_of(o.max_b_frames), threads, thread_type,
+        quality: o.quality ?? -1, global_header: flag(o.global_header),
+    }
+    let private = packed(o.private)?
+    let code: i32 = 0
+    let opened = provide { std.mem.Arena } { Ff.video_encoder(c_text(o.name)?, raw, private, mut code) }
+    let .Some(encoder) = opened else { fail error(code) }
+    encoder
+}
+
+priv fn count_of(n: Option<u32>) -> i32 { if n is .Some(some) { some.to_i32() } else { -1 } }
+
+/// An encoder of 48 kHz stereo.
+pub struct SoundOptions {
+    pub name: str,
+    pub format: str,
+    pub bit_rate: Option<i64> = .None,
+    /// How many bits of a sample count, for FLAC of 24 bits in 32.
+    pub raw_bits: Option<i32> = .None,
+    pub global_header: bool = false,
+}
+
+pub fn Encoder.sound(o: SoundOptions) -> Encoder needs { Ff } fails { Error } {
+    let format = sample_format(o.format)?
+    let code: i32 = 0
+    let opened = provide { std.mem.Arena } {
+        Ff.sound_encoder(c_text(o.name)?, format, o.bit_rate ?? -1, o.raw_bits ?? -1, flag(o.global_header), mut code)
+    }
+    let .Some(encoder) = opened else { fail error(code) }
+    encoder
+}
+
+/// The samples each frame of sound has to have; 0 when any number will do.
+pub fn Encoder.frame_size(e: Encoder) -> u32 needs { Ff } { std.num.max(Ff.frame_size(e), 0).to_u32() }
+
+/// What a file has to say of the stream this encoder writes. It outlives the encoder and may go to another thread.
+pub fn Encoder.parameters(e: Encoder) -> Parameters needs { Ff } fails { Error } {
+    let code: i32 = 0
+    let .Some(p) = Ff.parameters(e, mut code) else { fail error(code) }
+    p
+}
+
+/// The headers of the stream, which a file keeps once.
+pub fn Encoder.extradata(e: Encoder) -> Vec<u8> needs { Ff } fails { Error } {
+    let p = e.parameters()?
+    defer Parameters.close(move p)
+    p.extradata()
+}
+
+/// Hands over a frame, or with `.None` says that no more come. `.Again` means it was not taken: receive first.
+pub fn Encoder.send(mut e: Encoder, f: Option<view Frame>) -> Step needs { Ff } fails { Error } {
+    let frame: Option<Ptr> = if f is .Some(some) { .Some(Ptr { raw: some.raw }) } else { .None }
+    step(Ff.send_frame(e, frame))?
+}
+
+pub fn Encoder.receive(mut e: Encoder, mut p: Packet) -> Step needs { Ff } fails { Error } { step(Ff.receive_packet(e, p))? }
+
+pub fn Encoder.close(move e: Encoder) needs { Ff } {
+    Ff.free_encoder(e)
+    let Encoder { .. } = move e
+}
+
+pub fn Parameters.extradata(p: Parameters) -> Vec<u8> needs { Ff } {
+    let bytes = Vec.filled<u8>(std.num.max(Ff.extradata_size(p), 0).to_u64(), 0)
+    if bytes.len() > 0 { Ff.extradata(p, mut bytes.slice_mut(0, bytes.len())) }
+    bytes
+}
+
+pub fn Parameters.close(move p: Parameters) needs { Ff } {
+    Ff.free_parameters(p)
+    let Parameters { .. } = move p
+}
