@@ -137,9 +137,13 @@ useEditor.subscribe((s) => {
   if (open && s.snap && !candidateOf(s.snap.project, current)) showBest(s.snap.project);
 });
 
-// The reels are of the timeline they were found on.
+// The reels are of the timeline they were found on, and so is a search without an AI; its transcript goes on, as every
+// timeline shows it.
 useEditor.subscribe((s, prev) => {
-  if (prev.snap && s.snap && !sameTimeline(s.snap, prev.snap)) useReels.setState({ open: false, before: null, trim: null, current: null });
+  if (!prev.snap || !s.snap || sameTimeline(s.snap, prev.snap)) return;
+  const { here } = useReels.getState();
+  if (here?.step === "reels" && here.job) void api.cancelJob(here.job);
+  useReels.setState({ open: false, before: null, trim: null, current: null, here: null, hereFailed: null, searched: null });
 });
 
 // Another project opened: its editor starts on the video, and reels still being made could not be marked made.

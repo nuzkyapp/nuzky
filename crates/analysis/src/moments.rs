@@ -46,37 +46,62 @@ const REACTION_BELOW_DB: f64 = 12.0;
 /// And this far above the pauses of the recording, so music or noise under all of it is none.
 const REACTION_ABOVE_PAUSES_DB: f64 = 9.0;
 
-/// Words that continue what was said before, Czech and English, as `core` writes them.
-const CONTINUES: &str = "and but or because which then also nor yet though although whereas while therefore thus hence \
-     however otherwise plus anyway anyways besides either neither like \
-     a ale nebo protože který která které kteří pak potom takže tudíž proto však jenže jenomže přitom navíc taky také \
-     zároveň dále ani neboli čili což zatímco přestože ačkoli nicméně každopádně jinak i respektive totiž aby že když";
-/// Words that point at something said before.
-const POINTS_BACK: &str = "he she it they him her them his its their that this these those it's that's he's she's they're \
-     there's such both \
-     on ona ono oni ony ho jeho jejich ji ní něj něm nich jim mu to ten ta ti ty toto tohle tento tahle tenhle tyhle tím \
-     tom toho tomu tam takový taková takové oba obě";
-/// People and things a first sentence speaks of as known already, wherever in it they stand.
-const KNOWN_ALREADY: &str = "he she him her his they them their \
-     jeho jejich ho mu ji jí jim jemu němu něho něm nich nimi";
-/// Openings that only clear the throat.
-const THROAT: &str = "so well okay ok right yeah yes no um uh now alright \
-     no tak takže ano ne jo jasně dobře dobrý hm ehm prostě vlastně jako";
-const VIEWER: &str = "you your you're you've you'll yours yourself \
-     ty tě tobě ti tvůj tvoje vy vás vám vámi váš vaše vaši";
-/// "You" in these speaks to nobody.
-const TO_NOBODY: &str = "you know|you see|thank you|víte co|víš co|jak víte|jak vidíte";
-/// A question that only asks for a nod: "It costs more, right?"
-const NODS: &str = "right okay ok yeah huh correct že jo ne viď viďte není";
+/// The words of a language that open or end a moment well or badly, as `core` writes them. Languages stay apart: the
+/// Czech "i" and "a" continue a sentence, the English ones open it.
+struct Lists {
+    /// Words that continue what was said before.
+    continues: &'static str,
+    /// Words that point at something said before.
+    points_back: &'static str,
+    /// People and things a first sentence speaks of as known already, wherever in it they stand.
+    known_already: &'static str,
+    /// Openings that only clear the throat.
+    throat: &'static str,
+    viewer: &'static str,
+    /// Phrases, parted by "|", whose "you" speaks to nobody.
+    to_nobody: &'static str,
+    /// Last words of a question that only asks for a nod: "It costs more, right?"
+    nods: &'static str,
+    /// Phrases no moment needs: greetings, thanks, requests to subscribe and what recognition makes up over silence.
+    housekeeping: &'static str,
+}
+
+const ENGLISH: Lists = Lists {
+    continues: "and but or because which then also nor yet though although whereas while therefore thus hence however \
+                otherwise plus anyway anyways besides either neither like",
+    points_back: "he she it they him them her his its their that this these those it's that's he's she's they're there's \
+                  such both",
+    known_already: "he she him her his they them their",
+    throat: "so well okay ok right yeah yes no um uh now alright",
+    viewer: "you your you're you've you'll yours yourself",
+    to_nobody: "you know|you see|thank you",
+    nods: "right okay ok yeah huh correct no",
+    housekeeping: "welcome to|welcome back|good morning|good afternoon|good evening|hello everyone|hi everyone|\
+                   thank you very much|thank you so much|thanks for watching|thank you for coming|\
+                   thanks for listening|thank you for having|see you next|next question|any questions|\
+                   one more question|last question|subscribe|sponsored|sponsor|patreon|newsletter|subtitles by",
+};
+
+const CZECH: Lists = Lists {
+    continues: "a ale nebo protože který která které kteří pak potom takže tudíž proto však jenže jenomže přitom navíc \
+                taky také zároveň dále ani neboli čili což zatímco přestože ačkoli nicméně každopádně jinak i \
+                respektive totiž aby že když",
+    points_back: "on ona ono oni ony ho jeho jejich ji ní něj něm nich jim mu to ten ta ti ty toto tohle tento tahle \
+                  tenhle tyhle tím tom toho tomu tam takový taková takové oba obě",
+    known_already: "jeho jejich ho mu ji jí jim jemu němu něho něm nich nimi",
+    throat: "no tak takže ano ne jo jasně dobře dobrý hm ehm prostě vlastně jako",
+    viewer: "ty tě tobě ti tvůj tvoje vy vás vám vámi váš vaše vaši",
+    to_nobody: "víte co|víš co|jak víte|jak vidíte",
+    nods: "že jo ne viď viďte není",
+    housekeeping: "dobrý den|dobré ráno|dobré odpoledne|dobrý večer|vítejte|vítám vás|ahoj všichni|\
+                   děkuji za pozornost|děkuju za pozornost|díky za pozornost|děkuji vám|děkuju vám|moc děkuji|\
+                   moc děkuju|děkuju moc|děkuji moc|moc díky|díky moc|na shledanou|nashledanou|odběr|odebírejte|\
+                   sponzor|nějaké dotazy|nějaké otázky|nějaký dotaz|otázky prosím|máte někdo|další dotaz|\
+                   titulky vytvořil",
+};
+
 /// Czech words ending like a verb said to the viewer ("víte", "představte") that are none.
 const NOT_TO_VIEWER: &str = "kte minute";
-/// Housekeeping that no moment needs: greetings, thanks and requests to subscribe.
-const HOUSEKEEPING: &str = "welcome to|welcome back|good morning|good afternoon|good evening|hello everyone|hi everyone|\
-     thank you very much|thank you so much|thanks for watching|thank you for coming|thanks for listening|\
-     thank you for having|see you next|next question|any questions|one more question|last question|subscribe|sponsored|sponsor|patreon|newsletter|\
-     dobrý den|dobré ráno|dobré odpoledne|dobrý večer|vítejte|vítám vás|ahoj všichni|děkuji za pozornost|\
-     děkuju za pozornost|díky za pozornost|děkuji vám|děkuju vám|moc děkuji|moc děkuju|děkuju moc|děkuji moc|moc díky|díky moc|na shledanou|nashledanou|odběr|odebírejte|sponzor|\
-     nějaké dotazy|nějaké otázky|nějaký dotaz|otázky prosím|máte někdo|další dotaz|titulky vytvořil|subtitles by";
 /// Recognition this unsure of the words of a moment often wrote others than were said, unless it is no surer of the rest
 /// of the recording, as in a language it knows less.
 const MIN_SURE: f32 = 0.75;
@@ -239,7 +264,9 @@ fn pick(
         if picked.len() == most || moment.score < MIN_SCORE {
             break;
         }
-        if picked.iter().all(|other| moment.to < other.from || other.to < moment.from)
+        // Two people talking over each other share a moment of time without sharing a word.
+        let before = |a: &Moment, b: &Moment| a.to < b.from && words[a.to].end_us <= words[b.from].start_us;
+        if picked.iter().all(|other| before(&moment, other) || before(other, &moment))
             // Heard on its own, a moment may repeat itself where the whole recording does not show it.
             && retakes(&words[moment.from..=moment.to], languages).groups.is_empty()
         {
@@ -338,22 +365,24 @@ fn judge(
         let text = &words[spans[s].0].text;
         by_stops && text.chars().find(|c| c.is_alphanumeric()).is_some_and(char::is_lowercase)
     };
-    let continues = |s: usize| {
-        starts_small(s)
-            || language != Language::Other
-                && said[s].iter().find(|w| !w.is_empty()).is_some_and(|w| is_in(CONTINUES, w))
+    let lists = match language {
+        Language::English => Some(&ENGLISH),
+        Language::Czech => Some(&CZECH),
+        Language::Other => None,
     };
+    let has = |of: fn(&Lists) -> &'static str, word: &str| lists.is_some_and(|l| is_in(of(l), word));
+    let continues =
+        |s: usize| starts_small(s) || said[s].iter().find(|w| !w.is_empty()).is_some_and(|w| has(|l| l.continues, w));
     spans
         .iter()
         .enumerate()
         .map(|(s, &(from, to))| {
             let heard: Vec<&str> = said[s].iter().map(String::as_str).filter(|w| !w.is_empty()).collect();
             let text = format!(" {} ", heard.join(" "));
-            let says = |phrases: &str| {
-                language != Language::Other && phrases.split('|').any(|p| text.contains(&format!(" {} ", p.trim())))
+            let says = |of: fn(&Lists) -> &'static str| {
+                lists.is_some_and(|l| of(l).split('|').any(|p| text.contains(&format!(" {} ", p.trim()))))
             };
-            let nods = language != Language::Other
-                && heard.last().is_some_and(|w| is_in(NODS, w))
+            let nods = heard.last().is_some_and(|w| has(|l| l.nods, w))
                 && (from + 1..=to).any(|i| i + 2 >= to && words[i - 1].text.trim_end().ends_with(','));
             let asks = closed(&words[to].text).ends_with(['?', '？', '؟']) && !nods;
             let digits = |w: &str| w.contains(|c: char| c.is_numeric());
@@ -361,13 +390,12 @@ fn judge(
             let czech = |w: &str| {
                 language == Language::Czech && w.chars().count() >= 4 && w.ends_with("te") && !is_in(NOT_TO_VIEWER, w)
             };
-            let to_viewer = heard.iter().take(12).any(|w| is_in(VIEWER, w) || czech(w));
-            let viewer = language != Language::Other && to_viewer && !says(TO_NOBODY);
-            let known = language != Language::Other && heard.iter().any(|w| is_in(KNOWN_ALREADY, w));
-            let points_back =
-                |n: usize| language != Language::Other && heard.iter().take(n).any(|w| is_in(POINTS_BACK, w));
-            let points_at_end = language != Language::Other && heard.last().is_some_and(|w| is_in(POINTS_BACK, w));
-            let throat = language != Language::Other && heard.first().is_some_and(|w| is_in(THROAT, w));
+            let to_viewer = heard.iter().take(12).any(|w| has(|l| l.viewer, w) || czech(w));
+            let viewer = to_viewer && !says(|l| l.to_nobody);
+            let known = heard.iter().any(|w| has(|l| l.known_already, w));
+            let points_back = |n: usize| heard.iter().take(n).any(|w| has(|l| l.points_back, w));
+            let points_at_end = heard.last().is_some_and(|w| has(|l| l.points_back, w));
+            let throat = heard.first().is_some_and(|w| has(|l| l.throat, w));
             let length = words[to].end_us - words[from].start_us;
             let after_question = s > 0 && closed(&words[spans[s - 1].1].text).ends_with(['?', '？', '؟']);
 
@@ -427,7 +455,7 @@ fn judge(
                 lively: lively[s],
                 sure: words[from..=to].iter().map(|w| w.probability).sum::<f32>() / (to - from + 1) as f32,
                 turn: turns[s],
-                out: says(HOUSEKEEPING) || again[from..=to].contains(&true),
+                out: says(|l| l.housekeeping) || again[from..=to].contains(&true),
             }
         })
         .collect()
@@ -623,5 +651,30 @@ mod tests {
             }
             assert_eq!(words[picked[0].from].text, if code == "en" { "Do" } else { "Wissen" });
         }
+        // "I" and "A" continue a sentence in Czech and open one in English.
+        let words = say(&[
+            "I quit my job three years ago and opened a bakery.",
+            "A neighbour lent me the first oven for nothing at all.",
+            "I baked forty loaves a night and sold every single one before noon.",
+            "A second shop followed within the year and paid for the van.",
+            "I still wake up at three and would not trade it for an office.",
+        ]);
+        let languages = HashMap::from([("talk".to_owned(), "en".to_owned())]);
+        let energy = SpeechEnergy::default();
+        assert!(!moments(&words, &energy, &languages, &Retakes::default(), (60_000_000, 300_000)).is_empty());
+        // A second speaker, in a file of their own, cuts into the last word of the first: the project takes no reels that
+        // share time.
+        let mut both = words.clone();
+        let late = both[both.len() - 1].end_us - 150_000;
+        both.extend(words.iter().cloned().map(|w| TimelineWord {
+            start_us: w.start_us + late,
+            end_us: w.end_us + late,
+            asset_id: "second".into(),
+            clip_id: "second".into(),
+            ..w
+        }));
+        let mut picked = moments(&both, &energy, &languages, &Retakes::default(), (60_000_000, 300_000));
+        picked.sort_by_key(|m| m.from);
+        assert!(!picked.is_empty() && picked.windows(2).all(|m| both[m[0].to].end_us <= both[m[1].from].start_us));
     }
 }
