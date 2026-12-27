@@ -28,7 +28,7 @@ pub fn Lut3d.sample(l: Lut3d, rgb: [f32; 3]) -> [f32; 3] {
     let i: [u64; 3] = [0, 0, 0]
     let f: [f32; 3] = [0.0, 0.0, 0.0]
     for c in 0..3u64 {
-        let p = clamped(rgb[c], 0.0, 1.0) * (n - 1).to_f32()
+        let p = nz.engine.clamped(rgb[c], 0.0, 1.0) * (n - 1).to_f32()
         i[c] = std.num.min(std.f32.floor(p).to_u64(), n - 2)
         f[c] = p - i[c].to_f32()
     }
@@ -43,9 +43,6 @@ pub fn Lut3d.sample(l: Lut3d, rgb: [f32; 3]) -> [f32; 3] {
     }
     mixed(planes[0], planes[1], f[2])
 }
-
-/// Keeps a number that is not one, as Rust's `clamp` does.
-priv fn clamped(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
 
 /// The table over inputs 0 to 1 on a grid of `size`, where this one's grid spans each channel's `domain` (min, max).
 priv fn resampled(l: Lut3d, size: u64, domain: [[f32; 3]; 2]) -> Lut3d {

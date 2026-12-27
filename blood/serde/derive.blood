@@ -156,7 +156,8 @@ priv fn struct_bodies(mut b: std.meta.Builder, s: std.meta.Schema, u: Use, head:
     if head.deny {
         let names = names_of(mut b, fields, head.plain)?
         let found = std.meta.local(mut b, "n_fields")
-        let check = quote { $(u.deny)($found, $names)? }
+        let no_tag = std.meta.str_lit(mut b, "")
+        let check = quote { $(u.deny)($found, $no_tag, $names)? }
         built = quote { $check; $built }
     }
     Bodies { to_json, from_json_at: std.meta.let_expr(mut b, "n_fields", fields_ty, scanned, built) }
@@ -223,6 +224,12 @@ priv fn enum_bodies(mut b: std.meta.Builder, s: std.meta.Schema, u: Use, head: H
             std.meta.positional_variant(mut b, target, v.name, inits)
         } else {
             std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: target, type_args: [], variant: v.name.clone(), fields: inits })
+        }
+        if head.deny && head.tag != "" && !v.positional {
+            let known = names_of(mut b, v.fields, head.plain)?
+            let found = std.meta.local(mut b, "n_fields")
+            let tag = std.meta.str_lit(mut b, head.tag)
+            made = quote { $(u.deny)($found, $tag, $known)?; $made }
         }
         let name_pat = std.meta.str_pat(mut b, wire)
         read_arms.push(std.meta.arm(mut b, name_pat, made))

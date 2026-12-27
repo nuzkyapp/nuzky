@@ -35,3 +35,8 @@ test "cuts what the caller names" {
     assert trim_matches("...", { c => c == 0x2e }) == ""
     assert trim("\u{a0}\u{2003}") == ""
 }
+
+test "a text is quoted as Rust prints it" {
+    assert quoted("a \"b\" \\ č\n\t\0\u{7f}") == "\"a \\\"b\\\" \\\\ č\\n\\t\\0\\u{7f}\""
+    assert quoted("e\u{301}\u{200b}\u{2028}\u{a0}'") == "\"e\\u{301}\\u{200b}\\u{2028}\\u{a0}'\""
+}

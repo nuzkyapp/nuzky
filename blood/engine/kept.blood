@@ -5,6 +5,9 @@ pub linear struct State {
     /// Windows decodes on the processor until Nuzky quits.
     card_avoided: bool = false,
     gate: nz.engine.hold.Gate = nz.engine.hold.Gate {},
+    /// Lines about graphics cards the log has already.
+    logged: Vec<str> = [],
+    effects: nz.engine.plugin_effects.Shelf = nz.engine.plugin_effects.Shelf {},
     log_conversions: Vec<(nz.model.LogProfile, nz.engine.color.LogConversion)> = [],
     /// The side a cache has all its sound on, by its path.
     sides: Map<str, Option<nz.model.Mono>> = Map.new<str, Option<nz.model.Mono>>(),

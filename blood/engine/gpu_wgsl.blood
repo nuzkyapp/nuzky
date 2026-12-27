@@ -1,0 +1,577 @@
+/// The shaders of `crates/engine/src/gpu.rs`, which `shaders.sh` copies.
+namespace nz.engine.gpu
+
+priv const SHRINK: str = r##"
+struct Shrink {
+    ratio: vec2<f32>, // texels per output pixel
+    size: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> shrink: Shrink;
+@group(0) @binding(1) var src: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+    return vec4<f32>(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let lo = floor(pos.xy) * shrink.ratio;
+    let hi = min(lo + shrink.ratio, shrink.size);
+    let first = vec2<i32>(floor(lo));
+    let last = min(vec2<i32>(ceil(hi)) - 1, vec2<i32>(shrink.size) - 1);
+    var sum = vec4<f32>(0.0);
+    var weight = 0.0;
+    for (var y = first.y; y <= last.y; y += 1) {
+        let wy = min(hi.y, f32(y + 1)) - max(lo.y, f32(y));
+        for (var x = first.x; x <= last.x; x += 1) {
+            let w = (min(hi.x, f32(x + 1)) - max(lo.x, f32(x))) * wy;
+            let c = textureLoad(src, vec2<i32>(x, y), 0);
+            sum += vec4<f32>(c.rgb * c.a, c.a) * w;
+            weight += w;
+        }
+    }
+    let c = sum / max(weight, 1e-6);
+    return vec4<f32>(select(vec3<f32>(0.0), c.rgb / c.a, c.a > 0.0), c.a);
+}
+"##
+
+priv const EVERY_SIDE: str = r##"
+// Distance from the straight-sided shape through a mask's corners, negative inside: the nearest of its sides, and
+// inside where a line from `p` crosses them an odd number of times. A shape the same on both sides, from its first
+// corner at the top, needs only the right one.
+fn corners_distance(at: vec2<f32>, half: vec2<f32>, mask: Cut, even: bool) -> f32 {
+    let first = i32(mask.role.y);
+    let count = i32(mask.role.z);
+    let p = vec2<f32>(select(at.x, abs(at.x), even), at.y);
+    let sides = select(count, count / 2, even);
+    var nearest = 1e20;
+    var inside = false;
+    var a = (cut_point(first) * 2.0 - 1.0) * half;
+    for (var i = 1; i <= sides; i += 1) {
+        let b = (cut_point(first + i % count) * 2.0 - 1.0) * half;
+        let side = b - a;
+        let to = p - a;
+        let off = to - side * clamp(dot(to, side) / max(dot(side, side), 1e-6), 0.0, 1.0);
+        nearest = min(nearest, dot(off, off));
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + side.x * (p.y - a.y) / side.y {
+            inside = !inside;
+        }
+        a = b;
+    }
+    return select(sqrt(nearest), -sqrt(nearest), inside);
+}
+"##
+
+priv const NEAR_SIDES: str = r##"
+// As `EVERY_SIDE`, looking only at the sides near the band `p` lies in; the others are farther than the mask's edge
+// fades, where the exact distance shows nothing.
+fn corners_distance(at: vec2<f32>, half: vec2<f32>, mask: Cut, even: bool) -> f32 {
+    let p = vec2<f32>(select(at.x, abs(at.x), even), at.y);
+    let first = i32(mask.role.y);
+    let count = i32(mask.role.z);
+    let band = i32(mask.role.w) + clamp(i32(floor((p.y - mask.bands.x) * mask.bands.y)), 0, BANDS - 1);
+    let pair = layer.cut_bands[band / 2];
+    var near = select(pair.xy, pair.zw, band % 2 == 1);
+    var nearest = 1e20;
+    var inside = false;
+    while any(near != vec2<u32>(0u)) {
+        var i = 0;
+        if near.x != 0u {
+            i = i32(firstTrailingBit(near.x));
+            near.x &= near.x - 1u;
+        } else {
+            i = 32 + i32(firstTrailingBit(near.y));
+            near.y &= near.y - 1u;
+        }
+        let a = (cut_point(first + i) * 2.0 - 1.0) * half;
+        let b = (cut_point(first + (i + 1) % count) * 2.0 - 1.0) * half;
+        let side = b - a;
+        let to = p - a;
+        let off = to - side * clamp(dot(to, side) / max(dot(side, side), 1e-6), 0.0, 1.0);
+        nearest = min(nearest, dot(off, off));
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + side.x * (p.y - a.y) / side.y {
+            inside = !inside;
+        }
+    }
+    return select(sqrt(nearest), -sqrt(nearest), inside);
+}
+"##
+
+priv const SHADER: str = r##"
+struct Layer {
+    corners: array<vec4<f32>, 4>, // xy = clip-space position, zw = uv
+    local: array<vec4<f32>, 4>, // xy = output pixels from the centre of the visible part
+    recorded: array<vec4<f32>, 4>, // xy = uv in the picture as recorded, which effects may already have steadied
+    // opacity, transfer (0 SDR, 1 PQ, 2 HLG), compare: output x left of which no adjustments apply, output HLG (1) or SDR
+    opacity: vec4<f32>,
+    adjust: vec4<f32>,
+    effects: vec4<f32>,
+    grading: vec4<f32>, // exposure, tint, highlights, shadows
+    clip: vec4<f32>,
+    mask: vec4<f32>, // half width and height of the visible part, corner radius, border width; no mask at 0 width
+    border: vec4<f32>, // premultiplied border colour
+    shadow: vec4<f32>, // opacity, blur, offset down
+    // fill behind the person: 0 none, 1 footage, 2 colour, 3 picture; footage: its own transfer, or picture scale; the
+    // fill shows wherever the picture is see-through (1), as a chroma key leaves it, instead of around the person, or both (2)
+    matte: vec4<f32>,
+    fill: vec4<f32>, // premultiplied fill colour
+    color: vec4<f32>, // log profile on (1) or off, the LUT's strength, the LUT on (1) or off
+    log_rows: array<vec4<f32>, 3>, // the log profile's primaries to BT.2020, by rows
+    cutout: vec4<f32>, // how many masks; the layer's width and height in output pixels
+    // A shape drawn instead of the image: 0 none, 1 rectangle, 2 rounded rectangle, 3 ellipse, 4 arrow, 5 line; its
+    // outline or thickness in output pixels; a rounded rectangle's radius as a share of half its shorter side
+    vector: vec4<f32>,
+    vector_half: vec4<f32>, // half the whole layer's width and height, an arrow's head length and half width, in output pixels
+    vector_fill: vec4<f32>, // premultiplied
+    vector_stroke: vec4<f32>, // premultiplied
+    // Output pixels: the centre and radius of the part a transition shows; 1 inside a circle, 2 outside it, 3 inside a
+    // band down the centre, 4 outside it, 0 everywhere
+    reveal: vec4<f32>,
+    cuts: array<Cut, MAX_MASKS>,
+    cut_points: array<vec4<f32>, MAX_MASKS * CORNERS_EACH / 2>, // the corners of the masks drawn by them, two in each, 0..1 of the mask's box
+    cut_bands: array<vec4<u32>, MAX_MASKS * BANDS / 2>, // the sides near each band across those masks as bits, two bands in each
+};
+// One of the layer's masks.
+struct Cut {
+    // 1 circle, 2 rectangle, 3 linear, 4 mirror, 5 through its corners, 6 the same on both sides; inverted (1); feather in output pixels; turn in radians
+    shape: vec4<f32>,
+    at: vec4<f32>, // its centre in the whole layer, upright, 0..1; its half width and height in output pixels
+    role: vec4<f32>, // takes away (1); its first corner, how many it has and its first band
+    bands: vec4<f32>, // where the bands across the mask start, in output pixels from its centre, and how many go into a pixel
+};
+@group(0) @binding(0) var<uniform> layer: Layer;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var matte_tex: texture_2d<f32>; // the person in alpha, over the same uv as tex
+@group(0) @binding(3) var fill_tex: texture_2d<f32>;
+@group(0) @binding(4) var log_curve: texture_1d<f32>; // scene light of the log profile's 0..1 signal (`crate::color`)
+@group(0) @binding(5) var file_lut: texture_3d<f32>; // the LUT the user imported
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) local: vec2<f32>,
+    @location(2) layer_uv: vec2<f32>, // where in the whole layer, upright, 0..1
+    @location(3) recorded: vec2<f32>, // where in the person's matte and the footage behind them
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VsOut {
+    let c = layer.corners[i];
+    var out: VsOut;
+    out.pos = vec4<f32>(c.xy, 0.0, 1.0);
+    out.uv = c.zw;
+    out.local = layer.local[i].xy;
+    out.layer_uv = layer.local[i].zw;
+    out.recorded = layer.recorded[i].xy;
+    return out;
+}
+
+// Signed distance from a box with rounded corners centred on 0, negative inside.
+fn rounded_box(p: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
+    let q = abs(p) - half + radius;
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+fn cut_point(i: i32) -> vec2<f32> {
+    let pair = layer.cut_points[i / 2];
+    return select(pair.xy, pair.zw, i % 2 == 1);
+}
+
+// How much of the layer one mask shows at `layer_uv`, the edge fading over the feather centred on it.
+fn cut(mask: Cut, layer_uv: vec2<f32>) -> f32 {
+    let offset = (layer_uv - mask.at.xy) * layer.cutout.yz;
+    // Into the shape's own axes, turned back by its clockwise turn.
+    let c = cos(mask.shape.w);
+    let s = sin(mask.shape.w);
+    let p = vec2<f32>(c * offset.x + s * offset.y, c * offset.y - s * offset.x);
+    let half = max(mask.at.zw, vec2<f32>(1e-3));
+    let w = max(mask.shape.z, 1.0);
+    var d = p.y;
+    if mask.shape.x < 1.5 {
+        // Distance from an ellipse, close to exact near its edge (Inigo Quilez's approximation).
+        let k0 = length(p / half);
+        let k1 = length(p / (half * half));
+        d = select(-min(half.x, half.y), k0 * (k0 - 1.0) / k1, k1 > 0.0);
+    } else if mask.shape.x < 2.5 {
+        d = rounded_box(p, half, 0.0);
+    } else if mask.shape.x > 4.5 {
+        d = length(max(abs(p) - half, vec2<f32>(0.0)));
+        if d < w {
+            d = corners_distance(p, half, mask, mask.shape.x > 5.5);
+        }
+    } else if mask.shape.x > 3.5 {
+        d = abs(p.y) - half.y;
+    }
+    let shown = 1.0 - smoothstep(-w / 2.0, w / 2.0, d);
+    return select(shown, 1.0 - shown, mask.shape.y > 0.5);
+}
+
+// How much of the layer its masks show together: each joins what the ones before it show or takes itself out of it. A
+// first one that takes away takes from the whole layer.
+fn cutout(layer_uv: vec2<f32>) -> f32 {
+    var shown = select(0.0, 1.0, layer.cuts[0].role.x > 0.5);
+    for (var i = 0; i < i32(layer.cutout.x); i += 1) {
+        let part = cut(layer.cuts[i], layer_uv);
+        shown = select(shown + part - shown * part, shown * (1.0 - part), layer.cuts[i].role.x > 0.5);
+    }
+    return shown;
+}
+
+// Distance from an ellipse centred on 0, negative inside: the nearest point of its edge found by a few steps along it
+// (Chris Rhodes' method), exact enough on any ellipse that an outline inside it stays as wide all round.
+fn ellipse_distance(p: vec2<f32>, half: vec2<f32>) -> f32 {
+    let q = abs(p);
+    let ab = max(half, vec2<f32>(1e-3));
+    let squash = ab.x * ab.x - ab.y * ab.y;
+    var t = vec2<f32>(0.70710678);
+    for (var i = 0; i < 4; i += 1) {
+        let e = vec2<f32>(squash / ab.x, -squash / ab.y) * t * t * t;
+        let r = length(ab * t - e);
+        let d = q - e;
+        t = clamp((d * r / max(length(d), 1e-6) + e) / ab, vec2<f32>(0.0), vec2<f32>(1.0));
+        t /= max(length(t), 1e-6);
+    }
+    let distance = length(q - ab * t);
+    return select(distance, -distance, dot(q / ab, q / ab) < 1.0);
+}
+
+fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    return length(pa - ba * clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0));
+}
+
+// Distance from a triangle with its tip on 0, `q.y` long down the y axis and `q.x` wide each side of it at its base,
+// negative inside (Inigo Quilez's isosceles triangle).
+fn triangle_distance(p: vec2<f32>, q: vec2<f32>) -> f32 {
+    let x = vec2<f32>(abs(p.x), p.y);
+    let a = x - q * clamp(dot(x, q) / dot(q, q), 0.0, 1.0);
+    let b = x - q * vec2<f32>(clamp(x.x / q.x, 0.0, 1.0), 1.0);
+    let d = min(vec2<f32>(dot(a, a), x.y * q.x - x.x * q.y), vec2<f32>(dot(b, b), q.y - x.y));
+    return -sqrt(d.x) * sign(d.y);
+}
+
+// The shape a layer draws instead of its image at `layer_uv`, premultiplied: coverage comes from the distance to its
+// edge in output pixels, so the edge is sharp and the outline as wide at any size. `visible` is how much of the pixel
+// the crop leaves.
+fn vector(layer_uv: vec2<f32>, visible: f32) -> vec4<f32> {
+    let half = layer.vector_half.xy;
+    let p = (layer_uv - 0.5) * 2.0 * half;
+    let kind = layer.vector.x;
+    let stroke = layer.vector.y;
+    if kind > 3.5 {
+        let r = stroke / 2.0;
+        let tail = vec2<f32>(min(r - half.x, 0.0), 0.0);
+        var d = 0.0;
+        if kind < 4.5 {
+            let head = max(layer.vector_half.zw, vec2<f32>(1e-3));
+            // The shaft ends flat inside the head, so no seam shows between them and nothing passes the tip, however
+            // short and thick the arrow.
+            let front = half.x - head.x * 0.5;
+            let shaft = max(segment_distance(p, tail, vec2<f32>(max(front, tail.x), 0.0)) - r, p.x - front);
+            let tip = triangle_distance(vec2<f32>(p.y, half.x - p.x), vec2<f32>(head.y, head.x));
+            d = min(shaft, tip);
+        } else {
+            d = segment_distance(p, tail, vec2<f32>(max(half.x - r, 0.0), 0.0)) - r;
+        }
+        return layer.vector_stroke * min(clamp(0.5 - d, 0.0, 1.0), visible);
+    }
+    var d = 0.0;
+    if kind < 2.5 {
+        d = rounded_box(p, half, layer.vector.z * min(half.x, half.y));
+    } else {
+        d = ellipse_distance(p, half);
+    }
+    let outer = min(clamp(0.5 - d, 0.0, 1.0), visible);
+    // The fill ends where the outline starts, so their shared edge is smoothed once.
+    let inner = min(select(outer, clamp(0.5 - d - stroke, 0.0, 1.0), stroke > 0.0), visible);
+    return layer.vector_fill * inner + layer.vector_stroke * (outer - inner);
+}
+
+const BT709_LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// g * x / (1 + (g - 1) * x) keeps 0 and 1, has slope g at 0 and 1 / g at 1, and rises for every g > 0.
+fn bend(x: vec3<f32>, g: f32) -> vec3<f32> {
+    return g * x / (1.0 + (g - 1.0) * x);
+}
+
+// `crate::color`'s display rendering of scene light, 0.18 being 18 % grey.
+const TONE_POWER = 1.763696;
+const TONE_KNEE = 0.300731;
+const TONE_GAIN = 1.002262;
+
+fn log_scene(s: f32) -> f32 {
+    let n = i32(textureDimensions(log_curve));
+    let p = clamp(s, 0.0, 1.0) * f32(n - 1);
+    let i = min(i32(floor(p)), n - 2);
+    return mix(textureLoad(log_curve, i, 0).r, textureLoad(log_curve, i + 1, 0).r, p - f32(i));
+}
+
+// A log profile's picture in normal colour, as `color::Conversion::apply`: scene light in BT.2020 tone mapped per
+// channel, then BT.709 without what lies below 0, brought under 1 towards its luma and encoded for the screen.
+fn log_to_display(rgb: vec3<f32>) -> vec3<f32> {
+    let light = vec3<f32>(log_scene(rgb.r), log_scene(rgb.g), log_scene(rgb.b));
+    let scene = vec3<f32>(dot(layer.log_rows[0].xyz, light), dot(layer.log_rows[1].xyz, light), dot(layer.log_rows[2].xyz, light));
+    let x = pow(max(scene, vec3<f32>(0.0)), vec3<f32>(TONE_POWER));
+    let display = fit(max(nuzky_bt2020_to_bt709 * (TONE_GAIN * x / (x + TONE_KNEE)), vec3<f32>(0.0)));
+    return pow(clamp(display, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.4));
+}
+
+// Trilinear lookup of a LUT over 0..1, red along x, green along y and blue along z, as `Lut3d::sample` does.
+fn lut3d(t: texture_3d<f32>, rgb: vec3<f32>) -> vec3<f32> {
+    let n = vec3<i32>(textureDimensions(t));
+    let p = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * vec3<f32>(n - 1);
+    let i = min(vec3<i32>(floor(p)), n - 2);
+    let f = p - vec3<f32>(i);
+    let row = array<vec3<f32>, 4>(
+        mix(textureLoad(t, i, 0).rgb, textureLoad(t, i + vec3<i32>(1, 0, 0), 0).rgb, f.x),
+        mix(textureLoad(t, i + vec3<i32>(0, 1, 0), 0).rgb, textureLoad(t, i + vec3<i32>(1, 1, 0), 0).rgb, f.x),
+        mix(textureLoad(t, i + vec3<i32>(0, 0, 1), 0).rgb, textureLoad(t, i + vec3<i32>(1, 0, 1), 0).rgb, f.x),
+        mix(textureLoad(t, i + vec3<i32>(0, 1, 1), 0).rgb, textureLoad(t, i + vec3<i32>(1, 1, 1), 0).rgb, f.x),
+    );
+    return mix(mix(row[0], row[1], f.y), mix(row[2], row[3], f.y), f.z);
+}
+
+// Brings colour into 0..1 by moving it towards its own luma, keeping hue and luma where clipping each
+// channel apart would shift the hue; light that cannot fit becomes white.
+fn fit(rgb: vec3<f32>) -> vec3<f32> {
+    let y = clamp(dot(rgb, BT709_LUMA), 0.0, 1.0);
+    let hi = max(max(rgb.r, rgb.g), rgb.b);
+    let lo = min(min(rgb.r, rgb.g), rgb.b);
+    let k = min(1.0, min((1.0 - y) / max(hi - y, 1e-6), y / max(y - lo, 1e-6)));
+    return y + (rgb - y) * k;
+}
+
+fn premultiplied_texel(p: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    let c = textureLoad(tex, clamp(p, vec2<i32>(0), size - 1), 0);
+    return select(vec4<f32>(c.rgb * c.a, c.a), c, layer.effects.z > 0.0);
+}
+
+// Bilinear filtering of premultiplied colour, so the colour of transparent texels cannot darken
+// soft edges. Textures hold straight alpha except the premultiplied transition intermediate.
+fn sample_premultiplied(uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(tex));
+    let p = uv * vec2<f32>(size) - 0.5;
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let top = mix(premultiplied_texel(i, size), premultiplied_texel(i + vec2<i32>(1, 0), size), f.x);
+    let bottom = mix(premultiplied_texel(i + vec2<i32>(0, 1), size), premultiplied_texel(i + 1, size), f.x);
+    return mix(top, bottom, f.y);
+}
+
+// Bilinear premultiplied colour of a texture holding straight alpha.
+fn sample_straight(t: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(t));
+    let p = uv * vec2<f32>(size) - 0.5;
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    var texels: array<vec4<f32>, 4>;
+    for (var k = 0; k < 4; k += 1) {
+        let c = textureLoad(t, clamp(i + vec2<i32>(k % 2, k / 2), vec2<i32>(0), size - 1), 0);
+        texels[k] = vec4<f32>(c.rgb * c.a, c.a);
+    }
+    return mix(mix(texels[0], texels[1], f.x), mix(texels[2], texels[3], f.x), f.y);
+}
+
+// How much of the person covers `uv`: the matte's alpha, at about the frame's own size, filtered between its pixels.
+fn person(uv: vec2<f32>) -> f32 {
+    return sample_straight(matte_tex, uv).a;
+}
+
+// The fill behind the person at a point, premultiplied.
+fn fill_at(uv: vec2<f32>, layer_uv: vec2<f32>) -> vec4<f32> {
+    if layer.matte.x < 1.5 {
+        let f = sample_straight(fill_tex, uv);
+        if layer.matte.y > 0.0 {
+            // HDR footage behind a picture its effects already made SDR is tone mapped on its own.
+            let rgb = select(vec3<f32>(0.0), f.rgb / f.a, f.a > 0.0);
+            return vec4<f32>(nuzky_hdr_to_sdr(rgb, layer.matte.y) * f.a, f.a);
+        }
+        return f;
+    } else if layer.matte.x < 2.5 {
+        return layer.fill;
+    }
+    let f = sample_straight(fill_tex, 0.5 + (layer_uv - 0.5) * layer.matte.yz);
+    if layer.opacity.w > 0.0 {
+        let rgb = select(vec3<f32>(0.0), f.rgb / f.a, f.a > 0.0);
+        return vec4<f32>(nuzky_sdr_to_hlg(rgb) * f.a, f.a);
+    }
+    return f;
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    if in.pos.x < layer.clip.x || in.pos.y < layer.clip.y || in.pos.x >= layer.clip.z || in.pos.y >= layer.clip.w {
+        discard;
+    }
+    let matte = layer.matte.x > 0.5;
+    // A colour or picture shows as picked, after the clip's own adjustments.
+    let picked = layer.matte.x > 1.5;
+    let drawn = layer.vector.x > 0.5;
+    var c: vec4<f32>;
+    if drawn {
+        let cropped = clamp(0.5 - rounded_box(in.local, layer.mask.xy, 0.0), 0.0, 1.0);
+        c = vector(in.layer_uv, select(1.0, cropped, layer.mask.x > 0.0));
+    } else {
+        c = sample_premultiplied(in.uv);
+    }
+    var person_a = 1.0;
+    // What a blur transition takes of a picked fill, added after the adjustments.
+    var picked_fill = vec4<f32>(0.0);
+    if layer.effects.y > 0.0 {
+        let step = vec2<f32>(layer.effects.y) / vec2<f32>(textureDimensions(tex));
+        c = vec4<f32>(0.0);
+        for (var y = -2; y <= 2; y += 1) {
+            for (var x = -2; x <= 2; x += 1) {
+                let offset = vec2<f32>(f32(x), f32(y)) * step;
+                var tap = sample_premultiplied(in.uv + offset);
+                if layer.matte.w > 1.5 {
+                    tap *= person(in.recorded + offset);
+                }
+                if layer.matte.w > 0.0 {
+                    picked_fill += fill_at(in.recorded + offset, in.layer_uv + offset) * (1.0 - tap.a) / 25.0;
+                } else if matte {
+                    // A blur transition blurs the finished picture, so no part of the room shows around the person.
+                    let a = person(in.recorded + offset);
+                    let fill = fill_at(in.recorded + offset, in.layer_uv + offset) * (1.0 - a);
+                    tap *= a;
+                    if picked {
+                        picked_fill += fill / 25.0;
+                    } else {
+                        tap += fill;
+                    }
+                }
+                c += tap / 25.0;
+            }
+        }
+    } else if matte && layer.matte.w == 0.0 {
+        person_a = person(in.recorded);
+        if layer.matte.x < 1.5 {
+            // The blurred footage is the clip's own picture: tone mapped and adjusted with the person.
+            c = c * person_a + fill_at(in.recorded, in.layer_uv) * (1.0 - person_a);
+        }
+    } else if layer.matte.w > 1.5 {
+        c *= person(in.recorded);
+    }
+    var rgb = c.rgb;
+    // Left of the compare line the clip shows as recorded, without its log profile, LUT and adjustments.
+    let graded = in.pos.x >= layer.opacity.z;
+    let adjusting = graded
+        && (any(layer.adjust != vec4<f32>(0.0)) || any(layer.grading != vec4<f32>(0.0)) || layer.effects.x != 0.0 || layer.effects.w != 0.0);
+    let hdr = layer.opacity.y > 0.0;
+    let hdr_out = layer.opacity.w > 0.0;
+    let log = graded && layer.color.x > 0.0;
+    let file = graded && layer.color.z > 0.0;
+    if adjusting || hdr || log || file || hdr_out {
+        // Tone mapping, LUTs and adjustments work on straight colour.
+        rgb = select(vec3<f32>(0.0), rgb / c.a, c.a > 0.0);
+        if hdr_out && !log && !file {
+            // An HDR export keeps the light of HDR footage, and puts SDR, text and pictures at reference white.
+            if hdr {
+                rgb = nuzky_hdr_to_hlg(rgb, layer.opacity.y);
+            } else {
+                rgb = nuzky_sdr_to_hlg(rgb);
+            }
+        } else {
+            if hdr {
+                rgb = nuzky_hdr_to_sdr(rgb, layer.opacity.y);
+            }
+            if log {
+                rgb = log_to_display(rgb);
+            }
+            if file {
+                rgb = mix(rgb, lut3d(file_lut, rgb), layer.color.y);
+            }
+            // A log profile and a LUT make SDR colour, so an HDR export shows their clip as SDR.
+            if hdr_out {
+                rgb = nuzky_sdr_to_hlg(rgb);
+            }
+        }
+        if adjusting {
+            // Every control scales or bends the picture instead of adding a constant to it, so black stays black
+            // apart from fade, and each is the identity at 0. `fit` keeps colour in 0..1 where clipping each
+            // channel would shift its hue.
+            const STOPS = 2.0;
+            // Pulled down, contrast and brightness bend by fewer stops: at 2 they stretched the tones next to
+            // clipped white into a hard-edged patch with contour rings.
+            const CONTRAST_DOWN_STOPS = 1.0;
+            const BRIGHTNESS_DOWN_STOPS = 1.25;
+            const TEMPERATURE = vec3<f32>(1.15, 0.15, -1.15);
+            const TINT = vec3<f32>(0.9, -0.9, 0.9);
+            const TONE_STOPS = 1.25;
+            const HIGHLIGHTS_DIM = 0.2;
+            const FADE_BLACK = 0.25;
+            const FADE_WHITE = 0.05;
+            // White balance and exposure are gains on linear light, the 2.4 power of the colour here. The white
+            // balance gains keep luma, so warming does not brighten. Keeping luma alone takes green down when
+            // warming and up when cooling, which turned skin red or olive; green following red a little keeps the
+            // hue of skin. At 1.15 and 0.9 they move red against blue on 18 % grey as far as the additive shift
+            // they replaced.
+            let wb = exp2(layer.adjust.w * TEMPERATURE + layer.grading.y * TINT);
+            rgb = fit(rgb * pow(wb / dot(wb, BT709_LUMA) * exp2(layer.grading.x * STOPS), vec3<f32>(1.0 / 2.4)));
+            // Contrast is an S-curve around mid grey, slope 4^c there and 4^-c at black and white (2^c and 2^-c
+            // pulled down), so nothing clips. It moves only the brightest and darkest channel and puts the middle
+            // one at the same place between them, which keeps the hue; saturation follows contrast as on film.
+            let hi = max(max(rgb.r, rgb.g), rgb.b);
+            let lo = min(min(rgb.r, rgb.g), rgb.b);
+            let d = 2.0 * vec3<f32>(hi, lo, 0.0) - 1.0;
+            let c = layer.adjust.y;
+            let s = 0.5 + 0.5 * sign(d) * bend(abs(d), exp2(c * select(STOPS, CONTRAST_DOWN_STOPS, c < 0.0)));
+            rgb = s.y + (rgb - lo) * (s.x - s.y) / max(hi - lo, 1e-6);
+            // Shadows expose tones below mid grey by up to 1.25 stops and highlights the distance to white above
+            // it, both keeping black and mid grey. Highlights pulled down also dim the tones above 70 % by up to a
+            // fifth, white included, so a bright sky gets its tone back. Brightness bends luma between black and
+            // white, which stay, and moves mid grey. All of them work on luma and scale the colour with it, so a
+            // lighter shadow keeps its colour instead of turning grey.
+            let y = dot(rgb, BT709_LUMA);
+            let h = layer.grading.z;
+            let toned = select(
+                y * exp2(TONE_STOPS * layer.grading.w * (1.0 - smoothstep(0.0, 0.5, y))),
+                (1.0 - (1.0 - y) * exp2(-TONE_STOPS * h * smoothstep(0.5, 1.0, y)))
+                    * (1.0 + HIGHLIGHTS_DIM * min(h, 0.0) * smoothstep(0.7, 1.0, y)),
+                y > 0.5
+            );
+            let b = layer.adjust.x;
+            rgb *= bend(vec3<f32>(toned), exp2(b * select(STOPS, BRIGHTNESS_DOWN_STOPS, b < 0.0))).x / max(y, 1e-6);
+            let luma = dot(rgb, BT709_LUMA);
+            rgb = fit(mix(vec3<f32>(luma), rgb, 1.0 + layer.adjust.z));
+            // Fade maps black to 0.25 and white to 0.95 at full strength, without changing hue.
+            rgb = rgb * (1.0 - layer.effects.w * (FADE_BLACK + FADE_WHITE)) + layer.effects.w * FADE_BLACK;
+            let edge = smoothstep(0.2, 0.72, distance(in.layer_uv, vec2<f32>(0.5)));
+            rgb *= 1.0 - edge * layer.effects.x * 0.85;
+        }
+        rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * c.a;
+    }
+    var color = vec4<f32>(rgb, c.a);
+    if picked && layer.effects.y <= 0.0 && layer.matte.w > 0.0 {
+        color += fill_at(in.recorded, in.layer_uv) * (1.0 - color.a);
+    } else if picked && layer.effects.y <= 0.0 {
+        color = color * person_a + fill_at(in.recorded, in.layer_uv) * (1.0 - person_a);
+    } else if picked {
+        color += picked_fill;
+    }
+    if layer.mask.x > 0.0 && !drawn {
+        // Coverage of the visible part and of it with the border, smoothed over one pixel.
+        let d = rounded_box(in.local, layer.mask.xy, layer.mask.z);
+        let inside = clamp(0.5 - d, 0.0, 1.0);
+        let bordered = clamp(0.5 - d + layer.mask.w, 0.0, 1.0);
+        color = color * inside + layer.border * (bordered - inside);
+        if layer.shadow.x > 0.0 {
+            let outer = layer.mask.xy + layer.mask.w;
+            let s = rounded_box(in.local - vec2<f32>(0.0, layer.shadow.z), outer, layer.mask.z + layer.mask.w);
+            color += vec4<f32>(0.0, 0.0, 0.0, layer.shadow.x * (1.0 - smoothstep(-layer.shadow.y, layer.shadow.y, s))) * (1.0 - color.a);
+        }
+    }
+    if layer.cutout.x > 0.5 {
+        color *= cutout(in.layer_uv);
+    }
+    if layer.reveal.w > 0.5 {
+        let off = in.pos.xy - layer.reveal.xy;
+        let inside = clamp(layer.reveal.z - select(length(off), abs(off.x), layer.reveal.w > 2.5) + 0.5, 0.0, 1.0);
+        color *= select(inside, 1.0 - inside, layer.reveal.w == 2.0 || layer.reveal.w == 4.0);
+    }
+    return color * layer.opacity.x;
+}
+"##

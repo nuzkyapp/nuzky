@@ -80,9 +80,10 @@ priv fn find(f: Fields, name: str) -> Option<u64> fails { std.json.Bad } {
     found
 }
 
-pub fn deny(f: Fields, names: Vec<str>) fails { std.json.Bad } {
+/// Fails for a key that is none of `names` and not `tag`, which names the variant.
+pub fn deny(f: Fields, tag: str, names: Vec<str>) fails { std.json.Bad } {
     for i in 0..f.names.len() {
-        if !names.contains(f.names[i]) { fail bad(f.starts[i], "unknown field `${f.names[i]}`, ${one_of(names)}") }
+        if !names.contains(f.names[i]) && (tag == "" || f.names[i] != tag) { fail bad(f.starts[i], "unknown field `${f.names[i]}`, ${one_of(names)}") }
     }
 }
 

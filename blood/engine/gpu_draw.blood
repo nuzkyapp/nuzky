@@ -1,0 +1,620 @@
+namespace nz.engine.gpu
+
+/// What drawing asks of the computer.
+pub bundle Drawer = { nz.gpu.Wgpu, nz.engine.Kept, std.sys.Clock, std.Log }
+
+/// What opening a graphics card asks besides.
+pub bundle Opener = { nz.gpu.Wgpu, nz.engine.Kept, std.sys.Fs, nz.sys.Vars, std.Log }
+
+/// The most one shrink step divides a side by: at most 25 texels per output pixel, and a 4K picture shown at 60 pixels
+/// wide takes three steps.
+priv const SHRINK_STEP: u32 = 4
+
+/// How often a wait for a GPU that hangs looks at its stop.
+priv const WAIT_SLICE_NS: u64 = 25_000_000
+
+/// A texture with the view of all of it.
+@derive(Copy) priv struct Surface { texture: nz.gpu.Texture, view: nz.gpu.View, size: (u32, u32) }
+
+/// What a frame is drawn into, and the buffer it is read back through.
+@derive(Copy) priv struct Target { surface: Surface, readback: nz.gpu.Buffer }
+
+/// Two textures a layer's effects draw into in turn, and the one their picture is shrunk into for a smaller output.
+priv struct EffectTargets { passes: [Surface; 2], shrunk: Option<Surface> }
+
+@derive(Copy) priv struct Curve { log: nz.model.LogProfile, surface: Surface, to_2020: [[f32; 3]; 3] }
+
+/// What the frame being drawn has so far: its commands, the pictures and LUTs it uses, and how many textures of each pool.
+priv linear struct Drawing {
+    encoder: nz.gpu.Encoder
+    used: Vec<u64> = []
+    logs: Vec<nz.model.LogProfile> = []
+    adjusted: u64 = 0
+    effects: u64 = 0
+    keys: u64 = 0
+    binds: Vec<nz.gpu.Bind> = []
+    buffers: Vec<nz.gpu.Buffer> = []
+}
+
+pub linear struct Gpu {
+    priv device: nz.gpu.Device
+    priv over: nz.gpu.Pipeline
+    priv additive: nz.gpu.Pipeline
+    priv shrink: nz.gpu.Pipeline
+    /// Draws a layer's chroma key (`nz.engine.key`).
+    priv key: nz.gpu.Pipeline
+    priv layout: nz.gpu.Layout
+    priv effect_layout: nz.gpu.Layout
+    priv effect_lines: Map<u64, nz.gpu.Pipeline>
+    /// The shaders of the effects prepared so far, for a device that takes over in the middle of a frame.
+    pub effect_shaders: Map<u64, str>
+    /// The pictures drawn on the way to a frame: below each adjustment layer and of a transition.
+    priv adjusted: Vec<Surface>
+    /// The keyed picture of each layer with a key in a frame.
+    priv keyed: Vec<Surface>
+    /// The textures of each layer with effects in a frame.
+    priv effect_targets: Vec<EffectTargets>
+    /// The picture of the last plugin transition; only the main track has one, so a frame needs no more.
+    priv look: Option<Surface>
+    priv target: Option<Target>
+    /// Pictures and LUTs of the previous frame by their numbers, and its log curves.
+    priv textures: Vec<(u64, Surface)>
+    priv luts: Vec<(u64, Surface)>
+    priv curves: Vec<Curve>
+    priv blank: Surface
+    priv blank_curve: Surface
+    priv blank_lut: Surface
+    /// Frames are HLG BT.2020 in 16-bit floats, for an HDR export, instead of SDR BT.709 in 8 bits.
+    priv hdr: bool
+    /// The 16-bit integer of every 16-bit float, for reading HDR frames back.
+    priv integers: Vec<u16>
+    /// Draws masks as only the preview may (`NEAR_SIDES`).
+    pub quick: bool
+    /// Frames whose wait acts as if the GPU never answered, for tests of a hung driver.
+    pub hung_frames: u32 = 0
+    /// How many times each frame is drawn, so this GPU takes as long as one that many times slower.
+    pub repeats: u32 = 1
+    /// Draws effects where the output does not show them too, for a test that nothing of them is missed.
+    unseen_too: bool = false
+    /// A frame came out of this device, so its shaders are built.
+    pub drew: bool = false
+    /// Output x left of which layers draw without their adjustments, for the preview's before and after; 0 for none.
+    pub compare: f32 = 0.0
+}
+
+/// The renderer for saved frames and exports. `hdr` draws HLG BT.2020 frames, which `render` returns as 16-bit RGBA.
+pub fn Gpu.with_range(hdr: bool) -> Gpu needs { Opener } fails { nz.engine.Error } { start(hdr, false)? }
+
+pub fn Gpu.new() -> Gpu needs { Opener } fails { nz.engine.Error } { start(false, false)? }
+
+/// Draws a little quicker than an export, which differs from it by a level in a few pixels of a mask's edge.
+pub fn Gpu.for_preview() -> Gpu needs { Opener } fails { nz.engine.Error } { start(false, true)? }
+
+/// Says `line` in the log the first time only, as every preview, export and thumbnail opens the GPU again.
+priv fn log_once(warning: bool, line: str) needs { nz.engine.Kept, std.Log } {
+    let new = nz.engine.kept { mut s =>
+        let new = !s.logged.contains(line)
+        if new { s.logged.push(line.clone()) }
+        new
+    }
+    if new { if warning { std.Log.warn(line) } else { std.Log.info(line) } }
+}
+
+/// How many of the first adapters act as if their device did not open, to see the others used:
+/// `NUZKY_TEST_REFUSE_GPUS`, or the file it names, so a test can change it while Nuzky runs.
+priv fn refused_adapters() -> u64 needs { std.sys.Fs, nz.sys.Vars } {
+    let .Some(asked) = nz.sys.Vars.var("NUZKY_TEST_REFUSE_GPUS") else { return 0 }
+    let text = try { std.sys.Fs.read_text(asked)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => asked.clone() }
+    std.text.parse_u64(text.trim()) ?? 0
+}
+
+priv fn start(hdr: bool, quick: bool) -> Gpu needs { Opener } fails { nz.engine.Error } {
+    let named = nz.sys.Vars.var("WGPU_BACKEND")
+    if named is .Some(name) && !nz.gpu.knows_backend(name) {
+        log_once(true, "WGPU_BACKEND=$name names no graphics backend of this system, so it is ignored")
+    }
+    let adapters = nz.gpu.adapters(named)
+    let refused = refused_adapters()
+    let opened = try nz.gpu.open_first([a.label() for a in adapters], refused, { at => open(adapters[at], hdr, quick) }, { line => log_once(true, line) })
+    match move opened {
+        .Ok(gpu) => gpu
+        .Err(e) => fail nz.engine.Error.from_gpu(e)
+    }
+}
+
+/// The renderer on an adapter; fails when its driver opens no device or refuses what every frame needs.
+priv fn open(a: nz.gpu.Adapter, hdr: bool, quick: bool) -> Result<Gpu, str> needs { nz.gpu.Wgpu, nz.engine.Kept, std.Log } {
+    let driver = if a.driver.is_empty() { "" } else { ", driver ${a.driver}" }
+    log_once(false, "Opening the GPU ${a.label()}$driver")
+    match move (try nz.gpu.Device.open(a)) {
+        .Ok(device) => on_device(move device, hdr, quick)
+        .Err(e) => .Err(e.message())
+    }
+}
+
+/// The pipelines every frame needs.
+@derive(Copy) priv struct Lines { layout: nz.gpu.Layout, effect_layout: nz.gpu.Layout, over: nz.gpu.Pipeline, additive: nz.gpu.Pipeline, shrink: nz.gpu.Pipeline, key: nz.gpu.Pipeline }
+
+priv fn frame_format(hdr: bool) -> nz.gpu.Format { if hdr { .Rgba16Float } else { .Rgba8 } }
+
+priv fn lines(d: nz.gpu.Device, hdr: bool, quick: bool) -> Lines needs { nz.gpu.Wgpu } fails { nz.gpu.Error } {
+    let flat: nz.gpu.Entry = .Texture { dimension: .D2, filterable: false }
+    let layout = d.layout([.Uniform, flat, flat, flat, .Texture { dimension: .D1, filterable: false }, .Texture { dimension: .D3, filterable: false }])
+    let effect_layout = d.layout([.Uniform, flat, flat])
+    let sizes = "const MAX_MASKS = ${nz.model.MAX_MASKS};\nconst CORNERS_EACH = $CORNERS_EACH;\nconst BANDS = $BANDS;\n"
+    let compositor = "$sizes$SHADER${if quick { NEAR_SIDES } else { EVERY_SIDE }}${nz.gpu.hdr.WGSL}"
+    let format = Option.Some(frame_format(hdr))
+    Lines {
+        layout, effect_layout,
+        over: d.pipeline([layout], compositor, .{ vs: "vs", fs: .Some("fs"), format, blend: .Over })?,
+        additive: d.pipeline([layout], compositor, .{ vs: "vs", fs: .Some("fs"), format, blend: .Add })?,
+        shrink: d.pipeline([effect_layout], SHRINK, .{ vs: "vs", fs: .Some("fs"), format })?,
+        key: d.pipeline([effect_layout], "${nz.engine.key.KEY_WGSL}${nz.gpu.hdr.WGSL}", .{ vs: "vs", fs: .Some("fs"), format })?,
+    }
+}
+
+priv fn on_device(move d: nz.gpu.Device, hdr: bool, quick: bool) -> Result<Gpu, str> needs { nz.gpu.Wgpu } {
+    let blank = surface(d, .{ size: (1, 1, 1), format: .Rgba8 })
+    d.write_texture(blank.texture, 0, 0, [0, 0, 0, 0])
+    let blank_curve = curve_surface(d, [0.0, 0.0])
+    let blank_lut = lut_surface(d, nz.engine.color.Lut3d { size: 2, data: Vec.filled<[f32; 3]>(8, [0.0; 3]) })
+    let made = try {
+        let made = lines(d, hdr, quick)?
+        d.check()?
+        made
+    }
+    match made {
+        .Ok(l) => .Ok(Gpu {
+            device: move d, over: l.over, additive: l.additive, shrink: l.shrink, key: l.key, layout: l.layout, effect_layout: l.effect_layout,
+            effect_lines: Map.new<u64, nz.gpu.Pipeline>(), effect_shaders: Map.new<u64, str>(), adjusted: [], keyed: [], effect_targets: [],
+            look: .None, target: .None, textures: [], luts: [], curves: [], blank, blank_curve, blank_lut, hdr,
+            integers: if hdr { halves_as_integers() } else { [] }, quick,
+        })
+        .Err(e) => {
+            nz.gpu.Device.close(move d)
+            let why = match e { .Refused { why } => why.clone(), .Lost { why } => why.clone(), other => other.message() }
+            .Err("The GPU cannot draw frames: $why")
+        }
+    }
+}
+
+/// Lets go of the device, which may block on a stuck shader.
+pub fn Gpu.close(move g: Gpu) needs { nz.gpu.Wgpu } {
+    let Gpu { device, .. } = move g
+    nz.gpu.Device.close(move device)
+}
+
+pub fn Gpu.is_hdr(g: Gpu) -> bool { g.hdr }
+
+pub fn Gpu.adapter_name(g: Gpu) -> str { g.device.name() }
+
+pub fn Gpu.max_texture_dimension(g: Gpu) -> u32 needs { nz.gpu.Wgpu } { g.device.max_side() }
+
+/// Ends the device as a crashed driver would, for tests of what happens then.
+pub fn Gpu.lose_device(g: Gpu) needs { nz.gpu.Wgpu } { g.device.destroy() }
+
+priv fn surface(d: nz.gpu.Device, o: nz.gpu.TextureOptions) -> Surface needs { nz.gpu.Wgpu } {
+    let texture = d.texture(o)
+    Surface { texture, view: d.view(texture, .None, .None), size: (o.size.0, o.size.1) }
+}
+
+/// A surface to draw into and then read.
+priv fn drawn_surface(d: nz.gpu.Device, size: (u32, u32), hdr: bool) -> Surface needs { nz.gpu.Wgpu } {
+    surface(d, .{ size: (size.0, size.1, 1), format: frame_format(hdr), drawn: true })
+}
+
+priv fn free(d: nz.gpu.Device, s: Surface) needs { nz.gpu.Wgpu } {
+    d.free_view(s.view)
+    d.free_texture(s.texture)
+}
+
+/// A log curve as a 32-bit float 1D texture.
+priv fn curve_surface(d: nz.gpu.Device, curve: [f32]) -> Surface needs { nz.gpu.Wgpu } {
+    let made = surface(d, .{ dimension: .D1, size: (curve.len().to_u32(), 1, 1), format: .R32Float })
+    d.write_texture_f32(made.texture, 0, 0, curve)
+    made
+}
+
+/// A LUT as an RGBA 32-bit float 3D texture, red along x.
+priv fn lut_surface(d: nz.gpu.Device, lut: nz.engine.color.Lut3d) -> Surface needs { nz.gpu.Wgpu } {
+    let n = lut.size.to_u32()
+    let texels = Vec.with_capacity<f32>(lut.data.len() * 4)
+    for rgb in lut.data { put(mut texels, [rgb[0], rgb[1], rgb[2], 1.0]) }
+    let made = surface(d, .{ dimension: .D3, size: (n, n, n), format: .Rgba32Float })
+    d.write_texture_f32(made.texture, 0, 0, texels)
+    made
+}
+
+/// The surface `slot` of `pool`, whose slots are used from 0 upwards, made anew when its size is not `size`.
+priv fn pooled(mut pool: Vec<Surface>, slot: u64, d: nz.gpu.Device, size: (u32, u32), hdr: bool) -> Surface needs { nz.gpu.Wgpu } {
+    if slot < pool.len() {
+        if pool[slot].size == size { return pool[slot] }
+        free(d, pool[slot])
+        pool[slot] = drawn_surface(d, size, hdr)
+    } else {
+        pool.push(drawn_surface(d, size, hdr))
+    }
+    pool[slot]
+}
+
+/// The frame's next surface for a picture drawn on the way to it, as the one below an adjustment layer.
+priv fn adjusted_target(mut g: Gpu, mut d: Drawing, size: (u32, u32)) -> Surface needs { nz.gpu.Wgpu } {
+    d.adjusted += 1
+    pooled(mut g.adjusted, d.adjusted - 1, g.device, size, g.hdr)
+}
+
+priv fn target(mut g: Gpu, size: (u32, u32)) -> Target needs { nz.gpu.Wgpu } {
+    if g.target is .Some(old) {
+        if old.surface.size == size { return old }
+        free(g.device, old.surface)
+        g.device.free_buffer(old.readback)
+    }
+    let bytes = nz.gpu.readback_bytes(size.0, size.1, frame_format(g.hdr).bytes().to_u32())
+    let made = Target { surface: drawn_surface(g.device, size, g.hdr), readback: g.device.readback(bytes) }
+    g.target = .Some(made)
+    made
+}
+
+/// The texture of a picture, brought to the GPU for the first frame that shows it.
+priv fn texture_for(mut g: Gpu, mut d: Drawing, shown: nz.engine.pictures.Shown, pictures: nz.engine.pictures.Pictures) -> Surface needs { nz.gpu.Wgpu } fails { nz.engine.Error } {
+    d.used.push(shown.id)
+    if g.textures.find_index({ kept => kept.0 == shown.id }) is .Some(at) { return g.textures[at].1 }
+    let (w, h, max) = (shown.width, shown.height, g.device.max_side())
+    let bytes = w.to_u64() * h.to_u64() * shown.texels.bytes()
+    if w == 0 || h == 0 || std.num.max(w, h) > max || (pictures.with(shown, { image => image.data.len() }) ?? 0) < bytes {
+        fail nz.engine.Error.new("Cannot draw a $w×$h layer (GPU limit $max px)")
+    }
+    let made = surface(g.device, .{ size: (w, h, 1), format: shown.texels.format() })
+    let _ = pictures.with(shown, { image => g.device.write_texture(made.texture, 0, 0, image.data.view_of()[0..bytes]) })
+    g.textures.push((shown.id, made))
+    made
+}
+
+priv fn curve_for(mut g: Gpu, mut d: Drawing, log: nz.model.LogProfile) -> Option<Curve> needs { nz.gpu.Wgpu, nz.engine.Kept } {
+    if g.curves.find_index({ kept => kept.log == log }) is .Some(at) {
+        d.logs.push(log)
+        return .Some(g.curves[at])
+    }
+    let conversion = nz.engine.color.log_conversion(log)?
+    d.logs.push(log)
+    let made = Curve { log, surface: curve_surface(g.device, conversion.curve), to_2020: conversion.to_2020 }
+    g.curves.push(made)
+    .Some(made)
+}
+
+priv fn lut_for(mut g: Gpu, mut d: Drawing, id: u64, pictures: nz.engine.pictures.Pictures) -> Surface needs { nz.gpu.Wgpu } fails { nz.engine.Error } {
+    d.used.push(id)
+    if g.luts.find_index({ kept => kept.0 == id }) is .Some(at) { return g.luts[at].1 }
+    let .Some(lut) = pictures.lut(id) else { fail nz.engine.Error.new("A LUT was let go before its frame was drawn") }
+    let made = lut_surface(g.device, lut)
+    g.luts.push((id, made))
+    made
+}
+
+/// The layer with its textures, ready to draw into a picture of `size`. `picture` takes the place of its image. Its effects
+/// draw into the next pair of effect surfaces, whose last one it then draws from.
+priv fn layer_group(mut g: Gpu, mut d: Drawing, l: Layer, picture: Option<Surface>, size: (u32, u32), premultiplied: bool, pictures: nz.engine.pictures.Pictures) -> nz.gpu.Bind needs { nz.gpu.Wgpu, nz.engine.Kept } fails { nz.engine.Error } {
+    let (image, matte, fill) = (g.blank, g.blank, g.blank)
+    if picture is .Some(drawn) {
+        image = drawn
+    } else if l.image is .Some(shown) {
+        image = texture_for(mut g, mut d, shown, pictures)?
+    }
+    if l.matte is .Some(m) {
+        if m.alpha is .Some(alpha) { matte = texture_for(mut g, mut d, alpha, pictures)? }
+        match m.fill {
+            .Footage(shown) => { fill = texture_for(mut g, mut d, shown, pictures)? }
+            .Picture { image: shown, .. } => { fill = texture_for(mut g, mut d, shown, pictures)? }
+            .Color(_) => {}
+        }
+    }
+    if l.key is .Some(key) { image = draw_key(mut g, mut d, key, l.transfer, image) }
+    if !l.effects.is_empty() { image = draw_effects(mut g, mut d, l, image, size)? }
+    let curve = curve_for(mut g, mut d, l.color.log)
+    let lut = if l.color.lut is .Some(one) { lut_for(mut g, mut d, one.0, pictures)? } else { g.blank_lut }
+    let rows: Option<[[f32; 3]; 3]> = if curve is .Some(c) { .Some(c.to_2020) } else { .None }
+    let log = if curve is .Some(c) { c.surface } else { g.blank_curve }
+    let uniform = layer_uniform(l, rows, Look { w: size.0, h: size.1, premultiplied, hdr: g.hdr, compare: g.compare })
+    group(g, mut d, g.layout, uniform, [image, matte, fill, log, lut])
+}
+
+/// Binds a uniform and the surfaces after it until the frame is drawn.
+priv fn group(g: Gpu, mut d: Drawing, layout: nz.gpu.Layout, uniform: Vec<f32>, surfaces: [Surface]) -> nz.gpu.Bind needs { nz.gpu.Wgpu } {
+    let buffer = g.device.uniform_f32(uniform)
+    d.buffers.push(buffer)
+    let entries: Vec<(u32, nz.gpu.Resource)> = [(0, .Uniform { buffer })]
+    for i in 0..surfaces.len() { entries.push((i.to_u32() + 1, .Texture { view: surfaces[i].view })) }
+    let made = g.device.bind(layout, entries)
+    d.binds.push(made)
+    made
+}
+
+/// Draws `image` without the screen of `key`, straight alpha, and answers the surface the layer then draws from.
+priv fn draw_key(mut g: Gpu, mut d: Drawing, key: nz.engine.key.Key, transfer: nz.gpu.Transfer, image: Surface) -> Surface needs { nz.gpu.Wgpu } {
+    let to = pooled(mut g.keyed, d.keys, g.device, image.size, g.hdr)
+    d.keys += 1
+    let uniform = key.uniform(transfer_number(transfer), g.hdr)
+    part_pass(g, mut d, g.key, uniform, [image, g.blank], to, image.size, [0, 0, image.size.0, image.size.1])
+    to
+}
+
+/// Compiles an effect's shader once per device; the error is what the GPU says of it. Effects draw in the frames' own
+/// format, so an HDR export can keep the light of a transition.
+pub fn Gpu.prepare_effect(mut g: Gpu, key: u64, shader: str) -> Result<(), str> needs { nz.gpu.Wgpu } {
+    if g.effect_lines.contains(key) { return .Ok(()) }
+    let options = nz.gpu.PipelineOptions { vs: "nuzky_vs", fs: .Some("nuzky_fs"), format: .Some(frame_format(g.hdr)) }
+    match try g.device.pipeline([g.effect_layout], shader, options) {
+        .Ok(line) => g.effect_lines.insert(key, line)
+        .Err(.Refused { why }) => return .Err("the GPU cannot build it: $why")
+        .Err(_) => {}
+    }
+    if !g.effect_shaders.contains(key) { g.effect_shaders.insert(key, shader.clone()) }
+    .Ok(())
+}
+
+/// The pipeline of an effect prepared on this device or the one before it. A device that was lost built none and says so.
+priv fn effect_line(mut g: Gpu, key: u64, missing: str) -> nz.gpu.Pipeline needs { nz.gpu.Wgpu } fails { nz.engine.Error } {
+    if g.effect_lines.lookup(key) is .Some(line) { return line }
+    if g.effect_shaders.lookup(key) is .Some(shader) {
+        if g.prepare_effect(key, shader) is .Err(why) { fail nz.engine.Error.new(why) }
+        g.device.check() catch { e => fail nz.engine.Error.from_gpu(e) }
+    }
+    if g.effect_lines.lookup(key) is .Some(line) { return line }
+    fail nz.engine.Error.new(missing)
+}
+
+/// The surfaces for the effects of a layer whose picture takes `size` texels, shrunk to `shrunk`.
+priv fn effect_targets(mut g: Gpu, slot: u64, size: (u32, u32), shrunk: Option<(u32, u32)>) -> EffectTargets needs { nz.gpu.Wgpu } {
+    let kept: Option<EffectTargets> = if slot < g.effect_targets.len() { .Some(g.effect_targets[slot]) } else { .None }
+    if kept is .Some(old) {
+        let same = old.passes[0].size == size
+        let fits = if old.shrunk is .Some(small) { shrunk is .Some(wanted) && wanted == small.size } else { shrunk is .None }
+        if same && fits { return old }
+        if !same { for s in old.passes { free(g.device, s) } }
+        if old.shrunk is .Some(small) { free(g.device, small) }
+    }
+    let passes = if kept is .Some(old) && old.passes[0].size == size {
+        old.passes
+    } else {
+        [drawn_surface(g.device, size, g.hdr), drawn_surface(g.device, size, g.hdr)]
+    }
+    let small: Option<Surface> = if shrunk is .Some(wanted) { .Some(drawn_surface(g.device, wanted, g.hdr)) } else { .None }
+    let made = EffectTargets { passes, shrunk: small }
+    if slot < g.effect_targets.len() { g.effect_targets[slot] = made.clone() } else { g.effect_targets.push(made.clone()) }
+    made
+}
+
+/// Draws the layer's effects over `image` on their own grid, then shrinks the result to the size the layer is shown at when
+/// that is smaller, and answers the surface the layer then draws from.
+priv fn draw_effects(mut g: Gpu, mut d: Drawing, l: Layer, image: Surface, output: (u32, u32)) -> Surface needs { nz.gpu.Wgpu } fails { nz.engine.Error } {
+    let size = upright(l, l.effects[0].grid)
+    let shown = l.texture_size()
+    let targets = effect_targets(mut g, d.effects, size, if shown == size { .None } else { .Some(shown) })
+    d.effects += 1
+    let plain = to_texture(l, .None)
+    let back = to_upright(plain)
+    let (source, transfer) = (image, transfer_number(picture_transfer(l, g.hdr)))
+    let keep = keeps_light(l, g.hdr)
+    let n = l.effects.len()
+    for i in 0..n {
+        let effect = l.effects[i]
+        let line = effect_line(mut g, effect.key, "An effect was drawn before it was prepared")?
+        let uniform = effect_uniform(Given {
+            texture: if i == 0 && l.warp is .Some(_) { to_texture(l, l.warp) } else { plain },
+            upright: back, size: effect.size, time: effect.time, transfer, duration: effect.duration, progress: 0.0, keep, seed: effect.seed,
+            frame: effect.frame, params: effect.params,
+        })
+        let part: [u32; 4] = if i + 1 == n { part_shown(l, output, size) } else { [0, 0, size.0, size.1] }
+        part_pass(g, mut d, line, uniform, [source, g.blank], targets.passes[i % 2], size, part)
+        source = targets.passes[i % 2]
+        transfer = 0.0
+    }
+    let .Some(small) = targets.shrunk else { return source }
+    let spare = targets.passes[n % 2]
+    let from_ = size
+    while true {
+        let to = (shrink_step(from_.0, shown.0), shrink_step(from_.1, shown.1))
+        let last = to == shown
+        let (fw, fh) = (from_.0.to_f32(), from_.1.to_f32())
+        let uniform: Vec<f32> = [fw / to.0.to_f32(), fh / to.1.to_f32(), fw, fh]
+        let part: [u32; 4] = if last { part_shown(l, output, to) } else { [0, 0, to.0, to.1] }
+        part_pass(g, mut d, g.shrink, uniform, [source, g.blank], if last { small } else { spare }, to, part)
+        if last { break }
+        std.mem.swap(mut source, mut spare)
+        from_ = to
+    }
+    small
+}
+
+/// Draws a plugin's transition between two pictures of the whole frame and answers its picture.
+priv fn draw_look(mut g: Gpu, mut d: Drawing, pass: LookPass, sides: [Surface; 2], size: (u32, u32)) -> Surface needs { nz.gpu.Wgpu } fails { nz.engine.Error } {
+    let line = effect_line(mut g, pass.key, "A transition was drawn before it was prepared")?
+    let to = if g.look is .Some(old) && old.size == size { old } else { drawn_surface(g.device, size, g.hdr) }
+    if g.look is .Some(old) && old.size != size { free(g.device, old) }
+    g.look = .Some(to)
+    let same = Mapping { columns: [1.0, 0.0, 0.0, 1.0], offset: [0.0, 0.0] }
+    let uniform = effect_uniform(Given {
+        texture: same, upright: same, size: pass.size, time: pass.time, transfer: transfer_number(if g.hdr { .Hlg } else { .Sdr }), duration: pass.duration,
+        progress: pass.progress, keep: false, seed: pass.seed, frame: [0.0, 0.0, 1.0, 1.0], params: pass.params,
+    })
+    part_pass(g, mut d, line, uniform, sides, to, size, [0, 0, size.0, size.1])
+    to
+}
+
+/// Draws the top-left `size` of `to` with `line` from `inputs` and a uniform, clearing the rest. Only the `part` of it is
+/// drawn: left, top, width and height.
+priv fn part_pass(g: Gpu, mut d: Drawing, line: nz.gpu.Pipeline, uniform: Vec<f32>, inputs: [Surface; 2], to: Surface, size: (u32, u32), part: [u32; 4]) needs { nz.gpu.Wgpu } {
+    let bound = group(g, mut d, g.effect_layout, uniform, inputs)
+    let pass = nz.gpu.Encoder.pass(mut d.encoder, .{ color: .Some((to.view, .None, .Some([0.0, 0.0, 0.0, 0.0]))) })
+    nz.gpu.Pass.viewport(mut pass, size.0.to_f32(), size.1.to_f32())
+    if g.unseen_too {
+        nz.gpu.Pass.scissor(mut pass, 0, 0, size.0, size.1)
+    } else {
+        nz.gpu.Pass.scissor(mut pass, part[0], part[1], part[2], part[3])
+    }
+    nz.gpu.Pass.draw(mut pass, line, bound, 4)
+    nz.gpu.Pass.end(move pass)
+}
+
+/// Draws layers over each other on `background`.
+priv fn draw_pass(mut d: Drawing, line: nz.gpu.Pipeline, to: Surface, background: [f32; 4], groups: Vec<nz.gpu.Bind>) needs { nz.gpu.Wgpu } {
+    let pass = nz.gpu.Encoder.pass(mut d.encoder, .{ color: .Some((to.view, .None, .Some(background))) })
+    for one in groups { nz.gpu.Pass.draw(mut pass, line, one, 4) }
+    nz.gpu.Pass.end(move pass)
+}
+
+/// Composites the layers bottom to top over `background` and answers RGBA rows without padding.
+pub fn Gpu.render(mut g: Gpu, w: u32, h: u32, background: [f32; 4], layers: [Draw], pictures: nz.engine.pictures.Pictures) -> Vec<u8> needs { Drawer } fails { nz.engine.Error } {
+    g.render_within(w, h, background, layers, pictures, .None, std.sync.Atomic.new(false))?
+}
+
+/// `render` that fails when the GPU takes longer than `limit_ns` or when `stop` is set while it draws; the device is then
+/// still busy with the frame and must not draw again. The kind of the error says what the GPU did.
+pub fn Gpu.render_within(mut g: Gpu, w: u32, h: u32, background: [f32; 4], layers: [Draw], pictures: nz.engine.pictures.Pictures, limit_ns: Option<u64>, stop: std.sync.Atomic<bool>) -> Vec<u8> needs { Drawer } fails { nz.engine.Error } {
+    let max = g.max_texture_dimension()
+    if w > max || h > max { fail nz.engine.Error.new("This resolution is larger than your GPU supports (max $max px)") }
+    let .Some(busy) = nz.engine.hold.drawing(stop) else { fail nz.engine.Error.from_gpu(.Stopped) }
+    defer nz.engine.hold.Drawing.done(move busy)
+    let hung = g.hung_frames > 0
+    if hung { g.hung_frames -= 1 }
+    for _ in 1..std.num.max(g.repeats, 1) { submit(mut g, (w, h), background, layers, pictures, false)? }
+    submit(mut g, (w, h), background, layers, pictures, true)?
+    if hung { never(limit_ns, stop)? }
+    let out: Vec<u8> = []
+    let back = target(mut g, (w, h)).readback
+    g.device.read(back, w, h, frame_format(g.hdr).bytes().to_u32(), limit_ns, stop, mut out) catch { e => fail reported(e) }
+    g.drew = true
+    if g.hdr { half_to_u16(mut out, g.integers) }
+    out
+}
+
+/// The error of a frame, said in the log when the GPU's driver is at fault.
+priv fn reported(e: nz.gpu.Error) -> nz.engine.Error needs { std.Log } {
+    match e {
+        .Refused { why } => std.Log.error("GPU error: $why")
+        .Lost { why } => if why.starts_with("Unknown: ") { std.Log.error("The GPU device was lost: ${why[9..why.len()]}") }
+        _ => {}
+    }
+    nz.engine.Error.from_gpu(e)
+}
+
+/// Waits as for a GPU that never answers.
+priv fn never(limit_ns: Option<u64>, stop: std.sync.Atomic<bool>) -> () needs { std.sys.Clock } fails { nz.engine.Error } {
+    let started = std.sys.Clock.now()
+    while !stop.load(.Relaxed) {
+        let left = if limit_ns is .Some(limit) { limit.saturating_sub(std.sys.Clock.now() - started) } else { std.u64.MAX }
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(left, WAIT_SLICE_NS)))
+        if limit_ns is .Some(limit) && left <= WAIT_SLICE_NS { fail nz.engine.Error.from_gpu(.Timeout { seconds: (limit.to_f64() / 1e9).to_f32() }) }
+    }
+    fail nz.engine.Error.from_gpu(.Stopped)
+}
+
+/// Hands the commands of a frame to the GPU, with those that read it back.
+priv fn submit(mut g: Gpu, size: (u32, u32), background: [f32; 4], layers: [Draw], pictures: nz.engine.pictures.Pictures, read: bool) -> () needs { nz.gpu.Wgpu, nz.engine.Kept, std.Log } fails { nz.engine.Error } {
+    let drawing = Drawing { encoder: g.device.encoder() }
+    let encoded = try encode(mut g, mut drawing, size, background, layers, pictures)
+    let to = target(mut g, size)
+    if read { nz.gpu.Encoder.read_back(mut drawing.encoder, to.surface.texture, to.readback) }
+    let Drawing { encoder, binds, buffers, .. } = move drawing
+    let done: Result<(), nz.engine.Error> = match move encoded {
+        .Ok(_) => match try g.device.submit(move encoder) { .Ok(_) => .Ok(()), .Err(e) => .Err(reported(e)) }
+        .Err(e) => {
+            nz.gpu.Encoder.abandon(move encoder)
+            .Err(move e)
+        }
+    }
+    for one in binds { g.device.free_bind(one) }
+    for one in buffers { g.device.free_buffer(one) }
+    done?
+}
+
+/// The commands that draw the frame into the target.
+priv fn encode(mut g: Gpu, mut d: Drawing, size: (u32, u32), background: [f32; 4], layers: [Draw], pictures: nz.engine.pictures.Pictures) -> () needs { nz.gpu.Wgpu, nz.engine.Kept } fails { nz.engine.Error } {
+    let behind = output_color(background, g.hdr)
+    let nothing: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let groups: Vec<nz.gpu.Bind> = []
+    let plain = nz.engine.render.solid(.None, size.0, size.1)
+    if g.hdr { plain.transfer = .Hlg }
+    for draw in layers {
+        match draw {
+            .Layer(l) => groups.push(layer_group(mut g, mut d, l, .None, size, false, pictures)?)
+            .Adjustment(given) => {
+                let l = given.clone()
+                if g.hdr { l.transfer = .Hlg }
+                let below = adjusted_target(mut g, mut d, size)
+                draw_pass(mut d, g.over, below, behind, groups)
+                groups.clear()
+                if l.opacity < 1.0 {
+                    let under = plain.clone()
+                    under.transfer = l.transfer
+                    groups.push(layer_group(mut g, mut d, under, .Some(below), size, true, pictures)?)
+                }
+                groups.push(layer_group(mut g, mut d, l, .Some(below), size, true, pictures)?)
+            }
+            .Look { from_, to, pass } => {
+                let before = side(mut g, mut d, from_, size, pictures)?
+                let after = side(mut g, mut d, to, size, pictures)?
+                let shown = draw_look(mut g, mut d, pass, [before, after], size)?
+                groups.push(layer_group(mut g, mut d, plain, .Some(shown), size, false, pictures)?)
+            }
+            .Transition { from_, to } => {
+                let pair: Vec<nz.gpu.Bind> = [layer_group(mut g, mut d, from_, .None, size, false, pictures)?]
+                pair.push(layer_group(mut g, mut d, to, .None, size, false, pictures)?)
+                let picture = adjusted_target(mut g, mut d, size)
+                draw_pass(mut d, g.additive, picture, nothing, pair)
+                groups.push(layer_group(mut g, mut d, plain, .Some(picture), size, true, pictures)?)
+            }
+        }
+    }
+    forget(mut g, d)
+    let to = target(mut g, size)
+    draw_pass(mut d, g.over, to.surface, behind, groups)
+}
+
+/// One side of a plugin's transition as a picture of the whole frame.
+priv fn side(mut g: Gpu, mut d: Drawing, layers: Vec<Layer>, size: (u32, u32), pictures: nz.engine.pictures.Pictures) -> Surface needs { nz.gpu.Wgpu, nz.engine.Kept } fails { nz.engine.Error } {
+    let groups: Vec<nz.gpu.Bind> = []
+    for l in layers { groups.push(layer_group(mut g, mut d, l, .None, size, false, pictures)?) }
+    let picture = adjusted_target(mut g, mut d, size)
+    draw_pass(mut d, g.over, picture, [0.0, 0.0, 0.0, 0.0], groups)
+    picture
+}
+
+/// Lets go of the textures the frame does not use.
+priv fn forget(mut g: Gpu, d: Drawing) needs { nz.gpu.Wgpu } {
+    for kept in g.textures { if !d.used.contains(kept.0) { free(g.device, kept.1) } }
+    g.textures.retain({ kept => d.used.contains(kept.0) })
+    for kept in g.luts { if !d.used.contains(kept.0) { free(g.device, kept.1) } }
+    g.luts.retain({ kept => d.used.contains(kept.0) })
+    for kept in g.curves { if !d.logs.contains(kept.log) { free(g.device, kept.surface) } }
+    g.curves.retain({ kept => d.logs.contains(kept.log) })
+    for at in d.keys..std.num.max(g.keyed.len(), d.keys) { free(g.device, g.keyed[at]) }
+    g.keyed.truncate(std.num.min(d.keys, g.keyed.len()))
+}
+
+/// The unsigned 16-bit integer for each 16-bit float, 65535 for 1.
+priv fn halves_as_integers() -> Vec<u16> {
+    let out = Vec.with_capacity<u16>(65536)
+    for bits in 0..65536u32 {
+        let value = std.f16.from_bits(bits.to_u16()).to_f32()
+        out.push(std.f32.round(nz.engine.clamped(value, 0.0, 1.0) * 65535.0).to_u16())
+    }
+    out
+}
+
+/// 16-bit floats in 0..1 to 16-bit unsigned integers in place, both little-endian.
+priv fn half_to_u16(mut bytes: Vec<u8>, integers: [u16]) {
+    for i in 0..bytes.len() / 2 {
+        let value = integers[bytes[i * 2].to_u64() | bytes[i * 2 + 1].to_u64() << 8]
+        bytes[i * 2] = (value & 255).to_u8()
+        bytes[i * 2 + 1] = (value >> 8).to_u8()
+    }
+}
+
+/// The next size on the way from `from_` down to `shown`: the shown size times a power of the step, so every pixel of a
+/// step lies within one shown pixel and the averages of the steps are the average a single reduction would take.
+priv fn shrink_step(from_: u32, shown: u32) -> u32 {
+    let to = shown
+    while to < (from_ + SHRINK_STEP - 1) / SHRINK_STEP { to *= SHRINK_STEP }
+    to
+}

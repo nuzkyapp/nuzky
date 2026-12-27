@@ -1,0 +1,40 @@
+namespace nz.engine.plugin_effects
+
+priv fn constant(file: str, name: str) -> str fails { NotFound } {
+    let head = "const $name: &str = r#\""
+    let from_ = file.find(head)? + head.len()
+    file[from_..file.find_from("\"#;", from_)?].clone()
+}
+
+test "the shaders are those of the Rust engine" {
+    provide { std.sys.Host } {
+        let own = std.sys.Fs.read_text("crates/engine/src/plugin_effects.rs")?
+        for (name, text) in [
+            ("COMMON", COMMON), ("EFFECT", EFFECT), ("EFFECT_PIXEL", EFFECT_PIXEL), ("READ", READ), ("SHOWN", SHOWN), ("LIGHT_READ", LIGHT_READ),
+            ("LIGHT_SHOWN", LIGHT_SHOWN), ("TRANSITION", TRANSITION), ("SHARED", SHARED),
+        ] { std.test.assert_msg(constant(own, name)? == text, name) }
+        assert constant(std.sys.Fs.read_text("crates/engine/src/key.rs")?, "KEY_WGSL")? == nz.engine.key.KEY_WGSL
+        assert std.sys.Fs.read_text("assets/effects/effects.json")? == BUILT_IN_MANIFEST
+        for (id, files) in [
+            ("blur", "fade soft blur"), ("zoom-blur", "fade zoom-blur"), ("shake", "fade shake"), ("glitch", "fade glitch"), ("rgb-split", "fade rgb-split"),
+            ("pixelate", "pixelate"), ("grain", "grain"), ("flash", "flash"), ("punch", "punch"), ("light-leak", "light-leak"), ("vhs", "vhs"),
+            ("old-film", "old-film"), ("glow", "glow"), ("focus", "soft focus"), ("fisheye", "fisheye"), ("mirror", "mirror"), ("halftone", "halftone"),
+            ("mosaic", "mosaic"), ("film-burn", "film-burn"), ("whip", "whip"),
+        ] {
+            let source: str = ""
+            for file in files.split(" ") { source.push(std.sys.Fs.read_text("assets/effects/$file.wgsl")?) }
+            std.test.assert_msg(source_of(id) == source, id)
+        }
+    }
+}
+
+namespace nz.engine.gpu
+
+test "the shaders of the compositor are those of the Rust engine" {
+    provide { std.sys.Host } {
+        let own = std.sys.Fs.read_text("crates/engine/src/gpu.rs")?
+        for (name, text) in [("SHRINK", SHRINK), ("EVERY_SIDE", EVERY_SIDE), ("NEAR_SIDES", NEAR_SIDES), ("SHADER", SHADER)] {
+            std.test.assert_msg(own.contains("const $name: &str = r#\"$text\"#;"), name)
+        }
+    }
+}

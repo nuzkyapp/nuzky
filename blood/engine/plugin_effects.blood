@@ -1,0 +1,191 @@
+/// Effects from plugins: one WGSL function each, `fn effect(p: Pixel) -> vec4<f32>` in
+/// `plugins/<id>/effects/<effect>.wgsl`. Nuzky checks the function with naga, wraps it in a shader of its own that owns the
+/// only texture and uniform, and draws a clip's picture through it before the compositor places the layer, so the preview,
+/// export, saved frames and covers show the same thing. The project keeps only the effect's name, version and values; a
+/// computer without the plugin opens and exports the project without the effect and says so. An effect whose manifest says
+/// `"kind": "transition"` writes `fn transition(p: Pixel) -> vec4<f32>` instead and gets the pictures before and after a
+/// cut; one of `"kind": "color"` sees only its own pixel.
+namespace nz.engine.plugin_effects
+
+/// The newest plugin API, which `nz.mcp` runs too. Manifests hold effects from API 2 on.
+pub const API: u64 = 4
+/// The first API whose effects have a `kind`.
+pub const KINDS_API: u64 = 4
+pub const MAX_SOURCE_BYTES: u64 = nz.foreign.shaders.MAX_SOURCE_BYTES
+/// Floats the params of one effect take together: a number or a toggle takes one, a colour three.
+pub const MAX_PARAM_FLOATS: u64 = 16
+pub const MAX_PLUGIN_EFFECTS: u64 = 8
+
+/// What an effect draws over, which decides the function it writes and what that may read.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum EffectKind {
+    /// A clip's picture.
+    @std.Default(default)
+    Effect
+    /// A clip's colours: it gets its own pixel and reads no other.
+    Color
+    /// The frame between two clips, from the picture of the first and of the second.
+    Transition
+}
+
+impl nz.serde.Skip for EffectKind { fn skip(x: Self) -> bool { x == .Effect } }
+
+/// The kind as the checks of a shader know it.
+priv fn EffectKind.rules(k: EffectKind) -> nz.foreign.shaders.EffectKind { match k { .Effect => .Effect, .Color => .Color, .Transition => .Transition } }
+
+/// An effect's setting, the same shapes as a plugin's number, toggle and colour inputs.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type", deny: true)
+pub enum EffectParam {
+    Number {
+        id: str
+        label: str
+        min: f64
+        max: f64
+        step: f64
+        default: f64
+        @nz.serde.Serde(skip: true)
+        unit: Option<str>
+    }
+    Toggle { id: str, label: str, default: bool }
+    Color { id: str, label: str, default: str }
+}
+
+pub fn EffectParam.id(p: EffectParam) -> str { match p { .Number { id, .. } => id.clone(), .Toggle { id, .. } => id.clone(), .Color { id, .. } => id.clone() } }
+
+priv fn label(p: EffectParam) -> str { match p { .Number { label, .. } => label.clone(), .Toggle { label, .. } => label.clone(), .Color { label, .. } => label.clone() } }
+
+/// Puts the value as drawn: `value` when it fits the param, else its default.
+priv fn put_bounded(p: EffectParam, value: Option<view nz.model.EffectValue>, mut out: Vec<f32>) {
+    match p {
+        .Number { min, max, default, .. } => {
+            let shown = if value is .Some(given) && given is .Number(v) && v.is_finite() { std.f64.clamp(v, min, max) } else { default }
+            out.push(shown.to_f32())
+        }
+        .Toggle { default, .. } => {
+            let shown = if value is .Some(given) && given is .Toggle(on) { on } else { default }
+            out.push(if shown { 1.0 } else { 0.0 })
+        }
+        .Color { default, .. } => {
+            let shown = if value is .Some(given) && given is .Color(text) && is_color(text) { nz.model.parse_color(text) } else { nz.model.parse_color(default) }
+            for c in 0..3u64 { out.push(shown[c]) }
+        }
+    }
+}
+
+/// One entry of a manifest's `effects`.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(deny: true)
+pub struct EffectDef {
+    pub id: str
+    pub name: str
+    @nz.serde.Serde(skip: true, default: true)
+    pub kind: EffectKind
+    @nz.serde.Serde(default: true)
+    pub params: Vec<EffectParam>
+}
+
+/// The values of an effect bounded by this manifest, in the slots of `Pixel.params`.
+pub fn EffectDef.pack(d: EffectDef, values: nz.serde.Sorted<nz.model.EffectValue>) -> [f32; 16] {
+    let floats: Vec<f32> = []
+    for param in d.params { put_bounded(param, values.get(param.id()), mut floats) }
+    let out: [f32; 16] = [0.0; 16]
+    for i in 0..std.num.min(floats.len(), MAX_PARAM_FLOATS) { out[i] = floats[i] }
+    out
+}
+
+pub fn is_id(id: str) -> bool {
+    if id.len() < 1 || id.len() > 40 { return false }
+    for i in 0..id.len() { if !lower_or_digit(id.byte(i)) && id.byte(i) != '-' { return false } }
+    true
+}
+
+priv fn lower_or_digit(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') }
+
+pub fn is_color(text: str) -> bool {
+    if text.len() != 7 || text.byte(0) != '#' { return false }
+    for i in 1..7u64 {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+priv fn short(text: str, max: u64) -> bool { !nz.unicode.trim(text).is_empty() && std.text.char_count(text) <= max && !text.contains("\n") }
+
+priv fn is_param_id(id: str) -> bool {
+    if id.len() < 1 || id.len() > 40 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !lower_or_digit(c) && !(c >= 'A' && c <= 'Z') && c != '_' { return false }
+    }
+    true
+}
+
+/// Checks a manifest's `effects`; the message names the field, as after "plugin.json: ".
+pub fn check_defs(defs: [EffectDef]) -> Result<(), str> {
+    let ids: Vec<str> = []
+    for def in defs {
+        if !is_id(def.id) || ids.contains(def.id) {
+            return .Err("effect id ${nz.unicode.quoted(def.id)} must be distinct, 1 to 40 lowercase letters, digits and dashes")
+        }
+        ids.push(def.id.clone())
+        if !short(def.name, 40) { return .Err("the name of effect ${def.id} needs 1 to 40 characters") }
+        let params: Vec<str> = []
+        let floats: u64 = 0
+        for param in def.params {
+            let id = param.id()
+            if !is_param_id(id) || params.contains(id) {
+                return .Err("param id ${nz.unicode.quoted(id)} of effect ${def.id} must be distinct, 1 to 40 letters, digits and _")
+            }
+            params.push(id.clone())
+            if !short(label(param), 40) { return .Err("the label of param $id of effect ${def.id} needs 1 to 40 characters") }
+            let fits = match param {
+                .Number { min, max, step, default, unit, .. } => {
+                    min.is_finite() && max.is_finite() && min < max && step.is_finite() && step > 0.0 && default >= min && default <= max
+                        && std.text.char_count(unit ?? "") <= 12
+                }
+                .Toggle { .. } => true
+                .Color { default, .. } => is_color(default)
+            }
+            if !fits {
+                return .Err("param $id of effect ${def.id} needs min below max, a positive step, a default between them, a unit of at most 12 characters and a colour written #RRGGBB")
+            }
+            floats += if param is .Color { .. } { 3 } else { 1 }
+        }
+        if floats > MAX_PARAM_FLOATS {
+            return .Err("the params of effect ${def.id} take $floats floats; at most $MAX_PARAM_FLOATS (a number or toggle takes 1, a colour 3)")
+        }
+    }
+    .Ok(())
+}
+
+/// The whole shader of an effect: its function first, so naga's lines are the file's.
+pub fn shader(kind: EffectKind, source: str) -> str { "$source\n${wrapper(kind)}" }
+
+/// `shader` for the effect a built-in transition draws, which in an HDR export gets the picture's own light and gives it
+/// back encoded as it was, so a transition changes no brightness. Plugins are checked without it, as each read would count
+/// against what they may cost.
+priv fn transition_shader(source: str) -> str { "$source\n${around(.Effect, "$EFFECT$LIGHT_READ$EFFECT_PIXEL$LIGHT_SHOWN")}" }
+
+/// What follows the function of an effect of this kind.
+priv fn wrapper(kind: EffectKind) -> str { around(kind, if kind == .Transition { TRANSITION } else { "$EFFECT$READ$EFFECT_PIXEL$SHOWN" }) }
+
+priv fn around(kind: EffectKind, own: str) -> str { "$COMMON$own${SHARED.replace("nuzky_function", kind.rules().function())}${nz.gpu.hdr.WGSL}" }
+
+/// Checks an effect's WGSL as `save_plugin` and the renderer do. The error starts with `line:column: ` when it points into
+/// the file.
+pub fn check(kind: EffectKind, source: str) -> Result<(), str> needs { nz.foreign.Native, nz.engine.Kept } {
+    let slot: u64 = if kind == .Transition { 1 } else { 0 }
+    let known = nz.engine.kept { mut s => s.effects.hosts[slot].clone() }
+    let checked = try {
+        if known is .None {
+            let plain = "fn ${kind.rules().function()}(p: Pixel) -> vec4<f32> { return vec4<f32>(p.uv, 0.0, 1.0); }"
+            let made = nz.foreign.shaders.Host.new(wrapper(kind), plain)?
+            nz.engine.kept { mut s => s.effects.hosts[slot] = .Some(made.clone()) }
+            known = .Some(made)
+        }
+        if known is .Some(host) { nz.foreign.shaders.check(kind.rules(), source, host)? }
+    }
+    match checked { .Ok(_) => .Ok(()), .Err(e) => .Err(e.message) }
+}
