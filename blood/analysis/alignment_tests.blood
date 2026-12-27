@@ -39,7 +39,7 @@ priv fn reference() -> Reference needs { std.sys.Fs } fails { std.sys.IoError, s
     out
 }
 
-@derive(Eq, Show) priv struct Score { scored: u64 = 0, mean: i64 = 0, worst: i64 = 0, soft_worst: i64 = 0 }
+@derive(Copy, Eq, Show) priv struct Score { scored: u64 = 0, mean: i64 = 0, worst: i64 = 0, soft_worst: i64 = 0 }
 
 /// How far each boundary of `words` lands past its range. A join is where the cut between the two words falls: the middle
 /// of the gap between them. Recognised words are matched to the reference by their spelling, so a misheard letter or two

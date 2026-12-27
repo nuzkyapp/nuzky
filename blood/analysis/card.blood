@@ -60,14 +60,12 @@ fn usable() -> bool needs { nz.sys.Vars, std.sys.Fs, nz.analysis.native.Speech }
 
 fn file_in(dir: str) -> str { std.path.join(dir, FILE) }
 
-priv fn written(dir: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.read_text(file_in(dir)) catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
-}
+priv fn written(dir: str) -> Option<str> needs { std.sys.Fs } { try std.sys.Fs.read_text(file_in(dir)) }
 
-fn failed(dir: str) -> bool needs { std.sys.Fs } { written(dir).starts_with(CRASHED) }
+fn failed(dir: str) -> bool needs { std.sys.Fs } { written(dir) is .Some(text) && text.starts_with(CRASHED) }
 
 fn tell(dir: str) -> bool needs { std.sys.Fs } {
-    let text = written(dir)
+    let .Some(text) = written(dir) else { return false }
     if !text.starts_with(CRASHED) || text.contains(TOLD) { return false }
     let file = std.sys.Fs.open(file_in(dir), .Append) catch { std.sys.IoError { .. } => return false }
     defer std.sys.Fs.close_quiet(move file)

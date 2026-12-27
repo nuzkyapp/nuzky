@@ -418,8 +418,8 @@ priv fn heard_through(
         .Ok(thread) => thread,
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, .. } = move e
-            let Job { audio, done, .. } = move arg
-            std.sync.Shared.release(move audio)
+            let Job { audio: sound, done, .. } = move arg
+            std.sync.Shared.release(move sound)
             std.sync.Sink.release(move done)
             fail nz.engine.Error.new("The system starts no thread for speech recognition")
         }
