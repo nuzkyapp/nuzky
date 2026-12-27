@@ -1,0 +1,132 @@
+namespace nz.analysis
+
+priv fn normalize(text: str) -> str {
+    nz.unicode.to_lowercase(nz.unicode.trim_matches(text, nz.analysis.phrasing.is_mark))
+}
+
+/// Whether a pause or a comma parts the words from `first` to `last` from both neighbours.
+priv fn isolated(words: [nz.model.speech.Word], first: u64, last: u64) -> bool {
+    let before = first == 0 || std.i64.saturating_sub(words[first].start_us, words[first - 1].end_us) >= 150000 ||
+        words[first - 1].text.ends_with(",")
+    let after = last + 1 == words.len || std.i64.saturating_sub(words[last + 1].start_us, words[last].end_us) >= 150000 ||
+        words[last].text.ends_with(",")
+    before && after
+}
+
+priv fn ends_part(text: str) -> bool {
+    text.ends_with(".") || text.ends_with("?") || text.ends_with("!") || text.ends_with(",") || text.ends_with(";") ||
+        text.ends_with(":")
+}
+
+/// Conservative lexical proposals, not semantic judgements. cs: ehm/hmm/eee; en: um/uh/erm. Ambiguous cs jakoby/prostě
+/// and en like/you know require pauses (>=150 ms) or comma boundaries on BOTH sides. Immediate repeated words within
+/// 250 ms propose removing earlier copies, keeping the final one. Intentional repetition is indistinguishable from
+/// stuttering here: review before applying. Unsupported languages return no proposals.
+pub fn filler_words(transcript: Transcript, language: str) -> Vec<Range> {
+    let spoken: view str = if language == "auto" { transcript.language } else { language }
+    let czech = spoken == "cs"
+    if !czech && spoken != "en" { return [] }
+    let words = transcript.words.view_of()
+    let normalized = transcript.words.map { w => normalize(w.text) }
+    let ranges: Vec<Range> = []
+    for i in 0..words.len {
+        let token = normalized[i]
+        let word = words[i]
+        let simple = if czech {
+            token == "ehm" || token == "hmm" || token == "eee"
+        } else {
+            token == "um" || token == "uh" || token == "erm"
+        }
+        let ambiguous = if czech { token == "jakoby" || token == "prostě" } else { token == "like" }
+        if simple || ambiguous && isolated(words, i, i) {
+            ranges.push(Range { start_us: word.start_us, end_us: word.end_us })
+        }
+        if i + 1 == words.len { break }
+        let next = words[i + 1]
+        let gap = std.i64.saturating_sub(next.start_us, word.end_us)
+        if !czech && token == "you" && normalized[i + 1] == "know" && gap <= 250000 && isolated(words, i, i + 1) {
+            ranges.push(Range { start_us: word.start_us, end_us: next.end_us })
+        }
+        if !token.is_empty() && !ends_part(word.text) && normalized[i + 1] == token && gap >= 0 && gap <= 250000 {
+            ranges.push(Range { start_us: word.start_us, end_us: word.end_us })
+        }
+    }
+    ranges.retain { r => r.start_us >= 0 && r.end_us > r.start_us }
+    ranges.sort_by_key { r => (r.start_us, r.end_us) }
+    let merged: Vec<Range> = []
+    for range in ranges {
+        let n = merged.len()
+        if n > 0 && range.start_us <= merged[n - 1].end_us {
+            merged[n - 1].end_us = std.num.max(merged[n - 1].end_us, range.end_us)
+        } else {
+            merged.push(range)
+        }
+    }
+    merged
+}
+
+/// Waveform peaks are 20 ms each (`nz.engine.audio.PEAKS_PER_SECOND`).
+priv const PEAK_US: i64 = 20000
+/// Voice shorter than this between two words is left alone: a click, a breath or a word recognition missed.
+pub const HESITATION_US: i64 = 150000
+/// This much of a gap next to each word belongs to the word: measured word edges are off by a frame or so.
+priv const WORD_EDGE_US: i64 = 30000
+/// Speech must be this much louder than the room, or voice cannot be told from it (music, a loud room).
+priv const MIN_RANGE_DB: f32 = 20.0
+
+priv fn peak_db(peak: u64) -> f32 { 20.0 * std.f32.log10(std.f32.max(peak.to_f32(), 0.5) / 255.0) }
+
+/// The lowest peak that voice is louder than, or None where voice cannot be told from the room. `counts` says how many
+/// of the `total` peaks there are of each.
+fn voice_from(counts: [u64], total: u64) -> Option<u64> {
+    let room = percentile(counts, total, 10)?
+    let speech = percentile(counts, total, 90)?
+    if peak_db(speech) - peak_db(room) < MIN_RANGE_DB { return .None }
+    let gate = (peak_db(room) + peak_db(speech)) / 2.0
+    for p in 0..256u64 { if peak_db(p) > gate { return .Some(p) } }
+    .None
+}
+
+priv fn percentile(counts: [u64], total: u64, share: u64) -> Option<u64> {
+    let seen: u64 = 0
+    for p in 0..counts.len {
+        seen += counts[p]
+        if seen * 100 >= total * share { return .Some(p) }
+    }
+    .None
+}
+
+/// Voice in the gaps between words that recognition did not write, such as an "eee": for each of `gaps`, source ranges
+/// between two words, the sound from the first to the last stretch of at least HESITATION_US louder than halfway between
+/// the room and speech, or None. Room and speech are the 10th and 90th percentile of `peaks`, the waveform peaks of the
+/// whole file from its start. A stretch that runs into either word is that word's own sound, so quiet must part it from
+/// both.
+pub fn hesitations(peaks: [u8], gaps: [Range]) -> Vec<Option<Range>> {
+    let counts: Vec<u64> = Vec.filled<u64>(256, 0)
+    for p in peaks { counts[p.to_u64()] += 1 }
+    let out: Vec<Option<Range>> = []
+    let voice = voice_from(counts, peaks.len)
+    for gap in gaps { out.push(if voice is .Some(from) { hesitation(peaks, from, gap) } else { .None }) }
+    out
+}
+
+@overflow(wrap)
+priv fn hesitation(peaks: [u8], voice: u64, gap: Range) -> Option<Range> {
+    let first = div_floor(gap.start_us + WORD_EDGE_US + PEAK_US - 1, PEAK_US)
+    let end = div_floor(gap.end_us - WORD_EDGE_US, PEAK_US)
+    let runs: Vec<(i64, i64)> = []
+    for block in std.num.max(first, 0)..std.num.min(end, peaks.len.to_i64()) {
+        if peaks[block.to_u64()].to_u64() < voice { continue }
+        let n = runs.len()
+        if n > 0 && block <= runs[n - 1].1 + 1 { runs[n - 1].1 = block + 1 } else { runs.push((block, block + 1)) }
+    }
+    let found: Option<Range> = .None
+    for (a, b) in runs {
+        if a <= first || b >= end || (b - a) * PEAK_US < HESITATION_US { continue }
+        let start_us = if found is .Some(r) { r.start_us } else { a * PEAK_US }
+        found = .Some(Range { start_us, end_us: b * PEAK_US })
+    }
+    found
+}
+
+priv fn div_floor(a: i64, b: i64) -> i64 { if a % b < 0 { a / b - 1 } else { a / b } }

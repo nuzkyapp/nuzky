@@ -1,0 +1,40 @@
+/// Where a sentence starts on screen once a cut took its first words: "Because in reality, because of the spotlight" cut
+/// to "because of the spotlight" still opens with a capital.
+namespace nz.analysis
+
+/// Shortenings a full stop belongs to, so it ends no sentence.
+priv const SHORTENED: str =
+    r#"mr mrs ms dr prof st vs etc approx jr sr inc ltd dept
+    např tzv atd apod aj tj resp popř příp př č čl str odst ing mgr bc mudr judr phdr rndr doc sv nám ul tel cca hod
+    min sek mil mld tis zvl vč pozn napr"#
+
+/// Whether `text` is the last word of a finished sentence, not a shortening or an ordinal with a full stop ("např.",
+/// "Dr.", "p.m.", "3."), nor a sentence left open with an ellipsis.
+pub fn finishes(text: str, language: Language) -> bool {
+    let end = nz.analysis.phrasing.closed(text)
+    if end.ends_with("!") || end.ends_with("?") { return true }
+    if !end.ends_with(".") { return false }
+    let word = nz.unicode.trim_start_matches(end[0..end.len - 1], nz.analysis.phrasing.is_mark)
+    let letters = std.text.char_count(word)
+    if !nz.analysis.phrasing.any_char(word, { c => !nz.analysis.phrasing.is_digit(c) }) {
+        return language == .English || letters > 2
+    }
+    !word.ends_with(".") && !(word.contains(".") && !nz.analysis.phrasing.has_digit(word)) &&
+        (letters > 1 || word == "I") && !nz.analysis.phrasing.holds(SHORTENED, nz.unicode.to_lowercase(word))
+}
+
+priv fn is_own_way(c: u32) -> bool {
+    nz.unicode.char.is_uppercase(c) || nz.unicode.char.is_numeric(c) || c is '.' | '@' | '_' | '/'
+}
+
+/// `text` with a capital first letter; None when it has one, starts with a digit or is written its own way ("iPhone",
+/// "npm.js"), and for Georgian, which has capitals only for whole words in capitals.
+pub fn capitalised(text: str) -> Option<str> {
+    let word = nz.unicode.trim_start_matches(text, nz.analysis.phrasing.is_mark)
+    let first = nz.analysis.phrasing.first_char(word)?
+    let at = text.len - word.len
+    let rest = word[std.text.from_scalar(first).len..]
+    let own_way = nz.analysis.phrasing.any_char(nz.unicode.trim_end_matches(rest, nz.analysis.phrasing.is_mark), is_own_way)
+    if !nz.unicode.char.is_lowercase(first) || own_way || first >= 0x10d0 && first <= 0x10ff { return .None }
+    .Some("${text[0..at]}${nz.unicode.char.to_uppercase(first)}$rest")
+}

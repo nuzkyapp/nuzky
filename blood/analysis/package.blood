@@ -1,0 +1,8 @@
+/// Local analysis for editing. So far what is said, as text alone: which words belong together, where sentences end,
+/// fillers, and what is said with emphasis.
+Package {
+    name: "nz.analysis"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "nz.model", caps: [] }, Dep { name: "nz.serde", caps: [] }, Dep { name: "nz.unicode", caps: [] }]
+}

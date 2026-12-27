@@ -1,0 +1,121 @@
+namespace nz.analysis.emphasis
+
+const CALM: f64 = -30.0
+
+struct Said { words: Vec<nz.model.speech.TimelineWord> = [], energy: Vec<nz.analysis.Energy> = [] }
+
+/// Sentences back to back in one file: the text, the loudness of its words in dBFS and the pause after it in
+/// microseconds. Words are 300 ms long with 100 ms between them.
+priv fn timeline(sentences: [(str, f64, i64)]) -> Said {
+    let said = Said {}
+    let t: i64 = 500000
+    for (text, db, pause) in sentences {
+        for word in std.text.split(text, " ") {
+            said.words.push(nz.model.speech.TimelineWord {
+                start_us: t,
+                end_us: t + 300000,
+                text: " $word",
+                probability: 0.9,
+                clip_id: "clip",
+                asset_id: "take",
+                source_start_us: t,
+            })
+            let samples: u64 = 28800
+            said.energy.push(nz.analysis.Energy { sum: std.f64.pow(10.0, db / 10.0) * samples.to_f64(), samples })
+            t += 400000
+        }
+        t += pause - 100000
+    }
+    said
+}
+
+test "louder_sentences_exclamations_and_the_hook_stand_out" {
+    let said = timeline([
+        ("Dneska vám ukážu jak natočit video.", CALM, 900000),
+        ("Mikrofon dejte co nejblíž k puse.", CALM, 900000),
+        ("Potom řešíte světlo z okna.", CALM - 1.0, 900000),
+        ("Kamera musí stát pevně na stativu.", CALM, 900000),
+        ("Tohle je ta nejdůležitější věc vůbec.", CALM + 6.0, 900000),
+        ("Hotové video nahrajte na Instagram.", CALM, 900000),
+        ("Napište mi co chcete vidět příště.", CALM, 900000),
+        ("Celé to zabere jen deset minut!", CALM, 900000),
+        ("Hodně štěstí s prvním videem.", CALM, 900000),
+        ("Ahoj u dalšího dílu.", CALM, 900000),
+    ])
+    let duration = said.words[said.words.len() - 1].end_us + 500000
+    let zooms = select_paced(said.words, said.energy, duration, .None)
+    assert zooms.map { z => z.text.clone() } == [
+        "Dneska vám ukážu jak natočit video.",
+        "Tohle je ta nejdůležitější věc vůbec.",
+        "Celé to zabere jen deset minut!",
+    ]
+    assert zooms.map { z => z.score } == [0.15, 0.6, 0.25]
+    assert zooms.map { z => z.scale } == [1.17, 1.24, 1.19]
+    assert zooms[1].from == 23 && zooms[1].to == 28
+    assert zooms[1].start_us == said.words[23].start_us && zooms[1].end_us == said.words[28].end_us
+}
+
+test "zooms_stay_apart_and_few" {
+    let loud: Vec<(str, f64, i64)> = []
+    for i in 0..12u64 { loud.push(("Tohle je opravdu důležité!", if i % 2 == 0 { CALM } else { CALM + 3.0 }, 1100000)) }
+    let said = timeline(loud)
+    let duration = said.words[said.words.len() - 1].end_us
+    assert duration / 1000000 == 30
+    let zooms = select_paced(said.words, said.energy, duration, .None)
+    assert zooms.len() == 3
+    for i in 1..zooms.len() { assert zooms[i].start_us - zooms[i - 1].end_us >= MIN_SPACING_US }
+    let short = timeline(loud.view_of()[0..2])
+    assert select_paced(short.words, short.energy, 4000000, .None).len() == 1
+}
+
+priv fn keys(said: Said) -> Vec<str> {
+    let out: Vec<str> = []
+    let key = nz.analysis.key_words(said.words, said.energy)
+    for i in 0..said.words.len() { if key[i] { out.push(nz.unicode.trim(said.words[i].text).to_owned()) } }
+    out
+}
+
+test "key_words_are_numbers_and_new_names_however_loud_the_others_are" {
+    let said = timeline([
+        ("Tohle stojí 450 korun a vydrží roky.", CALM, 900000),
+        ("Potom řešíte světlo z okna.", CALM, 900000),
+        ("Kamera musí stát pevně.", CALM, 900000),
+        ("Celé to zabere jen deset minut.", CALM, 900000),
+    ])
+    for i in 0..said.words.len() {
+        if said.words[i].text == " světlo" { said.energy[i].sum = said.energy[i].sum * 16.0 }
+        if said.words[i].text == " pevně." { said.words[i].text = " pevně!" }
+    }
+    assert keys(said) == ["450", "deset"]
+    for i in 0..said.energy.len() { said.energy[i] = nz.analysis.Energy {} }
+    assert keys(said) == ["450", "deset"]
+
+    assert keys(timeline([
+        ("Včera mi volala Jana z Ostravy a pak nic.", CALM, 900000),
+        ("Dneska jsem za Janou jel já a Jana nebyla doma.", CALM, 900000),
+    ])) == ["Jana", "Janou"]
+    assert keys(timeline([
+        ("Včera to řekl Elon Musk a pak zase Elon Musk.", CALM, 900000),
+        ("Potom řekl: Pojď sem na 21,5 °C nebo na 3,5 % z toho.", CALM, 900000),
+    ])) == ["Elon", "Musk", "21,5", "°C", "3,5", "%"]
+    assert keys(timeline([
+        ("People say that I moved to New York, just last year.", CALM, 900000),
+        ("New York is loud and they tell me that New York never sleeps.", CALM, 900000),
+    ])) == ["New", "York,"]
+    assert keys(timeline([
+        ("The point of my YouTube The whole point of it is that GPT-6 came.", CALM, 900000),
+        ("Then they said that with GPT-6 it is all over.", CALM, 900000),
+    ])) == ["YouTube", "GPT-6"]
+    assert keys(timeline([("Und dann kam der Hund mit dem Ball nach Hause", CALM, 900000)])).is_empty()
+}
+
+test "a_range_of_numbers_stands_out_whole" {
+    assert keys(timeline([
+        ("Tím ušetříte 10 až 15 procent nákladů.", CALM, 900000),
+        ("Pak to zabere dva nebo tři dny práce.", CALM, 900000),
+    ])) == ["10", "až", "15", "procent", "dva", "nebo", "tři", "dny"]
+    assert keys(timeline([
+        ("Medián byl 41 115 Kč hrubého a vyrostl.", CALM, 900000),
+        ("Zbylo mu z toho asi 1 250 000, tedy 20 % navíc.", CALM, 900000),
+    ])) == ["41", "115", "Kč", "1", "250", "000,", "20", "%"]
+}
