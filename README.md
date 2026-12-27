@@ -9,30 +9,30 @@
   <a href="https://nuzky.app">nuzky.app</a> · <a href="#install">Download</a> · <a href="#build-and-run">Build it</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-<p align="center"><img src="assets/readme/delete-words.webp" width="640" alt="Nuzky 0.1.22 alpha: someone selects the sentence 'They're not wondering if you have no friends.' in the transcript and presses Delete. The sentence is crossed out, the clip on the timeline gets 2.9 seconds shorter, and playback skips that part"></p>
-<p align="center"><sub>Deleting a sentence in Nuzky 0.1.22, at normal speed.<br>Talking clip: "Stop Performing and Unlock Confidence, Creativity &amp; Calm (Solo Table Theory)" by Dianne Glavaš, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, edited. <a href="https://www.youtube.com/watch?v=SfmKRW_bSHI">https://www.youtube.com/watch?v=SfmKRW_bSHI</a></sub></p>
+<p align="center"><img src="assets/readme/delete-words.webp" width="640" alt="Nuzky 0.1.23 alpha: someone selects the sentence 'They're not wondering if you have no friends.' in the transcript and presses Delete. The sentence is crossed out, the clip on the timeline gets 2.9 seconds shorter, and playback skips that part"></p>
+<p align="center"><sub>Deleting a sentence in Nuzky 0.1.23, at normal speed.<br>Talking clip: "Stop Performing and Unlock Confidence, Creativity &amp; Calm (Solo Table Theory)" by Dianne Glavaš, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, edited. <a href="https://www.youtube.com/watch?v=SfmKRW_bSHI">https://www.youtube.com/watch?v=SfmKRW_bSHI</a></sub></p>
 
 Cut a talking video by deleting words from its transcript. Speech recognition and captions run on your own computer, and an AI agent can do the tedious parts while you watch. Nuzky is licensed under GPLv3 and has a native Rust engine.
 
 Paint over an object once and Nuzky cuts it out and follows it through the clip.
 
-<p align="center"><img src="assets/readme/cut-out.webp" width="640" alt="Nuzky 0.1.22 alpha: one brush stroke over a dog sitting in the sea, Nuzky outlines the dog, and then the dog sits and turns its head next to an astronaut on the Moon"></p>
-<p align="center"><sub>One brush stroke in Nuzky 0.1.22. Following the dog through the 9-second clip took 21 seconds, which this recording skips.<br>Dog: "A Happy Dog on a Papuan Beach" by Joaquim Baeta, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, edited. <a href="https://commons.wikimedia.org/wiki/File:A_Happy_Dog_on_a_Papuan_Beach.webm">Wikimedia Commons</a><br>Moon: NASA, <a href="https://images.nasa.gov/details/as17-140-21388">AS17-140-21388</a>, cropped.</sub></p>
+<p align="center"><img src="assets/readme/cut-out.webp" width="640" alt="Nuzky 0.1.23 alpha: one brush stroke over a dog sitting in the sea, Nuzky outlines the dog, and then the dog sits and turns its head next to an astronaut on the Moon"></p>
+<p align="center"><sub>One brush stroke in Nuzky 0.1.23. Following the dog through the 9-second clip took 21 seconds, which this recording skips.<br>Dog: "A Happy Dog on a Papuan Beach" by Joaquim Baeta, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, edited. <a href="https://commons.wikimedia.org/wiki/File:A_Happy_Dog_on_a_Papuan_Beach.webm">Wikimedia Commons</a><br>Moon: NASA, <a href="https://images.nasa.gov/details/as17-140-21388">AS17-140-21388</a>, cropped.</sub></p>
 
 Tell an AI agent what you want in one sentence. Here Claude Code cuts and captions the project you have open while you watch, and one Undo takes it all back.
 
-<img src="assets/readme/agent.webp" width="100%" alt="Nuzky 0.1.21 alpha: someone types 'Cut the pauses and repeated lines, then add captions.' to Claude Code in the AI panel. The agent cuts five pieces out of the timeline, the video goes from 41.9 to 23.2 seconds and 40 captions appear on a track of their own. One click on Undo brings the whole recording back.">
-<p align="center"><sub>One take in Nuzky 0.1.21. Waiting for the agent plays at 20× speed.<br>Talking clip: "My First Time Talking to the Camera" by Frederik Winther Larsen, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, edited. <a href="https://www.youtube.com/watch?v=mq5Wl19WCO8">https://www.youtube.com/watch?v=mq5Wl19WCO8</a></sub></p>
+<img src="assets/readme/agent.webp" width="100%" alt="Nuzky 0.1.23 alpha: someone types 'Cut the pauses and repeated lines, then add captions.' to Claude Code in the AI panel beside the preview. The agent cuts three pieces out of the timeline, the video goes from 32.7 to 21.8 seconds and 12 captions appear on a track of their own. One click on Undo brings the whole recording back.">
+<p align="center"><sub>One take in Nuzky 0.1.23, at normal speed. Claude Code needed 9 seconds, with the video already transcribed.<br>The talking clip from the top of the page. One line in it is repeated on purpose, so there is something to cut.</sub></p>
 
 **Nuzky is in alpha.** It is early, so expect rough edges. Nuzky never changes or deletes your original videos.
 
 <p align="center">
-  <img src="assets/readme/retakes.webp" width="410" alt="Retakes: the transcript shows three tries at the same sentence, two marked as cut short and the third as the best take, under the button Remove retakes and pauses">
-  <img src="assets/readme/captions.webp" width="410" alt="Captions: a vertical short with a Karaoke caption and the spoken word lit up, next to the tab of the full video in the same project">
+  <img src="assets/readme/retakes.webp" width="410" alt="Retakes: the Transcript panel shows three tries at the same sentence, two marked as cut short and the third as the best take, under the button Remove retakes and pauses">
+  <img src="assets/readme/captions.webp" width="410" alt="Captions: a vertical short with a Karaoke caption and the spoken word lit up, next to the Captions panel. Under it, tabs switch between the full video and the short in the same project">
   <img src="assets/readme/cover.webp" width="410" alt="Cover: a YouTube thumbnail with the title SPOTLIGHT behind the speaker, and the text settings with Behind person on">
-  <img src="assets/readme/export.webp" width="410" alt="Export: the export window with the full video and the short both ticked, resolution, frame rate and quality">
+  <img src="assets/readme/export.webp" width="410" alt="Export: the export window with the file name, the folder, the full video and the short both ticked, resolution, frame rate and format">
 </p>
-<p align="center"><sub>Screenshots of Nuzky 0.1.22 with the same talking clip as at the top. One line in it is repeated on purpose to show the retakes.</sub></p>
+<p align="center"><sub>Screenshots of Nuzky 0.1.23 with the same talking clip as at the top. One line in it is repeated on purpose to show the retakes.</sub></p>
 
 ## What you can do
 
@@ -97,7 +97,7 @@ The first transcription downloads any missing speech models for your language. N
 
 ## Report a bug
 
-In Nuzky, open Send feedback next to Projects or at the bottom of the home screen's sidebar and choose **Report a bug**. Describe what happened and expand **What the report includes** to review it. **Continue on GitHub** saves a diagnostics file and opens a GitHub form with your description, system, version and a report summary. Choose **Show in folder** to attach the full report before submitting the issue.
+In Nuzky, open Send feedback next to Projects at the top of the window, on the home screen too, and choose **Report a bug**. Describe what happened and expand **What the report includes** to review it. **Continue on GitHub** saves a diagnostics file and opens a GitHub form with your description, system, version and a report summary. Choose **Show in folder** to attach the full report before submitting the issue.
 
 Say what you did and what happened, and please don't attach a private video. No GitHub account? Write to [@mach_builds](https://x.com/mach_builds) on X. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 

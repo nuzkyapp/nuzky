@@ -2,29 +2,37 @@ import { Fragment } from "react";
 import Image from "next/image";
 import {
   AlertTriangle,
+  Aperture,
+  ArrowUpFromLine,
   AudioLines,
-  Ban,
   Blend,
   Captions,
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
+  ChevronsLeftRight,
+  CircleSlash,
+  Clapperboard,
   Copy,
+  Crosshair,
   Diamond,
-  Download,
   Eye,
   Film,
-  FolderOpen,
+  Folder,
   History,
+  ImagePlus,
+  Layers,
+  Layers2,
+  LayoutGrid,
   Link2,
+  ListVideo,
+  LockOpen,
   Magnet,
-  Maximize,
   Maximize2,
-  Megaphone,
-  Minimize,
+  MessageSquareHeart,
+  Mic,
   MonitorDot,
-  Music,
+  Music2,
   Palette,
   PanelLeftClose,
   PanelRightClose,
@@ -32,24 +40,29 @@ import {
   Plus,
   Puzzle,
   QrCode,
-  RectangleHorizontal,
   Redo2,
+  Repeat,
   RotateCcw,
-  RotateCwSquare,
+  RotateCw,
   ScanFace,
   Scissors,
   ScrollText,
   Settings,
   SkipBack,
   SkipForward,
-  Smartphone,
   Snowflake,
   Sparkles,
-  Trash2,
+  SquareDashed,
+  SquarePlus,
+  SquareSplitHorizontal,
+  Trash,
+  TrianglesCenterlineDashedHorizontal,
+  TrianglesCenterlineDashedVertical,
   Type,
   Undo2,
-  Unlink,
+  UnfoldHorizontal,
   Volume2,
+  WandSparkles,
   X,
   ZoomIn,
   ZoomOut,
@@ -70,16 +83,20 @@ const SCALE = MOCK_W / 1440;
 
 type Sizes = (w: number) => string;
 
-// The window: a 48 px top bar, then the panes 6 px apart, with the timeline as tall as someone dragged it to show
-// every track.
-const TIMELINE_H = 262;
-const LIBRARY_W = 302;
-const INSPECTOR_W = 318;
+// The window: a 60 px top bar, then the panes 6 px apart and 8 px from its edges, with the timeline as tall as someone
+// dragged it to show every track.
+const TOP_H = 60;
+const TIMELINE_H = 303;
+const RAIL_W = 64;
+const LIBRARY_W = 317;
+const INSPECTOR_W = 324;
 
-// The timeline draws 40 px per second (a 2 s ruler step) in lanes that start after the 152 px track headers.
-const PX = 40;
-const HEADER_W = 152;
-const PLAYHEAD = 10.85;
+// The timeline fits the whole video: 42.27 px per second, from 7 px after the 146 px track headers.
+const PX = 42.27;
+const HEADER_W = 146;
+const LANE_X = 7;
+const PLAYHEAD = 10.86;
+const COVER_AT = 8.2;
 
 const clips = [
   { name: "IMG_2041.MOV", start: 0, length: 6.8, image: "tile-1" },
@@ -101,7 +118,7 @@ const captionLine = [
 
 const media = [
   ["tile-1", "2:05", "IMG_2041.MOV"],
-  ["tile-2", "48.0 s", "IMG_2044.MOV"],
+  ["reel-hike", "48.0 s", "IMG_2044.MOV"],
   ["tile-3", "1:08", "IMG_2047.MOV"],
   ["tile-4", "21.0 s", "IMG_2052.MOV"],
   ["tile-6", "45.0 s", "IMG_2058.MOV"],
@@ -109,6 +126,7 @@ const media = [
 ] as const;
 
 const x = (s: number) => Math.round(s * PX);
+const timecode = (s: number) => `00:${String(Math.floor(s)).padStart(2, "0")}`;
 
 // Bars every 3 px from the clip's start, as Waveform.tsx draws them; quiet sound is a 1 px floor.
 const wave = (n: number, seed: number, peak: number) =>
@@ -128,21 +146,24 @@ function Icon({ i: I, size = 16, className = "" }: { i: typeof Film; size?: numb
   return <I size={size} strokeWidth={2} className={`shrink-0 ${className}`} />;
 }
 
-function IconBtn({ i, size = 16, className = "", off = false }: { i: typeof Film; size?: number; className?: string; off?: boolean }) {
+function IconBtn({ i, size = 16, className = "size-8 text-muted", off = false }: { i: typeof Film; size?: number; className?: string; off?: boolean }) {
   return (
-    <span className={`flex size-8 shrink-0 items-center justify-center rounded-full ${off ? "opacity-40" : ""} ${className}`}>
+    <span className={`flex shrink-0 items-center justify-center rounded-full ${off ? "opacity-40" : ""} ${className}`}>
       <Icon i={i} size={size} />
     </span>
   );
 }
 
-// A segmented control splits evenly; a tab bar (`tabs`) sizes each tab to its label.
-function Seg({ items, on, className = "", icons, tabs = false }: { items: string[]; on: number; className?: string; icons?: (typeof Film | null)[]; tabs?: boolean }) {
+// A segmented control splits evenly; a tab bar (`tabs`) sizes each tab to its label. `small` is the one in a property row.
+function Seg({ items, on, className = "", icons, tabs = false, small = false }: { items: string[]; on: number; className?: string; icons?: (typeof Film | null)[]; tabs?: boolean; small?: boolean }) {
   return (
-    <div className={`app-seg flex gap-0.5 rounded-[9px] p-0.5 ${className}`}>
+    <div className={`app-seg flex gap-0.5 p-0.5 ${small ? "rounded-lg" : "rounded-[9px]"} ${className}`}>
       {items.map((t, i) => (
-        <span key={t} className={`flex h-7 min-w-0 ${tabs ? "flex-auto" : "flex-1"} items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-[12px] font-medium ${i === on ? "app-seg-on text-fg" : "text-muted"}`}>
-          {icons?.[i] && <Icon i={icons[i]!} size={13} />}
+        <span
+          key={t}
+          className={`flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap ${tabs ? "h-[30px] flex-auto px-1 text-[13px]" : `flex-1 px-2 text-[12px] ${small ? "h-6" : "h-7"}`} ${small ? "rounded-md" : "rounded-[7px]"} ${i === on ? "app-seg-on font-semibold text-fg" : "font-medium text-muted"}`}
+        >
+          {icons?.[i] && <Icon i={icons[i]!} size={14} />}
           {t}
         </span>
       ))}
@@ -152,69 +173,81 @@ function Seg({ items, on, className = "", icons, tabs = false }: { items: string
 
 // ---- Top bar ------------------------------------------------------------------------------------------------
 
+const PILL = "flex h-[34px] shrink-0 items-center justify-center gap-[7px] rounded-full text-[13px]";
+const PILL_EDGE = "bg-white/[0.075] shadow-[inset_0_1px_0_rgb(255_255_255/0.05),inset_0_0_0_1px_rgb(255_255_255/0.09)]";
+const TOP_ICON = "size-[34px] text-muted";
+
+const modes = ["Video", "Reels", "Cover"];
+
 function TopBar({ focus }: { focus: EditorFocus }) {
   const cover = focus === "cover";
   const reels = focus === "reels";
+  const mode = cover ? 2 : reels ? 1 : 0;
   return (
-    <div className="relative flex h-12 shrink-0 items-center gap-2 pl-[78px] pr-1.5">
-      {/* macOS puts its window buttons in the bar, 18 px in. */}
-      <div className="absolute left-[18px] top-1/2 flex -translate-y-1/2 gap-2">
+    <div className="relative grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-x-5 px-2" style={{ height: TOP_H }}>
+      {/* macOS puts its window buttons in the bar. */}
+      <div className="absolute left-[20px] top-1/2 flex -translate-y-1/2 gap-2">
         {["#ff5f57", "#febc2e", "#28c840"].map((c) => (
           <span key={c} className="size-3 rounded-full shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.25)]" style={{ background: c }} />
         ))}
       </div>
-      {cover ? (
-        <span className="app-bar flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium">
-          <Icon i={ChevronLeft} size={15} />
-          Back to video
+      <div className="flex items-center gap-1.5 pl-[84px]">
+        <span className={`${PILL} ${PILL_EDGE} w-[98px] font-medium`}>
+          <Icon i={LayoutGrid} size={15} />
+          Projects
         </span>
-      ) : (
-        <>
-          <span className="app-bar flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium">
-            <Icon i={FolderOpen} size={15} />
-            Projects
-          </span>
-          <span className="app-bar flex items-center rounded-full">
-            <IconBtn i={Megaphone} />
-            <IconBtn i={QrCode} />
-          </span>
-        </>
-      )}
-      <div className="flex min-w-0 flex-1 justify-center pr-[72px]">
-        <div className="relative flex items-center">
-          {cover ? (
-            <span className="text-[13px]">
-              <span className="font-semibold">Cover</span> <span className="text-muted">· Morning run</span>
-            </span>
-          ) : (
-            <span className="px-1.5 text-[13px] font-semibold">{reels ? "Summit vlog" : "Morning run"}</span>
-          )}
-          <span className="absolute left-full ml-2 flex items-center gap-1.5 whitespace-nowrap text-[12px] text-muted">
-            <span className="size-1.5 rounded-full bg-ok" />
-            Saved
-          </span>
-        </div>
+        <span className="flex items-center gap-1">
+          <IconBtn i={MessageSquareHeart} size={17} className={TOP_ICON} />
+          <IconBtn i={QrCode} className={TOP_ICON} />
+        </span>
       </div>
-      <span className="app-bar flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium">
-        <Icon i={Sparkles} size={15} />
-        AI
-      </span>
-      <span className="app-bar flex items-center rounded-full">
-        {(cover || reels) && (
-          <>
-            <IconBtn i={Undo2} />
-            <IconBtn i={Redo2} off />
-          </>
+      <div className="flex items-center gap-2 whitespace-nowrap">
+        {cover ? (
+          <span className="text-[13px]">
+            <span className="font-semibold">Cover</span> <span className="text-muted">· Morning run</span>
+          </span>
+        ) : (
+          <span className="px-1.5 text-[13px] font-semibold">{reels ? "Summit vlog" : "Morning run"}</span>
         )}
-        <IconBtn i={History} />
-        <IconBtn i={Settings} />
-      </span>
-      {!reels && (
-        <span className="app-prominent flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium">
-          <Icon i={Download} size={15} />
-          {cover ? "Export cover" : "Export"}
+        <span className="flex items-center gap-1.5 text-[12px] text-muted">
+          <span className="size-1.5 rounded-full bg-ok" />
+          Saved
         </span>
-      )}
+      </div>
+      <div className="flex items-center justify-end gap-2">
+        <span className={`${PILL} w-[94px] font-medium text-fg/[0.87] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.08)]`}>
+          <Icon i={Sparkles} className="text-muted" />
+          Ask AI
+        </span>
+        <span className="flex items-center">
+          {(cover || reels) && (
+            <>
+              <IconBtn i={Undo2} className={TOP_ICON} />
+              <IconBtn i={Redo2} off className={TOP_ICON} />
+            </>
+          )}
+          <IconBtn i={History} className={TOP_ICON} />
+          <IconBtn i={Settings} className={TOP_ICON} />
+        </span>
+        {!cover && !reels && (
+          <span className={`${PILL} ${PILL_EDGE} px-3.5 font-medium`}>
+            FHD 30
+            <Icon i={ChevronDown} size={13} className="text-muted" />
+          </span>
+        )}
+        <span className="flex h-[34px] items-center gap-0.5 rounded-full bg-white/[0.043] p-0.5 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.07)]">
+          {modes.map((m, i) => (
+            // Only a recording of 3 minutes or more has reels to choose.
+            <span key={m} className={`flex h-[30px] items-center rounded-full px-3.5 text-[13px] ${i === mode ? "bg-white/15 font-semibold text-fg" : `font-medium text-muted ${i === 1 ? "opacity-40" : ""}`}`}>
+              {m}
+            </span>
+          ))}
+        </span>
+        <span className={`${PILL} app-prominent w-[106px] font-semibold ${reels ? "opacity-40" : ""}`}>
+          <Icon i={ArrowUpFromLine} />
+          Export
+        </span>
+      </div>
     </div>
   );
 }
@@ -222,39 +255,64 @@ function TopBar({ focus }: { focus: EditorFocus }) {
 // ---- Library --------------------------------------------------------------------------------------------------
 
 const tabs = [
-  [Film, "Media"],
-  [Music, "Audio"],
+  [Clapperboard, "Media"],
+  [Music2, "Audio"],
   [Type, "Text"],
   [Captions, "Captions"],
   [ScrollText, "Transcript"],
   [Blend, "Transitions"],
+  [Aperture, "Effects"],
   [Palette, "Filters"],
   [Puzzle, "Plugins"],
+  [WandSparkles, "Tools"],
 ] as const;
 
-// Under 420 px the eight tabs take two rows of four.
-function LibraryTabs({ on }: { on: number }) {
+// The library's tabs, a rail at the window's left edge, with the steps for the whole video under Tools at its foot.
+function Rail({ on }: { on: string }) {
   return (
-    <div className="mx-1.5 mb-0.5 mt-1.5 grid shrink-0 grid-cols-4 gap-1 rounded-[13px] p-0.5">
-      {tabs.map(([I, t], i) => (
-        <span key={t} className={`flex h-10 flex-col items-center justify-center gap-[3px] rounded-[11px] text-[11px] font-medium leading-[13px] ${i === on ? "bg-white/[0.11] text-fg" : "text-fg/70"}`}>
-          <Icon i={I} className={i === on ? "text-accent" : ""} />
-          {t}
-        </span>
+    <div className="app-pane flex shrink-0 flex-col items-center gap-0.5 px-[2px] py-2" style={{ width: RAIL_W }}>
+      {tabs.map(([I, t]) => (
+        <Fragment key={t}>
+          {t === "Tools" && <span className="h-px w-7 shrink-0 bg-white/10" />}
+          <span className={`flex h-[47px] w-full shrink-0 flex-col items-center justify-center gap-[5px] rounded-[10px] text-[11px] font-medium leading-[13px] tracking-[-0.045em] ${t === on ? "bg-white/[0.12] text-fg" : "text-muted"}`}>
+            <Icon i={I} size={18} className={t === on ? "text-white" : "text-fg/80"} />
+            {t}
+          </span>
+        </Fragment>
       ))}
     </div>
   );
 }
 
-const SECONDARY = "bg-white/[0.09] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.06)]";
+function Library({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <>
+      <Rail on={title} />
+      <div className="app-pane flex shrink-0 flex-col overflow-hidden" style={{ width: LIBRARY_W }}>
+        <h2 className="flex h-10 shrink-0 items-center pl-3.5 text-[13px] font-semibold">{title}</h2>
+        {children}
+      </div>
+    </>
+  );
+}
+
+const SECONDARY = "bg-white/[0.09] shadow-[inset_0_1px_0_rgb(255_255_255/0.07),inset_0_0_0_1px_rgb(255_255_255/0.07)]";
 
 const TILE = "flex h-9 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-white/[0.055] text-[13px] font-semibold shadow-[inset_0_0_0_1px_rgb(255_255_255/0.07)]";
+
+function YouTube() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden>
+      <rect x="1" y="4" width="22" height="16" rx="4.5" fill="#ff0000" />
+      <path d="M10 8.5v7l6-3.5z" fill="#fff" />
+    </svg>
+  );
+}
 
 function MediaTab({ sizes }: { sizes: Sizes }) {
   const used = new Set(clips.map((c) => c.name));
   return (
-    <>
-      <LibraryTabs on={0} />
+    <Library title="Media">
       <div className="flex min-h-0 flex-1 flex-col gap-3.5 pt-3.5">
         <div className="mx-3.5 flex gap-2">
           <span className={`${TILE} flex-1`}>
@@ -262,75 +320,53 @@ function MediaTab({ sizes }: { sizes: Sizes }) {
             Import media
           </span>
           <span className={`${TILE} w-9`}>
-            <Icon i={Link2} className="text-muted" />
+            <YouTube />
           </span>
           <span className={`${TILE} w-9`}>
             <Icon i={MonitorDot} className="text-muted" />
           </span>
         </div>
         <Scrolled thumb={[2, 300]}>
-        <div className="grid grid-cols-2 gap-x-2 gap-y-3 px-3.5">
-          {media.map(([image, length, name]) => (
-            <div key={name} className="flex flex-col gap-1.5">
-              <div className="relative aspect-square overflow-hidden rounded-[10px] bg-window outline-1 -outline-offset-1 outline-white/[0.08]">
-                <Image src={`/media/${image}.jpg`} alt="" fill sizes={sizes(133)} className="object-cover" />
-                <span className="absolute bottom-1 right-1 rounded-[4px] bg-black/60 px-1 text-[11px] font-semibold leading-[15px] tabular-nums">{length}</span>
-                {used.has(name) && (
-                  <span className="absolute left-1.5 top-1.5 flex size-4 items-center justify-center rounded-full bg-black/60 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.2)]"><Check size={10} strokeWidth={3} />
-                  </span>
-                )}
+          <div className="grid grid-cols-2 gap-x-2 gap-y-3 px-3.5">
+            {media.map(([image, length, name]) => (
+              <div key={name} className="flex flex-col gap-1.5">
+                <div className="relative aspect-square overflow-hidden rounded-[10px] bg-window outline-1 -outline-offset-1 outline-white/[0.08]">
+                  <Image src={`/media/${image}.jpg`} alt="" fill sizes={sizes(136)} className="object-cover" />
+                  <span className="absolute bottom-1 right-1 rounded-[4px] bg-black/60 px-1 text-[11px] font-semibold leading-[15px] tabular-nums">{length}</span>
+                  {used.has(name) && (
+                    <span className="absolute left-1.5 top-1.5 flex size-4 items-center justify-center rounded-full bg-black/60 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.2)]">
+                      <Check size={10} strokeWidth={3} />
+                    </span>
+                  )}
+                </div>
+                <span className="text-[12px] leading-[15px] text-fg/85">{name}</span>
               </div>
-              <span className="text-[12px] leading-[15px] text-fg/85">{name}</span>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
         </Scrolled>
       </div>
-    </>
-  );
-}
-
-// The first caption styles (assets/presets/captions.json), each name drawn in its style as TextSwatch draws it: a
-// karaoke style lights the end of its name, key words its start.
-const captionStyles: { name: string; color: string; bold?: boolean; outline?: number; box?: boolean; lit?: string; key?: string; font?: string }[] = [
-  { name: "Reel", color: "#ffffff", outline: 1.875 },
-  { name: "Outline", color: "#ffffff", bold: true, outline: 1.75 },
-  { name: "Yellow", color: "#ffe14d", bold: true, outline: 1.75 },
-  { name: "Box", color: "#ffffff", bold: true, box: true },
-  { name: "Clean", color: "#ffffff", outline: 0.75 },
-  { name: "Karaoke", color: "#ffffff", outline: 1.875, lit: "#ffe14d" },
-  { name: "Green box", color: "#ffffff", bold: true, box: true, lit: "#4ade80" },
-  { name: "Hormozi", color: "#ffffff", bold: true, outline: 2, key: "#ffd400" },
-];
-
-function StyleName({ s }: { s: (typeof captionStyles)[number] }) {
-  const split = s.name.lastIndexOf(" ") + 1 || Math.ceil(s.name.length / 2);
-  const key = s.key ? Math.floor(s.name.length / 2) : 0;
-  return (
-    <span
-      className={`app-outline truncate rounded px-1 text-[13px] leading-6 ${s.bold ? "font-bold" : ""} ${s.box ? "bg-black/70" : ""}`}
-      style={{ color: s.color, ["--outline" as string]: `${s.outline ?? 0}px` }}
-    >
-      {key > 0 && <span style={{ color: s.key }}>{s.name.slice(0, key)}</span>}
-      {s.lit ? (
-        <>
-          {s.name.slice(key, split)}
-          <span style={{ color: s.lit }}>{s.name.slice(split)}</span>
-        </>
-      ) : (
-        s.name.slice(key)
-      )}
-    </span>
+    </Library>
   );
 }
 
 function CaptionsTab() {
   return (
-    <>
-      <LibraryTabs on={3} />
-      <div className="flex min-h-0 flex-1 flex-col">
-        <Scrolled thumb={[30, 190]}>
-          <div className="-mt-11 flex flex-col gap-3.5 p-3.5">
+    <Library title="Captions">
+      <Scrolled thumb={[2, 318]}>
+        <div className="flex flex-col gap-3.5 p-3.5 pr-3.5">
+          <Labelled label="Languages">
+            <span className="flex h-11 items-center gap-1 rounded-[10px] border border-accent bg-accent/[0.08] pl-3 pr-1 shadow-[0_0_0_1px_var(--color-accent)]">
+              <span className="flex flex-1 flex-col">
+                <span className="text-[13px] font-medium">English</span>
+                <span className="text-[11px] text-muted">From speech · {captionLine.length} captions</span>
+              </span>
+              <IconBtn i={Eye} size={14} className="size-7 text-fg/80" />
+            </span>
+            <span className="flex h-11 items-center justify-center gap-1.5 rounded-[10px] border border-dashed border-white/15 text-[12px]">
+              <Icon i={Plus} size={13} />
+              Add captions in another language
+            </span>
+          </Labelled>
           <Labelled label="Spoken language">
             <Select value="English" />
           </Labelled>
@@ -338,83 +374,68 @@ function CaptionsTab() {
             <Select value="Most accurate (547 MB)" />
           </Labelled>
           <Labelled label="Words per caption">
-            <Seg items={["1", "2", "3", "Phrases"]} on={1} />
+            <Seg items={["Auto", "1", "2", "3", "Phrases"]} on={0} />
           </Labelled>
-          <div className="flex flex-col gap-1.5">
-            <h3 className="text-[13px] font-semibold">Style</h3>
-            <div className="grid grid-cols-2 gap-2">
-              {captionStyles.map((s) => {
-                const on = s.name === "Karaoke";
-                return (
-                  <span
-                    key={s.name}
-                    className={`relative flex h-12 min-w-0 items-center justify-center rounded-[10px] border bg-white/[0.06] px-1 ${on ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : "border-white/[0.08]"}`}
-                  >
-                    <StyleName s={s} />
-                    {on && (
-                      <span className="absolute right-1 top-1 flex size-3.5 items-center justify-center rounded-full bg-accent-strong shadow-[0_1px_2px_rgb(0_0_0/0.5)]"><Check size={10} strokeWidth={3} />
-                      </span>
-                    )}
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-          </div>
-        </Scrolled>
-        <div className="flex shrink-0 flex-col gap-2 border-t border-white/[0.1] bg-panel p-3.5">
-          <span className={`flex h-8 items-center justify-center gap-1.5 rounded-lg text-[13px] font-medium ${SECONDARY}`}>
-            <Icon i={Captions} size={15} />
-            Regenerate captions
-          </span>
-          <span className="flex h-8 items-center justify-center gap-1.5 rounded-lg bg-white/[0.06] text-[12px] font-medium">
-            <Icon i={ScanFace} size={14} />
-            Find text over faces
-          </span>
+          <Labelled label="Lines">
+            <Seg items={["Auto", "1", "2", "3"]} on={0} />
+          </Labelled>
         </div>
+      </Scrolled>
+      <div className="flex shrink-0 flex-col gap-2 border-t border-white/[0.1] bg-panel p-3.5">
+        <span className={`flex h-8 items-center justify-center gap-1.5 rounded-lg text-[13px] font-medium ${SECONDARY}`}>
+          <Icon i={Captions} size={15} />
+          Regenerate captions
+        </span>
+        <span className="flex h-8 items-center justify-center gap-1.5 rounded-lg bg-white/[0.06] text-[12px] font-medium">
+          <Icon i={ScanFace} size={14} />
+          Find text over faces
+        </span>
       </div>
-    </>
+    </Library>
   );
 }
 
 // ---- Preview --------------------------------------------------------------------------------------------------
 
-// The frame: 9:16 as tall as the preview box (the pane less 12 px above and the 64 px transport row).
-const PANES_H = 900 - 48 - TIMELINE_H - 12;
-const FRAME_H = PANES_H - 12 - 64;
+// The frame: 9:16 as tall as the preview box (the pane less 6 px above and the 65 px transport row).
+const PANES_H = 900 - TOP_H - TIMELINE_H - 14;
+const FRAME_H = PANES_H - 6 - 65;
 const FRAME_W = Math.round((FRAME_H * 9) / 16);
 // What the canvas's 1080 px are on screen.
 const PT = FRAME_W / 1080;
 
-// The preview's selection box: corner handles, the rotate handle (inside the box while it fills the frame) and, on a
-// picture, a bar along each edge for cropping.
+// The preview's selection box: corner handles, and on a picture a bar along each edge for cropping, on a text the rotate
+// handle above it.
 function SelectionBox({ text = false }: { text?: boolean }) {
-  const corner = "absolute size-[9px] bg-fg shadow-[0_0_0_1px_rgb(0_0_0/0.45)]";
-  const bar = "absolute rounded-full bg-fg shadow-[0_0_0_1px_rgb(0_0_0/0.45)]";
+  const corner = "absolute size-[9px] rounded-[2px] border border-black/[0.67] bg-fg";
+  const bar = "absolute rounded-full border border-black/60 bg-fg";
+  const edge = text ? "4.5px" : "5px";
   return (
     <>
-      <span className="pointer-events-none absolute inset-0 outline-[1.5px] outline-fg [outline-style:solid]" />
-      <span className={`${corner} -left-[4.5px] -top-[4.5px]`} />
-      <span className={`${corner} -right-[4.5px] -top-[4.5px]`} />
-      <span className={`${corner} -bottom-[4.5px] -left-[4.5px]`} />
-      <span className={`${corner} -bottom-[4.5px] -right-[4.5px]`} />
-      {!text && (
+      <span className="pointer-events-none absolute inset-0 border border-fg" />
+      {(["left", "right"] as const).flatMap((h) =>
+        (["top", "bottom"] as const).map((v) => <span key={h + v} className={corner} style={{ [h]: "-4.5px", [v]: text ? "-4.5px" : "1px" }} />),
+      )}
+      {text ? (
         <>
-          <span className={`${bar} left-1/2 top-[-2.5px] h-[5px] w-[18px] -translate-x-1/2`} />
-          <span className={`${bar} bottom-[-2.5px] left-1/2 h-[5px] w-[18px] -translate-x-1/2`} />
-          <span className={`${bar} left-[-2.5px] top-1/2 h-[18px] w-[5px] -translate-y-1/2`} />
-          <span className={`${bar} right-[-2.5px] top-1/2 h-[18px] w-[5px] -translate-y-1/2`} />
+          <span className="absolute -top-6 left-1/2 h-6 w-px bg-fg" />
+          <span className="absolute left-1/2 top-[-29px] size-[11px] -translate-x-1/2 rounded-full border border-black/60 bg-fg" />
+        </>
+      ) : (
+        <>
+          <span className={`${bar} left-1/2 h-[5px] w-[18px] -translate-x-1/2`} style={{ top: 3 }} />
+          <span className={`${bar} left-1/2 h-[5px] w-[18px] -translate-x-1/2`} style={{ bottom: 3 }} />
+          <span className={`${bar} left-[-2.5px] top-1/2 h-[18px] -translate-y-1/2`} style={{ width: edge }} />
+          <span className={`${bar} right-[-2.5px] top-1/2 h-[18px] -translate-y-1/2`} style={{ width: edge }} />
         </>
       )}
-      <span className={`absolute left-1/2 h-[18px] w-[1.5px] -translate-x-1/2 bg-fg ${text ? "-top-[18px]" : "top-0"}`} />
-      <span className={`absolute left-1/2 size-[11px] -translate-x-1/2 rounded-full border-[1.5px] border-fg ${text ? "-top-[29px] bg-fg" : "top-[18px]"}`} />
     </>
   );
 }
 
-// A caption as the engine draws it on the 1080 × 1920 canvas: Reel, the style new captions get, is 95 px Inter in
-// white with a 7.5 px black outline; Karaoke is the same with the word being said in yellow.
-const CAPTION_AT = 0.62;
+// A caption as the engine draws it on the 1080 × 1920 canvas: 95 px Inter in white with a 7.5 px black outline, and in
+// Karaoke the word being said in yellow.
+const CAPTION_AT = 0.588;
 
 function Caption({ words, said }: { words: string[]; said?: number }) {
   return (
@@ -434,38 +455,38 @@ function Caption({ words, said }: { words: string[]; said?: number }) {
 // The preview pane: black around the 9:16 frame, and the bar under it. `over` sits over the frame's edges.
 function Stage({ children, over, bar }: { children: React.ReactNode; over?: React.ReactNode; bar: React.ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col rounded-xl bg-stage shadow-[inset_0_0_0_1px_rgb(255_255_255/0.05)]">
-      <div className="mx-4 mt-3 flex min-h-0 flex-1 items-center justify-center">
+    <div className="flex min-w-0 flex-1 flex-col rounded-xl bg-stage">
+      <div className="mt-1.5 flex min-h-0 flex-1 justify-center">
         <div className="relative shrink-0" style={{ width: FRAME_W, height: FRAME_H }}>
           <div className="absolute inset-0 overflow-hidden bg-black shadow-[0_0_0_1px_rgb(255_255_255/0.07)]">{children}</div>
           {over}
         </div>
       </div>
-      <div className="flex shrink-0 justify-center px-5 py-2.5">
-        <div className="app-bar grid h-11 w-full max-w-[620px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full pl-[18px] pr-1.5">{bar}</div>
-      </div>
+      <div className="flex shrink-0 justify-center px-2 pb-2.5 pt-[11px]">{bar}</div>
     </div>
   );
 }
 
-function PlayControls({ size = 38 }: { size?: number }) {
+// The narrower bar of the Reels and Cover modes.
+function ModeBar({ children }: { children: React.ReactNode }) {
+  return <div className="app-bar grid h-11 w-full max-w-[620px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full pl-[18px] pr-1.5">{children}</div>;
+}
+
+function PlayButton({ size = 38 }: { size?: number }) {
   return (
-    <span className="flex items-center gap-2.5">
-      <IconBtn i={SkipBack} />
-      <span className="flex items-center justify-center rounded-full bg-fg text-black shadow-[0_1px_3px_rgb(0_0_0/0.4)]" style={{ width: size, height: size }}>
-        <Play size={16} fill="currentColor" className="translate-x-px" />
-      </span>
-      <IconBtn i={SkipForward} />
+    <span className="flex shrink-0 items-center justify-center rounded-full bg-fg text-well shadow-[0_1px_3px_rgb(0_0_0/0.4)]" style={{ width: size, height: size }}>
+      <Play size={16} fill="currentColor" className="translate-x-px" />
     </span>
   );
 }
 
 function Preview({ focus, sizes }: { focus: EditorFocus; sizes: Sizes }) {
+  const big = "size-9 text-fg";
   return (
     <Stage
       over={
         focus === "captions" ? (
-          <div className="absolute inset-x-[52px]" style={{ top: Math.round(FRAME_H * CAPTION_AT) - 4, height: Math.round(95 * PT * 1.2) + 8 }}>
+          <div className="absolute inset-x-[67px]" style={{ top: Math.round(FRAME_H * CAPTION_AT) - 2, height: Math.round(95 * PT * 1.2) + 5 }}>
             <SelectionBox text />
           </div>
         ) : (
@@ -473,128 +494,171 @@ function Preview({ focus, sizes }: { focus: EditorFocus; sizes: Sizes }) {
         )
       }
       bar={
-        <>
-          <span className="truncate text-[13px] tabular-nums">
-            <span className="text-[15px] font-semibold">
-              00:10<span className="font-medium text-muted">.85</span>
+        <div className="grid h-11 w-full grid-cols-[1fr_auto_1fr] items-center rounded-full bg-white/[0.045] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.08)]">
+          <span className="flex items-center justify-between pr-2.5">
+            <span className="whitespace-nowrap pl-4 font-timecode text-[15px] font-semibold">
+              00:10<span className="font-medium text-muted">.86</span>
+              <span className="ml-2.5 text-[13px] font-medium text-muted">/ 00:28.60</span>
             </span>
-            <span className="text-muted"> / 00:28.60</span>
-          </span>
-          <PlayControls />
-          <span className="flex items-center justify-end gap-1">
-            <IconBtn i={Volume2} />
-            <IconBtn i={Smartphone} />
-            <span className="flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium">
-              <Icon i={RectangleHorizontal} size={14} className="text-muted" />
-              Ratio <span className="text-muted">9:16</span>
-              <Icon i={ChevronDown} size={13} className="text-muted" />
+            <span className="flex items-center gap-2">
+              <IconBtn i={Repeat} size={18} className={big} />
+              <IconBtn i={SkipBack} size={18} className={big} />
             </span>
-            <IconBtn i={Maximize} size={15} />
           </span>
-        </>
+          <PlayButton />
+          <span className="flex items-center justify-between pl-2.5 pr-2">
+            <span className="flex items-center gap-1.5">
+              <IconBtn i={SkipForward} size={18} className={big} />
+              <span className="flex h-7 min-w-[46px] items-center justify-center rounded-full bg-white/[0.07] text-[13px] font-semibold shadow-[inset_0_1px_0_rgb(255_255_255/0.12)]">1×</span>
+            </span>
+            <span className="flex items-center">
+              <IconBtn i={Volume2} size={18} className="size-8" />
+              <IconBtn i={SquareDashed} size={18} className="size-8" />
+              <span className="flex h-9 items-center gap-[3px] pl-2.5 pr-[7px] text-[13px] font-medium tabular-nums">
+                9:16
+                <Icon i={ChevronDown} size={14} className="text-muted" />
+              </span>
+              <IconBtn i={SquareSplitHorizontal} size={18} off />
+              <span className="ml-0.5 mr-1.5 h-4 w-px bg-white/15" />
+              <IconBtn i={Maximize2} size={18} className={big} />
+            </span>
+          </span>
+        </div>
       }
     >
       <Image src="/media/reel-hike.jpg" alt="" fill sizes={sizes(FRAME_W)} className="object-cover" />
-      <Caption words={["we", "made", "it"]} said={focus === "captions" ? 1 : undefined} />
+      <Caption words={["we", "made", "it"]} said={1} />
     </Stage>
   );
 }
 
 // ---- Inspector ------------------------------------------------------------------------------------------------
 
-function InspectorHeader({ tone, i, title, detail }: { tone: string; i: typeof Film; title: string; detail: string }) {
+// `picture` is the clip's own thumbnail; a caption or a text shows its icon instead.
+function InspectorHeader({ i, picture, title, detail, actions }: { i?: typeof Film; picture?: React.ReactNode; title: string; detail: string; actions: (typeof Film)[] }) {
   return (
-    <div className="flex shrink-0 items-center gap-3 px-4 pb-3 pt-3.5">
-      <span className={`flex size-8 shrink-0 items-center justify-center rounded-lg shadow-[inset_0_0_0_1px_rgb(255_255_255/0.12)] ${tone}`}>
-        <Icon i={i} />
-      </span>
-      <div className="min-w-0">
-        <div className="truncate text-[15px] font-semibold leading-5 tracking-[-0.015em]">{title}</div>
-        <div className="mt-px truncate text-[12px] tabular-nums text-muted">{detail}</div>
+    <div className="mt-2.5 flex h-9 shrink-0 items-center gap-2 px-2.5">
+      {i ? (
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.08] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.08)]">
+          <Icon i={i} />
+        </span>
+      ) : (
+        <span className="relative size-9 shrink-0 overflow-hidden rounded-lg bg-stage outline-1 -outline-offset-1 outline-white/[0.12]">{picture}</span>
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[14px] font-semibold leading-[18px] tracking-[-0.015em]">{title}</div>
+        <div className="mt-0.5 truncate text-[12px] leading-4 tabular-nums text-muted">{detail}</div>
+      </div>
+      <div className="-mr-1 flex items-center gap-0.5">
+        {actions.map((a, k) => (
+          <IconBtn key={k} i={a} className="size-7 text-muted" />
+        ))}
       </div>
     </div>
   );
 }
 
-function Section({ title, actions, children, first = false }: { title?: string; actions?: React.ReactNode; children: React.ReactNode; first?: boolean }) {
+// A box of settings. Its title folds it.
+function Section({ title, actions, children }: { title?: string; actions?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className={`flex flex-col gap-2 px-4 pb-3.5 pt-3 ${first ? "" : "border-t border-white/[0.06]"}`}>
+    <section className={`flex shrink-0 flex-col gap-3 rounded-[10px] border border-white/[0.04] bg-white/[0.025] px-3 pb-3 ${title ? "pt-2.5" : "pt-3"}`}>
       {title && (
-        <div className="flex min-h-6 items-center justify-between gap-2">
+        <div className="flex min-h-4 items-center justify-between gap-2">
           <h3 className="text-[13px] font-semibold">{title}</h3>
-          {actions && <div className="-mr-1 flex items-center gap-0.5 text-muted">{actions}</div>}
+          <div className="-my-1.5 -mr-1 flex items-center gap-0.5">
+            {actions}
+            <span className="flex size-6 items-center justify-center">
+              <Icon i={ChevronDown} size={14} className="text-muted" />
+            </span>
+          </div>
         </div>
       )}
-      <div className="flex flex-col gap-2">{children}</div>
+      {children}
     </section>
   );
 }
 
-function Quiet({ i, className = "" }: { i: typeof Film; className?: string }) {
+// What is used less, behind one row at the inspector's foot.
+function More({ title, inside }: { title: string; inside: string }) {
   return (
-    <span className={`flex size-6 items-center justify-center rounded-md ${className}`}>
-      <Icon i={i} size={14} />
-    </span>
-  );
-}
-
-// One property row: the label in an 80 px column, the slider, and the value with its unit in a 64 px field.
-// `origin` is where the fill starts, 0.5 for a range around zero, which marks it with a tick.
-function Slider({ label, value, unit, at, origin = 0 }: { label: string; value: string; unit?: string; at: number; origin?: number }) {
-  const [from, to] = at < origin ? [at, origin] : [origin, at];
-  return (
-    <div className="flex min-h-7 items-center gap-2">
-      <span className="w-20 shrink-0 truncate text-[12px] leading-4 text-muted">{label}</span>
-      <div className="relative h-4 min-w-0 flex-1">
-        <div className="absolute inset-x-0 top-1.5 h-1 rounded-full bg-white/[0.13]" />
-        {origin > 0 && <div className="absolute top-[3px] h-2.5 w-px bg-white/30" style={{ left: `${origin * 100}%` }} />}
-        <div className="absolute top-1.5 h-1 bg-accent" style={{ left: `${from * 100}%`, width: `${(to - from) * 100}%` }} />
-        <div
-          className="absolute top-px h-3.5 w-[22px] rounded-[7px] bg-[#f7f7f9] shadow-[0_0_0_0.5px_rgb(0_0_0/0.35),0_1px_3px_rgb(0_0_0/0.5)]"
-          style={{ left: `calc(${at * 100}% - ${at * 22}px)` }}
-        />
-      </div>
-      <span className={`relative flex h-6 w-16 shrink-0 items-center justify-end rounded-md border border-white/[0.08] bg-white/[0.055] pl-1.5 text-[12px] tabular-nums ${unit ? "pr-[18px]" : "pr-1.5"}`}>
-        {value}
-        {unit && <span className="absolute inset-y-0 right-1.5 flex items-center text-[11px] text-muted">{unit}</span>}
-      </span>
+    <div className="mx-2.5 flex h-[43px] shrink-0 items-center gap-2 border-t border-white/[0.07] px-2">
+      <span className="shrink-0 text-[13px] font-semibold">{title}</span>
+      <span className="truncate text-[12px] text-muted">{inside}</span>
+      <Icon i={ChevronRight} size={14} className="ml-auto text-muted" />
     </div>
   );
 }
 
-function VideoInspector() {
+function Track({ at }: { at: number }) {
+  return (
+    <div className="relative h-4 min-w-0 flex-1">
+      <div className="absolute inset-x-0 top-1.5 h-1 rounded-full bg-white/[0.13]" />
+      <div className="absolute left-0 top-1.5 h-1 rounded-l-full bg-accent" style={{ width: `${at * 100}%` }} />
+      <div
+        className="absolute top-px h-3.5 w-[22px] rounded-[7px] bg-[#f7f7f9] shadow-[0_0_0_0.5px_rgb(0_0_0/0.35),0_1px_3px_rgb(0_0_0/0.5)]"
+        style={{ left: `calc(${at * 100}% - ${at * 22}px)` }}
+      />
+    </div>
+  );
+}
+
+function Value({ children, axis, className = "w-16" }: { children: React.ReactNode; axis?: string; className?: string }) {
+  return (
+    <span className={`flex h-[26px] shrink-0 items-center justify-end rounded-md border border-white/[0.08] bg-white/[0.055] px-2 text-[12px] font-medium tabular-nums ${className}`}>
+      {axis && <span className="mr-auto text-[#7c7c84]">{axis}</span>}
+      {children}
+    </span>
+  );
+}
+
+// A label in the 63 px column of a property row, and its control.
+function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-[26px] items-center gap-2">
+      <span className="w-[63px] shrink-0 truncate text-[13px] leading-4 text-muted">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function VideoInspector({ sizes }: { sizes: Sizes }) {
+  const flip = "size-auto h-[26px] w-[30px] rounded-[6px]! bg-white/[0.043] text-[#d4d4da]";
   return (
     <>
-      <InspectorHeader tone="bg-clip-video" i={Film} title="IMG_2044.MOV" detail="8.7 s · from 2.0 s of 48.0 s" />
-      <Seg items={["Video", "Adjust", "Speed", "Animation", "Audio"]} on={0} tabs className="mx-3 mb-1" />
-      <Scrolled thumb={[2, 300]}>
-      <Section
-        first
-        title="Transform"
-        actions={
-          <>
-            <Quiet i={ChevronLeft} className="opacity-40" />
-            <Quiet i={Diamond} />
-            <Quiet i={ChevronRight} className="opacity-40" />
-            <Quiet i={RotateCcw} />
-          </>
-        }
-      >
-        <Seg items={["Fit", "Fill"]} on={0} icons={[Minimize, Maximize]} />
-        <Slider label="Scale" value="100" unit="%" at={0.23} />
-        <Slider label="Position X" value="0.0" unit="%" at={0.5} origin={0.5} />
-        <Slider label="Position Y" value="0.0" unit="%" at={0.5} origin={0.5} />
-        <Slider label="Rotation" value="0" unit="°" at={0.5} origin={0.5} />
-        <Slider label="Opacity" value="100" unit="%" at={1} />
-      </Section>
-      <Section title="Crop and shape" actions={<Quiet i={RotateCcw} />}>
-        <Seg items={["Rectangle", "Rounded", "Circle"]} on={0} />
-        <Slider label="Crop left" value="0" unit="%" at={0} />
-        <Slider label="Crop right" value="0" unit="%" at={0} />
-        <Slider label="Crop top" value="0" unit="%" at={0} />
-        <Slider label="Crop bottom" value="0" unit="%" at={0} />
-      </Section>
-      </Scrolled>
+      <InspectorHeader picture={<Image src="/media/reel-hike.jpg" alt="" fill sizes={sizes(36)} className="object-cover" />} title="IMG_2044.MOV" detail="Video · 00:08.70 · 4K · 30 fps" actions={[RotateCcw]} />
+      <Seg items={["Video", "Audio", "Speed", "Color"]} on={0} tabs className="mx-2.5 mt-2.5" />
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5">
+        <Section title="Transform" actions={<IconBtn i={Diamond} size={13} className="size-6 text-fg/80" />}>
+          <FieldRow label="Scale">
+            <Track at={0.23} />
+            <Value>100%</Value>
+          </FieldRow>
+          <FieldRow label="Position">
+            <Value axis="X" className="flex-1">0</Value>
+            <Value axis="Y" className="flex-1">0</Value>
+          </FieldRow>
+          <FieldRow label="Rotate">
+            <Value>0°</Value>
+            <span className="flex-1" />
+            <IconBtn i={TrianglesCenterlineDashedVertical} size={14} className={flip} />
+            <IconBtn i={TrianglesCenterlineDashedHorizontal} size={14} className={flip} />
+          </FieldRow>
+          <FieldRow label="Frame">
+            <Seg small items={["Fit", "Fill", "Crop…"]} on={0} className="flex-1" />
+          </FieldRow>
+          <span className={`flex h-8 items-center justify-center gap-1.5 rounded-lg text-[13px] font-medium ${SECONDARY}`}>
+            <Icon i={Crosshair} size={14} />
+            Choose what to follow
+          </span>
+        </Section>
+        <Section>
+          <FieldRow label="Opacity">
+            <Track at={1} />
+            <Value>100%</Value>
+          </FieldRow>
+        </Section>
+      </div>
+      <More title="More" inside="Crop, mask, background, motion" />
     </>
   );
 }
@@ -609,65 +673,105 @@ function Labelled({ label, children }: { label: string; children: React.ReactNod
   );
 }
 
-function Select({ value, className = "", off = false, font = "" }: { value: string; className?: string; off?: boolean; font?: string }) {
+function Select({ value }: { value: string }) {
   return (
-    <span className={`flex h-8 min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 text-[13px] ${SECONDARY} ${off ? "opacity-40" : ""} ${className}`}>
-      <span className={`truncate ${font}`}>{value}</span>
+    <span className={`flex h-8 min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 text-[13px] ${SECONDARY}`}>
+      <span className="truncate">{value}</span>
       <Icon i={ChevronDown} size={14} className="text-muted" />
     </span>
   );
 }
 
-// A label in the 80 px column of a property row, and its control.
-function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
+function Font({ value, face = "" }: { value: string; face?: string }) {
   return (
-    <div className="flex min-h-7 items-center gap-2">
-      <span className="w-20 shrink-0 truncate text-[12px] text-muted">{label}</span>
-      <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
-    </div>
+    <span className="flex h-7 items-center gap-1.5 rounded-lg bg-white/[0.05] pl-2.5 pr-2">
+      <span className={`flex-1 truncate text-[13px] ${face}`}>{value}</span>
+      <Icon i={ChevronDown} size={14} className="text-muted" />
+    </span>
   );
 }
 
-// The selected caption: its words, where its style goes, and the style itself (inspector/TextSection.tsx).
-function CaptionInspector() {
+function ColorRow() {
+  return (
+    <FieldRow label="Color">
+      <span className="ml-auto h-5 w-8 rounded-[5px] bg-white shadow-[inset_0_0_0_1px_rgb(255_255_255/0.18)]" />
+      <span className="text-[12px] font-medium tabular-nums text-muted">#FFFFFF</span>
+      <Icon i={ChevronDown} size={14} className="mr-1 text-muted" />
+    </FieldRow>
+  );
+}
+
+function CaseRow() {
+  return (
+    <FieldRow label="Case">
+      <Seg small items={["", "AB", "ab", "Ab"]} icons={[CircleSlash, null, null, null]} on={0} className="flex-1" />
+    </FieldRow>
+  );
+}
+
+function SizeRow({ at, value }: { at: number; value: string }) {
+  return (
+    <Labelled label="Size">
+      <div className="flex items-center gap-2">
+        <Track at={at} />
+        <Value>{value}</Value>
+      </div>
+    </Labelled>
+  );
+}
+
+// The first caption styles (assets/presets/captions.json), each shown on the video's own frame as the inspector shows it: a
+// karaoke style lights the word being said.
+const captionStyles: { name: string; bold?: boolean; outline?: number; box?: boolean; color?: string; lit?: string }[] = [
+  { name: "Reel", outline: 1.9 },
+  { name: "Karaoke", outline: 1.9, lit: "#ffe14d" },
+  { name: "Outline", bold: true, outline: 1.8 },
+  { name: "Yellow", bold: true, outline: 1.8, color: "#ffe14d" },
+];
+
+function StyleCard({ s, sizes }: { s: (typeof captionStyles)[number]; sizes: Sizes }) {
+  const on = s.name === "Karaoke";
+  return (
+    <span className="flex min-w-0 flex-col gap-1.5">
+      <span className={`relative block aspect-[9/16] overflow-hidden rounded-[10px] border ${on ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : "border-white/[0.08]"}`}>
+        <Image src="/media/reel-hike.jpg" alt="" fill sizes={sizes(134)} className="object-cover" />
+        <span className="absolute inset-x-0 top-[58%] flex justify-center">
+          <span
+            className={`app-outline rounded px-1 text-[12px] leading-[15px] ${s.bold ? "font-bold" : ""} ${s.box ? "bg-black/70" : ""}`}
+            style={{ color: s.color ?? "#ffffff", ["--outline" as string]: `${s.outline ?? 0}px` }}
+          >
+            we <span style={{ color: s.lit }}>made</span> it
+          </span>
+        </span>
+        {on && (
+          <span className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-accent-strong shadow-[0_1px_2px_rgb(0_0_0/0.5)]">
+            <Check size={10} strokeWidth={3} />
+          </span>
+        )}
+      </span>
+      <span className={`text-center text-[11px] leading-[14px] ${on ? "text-fg" : "text-muted"}`}>{s.name}</span>
+    </span>
+  );
+}
+
+// The selected caption, scrolled to the styles of its Style box (inspector/TextSection.tsx).
+function CaptionInspector({ sizes }: { sizes: Sizes }) {
   return (
     <>
-      <InspectorHeader tone="bg-clip-captions" i={Captions} title="Caption" detail="3.2 s" />
-      <Seg items={["Text", "Animation", "Transform"]} on={0} tabs className="mx-3 mb-1" />
-      <Scrolled thumb={[2, 240]}>
-      <Section first title="Text">
-        <span className="h-[52px] rounded-lg border border-white/[0.08] bg-white/[0.055] px-2.5 py-2 text-[13px] leading-[18px]">we made it</span>
-        <Labelled label="Apply style to">
-          <Seg items={["All captions", "This caption"]} on={0} />
-        </Labelled>
-      </Section>
-      <Section title="Style">
-        <Labelled label="Font">
-          <div className="flex gap-2">
-            <Select value="Inter" className="flex-1" />
-            <Select value="Regular" className="w-[118px]" />
+      <InspectorHeader i={Captions} title="we made it" detail="Caption · 00:03.20" actions={[RotateCcw]} />
+      <Seg items={["Text", "Animation", "Transform"]} on={0} tabs className="mx-2.5 mt-2.5" />
+      <Scrolled thumb={[34, 40]} className="mt-2.5 pl-2.5">
+        <div className="flex flex-col gap-3 rounded-b-[10px] border border-t-0 border-white/[0.04] bg-white/[0.025] px-3 pt-1">
+          <ColorRow />
+          <CaseRow />
+          <div className="grid grid-cols-2 gap-2">
+            {captionStyles.map((s) => (
+              <StyleCard key={s.name} s={s} sizes={sizes} />
+            ))}
           </div>
-        </Labelled>
-        <Slider label="Size" value="95" at={0.29} />
-        <FieldRow label="Color">
-          <span className="ml-auto text-[12px] tabular-nums text-muted">#FFFFFF</span>
-          <span className="h-5 w-8 rounded-[5px] bg-white shadow-[inset_0_0_0_1px_rgb(255_255_255/0.18)]" />
-        </FieldRow>
-        <Labelled label="Case">
-          <Seg items={["", "AB", "ab", "Ab"]} icons={[Ban, null, null, null]} on={0} />
-        </Labelled>
-        <div className="grid grid-cols-3 gap-2">
-          {captionStyles.slice(0, 6).map((s) => (
-            <span
-              key={s.name}
-              className={`flex h-12 min-w-0 items-center justify-center rounded-[10px] border bg-white/[0.06] px-1 ${s.name === "Karaoke" ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : "border-white/[0.08]"}`}
-            >
-              <StyleName s={s} />
-            </span>
-          ))}
         </div>
-      </Section>
       </Scrolled>
+      <More title="More style" inside="Outline, box, shadow, spacing" />
     </>
   );
 }
@@ -675,78 +779,113 @@ function CaptionInspector() {
 // ---- Timeline -------------------------------------------------------------------------------------------------
 
 function Divider() {
-  return <span className="mx-1 h-4 w-px bg-white/[0.12]" />;
+  return <span className="mx-1 h-[18px] w-px shrink-0 bg-white/[0.08]" />;
 }
 
-function TimelineTools({ cover = false }: { cover?: boolean }) {
+function Tool({ i, label, on = false }: { i: typeof Film; label: string; on?: boolean }) {
   return (
-    <div className="flex h-11 shrink-0 items-center gap-1.5 px-2.5">
-      {cover ? (
-        <p className="truncate pl-1.5 text-[12px] text-muted">Click or drag on the timeline to choose the cover&apos;s frame.</p>
-      ) : (
-      <div className="app-bar flex items-center rounded-full">
-        <IconBtn i={Undo2} />
-        <IconBtn i={Redo2} off />
-        <Divider />
-        <IconBtn i={Scissors} />
-        <IconBtn i={Snowflake} />
-        <IconBtn i={PanelLeftClose} />
-        <IconBtn i={PanelRightClose} />
-        <IconBtn i={Trash2} />
-        <Divider />
-        <IconBtn i={Copy} size={15} />
-        <IconBtn i={Unlink} size={15} />
-        <IconBtn i={RotateCwSquare} size={15} />
-        <Divider />
-        <IconBtn i={Magnet} className="bg-accent/20 text-accent" />
-      </div>
-      )}
-      <div className="flex-1" />
-      <IconBtn i={ZoomOut} />
-      <div className="relative h-4 w-24">
-        <div className="absolute inset-x-0 top-1.5 h-1 rounded-full bg-white/[0.13]" />
-        <div className="absolute left-0 top-1.5 h-1 w-[45%] rounded-l-full bg-accent" />
-        <div className="absolute left-[calc(45%-10px)] top-px h-3.5 w-[22px] rounded-[7px] bg-[#f7f7f9] shadow-[0_1px_3px_rgb(0_0_0/0.5)]" />
-      </div>
-      <IconBtn i={ZoomIn} />
-      <IconBtn i={Maximize2} size={15} />
-    </div>
-  );
-}
-
-function TrackTile({ tone, i }: { tone: string; i: typeof Film }) {
-  return (
-    <span className={`mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-[7px] shadow-[inset_0_1px_0_rgb(255_255_255/0.18)] ${tone}`}>
-      <Icon i={i} size={13} />
+    <span className={`flex h-7 items-center gap-[7px] rounded-full px-2.5 text-[13px] font-medium ${on ? "bg-accent/[0.18] shadow-[inset_0_0_0_1px_rgb(41_151_255/0.35)]" : ""}`}>
+      <Icon i={i} className={on ? "text-[#64b5ff]" : "text-fg/80"} />
+      <span className="whitespace-nowrap text-fg/90">{label}</span>
     </span>
   );
 }
 
-function Toggle({ i }: { i?: typeof Film }) {
-  return <span className="flex size-[22px] shrink-0 items-center justify-center text-muted">{i && <Icon i={i} size={14} />}</span>;
-}
-
-// A track's row: its header pinned left and its lane, 4 px apart from the next row.
-function Row({ h, header, children, main = false }: { h: number; header: React.ReactNode; children?: React.ReactNode; main?: boolean }) {
+function TimelineTools({ cover = false }: { cover?: boolean }) {
+  const tool = "h-7 w-[35px] text-muted";
+  const right = "size-8 text-muted";
+  const zoom = "size-7 text-muted";
   return (
-    <div className="relative flex shrink-0" style={{ height: h + 4 }}>
-      <div className="flex shrink-0 items-center gap-0.5 border-r border-white/[0.07] bg-panel pl-2 pr-1" style={{ width: HEADER_W }}>
-        {header}
-      </div>
-      <div className={`relative flex-1 ${main ? "bg-white/[0.035]" : ""}`} style={{ marginBlock: 2 }}>
-        {children}
+    <div className="flex h-14 shrink-0 items-center border-b border-white/[0.09] px-3">
+      {cover ? (
+        <p className="truncate pl-1.5 text-[12px] text-muted">Click or drag on the timeline to choose the cover&apos;s frame.</p>
+      ) : (
+        <div className="flex h-9 items-center gap-1 rounded-full bg-white/[0.045] pl-2 pr-1 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.07)]">
+          <IconBtn i={Undo2} className={tool} />
+          <IconBtn i={Redo2} off className={tool} />
+          <Divider />
+          <Tool i={Scissors} label="Split" />
+          <Tool i={PanelLeftClose} label="Trim left" />
+          <Tool i={PanelRightClose} label="Trim right" />
+          <IconBtn i={Snowflake} className={tool} />
+          <IconBtn i={Trash} className={tool} />
+          <Divider />
+          <IconBtn i={Copy} className={tool} />
+          <IconBtn i={Music2} className={tool} />
+          <IconBtn i={RotateCw} className={tool} />
+          <Divider />
+          <Tool i={Magnet} label="Snap" on />
+        </div>
+      )}
+      <div className="flex-1" />
+      <div className="flex items-center gap-1">
+        {!cover && (
+          <>
+            <IconBtn i={Link2} className={right} />
+            <IconBtn i={SquarePlus} className={right} />
+            <IconBtn i={ListVideo} className={right} />
+            <IconBtn i={Mic} className={right} />
+          </>
+        )}
+        <IconBtn i={ZoomOut} size={17} className={zoom} />
+        <div className="relative mx-0.5 h-4 w-[119px]">
+          <div className="absolute inset-x-0 top-1.5 h-1 rounded-full bg-white/[0.12]" />
+          <div className="absolute left-0 top-1.5 h-1 w-[68%] rounded-l-full bg-fg/80" />
+          <div className="absolute left-[62%] top-px size-3.5 rounded-full bg-[#f6f8ff]" />
+        </div>
+        <IconBtn i={ZoomIn} size={17} className={zoom} />
+        <IconBtn i={UnfoldHorizontal} className={zoom} />
       </div>
     </div>
   );
 }
 
-const EDGE = "shadow-[inset_0_1px_0_rgb(255_255_255/0.2),inset_0_-1px_0_rgb(0_0_0/0.35),inset_0_0_0_1px_rgb(255_255_255/0.1)]";
-
-function ClipBox({ left, width, className = "", selected = false, children }: { left: number; width: number; className?: string; selected?: boolean; children?: React.ReactNode }) {
+function Toggles({ icons }: { icons: (typeof Film)[] }) {
   return (
-    <div className={`absolute bottom-1 top-1 overflow-hidden rounded-[4px] ${className}`} style={{ left: left + 1, width: width - 2 }}>
+    <span className="flex shrink-0 items-center gap-0.5 text-subtle">
+      {icons.map((i, k) => (
+        <span key={k} className="flex size-5 items-center justify-center">
+          <Icon i={i} size={i === LockOpen ? 14 : 16} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+// A track's row: its header pinned left and its lane, 6 px apart from the next row. `band` is the lane's plate.
+function Row({ h, header, children, band = true }: { h: number; header: React.ReactNode; children?: React.ReactNode; band?: boolean }) {
+  return (
+    <div className="relative flex shrink-0" style={{ height: h }}>
+      <div className="flex shrink-0 items-center gap-1 pl-[9px] pr-[7px]" style={{ width: HEADER_W }}>
+        {header}
+      </div>
+      <div className="relative my-[3px] flex-1">
+        {band && <div className="absolute inset-y-0 left-0 right-3 rounded-[6px] bg-panel" />}
+        <div className="absolute inset-y-0 right-0" style={{ left: LANE_X }}>
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TrackName({ i, name, toggles }: { i: typeof Film; name: string; toggles: (typeof Film)[] }) {
+  return (
+    <>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <Icon i={i} className="text-fg/75" />
+        <span className="truncate text-[13px] font-medium text-fg/95">{name}</span>
+      </span>
+      <Toggles icons={toggles} />
+    </>
+  );
+}
+
+function ClipBox({ from, to, className = "", selected = false, children }: { from: number; to: number; className?: string; selected?: boolean; children?: React.ReactNode }) {
+  return (
+    <div className={`absolute inset-y-0 overflow-hidden rounded-[7px] ${className}`} style={{ left: x(from) + 1.5, width: x(to) - x(from) - 3 }}>
       {children}
-      <span className={`pointer-events-none absolute inset-0 rounded-[4px] ${selected ? "shadow-[inset_0_0_0_2px_var(--color-accent)]" : EDGE}`} />
+      <span className={`pointer-events-none absolute inset-0 rounded-[7px] ${selected ? "border-2 border-white" : "border border-white/[0.08]"}`} />
     </div>
   );
 }
@@ -756,8 +895,8 @@ function Frames({ image, n, sizes }: { image: string; n: number; sizes: Sizes })
   return (
     <div className="absolute inset-0 flex">
       {Array.from({ length: n }, (_, k) => (
-        <span key={k} className="relative h-full w-[31.5px] shrink-0">
-          <Image src={`/media/${image}.jpg`} alt="" fill sizes={sizes(32)} className="object-cover" />
+        <span key={k} className="relative h-full w-[39.67px] shrink-0">
+          <Image src={`/media/${image}.jpg`} alt="" fill sizes={sizes(40)} className="object-cover" />
         </span>
       ))}
     </div>
@@ -774,47 +913,53 @@ function Bars({ n, seed, peak, color }: { n: number; seed: number; peak: number;
   );
 }
 
+function Trim({ side }: { side: "left" | "right" }) {
+  return (
+    <span className={`absolute inset-y-0 flex w-[9px] items-center justify-center bg-white ${side === "left" ? "left-0" : "right-0"}`}>
+      <span className="h-3 w-0.5 rounded-full bg-black/80" />
+    </span>
+  );
+}
+
 function Lanes({ focus, sizes }: { focus: EditorFocus; sizes: Sizes }) {
-  const captionsOn = focus === "captions";
+  const cover = focus === "cover";
   const editOn = focus === "edit" || focus === "export";
   return (
     <>
-      <Row
-        h={34}
-        header={
-          <>
-            <TrackTile tone="bg-clip-captions" i={Captions} />
-            <span className="min-w-0 flex-1 truncate text-[12px] font-medium">Captions</span>
-            <Toggle i={Eye} />
-            <Toggle />
-          </>
-        }
-      >
+      <Row h={42} header={<TrackName i={Captions} name="Captions" toggles={[LockOpen, Eye]} />}>
         {captionLine.map(([from, to, text]) => {
-          const selected = captionsOn && text === "we made it";
+          const selected = focus === "captions" && text === "we made it";
           return (
-            <ClipBox key={text} left={x(from)} width={x(to) - x(from)} selected={selected} className={selected ? "bg-clip-captions" : "bg-clip-captions/55"}>
-              <span className="absolute inset-0 flex items-center gap-1.5 px-1 text-[11px]">
-                <span className="whitespace-nowrap text-fg/90">{text}</span>
-                {x(to) - x(from) > 110 && <span className="shrink-0 tabular-nums text-fg/70">{(to - from).toFixed(1)} s</span>}
-              </span>
+            <ClipBox key={text} from={from} to={to} selected={selected} className={selected ? "bg-clip-captions" : "bg-clip-captions/55 shadow-[inset_0_0_0_1px_var(--color-clip-captions)]"}>
+              <span className="absolute inset-0 flex items-center whitespace-nowrap px-1 text-[11px] text-fg/90">{text}</span>
             </ClipBox>
           );
         })}
       </Row>
       {/* The blank lane over the video, where a picture dragged in goes. */}
-      <Row h={20} header={null} />
+      {!cover && (
+        <Row
+          h={26}
+          band={false}
+          header={
+            <span className="-ml-px flex items-center gap-1.5 text-[13px] font-medium text-muted">
+              <Icon i={Layers2} />
+              Overlay
+            </span>
+          }
+        />
+      )}
       <Row
-        h={64}
-        main
+        h={76}
         header={
           <>
-            <span className="flex min-w-0 flex-1 items-center gap-2">
-              <CoverTile on={focus === "cover"} sizes={sizes} />
-              <span className="truncate text-[12px] font-medium">Main</span>
+            <CoverTile on={cover} sizes={sizes} />
+            <span className="flex flex-col gap-1 pl-0.5">
+              <span className="text-[13px] font-medium text-fg/95">Main</span>
+              <span className="-ml-[3px]">
+                <Toggles icons={[LockOpen, Eye, Volume2]} />
+              </span>
             </span>
-            <Toggle i={Eye} />
-            <Toggle i={Volume2} />
           </>
         }
       >
@@ -822,49 +967,36 @@ function Lanes({ focus, sizes }: { focus: EditorFocus; sizes: Sizes }) {
           const selected = editOn && n === 1;
           const w = x(c.length);
           return (
-            <ClipBox key={c.name} left={x(c.start)} width={w} selected={selected} className="bg-clip-video">
-              <Frames image={c.image} n={Math.ceil(w / 31.5)} sizes={sizes} />
+            <ClipBox key={c.name} from={c.start} to={c.start + c.length} selected={selected} className="bg-clip-video">
+              <Frames image={c.image} n={Math.ceil(w / 39.67)} sizes={sizes} />
               <div className="absolute inset-x-0 bottom-0 h-3.5 overflow-hidden bg-[#141416]">
                 <Bars n={Math.floor(w / 3)} seed={n + 1} peak={11} color="#a1a1a9" />
               </div>
-              <span className="absolute left-2.5 top-1 flex h-[17px] items-center gap-1 rounded-[3px] bg-black/60 pl-[5px] pr-1.5 text-[11px] font-medium">
-                <Icon i={Film} size={11} />
-                {c.name}
-                <span className="pl-0.5 font-normal tabular-nums text-fg/80">{c.length.toFixed(1)} s</span>
-              </span>
+              <span className={`absolute top-[5px] flex h-5 items-center rounded-[5px] bg-black/65 px-1.5 text-[12px] font-semibold ${selected ? "left-3.5" : "left-[5px]"}`}>{c.name}</span>
               {selected && (
                 <>
-                  <span className="absolute inset-y-0 left-0 flex w-2 items-center justify-center bg-accent">
-                    <span className="h-3.5 w-0.5 rounded-full bg-black/55" />
-                  </span>
-                  <span className="absolute inset-y-0 right-0 flex w-2 items-center justify-center bg-accent">
-                    <span className="h-3.5 w-0.5 rounded-full bg-black/55" />
-                  </span>
+                  <Trim side="left" />
+                  <Trim side="right" />
                 </>
               )}
             </ClipBox>
           );
         })}
-      </Row>
-      <Row
-        h={58}
-        header={
-          <>
-            <TrackTile tone="bg-clip-audio" i={AudioLines} />
-            <span className="min-w-0 flex-1 truncate text-[12px] font-medium">Music</span>
-            <Toggle />
-            <Toggle i={Volume2} />
-          </>
-        }
-      >
-        <ClipBox left={0} width={x(LENGTH)} className="bg-clip-audio">
-          <span className="absolute left-2.5 top-0.5 flex h-3.5 items-center gap-1 text-[11px] font-medium">
-            <Icon i={AudioLines} size={11} />
-            Sunrise.m4a
-            <span className="font-normal tabular-nums text-fg/80">28.6 s</span>
+        {/* A cut takes a transition, but not beside the selected clip. */}
+        {clips.slice(1).map((c, n) => (editOn && n < 2 ? null : (
+          <span key={c.name} className="absolute top-1/2 flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[5px] border border-white/30 bg-panel" style={{ left: x(c.start) }}>
+            <ChevronsLeftRight size={10} strokeWidth={2.5} />
           </span>
-          <div className="absolute inset-x-0 bottom-[3px] top-[17px]">
-            <Bars n={Math.floor(x(LENGTH) / 3)} seed={9} peak={28} color="#5fd497" />
+        )))}
+      </Row>
+      <Row h={64} header={<TrackName i={Music2} name="Music" toggles={[LockOpen, Volume2]} />}>
+        <ClipBox from={0} to={LENGTH} className="bg-clip-audio">
+          <span className="absolute left-[9px] top-[3px] flex h-[15px] items-center gap-1.5 text-[12px] font-medium text-[#d6efe3]">
+            <Icon i={Music2} size={13} className="text-[#8fd9b4]" />
+            Sunrise.m4a
+          </span>
+          <div className="absolute inset-x-0 bottom-[3px] top-[18px]">
+            <Bars n={Math.floor(x(LENGTH) / 3)} seed={9} peak={32} color="#46b083" />
           </div>
         </ClipBox>
       </Row>
@@ -874,28 +1006,39 @@ function Lanes({ focus, sizes }: { focus: EditorFocus; sizes: Sizes }) {
 
 function CoverTile({ on, sizes }: { on: boolean; sizes: Sizes }) {
   return (
-    <span className={`relative h-14 w-11 shrink-0 overflow-hidden rounded-[7px] ${on ? "shadow-[0_0_0_2px_var(--color-accent)]" : "shadow-[inset_0_0_0_1px_rgb(255_255_255/0.1)]"}`}>
-      <Image src="/media/reel-hike.jpg" alt="" fill sizes={sizes(44)} className="object-cover" />
-      <span className="app-outline absolute inset-x-0 top-[34px] text-center font-anton text-[7px] leading-none text-white" style={{ ["--outline" as string]: "1px" }}>
-        MORNING RUN
-      </span>
-      <span className="absolute inset-x-0.5 bottom-0.5 rounded-[4px] bg-black/60 text-center text-[11px] leading-[14px]">Cover</span>
+    <span className={`relative h-12 w-9 shrink-0 overflow-hidden rounded-[6px] bg-white/[0.05] ${on ? "shadow-[0_0_0_2px_var(--color-accent)]" : "shadow-[inset_0_0_0_1px_rgb(255_255_255/0.1)]"}`}>
+      {on ? (
+        <>
+          <Image src="/media/reel-hike.jpg" alt="" fill sizes={sizes(36)} className="object-cover" />
+          <span className="app-outline absolute inset-x-0 top-[26px] text-center font-anton text-[6px] leading-none text-white" style={{ ["--outline" as string]: "1px" }}>
+            MORNING RUN
+          </span>
+        </>
+      ) : (
+        <ImagePlus size={15} className="absolute left-1/2 top-[11px] -translate-x-1/2 text-muted" />
+      )}
+      <span className="absolute inset-x-0.5 bottom-0.5 rounded-[4px] bg-black/60 text-center text-[10px] font-semibold leading-[13px]">Cover</span>
     </span>
   );
 }
 
-function Ruler({ found = [] }: { found?: readonly number[] }) {
-  const marks = Array.from({ length: 16 }, (_, k) => k * 2);
+function Ruler({ at, found = [] }: { at: number; found?: readonly number[] }) {
+  const marks = Array.from({ length: 15 }, (_, k) => k * 2);
   return (
-    <div className="relative flex h-7 shrink-0">
-      <div className="shrink-0 border-b border-r border-white/[0.07] bg-panel" style={{ width: HEADER_W }} />
-      <div className="relative flex-1 overflow-hidden border-b border-white/[0.07]">
+    <div className="relative flex h-[37px] shrink-0">
+      <span className="flex shrink-0 items-center gap-[7px] pl-2.5 text-[12px] font-medium text-muted" style={{ width: HEADER_W }}>
+        <Icon i={Layers} className="text-subtle" />3 tracks
+      </span>
+      <div className="relative flex-1" style={{ marginLeft: LANE_X }}>
         {marks.map((t) => (
-          <div key={t} className="absolute top-0 h-full" style={{ left: x(t) }}>
-            <span className="absolute left-1 top-[5px] text-[11px] leading-[13px] tabular-nums text-muted">00:{String(t).padStart(2, "0")}</span>
-            <span className="absolute bottom-0 h-2 w-px bg-subtle" />
-            {[1, 2, 3, 4].map((i) => (
-              <span key={i} className="absolute bottom-0 h-1 w-px bg-subtle/60" style={{ left: (i * 2 * PX) / 5 }} />
+          <div key={t} className="absolute inset-y-0" style={{ left: x(t) }}>
+            {/* The playhead's own time covers the label under it. */}
+            {Math.abs(t - at) * PX > 42 && (
+              <span className={`absolute top-[5px] whitespace-nowrap font-timecode text-[11px] font-medium leading-[13px] text-muted ${t ? "-translate-x-1/2" : "-left-[7px]"}`}>{timecode(t)}</span>
+            )}
+            <span className="absolute bottom-1 h-2.5 w-px bg-white/30" />
+            {Array.from({ length: 9 }, (_, i) => (
+              <span key={i} className={`absolute bottom-1 w-px ${i === 4 ? "h-1.5 bg-white/30" : "h-[3px] bg-white/[0.12]"}`} style={{ left: ((i + 1) * 2 * PX) / 10 }} />
             ))}
           </div>
         ))}
@@ -909,19 +1052,20 @@ function Ruler({ found = [] }: { found?: readonly number[] }) {
 
 function Timeline({ focus, sizes }: { focus: EditorFocus; sizes: Sizes }) {
   const cover = focus === "cover";
+  const at = cover ? COVER_AT : PLAYHEAD;
   return (
-    <div className="app-pane flex shrink-0 flex-col overflow-hidden bg-well" style={{ height: TIMELINE_H }}>
+    <div className="app-pane flex shrink-0 flex-col overflow-hidden bg-well!" style={{ height: TIMELINE_H }}>
       <TimelineTools cover={cover} />
       <div className="relative mx-px mb-px flex min-h-0 flex-1 flex-col overflow-hidden">
-        <Ruler found={cover ? frames.map(([, at]) => Number(at.slice(3))) : []} />
+        <Ruler at={at} found={cover ? frames.map(([, t]) => Number(t.slice(3))) : []} />
         <Lanes focus={focus} sizes={sizes} />
-        <div className="flex flex-1">
-          <div className="shrink-0 border-r border-white/[0.07] bg-panel" style={{ width: HEADER_W }} />
-        </div>
-        {/* The playhead: its head in the ruler's tick band, under the time labels. */}
-        <div className="pointer-events-none absolute bottom-0 top-0" style={{ left: HEADER_W + x(cover ? 8.2 : PLAYHEAD) }}>
-          <div className="absolute -left-[0.75px] bottom-0 top-5 w-[1.5px] bg-white shadow-[0_0_0_0.5px_rgb(0_0_0/0.4)]" />
-          <div className="absolute -left-[5px] top-[17px] h-[11px] w-[10px] rounded-t-[2px] bg-white [clip-path:polygon(0_0,100%_0,100%_55%,50%_100%,0_55%)]" />
+        {/* The playhead carries its time in the ruler and runs to the pane's bottom edge. */}
+        <div className="pointer-events-none absolute inset-y-0" style={{ left: HEADER_W + LANE_X + x(at) }}>
+          <div className="absolute -left-px bottom-0 top-[33px] w-0.5 bg-playhead shadow-[0_0_2px_rgb(0_0_0/0.7)]" />
+          <div className="absolute top-[3px] flex w-0 flex-col items-center">
+            <span className="flex h-5 min-w-[54px] shrink-0 items-center justify-center rounded-[5px] bg-[#ff694d] font-timecode text-[12px] font-bold leading-none text-[#21120f]">{timecode(at)}</span>
+            <span className="-mt-px h-3 w-3.5 shrink-0 bg-[#ff694d] [clip-path:polygon(0_0,100%_0,100%_30%,50%_100%,0_30%)]" />
+          </div>
         </div>
       </div>
     </div>
@@ -973,13 +1117,15 @@ function ReelPreview({ sizes }: { sizes: Sizes }) {
   return (
     <Stage
       bar={
-        <>
+        <ModeBar>
           <span className="text-[13px] font-medium tabular-nums">06:12.40</span>
-          <PlayControls size={36} />
-          <span className="flex justify-end">
-            <span className={`flex h-8 items-center rounded-full px-3.5 text-[13px] font-medium ${SECONDARY}`}>Done</span>
+          <span className="flex items-center gap-2.5">
+            <IconBtn i={SkipBack} className="size-8 text-fg/80" />
+            <PlayButton size={36} />
+            <IconBtn i={SkipForward} className="size-8 text-fg/80" />
           </span>
-        </>
+          <span />
+        </ModeBar>
       }
     >
       <Image src="/media/reel-hike.jpg" alt="" fill sizes={sizes(FRAME_W)} className="object-cover" />
@@ -1072,10 +1218,12 @@ function ReelList() {
 // ---- Cover ----------------------------------------------------------------------------------------------------
 
 const frames = [
-  ["reel-hike", "00:08.2", "Sharp, well lit, well framed"],
+  ["reel-hike", "00:08.2", "Sharp, well lit"],
+  ["tile-3", "00:17.0", "Sharp, well lit"],
   ["tile-1", "00:01.6", "Sharp, well lit"],
-  ["tile-3", "00:17.0", "Well lit, well framed"],
-  ["tile-4", "00:24.6", "Sharp"],
+  ["tile-4", "00:24.6", "Sharp, well framed"],
+  ["reel-hike", "00:11.4", "Well lit"],
+  ["tile-3", "00:19.6", "Well lit"],
 ] as const;
 
 function CoverFrames({ sizes }: { sizes: Sizes }) {
@@ -1088,19 +1236,20 @@ function CoverFrames({ sizes }: { sizes: Sizes }) {
           Make it with AI
         </span>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden pb-4 pl-4 pr-[26px] pt-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden pl-4 pr-[26px] pt-3">
         <span className={`flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg text-[13px] font-medium ${SECONDARY}`}>
           <Icon i={ScanFace} size={15} />
           Pick again
         </span>
-        <div className="grid grid-cols-2 gap-x-2 gap-y-3">
+        <div className="grid grid-cols-3 gap-x-2 gap-y-3">
           {frames.map(([image, at, why], i) => (
             <div key={at} className="flex min-w-0 flex-col gap-1">
               <div className={`relative aspect-[9/16] overflow-hidden rounded-[10px] border ${i === 0 ? "border-accent shadow-[0_0_0_1px_var(--color-accent)]" : "border-white/[0.08]"}`}>
-                <Image src={`/media/${image}.jpg`} alt="" fill sizes={sizes(131)} className="object-cover" />
+                <Image src={`/media/${image}.jpg`} alt="" fill sizes={sizes(110)} className="object-cover" />
                 <span className="absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[11px] leading-4 tabular-nums">{at}</span>
                 {i === 0 && (
-                  <span className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-accent-strong shadow-[0_1px_2px_rgb(0_0_0/0.5)]"><Check size={10} strokeWidth={3} />
+                  <span className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-accent-strong shadow-[0_1px_2px_rgb(0_0_0/0.5)]">
+                    <Check size={10} strokeWidth={3} />
                   </span>
                 )}
               </div>
@@ -1120,19 +1269,19 @@ function CoverPreview({ sizes }: { sizes: Sizes }) {
   return (
     <Stage
       over={
-        <div className="absolute inset-x-[26px]" style={{ top: COVER_TOP - 8, height: Math.round(170 * PT) + 14 }}>
+        <div className="absolute inset-x-[24px]" style={{ top: COVER_TOP - 8, height: Math.round(170 * PT) + 14 }}>
           <SelectionBox text />
         </div>
       }
       bar={
-        <>
+        <ModeBar>
           <span className="text-[13px] tabular-nums">
             <span className="text-muted">Frame </span>
             <span className="font-medium">00:08.20</span>
           </span>
           <Seg items={["9:16 Cover", "16:9 YouTube"]} on={0} className="w-[200px]" />
           <span />
-        </>
+        </ModeBar>
       }
     >
       <Image src="/media/reel-hike.jpg" alt="" fill sizes={sizes(FRAME_W)} className="object-cover" />
@@ -1140,14 +1289,6 @@ function CoverPreview({ sizes }: { sizes: Sizes }) {
         MORNING RUN
       </div>
     </Stage>
-  );
-}
-
-function Switch({ on }: { on: boolean }) {
-  return (
-    <span className={`relative h-[22px] w-[38px] shrink-0 rounded-full ${on ? "bg-accent-strong" : "bg-white/[0.16]"}`}>
-      <span className={`absolute top-0.5 size-[18px] rounded-full bg-white shadow-[0_1px_3px_rgb(0_0_0/0.4)] ${on ? "left-[18px]" : "left-0.5"}`} />
-    </span>
   );
 }
 
@@ -1161,114 +1302,126 @@ const coverLooks = [
 function CoverInspector() {
   return (
     <>
-      <div className="flex items-start justify-between pr-2">
-        <InspectorHeader tone="bg-raised" i={Type} title="Text" detail="On the 9:16 cover" />
-        <div className="flex items-center gap-0.5 pt-3 text-muted">
-          <IconBtn i={Copy} size={15} />
-          <IconBtn i={Trash2} size={15} />
-        </div>
-      </div>
-      <Section first>
-        <span className="h-[52px] rounded-lg border border-white/[0.08] bg-white/[0.055] px-2.5 py-2 text-[13px] leading-[18px]">MORNING RUN</span>
-        <div className="grid grid-cols-3 gap-2">
-          {coverLooks.map(([name, look, outline]) => {
-            const on = name === "Outlined";
-            return (
-              <div key={name} className="flex flex-col gap-1">
-                <span className={`relative flex h-16 items-center justify-center overflow-hidden rounded-[10px] bg-[#5c5c63] ${on ? "shadow-[inset_0_0_0_2px_var(--color-accent)]" : ""}`}>
+      <InspectorHeader i={Type} title="Text" detail="On the 9:16 cover" actions={[Copy, Trash]} />
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden p-2.5 pb-0">
+        <Section>
+          <span className="h-[52px] rounded-lg border border-white/[0.08] bg-white/[0.055] px-2.5 py-2 text-[13px] leading-[18px]">MORNING RUN</span>
+          <div className="grid grid-cols-3 gap-2">
+            {coverLooks.map(([name, look, outline]) => (
+              <div key={name} className="flex flex-col gap-1.5">
+                <span className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-[10px] border border-white/[0.08] bg-[#5c5c63]">
                   <span className={`leading-6 ${look}`} style={{ ["--outline" as string]: outline }}>
                     Aa
                   </span>
-                  {on && (
-                    <span className="absolute right-1 top-1 flex size-3.5 items-center justify-center rounded-full bg-accent-strong shadow-[0_1px_2px_rgb(0_0_0/0.5)]"><Check size={10} strokeWidth={3} />
-                    </span>
-                  )}
                 </span>
-                <span className={`text-[11px] ${on ? "font-medium text-fg" : "text-muted"}`}>{name}</span>
+                <span className="text-[11px] text-muted">{name}</span>
               </div>
-            );
-          })}
-        </div>
-        <div className="flex min-h-6 items-center justify-between gap-2 text-[13px]">
-          Behind person
-          <Switch on />
-        </div>
-      </Section>
-      <Section>
-        <Labelled label="Font">
-          <div className="flex gap-2">
-            <Select value="Anton" font="font-anton text-[15px]" className="flex-1" />
-            <Select value="Regular" off className="w-[118px]" />
+            ))}
           </div>
-        </Labelled>
-        <Slider label="Size" value="170" at={0.55} />
-        <FieldRow label="Color">
-          <span className="ml-auto text-[12px] tabular-nums text-muted">#FFFFFF</span>
-          <span className="h-5 w-8 rounded-[5px] bg-white shadow-[inset_0_0_0_1px_rgb(255_255_255/0.18)]" />
-        </FieldRow>
-        <Labelled label="Case">
-          <Seg items={["", "AB", "ab", "Ab"]} icons={[Ban, null, null, null]} on={0} />
-        </Labelled>
-      </Section>
-      {[
-        ["More style", "Outline, box, shadow, spacing, alignment"],
-        ["Position", "Scale, rotation, opacity"],
-      ].map(([title, inside]) => (
-        <div key={title} className="flex h-[54px] items-center gap-2 border-t border-white/[0.06] px-4 text-[12px]">
-          <Icon i={ChevronRight} size={14} className="text-muted" />
-          <span className="shrink-0 text-[13px] font-semibold">{title}</span>
-          <span className="truncate text-muted">{inside}</span>
-        </div>
-      ))}
+          <div className="flex min-h-6 items-center justify-between gap-2 text-[13px]">
+            Behind person
+            <span className="relative h-5 w-[34px] shrink-0 rounded-full bg-accent-strong">
+              <span className="absolute right-0.5 top-0.5 size-4 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.28)]" />
+            </span>
+          </div>
+        </Section>
+        <Section>
+          <Labelled label="Font">
+            <Font value="Anton Regular" face="font-anton" />
+          </Labelled>
+          <SizeRow at={0.55} value="170" />
+          <ColorRow />
+          <CaseRow />
+        </Section>
+      </div>
+      <More title="More style" inside="Outline, box, shadow, spacing" />
     </>
   );
 }
 
 // ---- Export ---------------------------------------------------------------------------------------------------
 
+const FIELD = "flex h-8 items-center rounded-lg border border-white/[0.08] bg-white/[0.045] px-2.5 text-[13px]";
+
+function ExportSelect({ value }: { value: string }) {
+  return (
+    <span className={`${FIELD} justify-between`}>
+      {value}
+      <Icon i={ChevronDown} size={14} className="text-muted" />
+    </span>
+  );
+}
+
 // The Export dialog on the Reels & TikTok preset. About 16 MB is the app's estimate for 28.6 s at 1080 × 1920, 30 fps,
-// Recommended.
-function ExportDialog() {
+// Balanced.
+function ExportDialog({ sizes }: { sizes: Sizes }) {
   const rows: [string, React.ReactNode][] = [
+    [
+      "File name",
+      <span key="n" className={FIELD}>
+        Morning run<span className="text-muted">.mp4</span>
+      </span>,
+    ],
+    [
+      "Save to",
+      <span key="s" className="flex gap-4">
+        <span className={`${FIELD} flex-1 gap-2`}>
+          <Icon i={Folder} className="text-muted" />
+          Movies
+          <span className="font-timecode text-[12px] text-muted">~/Movies</span>
+        </span>
+        <span className={`flex h-8 items-center rounded-lg px-3 text-[13px] font-medium ${SECONDARY}`}>Change…</span>
+      </span>,
+    ],
+    ["Range", <Seg key="g" items={["Whole video", "Part"]} on={0} />],
+    ["Preset", <ExportSelect key="p" value="Reels & TikTok" />],
     ["Resolution", <Seg key="r" items={["720p", "1080p", "1440p", "4K"]} on={1} />],
     ["Frame rate", <Seg key="f" items={["24", "25", "30", "50", "60"]} on={2} />],
-    ["Quality", <Seg key="q" items={["High", "Recommended", "Smaller file"]} on={1} />],
+    ["Format", <ExportSelect key="m" value="MP4 · H.264 · AAC" />],
+    ["Quality", <Seg key="q" items={["Smaller", "Balanced", "Best"]} on={1} />],
   ];
   return (
-    <div className="absolute inset-0 flex items-center justify-center bg-black/55">
-      <div className="app-dialog w-[500px] rounded-[20px] p-6">
-        <div className="mb-5 flex items-start justify-between gap-3">
-          <div className="flex flex-col gap-1">
-            <span className="text-[17px] font-semibold leading-[22px] tracking-[-0.025em]">Export video</span>
-            <span className="text-[12px] tabular-nums text-muted">MP4 · H.264 + AAC · 9:16 · 1080×1920 · 00:28.60</span>
-          </div>
-          <IconBtn i={X} className="-mr-2 -mt-1 text-fg" />
+    <div className="absolute inset-0 flex items-center justify-center bg-black/70">
+      <div className="app-dialog w-[600px] rounded-[16px]">
+        <div className="flex items-center justify-between pb-3 pl-5 pr-4 pt-4">
+          <span className="text-[16px] font-semibold tracking-[-0.015em]">Export video</span>
+          <IconBtn i={X} className="size-7 text-fg" />
         </div>
-        <Seg items={["Video", "Cover", "Recap"]} on={0} className="mb-5" />
-        <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3">
-          <span className="text-right text-[13px] text-muted">Preset</span>
-          <span className="flex h-8 items-center gap-2 rounded-lg bg-white/[0.09] px-2.5 text-[13px] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.06),inset_0_1px_0_rgb(255_255_255/0.06)]">
-            <span className="flex-1">Reels &amp; TikTok</span>
-            <Icon i={ChevronDown} size={14} className="text-muted" />
+        <div className="flex items-center gap-3.5 px-5">
+          <span className="relative h-[63px] w-28 shrink-0 overflow-hidden rounded-lg">
+            <Image src="/media/reel-hike.jpg" alt="" fill sizes={sizes(112)} className="object-cover object-[50%_58%]" />
           </span>
-          <span className="col-start-2 -mt-1 flex items-center gap-1.5 text-[12px] text-muted">
-            <Icon i={AudioLines} size={14} />
-            Loudness up to −14 LUFS; music stays as far under speech
+          <span className="flex flex-col gap-1">
+            <span className="text-[14px] font-semibold">Morning run</span>
+            <span className="text-[12px] tabular-nums text-muted">00:28.60 · 9:16 · 4 clips, captions, audio</span>
           </span>
+        </div>
+        <Seg items={["Video", "Audio", "Timeline", "Cover", "Recap"]} on={0} className="mx-5 mb-4 mt-4" />
+        <div className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-y-3.5 border-t border-white/[0.08] px-5 py-5">
           {rows.map(([label, control]) => (
             <Fragment key={label}>
-              <span className="text-right text-[13px] text-muted">{label}</span>
+              <span className="text-[13px] text-muted">{label}</span>
               {control}
+              {label === "Preset" && (
+                <span className="col-start-2 -my-1 flex items-center gap-1.5 text-[12px] text-muted">
+                  <Icon i={AudioLines} size={14} />
+                  Loudness up to −14 LUFS; music stays as far under speech
+                </span>
+              )}
             </Fragment>
           ))}
         </div>
-        <div className="mt-6 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
-          <span className="text-[13px] tabular-nums text-muted">
-            about <span className="font-semibold text-fg">16 MB</span>
+        <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] px-5 py-3">
+          <span className="flex flex-col gap-0.5 tabular-nums">
+            <span className="text-[13px] font-semibold">About 16 MB</span>
+            <span className="text-[12px] text-muted">1080 × 1920 · 28.6 s video</span>
           </span>
-          <div className="flex gap-2.5">
-            <span className={`flex h-8 items-center rounded-full px-3.5 text-[13px] font-medium ${SECONDARY}`}>Close</span>
-            <span className="app-prominent flex h-8 items-center rounded-full px-3.5 text-[13px] font-medium">Export…</span>
+          <div className="flex gap-2">
+            <span className={`${PILL} px-4 font-medium ${SECONDARY}`}>Cancel</span>
+            <span className={`${PILL} app-prominent px-[18px] font-semibold`}>
+              <Icon i={ArrowUpFromLine} size={15} />
+              Export
+            </span>
           </div>
         </div>
       </div>
@@ -1288,19 +1441,25 @@ export function EditorMock({ focus = "edit", framed = false }: { focus?: EditorF
     <div className="relative overflow-hidden rounded-[14px] text-left text-fg ring-1 ring-white/10" style={{ width: MOCK_W, height: MOCK_H }}>
       <div className="relative flex origin-top-left flex-col bg-window text-[13px] leading-[1.25] [font-feature-settings:normal]" style={{ width: 1440, height: 900, transform: `scale(${SCALE})` }}>
         <TopBar focus={focus} />
-        <div className="flex min-h-0 flex-1 gap-1.5 px-1.5">
-          <div className="app-pane flex shrink-0 flex-col overflow-hidden" style={{ width: LIBRARY_W }}>
-            {reels ? <ReelTrim /> : cover ? <CoverFrames sizes={sizes} /> : focus === "captions" ? <CaptionsTab /> : <MediaTab sizes={sizes} />}
-          </div>
+        <div className="flex min-h-0 flex-1 gap-1.5 px-2">
+          {reels || cover ? (
+            <div className="app-pane flex shrink-0 flex-col overflow-hidden" style={{ width: RAIL_W + 6 + LIBRARY_W }}>
+              {reels ? <ReelTrim /> : <CoverFrames sizes={sizes} />}
+            </div>
+          ) : focus === "captions" ? (
+            <CaptionsTab />
+          ) : (
+            <MediaTab sizes={sizes} />
+          )}
           {reels ? <ReelPreview sizes={sizes} /> : cover ? <CoverPreview sizes={sizes} /> : <Preview focus={focus} sizes={sizes} />}
           {!reels && (
             <div className="app-pane flex shrink-0 flex-col overflow-hidden" style={{ width: INSPECTOR_W }}>
-              {cover ? <CoverInspector /> : focus === "captions" ? <CaptionInspector /> : <VideoInspector />}
+              {cover ? <CoverInspector /> : focus === "captions" ? <CaptionInspector sizes={sizes} /> : <VideoInspector sizes={sizes} />}
             </div>
           )}
         </div>
-        <div className="shrink-0 px-1.5 pb-1.5 pt-1.5">{reels ? <ReelList /> : <Timeline focus={focus} sizes={sizes} />}</div>
-        {focus === "export" && <ExportDialog />}
+        <div className="shrink-0 px-2 pb-2 pt-1.5">{reels ? <ReelList /> : <Timeline focus={focus} sizes={sizes} />}</div>
+        {focus === "export" && <ExportDialog sizes={sizes} />}
       </div>
     </div>
   );

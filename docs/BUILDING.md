@@ -106,6 +106,8 @@ flatpak run app.nuzky.Nuzky
 
 The first build downloads GNOME's runtime and SDK, about 3 GB. The runtime is supported for about a year: raise `runtime-version`, and the versions of the LLVM and Node extensions with it, when a new GNOME is out.
 
+The store page's pictures are in `packaging/flatpak/screenshots`. The metainfo links them at the commit that added them, and `build.sh` downloads them from GitHub into the Flatpak. After a change to the pictures, commit and push them first, then put that commit into the links.
+
 The Flatpak keeps projects, models and settings in `~/.var/app/app.nuzky.Nuzky`, so it does not show the projects of another Nuzky on the computer. To move them, quit both and copy `~/.local/share/nuzky` to `~/.var/app/app.nuzky.Nuzky/data/nuzky`; media outside Videos then asks to be found once with Relink….
 
 #### Flatpak permissions

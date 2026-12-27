@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
-import { CircleCheck, Sparkles } from "lucide-react";
+import { CircleCheck, Lock, Square } from "lucide-react";
 import { AgentPanel, Run, doneStage, exchanges } from "./AgentPanel";
 import { ClaudeCodeLogo, OpenAILogo } from "./Logos";
 import { SectionHeading } from "./SectionHeading";
@@ -79,15 +79,16 @@ export function Agent() {
         </AgentPanel>
         <div className="flex min-w-0 flex-1 flex-col gap-4">
           <div className="surface flex flex-1 flex-col justify-center gap-5 rounded-[20px] p-7">
-            <div className="capsule flex h-9 w-fit max-w-full items-center gap-2 rounded-full pl-3.5 pr-1.5 text-[13px] font-medium">
-              {/* Only a run locks the editor; the export comes after its run has ended. */}
+            {/* The capsule in the timeline's toolbar. Only a run locks the editor; the export comes after its run has ended. */}
+            <div className={`flex h-9 w-fit max-w-full items-center gap-2 rounded-full py-1 pl-3 pr-1 text-[13px] font-medium ${working && current.run ? "bg-accent/[0.12] ring-1 ring-inset ring-accent/35" : "capsule"}`}>
               {working && current.run ? (
                 <>
-                  <Sparkles className="size-3.5 shrink-0 text-accent" />
-                  <span className="truncate">
-                    AI is editing <span className="font-normal text-muted">· {current.run.title}</span>
+                  <Lock className="size-3.5 shrink-0 text-[#64b5ff]" />
+                  <span className="truncate">ChatGPT is editing</span>
+                  <span className="flex h-full shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-2.5 text-[12px] font-semibold">
+                    <Square className="size-[11px]" />
+                    Stop
                   </span>
-                  <span className="flex h-[26px] shrink-0 items-center rounded-full bg-white/[0.09] px-2.5 text-[12px]">Stop and edit</span>
                 </>
               ) : (
                 <>

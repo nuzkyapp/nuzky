@@ -253,7 +253,7 @@ const more = [
   ["Remove retakes and pauses", "Also cuts the filler words inside sentences and the hesitations the transcript doesn't show."],
   ["A recap of every cut", "Export a short video of everything that was cut."],
   ["Copy and paste", "Copy clips, or just their settings, and paste them anywhere in the project."],
-  ["Project status", "A checklist in the inspector shows what's left: speech, captions, zooms, music and the cover."],
+  ["Tools for the whole video", "Clean up speech, captions, zooms, cuts on the beat and Reframe in one list, each with a button and what's left to do."],
   ["Updates", updateSteps],
   ["Exports for every feed", "Export all or part of the timeline at 1080 × 1920 for Reels, TikTok and Shorts, or widescreen up to 4K. No watermark."],
 ];

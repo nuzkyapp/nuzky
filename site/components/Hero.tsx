@@ -160,7 +160,7 @@ function Pipeline({ spoken }: { spoken: Spoken }) {
         <span className="text-[11px] text-muted">Your voice</span>
         <div className="relative h-3.5">
           {voice.map(([from, to]) => (
-            <span key={from} className="absolute inset-y-0 rounded-[3px] bg-clip-video" style={{ left: `${from}%`, width: `${to - from}%` }} />
+            <span key={from} className="absolute inset-y-0 rounded-[3px] bg-[#245891]" style={{ left: `${from}%`, width: `${to - from}%` }} />
           ))}
         </div>
         <div className="mt-1 flex justify-between text-[11px]">
