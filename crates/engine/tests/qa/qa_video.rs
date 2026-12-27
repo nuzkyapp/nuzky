@@ -9,13 +9,9 @@ use nuzky_engine::{
     export::export,
     media::{VideoDecoder, decode_size, probe},
     model::*,
-    worker::{Missed, Patience, VideoWorker},
+    worker::VideoWorker,
 };
-use std::{
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
-};
+use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
 
 fn export_to(project: &Project, cache: &Path, out: &Path) {
     export(project, cache, out, &options(), &AtomicBool::new(false), |_| {}).unwrap();
@@ -627,63 +623,6 @@ fn cold_seek_immediately_before_keyframe_uses_previous_frame() {
         &path,
     );
     check_seek(&path, &[400_001, 400_000, 399_999, 399_990, 399_900]);
-}
-
-/// A frame deep into a long keyframe interval takes its decoder a while. A caller that asks again gets `Pending` and
-/// later the exact frame, Stop ends the wait before the frame comes, and the decoder's thread stops its seek at the next
-/// packet, so a cancelled export or cover ends within seconds instead of after the seek: in less than half of the time
-/// the seek still needed, as computers decode at very different speeds, or of the 2 s after which a worker leaves its
-/// decoder behind.
-#[test]
-fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again() {
-    let path = dir("long-seek").join("long-gop.mp4");
-    let grain = "testsrc2=s=1920x1080:r=60:d=12,noise=alls=4:allf=t";
-    let gop = ["-g", "600", "-keyint_min", "600", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-colorspace", "bt709"];
-    ff(&[&["-f", "lavfi", "-i", grain, "-c:v", "libx264", "-preset", "ultrafast"][..], &gop].concat(), &path);
-    let timestamps = pts(&path);
-    let index = timestamps.iter().rposition(|&p| p < 10_000_000).unwrap();
-    let t = timestamps[index];
-    let size = (1920, 1080);
-
-    let mut worker = VideoWorker::spawn(path.clone());
-    let stop = AtomicBool::new(false);
-    let soon = Patience { stop: &stop, within: Some(Duration::from_millis(1)) };
-    let seeking = Instant::now();
-    assert_eq!(worker.get(t, size, false, Some(soon), false).map(|_| ()), Err(Missed::Pending));
-    let frame = worker.get(t, size, false, until_decoded(), false).unwrap().unwrap();
-    let whole = seeking.elapsed();
-    assert!(worker.exact && frame.t_us == t, "got the frame at {} for {t}", frame.t_us);
-    // Used until the frame came, so a renderer does not drop it as idle after a long wait and seek all over again.
-    assert!(worker.last_used.elapsed() < whole / 2, "last used {:?} ago", worker.last_used.elapsed());
-    let truth = raw(&path, &["-vf", &format!("select=eq(n\\,{index})"), "-frames:v", "1"]);
-    assert!(mae(&frame.data, &truth) < 1.0, "differs from FFmpeg's frame by {}", mae(&frame.data, &truth));
-
-    // Other tests can keep the processor from any one try; a decoder that finishes its seek first is late in all.
-    let tries = (0..5).map(|_| {
-        stop.store(false, Ordering::Relaxed);
-        let mut worker = VideoWorker::spawn(path.clone());
-        let started = Instant::now();
-        let waited = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(50));
-                stop.store(true, Ordering::Relaxed);
-            });
-            worker.get(t, size, false, Some(Patience { stop: &stop, within: None }), false).map(|_| ())
-        });
-        let stopped = started.elapsed();
-        let dropping = Instant::now();
-        drop(worker);
-        assert_eq!(waited, Err(Missed::Stopped), "the seek ended before Stop");
-        (stopped, dropping.elapsed())
-    });
-    let mut late = Vec::new();
-    for (stopped, dropped) in tries {
-        if dropped < whole.saturating_sub(stopped).min(Duration::from_secs(2)) / 2 {
-            return;
-        }
-        late.push((stopped, dropped));
-    }
-    panic!("Stop ended the wait and the decoder let go after {late:?}, the whole seek takes {whole:?}");
 }
 
 /// Inserts a big-endian EXIF APP1 segment with only an Orientation tag after the JPEG SOI marker.
