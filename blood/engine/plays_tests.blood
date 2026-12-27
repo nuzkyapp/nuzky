@@ -1,0 +1,20 @@
+namespace nz.engine.plays
+
+priv fn media(id: str, start: i64, speed: f32) -> nz.model.Clip {
+    let clip = nz.engine.qa.clip("$id$start", id, start, 1_000_000)
+    let _ = clip.edit_media { mut m => m.speed = speed }
+    clip
+}
+
+test "videos shown together and played faster count at once" {
+    let project = nz.model.Project.new("x")
+    for id in ["alone", "below", "over", "fast"] {
+        project.assets.push(nz.model.Asset { id: id.clone(), kind: .Video, ..std.Default.default<nz.model.Asset>() })
+    }
+    project.tracks[0].clips = [media("alone", 0, 1.0), media("below", 1_000_000, 1.0)]
+    let over = nz.model.Track { id: "over", kind: .Video, clips: [media("over", 1_500_000, 1.0), media("fast", 5_000_000, 1.5)], translation: .None }
+    project.tracks.push(over.clone())
+    project.tracks.push(nz.model.Track { id: "hidden", hidden: true, ..over })
+    let counted = at_once(project)
+    for (id, want) in [("alone", 1u64), ("below", 2u64), ("over", 2u64), ("fast", MOST_AT_ONCE + 1)] { assert counted.get(id)? == want }
+}

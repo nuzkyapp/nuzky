@@ -1,0 +1,333 @@
+/// Probing, video decoding and audio extraction on top of FFmpeg.
+///
+/// All media times are microseconds from the start of the container, so sound and picture of one file share an origin.
+namespace nz.engine.media
+
+/// What reading media needs. A thread that decodes needs no more.
+pub bundle Reading = { std.sys.Fs, std.Log, nz.ff.Ff }
+
+/// What `probe` needs.
+pub bundle Probing = { std.sys.Fs, nz.sys.Machine, nz.ff.Ff }
+
+/// Opens a local file and reads what its streams are.
+fn open_input(path: str) -> nz.ff.Input needs { nz.ff.Ff } fails { nz.engine.Error } {
+    nz.ff.Input.open(path, .None, true) catch { e => fail nz.engine.Error.from_ff(e).within("Cannot open $path") }
+}
+
+fn is_image_format(input: nz.ff.Input) -> bool needs { nz.ff.Ff } {
+    let name = input.format()
+    name == "image2" || name.ends_with("_pipe") || tile_grid(input) is .Some(_)
+}
+
+/// The file at `path` as it is now: its size, modification time and a hash of the path, so a changed or replaced file, or
+/// another file under the same name in a copied project, gets other caches.
+pub fn file_key(path: str) -> str needs { std.sys.Fs } {
+    let revision = match try nz.engine.files.metadata(path) {
+        .Ok(stat) => "${stat.len}-${if stat.modified.ns < 0 { "pre${-stat.modified.ns}" } else { "${stat.modified.ns}" }}"
+        .Err(_) => "missing"
+    }
+    "$revision-${path_key(path)}"
+}
+
+/// The end of a `file_key`, which tells the file's path whatever became of the file.
+@overflow(wrap)
+pub fn path_key(path: str) -> str {
+    let hash: u64 = 0xcbf29ce484222325
+    let bytes: [u8] = path
+    for byte in bytes { hash = (hash ^ byte.to_u64()) * 0x100000001b3 }
+    let out: str = ""
+    std.text.push_hex_u64(mut out, hash, 16)
+    out
+}
+
+/// The picture of a file, not a cover that comes with its sound.
+fn video_stream(input: nz.ff.Input) -> Option<nz.ff.Stream> needs { nz.ff.Ff } {
+    for stream in move input.streams() { if stream.medium == .Some(.Video) && !stream.attached_picture { return .Some(stream) } }
+    .None
+}
+
+/// The sound that plays: the stream FFmpeg finds best among those it can decode. An iPhone from the 16 on records Apple
+/// spatial audio, which FFmpeg cannot decode, beside stereo AAC, and can mark the spatial one as the default.
+fn audio_stream(input: nz.ff.Input) -> Option<nz.ff.Stream> needs { nz.ff.Ff } { stream_at(input, input.best(.Audio)?) }
+
+fn stream_at(input: nz.ff.Input, index: u32) -> Option<nz.ff.Stream> needs { nz.ff.Ff } {
+    for stream in move input.streams() { if stream.index == index { return .Some(stream) } }
+    .None
+}
+
+/// Why the file's sound cannot play, when it has sound and FFmpeg can decode none of it.
+fn unplayable(input: nz.ff.Input) -> Option<str> needs { nz.ff.Ff } {
+    if input.best(.Audio) is .Some(_) { return .None }
+    let (sound, spatial) = (false, false)
+    for stream in input.streams() {
+        if stream.medium != .Some(.Audio) { continue }
+        sound = true
+        spatial = spatial || stream.codec_tag == APAC
+    }
+    if !sound { return .None }
+    .Some(if spatial {
+        "Nuzky cannot play Apple spatial audio and there is no other sound. Export again with stereo sound"
+    } else {
+        "Nuzky cannot play this kind of sound. Export again with AAC sound"
+    })
+}
+
+/// The tag of Apple spatial audio, "apac".
+priv const APAC: u32 = 0x63617061
+
+/// Why the file has sound that Nuzky cannot play, so it is added without sound; none when it plays or there is none.
+pub fn unplayable_sound(path: str) -> Option<str> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let input = open_input(path)?
+    defer nz.ff.Input.close(move input)
+    unplayable(input)
+}
+
+priv fn is_hdr_transfer(transfer: i32) -> bool { transfer == nz.ff.color.PQ || transfer == nz.ff.color.HLG }
+
+/// Whether the picture of the file is HDR, PQ or HLG, as its stream says; read from the header without decoding.
+pub fn is_hdr(path: str) -> bool needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let input = open_input(path)?
+    defer nz.ff.Input.close(move input)
+    picture_stream(input) is .Some(stream) && is_hdr_transfer(stream.colors.transfer)
+}
+
+/// The stream a file's picture is decoded from: for one stored in tiles the first of them.
+fn picture_stream(input: nz.ff.Input) -> Option<nz.ff.Stream> needs { nz.ff.Ff } {
+    match tile_grid(input) {
+        .Some(grid) => if grid.tiles.is_empty() { .None } else { stream_at(input, grid.tiles[0].0) }
+        .None => video_stream(input)
+    }
+}
+
+/// The file `path` leads to. On a network drive Windows answers `\\?\UNC\server\share\…`, which other programs do not
+/// open, so that becomes `\\server\share\…`.
+pub fn real_path(path: str) -> str needs { std.sys.Fs, nz.sys.Machine } fails { std.sys.IoError } {
+    let _ = nz.engine.files.metadata(path)?
+    let .Some(real) = nz.sys.Machine.real_path(path) else { fail std.sys.io(.NotFound, path) }
+    plain_path(real)
+}
+
+/// A path without the prefix Windows gives a resolved one, unless it needs it for its length.
+fn plain_path(path: str) -> str {
+    if path.starts_with("\\\\?\\UNC\\") { return "\\\\${path[8..path.len()]}" }
+    let plain = path.starts_with("\\\\?\\") && path.len() > 6 && path.len() < 264 && path.byte(5) == ':'
+    if plain { path[4..path.len()].clone() } else { path.clone() }
+}
+
+/// The rate of a stream's frames, the lowest that holds all their times where it has no average; 0 when unknown.
+priv fn rate(stream: nz.ff.Stream) -> f64 {
+    let average = stream.average_rate
+    (if average.den == 0 || average.num == 0 { stream.rate } else { average }).to_f64()
+}
+
+pub fn probe(path: str, id: str) -> nz.model.Asset needs { Probing } fails { nz.engine.Error } {
+    let input = open_input(path)?
+    defer nz.ff.Input.close(move input)
+    let is_image = is_image_format(input)
+    let (video, audio) = (video_stream(input), audio_stream(input))
+    if video is .None && audio is .None {
+        fail nz.engine.Error.new("$path${if unplayable(input) is .Some(why) { ": $why" } else { " has no video or audio" }}")
+    }
+    let asset = nz.model.Asset {
+        id: id.clone(),
+        name: (nz.engine.files.file_name(path) ?? "").to_owned(),
+        path: real_path(path) ?? path.clone(),
+        kind: if is_image { .Image } else if video is .Some(_) { .Video } else { .Audio },
+        duration_us: if is_image { 0 } else { std.num.max(input.duration_us(), 0) },
+        width: 0,
+        height: 0,
+        fps: 0.0,
+        has_audio: audio is .Some(_) && !is_image,
+        credit: .None,
+        part: .None,
+        speech: .None,
+    }
+    if tile_grid(input) is .Some(grid) {
+        shown(mut asset, (grid.picture[2], grid.picture[3]), grid.orientation)
+    } else if video is .Some(stream) {
+        let (size, turned) = first_look(mut input, stream, is_image) catch { e => fail nz.engine.Error.from_ff(e) }
+        asset.fps = rate(stream)
+        shown(mut asset, size, turned)
+    }
+    asset
+}
+
+/// The size a decoder says the picture has and how to show it. Still images say so on the decoded frame only.
+priv fn first_look(mut input: nz.ff.Input, stream: nz.ff.Stream, is_image: bool) -> ((u32, u32), Orientation) needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let decoder = nz.ff.Decoder.open(input, stream.index, .{ threading: .Frame { count: 1 } })?
+    defer nz.ff.Decoder.close(move decoder)
+    let facts = decoder.facts()
+    let turned = display_orientation(stream)
+    if is_image && turned == UPRIGHT { turned = image_orientation(mut input, stream.index, mut decoder)? }
+    ((facts.width, facts.height), turned)
+}
+
+priv fn shown(mut asset: nz.model.Asset, size: (u32, u32), turned: Orientation) {
+    let across = turned.rotation % 180 == 90
+    asset.width = if across { size.1 } else { size.0 }
+    asset.height = if across { size.0 } else { size.1 }
+    asset.rotation = turned.rotation
+    asset.mirror = turned.mirror
+}
+
+/// What another editor needs to know of a file besides its picture: the channels of its sound, 0 for none, and where its
+/// timecode starts in microseconds, as camera and recorder files carry one; 0 without a timecode.
+pub fn editor_facts(path: str) -> (u16, i64) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let input = open_input(path)?
+    defer nz.ff.Input.close(move input)
+    let channels: u32 = if audio_stream(input) is .Some(sound) { std.num.min(sound.channels, 64) } else { 0 }
+    let fps = if video_stream(input) is .Some(stream) { rate(stream) } else { 0.0 }
+    let timecode = tag(input.tags(), "timecode")
+    for stream in input.streams() { if timecode is .None { timecode = tag(stream.tags, "timecode") } }
+    let start: i64 = if timecode is .Some(text) { if fps > 0.0 { timecode_us(text, fps) ?? 0 } else { 0 } } else { 0 }
+    (channels.to_u16(), start)
+}
+
+/// The tag FFmpeg finds under `key`, in any case.
+fn tag(tags: [(str, str)], key: str) -> Option<str> {
+    for (name, value) in tags { if std.text.eq_ignore_ascii_case(name, key) { return .Some(value.clone()) } }
+    .None
+}
+
+/// SMPTE timecode HH:MM:SS:FF, or HH:MM:SS;FF drop frame, at `fps` frames per second, as microseconds of the file.
+fn timecode_us(timecode: str, fps: f64) -> Option<i64> {
+    let drop = timecode.contains(";") || timecode.contains(".")
+    let parts = timecode.replace(";", ":").replace(".", ":").split(":")
+    if parts.len() != 4 { return .None }
+    let n: [i64; 4] = [0, 0, 0, 0]
+    for i in 0..4u64 {
+        let digits = nz.unicode.trim(parts[i])
+        let start: u64 = if digits.starts_with("+") { 1 } else { 0 }
+        n[i] = (try std.text.parse_i64(digits[start..digits.len()])).ok()?
+        if n[i] < 0 || n[i] > 1_000_000_000 { return .None }
+    }
+    let base = std.f64.round(fps).to_i64()
+    if base < 1 || base > 240 || n[1] >= 60 || n[2] >= 60 || n[3] >= base { return .None }
+    let minutes = n[0] * 60 + n[1]
+    let frames = (minutes * 60 + n[2]) * base + n[3]
+    if drop && (fps - base.to_f64()).abs() > 0.001 { frames -= base / 15 * (minutes - minutes / 10) }
+    .Some(std.f64.round(frames.to_f64() * 1e6 / fps).to_i64())
+}
+
+/// Whether the file is MP3, WAV, AAC, FLAC or MPEG-4 sound and its header shows nothing but sound. Run it on a sound from
+/// outside before `probe`, which would decode a picture of any size. These formats name all their streams in the header,
+/// unlike MPEG-TS, which can add a video later, or Ogg, a cover.
+pub fn sound_only(path: str) -> bool needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let input = nz.ff.Input.open(path, .Some("mp3,wav,aac,flac,mov"), false) catch {
+        e => fail nz.engine.Error.from_ff(e).within("Cannot read $path as a sound")
+    }
+    defer nz.ff.Input.close(move input)
+    let streams = input.streams()
+    !streams.is_empty() && streams.all({ s => s.medium == .Some(.Audio) })
+}
+
+/// The size of a picture's first frame as FFmpeg decodes it, where FFmpeg refuses every frame of more than `max_pixels`
+/// before making room for it. Run it on a picture from outside before `probe` or a decoder opens it: they decode frames
+/// of any size, and FFmpeg finds frames that a file's header does not admit to. Fails when the file is not a picture, any
+/// frame fails, there is none, or `cancelled` says so.
+pub fn picture_size(path: str, max_pixels: u64, cancelled: () -> bool) -> (u32, u32) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let measure = Measure.open(path, max_pixels) catch {
+        nz.ff.Error { code, text } => fail unreadable(path, .{ code, text }),
+        _ => ?,
+    }
+    defer Measure.close(move measure)
+    while true {
+        if cancelled() { fail nz.engine.Error.new("CANCELLED: measuring $path stopped") }
+        let ended = measure.step() catch { e => fail unreadable(path, e) }
+        if !ended { continue }
+        let .Some(size) = measure.size else { fail nz.engine.Error.new("$path has no picture") }
+        return size
+    }
+    (0, 0)
+}
+
+priv fn unreadable(path: str, e: nz.ff.Error) -> nz.engine.Error { nz.engine.Error.from_ff(e).within("Cannot read $path as a picture") }
+
+priv linear struct Measure { input: nz.ff.Input, decoder: nz.ff.Decoder, packet: nz.ff.Packet, frame: nz.ff.Frame, size: Option<(u32, u32)> }
+
+priv fn Measure.open(path: str, max_pixels: u64) -> Measure needs { nz.ff.Ff } fails { nz.ff.Error, nz.engine.Error } {
+    let input = nz.ff.Input.open(path, .None, false)?
+    errdefer nz.ff.Input.close(move input)
+    if !is_image_format(input) || input.streams().len() != 1 { fail nz.engine.Error.new("$path is not a picture") }
+    let most = std.num.min(max_pixels, std.i64.MAX.to_u64()).to_i64()
+    let decoder = nz.ff.Decoder.open(input, 0, .{ threading: .Frame { count: 1 }, max_pixels: .Some(most) })?
+    errdefer nz.ff.Decoder.close(move decoder)
+    let packet = nz.ff.Packet.new()?
+    errdefer nz.ff.Packet.close(move packet)
+    let frame = nz.ff.Frame.new()?
+    Measure { input: move input, decoder: move decoder, packet: move packet, frame: move frame, size: .None }
+}
+
+/// Decodes one packet; true at the end of the file.
+priv fn Measure.step(mut m: Measure) -> bool needs { nz.ff.Ff } fails { nz.ff.Error } {
+    if nz.ff.Input.read(mut m.input, mut m.packet)? == .Done {
+        if m.packet.stream() != 0 { return false }
+        let _ = nz.ff.Decoder.send(mut m.decoder, .Some(m.packet))?
+    } else {
+        let _ = nz.ff.Decoder.send(mut m.decoder, .None)?
+    }
+    while true {
+        match nz.ff.Decoder.receive(mut m.decoder, mut m.frame)? {
+            .Done => if m.size is .None {
+                let facts = m.frame.facts()
+                m.size = .Some((facts.width, facts.height))
+            }
+            .Again => return false
+            .End => return true
+        }
+    }
+    true
+}
+
+priv fn Measure.close(move m: Measure) needs { nz.ff.Ff } {
+    let Measure { input, decoder, packet, frame, .. } = move m
+    nz.ff.Frame.close(move frame)
+    nz.ff.Packet.close(move packet)
+    nz.ff.Decoder.close(move decoder)
+    nz.ff.Input.close(move input)
+}
+
+/// Keeps video off a Windows graphics card's decoder until Nuzky quits. The app asks for it after a crash: one in the
+/// graphics driver would otherwise come back every time the project opens and its preview copies are made.
+pub fn avoid_graphics_card() needs { nz.engine.Kept } { nz.engine.kept { mut s => s.card_avoided = true } }
+
+/// Size to decode at so a layer shown at `display` pixels (after rotation) stays sharp without converting more pixels
+/// than needed, and no side exceeds `max_side`. Returned in source orientation.
+pub fn decode_size(src: (u32, u32), rotation: u32, display: (f32, f32), max_side: u32) -> (u32, u32) {
+    let (w, h) = (src.0.to_f32(), src.1.to_f32())
+    let (dw, dh) = if rotation % 180 == 90 { (display.1, display.0) } else { display }
+    let fits = max_side.to_f32() / std.num.max(src.0, src.1).to_f32()
+    let scale = std.f32.min(std.f32.min(std.f32.max(dw / w, dh / h), 1.0), fits)
+    (even(w * scale, max_side), even(h * scale, max_side))
+}
+
+@overflow(wrap)
+priv fn even(v: f32, max_side: u32) -> u32 {
+    let up = (std.num.max(std.f32.round(v).to_u32(), 2) + 1) / 2 * 2
+    std.num.min(up, max_side / 2 * 2)
+}
+
+/// Turns tightly packed RGBA the way the asset is shown: its rotation, then its mirroring.
+pub fn orient(src: [u8], width: u32, height: u32, asset: nz.model.Asset) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (width.to_u64(), height.to_u64())
+    let turned = asset.rotation == 90 || asset.rotation == 270
+    let (ow, oh) = if turned { (h, w) } else { (w, h) }
+    let out = Vec.with_capacity<u8>(src.len())
+    for oy in 0..oh {
+        for column in 0..ow {
+            let ox = if asset.mirror { ow - 1 - column } else { column }
+            let (sx, sy) = match asset.rotation {
+                90 => (oy, h - 1 - ox),
+                180 => (w - 1 - ox, h - 1 - oy),
+                270 => (w - 1 - oy, ox),
+                _ => (ox, oy),
+            }
+            let at = (sy * w + sx) * 4
+            out.push(src[at])
+            out.push(src[at + 1])
+            out.push(src[at + 2])
+            out.push(src[at + 3])
+        }
+    }
+    (out, ow.to_u32(), oh.to_u32())
+}

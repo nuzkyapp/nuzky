@@ -1,0 +1,106 @@
+namespace nz.engine.qa
+
+/// Decodes the first frame of `path` and turns it as its asset is shown.
+priv fn upright(path: str) -> (nz.model.Asset, Vec<u8>) needs { nz.engine.media.Reading, nz.sys.Machine } fails { nz.engine.Error } {
+    let asset = nz.engine.media.probe(path, "qa-source")?
+    let decoder = nz.engine.media.VideoDecoder.open(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let (w, h) = decoder.source_size()
+    let .Some(picture) = decoder.next_frame()? else { fail nz.engine.Error.new("$path has no frame") }
+    defer nz.engine.media.Picture.close(move picture)
+    let turned = nz.engine.media.orient(decoder.convert(picture, w, h)?.image.data, w, h, asset)
+    (asset, turned.0)
+}
+
+/// What a file's display matrix or EXIF asks for is probed, and a frame turned by it is FFmpeg's. How the renderer turns it
+/// is checked with the renderer.
+test "rotation display matrices are probed as ffmpeg turns them" {
+    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-rotation")?
+        defer dir.close_quiet()
+        let source = dir.join("base.mp4")?
+        ff(["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=0.2", "-c:v", "libx264"], source)
+        for angle in [90u32, 180, 270] {
+            let path = dir.join("rotate-$angle.mp4")?
+            ff(["-display_rotation", "$angle", "-i", source.clone(), "-c", "copy"], path)
+            let (asset, got) = upright(path)?
+            assert (asset.width, asset.height) == (if angle == 180 { (96u32, 64u32) } else { (64u32, 96u32) })
+            assert asset.rotation == (360 - angle) % 360 && !asset.mirror
+            let error = mae(got, raw(path, ["-frames:v", "1"]))
+            std.test.assert_msg(error < 1.0, "rotation $angle: pixel MAE=$error")
+        }
+    }
+}
+
+/// Inserts a big-endian EXIF APP1 segment with only an Orientation tag after the JPEG SOI marker.
+fn with_exif_orientation(jpeg: [u8], orientation: u8) -> Vec<u8> {
+    let out: Vec<u8> = [0xff, 0xd8, 0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0]
+    out.push_bytes(['M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0])
+    out.push_bytes(jpeg[2..jpeg.len()])
+    out
+}
+
+/// Orientations 2, 4, 5 and 7 mirror, as front cameras ask for.
+test "exif orientation of still images is probed as ffmpeg turns them" {
+    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-exif")?
+        defer dir.close_quiet()
+        let source = dir.join("source.jpg")?
+        ff(["-f", "lavfi", "-i", "testsrc2=size=96x64", "-frames:v", "1", "-q:v", "2"], source)
+        let jpeg = read(source)
+        let all: Vec<(u8, u32, bool)> = [(1, 0, false), (2, 0, true), (3, 180, false), (4, 180, true), (5, 90, true), (6, 90, false), (7, 270, true), (8, 270, false)]
+        for (orientation, rotation, mirror) in all {
+            let path = dir.join("orientation-$orientation.jpg")?
+            std.sys.Fs.write(path, with_exif_orientation(jpeg, orientation))?
+            let (asset, got) = upright(path)?
+            let size = if rotation % 180 == 90 { (64u32, 96u32) } else { (96u32, 64u32) }
+            std.test.assert_msg((asset.width, asset.height, asset.rotation, asset.mirror) == (size.0, size.1, rotation, mirror), "orientation $orientation: $asset")
+            let error = mae(got, raw(path, ["-frames:v", "1"]))
+            std.test.assert_msg(error < 1.0, "orientation $orientation: pixel MAE=$error")
+        }
+    }
+}
+
+/// An RGB image has no YUV matrix. One 720 px or taller was once converted through BT.601 and back through BT.709, which
+/// drew a screenshot's purple (254, 0, 253) as (255, 39, 255). Thumbnails and the preview decode at the size they show,
+/// often smaller than the file.
+test "saturated png colours decode as ffmpeg decodes them" {
+    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-png-colours")?
+        defer dir.close_quiet()
+        let colours: [[u64; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [254, 0, 253]]
+        for (w, h) in [(320u64, 180u64), (1280u64, 720u64)] {
+            for (pixel, alpha) in [("rgb24", 255u64), ("rgba", 160u64)] {
+                let path = dir.join("${w}x$h-$pixel.png")?
+                let bands: Vec<str> = []
+                for c in 0..3u64 { bands.push(std.text.join([ "${colours[i][c]}*between(X,${i * w / 4},${(i + 1) * w / 4 - 1})" for i in 0..4u64 ], "+")) }
+                ff(["-f", "lavfi", "-i", "nullsrc=s=${w}x$h,format=rgba,geq=r='${bands[0]}':g='${bands[1]}':b='${bands[2]}':a=$alpha", "-frames:v", "1", "-pix_fmt", pixel.clone()], path)
+                let theirs = middles(raw(path, []), w, h)
+                for (cw, ch) in [(w, h), (w / 2, h / 2), (w * 120 / h, 120u64)] {
+                    let ours = middles(first_frame(path, (cw.to_u32(), ch.to_u32()))?.data, cw, ch)
+                    std.test.assert_msg(near(ours, theirs, 1), "${w}x$h $pixel decoded at ${cw}x$ch: $ours, FFmpeg $theirs")
+                }
+            }
+        }
+        let video: Vec<str> = ["-vf", "scale=out_color_matrix=bt709", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-c:v", "libx264"]
+        for (name, args) in [("tiny.png", ["-pix_fmt", "rgb24"].to_vec()), ("tiny.mp4", video)] {
+            let path = dir.join(name)?
+            ff(joined([["-f", "lavfi", "-i", "color=0xFE00FD:s=3840x2160", "-frames:v", "1"], args.clone()]), path)
+            let ours = middles(first_frame(path, (28, 16))?.data, 28, 16)
+            let theirs = middles(raw(path, []), 3840, 2160)
+            std.test.assert_msg(near(ours, theirs, 5), "$name decoded at 28x16: $ours, FFmpeg $theirs")
+        }
+    }
+}
+
+/// The pixels in the middle of four bands beside each other.
+fn middles(frame: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..4u64 { for c in 0..4u64 { out.push(frame[(h / 2 * w + (2 * i + 1) * w / 8) * 4 + c]) } }
+    out
+}
+
+fn near(a: [u8], b: [u8], tolerance: u8) -> bool {
+    for i in 0..a.len() { if (if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }) > tolerance { return false } }
+    true
+}

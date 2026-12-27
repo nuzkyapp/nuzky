@@ -1,0 +1,78 @@
+/// Drawing on the GPU and hardware encoding held while the process may not use them, as a phone takes both from an app in
+/// the background. A computer never holds.
+namespace nz.engine.hold
+
+/// Whether drawing is held, how often it was, and how many frames are being drawn.
+@derive(Copy) pub struct Gate { held: bool = false, holds: u64 = 0, drawing: u64 = 0 }
+
+/// How long `hold` waits for the frames being drawn: far longer than one takes, and within the seconds a phone gives an
+/// app that goes to the background.
+priv const SETTLE_NS: u64 = 2_000_000_000
+/// How often a wait looks whether it is over.
+priv const LOOK_MS: i64 = 5
+
+priv fn gate() -> Gate needs { nz.engine.Kept } { nz.engine.kept { mut s => s.gate } }
+
+priv fn look() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) }
+
+/// Holds drawing until it is called with `false`. Answers once no frame is being drawn any more.
+pub fn hold(on: bool) needs { nz.engine.Kept, std.sys.Clock, std.Log } {
+    nz.engine.kept { mut s =>
+        if on && !s.gate.held { s.gate.holds += 1 }
+        s.gate.held = on
+    }
+    let until = std.sys.Clock.now() + SETTLE_NS
+    while on {
+        let now = gate()
+        if !now.held || now.drawing == 0 { return }
+        if std.sys.Clock.now() >= until {
+            std.Log.warn("A frame is still being drawn while drawing is held")
+            return
+        }
+        look()
+    }
+}
+
+/// Waits while drawing is held; false once `stop` is set.
+pub fn wait(stop: std.sync.Atomic<bool>) -> bool needs { nz.engine.Kept, std.sys.Clock } {
+    while gate().held && !stop.load(.Relaxed) { look() }
+    !stop.load(.Relaxed)
+}
+
+/// How often drawing was held so far, which tells work that failed whether a hold broke it.
+pub fn count() -> u64 needs { nz.engine.Kept } { gate().holds }
+
+/// Runs `work` once drawing is allowed, and again from its start when it failed while drawing was held: a phone takes the
+/// hardware encoder away for good, so what it was writing cannot go on.
+pub fn again_after_hold<T, F>(stop: std.sync.Atomic<bool>, work: () -> Result<T, F>) -> Result<T, F> needs { nz.engine.Kept, std.sys.Clock, std.Log } {
+    let _ = wait(stop)
+    let holds = count()
+    let done = work()
+    while done is .Err(_) && count() != holds && wait(stop) {
+        std.Log.warn("Starting again after the background")
+        holds = count()
+        done = work()
+    }
+    done
+}
+
+/// A frame being drawn, which `hold` waits for.
+pub linear struct Drawing { priv _on: () }
+
+/// Waits until drawing is allowed and says that a frame is being drawn until `Drawing.done`; `.None` once `stop` is set.
+fn drawing(stop: std.sync.Atomic<bool>) -> Option<Drawing> needs { nz.engine.Kept, std.sys.Clock } {
+    while !stop.load(.Relaxed) {
+        let started = nz.engine.kept { mut s =>
+            if !s.gate.held { s.gate.drawing += 1 }
+            !s.gate.held
+        }
+        if started { return .Some(Drawing { _on: () }) }
+        look()
+    }
+    .None
+}
+
+fn Drawing.done(move d: Drawing) needs { nz.engine.Kept } {
+    let Drawing { .. } = move d
+    nz.engine.kept { mut s => s.gate.drawing -= 1 }
+}

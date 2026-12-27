@@ -1,0 +1,102 @@
+/// What an HEVC stream's picture parameter sets say about decoding one picture on several threads.
+namespace nz.engine.hevc
+
+priv const PPS: u8 = 34
+
+/// Whether every picture parameter set in `extradata` (an `hvcC` record or Annex B NAL units) splits pictures into rows
+/// that decode in parallel: wavefront parallel processing, which Apple's encoder and x265 turn on. FFmpeg decodes a
+/// picture of several tiles on one thread, so tiles count as no. False when there is no parameter set to read.
+fn parallel_rows(extradata: [u8]) -> bool {
+    let units = if extradata.len() > 22 && extradata[0] == 1 { hvcc_units(extradata) } else { annex_b_units(extradata) }
+    let seen = false
+    for (from_, to) in units {
+        if from_ == to || (extradata[from_] >> 1) & 0x3f != PPS { continue }
+        if pps_parallel(extradata[from_..to]) != .Some(true) { return false }
+        seen = true
+    }
+    seen
+}
+
+priv fn u16_at(data: [u8], at: u64) -> u64 { data[at].to_u64() << 8 | data[at + 1].to_u64() }
+
+/// The NAL units of an `hvcC` record (ISO/IEC 14496-15): a 22 byte header, then arrays of length-prefixed units.
+priv fn hvcc_units(data: [u8]) -> Vec<(u64, u64)> {
+    let units: Vec<(u64, u64)> = []
+    let at: u64 = 23
+    for _ in 0..data[22] {
+        if at + 3 > data.len() { break }
+        let count = u16_at(data, at + 1)
+        at += 3
+        for _ in 0..count {
+            if at + 2 > data.len() { return units }
+            let end = at + 2 + u16_at(data, at)
+            if end > data.len() { return units }
+            units.push((at + 2, end))
+            at = end
+        }
+    }
+    units
+}
+
+/// NAL units after `00 00 01` start codes; a unit's trailing zeros, the first byte of a 4 byte start code, do not matter
+/// here.
+priv fn annex_b_units(data: [u8]) -> Vec<(u64, u64)> {
+    let units: Vec<(u64, u64)> = []
+    for i in 2..data.len() {
+        if data[i] != 1 || data[i - 1] != 0 || data[i - 2] != 0 { continue }
+        if units.len() > 0 { units[units.len() - 1].1 = i - 2 }
+        units.push((i + 1, data.len()))
+    }
+    units
+}
+
+/// Whether a PPS NAL unit (H.265, 7.3.2.3.1) has wavefronts and no tiles, or none when it ends before it says so.
+priv fn pps_parallel(nal: [u8]) -> Option<bool> {
+    if nal.len() < 2 { return .None }
+    let bits = Bits { byte: 2 }
+    ue(nal, mut bits)?
+    ue(nal, mut bits)?
+    skip(nal, mut bits, 1 + 1 + 3 + 1 + 1)?
+    for _ in 0..3u64 { ue(nal, mut bits)? }
+    skip(nal, mut bits, 2)?
+    if flag(nal, mut bits)? { ue(nal, mut bits)? }
+    ue(nal, mut bits)?
+    ue(nal, mut bits)?
+    skip(nal, mut bits, 4)?
+    let tiles = flag(nal, mut bits)?
+    let wavefronts = flag(nal, mut bits)?
+    .Some(wavefronts && !tiles)
+}
+
+/// Where a reader of a NAL unit's payload is, past the emulation prevention bytes (0x000003 stands for 0x0000).
+@derive(Copy) priv struct Bits { byte: u64, bit: u8 = 0, zeros: u64 = 0 }
+
+priv fn flag(data: [u8], mut b: Bits) -> Option<bool> {
+    if b.bit == 0 {
+        if b.zeros >= 2 && b.byte < data.len() && data[b.byte] == 3 {
+            b.byte += 1
+            b.zeros = 0
+        }
+        if b.byte >= data.len() { return .None }
+        b.zeros = if data[b.byte] == 0 { b.zeros + 1 } else { 0 }
+    }
+    let value = (data[b.byte] >> (7 - b.bit)) & 1 == 1
+    b.bit = (b.bit + 1) % 8
+    if b.bit == 0 { b.byte += 1 }
+    .Some(value)
+}
+
+priv fn skip(data: [u8], mut b: Bits, count: u64) -> Option<()> {
+    for _ in 0..count { let _ = flag(data, mut b)? }
+    .Some(())
+}
+
+/// Passes an unsigned Exp-Golomb code; signed ones take the same bits.
+priv fn ue(data: [u8], mut b: Bits) -> Option<()> {
+    let zeros: u64 = 0
+    while !flag(data, mut b)? {
+        zeros += 1
+        if zeros > 31 { return .None }
+    }
+    skip(data, mut b, zeros)
+}

@@ -1,0 +1,39 @@
+namespace nz.engine.qa.coded
+
+priv const LOSSLESS: [str; 10] = ["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-f", "mov"]
+
+/// The reader says nothing of a file that is right, forwards at three rates, and names each fault of one that is not.
+test "a file of numbered frames is read frame by frame" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-coded")?
+        defer dir.close_quiet()
+        for (name, half, timing, fps) in [
+            ("25", Half.Top, Timing.Steady { num: 25, den: 1 }, 25u32), ("30", Half.Bottom, Timing.Steady { num: 30, den: 1 }, 30u32), ("60", Half.Top, Timing.Steady { num: 60, den: 1 }, 60u32),
+        ] {
+            let video = Coded.new(dir.join("$name.mov")?, half, 700, timing, 90)
+            video.write(LOSSLESS)?
+            let e = Expected { pieces: [Piece.new(video, 0.0, video.duration(), 0.0)], fps, length: video.duration(), sound_within: 100.0 }
+            let faults = e.check(name, video.path)
+            std.test.assert_msg(faults.is_empty(), std.text.join(faults, "\n"))
+        }
+
+        let video = Coded.new(dir.join("whole.mov")?, .Top, 0, .Steady { num: 25, den: 1 }, 50)
+        video.write(LOSSLESS)?
+        let broken = dir.join("broken.mov")?
+        nz.engine.qa.ff(nz.engine.qa.joined([
+            ["-i", video.path.clone(), "-vf", "select='not(eq(n,10))',setpts=N/25/TB,loop=loop=1:size=1:start=20,setpts=N/25/TB", "-af", "adelay=20:all=1", "-frames:v", "50"], LOSSLESS.to_vec(),
+        ]), broken)
+        let e = Expected { pieces: [Piece.new(video, 0.0, 2_000_000.0, 0.0)], fps: 25, length: 2_000_000.0, sound_within: 1000.0 }
+        let faults = e.check("broken", broken)
+        std.test.assert_msg(faults.len() == 7, std.text.join(faults, "\n"))
+        std.test.assert_eq_str("missing", faults[0], "broken: frame 10 is missing, it belongs at picture 10 (0.400 s)")
+        std.test.assert_eq_str("repeated", faults[1], "broken: frame 20 shows once more at picture 20 (0.800 s)")
+        for i in 2..7u64 { std.test.assert_msg(faults[i].starts_with("broken: the sound of ") && faults[i].ends_with(" s plays 20.0 ms too late"), faults[i]) }
+
+        let phone = Coded.new(dir.join("phone.mov")?, .Top, 0, .Phone, 60)
+        phone.write(nz.engine.qa.joined([LOSSLESS.to_vec(), ["-video_track_timescale", "90000"]]))?
+        let times = nz.engine.qa.pts(phone.path)
+        assert times.len() == 60
+        for i in 0..60u64 { std.test.assert_msg((times[i].to_f64() - phone.timing.start(i)).abs() < 2.0, "frame $i at ${times[i]} us, not ${phone.timing.start(i)}") }
+    }
+}

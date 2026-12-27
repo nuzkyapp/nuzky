@@ -1,0 +1,68 @@
+namespace nz.engine.hold
+
+priv fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+priv fn finished(move d: Option<Drawing>) needs { nz.engine.Kept } { if move d is .Some(one) { Drawing.done(move one) } }
+
+priv fn holds(move kept: nz.engine.Handle) needs { std.sys.Clock } { provide { nz.engine.Kept.Over(move kept), std.Log.Null } { hold(true) } }
+
+priv fn draws(move kept: nz.engine.Handle) -> bool needs { std.sys.Clock } {
+    provide { nz.engine.Kept.Over(move kept) } {
+        let go_on = std.sync.Atomic.new(false)
+        if move drawing(go_on) is .Some(d) {
+            Drawing.done(move d)
+            true
+        } else {
+            false
+        }
+    }
+}
+
+priv fn spawned<T: std.Portable>(move t: std.Result<std.sys.Thread<T>, std.sys.Thread.SpawnError<nz.engine.Handle>>) -> std.sys.Thread<T> fails { std.sys.IoError } {
+    match move t {
+        .Ok(thread) => thread
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            nz.engine.Handle.release(move arg)
+            fail error
+        }
+    }
+}
+
+test "a hold stops drawing and work it broke starts again" {
+    provide { nz.engine.Kept.Live, std.sys.Threads.Live, std.sys.Clock.Live, std.Log.Null } {
+        let go_on = std.sync.Atomic.new(false)
+        let drawn = drawing(go_on)
+        defer finished(move drawn)
+        let holding = spawned(std.sys.Thread.spawn(nz.engine.Kept.share(), .{}, { move kept => holds(move kept) }))?
+        while !gate().held { pause(1) }
+        pause(30)
+        let waited = !std.sys.Thread.is_finished(holding)
+        finished(std.mem.take(mut drawn))
+        std.sys.Thread.join(move holding)
+        std.test.assert_msg(waited, "the hold waits for the frame being drawn")
+
+        let stopped = std.sync.Atomic.new(true)
+        let none = drawing(stopped)
+        let left = none is .None
+        finished(move none)
+        std.test.assert_msg(left, "a stopped export does not wait for the user to come back")
+        let waiting = spawned(std.sys.Thread.spawn(nz.engine.Kept.share(), .{}, { move kept => draws(move kept) }))?
+        pause(50)
+        let held = !std.sys.Thread.is_finished(waiting)
+        hold(false)
+        assert std.sys.Thread.join(move waiting) && held
+
+        let tries: u64 = 0
+        let broken = again_after_hold(go_on, { =>
+            tries += 1
+            if tries == 1 {
+                hold(true)
+                hold(false)
+            }
+            Result<(), nz.engine.Error>.Err(nz.engine.Error.new("the encoder is gone"))
+        })
+        assert broken is .Err(_)
+        std.test.assert_msg(tries == 2, "again after a hold, not after a failure of its own: $tries")
+    }
+}

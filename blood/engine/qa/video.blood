@@ -1,0 +1,73 @@
+/// Footage with numbered frames, and the pictures a decoder has to show at a time.
+namespace nz.engine.qa
+
+/// Numbered frames in H.264 with B-frames and a keyframe every `gop` of them.
+fn counter(path: str, rate: str, seconds: f64, gop: u32) needs { std.sys.Process, std.test.Asserts } {
+    ff([
+        "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=$rate:duration=$seconds",
+        "-vf", "drawtext=text='%{n}':x=4:y=4:fontsize=22:fontcolor=white:box=1:boxcolor=black",
+        "-c:v", "libx264", "-g", "$gop", "-bf", "3", "-crf", "16", "-pix_fmt", "yuv420p",
+    ], path)
+}
+
+/// What a test that decodes on threads needs.
+bundle Decoding = { std.sys.Clock, std.sys.Threads, nz.sys.Machine, nz.engine.media.Reading, nz.engine.Kept, Tools }
+
+/// The place of the last frame that starts at or before `t`.
+fn place_at(times: [i64], t: i64) -> u64 {
+    let n: u64 = 0
+    for one in times { if one <= t { n += 1 } }
+    std.num.max(n, 1) - 1
+}
+
+/// Seeks to the first, the last and 24 other times of the file, and `extra`, and compares what the decoder and a worker show
+/// there with the frame FFmpeg decodes. Answers what is wrong.
+fn seek_faults(path: str, extra: [i64]) -> Vec<str> needs { Decoding } fails { nz.engine.Error } {
+    let timestamps = pts(path)
+    let asset = nz.engine.media.probe(path, "seek")?
+    let size = (asset.width, asset.height)
+    let truth = raw(path, [])
+    let frame_len = asset.width.to_u64() * asset.height.to_u64() * 4
+    assert truth.len() / frame_len == timestamps.len()
+    let decoder = nz.engine.media.VideoDecoder.open_for_seeking(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let worker = nz.engine.worker.VideoWorker.spawn_for_seeking(path)?
+    defer nz.engine.worker.VideoWorker.close(move worker)
+    let never = std.sync.Atomic.new(false)
+    let rng = Rng { at: 0xCAFE_1234 }
+    let times: Vec<i64> = [0, 1, timestamps[timestamps.len() - 1]]
+    for t in extra { times.push(t) }
+    for _ in 0..12u64 {
+        let index = rng.next() % (timestamps.len() - 1)
+        times.push(timestamps[index])
+        times.push(timestamps[index + 1] - 1)
+    }
+    let faults: Vec<str> = []
+    for t in times {
+        let expected = place_at(timestamps, t)
+        let want = truth.view_of()[expected * frame_len..(expected + 1) * frame_len]
+        decoder.seek(t)?
+        let (covering, next) = decoder.frame_covering(t, .None, .None)?
+        nz.engine.media.drop_picture(move next)
+        defer nz.engine.media.drop_picture(move covering)
+        let shown = if covering is .Some(p) { Option.Some(decoder.convert(p, size.0, size.1)?) } else { Option<nz.engine.media.RgbaFrame>.None }
+        if shown is .Some(rgba) {
+            let error = mae(rgba.image.data, want)
+            if rgba.t_us != timestamps[expected] || error > 1.0 { faults.push("decoder t=$t: pts=${rgba.t_us} expected=${timestamps[expected]} MAE=$error") }
+        } else {
+            faults.push("decoder t=$t: no candidate")
+        }
+        match move worker.get(t, size, .{}, .Some(.{ stop: never, within_ns: .None })) {
+            .Ok(.Some(frame)) => {
+                let error = frame.with { image => mae(image.data, want) }
+                if !worker.exact || frame.t_us != timestamps[expected] || error > 1.0 {
+                    faults.push("worker t=$t: pts=${frame.t_us} expected=${timestamps[expected]} exact=${worker.exact} MAE=$error")
+                }
+                nz.engine.worker.Frame.close(move frame)
+            }
+            .Ok(.None) => faults.push("worker t=$t: no frame")
+            .Err(why) => faults.push("worker t=$t: $why")
+        }
+    }
+    faults
+}

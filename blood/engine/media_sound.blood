@@ -1,0 +1,239 @@
+namespace nz.engine.media
+
+/// What extracting sound needs.
+pub bundle Extracting = { std.sys.Fs, std.sys.Random, std.Log, nz.ff.Ff }
+
+/// Timestamp differences up to this are jitter, not gaps (FFmpeg's aresample min_hard_comp).
+priv const MIN_GAP_US: i64 = 100_000
+/// Sound stepping back further than this restarted its timestamps rather than overlapping.
+priv const MAX_OVERLAP_US: i64 = 1_000_000
+/// Sound may start this late even before the video read so far covers it; later starts past the video are broken
+/// timestamps.
+priv const MAX_AUDIO_LEAD_US: i64 = 600_000_000
+/// Muxers keep streams this close together in the file (FFmpeg's default max_interleave_delta).
+priv const MAX_INTERLEAVE_US: i64 = 10_000_000
+/// How much is collected before it goes to the file.
+priv const WRITE_BYTES: u64 = 1_048_576
+
+/// Decodes the whole sound to 48 kHz interleaved stereo f32 little-endian. The file starts at the container's origin,
+/// padded with silence if the sound starts late. A failure of `progress` stops the extraction and removes the partial
+/// file. Writes the waveform peaks to `peaks` as it decodes, so the decoded part can be drawn while the rest of a long
+/// file is still decoding. They are complete once `out` exists; a stopped or failed extraction removes them. Answers how
+/// many samples of each channel there are.
+pub fn extract_pcm(path: str, out: str, peaks: str, progress: (f32) -> () fails E) -> u64 needs { Extracting } fails { nz.engine.Error, E } {
+    let input = open_input(path)?
+    defer nz.ff.Input.close(move input)
+    let .Some(stream) = audio_stream(input) else { fail nz.engine.Error.new(unplayable(input) ?? "No audio stream") }
+    let part = nz.engine.files.beside(out, ".nuzky-pcm-${nz.engine.new_id()?}.part")
+    let file: std.os.Fd = std.sys.Fs.open(part, .CreateNew) catch { e => fail nz.engine.Error.from_io(e) }
+    errdefer discard_both(part, peaks)
+    let written = sound_into(mut input, stream, move file, peaks, progress)?
+    progress(1.0)?
+    std.sys.Fs.rename(part, out) catch { e => fail nz.engine.Error.from_io(e) }
+    written
+}
+
+priv fn discard_both(a: str, b: str) needs { std.sys.Fs } {
+    nz.engine.files.discard(a)
+    nz.engine.files.discard(b)
+}
+
+priv fn sound_into(mut input: nz.ff.Input, stream: nz.ff.Stream, move file: std.os.Fd, peaks: str, progress: (f32) -> () fails E) -> u64 needs { std.sys.Fs, std.Log, nz.ff.Ff } fails { nz.engine.Error, E } {
+    let sink = Sound.new(move file, peaks)?
+    defer Sound.close(move sink)
+    let decoder = nz.ff.Decoder.open(input, stream.index, .{ threading: .Frame { count: 1 } }) catch { e => fail nz.engine.Error.from_ff(e) }
+    defer nz.ff.Decoder.close(move decoder)
+    let packet = nz.ff.Packet.new() catch { e => fail nz.engine.Error.from_ff(e) }
+    defer nz.ff.Packet.close(move packet)
+    let decoded = nz.ff.Frame.new() catch { e => fail nz.engine.Error.from_ff(e) }
+    defer nz.ff.Frame.close(move decoded)
+    let base = stream.time_base.to_f64()
+    let (duration_us, origin) = (std.num.max(input.duration_us(), 1).to_f64(), input.start_us())
+    let video: Option<(u32, f64)> = .None
+    if input.best_of_any(.Video) is .Some(index) {
+        if stream_at(input, index) is .Some(s) { if !s.attached_picture { video = .Some((index, s.time_base.to_f64())) } }
+    }
+    let video_end: Option<i64> = if video is .Some(_) { .Some(0) } else { .None }
+    let last: f32 = 0.0
+    while nz.ff.Input.next(mut input, mut packet) {
+        let (pts, _, duration) = packet.times()
+        if packet.stream() != stream.index {
+            if video is .Some(track) && pts is .Some(at) {
+                if packet.stream() == track.0 {
+                    let end = (saturating_add(at, duration).to_f64() * track.1 * 1e6).to_i64()
+                    video_end = .Some(std.num.max(video_end ?? 0, saturating_add(end, -origin)))
+                }
+            }
+            continue
+        }
+        if (try nz.ff.Decoder.send(mut decoder, .Some(packet))) is .Err(_) { continue }
+        drained(mut sink, mut decoder, mut decoded, base, origin, video_end)?
+        if pts is .Some(at) {
+            let p = (at.to_f64() * base * 1e6 / duration_us).to_f32()
+            if p - last > 0.02 {
+                last = p
+                progress(std.f32.clamp(p, 0.0, 1.0))?
+            }
+        }
+    }
+    let _ = nz.ff.Decoder.send(mut decoder, .None) ?? .Done
+    drained(mut sink, mut decoder, mut decoded, base, origin, video_end)?
+    sink.end()?
+    sink.written
+}
+
+/// Writes the frames the decoder has ready.
+priv fn drained(mut sink: Sound, mut decoder: nz.ff.Decoder, mut decoded: nz.ff.Frame, base: f64, origin: i64, video_end: Option<i64>) needs { std.sys.Fs, std.Log, nz.ff.Ff } fails { nz.engine.Error } {
+    while (try nz.ff.Decoder.receive(mut decoder, mut decoded)) == .Ok(.Done) {
+        let start: Option<i64> = if decoded.facts().time is .Some(pts) { .Some(saturating_add((pts.to_f64() * base * 1e6).to_i64(), -origin)) } else { .None }
+        sink.write_frame(decoded, start, video_end)?
+    }
+}
+
+/// What a resampler was made for.
+@derive(Copy, Eq) priv struct SoundKey { layout: u64, channels: u32, rate: u32 }
+
+/// Writes decoded sound as 48 kHz interleaved stereo f32, placed by its timestamps.
+linear struct Sound {
+    priv file: std.os.Fd,
+    priv buffer: Vec<u8> = [],
+    /// Sample frames written so far.
+    priv written: u64 = 0,
+    priv resampler: Option<nz.ff.Resampler> = .None,
+    priv format: str = "",
+    priv key: SoundKey = SoundKey { layout: 0, channels: 0, rate: 0 },
+    /// Sample frames added to frame times so they land at their timestamps; set by the first timed frame and moved by
+    /// timestamp jumps too large to be real.
+    priv shift: Option<i64> = .None,
+    /// Converted sample frames still to drop because they overlap sound already written.
+    priv skip: u64 = 0,
+    /// Sample frames of decoded sound written, and of silence written for gaps after the first frame.
+    priv sounded: u64 = 0,
+    priv gaps: u64 = 0,
+    priv peaks: nz.engine.audio.PeakWriter,
+}
+
+fn Sound.new(move file: std.os.Fd, peaks: str) -> Sound needs { std.sys.Fs } fails { nz.engine.Error } {
+    match move (try nz.engine.audio.PeakWriter.create(peaks)) {
+        .Ok(writer) => Sound { file: move file, peaks: move writer }
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move file)
+            fail nz.engine.Error.from_io(e)
+        }
+    }
+}
+
+fn Sound.close(move s: Sound) needs { std.sys.Fs, nz.ff.Ff } {
+    let Sound { file, resampler, peaks, .. } = move s
+    if move resampler is .Some(r) { nz.ff.Resampler.close(move r) }
+    nz.engine.audio.PeakWriter.close(move peaks)
+    std.sys.Fs.close_quiet(move file)
+}
+
+fn us_to_frames(us: i64) -> i64 { us / 125 * 6 + us % 125 * 6 / 125 }
+
+priv fn flush(mut s: Sound, least: u64) needs { std.sys.Fs } fails { nz.engine.Error } {
+    if s.buffer.len() < least { return }
+    std.sys.Fs.write_all(s.file, s.buffer) catch { e => fail nz.engine.Error.from_io(e) }
+    s.buffer.clear()
+}
+
+/// Writes resampled sound as stereo. Mono sources are resampled as mono and duplicated, so they keep their level instead
+/// of FFmpeg's -3 dB pan.
+priv fn write_out(mut s: Sound, samples: [f32], channels: u64) needs { std.sys.Fs } fails { nz.engine.Error } {
+    let n = samples.len() / channels
+    let dropped = std.num.min(s.skip, n)
+    s.skip -= dropped
+    if n == dropped { return }
+    let rest = samples[dropped * channels..n * channels]
+    for sample in rest {
+        let bits = std.f32.to_bits(sample)
+        s.buffer.push_u32_le(bits)
+        if channels == 1 { s.buffer.push_u32_le(bits) }
+    }
+    flush(mut s, WRITE_BYTES)?
+    nz.engine.audio.PeakWriter.push(mut s.peaks, rest, channels) catch { e => fail nz.engine.Error.from_io(e) }
+    s.written += n - dropped
+    s.sounded += n - dropped
+}
+
+priv fn silence(mut s: Sound, frames: i64) needs { std.sys.Fs } fails { nz.engine.Error } {
+    let left = std.num.max(frames, 0).to_u64()
+    nz.engine.audio.PeakWriter.silence(mut s.peaks, left) catch { e => fail nz.engine.Error.from_io(e) }
+    s.written += left
+    while left > 0 {
+        let part = std.num.min(left, WRITE_BYTES / 8)
+        s.buffer.resize_u8(s.buffer.len() + part * 8, 0)
+        flush(mut s, WRITE_BYTES)?
+        left -= part
+    }
+}
+
+/// Lines up the next samples with `start_us`: the first ones with the container's origin, later ones by filling gaps with
+/// silence and dropping overlaps, like FFmpeg's aresample async mode. `video_end_us` is how far the file's video has been
+/// read, or none without a picture track.
+fn Sound.place(mut s: Sound, start_us: i64, video_end_us: Option<i64>) needs { std.sys.Fs, std.Log, nz.ff.Ff } fails { nz.engine.Error } {
+    let max_lead_us = std.num.max(saturating_add(video_end_us ?? 0, MAX_INTERLEAVE_US), MAX_AUDIO_LEAD_US)
+    let buffered: i64 = if s.resampler is .Some(r) { r.delay() } else { 0 }
+    let position = s.written.to_i64() + buffered - s.skip.to_i64()
+    let .Some(shift) = s.shift else {
+        if start_us > max_lead_us { fail nz.engine.Error.new("Audio starts ${start_us / 1_000_000} s after the video; the file's timestamps look broken") }
+        let target = std.num.max(us_to_frames(start_us), position)
+        s.shift = .Some(target - us_to_frames(start_us))
+        silence(mut s, target - position)?
+        return
+    }
+    let target = us_to_frames(start_us) + shift
+    let gap = target - position
+    if gap <= us_to_frames(MIN_GAP_US) && gap >= -us_to_frames(MIN_GAP_US) { return }
+    let real = if video_end_us is .Some(_) {
+        target <= us_to_frames(max_lead_us)
+    } else {
+        saturating_add(s.gaps.to_i64(), gap) <= std.num.max(us_to_frames(MAX_AUDIO_LEAD_US), s.sounded.to_i64())
+    }
+    if gap > 0 && real {
+        s.gaps += gap.to_u64()
+        silence(mut s, gap)?
+        return
+    }
+    if gap < 0 && -gap <= us_to_frames(MAX_OVERLAP_US) {
+        s.skip += (-gap).to_u64()
+        return
+    }
+    std.Log.warn("Ignoring an audio timestamp jump of ${gap / 48} ms")
+    s.shift = .Some(shift - gap)
+}
+
+fn Sound.write_frame(mut s: Sound, f: nz.ff.Frame, start_us: Option<i64>, video_end_us: Option<i64>) needs { std.sys.Fs, std.Log, nz.ff.Ff } fails { nz.engine.Error } {
+    let facts = f.facts()
+    let key = SoundKey { layout: facts.layout, channels: facts.channels, rate: facts.sample_rate }
+    let channels: u64 = if facts.channels == 1 { 1 } else { 2 }
+    if s.resampler is .None || s.key != key || s.format != facts.format {
+        let made = nz.ff.Resampler.new(facts, nz.model.SAMPLE_RATE, channels.to_u32()) catch { e => fail nz.engine.Error.from_ff(e) }
+        if move std.mem.replace(mut s.resampler, .Some(move made)) is .Some(old) { nz.ff.Resampler.close(move old) }
+        s.key = key
+        s.format = facts.format.clone()
+    }
+    if start_us is .Some(start) { s.place(start, video_end_us)? }
+    let room = facts.samples.to_u64() * nz.model.SAMPLE_RATE.to_u64() / std.num.max(facts.sample_rate, 1).to_u64() + 256
+    let _ = resampled(mut s, .Some(f), room, channels)?
+}
+
+/// Writes what the resampler gives, at most `room` samples of each channel, and answers how many.
+priv fn resampled(mut s: Sound, f: Option<view nz.ff.Frame>, room: u64, channels: u64) -> u64 needs { std.sys.Fs, nz.ff.Ff } fails { nz.engine.Error } {
+    let .Some(resampler) = std.mem.take(mut s.resampler) else { return 0 }
+    let out = std.Vec.filled<f32>(room * channels, 0.0)
+    let ran = try nz.ff.Resampler.run(mut resampler, f, mut out.slice_mut(0, room * channels))
+    if move std.mem.replace(mut s.resampler, .Some(move resampler)) is .Some(old) { nz.ff.Resampler.close(move old) }
+    let n = match ran { .Ok(n) => n, .Err(e) => fail nz.engine.Error.from_ff(e) }
+    write_out(mut s, out.view_of()[0..n * channels], channels)?
+    n
+}
+
+/// Writes what the resampler still holds and everything collected.
+fn Sound.end(mut s: Sound) needs { std.sys.Fs, nz.ff.Ff } fails { nz.engine.Error } {
+    let channels: u64 = if s.key.channels == 1 { 1 } else { 2 }
+    while resampled(mut s, .None, 4096, channels)? > 0 {}
+    flush(mut s, 1)?
+    nz.engine.audio.PeakWriter.finish(mut s.peaks) catch { e => fail nz.engine.Error.from_io(e) }
+}

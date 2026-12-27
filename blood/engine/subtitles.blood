@@ -1,0 +1,81 @@
+/// Captions as SubRip (`.srt`) files for YouTube or another editor: one file per captions track, so one per language, as
+/// YouTube and players take them.
+namespace nz.engine.subtitles
+
+/// The SRT text of a captions track: its captions in time order, numbered from 1 and cut at the end of the video.
+pub fn srt(track: nz.model.Track, duration_us: i64) -> str {
+    let order = [i for i in 0..track.clips.len()]
+    order.sort_by_key({ i => track.clips[i].start_us })
+    let out: str = ""
+    let number: u64 = 0
+    for i in order {
+        let clip = track.clips[i]
+        let .Text(caption) = clip.content else { continue }
+        let lines: Vec<str> = []
+        for one in caption.text.lines() {
+            let line = nz.unicode.trim(one)
+            if !line.is_empty() { lines.push(line.to_owned()) }
+        }
+        let (start, end) = (ms(std.num.max(clip.start_us, 0)), ms(std.num.min(clip.end_us(), duration_us)))
+        if lines.is_empty() || end <= start { continue }
+        number += 1
+        out.push("$number\n${stamp(start)} --> ${stamp(end)}\n${std.text.join(lines, "\n")}\n\n")
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn ms(us: i64) -> i64 {
+    let (q, r) = ((us + 500) / 1000, (us + 500) % 1000)
+    if r < 0 { q - 1 } else { q }
+}
+
+fn stamp(ms: i64) -> str {
+    let at = ms.to_u64()
+    let (hours, minutes, seconds) = (at / 3_600_000, at / 60_000 % 60, at / 1000 % 60)
+    "${nz.engine.padded(hours, 2)}:${nz.engine.padded(minutes, 2)}:${nz.engine.padded(seconds, 2)},${nz.engine.padded(at % 1000, 3)}"
+}
+
+/// The SRT files of the project's captions beside `base`, whose extension they replace: `reel.srt` for one captions
+/// track, `reel.cs.srt` and `reel.en.srt` for two. `speech` is the language the speech was recognised in, which names
+/// its captions. Hidden tracks are included: hiding the captions in the picture is how a video goes to YouTube with its
+/// captions in a file of their own. Empty when the project has no captions.
+pub fn files(project: nz.model.Project, speech: Option<str>, base: str) -> Vec<(str, str)> {
+    let duration = project.duration_us()
+    let written: Vec<(u64, str)> = []
+    for translated in [false, true] {
+        for t in 0..project.tracks.len() {
+            let track = project.tracks[t]
+            if !track.is_captions() || (track.translation is .Some(_)) != translated { continue }
+            let text = srt(track, duration)
+            if !text.is_empty() { written.push((t, text)) }
+        }
+    }
+    let one = written.len() == 1
+    let out: Vec<(str, str)> = []
+    for (t, text) in move written {
+        let translation = project.tracks[t].translation
+        let language: str = if one { "" } else if translation is .Some(code) { code.clone() } else if speech is .Some(code) { code.clone() } else { "" }
+        let n: u64 = 1
+        while true {
+            let parts: Vec<str> = []
+            if !language.is_empty() { parts.push(language.clone()) }
+            if n > 1 { parts.push("$n") }
+            parts.push("srt")
+            let path = nz.engine.files.with_extension(base, std.text.join(parts, "."))
+            if out.find_index({ f => f.0 == path }) is .None {
+                out.push((path, text))
+                break
+            }
+            n += 1
+        }
+    }
+    out
+}
+
+/// Writes each file through a temporary one beside it, replacing an existing one only with `replace_existing`.
+pub fn write(files: [(str, str)], replace_existing: bool) needs { nz.engine.export.Writing } fails { nz.engine.Error } {
+    for (path, text) in files {
+        nz.engine.export.write_text(text, path, replace_existing) catch { e => fail e.within("Cannot write $path") }
+    }
+}

@@ -1,0 +1,19 @@
+/// Decoding, sound, compositing and export. The model and its edits are in `nz.model`, the drawing of graphics in
+/// `nz.graphics`.
+///
+/// The tests make their footage with the `ffmpeg` program and draw frame numbers with its `drawtext`, which on a Mac only
+/// Homebrew's `ffmpeg-full` has: `PATH="$(brew --prefix ffmpeg-full)/bin:$PATH" blood test blood/engine`.
+Package {
+    name: "nz.engine"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+    ]
+}

@@ -1,0 +1,65 @@
+namespace nz.engine.card
+
+/// The picture as a graphics card gives it, laid out again as the software decoder's.
+priv fn through_a_card(f: nz.ff.Frame) -> nz.ff.Frame needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let facts = f.facts()
+    let size = (facts.width, facts.height)
+    let format = if facts.format == "yuv420p10le" { "p010le" } else { "nv12" }
+    let card = nz.ff.Frame.video(format, size.0, size.1)?
+    defer nz.ff.Frame.close(move card)
+    let same = (nz.ff.space.DEFAULT, false)
+    let scaler = nz.ff.Scaler.new(.{
+        from_format: facts.format.clone(), from_size: size, to_format: format.clone(), to_size: size, flags: nz.ff.scale.POINT, threads: 1, from_space: same, to_space: same,
+    })?
+    defer nz.ff.Scaler.close(move scaler)
+    nz.ff.Scaler.run(mut scaler, f, mut card)?
+    let picture = nz.ff.Frame.video(facts.format, size.0, size.1)?
+    errdefer nz.ff.Frame.close(move picture)
+    lay_out(card, mut picture)
+    nz.ff.Frame.copy_props(mut picture, f)?
+    picture
+}
+
+/// Decodes the file as a card would, with one sample of the frame `broken` off by the least it can be, and answers how
+/// many frames passed.
+priv fn decoded(path: str, broken: Option<u64>) -> u64 needs { nz.engine.media.Reading } fails { nz.engine.Error, nz.ff.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let card = Card.new(path)
+    defer Card.close(move card)
+    let frames: u64 = 0
+    while move decoder.next_frame()? is .Some(shown) {
+        let t_us = shown.t_us
+        let picture = try through_a_card(shown.frame)
+        nz.engine.media.Picture.close(move shown)
+        let given = match move picture { .Ok(p) => p, .Err(e) => fail e }
+        defer nz.ff.Frame.close(move given)
+        if broken == .Some(frames) {
+            let bytes = plane(given, 2)
+            let middle = given.plane(2).0 * 40 + 100
+            bytes[middle] = bytes[middle] ^ 1
+            nz.ff.Frame.write_plane(mut given, 2, bytes)
+        }
+        card.compare(t_us, given)?
+        frames += 1
+    }
+    frames
+}
+
+test "a graphics card that decodes wrongly is noticed at the start and later in the file" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-card")?
+        defer dir.close_quiet()
+        for (name, encoder, format) in [("8.mp4", "libx264", "yuv420p"), ("10.mov", "libx265", "yuv420p10le")] {
+            let path = dir.join(name)?
+            let args: Vec<str> = ["-f", "lavfi", "-i", "testsrc2=s=322x182:r=10:d=12", "-c:v", encoder.clone(), "-pix_fmt", format.clone(), "-g", "20", "-bf", "3"]
+            if encoder == "libx265" { for arg in ["-x265-params", "log-level=error"] { args.push(arg.clone()) } }
+            nz.engine.qa.ff(args, path)
+            std.test.assert_msg(decoded(path, .None)? == 120, "$name: the right pictures pass")
+            for frame in [0u64, CHECKED_FRAMES - 1, 100, 100 + CHECKED_FRAMES - 1] {
+                let refused = try { let _ = decoded(path, .Some(frame))?; false } catch { nz.engine.Error { message, .. } => message.contains("is not the software decoder's"), nz.ff.Error { .. } => false }
+                std.test.assert_msg(refused, "$name: frame $frame is wrong")
+            }
+        }
+    }
+}

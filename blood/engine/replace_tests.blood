@@ -1,0 +1,47 @@
+namespace nz.engine.replace
+
+priv fn until_held(path: str) needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..200u64 { if !in_use(path) { std.sys.Clock.sleep(std.time.millis(10)) } }
+}
+
+@target(os: "windows")
+test "a file a player holds is in use and is replaced once it lets go" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-replace")?
+        defer dir.close_quiet()
+        let (new, old) = (dir.join("new.mp4")?, dir.join("Promo.mp4")?)
+        std.sys.write_text(new, "new")?
+        std.sys.write_text(old, "old")?
+        assert !in_use(old)
+        let command = std.sys.command("powershell")
+        command.args = ["-NoProfile", "-Command", "$$f = [IO.File]::Open('$old', 'Open', 'Read', 'Read'); Start-Sleep -Seconds 3; $$f.Close()"]
+        let player = match move std.sys.Thread.spawn(command, .{}, { move c => provide { std.sys.SystemProcess } { let _ = try std.sys.Process.run_status(c) } }) {
+            .Ok(t) => t
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { error, .. } = move e
+                fail error
+            }
+        }
+        until_held(old)
+        let (held_now, refused) = (in_use(old), try replace(new, old, 0))
+        let replaced = try replace(new, old, 10_000_000_000)
+        std.sys.Thread.join(move player)
+        replaced?
+        assert held_now && refused is .Err(e) && held(e)
+        assert std.sys.Fs.read_text(old)? == "new"
+    }
+}
+
+test "a file written whole replaces another and leaves nothing beside it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-replace")?
+        defer dir.close_quiet()
+        let path = dir.join("a.json")?
+        write_whole(path, "old")?
+        write_whole(path, "new")?
+        assert std.sys.Fs.read_text(path)? == "new"
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+        let refused = try write_whole(dir.join("no/a.json")?, "x")
+        assert refused is .Err(e) && e.message == "No such file or directory (os error 2)"
+    }
+}

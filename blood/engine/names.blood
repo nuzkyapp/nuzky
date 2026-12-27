@@ -1,0 +1,12 @@
+namespace nz.engine.plugin_effects
+
+/// "a, b and c".
+pub fn listed(names: [str]) -> str {
+    let n = names.len()
+    let out: str = ""
+    for i in 0..n {
+        if i > 0 { out.push(if i + 1 == n { " and " } else { ", " }) }
+        out.push(names[i])
+    }
+    out
+}

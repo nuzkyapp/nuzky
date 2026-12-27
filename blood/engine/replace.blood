@@ -1,0 +1,57 @@
+/// Writing a file whole, and replacing one on Windows, which refuses while another program holds it open without sharing
+/// its deletion.
+namespace nz.engine.replace
+
+/// Another program holds the file: access denied or a sharing violation. Elsewhere open files can be replaced.
+pub fn held(error: std.sys.IoError) -> bool {
+    std.os.target() is .Windows && error.kind is .Denied | .Other(32)
+}
+
+/// Renames `from_` over `to`, waiting up to `patience_ns` for a program that holds one of them, as a virus scan, a
+/// backup or a file preview does for a moment.
+pub fn replace(from_: str, to: str, patience_ns: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + patience_ns
+    while true {
+        match try std.sys.Fs.rename(from_, to) {
+            .Ok(_) => return
+            .Err(error) => if !held(error) || std.sys.Clock.now() >= until { fail error }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// Removes the file at `path` with the same patience.
+pub fn remove(path: str, patience_ns: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + patience_ns
+    while true {
+        match try std.sys.Fs.remove(path) {
+            .Ok(_) => return
+            .Err(error) => if !held(error) || std.sys.Clock.now() >= until { fail error }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// Writes a file beside `path` and renames it into place, so a reader never sees half of it, a failure leaves nothing
+/// behind and a hard link to the old file keeps its contents.
+pub fn write_whole(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let part = nz.engine.files.beside(path, ".nuzky-part-${nz.engine.new_id()?}.part")
+    try {
+        nz.engine.files.write(part, bytes)?
+        std.sys.Fs.rename(part, path)?
+    } catch {
+        std.sys.IoError { path: at, kind } => {
+            nz.engine.files.discard(part)
+            fail nz.engine.Error.from_io(.{ path: at, kind })
+        }
+    }
+}
+
+/// Whether a program holds the file at `path` so that it could not be replaced now.
+pub fn in_use(path: str) -> bool needs { std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return false }
+    match try std.sys.Fs.rename(path, path) {
+        .Ok(_) => false
+        .Err(error) => error.kind is .Other(32)
+    }
+}

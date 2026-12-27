@@ -1,0 +1,200 @@
+/// Joins the picture and the sound YouTube serves as separate files into one MP4, optionally keeping only a part of it, by
+/// copying their packets without re-encoding. MP4 holds every codec YouTube serves: H.264, VP9 and AV1 picture, AAC and
+/// Opus sound.
+namespace nz.engine.join
+
+/// Footage kept on each side of a chosen part, so its clip's edges can be dragged out a little.
+priv const SPARE_US: i64 = 3_000_000
+/// Sound kept before the cut for the decoder to settle, as Opus needs (RFC 7845); MP4's edit list hides it.
+priv const PREROLL_US: i64 = 80_000
+priv const MICROS: nz.ff.Rational = nz.ff.Rational { num: 1, den: 1_000_000 }
+
+pub bundle Joining = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log, nz.ff.Ff }
+
+/// Where the copy of a stream starts and ends, in its units: the cut keyframe's time, the first kept and the end.
+@derive(Copy) priv struct Bound { cut: i64, from_: i64, end: i64 }
+
+/// A stream of the output copies stream `index` of `input`; the picture is the first.
+@derive(Copy) priv struct Copied { input: u64, index: u32, base: nz.ff.Rational }
+
+priv struct Cut { bounds: Vec<Bound>, at_us: i64 }
+
+/// Writes the picture of `video` and the sound of `audio`, or of `video` itself without one, to `out`. With a `part`,
+/// keeps only it and up to 3 seconds around it, starting on a keyframe, and returns the part in the new file's time.
+/// Refuses an existing `out`; a failure or `cancel` leaves nothing behind.
+pub fn join(video: str, audio: Option<str>, out: str, part: Option<nz.model.Part>, cancel: std.sync.Atomic<bool>) -> Option<nz.model.Part> needs { Joining } fails { nz.engine.Error } {
+    let inputs = std.Vec.new_linear<nz.ff.Input>()
+    defer close_all(move inputs)
+    inputs.push_linear(nz.engine.media.open_input(video)?)
+    if audio is .Some(path) { inputs.push_linear(nz.engine.media.open_input(path)?) }
+    let .Some(picture) = nz.engine.media.video_stream(inputs.view_linear()[0]) else { fail nz.engine.Error.new("$video has no video") }
+    let map: Vec<Copied> = [Copied { input: 0, index: picture.index, base: picture.time_base }]
+    let sound = inputs.len_linear() - 1
+    if nz.engine.media.audio_stream(inputs.view_linear()[sound]) is .Some(stream) {
+        map.push(.{ input: sound, index: stream.index, base: stream.time_base })
+    } else if audio is .Some(path) {
+        fail nz.engine.Error.new("$path has no sound")
+    }
+    let cut: Option<Cut> = if part is .Some(chosen) { .Some(cut_for(mut inputs, map, chosen, cancel)?) } else { .None }
+    nz.engine.export.write_beside(out, "mp4", false, cancel, { tmp =>
+        copy(mut inputs, map, cut, tmp, video, cancel)?
+        kept(tmp, part, cut, video)?
+    })?
+}
+
+priv fn close_all(move inputs: Vec<nz.ff.Input>) needs { nz.ff.Ff } { std.Vec.drain_with(move inputs) { move i => nz.ff.Input.close(move i) } }
+
+priv fn cut_for(mut inputs: Vec<nz.ff.Input>, map: [Copied], part: nz.model.Part, cancel: std.sync.Atomic<bool>) -> Cut needs { nz.ff.Ff } fails { nz.engine.Error } {
+    if part.start_us < 0 || part.start_us >= part.end_us { fail nz.engine.Error.new("The chosen part is empty") }
+    let (origin, duration) = (inputs.view_linear()[0].start_us(), inputs.view_linear()[0].duration_us())
+    let picture = map[0]
+    let key = keyframe_before(mut inputs[0], picture, origin + std.num.max(part.start_us - SPARE_US, 0), cancel)?
+    let key_us = nz.ff.rescale(key, picture.base, MICROS, false)
+    let end_us = part.end_us + SPARE_US
+    for i in 0..inputs.len_linear() { seek(mut inputs[i], key_us - 1_000_000)? }
+    let bounds: Vec<Bound> = []
+    for i in 0..map.len() {
+        let base = map[i].base
+        let cut = nz.ff.rescale(key, picture.base, base, false)
+        bounds.push(Bound {
+            cut,
+            from_: if i == 0 { cut } else { nz.ff.rescale(key_us - PREROLL_US, MICROS, base, false) },
+            end: if end_us < duration { nz.ff.rescale(origin + end_us, MICROS, base, false) } else { std.i64.MAX },
+        })
+    }
+    Cut { bounds, at_us: key_us - origin }
+}
+
+priv fn copy(mut inputs: Vec<nz.ff.Input>, map: [Copied], cut: Option<Cut>, tmp: str, video: str, cancel: std.sync.Atomic<bool>) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let to = nz.ff.Output.create(tmp, "mp4") catch { e => fail nz.engine.Error.from_ff(e).within("Cannot create $tmp") }
+    match move (try copy_into(mut to, mut inputs, map, cut, video, cancel)) {
+        .Ok(_) => nz.ff.Output.finish(move to) catch { e => fail nz.engine.Error.from_ff(e) }
+        .Err(e) => {
+            nz.ff.Output.abandon(move to)
+            fail e.clone()
+        }
+    }
+}
+
+priv fn copy_into(mut to: nz.ff.Output, mut inputs: Vec<nz.ff.Input>, map: [Copied], cut: Option<Cut>, video: str, cancel: std.sync.Atomic<bool>) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    for one in map {
+        let _ = nz.ff.Output.add_copied(mut to, inputs.view_linear()[one.input], one.index) catch { e => fail nz.engine.Error.from_ff(e) }
+    }
+    nz.ff.Output.header(mut to, []) catch { e => fail nz.engine.Error.from_ff(e).within("MP4 cannot hold this video's codecs") }
+    let readers = std.Vec.new_linear<Reader>()
+    defer close_readers(move readers)
+    for _ in 0..inputs.len_linear() {
+        readers.push_linear(Reader { packet: nz.ff.Packet.new() catch { e => fail nz.engine.Error.from_ff(e) }, ahead: .None, ended: false })
+    }
+    let done = std.Vec.filled<bool>(map.len(), false)
+    let started = cut is .None
+    while true {
+        nz.engine.export.check_cancel(cancel)?
+        let next: Option<(u64, i64)> = .None
+        for i in 0..readers.len_linear() {
+            while readers[i].ahead is .None && !readers[i].ended {
+                if !nz.ff.Input.next(mut inputs[i], mut readers[i].packet) {
+                    readers[i].ended = true
+                } else {
+                    choose(mut readers[i], i, map, cut, mut done, mut started)
+                }
+            }
+            let .Some(o) = readers[i].ahead else { continue }
+            let (pts, dts, _) = readers[i].packet.times()
+            let first = if dts is .None { pts } else { dts }
+            let at: i64 = if first is .Some(t) { nz.ff.rescale(t, map[o].base, MICROS, false) } else { std.i64.MIN }
+            if !(next is .Some(best) && best.1 <= at) { next = .Some((i, at)) }
+        }
+        let .Some(chosen) = next else { break }
+        let o = std.mem.take(mut readers[chosen.0].ahead) ?? 0
+        nz.ff.Output.write(mut to, mut readers[chosen.0].packet, o.to_u32(), map[o].base, true) catch { e => fail nz.engine.Error.from_ff(e) }
+    }
+    if !started { fail nz.engine.Error.new("$video has no keyframe at the chosen part") }
+}
+
+/// The next packet of an input, `ahead` telling which stream of the output it is for.
+priv linear struct Reader { packet: nz.ff.Packet, ahead: Option<u64>, ended: bool }
+
+priv fn Reader.close(move r: Reader) needs { nz.ff.Ff } {
+    let Reader { packet, .. } = move r
+    nz.ff.Packet.close(move packet)
+}
+
+priv fn close_readers(move readers: Vec<Reader>) needs { nz.ff.Ff } { std.Vec.drain_with(move readers) { move r => Reader.close(move r) } }
+
+/// Keeps the packet a reader has when it belongs in the output, timed from the cut.
+priv fn choose(mut r: Reader, input: u64, map: [Copied], cut: Option<Cut>, mut done: Vec<bool>, mut started: bool) needs { nz.ff.Ff } {
+    let index = r.packet.stream()
+    let .Some(o) = place(map, input, index) else { return }
+    if cut is .Some(chosen) {
+        let bound = chosen.bounds[o]
+        let (shown, decoded, duration) = r.packet.times()
+        let .Some(pts) = shown else { return }
+        let dts = decoded ?? pts
+        if o == 0 && !started {
+            if !r.packet.is_key() || pts != bound.cut { return }
+            started = true
+        }
+        if pts < bound.from_ { return }
+        if dts >= bound.end {
+            done[o] = true
+            r.ended = true
+            for i in 0..map.len() { if map[i].input == input && !done[i] { r.ended = false } }
+            return
+        }
+        nz.ff.Packet.set_times(mut r.packet, .Some(pts - bound.cut), .Some(dts - bound.cut), duration)
+    }
+    r.ahead = .Some(o)
+}
+
+priv fn place(map: [Copied], input: u64, index: u32) -> Option<u64> {
+    for o in 0..map.len() { if map[o].input == input && map[o].index == index { return .Some(o) } }
+    .None
+}
+
+/// Where the chosen part is in the file just written.
+priv fn kept(tmp: str, part: Option<nz.model.Part>, cut: Option<Cut>, video: str) -> Option<nz.model.Part> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let .Some(chosen) = part else { return .None }
+    let .Some(at) = cut else { return .None }
+    let written = nz.engine.media.open_input(tmp)?
+    defer nz.ff.Input.close(move written)
+    let shift = at.at_us + written.start_us()
+    let end = std.num.min(chosen.end_us - shift, written.duration_us())
+    if end <= 0 { fail nz.engine.Error.new("The chosen part is past the end of $video") }
+    .Some(nz.model.Part { start_us: std.num.clamp(chosen.start_us - shift, 0, end - 1), end_us: end })
+}
+
+/// The time of the last keyframe at or before `t_us`, in the stream's units, or of the first one when the picture starts
+/// after it.
+priv fn keyframe_before(mut input: nz.ff.Input, stream: Copied, t_us: i64, cancel: std.sync.Atomic<bool>) -> i64 needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let t = nz.ff.rescale(t_us, MICROS, stream.base, true)
+    let packet = nz.ff.Packet.new() catch { e => fail nz.engine.Error.from_ff(e) }
+    defer nz.ff.Packet.close(move packet)
+    let first: Option<i64> = .None
+    for from_ in [t_us, std.i64.MIN] {
+        seek(mut input, from_)?
+        let found: Option<i64> = .None
+        first = .None
+        while nz.ff.Input.next(mut input, mut packet) {
+            nz.engine.export.check_cancel(cancel)?
+            let (shown, decoded, _) = packet.times()
+            let .Some(pts) = shown else { continue }
+            if packet.stream() != stream.index { continue }
+            if first is .Some(_) && (decoded ?? pts) > t { break }
+            if packet.is_key() {
+                if first is .None { first = .Some(pts) }
+                if pts <= t { found = .Some(pts) }
+            }
+        }
+        if found is .Some(key) { return key }
+    }
+    let .Some(key) = first else { fail nz.engine.Error.new("The video has no keyframe") }
+    key
+}
+
+/// Moves to the keyframe at or before `t_us` in container time, or to the start.
+priv fn seek(mut input: nz.ff.Input, t_us: i64) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let start = nz.engine.media.saturating_add(input.start_us(), -1_000_000)
+    if t_us > start && (try nz.ff.Input.seek(mut input, .None, std.i64.MIN, t_us, t_us)) is .Ok(_) { return }
+    nz.ff.Input.seek(mut input, .None, std.i64.MIN, start, std.i64.MAX) catch { _ => fail nz.engine.Error.new("Cannot seek in the video") }
+}

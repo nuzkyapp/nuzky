@@ -1,0 +1,111 @@
+/// The few EXIF fields of when and where: a bounded TIFF reader that never trusts an offset.
+namespace nz.engine.capture.exif
+
+priv const MAX_ENTRIES: u64 = 512
+priv const ASCII: u32 = 2
+priv const RATIONAL: u32 = 5
+
+/// `at` is where the value is: inside the entry when it fits in four bytes.
+@derive(Copy) priv struct Entry { tag: u32, kind: u32, count: u64, at: u64 }
+
+priv fn u16_at(bytes: [u8], big: bool, at: u64) -> Option<u32> {
+    if at + 2 > bytes.len() { return .None }
+    let (a, b) = (bytes[at].to_u32(), bytes[at + 1].to_u32())
+    .Some(if big { a << 8 | b } else { b << 8 | a })
+}
+
+priv fn u32_at(bytes: [u8], big: bool, at: u64) -> Option<u64> {
+    let (a, b) = (u16_at(bytes, big, at)?.to_u64(), u16_at(bytes, big, at + 2)?.to_u64())
+    .Some(if big { a << 16 | b } else { b << 16 | a })
+}
+
+priv fn entries(bytes: [u8], big: bool, ifd: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let count = u16_at(bytes, big, ifd) ?? 0
+    for i in 0..std.num.min(count.to_u64(), MAX_ENTRIES) {
+        let .Some(e) = entry(bytes, big, ifd + 2 + i * 12) else { break }
+        out.push(e)
+    }
+    out
+}
+
+priv fn entry(bytes: [u8], big: bool, e: u64) -> Option<Entry> {
+    let (tag, kind, count) = (u16_at(bytes, big, e)?, u16_at(bytes, big, e + 2)?, u32_at(bytes, big, e + 4)?)
+    let size: u64 = match kind { 1 | 2 | 6 | 7 => 1, 3 | 8 => 2, 4 | 9 | 11 => 4, 5 | 10 | 12 => 8, _ => 0 }
+    .Some(Entry { tag, kind, count, at: if size * count <= 4 { e + 8 } else { u32_at(bytes, big, e + 8)? } })
+}
+
+priv fn text(bytes: [u8], entries: [Entry], tag: u32) -> Option<str> {
+    let e = found(entries, tag, .Some(ASCII))?
+    if e.at + e.count > bytes.len() { return .None }
+    let out: str = ""
+    for i in e.at..e.at + e.count {
+        if bytes[i] == 0 { break }
+        std.text.push_scalar(mut out, bytes[i].to_u32())
+    }
+    let said = nz.unicode.trim(out)
+    if said.is_empty() { .None } else { .Some(said.to_owned()) }
+}
+
+priv fn found(entries: [Entry], tag: u32, kind: Option<u32>) -> Option<Entry> {
+    for e in entries { if e.tag == tag && (kind is .None || kind == .Some(e.kind)) { return .Some(e) } }
+    .None
+}
+
+priv fn rationals(bytes: [u8], big: bool, entries: [Entry], tag: u32) -> Option<Vec<f64>> {
+    for e in entries {
+        if e.tag != tag || e.kind != RATIONAL || e.count > 3 { continue }
+        let out: Vec<f64> = []
+        for i in 0..e.count {
+            let (n, d) = (u32_at(bytes, big, e.at + i * 8)?, u32_at(bytes, big, e.at + i * 8 + 4)?)
+            if d == 0 { return .None }
+            out.push(n.to_f64() / d.to_f64())
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+priv fn folder(bytes: [u8], big: bool, entries: [Entry], tag: u32) -> Option<Vec<Entry>> {
+    .Some(nz.engine.capture.exif.entries(bytes, big, u32_at(bytes, big, found(entries, tag, .None)?.at)?))
+}
+
+/// Degrees, minutes and seconds as degrees, below zero on the side `negative` names.
+priv fn angle(bytes: [u8], big: bool, gps: [Entry], value: u32, reference: u32, negative: str) -> Option<f64> {
+    let parts = rationals(bytes, big, gps, value)?
+    let degrees: f64 = 0.0
+    let units: [f64; 3] = [1.0, 60.0, 3600.0]
+    for i in 0..parts.len() { degrees += parts[i] / units[i] }
+    let side = text(bytes, gps, reference)?
+    .Some(if std.text.eq_ignore_ascii_case(side, negative) { -degrees } else { degrees })
+}
+
+fn read(bytes: [u8]) -> nz.engine.capture.Capture {
+    let capture = nz.engine.capture.Capture.default()
+    let big = bytes.len() >= 2 && bytes[0] == 'M' && bytes[1] == 'M'
+    let .Some(first) = u32_at(bytes, big, 4) else { return capture }
+    let ifd0 = entries(bytes, big, first)
+    capture.device = nz.engine.capture.device([(text(bytes, ifd0, 0x010F), text(bytes, ifd0, 0x0110))])
+    if folder(bytes, big, ifd0, 0x8769) is .Some(exif) {
+        let original = text(bytes, exif, 0x9003) ?? (text(bytes, exif, 0x9004) ?? "")
+        let zone = text(bytes, exif, 0x9011) ?? (text(bytes, exif, 0x9012) ?? "")
+        if (try original.find(" ")) is .Ok(space) {
+            let date = nz.engine.owned(original[0..space]).replace(":", "-")
+            if nz.engine.capture.local_time("${date}T${original[space + 1..original.len()]}$zone") is .Some(at) {
+                capture.recorded_at = .Some(at.0.clone())
+                capture.time_basis = .Some(at.1.clone())
+            }
+        }
+    }
+    let .Some(gps) = folder(bytes, big, ifd0, 0x8825) else { return capture }
+    let .Some(latitude) = angle(bytes, big, gps, 2, 1, "S") else { return capture }
+    let .Some(longitude) = angle(bytes, big, gps, 4, 3, "W") else { return capture }
+    if !nz.engine.capture.real(latitude, longitude) { return capture }
+    let altitude_m: Option<f64> = .None
+    if rationals(bytes, big, gps, 6) is .Some(height) {
+        let below = found(gps, 5, .None) is .Some(e) && e.count >= 1 && e.at < bytes.len() && bytes[e.at] == 1
+        if height.len() > 0 { altitude_m = .Some(if below { -height[0] } else { height[0] }) }
+    }
+    capture.location = .Some(.{ latitude, longitude, altitude_m, accuracy_m: .None })
+    capture
+}

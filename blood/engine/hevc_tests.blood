@@ -1,0 +1,40 @@
+namespace nz.engine.hevc
+
+/// `hvcC` of 360p HEVC from Apple's VideoToolbox encoder: wavefronts on.
+priv const APPLE: str = "010160000000b000000000005af000fcfdf8f800000f03a00001001840010c01ffff016000000300b0000003000003005a170240a10001002a420101016000000300b0000003000003005aa005020171f2e205ee45914bff2e7f13fac05a8101010040a2000100074401c072f45364"
+/// PPS NAL units of x265 with its default wavefronts and with `wpp=0`.
+priv const X265_WPP: str = "4401c172b46240"
+priv const X265_NO_WPP: str = "4401c172b42240"
+/// The same with `tiles_enabled_flag` set, the bit before the wavefront flag.
+priv const X265_WPP_TILES: str = "4401c172b4e240"
+priv const X265_TILES: str = "4401c172b4a240"
+
+priv fn hvcc(pps: str) -> Vec<u8> fails { std.Malformed } {
+    let unit = std.text.from_hex(pps)?
+    let record = std.text.from_hex(APPLE)?.slice(0, 22)
+    record.push_bytes([1, 0x80 | 34, 0, 1, 0, unit.len().to_u8()])
+    record.push_bytes(unit)
+    record
+}
+
+priv fn annex_b(units: [str]) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    for unit in units {
+        out.push_bytes([0, 0, 0, 1])
+        out.push_bytes(std.text.from_hex(unit)?)
+    }
+    out
+}
+
+test "reads wavefronts from the picture parameter sets" {
+    assert parallel_rows(std.text.from_hex(APPLE)?)
+    assert parallel_rows(hvcc(X265_WPP)?)
+    assert !parallel_rows(hvcc(X265_NO_WPP)?)
+    assert parallel_rows(annex_b([X265_WPP])?)
+    assert !parallel_rows(annex_b([X265_NO_WPP])?)
+    assert !parallel_rows(annex_b([X265_WPP, X265_NO_WPP])?)
+    assert !parallel_rows(hvcc(X265_WPP_TILES)?)
+    assert !parallel_rows(hvcc(X265_TILES)?)
+    let apple = std.text.from_hex(APPLE)?
+    for n in 0..apple.len() { let _ = parallel_rows(apple.view_of()[0..n]) }
+}

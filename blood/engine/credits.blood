@@ -1,0 +1,135 @@
+/// Credits for the library sounds and the credited footage, such as the tour's sample video, that a video uses, as its
+/// description should carry them. CC BY asks for the title, the author, the source, the licence and what was changed;
+/// syncing a sound to a video is always a change, footage changes when it is cut or played otherwise. CC0 ones need no
+/// credit and are listed after them as a courtesy; the sounds built into Nuzky are left out.
+namespace nz.engine.credits
+
+/// Under this a trim is the file's own rounding, not a cut.
+priv const TRIM_TOLERANCE_US: i64 = 50_000
+
+/// The voice whose licence asks everyone who publishes it to say that a computer made the speech. Speech in a
+/// person's own voice says so too, as it can be taken for a recording of them.
+priv const SAID_BY_A_COMPUTER: str = "cs-marek"
+const COMPUTER_VOICE: str = "The voice-over was made by a computer, not spoken by a person.\n"
+
+/// What the video does to one credited file.
+@derive(Copy, Default) priv struct Changes { trimmed: bool, faded: bool, volume: bool, mono: bool, effects: bool, speed: bool, reversed: bool }
+
+/// What was done, with `trimmed` as the word for a shorter file; empty when nothing was.
+priv fn done(c: Changes, trimmed: str) -> str {
+    let all: [(bool, str); 7] = [
+        (c.trimmed, trimmed.clone()), (c.faded, "faded"), (c.volume, "volume changed"), (c.mono, "made mono"),
+        (c.effects, "sound effects added"), (c.speed, "speed changed"), (c.reversed, "reversed"),
+    ]
+    let words: Vec<str> = []
+    for (on, what) in all { if on { words.push(what.clone()) } }
+    std.text.join(words, ", ")
+}
+
+priv fn describe(c: Changes) -> str {
+    let changes = done(c, "trimmed")
+    if changes.is_empty() { "Synced to video." } else { "Synced to video; $changes." }
+}
+
+/// For footage; nothing when it plays whole and as it is.
+priv fn describe_footage(c: Changes) -> str {
+    let changes = done(c, "cut")
+    if changes.is_empty() { return "" }
+    let out: str = " "
+    out.push_byte(std.text.ascii_upper(changes.byte(0) & 127))
+    out.push(changes[1..changes.len()])
+    out.push(".")
+    out
+}
+
+priv fn line(credit: nz.model.Credit, c: Changes, sound: bool) -> str {
+    let out: str = "\"${credit.title}\""
+    if !credit.author.is_empty() { out.push(" by ${credit.author}") }
+    if !credit.url.is_empty() { out.push(" (${credit.url})") }
+    out.push(", licensed under ${credit.license_name()} (${credit.license_url}).")
+    if credit.license is .CcBy { out.push(if sound { " ${describe(c)}" } else { describe_footage(c) }) }
+    out.push("\n")
+    out
+}
+
+priv struct Entry { asset: str, changes: Changes }
+
+priv fn credited(asset: nz.model.Asset) -> bool { asset.credit is .Some(credit) && credit.source != "nuzky" }
+
+/// The place of the asset's entry, made when it has none.
+priv fn entry(mut entries: Vec<Entry>, asset: str) -> u64 {
+    if entries.find_index({ e => e.asset == asset }) is .Some(at) { return at }
+    entries.push(Entry { asset: asset.clone(), changes: Changes.default() })
+    entries.len() - 1
+}
+
+/// The credits of every credited file heard or seen in the exported video, footage first, each in the order it first
+/// plays, and that a computer made the speech where its voice asks for that. None when nothing needs either.
+pub fn credits(project: nz.model.Project) -> Option<str> {
+    let duration = project.duration_us()
+    let clips: Vec<(i64, u64, u64, bool)> = []
+    for t in 0..project.tracks.len() {
+        let track = project.tracks[t]
+        let pictured = !track.hidden && track.kind is .Video
+        for c in 0..track.clips.len() {
+            let clip = track.clips[c]
+            let sounds = nz.engine.export.is_heard(track, clip, duration)
+            if sounds || (pictured && clip.end_us() > 0 && clip.start_us < duration) { clips.push((clip.start_us, t, c, sounds)) }
+        }
+    }
+    clips.sort_by_key({ c => c.0 })
+    let entries: Vec<Entry> = []
+    let computer = false
+    for (_, t, c, sounds) in clips {
+        let clip = project.tracks[t].clips[c]
+        if clip.content is .Graphic(graphic) {
+            for id in nz.model.scene.images(graphic.scene) {
+                if project.asset(id) is .Some(asset) { if credited(asset) { let _ = entry(mut entries, asset.id) } }
+            }
+            continue
+        }
+        let .Media(media) = clip.content else { continue }
+        let .Some(asset) = project.asset(media.asset_id) else { continue }
+        if sounds {
+            if asset.speech is .Some(speech) { computer = computer || speech.voice == SAID_BY_A_COMPUTER || speech.voice.starts_with(nz.model.OWN_VOICE) }
+        }
+        if !credited(asset) || (!sounds && asset.kind is .Audio) { continue }
+        let at = entry(mut entries, media.asset_id)
+        let now = entries[at].changes
+        let source_end = media.source_in_us.to_f64() + clip.duration_us.to_f64() * media.speed.to_f64()
+        now.trimmed = now.trimmed || media.source_in_us > TRIM_TOLERANCE_US || source_end < (asset.duration_us - TRIM_TOLERANCE_US).to_f64()
+        now.speed = now.speed || media.speed != 1.0 || !media.ramp.is_empty()
+        now.reversed = now.reversed || media.reverse
+        if sounds {
+            now.faded = now.faded || media.fade_in_us > 0 || media.fade_out_us > 0
+            now.volume = now.volume || media.volume != 1.0 || media.duck_db != 0.0 || media.normalize || media.leveler > 0.0
+            now.mono = now.mono || !(media.mono is .Off)
+            now.effects = now.effects || nz.model.sound_effects.Effects.of(clip) is .Some(_)
+        }
+        entries[at].changes = now
+    }
+    let sections: Vec<str> = []
+    if computer { sections.push(COMPUTER_VOICE.clone()) }
+    for (heading, sound) in [("Video", false), ("Music and sound effects", true)] {
+        let lines = lines_of(project, entries, .CcBy, sound)
+        if !lines.is_empty() { sections.push("$heading:\n$lines") }
+    }
+    if sections.is_empty() { return .None }
+    let text = std.text.join(sections, "\n")
+    let courtesy = "${lines_of(project, entries, .Cc0, false)}${lines_of(project, entries, .Cc0, true)}"
+    if !courtesy.is_empty() { text.push("\nAlso used, no credit required:\n$courtesy") }
+    .Some(text)
+}
+
+priv fn lines_of(project: nz.model.Project, entries: [Entry], license: nz.model.License, sound: bool) -> str {
+    let out: str = ""
+    for e in entries {
+        let .Some(asset) = project.asset(e.asset) else { continue }
+        let .Some(credit) = asset.credit else { continue }
+        if credit.license == license && (asset.kind is .Audio) == sound { out.push(line(credit, e.changes, sound)) }
+    }
+    out
+}
+
+/// The credits file written beside an export: `reel.mp4` gets `reel.credits.txt`.
+pub fn credits_path(video: str) -> str { nz.engine.files.with_extension(video, "credits.txt") }

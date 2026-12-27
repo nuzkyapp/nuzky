@@ -1,0 +1,85 @@
+namespace nz.engine.media
+
+/// Tags that name the device and program a file comes from. Others can hold a place or a title.
+priv const NAMES: [str; 9] = [
+    "com.apple.quicktime.make", "com.apple.quicktime.model", "com.apple.quicktime.software", "make", "model",
+    "com.android.manufacturer", "com.android.model", "com.android.version", "encoder",
+]
+
+/// Header and stream information safe to include in a bug report, without decoding frames.
+pub fn describe(path: str) -> str needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let input = open_input(path)?
+    defer nz.ff.Input.close(move input)
+    let image = is_image_format(input)
+    let parts: Vec<str> = [input.format().split(",")[0].clone()]
+    if video_stream(input) is .Some(stream) { picture_parts(mut parts, stream, tile_grid(input), image) }
+    if !image { sound_parts(mut parts, input) }
+    std.text.join(parts, " · ")
+}
+
+priv fn picture_parts(mut parts: Vec<str>, stream: nz.ff.Stream, grid: Option<Grid>, image: bool) {
+    if !image { parts.push(if stream.profile is .Some(profile) { "${stream.codec} $profile" } else { stream.codec.clone() }) }
+    let (width, height) = if grid is .Some(g) { (g.picture[2], g.picture[3]) } else { (stream.width, stream.height) }
+    if width > 0 && height > 0 { parts.push("$width×$height") }
+    if !image {
+        if !stream.pixel.is_empty() { parts.push(stream.pixel.clone()) }
+        let (average, rate) = (stream.average_rate, stream.rate)
+        if average.num > 0 && average.den > 0 {
+            let fps = average.to_f64()
+            let varies = rate.num > 0 && rate.den > 0 && (rate.to_f64() / fps - 1.0).abs() > 0.005
+            parts.push("${std.text.fmt_f64_fixed_ties_even(fps, 2)} fps${if varies { " VFR" } else { "" }}")
+        }
+    }
+    let turned = if grid is .Some(g) { g.orientation } else { display_orientation(stream) }
+    if turned.rotation != 0 { parts.push("rotated ${turned.rotation}°") }
+    if turned.mirror { parts.push("mirrored") }
+    if !image && stream.colors.transfer == nz.ff.color.PQ { parts.push("PQ HDR") }
+    if !image && stream.colors.transfer == nz.ff.color.HLG { parts.push("HLG HDR") }
+}
+
+priv fn sound_parts(mut parts: Vec<str>, input: nz.ff.Input) needs { nz.ff.Ff } {
+    let best = input.best(.Audio)
+    if best is .None { best = input.best_of_any(.Audio) }
+    if best is .Some(index) {
+        if stream_at(input, index) is .Some(stream) {
+            let audio = stream.codec.clone()
+            if stream.sample_rate > 0 { audio.push(" ${kilohertz(stream.sample_rate)} kHz") }
+            if stream.channels > 0 { audio.push(" ${stream.channels} ch") }
+            parts.push(audio)
+        }
+    }
+    if input.duration_us() > 0 { parts.push("${std.text.fmt_f64_fixed_ties_even(input.duration_us().to_f64() / 1e6, 1)} s") }
+    let all: Vec<Vec<(str, str)>> = [input.tags()]
+    for stream in input.streams() { all.push(stream.tags.clone()) }
+    for tags in all {
+        for key in NAMES {
+            if tag(tags, key) is .Some(value) {
+                let name = plain(value)
+                if !name.is_empty() && !parts.contains(name) { parts.push(name) }
+            }
+        }
+    }
+}
+
+priv fn kilohertz(rate: u32) -> str {
+    let out = "${rate / 1000}"
+    if rate % 1000 == 0 { return out }
+    let digits = nz.engine.padded((rate % 1000).to_u64(), 3)
+    let end = digits.len()
+    while digits.byte(end - 1) == '0' { end -= 1 }
+    "$out.${digits[0..end]}"
+}
+
+/// The first 40 characters of a tag without line breaks and other control characters.
+priv fn plain(value: str) -> str {
+    let kept: str = ""
+    for c in value.chars() { if !nz.unicode.char.is_control(c) { std.text.push_scalar(mut kept, c) } }
+    let out: str = ""
+    let count: u64 = 0
+    for c in nz.unicode.trim(kept).chars() {
+        if count == 40 { break }
+        std.text.push_scalar(mut out, c)
+        count += 1
+    }
+    out
+}

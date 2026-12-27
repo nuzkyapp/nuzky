@@ -1,0 +1,220 @@
+/// Camera log profiles turned into normal colour, and 3D LUTs read from `.cube` files.
+///
+/// The compositor draws both as `apply_to_rgba` does here, which the Filters tab's tiles use, so a tile shows what the
+/// preview and the export do.
+namespace nz.engine.color
+
+/// `size`³ RGB entries over 0 to 1 in, red changing fastest, then green, then blue, as `.cube` files list them.
+@derive(Eq) pub struct Lut3d { pub size: u64, pub data: Vec<[f32; 3]> }
+
+fn Lut3d.from_fn(size: u64, f: ([f32; 3]) -> [f32; 3]) -> Lut3d {
+    let step = 1.0 / (size - 1).to_f32()
+    let data = Vec.with_capacity<[f32; 3]>(size * size * size)
+    for b in 0..size {
+        for g in 0..size {
+            for r in 0..size { data.push(f([r.to_f32() * step, g.to_f32() * step, b.to_f32() * step])) }
+        }
+    }
+    Lut3d { size, data }
+}
+
+priv fn mixed(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+/// Trilinear, the way the compositor samples it.
+pub fn Lut3d.sample(l: Lut3d, rgb: [f32; 3]) -> [f32; 3] {
+    let n = l.size
+    let i: [u64; 3] = [0, 0, 0]
+    let f: [f32; 3] = [0.0, 0.0, 0.0]
+    for c in 0..3u64 {
+        let p = clamped(rgb[c], 0.0, 1.0) * (n - 1).to_f32()
+        i[c] = std.num.min(std.f32.floor(p).to_u64(), n - 2)
+        f[c] = p - i[c].to_f32()
+    }
+    let planes: [[f32; 3]; 2] = [[0.0; 3]; 2]
+    for z in 0..2u64 {
+        let rows: [[f32; 3]; 2] = [[0.0; 3]; 2]
+        for y in 0..2u64 {
+            let at = i[0] + n * (i[1] + y + n * (i[2] + z))
+            rows[y] = mixed(l.data[at], l.data[at + 1], f[0])
+        }
+        planes[z] = mixed(rows[0], rows[1], f[1])
+    }
+    mixed(planes[0], planes[1], f[2])
+}
+
+/// Keeps a number that is not one, as Rust's `clamp` does.
+priv fn clamped(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
+
+/// The table over inputs 0 to 1 on a grid of `size`, where this one's grid spans each channel's `domain` (min, max).
+priv fn resampled(l: Lut3d, size: u64, domain: [[f32; 3]; 2]) -> Lut3d {
+    Lut3d.from_fn(size, { rgb =>
+        let at: [f32; 3] = [0.0, 0.0, 0.0]
+        for c in 0..3u64 { at[c] = (rgb[c] - domain[0][c]) / (domain[1][c] - domain[0][c]) }
+        l.sample(at)
+    })
+}
+
+/// The largest `.cube` file Nuzky reads; a 129-point LUT, the finest common size, takes about 55 MB.
+pub const MAX_CUBE_BYTES: u64 = 67_108_864
+/// The most points per side a LUT is drawn with; a finer one is resampled to this.
+pub const MAX_DRAWN_SIZE: u64 = 65
+priv const MAX_CUBE_SIZE: u64 = 256
+
+/// A number as Rust reads one, also `inf` and `nan`.
+priv fn number(word: str) -> Option<f32> {
+    let start: u64 = if word.starts_with("+") || word.starts_with("-") { 1 } else { 0 }
+    let digits = word[start..word.len()]
+    for (name, value) in [("inf", std.f32.INFINITY), ("infinity", std.f32.INFINITY), ("nan", std.f32.NAN)] {
+        if std.text.eq_ignore_ascii_case(digits, name) { return .Some(if word.starts_with("-") { -value } else { value }) }
+    }
+    if digits.starts_with("+") || digits.starts_with("-") { return .None }
+    let size = (try std.num.parse_f32(digits)).ok()?
+    .Some(if word.starts_with("-") { -size } else { size })
+}
+
+priv fn numbers(words: [str]) -> Option<Vec<f32>> {
+    let out: Vec<f32> = []
+    for word in words {
+        let n = number(word)?
+        if !n.is_finite() { return .None }
+        out.push(n)
+    }
+    .Some(out)
+}
+
+/// Reads a `.cube` file's 3D LUT (Adobe's Cube LUT Specification 1.0, as Resolve, Premiere and CapCut write it). Errors
+/// say in plain words why the file cannot be used.
+pub fn parse_cube(text: str) -> Result<Lut3d, str> {
+    let size: u64 = 0
+    let domain: [[f32; 3]; 2] = [[0.0; 3], [1.0; 3]]
+    let data: Vec<[f32; 3]> = []
+    let at: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    let index: u64 = 0
+    while at < text.len() {
+        let end = std.text.find_byte_in(text, at, text.len(), 10)
+        let line = nz.unicode.trim(text[at..end])
+        at = end + 1
+        index += 1
+        if line.is_empty() || line.starts_with("#") { continue }
+        let unreadable = "Line $index isn't three numbers (“${clip(line)}”), so the file is damaged or isn't a .cube LUT."
+        let words = line.split_whitespace()
+        if number(words[0]) is .Some(_) {
+            let .Some(rgb) = numbers(words) else { return .Err(unreadable) }
+            if rgb.len() != 3 { return .Err(unreadable) }
+            data.push([rgb[0], rgb[1], rgb[2]])
+            continue
+        }
+        if !data.is_empty() { return .Err(unreadable) }
+        let rest = words.slice(1, words.len())
+        if words[0] == "LUT_1D_SIZE" {
+            return .Err(if text.contains("LUT_3D_SIZE") {
+                "It has a 1D shaper before its 3D table, which Nuzky can't apply. Export it again as a plain 3D LUT."
+            } else {
+                "It's a 1D LUT, and Nuzky applies 3D LUTs. Export it again as a 3D LUT."
+            })
+        } else if words[0] == "LUT_3D_SIZE" {
+            let said = if rest.is_empty() { 0 } else { points(rest[0]) }
+            if said < 2 || said > MAX_CUBE_SIZE {
+                return .Err("Its size, “${clip(line)}”, isn't one Nuzky reads: from 2 to $MAX_CUBE_SIZE points per side.")
+            }
+            size = said
+        } else if words[0] == "DOMAIN_MIN" || words[0] == "DOMAIN_MAX" {
+            let .Some(rgb) = numbers(rest) else { return .Err(unreadable) }
+            if rgb.len() != 3 { return .Err("Its ${words[0]} isn't three numbers, so the file is damaged.") }
+            domain[if words[0] == "DOMAIN_MAX" { 1u64 } else { 0u64 }] = [rgb[0], rgb[1], rgb[2]]
+        } else if words[0] == "LUT_3D_INPUT_RANGE" {
+            let .Some(range) = numbers(rest) else { return .Err(unreadable) }
+            if range.len() != 2 { return .Err("Its LUT_3D_INPUT_RANGE isn't two numbers, so the file is damaged.") }
+            domain = [[range[0]; 3], [range[1]; 3]]
+        } else if !std.text.is_ascii_upper(words[0].byte(0)) {
+            return .Err(unreadable)
+        }
+    }
+    if size == 0 {
+        return .Err(if data.is_empty() {
+            "The file holds no LUT. Export the LUT again as a 3D .cube file."
+        } else {
+            "It doesn't say its size, so it isn't a 3D .cube LUT. Export the LUT again as a 3D .cube file."
+        })
+    }
+    let needs = size * size * size
+    if data.len() != needs {
+        return .Err("The file is cut short or damaged: it has ${data.len()} of the $needs colors its size needs. Export or download it again.")
+    }
+    for c in 0..3u64 {
+        if domain[0][c] >= domain[1][c] { return .Err("Its input range runs backwards, so the file is damaged.") }
+    }
+    let lut = Lut3d { size, data }
+    .Ok(if domain == [[0.0; 3], [1.0; 3]] && size <= MAX_DRAWN_SIZE { lut } else { resampled(lut, MAX_DRAWN_SIZE, domain) })
+}
+
+priv fn points(word: str) -> u64 { std.text.parse_u64(if word.starts_with("+") { word[1..word.len()] } else { word }) ?? 0 }
+
+priv fn clip(line: str) -> str {
+    let (at, count): (u64, u64) = (0, 0)
+    while at < line.len() && count < 40 {
+        at += std.text.decode_char(line, at).len
+        count += 1
+    }
+    if at < line.len() { "${line[0..at]}…" } else { nz.engine.owned(line) }
+}
+
+/// Reads a `.cube` file of at most `MAX_CUBE_BYTES`.
+pub fn read_cube(path: str) -> Result<Lut3d, str> needs { std.sys.Fs } {
+    match read_cube_text(path) {
+        .Ok(text) => parse_cube(text)
+        .Err(why) => .Err(why.clone())
+    }
+}
+
+/// The text of a `.cube` file of at most `MAX_CUBE_BYTES`.
+pub fn read_cube_text(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, .Read) catch { e => return .Err("Couldn't open the LUT: ${nz.engine.files.system_text(e.kind)}.") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() <= MAX_CUBE_BYTES {
+        let read = std.sys.Fs.read_some_max(fd, mut bytes, MAX_CUBE_BYTES + 1 - bytes.len()) catch {
+            e => return .Err("Couldn't read the LUT: ${nz.engine.files.system_text(e.kind)}.")
+        }
+        if read == 0 { break }
+    }
+    if bytes.len() > MAX_CUBE_BYTES { return .Err("The file is larger than ${MAX_CUBE_BYTES >> 20} MB, more than any .cube LUT.") }
+    match (try std.bytes.Bytes.into_str(move bytes)) {
+        .Ok(text) => .Ok(text.clone())
+        .Err(_) => .Err("This file isn't text, so it isn't a .cube LUT.")
+    }
+}
+
+/// Where Nuzky keeps the LUTs the user imported, each as `<id>.cube`.
+pub fn luts_dir() -> Option<str> needs { nz.sys.Vars } { .Some(nz.engine.files.join(nz.engine.data_dir()?, "luts")) }
+
+pub fn lut_file(dir: str, id: str) -> Option<str> {
+    if nz.model.color.is_lut_id(id) { .Some(nz.engine.files.join(dir, "$id.cube")) } else { .None }
+}
+
+/// The names of the project's LUTs that are not in `dir`, which it plays and exports without.
+pub fn missing_luts(project: nz.model.Project, dir: Option<str>) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for track in project.tracks {
+        for clip in track.clips {
+            let lut: nz.model.Lut = match clip.content {
+                .Media(m) => m.lut.clone(),
+                .Adjustment(a) => a.lut.clone(),
+                _ => .None,
+            }
+            let .File { id, name, .. } = lut else { continue }
+            let there = if dir is .Some(folder) { lut_file(folder, id) is .Some(file) && nz.engine.files.is_file(file) } else { false }
+            if !there && !names.contains(name) { names.push(name.clone()) }
+        }
+    }
+    names
+}
+
+/// What an export says when it went without LUTs `missing_luts` named.
+pub fn exported_without_luts(names: [str]) -> str {
+    let quoted = ["“$name”" for name in names]
+    let (lut, it) = if names.len() == 1 { ("LUT", "it isn't") } else { ("LUTs", "they aren't") }
+    "Exported without the $lut ${nz.engine.plugin_effects.listed(quoted)}: $it on this computer. Import the .cube file in Filters to use it."
+}
