@@ -24,7 +24,7 @@ fi
 
 fingerprints() { find "$1/target/debug/.fingerprint" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l; }
 same_inputs() { cat "$1/Cargo.lock" "$1/Cargo.toml" 2>/dev/null | "${hash[@]}" | cut -d' ' -f1; }
-profiles() { awk '/^\[/ { on = /^\[profile/ } on && !/^#/ && NF' "$1/Cargo.toml" 2>/dev/null; }
+profiles() { awk '/^\[/ { on = /^\[profile/ } on && !/^(#|incremental )/ && NF' "$1/Cargo.toml" 2>/dev/null; }
 if [ "$(uname -s)" = Darwin ] && [ ! -e .cargo/config.toml ] && ffmpeg=$(brew --prefix ffmpeg@8 2>/dev/null); then
   mkdir -p .cargo
   printf '[env]\nPKG_CONFIG_PATH = "%s/lib/pkgconfig"\n' "$ffmpeg" >.cargo/config.toml

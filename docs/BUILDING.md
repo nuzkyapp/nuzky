@@ -11,6 +11,7 @@ Run `bash scripts/seed-target.sh` first in every new checkout. It clones the bui
 The dev profile in `Cargo.toml` is set for many checkouts on one computer:
 
 - There is no debug information. It made up most of every test executable and is written again on every rebuild. A panic still names its file and line; the frames of a backtrace name only functions. `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test --workspace <name>` brings the lines back and compiles everything again, so give it a `CARGO_TARGET_DIR` of its own.
+- There is no incremental cache. After a build, clippy, the tests and a few edits, `target/` takes 6.4 GB instead of 13.9 GB, and the cache kept growing with further work. In return, a rebuild after an edit took 8 to 48 seconds instead of 3 to 12 on a 12-core Mac. For a long session of small edits, `CARGO_INCREMENTAL=1` turns it back on; delete `target/debug/incremental` afterwards.
 - The engine, analysis, vision, session, interchange and preview crates are optimised because they work on frames and samples. The other Nuzky crates are not: their tests take the same time either way.
 - The listed macro and code generation crates only run while compiling, so optimising them costs more than it saves.
 
