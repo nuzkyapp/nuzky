@@ -1,0 +1,11 @@
+/// Nuzky's sign-ins through the system browser: the optional Nuzky account and Sign in with ChatGPT, over what they share.
+Package {
+    name: "nz.account"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+    ]
+}

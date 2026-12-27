@@ -1,0 +1,57 @@
+namespace nz.account.oauth
+
+/// The system can take the socket of an app that was left; the page still comes back to the same address.
+test "a socket the system took is opened again" {
+    provide { Around } {
+        let listener = Listener.bind()?
+        defer listener.close()
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        listener.forget()
+        let page = match move std.sys.Thread.spawn(listener.port, .{}, { move port => come_back(port) }) {
+            .Ok(thread) => move thread
+            .Err(e) => fail e.error
+        }
+        let query = match move (try listener.next(std.sys.Clock.now() + 5_000_000_000, cancel)) {
+            .Ok(request) => {
+                let query = request.query.clone()
+                request.reply(200, "")
+                query
+            }
+            .Err(e) => e.full()
+        }
+        assert std.sys.Thread.join(move page)
+        std.test.assert_eq("query", query, "code=1")
+    }
+}
+
+priv fn come_back(port: u16) -> bool needs { std.sys.Net, std.sys.Clock } {
+    for _ in 0..100u64 {
+        std.sys.Clock.sleep(std.time.millis(20))
+        match move (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)) {
+            .Ok(fd) => {
+                let sent = (try std.sys.Net.send(fd, "GET $CALLBACK_PATH?code=1 HTTP/1.1\r\n\r\n")).is_ok()
+                let page = std.bytes.Bytes.new()
+                while (std.sys.Net.recv_upto(fd, mut page, 4096) ?? 0) > 0 { }
+                std.sys.Net.close_quiet(move fd)
+                return sent
+            }
+            .Err(_) => {}
+        }
+    }
+    false
+}
+
+test "the keychain keeps a sign in of this package until it is deleted" {
+    provide { Around } {
+        let entry = Entry { name: "port test", host_id: new_id()? }
+        let vault = Vault.Keychain
+        vault.check(entry.name)?
+        assert vault.load<nz.serde.Value>(entry)?.is_none()
+        let tokens = nz.serde.parse("{\"access_token\":\"a\"}")?
+        vault.save(entry, tokens)?
+        let kept = try vault.load<nz.serde.Value>(entry)
+        vault.delete(entry)?
+        assert kept? == .Some(tokens) && vault.load<nz.serde.Value>(entry)?.is_none()
+    }
+}

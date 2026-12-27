@@ -1,0 +1,513 @@
+/// The optional Nuzky account at account.nuzky.app (`account/` in this repository). The system browser signs in, with an
+/// email and password or with Google, a listener on 127.0.0.1 takes the code back, and the tokens live only in the system
+/// keychain; the frontend gets the status, never a token. Nothing in Nuzky needs the account. Signed in, it keeps
+/// documents the app syncs between the user's computers, which the app reads and writes here, so the token never leaves
+/// this package.
+namespace nz.account
+
+pub const ISSUER: str = "https://account.nuzky.app"
+/// Nuzky's one client at the account server; it has no secret and must use PKCE.
+priv const CLIENT_ID: str = "nuzky-desktop"
+/// `nuzky` lets the token reach the account's settings later without signing in again.
+priv const SCOPE: str = "openid email profile offline_access nuzky"
+priv const AUTHORIZE: str = "/api/auth/oauth2/authorize"
+priv const TOKEN: str = "/api/auth/oauth2/token"
+priv const REVOKE: str = "/api/auth/oauth2/revoke"
+priv const USERINFO: str = "/api/auth/oauth2/userinfo"
+priv const SYNC: str = "/api/auth/sync"
+/// The server keeps each document under 256 KB; the answer holds every kind.
+priv const MAX_DOCUMENTS: u64 = 4_194_304
+/// Whose sign-in the keychain entry and the messages name.
+priv const NAME: str = "Nuzky account"
+priv const WHO: str = "Nuzky's account server"
+priv const FILE: str = "account.json"
+priv const SIGN_IN_TIMEOUT_NS: u64 = 300_000_000_000
+/// Tokens this close to expiring are renewed first; access tokens live an hour.
+priv const RENEW_BEFORE: u64 = 300
+
+priv const PAGE_DENIED: str = "Signing in was cancelled. Go back to Nuzky; you can close this tab."
+priv const PAGE_FAILED: str = "Signing in didn't work. Go back to Nuzky to see why."
+priv const PAGE_STALE: str = "This sign-in page is out of date. Go back to Nuzky and sign in again."
+
+/// What Settings › Account shows. It never carries a token.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "state")
+pub enum Status {
+    /// `email`: the account signed in to before, when there was one.
+    SignedOut { email: Option<str>, notice: Option<Notice> }
+    SignedIn { email: str, name: Option<str> }
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Notice {
+    /// The sign-in could not be renewed: it expired, or the account was deleted.
+    Ended
+    /// Signed out on this computer, but the server did not confirm ending the session.
+    NotRevoked
+}
+
+/// How the browser signs in: Google goes straight to Google's account chooser, Email to Nuzky's page.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Provider { Google, Email }
+
+/// One document as the account keeps it: revision 0 without a body is none yet. The body is left out when the app named
+/// this revision, so it has it already.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Remote {
+    pub revision: u64
+    pub body: Option<nz.serde.Value>
+}
+
+/// The account's documents by kind, and the account they belong to.
+@derive(Eq, Show)
+pub struct Documents {
+    pub subject: str
+    pub kinds: nz.serde.Sorted<Remote>
+}
+
+/// One revision in the account's history of a document.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Revision {
+    pub revision: u64
+    /// The name of the computer that stored it.
+    pub computer: str
+    /// Stored by this computer.
+    pub mine: bool
+    /// What changed, as that computer said.
+    pub label: str
+    /// Milliseconds since 1970.
+    pub at_ms: u64
+}
+
+/// A revision as the server lists it.
+@derive(nz.serde.Serde)
+priv struct Listed {
+    revision: u64
+    computer: str = ""
+    computer_id: str = ""
+    label: str = ""
+    at: str
+    body: Option<nz.serde.Value>
+}
+
+priv fn Listed.shown(l: Listed, host_id: str) -> Revision {
+    let ms = match try std.time.parse_rfc3339(l.at) { .Ok(at) => std.num.max(at.ns / 1_000_000, 0).to_u64(), .Err(_) => 0u64 }
+    Revision {
+        revision: l.revision,
+        computer: l.computer.clone(),
+        mine: !l.computer_id.is_empty() && l.computer_id == host_id,
+        label: l.label.clone(),
+        at_ms: ms,
+    }
+}
+
+@derive(Eq, Show)
+pub enum Stored {
+    /// The document's new revision.
+    Revision(u64)
+    /// Someone stored another revision meanwhile; this is the document as it is now.
+    Conflict(Remote)
+}
+
+pub struct Account {
+    priv issuer: str
+    /// Holds `account.json` (this computer's host id and the account signed in to) and the lock.
+    priv dir: str
+    priv vault: nz.account.oauth.Vault
+}
+
+/// account.nuzky.app, with the tokens in the system keychain.
+pub fn Account.new(dir: str) -> Account { Account { issuer: ISSUER, dir: dir.clone(), vault: .Keychain } }
+
+/// Another server and vault, for tests.
+pub fn Account.with(issuer: str, dir: str, vault: nz.account.oauth.Vault) -> Account {
+    Account { issuer: issuer.clone(), dir: dir.clone(), vault: vault.clone() }
+}
+
+/// Where the user changes their name or password or deletes the account, in the browser.
+pub fn Account.manage_url(a: Account) -> str { a.url("/account") }
+
+priv fn Account.url(a: Account, path: str) -> str { "${a.issuer}$path" }
+
+/// The account as stored; with `renew`, its tokens renewed first when they expire within five minutes. Without the network
+/// the sign-in stays as it was.
+pub fn Account.status(a: Account, renew: bool) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(a.dir)?
+    defer std.sys.close_quiet(move lock)
+    let .Some(reg) = Registration.load(a.dir) else { return signed_out(.None, .None) }
+    let .Some(tokens) = a.vault.load<Tokens>(reg.entry())? else { return signed_out(reg.email, .None) }
+    if renew && tokens.expires_at <= nz.account.oauth.now() + RENEW_BEFORE && a.refresh(mut reg, tokens)?.is_none() {
+        return signed_out(reg.email, .Some(.Ended))
+    }
+    signed_in(reg)
+}
+
+/// The tokens after a renewal, or those there are without an answer. None once the server refused the refresh token, which
+/// is then removed: it expired, was revoked, or the account was deleted. The name and email are read again, as they may
+/// have changed in the browser.
+priv fn Account.refresh(a: Account, mut reg: Registration, move tokens: Tokens) -> Option<Tokens> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let form = [("grant_type", "refresh_token"), ("client_id", CLIENT_ID), ("refresh_token", tokens.refresh_token.clone())]
+    match try nz.account.oauth.token_request(nz.account.oauth.http(), a.url(TOKEN), form) {
+        .Ok(fresh) => {
+            let renewed = Tokens {
+                access_token: fresh.access_token.clone(),
+                // A server that keeps the refresh token leaves it out.
+                refresh_token: fresh.refresh_token.clone() ?? tokens.refresh_token.clone(),
+                expires_at: nz.account.oauth.now().saturating_add(fresh.expires_in ?? 3600),
+            }
+            a.vault.save(reg.entry(), renewed)?
+            match try userinfo(a.url(USERINFO), renewed.access_token) {
+                .Ok(who) => if reg.subject == .Some(who.sub.clone()) {
+                    reg.email = .Some(who.email.clone())
+                    reg.name = who.name.clone()
+                    reg.save(a.dir)?
+                } else {
+                    std.Log.warn("The Nuzky account server named another account after renewing")
+                }
+                .Err(error) => std.Log.warn("Reading the Nuzky account after renewing failed: ${error.full()}")
+            }
+            .Some(renewed)
+        }
+        .Err(error) => {
+            if error is .Refused { code, .. } && (code == "invalid_grant" || code == "invalid_client") {
+                a.vault.delete(reg.entry())?
+                return .None
+            }
+            std.Log.warn("Renewing the Nuzky account sign-in failed; keeping the stored tokens: $error")
+            .Some(tokens)
+        }
+    }
+}
+
+/// Signs in through the system browser, which `open` shows the server's page in, and waits up to five minutes for it to
+/// come back. `another_account` asks for the sign-in page even when the browser is still signed in; Google always goes to
+/// Google.
+pub fn Account.sign_in(a: Account, provider: Provider, another_account: bool, cancel: std.sync.Shared<std.sync.Atomic<bool>>, open: (str) -> Result<(), nz.model.Error>) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    a.prepare()?
+    let listener = nz.account.oauth.Listener.bind()?
+    defer listener.close()
+    let attempt = nz.account.oauth.Attempt.new(listener.redirect_uri())?
+    let query: Vec<(str, str)> = [
+        ("response_type", "code"),
+        ("client_id", CLIENT_ID),
+        ("redirect_uri", attempt.redirect_uri.clone()),
+        ("scope", SCOPE),
+        ("state", attempt.state.clone()),
+        ("nonce", attempt.nonce.clone()),
+        ("code_challenge_method", "S256"),
+        ("code_challenge", attempt.challenge()),
+    ]
+    // Google chosen in Nuzky goes to Google even when the browser is signed in to another account here.
+    if provider is .Google { query.push(("provider", "google")) }
+    if another_account || provider is .Google { query.push(("prompt", "login")) }
+    if open(nz.account.oauth.with_query(a.url(AUTHORIZE), query)).is_err() {
+        fail nz.account.oauth.failed("SIGN_IN_FAILED: Could not open the browser")
+    }
+    let deadline = std.sys.Clock.now() + SIGN_IN_TIMEOUT_NS
+    while true {
+        let back = listener.next(deadline, cancel)?
+        match try nz.account.oauth.parse_callback(back.query, attempt.state, WHO) {
+            // Not this attempt's answer, such as a tab left from an earlier one: keep waiting.
+            .Err(.WrongState) => back.reply(400, PAGE_STALE)
+            .Err(.Failed { why }) => {
+                back.reply(400, PAGE_FAILED)
+                fail nz.account.oauth.failed("SIGN_IN_FAILED: $why")
+            }
+            .Ok(.Denied) => {
+                back.reply(200, PAGE_DENIED)
+                fail nz.account.oauth.failed("SIGN_IN_DENIED: Signing in was cancelled in the browser.")
+            }
+            .Ok(.Code(code)) => {
+                let result = try a.finish(attempt, code, cancel)
+                if result.is_ok() { back.redirect(a.url("/done")) } else { back.reply(200, PAGE_FAILED) }
+                return result?
+            }
+        }
+    }
+    fail nz.account.oauth.failed("SIGN_IN_FAILED: Could not open the browser")
+}
+
+/// Makes sure that a sign-in can be kept before the browser opens.
+priv fn Account.prepare(a: Account) needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    a.vault.check(NAME)?
+    let lock = lock(a.dir)?
+    defer std.sys.close_quiet(move lock)
+    let _ = Registration.load_or_create(a.dir)?
+}
+
+/// Exchanges the code, asks who signed in and keeps the tokens, ending the session of an account signed in to before only
+/// once this one is kept.
+priv fn Account.finish(a: Account, attempt: nz.account.oauth.Attempt, code: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("client_id", CLIENT_ID),
+        ("code", code.clone()),
+        ("code_verifier", attempt.verifier.clone()),
+        ("redirect_uri", attempt.redirect_uri.clone()),
+    ]
+    let response = match try nz.account.oauth.token_request(nz.account.oauth.http(), a.url(TOKEN), form) {
+        .Ok(response) => move response
+        .Err(.Refused { code: refusal, description }) => {
+            fail nz.account.oauth.failed("SIGN_IN_FAILED: $WHO did not accept the sign-in (${description ?? refusal}). Try again.")
+        }
+        .Err(.Other { error }) => fail nz.account.oauth.failed("SIGN_IN_FAILED: Could not reach $WHO: ${error.message}")
+    }
+    // Without a refresh token Nuzky would be signed out within the hour.
+    let .Some(refresh_token) = response.refresh_token.clone() else {
+        fail nz.account.oauth.failed("no refresh token").context("SIGN_IN_FAILED: The server did not let Nuzky stay signed in")
+    }
+    let tokens = Tokens {
+        access_token: response.access_token.clone(),
+        refresh_token,
+        expires_at: nz.account.oauth.now().saturating_add(response.expires_in ?? 3600),
+    }
+    let who = userinfo(a.url(USERINFO), tokens.access_token) catch { e => fail e.context("SIGN_IN_FAILED: Could not read which account signed in") }
+    let (reg, replaced) = a.keep(tokens, who, cancel)?
+    if replaced is .Some(old) { let _ = a.revoke(old) }
+    signed_in(reg)
+}
+
+/// Stores the tokens of `who`. Gives those they replace.
+priv fn Account.keep(a: Account, tokens: Tokens, who: UserInfo, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> (Registration, Option<Tokens>) needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(a.dir)?
+    defer std.sys.close_quiet(move lock)
+    // Cancel, or another sign-in started meanwhile, wins over this answer.
+    if nz.account.oauth.is_cancelled(cancel) { fail nz.account.oauth.failed("CANCELLED: Signing in was cancelled.") }
+    let reg = Registration.load_or_create(a.dir)?
+    let replaced: Option<Tokens> = a.vault.load<Tokens>(reg.entry()) ?? .None
+    a.vault.save(reg.entry(), tokens)?
+    reg.subject = .Some(who.sub.clone())
+    reg.email = .Some(who.email.clone())
+    reg.name = who.name.clone()
+    reg.save(a.dir)?
+    (reg, replaced)
+}
+
+priv fn Account.revoke(a: Account, tokens: Tokens) -> bool needs { nz.account.oauth.Host } {
+    nz.account.oauth.revoke(nz.account.oauth.http(), a.url(REVOKE), CLIENT_ID, tokens.refresh_token, NAME)
+}
+
+/// Ends the session on the server and removes the tokens. The email stays, so Settings can say which account was signed in
+/// to.
+pub fn Account.sign_out(a: Account) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(a.dir)?
+    defer std.sys.close_quiet(move lock)
+    let .Some(reg) = Registration.load(a.dir) else { return signed_out(.None, .None) }
+    let revoked = match try a.vault.load<Tokens>(reg.entry()) {
+        .Ok(.Some(tokens)) => a.revoke(tokens)
+        .Ok(.None) => true
+        .Err(error) => {
+            std.Log.warn("Reading the Nuzky account sign-in to end it failed: ${error.full()}")
+            false
+        }
+    }
+    a.vault.delete(reg.entry())?
+    signed_out(reg.email, if revoked { .None } else { .Some(.NotRevoked) })
+}
+
+/// Forgets who signed in here, as their account is deleted.
+pub fn Account.forget(a: Account) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(a.dir)?
+    defer std.sys.close_quiet(move lock)
+    if Registration.load(a.dir) is .Some(reg) {
+        a.vault.delete(reg.entry())?
+        let empty = Registration { host_id: reg.host_id.clone(), subject: .None, email: .None, name: .None }
+        empty.save(a.dir)?
+    }
+    signed_out(.None, .None)
+}
+
+@derive(nz.serde.Serde)
+priv struct AllDocuments { documents: nz.serde.Sorted<Remote> }
+
+@derive(nz.serde.Serde, Copy)
+priv struct NewRevision { revision: u64 }
+
+@derive(nz.serde.Serde)
+priv struct AllRevisions { revisions: Vec<Listed> }
+
+/// The account's documents, without the bodies of the revisions in `known`; none when signed out.
+pub fn Account.documents(a: Account, known: [(str, u64)]) -> Option<Documents> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let query: Vec<(str, str)> = []
+    for (kind, revision) in known { query.push((kind.clone(), "$revision")) }
+    let request = nz.sys.Request { url: nz.account.oauth.with_query(a.url(SYNC), query) }
+    let .Some(answer) = a.authorized(.None, request)? else { return .None }
+    let (subject, status, body) = answer
+    if status != 200 { fail nz.account.oauth.failed("SYNC_FAILED: $WHO answered $status") }
+    let all = read<AllDocuments>(body, "SYNC_FAILED: Reading the account's documents")?
+    .Some(Documents { subject, kinds: all.documents })
+}
+
+/// Stores `body` as the next revision of `kind` over `revision`, the one this computer last had from the account
+/// `subject`, saying it comes from `computer` and what changed (`label`); none when signed out or signed in to another
+/// account meanwhile.
+pub fn Account.store(a: Account, subject: str, kind: str, revision: u64, body: nz.serde.Value, computer: str, label: str) -> Option<Stored> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let origin = object([
+        ("computer", nz.serde.Value.Text(first_chars(computer, 80))),
+        ("computerId", nz.serde.Value.Text(a.host_id())),
+        ("label", nz.serde.Value.Text(first_chars(label, 200))),
+    ])
+    let sent = object([("revision", nz.serde.Value.Unsigned(revision)), ("body", body.clone()), ("origin", origin)])
+    let request = nz.sys.Request {
+        method: .Put,
+        url: "${a.url(SYNC)}/${nz.account.oauth.encode(kind)}",
+        headers: [("Content-Type", "application/json")],
+        body: std.bytes.of_str(std.json.encode(sent)),
+    }
+    let .Some(answer) = a.authorized(.Some(subject.clone()), request)? else { return .None }
+    match answer.1 {
+        200 => .Some(Stored.Revision(read<NewRevision>(answer.2, "SYNC_FAILED: Reading the new revision")?.revision))
+        409 => .Some(Stored.Conflict(read<Remote>(answer.2, "SYNC_FAILED: Reading the account's document")?))
+        413 => fail nz.account.oauth.failed("TOO_LARGE: $WHO keeps at most 256 KB of each")
+        status => fail nz.account.oauth.failed("SYNC_FAILED: $WHO answered $status")
+    }
+}
+
+/// The revisions of `kind` the account keeps, newest first; none when signed out.
+pub fn Account.history(a: Account, kind: str) -> Option<Vec<Revision>> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let .Some(answer) = a.read("${a.url(SYNC)}/${nz.account.oauth.encode(kind)}/history")? else { return .None }
+    let all = read<AllRevisions>(answer, "SYNC_FAILED: Reading the history")?
+    let host_id = a.host_id()
+    let shown: Vec<Revision> = []
+    for listed in all.revisions { shown.push(listed.shown(host_id)) }
+    .Some(shown)
+}
+
+/// One revision of `kind` with its body; none when signed out or the account no longer keeps it.
+pub fn Account.revision(a: Account, kind: str, revision: u64) -> Option<(Revision, nz.serde.Value)> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let .Some(answer) = a.read("${a.url(SYNC)}/${nz.account.oauth.encode(kind)}/history/$revision")? else { return .None }
+    let listed = read<Listed>(answer, "SYNC_FAILED: Reading the revision")?
+    let shown = listed.shown(a.host_id())
+    match listed.body { .Some(body) => .Some((shown, body.clone())), .None => .None }
+}
+
+/// This data folder's id, which the account keeps beside what it stores.
+priv fn Account.host_id(a: Account) -> str needs { nz.account.oauth.Host } {
+    match Registration.load(a.dir) { .Some(reg) => reg.host_id.clone(), .None => "" }
+}
+
+/// A GET with the access token; none when signed out or not found.
+priv fn Account.read(a: Account, url: str) -> Option<str> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let .Some(answer) = a.authorized(.None, nz.sys.Request { url: url.clone() })? else { return .None }
+    match answer.1 {
+        200 => .Some(answer.2.clone())
+        404 => .None
+        status => fail nz.account.oauth.failed("SYNC_FAILED: $WHO answered $status")
+    }
+}
+
+/// Sends a request with the access token, renewed first when it is about to expire, and once more after a renewal when the
+/// server refused it. Answers the account, the status and the body; none when signed out, the sign-in ended or it is
+/// another account than `subject`.
+priv fn Account.authorized(a: Account, subject: Option<str>, request: nz.sys.Request) -> Option<(str, u32, str)> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    for renew in [false, true] {
+        let .Some(access) = a.access(renew)? else { return .None }
+        if subject is .Some(wanted) && wanted != access.0 { return .None }
+        let sent = request.clone()
+        sent.headers.push(("Authorization", "Bearer ${access.1}"))
+        sent.headers.push(("Accept", "application/json"))
+        let answer = nz.sys.send(nz.account.oauth.http(), sent, MAX_DOCUMENTS) catch {
+            e => fail nz.account.oauth.failed("SYNC_FAILED: Could not reach $WHO: $e")
+        }
+        if answer.head.status == 401 && !renew { continue }
+        return .Some((access.0.clone(), answer.head.status, nz.account.oauth.text_of(answer)?))
+    }
+    fail nz.account.oauth.failed("SYNC_FAILED: $WHO did not accept the sign-in")
+}
+
+/// The account and its access token, renewed first when it expires within five minutes, or at once with `renew`; none when
+/// signed out or the server no longer renews it.
+priv fn Account.access(a: Account, renew: bool) -> Option<(str, str)> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(a.dir)?
+    defer std.sys.close_quiet(move lock)
+    let .Some(reg) = Registration.load(a.dir) else { return .None }
+    let .Some(tokens) = a.vault.load<Tokens>(reg.entry())? else { return .None }
+    if renew || tokens.expires_at <= nz.account.oauth.now() + RENEW_BEFORE {
+        let .Some(fresh) = a.refresh(mut reg, tokens)? else { return .None }
+        tokens = fresh
+    }
+    let .Some(subject) = reg.subject.clone() else { fail nz.account.oauth.failed("SYNC_FAILED: the sign-in names no account") }
+    .Some((subject, tokens.access_token.clone()))
+}
+
+priv fn object(move fields: Vec<(str, nz.serde.Value)>) -> nz.serde.Value {
+    let m = nz.serde.Sorted.new<nz.serde.Value>()
+    for (name, value) in move fields { m.insert(name, value) }
+    nz.serde.Value.Object(m)
+}
+
+priv fn first_chars(text: str, most: u64) -> str {
+    let (at, count) = (0u64, 0u64)
+    while at < text.len() && count < most {
+        at += std.text.decode_char(text, at).len
+        count += 1
+    }
+    text[0..at].clone()
+}
+
+/// JSON as a value of `T`; `what` says what was read when it is none.
+priv fn read<T: std.Json>(text: str, what: str) -> T fails { nz.model.Error } {
+    match nz.account.oauth.read_json<T>(text) {
+        .Ok(value) => move value
+        .Err(why) => fail nz.account.oauth.failed(why).context(what)
+    }
+}
+
+/// This computer's sign-in, beside Nuzky's data. Nothing here is secret.
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct Registration {
+    /// Keeps this data folder's keychain entry apart from another's.
+    host_id: str
+    /// The account's `sub`, which stays when its email changes.
+    subject: Option<str>
+    email: Option<str>
+    name: Option<str>
+}
+
+fn Registration.load(dir: str) -> Option<Registration> needs { nz.account.oauth.Host } { nz.account.oauth.load_registration<Registration>(dir, FILE) }
+
+fn Registration.load_or_create(dir: str) -> Registration needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    if Registration.load(dir) is .Some(reg) { return reg }
+    let reg = Registration { host_id: nz.account.oauth.new_host_id(dir, FILE)?, subject: .None, email: .None, name: .None }
+    reg.save(dir)?
+    reg
+}
+
+fn Registration.save(r: Registration, dir: str) needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    nz.account.oauth.save_registration(dir, FILE, r)?
+}
+
+fn Registration.entry(r: Registration) -> nz.account.oauth.Entry { nz.account.oauth.Entry { name: NAME, host_id: r.host_id.clone() } }
+
+/// One token set, replaced as a whole. It cannot be shown, so it cannot end up in a log.
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct Tokens {
+    access_token: str
+    refresh_token: str
+    /// Unix seconds.
+    expires_at: u64
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct UserInfo { sub: str, email: str, name: Option<str> }
+
+/// Who the access token belongs to, as the server says over TLS.
+priv fn userinfo(url: str, access_token: str) -> UserInfo needs { nz.sys.Http } fails { nz.model.Error } {
+    let request = nz.sys.Request { url: url.clone(), headers: [("Authorization", "Bearer $access_token"), ("Accept", "application/json")] }
+    let answer = nz.sys.send(nz.account.oauth.http(), request, nz.account.oauth.MAX_BYTES) catch { e => fail e.error() }
+    if answer.head.status != 200 { fail nz.account.oauth.failed("the account server answered ${answer.head.status}") }
+    let who = read<UserInfo>(nz.account.oauth.text_of(answer)?, "Reading the account")?
+    if who.sub.is_empty() || who.email.is_empty() { fail nz.account.oauth.failed("the account server named no account") }
+    if who.name is .Some(name) && nz.unicode.trim(name).is_empty() { who.name = .None }
+    who
+}
+
+/// Held while the sign-in is read or changed, so two windows never refresh the same rotating token.
+priv fn lock(dir: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { nz.model.Error } { nz.account.oauth.lock(dir, "account.lock", NAME)? }
+
+priv fn signed_in(reg: Registration) -> Status { Status.SignedIn { email: reg.email.clone() ?? "", name: reg.name.clone() } }
+
+priv fn signed_out(email: Option<str>, notice: Option<Notice>) -> Status { Status.SignedOut { email: email.clone(), notice } }

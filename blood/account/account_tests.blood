@@ -1,0 +1,73 @@
+namespace nz.account
+
+priv const EMAIL: str = "editor@example.test"
+
+priv fn app(s: nz.account.oauth.Server) -> Account { Account.with(s.issuer, s.dir, .File { path: "${s.dir}/tokens.json" }) }
+
+priv fn sign_in(s: nz.account.oauth.Server, provider: Provider) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let cancel = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move cancel)
+    let issuer = s.issuer.clone()
+    app(s).sign_in(provider, false, cancel, { url => nz.account.oauth.browse(issuer, url) })?
+}
+
+test "the account signs in renews and signs out" {
+    provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+        let s = nz.account.oauth.Server.new()?
+        defer s.close()
+        let jana = Status.SignedIn { email: EMAIL, name: .Some("Jana") }
+        assert app(s).status(true)? == Status.SignedOut { email: .None, notice: .None }
+        assert sign_in(s, .Google)? == jana && s.page() == "the server's page"
+        let asked = nz.account.oauth.field(s.state(), "authorize")
+        assert asked.contains("\"provider\":\"google\"") && asked.contains("\"prompt\":\"login\"") && asked.contains("\"scope\":\"openid email profile offline_access nuzky\"")
+        assert std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${s.dir}/tokens.json"))?.mode & 0x1ff == 0x180
+        // Signing in again ends the session before.
+        assert sign_in(s, .Email)? == jana
+        assert nz.account.oauth.field(s.state(), "revokes").contains("\"token\":\"test-refresh-1\"")
+        s.set("{\"expires_in\":60,\"who\":{\"sub\":\"u1\",\"email\":\"new@example.test\",\"name\":\" \"}}")
+        let _ = sign_in(s, .Email)?
+        assert app(s).status(true)? == Status.SignedIn { email: "new@example.test", name: .None }
+        // Without an answer the sign-in stays as it was.
+        s.set("{\"refresh_error\":[503,{}]}")
+        assert app(s).status(true)? == Status.SignedIn { email: "new@example.test", name: .None }
+        s.set("{\"refresh_error\":[400,{\"error\":\"invalid_grant\"}]}")
+        let ended = app(s).status(true)?
+        std.test.assert_eq("ended", std.json.encode(ended), "{\"state\":\"signedOut\",\"email\":\"new@example.test\",\"notice\":\"ended\"}")
+        assert app(s).sign_out()? == Status.SignedOut { email: .Some("new@example.test"), notice: .None }
+        assert app(s).forget()? == Status.SignedOut { email: .None, notice: .None } && app(s).status(false)? == Status.SignedOut { email: .None, notice: .None }
+    }
+}
+
+test "documents are read and stored for the account they belong to" {
+    provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+        let s = nz.account.oauth.Server.new()?
+        defer s.close()
+        assert app(s).documents([])?.is_none() && app(s).history("style")?.is_none()
+        let _ = sign_in(s, .Email)?
+        s.set(r#"{"statuses":[401],"documents":{
+            "": [200, {"documents": {"style": {"revision": 3, "body": {"b": 1, "a": [1.5]}}, "looks": {"revision": 0}}}],
+            "/my%20style": [409, {"revision": 4, "body": "x"}],
+            "/style": [200, {"revision": 5}],
+            "/style/history": [200, {"revisions": [{"revision": 2, "computer": "Mac", "computerId": "other", "label": "l", "at": "2026-12-27T10:00:00.125Z"}, {"revision": 1, "at": "?"}]}],
+            "/style/history/2": [200, {"revision": 2, "at": "2026-12-27T10:00:00Z", "body": {"a": 1}}]
+        }}"#)
+        let documents = app(s).documents([("style", 2)])?
+        assert documents is .Some(all) && all.subject == "u1" && all.kinds.keys == ["looks", "style"]
+            && std.json.encode(all.kinds.values[1]) == "{\"revision\":3,\"body\":{\"a\":[1.5],\"b\":1}}" && all.kinds.values[0].body.is_none()
+        // Refused once, the request goes again with a renewed token.
+        std.test.assert_eq("tokens", nz.account.oauth.field(s.state(), "tokens_seen"), "[\"test-access-1\",\"test-access-2\"]")
+        let body = nz.serde.parse("{\"z\":1}")?
+        assert app(s).store("u1", "style", 3, body, "M".repeat(90), "é")? == .Some(Stored.Revision(5))
+        assert app(s).store("u1", "my style", 3, body, "", "")? == .Some(Stored.Conflict(Remote { revision: 4, body: .Some(nz.serde.Value.Text("x")) }))
+        assert app(s).store("another", "style", 3, body, "", "")?.is_none()
+        let sent = nz.account.oauth.field(s.state(), "sync")
+        assert sent.contains("\"computer\":\"${"M".repeat(80)}\",\"computerId\":\"urn:uuid:") && sent.contains("\"revision\":3") && sent.contains("[\"PUT\",\"/api/auth/sync/my%20style\"")
+        let history = app(s).history("style")? ?? []
+        assert history.len() == 2 && history[0].at_ms == 1_798_365_600_125 && !history[0].mine && history[1].at_ms == 0
+        assert app(s).revision("style", 2)? is .Some(kept) && kept.0.revision == 2 && std.json.encode(kept.1) == "{\"a\":1}"
+        assert app(s).revision("style", 9)?.is_none()
+        s.set("{\"statuses\":[413,500]}")
+        assert nz.account.oauth.starts((try app(s).store("u1", "style", 3, body, "", "")).err(), "TOO_LARGE: Nuzky's account server keeps at most 256 KB of each")
+        assert nz.account.oauth.starts((try app(s).history("style")).err(), "SYNC_FAILED: Nuzky's account server answered 500")
+    }
+}

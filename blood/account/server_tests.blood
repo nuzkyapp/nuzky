@@ -1,0 +1,275 @@
+/// A server on this computer that plays OpenAI's sign-in and Nuzky's account server, and the browser that a person signs
+/// in with. It ends when its input does, so also with a test that failed.
+namespace nz.account.oauth
+
+/// Everything a test of this package runs in.
+bundle Around = { nz.sys.Live, std.Log.Null }
+
+priv const SCRIPT: str = r#"
+import base64, hashlib, http.server, json, os, subprocess, sys, threading, time, urllib.request
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+key = sys.argv[1]
+CLIENT, EMAIL = "oaiapp_nuzky_test", "editor@example.test"
+SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+state = {"authorize": [], "token_requests": [], "revokes": [], "refresh_error": None, "revoke_status": 200, "denied": False, "hold": False,
+         "plan": True, "expires_in": 3600, "generation": 0, "current_refresh": "", "last": None, "models": {"models": []}, "model_statuses": [],
+         "tokens_seen": [], "pages": [], "problems": [], "documents": {}, "statuses": [], "sync": [], "who": {"sub": "u1", "email": EMAIL, "name": "Jana"}}
+lock = threading.RLock()
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+def token(claims):
+    signed = b64(json.dumps({"alg": "RS256", "kid": "test-key"}).encode()) + "." + b64(json.dumps(claims).encode())
+    done = subprocess.run(["/usr/bin/openssl", "dgst", "-sha256", "-sign", key], input=signed.encode(), capture_output=True, check=True)
+    return signed + "." + b64(done.stdout)
+
+def check(ok, what):
+    if not ok:
+        state["problems"].append(what)
+
+class Answers(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def answer(self, status, body=b"", headers=()):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def any(self):
+        text = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        url = urlsplit(self.path)
+        query, form = dict(parse_qsl(url.query)), dict(parse_qsl(text, keep_blank_values=True))
+        issuer = f"http://127.0.0.1:{self.server.server_port}"
+        path = url.path
+        if path == "/_state":
+            return self.answer(200, state)
+        if path == "/_set":
+            state.update(json.loads(text))
+            return self.answer(200)
+        if path == "/_browse":
+            threading.Thread(target=browse, args=(text,), daemon=True).start()
+            return self.answer(200)
+        with lock:
+            bearer = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+            if path == "/v1/models":
+                state["tokens_seen"].append(bearer)
+                return self.answer(state["model_statuses"].pop(0) if state["model_statuses"] else 200, state["models"])
+            if path.endswith("/authorize"):
+                state["authorize"].append(query)
+                back = [("state", query["state"])]
+                if state["denied"]:
+                    back.append(("error", "access_denied"))
+                else:
+                    back += [("code", "test-code"), ("scope", SCOPES)]
+                    if query["client_id"] == "dynamic_agent_client":
+                        back.append(("client_id", CLIENT))
+                check(query["redirect_uri"].startswith("http://127.0.0.1:") and query["redirect_uri"].endswith("/auth/callback"), "redirect_uri")
+                return self.answer(302, headers=[("Location", query["redirect_uri"] + "?" + urlencode(back))])
+            if path == "/.well-known/jwks.json":
+                modulus = subprocess.run(["/usr/bin/openssl", "rsa", "-in", key, "-noout", "-modulus"], capture_output=True, check=True).stdout
+                n = bytes.fromhex(modulus.decode().strip().split("=")[1])
+                return self.answer(200, {"keys": [{"kty": "RSA", "kid": "test-key", "alg": "RS256", "use": "sig", "n": b64(n), "e": "AQAB"}]})
+            if path.endswith("/token"):
+                state["token_requests"].append(form)
+                refresh = form["grant_type"] == "refresh_token"
+                if path.startswith("/api/accounts"):
+                    check(form["client_id"] == CLIENT and form["resource"] == "https://api.openai.com/v1", "client or resource")
+                if refresh:
+                    check("scope" not in form, "scope in a refresh")
+                    if state["refresh_error"]:
+                        return self.answer(*state["refresh_error"])
+                    if form["refresh_token"] != state["current_refresh"]:
+                        return self.answer(400, {"error": "invalid_grant"})
+                else:
+                    asked = state["authorize"][-1]
+                    challenge = b64(hashlib.sha256(form["code_verifier"].encode()).digest())
+                    check(form["code"] == "test-code" and form["redirect_uri"] == asked["redirect_uri"], "code or redirect_uri")
+                    check(asked["code_challenge_method"] == "S256" and asked["code_challenge"] == challenge, "PKCE")
+                state["generation"] += 1
+                n = state["generation"]
+                state["current_refresh"] = f"test-refresh-{n}"
+                scope = SCOPES if state["plan"] else "openid profile email offline_access resource.invoke"
+                claims = {"iss": issuer, "aud": CLIENT, "azp": CLIENT, "exp": int(time.time()) + 3600, "nonce": state["authorize"][-1]["nonce"], "sub": "test-editor", "email": EMAIL}
+                state["last"] = {"access_token": f"test-access-{n}", "refresh_token": state["current_refresh"], "id_token": token(claims),
+                                 "expires_in": state["expires_in"] + (n if refresh else 0), "scope": scope + (f" refreshed-{n}" if refresh else "")}
+        while state["hold"]:
+            time.sleep(0.01)
+        with lock:
+            if path.endswith("/token"):
+                return self.answer(200, state["last"])
+            if path.endswith("/revoke"):
+                state["revokes"].append(form)
+                return self.answer(state["revoke_status"])
+            if path.endswith("/userinfo"):
+                return self.answer(200, state["who"])
+            if path == "/done":
+                return self.answer(200, b"the server's page")
+            if path.startswith("/api/auth/sync"):
+                state["tokens_seen"].append(bearer)
+                state["sync"].append([self.command, self.path, json.loads(text) if text else None])
+                if state["statuses"]:
+                    return self.answer(state["statuses"].pop(0), {})
+                known = state["documents"].get(path.removeprefix("/api/auth/sync"))
+                return self.answer(known[0], known[1]) if known else self.answer(404, {})
+        check(False, f"unexpected {self.command} {self.path}")
+        self.answer(500)
+
+    do_GET = do_POST = do_PUT = any
+
+def browse(url):
+    try:
+        page = urllib.request.urlopen(url, timeout=10).read().decode()
+    except Exception as error:
+        page = f"{error}"
+    state["pages"].append(page)
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, *_):
+        pass
+
+server = Server(("127.0.0.1", 0), Answers)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print(server.server_port, flush=True)
+sys.stdin.read()
+os._exit(0)
+"#
+
+priv fn openssl(args: [str], input: str) -> Vec<u8> needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("/usr/bin/openssl")
+    command.args = args.to_vec()
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    let _ = (try child.write_all(input)).is_ok()
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    while (child.read_stdout_some(mut out) ?? 0) > 0 { }
+    let exit = child.close_exit()?
+    if !(exit is .Code { code } && code == 0) { fail std.sys.io(.Invalid, "openssl") }
+    out.into_vec()
+}
+
+/// A key to sign with, in a file.
+fn new_key(path: str) needs { std.sys.Process } fails { std.sys.IoError } { let _ = openssl(["genrsa", "-out", path.clone(), "2048"], "")? }
+
+fn signed(key: str, header: str, claims: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let text = "${std.enc.base64_str(header, .UrlNoPad)}.${std.enc.base64_str(claims, .UrlNoPad)}"
+    let signature = openssl(["dgst", "-sha256", "-sign", key.clone()], text)?
+    "$text.${std.enc.base64_str(signature.view_of(), .UrlNoPad)}"
+}
+
+/// The public half of a key as the base64url of its modulus.
+fn modulus(key: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let said = std.text.from_utf8_lossy(openssl(["rsa", "-in", key.clone(), "-noout", "-modulus"], "")?.view_of()).trim()
+    let bytes = std.enc.hex_decode_vec(said[8..said.len()]) ?? []
+    std.enc.base64_str(bytes.view_of(), .UrlNoPad)
+}
+
+linear struct Server {
+    issuer: str
+    /// A data folder of the test's own.
+    dir: str
+    temp: std.r#test.TempDir
+    child: std.sys.IoChild
+}
+
+fn Server.new() -> Server needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.new()?
+    errdefer temp.close_quiet()
+    let dir = temp.path().clone()
+    new_key("$dir/key")?
+    let command = std.sys.command("/usr/bin/env")
+    command.args = ["python3", "-I", "-c", SCRIPT, "$dir/key"]
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    errdefer child.abort()
+    let said = std.bytes.Bytes.new()
+    while !(said.to_str() ?? "").contains("\n") {
+        if child.read_stdout_some(mut said)? == 0 { fail std.sys.io(.UnexpectedEof, "the server") }
+    }
+    Server { issuer: "http://127.0.0.1:${(said.to_str() ?? "").trim()}", dir, temp: move temp, child: move child }
+}
+
+fn Server.close(move s: Server) needs { std.sys.Process, std.sys.Fs } {
+    let Server { child, temp, .. } = move s
+    child.close_stdin()
+    let _ = (try child.close_exit()).is_ok()
+    temp.close_quiet()
+}
+
+/// Sends `body` to `path` and gives back what the server says.
+fn said(issuer: str, path: str, body: str) -> str needs { nz.sys.Http } {
+    let request = nz.sys.Request { method: .Post, url: "$issuer$path", body: std.bytes.of_str(body) }
+    match try nz.sys.send(nz.sys.HttpOptions { https_only: false }, request, 16 << 20) {
+        .Ok(answer) => std.text.from_utf8_lossy(answer.body.view_of())
+        .Err(e) => "$e"
+    }
+}
+
+fn Server.set(s: Server, change: str) needs { nz.sys.Http } { let _ = said(s.issuer, "/_set", change) }
+
+/// Has the browser open `url`, as the person would.
+fn browse(issuer: str, url: str) -> Result<(), nz.model.Error> needs { nz.sys.Http } {
+    let _ = said(issuer, "/_browse", url)
+    .Ok(())
+}
+
+/// What the server saw and what it goes by. Fails when a request was not as it has to be.
+fn Server.state(s: Server) -> nz.serde.Value needs { nz.sys.Http, std.test.Asserts } {
+    let state = nz.serde.parse(said(s.issuer, "/_state", "")) ?? nz.serde.Value.Null
+    std.test.assert_eq("problems", field(state, "problems"), "[]")
+    state
+}
+
+/// The page the browser showed last, which can come a moment after the sign-in is over.
+fn Server.page(s: Server) -> str needs { nz.sys.Http, std.sys.Clock } {
+    for _ in 0..200u64 {
+        let state = nz.serde.parse(said(s.issuer, "/_state", "")) ?? nz.serde.Value.Null
+        if state.get("pages") is .Some(.List(pages)) && !pages.is_empty() { return pages[pages.len() - 1].as_str().map({ move p => p.to_owned() }) ?? "" }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    "no page"
+}
+
+/// `value[name]` as JSON.
+fn field(value: nz.serde.Value, name: str) -> str { match value.get(name) { .Some(held) => std.json.encode(held), .None => "nothing" } }
+
+fn count(value: nz.serde.Value, name: str) -> u64 { match value.get(name) { .Some(.List(held)) => held.len(), _ => 0 } }
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn starts(error: Option<nz.model.Error>, with: str) -> bool { match error { .Some(e) => e.full().starts_with(with), .None => false } }
+
+/// Raises `cancel` once the server got the request for the tokens, then lets it answer.
+priv linear struct Watch { issuer: str, cancel: std.sync.Shared<std.sync.Atomic<bool>> }
+
+fn cancel_on_exchange(s: Server, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> std.sys.Thread<()> needs { std.sys.Threads, nz.sys.Http, std.sys.Clock } fails { std.sys.IoError } {
+    s.set("{\"hold\":true}")
+    match move std.sys.Thread.spawn(Watch { issuer: s.issuer.clone(), cancel: cancel.share() }, .{}, { move w => watch(move w) }) {
+        .Ok(thread) => move thread
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Watch { cancel: held, .. } = move arg
+            std.sync.Shared.release_atomic(move held)
+            fail error
+        }
+    }
+}
+
+priv fn watch(move w: Watch) needs { nz.sys.Http, std.sys.Clock } {
+    let Watch { issuer, cancel } = move w
+    for _ in 0..500u64 {
+        if said(issuer, "/_state", "").contains("authorization_code") { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    cancel.with({ flag => flag.store(true, .Release) })
+    std.sync.Shared.release_atomic(move cancel)
+    let _ = said(issuer, "/_set", "{\"hold\":false}")
+}
