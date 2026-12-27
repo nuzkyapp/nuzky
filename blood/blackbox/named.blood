@@ -1,0 +1,110 @@
+/// The compact answers of the tools by name, as the Rust tests read them.
+namespace nz.blackbox
+
+/// An agent reads the clips of get_state as `[id, startUs, durationUs, text or sourceInUs, other settings]`, with what
+/// many clips of a track share on the track, a word of get_transcript as `i start_us-end_us?p text (pause N)` on a line
+/// of its own and a sentence as `from-to start_us-end_us text`. The tests read each of them by the name of its part.
+pub fn named(tool: str, answer: Json) -> Json needs { std.test.Asserts } {
+    if tool == "get_transcript" { return named_transcript(answer) }
+    if tool == "get_state" { return named_state(answer) }
+    answer.clone()
+}
+
+/// Arguments of get_state that ask for every clip of the project whole, by the ids of `state`.
+pub fn every_clip(state: Json) -> str needs { std.test.Asserts } {
+    let ids: Vec<Json> = []
+    for track in state.list("tracks") {
+        for clip in track.list("clips") { ids.push(clip.at("id")) }
+    }
+    "{clip_ids: ${Json.of_list(move ids)}}"
+}
+
+priv const OF_THE_CLIP: [str; 7] = ["animIn", "animOut", "animLoop", "keyframes", "transitionIn", "effects", "layer"]
+
+priv fn named_state(state: Json) -> Json needs { std.test.Asserts } {
+    let out = state.clone()
+    if state.has("tracks") {
+        let tracks: Vec<Json> = []
+        for track in state.list("tracks") {
+            let clips: Vec<Json> = []
+            if track.has("clips") {
+                for clip in track.list("clips") { clips.push(if clip.value.is_array() { named_clip(track, clip) } else { clip.clone() }) }
+            }
+            let named_track = track.clone()
+            if track.has("clips") { named_track.set("clips", Json.of_list(move clips)) }
+            tracks.push(move named_track)
+        }
+        out.set("tracks", Json.of_list(move tracks))
+    }
+    if state.has("assets_folder") {
+        let folder = state.str("assets_folder")
+        for i in 0..state.len("assets") {
+            if !state.has("assets/$i/path") {
+                out.set("assets/$i/path", Json.of_text(std.path.join(folder, state.str("assets/$i/name"))))
+            }
+        }
+    }
+    out
+}
+
+priv fn named_clip(track: Json, clip: Json) -> Json needs { std.test.Asserts } {
+    let is_text = track.at("kind") == Json.of_text("text")
+    let content = if clip.has("4") { clip.at("4") } else { json("{}") }
+    let out = json("{id: ${clip.at("0")}, startUs: ${clip.at("1")}, durationUs: ${clip.at("2")}}")
+    for field in OF_THE_CLIP {
+        if content.has(field) {
+            out.set(field, content.at(field))
+            content.remove(field)
+        }
+    }
+    if !content.has("type") { content.set("type", Json.of_text(if is_text { "text" } else { "media" })) }
+    if !clip.is_null("3") { content.set(if is_text { "text" } else { "sourceInUs" }, clip.at("3")) }
+    for name in track.names("") {
+        if name.starts_with("shared_") {
+            let field = name["shared_".len()..].clone()
+            if !content.has(field) { content.set(field, track.at(name)) }
+        }
+    }
+    out.set("content", content)
+    out
+}
+
+priv fn named_transcript(answer: Json) -> Json needs { std.test.Asserts } {
+    let out = answer.clone()
+    if answer.has("words") {
+        let words: Vec<Json> = []
+        for sentence in answer.list("words") {
+            for line in sentence.str("").lines() { words.push(named_word(line)) }
+        }
+        out.set("words", Json.of_list(move words))
+    }
+    if answer.has("sentences") {
+        let sentences: Vec<Json> = []
+        for sentence in answer.list("sentences") {
+            let line = sentence.str("")
+            let (words, rest) = cut(line, " ")
+            let (time, text) = cut(rest, " ")
+            let (from, to) = cut(words, "-")
+            let (start, end) = cut(time, "-")
+            sentences.push(json("{from: $from, to: $to, start_us: $start, end_us: $end, text: ${quoted(text)}}"))
+        }
+        out.set("sentences", Json.of_list(move sentences))
+    }
+    out
+}
+
+priv fn named_word(line: str) -> Json needs { std.test.Asserts } {
+    let (i, rest) = cut(line, " ")
+    let (at, said) = cut(rest, " ")
+    let (span, doubt) = if at.contains("?") { cut(at, "?") } else { (at.clone(), "") }
+    let (start, end) = cut(span, "-")
+    let text = if said.contains(" (pause ") { cut(said, " (pause ").0 } else { said.clone() }
+    let p = if doubt.is_empty() { "null" } else { doubt.clone() }
+    json("{i: $i, start_us: $start, end_us: $end, text: ${quoted(text)}, p: $p}")
+}
+
+/// `text` before and after the first `mark`, which has to be there.
+pub fn cut(text: str, mark: str) -> (str, str) needs { std.test.Asserts } {
+    let at = text.find(mark) ?? die<u64>("there is no \"$mark\" in \"$text\"")
+    (text[..at].clone(), text[at + mark.len()..].clone())
+}

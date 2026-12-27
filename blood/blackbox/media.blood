@@ -1,0 +1,122 @@
+/// Media made with FFmpeg, and what a drawn or exported picture is compared with.
+namespace nz.blackbox
+
+/// Runs `ffmpeg` with `args`, which end with the file it writes.
+pub fn Home.ffmpeg(h: Home, args: [str]) needs { Machine, std.test.Asserts } {
+    let all: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    for arg in args { all.push(arg.clone()) }
+    let _ = h.tool("ffmpeg", all)
+}
+
+/// Makes the file `rel` of the home from FFmpeg's own `inputs`, such as `testsrc2=s=64x64:d=1`, with the options
+/// `output`, and answers its path.
+pub fn Home.media(h: Home, rel: str, inputs: [str], output: [str]) -> str needs { Machine, std.test.Asserts } {
+    h.folder(std.path.parent(rel) ?? "")
+    let args: Vec<str> = []
+    for input in inputs {
+        args.push("-f")
+        args.push("lavfi")
+        args.push("-i")
+        args.push(input.clone())
+    }
+    for option in output { args.push(option.clone()) }
+    args.push(h.path(rel))
+    h.ffmpeg(args)
+    h.path(rel)
+}
+
+/// Whether this computer's FFmpeg has the encoder `name`.
+pub fn Home.can_encode(h: Home, name: str) -> bool needs { Machine, std.test.Asserts } {
+    h.tool("ffmpeg", ["-hide_banner", "-encoders"]).stdout.contains(" $name ")
+}
+
+/// Every frame of a video, or a picture, as FFmpeg decodes it into `format`, such as `rgba`.
+pub fn Home.decoded(h: Home, path: str, format: str) -> Vec<u8> needs { Machine, std.test.Asserts } {
+    h.raw(["-i", "$path"], ["-pix_fmt", "$format"])
+}
+
+/// The frame of a video shown at `t_us`, `width` by `height` in RGBA, as FFmpeg decodes it.
+pub fn Home.ffmpeg_frame(h: Home, path: str, t_us: i64, width: u64, height: u64) -> Vec<u8> needs { Machine, std.test.Asserts } {
+    h.raw(
+        ["-ss", seconds(t_us), "-i", "$path"],
+        ["-frames:v", "1", "-vf", "scale=$width:$height:flags=area", "-pix_fmt", "rgba"],
+    )
+}
+
+priv fn Home.raw(h: Home, input: [str], output: [str]) -> Vec<u8> needs { Machine, std.test.Asserts } {
+    let out = h.path("decoded-${std.sys.Clock.now()}.raw")
+    let args: Vec<str> = []
+    for arg in input { args.push(arg.clone()) }
+    for arg in output { args.push(arg.clone()) }
+    for arg in ["-f", "rawvideo", out.clone()] { args.push(arg.clone()) }
+    h.ffmpeg(args)
+    let bytes = read_bytes(out)
+    remove(out)
+    bytes
+}
+
+/// Microseconds as seconds with six decimals, as FFmpeg and the CLI take them.
+pub fn seconds(us: i64) -> str {
+    let part = "${us % 1_000_000}"
+    while part.len() < 6 { part = "0$part" }
+    "${us / 1_000_000}.$part"
+}
+
+/// How much two pictures of one size differ: the mean of the differences of their bytes.
+pub fn mean_error(a: [u8], b: [u8]) -> f64 needs { std.test.Asserts } {
+    check(a.len() == b.len() && a.len() > 0, "pictures of ${a.len()} and ${b.len()} bytes have not one size")
+    let sum: u64 = 0
+    for i in 0..a.len() { sum += apart(a[i], b[i]).to_u64() }
+    sum.to_f64() / a.len().to_f64()
+}
+
+priv fn apart(a: u8, b: u8) -> u8 { if a > b { a - b } else { b - a } }
+
+/// A picture as rows of RGB.
+pub struct Picture {
+    pub width: u64,
+    pub height: u64,
+    pub rgb: Vec<u8>,
+}
+
+/// The first frame of a picture or a video.
+pub fn Home.picture(h: Home, path: str) -> Picture needs { Machine, std.test.Asserts } {
+    let size = h.shown(path, ["-select_streams", "v:0", "-show_entries", "stream=width,height"])
+    let (width, height) = cut(size, ",")
+    let rgb = h.raw(["-i", "$path"], ["-frames:v", "1", "-pix_fmt", "rgb24"])
+    let p = Picture { width: number(width), height: number(height), rgb }
+    check(p.rgb.len() == p.width * p.height * 3, "$path is $size but decodes to ${p.rgb.len()} bytes")
+    p
+}
+
+/// The colour at a place given as parts of the width and the height.
+pub fn Picture.at(p: Picture, x: f64, y: f64) -> (u8, u8, u8) {
+    let at = ((p.height.to_f64() * y).to_u64() * p.width + (p.width.to_f64() * x).to_u64()) * 3
+    (p.rgb[at], p.rgb[at + 1], p.rgb[at + 2])
+}
+
+/// Whether no channel of two colours differs by more than `by`.
+pub fn alike(a: (u8, u8, u8), b: (u8, u8, u8), by: u8) -> bool {
+    apart(a.0, b.0) <= by && apart(a.1, b.1) <= by && apart(a.2, b.2) <= by
+}
+
+/// What ffprobe prints about a file, its values with commas between them.
+pub fn Home.shown(h: Home, path: str, args: [str]) -> str needs { Machine, std.test.Asserts } {
+    let all: Vec<str> = ["-v", "error"]
+    for arg in args { all.push(arg.clone()) }
+    for arg in ["-of", "csv=p=0", "$path"] { all.push(arg.clone()) }
+    h.tool("ffprobe", all).stdout.trim()
+}
+
+/// How long a file is, in seconds.
+pub fn Home.duration(h: Home, path: str) -> f64 needs { Machine, std.test.Asserts } {
+    decimal(h.shown(path, ["-show_entries", "format=duration"]))
+}
+
+pub fn number(text: str) -> u64 needs { std.test.Asserts } {
+    std.num.parse_u64(text.trim()) ?? die<u64>("\"$text\" is no number")
+}
+
+pub fn decimal(text: str) -> f64 needs { std.test.Asserts } {
+    std.num.parse_f64(text.trim()) ?? die<f64>("\"$text\" is no number")
+}

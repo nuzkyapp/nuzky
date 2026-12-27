@@ -1,0 +1,150 @@
+/// A cut exported for another editor through the CLI: OpenTimelineIO comes back into Nuzky as the same timeline,
+/// and Final Cut Pro XML and Premiere Pro XML name the same files at the same places, with the captions beside them.
+/// Ported from crates/cli/tests/cli/timeline_export.rs.
+namespace nz.blackbox
+
+/// A talk recorded at 29.97 on a phone, cut on a 30 fps timeline: a quieter first part that fades in, a part at
+/// double speed that a dissolve leads into and a frozen frame; B-roll and a photo above it, music under it that fades
+/// out, and captions. The last clip runs to the end of its recording, between frames, as a take's last words often do.
+priv fn talk(h: Home) -> str needs { Machine, std.test.Asserts } {
+    let talk = h.media(
+        "media/talk.mov",
+        ["testsrc2=size=320x180:rate=30000/1001:duration=20", "sine=frequency=440:sample_rate=48000:duration=20"],
+        ["-ac", "2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"],
+    )
+    let broll = h.media("media/b roll.mov", ["smptebars=size=180x320:rate=30:duration=5"], ["-pix_fmt", "yuv420p"])
+    let photo = h.media("media/photo.png", ["color=c=green:size=400x300"], ["-frames:v", "1"])
+    let song = h.media("media/song.m4a", ["sine=frequency=220:sample_rate=48000:duration=30"], ["-ac", "2", "-c:a", "aac"])
+    let project = h.save("Talk.nuzky", empty_project("Talk"))
+    let assets = Json.of_list([h.probe(talk, "talk"), h.probe(broll, "broll"), h.probe(photo, "photo"), h.probe(song, "song")])
+
+    let c = h.connect(project, write: true)
+    let _ = c.edit("[
+        {type: 'setCanvas', width: 1080, height: 1920, fps: 30},
+        {type: 'addAssets', assets: $assets},
+        {type: 'addClip', assetId: 'talk'},
+        {type: 'addClip', assetId: 'talk'},
+    ]")
+    let first = read_json(project).at("tracks/0/clips/0/id")
+    let second = read_json(project).at("tracks/0/clips/1/id")
+    let _ = c.edit("[
+        {type: 'trimClip', clipId: $first, startUs: 0, durationUs: 4_000_000, sourceInUs: 2_000_000},
+        {type: 'updateClip', clipId: $first, volume: 0.5, fadeInUs: 500_000},
+        {type: 'trimClip', clipId: $second, startUs: 4_000_000, durationUs: 4_000_000, sourceInUs: 10_000_000},
+        {type: 'updateClip', clipId: $second, speed: 2.0},
+        {type: 'setTransition', clipId: $second, transition: {kind: 'dissolve', durationUs: 500_000}},
+        {type: 'freezeFrame', clipId: $second, atUs: 5_000_000, durationUs: 1_000_000},
+        {type: 'addClip', assetId: 'talk'},
+    ]")
+    let cut = read_json(project)
+    let last = cut.at("tracks/0/clips/${cut.len("tracks/0/clips") - 1}")
+    let from = assets.int("0/durationUs") - 1_234_567
+    let _ = c.edit("[
+        {type: 'trimClip', clipId: ${last.at("id")}, startUs: ${last.at("startUs")}, durationUs: 1_234_567, sourceInUs: $from},
+        {type: 'addOverlay', assetId: 'broll', startUs: 1_000_000, durationUs: 1_500_000},
+        {type: 'addOverlay', assetId: 'photo', startUs: 3_000_000, durationUs: 1_000_000},
+        {type: 'addClip', assetId: 'song', startUs: 0},
+    ]")
+    let music = Json.null()
+    for track in read_json(project).list("tracks") {
+        if track.str("kind") == "audio" { music = track.at("clips/0/id") }
+    }
+    let style = read_json(in_repository("assets/presets/captions.json")).at("0/style")
+    let _ = c.edit("[
+        {type: 'trimClip', clipId: $music, startUs: 0, durationUs: 6_000_000, sourceInUs: 5_000_000},
+        {type: 'updateClip', clipId: $music, volume: 0.25, fadeOutUs: 1_000_000},
+        {type: 'addCaptions', style: $style, segments: [
+            {startUs: 0, endUs: 1_500_000, text: 'Hello there'}, {startUs: 1_500_000, endUs: 3_000_000, text: 'and welcome'}]},
+    ]")
+    c.finish()
+    project
+}
+
+/// A time on the 30 fps frames, a frame being 33 333 µs.
+priv fn frame_of(us: i64) -> i64 { (us * 30 + 500_000) / 1_000_000 }
+
+/// Each picture and sound clip as the timeline plays it: its track, file, place, part of the file, speed, volume,
+/// fades and the transition into it.
+priv fn cut_of(project: Json) -> Vec<str> needs { std.test.Asserts } {
+    let out: Vec<str> = []
+    for track in project.list("tracks") {
+        if track.str("kind") == "text" { continue }
+        for clip in track.list("clips") {
+            if clip.str("content/type") != "media" { continue }
+            let asset = Json.null()
+            for one in project.list("assets") { if one.at("id") == clip.at("content/assetId") { asset = one.clone() } }
+            let source = if asset.str("kind") == "image" { 0 } else { frame_of(clip.int("content/sourceInUs")) }
+            let transition = if clip.is_null("transitionIn") { "" } else {
+                " ${clip.str("transitionIn/kind")} ${frame_of(clip.int("transitionIn/durationUs"))}"
+            }
+            let what = "${track.str("kind")} ${std.path.file_name(asset.str("path")) ?? "?"}"
+            let place = "at ${frame_of(clip.int("startUs"))} for ${frame_of(clip.int("durationUs"))} from $source"
+            let sound = "speed ${clip.num("content/speed")} volume ${clip.num("content/volume")}"
+            let fades = "fades ${frame_of(clip.int("content/fadeInUs"))} ${frame_of(clip.int("content/fadeOutUs"))}"
+            out.push("$what $place $sound $fades$transition")
+        }
+    }
+    out
+}
+
+/// The files an XML timeline names, in `src` of a tag or as the text of `pathurl`. The test fails when the XML is not
+/// well formed.
+priv fn files_of(text: str) -> Vec<str> needs { std.test.Asserts } {
+    let files: Vec<str> = []
+    let open: Vec<str> = []
+    let s = xml.Scanner.new()
+    s.push(text)
+    s.finish()
+    loop {
+        let step = s.next() ?? die<xml.Step>("not well-formed XML at byte ${s.offset()}")
+        let .Token { token } = step else { break }
+        let name = std.text.from_utf8_lossy(token.qualified(s.buffer()))
+        if token.kind is .StartTag | .EmptyTag {
+            if token.attr(s.buffer(), "src") is .Some(src) { files.push(src.value(s.buffer())) }
+        }
+        if token.kind is .StartTag { open.push(name.clone()) }
+        if token.kind is .EndTag { check((open.pop() ?? "") == name, "</$name> closes another tag") }
+        if token.kind is .Text && open.len() > 0 && open[open.len() - 1] == "pathurl" {
+            files.push(xml.decode(token.content(s.buffer())))
+        }
+    }
+    check(open.is_empty(), "the XML ends inside ${quoted_list(open)}")
+    files
+}
+
+@timeout(ms: 240000)
+test "a cut goes to other editors and comes back from OpenTimelineIO the same" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = talk(h)
+        let _ = h.folder("out")
+        let otio = h.path("out/Talk.otio")
+        let said = h.must(["timeline", "$project", "$otio"]).stderr
+        std.test.assert_msg(said.contains("Captions: ") && h.exists("out/Talk.srt"), said)
+        assert read_text(h.path("out/Talk.srt"))
+            == "1\n00:00:00,000 --> 00:00:01,500\nHello there\n\n2\n00:00:01,500 --> 00:00:03,000\nand welcome\n\n"
+        std.test.assert_msg(said.contains("Not brought over: Volume and sound fades (2 times)"), said)
+
+        let back = h.path("Back.nuzky")
+        assert h.must(["new", "$back", "--from", "$otio"]).stderr == ""
+        let expected = cut_of(read_json(project))
+        assert quoted_list(cut_of(read_json(back))) == quoted_list(expected)
+        std.test.assert_msg(
+            expected.any({ clip => clip.contains("dissolve 15") }) && expected.any({ clip => clip.contains("speed 0.0 ") }),
+            quoted_list(expected),
+        )
+
+        for (file, editor) in [("Talk.fcpxml", "Final Cut Pro XML"), ("Talk.xml", "Premiere Pro XML")] {
+            let _ = h.folder(editor)
+            let path = h.path("$editor/$file")
+            let ran = h.must(["timeline", "$project", "$path"])
+            std.test.assert_msg(ran.stderr.contains(editor), ran.stderr)
+            let files = files_of(read_text(path))
+            std.test.assert_msg(files.any({ name => name.ends_with("/media/b%20roll.mov") }), quoted_list(files))
+            std.test.assert_msg(files.all({ name => name.starts_with("file://") }), quoted_list(files))
+        }
+        let refused = h.nuzky(["timeline", "$project", "$otio"])
+        std.test.assert_msg(refused.stderr.contains("OUTPUT_EXISTS: Talk.otio and Talk.srt already exist"), refused.stderr)
+    }
+}

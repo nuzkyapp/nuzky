@@ -1,0 +1,193 @@
+/// An agent on the program's MCP server over its standard input and output.
+namespace nz.blackbox
+
+/// How long the server may take for one answer: longer than the map of a video is waited for.
+priv const ANSWER_S: u64 = 60
+
+/// How long the server may take to end once its input does.
+priv const END_S: u64 = 60
+
+pub struct Connect {
+    /// `--allow-write`.
+    pub write: bool = false,
+    /// More arguments after `mcp`.
+    pub args: Vec<str> = [],
+    /// More variables in the environment of the server; one of the home's own is replaced.
+    pub env: Vec<(str, str)> = [],
+    /// Another program than `NUZKY_BIN`.
+    pub program: str = "",
+    /// How long one answer may take, in seconds.
+    pub answer_s: u64 = ANSWER_S,
+}
+
+pub linear struct Client {
+    /// What the server answered to `initialize`.
+    pub init: Json,
+    priv server: std.sys.IoChild,
+    priv unread: std.bytes.Bytes,
+    priv errors: str,
+    priv id: i64,
+    priv answer_s: u64,
+}
+
+/// Starts the server on `project`, a path, and greets it.
+pub fn Home.connect(h: Home, project: str, options: Connect) -> Client needs { Machine, std.test.Asserts } {
+    let args: Vec<str> = ["--project", project.clone(), "--cache", h.path("cache")]
+    if options.write { args.push("--allow-write") }
+    for arg in options.args { args.push(arg.clone()) }
+    h.connect_args(args, options)
+}
+
+/// Starts the server with exactly these arguments after `mcp`, and greets it.
+pub fn Home.connect_args(h: Home, args: [str], options: Connect) -> Client needs { Machine, std.test.Asserts } {
+    let c = h.start_server(args, options)
+    c.greet()
+    c
+}
+
+/// Starts the server with exactly these arguments after `mcp`. It answers nothing before [[Client.greet]].
+pub fn Home.start_server(h: Home, args: [str], options: Connect) -> Client needs { Machine, std.test.Asserts } {
+    let all: Vec<str> = ["mcp"]
+    for arg in args { all.push(arg.clone()) }
+    let errors = h.path("server-${std.sys.Clock.now()}.log")
+    let program = if options.program.is_empty() { h.program.clone() } else { options.program.clone() }
+    let server = spawn_in(h, program, all, options.env, .Pipe, .File { path: errors.clone(), append: true })
+    Client { init: Json.null(), server: move server, unread: std.bytes.Bytes.new(), errors, id: 0, answer_s: options.answer_s }
+}
+
+pub fn Client.greet(mut c: Client) needs { Machine, std.test.Asserts } {
+    c.init = c.rpc("initialize", "{protocolVersion: '2025-03-26', capabilities: {}, clientInfo: {name: 'blackbox', version: '1'}}")
+    check(c.init.at("result/serverInfo/name") == Json.of_text("nuzky"), "another server answered: ${c.init}")
+    c.send(json("{jsonrpc: '2.0', method: 'notifications/initialized'}"))
+}
+
+pub fn Client.pid(c: Client) -> u32 { c.server.pid() }
+
+/// What the server wrote to its standard error.
+pub fn Client.said(c: Client) -> str needs { Machine } { std.sys.Fs.read_text(c.errors) ?? "" }
+
+/// Sends one message as it is.
+pub fn Client.send(mut c: Client, message: Json) needs { Machine, std.test.Asserts } {
+    try { c.server.write_all("$message\n")? } catch {
+        std.sys.IoError { .. } => die<()>("the server takes no more messages: ${c.said()}"),
+    }
+}
+
+/// Sends a request and answers its id; [[Client.answer_to]] waits for what comes back.
+pub fn Client.request(mut c: Client, method: str, params: str) -> i64 needs { Machine, std.test.Asserts } {
+    c.id += 1
+    c.send(json("{jsonrpc: '2.0', id: ${c.id}, method: ${quoted(method)}, params: $params}"))
+    c.id
+}
+
+/// Starts a call of a tool and answers its id.
+pub fn Client.begin(mut c: Client, tool: str, args: str) -> i64 needs { Machine, std.test.Asserts } {
+    c.request("tools/call", "{name: ${quoted(tool)}, arguments: $args}")
+}
+
+/// The next message of the server, or none when it sends nothing for `within_ms`.
+pub fn Client.next(mut c: Client, within_ms: u64) -> Option<Json> needs { Machine, std.test.Asserts } {
+    let until = std.sys.Clock.now() + within_ms * 1_000_000
+    loop {
+        if newline_in(c.unread) is .Some(end) {
+            let line = std.text.from_utf8_lossy(c.unread.view_range(0, end))
+            c.unread.consume(end + 1)
+            return try { .Some(Json { value: std.json.Value.parse(line)? }) } catch {
+                std.json.Bad { .. } => die<Option<Json>>("the server wrote a line that is not JSON: $line"),
+            }
+        }
+        let now = std.sys.Clock.now()
+        let read: Option<u64> = try { Option.Some(c.server.read_stdout_within(mut c.unread, std.num.max(until, now) - now)?) } catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) },
+        }
+        if read is .None { return .None }
+        if read is .Some(0) { return die<Option<Json>>("the server ended: ${c.said()}") }
+    }
+}
+
+/// The answer to the request `id`. Notifications and answers to other requests before it are dropped.
+pub fn Client.answer_to(mut c: Client, id: i64) -> Json needs { Machine, std.test.Asserts } {
+    let until = std.sys.Clock.now() + c.answer_s * SECOND
+    loop {
+        let now = std.sys.Clock.now()
+        let .Some(message) = c.next((std.num.max(until, now) - now) / 1_000_000) else {
+            return die<Json>("no answer to request $id in ${c.answer_s} s: ${c.said()}")
+        }
+        if message.at("id") == json("$id") { return message }
+    }
+}
+
+/// Sends a request and waits for its whole answer.
+pub fn Client.rpc(mut c: Client, method: str, params: str) -> Json needs { Machine, std.test.Asserts } {
+    let id = c.request(method, params)
+    c.answer_to(id)
+}
+
+/// The `result` of calling a tool, also when the tool failed.
+pub fn Client.result(mut c: Client, tool: str, args: str) -> Json needs { Machine, std.test.Asserts } {
+    let answer = c.rpc("tools/call", "{name: ${quoted(tool)}, arguments: $args}")
+    check(!answer.has("error"), "$tool $args: $answer")
+    answer.at("result")
+}
+
+/// What a tool that has to succeed answered, by name as [[named]] says. `args` is read as [[json]] reads it.
+pub fn Client.call(mut c: Client, tool: str, args: str) -> Json needs { Machine, std.test.Asserts } {
+    let result = c.result(tool, args)
+    check(!failed(result), "$tool $args failed: $result")
+    named(tool, result.at("structuredContent"))
+}
+
+/// The message of a call that has to fail.
+pub fn Client.error(mut c: Client, tool: str, args: str) -> str needs { Machine, std.test.Asserts } {
+    let result = c.result(tool, args)
+    check(failed(result), "$tool $args did not fail: $result")
+    result.str("content/0/text")
+}
+
+/// Whether the `result` of a call says that the tool failed.
+pub fn failed(result: Json) -> bool { result.at("isError") == Json { value: .Bool { value: true } } }
+
+/// The error of a failed `result` alone, so that it starts with its code, such as `PLUGIN_FAILED: `.
+pub fn why(result: Json) -> str needs { std.test.Asserts } {
+    check(failed(result), "nothing failed: $result")
+    if result.has("structuredContent/error") { result.str("structuredContent/error") } else { result.str("content/0/text") }
+}
+
+/// Waits for a job, whose start answered `job`, until it no longer runs, and answers its last state.
+pub fn Client.wait_job(mut c: Client, job: Json, seconds: u64) -> Json needs { Machine, std.test.Asserts } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    loop {
+        let state = c.call("job", "{job_id: ${job.at("job_id")}, action: 'get'}")
+        if state.at("status") != Json.of_text("running") { return state }
+        if std.sys.Clock.now() > until { return die<Json>("the job still runs after $seconds s: $state") }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// [[Client.wait_job]] for a job that has to end as done.
+pub fn Client.done(mut c: Client, job: Json, seconds: u64) -> Json needs { Machine, std.test.Asserts } {
+    let state = c.wait_job(job, seconds)
+    check(state.at("status") == Json.of_text("done"), "the job did not end well: $state")
+    state
+}
+
+/// Begins a run and answers its id.
+pub fn Client.begin_run(mut c: Client, label: str) -> Json needs { Machine, std.test.Asserts } {
+    c.call("begin_run", "{label: ${quoted(label)}}").at("run_id")
+}
+
+/// Ends the input, as an agent that quits does. The server has to end by itself, and well.
+pub fn Client.finish(move c: Client) needs { Machine, std.test.Asserts } {
+    c.server.close_stdin()
+    let ended = c.server.wait_within(END_S * SECOND) ?? .None
+    if ended is .None { die<()>("the server did not end with its input: ${c.said()}") }
+    if ended is .Some(how) { check(how is .Code(0), "the server ended with $how: ${c.said()}") }
+    let Client { server, .. } = move c
+    server.abort()
+}
+
+/// Kills the server, as a crash of the agent does.
+pub fn Client.kill(move c: Client) needs { Machine } {
+    let Client { server, .. } = move c
+    server.abort()
+}

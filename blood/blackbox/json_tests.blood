@@ -1,0 +1,20 @@
+namespace nz.blackbox
+
+test "loose JSON is read, changed and compared" {
+    let run = json("'r\"1'")
+    let j = json("{run_id: ${run}, list: [1_500_000, -2.50, 'it\\'s', true, null,], \"a b\": {x: \"it's\"}}")
+    assert "$j" == "{\"run_id\":\"r\\\"1\",\"list\":[1500000,-2.50,\"it's\",true,null],\"a b\":{\"x\":\"it's\"}}"
+    assert j.str("run_id") == "r\"1"
+    assert j.int("list/0") == 1_500_000
+    assert j.num("list/1") == -2.5
+    assert j.is_null("list/4") && j.is_null("nothing/here") && !j.has("nothing")
+    assert j == json("{'a b': {x: 'it\\'s'}, list: [1500000, -2.5, \"it's\", true, null], run_id: 'r\"1'}")
+    assert json("1") != json("1.0") && json("[1, 2]") != json("[2, 1]")
+    j.set("a b/y", json("[1]"))
+    j.push("a b/y", json("{z: 2}"))
+    j.set("list/0", json("7"))
+    j.remove("a b/x")
+    j.remove("run_id")
+    assert j == json("{list: [7, -2.5, 'it\\'s', true, null], 'a b': {y: [1, {z: 2}]}}")
+    assert j.names("a b") == ["y"]
+}

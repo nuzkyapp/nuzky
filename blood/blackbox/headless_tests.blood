@@ -1,0 +1,118 @@
+/// A complete agent rough cut through the real CLI, without a desktop session. Ported from
+/// crates/cli/tests/cli/headless.rs.
+namespace nz.blackbox
+
+priv const SPEECH: str = "Welcome back to the channel. Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound."
+priv const BETTER: str = "large-v3-turbo-q5_0"
+
+/// Adds to `out` where `seen`, a value an agent reads, says something else than `saved`, the same value in the project
+/// file, or leaves something out.
+priv fn differences(seen: Json, saved: Json, place: str, mut out: Vec<str>) needs { std.test.Asserts } {
+    if seen.value.is_object() && saved.value.is_object() {
+        for name in seen.names("") { if !saved.names("").contains(name) { out.push("$place/$name is only seen") } }
+        for name in saved.names("") {
+            if seen.names("").contains(name) { differences(seen.field(name), saved.field(name), "$place/$name", mut out) }
+            else { out.push("$place/$name is not seen to be ${saved.field(name)}") }
+        }
+    } else if seen.value.is_array() && saved.value.is_array() && seen.len("") == saved.len("") {
+        for i in 0..seen.len("") { differences(seen.at("$i"), saved.at("$i"), "$place/$i", mut out) }
+    } else if !same_value(seen, saved) {
+        out.push("$place is seen as $seen but saved as $saved")
+    }
+}
+
+/// The project without what agents are not told: that Nuzky evens out the lines of the captions it makes, which every
+/// one of them has to say.
+priv fn without_even_lines(project: Json) -> Json needs { std.test.Asserts } {
+    let out = project.clone()
+    for t in 0..project.len("tracks") {
+        if project.str("tracks/$t/kind") != "text" { continue }
+        for i in 0..project.len("tracks/$t/clips") {
+            check(project.bool("tracks/$t/clips/$i/content/style/evenLines"), "caption $i does not even out its lines")
+            out.remove("tracks/$t/clips/$i/content/style/evenLines")
+        }
+    }
+    out
+}
+
+/// Equal, a whole number and a fraction of one value too, as an agent reads `1` where the file says `1.0`.
+priv fn same_value(a: Json, b: Json) -> bool {
+    if a.value.is_number() && b.value.is_number() { return a.value.as_f64() == b.value.as_f64() }
+    a == b
+}
+
+@tag("speech") @timeout(ms: 900000)
+test "a headless rough cut exports reels and saves captions" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        h.speech_models(ENGLISH)
+        let speech = h.path("speech.wav")
+        let _ = h.tool("espeak-ng", ["-v", "en-us", "-s", "150", "-w", "$speech", SPEECH])
+        let talk = h.path("talk.mp4")
+        h.ffmpeg([
+            "-f", "lavfi", "-i", "testsrc2=s=1080x1920:r=30", "-i", "$speech", "-shortest", "-c:v", "libx264", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "$talk",
+        ])
+        let project = "${h.folder("data/nuzky/projects")}/project.nuzky"
+        let _ = h.must(["new", "$project"])
+        let c = h.connect(project, write: true)
+        assert c.call("get_state", "{}").int("duration_us") == 0
+        let asset = c.place_file(talk)
+        let source = c.call("get_state", "{}").int("duration_us")
+        let job = c.call("transcribe", "{asset_ids: [$asset], model: 'small', language: 'en'}")
+        let done = c.done(job, 600)
+        assert done.str("result/assets/0/word_times") == "measured"
+        let transcript = c.call("get_transcript", "{}")
+        assert transcript.len("words") >= 2 && transcript.at("untranscribed") == json("[]")
+
+        h.speech_models(["ggml-$BETTER.bin"])
+        let _ = h.save("data/nuzky/speech-model.json", json("{model: '$BETTER'}"))
+        assert c.call("list_speech_models", "{language: 'en'}").str("used_without_model") == BETTER
+        let kept = c.call("transcribe", "{asset_ids: [$asset]}")
+        assert kept.str("status") == "done" && kept.at("unchanged/0/asset_id") == asset
+        assert c.call("analyze", "{kind: 'retakes'}").at("transcript_key") == transcript.at("transcript_key")
+
+        let cutting = "transcript_key: ${transcript.at("transcript_key")}, delete: [[0, 0]]"
+        let plan = c.call("edit_transcript", "{$cutting, dry_run: true}")
+        assert plan.int("removed_us") > 0
+        assert c.call("get_state", "{}").int("duration_us") == source
+        assert c.call("get_transcript", "{}").at("transcript_key") == transcript.at("transcript_key")
+        let run = c.begin_run("rough cut and captions")
+        let cut = c.call("edit_transcript", "{$cutting, dry_run: false, run_id: $run}")
+        assert cut.at("duration_us") == plan.at("duration_us")
+        assert c.call("get_transcript", "{}").len("words") < transcript.len("words")
+        assert c.call("build_captions", "{run_id: $run, style_preset: 'reel'}").int("caption_count") > 0
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let rows = c.call("get_state", "{}")
+        let state = c.call("get_state", every_clip(rows))
+
+        let job = c.call("export_video", "{path: 'rough-cut.mp4', preset: 'reels'}")
+        let exported = c.done(job, 600)
+        assert exported.at("result/duration_us") == state.at("duration_us")
+        let output = if std.os.target() is .MacOs { h.path("home/Movies/rough-cut.mp4") } else { h.path("home/Videos/rough-cut.mp4") }
+        std.test.assert_msg(std.sys.Fs.exists(output) ?? false, "$exported")
+        c.finish()
+
+        let saved = read_json(project)
+        let duration: i64 = 0
+        let captions: u64 = 0
+        for track in saved.list("tracks") {
+            for clip in track.list("clips") { duration = std.num.max(duration, clip.int("startUs") + clip.int("durationUs")) }
+            if track.str("name") == "Captions" && track.str("kind") == "text" { captions += track.len("clips") }
+        }
+        assert duration == state.int("duration_us") && duration == cut.int("duration_us/after")
+        assert duration > 0 && duration < source
+        assert captions > 0
+        let seen_otherwise: Vec<str> = []
+        differences(state.at("tracks"), without_even_lines(saved).at("tracks"), "tracks", mut seen_otherwise)
+        std.test.assert_msg(seen_otherwise.is_empty(), std.text.join(seen_otherwise, "\n"))
+
+        let video = h.shown(output, ["-select_streams", "v", "-show_entries", "stream=codec_name,width,height,avg_frame_rate"])
+        assert video == "h264,1080,1920,30/1"
+        assert h.shown(output, ["-select_streams", "a", "-show_entries", "stream=codec_name"]) == "aac"
+        let exported_us = h.duration(output) * 1e6
+        assert near(exported_us, duration.to_f64(), 1_000_000.0 / 30.0 + 1.0)
+        assert exported_us < source.to_f64()
+    }
+}

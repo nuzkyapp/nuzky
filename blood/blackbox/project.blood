@@ -1,0 +1,131 @@
+/// Project files, media and transcripts for the tests.
+namespace nz.blackbox
+
+/// An empty project as the Rust build makes one: `Project::new(name)`.
+pub fn empty_project(name: str) -> Json needs { std.test.Asserts } {
+    json("{
+        version: 1, name: ${quoted(name)},
+        canvas: {width: 1080, height: 1920, fps: 30, background: '#000000', backgroundBlur: 0.0},
+        assets: [],
+        tracks: [{id: 'main', kind: 'video', name: 'Main', muted: false, hidden: false, keepInPlace: false, clips: []}],
+    }")
+}
+
+/// Saves an empty project called `name` as `project.nuzky` of the home and answers its path.
+pub fn Home.project(h: Home, name: str) -> str needs { Machine, std.test.Asserts } {
+    h.save("project.nuzky", empty_project(name))
+}
+
+/// Writes `value` as JSON into a file of the home and answers its path.
+pub fn Home.save(h: Home, rel: str, value: Json) -> str needs { Machine, std.test.Asserts } { h.write(rel, "$value") }
+
+/// Applies `edits`, a list as apply_edits takes it, to a closed project through the MCP server.
+pub fn Home.edit(h: Home, project: str, edits: str) needs { Machine, std.test.Asserts } {
+    let c = h.connect(project, write: true)
+    c.edit(edits)
+    c.finish()
+}
+
+/// Applies `edits` in a run of its own, which is kept, and answers what apply_edits did.
+pub fn Client.edit(mut c: Client, edits: str) -> Json needs { Machine, std.test.Asserts } {
+    let run = c.begin_run("edit")
+    let done = c.call("apply_edits", "{run_id: $run, request_id: 'edit', edits: $edits}")
+    c.call("end_run", "{run_id: $run, action: 'keep'}")
+    done
+}
+
+/// The asset `nuzky probe` makes of a file, with an id of the test's choice.
+pub fn Home.probe(h: Home, path: str, id: str) -> Json needs { Machine, std.test.Asserts } {
+    let asset = json(h.must(["probe", "$path"]).stdout)
+    asset.set("id", Json.of_text(id))
+    asset
+}
+
+/// Imports the file at `path` and puts it on the main track in a run of its own. Answers the id of its asset.
+pub fn Client.place_file(mut c: Client, path: str) -> Json needs { Machine, std.test.Asserts } {
+    let run = c.begin_run("place")
+    let id = c.call("import_media", "{run_id: $run, paths: [${quoted(path)}]}").at("asset_ids/0")
+    c.call("apply_edits", "{run_id: $run, request_id: 'place', edits: [{type: 'addClip', assetId: $id}]}")
+    c.call("end_run", "{run_id: $run, action: 'keep'}")
+    id
+}
+
+/// A word somebody says, in the time of its file.
+pub struct Word {
+    pub text: str,
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+/// `texts` said 0.5 s each, one every 0.8 s from 0.2 s on.
+pub fn spaced(texts: [str]) -> Vec<Word> {
+    let words: Vec<Word> = []
+    let at: i64 = 200_000
+    for text in texts {
+        words.push(Word { text: text.clone(), start_us: at, end_us: at + 500_000 })
+        at += 800_000
+    }
+    words
+}
+
+/// Stores `words` as what was recognised in `asset`, as transcribing leaves them, in the store of this home.
+pub fn Home.transcribed(h: Home, asset: Json, language: str, words: [Word]) needs { Machine, std.test.Asserts } {
+    let print = fingerprint(asset.str("path"))
+    let said: Vec<Json> = []
+    for word in words {
+        said.push(json("{start_us: ${word.start_us}, end_us: ${word.end_us}, text: ${quoted(word.text)}, probability: 0.9}"))
+    }
+    let record = json("{
+        version: 3, fingerprint: '$print', duration_us: ${asset.int("durationUs")}, model: 'fixture',
+        language: '$language', words: ${Json.of_list(move said)}, segments: [], alignment: null,
+    }")
+    let _ = h.save("data/nuzky/transcripts/$print.json", record)
+}
+
+/// Stores `words` for a take of `duration_us` and places it on the main track in the open run `run`. Its words come
+/// from the store, so the file is never decoded and holds no video. Its asset is `take`.
+pub fn Home.place_take(h: Home, mut c: Client, run: Json, duration_us: i64, words: [Word]) needs { Machine, std.test.Asserts } {
+    let path = h.write("take.mov", "take")
+    let asset = json("{
+        id: 'take', name: 'take.mov', path: ${quoted(path)}, kind: 'video', durationUs: $duration_us,
+        width: 1080, height: 1920, fps: 30.0, hasAudio: true,
+    }")
+    h.transcribed(asset, "cs", words)
+    let _ = c.call("apply_edits", "{run_id: $run, request_id: 'place', edits: [{type: 'addAssets', assets: [$asset]}, {type: 'addClip', assetId: 'take'}]}")
+}
+
+priv const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325
+
+/// What names the transcript of a file: its size and an FNV-1a hash of the size, its first and last MiB and 32 pieces
+/// of 64 KiB spread over it.
+priv fn fingerprint(path: str) -> str needs { Machine, std.test.Asserts } {
+    let bytes = read_bytes(path)
+    let size = bytes.len()
+    let size_bytes = std.bytes.Bytes.new()
+    size_bytes.push_u64_le(size)
+    let hash = fnv(FNV_OFFSET, size_bytes)
+    let sample = std.num.min(size, 1 << 20)
+    hash = fnv(hash, bytes.view_of()[0..sample])
+    hash = fnv(hash, bytes.view_of()[size - sample..])
+    let chunk = std.num.min(size, 64 << 10)
+    for i in 0..32u64 {
+        let from = (size - chunk) * i / 31
+        hash = fnv(hash, bytes.view_of()[from..from + chunk])
+    }
+    "${hex(size)}-${hex(hash)}"
+}
+
+/// The 16 hexadecimal digits of a number.
+priv fn hex(n: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_be(n)
+    std.enc.hex_str(bytes)
+}
+
+/// FNV-1a, which names transcripts and the sockets of the app, going on from `start`.
+@overflow(wrap)
+priv fn fnv(start: u64, bytes: [u8]) -> u64 {
+    let hash = start
+    for byte in bytes { hash = (hash ^ byte.to_u64()) * 0x100_0000_01b3 }
+    hash
+}

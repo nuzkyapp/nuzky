@@ -1,0 +1,602 @@
+/// Plugins as an agent runs them, on generated media: the guide's examples, stopping and the dry run. Ported from
+/// crates/cli/tests/plugins.rs, which runs them as the app does.
+namespace nz.blackbox
+
+/// A phone-sized video of `length_s` whose sound is the FFmpeg `aevalsrc` expression `sound` in `codec`, on the main
+/// track from 0. PCM keeps the quiet exactly where the expression puts it.
+priv fn with_sound(h: Home, sound: str, length_s: u64, codec: str) -> str needs { Machine, std.test.Asserts } {
+    let take = h.media("take.mov", ["color=s=108x192:r=30:d=$length_s", "aevalsrc=$sound:s=48000:c=stereo:d=$length_s"], [
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-shortest", "-c:a", "$codec",
+    ])
+    let project = h.project("Sound")
+    h.edit(project, "[{type: 'addAssets', assets: [${h.probe(take, "take")}]}, {type: 'addClip', assetId: 'take'}]")
+    project
+}
+
+/// A 4 s phone-sized video on the main track, split into clips of 0.5, 2.5, 0.3 and 0.7 s.
+priv fn split_take(h: Home) -> str needs { Machine, std.test.Asserts } {
+    let project = with_sound(h, "0.125*sin(2*PI*440*t)", 4, "aac")
+    let clip = read_json(project).at("tracks/0/clips/0/id")
+    h.edit(project, "[
+        {type: 'splitClip', clipId: $clip, atUs: 3_300_000},
+        {type: 'splitClip', clipId: $clip, atUs: 3_000_000},
+        {type: 'splitClip', clipId: $clip, atUs: 500_000},
+    ]")
+    let lengths = read_json(project).ints("tracks/0/clips", "durationUs")
+    check(lengths.len() == 4 && lengths[0] == 500_000 && lengths[1] == 2_500_000 && lengths[2] == 300_000, "the take was not split: ${read_json(project)}")
+    project
+}
+
+/// An edit that adds `count` captions of `each_us`, one after another from 0.
+priv fn captions(count: i64, each_us: i64) -> str {
+    let segments: Vec<str> = ["{startUs: ${i * each_us}, endUs: ${(i + 1) * each_us}, text: 'w$i'}" for i in 0..count]
+    "[{type: 'addCaptions', segments: [${std.text.join(segments, ", ")}], style: {fontSize: 60.0, color: '#FFFFFF'}}]"
+}
+
+/// Saves an example of the plugin guide.
+priv fn install(mut c: Client, id: str) needs { Machine, std.test.Asserts } {
+    let folder = in_repository("skills/nuzky-plugin/examples/$id")
+    let saved = c.call("save_plugin", "{
+        manifest: ${read_json("$folder/plugin.json")}, script: ${quoted(read_text("$folder/plugin.js"))},
+        readme: ${quoted(read_text("$folder/README.md"))},
+    }")
+    check(saved.str("plugin/status") == "ok", "$id is broken: $saved")
+}
+
+priv fn save(mut c: Client, manifest: str, script: str) -> Json needs { Machine, std.test.Asserts } {
+    c.call("save_plugin", "{manifest: $manifest, script: ${quoted(script)}}")
+}
+
+/// Runs a plugin in the run `run` and answers its result, or its job when it is not done within 10 s.
+priv fn run_plugin(mut c: Client, run: Json, id: str, inputs: str) -> Json needs { Machine, std.test.Asserts } {
+    c.call("run_plugin", "{id: '$id', run_id: $run, inputs: $inputs}")
+}
+
+priv fn dry_run(mut c: Client, id: str, inputs: str) -> Json needs { Machine, std.test.Asserts } {
+    c.call("run_plugin", "{id: '$id', dry_run: true, inputs: $inputs}")
+}
+
+/// Why a plugin that has to fail did, whether its call failed or the job of it.
+priv fn why_failed(mut c: Client, args: str) -> str needs { Machine, std.test.Asserts } {
+    let result = c.result("run_plugin", args)
+    if failed(result) { return why(result) }
+    let answer = result.at("structuredContent")
+    if answer.has("error") { return answer.str("error") }
+    if answer.has("job_id") { return c.wait_job(answer, 60).str("error") }
+    die<str>("run_plugin $args did not fail: $result")
+}
+
+priv fn check_fails(mut c: Client, args: str, code: str) needs { Machine, std.test.Asserts } {
+    let error = why_failed(mut c, args)
+    check(error.starts_with(code), "run_plugin $args failed with $error, not $code")
+}
+
+test "the guide's examples edit generated media" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        install(mut c, "remove-short-clips")
+        install(mut c, "follow-end-card")
+
+        let run = c.begin_run("Remove short clips")
+        let done = run_plugin(mut c, run, "remove-short-clips", "{minSeconds: 0.6}")
+        assert done.str("message") == "Removed 2 clips."
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let kept = read_json(project)
+        assert kept.ints("tracks/0/clips", "durationUs") == [2_500_000, before.int("tracks/0/clips/3/durationUs")]
+        assert kept.ints("tracks/0/clips", "startUs") == [0, 2_500_000]
+        assert c.call("get_state", "{}").is_null("open_run")
+        assert c.call("list_history", "{limit: 1}").str("versions/0/label") == "Remove short clips"
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert read_json(project) == before
+
+        let end = before.int("tracks/0/clips/3/startUs") + before.int("tracks/0/clips/3/durationUs")
+        let run = c.begin_run("End card")
+        let _ = run_plugin(mut c, run, "follow-end-card", "{text: 'Follow me', seconds: 2, color: '#FFCC00'}")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let carded = read_json(project)
+        let cards: Vec<Json> = []
+        for i in 1..carded.len("tracks") { cards.append_move(carded.list("tracks/$i/clips")) }
+        assert cards.len() == 1
+        assert cards[0].int("startUs") == end - 2_000_000 && cards[0].int("durationUs") == 2_000_000
+        assert cards[0].str("content/text") == "Follow me"
+        assert cards[0].str("content/style/color") == "#FFCC00" && cards[0].bool("content/style/bold")
+        assert cards[0].num("content/transform/y") == 0.3
+        assert carded.at("tracks/0") == before.at("tracks/0")
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert read_json(project) == before
+        c.finish()
+    }
+}
+
+@timeout(ms: 90000)
+test "stopping ends a stuck plugin and a dry run changes nothing" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        install(mut c, "remove-short-clips")
+        let _ = save(mut c, "{nuzkyPlugin: 1, id: 'spin', name: 'Spin', description: 'Never ends', version: '1'}", "function run(ctx) {\n  while (true) {}\n}\n")
+
+        let dry = dry_run(mut c, "remove-short-clips", "{}")
+        assert dry.bool("valid")
+        assert dry.str("edits/0/type") == "deleteClips"
+        assert dry.len("edits/0/clipIds") == 3
+        assert read_json(project) == before
+
+        let run = c.begin_run("Spin")
+        for args in ["{id: 'spin', run_id: $run}", "{id: 'spin', dry_run: true}"] {
+            let job = c.call("run_plugin", args)
+            assert job.str("status") == "running"
+            assert c.call("get_state", "{}").str("open_run/label") == "Spin"
+            let stopping = std.sys.Clock.now()
+            let _ = c.call("job", "{job_id: ${job.at("job_id")}, action: 'cancel'}")
+            assert c.wait_job(job, 10).str("status") == "cancelled"
+            assert std.sys.Clock.now() - stopping < 10 * SECOND
+            assert read_json(project).at("tracks") == before.at("tracks")
+        }
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        assert c.call("get_state", "{}").is_null("open_run")
+        assert read_json(project) == before
+        c.finish()
+    }
+}
+
+test "a plugin with full access never runs for an agent, and a changed one loses its access" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        install(mut c, "export-xml")
+        let listed = c.call("list_plugins", "{}")
+        assert !listed.bool("plugins/0/allowed")
+        let run = c.begin_run("Export")
+        check_fails(mut c, "{id: 'export-xml', run_id: $run}", "PLUGIN_FULL_ACCESS")
+        let dry = dry_run(mut c, "export-xml", "{}")
+        assert dry.bool("valid") && dry.len("edits") == 0
+
+        let _ = h.save("data/nuzky/plugin-access.json", json("{'export-xml': ${listed.at("plugins/0/accessKey")}}"))
+        assert c.call("list_plugins", "{}").bool("plugins/0/allowed")
+        check_fails(mut c, "{id: 'export-xml', run_id: $run}", "PLUGIN_FULL_ACCESS")
+        let script = h.path("data/nuzky/plugins/export-xml/plugin.js")
+        let _ = h.write("data/nuzky/plugins/export-xml/plugin.js", "${read_text(script)}\n// changed\n")
+        assert !c.call("list_plugins", "{}").bool("plugins/0/allowed")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        assert read_json(project) == before
+        assert !names_in(h.dir).any({ name => name.ends_with(".xml") })
+        c.finish()
+    }
+}
+
+test "a plugin cannot blow up the project or write through a link" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        let long = std.text.repeat("x", 1 << 20)
+        h.edit(project, "[{type: 'addText', startUs: 0, text: '$long', style: {fontSize: 60.0, color: '#FFFFFF'}}]")
+        let c = h.connect(project, write: true)
+        let manifest: str = "{nuzkyPlugin: 1, id: 'copies', name: 'Copies', description: 'Copies the text', version: '1'}"
+        let script: str = r#"function run(ctx) {
+  const id = ctx.project.tracks[1].clips[0].id;
+  return Array.from({length: 100}, () => ({type: 'duplicateClip', clipId: id}));
+}
+"#
+        let _ = save(mut c, manifest, script)
+        let before = read_bytes(project)
+        let dry = dry_run(mut c, "copies", "{}")
+        assert !dry.bool("valid")
+        std.test.assert_msg(dry.str("error").starts_with("PLUGIN_TOO_BIG: edit 63"), dry.str("error"))
+        assert read_bytes(project) == before
+
+        let video = h.path("take.mov")
+        let original = read_bytes(video)
+        let previous = h.path("data/nuzky/plugins/copies/plugin.prev.js")
+        if h.exists("data/nuzky/plugins/copies/plugin.prev.js") { remove(previous) }
+        symlink(video, previous)
+        let _ = save(mut c, manifest, script)
+        std.test.assert_msg(read_bytes(video) == original, "saving wrote through the link into the video")
+        assert !is_symlink(previous)
+        c.finish()
+    }
+}
+
+test "a plugin cannot spread a huge text or read through a link" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        h.edit(project, captions(200, 20_000))
+        let c = h.connect(project, write: true)
+        let _ = save(mut c, "{nuzkyPlugin: 1, id: 'restyle', name: 'Restyle', description: 'Restyles captions', version: '1'}", r#"function run(ctx) {
+  const track = ctx.project.tracks.find((t) => t.kind === 'text');
+  return [{type: 'restyleTrack', trackId: track.id, style: {fontFamily: 'x'.repeat(1 << 20)}}];
+}
+"#)
+        let result = c.result("run_plugin", "{id: 'restyle', dry_run: true}")
+        let error = if failed(result) { why(result) } else { result.str("structuredContent/error") }
+        std.test.assert_msg(error.contains("text longer than"), error)
+
+        let secret = h.write("secret.env", "TOKEN=hunter2")
+        symlink(secret, h.path("data/nuzky/plugins/restyle/README.md"))
+        let listed = c.call("list_plugins", "{}")
+        assert listed.str("plugins/0/id") == "restyle"
+        std.test.assert_msg(!"$listed".contains("hunter2"), "the README link was read")
+        c.finish()
+    }
+}
+
+test "a plugin reaches neither the app nor the network" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        let reaches: [str; 5] = ["tauri", "window", "fetch", "xhr", "socket"]
+        let options: Vec<str> = ["{value: '$id', label: '$id'}" for id in reaches]
+        let manifest = "{
+            nuzkyPlugin: 2, id: 'hostile', name: 'Hostile', description: 'Reaches out', version: '1',
+            inputs: [{type: 'choice', id: 'reach', label: 'Reach', options: [${std.text.join(options, ", ")}], default: 'tauri'}],
+        }"
+        let _ = save(mut c, manifest, r#"function run(ctx) {
+  const reach = {
+    tauri: () => __TAURI_INTERNALS__.invoke("plugin:fs|write_file", {path: "/tmp/x"}),
+    window: () => window.__TAURI_INTERNALS__.invoke("save_project"),
+    fetch: () => fetch("http://127.0.0.1:9/"),
+    xhr: () => new XMLHttpRequest().open("GET", "http://127.0.0.1:9/"),
+    socket: () => new WebSocket("ws://127.0.0.1:9/"),
+  }[ctx.inputs.reach];
+  reach();
+  return [{type: "renameProject", name: "Reached " + ctx.inputs.reach}];
+}"#)
+        for reach in reaches {
+            let run = c.begin_run("Reach $reach")
+            let error = why_failed(mut c, "{id: 'hostile', run_id: $run, inputs: {reach: '$reach'}}")
+            std.test.assert_msg(error.starts_with("PLUGIN_FAILED: plugin.js:") && error.contains("is not defined"), "$reach: $error")
+            let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+            assert read_json(project) == before
+        }
+        c.finish()
+    }
+}
+
+@timeout(ms: 180000)
+test "a plugin whose edits need gigabytes runs out of its own memory" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        h.edit(project, captions(1500, 50_000))
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        let _ = save(mut c, "{nuzkyPlugin: 1, id: 'bomb', name: 'Bomb', description: 'Pastes a lot', version: '1'}", r#"function run(ctx) {
+  const track = ctx.project.tracks.find((t) => t.kind === 'text');
+  const transform = {x: 0, y: 0, scale: 1, rotation: 0, opacity: 1};
+  const keyframes = Array.from({length: 50000}, (_, i) => ({tUs: i, transform}));
+  const source = {clip: {...track.clips[0], keyframes}, trackId: track.id, trackKind: 'text'};
+  return [{type: 'pasteAttributes', source, clipIds: track.clips.map((c) => c.id)}];
+}
+"#)
+        let run = c.begin_run("Bomb")
+        for args in ["{id: 'bomb', dry_run: true}", "{id: 'bomb', run_id: $run}"] {
+            let started = std.sys.Clock.now()
+            check_fails(mut c, args, "PLUGIN_OUT_OF_MEMORY")
+            assert std.sys.Clock.now() - started < 60 * SECOND
+        }
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        assert read_json(project) == before
+        c.finish()
+    }
+}
+
+priv const LOGO: str = r#"function run(ctx) {
+  const logo = ctx.files['logo.png'];
+  nuzky.log(logo.kind, logo.width, logo.height);
+  return [{type: 'addSticker', assetId: logo.assetId, startUs: 0, durationUs: 1000000,
+    transform: {x: 0.35, y: -0.35, scale: 0.2, rotation: 0, opacity: 1}}];
+}
+"#
+
+/// The arguments that save the logo plugin of version `api` with the files `names`, given as `files`.
+priv fn logo(api: u64, names: str, files: str) -> str {
+    "{manifest: {nuzkyPlugin: $api, id: 'logo', name: 'Logo', description: 'Puts the logo in the corner', version: '1',
+        files: $names}, script: ${quoted(LOGO)}, files: $files}"
+}
+
+test "a plugin places its own picture, which outlives it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        let picture = h.media("source-logo.png", ["color=c=magenta:s=64x32"], ["-frames:v", "1"])
+        let drawn = read_bytes(picture)
+        let given = "{'logo.png': ${quoted(picture)}}"
+        let text = h.write("text.png", "not a picture")
+        for (args, wanted) in [
+            (logo(1, "['logo.png']", given), "PLUGIN_BROKEN: plugin.json: files needs nuzkyPlugin 2"),
+            (logo(2, "['logo.png']", "{}"), "give it in files"),
+            (logo(2, "['logo.png']", "{'logo.png': ${quoted(text)}}"), "PLUGIN_BROKEN: files: logo.png: not a picture Nuzky can read"),
+            (logo(2, "['logo.png', 'LOGO.PNG']", given), "PLUGIN_BROKEN: plugin.json: files names LOGO.PNG twice"),
+        ] {
+            let refused = why(c.result("save_plugin", args))
+            std.test.assert_msg(refused.contains(wanted), refused)
+        }
+        let whole = logo(2, "['logo.png']", given)
+        let _ = c.call("save_plugin", whole)
+        let own = h.path("data/nuzky/plugins/logo/logo.png")
+        assert read_bytes(own) == drawn
+
+        let run = c.begin_run("Logo")
+        for symbolic in [true, false] {
+            remove(own)
+            if symbolic { symlink(picture, own) } else { hard_link(picture, own) }
+            check_fails(mut c, "{id: 'logo', run_id: $run}", "PLUGIN_BROKEN: logo.png: ")
+            let _ = c.call("save_plugin", whole)
+            assert !is_symlink(own)
+        }
+        let dry = dry_run(mut c, "logo", "{}")
+        assert dry.bool("valid")
+        assert dry.at("adds") == json("['logo.png']") && dry.at("logs") == json("['image 64 32']")
+        assert read_json(project) == before
+        assert names_in(h.path("data/nuzky/plugin-files")).len() == 0
+
+        assert run_plugin(mut c, run, "logo", "{}").at("added") == json("['logo.png']")
+        assert run_plugin(mut c, run, "logo", "{}").at("added") == json("[]")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let placed = read_json(project)
+        let added: Vec<Json> = []
+        for asset in placed.list("assets") { if asset.str("name") == "logo.png" { added.push(asset.clone()) } }
+        std.test.assert_msg(added.len() == 1, "a second run added the logo again")
+        let kept = added[0].str("path")
+        assert (std.path.parent(kept) ?? "") == h.path("data/nuzky/plugin-files")
+        let shown: u64 = 0
+        for track in placed.list("tracks") {
+            for clip in track.list("clips") { if clip.at("content/assetId") == added[0].at("id") { shown += 1 } }
+        }
+        assert shown == 2
+        assert names_in(h.path("data/nuzky/plugin-files")).len() == 1
+
+        remove_folder(h.path("data/nuzky/plugins/logo"))
+        assert read_bytes(kept) == drawn
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert read_json(project) == before
+        c.finish()
+    }
+}
+
+@timeout(ms: 90000)
+test "a plugin's sound with a huge cover is refused unread" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Sound"), write: true)
+        let plain = h.media("plain.mp3", ["sine=d=1"], ["-c:a", "libmp3lame"])
+        let stream = h.media("stream.mp3", ["sine=d=1"], ["-c:a", "aac", "-f", "mpegts"])
+        let covered = h.media("covered.mp3", ["sine=d=1", "color=s=8192x4096:d=1"], [
+            "-map", "0", "-map", "1", "-c:a", "libmp3lame", "-c:v", "png", "-frames:v", "1", "-disposition:v", "attached_pic",
+            "-id3v2_version", "3",
+        ])
+        for (path, fits) in [(plain, true), (stream, false), (covered, false)] {
+            let result = c.result("save_plugin", "{
+                manifest: {nuzkyPlugin: 2, id: 'beep', name: 'Beep', description: 'Beeps', version: '1', files: ['beep.mp3']},
+                script: 'function run() { return []; }', files: {'beep.mp3': ${quoted(path)}},
+            }")
+            assert failed(result) != fits
+            if !fits { std.test.assert_msg(why(result).contains("or one with a picture in it"), "$path: $result") }
+        }
+        c.finish()
+    }
+}
+
+/// The words "Save 450 every month." said 0.6 to 2.5 s into the take, stored as transcribing leaves them.
+priv fn transcribe(h: Home, project: str) needs { Machine, std.test.Asserts } {
+    let words: Vec<Word> = []
+    let at: i64 = 600_000
+    for text in ["Save", "450", "every", "month."] {
+        words.push(Word { text: "$text", start_us: at, end_us: at + 400_000 })
+        at += 500_000
+    }
+    h.transcribed(read_json(project).at("assets/0"), "en", words)
+}
+
+/// Saves a plugin that calls `tools`, a list, of which its manifest names `declared`.
+priv fn tool_plugin(mut c: Client, id: str, declared: str, script: str) needs { Machine, std.test.Asserts } {
+    let _ = save(mut c, "{nuzkyPlugin: 2, id: '$id', name: '$id', description: 'Uses Nuzky\\'s tools', version: '1', needs: ['words'], tools: $declared}", script)
+}
+
+/// A script that renames the project and calls `tool` with `args`.
+priv fn calls(tool: str, args: str) -> str {
+    "function run(ctx) {\n  return {edits: [{type: 'renameProject', name: 'Changed'}], tools: [{tool: '$tool', args: $args}]};\n}\n"
+}
+
+test "a plugin adds captions and zooms in one undo step" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        transcribe(h, project)
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        tool_plugin(mut c, "caption-zoom", "['build_captions', 'apply_zooms']", r#"function run(ctx) {
+  return {
+    edits: [{type: 'renameProject', name: 'Captioned'}],
+    tools: [
+      {tool: 'build_captions', args: {max_words: 2, style_preset: 'clean'}},
+      {tool: 'apply_zooms', args: {transcript_key: ctx.transcriptKey, zooms: [{from: 0, to: 1, scale: 1.2}]}},
+    ],
+    message: 'Added captions and a zoom.',
+  };
+}
+"#)
+        let tools = json("['build_captions', 'apply_zooms']")
+        let dry = dry_run(mut c, "caption-zoom", "{}")
+        assert dry.bool("valid") && dry.at("tools") == tools
+        std.test.assert_msg(read_json(project) == before, "the preview ran the tools")
+
+        let run = c.begin_run("Caption and zoom")
+        assert run_plugin(mut c, run, "caption-zoom", "{}").at("tools") == tools
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let after = read_json(project)
+        assert after.str("name") == "Captioned"
+        let found = Json.null()
+        for track in after.list("tracks") { if track.str("name") == "Captions" { found = track.clone() } }
+        assert found.strs("clips", "content/text") == ["Save 450", "every month."]
+        assert found.ints("clips", "startUs") == [600_000, 1_600_000]
+        assert near(scale_at(after, 800_000), 1.2, 1e-9) && near(scale_at(after, 2_200_000), 1.0, 1e-9)
+        assert c.call("list_history", "{limit: 1}").str("versions/0/label") == "Caption and zoom"
+        let _ = c.call("undo_run", "{run_id: $run}")
+        std.test.assert_msg(read_json(project) == before, "one undo left part of the run")
+        c.finish()
+    }
+}
+
+/// How far the main track is zoomed in at a time.
+priv fn scale_at(project: Json, at_us: i64) -> f64 needs { std.test.Asserts } {
+    for clip in project.list("tracks/0/clips") {
+        if clip.int("startUs") <= at_us && clip.int("startUs") + clip.int("durationUs") > at_us { return clip.num("content/transform/scale") }
+    }
+    die<f64>("no clip at $at_us")
+}
+
+@timeout(ms: 90000)
+test "a plugin calls only the tools it declares and never transcribes" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = with_sound(h, "0.3*sin(2*PI*523*t)", 4, "aac")
+        let c = h.connect(project, write: true)
+        let manifest: str = "{nuzkyPlugin: 2, id: 'export', name: 'export', description: 'd', version: '1', needs: ['words'], tools: ['export_video']}"
+        let unknown = why(c.result("save_plugin", "{manifest: $manifest, script: ${quoted(calls("build_captions", "{}"))}}"))
+        std.test.assert_msg(unknown.starts_with("PLUGIN_BROKEN: plugin.json: tools: export_video is not a tool"), unknown)
+        let manifest: str = "{nuzkyPlugin: 2, id: 'no-words', name: 'No words', description: 'd', version: '1', tools: ['build_captions']}"
+        let wordless = why(c.result("save_plugin", "{manifest: $manifest, script: ${quoted(calls("build_captions", "{}"))}}"))
+        std.test.assert_msg(wordless.contains("build_captions reads the transcript"), wordless)
+
+        let run = c.begin_run("Tools")
+        let captions: str = "['build_captions']"
+        tool_plugin(mut c, "captions", captions, calls("build_captions", "{}"))
+        check_fails(mut c, "{id: 'captions', run_id: $run}", "TRANSCRIPT_MISSING: ")
+        std.test.assert_msg(!h.exists("data/nuzky/models"), "a plugin run made the models folder")
+        transcribe(h, project)
+        let before = read_json(project)
+
+        let long_font = "{style: {fontFamily: '${std.text.repeat("x", 300)}', fontSize: 80, color: '#FFFFFF'}}"
+        let twice: str = "function run(ctx) {\n  const c = {tool: 'build_captions', args: {}};\n  return {edits: [], tools: [c, c]};\n}\n"
+        let stale: str = r#"function run(ctx) {
+  return {edits: [{type: 'deleteClips', clipIds: [ctx.project.tracks[0].clips[0].id]}],
+    tools: [{tool: 'apply_zooms', args: {transcript_key: ctx.transcriptKey, zooms: [{from: 0, to: 0, scale: 1.2}]}}]};
+}
+"#
+        for (id, declared, script, wanted) in [
+            ("motion", captions.clone(), calls("apply_motion", "{kind: 'pushIn', strength: 0.1}"), "PLUGIN_FORBIDDEN_TOOL: tools[0] (apply_motion) is not in plugin.json's tools"),
+            ("exporter", captions.clone(), calls("export_video", "{path: '/tmp/x.mp4'}"), "PLUGIN_FORBIDDEN_TOOL: tools[0] (export_video): a plugin can use only"),
+            ("typo", captions.clone(), calls("build_captions", "{max_word: 2}"), "PLUGIN_BAD_TOOL: tools[0] (build_captions): unknown field `max_word`"),
+            ("run-id", captions.clone(), calls("build_captions", "{run_id: 'other'}"), "PLUGIN_BAD_TOOL: tools[0] (build_captions): leave out run_id"),
+            ("named", captions.clone(), calls("build_captions", "{project_name: 'Bike'}"), "PLUGIN_BAD_TOOL: tools[0] (build_captions): a plugin does not name"),
+            ("long-font", captions.clone(), calls("build_captions", long_font), "PLUGIN_BAD_TOOL: tools[0] (build_captions): its arguments are at most"),
+            ("twice", captions.clone(), twice, "PLUGIN_BAD_TOOL: tools[1] (build_captions): the captions it would make again"),
+            ("stale", "['apply_zooms']", stale, "SPEECH_CHANGED: tools[0] (apply_zooms): "),
+        ] {
+            tool_plugin(mut c, id, declared, script)
+            check_fails(mut c, "{id: '$id', run_id: $run}", wanted)
+        }
+        let dry = dry_run(mut c, "motion", "{}")
+        assert !dry.bool("valid")
+        std.test.assert_msg(dry.str("error").starts_with("PLUGIN_FORBIDDEN_TOOL: "), dry.str("error"))
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        std.test.assert_msg(read_json(project) == before, "a refused tool kept the plugin's own edit")
+        std.test.assert_msg(!h.exists("data/nuzky/models"), "a plugin run made the models folder")
+        c.finish()
+    }
+}
+
+/// Within one window of the silence finder.
+priv fn is_near(actual: i64, expected: i64) -> bool { actual - expected <= 10_000 && expected - actual <= 10_000 }
+
+/// A take with a 1 s pause at 1.5 s and a 0.3 s one at 3.3 s of the file, whose first 0.5 s is trimmed off: the
+/// silences arrive in timeline time, so the plugin cuts the long pause where the timeline has it, keeping 0.1 s on each
+/// side, and leaves the short one.
+@timeout(ms: 90000)
+test "remove pauses cuts the silences where the timeline has them" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = with_sound(h, "0.5*sin(2*PI*440*t)*(lt(t\\,1.5)+between(t\\,2.5\\,3.3)+gte(t\\,3.6))", 6, "pcm_s16le")
+        let clip = read_json(project).at("tracks/0/clips/0/id")
+        h.edit(project, "[{type: 'trimClip', clipId: $clip, startUs: 0, durationUs: 5_500_000, sourceInUs: 500_000}]")
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        install(mut c, "remove-pauses")
+
+        let run = c.begin_run("Remove pauses")
+        let started = run_plugin(mut c, run, "remove-pauses", "{}")
+        let done = if started.has("job_id") { c.done(started, 20).at("result") } else { started.clone() }
+        assert done.str("message") == "Removed 1 pause, 0.8\u{a0}s in all."
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let cut = read_json(project)
+        let (starts, lengths) = (cut.ints("tracks/0/clips", "startUs"), cut.ints("tracks/0/clips", "durationUs"))
+        let sources = cut.ints("tracks/0/clips", "content/sourceInUs")
+        assert starts.len() == 2
+        assert is_near(lengths[0], 1_100_000) && sources[0] == 500_000
+        assert is_near(starts[1], 1_100_000) && is_near(sources[1], 2_400_000)
+        assert is_near(starts[1] + lengths[1], 4_700_000)
+        assert c.call("list_history", "{limit: 1}").str("versions/0/label") == "Remove pauses"
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert read_json(project) == before
+
+        let both = dry_run(mut c, "remove-pauses", "{minSeconds: 0.2, keepSeconds: 0}")
+        let (from, to) = (both.ints("edits/0/ranges", "startUs"), both.ints("edits/0/ranges", "endUs"))
+        assert from.len() == 2
+        assert is_near(from[0], 1_000_000) && is_near(to[0], 2_000_000)
+        assert is_near(from[1], 2_800_000) && is_near(to[1], 3_100_000)
+
+        let _ = c.edit("[{type: 'splitClip', clipId: $clip, atUs: 1_500_000}]")
+        assert dry_run(mut c, "remove-pauses", "{}").str("message") == "Removed 1 pause, 0.8\u{a0}s in all."
+        c.finish()
+    }
+}
+
+/// The script works for longer than an answer is waited for, so the agent has the job's id before the edits are
+/// checked, and stops it as soon as the script says it is done.
+@timeout(ms: 120000)
+test "a cancelled plugin job applies nothing" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = split_take(h)
+        h.edit(project, captions(3000, 1_000))
+        let before = read_json(project)
+        let c = h.connect(project, write: true)
+        let _ = save(mut c, "{nuzkyPlugin: 1, id: 'renames', name: 'Renames', description: 'Renames a lot', version: '1'}", r#"function run(ctx) {
+  const until = Date.now() + 11000;
+  while (Date.now() < until) {}
+  const edits = Array.from({length: 5000}, (_, i) => ({type: 'renameProject', name: 'n' + i}));
+  nuzky.progress(1);
+  return edits;
+}
+"#)
+        let run = c.begin_run("Renames")
+        let job = run_plugin(mut c, run, "renames", "{}")
+        let until = std.sys.Clock.now() + 60 * SECOND
+        loop {
+            let state = c.call("job", "{job_id: ${job.at("job_id")}, action: 'get'}")
+            if state.has("progress") && state.num("progress") == 1.0 { break }
+            std.test.assert_msg(state.str("status") == "running" && std.sys.Clock.now() < until, "$state")
+        }
+        let _ = c.call("job", "{job_id: ${job.at("job_id")}, action: 'cancel'}")
+        assert c.wait_job(job, 10).str("status") == "cancelled"
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        std.test.assert_msg(read_json(project) == before, "the cancelled job's edits landed")
+        c.finish()
+    }
+}
