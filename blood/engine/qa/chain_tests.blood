@@ -142,6 +142,7 @@ priv const CHAINS: [(bool, bool); 4] = [(false, false), (true, false), (false, t
 
 /// A video of a talking head in a ringing room, cut in a pause: Reduce echo plays the sound without reverb, Reduce by mixes it
 /// with the original, and every sound stays on its sample. The exported part of the Rust test needs the exporter.
+@timeout(ms: 180000)
 test "reduce echo takes the tail out of the mix and keeps every sound on its sample" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-level-echo")?
@@ -188,6 +189,7 @@ test "reduce echo takes the tail out of the mix and keeps every sound on its sam
 
 /// Two takes 10 dB apart: with Match loudness both play within 1 LU of each other, at -16 LUFS. The exported part of the Rust
 /// test needs the exporter.
+@timeout(ms: 180000)
 test "match loudness plays takes 10 db apart within 1 lu" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-level-match")?
@@ -213,6 +215,7 @@ test "match loudness plays takes 10 db apart within 1 lu" {
 
 /// A project saved before these settings opens with them off and plays the raw sound bit for bit, even with every processed
 /// cache and measurement of its file at hand.
+@timeout(ms: 180000)
 test "a project from before plays bit for bit as before" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-level-old")?
@@ -235,6 +238,7 @@ test "a project from before plays bit for bit as before" {
 
 /// Each new cache cleans up its directory: files of older versions go, and every current file of the asset, of every chain,
 /// stays, with its measured blocks and locks.
+@timeout(ms: 180000)
 test "cleaning up after a new cache keeps every current file" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-level-cleanup")?

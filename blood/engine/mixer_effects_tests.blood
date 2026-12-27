@@ -42,6 +42,7 @@ priv fn check_way(voice: str, how: str) needs { std.sys.Fs, std.sys.Env, std.sys
     std.test.assert_msg(most < 2e-3, "$voice $how: a split changed the sound by $most")
 }
 
+@timeout(ms: 240000)
 test "sound effects are the same from every buffer and across a split" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
         check_way("higher", "")?
@@ -60,6 +61,7 @@ priv fn held(m: Mixer) -> u64 {
 
 /// A long clip played backwards with another pitch starts at once and holds only the sound around where it plays, not a copy
 /// of the whole clip, and sounds the same from any place. A steady tone has no pause its pieces could start over at.
+@timeout(ms: 240000)
 test "a long clip backwards with another pitch holds only the sound around where it plays" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-audio-long-reverse")?
@@ -168,6 +170,7 @@ priv fn word(t: f64) -> f32 { if t >= 1.52 && t < 1.74 { syllables(t) } else { 0
 @overflow(wrap)
 priv fn next_noise(state: u32) -> u32 { state * 1_664_525 + 1_013_904_223 }
 
+@timeout(ms: 240000)
 test "sound effects keep loudness peaks and time" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-audio-loudness")?

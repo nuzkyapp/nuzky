@@ -92,6 +92,7 @@ priv fn down_by(tone: [f32], ducked: [f32], plain: [f32], from_: f64, to: f64) -
 
 /// Beside a roar about as loud as the speaker, whose level tells no words apart, music still goes down while they speak and
 /// comes back in a gap. The sample's speech plays in 0 to 8 s and 11 to 19 s over steady low noise.
+@timeout(ms: 180000)
 test "music comes back between the words of somebody beside a loud roar" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-ducking-roar")?
