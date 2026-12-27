@@ -305,10 +305,10 @@ pub fn Limiter.push(mut l: Limiter, frame: [f32; 2]) -> Option<[f32; 2]> {
     l.sum += l.held.to_f64()
     let gain = (l.sum / (LOOKAHEAD + 1).to_f64()).to_f32()
     l.sum -= (l.averaged.pop_front() ?? 1.0).to_f64()
-    let frame = l.waiting.pop_front()?
+    let ready = l.waiting.pop_front()?
     if l.lead_in > 0 {
         l.lead_in -= 1
         return .None
     }
-    .Some([frame[0] * gain, frame[1] * gain])
+    .Some([ready[0] * gain, ready[1] * gain])
 }

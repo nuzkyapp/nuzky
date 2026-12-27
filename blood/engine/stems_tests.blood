@@ -1,0 +1,93 @@
+namespace nz.engine.stems
+
+priv const S: i64 = 1_000_000
+
+/// Finds six tenths of every sound to be the voice.
+layer Separator.Share: Separator {
+    fn separate(input: nz.engine.audio.Samples, out: std.sync.Sink<Separated>) -> () fails { nz.engine.Error } {
+        if out.send(.Done(0.5)) is .Err(_) { return }
+        let voice: Vec<f32> = [nz.engine.audio.Sound.at(input, i) * 0.6 for i in 0..nz.engine.audio.Sound.count(input)]
+        let _ = out.send(.Voice(move voice))
+    }
+}
+
+priv fn apart(cache: str, a: nz.model.Project, b: nz.model.Project) -> f32 needs { nz.engine.audio.Mixing } {
+    assert a.duration_us() == b.duration_us()
+    let frames = nz.engine.audio.us_to_samples(a.duration_us()).to_u64()
+    nz.engine.audio.apart(nz.engine.audio.mixed_by(cache, a, 0, frames), nz.engine.audio.mixed_by(cache, b, 0, frames))
+}
+
+/// Start, length, start in the file and speed of the clips that play a part of their file's sound.
+priv fn part(p: nz.model.Project, stem: nz.model.Stem) -> Vec<(i64, i64, i64, f32)> {
+    let out: Vec<(i64, i64, i64, f32)> = []
+    for track in p.tracks { for clip in track.clips { if clip.content is .Media(m) && m.stem == stem { out.push(place(clip)) } } }
+    out
+}
+
+priv fn place(clip: nz.model.Clip) -> (i64, i64, i64, f32) {
+    if clip.content is .Media(m) { (clip.start_us, clip.duration_us, m.source_in_us, m.speed) } else { (0, 0, 0, 0.0) }
+}
+
+priv fn voice_id(p: nz.model.Project) -> str {
+    for track in p.tracks { for clip in track.clips { if clip.content is .Media(m) && m.stem is .Voice { return clip.id.clone() } } }
+    ""
+}
+
+/// Splitting changes what can be edited, never what is heard: with the file split or still to split, after cuts and at another
+/// speed, the two parts play as the clip would, its words are heard once, and one undo brings it back.
+test "split sound plays as before and stays with the picture" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.engine.Kept.Live, std.Log.Null, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-stems")?
+        defer dir.close_quiet()
+        let cache = dir.path().clone()
+        let asset = nz.model.Asset { path: "/tmp/v.mp4", kind: .Video, width: 1080, height: 1920, ..nz.engine.audio.test_asset("v", 10) }
+        nz.engine.audio.write_cache(nz.engine.audio.pcm_path(cache, asset), nz.engine.audio.stereo(480_000, { t =>
+            0.3 * std.f64.sin(std.f64.TAU * 300.0 * t).to_f32() + 0.2 * std.f64.sin(std.f64.TAU * 90.0 * t).to_f32()
+        }))?
+        let whole = nz.model.Project.new("split")
+        let _ = whole.apply(.AddAssets { assets: [asset.clone()] })?
+        let _ = whole.apply(.AddClip { asset_id: "v", start_us: .None, track_id: .None })?
+        let picture = whole.tracks[0].clips[0].id.clone()
+        let editor = nz.model.edit.Editor.new(whole.clone())
+        let _ = editor.apply(.SplitSound { clip_id: picture.clone() }, .None)?
+        assert editor.project.format() == 7 && missing(cache, editor.project).len() == 1
+        std.test.assert_msg(apart(cache, whole, editor.project) < 1e-6, "not split yet, heard once")
+        assert (try editor.apply(.SplitSound { clip_id: picture.clone() }, .None)) is .Err(_)
+
+        provide { Separator.Missing } {
+            let refused = try { ensure_stem(cache, asset, .Voice, { _p => () })?; "" } catch { nz.engine.Error { message, .. } => message }
+            assert refused.starts_with("SPLIT_UNAVAILABLE: ")
+        }
+        provide { Separator.Share } {
+            let stopped = try ensure_stem(cache, asset, .Voice, { p => if p >= 0.5 { fail nz.engine.Error.new("CANCELLED: job cancelled") } })
+            assert stopped is .Err(e) && e.message == "CANCELLED: job cancelled"
+            std.test.assert_msg(!split(cache, asset), "a stopped split leaves nothing")
+            for left in std.sys.Fs.list(dir.join("stems")?)? { std.test.assert_msg(!left.name.ends_with(".part"), "${left.name} stayed") }
+            let _ = ensure_stem(cache, asset, .Voice, { _p => () })?
+        }
+        assert missing(cache, editor.project).is_empty()
+        std.test.assert_msg(apart(cache, whole, editor.project) < 1e-6, "split")
+
+        let edits: Vec<nz.model.edit.EditCmd> = [
+            .RippleDeleteRanges { ranges: [.{ start_us: 2 * S, end_us: 4 * S }], keep_track_ids: .None },
+            std.json.decode<nz.model.edit.EditCmd>("{\"type\": \"updateClip\", \"clipId\": \"$picture\", \"speed\": 1.5, \"keepPitch\": false}")?,
+        ]
+        for cmd in edits {
+            let _ = whole.apply(cmd.clone())?
+            let _ = editor.apply(cmd.clone(), .None)?
+            assert apart(cache, whole, editor.project) < 1e-4
+        }
+        let pictures: Vec<(i64, i64, i64, f32)> = [place(c) for c in editor.project.tracks[0].clips]
+        assert part(editor.project, .Voice) == pictures && part(editor.project, .Background) == pictures
+        let words = Map.new<str, Vec<nz.model.speech.Word>>()
+        words.insert("v", [.{ start_us: S, end_us: S + 300_000, text: "hello", probability: 1.0 }])
+        let heard = nz.model.speech.map_words(editor.project, words)
+        assert heard.len() == 1 && heard[0].clip_id == voice_id(editor.project)
+
+        let _ = editor.apply(std.json.decode<nz.model.edit.EditCmd>("{\"type\": \"updateClip\", \"clipId\": \"${voice_id(editor.project)}\", \"speed\": 2.0}")?, .None)?
+        let (voices, rests) = (part(editor.project, .Voice), part(editor.project, .Background))
+        assert voices[0] == rests[0] && voices[0].3 == 2.0
+        for _ in 0..4u64 { assert editor.undo() is .Some(_) }
+        assert part(editor.project, .Voice).is_empty() && editor.project.format() == 1
+    }
+}

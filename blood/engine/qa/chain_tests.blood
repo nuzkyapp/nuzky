@@ -1,0 +1,266 @@
+namespace nz.engine.qa
+
+priv const SECOND: u64 = 48_000
+
+/// Writes 48 kHz 32-bit float WAV, the same sound on both channels.
+priv fn wav(path: str, samples: [f64]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = (samples.len() * 8).to_u32()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("RIFF")
+    bytes.push_u32_le(36 + data)
+    bytes.push_str("WAVEfmt ")
+    bytes.push_u32_le(16)
+    bytes.push_u16_le(3)
+    bytes.push_u16_le(2)
+    bytes.push_u32_le(48_000)
+    bytes.push_u32_le(384_000)
+    bytes.push_u16_le(8)
+    bytes.push_u16_le(32)
+    bytes.push_str("data")
+    bytes.push_u32_le(data)
+    for s in samples {
+        bytes.push_u32_le(s.to_f32().to_bits())
+        bytes.push_u32_le(s.to_f32().to_bits())
+    }
+    nz.engine.files.write(path, bytes.view_of())?
+}
+
+/// A sung "a" at `f0` Hz: a glottal pulse train through three formant resonators, its peak at 1.
+priv fn vowel(n: u64, f0: f64) -> Vec<f64> {
+    let formants: [(f64, f64, f64); 3] = [(700.0, 80.0, 1.0), (1220.0, 90.0, 0.5), (2600.0, 120.0, 0.25)]
+    let (one, two): ([f64; 3], [f64; 3]) = ([0.0; 3], [0.0; 3])
+    let (phase, peak) = (0.0f64, 0.0f64)
+    let out = std.Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        phase += (f0 + 8.0 * std.f64.sin(std.f64.TAU * 5.0 * i.to_f64() / 48_000.0)) / 48_000.0
+        let pulse = if phase >= 1.0 { 1.0f64 } else { 0.0 }
+        phase -= pulse
+        let sum = 0.0f64
+        for k in 0..3u64 {
+            let (hz, bandwidth, gain) = formants[k]
+            let r = std.f64.exp(-std.f64.PI * bandwidth / 48_000.0)
+            let y = pulse + 2.0 * r * std.f64.cos(std.f64.TAU * hz / 48_000.0) * one[k] - r * r * two[k]
+            two[k] = one[k]
+            one[k] = y
+            sum += y * gain
+        }
+        peak = std.f64.max(peak, sum.abs())
+        out.push(sum)
+    }
+    [s / peak for s in out]
+}
+
+/// Phrases of four syllables at the levels `levels` (peak, linear), each followed by `pause` frames, and where each phrase is.
+priv fn speech(levels: [f64], pause: u64) -> (Vec<f64>, Vec<(u64, u64)>) {
+    let (syllable, gap) = (SECOND * 18 / 100, SECOND * 7 / 100)
+    let out = std.Vec.filled<f64>(pause, 0.0)
+    let phrases: Vec<(u64, u64)> = []
+    for k in 0..levels.len() {
+        let start = out.len()
+        for s in 0..4u64 {
+            if s > 0 { for _ in 0..gap { out.push(0.0) } }
+            for v in vowel(syllable, 110.0 + 15.0 * ((k + s) % 5).to_f64()) { out.push(v * levels[k]) }
+        }
+        phrases.push((start, out.len()))
+        for _ in 0..pause { out.push(0.0) }
+    }
+    (out, phrases)
+}
+
+/// `dry` in a room with 0.6 s of reverb: the direct sound, early reflections within 21 ms and a diffuse tail as loud as the
+/// direct sound.
+priv fn in_a_room(dry: [f64]) -> Vec<f64> {
+    let rng = Rng { at: 9 }
+    let tail = std.f64.sqrt(13.8 * 3.0 / (48_000.0 * 0.6))
+    let response: Vec<f64> = []
+    for i in 0..28_800u64 {
+        let noise = (rng.next() >> 11).to_f64() / 4_503_599_627_370_496.0 - 1.0
+        response.push(if i < 240 { 0.0 } else { tail * noise * std.f64.exp(-6.9 * i.to_f64() / 28_800.0) })
+    }
+    for (at, gain) in [(0u64, 1.0f64), (336, 0.5), (624, -0.35), (1008, 0.3)] { response[at] += gain }
+    let size: u64 = 8
+    while size < dry.len() + response.len() { size *= 2 }
+    let fft = nz.engine.fft.Fft.new(size)
+    let (x, y, product) = (nz.engine.fft.Spectrum.new(fft.bins()), nz.engine.fft.Spectrum.new(fft.bins()), nz.engine.fft.Spectrum.new(fft.bins()))
+    fft.forward(padded(dry, size), mut x)
+    fft.forward(padded(response, size), mut y)
+    product.add_product(x, y)
+    let out = std.Vec.filled<f32>(size, 0.0)
+    fft.inverse(product, mut out.view_of_mut())
+    [out[i].to_f64() / size.to_f64() for i in 0..dry.len()]
+}
+
+priv fn padded(xs: [f64], size: u64) -> Vec<f32> { [if i < xs.len() { xs[i].to_f32() } else { 0.0 } for i in 0..size] }
+
+/// The files one after the other, as takes of a video are.
+priv fn media_project(sources: [(str, str)]) -> nz.model.Project needs { nz.engine.media.Probing } fails { nz.engine.Error, nz.model.Error } {
+    let p = nz.model.Project.new("voice")
+    let assets: Vec<nz.model.Asset> = []
+    for (path, id) in sources { assets.push(nz.engine.media.probe(path, id)?) }
+    nz.engine.audio.edit(mut p, .AddAssets { assets: assets.clone() })?
+    let start_us: i64 = 0
+    for asset in assets {
+        nz.engine.audio.edit(mut p, .AddClip { asset_id: asset.id.clone(), start_us: .Some(start_us), track_id: .None })?
+        start_us += asset.duration_us
+    }
+    p
+}
+
+/// Every media clip with a change.
+priv fn all_set(p: nz.model.Project, change: (mut nz.model.MediaClip) -> ()) -> nz.model.Project {
+    let out = p.clone()
+    for track in mut out.tracks { for clip in mut track.clips { let _ = clip.edit_media { mut m => change(mut m) } } }
+    out
+}
+
+priv fn lufs(stereo: [f32]) -> f64 {
+    let meter = nz.engine.loudness.Meter.new()
+    meter.push(stereo)
+    nz.engine.loudness.Meter.finish(move meter).integrated ?? std.f64.NEG_INFINITY
+}
+
+/// Energy 50 to 300 ms after each phrase but the first against the phrases', in dB.
+priv fn tail_db(x: [f32], phrases: [(u64, u64)]) -> f64 {
+    let (tail, voice) = (0.0f64, 0.0f64)
+    for i in 1..phrases.len() {
+        let (a, b) = phrases[i]
+        tail += energy(x, b + 2_400, b + 14_400)
+        voice += energy(x, a, b)
+    }
+    10.0 * std.f64.log10(tail / voice)
+}
+
+priv fn energy(x: [f32], a: u64, b: u64) -> f64 {
+    let sum = 0.0f64
+    for i in a..std.num.min(b, x.len() / 2) { sum += x[2 * i].to_f64() * x[2 * i].to_f64() }
+    sum
+}
+
+priv fn chain(dereverb: bool, clean_voice: bool) -> nz.engine.audio.Chain { nz.engine.audio.Chain { stem: .Full, dereverb, clean_voice } }
+
+priv const CHAINS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)]
+
+/// A video of a talking head in a ringing room, cut in a pause: Reduce echo plays the sound without reverb, Reduce by mixes it
+/// with the original, and every sound stays on its sample. The exported part of the Rust test needs the exporter.
+test "reduce echo takes the tail out of the mix and keeps every sound on its sample" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-level-echo")?
+        defer dir.close_quiet()
+        let (source, cache) = (dir.join("room.wav")?, dir.join("cache")?)
+        let (dry, phrases) = speech(std.Vec.filled<f64>(8, 0.3), 33_600)
+        wav(source, in_a_room(dry))?
+        let p = media_project([(source.clone(), "room")])?
+        let at = phrases[3].1 + SECOND / 5
+        let gone = SECOND * 3 / 10
+        nz.engine.audio.cut(mut p, at.to_i64() * 1_000_000 / 48_000, (at + gone).to_i64() * 1_000_000 / 48_000, .Some([]))?
+        let placed: Vec<(u64, u64)> = []
+        for (a, b) in phrases { placed.push(if a > at { (a - gone, b - gone) } else { (a, b) }) }
+        let total = dry.len() - gone
+        let echo = all_set(p, { mut m => m.dereverb = 1.0 })
+        let asset = p.assets[0].clone()
+        let raw = chain(false, false).ensure(cache, asset, { _p => () })?
+        let plain = nz.engine.audio.mixed_by(cache, p, 0, total)
+        std.test.assert_msg(nz.engine.audio.mixed_by(cache, echo, 0, total) == plain, "silence or another sound while it is prepared")
+        let without = chain(true, false).ensure(cache, asset, { _p => () })?
+        assert nz.engine.files.metadata(without)?.len == nz.engine.files.metadata(raw)?.len && raw == nz.engine.audio.pcm_path(cache, asset)
+        let full = nz.engine.audio.mixed_by(cache, echo, 0, total)
+        let (before, after) = (tail_db(plain, placed), tail_db(full, placed))
+        std.test.assert_msg(after < before - 6.0, "the tail dropped only from $before to $after dB")
+        let half = nz.engine.audio.mixed_by(cache, all_set(p, { mut m => m.dereverb = 0.5 }), 0, total)
+        let worst: f32 = 0.0
+        for i in 0..half.len() { worst = std.f32.max(worst, (half[i] - (plain[i] + full[i]) / 2.0).abs()) }
+        std.test.assert_msg(worst < 1e-5, "half way differs by $worst")
+        for k in [2u64, 5] {
+            let (a, b) = placed[k]
+            let (best, moved) = (std.f64.NEG_INFINITY, 0i64)
+            for lag in -480i64..=480 {
+                let sum = 0.0f64
+                for i in a..b { sum += plain[2 * i].to_f64() * full[2 * (i.to_i64() + lag).to_u64()].to_f64() }
+                if sum >= best {
+                    best = sum
+                    moved = lag
+                }
+            }
+            std.test.assert_msg(moved == 0, "the phrase at $a moved by $moved samples")
+        }
+    }
+}
+
+/// Two takes 10 dB apart: with Match loudness both play within 1 LU of each other, at -16 LUFS. The exported part of the Rust
+/// test needs the exporter.
+test "match loudness plays takes 10 db apart within 1 lu" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-level-match")?
+        defer dir.close_quiet()
+        let (loud, quiet, cache) = (dir.join("loud.wav")?, dir.join("quiet.wav")?, dir.join("cache")?)
+        let (voice, _) = speech([0.5, 0.45, 0.5, 0.4, 0.5, 0.45], 14_400)
+        wav(loud, voice)?
+        wav(quiet, [s * std.f64.pow(10.0, -0.5) for s in voice])?
+        let p = media_project([(loud.clone(), "loud"), (quiet.clone(), "quiet")])?
+        let matched = all_set(p, { mut m => m.normalize = true })
+        for asset in p.assets { let _ = nz.engine.level.ensure_blocks(chain(false, false).ensure(cache, asset, { _p => () })?, { _p => () })? }
+        let take = voice.len()
+        let (plain, level) = (nz.engine.audio.mixed_by(cache, p, 0, 2 * take), nz.engine.audio.mixed_by(cache, matched, 0, 2 * take))
+        let (a, b) = (lufs(plain.view_of()[0..2 * take]), lufs(plain.view_of()[2 * take..4 * take]))
+        let (x, y) = (lufs(level.view_of()[0..2 * take]), lufs(level.view_of()[2 * take..4 * take]))
+        assert (a - b - 10.0).abs() < 0.2
+        std.test.assert_msg((x - y).abs() < 1.0 && (x - nz.engine.level.MATCH_LUFS).abs() < 1.0 && (y - nz.engine.level.MATCH_LUFS).abs() < 1.0, "matched takes at $x and $y LUFS")
+        let gains: Vec<f64> = []
+        for track in matched.tracks { for clip in track.clips { gains.push(nz.engine.audio.match_gain_db(cache, matched, clip) ?? 0.0) } }
+        std.test.assert_msg((gains[1] - gains[0] - 10.0).abs() < 0.2, "the gains the inspector shows: $gains")
+    }
+}
+
+/// A project saved before these settings opens with them off and plays the raw sound bit for bit, even with every processed
+/// cache and measurement of its file at hand.
+test "a project from before plays bit for bit as before" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-level-old")?
+        defer dir.close_quiet()
+        let (source, cache) = (dir.join("take.wav")?, dir.join("cache")?)
+        let (voice, _) = speech([0.4, 0.2, 0.4], 14_400)
+        wav(source, in_a_room(voice))?
+        let asset = nz.engine.media.probe(source, "take")?
+        for (dereverb, clean) in CHAINS { let _ = nz.engine.level.ensure_blocks(chain(dereverb, clean).ensure(cache, asset, { _p => () })?, { _p => () })? }
+        let old = std.json.decode<nz.model.ClipContent>("{\"type\":\"media\",\"assetId\":\"take\",\"sourceInUs\":0,\"volume\":1.0,\"cleanVoice\":false}")?
+        assert old is .Media(m) && m.dereverb == 0.0 && !m.normalize && m.leveler == 0.0
+        let p = nz.model.Project.new("old")
+        p.assets.push(asset.clone())
+        p.tracks[0].clips.push(nz.model.Clip.new("c", 0, asset.duration_us, old))
+        let (from_, frames) = (SECOND / 10, voice.len() - SECOND / 5)
+        let raw = pcm(nz.engine.audio.pcm_path(cache, asset))
+        std.test.assert_msg(nz.engine.audio.mixed_by(cache, p, from_.to_i64(), frames).view_of() == raw.view_of()[2 * from_..2 * (from_ + frames)], "the old project sounds different")
+    }
+}
+
+/// Each new cache cleans up its directory: files of older versions go, and every current file of the asset, of every chain,
+/// stays, with its measured blocks and locks.
+test "cleaning up after a new cache keeps every current file" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-level-cleanup")?
+        defer dir.close_quiet()
+        let (source, cache) = (dir.join("take.wav")?, dir.join("cache")?)
+        let (voice, _) = speech([0.3, 0.2], 14_400)
+        wav(source, voice)?
+        let asset = nz.engine.media.probe(source, "take")?
+        let raw = nz.engine.audio.pcm_path(cache, asset)
+        let stem = nz.engine.audio.stem_of(raw).replace(".v4", "")
+        let old: Vec<str> = [
+            "$cache/pcm/$stem.v3.f32", "$cache/pcm/$stem.v4.lvl0.blocks", "$cache/voice/$stem.v4.voice0.f32", "$cache/voice/$stem.v4.echo0.voice1.f32",
+            "$cache/dereverb/$stem.v4.echo0.f32.lock",
+        ]
+        for file in old {
+            std.sys.Fs.make_dir_all(nz.engine.files.parent(file))?
+            std.sys.write_text(file, "old")?
+        }
+        for (dereverb, clean) in CHAINS { let _ = nz.engine.level.ensure_blocks(chain(dereverb, clean).ensure(cache, asset, { _p => () })?, { _p => () })? }
+        std.sys.Fs.remove(chain(false, true).path(cache, asset))?
+        let _ = chain(false, true).ensure(cache, asset, { _p => () })?
+        for (dereverb, clean) in CHAINS {
+            let path = chain(dereverb, clean).path(cache, asset)
+            std.test.assert_msg(nz.engine.files.exists(path) && nz.engine.files.exists(nz.engine.level.blocks_path(path)), "$path or its blocks went")
+        }
+        std.test.assert_msg(nz.engine.files.exists("${nz.engine.level.blocks_path(raw)}.lock"), "a current lock went")
+        for file in old { std.test.assert_msg(!nz.engine.files.exists(file), "$file stayed") }
+    }
+}

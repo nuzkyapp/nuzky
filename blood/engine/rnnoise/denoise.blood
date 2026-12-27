@@ -43,7 +43,7 @@ struct Denoise {
 }
 
 /// What a frame is told by: its features, and by band its power, the power a period before and how alike they are.
-@derive(Copy) priv struct Heard { features: [f32; 42], ex: [f32; 22], ep: [f32; 22], alike: [f32; 22], silent: bool }
+priv struct Heard { features: [f32; 42], ex: [f32; 22], ep: [f32; 22], alike: [f32; 22], silent: bool }
 
 fn Denoise.new() -> Denoise {
     let window = std.Vec.filled<f32>(WINDOW, 0.0)

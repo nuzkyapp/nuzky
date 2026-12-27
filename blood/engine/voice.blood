@@ -65,8 +65,8 @@ pub fn ensure_cleaned(cache_dir: str, asset: nz.model.Asset, source: str, progre
         clean(pcm.samples(), { frames => made.write(frames)? }, { p => progress(p)? })?
         made.finish()?
         let kinds: Vec<str> = []
-        for source in nz.engine.stems.sources() {
-            for version in ["$source.$VERSION", "$source.${nz.engine.dereverb.VERSION}.$VERSION"] {
+        for sound in nz.engine.stems.sources() {
+            for version in ["$sound.$VERSION", "$sound.${nz.engine.dereverb.VERSION}.$VERSION"] {
                 for kind in nz.engine.audio.with_blocks(version) { kinds.push(kind.clone()) }
             }
         }

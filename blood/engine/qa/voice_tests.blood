@@ -1,0 +1,90 @@
+namespace nz.engine.qa
+
+/// Level in dB of the left channel, and of 50 Hz hum and the 440 Hz tone in it.
+priv fn levels(sound: [f32]) -> [f64; 3] {
+    let n = sound.len() / 2
+    let out: [f64; 3] = [0.0; 3]
+    let sum = 0.0f64
+    for i in 0..n { sum += sound[2 * i].to_f64() * sound[2 * i].to_f64() }
+    out[0] = 10.0 * std.f64.log10(sum / n.to_f64())
+    for (k, hz) in [(1u64, 50.0f64), (2, 440.0)] { out[k] = 20.0 * std.f64.log10(amplitude(sound, hz)) }
+    out
+}
+
+/// 20 ms of the mix before the cut and as much after it.
+priv fn around_cut(cache: str, p: nz.model.Project) -> (Vec<f32>, Vec<f32>) needs { nz.engine.audio.Mixing } {
+    (nz.engine.audio.mixed_by(cache, p, 24_000, 960), nz.engine.audio.mixed_by(cache, p, 72_000, 960))
+}
+
+/// A clip with the setting plays the cleaned cache of its file, sample for sample where the raw cache would be, and plays the
+/// raw cache while the cleaned one is not ready or the setting is off. The exported half of the Rust test needs the exporter.
+test "clean voice plays the cleaned cache and raw without it" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-voice")?
+        defer dir.close_quiet()
+        let (source, cache) = (dir.join("take.mkv")?, dir.join("cache")?)
+        ff([
+            "-f", "lavfi", "-i", "color=gray:s=64x64:r=25:d=3", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=3",
+            "-f", "lavfi", "-i", "anoisesrc=color=white:amplitude=0.05:seed=7:r=48000:d=3", "-f", "lavfi", "-i", "sine=f=50:r=48000:d=3",
+            "-filter_complex", "[1:a]volume=0.4[t];[3:a]volume=0.2[h];[t][2:a][h]amix=inputs=3:normalize=0[a]", "-map", "0:v", "-map", "[a]",
+            "-c:v", "libx264", "-c:a", "pcm_s16le",
+        ], source)
+        let asset = nz.engine.media.probe(source, "take")?
+        let old = std.json.decode<nz.model.ClipContent>("{\"type\":\"media\",\"assetId\":\"take\",\"sourceInUs\":0,\"volume\":1.0}")?
+        assert old is .Media(m) && !m.clean_voice
+
+        let p = nz.model.Project.new("voice")
+        nz.engine.audio.edit(mut p, .AddAssets { assets: [asset.clone()] })?
+        nz.engine.audio.edit(mut p, .AddClip { asset_id: "take", start_us: .None, track_id: .None })?
+        nz.engine.audio.cut(mut p, 1_000_000, 1_500_000, .None)?
+        let clean = p.clone()
+        for i in 0..2u64 { nz.engine.audio.change(mut clean, i, ", \"cleanVoice\": true")? }
+        for c in clean.tracks[0].clips { assert c.content is .Media(m) && m.clean_voice }
+
+        let raw_path = nz.engine.audio.ensure_pcm(cache, asset, { _p => () })?
+        let raw = pcm(raw_path)
+        assert !nz.engine.files.exists(nz.engine.voice.path_for(cache, raw_path))
+        std.test.assert_msg(nz.engine.audio.mixed_by(cache, clean, 24_000, 960).view_of() == raw.view_of()[48_000..49_920], "silence while the cleaned sound is prepared")
+        let voice_path = nz.engine.voice.ensure_voice_pcm(cache, asset, .Full, { _p => () })?
+        assert voice_path == nz.engine.voice.path_for(cache, raw_path) && nz.engine.files.parent(voice_path) == dir.join("cache/voice")?
+        let voice = pcm(voice_path)
+        std.test.assert_msg(voice.len() == raw.len(), "the cleaned sound is as long as the raw")
+        std.test.assert_msg(pcm(raw_path) == raw, "the raw cache is left as it was")
+        let (cleaned, original) = (levels(voice.view_of()[48_000..96_000]), levels(raw.view_of()[48_000..96_000]))
+        std.test.assert_msg(cleaned[1] < original[1] - 20.0, "the hum went from ${original[1]} to ${cleaned[1]} dB")
+        for is_clean in [true, false] {
+            let sound: [f32] = if is_clean { voice.view_of() } else { raw.view_of() }
+            let (before, after) = if is_clean { around_cut(cache, clean) } else { around_cut(cache, p) }
+            std.test.assert_msg(before.view_of() == sound[48_000..49_920], "playback before the cut, cleaned: $is_clean")
+            std.test.assert_msg(after.view_of() == sound[192_000..193_920], "playback after the cut, cleaned: $is_clean")
+        }
+        std.sys.Fs.remove(voice_path)?
+        let _ = nz.engine.voice.ensure_voice_pcm(cache, asset, .Full, { _p => () })?
+        std.test.assert_msg(pcm(voice_path) == voice, "cleaning again gave another sound")
+    }
+}
+
+/// How long cleaning a four-minute phone recording takes, in stereo and in mono stored as two equal channels. Four minutes of
+/// sound: run it when the cleaning chain changes, with `--release`.
+@tag("slow")
+test "four minutes clean in seconds with little memory" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-voice-four-minutes")?
+        defer dir.close_quiet()
+        for layout in ["stereo", "mono"] {
+            let (source, cache) = (dir.join("$layout.m4a")?, dir.join("cache-$layout")?)
+            ff([
+                "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.1:seed=3:r=48000:d=240", "-f", "lavfi", "-i", "sine=f=180:r=48000:d=240",
+                "-filter_complex", "[0:a][1:a]amix=inputs=2,aformat=channel_layouts=$layout", "-c:a", "aac",
+            ], source)
+            let asset = nz.engine.media.probe(source, layout)?
+            let _ = nz.engine.audio.ensure_pcm(cache, asset, { _p => () })?
+            let (held, most) = (std.perf.heap_bytes(), 0u64)
+            let started = std.sys.Clock.now()
+            let _ = nz.engine.voice.ensure_voice_pcm(cache, asset, .Full, { _p => most = std.num.max(most, std.perf.heap_bytes()) })?
+            let took = (std.sys.Clock.now() - started) / 1_000_000
+            std.sys.Stdio.eprintln("240 s $layout cleaned in $took ms, ${(most - std.num.min(held, most)) / 1024} kB allocated")
+            std.test.assert_msg(took < 60_000, "cleaning took $took ms")
+        }
+    }
+}

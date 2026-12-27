@@ -448,14 +448,14 @@ priv fn Work.correlate(mut w: Work, now: [Complex], weight: f64) {
     let (tre, tim): ([f64], [f64]) = (w.tre.view_of(), w.tim.view_of())
     for i in 0..n {
         let (ar, ai) = (tre[i] * weight, tim[i] * weight)
-        let (vr, vi) = (std.simd.f64x4.splat(ar), std.simd.f64x4.splat(ai))
+        let (vr, vi, less) = (std.simd.f64x4.splat(ar), std.simd.f64x4.splat(ai), std.simd.f64x4.splat(-ar))
         let re = w.are.slice_mut(i * n, (i + 1) * n)
         let im = w.aim.slice_mut(i * n, (i + 1) * n)
         let j = i
         while j + 4 <= n {
             let (tr, ti) = (std.simd.f64x4.load_slice(tre, j), std.simd.f64x4.load_slice(tim, j))
-            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(re, j) + (vr * tr + vi * ti), mut re, j)
-            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(im, j) + (vi * tr - vr * ti), mut im, j)
+            std.simd.f64x4.store_slice(std.simd.f64x4.fma(vi, ti, std.simd.f64x4.fma(vr, tr, std.simd.f64x4.load_slice(re, j))), mut re, j)
+            std.simd.f64x4.store_slice(std.simd.f64x4.fma(less, ti, std.simd.f64x4.fma(vi, tr, std.simd.f64x4.load_slice(im, j))), mut im, j)
             j += 4
         }
         while j < n {
@@ -490,8 +490,8 @@ priv fn against(ar: [f64], ai: [f64], br: [f64], bi: [f64]) -> (f64, f64) {
     while k + 4 <= n {
         let (xr, xi) = (std.simd.f64x4.load_slice(ar, k), std.simd.f64x4.load_slice(ai, k))
         let (yr, yi) = (std.simd.f64x4.load_slice(br, k), std.simd.f64x4.load_slice(bi, k))
-        sr = sr + (xr * yr + xi * yi)
-        si = si + (xi * yr - xr * yi)
+        sr = std.simd.f64x4.fma(xi, yi, std.simd.f64x4.fma(xr, yr, sr))
+        si = std.simd.f64x4.fma(std.simd.f64x4.neg(xr), yi, std.simd.f64x4.fma(xi, yr, si))
         k += 4
     }
     let (re, im) = (std.simd.f64x4.reduce_add(sr), std.simd.f64x4.reduce_add(si))

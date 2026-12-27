@@ -1,6 +1,13 @@
 /// Sample-exact timeline mixing from per-asset PCM caches (48 kHz stereo f32).
 namespace nz.engine.audio
 
+/// Short fades at clip edges with nothing to crossfade with, so they do not click: 5 ms.
+const EDGE_FADE: i64 = 240
+/// Sound past a cut joins the crossfade only where it is quiet: below this level (-45 dBFS), or this far below (-20 dB) the
+/// loudest moment of the sound kept next to the cut. Otherwise it may be the start of a deleted word, which must not come
+/// back.
+const QUIET_RMS: f32 = 0.0056
+
 /// What extracting a file's sound into its cache needs.
 pub bundle Caching = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log, nz.ff.Ff }
 
@@ -298,12 +305,12 @@ pub fn waveform_peaks(cache_dir: str, asset: nz.model.Asset, stem: nz.model.Stem
     let stored = peaks_for(cache)
     let .Ok(stat) = (try nz.engine.files.metadata(cache)) else { return (read_bytes(stored, from_, to) ?? [], false) }
     let total = peak_count(stat.len)
-    let to = std.num.min(to, total)
-    if from_ >= to { return ([], true) }
-    if (try nz.engine.files.metadata(stored)) is .Ok(known) && known.len == total { return (read_bytes(stored, from_, to)?, true) }
+    let last = std.num.min(to, total)
+    if from_ >= last { return ([], true) }
+    if (try nz.engine.files.metadata(stored)) is .Ok(known) && known.len == total { return (read_bytes(stored, from_, last)?, true) }
     let pcm = Pcm.open(cache)?
     defer Pcm.close(move pcm)
-    let end = std.num.min(to * PEAK_FRAMES, pcm.frames())
+    let end = std.num.min(last * PEAK_FRAMES, pcm.frames())
     (peaks_within(pcm.samples(), from_ * PEAK_FRAMES, std.num.max(end, from_ * PEAK_FRAMES)), true)
 }
 

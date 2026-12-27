@@ -1,0 +1,222 @@
+namespace nz.engine.sound_effects
+
+/// A room's answer to a click, cut in blocks and as spectra, for each ear.
+struct Answer { parts: Vec<[nz.engine.fft.Spectrum; 2]> }
+
+/// An answer the process keeps, as each takes a while to work out.
+linear struct KnownAnswer { kind: nz.model.RoomKind, answer: std.sync.Shared<Answer> }
+
+fn KnownAnswer.close(move k: KnownAnswer) {
+    let KnownAnswer { answer, .. } = move k
+    std.sync.Shared.release(move answer)
+}
+
+/// The answer of a room, none without one.
+fn answer_of(kind: nz.model.RoomKind) -> Option<std.sync.Shared<Answer>> needs { nz.engine.Kept } {
+    if kind is .None { return .None }
+    if move nz.engine.kept({ mut s => known_answer(s.answers, kind) }) is .Some(known) { return .Some(move known) }
+    let made = std.sync.Shared.new(Answer.cut(answer(kind)))
+    let own: Option<KnownAnswer> = .Some(KnownAnswer { kind, answer: made.share() })
+    nz.engine.kept { mut s =>
+        if !is_known(s.answers, kind) && move std.mem.take(mut own) is .Some(first) { s.answers.push_linear(move first) }
+    }
+    if move own is .Some(late) { KnownAnswer.close(move late) }
+    .Some(move made)
+}
+
+priv fn is_known(answers: Vec<KnownAnswer>, kind: nz.model.RoomKind) -> bool {
+    for known in answers.view_linear() { if known.kind == kind { return true } }
+    false
+}
+
+priv fn known_answer(answers: Vec<KnownAnswer>, kind: nz.model.RoomKind) -> Option<std.sync.Shared<Answer>> from {} {
+    for known in answers.view_linear() { if known.kind == kind { return .Some(known.answer.share()) } }
+    .None
+}
+
+priv fn Answer.cut(ears: (Vec<f32>, Vec<f32>)) -> Answer {
+    let fft = nz.engine.fft.Fft.new(2 * GRID)
+    let parts: Vec<[nz.engine.fft.Spectrum; 2]> = []
+    for block in 0..(ears.0.len() + GRID - 1) / GRID { parts.push([piece(ears.0, block, mut fft), piece(ears.1, block, mut fft)]) }
+    Answer { parts }
+}
+
+priv fn piece(ear: [f32], block: u64, mut fft: nz.engine.fft.Fft) -> nz.engine.fft.Spectrum {
+    let part = std.Vec.filled<f32>(2 * GRID, 0.0)
+    for i in block * GRID..std.num.min(ear.len(), (block + 1) * GRID) { part[i - block * GRID] = ear[i] }
+    spectrum_of(mut fft, part)
+}
+
+/// How a room sounds: its size in metres, how long it takes to fall by 60 dB, how much its walls give back, how much of it is
+/// the ring after the first reflections and the high frequencies the air and the walls leave.
+@derive(Copy) priv struct Walls { size: [f64; 3], fall_s: f64, returned: f64, ring: f64, bright_hz: f64 }
+
+/// What each ear hears of a click in the room, without the click itself, as loud as the click.
+priv fn answer(kind: nz.model.RoomKind) -> (Vec<f32>, Vec<f32>) {
+    let length = (nz.model.Room { kind, strength: 1.0 }.tail_us().to_f64() / 1e6 * RATE).to_u64()
+    let (left, right) = match kind {
+        .None => return ([], [])
+        .Echo => return echoes(length)
+        .SmallRoom => walls(Walls { size: [3.4, 4.1, 2.5], fall_s: 0.38, returned: 0.72, ring: 0.8, bright_hz: 7_000.0 }, length)
+        .LargeRoom => walls(Walls { size: [9.0, 13.0, 4.2], fall_s: 0.95, returned: 0.78, ring: 1.2, bright_hz: 6_000.0 }, length)
+        .Hall => walls(Walls { size: [24.0, 38.0, 13.0], fall_s: 2.3, returned: 0.82, ring: 2.0, bright_hz: 5_000.0 }, length)
+    }
+    let power = 0.0f64
+    for s in left { power += (s * s).to_f64() }
+    for s in right { power += (s * s).to_f64() }
+    let scale = (1.0 / std.f64.max(power / 2.0, 1e-12)).sqrt().to_f32()
+    for i in 0..length {
+        left[i] *= scale
+        right[i] *= scale
+    }
+    (left, right)
+}
+
+/// Frames between two repeats, 330 ms, and how much of each is in the next.
+priv const APART: u64 = 15_840
+priv const KEPT: f32 = 0.45
+
+/// Repeats of the sound, each quieter and darker than the one before, a little to one side and the other.
+priv fn echoes(length: u64) -> (Vec<f32>, Vec<f32>) {
+    let shape = nz.engine.fft.Fft.new(SHAPE_FFT)
+    let (left, right) = (std.Vec.filled<f32>(length, 0.0), std.Vec.filled<f32>(length, 0.0))
+    let level: f32 = 1.0
+    let index: u64 = 0
+    while (index + 1) * APART + VOICE_REACH < length {
+        let at = (index + 1) * APART
+        let high = 6_500.0f64
+        for _ in 0..index { high *= 0.78 }
+        let curve: Vec<f32> = []
+        for bin in 0..SHAPE_FFT / 2 + 1 {
+            let hz = shape_hz(bin)
+            curve.push((rise(hz, 120.0, 260.0) * (1.0 - rise(hz, high * 0.7, high * 1.4))).to_f32())
+        }
+        let response = filter(VOICE_REACH, move curve, mut shape)
+        let taps = signal(mut shape, nz.engine.fft.Spectrum { im: std.Vec.filled<f32>(response.len(), 0.0), re: response })
+        let side: f32 = if index % 2 == 0 { 0.15 } else { -0.15 }
+        for n in 0..2 * VOICE_REACH {
+            let tap = taps[(n + SHAPE_FFT - VOICE_REACH) % SHAPE_FFT] * level
+            left[at + n - VOICE_REACH] += tap * (1.0 + side)
+            right[at + n - VOICE_REACH] += tap * (1.0 - side)
+        }
+        level *= KEPT
+        index += 1
+    }
+    (left, right)
+}
+
+priv const SOUND_M_S: f64 = 343.0
+/// The middles of the bands a room's ring is made in, and how long each lasts beside the room's own time.
+priv const BANDS: [(f64, f64); 7] = [(180.0, 1.1), (400.0, 1.05), (900.0, 1.0), (2_000.0, 0.9), (4_000.0, 0.7), (8_000.0, 0.45), (16_000.0, 0.25)]
+
+/// The share a band has of `hz`.
+priv fn share(band: u64, hz: f64) -> f64 {
+    let up = if band == 0 { 1.0 } else { rise(hz, BANDS[band - 1].0, BANDS[band].0) }
+    let down = if band + 1 == 7 { 1.0 } else { 1.0 - rise(hz, BANDS[band].0, BANDS[band + 1].0) }
+    up * down
+}
+
+priv fn between(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let sum = 0.0f64
+    for axis in 0..3u64 { sum += (a[axis] - b[axis]) * (a[axis] - b[axis]) }
+    sum.sqrt()
+}
+
+/// The first reflections of a box-shaped room, worked out from mirror images of the speaker, at both ears, and the frame the
+/// latest comes at.
+priv fn reflections(room: Walls, length: u64) -> (Vec<f32>, Vec<f32>, f64) {
+    let listener: [f64; 3] = [0.46 * room.size[0], 0.34 * room.size[1], 0.55 * room.size[2]]
+    let speaker: [f64; 3] = [0.56 * room.size[0], 0.62 * room.size[1], 0.6 * room.size[2]]
+    let direct = between(speaker, listener)
+    let ears: [Vec<f32>; 2] = [std.Vec.filled<f32>(length, 0.0), std.Vec.filled<f32>(length, 0.0)]
+    let latest = 0.0f64
+    for image in 0..125i64 {
+        let order: [i64; 3] = [image % 5 - 2, image / 5 % 5 - 2, image / 25 - 2]
+        let bounces = order[0].abs() + order[1].abs() + order[2].abs()
+        if bounces == 0 || bounces > 3 { continue }
+        let at: [f64; 3] = [0.0; 3]
+        let level = 1.0f64
+        for axis in 0..3u64 {
+            let place = if order[axis] % 2 == 0 { speaker[axis] } else { room.size[axis] - speaker[axis] }
+            at[axis] = order[axis].to_f64() * room.size[axis] + place
+        }
+        for _ in 0..bounces { level *= room.returned }
+        let away = between(at, listener)
+        level = level * direct / away
+        let after = (away - direct) / SOUND_M_S * RATE
+        let aside = (at[0] - listener[0]) / away
+        for ear in 0..2u64 {
+            let side: f64 = if ear == 0 { -1.0 } else { 1.0 }
+            let place = (after + 14.0 * (1.0 - side * aside)).to_u64()
+            if place + 1 < length { ears[ear][place] += (level * (1.0 + 0.5 * side * aside)).to_f32() }
+        }
+        latest = std.f64.max(latest, after)
+    }
+    (std.mem.take(mut ears[0]), std.mem.take(mut ears[1]), latest)
+}
+
+/// A room's first reflections and its ring: noise that falls off, sooner at high frequencies, different in each ear so the
+/// room is around the listener.
+priv fn walls(room: Walls, length: u64) -> (Vec<f32>, Vec<f32>) {
+    let (left, right, latest) = reflections(room, length)
+    let begins = latest * 0.3
+    let size: u64 = 8
+    while size < length { size *= 2 }
+    let fft = nz.engine.fft.Fft.new(size)
+    let dull = std.Vec.with_capacity<f64>(size / 2 + 1)
+    for bin in 0..size / 2 + 1 {
+        let hz = bin.to_f64() * RATE / size.to_f64()
+        let past = hz / room.bright_hz
+        dull.push(rise(hz, 90.0, 220.0) / (1.0 + past * past))
+    }
+    let white: [nz.engine.fft.Spectrum; 2] = [white_noise(0, size, mut fft), white_noise(4_294_967_296, size, mut fft)]
+    let rings: [Vec<f64>; 2] = [std.Vec.filled<f64>(length, 0.0), std.Vec.filled<f64>(length, 0.0)]
+    let grown: Vec<f64> = [std.f64.clamp((n.to_f64() - begins * 0.3) / std.f64.max(begins, 1.0), 0.0, 1.0) for n in 0..length]
+    for band in 0..7u64 {
+        let levels: Vec<f32> = [(share(band, bin.to_f64() * RATE / size.to_f64()) * dull[bin]).to_f32() for bin in 0..size / 2 + 1]
+        let falls = -std.f64.ln(1000.0) / (room.fall_s * BANDS[band].1 * RATE)
+        let shape: Vec<f64> = [std.f64.exp(falls * n.to_f64()) * grown[n] for n in 0..length]
+        for ear in 0..2u64 {
+            let part = white[ear].clone()
+            part.scale(levels)
+            let sound = signal(mut fft, part)
+            for n in 0..length { rings[ear][n] += sound[n].to_f64() * shape[n] }
+        }
+    }
+    let levels: Vec<f32> = [d.to_f32() for d in dull]
+    (put_together(left, rings[0], levels, room.ring, mut fft), put_together(right, rings[1], levels, room.ring, mut fft))
+}
+
+priv fn white_noise(from_: i64, size: u64, mut fft: nz.engine.fft.Fft) -> nz.engine.fft.Spectrum {
+    spectrum_of(mut fft, [noise(from_ + n.to_i64()) for n in 0..size])
+}
+
+/// What an ear hears: the first reflections, dulled by the walls, and the ring at its share of their power, down to silence at
+/// the end.
+priv fn put_together(early: [f32], ring: [f64], dull: [f32], share: f64, mut fft: nz.engine.fft.Fft) -> Vec<f32> {
+    let padded = std.Vec.filled<f32>(fft.length, 0.0)
+    for i in 0..early.len() { padded[i] = early[i] }
+    let spectrum = spectrum_of(mut fft, padded)
+    spectrum.scale(dull)
+    let first = signal(mut fft, spectrum)
+    let (power, ringing) = (0.0f64, 0.0f64)
+    for n in 0..early.len() {
+        power += first[n].to_f64() * first[n].to_f64()
+        ringing += ring[n] * ring[n]
+    }
+    let balance = (share * std.f64.max(power, 1e-12) / std.f64.max(ringing, 1e-12)).sqrt()
+    let length = early.len().to_f64()
+    [((first[n].to_f64() + ring[n] * balance) * (1.0 - rise(n.to_f64() + 1.0, length * 0.8, length))).to_f32() for n in 0..early.len()]
+}
+
+/// How loud the room is beside the sound itself.
+priv fn room_level(room: nz.model.Room) -> f32 {
+    let s = room.strength.to_f64()
+    match room.kind {
+        .None => 0.0
+        .Echo => (0.9 * s).to_f32()
+        .SmallRoom => nz.engine.loudness.db_to_gain(-18.0 + 20.0 * s)
+        .LargeRoom => nz.engine.loudness.db_to_gain(-20.0 + 22.0 * s)
+        .Hall => nz.engine.loudness.db_to_gain(-20.0 + 20.0 * s)
+    }
+}

@@ -1,0 +1,240 @@
+namespace nz.engine.audio
+
+fn test_asset(id: str, seconds: i64) -> nz.model.Asset {
+    nz.model.Asset { id: id.clone(), name: id.clone(), duration_us: seconds * 1_000_000, width: 2, height: 2, fps: 30.0, has_audio: true, ..std.Default.default<nz.model.Asset>() }
+}
+
+/// Puts `samples` where the raw sound of the asset is cached.
+fn write_cache(path: str, samples: [f32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(nz.engine.files.parent(path))?
+    let bytes = std.bytes.Bytes.with_capacity(samples.len() * 4)
+    for s in samples { bytes.push_u32_le(s.to_bits()) }
+    nz.engine.files.write(path, bytes.view_of())?
+}
+
+/// `n` samples of both channels at once.
+fn stereo(n: u64, level: (f64) -> f32) -> Vec<f32> {
+    let out = std.Vec.with_capacity<f32>(n * 2)
+    for i in 0..n {
+        let s = level(i.to_f64() / 48_000.0)
+        out.push(s)
+        out.push(s)
+    }
+    out
+}
+
+fn edit(mut p: nz.model.Project, move cmd: nz.model.edit.EditCmd) fails { nz.model.Error } {
+    let used = p.tracks[0].clips.len() * 1000 + 1
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(used)), nz.model.edit.Drawing.None } { let _ = p.apply(cmd)? }
+}
+
+/// `updateClip` of the clip at `index` of the main track, with `settings` after its id.
+fn change(mut p: nz.model.Project, index: u64, settings: str) fails { nz.model.Error, std.json.Bad } {
+    edit(mut p, std.json.decode<nz.model.edit.EditCmd>("{\"type\": \"updateClip\", \"clipId\": \"${p.tracks[0].clips[index].id}\"$settings}")?)?
+}
+
+/// A take of `seconds` as one asset whose samples `level` gives, and a project playing it whole.
+fn take(cache: str, seconds: i64, level: (f64) -> f32) -> nz.model.Project needs { std.sys.Fs } fails { std.sys.IoError, nz.model.Error } {
+    let asset = test_asset("take", seconds)
+    write_cache(pcm_path(cache, asset), stereo(seconds.to_u64() * 48_000, { t => level(t) }))?
+    let p = nz.model.Project.new("take")
+    edit(mut p, .AddAssets { assets: [asset] })?
+    edit(mut p, .AddClip { asset_id: "take", start_us: .Some(0), track_id: .None })?
+    p
+}
+
+fn cut(mut p: nz.model.Project, start_us: i64, end_us: i64, keep: Option<Vec<str>>) fails { nz.model.Error } {
+    edit(mut p, .RippleDeleteRanges { ranges: [.{ start_us, end_us }], keep_track_ids: keep.clone() })?
+}
+
+/// The mix of `frames` frames from `start` on, by a new mixer.
+fn mixed_by(cache: str, p: nz.model.Project, start: i64, frames: u64) -> Vec<f32> needs { Mixing } {
+    let mixer = Mixer.new(cache)
+    defer Mixer.close(move mixer)
+    let out = std.Vec.filled<f32>(frames * 2, 0.0)
+    mixer.mix(p, start, mut out.view_of_mut())
+    out
+}
+
+/// The same in buffers of `chunk` frames.
+fn mixed_in_chunks(cache: str, p: nz.model.Project, frames: u64, chunk: u64) -> Vec<f32> needs { Mixing } {
+    let mixer = Mixer.new(cache)
+    defer Mixer.close(move mixer)
+    let out = std.Vec.filled<f32>(frames * 2, 0.0)
+    let at: u64 = 0
+    while at < frames {
+        let end = std.num.min(at + chunk, frames)
+        mixer.mix(p, at.to_i64(), mut out.slice_mut(at * 2, end * 2))
+        at = end
+    }
+    out
+}
+
+/// How far two sounds are apart at most.
+fn apart(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == b.len()
+    let most: f32 = 0.0
+    for i in 0..a.len() { most = std.f32.max(most, (a[i] - b[i]).abs()) }
+    most
+}
+
+/// The largest step of the left channel from one frame to the next.
+priv fn largest_step(sound: [f32]) -> f32 {
+    let most: f32 = 0.0
+    for i in 1..sound.len() / 2 { most = std.f32.max(most, (sound[2 * i] - sound[2 * i - 2]).abs()) }
+    most
+}
+
+/// Two clips of steady levels one after the other, a dissolve between them.
+priv fn dissolving(cache: str, seconds: i64, source_in_us: i64, speeds: (f32, f32)) -> nz.model.Project needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = nz.model.Project.new("dissolve")
+    for (id, value, speed, start) in [("a", 0.2f32, speeds.0, 0i64), ("b", 0.4, speeds.1, 1_000_000)] {
+        let asset = test_asset(id, seconds)
+        write_cache(pcm_path(cache, asset), stereo(seconds.to_u64() * 48_000, { _t => value }))?
+        p.assets.push(asset)
+        let clip = nz.engine.qa.clip(id, id, start, 1_000_000)
+        let _ = clip.edit_media { mut m =>
+            m.speed = speed
+            m.source_in_us = source_in_us
+        }
+        if id == "b" { clip.transition_in = .Some(nz.model.Transition { kind: .Dissolve, duration_us: 400_000, look: .None }) }
+        p.tracks[0].clips.push(clip)
+    }
+    p
+}
+
+test "transition without source handles has no sample step" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-audio-edges")?
+        defer dir.close_quiet()
+        let p = dissolving(dir.path(), 2, 0, (2.0, 0.5))?
+        let step = largest_step(mixed_by(dir.path(), p, 47_500, 1000))
+        std.test.assert_msg(step < 0.002, "sample step: $step")
+    }
+}
+
+test "mixer speed and crossfade are independent of buffer boundaries" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-mixer")?
+        defer dir.close_quiet()
+        let cache = dir.path().clone()
+        let p = dissolving(cache, 3, 500_000, (2.0, 2.0))?
+        let whole = mixed_by(cache, p, 0, 96_000)
+        assert (whole[96_000] - 0.6 * 0.707_106_78).abs() < 1e-6
+        assert mixed_in_chunks(cache, p, 96_000, 137) == whole
+        write_cache(pcm_path(cache, p.assets[0]), stereo(144_000, { t => (t * 48_000.0 / 200_000.0).to_f32() }))?
+        let frame = mixed_by(cache, p, 1000, 1)
+        assert (frame[0] - 0.13).abs() < 1e-6
+    }
+}
+
+test "cuts ramp without clicks and split halves play on seamlessly" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-audio-cuts")?
+        defer dir.close_quiet()
+        let cache = dir.path().clone()
+        let asset = nz.model.Asset { kind: .Audio, width: 0, height: 0, fps: 0.0, ..test_asset("m", 4) }
+        write_cache(pcm_path(cache, asset), stereo(192_000, { t => (t * 48_000.0).to_f32() / 192_000.0 }))?
+        let p = nz.model.Project.new("cuts")
+        edit(mut p, .AddAssets { assets: [asset] })?
+        edit(mut p, .AddClip { asset_id: "m", start_us: .Some(0), track_id: .None })?
+        let whole = mixed_by(cache, p, 0, 192_000)
+        let split = p.clone()
+        for t in 0..split.tracks.len() {
+            if split.tracks[t].clips.is_empty() { continue }
+            let id = split.tracks[t].clips[0].id.clone()
+            edit(mut split, .SplitClip { clip_id: id, at_us: 1_000_000 })?
+        }
+        let difference = apart(whole, mixed_by(cache, split, 0, 192_000))
+        cut(mut p, 1_000_000, 2_000_000, .Some([]))?
+        let sound = mixed_by(cache, p, 0, 192_000)
+        let step = largest_step(sound.view_of()[0..2 * 143_000])
+        std.test.assert_msg(difference < 1e-6, "split changed the sound by $difference")
+        std.test.assert_msg(largest_step(sound) < 0.01, "sample step at the cut: $step")
+        assert (sound[94_000] - 47_000.0 / 192_000.0).abs() < 1e-6 && (sound[98_000] - 97_000.0 / 192_000.0).abs() < 1e-6
+    }
+}
+
+/// Room tone cut out of a pause: the two sides crossfade over the cut, reading past their clips, so the level neither drops to
+/// nothing nor jumps. Without sound to spare at the start of the file, the edge ramps stay.
+test "a cut in a pause crossfades without a dip and edges without sound to spare still ramp" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-audio-crossfade")?
+        defer dir.close_quiet()
+        let state: u32 = 0x9e37_79b9
+        let p = take(dir.path(), 2, { t =>
+            state = state ^ (state << 13)
+            state = state ^ (state >> 17)
+            state = state ^ (state << 5)
+            (state.to_f32() / 4_294_967_296.0 - 0.5) * (if t >= 0.5 && t < 1.5 { 0.008 } else { 0.4 })
+        })?
+        cut(mut p, 600_000, 1_400_000, .None)?
+        let mixer = Mixer.new(dir.path())
+        defer Mixer.close(move mixer)
+        assert mixer.cut_window(p, p.tracks[0].clips[0], p.tracks[0].clips[1]) == .Some((590_000, 610_000))
+        let out = std.Vec.filled<f32>(115_200, 0.0)
+        mixer.mix(p, 0, mut out.view_of_mut())
+        let steady: f32 = 0.0
+        for i in 0..10u64 { steady += level_of(out, 26_400 + i * 96, 26_496 + i * 96) / 10.0 }
+        let lowest: f32 = std.f32.MAX
+        for i in 0..10u64 { lowest = std.f32.min(lowest, level_of(out, 28_320 + i * 96, 28_416 + i * 96)) }
+        let first: f32 = 0.0
+        for s in out.view_of()[0..96] { first = std.f32.max(first, s.abs()) }
+        std.test.assert_msg(lowest > steady * 0.5, "level at the cut $lowest against $steady")
+        std.test.assert_msg(first < 0.1, "the first 1 ms rises from silence: $first")
+    }
+}
+
+/// RMS of the frames from `a` to `b`.
+fn level_of(sound: [f32], a: u64, b: u64) -> f32 {
+    let sum: f32 = 0.0
+    for s in sound[a * 2..b * 2] { sum += s * s }
+    (sum / ((b - a) * 2).to_f32()).sqrt()
+}
+
+/// A word deleted from connected speech: the sound past the cut on both sides is that word, so nothing of it is read into the
+/// crossfade; the cut keeps the edge ramps instead.
+test "a crossfade never brings back a deleted word" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-audio-deleted")?
+        defer dir.close_quiet()
+        let p = take(dir.path(), 2, { t => if t >= 1.0 && t < 1.3 { 0.8 } else { 0.2 * std.f64.sin(t * std.f64.TAU * 200.0).to_f32() } })?
+        cut(mut p, 1_000_000, 1_300_000, .None)?
+        let mixer = Mixer.new(dir.path())
+        defer Mixer.close(move mixer)
+        assert mixer.cut_window(p, p.tracks[0].clips[0], p.tracks[0].clips[1]) is .None
+        let out = mixed_by(dir.path(), p, 47_520, 960)
+        let mean: f32 = 0.0
+        for i in 0..960u64 { mean += out[2 * i] / 960.0 }
+        std.test.assert_msg(mean.abs() < 0.02, "the deleted word sounds at the cut: offset $mean")
+    }
+}
+
+/// The most ducked clips go down between two times.
+priv fn most_ducked(cache: str, p: nz.model.Project, from_: f64, to: f64) -> f32 needs { Mixing } {
+    let mixer = Mixer.new(cache)
+    defer Mixer.close(move mixer)
+    let most: f32 = 0.0
+    for down in mixer.ducking(p, (from_ * 48_000.0).to_i64(), (to * 48_000.0).to_i64()) { most = std.f32.max(most, down) }
+    most
+}
+
+/// Ducking hears speech wherever the mix plays it: in every block of a sped-up clip, and before a clip's start or past its end
+/// where a transition plays its sound.
+test "ducking hears speech sped up and across a transition" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-audio-ducking")?
+        defer dir.close_quiet()
+        let cache = dir.path().clone()
+        let fast = take(cache, 2, { t => if t >= 0.92 && t < 0.93 { 0.5 } else { 0.0 } })?
+        change(mut fast, 0, ", \"speed\": 2.0")?
+        std.test.assert_msg(most_ducked(cache, fast, 0.45, 0.47) == 1.0, "speech played at 2x goes unheard")
+        let p = take(cache, 2, { t => if t >= 0.8 && t < 0.95 { 0.5 } else { 0.0 } })?
+        cut(mut p, 600_000, 1_000_000, .None)?
+        edit(mut p, .SetTransition { clip_id: p.tracks[0].clips[1].id.clone(), transition: .Some(.{ kind: .Dissolve, duration_us: 600_000, look: .None }) })?
+        assert nz.model.effects.transition_window(p.tracks[0].clips[1]) == .Some((300_000, 900_000))
+        std.test.assert_msg(most_ducked(cache, p, 0.42, 0.53) == 1.0, "speech before a clip goes unheard")
+        std.test.assert_msg(most_ducked(cache, p, 0.81, 0.89) == 1.0, "speech after a clip goes unheard")
+    }
+}
+

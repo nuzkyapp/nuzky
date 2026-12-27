@@ -1,0 +1,289 @@
+/// Speed that keeps the pitch (WSOLA). The sound plays in overlapping pieces of 21 ms at their own rate. Speed decides
+/// roughly where in the file each piece starts; within 10.7 ms of there it starts where it best continues the piece before,
+/// so the overlaps add up without beats. Sound stays within half a piece of where speed puts it, which captions and the
+/// picture rely on.
+namespace nz.engine.stretch
+
+priv const FRAME: u64 = 1024
+/// Each piece overlaps half of the next.
+priv const HOP: i64 = 512
+/// How far a piece may move from where speed puts it: one period of the lowest voices.
+priv const SEEK: i64 = 512
+/// The search first compares averages of 4 samples, then the samples around the best.
+priv const COARSE: i64 = 4
+/// In every block of this many pieces (5.5 s at 1x) the quietest starts where speed puts it when it is at least 10 dB below
+/// the loudest, as a pause between words in a noisy room is.
+priv const BLOCK: i64 = 512
+priv const RESTART_BELOW_LOUDEST: f32 = 0.1
+/// Where no block of a span of this many (22 s at 1x) has such a dip, as in steady music, where a join out of step can be
+/// heard, only the quietest piece of the span starts over. A piece is found from at most two spans back.
+priv const SPAN: i64 = 4
+/// Pieces remembered at most; any piece can be found again.
+priv const REMEMBERED: u64 = 65_536
+
+/// A periodic Hann window: the halves of two overlapping pieces add up to one.
+priv const WINDOW: [f32; 1024] = hann()
+
+priv fn hann() -> [f32; 1024] {
+    let window: [f32; 1024] = [0.0; 1024]
+    for n in 0..FRAME { window[n] = (0.5 - 0.5 * std.f64.cos(std.f64.TAU * n.to_f64() / FRAME.to_f64())).to_f32() }
+    window
+}
+
+/// A block's piece that starts over at a dip, if any, and its quietest piece with its loudness.
+@derive(Copy) priv struct Dip { restart: Option<i64>, loudness: f32, quietest: i64 }
+
+/// Where the pieces of one stretched sound start in its file. Piece `k` plays from `k * HOP` frames after the anchor's place
+/// on the timeline. Each depends only on the file, the speed and the anchor, so every buffer of playback and export hears the
+/// same pieces.
+struct Stretch {
+    /// The frame of the sound that the samples given to `reach` and `sample` start at.
+    offset: i64 = 0,
+    anchor: i64,
+    speed: f64,
+    found: Map<i64, i64>,
+    blocks: Map<i64, Dip>,
+    /// The pieces `reach` found last, from piece `first` on, for `sample` to read.
+    first: i64 = 0,
+    reached: Vec<i64> = [],
+}
+
+/// `anchor` is the file frame speed puts at the anchor's place on the timeline.
+fn Stretch.new(anchor: i64, speed: f64) -> Stretch { Stretch { anchor, speed, found: Map.new<i64, i64>(), blocks: Map.new<i64, Dip>() } }
+
+/// Where speed puts piece `k`: its middle on the straight line through the anchor.
+priv fn Stretch.nominal(s: Stretch, k: i64) -> i64 {
+    let middle = (k * HOP + HOP).to_f64()
+    s.anchor + std.f64.round(middle * s.speed - HOP.to_f64()).to_i64()
+}
+
+/// The frames of the sound that `reach` and `sample` may read for `from_` to `to`: the spans of its pieces and the one before
+/// them towards the anchor, where the pieces they continue start over.
+fn Stretch.reads(s: Stretch, from_: i64, to: i64) -> (i64, i64) {
+    let around = 2 * FRAME.to_i64() + 2 * SEEK + COARSE
+    let first = nz.engine.audio.div_floor(from_ - HOP, HOP * BLOCK * SPAN)
+    let last = nz.engine.audio.div_floor(to - 1, HOP * BLOCK * SPAN)
+    if first > 0 { first -= 1 }
+    if last < 0 { last += 1 }
+    (s.nominal(first * SPAN * BLOCK) - around, s.nominal((last + 1) * SPAN * BLOCK) + around)
+}
+
+/// Finds the pieces that sound from `from_` to `to` frames after the anchor's place.
+fn Stretch.reach<S: nz.engine.audio.Sound>(mut s: Stretch, samples: S, from_: i64, to: i64) {
+    if s.found.len() > REMEMBERED { s.found.clear() }
+    s.first = nz.engine.audio.div_floor(from_, HOP) - 1
+    let last = nz.engine.audio.div_floor(to - 1, HOP)
+    s.reached.clear()
+    for k in s.first..last + 1 {
+        let start = s.piece(samples, k)
+        s.reached.push(start)
+    }
+}
+
+/// Piece `k`. Piece 0, pieces among quiet sound and the pieces that start over in a block or span start where speed puts
+/// them; the others continue their neighbour towards piece 0, found first.
+priv fn Stretch.piece<S: nz.engine.audio.Sound>(mut s: Stretch, samples: S, k: i64) -> i64 {
+    let inwards: i64 = if k > 0 { -1 } else if k < 0 { 1 } else { 0 }
+    let j = k
+    let start: i64 = 0
+    while true {
+        if s.found.lookup(j) is .Some(known) {
+            start = known
+            break
+        }
+        if j == 0 || s.free(samples, j) {
+            start = s.nominal(j)
+            break
+        }
+        j += inwards
+    }
+    s.found.insert(j, start)
+    while j != k {
+        j -= inwards
+        start = best(samples, start - inwards * HOP - s.offset, s.nominal(j) - s.offset) + s.offset
+        s.found.insert(j, start)
+    }
+    start
+}
+
+/// Whether piece `k` starts where speed puts it, whatever comes before it.
+priv fn Stretch.free<S: nz.engine.audio.Sound>(mut s: Stretch, samples: S, k: i64) -> bool {
+    if loudness(samples, s.nominal(k) - s.offset) <= nz.engine.audio.QUIET_RMS * nz.engine.audio.QUIET_RMS { return true }
+    let block = nz.engine.audio.div_floor(k, BLOCK)
+    let own = s.dip(samples, block)
+    if own.restart is .Some(restart) { return restart == k }
+    let span = nz.engine.audio.div_floor(block, SPAN) * SPAN
+    let quietest = own
+    let none = true
+    for b in span..span + SPAN {
+        let dip = s.dip(samples, b)
+        none = none && dip.restart is .None
+        if b == span || dip.loudness < quietest.loudness { quietest = dip }
+    }
+    none && quietest.quietest == k
+}
+
+priv fn Stretch.dip<S: nz.engine.audio.Sound>(mut s: Stretch, samples: S, block: i64) -> Dip {
+    if s.blocks.lookup(block) is .Some(known) { return known }
+    let loudest: f32 = 0.0
+    let found = Dip { restart: .None, loudness: 0.0, quietest: block * BLOCK }
+    for j in block * BLOCK..(block + 1) * BLOCK {
+        let level = loudness(samples, s.nominal(j) - s.offset)
+        loudest = std.f32.max(loudest, level)
+        if j == block * BLOCK || level < found.loudness {
+            found.loudness = level
+            found.quietest = j
+        }
+    }
+    if found.loudness <= loudest * RESTART_BELOW_LOUDEST { found.restart = .Some(found.quietest) }
+    s.blocks.insert(block, found)
+    found
+}
+
+/// The sound of both channels `at` frames after the anchor's place; `reach` must have found its pieces. Pieces reach past
+/// where speed puts them, so they read the file only in `kept`, the frames the clip plays, coming in and going out at its
+/// edges as a clip edge does.
+@inline
+fn Stretch.frame<S: nz.engine.audio.Sound>(s: Stretch, samples: S, at: i64, kept: (i64, i64)) -> simd<f32, 2> {
+    let (k, n) = (nz.engine.audio.div_floor(at, HOP), nz.engine.audio.rem_floor(at, HOP))
+    let (before, piece) = (s.reached[(k - 1 - s.first).to_u64()], s.reached[(k - s.first).to_u64()])
+    let (falls, rises) = (std.simd.f32x2.splat(WINDOW[(n + HOP).to_u64()]), std.simd.f32x2.splat(WINDOW[n.to_u64()]))
+    falls * s.read(samples, before + n + HOP, kept) + rises * s.read(samples, piece + n, kept)
+}
+
+@inline
+priv fn Stretch.read<S: nz.engine.audio.Sound>(s: Stretch, samples: S, frame: i64, kept: (i64, i64)) -> simd<f32, 2> {
+    let at = frame - s.offset
+    if at < 0 || at >= (samples.count() / 2).to_i64() { return std.simd.f32x2.splat(0.0) }
+    let both = samples.pair(at.to_u64())
+    let inside = std.num.min(frame - kept.0, kept.1 - 1 - frame)
+    if inside >= nz.engine.audio.EDGE_FADE { return both }
+    std.simd.f32x2.div(both * std.simd.f32x2.splat(std.num.max(inside, 0).to_f32()), std.simd.f32x2.splat(nz.engine.audio.EDGE_FADE.to_f32()))
+}
+
+/// Plays a stream of sound faster while keeping its pitch, for the preview's playback speed: the same pieces as a clip's
+/// speed, each placed where it best continues the one before. Output frame `n` sounds the stream within half a piece of frame
+/// `n * rate`.
+pub struct Tempo {
+    priv rate: f64,
+    /// Interleaved stereo; the first is of stream frame `offset`.
+    priv input: Vec<f32>,
+    priv offset: i64,
+    priv piece: i64,
+    priv previous: Option<i64>,
+    /// The second half of the last piece, which the next one overlaps.
+    priv tail: [f32; 1024],
+}
+
+pub fn Tempo.new(rate: f64) -> Tempo { Tempo { rate, input: [], offset: 0, piece: 0, previous: .None, tail: [0.0; 1024] } }
+
+/// Adds the next frames of the stream.
+pub fn Tempo.push(mut t: Tempo, frames: [f32]) { for s in frames { t.input.push(s) } }
+
+/// Appends to `out` every frame the stream so far can sound.
+pub fn Tempo.pull(mut t: Tempo, mut out: Vec<f32>) {
+    while true {
+        let nominal = std.f64.round(t.piece.to_f64() * HOP.to_f64() * t.rate).to_i64()
+        let reach = nominal + FRAME.to_i64() + SEEK + COARSE
+        if t.previous is .Some(p) { reach = std.num.max(reach, p + HOP + FRAME.to_i64()) }
+        if reach > t.offset + (t.input.len() / 2).to_i64() { return }
+        let start = nominal
+        if t.previous is .Some(p) { start = best(nz.engine.audio.Floats { samples: t.input }, p + HOP - t.offset, nominal - t.offset) + t.offset }
+        for n in 0..HOP {
+            for c in 0..2u64 {
+                let place = n.to_u64() * 2 + c
+                out.push(t.tail[place] + WINDOW[n.to_u64()] * t.heard(start + n, c))
+                t.tail[place] = WINDOW[(n + HOP).to_u64()] * t.heard(start + HOP + n, c)
+            }
+        }
+        t.previous = .Some(start)
+        t.piece += 1
+        let keep = std.num.max(std.num.min(start, nominal) - SEEK, t.offset)
+        t.input.drop_front((keep - t.offset).to_u64() * 2)
+        t.offset = keep
+    }
+}
+
+priv fn Tempo.heard(t: Tempo, frame: i64, channel: u64) -> f32 {
+    let at = frame - t.offset
+    if at < 0 || at >= (t.input.len() / 2).to_i64() { 0.0 } else { t.input[at.to_u64() * 2 + channel] }
+}
+
+/// Mean square of the sound around a piece that starts at `start`, wherever the search could move it. Nobody hears how a
+/// piece among quiet sound joins, so it starts where speed puts it, and the pieces after it depend on nothing before it:
+/// playback started late in a long clip finds its pieces from the last pause, not from the start of the clip.
+priv fn loudness<S: nz.engine.audio.Sound>(samples: S, start: i64) -> f32 {
+    let from_ = std.num.max(start - SEEK, 0).to_u64()
+    let to = std.num.max(start + FRAME.to_i64() + SEEK, 0).to_u64()
+    let end = std.num.min(to * 2, samples.count())
+    let (low, high) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(0.0))
+    let i = from_ * 2
+    while i + 8 <= end {
+        let (a, b) = (samples.four(i), samples.four(i + 4))
+        low = low + a * a
+        high = high + b * b
+        i += 8
+    }
+    in_order(low, high) / (std.num.max(to - from_, 1) * 2).to_f32()
+}
+
+/// The sum of eight lanes from the first to the last.
+priv fn in_order(low: simd<f32, 4>, high: simd<f32, 4>) -> f32 {
+    let (a, b) = (std.simd.f32x4.to_array(low), std.simd.f32x4.to_array(high))
+    a[0] + a[1] + a[2] + a[3] + b[0] + b[1] + b[2] + b[3]
+}
+
+priv fn mono<S: nz.engine.audio.Sound>(samples: S, frame: i64) -> f32 {
+    if frame < 0 || frame >= (samples.count() / 2).to_i64() { return 0.0 }
+    (samples.at(frame.to_u64() * 2) + samples.at(frame.to_u64() * 2 + 1)) * 0.5
+}
+
+/// The start within `SEEK` of `nominal` whose sound is most like the file at `target`, the sound that plays on after the
+/// neighbouring piece. Silence keeps `nominal`.
+priv fn best<S: nz.engine.audio.Sound>(samples: S, target: i64, nominal: i64) -> i64 {
+    let base = nominal - SEEK
+    let wanted: [f32; 1024] = [0.0; 1024]
+    for n in 0..FRAME { wanted[n] = mono(samples, target + n.to_i64()) }
+    let around: [f32; 2052] = [0.0; 2052]
+    for n in 0..2052u64 { around[n] = mono(samples, base + n.to_i64()) }
+    let wanted_coarse: [f32; 256] = [0.0; 256]
+    for n in 0..256u64 { wanted_coarse[n] = wanted[4 * n] + wanted[4 * n + 1] + wanted[4 * n + 2] + wanted[4 * n + 3] }
+    let around_coarse: [f32; 513] = [0.0; 513]
+    for n in 0..513u64 { around_coarse[n] = around[4 * n] + around[4 * n + 1] + around[4 * n + 2] + around[4 * n + 3] }
+
+    let at: u64 = 128
+    let top = score(around_coarse[at..at + 256], wanted_coarse)
+    for q in 0..=256u64 {
+        let s = score(around_coarse[q..q + 256], wanted_coarse)
+        if s > top {
+            at = q
+            top = s
+        }
+    }
+
+    at *= 4
+    top = score(around[at..at + FRAME], wanted)
+    for offset in (if at > 3 { at - 3 } else { 0 })..=std.num.min(at + 3, 1024) {
+        let s = score(around[offset..offset + FRAME], wanted)
+        if s > top {
+            at = offset
+            top = s
+        }
+    }
+    base + at.to_i64()
+}
+
+priv fn score(candidate: [f32], like: [f32]) -> f32 { dot(candidate, like) / (dot(candidate, candidate) + 1e-9).sqrt() }
+
+/// In eight lanes, for vector instructions.
+priv fn dot(a: [f32], b: [f32]) -> f32 {
+    let (low, high) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(0.0))
+    let n = std.num.min(a.len(), b.len())
+    let i: u64 = 0
+    while i + 8 <= n {
+        low = low + std.simd.f32x4.load_slice(a, i) * std.simd.f32x4.load_slice(b, i)
+        high = high + std.simd.f32x4.load_slice(a, i + 4) * std.simd.f32x4.load_slice(b, i + 4)
+        i += 8
+    }
+    in_order(low, high)
+}

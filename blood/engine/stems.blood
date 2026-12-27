@@ -142,11 +142,11 @@ priv fn renamed(from_: str, to: str) needs { std.sys.Fs } fails { nz.engine.Erro
 }
 
 priv fn Parts.create(voice: str, background: str) -> Parts needs { std.sys.Fs } fails { nz.engine.Error } {
-    let voice = nz.engine.audio.Writer.create(voice)?
+    let first = nz.engine.audio.Writer.create(voice)?
     match move (try nz.engine.audio.Writer.create(background)) {
-        .Ok(background) => Parts { voice: move voice, background: move background, done: 0, rest: [] }
+        .Ok(second) => Parts { voice: move first, background: move second, done: 0, rest: [] }
         .Err(e) => {
-            nz.engine.audio.Writer.close(move voice)
+            nz.engine.audio.Writer.close(move first)
             fail e
         }
     }

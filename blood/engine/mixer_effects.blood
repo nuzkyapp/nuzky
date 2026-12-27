@@ -1,0 +1,284 @@
+namespace nz.engine.audio
+
+/// Where and how a clip plays its file, and its fades.
+@derive(Eq) priv struct Timing {
+    start_us: i64,
+    duration_us: i64,
+    source_in_us: i64,
+    speed: f32,
+    reverse: bool,
+    ramp: Vec<nz.model.SpeedPoint>,
+    fade_in_us: i64,
+    fade_out_us: i64,
+}
+
+/// All that the sound of a run of clips with effects follows from, besides its volume and ducking.
+@derive(Eq) priv struct RackKey {
+    effects: nz.model.sound_effects.Effects,
+    /// The caches it plays and whether their loudness is measured.
+    path: str,
+    wet: Option<str>,
+    measured: bool,
+    clips: Vec<Timing>,
+    dereverb: f32,
+    normalize: bool,
+    leveler: f32,
+    mono: nz.model.Mono,
+    keep_pitch: bool,
+    /// Where the crossfades on both sides start and end.
+    incoming: Option<(i64, i64)>,
+    outgoing: Option<(i64, i64)>,
+}
+
+/// The sound of a run played backwards or on a ramp whose pitch moves, as far as it is needed around where it plays, and its
+/// pieces.
+struct Around { frames: Vec<f32>, stretch: nz.engine.stretch.Stretch }
+
+/// The effects of a run of clips while it plays.
+linear struct Playing {
+    priv key: RackKey,
+    priv rack: nz.engine.sound_effects.Rack,
+    priv pitch: Option<nz.engine.sound_effects.Resample>,
+    around: Option<Around>,
+}
+
+fn Playing.close(move p: Playing) {
+    let Playing { rack, .. } = move p
+    nz.engine.sound_effects.Rack.close(move rack)
+}
+
+/// Where a clip of the run starts in its file and on the timeline, in samples, and its speed.
+@derive(Copy) priv struct Piece { src0: f64, origin: f64, speed: f64 }
+
+/// What the sound of a run before its effects is made from.
+priv struct Plain {
+    source: Source,
+    path: str,
+    maps: Vec<nz.model.retime.Retime>,
+    pieces: Vec<Piece>,
+    fades: view nz.engine.sound_effects.Fades,
+    run: Run,
+    speed: f64,
+    pitch: f64,
+    keeps: bool,
+}
+
+/// Whether the sound of the clip at `i` plays on in the next one without a transition.
+priv fn is_joined(track: nz.model.Track, i: u64) -> bool {
+    i + 1 < track.clips.len() && continues(track.clips[i], track.clips[i + 1]) && transition_into(track, i + 1) is .None
+}
+
+/// Adds the sound of a clip with effects to `out`, which starts at `start`: at the first of the clips split from one, all of
+/// them as the one sound they are, and what their room rings on with after the last.
+@overflow(wrap)
+fn Mixer.mix_effects(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64, effects: nz.model.sound_effects.Effects, start: i64, mut ducking: Vec<f32>, mut out: [f32]) needs { Mixing } {
+    if index > 0 && is_joined(track, index - 1) { return }
+    let clip: view nz.model.Clip = track.clips[index]
+    let .Media(c) = clip.content else { return }
+    let last = index
+    while is_joined(track, last) { last += 1 }
+    let end = start + (out.len() / 2).to_i64()
+    let (earliest, latest) = reach_of(track, index, last)
+    if std.num.max(start, earliest) >= std.num.min(end, latest + effects.tail()) || c.volume <= 0.0 { return }
+    let incoming = m.incoming(project, track, index)
+    let outgoing = m.outgoing(project, track, last)
+    let .Some(asset) = project.asset(c.asset_id) else { return }
+    if !nz.model.audio.has_audio(asset) { return }
+    let maps: Vec<nz.model.retime.Retime> = []
+    let (pieces, timings, places): (Vec<Piece>, Vec<Timing>, Vec<[i64; 4]>) = ([], [], [])
+    for i in index..last + 1 {
+        let one: view nz.model.Clip = track.clips[i]
+        let .Some(map) = nz.model.retime.Retime.of(one) else { return }
+        let .Media(media) = one.content else { return }
+        maps.push(map)
+        pieces.push(Piece { src0: exact(media.source_in_us), origin: exact(one.start_us), speed: media.speed.to_f64() })
+        places.push([us_to_samples(one.start_us), us_to_samples(one.end_us()), us_to_samples(media.fade_in_us), us_to_samples(media.fade_out_us)])
+        timings.push(Timing {
+            start_us: one.start_us, duration_us: one.duration_us, source_in_us: media.source_in_us, speed: media.speed, reverse: media.reverse,
+            ramp: media.ramp.clone(), fade_in_us: media.fade_in_us, fade_out_us: media.fade_out_us,
+        })
+    }
+    let .Some(prepared) = m.prepared(asset, c) else { return }
+    let frames = m.files.samples(prepared.pcm).count() / 2
+    let (first, final_piece) = (pieces[0], pieces[pieces.len() - 1])
+    let (into, past) = (in_samples(incoming), in_samples(outgoing))
+    let begin = if into is .Some(w) { w.0 } else { places[0][0] }
+    let finish = if past is .Some(w) { w.1 } else { places[places.len() - 1][1] }
+    begin = std.num.max(begin, available(maps[0], first.src0, first.origin, first.speed, frames).0)
+    finish = std.num.min(finish, available(maps[maps.len() - 1], final_piece.src0, final_piece.origin, final_piece.speed, frames).1)
+    let (from_, to) = (std.num.max(start, begin), std.num.min(end, finish + effects.tail()))
+    if begin >= finish || from_ >= to { return }
+    if c.duck_db > 0.0 && ducking.is_empty() { ducking = m.ducking(project, start, end) }
+
+    let heard_from = if incoming is .Some(w) { w.0 } else { clip.start_us }
+    let heard_until = if outgoing is .Some(w) { w.1 } else { track.clips[last].end_us() }
+    let key = RackKey {
+        effects, path: prepared.path.clone(), wet: prepared.wet.clone(), measured: prepared.levels is .Some(_), clips: timings,
+        dereverb: c.dereverb, normalize: c.normalize, leveler: c.leveler, mono: c.mono, keep_pitch: c.keep_pitch, incoming, outgoing,
+    }
+    let known = take_playing(mut m.racks, key)
+    let peaks: Option<Vec<u8>> = .None
+    let as_recorded = prepared.wet is .None && c.mono is .Off && c.leveler == 0.0
+    if known is .None && as_recorded && prepared.path == pcm_path(m.cache_dir, asset) { peaks = prepared_peaks(m.cache_dir, asset) }
+    if m.plans.is_empty() { m.plans.push(nz.engine.sound_effects.Plans.new()) }
+    let fades = nz.engine.sound_effects.Fades { begin, finish, incoming: into, outgoing: past, clips: places }
+    let speed = c.speed.to_f64()
+    let plain = Plain {
+        source: source_of(m.files, m.levels, m.even, prepared, c), path: prepared.path.clone(), maps, pieces, fades,
+        run: run_of(clip, track.clips[last], heard_from, heard_until, speed), speed, pitch: nz.engine.sound_effects.pitch(effects), keeps: keeps_pitch(clip),
+    }
+    let playing = match move known {
+        .Some(known) => move known
+        .None => plain.playing(move key, frames, peaks, mut m.plans[0])
+    }
+    let n = div_floor(from_, nz.engine.sound_effects.GRID.to_i64())
+    let grid = nz.engine.sound_effects.GRID.to_i64()
+    let i = from_
+    while i < to {
+        for k in playing.rack.wants(n, fades) { playing.rack.give(k, plain.block(k * grid, mut playing.around, playing.pitch, mut m.stretches)) }
+        playing.rack.make(n, fades, mut m.plans[0])
+        let block = nz.engine.sound_effects.block_of(playing.rack.finished, n)
+        let duck = Duck.new(c.duck_db)
+        let until = std.num.min((n + 1) * grid, to)
+        while i < until {
+            let (at, o) = ((i - n * grid).to_u64(), (i - start).to_u64())
+            let gain = if c.duck_db > 0.0 { c.volume * duck.gain(ducking[o]) } else { c.volume }
+            out[2 * o] += block[2 * at] * gain
+            out[2 * o + 1] += block[2 * at + 1] * gain
+            i += 1
+        }
+        n += 1
+    }
+    m.racks.push_linear(move playing)
+    while m.racks.len_linear() > m.racks_kept {
+        if move m.racks.try_remove(0) is .Some(old) { Playing.close(move old) }
+    }
+}
+
+/// Takes the effects of a run out of those that played last.
+priv fn take_playing(mut racks: Vec<Playing>, key: RackKey) -> Option<Playing> {
+    for i in 0..racks.len_linear() { if racks.view_linear()[i].key == key { return racks.try_remove(i) } }
+    .None
+}
+
+/// The effects of a run that has not played yet, measured on its file of `frames` frames. `peaks` are those of the file, when
+/// they are stored and it plays as recorded.
+priv fn Plain.playing(p: Plain, move key: RackKey, frames: u64, peaks: Option<Vec<u8>>, mut plans: nz.engine.sound_effects.Plans) -> Playing needs { nz.engine.Kept } {
+    let effects = key.effects
+    let file = "${key.path}|${key.wet}|${key.dereverb}|${key.normalize}|${key.leveler}|${key.mono}|${key.measured}"
+    let calibration = nz.engine.sound_effects.known(file, effects) ?? unmeasured()
+    if calibration.gain == 0.0 {
+        let sound = nz.engine.sound_effects.heard(file) ?? nz.engine.sound_effects.loud_parts(frames, peaks, { at => p.recorded(at) })
+        calibration = nz.engine.sound_effects.calibrate(file, effects, p.pitch, move sound, mut plans)
+    }
+    let retimed = p.maps[0].is_retimed()
+    let (pitch, around): (Option<nz.engine.sound_effects.Resample>, Option<Around>) = (.None, .None)
+    if p.pitch != 1.0 {
+        pitch = .Some(nz.engine.sound_effects.Resample.new(if p.keeps || retimed { p.pitch } else { p.pitch * p.speed }))
+        if retimed { around = .Some(Around { frames: [], stretch: nz.engine.stretch.Stretch.new(0, 1.0 / p.pitch) }) }
+    }
+    Playing { rack: nz.engine.sound_effects.Rack.new(effects, calibration, nz.engine.sound_effects.answer_of(effects.room.kind), mut plans), key, pitch, around }
+}
+
+/// A calibration no measuring gives.
+priv fn unmeasured() -> nz.engine.sound_effects.Calibration { nz.engine.sound_effects.Calibration { reference: 0.0, gain: 0.0 } }
+
+/// A frame of the file at the level it plays at.
+priv fn Plain.recorded(p: Plain, at: u64) -> (f32, f32) {
+    let frame = p.source.dry.pair(at)
+    let heard = if p.source.wet is .Some(wet) { p.source.mixed(frame, wet.pair(at)) } else { p.source.heard(frame) }
+    let gain = nz.engine.level.gain_at(p.source.levels, at.to_f64())
+    (std.simd.f32x2.lane(heard, 0) * gain, std.simd.f32x2.lane(heard, 1) * gain)
+}
+
+/// The place in the file that plays at sample `i` of the timeline.
+priv fn Plain.place(p: Plain, i: i64) -> f64 {
+    let at = p.fades.piece(i)
+    let piece = p.pieces[at]
+    file_sample(p.maps[at], piece.src0, piece.origin, piece.speed, i.to_f64())
+}
+
+/// The part of the frames from `from_` to `to` in which the run sounds.
+priv fn Plain.within(p: Plain, from_: i64, to: i64) -> (i64, i64) { (std.num.max(from_, p.fades.begin), std.num.min(to, p.fades.finish)) }
+
+/// The sound of the run before its effects with its own pitch, from sample `from_` of the timeline on.
+priv fn Plain.as_played(p: Plain, from_: i64, mut frames: [f32], mut stretches: Map<StretchKey, nz.engine.stretch.Stretch>) {
+    std.slice.fill(mut frames, 0.0)
+    let (a, b) = p.within(from_, from_ + (frames.len() / 2).to_i64())
+    if a >= b { return }
+    let stretch: u64 = 0
+    if p.keeps {
+        stretch = stretch_at(mut stretches, p.path, p.run.anchor, p.speed)
+        reach(mut stretches, stretch, p.source.dry, a - p.run.place, b - p.run.place)
+    }
+    for i in a..b {
+        let src = p.place(i)
+        let frame = if p.keeps { p.source.stretched(stretches.values_view()[stretch], i - p.run.place, p.run.kept) } else { p.source.at(src) }
+        let gain = nz.engine.level.gain_at(p.source.levels, src)
+        std.simd.f32x2.store_slice(frame * std.simd.f32x2.splat(gain), mut frames, (i - from_).to_u64() * 2)
+    }
+}
+
+/// A block of the sound of the run before its effects, from sample `from_` of the timeline on, with its pitch moved.
+priv fn Plain.block(p: Plain, from_: i64, mut around: Option<Around>, pitch: Option<nz.engine.sound_effects.Resample>, mut stretches: Map<StretchKey, nz.engine.stretch.Stretch>) -> Vec<f32> {
+    let grid = nz.engine.sound_effects.GRID
+    let out = std.Vec.filled<f32>(2 * grid, 0.0)
+    let .Some(resample) = pitch else {
+        p.as_played(from_, mut out.view_of_mut(), mut stretches)
+        return out
+    }
+    let (a, b) = p.within(from_, from_ + grid.to_i64())
+    if a >= b { return out }
+    let near = std.mem.take(mut around)
+    let place = if near is .Some(_) { p.fades.begin } else { p.run.place }
+    let (first, past) = resample.needs_frames(a - place, b - place)
+    let (left, right) = (std.Vec.with_capacity<f32>((past - first).to_u64()), std.Vec.with_capacity<f32>((past - first).to_u64()))
+    let is_near = near is .Some(_)
+    if move near is .Some(held) {
+        let kept: (i64, i64) = (0, p.fades.finish - p.fades.begin)
+        p.hold(mut held, first, past, kept, mut stretches)
+        let sound = Floats { samples: held.frames }
+        held.stretch.reach(sound, first, past)
+        for at in first..past {
+            let frame = held.stretch.frame(sound, at, kept)
+            left.push(std.simd.f32x2.lane(frame, 0))
+            right.push(std.simd.f32x2.lane(frame, 1))
+        }
+        around = .Some(move held)
+    } else {
+        let stretch = stretch_at(mut stretches, p.path, p.run.anchor, if p.keeps { p.speed / p.pitch } else { 1.0 / p.pitch })
+        reach(mut stretches, stretch, p.source.dry, first, past)
+        for at in first..past {
+            let frame = p.source.stretched(stretches.values_view()[stretch], at, p.run.kept)
+            left.push(std.simd.f32x2.lane(frame, 0))
+            right.push(std.simd.f32x2.lane(frame, 1))
+        }
+    }
+    for i in a..b {
+        let gain: f32 = if is_near || p.source.levels.len() == 0 { 1.0 } else { nz.engine.level.gain_at(p.source.levels, p.place(i)) }
+        let (l, r) = resample.frame(left, right, first, i - place)
+        let o = (i - from_).to_u64() * 2
+        out[o] = l * gain
+        out[o + 1] = r * gain
+    }
+    out
+}
+
+/// Makes the sound around the run's frames `first` to `past` that a stretch of it reads, of what is not held already.
+priv fn Plain.hold(p: Plain, mut held: Around, first: i64, past: i64, kept: (i64, i64), mut stretches: Map<StretchKey, nz.engine.stretch.Stretch>) {
+    let (low, high) = held.stretch.reads(first, past)
+    let (from_, to) = (std.num.clamp(low, kept.0, kept.1), std.num.clamp(high, kept.0, kept.1))
+    let (known_from, known_to) = (held.stretch.offset, held.stretch.offset + (held.frames.len() / 2).to_i64())
+    if from_ >= known_from && to <= known_to { return }
+    let wanted = std.Vec.filled<f32>((to - from_).to_u64() * 2, 0.0)
+    let (same_from, same_to) = (std.num.clamp(known_from, from_, to), std.num.clamp(known_to, from_, to))
+    let (x, y) = ((same_from - from_).to_u64() * 2, (same_to - from_).to_u64() * 2)
+    p.as_played(p.fades.begin + from_, mut wanted.slice_mut(0, x), mut stretches)
+    if y > x {
+        let old = (same_from - known_from).to_u64() * 2
+        let _ = std.slice.copy_from(mut wanted.slice_mut(x, y), held.frames.view_of()[old..old + y - x])
+    }
+    p.as_played(p.fades.begin + same_to, mut wanted.slice_mut(y, wanted.len()), mut stretches)
+    held.frames = wanted
+    held.stretch.offset = from_
+}

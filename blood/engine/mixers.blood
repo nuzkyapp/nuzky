@@ -1,0 +1,132 @@
+namespace nz.engine.audio
+
+/// Frames a mixer of `Mixers` takes at once, 5 s.
+const AHEAD: u64 = 240_000
+
+/// A mixer and the part of the timeline it mixed last.
+priv linear struct Part { mixer: Mixer, sound: Vec<f32> }
+
+/// The timeline mix read straight through, by several mixers side by side where nothing else needs the processor: each mixes a
+/// part of what comes next. A mix does not depend on where a buffer starts, so it is the one a single mixer makes.
+linear struct Mixers {
+    priv parts: Vec<Part>,
+    /// The parts have the mix from timeline frame `from_` on, once they are `ready`.
+    priv from_: i64,
+    priv ready: bool,
+}
+
+fn Mixers.one(cache_dir: str) -> Mixers { Mixers.new(cache_dir, 1) }
+
+/// One mixer for each core, at most eight. Only one where memory is short: for a clip played backwards or on a ramp whose
+/// pitch moves, of which every mixer holds about a minute (`Around`).
+fn Mixers.several(cache_dir: str, project: nz.model.Project) -> Mixers needs { nz.ff.Ff } {
+    for track in project.tracks {
+        for clip in track.clips {
+            if !nz.model.retime.is_retimed(clip) { continue }
+            if nz.model.sound_effects.Effects.of(clip) is .Some(effects) { if nz.engine.sound_effects.pitch(effects) != 1.0 { return Mixers.one(cache_dir) } }
+        }
+    }
+    Mixers.new(cache_dir, std.num.min(nz.ff.processors().to_u64(), 8))
+}
+
+fn Mixers.new(cache_dir: str, count: u64) -> Mixers {
+    let parts = std.Vec.new_linear<Part>()
+    for _ in 0..count {
+        let mixer = Mixer.new(cache_dir)
+        if count > 1 { mixer.racks_kept = 1 }
+        parts.push_linear(Part { mixer: move mixer, sound: [] })
+    }
+    Mixers { parts: move parts, from_: 0, ready: false }
+}
+
+fn Mixers.close(move m: Mixers) {
+    let Mixers { parts, .. } = move m
+    std.Vec.drain_with(move parts) { move part => Part.close(move part) }
+}
+
+priv fn Part.close(move p: Part) {
+    let Part { mixer, .. } = move p
+    Mixer.close(move mixer)
+}
+
+/// Mixes only the track at `place` of the project from now on (`Mixer.only`).
+fn Mixers.only(mut m: Mixers, place: u64) {
+    for i in 0..m.parts.len_linear() { m.parts[i].mixer.only = .Some(place) }
+    m.ready = false
+}
+
+/// `Mixer.mix`.
+fn Mixers.mix(mut m: Mixers, project: nz.model.Project, start: i64, mut out: [f32]) needs { Mixing, std.sys.Threads } {
+    m.mix_unclipped(project, start, mut out)
+    clip_at_full_scale(mut out)
+}
+
+/// `Mixer.mix_unclipped`.
+fn Mixers.mix_unclipped(mut m: Mixers, project: nz.model.Project, start: i64, mut out: [f32]) needs { Mixing, std.sys.Threads } {
+    let count = m.parts.len_linear()
+    if count == 1 {
+        m.parts[0].mixer.mix_unclipped(project, start, mut out)
+        return
+    }
+    let done: u64 = 0
+    while done < out.len() {
+        let at = start + (done / 2).to_i64()
+        if !m.ready || at < m.from_ || at >= m.from_ + (count * AHEAD).to_i64() { m.mix_ahead(project, at) }
+        let place = (at - m.from_).to_u64()
+        let sound: [f32] = m.parts.view_linear()[place / AHEAD].sound.view_of()
+        let first = place % AHEAD * 2
+        let n = std.num.min(sound.len() - first, out.len() - done)
+        let _ = std.slice.copy_from(mut out[done..done + n], sound[first..first + n])
+        done += n
+    }
+}
+
+/// What one mixer mixes on a thread of its own.
+priv linear struct Job { part: Part, project: std.sync.Shared<nz.model.Project>, start: i64, kept: nz.engine.Handle }
+
+priv fn Mixers.mix_ahead(mut m: Mixers, project: nz.model.Project, from_: i64) needs { Mixing, std.sys.Threads } {
+    let shared = std.sync.Shared.new(project.clone())
+    let threads = std.Vec.new_linear<Working>()
+    let start = from_
+    std.Vec.drain_with(std.mem.replace(mut m.parts, std.Vec.new_linear<Part>())) { move part =>
+        let job = Job { part: move part, project: shared.share(), start, kept: nz.engine.Kept.share() }
+        start += AHEAD.to_i64()
+        threads.push_linear(started(move job))
+    }
+    std.Vec.drain_with(move threads) { move thread => m.parts.push_linear(Working.end(move thread)) }
+    std.sync.Shared.release(move shared)
+    m.from_ = from_
+    m.ready = true
+}
+
+/// A mixer at work, or done where no thread could start.
+priv linear enum Working { Running(std.sys.Thread<Part>), Done(Part) }
+
+priv fn started(move job: Job) -> Working needs { Mixing, std.sys.Threads } {
+    match move std.sys.Thread.spawn(move job, .{ name: .Some("mix") }, { move job => mixed(move job) }) {
+        .Ok(thread) => .Running(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            .Done(mixed(move arg))
+        }
+    }
+}
+
+priv fn Working.end(move w: Working) -> Part {
+    match move w {
+        .Running(thread) => std.sys.Thread.join(move thread)
+        .Done(part) => move part
+    }
+}
+
+priv fn mixed(move job: Job) -> Part needs { std.sys.Fs } {
+    let Job { part, project, start, kept } = move job
+    provide { nz.engine.Kept.Over(move kept) } { fill_part(mut part, project, start) }
+    std.sync.Shared.release(move project)
+    part
+}
+
+priv fn fill_part(mut part: Part, project: std.sync.Shared<nz.model.Project>, start: i64) needs { Mixing } {
+    if part.sound.is_empty() { part.sound = std.Vec.filled<f32>(AHEAD * 2, 0.0) }
+    std.sync.Shared.with(project) { p => part.mixer.mix_unclipped(p, start, mut part.sound.view_of_mut()) }
+}
