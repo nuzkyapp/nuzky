@@ -55,6 +55,8 @@ pub shareable extern service Sys {
     fn digest_new() -> DigestHandle = "nz_digest_new"
     fn digest_update(d: DigestHandle, bytes: [u8]) = "nz_digest_update"
     fn digest_finish(d: DigestHandle, @ptr mut out: [u8]) = "nz_digest_finish"
+
+    fn fonts_register(path: [u8]) -> i32 = "nz_fonts_register"
 }
 
 /// Bytes the C layer made, until `bytes_of` takes them.

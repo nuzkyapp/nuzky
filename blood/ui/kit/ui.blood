@@ -1,0 +1,427 @@
+namespace nz.ui.kit
+
+/// Why the controls rest while an agent's run is open.
+pub const AI_EDITING: str = "AI is editing. Stop it to edit yourself."
+/// Why they rest while versions are compared.
+pub const COMPARING: str = "Use a version or keep the project as it is, then edit."
+
+/// A length along one side: `Auto` fills a column's width and hugs in a row, as a flex child does.
+@derive(Copy, Eq, Show) pub enum Len { Auto, Px(f32), Fill, Hug }
+
+/// Where children stand across their container.
+@derive(Copy, Eq, Show) pub enum Across { Start, Center, End, Baseline }
+/// Where children stand along their container when room is left.
+@derive(Copy, Eq, Show) pub enum Along { Start, Center, End, Between }
+
+@derive(Copy, Eq, Show) pub struct Edges { pub top: f32 = 0.0, pub right: f32 = 0.0, pub bottom: f32 = 0.0, pub left: f32 = 0.0 }
+/// `px-3 py-2` is `pad(12.0, 8.0)`.
+pub fn pad(x: f32, y: f32) -> Edges { Edges { top: y, right: x, bottom: y, left: x } }
+
+/// No colour.
+pub const CLEAR: Ink = Ink { rgb: 0, a: 0.0 }
+/// The radius of a capsule, `rounded-full`.
+pub const ROUND: f32 = 9999.0
+
+/// A box's place and look. A translucent `fill` or `line` mixes with what is under it as in CSS, and texts and boxes
+/// inside mix with the result.
+@derive(Copy) pub struct Lay {
+    pub w: Len = .Auto
+    pub h: Len = .Auto
+    pub min_w: f32 = 0.0
+    pub max_w: f32 = 0.0
+    pub min_h: f32 = 0.0
+    pub max_h: f32 = 0.0
+    pub gap: f32 = 0.0
+    pub pad: Edges = Edges {}
+    pub align: Across = .Start
+    pub justify: Along = .Start
+    pub fill: Ink = CLEAR
+    pub radius: f32 = 0.0
+    /// A line inside the edge, `line_w` wide.
+    pub line: Ink = CLEAR
+    pub line_w: f32 = 1.0
+    /// The light along the top edge of floating controls: `inset 0 1px 0`.
+    pub shine: Ink = CLEAR
+    pub shadow: Shadow = Shadow {}
+    /// `opacity`, of the box with all in it.
+    pub dim: f32 = 1.0
+    pub clip: bool = false
+}
+
+/// A CSS `box-shadow` in black: `0 dy blur rgb(0 0 0 / a)`.
+@derive(Copy, Eq, Show) pub struct Shadow { pub dy: f32 = 0.0, pub blur: f32 = 0.0, pub a: f32 = 0.0 }
+
+/// The floating capsule of the top bar, the transport and the timeline's tools: DESIGN.md's `bar`.
+pub fn Lay.bar(l: Lay) -> Lay { Lay { fill: white(0.075), line: white(0.07), shine: white(0.1), shadow: Shadow { dy: 4.0, blur: 12.0, a: 0.25 }, ..l } }
+/// Menus, popovers and toasts: `overlay`. The CSS blurs what shines through its last 2 %, which nobody can see, so this is solid.
+pub fn Lay.overlay(l: Lay) -> Lay { Lay { fill: Ink { rgb: 0x242429 }, line: white(0.1), shine: white(0.12), shadow: Shadow { dy: 18.0, blur: 50.0, a: 0.55 }, ..l } }
+/// Dialogs: `overlay overlay-solid`.
+pub fn Lay.solid(l: Lay) -> Lay { Lay { fill: Ink { rgb: 0x1c1c1f }, ..l.overlay() } }
+/// The recessed track of a segmented control.
+pub fn Lay.track(l: Lay) -> Lay { Lay { fill: white(0.045), line: white(0.05), ..l } }
+
+@derive(Copy, Eq) enum Axis { Row, Col, Stack }
+
+/// What holds for all that is drawn inside a container.
+@derive(Copy) struct Place {
+    id: ui.Id = ui.Id.none()
+    axis: Axis
+    ground: Ink
+    dims: u64 = 0
+    seen: Option<u64> = .None
+    layer: u32 = 0
+    /// The section whose labels share a column.
+    section: ui.Id = ui.Id.none()
+    small: bool = false
+    lit: bool = false
+    /// Where a footer's tooltips stand.
+    footer: ui.Id = ui.Id.none()
+    group: ui.Id = ui.Id.none()
+    count: u64 = 0
+}
+
+@derive(Copy) struct Dim { ground: Ink, a: f32 }
+
+/// What a screen draws with. Every function here is called from top to bottom of the window, once a frame.
+pub struct Ui<M> {
+    /// Blood's own view, for a drawing the kit has no function for. What goes in here mixes colours in linear light and is
+    /// unknown to flows: use `Ui.canvas` first.
+    pub v: ui.View<Act<M>>
+    mem: Memory
+    frame: Frame<M>
+    places: Vec<Place>
+    dims: Vec<Dim>
+    lock: Vec<str>
+    last: ui.Id = ui.Id.none()
+    queued: Vec<QueuedMenu<M>> = []
+}
+
+/// Takes a view apart for the kit to draw in, until `leave` puts it back.
+fn enter<M: std.Storable + std.Clone>(mut v: ui.View<Act<M>>, mut mem: Memory, place: Place) -> Ui<M> {
+    Ui<M> {
+        v: std.mem.replace(mut v, ui.View.empty<Act<M>>(0.0, 0.0))
+        mem: std.mem.replace(mut mem, Memory {})
+        frame: Frame<M> {}
+        places: [place]
+        dims: []
+        lock: []
+    }
+}
+
+fn leave<M: std.Storable + std.Clone>(move u: Ui<M>, mut v: ui.View<Act<M>>, mut mem: Memory) -> Frame<M> {
+    let Ui { v: back, mem: kept, frame, .. } = move u
+    v = move back
+    mem = move kept
+    frame
+}
+
+fn Ui.place<M: std.Storable + std.Clone>(u: Ui<M>) -> Place { u.places[u.places.len() - 1] }
+
+/// The colour as it shows here, over what is under it and under every dimming.
+fn Ui.shown<M: std.Storable + std.Clone>(u: Ui<M>, ink: Ink, ground: Ink) -> Ink {
+    let c = ink.over(ground)
+    let n = u.place().dims
+    for i in 0..n {
+        let d = u.dims[n - 1 - i]
+        c = c.fade(d.a).over(d.ground)
+    }
+    c
+}
+
+fn sizing(l: Len, axis: Axis, wide: bool) -> ui.Sizing {
+    match l {
+        .Px(pt) => ui.Sizing.Fixed { pt }
+        .Fill => ui.Sizing.Fill
+        .Hug => ui.Sizing.Hug
+        .Auto => if wide && axis == .Col { ui.Sizing.Fill } else { ui.Sizing.Hug }
+    }
+}
+
+fn Edges.insets(e: Edges) -> ui.Insets { ui.Insets { left: e.left, top: e.top, right: e.right, bottom: e.bottom } }
+
+fn Lay.box(l: Lay, outside: Axis) -> ui.Box {
+    ui.Box {
+        w: sizing(l.w, outside, true)
+        h: sizing(l.h, outside, false)
+        gap: l.gap
+        pad: l.pad.insets()
+        min_w: l.min_w
+        max_w: l.max_w
+        min_h: l.min_h
+        max_h: l.max_h
+        align: match l.align { .Start => ui.Align.Start, .Center => ui.Align.Center, .End => ui.Align.End, .Baseline => ui.Align.Baseline }
+        justify: match l.justify { .Start => ui.Justify.Start, .Center => ui.Justify.Center, .End => ui.Justify.End, .Between => ui.Justify.SpaceBetween }
+    }
+}
+
+/// The style of a box, and the finished fill its insides mix with.
+fn Ui.surface<M: std.Storable + std.Clone>(u: Ui<M>, l: Lay, exact: bool) -> (ui.Style, Ink) {
+    let ground = u.place().ground
+    let fill = l.fill.over(ground)
+    let st = ui.Style { clip_children: l.clip }
+    if l.radius >= ROUND { st.corners = .Capsule } else { st.radius = l.radius }
+    if exact {
+        st.bg = .Some(u.shown(l.shine.over(l.line.over(fill)), fill).color())
+    } else {
+        if l.fill.a > 0.0 { st.bg = .Some(u.shown(fill, fill).color()) }
+        if l.line.a > 0.0 {
+            st.border = .Some(u.shown(l.line.over(fill), fill).color())
+            st.border_w = l.line_w
+        }
+    }
+    if l.shadow.a > 0.0 {
+        let a = l.shadow.a
+        for i in 0..u.place().dims { a = a * u.dims[i].a }
+        st.shadow_alpha = a
+        st.shadow_blur = l.shadow.blur * 0.5
+        st.shadow_dy = l.shadow.dy
+    }
+    (st, fill)
+}
+
+/// Paints the inside of a box whose top edge shines: the line under the light, then the fill inside both.
+fn Ui.shine<M: std.Storable + std.Clone>(mut u: Ui<M>, l: Lay, fill: Ink, w: f32, h: f32) {
+    let r = std.num.min<f32>(l.radius, std.num.min<f32>(w, h) * 0.5)
+    let line = u.shown(l.line.over(fill), fill).color()
+    let inside = u.shown(fill, fill).color()
+    if l.line.a > 0.0 {
+        let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 1.0, w, h - 1.0), fill: line, radius: std.num.min<f32>(r, (h - 1.0) * 0.5) })
+        let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, 1.0, w - 2.0, h - 2.0), fill: inside, radius: std.num.max<f32>(r - 1.0, 0.0) })
+    } else {
+        let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 1.0, w, h - 1.0), fill: inside, radius: std.num.min<f32>(r, (h - 1.0) * 0.5) })
+    }
+}
+
+/// The accent outline of a focused control: 2 px, `off` px outside its edge.
+fn Ui.ring<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: f32) {
+    let out = off + 2.0
+    let r = std.num.min<f32>(radius, std.num.min<f32>(w, h) * 0.5) + out
+    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-out, -out, w + out * 2.0, h + out * 2.0), fill: ui.Color.clear(), radius: r, border_w: 2.0, border_color: u.shown(ACCENT, u.place().ground).color() })
+}
+
+fn Ui.child_id<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> ui.Id { u.v.scope_id().child(key) }
+
+/// Where a box stood in the last frame, in the window.
+fn Ui.rect_of<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id) -> Option<ui.Rect> {
+    if !u.v.is_probe { u.frame.placed.push(id) }
+    u.mem.rects.lookup(id.bits)
+}
+
+fn Ui.see<M: std.Storable + std.Clone>(mut u: Ui<M>, move s: Seen) -> Option<u64> {
+    if !u.mem.recording || u.v.is_probe { return .None }
+    let p = u.place()
+    s.parent = p.seen
+    s.layer = p.layer
+    u.frame.seen.push(move s)
+    .Some(u.frame.seen.len() - 1)
+}
+
+fn Ui.open<M: std.Storable + std.Clone>(mut u: Ui<M>, axis: Axis, key: str, l: Lay) -> ui.Group {
+    let outside = u.place()
+    let ix = outside.count
+    u.places[u.places.len() - 1].count = ix + 1
+    let id = if key == "" { u.v.id_at("~", ix) } else { u.child_id(key) }
+    let next = Place { id, axis, count: 0, ..outside }
+    if l.dim < 1.0 {
+        u.dims.truncate(outside.dims)
+        u.dims.push(Dim { ground: outside.ground, a: l.dim })
+        next.dims = outside.dims + 1
+        u.places.push(Place { dims: next.dims, ..outside })
+    } else {
+        u.places.push(outside)
+    }
+    let known: Option<ui.Rect> = if l.shine.a > 0.0 { u.rect_of(id) } else { .None }
+    let (st, fill) = u.surface(l, known is .Some(_))
+    u.places.truncate(u.places.len() - 1)
+    let b = l.box(outside.axis)
+    b.style = u.v.style(st)
+    let g = match axis {
+        .Row => if key == "" { u.v.open_row_at("~", ix, b) } else { u.v.open_row(key, b) }
+        .Col => if key == "" { u.v.open_col_at("~", ix, b) } else { u.v.open_col(key, b) }
+        .Stack => if key == "" { u.v.open_stack_at("~", ix, b) } else { u.v.open_stack(key, b) }
+    }
+    next.ground = fill
+    u.places.push(next)
+    if known is .Some(r) { u.shine(l, fill, r.w, r.h) }
+    if key != "" {
+        let at = u.see(Seen { id, key: key.clone(), role: .Group })
+        if at is .Some(_) { u.places[u.places.len() - 1].seen = at }
+    }
+    g
+}
+
+fn Ui.shut<M: std.Storable + std.Clone>(mut u: Ui<M>, move g: ui.Group) {
+    u.last = u.place().id
+    u.places.truncate(u.places.len() - 1)
+    u.v.end(move g)
+}
+
+@inline
+fn Ui.goes_in<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { !u.v.is_probe || ui.engine.probe_enter(u.v) }
+
+/// Children beside each other: `flex`. An empty key serves a box that keeps nothing and always stands at the same place.
+@inline
+pub fn Ui.row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
+    let g = u.open(.Row, key, lay)
+    defer u.shut(move g)
+    if u.goes_in() { body(mut u) }
+}
+
+/// Children under each other: `flex flex-col`.
+@inline
+pub fn Ui.col<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
+    let g = u.open(.Col, key, lay)
+    defer u.shut(move g)
+    if u.goes_in() { body(mut u) }
+}
+
+/// Children over each other, the last on top: `relative` with `absolute inset-0` children.
+@inline
+pub fn Ui.stack<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
+    let g = u.open(.Stack, key, lay)
+    defer u.shut(move g)
+    if u.goes_in() { body(mut u) }
+}
+
+/// A child of a `stack` at a place inside it: `absolute`, `x` and `y` from its top left corner.
+@inline
+pub fn Ui.at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, body: |mut Ui<M>| -> ()) {
+    let g = u.open(.Col, key, Lay { w: .Hug, h: .Hug, pad: Edges { left: x, top: y } })
+    defer u.shut(move g)
+    if u.goes_in() { body(mut u) }
+}
+
+/// Draws a part of the window that has messages of its own: `wrap` makes them the window's.
+pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: Ui<M>, key: str, wrap: |move C| -> M, body: |mut Ui<C>| -> ()) {
+    let mem = std.mem.replace(mut u.mem, Memory {})
+    let inner = Frame<C> {}
+    let place = u.place()
+    let dims = u.dims.clone()
+    let lock = u.lock.clone()
+    let seen = std.mem.take(mut u.frame.seen)
+    inner.seen = move seen
+    let queued: Vec<QueuedMenu<C>> = []
+    u.v.scope(key, { move a => Act.map<C, M>(move a, { move c => wrap(move c) }) }) { mut v =>
+        let u = enter<C>(mut v, mut mem, place)
+        u.frame = std.mem.replace(mut inner, Frame<C> {})
+        u.dims = dims.clone()
+        u.lock = lock.clone()
+        body(mut u)
+        queued = std.mem.take(mut u.queued)
+        inner = leave(move u, mut v, mut mem)
+    }
+    u.mem = move mem
+    let Frame { seen, tips, stops, leaving, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, labels, toasts, moving, scrollers } = move inner
+    u.frame.seen = move seen
+    u.frame.tips.append_move(move tips)
+    u.frame.stops.append_move(move stops)
+    for l in move leaving {
+        let Leaving { id, msg } = move l
+        u.frame.leaving.push(Leaving<M> { id, msg: wrap(move msg) })
+    }
+    u.frame.placed.append_move(move placed)
+    u.frame.keys.append_move(move keys)
+    u.frame.fields.append_move(move fields)
+    u.frame.asked.append_move(move asked)
+    u.frame.opens.append_move(move opens)
+    u.frame.seen_toasts.append_move(move seen_toasts)
+    u.frame.layers.append_move(move layers)
+    u.frame.pictures.append_move(move pictures)
+    u.frame.labels.append_move(move labels)
+    if toasts is .Some(_) { u.frame.toasts = toasts }
+    if moving { u.frame.moving = true }
+    u.frame.scrollers.append_move(move scrollers)
+    for q in move queued { u.queued.push(q.wrapped({ move c => wrap(move c) })) }
+}
+
+/// The controls inside cannot change anything now, and say why: `AiLock`. With `dim`, all inside fades as one.
+@inline
+pub fn Ui.locked<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, why: Option<str>, lay: Lay, body: |mut Ui<M>| -> ()) {
+    let depth = u.lock.len()
+    if why is .Some(text) { u.lock.push(text.clone()) }
+    let g = u.open(.Col, key, lay)
+    defer { u.shut(move g); u.lock.truncate(depth) }
+    if u.goes_in() { body(mut u) }
+}
+
+fn Ui.locked_by<M: std.Storable + std.Clone>(u: Ui<M>) -> Option<str> {
+    if u.lock.len() == 0 { .None } else { .Some(u.lock[u.lock.len() - 1].clone()) }
+}
+
+/// A text without a control of its own.
+pub fn Ui.label<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) {
+    let p = u.place()
+    let ink = if look.hover is .Some(h) && p.lit { h } else { look.ink }
+    let st = u.v.style(ui.Style { font: look.font(), color: .Some(u.shown(ink, p.ground).color()) })
+    let ix = p.count
+    u.places[u.places.len() - 1].count = ix + 1
+    let one = ui.Sizing.Fixed { pt: look.height() }
+    let (w, h) = match look.fit {
+        .Hug => {
+            let need = u.v.measure_text(text, look.font())
+            if look.max_w > 0.0 && need > look.max_w { (ui.Sizing.Fixed { pt: look.max_w }, one) } else { (ui.Sizing.Fixed { pt: std.f32.ceil(need * 2.0) / 2.0 }, one) }
+        }
+        .Cut => (ui.Sizing.Fill, one)
+        .Wrap => (ui.Sizing.Fill, ui.Sizing.Hug)
+    }
+    let g = u.v.open_col_at("t", ix, ui.Box { w, h })
+    u.v.text_box("t", text, .Fill, if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st)
+    if look.heading { u.v.describe_heading() }
+    u.last = u.v.scope_id()
+    u.v.end(move g)
+    let _ = u.see(Seen { id: u.last, key: "", role: if look.heading { .Heading } else { .Text }, name: text.clone() })
+}
+
+/// How wide a text is, to place something by it.
+pub fn Ui.width_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) -> f32 { u.v.measure_text(text, look.font()) }
+
+@derive(Copy) pub struct IconLook { pub size: f32 = 16.0, pub ink: Ink = FG, pub hover: Option<Ink> = .None }
+
+/// A lucide icon. It says nothing to a screen reader: the control or text beside it does.
+pub fn Ui.icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, look: IconLook = IconLook {}) {
+    let p = u.place()
+    let ink = if look.hover is .Some(h) && p.lit { h } else { look.ink }
+    let st = u.v.style(ui.Style { font: icon_font(look.size), color: .Some(u.shown(ink, p.ground).color()) })
+    let ix = p.count
+    u.places[u.places.len() - 1].count = ix + 1
+    let g = u.v.open_col_at("i", ix, ui.Box { w: .Fixed { pt: look.size }, h: .Fixed { pt: look.size } })
+    u.v.text_box("i", icon.text(), .Fill, .Fill, st)
+    u.v.decorative()
+    u.last = u.v.scope_id()
+    u.v.end(move g)
+}
+
+/// The room left between two children: `flex-1` of nothing, or a fixed gap.
+pub fn Ui.space<M: std.Storable + std.Clone>(mut u: Ui<M>) {
+    let ix = u.place().count
+    u.places[u.places.len() - 1].count = ix + 1
+    u.v.spacer("s$ix", .Fill, .Fixed { pt: 0.0 })
+}
+
+/// A plain box: a hairline, a dot, a swatch.
+pub fn Ui.shape<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay) {
+    let g = u.open(.Col, key, lay)
+    u.shut(move g)
+}
+
+/// The tooltip of what was drawn last. A trailing shortcut in brackets, as `nz.ui.keys.with_key` adds, shows as a key.
+pub fn Ui.tip<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str) { u.tip_for(u.last, text, false) }
+
+fn Ui.tip_for<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, off: bool) {
+    if u.v.is_probe || text == "" { return }
+    let p = u.place()
+    u.frame.tips.push(Tip { id, text: text.clone(), off, layer: p.layer, end: p.footer })
+}
+
+/// Sends a message when the keys of `chord` ("Ctrl+Shift+Z", as `nz.ui.keys` stores them) are pressed. It rests while a
+/// text is typed and while a dialog or a menu is open over what declares it; with `typing` it also works in a text field.
+pub fn Ui.shortcut<M: std.Storable + std.Clone>(mut u: Ui<M>, chord: str, msg: M, typing: bool = false) {
+    if u.mem.typing && !typing { return }
+    for p in nz.ui.keys.presses_of(chord) { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg: msg.clone() }) }
+}
+
+/// Tab and Shift+Tab go round the controls of the layer they are bound in, in the order drawn, a group being one stop.
+fn Ui.tab_keys<M: std.Storable + std.Clone>(mut u: Ui<M>) {
+    u.v.key(.Tab, ui.Mods {}, .Own { own: .Step { back: false } })
+    u.v.key(.Tab, ui.Mods { shift: true }, .Own { own: .Step { back: true } })
+}

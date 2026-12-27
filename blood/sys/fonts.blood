@@ -1,0 +1,11 @@
+namespace nz.sys
+
+pub shareable service Fonts {
+    /// Makes the fonts of a file (.ttf, .otf, .woff2) known to this program by their family names, for text the system
+    /// draws. False when the file is missing or no font.
+    fn register(path: str) -> bool
+}
+
+pub layer Fonts.Live: Fonts needs { Sys } {
+    fn register(path: str) -> bool { Sys.fonts_register(path) == 0 }
+}

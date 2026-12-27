@@ -1,0 +1,16 @@
+/// The interface: `src/` of the React app, drawn by Blood's `ui`. Pure: it draws state and turns messages into
+/// requests, and never reads a file, a clock or a process.
+Package {
+    name: "nz.ui"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Clock, .Stdio, .Env]
+    deps: [
+        Dep { name: "nz.model", caps: [] }
+        Dep { name: "nz.serde", caps: [] }
+        Dep { name: "nz.skia", caps: [] }
+        Dep { name: "nz.sys", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

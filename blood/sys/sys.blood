@@ -79,5 +79,5 @@ pub bundle Host = {
 /// What `main` provides for `Host`.
 pub bundle Live = {
     std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live,
-    std.sys.SystemStdio, std.sys.Threads.Live, Sys, Vars.Live, Notices.Live, Http.Live, Keychain.Live, Machine.Live,
+    std.sys.SystemStdio, std.sys.Threads.Live, Sys, Vars.Live, Notices.Live, Http.Live, Keychain.Live, Machine.Live, Fonts.Live,
 }

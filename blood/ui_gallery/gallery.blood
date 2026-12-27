@@ -1,0 +1,211 @@
+namespace nz.ui_gallery
+
+pub enum Msg { Nothing }
+
+pub struct Shown { page: str, lock: bool = false }
+
+fn update(mut s: Shown, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {}
+
+fn draw(s: Shown, mut u: nz.ui.kit.Ui<Msg>) {
+    u.stack("page", w: .Fill, h: .Fill, fill: nz.ui.kit.PANEL) { mut u =>
+        match s.page {
+            "buttons" => buttons(mut u)
+            "fields" => fields(mut u)
+            "sliders" => sliders(mut u)
+            "segments" => segments(mut u)
+            "sections" => sections(mut u)
+            "tiles" => tiles(mut u)
+            "menu" => { if u.icon_opener("opener", "Clip", nz.ui.icons.SCISSORS, nz.ui.kit.IconSpec {}) { u.menu("Clip", clip_menu()) } }
+            _ => {}
+        }
+    }
+    if s.page == "toasts" { u.toasts(16.0, 16.0) }
+    if s.page == "dialog" { dialog(mut u) }
+}
+
+fn dialog(mut u: nz.ui.kit.Ui<Msg>) {
+    u.dialog("dialog", "Something went wrong in this window", .Some(.Nothing), nz.ui.kit.DialogSpec {}) { mut u =>
+        u.label("Something went wrong in this window", size: 17.0, weight: .Semibold, heading: true)
+        u.shape("", h: .Px(12.0))
+        u.label("Your project is saved. Reload the window to keep editing.", ink: nz.ui.kit.MUTED, fit: .Wrap)
+        u.footer() { mut u =>
+            u.button("report", "Report a bug…", .Nothing, pill: true, tip: "Opens the form on GitHub")
+            u.button("reload", "Reload", .Nothing, pill: true, look: .Primary)
+        }
+    }
+}
+
+fn clip_menu() -> Vec<nz.ui.kit.MenuItem<Msg>> {
+    [
+        nz.ui.kit.item<Msg>("Split at playhead", .Nothing, icon: .Some(nz.ui.icons.SCISSORS), keys: "S"),
+        nz.ui.kit.item<Msg>("Duplicate", .Nothing, icon: .Some(nz.ui.icons.COPY), hint: "Ctrl+D"),
+        nz.ui.kit.line<Msg>(),
+        nz.ui.kit.choice<Msg>("Normal", true, .Nothing),
+        nz.ui.kit.choice<Msg>("Slow", false, .Nothing),
+        nz.ui.kit.line<Msg>(),
+        nz.ui.kit.submenu<Msg>("More", [nz.ui.kit.item<Msg>("Rotate 90°", .Nothing), nz.ui.kit.item<Msg>("Flip", .Nothing)]),
+        nz.ui.kit.item<Msg>("Paste", .Nothing, off: .Some("Nothing copied")),
+        nz.ui.kit.item<Msg>("Delete", .Nothing, icon: .Some(nz.ui.icons.TRASH_2), danger: true, keys: "Delete"),
+    ]
+}
+
+const NAMES: [str; 7] = ["primary", "secondary", "ghost", "plain", "danger", "bar", "accent"]
+const LOOKS: [nz.ui.kit.Look; 7] = [.Primary, .Secondary, .Ghost, .Plain, .Danger, .Bar, .Accent]
+
+fn buttons(mut u: nz.ui.kit.Ui<Msg>) {
+    for i in 0..LOOKS.len() {
+        let y = 16.0 + i.to_f32() * 48.0
+        u.at("a$i", 16.0, y) { mut u => u.button("button-${NAMES[i]}", "Split clip", .Nothing, look: LOOKS[i]) }
+        u.at("b$i", 192.0, y) { mut u => u.button("pill-${NAMES[i]}", "Split clip", .Nothing, look: LOOKS[i], pill: true, icon: .Some(nz.ui.icons.SCISSORS)) }
+        u.at("c$i", 368.0, y) { mut u => u.button("off-${NAMES[i]}", "Split clip", .Nothing, look: LOOKS[i], off: .Some("Select a clip first")) }
+    }
+    u.at("i0", 544.0, 16.0) { mut u => u.icon_button("icon", "Split at playhead (S)", nz.ui.icons.SCISSORS, .Nothing) }
+    u.at("i1", 544.0, 64.0) { mut u => u.icon_button("icon-quiet", "Copy", nz.ui.icons.COPY, .Nothing, quiet: true) }
+    u.at("i2", 544.0, 112.0) { mut u => u.icon_button("icon-active", "Snap", nz.ui.icons.COPY, .Nothing, on: .Some(true)) }
+    u.at("i3", 544.0, 160.0) { mut u => u.icon_button("icon-round", "Add", nz.ui.icons.PLUS, .Nothing, round: true) }
+    u.at("i4", 544.0, 208.0) { mut u => u.icon_button("icon-off", "Delete: nothing is selected", nz.ui.icons.TRASH_2, .Nothing, off: true) }
+    u.at("c0", 608.0, 16.0) { mut u => u.chip("chip", "Whoosh", false, .Nothing) }
+    u.at("c1", 608.0, 64.0) { mut u => u.chip("chip-on", "Whoosh", true, .Nothing) }
+    u.at("k0", 608.0, 112.0) { mut u => u.key_caps("Shift+R") }
+    u.at("k1", 608.0, 160.0) { mut u => u.key_caps("<") }
+    u.at("b0", 608.0, 208.0) { mut u => u.bars(2) }
+}
+
+fn typed(_t: str) -> Msg { .Nothing }
+
+/// A cell of the page, as wide as the React gallery has it.
+@inline
+fn cell(mut u: nz.ui.kit.Ui<Msg>, key: str, x: f32, y: f32, w: f32, body: |mut nz.ui.kit.Ui<Msg>| -> ()) {
+    u.at("at-$key", x, y) { mut u => u.col("cell-$key", w: .Px(w)) { mut u => body(mut u) } }
+}
+
+fn one_place(v: f64) -> str { nz.ui.numbers.fixed(v, 1) }
+
+fn fields(mut u: nz.ui.kit.Ui<Msg>) {
+    cell(mut u, "a", 16.0, 16.0, 240.0) { mut u => u.search("search", "Search sounds", "", []) { t => typed(t) } }
+    cell(mut u, "b", 16.0, 64.0, 240.0) { mut u => u.search("search-typed", "Search sounds", "whoosh", []) { t => typed(t) } }
+    let hundred = nz.ui.kit.Range { min: 0.0, max: 100.0 }
+    cell(mut u, "c", 16.0, 112.0, 80.0) { mut u => u.number("number", "Number", 50.0, hundred, nz.ui.kit.number_look()) { _v => .Nothing } }
+    cell(mut u, "d", 16.0, 160.0, 80.0) { mut u => u.number("number-mixed", "Mixed", 50.0, nz.ui.kit.Range { min: 0.0, max: 100.0, mixed: true }, nz.ui.kit.number_look()) { _v => .Nothing } }
+    cell(mut u, "e", 16.0, 208.0, 80.0) { mut u => u.number("number-off", "Off", 50.0, nz.ui.kit.Range { min: 0.0, max: 100.0, off: .Some("No clip") }, nz.ui.kit.number_look()) { _v => .Nothing } }
+    cell(mut u, "f", 112.0, 112.0, 80.0) { mut u => u.property("property", "Scale value", 100.0, nz.ui.kit.Range { min: 0.0, max: 400.0, unit: "%" }, .Px(64.0), "") { _v => .Nothing } }
+    cell(mut u, "g", 112.0, 160.0, 80.0) { mut u => u.property("property-word", "Fade value", 0.5, nz.ui.kit.Range { min: 0.0, max: 4.0, step: 0.1, unit: "s", format: .Some(one_place) }, .Px(64.0), "") { _v => .Nothing } }
+    cell(mut u, "h", 288.0, 16.0, 292.0) { mut u => u.color_row("color", "Color", "#2997ff", .Nothing) }
+    cell(mut u, "i", 288.0, 64.0, 292.0) { mut u => u.color_row("color-mixed", "Color", "#2997ff", .Nothing, true) }
+    let words = "Keep the videos' own sound"
+    cell(mut u, "j", 288.0, 112.0, 200.0) { mut u => u.checkbox("checkbox", words, false, .Nothing) }
+    cell(mut u, "k", 288.0, 144.0, 200.0) { mut u => u.checkbox("checkbox-on", words, true, .Nothing) }
+    cell(mut u, "l", 288.0, 176.0, 200.0) { mut u => u.checkbox("checkbox-mixed", words, true, .Nothing, mixed: true) }
+    cell(mut u, "m", 288.0, 208.0, 200.0) { mut u => u.checkbox("checkbox-off", words, true, .Nothing, off: .Some("Nothing to keep")) }
+    cell(mut u, "n", 16.0, 256.0, 292.0) { mut u => u.toggle_row("toggle", "Keep pitch", false, .Nothing) }
+    cell(mut u, "o", 16.0, 288.0, 292.0) { mut u => u.toggle_row("toggle-on", "Keep pitch", true, .Nothing, detail: "+6.2 dB") }
+    cell(mut u, "p", 16.0, 320.0, 292.0) { mut u => u.toggle_row("toggle-mixed", "Keep pitch", true, .Nothing, mixed: true) }
+    cell(mut u, "q", 324.0, 256.0, 60.0) { mut u => u.toggle("switch", "Agent access", false, .Nothing) }
+    cell(mut u, "r", 324.0, 288.0, 60.0) { mut u => u.toggle("switch-on", "Agent access", true, .Nothing) }
+    cell(mut u, "s", 324.0, 320.0, 60.0) { mut u => u.toggle("switch-off", "Agent access", true, .Nothing, .Some("No agent is connected")) }
+    cell(mut u, "t", 420.0, 256.0, 240.0) { mut u =>
+        u.labelled("Name", "Shown on Home") { mut u => u.field("field", "Name", "Morning run", nz.ui.kit.FieldLook { pad: nz.ui.kit.pad(11.0, 0.0) }, []) { t => typed(t) } }
+    }
+}
+
+fn sliders(mut u: nz.ui.kit.Ui<Msg>) {
+    let hundred = nz.ui.kit.Range { min: 0.0, max: 100.0 }
+    let both = nz.ui.kit.Range { min: -100.0, max: 100.0 }
+    cell(mut u, "a", 16.0, 16.0, 200.0) { mut u => u.range("range", "Scale", 40.0, hundred, nz.ui.kit.RangeLook {}) { _v => .Nothing } }
+    cell(mut u, "b", 16.0, 48.0, 200.0) { mut u => u.range("range-two", "Rotate", 45.0, nz.ui.kit.Range { min: -180.0, max: 180.0 }, nz.ui.kit.RangeLook {}) { _v => .Nothing } }
+    cell(mut u, "c", 16.0, 80.0, 200.0) { mut u => u.range("range-off", "Off", 40.0, nz.ui.kit.Range { min: -100.0, max: 100.0, off: .Some("No sound") }, nz.ui.kit.RangeLook {}) { _v => .Nothing } }
+    cell(mut u, "d", 16.0, 112.0, 200.0) { mut u => u.locked("lock", .Some(nz.ui.kit.AI_EDITING), nz.ui.kit.Lay {}) { mut u => u.range("range-lock", "Lock", 40.0, both, nz.ui.kit.RangeLook {}) { _v => .Nothing } } }
+    let cold: Vec<nz.ui.kit.Ink> = [nz.ui.kit.Ink { rgb: 0x3b82f6 }, nz.ui.kit.MUTED, nz.ui.kit.Ink { rgb: 0xf59e0b }]
+    cell(mut u, "e", 16.0, 144.0, 200.0) { mut u => u.range("range-tint", "Temp", 30.0, both, nz.ui.kit.RangeLook { tint: cold.clone() }) { _v => .Nothing } }
+    let percent = nz.ui.kit.Range { min: 0.0, max: 400.0, unit: "%" }
+    cell(mut u, "f", 240.0, 16.0, 292.0) { mut u => u.slider("slider", "Scale", 100.0, percent, nz.ui.kit.RowSpec {}) { _v => .Nothing } }
+    cell(mut u, "g", 240.0, 56.0, 292.0) { mut u => u.slider("slider-set", "Opacity", 60.0, nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "%" }, nz.ui.kit.RowSpec { neutral: .Some(100.0) }) { _v => .Nothing } }
+    cell(mut u, "h", 240.0, 96.0, 292.0) { mut u => u.slider("slider-stack", "Letter spacing", 0.0, nz.ui.kit.Range { min: -10.0, max: 50.0, unit: "%" }, nz.ui.kit.RowSpec { stacked: true }) { _v => .Nothing } }
+    cell(mut u, "i", 240.0, 152.0, 292.0) { mut u => u.slider("slider-off", "Blur", 10.0, nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "px", off: .Some("Turn Shadow on") }, nz.ui.kit.RowSpec {}) { _v => .Nothing } }
+    cell(mut u, "j", 16.0, 192.0, 200.0) { mut u => u.progress("progress", "Export", 0.4) }
+}
+
+fn opts(names: Vec<str>) -> Vec<nz.ui.kit.Opt> { names.map { n => nz.ui.kit.opt(n, n) } }
+
+fn segments(mut u: nz.ui.kit.Ui<Msg>) {
+    cell(mut u, "a", 16.0, 16.0, 292.0) { mut u => u.segments("tabs", "Inspector", "Video", opts(["Video", "Audio", "Speed", "Color"]), nz.ui.kit.SegmentSpec { track: .Tabs }) { t => typed(t) } }
+    cell(mut u, "b", 16.0, 64.0, 292.0) { mut u => u.segments("tabs-small", "Small", "Out", opts(["In", "Out", "Loop"]), nz.ui.kit.SegmentSpec { track: .SmallTabs }) { t => typed(t) } }
+    cell(mut u, "c", 16.0, 112.0, 292.0) { mut u => u.segments("segmented", "Quality", "Recommended", opts(["Smaller", "Recommended", "Higher"]), nz.ui.kit.SegmentSpec {}) { t => typed(t) } }
+    cell(mut u, "d", 16.0, 160.0, 292.0) { mut u => u.small() { mut u => u.segments("segmented-small", "Fps", "30", opts(["24", "25", "30", "50", "60"]), nz.ui.kit.SegmentSpec {}) { t => typed(t) } } }
+    let some = opts(["Video", "Reels", "Cover"])
+    some[1].off = .Some("Add a long video first")
+    cell(mut u, "e", 16.0, 208.0, 292.0) { mut u => u.segments("segmented-one-off", "What", "Video", some.clone(), nz.ui.kit.SegmentSpec {}) { t => typed(t) } }
+    cell(mut u, "f", 16.0, 256.0, 292.0) { mut u => u.segments("segmented-off", "What", "Video", opts(["Video", "Reels", "Cover"]), nz.ui.kit.SegmentSpec { off: .Some("Exporting") }) { t => typed(t) } }
+    u.at("g", 340.0, 16.0) { mut u => u.segments("segmented-bar", "Deliver", "Video", opts(["Video", "Reels", "Cover"]), nz.ui.kit.SegmentSpec { track: .Bar }) { t => typed(t) } }
+}
+
+fn fold(open: bool, summary: str, set: bool) -> nz.ui.kit.Fold<Msg> { nz.ui.kit.Fold<Msg> { open, toggle: .Nothing, summary: [summary.clone()], set } }
+
+fn scale_row(mut u: nz.ui.kit.Ui<Msg>) { u.slider("scale", "Scale", 100.0, nz.ui.kit.Range { min: 0.0, max: 400.0, unit: "%" }, nz.ui.kit.RowSpec {}) { _v => .Nothing } }
+
+fn sections(mut u: nz.ui.kit.Ui<Msg>) {
+    cell(mut u, "a", 16.0, 16.0, 304.0) { mut u => u.section("section", "Transform") { mut u =>
+        scale_row(mut u)
+        u.slider("rotate", "Rotate", 0.0, nz.ui.kit.Range { min: -180.0, max: 180.0, unit: "°" }, nz.ui.kit.RowSpec {}) { _v => .Nothing }
+    } }
+    cell(mut u, "b", 16.0, 152.0, 304.0) { mut u => u.fold_section("section-fold", "Mask", fold(false, "None", false), "", { mut _u => }) { mut _u => } }
+    cell(mut u, "c", 16.0, 200.0, 304.0) { mut u => u.fold_section("section-set", "Motion", fold(false, "Ken Burns", true), "Experimental", { mut _u => }) { mut _u => } }
+    cell(mut u, "d", 16.0, 248.0, 304.0) { mut u => u.fold_section("section-open", "Mask", fold(true, "None", false), "", { mut u => u.icon_button("reset", "Reset", nz.ui.icons.ROTATE_CCW, .Nothing, box: 24.0, size: 13.0) }) { mut u =>
+        u.slider("feather", "Feather", 0.0, nz.ui.kit.Range { min: 0.0, max: 100.0 }, nz.ui.kit.RowSpec {}) { _v => .Nothing }
+    } }
+    cell(mut u, "e", 340.0, 248.0, 304.0) { mut u => u.locked("lock", .Some(nz.ui.kit.AI_EDITING), nz.ui.kit.Lay { dim: 0.4 }) { mut u => u.section("section-lock", "Transform") { mut u => scale_row(mut u) } } }
+    cell(mut u, "f", 340.0, 16.0, 304.0) { mut u => u.disclosure("disclosure", "Advanced", fold(false, "Bit rate, encoder", false)) { mut _u => } }
+    cell(mut u, "g", 340.0, 72.0, 304.0) { mut u => u.notice("notice", "First.mp4 is already in Movies. Exporting replaces it.") { mut _u => } }
+}
+
+fn tiles(mut u: nz.ui.kit.Ui<Msg>) {
+    u.at("a", 16.0, 16.0) { mut u => u.tile("tile", "Fade", false, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> {}) { mut _u => } }
+    u.at("b", 128.0, 16.0) { mut u => u.tile("tile-on", "Pop", true, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> {}) { mut _u => } }
+    u.at("c", 240.0, 16.0) { mut u => u.tile("tile-off", "Wipe", false, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> { off: .Some("Add a clip first") }) { mut _u => } }
+    u.at("d", 352.0, 16.0) { mut u => u.tile("tile-short", "Ramp", true, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> { short: true }) { mut _u => } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live } {
+        let args = std.os.args()
+        let folder = args[0].clone()
+        for page in ["buttons", "fields", "sliders", "segments", "sections", "tiles", "menu", "dialog", "toasts"] {
+            if args.len() > 1 && args[1] != page { continue }
+            let d = nz.ui.driver.open<Shown, Msg>(720.0, 440.0, Shown { page: page.clone() }, draw, update)
+            if page == "menu" { d.move_to(1.0, 1.0); d.click("opener") catch { nz.ui.driver.Missing { .. } => {} }; d.key("↓") ; d.key("↓"); d.key("↓") }
+            if page == "toasts" {
+                d.stage.show_toast("Saved to /Movies/First.mp4", nz.ui.kit.ToastSpec<Msg> { kind: .Success, action: .Some(("Show in folder", .Nothing)) })
+                d.stage.show_toast("Couldn't open your browser. Go to nuzky.app in it.", nz.ui.kit.ToastSpec<Msg> { kind: .Error, action: .Some(("Copy link", .Nothing)) })
+                d.stage.show_toast("Your graphics card closed Nuzky while it recognised speech, so the processor recognises it now, which takes longer.", nz.ui.kit.ToastSpec<Msg> { kind: .Warning, action: .Some(("Open Settings", .Nothing)) })
+                d.stage.show_toast("Keys like CapCut. Ctrl+B splits.", nz.ui.kit.ToastSpec<Msg> {})
+                d.settle()
+            }
+            let _ = d.shot("$folder/$page.png")
+            std.sys.Stdio.eprintln("$page: ${d.seen().len()} things")
+            if args.len() > 2 && args[2] == "outline" { std.sys.Stdio.eprintln(d.outline()) }
+            if args.len() > 2 && args[2] == "states" { states(mut d, folder, page) }
+            d.close()
+        }
+        0
+    }
+}
+
+/// Every control under the pointer, with the keyboard on it and pressed.
+fn states(mut d: nz.ui.driver.Driver<Shown, Msg>, folder: str, page: str) needs { ui.WindowHost } {
+    for s in d.seen() {
+        if s.role is .Group | .Text | .Heading | .Toast | .Dialog | .Menu { continue }
+        let r = d.place_of(s)
+        d.move_to(r.x + r.w * 0.5, r.y + r.h * 0.5)
+        d.settle()
+        let _ = d.shot("$folder/$page.${s.key}.hover.png")
+        d.down()
+        d.settle()
+        let _ = d.shot("$folder/$page.${s.key}.press.png")
+        d.move_to(715.0, 435.0)
+        d.up()
+        d.settle()
+        d.focus(s.key)
+        let _ = d.shot("$folder/$page.${s.key}.focus.png")
+        d.focus("")
+    }
+}

@@ -5,13 +5,13 @@ Package {
     version: "0.1.0"
     deps: [Dep { name: "nz.model" }]
     ffi: Ffi {
-        symbols: ["nz_bytes_*", "nz_vars_*", "nz_notices_*", "nz_http_*", "nz_lookup_*", "nz_keychain_*", "nz_machine_*", "nz_digest_*"]
+        symbols: ["nz_bytes_*", "nz_vars_*", "nz_notices_*", "nz_http_*", "nz_lookup_*", "nz_keychain_*", "nz_machine_*", "nz_digest_*", "nz_fonts_*"]
         macos: Link {
-            c_sources: ["native/nz_bytes.c", "native/nz_vars.c", "native/nz_notices.c", "native/nz_http.c", "native/nz_keychain.c", "native/nz_machine.c"]
+            c_sources: ["native/nz_bytes.c", "native/nz_vars.c", "native/nz_notices.c", "native/nz_http.c", "native/nz_keychain.c", "native/nz_machine.c", "native/nz_fonts.c"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-Wall", "-Wextra"]
             libs: ["curl"]
-            frameworks: ["CoreFoundation", "Security"]
+            frameworks: ["CoreFoundation", "CoreText", "Security"]
         }
     }
 }

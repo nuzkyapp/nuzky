@@ -1,0 +1,345 @@
+/// Drives a screen in a test, or the whole app, without a window: it clicks, types, drags and presses keys as a person
+/// does, through the same events, and reads what a frame shows. It draws with the real fonts, so a picture of it is what
+/// the app shows.
+///
+///     test "Split says why it is off" {
+///         provide { ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, std.sys.Clock.Live } {
+///             let d = nz.ui.driver.open(1440.0, 900.0, Editor.sample(), draw, update)
+///             defer d.close()
+///             d.click("split")
+///             assert d.on("split").off == .Some("Move the playhead over a clip")
+///         }
+///     }
+///
+/// A control is found by its key ("split"), by the keys of the containers it is in where that is not enough
+/// ("export-dialog/cancel"), or by its role and name: `d.named(.Button, "Cancel")`. A test starts in the repository's
+/// root, where the fonts are.
+namespace nz.ui.driver
+
+pub struct Driver<S, M> {
+    /// The app's state, to look at and to set up.
+    pub state: S
+    pub stage: nz.ui.kit.Stage<M>
+    draw: fn(S, mut nz.ui.kit.Ui<M>) -> ()
+    update: fn(mut S, move M, mut nz.ui.kit.Cmds<M>) -> ()
+    w: f32
+    h: f32
+    x: f32 = 0.0
+    y: f32 = 0.0
+    motion: bool = false
+}
+
+pub const INTER: str = "assets/fonts/inter/Inter[opsz,wght].ttf"
+pub const GEIST: str = "assets/fonts/geistmono/GeistMono-Variable.woff2"
+pub const LUCIDE: str = "blood/ui/fonts/lucide.woff2"
+
+/// Opens a window of `w` by `h` that nobody sees and draws it until it rests.
+pub fn open<S: std.Storable, M: std.Storable + std.Clone>(w: f32, h: f32, move state: S, draw: fn(S, mut nz.ui.kit.Ui<M>) -> (), update: fn(mut S, move M, mut nz.ui.kit.Cmds<M>) -> ()) -> Driver<S, M> needs { ui.WindowHost, nz.sys.Fonts } {
+    let known = nz.ui.kit.register_fonts(INTER, GEIST, LUCIDE)
+    let d = Driver<S, M> { state: move state, stage: nz.ui.kit.Stage.new<M>(true), draw, update, w, h }
+    if !known { d.stage.complain("The fonts were not found: start the test in the root of the repository") }
+    d.stage.record()
+    d.stage.runner.set_idle_wait_ms(1)
+    d.settle()
+    d
+}
+
+pub fn Driver.close<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>) needs { ui.WindowHost } { d.stage.close() }
+
+/// One turn of the window loop.
+pub fn Driver.turn<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>) needs { ui.WindowHost } {
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: d.w, h: d.h } }, motion: if d.motion { ui.MotionPref.Full } else { ui.MotionPref.Instant }, capacity: 4096 }
+    let draw = d.draw
+    let update = d.update
+    let _ = d.stage.turn(mut d.state,
+        { _s, mut sh => sh.window_with(nz.ui.Win.Main, "Nuzky", spec) },
+        { _win, s, mut u => draw(s, mut u) },
+        { mut s, move m, mut c => update(mut s, move m, mut c) })
+}
+
+/// Turns until nothing is left to draw or do, as after each of the acts below.
+pub fn Driver.settle<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>) needs { ui.WindowHost } {
+    let calm: u64 = 0
+    for _ in 0..200u64 {
+        d.turn()
+        calm = if d.stage.rests() { calm + 1 } else { 0 }
+        if calm == 3 { return }
+    }
+}
+
+/// Draws again after a test changed `state` itself.
+pub fn Driver.redraw<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>) needs { ui.WindowHost } {
+    d.stage.runner.invalidate_all()
+    d.settle()
+}
+
+/// Sends a message as a control would, for what a test cannot reach by hand.
+pub fn Driver.send<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, move msg: M) needs { ui.WindowHost } {
+    d.stage.give(move msg)
+    d.settle()
+}
+
+/// Lets the time of the tooltips, toasts and `Cmds.after` pass.
+pub fn Driver.wait<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, ms: u64) needs { ui.WindowHost, std.sys.Clock } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end { d.turn(); std.sys.Clock.sleep(std.time.millis(4)) }
+    d.settle()
+}
+
+/// Turns until `ready` holds of the state, at most `ms`; whether it came to that.
+pub fn Driver.until<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, ms: u64, ready: fn(S) -> bool) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while !ready(d.state) {
+        if std.sys.Clock.now() >= end { return false }
+        d.turn()
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    d.settle()
+    true
+}
+
+/// Everything the last frame shows, in the order drawn.
+pub fn Driver.seen<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> Vec<nz.ui.kit.Seen> { d.stage.seen() }
+
+priv fn matches(all: Vec<nz.ui.kit.Seen>, i: u64, path: Vec<str>) -> bool {
+    let k = path.len()
+    if k == 0 || all[i].key != path[k - 1] { return false }
+    k -= 1
+    let up = all[i].parent
+    while k > 0 {
+        let .Some(p) = up else { return false }
+        if all[p].key == path[k - 1] { k -= 1 }
+        up = all[p].parent
+    }
+    true
+}
+
+/// What stands under a key, or under keys of containers and of itself: "export-dialog/cancel".
+pub fn Driver.find<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, key: str) -> Option<nz.ui.kit.Seen> {
+    let all = d.seen()
+    let path = key.split("/")
+    for i in 0..all.len() { if matches(all, i, path) { return .Some(all[i].clone()) } }
+    .None
+}
+
+pub fn Driver.shows<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, key: str) -> bool { d.find(key) is .Some(_) }
+
+/// The same, for what has to be there: the test ends with what the frame shows instead.
+pub fn Driver.on<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, key: str) -> nz.ui.kit.Seen fails { Missing } {
+    let .Some(s) = d.find(key) else { fail Missing { what: key.clone(), shown: d.outline() } }
+    s
+}
+
+@derive(Show) pub struct Missing { pub what: str, pub shown: str }
+
+/// The first control of a role with this name: what a screen reader calls it.
+pub fn Driver.named<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, role: nz.ui.kit.Role, name: str) -> Option<nz.ui.kit.Seen> {
+    for s in d.seen() { if s.role == role && s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// The names of all of a role, in order, such as every item of the open menu.
+pub fn Driver.names<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, role: nz.ui.kit.Role) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in d.seen() { if s.role == role { out.push(s.name.clone()) } }
+    out
+}
+
+/// The words in a container or a control, one after the other with a space between.
+pub fn Driver.text<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, key: str) -> str {
+    let all = d.seen()
+    let path = key.split("/")
+    let at: Option<u64> = .None
+    for i in 0..all.len() { if at is .None && matches(all, i, path) { at = .Some(i) } }
+    let .Some(root) = at else { return "" }
+    let out: Vec<str> = []
+    if all[root].name != "" { out.push(all[root].name.clone()) }
+    for i in root + 1..all.len() {
+        let up = all[i].parent
+        let inside = false
+        while up is .Some(p) { if p == root { inside = true; break }; up = all[p].parent }
+        if inside && all[i].name != "" { out.push(all[i].name.clone()) }
+    }
+    std.text.join(out, " ")
+}
+
+/// A frame in words, one line for each thing, indented by its container: for a failed test and for looking around.
+pub fn Driver.outline<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> str {
+    let all = d.seen()
+    let out = ""
+    for s in all {
+        let up = s.parent
+        while up is .Some(p) { out.push("  "); up = all[p].parent }
+        out.push("${s.role.name()}")
+        if s.key != "" { out.push(" #${s.key}") }
+        if s.name != "" { out.push(" \"${s.name}\"") }
+        if s.value != "" { out.push(" = ${s.value}") }
+        if s.on is .Some(on) { out.push(if on { " on" } else { " off" }) }
+        if s.off is .Some(why) { out.push(" (cannot: $why)") }
+        out.push("\n")
+    }
+    out
+}
+
+/// Where it stands in the window, as it shows now.
+pub fn Driver.place<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) -> ui.Rect fails { Missing } { d.place_of(d.on(key)?) }
+
+pub fn Driver.place_of<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, s: nz.ui.kit.Seen) -> ui.Rect { d.stage.place_of(s.id) }
+
+fn sixteenths(v: f32) -> i32 { std.f32.round(v * 16.0).to_i32() }
+
+priv fn Driver.post<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } {
+    d.stage.runner.with_window(nz.ui.Win.Main) { mut sh => let _ = sh.post_event(kind, mods, a, b) }
+    d.turn()
+}
+
+/// Moves the pointer.
+pub fn Driver.move_to<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, x: f32, y: f32) needs { ui.WindowHost } {
+    d.x = x
+    d.y = y
+    d.post(ui.engine.EV_MOVE, 0, sixteenths(x), sixteenths(y))
+}
+
+pub fn Driver.hover<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) needs { ui.WindowHost } fails { Missing } {
+    let r = d.place(key)?
+    d.move_to(r.x + r.w * 0.5, r.y + r.h * 0.5)
+    d.settle()
+}
+
+const RIGHT: u32 = 65536
+
+pub fn Driver.down<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, right: bool = false) needs { ui.WindowHost } { d.post(ui.engine.EV_DOWN, if right { RIGHT } else { 0 }, sixteenths(d.x), sixteenths(d.y)) }
+pub fn Driver.up<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, right: bool = false) needs { ui.WindowHost } { d.post(ui.engine.EV_UP, if right { RIGHT } else { 0 }, sixteenths(d.x), sixteenths(d.y)) }
+
+/// Presses and lets go where the pointer is.
+pub fn Driver.press_here<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, right: bool = false) needs { ui.WindowHost } {
+    d.down(right)
+    d.up(right)
+    d.settle()
+}
+
+/// Clicks the middle of a control, as a person would: what lies over it takes the click.
+pub fn Driver.click<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) needs { ui.WindowHost } fails { Missing } {
+    d.hover(key)?
+    d.press_here()
+}
+
+pub fn Driver.double_click<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) needs { ui.WindowHost } fails { Missing } {
+    d.hover(key)?
+    d.press_here()
+    d.press_here()
+}
+
+pub fn Driver.right_click<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) needs { ui.WindowHost } fails { Missing } {
+    d.hover(key)?
+    d.press_here(true)
+}
+
+/// Clicks the first control of a role with this name: `d.click_named(.MenuItem, "Duplicate")`.
+pub fn Driver.click_named<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, role: nz.ui.kit.Role, name: str) needs { ui.WindowHost } fails { Missing } {
+    let .Some(s) = d.named(role, name) else { fail Missing { what: "${role.name()} $name", shown: d.outline() } }
+    let r = d.place_of(s)
+    d.move_to(r.x + r.w * 0.5, r.y + r.h * 0.5)
+    d.settle()
+    d.press_here()
+}
+
+/// Drags from the middle of a control by a distance, in eight steps.
+pub fn Driver.drag<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str, dx: f32, dy: f32) needs { ui.WindowHost } fails { Missing } {
+    d.hover(key)?
+    let (x, y) = (d.x, d.y)
+    d.down()
+    for i in 1..=8u64 { d.move_to(x + dx * i.to_f32() / 8.0, y + dy * i.to_f32() / 8.0) }
+    d.up()
+    d.settle()
+}
+
+/// Turns the wheel where the pointer is; positive scrolls down.
+pub fn Driver.wheel<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, dy: f32) needs { ui.WindowHost } {
+    d.post(ui.engine.EV_SCROLL, 0, 0, sixteenths(-dy))
+    d.settle()
+}
+
+priv fn code_of(k: ui.KeyIn) -> i32 {
+    match k {
+        .Tab => 9, .Enter => 13, .Escape => 27, .Backspace => 127, .Space => 32, .Up => 63232, .Down => 63233, .Left => 63234, .Right => 63235, .Insert => 63271
+        .Delete => 63272, .Home => 63273, .End => 63275, .PageUp => 63276, .PageDown => 63277
+        .F { n } => 63235 + n.to_i32()
+        .Char { ch } => ch.to_i32()
+        .Hotkey { .. } => 0
+    }
+}
+
+/// Presses keys by the name they are stored under: "Ctrl+K", "Shift+←", "Enter". Ctrl is Cmd on a Mac.
+pub fn Driver.key<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, chord: str) needs { ui.WindowHost } {
+    let all = nz.ui.keys.presses_of(chord)
+    if all.len() == 0 { return }
+    let p = all[0]
+    if p.key is .Char { ch } {
+        if p.mods.cmd && ch >= 65 && ch <= 90 { p.key = .Char { ch: ch + 32 } }
+        if !p.mods.cmd && !p.mods.shift && ch >= 65 && ch <= 90 { p.key = .Char { ch: ch + 32 } }
+        if p.mods.shift && !p.mods.cmd && all.len() == 2 && !(ch >= 65 && ch <= 90) { p = all[1] }
+    }
+    d.post(ui.engine.EV_KEY, ui.engine.mac_mod_bits(p.mods), code_of(p.key), 0)
+    d.settle()
+}
+
+/// Types a text into what has the keyboard, a character at a time.
+pub fn Driver.type_text<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, text: str) needs { ui.WindowHost } {
+    for c in text.chars() {
+        let ch: u32 = c
+        if ch == 32 { d.post(ui.engine.EV_KEY, 0, 32, 0) } else { d.post(ui.engine.EV_TEXT, 0, 0, ch.to_i32()) }
+    }
+    d.settle()
+}
+
+/// Puts the keyboard on a control as Tab would, or takes it away with an empty key.
+pub fn Driver.focus<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) needs { ui.WindowHost } {
+    d.stage.give_focus(if d.find(key) is .Some(s) { s.id } else { ui.Id.none() })
+    d.settle()
+}
+
+/// The key of the control that has the keyboard, empty without one.
+pub fn Driver.focused<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> str {
+    let at = d.stage.focus()
+    for s in d.seen() { if s.id == at { return s.key.clone() } }
+    ""
+}
+
+/// What VoiceOver says on reaching it: its name, what it is, its value. Letters that are not ASCII come out as `?`.
+pub fn Driver.spoken<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) -> str fails { Missing } { d.stage.spoken(d.on(key)?.id) }
+
+/// The tooltip that shows, with its shortcut in brackets.
+pub fn Driver.tooltip<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> str {
+    for s in d.seen() { if s.role == .Tooltip { return if s.value == "" { s.name.clone() } else { "${s.name} (${s.value})" } } }
+    ""
+}
+
+/// The text copied last with `Cmds.copy_text`; the person's own clipboard stays as it is.
+pub fn Driver.copied<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> str { d.stage.copied_last() }
+
+/// Gives the window another size.
+pub fn Driver.resize<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, w: f32, h: f32) needs { ui.WindowHost } {
+    d.w = w
+    d.h = h
+    d.stage.runner.with_window(nz.ui.Win.Main) { mut sh => sh.set_logical_size(w.to_u32(), h.to_u32()) }
+    d.post(ui.engine.EV_RESIZE, 0, sixteenths(w), sixteenths(h))
+    d.settle()
+}
+
+/// Writes a picture of the window, two pixels for a point.
+pub fn Driver.shot<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, path: str) -> bool needs { ui.WindowHost } {
+    let done = false
+    d.stage.runner.with_window(nz.ui.Win.Main) { mut sh => done = sh.screenshot(path) }
+    done
+}
+
+/// The colour of a point of the window as `0xrrggbb`.
+pub fn Driver.color_at<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, x: f32, y: f32) -> u32 needs { ui.WindowHost } {
+    let (w, h) = ((d.w * 2.0).to_u64(), (d.h * 2.0).to_u64())
+    let px = Vec.filled<u8>(w * h * 4, 0)
+    d.stage.runner.with_window(nz.ui.Win.Main) { mut sh => let _ = sh.read_pixels(mut px.slice_mut(0, w * h * 4)) }
+    let at = ((y * 2.0).to_u64() * w + (x * 2.0).to_u64()) * 4
+    if at + 2 >= px.len() { return 0 }
+    (px[at + 2].to_u32() << 16u32) | (px[at + 1].to_u32() << 8u32) | px[at].to_u32()
+}
