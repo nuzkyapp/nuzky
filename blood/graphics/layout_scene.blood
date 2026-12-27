@@ -234,7 +234,7 @@ pub fn lay_out_scene(
     let root_v = root_of(scene, on.vertical)
     let safe = on.safe()
     let (sw, sh) = (safe[2] - safe[0], safe[3] - safe[1])
-    let aw_spec: Option<f32> = if artboard.w is .Some(w) { .Some(std.f32.clamp(w, 1.0, sw)) } else { .None }
+    let aw_spec: Option<f32> = if artboard.w is .Some(w) { .Some(std.f32.min(std.f32.max(w, 1.0), sw)) } else { .None }
     let numbers: Map<str, f64> = Map.new()
     collect_numbers(root_v, mut numbers)
     let fills = root_v.text("w") is .Some(w) && w == "fill"
@@ -269,7 +269,7 @@ pub fn lay_out_scene(
     let fit: f32 = if hw > sw + SAFE_SLACK || hh > sh + SAFE_SLACK { std.f32.min(sw / hw, sh / hh) } else { 1.0 }
     let (rw, rh) = (hw * fit, hh * fit)
     let aw = std.f32.max(aw_spec ?? rw, std.f32.min(rw, sw))
-    let ah = std.f32.max(if artboard.h is .Some(h) { std.f32.clamp(h, 1.0, sh) } else { rh }, std.f32.min(rh, sh))
+    let ah = std.f32.max(if artboard.h is .Some(h) { std.f32.min(std.f32.max(h, 1.0), sh) } else { rh }, std.f32.min(rh, sh))
     let (fx, fy) = match try place_frac(artboard.anchor) { .Ok(at) => at, .Err(e) => fail bad("artboard.anchor: ${e.message}") }
     let off = artboard.offset ?? [0.0, 0.0]
     let ax = safe[0] + fx * (sw - aw) + std.f32.clamp(off[0], -MAX_SIDE, MAX_SIDE)
