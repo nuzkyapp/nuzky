@@ -115,6 +115,10 @@ fn Mixer.mix_effects(mut m: Mixer, project: nz.model.Project, track: nz.model.Tr
         effects, path: prepared.path.clone(), wet: prepared.wet.clone(), measured: prepared.levels is .Some(_), clips: timings,
         dereverb: c.dereverb, normalize: c.normalize, leveler: c.leveler, mono: c.mono, keep_pitch: c.keep_pitch, incoming, outgoing,
     }
+    let known = take_playing(mut m.racks, key)
+    let peaks: Option<Vec<u8>> = .None
+    let as_recorded = prepared.wet is .None && c.mono is .Off && c.leveler == 0.0
+    if known is .None && as_recorded && prepared.path == pcm_path(m.cache_dir, asset) { peaks = prepared_peaks(m.cache_dir, asset) }
     if m.plans.is_empty() { m.plans.push(nz.engine.sound_effects.Plans.new()) }
     let fades = nz.engine.sound_effects.Fades { begin, finish, incoming: into, outgoing: past, clips: places }
     let speed = c.speed.to_f64()
@@ -122,14 +126,9 @@ fn Mixer.mix_effects(mut m: Mixer, project: nz.model.Project, track: nz.model.Tr
         source: source_of(m.files, m.levels, m.even, prepared, c), path: prepared.path.clone(), maps, pieces, fades,
         run: run_of(clip, track.clips[last], heard_from, heard_until, speed), speed, pitch: nz.engine.sound_effects.pitch(effects), keeps: keeps_pitch(clip),
     }
-    let playing = match move take_playing(mut m.racks, key) {
+    let playing = match move known {
         .Some(known) => move known
-        .None => {
-            let peaks: Option<Vec<u8>> = .None
-            let as_recorded = prepared.wet is .None && c.mono is .Off && c.leveler == 0.0 && prepared.path == pcm_path(m.cache_dir, asset)
-            if as_recorded { peaks = prepared_peaks(m.cache_dir, asset) }
-            plain.playing(move key, frames, peaks, mut m.plans[0])
-        }
+        .None => plain.playing(move key, frames, peaks, mut m.plans[0])
     }
     let n = div_floor(from_, nz.engine.sound_effects.GRID.to_i64())
     let grid = nz.engine.sound_effects.GRID.to_i64()

@@ -1,0 +1,88 @@
+namespace nz.engine.audio
+
+/// A mono WAV file of `frames` samples of the value `sample`.
+priv fn write_test_wav(path: str, sample: i16, frames: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let header = wav_header(48_000, frames)
+    bytes.push_bytes(header[0..44])
+    for _ in 0..frames { bytes.push_u16_le(sample.to_u16()) }
+    nz.engine.files.write(path, bytes.view_of())?
+}
+
+/// What a thread that waits for a cache finds in it, and how often it was asked for its progress.
+priv fn waiting(move asset: nz.model.Asset) -> (Vec<u8>, u64) needs { Caching } {
+    let asked: u64 = 0
+    let cache = nz.engine.files.parent(asset.path)
+    let path = ensure_pcm(cache, asset, { _p => asked += 1 }) ?? ""
+    (std.sys.Fs.read(path) ?? [], asked)
+}
+
+/// Another process, which holds the lock of the cache for half a second and then writes the cache itself.
+test "pcm cache serializes processes and rechecks after lock" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-pcm-processes")?
+        defer dir.close_quiet()
+        let source = dir.join("source.wav")?
+        write_test_wav(source, 8192, 4800)?
+        std.sys.Fs.make_dir_all(dir.join("pcm")?)?
+        let asset = nz.model.Asset { path: source.clone(), ..nz.engine.media.probe(source, "same")? }
+        let path = pcm_path(dir.path(), asset)
+        let command = std.sys.command("python3")
+        command.args = ["-c", "import fcntl,sys,time; f=open(sys.argv[1]+'.lock','w'); fcntl.flock(f,fcntl.LOCK_EX); print('locked',flush=True); time.sleep(0.5); open(sys.argv[1],'wb').write(bytes(8))", path.clone()]
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        let said = std.bytes.Bytes.new()
+        while !(said.to_str() ?? "").contains("locked") { if (child.read_stdout_some(mut said) ?? 0) == 0 { break } }
+        let threads = std.Vec.new_linear<std.sys.Thread<(Vec<u8>, u64)>>()
+        for _ in 0..2u64 {
+            match move std.sys.Thread.spawn(asset.clone(), .{}, { move asset => waiting(move asset) }) {
+                .Ok(t) => threads.push_linear(move t)
+                .Err(e) => {
+                    let std.sys.Thread.SpawnError { error, .. } = move e
+                    std.test.fail_msg("no thread: $error")
+                }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(150))
+        assert !nz.engine.files.exists(path)
+        for t in threads.view_linear() { assert !std.sys.Thread.is_finished(t) }
+        std.Vec.drain_with(move threads) { move t =>
+            let (found, asked) = std.sys.Thread.join(move t)
+            assert found == std.Vec.filled<u8>(8, 0)
+            assert asked > 0
+        }
+        assert child.close_exit()? == .Code { code: 0 }
+    }
+}
+
+test "replaced source reextracts pcm under the same asset id" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-pcm-replaced")?
+        defer dir.close_quiet()
+        let (cache, source) = (dir.path().clone(), dir.join("source.wav")?)
+        std.sys.Fs.make_dir_all(dir.join("pcm")?)?
+        write_test_wav(source, 8_192, 4_800)?
+        let asset = nz.model.Asset { id: "same-id", name: "source", path: source.clone(), kind: .Audio, duration_us: 100_000, has_audio: true, ..std.Default.default<nz.model.Asset>() }
+        let old = [dir.join("pcm/same-id.v2.f32")?, dir.join("pcm/same-id.123-456.v3.f32")?, dir.join("pcm/same-id.123-456.v3.f32.lock")?]
+        for file in old { std.sys.write_text(file, "old cache")? }
+        let other = dir.join("pcm/other-id.123-456.v3.f32")?
+        std.sys.write_text(other, "another asset")?
+        let first = ensure_pcm(cache, asset, { _p => () })?
+        for file in old { std.test.assert_msg(!nz.engine.files.exists(file), "$file stayed") }
+        assert nz.engine.files.exists(other)
+        let old_audio = std.sys.Fs.read(first)?
+        let later = std.sys.FileTime.At(.{ ns: nz.engine.files.metadata(source)?.modified.ns + 2_000_000_000 })
+        write_test_wav(source, 16_384, 4_800)?
+        std.sys.Fs.set_times(source, .Omit, later)?
+        let second = ensure_pcm(cache, asset, { _p => () })?
+        assert first != second && std.sys.Fs.read(second)? != old_audio && std.sys.Fs.read(first)? == old_audio
+        let held = lock_cache(second, { _p => () })?
+        let asked = false
+        let again = ensure_pcm(cache, asset, { _p => asked = true }) ?? ""
+        std.sys.Fs.close_quiet(move held)
+        std.test.assert_msg(again == second && !asked, "unchanged source waited or extracted again")
+        write_test_wav(source, 16_384, 9_600)?
+        std.sys.Fs.set_times(source, .Omit, later)?
+        let third = ensure_pcm(cache, asset, { _p => () })?
+        assert third != second && nz.engine.files.metadata(third)?.len == nz.engine.files.metadata(second)?.len * 2
+    }
+}
