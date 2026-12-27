@@ -74,6 +74,7 @@ priv const NEVER: i64 = std.i64.MIN
 
 /// Marks the blocks of the timeline from `first` on in which the clip at `index` speaks. A clip that lowers itself is never
 /// speech. Across a transition its sound starts early or plays on, as the mix has it.
+@overflow(wrap)
 priv fn Mixer.listen(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64, first: i64, mut speech: Vec<bool>) needs { std.sys.Fs } {
     let clip: view nz.model.Clip = track.clips[index]
     let .Media(c) = clip.content else { return }

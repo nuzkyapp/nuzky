@@ -179,6 +179,7 @@ priv fn sounds(track: nz.model.Track, index: u64, start: i64, end: i64) -> bool 
 }
 
 /// The samples the clips `first` to `last`, split from one, may sound from and to with their crossfades.
+@overflow(wrap)
 priv fn reach_of(track: nz.model.Track, first: u64, last: u64) -> (i64, i64) {
     let reach = us_to_samples(CUT_FADE_US)
     let from_ = us_to_samples(track.clips[first].start_us) - reach
@@ -268,6 +269,7 @@ fn Source.stretched(s: Source, stretch: nz.engine.stretch.Stretch, at: i64, kept
 /// of the file it starts at and the part of the file they play, so sound cut away stays away.
 @derive(Copy) struct Run { place: i64, anchor: i64, kept: (i64, i64) }
 
+@overflow(wrap)
 fn run_of(first: nz.model.Clip, last: nz.model.Clip, heard_from: i64, heard_until: i64, speed: f64) -> Run {
     let kept = (source_at(first, heard_from, speed).floor().to_i64(), source_at(last, heard_until, speed).ceil().to_i64())
     let origin = exact(first.start_us)
@@ -277,6 +279,7 @@ fn run_of(first: nz.model.Clip, last: nz.model.Clip, heard_from: i64, heard_unti
 
 priv fn source_in(clip: nz.model.Clip) -> i64 { if clip.content is .Media(c) { c.source_in_us } else { 0 } }
 
+@overflow(wrap)
 priv fn source_at(clip: nz.model.Clip, us: i64, speed: f64) -> f64 { (source_in(clip).to_f64() + (us - clip.start_us).to_f64() * speed) * RATE / 1_000_000.0 }
 
 /// The place of the pieces of a stretched sound.
@@ -288,6 +291,7 @@ fn stretch_at(mut stretches: Map<StretchKey, nz.engine.stretch.Stretch>, path: s
 }
 
 /// Adds the sound of a clip without effects to `out`, which starts at `start`.
+@overflow(wrap)
 priv fn Mixer.mix_clip(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64, start: i64, mut ducking: Vec<f32>, mut out: [f32]) needs { Mixing } {
     let clip: view nz.model.Clip = track.clips[index]
     let .Media(c) = clip.content else { return }
@@ -385,6 +389,7 @@ fn continues(clip: nz.model.Clip, next: nz.model.Clip) -> bool {
 }
 
 /// Pieces of a clip played backwards or on a ramp meet where the one before stops, at the same speed.
+@overflow(wrap)
 priv fn plays_on(clip: nz.model.Clip, next: nz.model.Clip, a: nz.model.MediaClip, b: nz.model.MediaClip) -> bool {
     let near = samples_to_us(1)
     if nz.model.retime.Retime.of(clip) is .Some(x) {
@@ -404,6 +409,7 @@ priv fn plays_on(clip: nz.model.Clip, next: nz.model.Clip, a: nz.model.MediaClip
 /// side of the cut, so a cut neither clicks nor dips. Each side reaches past its clip only into quiet sound its file has; a
 /// cut with nothing quiet to spare on either side keeps the edge ramps, and so does a clip played backwards or on a ramp,
 /// which has the file past its edge on another side than its speed says.
+@overflow(wrap)
 fn Mixer.cut_window(mut m: Mixer, project: nz.model.Project, before: nz.model.Clip, after: nz.model.Clip) -> Option<(i64, i64)> needs { std.sys.Fs } {
     if before.end_us() != after.start_us || continues(before, after) { return .None }
     if nz.model.retime.is_retimed(before) || nz.model.retime.is_retimed(after) { return .None }

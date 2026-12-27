@@ -70,6 +70,7 @@ priv fn is_joined(track: nz.model.Track, i: u64) -> bool {
 
 /// Adds the sound of a clip with effects to `out`, which starts at `start`: at the first of the clips split from one, all of
 /// them as the one sound they are, and what their room rings on with after the last.
+@overflow(wrap)
 fn Mixer.mix_effects(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64, effects: nz.model.sound_effects.Effects, start: i64, mut ducking: Vec<f32>, mut out: [f32]) needs { Mixing } {
     if index > 0 && is_joined(track, index - 1) { return }
     let clip: view nz.model.Clip = track.clips[index]
