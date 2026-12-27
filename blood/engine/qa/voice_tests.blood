@@ -64,11 +64,12 @@ test "clean voice plays the cleaned cache and raw without it" {
     }
 }
 
-/// How long cleaning a four-minute phone recording takes, in stereo and in mono stored as two equal channels. Four minutes of
-/// sound: run it when the cleaning chain changes, with `--release`.
+/// How long cleaning a four-minute phone recording takes, in stereo and in mono stored as two equal channels. Run it
+/// when the cleaning chain changes: `NUZKY_SLOW_TESTS=1 blood test --release --tag slow blood/engine/qa/voice_tests.blood`.
 @tag("slow") @timeout(ms: 600000)
 test "four minutes clean in seconds with little memory" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+        if std.sys.Env.var("NUZKY_SLOW_TESTS") is .None { std.test.skip("four minutes of sound, timed in a build with --release; set NUZKY_SLOW_TESTS") }
         let dir = std.r#test.TempDir.with_prefix("nuzky-voice-four-minutes")?
         defer dir.close_quiet()
         for layout in ["stereo", "mono"] {
