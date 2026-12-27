@@ -1,0 +1,165 @@
+// Copyright (c) 2020, Joe Neeman; 2017, Mozilla; 2007-2017, Jean-Marc Valin; 2005-2017, Xiph.Org Foundation; 2003-2004, Mark
+// Borgerding. Under the BSD licence in COPYING.
+namespace nz.engine.rnnoise
+
+@derive(Copy) priv enum Activation { Tanh, Sigmoid, Relu }
+
+/// A layer whose weights stand in columns, one for each input, with a row for each neuron.
+priv struct Dense { bias: Vec<f32>, weights: Vec<f32>, neurons: u64, activation: Activation }
+
+/// A layer that remembers: its columns hold the weights of its update gate, its reset gate and its output one after another.
+priv struct Gru { bias: Vec<f32>, weights: Vec<f32>, recurrent: Vec<f32>, neurons: u64, activation: Activation, state: Vec<f32> }
+
+/// The network that hears a voice and says how much of each band is noise.
+struct Network { input: Dense, voice: Gru, noise: Gru, denoise: Gru, gains: Dense, likely: Dense }
+
+priv const WEIGHTS_SCALE: f32 = 0.003_906_25
+
+/// Reads the layers from the bytes of the weights.
+priv struct Weights { bytes: Vec<u8>, at: u64 }
+
+priv fn Weights.next(mut w: Weights) -> i8 {
+    w.at += 1
+    w.bytes[w.at - 1].to_i8()
+}
+
+priv fn Weights.many(mut w: Weights, n: u64) -> Vec<f32> { [w.next().to_f32() for _ in 0..n] }
+
+priv fn Weights.activation(mut w: Weights) -> Activation {
+    match w.next() { 0 => .Tanh, 1 => .Sigmoid, _ => .Relu }
+}
+
+priv fn Weights.dense(mut w: Weights) -> Dense {
+    let (inputs, neurons) = (w.next().to_u64(), w.next().to_u64())
+    let activation = w.activation()
+    let weights = w.many(neurons * inputs)
+    Dense { weights, bias: w.many(neurons), neurons, activation }
+}
+
+priv fn Weights.gru(mut w: Weights) -> Gru {
+    let (inputs, neurons) = (w.next().to_u64(), w.next().to_u64())
+    let activation = w.activation()
+    let weights = w.many(3 * neurons * inputs)
+    let recurrent = w.many(3 * neurons * neurons)
+    Gru { weights, recurrent, bias: w.many(3 * neurons), neurons, activation, state: std.Vec.filled<f32>(neurons, 0.0) }
+}
+
+fn Network.new() -> Network {
+    let bytes: Vec<u8> = []
+    for line in WEIGHTS { bytes.push_bytes(std.enc.base64_decode_vec(line, .Standard) ?? []) }
+    let w = Weights { bytes, at: 0 }
+    let input = w.dense()
+    let voice = w.gru()
+    let noise = w.gru()
+    let denoise = w.gru()
+    let gains = w.dense()
+    let likely = w.dense()
+    assert w.at == w.bytes.len()
+    Network { input, voice, noise, denoise, gains, likely }
+}
+
+/// The gain of each band for these features, and how likely they are a voice.
+fn Network.hear(mut n: Network, features: [f32; 42], mut gains: [f32; 22]) -> f32 {
+    let first: [f32; 128] = [0.0; 128]
+    let size = n.input.neurons
+    n.input.answer(features, mut first[0..size])
+    n.voice.remember(first[0..size])
+    let likely: [f32; 1] = [0.0]
+    n.likely.answer(n.voice.state, mut likely[0..1])
+    let input: [f32; 384] = [0.0; 384]
+    let at = joined(mut input, 0, first[0..size])
+    at = joined(mut input, at, n.voice.state)
+    at = joined(mut input, at, features)
+    n.noise.remember(input[0..at])
+    at = joined(mut input, 0, n.voice.state)
+    at = joined(mut input, at, n.noise.state)
+    at = joined(mut input, at, features)
+    n.denoise.remember(input[0..at])
+    n.gains.answer(n.denoise.state, mut gains[0..22])
+    likely[0]
+}
+
+priv fn joined(mut to: [f32; 384], at: u64, from_: [f32]) -> u64 {
+    for i in 0..from_.len() { to[at + i] = from_[i] }
+    at + from_.len()
+}
+
+priv fn Dense.answer(d: Dense, input: [f32], mut out: [f32]) {
+    for i in 0..d.neurons { out[i] = d.bias[i] }
+    add_columns(d.weights, d.neurons, 0, input, mut out)
+    for i in 0..d.neurons { out[i] = activated(d.activation, out[i] * WEIGHTS_SCALE) }
+}
+
+priv fn Gru.remember(mut g: Gru, input: [f32]) {
+    let n = g.neurons
+    let (update, reset, out): ([f32; 128], [f32; 128], [f32; 128]) = ([0.0; 128], [0.0; 128], [0.0; 128])
+    g.gate(0, input, g.state, mut update)
+    for i in 0..n { update[i] = sigmoid_approx(WEIGHTS_SCALE * update[i]) }
+    g.gate(1, input, g.state, mut reset)
+    for i in 0..n { reset[i] = g.state[i] * sigmoid_approx(WEIGHTS_SCALE * reset[i]) }
+    g.gate(2, input, reset[0..n], mut out)
+    for i in 0..n { g.state[i] = update[i] * g.state[i] + (1.0 - update[i]) * activated(g.activation, WEIGHTS_SCALE * out[i]) }
+}
+
+priv fn Gru.gate(g: Gru, place: u64, input: [f32], state: [f32], mut out: [f32; 128]) {
+    let n = g.neurons
+    for i in 0..n { out[i] = g.bias[place * n + i] }
+    add_columns(g.weights, 3 * n, place * n, input, mut out[0..n])
+    add_columns(g.recurrent, 3 * n, place * n, state, mut out[0..n])
+}
+
+/// Adds each input times its column of `weights`, from row `offset` on, to `out`.
+priv fn add_columns(weights: [f32], stride: u64, offset: u64, input: [f32], mut out: [f32]) {
+    let n = out.len()
+    let columns = std.num.min(input.len(), weights.len() / stride)
+    for c in 0..columns {
+        let from_ = c * stride + offset
+        let x = std.simd.f32x4.splat(input[c])
+        let i: u64 = 0
+        while i + 4 <= n {
+            std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(out, i) + std.simd.f32x4.load_slice(weights, from_ + i) * x, mut out, i)
+            i += 4
+        }
+        while i < n {
+            out[i] += weights[from_ + i] * input[c]
+            i += 1
+        }
+    }
+}
+
+priv fn activated(a: Activation, x: f32) -> f32 {
+    match a { .Sigmoid => sigmoid_approx(x), .Tanh => tansig_approx(x), .Relu => std.f32.max(x, 0.0) }
+}
+
+priv fn sigmoid_approx(x: f32) -> f32 { 0.5 + 0.5 * tansig_approx(0.5 * x) }
+
+priv fn tansig_approx(x: f32) -> f32 {
+    if !(x < 8.0) { return 1.0 }
+    if !(x > -8.0) { return -1.0 }
+    let (away, sign): (f32, f32) = if x < 0.0 { (-x, -1.0) } else { (x, 1.0) }
+    let i = (0.5 + 25.0 * away).floor()
+    let rest = away - 0.04 * i
+    let y = TANSIG_TABLE[i.to_u64()]
+    let dy = 1.0 - y * y
+    sign * (y + rest * dy * (1.0 - y * rest))
+}
+
+priv const TANSIG_TABLE: [f32; 201] = [
+    0.000000, 0.039979, 0.079830, 0.119427, 0.158649, 0.197375, 0.235496, 0.272905, 0.309507, 0.345214, 0.379949, 0.413644,
+    0.446244, 0.477700, 0.507977, 0.537050, 0.564900, 0.591519, 0.616909, 0.641077, 0.664037, 0.685809, 0.706419, 0.725897,
+    0.744277, 0.761594, 0.777888, 0.793199, 0.807569, 0.821040, 0.833655, 0.845456, 0.856485, 0.866784, 0.876393, 0.885352,
+    0.893698, 0.901468, 0.908698, 0.915420, 0.921669, 0.927473, 0.932862, 0.937863, 0.942503, 0.946806, 0.950795, 0.954492,
+    0.957917, 0.961090, 0.964028, 0.966747, 0.969265, 0.971594, 0.973749, 0.975743, 0.977587, 0.979293, 0.980869, 0.982327,
+    0.983675, 0.984921, 0.986072, 0.987136, 0.988119, 0.989027, 0.989867, 0.990642, 0.991359, 0.992020, 0.992631, 0.993196,
+    0.993718, 0.994199, 0.994644, 0.995055, 0.995434, 0.995784, 0.996108, 0.996407, 0.996682, 0.996937, 0.997172, 0.997389,
+    0.997590, 0.997775, 0.997946, 0.998104, 0.998249, 0.998384, 0.998508, 0.998623, 0.998728, 0.998826, 0.998916, 0.999000,
+    0.999076, 0.999147, 0.999213, 0.999273, 0.999329, 0.999381, 0.999428, 0.999472, 0.999513, 0.999550, 0.999585, 0.999617,
+    0.999646, 0.999673, 0.999699, 0.999722, 0.999743, 0.999763, 0.999781, 0.999798, 0.999813, 0.999828, 0.999841, 0.999853,
+    0.999865, 0.999875, 0.999885, 0.999893, 0.999902, 0.999909, 0.999916, 0.999923, 0.999929, 0.999934, 0.999939, 0.999944,
+    0.999948, 0.999952, 0.999956, 0.999959, 0.999962, 0.999965, 0.999968, 0.999970, 0.999973, 0.999975, 0.999977, 0.999978,
+    0.999980, 0.999982, 0.999983, 0.999984, 0.999986, 0.999987, 0.999988, 0.999989, 0.999990, 0.999990, 0.999991, 0.999992,
+    0.999992, 0.999993, 0.999994, 0.999994, 0.999994, 0.999995, 0.999995, 0.999996, 0.999996, 0.999996, 0.999997, 0.999997,
+    0.999997, 0.999997, 0.999997, 0.999998, 0.999998, 0.999998, 0.999998, 0.999998, 0.999998, 0.999999, 0.999999, 0.999999,
+    0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 1.000000, 1.000000,
+    1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000,
+]

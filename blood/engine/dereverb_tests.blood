@@ -1,0 +1,14 @@
+namespace nz.engine.dereverb
+
+test "a stop request ends the work within a block" {
+    provide { std.sys.Threads.Live, nz.ff.Ff } {
+        let input = std.Vec.filled<f32>(48_000 * 40 * 2, 0.1)
+        let written: u64 = 0
+        let message = try {
+            dereverb(nz.engine.audio.Floats { samples: input }, { frames => written += frames.len() / 2 }, { _p => fail nz.engine.Error.new("CANCELLED: stop") })?
+            ""
+        } catch { nz.engine.Error { message, .. } => message }
+        assert message.starts_with("CANCELLED")
+        std.test.assert_msg(written <= BLOCK * HOP, "$written frames processed after the stop")
+    }
+}

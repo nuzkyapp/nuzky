@@ -1,0 +1,356 @@
+/// Sample-exact timeline mixing from per-asset PCM caches (48 kHz stereo f32).
+namespace nz.engine.audio
+
+/// What extracting a file's sound into its cache needs.
+pub bundle Caching = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log, nz.ff.Ff }
+
+/// What making the sound a clip asks for needs: its cache, its voice cleaned, without reverb or split.
+pub bundle Preparing = { Caching, std.sys.Threads, nz.engine.stems.Separator }
+
+/// Samples of the 48 kHz sound at `us`, cut off towards zero.
+@overflow(wrap)
+pub fn us_to_samples(us: i64) -> i64 { us / 125 * 6 + us % 125 * 6 / 125 }
+
+@overflow(wrap)
+pub fn samples_to_us(s: i64) -> i64 { s / 6 * 125 + s % 6 * 125 / 6 }
+
+/// A cache, read where the system has it. Close it with `Pcm.close`.
+pub linear struct Pcm { priv map: std.ReadMap }
+
+pub fn Pcm.open(path: str) -> Pcm needs { std.sys.Fs } fails { nz.engine.Error } {
+    Pcm { map: std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { e => fail nz.engine.Error.from_io(e) } }
+}
+
+pub fn Pcm.samples(p: Pcm) -> Samples {
+    let bytes = p.map.view_of()
+    Samples { bytes: bytes[0..bytes.len() / 8 * 8] }
+}
+
+pub fn Pcm.frames(p: Pcm) -> u64 { p.map.len() / 8 }
+
+/// Interleaved samples from frame `from_` on, and how many there were; what lies past the end is not written.
+pub fn Pcm.read(p: Pcm, from_: u64, mut out: [f32]) -> u64 { copy_out(p.samples(), std.num.min(from_, p.frames()) * nz.model.CHANNELS, mut out) }
+
+pub fn Pcm.close(move p: Pcm) {
+    let Pcm { map } = move p
+    std.ReadMap.close(move map) ?? ()
+}
+
+/// A cache while it is written.
+linear struct Writer { priv file: std.os.Fd, priv buffer: std.bytes.Bytes }
+
+fn Writer.create(path: str) -> Writer needs { std.sys.Fs } fails { nz.engine.Error } {
+    let file: std.os.Fd = std.sys.Fs.open(path, .CreateNew) catch { e => fail nz.engine.Error.from_io(e) }
+    Writer { file: move file, buffer: std.bytes.Bytes.with_capacity(WRITE_BYTES + 65_536) }
+}
+
+priv const WRITE_BYTES: u64 = 1_048_576
+
+fn Writer.write(mut w: Writer, samples: [f32]) needs { std.sys.Fs } fails { nz.engine.Error } {
+    let at: u64 = 0
+    while at < samples.len() {
+        let end = std.num.min(at + 16_384, samples.len())
+        for s in samples[at..end] { w.buffer.push_u32_le(s.to_bits()) }
+        at = end
+        if w.buffer.len() >= WRITE_BYTES { w.flush()? }
+    }
+}
+
+fn Writer.flush(mut w: Writer) needs { std.sys.Fs } fails { nz.engine.Error } {
+    std.sys.Fs.write_all(w.file, w.buffer.view_of()) catch { e => fail nz.engine.Error.from_io(e) }
+    w.buffer.clear()
+}
+
+fn Writer.close(move w: Writer) needs { std.sys.Fs } {
+    let Writer { file, .. } = move w
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// Opens the cache at `path` to make another one from it.
+fn reading(path: str) -> Pcm needs { std.sys.Fs } fails { nz.engine.Error } { Pcm.open(path) catch { e => fail e.within("Reading $path") } }
+
+/// A cache in the making. It appears whole when it is finished, and nothing of it stays otherwise.
+linear struct Making { priv writer: Writer, priv part: str, priv out: str, priv finished: bool }
+
+fn Making.new(out: str) -> Making needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let part = nz.engine.files.beside(out, ".nuzky-sound-${nz.engine.new_id()?}.part")
+    let writer = Writer.create(part)?
+    Making { writer: move writer, part, out: out.clone(), finished: false }
+}
+
+fn Making.write(mut m: Making, samples: [f32]) needs { std.sys.Fs } fails { nz.engine.Error } { m.writer.write(samples)? }
+
+/// Gives what was written its name.
+fn Making.finish(mut m: Making) needs { std.sys.Fs } fails { nz.engine.Error } {
+    m.writer.flush()?
+    std.sys.Fs.rename(m.part, m.out) catch { e => fail nz.engine.Error.from_io(e) }
+    m.finished = true
+}
+
+fn Making.close(move m: Making) needs { std.sys.Fs } {
+    let Making { writer, part, finished, .. } = move m
+    Writer.close(move writer)
+    if !finished { nz.engine.files.discard(part) }
+}
+
+/// Where the raw sound of `asset` is cached. The name holds the asset id, the source's size and time and a hash of its
+/// path, since a copied project can reuse an asset id for another file of the same size and time.
+pub fn pcm_path(cache_dir: str, asset: nz.model.Asset) -> str needs { std.sys.Fs } {
+    nz.engine.files.join(nz.engine.files.join(cache_dir, "pcm"), "${asset.id}.${nz.engine.media.file_key(asset.path)}.$PCM_VERSION.f32")
+}
+
+/// Raised whenever extraction changes its output, so caches made before are extracted again.
+/// v4: gaps are filled by timestamp for long audio-only recordings too.
+const PCM_VERSION: str = "v4"
+
+/// Raised whenever waveform peaks change, so peaks made before are made again. Their name also carries the extraction's
+/// version, since they describe its samples.
+priv const PEAKS_VERSION: str = "p1"
+
+/// Where the waveform peaks of the cache at `pcm` are: written while it is extracted.
+pub fn peaks_for(pcm: str) -> str { nz.engine.files.with_extension(pcm, "$PEAKS_VERSION.peaks") }
+
+/// The name of the cache at `path` without its extension.
+fn stem_of(path: str) -> str {
+    let name: view str = nz.engine.files.file_name(path) ?? ""
+    let cut = name.rfind(".") ?? 0
+    nz.engine.owned(name[0..if cut == 0 { name.len() } else { cut }])
+}
+
+/// Removes the files of `asset` beside `path` that older versions made and nothing reads any more: caches, their peaks and
+/// blocks, and their locks, whose name after the asset id and the source's revision is none of `current` (`v4.f32`, say).
+/// Other revisions of the current versions stay: a project may still play from them.
+fn remove_older_versions(path: str, asset: nz.model.Asset, current: [str]) needs { std.sys.Fs } {
+    let dir = nz.engine.files.parent(path)
+    let prefix = "${asset.id}."
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if !entry.name.starts_with(prefix) { continue }
+        let end = if entry.name.ends_with(".lock") { entry.name.len() - 5 } else { entry.name.len() }
+        if end < prefix.len() { continue }
+        let kind = kind_of(entry.name[prefix.len()..end])
+        if !std.slice.any(current, { c => c == kind }) { nz.engine.files.discard(nz.engine.files.join(dir, entry.name)) }
+    }
+}
+
+/// What follows the source's revision in a cache's name after its asset; caches from before the revision was in the name
+/// have none.
+fn kind_of(rest: str) -> view str from { rest } {
+    let dot = rest.find(".") ?? rest.len()
+    if dot == rest.len() { rest } else { rest[dot + 1..rest.len()] }
+}
+
+/// The kinds of file a cache of version `version` has: itself and its measured blocks.
+fn with_blocks(version: str) -> [str; 2] { ["$version.f32", "$version.${nz.engine.level.VERSION}.blocks"] }
+
+/// Extracts the PCM cache for `asset` unless it already exists. Concurrent callers for the same file (import, export and
+/// captions) wait for one extraction instead of racing. A failure of `progress` stops the extraction, or the wait for
+/// another caller's; the next call starts it again.
+pub fn ensure_pcm(cache_dir: str, asset: nz.model.Asset, progress: (f32) -> () fails E) -> str needs { Caching } fails { nz.engine.Error, E } {
+    let path = pcm_path(cache_dir, asset)
+    if nz.engine.files.exists(path) { return path }
+    let lock = lock_cache(path, { p => progress(p)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    if !nz.engine.files.exists(path) {
+        let _ = nz.engine.media.extract_pcm(asset.path, path, peaks_for(path), { p => progress(p)? })?
+        let current: Vec<str> = ["$PCM_VERSION.$PEAKS_VERSION.peaks"]
+        for kind in with_blocks(PCM_VERSION) { current.push(kind.clone()) }
+        remove_older_versions(path, asset, current)
+    }
+    path
+}
+
+/// What a clip's sound goes through before the mix: each is a cache of its file, made once in the background, with the raw
+/// cache's length and every sound on the same sample.
+@derive(Copy, Eq, Show)
+pub struct Chain {
+    /// The part of the file's sound the rest works on.
+    pub stem: nz.model.Stem
+    /// Reduce echo, before Clean voice.
+    pub dereverb: bool
+    pub clean_voice: bool
+}
+
+/// Where its cache of `asset` is.
+pub fn Chain.path(c: Chain, cache_dir: str, asset: nz.model.Asset) -> str needs { std.sys.Fs } {
+    let path = nz.engine.stems.stem_path(cache_dir, asset, c.stem)
+    if c.dereverb { path = nz.engine.dereverb.path_for(cache_dir, path) }
+    if c.clean_voice { path = nz.engine.voice.path_for(cache_dir, path) }
+    path
+}
+
+/// Makes its cache of `asset` unless it is there, and the caches it is made from. Concurrent callers wait for one of them; a
+/// failure of `progress` stops the work.
+pub fn Chain.ensure(c: Chain, cache_dir: str, asset: nz.model.Asset, progress: (f32) -> () fails E) -> str needs { Preparing } fails { nz.engine.Error, E } {
+    if !c.dereverb && !c.clean_voice { return nz.engine.stems.ensure_stem(cache_dir, asset, c.stem, { p => progress(p)? })? }
+    if !c.dereverb { return nz.engine.voice.ensure_voice_pcm(cache_dir, asset, c.stem, { p => progress(p)? })? }
+    if !c.clean_voice { return nz.engine.dereverb.ensure_dereverb_pcm(cache_dir, asset, c.stem, { p => progress(p)? })? }
+    let echo = nz.engine.dereverb.ensure_dereverb_pcm(cache_dir, asset, c.stem, { p => progress(p * ECHO_SHARE)? })?
+    nz.engine.voice.ensure_cleaned(cache_dir, asset, echo, { p => progress(ECHO_SHARE + p * (1.0 - ECHO_SHARE))? })?
+}
+
+/// Cleaning takes about a fifth of the time taking the reverb out does.
+priv const ECHO_SHARE: f32 = 0.8
+
+/// The chains `clip` plays: its sound, cleaned with Clean voice, and with Reduce echo the same without reverb; and whether
+/// their blocks are measured, for Match loudness and Even out volume.
+pub fn chains(clip: nz.model.Clip) -> (Vec<Chain>, bool) {
+    let .Media(m) = clip.content else { return ([], false) }
+    let chains: Vec<Chain> = [Chain { stem: m.stem, dereverb: false, clean_voice: m.clean_voice }]
+    if m.dereverb > 0.0 { chains.push(Chain { stem: m.stem, dereverb: true, clean_voice: m.clean_voice }) }
+    (chains, m.normalize || m.leveler > 0.0)
+}
+
+/// Match loudness and Even out volume for the sound of `dry` mixed with `share` of `wet`, or none while their blocks are not
+/// measured. The one without reverb is measured last, so while it is not, the other is not read for nothing.
+fn levels_of(dry: str, wet: Option<str>, share: f32, normalize: bool, leveler: f32) -> Option<nz.engine.level.Levels> needs { std.sys.Fs } {
+    if wet is .Some(path) {
+        let without = nz.engine.level.read_blocks(path)?
+        let with = nz.engine.level.read_blocks(dry)?
+        return .Some(nz.engine.level.levels(nz.engine.level.blend(with, without, share), normalize, leveler))
+    }
+    .Some(nz.engine.level.levels(nz.engine.level.read_blocks(dry)?, normalize, leveler))
+}
+
+/// The gain Match loudness gives `clip` in dB as it plays now, or none without it and until its sound is measured.
+pub fn match_gain_db(cache_dir: str, project: nz.model.Project, clip: nz.model.Clip) -> Option<f64> needs { std.sys.Fs } {
+    let .Media(m) = clip.content else { return .None }
+    if !m.normalize { return .None }
+    let asset = project.asset(m.asset_id)?
+    for dry in played(m.stem, m.clean_voice) {
+        let path = dry.path(cache_dir, asset)
+        if !nz.engine.files.exists(path) { continue }
+        let wet: Option<str> = .None
+        if m.dereverb > 0.0 {
+            let without = Chain { dereverb: true, ..dry }.path(cache_dir, asset)
+            if nz.engine.files.exists(without) { wet = .Some(without) }
+        }
+        return levels_of(path, wet, m.dereverb, true, m.leveler)?.match_db
+    }
+    .None
+}
+
+/// What a clip playing `stem` sounds as, best first, until what it asks for is ready: without cleaning, and while its file
+/// is not split the voice as the whole sound and the background as none, so together they are never heard twice.
+fn played(stem: nz.model.Stem, clean_voice: bool) -> Vec<Chain> {
+    let chains: Vec<Chain> = [Chain { stem, dereverb: false, clean_voice }]
+    if clean_voice { chains.push(Chain { stem, dereverb: false, clean_voice: false }) }
+    if stem is .Voice { chains.push(Chain { stem: .Full, dereverb: false, clean_voice: false }) }
+    chains
+}
+
+/// A side is heard as missing when it is this much quieter than the other: 30 dB, in power.
+priv const SILENT_SIDE: f64 = 1e-3
+/// Below this mean power of the louder side (-50 dBFS) a file is too quiet to tell.
+priv const AUDIBLE_POWER: f64 = 1e-5
+/// How many stretches of `SIDE_LOOK` frames spread over a file are compared, so a file of an hour is read as little as one
+/// of a minute.
+priv const SIDE_LOOKS: u64 = 64
+priv const SIDE_LOOK: u64 = 12_000
+
+/// The side of `asset`'s sound that has it all, left or right, when a microphone recorded on one side only; none for sound on
+/// both sides and until its cache is prepared. Each cache is read once per process.
+pub fn sound_only_in(cache_dir: str, asset: nz.model.Asset) -> Option<nz.model.Mono> needs { std.sys.Fs, nz.engine.Kept } {
+    if !nz.model.audio.has_audio(asset) { return .None }
+    let path = pcm_path(cache_dir, asset)
+    let known: Option<Option<nz.model.Mono>> = nz.engine.kept { mut s => s.sides.lookup(path) }
+    if known is .Some(side) { return side }
+    let .Ok(side) = (try one_side(path)) else { return .None }
+    nz.engine.kept { mut s => s.sides.insert(path.clone(), side) }
+    side
+}
+
+priv fn one_side(path: str) -> Option<nz.model.Mono> needs { std.sys.Fs } fails { nz.engine.Error } {
+    let pcm = Pcm.open(path)?
+    defer Pcm.close(move pcm)
+    let (samples, frames) = (pcm.samples(), pcm.frames())
+    let look = std.num.min(SIDE_LOOK, frames)
+    let looks = if frames <= SIDE_LOOK * SIDE_LOOKS { (frames + std.num.max(look, 1) - 1) / std.num.max(look, 1) } else { SIDE_LOOKS }
+    let (left, right) = (0.0f64, 0.0f64)
+    for i in 0..looks {
+        let first = if looks > 1 { (frames - look) * i / (looks - 1) } else { 0 }
+        for frame in first..first + look {
+            let (l, r) = (samples.at(2 * frame).to_f64(), samples.at(2 * frame + 1).to_f64())
+            left += l * l
+            right += r * r
+        }
+    }
+    let counted = std.num.max(looks * look, 1).to_f64()
+    left /= counted
+    right /= counted
+    if std.f64.max(left, right) < AUDIBLE_POWER { return .None }
+    if right < left * SILENT_SIDE { return .Some(.Left) }
+    if left < right * SILENT_SIDE { return .Some(.Right) }
+    .None
+}
+
+/// Waveform peaks `from_..to` (at `PEAKS_PER_SECOND`) of `asset`'s sound, and whether they are final. While its cache is
+/// extracted, only the part decoded so far is there. A cache extracted before peaks were written, and the voice or the
+/// background alone, gets them from its samples, reading only that part. Until the file is split the voice shows the whole
+/// sound and the background none, as they play.
+pub fn waveform_peaks(cache_dir: str, asset: nz.model.Asset, stem: nz.model.Stem, from_: u64, to: u64) -> (Vec<u8>, bool) needs { std.sys.Fs } fails { nz.engine.Error } {
+    if !nz.model.audio.has_audio(asset) || !nz.engine.files.is_file(asset.path) { return ([], true) }
+    let cache = nz.engine.stems.stem_path(cache_dir, asset, stem)
+    if !(stem is .Full) && !nz.engine.files.exists(cache) {
+        let whole: Vec<u8> = if stem is .Voice { waveform_peaks(cache_dir, asset, .Full, from_, to)?.0 } else { [] }
+        return (whole, false)
+    }
+    let stored = peaks_for(cache)
+    let .Ok(stat) = (try nz.engine.files.metadata(cache)) else { return (read_bytes(stored, from_, to) ?? [], false) }
+    let total = peak_count(stat.len)
+    let to = std.num.min(to, total)
+    if from_ >= to { return ([], true) }
+    if (try nz.engine.files.metadata(stored)) is .Ok(known) && known.len == total { return (read_bytes(stored, from_, to)?, true) }
+    let pcm = Pcm.open(cache)?
+    defer Pcm.close(move pcm)
+    let end = std.num.min(to * PEAK_FRAMES, pcm.frames())
+    (peaks_within(pcm.samples(), from_ * PEAK_FRAMES, std.num.max(end, from_ * PEAK_FRAMES)), true)
+}
+
+/// How many peaks a cache of `bytes` has.
+priv fn peak_count(bytes: u64) -> u64 { (bytes / 8 + PEAK_FRAMES - 1) / PEAK_FRAMES }
+
+/// All waveform peaks of `asset`'s sound from their file, once its cache is prepared. None before, and for a cache extracted
+/// before peaks were written, whose peaks would take reading all of it.
+pub fn prepared_peaks(cache_dir: str, asset: nz.model.Asset) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let cache = pcm_path(cache_dir, asset)
+    let .Ok(stat) = (try nz.engine.files.metadata(cache)) else { return .None }
+    let .Ok(peaks) = (try std.sys.Fs.read(peaks_for(cache))) else { return .None }
+    if peaks.len() == peak_count(stat.len) { .Some(peaks) } else { .None }
+}
+
+/// Bytes `from_..to` of the file, fewer where it ends.
+priv fn read_bytes(path: str, from_: u64, to: u64) -> Vec<u8> needs { std.sys.Fs } fails { nz.engine.Error } {
+    let file: std.os.Fd = std.sys.Fs.open(path, .Read) catch { e => fail nz.engine.Error.from_io(e) }
+    defer std.sys.Fs.close_quiet(move file)
+    let out = std.bytes.Bytes.new()
+    while from_ + out.len() < to {
+        let n = std.sys.Fs.read_at(file, from_ + out.len(), to - from_ - out.len(), mut out) catch { e => fail nz.engine.Error.from_io(e) }
+        if n == 0 { break }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The header of a WAV file with `frames` samples of 16-bit mono PCM at `rate`.
+@overflow(wrap)
+pub fn wav_header(rate: u32, frames: u64) -> [u8; 44] {
+    let data = std.num.min(frames * 2, 4_294_967_295u64 - 36).to_u32()
+    let h: [u8; 44] = [0; 44]
+    put(mut h, 0, "RIFF")
+    put_u32(mut h, 4, 36 + data)
+    put(mut h, 8, "WAVEfmt ")
+    put_u32(mut h, 16, 16)
+    h[20] = 1
+    h[22] = 1
+    put_u32(mut h, 24, rate)
+    put_u32(mut h, 28, rate * 2)
+    h[32] = 2
+    h[34] = 16
+    put(mut h, 36, "data")
+    put_u32(mut h, 40, data)
+    h
+}
+
+priv fn put(mut h: [u8; 44], at: u64, text: str) { for i in 0..text.len() { h[at + i] = text.byte(i) } }
+
+priv fn put_u32(mut h: [u8; 44], at: u64, v: u32) { for i in 0..4u64 { h[at + i] = (v >> (i.to_u32() * 8) & 255).to_u8() } }

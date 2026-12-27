@@ -1,0 +1,206 @@
+/// Splitting a recording's sound into the voice and what is left without it: music, the street, the room.
+///
+/// Both are PCM caches per file, made once in the background, with the raw cache's length and every sound on the same sample,
+/// so cuts, speed and word times do not move. The background is the raw sound minus the voice, so the two play exactly as the
+/// recording until one of them changes. The model that finds the voice is the service `Separator`, which each app provides, so
+/// everything that prepares sound can make them.
+namespace nz.engine.stems
+
+/// Raised whenever the separation changes its output, so sound split before is split again.
+priv const VERSION: str = "split1"
+/// Part of the progress bar the raw cache takes when it is extracted first.
+priv const RAW_SHARE: f32 = 0.05
+
+/// The phone, which has not the memory the model takes.
+priv const NO_SEPARATOR: str = "SPLIT_UNAVAILABLE: Splitting sound into voice and background takes more memory than a phone has. Open the project in Nuzky on a computer for that."
+
+/// What a separator hands on while it works.
+pub enum Separated {
+    /// The next samples of the voice, interleaved 48 kHz stereo.
+    Voice(Vec<f32>)
+    /// The share done, several times a second.
+    Done(f32)
+}
+
+/// Finds the voice in interleaved 48 kHz stereo sound. A layer keeps no state, as it runs on a thread of its own.
+pub shareable service Separator default Separator.Missing {
+    /// Whether sound can be split here.
+    fn ready() -> bool { true }
+    /// Hands the voice on in order, as long as the sound. Nobody wants the rest once `out` is closed: the work ends then.
+    fn separate(input: nz.engine.audio.Samples, out: std.sync.Sink<Separated>) -> () fails { nz.engine.Error }
+}
+
+pub layer Separator.Missing: Separator {
+    fn ready() -> bool { false }
+    fn separate(_input: nz.engine.audio.Samples, _out: std.sync.Sink<Separated>) -> () fails { nz.engine.Error } { fail nz.engine.Error.new(NO_SEPARATOR) }
+}
+
+/// Fails with the reason where sound cannot be split.
+pub fn available() needs { Separator } fails { nz.engine.Error } { if !Separator.ready() { fail nz.engine.Error.new(NO_SEPARATOR) } }
+
+/// What a cache of `stem` has in its name after the raw cache's version.
+priv fn version(stem: nz.model.Stem) -> str {
+    match stem { .Full => "", .Voice => ".$VERSION-voice", .Background => ".$VERSION-background" }
+}
+
+/// The versions of the caches that further processing starts from: the whole sound and its two parts.
+fn sources() -> [str; 3] {
+    ["${nz.engine.audio.PCM_VERSION}", "${nz.engine.audio.PCM_VERSION}${version(.Voice)}", "${nz.engine.audio.PCM_VERSION}${version(.Background)}"]
+}
+
+/// Where the sound of `stem` of `asset` is cached; the raw cache for all of it.
+pub fn stem_path(cache_dir: str, asset: nz.model.Asset, stem: nz.model.Stem) -> str needs { std.sys.Fs } {
+    let raw = nz.engine.audio.pcm_path(cache_dir, asset)
+    if stem is .Full { return raw }
+    nz.engine.files.join(nz.engine.files.join(cache_dir, "stems"), "${nz.engine.audio.stem_of(raw)}${version(stem)}.f32")
+}
+
+/// Both parts of the sound of `asset` are there.
+pub fn split(cache_dir: str, asset: nz.model.Asset) -> bool needs { std.sys.Fs } {
+    nz.engine.files.exists(stem_path(cache_dir, asset, .Voice)) && nz.engine.files.exists(stem_path(cache_dir, asset, .Background))
+}
+
+/// The files of `project` whose clips play the voice or the background alone and that are not split in `cache_dir`.
+pub fn missing(cache_dir: str, project: nz.model.Project) -> Vec<view nz.model.Asset> from { project } needs { std.sys.Fs } {
+    let wanted = Set.new<str>()
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            if !(m.stem is .Full) { let _ = wanted.insert(m.asset_id.clone()) }
+        }
+    }
+    let out: Vec<view nz.model.Asset> = []
+    for i in 0..project.assets.len() {
+        let asset: view nz.model.Asset = project.assets[i]
+        if wanted.contains(asset.id) && nz.model.audio.has_audio(asset) && !split(cache_dir, asset) { out.push(asset) }
+    }
+    out
+}
+
+/// Splits the sound of `asset` unless that is done already, extracting its raw cache first when needed, and answers where
+/// `stem` is. Concurrent callers wait for one of them, and files take turns: the model needs gigabytes of memory while it
+/// runs. A failure of `progress` stops the work or the wait.
+pub fn ensure_stem(cache_dir: str, asset: nz.model.Asset, stem: nz.model.Stem, progress: (f32) -> () fails E) -> str needs { nz.engine.audio.Preparing } fails { nz.engine.Error, E } {
+    if stem is .Full { return nz.engine.audio.ensure_pcm(cache_dir, asset, { p => progress(p)? })? }
+    let path = stem_path(cache_dir, asset, stem)
+    if split(cache_dir, asset) { return path }
+    let share: f32 = if nz.engine.files.exists(nz.engine.audio.pcm_path(cache_dir, asset)) { 0.0 } else { RAW_SHARE }
+    let raw = nz.engine.audio.ensure_pcm(cache_dir, asset, { p => progress(p * share)? })?
+    let turn = nz.engine.audio.lock_cache(nz.engine.files.join(nz.engine.files.join(cache_dir, "stems"), "separator"), { _p => progress(share)? })?
+    defer std.sys.Fs.close_quiet(move turn)
+    if !split(cache_dir, asset) {
+        write_stems(cache_dir, asset, raw, { p => progress(share + p * (1.0 - share))? })?
+        let kinds: Vec<str> = []
+        for source in sources()[1..3] { for kind in nz.engine.audio.with_blocks(source) { kinds.push(kind.clone()) } }
+        nz.engine.audio.remove_older_versions(path, asset, kinds)
+    }
+    path
+}
+
+/// The two parts while they are written, and how much of the sound they have.
+priv linear struct Parts { voice: nz.engine.audio.Writer, background: nz.engine.audio.Writer, done: u64, rest: Vec<f32> }
+
+priv fn write_stems(cache_dir: str, asset: nz.model.Asset, raw: str, progress: (f32) -> () fails E) needs { nz.engine.audio.Preparing } fails { nz.engine.Error, E } {
+    available()?
+    let pcm = nz.engine.audio.reading(raw)?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    let part = nz.engine.files.join(nz.engine.files.join(cache_dir, "stems"), ".nuzky-stems-${nz.engine.new_id()?}")
+    let (voice, background) = ("$part.voice.part", "$part.background.part")
+    errdefer discard_both(voice, background)
+    let parts = Parts.create(voice, background)?
+    defer Parts.close(move parts)
+    let voices = std.sync.Channel.new<Separated>(AHEAD)
+    defer std.sync.Channel.release(move voices)
+    let ended = std.sync.Channel.new<Result<(), nz.engine.Error>>(1)
+    defer std.sync.Channel.release(move ended)
+    let thread = started(raw, voices, ended)?
+    defer stopped(move thread, voices)
+    while (try voices.recv()) is .Ok(event) {
+        match event {
+            .Voice(samples) => parts.write(pcm.samples(), samples)?
+            .Done(share) => progress(share)?
+        }
+    }
+    if (try ended.recv()) is .Ok(.Err(e)) { fail e }
+    if parts.done != pcm.samples().count() { fail nz.engine.Error.new("The voice is shorter than the sound it was found in") }
+    parts.voice.flush()?
+    parts.background.flush()?
+    renamed(background, stem_path(cache_dir, asset, .Background))?
+    renamed(voice, stem_path(cache_dir, asset, .Voice))?
+}
+
+/// Pieces of the voice that may wait to be written.
+priv const AHEAD: u64 = 4
+
+priv fn discard_both(a: str, b: str) needs { std.sys.Fs } {
+    nz.engine.files.discard(a)
+    nz.engine.files.discard(b)
+}
+
+priv fn renamed(from_: str, to: str) needs { std.sys.Fs } fails { nz.engine.Error } {
+    std.sys.Fs.rename(from_, to) catch { e => fail nz.engine.Error.from_io(e) }
+}
+
+priv fn Parts.create(voice: str, background: str) -> Parts needs { std.sys.Fs } fails { nz.engine.Error } {
+    let voice = nz.engine.audio.Writer.create(voice)?
+    match move (try nz.engine.audio.Writer.create(background)) {
+        .Ok(background) => Parts { voice: move voice, background: move background, done: 0, rest: [] }
+        .Err(e) => {
+            nz.engine.audio.Writer.close(move voice)
+            fail e
+        }
+    }
+}
+
+priv fn Parts.write(mut p: Parts, input: nz.engine.audio.Samples, samples: [f32]) needs { std.sys.Fs } fails { nz.engine.Error } {
+    let end = p.done + samples.len()
+    if end > input.count() { fail nz.engine.Error.new("The voice is longer than the sound it was found in") }
+    p.rest.clear()
+    for i in 0..samples.len() { p.rest.push(input.at(p.done + i) - samples[i]) }
+    p.voice.write(samples)?
+    p.background.write(p.rest)?
+    p.done = end
+}
+
+priv fn Parts.close(move p: Parts) needs { std.sys.Fs } {
+    let Parts { voice, background, .. } = move p
+    nz.engine.audio.Writer.close(move voice)
+    nz.engine.audio.Writer.close(move background)
+}
+
+/// What the thread of the separator works with.
+priv linear struct Job { raw: str, voices: std.sync.Sink<Separated>, ended: std.sync.Sink<Result<(), nz.engine.Error>> }
+
+priv fn started(raw: str, voices: std.sync.Channel<Separated>, ended: std.sync.Channel<Result<(), nz.engine.Error>>) -> std.sys.Thread<()> needs { std.sys.Threads, std.sys.Fs, Separator } fails { nz.engine.Error } {
+    let job = Job { raw: raw.clone(), voices: voices.sink(), ended: ended.sink() }
+    match move std.sys.Thread.spawn(move job, .{ name: .Some("split-sound") }, { move job => run(move job) }) {
+        .Ok(thread) => thread
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Job.close(move arg)
+            fail nz.engine.Error.from_io(error)
+        }
+    }
+}
+
+priv fn stopped(move thread: std.sys.Thread<()>, voices: std.sync.Channel<Separated>) {
+    std.sync.Channel.close(voices)
+    std.sys.Thread.join(move thread)
+}
+
+priv fn run(move job: Job) needs { std.sys.Fs, Separator } {
+    let _ = job.ended.send(try separate(job))
+    Job.close(move job)
+}
+
+priv fn separate(job: Job) needs { std.sys.Fs, Separator } fails { nz.engine.Error } {
+    let pcm = nz.engine.audio.Pcm.open(job.raw)?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    Separator.separate(pcm.samples(), job.voices)?
+}
+
+priv fn Job.close(move job: Job) {
+    let Job { voices, ended, .. } = move job
+    std.sync.Sink.release(move ended)
+    std.sync.Sink.release(move voices)
+}

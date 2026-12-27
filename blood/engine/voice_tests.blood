@@ -1,0 +1,143 @@
+namespace nz.engine.voice
+
+priv const RATE: f64 = 48_000.0
+priv const SECOND: u64 = 48_000
+
+/// Deterministic white noise in -1..1.
+priv fn noise(mut state: u64) -> f64 {
+    let rng = nz.engine.qa.Rng { at: state }
+    let out = (rng.next() >> 11).to_f64() / 4_503_599_627_370_496.0 - 1.0
+    state = rng.at
+    out
+}
+
+/// A sung vowel: a glottal pulse train around 130 Hz with a slow vibrato through three formant resonators of an "a" (700,
+/// 1220, 2600 Hz), which RNNoise hears as a voice.
+priv fn vowel(n: u64) -> Vec<f64> {
+    let formants: [(f64, f64, f64); 3] = [(700.0, 80.0, 1.0), (1220.0, 90.0, 0.5), (2600.0, 120.0, 0.25)]
+    let (one, two): ([f64; 3], [f64; 3]) = ([0.0; 3], [0.0; 3])
+    let phase = 0.0f64
+    let out = std.Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        phase += (130.0 + 6.0 * std.f64.sin(std.f64.TAU * 5.0 * i.to_f64() / RATE)) / RATE
+        let pulse = if phase >= 1.0 { 1.0f64 } else { 0.0 }
+        phase -= pulse
+        let sum = 0.0f64
+        for k in 0..3u64 {
+            let (hz, bandwidth, gain) = formants[k]
+            let r = std.f64.exp(-std.f64.PI * bandwidth / RATE)
+            let y = pulse + 2.0 * r * std.f64.cos(std.f64.TAU * hz / RATE) * one[k] - r * r * two[k]
+            two[k] = one[k]
+            one[k] = y
+            sum += y * gain
+        }
+        out.push(sum)
+    }
+    out
+}
+
+priv fn cleaned(input: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    clean(nz.engine.audio.Floats { samples: input }, { frames => { for s in frames { out.push(s) } } }, { _p => () })
+    out
+}
+
+/// Mono test signal as interleaved stereo, cleaned.
+priv fn run(signal: [f64]) -> Vec<f64> {
+    let input: Vec<f32> = []
+    for s in signal {
+        input.push(s.to_f32())
+        input.push(s.to_f32())
+    }
+    let out = cleaned(input)
+    assert out.len() == input.len()
+    [out[2 * i].to_f64() for i in 0..signal.len()]
+}
+
+/// The mean level in dB of parts `length` long from each of `starts` on.
+priv fn level(x: [f64], starts: [u64], length: u64) -> f64 {
+    let sum = 0.0f64
+    for from_ in starts { for s in x[from_..from_ + length] { sum += s * s } }
+    10.0 * std.f64.log10(sum / (starts.len() * length).to_f64())
+}
+
+/// Level of one frequency in dB.
+priv fn tone_db(x: [f64], hz: f64) -> f64 {
+    let (re, im) = (0.0f64, 0.0f64)
+    for n in 0..x.len() {
+        let (sin, cos) = std.f64.sin_cos(std.f64.TAU * hz * n.to_f64() / RATE)
+        re += x[n] * cos
+        im += x[n] * sin
+    }
+    20.0 * std.f64.log10((re * re + im * im).sqrt() * 2.0 / x.len().to_f64())
+}
+
+test "chain lowers noise and hum between words and keeps the voice" {
+    let (word, pause) = (SECOND * 3 / 10, SECOND * 4 / 10)
+    let voice = vowel(word)
+    let peak = 0.0f64
+    for s in voice { peak = std.f64.max(peak, s.abs()) }
+    let speech: Vec<f64> = []
+    let words: Vec<u64> = []
+    for _ in 0..6u64 {
+        for _ in 0..pause { speech.push(0.0) }
+        words.push(speech.len())
+        for s in voice { speech.push(s / peak * 0.3) }
+    }
+    for _ in 0..pause { speech.push(0.0) }
+    let state: u64 = 42
+    let input: Vec<f64> = [s + noise(mut state) * 0.0097 for s in speech]
+    let output = run(input)
+    let humming: Vec<f64> = [speech[i] + 0.07 * std.f64.sin(std.f64.TAU * 50.0 * i.to_f64() / RATE) for i in 0..speech.len()]
+    let hummed = run(humming)
+    let hum_drop = tone_db(hummed.view_of()[SECOND..speech.len()], 50.0) - tone_db(humming.view_of()[SECOND..speech.len()], 50.0)
+    let pauses: Vec<u64> = [w - pause * 3 / 4 for w in words.view_of()[2..6]]
+    let noise_drop = level(output, pauses, pause / 2) - level(input, pauses, pause / 2)
+    let spoken: Vec<u64> = [w + word / 6 for w in words.view_of()[2..6]]
+    let voice_change = level(output, spoken, word * 2 / 3) - level(input, spoken, word * 2 / 3)
+    std.test.assert_msg(noise_drop < -10.0, "noise between words only $noise_drop dB lower")
+    std.test.assert_msg(voice_change.abs() < 3.0, "the voice changed by $voice_change dB")
+    std.test.assert_msg(hum_drop < -20.0, "hum only $hum_drop dB lower")
+    let stages = butterworth()
+    let reference: Vec<f64> = []
+    for x in input {
+        let s = stages[0].run(x)
+        s = stages[1].run(s)
+        reference.push(stages[2].run(s))
+    }
+    let (best, at) = (std.f64.NEG_INFINITY, 0i64)
+    for lag in -600i64..=600 {
+        let sum = 0.0f64
+        for i in words[3]..words[3] + word { sum += reference[i] * output[(i.to_i64() + lag).to_u64()] }
+        if sum >= best {
+            best = sum
+            at = lag
+        }
+    }
+    std.test.assert_msg(at == 0, "the cleaned voice is $at samples off")
+}
+
+test "output keeps length click position and is deterministic" {
+    for frames in [0u64, 1, 479, 480, 481, 12_345] { assert cleaned(std.Vec.filled<f32>(frames * 2, 0.25)).len() == frames * 2 }
+    let click = std.Vec.filled<f64>(SECOND, 0.0)
+    click[20_000] = 0.5
+    let output = run(click)
+    let loudest: u64 = 0
+    for i in 0..output.len() { if output[i].abs() >= output[loudest].abs() { loudest = i } }
+    assert loudest == 20_000
+    let state: u64 = 3
+    let stereo: Vec<f32> = [(noise(mut state) * 0.1).to_f32() for _ in 0..SECOND * 2]
+    let (first, again) = (cleaned(stereo), cleaned(stereo))
+    for i in 0..first.len() { assert first[i].to_bits() == again[i].to_bits() && first[i].is_finite() }
+}
+
+test "a stop request ends cleaning within a second of sound" {
+    let input = std.Vec.filled<f32>(SECOND * 20, 0.1)
+    let written: u64 = 0
+    let message = try {
+        clean(nz.engine.audio.Floats { samples: input }, { frames => written += frames.len() / 2 }, { _p => fail nz.engine.Error.new("CANCELLED: stop") })?
+        ""
+    } catch { nz.engine.Error { message, .. } => message }
+    assert message.starts_with("CANCELLED")
+    std.test.assert_msg(written <= SECOND, "$written frames cleaned after the stop")
+}
