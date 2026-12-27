@@ -25,7 +25,7 @@ pub fn Held.close(move h: Held) {
 }
 
 /// The pictures a renderer draws from, by their id. Those a frame no longer uses go with `Pictures.retain`.
-pub linear struct Pictures { priv held: Vec<Held> }
+pub linear struct Pictures { priv held: Vec<Held>, priv luts: Vec<(u64, nz.engine.color.Lut3d)> = [] }
 
 pub fn Pictures.new() -> Pictures { Pictures { held: std.Vec.new_linear<Held>() } }
 
@@ -58,7 +58,21 @@ pub fn Pictures.retain(mut p: Pictures, keep: (u64) -> bool) {
     }
 }
 
+/// Keeps a LUT under a number no other LUT or picture ever has, for `nz.engine.gpu.ClipColor`, until `Pictures.drop_lut`.
+pub fn Pictures.keep_lut(mut p: Pictures, move lut: nz.engine.color.Lut3d) -> u64 {
+    let id = std.sync.next_unique_id()
+    p.luts.push((id, move lut))
+    id
+}
+
+pub fn Pictures.lut(p: Pictures, id: u64) -> Option<view nz.engine.color.Lut3d> from { p } {
+    let at = p.luts.find_index({ kept => kept.0 == id })?
+    .Some(p.luts[at].1)
+}
+
+pub fn Pictures.drop_lut(mut p: Pictures, id: u64) { p.luts.retain({ kept => kept.0 != id }) }
+
 pub fn Pictures.close(move p: Pictures) {
-    let Pictures { held } = move p
+    let Pictures { held, .. } = move p
     std.Vec.drain_with(move held) { move h => Held.close(move h) }
 }

@@ -28,19 +28,24 @@ pub fn Error.to_model(move e: Error) -> nz.model.Error { nz.model.Error { messag
 
 fn Error.from_ff(e: nz.ff.Error) -> Error { Error.new(e.text) }
 
+fn Error.from_gpu(e: nz.gpu.Error) -> Error {
+    let kind: Kind = match e { .Timeout { .. } => .GpuTimeout, .Lost { .. } => .GpuLost, .Refused { .. } => .GpuRefused, .Stopped => .GpuStopped, .NoDevice { .. } => .Other }
+    Error { kind, message: e.message() }
+}
+
 fn Error.from_io(e: std.sys.IoError) -> Error { Error.new(nz.engine.files.system_text(e.kind)) }
 
 /// All that the engine asks of the computer. Every member is `shareable`, so the entry of a thread may need it too; the
 /// thread provides `Kept` again with `Kept.Over`.
 pub bundle Host = {
     std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.ff.Ff, nz.gpu.Wgpu,
-    Kept,
+    nz.foreign.Native, Kept,
 }
 
 /// What `main` and tests provide for `Host`, beside a layer of `std.Log`.
 pub bundle Live = {
     std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live,
-    nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, Kept.Live,
+    nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native, Kept.Live,
 }
 
 /// Nuzky's own data folder: projects, models, transcripts, styles and sounds. `NUZKY_DATA_DIR` moves it, also on
@@ -62,6 +67,9 @@ priv fn set(name: str) -> Option<str> needs { nz.sys.Vars } {
     let value = nz.sys.Vars.var(name)?
     if value.is_empty() { .None } else { .Some(value) }
 }
+
+/// Keeps a number that is not one, as Rust's `clamp` does.
+fn clamped(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
 
 /// `text` with storage of its own.
 fn owned(text: str) -> str from {} {

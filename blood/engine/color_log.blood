@@ -246,6 +246,6 @@ pub fn apply_to_rgba(mut rgba: [u8], log: nz.model.LogProfile, lut: Option<(Lut3
         let rgb: [f32; 3] = [rgba[i * 4].to_f32() / 255.0, rgba[i * 4 + 1].to_f32() / 255.0, rgba[i * 4 + 2].to_f32() / 255.0]
         if !(log is .None) { rgb = displayed(log, to_2020, to_709, rgb) }
         if lut is .Some(graded) { rgb = mixed(rgb, graded.0.sample(rgb), graded.1) }
-        for c in 0..3u64 { rgba[i * 4 + c] = std.f32.round(clamped(rgb[c], 0.0, 1.0) * 255.0).to_u8() }
+        for c in 0..3u64 { rgba[i * 4 + c] = std.f32.round(nz.engine.clamped(rgb[c], 0.0, 1.0) * 255.0).to_u8() }
     }
 }
