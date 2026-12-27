@@ -43,7 +43,6 @@ pub shareable extern service Sys {
     fn machine_memory() -> u64 = "nz_machine_memory"
     fn machine_threads() -> i32 = "nz_machine_threads"
     fn machine_footprint(pid: i32) -> i64 = "nz_machine_footprint"
-    fn machine_real_path(path: std.ffi.CStr) -> Option<Held> = "nz_machine_real_path"
     fn machine_free_bytes(path: std.ffi.CStr) -> i64 = "nz_machine_free_bytes"
     fn machine_read_only(path: std.ffi.CStr) -> i32 = "nz_machine_read_only"
     fn machine_real_path(path: std.ffi.CStr, mut error: i32) -> Option<Held> = "nz_machine_real_path"

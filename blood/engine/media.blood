@@ -101,10 +101,8 @@ fn picture_stream(input: nz.ff.Input) -> Option<nz.ff.Stream> needs { nz.ff.Ff }
 
 /// The file `path` leads to. On a network drive Windows answers `\\?\UNC\server\share\…`, which other programs do not
 /// open, so that becomes `\\server\share\…`.
-pub fn real_path(path: str) -> str needs { std.sys.Fs, nz.sys.Machine } fails { std.sys.IoError } {
-    let _ = nz.engine.files.metadata(path)?
-    let .Some(real) = nz.sys.Machine.real_path(path) else { fail std.sys.io(.NotFound, path) }
-    plain_path(real)
+pub fn real_path(path: str) -> str needs { nz.sys.Machine } fails { std.sys.IoError } {
+    plain_path(nz.sys.Machine.real_path(path)?)
 }
 
 /// A path without the prefix Windows gives a resolved one, unless it needs it for its length.
