@@ -1,0 +1,61 @@
+namespace nz.engine.eyes
+
+/// A grey picture with a dark iris in a white eye between two lids, upright 200×100, and its measurement.
+priv fn picture(rotation: u32) -> (nz.gpu.Image, EyeFrame) {
+    let (uw, uh): (u64, u64) = (200, 100)
+    let (w, h) = if rotation % 180 == 90 { (uh, uw) } else { (uw, uh) }
+    let data = std.Vec.filled<u8>(w * h * 4, 255)
+    for y in 0..uh {
+        for x in 0..uw {
+            let (fx, fy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let inside = (fx - 100.0).abs() < 40.0 && (fy - 50.0).abs() < 12.0
+            let iris = std.f32.hypot(fx - 100.0, fy - 50.0) < 8.0
+            let v: u8 = if iris { 20 } else if inside { 235 } else { 120 }
+            let at = nz.engine.gpu.texture_uv(fx / uw.to_f32(), fy / uh.to_f32(), rotation, false)
+            let i = ((at[1] * h.to_f32()).to_u64() * w + (at[0] * w.to_f32()).to_u64()) * 4
+            for c in 0..3u64 { data[i + c] = v }
+        }
+    }
+    let eye = Eye {
+        corners: [[60.0 / 200.0, 50.0 / 200.0], [140.0 / 200.0, 50.0 / 200.0]], radius: 8.0 / 200.0, upper: [0.0, 0.0, -0.3], lower: [0.0, 0.0, 0.3],
+    }
+    let second = Eye { corners: [[1.0, 1.0], [1.0001, 1.0]], ..eye }
+    (nz.gpu.Image { width: w.to_u32(), height: h.to_u32(), data }, EyeFrame { eyes: [eye, second], weight: 1.0 })
+}
+
+/// Where the iris's dark pixels are on average, in the upright picture.
+priv fn iris_x(frame: nz.gpu.Image, rotation: u32) -> f32 {
+    let (w, h) = (frame.width.to_u64(), frame.height.to_u64())
+    let (uw, uh) = if rotation % 180 == 90 { (h, w) } else { (w, h) }
+    let (sum, n): (f32, f32) = (0.0, 0.0)
+    for y in 0..uh {
+        for x in 0..uw {
+            let at = nz.engine.gpu.texture_uv((x.to_f32() + 0.5) / uw.to_f32(), (y.to_f32() + 0.5) / uh.to_f32(), rotation, false)
+            let dark = 1.0 - frame.data[((at[1] * h.to_f32()).to_u64() * w + (at[0] * w.to_f32()).to_u64()) * 4].to_f32() / 255.0
+            if dark > 0.75 {
+                sum += x.to_f32() * dark
+                n += dark
+            }
+        }
+    }
+    sum / n
+}
+
+test "an iris moves along its eye in the upright picture and nothing else does" {
+    for rotation in [0u32, 90] {
+        let (frame, eyes) = picture(rotation)
+        let before = iris_x(frame, rotation)
+        let moved = correct(frame, eyes, [0.25, 0.0], rotation, false)
+        let by = iris_x(moved, rotation) - before
+        std.test.assert_msg((by - 4.0).abs() < 0.6, "rotation $rotation: the iris moved $by px")
+        let changed: u64 = 0
+        for i in 0..frame.data.len() {
+            let (a, b) = (frame.data[i], moved.data[i])
+            if a == b { continue }
+            changed += 1
+            std.test.assert_msg(a >= 20 && a <= 235 && b >= 20 && b <= 235, "pixel ${i / 4} changed from $a to $b")
+            std.test.assert_msg(a != 120, "the skin around the eye moved")
+        }
+        assert changed > 0
+    }
+}

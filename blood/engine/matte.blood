@@ -1,0 +1,366 @@
+/// Person mattes: the outline of the person in every frame of a file as 8-bit alpha, made once in the background and kept
+/// per file like preview proxies, so every clip of the file, its splits and other projects share it. A clip with a
+/// background draws the person over its fill with it, in the preview and in export alike.
+///
+/// A matte covers the whole frame in the file's stored orientation, at the frame's own size up to `LONG_SIDE`, so the GPU
+/// samples it with the frame's texture coordinates. Files are cut into chunks of 2 s of source time and only the chunks
+/// clips show are made: a long take cut down to a minute costs a minute. Each chunk also keeps the frame shown at its
+/// start, so the matte of whatever frame shows at a source time is in that time's chunk, the one file the preview and
+/// export both read. Its frame is found by the time the decoder gave it, so a preview proxy, which keeps the original's
+/// frame times, finds the same matte. Making them needs a person model, which the caller passes in.
+namespace nz.engine.matte
+
+/// Raised whenever mattes are made differently, so ones made before are made again.
+pub const MATTE_VERSION: str = "m2"
+/// How what a person holds is told from them; another version makes it again.
+priv const HELD_VERSION: str = "h2"
+/// The longer side of a matte at most: about the size the preview shows a clip at, and half of a 1080p export's, which the
+/// GPU's filtering fills in smoothly.
+pub const LONG_SIDE: u32 = 960
+const CHUNK_US: i64 = 2_000_000
+/// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
+const MAX_FRAMES: u64 = 1024
+
+/// What asking for prepared files needs.
+pub bundle Looking = { std.sys.Fs, nz.engine.Kept }
+
+/// What making them needs.
+pub bundle Making = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log, nz.ff.Ff, nz.engine.Kept }
+
+/// A file and the chunks of it, ascending.
+@derive(Eq, Show) pub struct Wanted { pub asset: nz.model.Asset, pub chunks: Vec<i64> }
+
+fn chunk_of(t_us: i64) -> i64 { std.num.max(t_us, 0) / CHUNK_US }
+
+/// Names are `<size>-<time>-<path hash>.<chunk>.<version>.bin`, after the file as it is now.
+fn chunk_path(dir: str, key: str, chunk: i64) -> str { nz.engine.files.join(folder(dir), "$key.$chunk.$MATTE_VERSION.bin") }
+
+fn folder(dir: str) -> str { nz.engine.files.join(dir, "matte") }
+
+/// The matte of the one frame a file shows at `at_us`, made ahead of its chunk (`glance`). Its name starts as a chunk's.
+fn glance_path(dir: str, key: str, at_us: i64) -> str { nz.engine.files.join(folder(dir), "$key.at$at_us.$MATTE_VERSION.bin") }
+
+/// Stands beside the chunks of a file until a person is seen in one of them; its clips show as recorded meanwhile.
+fn nobody_path(dir: str, key: str) -> str { nz.engine.files.join(folder(dir), "$key.nobody.$MATTE_VERSION.bin") }
+
+/// Whether no person was seen in the frames of the file at `source` looked at so far, so a background would leave nothing
+/// of it.
+pub fn nobody(cache_dir: str, source: str) -> bool needs { std.sys.Fs } {
+    nz.engine.files.exists(nobody_path(cache_dir, nz.engine.media.file_key(source)))
+}
+
+/// Whether a chunk of the file, or the mark that nobody is in them, was made before.
+fn looked_at(cache_dir: str, key: str) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder(cache_dir)) catch { std.sys.IoError { .. } => return false }
+    entries.find_index({ e => e.name.starts_with("$key.") && e.name.ends_with(".$MATTE_VERSION.bin") }) is .Some(_)
+}
+
+/// Each file a drawn clip with a background shows, with the chunks of it that clips show. Hidden tracks are left out, as
+/// the preview and export leave them out.
+pub fn needed(project: nz.model.Project) -> Vec<Wanted> {
+    let fronts = fronts_of(project)
+    shown_chunks(project, { clip, _ => cut_out(project, fronts, clip) })
+}
+
+/// When the graphics show that need the person of the main footage.
+fn fronts_of(project: nz.model.Project) -> Vec<(i64, i64)> {
+    scenes_of(project, { clip => nz.model.scene.behind_person(clip) || nz.model.scene.holds_person(clip) })
+}
+
+/// The parts of the timeline in which a clip's person is cut out. A chroma key or a marked object is what the background
+/// goes behind; only a graphic behind the person still needs them, unless the clip shows nothing but its object.
+fn cut_out(project: nz.model.Project, fronts: [(i64, i64)], clip: nz.model.Clip) -> Vec<(i64, i64)> {
+    let .Media(m) = clip.content else { return [] }
+    if nz.engine.key.takes_out(m.chroma_key) || keeps_object(m) { return [] }
+    if m.cutout is .None && !(m.background is .None) { return whole_clip() }
+    if on_main(project, clip.id) { fronts.to_vec() } else { [] }
+}
+
+priv fn keeps_object(m: nz.model.MediaClip) -> bool { m.cutout is .Object { remove, .. } && !remove }
+
+fn on_main(project: nz.model.Project, id: str) -> bool {
+    for track in project.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips { if clip.id == id { return true } }
+        return false
+    }
+    false
+}
+
+/// The chunks of the main track's files that show in the parts of the timeline `ranges` and are not made yet.
+pub fn missing_in(cache_dir: str, project: nz.model.Project, ranges: [(i64, i64)]) -> Vec<Wanted> needs { std.sys.Fs } {
+    let files = shown_chunks(project, { clip, _ => if on_main(project, clip.id) { ranges.to_vec() } else { [] } })
+    unmade(files, { _, key, chunk => chunk_path(cache_dir, key, chunk) })
+}
+
+/// `files` with only the chunks that are not at their `path` yet, without the files that have them all.
+fn unmade(move files: Vec<Wanted>, path: (nz.model.Asset, str, i64) -> str) -> Vec<Wanted> needs { std.sys.Fs } {
+    let out: Vec<Wanted> = []
+    for file in move files {
+        let key = nz.engine.media.file_key(file.asset.path)
+        let left: Vec<i64> = []
+        for chunk in file.chunks { if !nz.engine.files.exists(path(file.asset, key, chunk)) { left.push(chunk) } }
+        if !left.is_empty() { out.push(Wanted { chunks: left, ..file }) }
+    }
+    out
+}
+
+/// The first and last of each run of consecutive `chunks`, which decodes in one pass.
+fn runs_of(chunks: [i64]) -> Vec<(i64, i64)> {
+    let runs: Vec<(i64, i64)> = []
+    for chunk in chunks {
+        let last = runs.len()
+        if last > 0 && runs[last - 1].1 + 1 == chunk { runs[last - 1].1 = chunk } else { runs.push((chunk, chunk)) }
+    }
+    runs
+}
+
+/// When clip `i` of a track is last shown: the outgoing clip of a transition plays on past its end, the incoming one holds
+/// its first frame. Only the `main` track has transitions.
+fn shown_until(clips: [nz.model.Clip], i: u64, main: bool) -> i64 {
+    let end = clips[i].end_us()
+    if !main || i + 1 >= clips.len() { return end }
+    if nz.model.effects.transition_window(clips[i + 1]) is .Some(window) { std.num.max(window.1, end) } else { end }
+}
+
+/// The first and last source time of `asset` that clip `i` of a track shows.
+@overflow(wrap)
+fn shown_span(clips: [nz.model.Clip], i: u64, asset: nz.model.Asset, main: bool) -> (i64, i64) {
+    let last = std.num.max(asset.duration_us - 1, 0)
+    let a = std.num.clamp(nz.model.retime.source_time(clips[i], clips[i].start_us), 0, last)
+    let b = std.num.clamp(nz.model.retime.source_time(clips[i], shown_until(clips, i, main)), 0, last)
+    (std.num.min(a, b), std.num.max(a, b))
+}
+
+/// The part of the timeline `shown_chunks` takes for all a clip shows.
+fn whole_clip() -> Vec<(i64, i64)> { [(std.i64.MIN, std.i64.MAX)] }
+
+/// Each file the drawn clips show, with the chunks of it that they show in the parts of the timeline `wants` gives.
+fn shown_chunks(project: nz.model.Project, wants: (nz.model.Clip, nz.model.Asset) -> Vec<(i64, i64)>) -> Vec<Wanted> {
+    let files: Vec<Wanted> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) || track.hidden { continue }
+        for i in 0..track.clips.len() {
+            let .Some(asset) = project.clip_asset(track.clips[i]) else { continue }
+            if asset.kind is .Audio { continue }
+            let parts = wants(track.clips[i], asset)
+            let chunks = chunks_in(track, i, asset, parts)
+            if chunks.is_empty() { continue }
+            if files.find_index({ f => f.asset.path == asset.path }) is .Some(at) {
+                for chunk in chunks { files[at].chunks.push(chunk) }
+            } else {
+                files.push(Wanted { asset: asset.to_owned(), chunks })
+            }
+        }
+    }
+    for file in mut files { ascending(mut file.chunks) }
+    files
+}
+
+/// Played backwards, a clip starts at the end of its part of the file.
+@overflow(wrap)
+priv fn chunks_in(track: nz.model.Track, i: u64, asset: nz.model.Asset, parts: [(i64, i64)]) -> Vec<i64> {
+    if parts.is_empty() { return [] }
+    if asset.kind is .Image { return [0] }
+    let chunks: Vec<i64> = []
+    let clip: view nz.model.Clip = track.clips[i]
+    let (start, end) = (clip.start_us, shown_until(track.clips, i, track.id == nz.model.edit.MAIN_TRACK))
+    let last = std.num.max(asset.duration_us - 1, 0)
+    for part in parts {
+        let (from_, to) = (std.num.max(part.0, start), std.num.min(part.1, end))
+        if from_ >= to { continue }
+        let a = std.num.clamp(nz.model.retime.source_time(clip, from_), 0, last)
+        let b = std.num.clamp(nz.model.retime.source_time(clip, to), 0, last)
+        for chunk in chunk_of(std.num.min(a, b))..=chunk_of(std.num.max(a, b)) { chunks.push(chunk) }
+    }
+    chunks
+}
+
+/// Sorts `values` and leaves each of them once.
+fn ascending(mut values: Vec<i64>) {
+    values.sort()
+    values.dedup()
+}
+
+/// How often what a person holds is looked for: the subject model takes seconds a frame, and a chair or a dog on a lap
+/// moves little.
+priv const HELD_US: i64 = 6_000_000
+
+/// The part of a file's work that finds what its person holds or sits on during look number `look`: beside the chunks,
+/// which count from 0, these count down from -1.
+priv fn held_part(look: i64) -> i64 { -1 - look }
+
+/// The look of a part of a file's work, or `.None` for a chunk of the person's outline.
+pub fn held_look(part: i64) -> Option<i64> { if part < 0 { .Some(-1 - part) } else { .None } }
+
+/// The source time of a look, whose frame's matte it needs.
+@overflow(wrap)
+pub fn held_at_us(asset: nz.model.Asset, look: i64) -> i64 {
+    if asset.kind is .Image { return 0 }
+    std.num.min(look * HELD_US + HELD_US / 2, std.num.max(asset.duration_us - 1, 0))
+}
+
+/// The chunk of the person's outline that look needs.
+pub fn held_outline(asset: nz.model.Asset, look: i64) -> i64 { chunk_of(held_at_us(asset, look)) }
+
+/// What the person of a file holds in the middle of a look; empty when nothing was looked for or found.
+fn held_path(dir: str, key: str, look: i64) -> str {
+    nz.engine.files.join(nz.engine.files.join(dir, "held"), "$key.$look.$HELD_VERSION.bin")
+}
+
+/// Takes the looks that failed again; for when models were installed, and before an export.
+pub fn look_again() needs { nz.engine.Kept } { nz.engine.kept { mut s => s.unseen_looks.clear() } }
+
+/// Whether a look could not be taken for want of the subject model or of memory for it. Nothing waits for it, and it is
+/// taken again once the model is there and before an export (`look_again`).
+priv fn unseen(path: str) -> bool needs { nz.engine.Kept } { nz.engine.kept { mut s => s.unseen_looks.contains(path) } }
+
+/// Whether a person of `project` stands in a 3D scene without what they hold, looked for or not.
+pub fn held_unseen(cache_dir: str, project: nz.model.Project) -> bool needs { std.sys.Fs } {
+    for file in held(project) {
+        let key = nz.engine.media.file_key(file.asset.path)
+        for look in looks(file.chunks) { if !nz.engine.files.exists(held_path(cache_dir, key, look)) { return true } }
+    }
+    false
+}
+
+priv fn looks(chunks: [i64]) -> Vec<i64> {
+    let out: Vec<i64> = [chunk * CHUNK_US / HELD_US for chunk in chunks]
+    out.dedup()
+    out
+}
+
+/// The chunks of each file in which the person stands in a 3D scene, which shows what they hold with them.
+priv fn held(project: nz.model.Project) -> Vec<Wanted> {
+    let scenes = stands_of(project)
+    shown_chunks(project, { clip, _ => stands(project, scenes, clip) })
+}
+
+/// When the 3D scenes show that a person stands in.
+fn stands_of(project: nz.model.Project) -> Vec<(i64, i64)> { scenes_of(project, { clip => nz.model.scene.holds_person(clip) }) }
+
+/// The parts of the timeline in which a clip's person stands in a 3D scene.
+fn stands(project: nz.model.Project, scenes: [(i64, i64)], clip: nz.model.Clip) -> Vec<(i64, i64)> {
+    let cut = clip.content is .Media(m) && (nz.engine.key.takes_out(m.chroma_key) || keeps_object(m))
+    if !cut && on_main(project, clip.id) { scenes.to_vec() } else { [] }
+}
+
+/// When the graphics `which` picks show.
+priv fn scenes_of(project: nz.model.Project, which: (nz.model.Clip) -> bool) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for track in project.tracks {
+        if track.hidden { continue }
+        for clip in track.clips { if which(clip) { out.push((clip.start_us, clip.end_us())) } }
+    }
+    out
+}
+
+/// What `needed` asks for that is not made yet, and for a person in a 3D scene the parts that find what they hold.
+pub fn missing(cache_dir: str, project: nz.model.Project) -> Vec<Wanted> needs { Looking } {
+    let files = needed(project)
+    let out: Vec<Wanted> = []
+    let behind = held(project)
+    for file in move files {
+        let key = nz.engine.media.file_key(file.asset.path)
+        let left: Vec<i64> = []
+        for chunk in file.chunks { if !nz.engine.files.exists(chunk_path(cache_dir, key, chunk)) { left.push(chunk) } }
+        for other in behind {
+            if other.asset.path != file.asset.path { continue }
+            for look in looks(other.chunks) {
+                let path = held_path(cache_dir, key, look)
+                if !nz.engine.files.exists(path) && !unseen(path) { left.push(held_part(look)) }
+            }
+        }
+        ascending(mut left)
+        if !left.is_empty() { out.push(Wanted { chunks: left, ..file }) }
+    }
+    out
+}
+
+/// What some frames of the timeline show of a file: the source times whose mattes are not made yet and the looks at what
+/// the person holds there not taken yet, both ascending.
+@derive(Eq, Show) pub struct Glance { pub asset: nz.model.Asset, pub at_us: Vec<i64>, pub looks: Vec<i64> }
+
+/// What the timeline's frames at `times` need that is not made yet.
+@overflow(wrap)
+pub fn missing_at(cache_dir: str, project: nz.model.Project, times: [i64]) -> Vec<Glance> needs { Looking } {
+    let (fronts, scenes) = (fronts_of(project), stands_of(project))
+    let shown: Vec<i64> = [nz.engine.render.settled(project, t) for t in times]
+    let files: Vec<Glance> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) { continue }
+        for t in shown {
+            for clip in nz.engine.render.visible_clips(track, t) {
+                let .Some(asset) = project.clip_asset(clip) else { continue }
+                if asset.kind is .Audio || !within(cut_out(project, fronts, clip), t) { continue }
+                let last = std.num.max(asset.duration_us - 1, 0)
+                let at = if asset.kind is .Image { 0 } else { std.num.clamp(nz.model.retime.source_time(clip, t), 0, last) }
+                let key = nz.engine.media.file_key(asset.path)
+                let look = at / HELD_US
+                let path = held_path(cache_dir, key, look)
+                let looking = within(stands(project, scenes, clip), t) && !nz.engine.files.exists(path) && !unseen(path)
+                let made = nz.engine.files.exists(chunk_path(cache_dir, key, chunk_of(at))) || nz.engine.files.exists(glance_path(cache_dir, key, at))
+                if made && !looking { continue }
+                let place = files.find_index({ f => f.asset.path == asset.path }) ?? files.len()
+                if place == files.len() { files.push(Glance { asset: asset.to_owned(), at_us: [], looks: [] }) }
+                if !made { files[place].at_us.push(at) }
+                if looking { files[place].looks.push(look) }
+            }
+        }
+    }
+    for file in mut files {
+        ascending(mut file.at_us)
+        ascending(mut file.looks)
+    }
+    files
+}
+
+priv fn within(parts: [(i64, i64)], t: i64) -> bool {
+    for part in parts { if t >= part.0 && t < part.1 { return true } }
+    false
+}
+
+/// The project with every background, cut out object, eye contact, stabilization and enhanced copy off, for what looks at
+/// where the picture changes rather than how it is finished, so it needs nothing measured.
+pub fn without_backgrounds(project: nz.model.Project) -> nz.model.Project {
+    let plain = project.clone()
+    for track in mut plain.tracks {
+        for clip in mut track.clips {
+            clip.edit_media { mut m => {
+                m.background = .None
+                m.cutout = .None
+                m.eye_contact = false
+                m.stabilize = .None
+                m.enhance = false
+            } }
+            clip.edit_graphic { mut g => nz.model.scene.without_person(mut g.scene) }
+        }
+    }
+    plain
+}
+
+/// Fails when a clip with a background shows a frame whose matte is not made yet, or one with a cut out object a frame it
+/// is not followed to, or a clip with eye contact one whose eyes are not measured yet, or a stabilized one whose camera
+/// motion is not, or an enhanced one a part whose copy is not made, naming the file.
+pub fn check(cache_dir: str, project: nz.model.Project) needs { Looking } fails { nz.engine.Error } {
+    if first(missing(cache_dir, project)) is .Some(name) {
+        fail nz.engine.Error.new("MATTE_MISSING: the person's outline in $name is not prepared yet")
+    }
+    let objects = nz.engine.object.missing(cache_dir, project)
+    if !objects.is_empty() { fail nz.engine.Error.new("OBJECT_MISSING: the object in ${objects[0].0.name} is not followed yet") }
+    if first(nz.engine.eyes.missing(cache_dir, project)) is .Some(name) {
+        fail nz.engine.Error.new("EYES_MISSING: the eyes in $name are not measured yet")
+    }
+    if first(nz.engine.stabilize.missing(cache_dir, project)) is .Some(name) {
+        fail nz.engine.Error.new("MOTION_MISSING: the camera motion in $name is not measured yet")
+    }
+    if first(nz.engine.enhance.missing(cache_dir, project)) is .Some(name) {
+        fail nz.engine.Error.new("ENHANCE_MISSING: $name is not enhanced yet")
+    }
+}
+
+priv fn first(files: [Wanted]) -> Option<str> { if files.is_empty() { .None } else { .Some(files[0].asset.name.clone()) } }
+
+/// Whether everything the person, object, eye and camera motion analyses and the enhanced clips of the project need is
+/// made, so nothing waits for them.
+pub fn prepared(cache_dir: str, project: nz.model.Project) -> bool needs { Looking } { (try check(cache_dir, project)) is .Ok(_) }

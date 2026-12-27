@@ -1,0 +1,247 @@
+namespace nz.engine.matte
+
+const MAGIC: [u8; 4] = [0x4e, 0x5a, 0x4d, 0x31]
+
+/// A matte as its chunk keeps it: a greyscale PNG.
+fn encoded(alpha: [u8], size: (u32, u32)) -> Vec<u8> { nz.engine.png.encoded(alpha, size.0, size.1, .Grey, true) }
+
+/// The matte of one frame, encoded.
+struct Kept { t_us: i64, png: Vec<u8> }
+
+/// Writes the mattes of `frames`, with a byte for each in `notes` or none, beside their final name and renames them into
+/// place.
+fn write_chunk(path: str, magic: [u8; 4], size: (u32, u32), frames: [Kept], notes: [u8]) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let total: u64 = 16 + frames.len() * 12 + notes.len()
+    for frame in frames { total += frame.png.len() }
+    let bytes = Vec.with_capacity<u8>(total)
+    bytes.push_bytes(magic)
+    bytes.push_u32_le(size.0)
+    bytes.push_u32_le(size.1)
+    bytes.push_u32_le(frames.len().to_u32())
+    for frame in frames {
+        bytes.push_u64_le(frame.t_us.to_u64())
+        bytes.push_u32_le(frame.png.len().to_u32())
+    }
+    for frame in frames { bytes.push_bytes(frame.png) }
+    bytes.push_bytes(notes)
+    nz.engine.replace.write_whole(path, bytes) catch { e => fail e.within("CACHE_UNAVAILABLE: writing an outline") }
+    remove_others(path)
+}
+
+/// Collects the mattes of a run of chunks and writes each chunk once it is whole.
+struct ChunkWriter {
+    dir: str,
+    key: str,
+    /// Width and height of every matte, as stored.
+    size: (u32, u32),
+    /// The chunk the frames collected so far belong to.
+    current: i64,
+    /// The frames of the current chunk, after the one shown at its start when that one came before it.
+    frames: Vec<Kept> = [],
+}
+
+/// Keeps the matte of a frame of the run of chunks up to `last`; frames decoded before the run only showed the model the
+/// person.
+/// Of the frames before the run only the last is kept, which shows at its start.
+fn ChunkWriter.add(mut w: ChunkWriter, t_us: i64, alpha: [u8], last: i64) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    if chunk_of(t_us) > last { return }
+    let png = encoded(alpha, w.size)
+    while chunk_of(t_us) > w.current { w.flush()? }
+    if chunk_of(t_us) < w.current { w.frames.clear() }
+    w.frames.push(Kept { t_us, png })
+}
+
+/// Writes the current chunk, then moves on to the next, which starts with the last frame of this one, shown at its start
+/// until a frame of its own.
+fn ChunkWriter.flush(mut w: ChunkWriter) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    write_chunk(chunk_path(w.dir, w.key, w.current), MAGIC, w.size, w.frames, [])?
+    w.current += 1
+    if w.frames.len() > 1 { w.frames.drop_front(w.frames.len() - 1) }
+}
+
+/// Removes this chunk as made for an earlier state of the file or by an earlier version: nothing reads it any more. Names
+/// are `<size>-<time>-<path hash>.<chunk>.<version>.bin`.
+fn remove_others(path: str) needs { std.sys.Fs } {
+    let folder = nz.engine.files.parent(path)
+    let name = (nz.engine.files.file_name(path) ?? "").to_owned()
+    let .Some(mine) = parts_of(name) else { return }
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    for one in entries {
+        if one.name == name || !one.name.ends_with(".bin") { continue }
+        if parts_of(one.name) is .Some(other) && other == mine { nz.engine.files.discard(nz.engine.files.join(folder, one.name)) }
+    }
+}
+
+/// The hash of the file's path in a chunk's name, and which chunk it is.
+priv fn parts_of(name: str) -> Option<(str, str)> {
+    let pieces = name.split(".")
+    if pieces.len() < 2 { return .None }
+    let from_: u64 = if (try pieces[0].rfind("-")) is .Ok(at) { at + 1 } else { 0 }
+    .Some((nz.engine.owned(pieces[0][from_..pieces[0].len()]), pieces[1].clone()))
+}
+
+/// One chunk as read back: the size of its mattes, and each frame's time and where its PNG lies in `bytes`.
+struct Chunk { priv bytes: Vec<u8>, priv size: (u32, u32), priv frames: Vec<(i64, u64, u64)> }
+
+/// Every count, size and offset is checked: a damaged file reads as missing.
+fn Chunk.read(path: str, magic: [u8; 4]) -> Option<Chunk> needs { std.sys.Fs } {
+    let .Ok(bytes) = (try std.sys.Fs.read(path)) else { return .None }
+    Chunk.parsed(bytes, magic)
+}
+
+/// A chunk of an object ends with a byte for each frame.
+fn Chunk.parsed(move bytes: Vec<u8>, magic: [u8; 4]) -> Option<Chunk> {
+    if bytes.len() < 16 || !bytes.view_of()[0..4].eq(magic) { return .None }
+    let size = (std.bytes.load_u32_le(bytes, 4), std.bytes.load_u32_le(bytes, 8))
+    if std.num.max(size.0, size.1) > LONG_SIDE || std.num.min(size.0, size.1) < 2 { return .None }
+    let count = std.bytes.load_u32_le(bytes, 12).to_u64()
+    if count > MAX_FRAMES || bytes.len() < 16 + count * 12 { return .None }
+    let offset = 16 + count * 12
+    let frames: Vec<(i64, u64, u64)> = []
+    for i in 0..count {
+        let at = 16 + i * 12
+        let len = std.bytes.load_u32_le(bytes, at + 8).to_u64()
+        frames.push((std.bytes.load_u64_le(bytes, at).to_i64(), offset, offset + len))
+        offset += len
+    }
+    if offset != bytes.len() && offset + count != bytes.len() { return .None }
+    .Some(Chunk { bytes, size, frames })
+}
+
+/// The matte of the frame at `t_us`, or with `exact` false of the last one before it, as white RGBA with the person in
+/// alpha.
+fn Chunk.alpha(c: Chunk, t_us: i64, exact: bool) -> Option<nz.gpu.Image> {
+    let near = nz.model.retime.NEAR_US
+    let after = c.frames.view_of().partition_point({ f => f.0 <= t_us + near })
+    if after == 0 || (exact && c.frames[after - 1].0 < t_us - near) { return .None }
+    c.picture(after - 1)
+}
+
+fn Chunk.first(c: Chunk) -> Option<nz.gpu.Image> { if c.frames.is_empty() { .None } else { c.picture(0) } }
+
+fn Chunk.picture(c: Chunk, i: u64) -> Option<nz.gpu.Image> {
+    let (_, from_, to) = c.frames[i]
+    let (w, h, alpha) = nz.engine.png.grey(c.bytes.view_of()[from_..to], LONG_SIDE)?
+    if (w, h) != c.size { return .None }
+    .Some(white(alpha, w, h))
+}
+
+/// White RGBA with `alpha`.
+fn white(alpha: [u8], w: u32, h: u32) -> nz.gpu.Image {
+    let data = std.Vec.zeroed_u8(alpha.len() * 4)
+    for i in 0..alpha.len() { std.bytes.store_u32_le(mut data.items, i * 4, 0x00ff_ffff | alpha[i].to_u32() << 24) }
+    nz.gpu.Image { width: w, height: h, data }
+}
+
+/// Chunks a renderer keeps read, each a second or two of mattes.
+priv const KEPT_CHUNKS: u64 = 8
+
+/// The matte given for a frame of a file.
+priv linear struct Given { source: str, t_us: i64, path: str, held: nz.engine.pictures.Held }
+
+priv fn let_go(move given: Vec<Given>) {
+    std.Vec.drain_with(move given) { move g => {
+        let Given { held, .. } = move g
+        nz.engine.pictures.Held.close(move held)
+    } }
+}
+
+/// Mattes as the renderer reads them, keeping the chunks it read last.
+pub linear struct Mattes {
+    priv dir: str,
+    /// Chunks read, by path.
+    priv chunks: Map<str, Chunk>,
+    /// The last mattes given, so a paused frame drawn again uploads nothing new.
+    priv last: Vec<Given>,
+    /// What the person holds in the looks read last, `.None` where nothing was found.
+    priv held: Map<str, Option<Vec<u8>>>,
+}
+
+pub fn Mattes.new(dir: str) -> Mattes {
+    Mattes { dir: dir.clone(), chunks: std.Map.new<str, Chunk>(), last: std.Vec.new_linear<Given>(), held: std.Map.new<str, Option<Vec<u8>>>() }
+}
+
+pub fn Mattes.close(move m: Mattes) {
+    let Mattes { last, .. } = move m
+    let_go(move last)
+}
+
+/// Whether the clips of `source` show as recorded, as nobody is in them.
+pub fn Mattes.nobody(m: Mattes, source: str) -> bool needs { std.sys.Fs } { nobody(m.dir, source) }
+
+/// The matte of the frame of `source` the decoder gave at `t_us` for source time `at_us`, white RGBA with the person in
+/// alpha, from the chunk of `at_us`, which export reads too. A frame that is not the one shown there, such as one late in
+/// playback, is looked for in its own chunk.
+pub fn Mattes.alpha(mut m: Mattes, source: str, at_us: i64, t_us: i64) -> Option<nz.engine.pictures.Held> needs { std.sys.Fs } {
+    let key = nz.engine.media.file_key(source)
+    let (shown, own) = (chunk_of(at_us), chunk_of(t_us))
+    if move read(mut m, source, chunk_path(m.dir, key, shown), t_us, own != shown) is .Some(found) { return .Some(move found) }
+    if own != shown {
+        if move read(mut m, source, chunk_path(m.dir, key, own), t_us, false) is .Some(found) { return .Some(move found) }
+    }
+    read(mut m, source, glance_path(m.dir, key, at_us), t_us, t_us != at_us)
+}
+
+/// The matte at `t_us` in one chunk, of exactly that frame when `exact`, else of the last one before it.
+priv fn read(mut m: Mattes, source: str, path: str, t_us: i64, exact: bool) -> Option<nz.engine.pictures.Held> needs { std.sys.Fs } {
+    let place = m.last.find_index({ g => g.t_us == t_us && g.source == source })
+    if place is .Some(i) && m.last.view_linear()[i].path == path { return .Some(m.last.view_linear()[i].held.share()) }
+    if m.chunks.len() > KEPT_CHUNKS { m.chunks.clear() }
+    if !m.chunks.contains(path) {
+        let .Ok(bytes) = (try std.sys.Fs.read(path)) else { return .None }
+        let .Some(chunk) = Chunk.parsed(bytes, MAGIC) else {
+            nz.engine.files.discard(path)
+            return .None
+        }
+        m.chunks.insert(path.clone(), chunk)
+    }
+    let image = m.chunks.get_view(path)?.alpha(t_us, exact)?
+    let held = nz.engine.pictures.Held.new(image, .Sdr)
+    if m.last.len_linear() > KEPT_CHUNKS {
+        let_go(std.mem.replace(mut m.last, std.Vec.new_linear<Given>()))
+    } else if place is .Some(i) {
+        if move std.Vec.try_remove(mut m.last, i) is .Some(old) {
+            let Given { held, .. } = move old
+            nz.engine.pictures.Held.close(move held)
+        }
+    }
+    m.last.push_linear(Given { source: source.clone(), t_us, path: path.clone(), held: held.share() })
+    .Some(move held)
+}
+
+/// The person of the frame shown at `t_us` with what they hold, which fades from one look's to the next.
+pub fn Mattes.with_held(mut m: Mattes, source: str, t_us: i64, person: nz.engine.pictures.Held) -> nz.engine.pictures.Held needs { std.sys.Fs } {
+    let key = nz.engine.media.file_key(source)
+    let look = std.num.max(t_us, 0) / HELD_US
+    let into = (t_us - look * HELD_US).to_f32() / HELD_US.to_f32() - 0.5
+    let share = into.abs()
+    let (own, other) = (held_path(m.dir, key, look), held_path(m.dir, key, if into < 0.0 { look - 1 } else { look + 1 }))
+    look_up(mut m, own)
+    look_up(mut m, other)
+    look_up(mut m, own)
+    let .Some(now) = alpha_of(m, own) else { return person.share() }
+    let next = alpha_of(m, other) ?? now
+    if (person.shown.width.to_u64() * person.shown.height.to_u64()) != now.len() || now.len() != next.len() { return person.share() }
+    nz.engine.pictures.Held.new(person.with({ image => {
+        let data = image.data.clone()
+        for k in 0..now.len() {
+            let held = (now[k].to_f32() * (1.0 - share) + next[k].to_f32() * share).to_u8()
+            if held > data[k * 4 + 3] { data[k * 4 + 3] = held }
+        }
+        nz.gpu.Image { width: image.width, height: image.height, data }
+    } }), .Sdr)
+}
+
+priv fn alpha_of(m: Mattes, path: str) -> Option<[u8]> from { m } {
+    if m.held.get_view(path) is .Some(look) && look is .Some(alpha) { return .Some(alpha.view_of()) }
+    .None
+}
+
+/// Reads the look at `path` if it is there and not read yet. One that is not there may be for the next frame.
+priv fn look_up(mut m: Mattes, path: str) needs { std.sys.Fs } {
+    if m.held.contains(path) || !nz.engine.files.exists(path) { return }
+    let found: Option<Vec<u8>> = .None
+    if (try std.sys.Fs.read(path)) is .Ok(bytes) && nz.engine.png.grey(bytes, LONG_SIDE) is .Some(picture) { found = .Some(picture.2.clone()) }
+    if m.held.len() > KEPT_CHUNKS { m.held.clear() }
+    m.held.insert(path.clone(), found)
+}

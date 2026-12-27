@@ -277,6 +277,53 @@ priv fn has(clip: nz.model.Clip, part: str) -> bool {
 pub fn has_three(clip: nz.model.Clip) -> bool { has(clip, "three") }
 pub fn has_fields(clip: nz.model.Clip) -> bool { has(clip, "fields") }
 
+/// Whether the graphic shows behind the person of the main footage: colour fields, or a 3D part that keeps them in front.
+pub fn behind_person(clip: nz.model.Clip) -> bool {
+    if has_fields(clip) { return true }
+    clip.content is .Graphic(g) && g.scene.get("three") is .Some(three) && three.text("front") is .Some(front) && front == "person"
+}
+
+/// Whether the graphic's 3D part has the person in the main footage standing in it.
+pub fn holds_person(clip: nz.model.Clip) -> bool {
+    clip.content is .Graphic(g) && g.scene.get("three") is .Some(three) && any_person(three, "objects")
+}
+
+priv fn any_person(holder: nz.serde.Value, key: str) -> bool {
+    for object in list(holder, key) {
+        if object.text("type") is .Some(kind) && kind == "person" { return true }
+        if any_person(object, "children") { return true }
+    }
+    false
+}
+
+/// Takes the person out of the 3D part of a scene, in front of it and among its objects, for a look at it that waits for
+/// no outline.
+pub fn without_person(mut scene: nz.serde.Value) {
+    let _ = scene.edit("three") { mut three => {
+        let _ = three.edit_object { mut parts => { let _ = parts.remove("front") } }
+        let _ = three.edit("objects") { mut objects => objects = others(objects.clone()) }
+    } }
+}
+
+/// The objects with an empty group in place of each person.
+priv fn others(move objects: nz.serde.Value) -> nz.serde.Value {
+    match move objects {
+        .List(items) => {
+            for item in mut items {
+                if item.text("type") is .Some(kind) && kind == "person" {
+                    item = nz.serde.Value.new_object()
+                    let _ = item.edit_object { mut map => map.insert("type", nz.serde.Value.Text("group")) }
+                } else if item.get("children") is .Some(held) {
+                    let children = others(held.to_owned())
+                    let _ = item.edit_object { mut map => map.insert("children", children.clone()) }
+                }
+            }
+            nz.serde.Value.List(items)
+        }
+        other => other
+    }
+}
+
 /// Whether the scene has colour fields, which are laid out by where the speaker's head is.
 pub fn wants_head(scene: nz.serde.Value) -> bool { scene.get("fields") is .Some(fields) && fields.as_object() is .Some(_) }
 

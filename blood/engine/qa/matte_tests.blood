@@ -1,0 +1,208 @@
+/// Person mattes with a stand-in for the person model: a white square moving fast over black is the person. A phone-style
+/// file (HEVC stored sideways with a rotation, uneven frame times) shows whether each frame gets its own matte the right
+/// way round, and a cut-up timeline whether exactly the chunks clips show are made. The Rust tests go on to draw and
+/// export with them, which needs the renderer.
+namespace nz.engine.qa.matte
+
+/// Bright cells in the left half of the upright picture are the person, so a picture the model gets the wrong way round, or
+/// a matte turned back wrong, cuts out another part of the square.
+priv fn stand_in(rgba: [u8], size: (u32, u32)) -> Vec<f32> {
+    let n = size.0.to_u64()
+    [if i % n < n / 2 && rgba[i * 4].to_u32() + rgba[i * 4 + 1].to_u32() + rgba[i * 4 + 2].to_u32() > 384 { 1.0 } else { 0.0 } for i in 0..rgba.len() / 4]
+}
+
+priv fn project_with(asset: nz.model.Asset) -> nz.model.Project {
+    let p = nz.model.Project.new("matte")
+    p.canvas.width = nz.engine.qa.square.W.to_u32()
+    p.canvas.height = nz.engine.qa.square.H.to_u32()
+    p.tracks[0].clips.push(piece("c", asset.id, 0, asset.duration_us, 0, 1.0))
+    p.assets.push(asset.clone())
+    p
+}
+
+/// A clip in front of green.
+priv fn piece(id: str, asset: str, start: i64, duration: i64, source_in: i64, speed: f32) -> nz.model.Clip {
+    let c = nz.engine.qa.clip(id, asset, start, duration)
+    c.edit_media { mut m => {
+        m.background = .Color { color: "#00ff00" }
+        m.source_in_us = source_in
+        m.speed = speed
+    } }
+    c
+}
+
+priv fn prepare(cache: str, project: nz.model.Project) needs { nz.engine.matte.Making } fails { nz.engine.Error } {
+    for file in nz.engine.matte.missing(cache, project) {
+        nz.engine.matte.prepare(cache, file.asset, file.chunks, { rgba, size, _ => stand_in(rgba, size) }, { _ => () })?
+    }
+}
+
+/// Makes only the mattes the frames at `times` show.
+priv fn glance(cache: str, project: nz.model.Project, times: [i64]) needs { nz.engine.matte.Making } fails { nz.engine.Error } {
+    for file in nz.engine.matte.missing_at(cache, project, times) {
+        for at in file.at_us { nz.engine.matte.glance(cache, file.asset, at, { rgba, size, _ => stand_in(rgba, size) }, { => () })? }
+    }
+    assert nz.engine.matte.missing_at(cache, project, times).is_empty()
+}
+
+/// The upright alpha of the matte of the frame at `t_us` shown at `at_us`; empty without one.
+priv fn alpha_at(mut mattes: nz.engine.matte.Mattes, asset: nz.model.Asset, at_us: i64, t_us: i64) -> Vec<u8> needs { std.sys.Fs } {
+    let .Some(held) = mattes.alpha(asset.path, at_us, t_us) else { return [] }
+    defer nz.engine.pictures.Held.close(move held)
+    nz.engine.qa.square.upright(held, asset)
+}
+
+/// The same as the file stores it.
+priv fn stored_at(mut mattes: nz.engine.matte.Mattes, asset: nz.model.Asset, at_us: i64, t_us: i64) -> Vec<u8> needs { std.sys.Fs } {
+    let .Some(held) = mattes.alpha(asset.path, at_us, t_us) else { return [] }
+    defer nz.engine.pictures.Held.close(move held)
+    held.with { image => image.data.clone() }
+}
+
+/// The place of the frame of `times` that shows at `at`.
+priv fn shown(times: [i64], at: i64) -> u64 { std.num.max(times.partition_point({ t => t <= at }), 1) - 1 }
+
+test "every frame of a turned phone video gets its own matte" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-matte")?
+        defer dir.close_quiet()
+        let (path, cache) = (dir.join("phone.mov")?, dir.join("cache")?)
+        nz.engine.qa.square.phone_video(dir.join("sideways.mov")?, path, 3, "black")
+        let asset = nz.engine.media.probe(path, "a")?
+        assert (asset.width, asset.height, asset.rotation) == (360, 640, 90)
+        let project = project_with(asset)
+        assert (try nz.engine.matte.check(cache, project)) is .Err(e) && e.message.starts_with("MATTE_MISSING")
+        prepare(cache, project)?
+        assert nz.engine.matte.missing(cache, project).is_empty() && nz.engine.matte.prepared(cache, project)
+        let (times, xs) = (nz.engine.qa.pts(path), nz.engine.qa.square.starts(path))
+        assert times.len() >= 50 && times.len() == xs.len()
+        let mattes = nz.engine.matte.Mattes.new(cache)
+        defer nz.engine.matte.Mattes.close(move mattes)
+        for i in 0..times.len() {
+            let alpha = alpha_at(mut mattes, asset, times[i], times[i])
+            assert alpha.len() == 230_400
+            std.test.assert_msg(nz.engine.qa.square.wrong(alpha, xs[i], 180) == 0, "frame $i at ${times[i]} us")
+        }
+    }
+}
+
+/// A picture of a moment nobody is in, asked for while the work on the file has seen the person but written nothing yet.
+test "a glance at an empty moment does not say that nobody is in the file" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-nobody")?
+        defer dir.close_quiet()
+        let (path, cache) = (dir.join("phone.mov")?, dir.join("cache")?)
+        nz.engine.qa.square.phone_video(dir.join("sideways.mov")?, path, 3, "black")
+        let asset = nz.engine.media.probe(path, "a")?
+        let frames: u64 = 0
+        nz.engine.matte.prepare(cache, asset, [0], { rgba, size, _ =>
+            frames += 1
+            if frames == 5 { nz.engine.matte.glance(cache, asset, 2_500_000, { rgba, _, _ => std.Vec.filled<f32>(rgba.len() / 4, 0.0) }, { => () })? }
+            stand_in(rgba, size)
+        }, { _ => () })?
+        assert !nz.engine.matte.nobody(cache, asset.path)
+    }
+}
+
+test "only the chunks clips show are made and every frame finds its matte" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-cuts")?
+        defer dir.close_quiet()
+        let (path, cache, ahead) = (dir.join("long.mov")?, dir.join("cache")?, dir.join("ahead")?)
+        nz.engine.qa.square.phone_video(dir.join("sideways.mov")?, path, 14, "black")
+        let asset = nz.engine.media.probe(path, "a")?
+        let project = project_with(asset)
+        let end = asset.duration_us
+        project.tracks[0].clips = [
+            piece("fast", "a", 0, 1_333_333, 0, 1.5), piece("middle", "a", 1_333_333, 2_800_000, 9_000_000, 1.0), piece("last", "a", 4_133_333, 1_000_000, end - 1_000_000, 1.0),
+        ]
+        project.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(.Dissolve, 600_000))
+        project.tracks[0].clips[2].transition_in = .Some(nz.model.Transition.new(.Blur, 500_000))
+        let few: Vec<i64> = [500_000, 1_100_000, 1_500_000, 3_000_000, 3_950_000, 4_300_000, project.duration_us() - 1]
+        glance(ahead, project, few)?
+        assert !nz.engine.matte.missing(ahead, project).is_empty()
+        assert !nz.engine.matte.missing_at(ahead, project, [2_400_000]).is_empty()
+
+        let needed = nz.engine.matte.needed(project)[0].chunks.clone()
+        assert needed.contains(0) && needed.contains(4) && needed.contains((end - 1) / 2_000_000)
+        std.test.assert_msg(!needed.contains(2) && !needed.contains(3), "unused source is not made")
+        prepare(cache, project)?
+        let made: u64 = 0
+        for file in std.sys.Fs.list("$cache/matte")? { if file.name.ends_with(".bin") { made += 1 } }
+        assert made == needed.len()
+
+        let (times, xs) = (nz.engine.qa.pts(path), nz.engine.qa.square.starts(path))
+        let (early, whole) = (nz.engine.matte.Mattes.new(ahead), nz.engine.matte.Mattes.new(cache))
+        defer nz.engine.matte.Mattes.close(move early)
+        defer nz.engine.matte.Mattes.close(move whole)
+        let t: i64 = 0
+        while t < project.duration_us() {
+            for clip in nz.engine.render.visible_clips(project.tracks[0], t) {
+                let at = std.num.clamp(nz.model.retime.source_time(clip, t), 0, end - 1)
+                let i = shown(times, at)
+                std.test.assert_msg(nz.engine.qa.square.wrong(alpha_at(mut whole, asset, at, times[i]), xs[i], 180) == 0, "at $t us")
+                if few.contains(t) { std.test.assert_msg(alpha_at(mut early, asset, at, times[i]) == alpha_at(mut whole, asset, at, times[i]), "$t us looks as it will") }
+            }
+            t += 50_000
+        }
+        let decoded: u64 = 0
+        nz.engine.matte.prepare(cache, asset, needed, { rgba, size, _ => { decoded += 1; stand_in(rgba, size) } }, { _ => () })?
+        assert decoded == 0
+    }
+}
+
+test "a frame held across a chunk boundary finds its matte" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-gap")?
+        defer dir.close_quiet()
+        let path = dir.join("gap.mp4")?
+        nz.engine.qa.square.gap_video(path, "3.7")
+        let asset = nz.engine.media.probe(path, "a")?
+        let project = project_with(asset)
+        project.tracks[0].clips = [piece("c", "a", 0, 300_000, 6_200_000, 1.0)]
+        assert nz.engine.matte.needed(project)[0].chunks == [3]
+        let (times, xs) = (nz.engine.qa.pts(path), nz.engine.qa.square.starts(path))
+        let held = shown(times, 6_200_000)
+        std.test.assert_msg(times[held] < 4_000_000, "the frame shown is from chunk 1: ${times[held]}")
+        let (cache, ahead) = (dir.join("cache")?, dir.join("ahead")?)
+        prepare(cache, project)?
+        glance(ahead, project, [0])?
+        for folder in [cache, ahead] {
+            let mattes = nz.engine.matte.Mattes.new(folder)
+            defer nz.engine.matte.Mattes.close(move mattes)
+            std.test.assert_msg(nz.engine.qa.square.wrong(alpha_at(mut mattes, asset, 6_200_000, times[held]), xs[held], 180) == 0, folder)
+        }
+    }
+}
+
+test "the preview and a new export find the same matte whatever order chunks are made in" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-orders")?
+        defer dir.close_quiet()
+        let path = dir.join("gap-late.mp4")?
+        nz.engine.qa.square.gap_video(path, "3.85")
+        let asset = nz.engine.media.probe(path, "a")?
+        let times = nz.engine.qa.pts(path)
+        let looks: Vec<i64> = [2_050_000, 3_000_000, 3_850_000, 4_150_000, 4_800_000, 5_550_000, 6_250_000, 6_450_000]
+        let orders: Vec<Vec<Vec<i64>>> = [
+            [[1], [2], [3]], [[1], [3], [2]], [[2], [1], [3]], [[2], [3], [1]], [[3], [1], [2]], [[3], [2], [1]], [[1, 2, 3]], [[3], [1, 2]],
+        ]
+        for n in 0..orders.len() {
+            let cache = dir.join("cache-$n")?
+            let preview = nz.engine.matte.Mattes.new(cache)
+            defer nz.engine.matte.Mattes.close(move preview)
+            for step in orders[n] {
+                nz.engine.matte.prepare(cache, asset, step, { rgba, size, first => [if first { a * 0.5 } else { a } for a in stand_in(rgba, size)] }, { _ => () })?
+                let export = nz.engine.matte.Mattes.new(cache)
+                defer nz.engine.matte.Mattes.close(move export)
+                for at in looks {
+                    let t = times[shown(times, at)]
+                    let strict = stored_at(mut export, asset, at, t)
+                    let seen = stored_at(mut preview, asset, at, t)
+                    std.test.assert_msg(strict == seen, "order $n: the preview differs at $at us")
+                    if step.contains(at / 2_000_000) { std.test.assert_msg(!strict.is_empty(), "order $n: made at $at us") }
+                }
+            }
+        }
+    }
+}

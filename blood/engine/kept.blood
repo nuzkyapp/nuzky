@@ -14,6 +14,12 @@ pub linear struct State {
     /// What effects make of the files they were heard on, and how rooms answer.
     measured: nz.engine.sound_effects.Measured = nz.engine.sound_effects.Measured.new(),
     answers: Vec<nz.engine.sound_effects.KnownAnswer> = std.Vec.new_linear<nz.engine.sound_effects.KnownAnswer>(),
+    /// Looks at what a person holds that could not be taken here, by the paths they would have (`nz.engine.matte`).
+    unseen_looks: Set<str> = std.Set.new<str>(),
+    /// What was read of the outlines of followed objects, by path: they never change.
+    seen_objects: Map<str, Vec<(i64, nz.engine.object.Seen)>> = std.Map.new<str, Vec<(i64, nz.engine.object.Seen)>>(),
+    /// Held while the mark that nobody is in a file is written or taken away.
+    marking: std.sync.Shared<std.sync.Mutex<()>> = std.sync.Shared.new_mutex(()),
     /// Threads told to end that nobody waits for.
     ending: Vec<std.sys.Thread<()>> = std.Vec.new_linear<std.sys.Thread<()>>(),
 }
@@ -66,7 +72,8 @@ priv fn held(move h: Handle) -> std.sync.Shared<std.sync.Mutex<State>> {
 
 priv fn let_go(move at: std.sync.Shared<std.sync.Mutex<State>>) {
     std.sync.Shared.release_mutex_with(move at) { move state =>
-        let State { ending, answers, .. } = move state
+        let State { ending, marking, answers, .. } = move state
+        std.sync.Shared.release_mutex(move marking)
         std.Vec.drain_with(move ending) { move t => std.sys.Thread.join(move t) }
         std.Vec.drain_with(move answers) { move a => nz.engine.sound_effects.KnownAnswer.close(move a) }
     }

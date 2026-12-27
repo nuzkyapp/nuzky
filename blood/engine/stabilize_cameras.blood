@@ -1,0 +1,148 @@
+namespace nz.engine.stabilize
+
+/// Chunks a renderer keeps read, over an hour of them at about 7 kB each.
+priv const KEPT_CHUNKS: u64 = 2048
+/// Steady cameras a renderer keeps.
+priv const KEPT_PATHS: u64 = 16
+
+/// The steady camera of one stretch of a file, by the time of its frames, and what it was worked out for.
+priv struct Route {
+    id: u64,
+    source: str,
+    from: i64,
+    to: i64,
+    how: nz.model.Stabilize,
+    times: Vec<i64>,
+    camera: nz.engine.stabilize.path.Steady,
+    size: [f64; 2],
+}
+
+priv fn Route.warp(r: Route, t_us: i64) -> Option<Warp> {
+    let near = nz.model.retime.NEAR_US
+    let i = std.num.max(r.times.view_of().partition_point({ t => t <= t_us + near }), 1) - 1
+    if i >= r.camera.warps.len() { return .None }
+    let by = r.camera.warps[i]
+    let (w, h) = (r.size[0], r.size[1])
+    let (c, s) = (by.a[0], by.a[1])
+    .Some(Warp { m: [
+        c.to_f32(), (-s * h / w).to_f32(), (0.5 + by.b[0] / w - (c - s * h / w) / 2.0).to_f32(),
+        (s * w / h).to_f32(), c.to_f32(), (0.5 + by.b[1] / h - (s * w / h + c) / 2.0).to_f32(),
+    ] })
+}
+
+/// What a renderer finds for a stabilized clip: its steady camera, which `Cameras.zoom_of` and `Cameras.warp_of` read until
+/// 16 other stretches were asked for, or that the motion of its stretch is not all measured yet.
+@derive(Copy, Eq, Show) pub enum Found { Steady { route: u64 }, Missing }
+
+/// The steady cameras of clips, read from the measurements in a cache folder.
+pub struct Cameras { priv dir: str, priv chunks: Map<str, Vec<(i64, nz.engine.stabilize.motion.Moved)>>, priv routes: Vec<Route> = [], priv next: u64 = 0 }
+
+pub fn Cameras.new(dir: str) -> Cameras { Cameras { dir: dir.clone(), chunks: std.Map.new<str, Vec<(i64, nz.engine.stabilize.motion.Moved)>>() } }
+
+/// The steady camera of `clip`; `.None` for a clip that is not stabilized.
+/// Whether all is measured is checked before anything is read, from the end, which is measured last: while a long take is
+/// measured, every frame would read all of it done so far.
+pub fn Cameras.find(mut c: Cameras, project: nz.model.Project, clip: nz.model.Clip) -> Option<Found> needs { std.sys.Fs } {
+    let how = of(clip)
+    let asset = project.clip_asset(clip)?
+    if !(asset.kind is .Video) || asset.width == 0 || asset.height == 0 || how is .None { return .None }
+    let (from_, to) = stretch(project, clip, asset)
+    let source = nz.engine.media.file_key(asset.path)
+    if c.routes.find_index({ r => r.from == from_ && r.to == to && r.how == how && r.source == source }) is .Some(i) {
+        return .Some(.Steady { route: c.routes[i].id })
+    }
+    let files: Vec<str> = [chunk_path(c.dir, source, chunk) for chunk in nz.engine.matte.chunk_of(from_)..=nz.engine.matte.chunk_of(to)]
+    for k in 0..files.len() {
+        let file = files[files.len() - 1 - k]
+        if !c.chunks.contains(file) && !nz.engine.files.exists(file) { return .Some(.Missing) }
+    }
+    if c.chunks.len() + files.len() > KEPT_CHUNKS { c.chunks.clear() }
+    let frames: Vec<(i64, nz.engine.stabilize.motion.Moved)> = []
+    for file in files {
+        if !c.chunks.contains(file) {
+            let .Some(chunk) = read_chunk(file) else {
+                nz.engine.files.discard(file)
+                return .Some(.Missing)
+            }
+            c.chunks.insert(file.clone(), chunk)
+        }
+        let last = if frames.is_empty() { std.i64.MIN } else { frames[frames.len() - 1].0 }
+        if c.chunks.get_view(file) is .Some(chunk) { for f in chunk { if f.0 > last { frames.push(f) } } }
+    }
+    let route = Route.new(c.next + 1, source, from_, to, how, asset, frames)
+    c.next += 1
+    if c.routes.len() >= KEPT_PATHS { c.routes.drop_front(1) }
+    c.routes.push(route)
+    .Some(.Steady { route: c.next })
+}
+
+priv fn Route.new(id: u64, source: str, from_: i64, to: i64, how: nz.model.Stabilize, asset: nz.model.Asset, frames: [(i64, nz.engine.stabilize.motion.Moved)]) -> Route {
+    let first = std.num.max(frames.partition_point({ f => f.0 <= from_ }), 1) - 1
+    let end = std.num.max(frames.partition_point({ f => f.0 <= to }), first)
+    let long = std.num.max(asset.width, asset.height).to_f64()
+    let size: [f64; 2] = [asset.width.to_f64() / long, asset.height.to_f64() / long]
+    let timed: Vec<nz.engine.stabilize.path.Frame> = [nz.engine.stabilize.path.Frame { at: f.0.to_f64() / 1e6, moved: f.1 } for f in frames[first..end]]
+    Route {
+        id, source: source.clone(), from: from_, to, how, times: [f.0 for f in frames[first..end]],
+        camera: nz.engine.stabilize.path.steady(timed, [size[0] / 2.0, size[1] / 2.0], how), size,
+    }
+}
+
+priv fn route_of(c: Cameras, id: u64) -> view Route from { c } {
+    let i = c.routes.find_index({ r => r.id == id }) ?? c.routes.len()
+    c.routes[i]
+}
+
+/// How much the clip's picture is enlarged; 1 while its motion is missing.
+pub fn Cameras.zoom_of(c: Cameras, found: Found) -> f32 {
+    match found { .Steady { route } => route_of(c, route).camera.zoom.to_f32(), .Missing => 1.0 }
+}
+
+/// Where the picture is taken from at `t_us` of the file; `.None` when it shows as recorded.
+pub fn Cameras.warp_of(c: Cameras, found: Found, t_us: i64) -> Option<Warp> {
+    match found { .Steady { route } => route_of(c, route).warp(t_us), .Missing => .None }
+}
+
+/// Where the picture of `clip` is taken from at `t_us` of its file; `.None` when it shows as recorded, as it does until its
+/// camera motion is measured.
+pub fn Cameras.warp(mut c: Cameras, project: nz.model.Project, clip: nz.model.Clip, t_us: i64) -> Option<Warp> needs { std.sys.Fs } {
+    let found = c.find(project, clip)?
+    c.warp_of(found, t_us)
+}
+
+/// What stabilizing `clip` came to; `.None` when it is not stabilized or not measured yet.
+pub fn Cameras.result(mut c: Cameras, project: nz.model.Project, clip: nz.model.Clip) -> Option<Stabilized> needs { std.sys.Fs } {
+    let .Steady { route } = c.find(project, clip)? else { return .None }
+    let camera = route_of(c, route).camera
+    .Some(Stabilized { zoom: camera.zoom.to_f32(), still: camera.still, shake_before: (camera.shake[0] * 1e3).to_f32(), shake_after: (camera.shake[1] * 1e3).to_f32() })
+}
+
+/// The part of the file played without a break around `clip`: its own, and that of the clips beside it that play it on
+/// stabilized the same way, at any speed, as a split, a speed change of one part or a freeze frame leaves them.
+priv fn stretch(project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset) -> (i64, i64) {
+    for track in project.tracks {
+        let .Some(index) = track.clips.find_index({ c => c.id == clip.id }) else { continue }
+        let main = track.id == nz.model.edit.MAIN_TRACK
+        let (first, last) = (index, index)
+        while first > 0 && goes_on(track.clips[first - 1], track.clips[first], asset) { first -= 1 }
+        while last + 1 < track.clips.len() && goes_on(track.clips[last], track.clips[last + 1], asset) { last += 1 }
+        let (from_, to) = nz.engine.matte.shown_span(track.clips, first, asset, main)
+        for i in first + 1..=last {
+            let span = nz.engine.matte.shown_span(track.clips, i, asset, main)
+            from_ = std.num.min(from_, span.0)
+            to = std.num.max(to, span.1)
+        }
+        return (from_, to)
+    }
+    let alone: Vec<nz.model.Clip> = [clip.clone()]
+    nz.engine.matte.shown_span(alone, 0, asset, false)
+}
+
+@overflow(wrap)
+priv fn goes_on(a: nz.model.Clip, b: nz.model.Clip, asset: nz.model.Asset) -> bool {
+    let .Media(m) = a.content else { return false }
+    let .Media(n) = b.content else { return false }
+    let frame = 1.5e6 / (if asset.fps > 1.0 { asset.fps } else { 30.0 })
+    m.asset_id == n.asset_id && m.stabilize == n.stabilize && a.end_us() == b.start_us
+        && (nz.model.retime.source_time(a, a.end_us()) - nz.model.retime.source_time(b, b.start_us)).abs().to_f64() <= frame
+}

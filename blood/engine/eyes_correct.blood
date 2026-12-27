@@ -1,0 +1,261 @@
+namespace nz.engine.eyes
+
+/// Chunks a renderer keeps read.
+priv const KEPT_CHUNKS: u64 = 8
+/// The share of the distance from the lens that remains, so reading still moves the eyes.
+priv const KEEP: f32 = 0.25
+/// Degrees from the lens over which the correction fades out: further is a glance the speaker meant.
+priv const FADE_DEG: (f32, f32) = (6.0, 10.0)
+/// Degrees the head turns from where it mostly is over which the correction fades out.
+priv const YAW_DEG: (f32, f32) = (8.0, 15.0)
+/// How far inside the lids a moved pixel is taken from, so no lash is pulled into the eye.
+priv const LID_MARGIN: f32 = 0.75
+
+/// Where each eye looks most of the take as the project shows it, in degrees, and where the head is turned then: for a
+/// speaker reading a column of text centred under the lens, or talking into it, that is the lens.
+@derive(Copy, Eq, Show) pub struct Reference { looks: [f32; 2], yaw: f32 }
+
+/// The median of the frames the correction could apply to; `.None` with too few of them.
+priv fn Reference.of(good: [Raw]) -> Option<Reference> {
+    if good.len() < 15 { return .None }
+    .Some(Reference {
+        looks: [typical(good, { g => degrees(g.eyes[0].offset) }), typical(good, { g => degrees(g.eyes[1].offset) })], yaw: typical(good, { g => g.yaw }),
+    })
+}
+
+/// How far each iris moves along its eye, in iris diameters, to bring the eyes towards where they look most of the take;
+/// `.None` when they stay.
+pub fn shifts(frame: EyeFrame, reference: Reference) -> Option<[f32; 2]> {
+    let looks: [f32; 2] = [degrees(frame.eyes[0].offset), degrees(frame.eyes[1].offset)]
+    let off = (looks[0] - reference.looks[0] + looks[1] - reference.looks[1]) / 2.0
+    let strength = std.f32.clamp(frame.weight, 0.0, 1.0)
+        * (1.0 - smoothstep(FADE_DEG.0, FADE_DEG.1, off.abs()))
+        * (1.0 - smoothstep(YAW_DEG.0, YAW_DEG.1, (frame.yaw - reference.yaw).abs()))
+    let turn = -(1.0 - KEEP) * off * strength
+    if turn.abs() < 0.05 { return .None }
+    .Some([shift(looks[0] + turn, frame.eyes[0].offset), shift(looks[1] + turn, frame.eyes[1].offset)])
+}
+
+priv fn shift(look: f32, offset: f32) -> f32 {
+    std.f32.clamp(std.f32.sin(look * (std.f32.PI / 180.0)) / IRIS_OVER_RADIUS, -1.0, 1.0) - offset
+}
+
+/// `frame` with each iris moved by `shifts` (iris diameters) along its eye, under its lids, which stay put; the eyes are in
+/// the upright picture, and the frame is stored turned by `rotation` and maybe mirrored, as `texture_uv` reads it. Pixels
+/// the irises do not move keep their exact values.
+pub fn correct(frame: nz.gpu.Image, eyes: EyeFrame, shifts: [f32; 2], rotation: u32, mirror: bool) -> nz.gpu.Image {
+    let out = frame.clone()
+    let across = if rotation % 180 == 90 { (frame.height, frame.width) } else { (frame.width, frame.height) }
+    let turned = Turned { size: (frame.width.to_f32(), frame.height.to_f32()), upright: (across.0.to_f32(), across.1.to_f32()), rotation, mirror }
+    for e in 0..2u64 { if Moving.of(eyes.eyes[e], shifts[e], turned.upright.0) is .Some(m) { slide(mut out, frame, m, turned) } }
+    out
+}
+
+/// How a stored picture is turned upright.
+@derive(Copy) priv struct Turned { size: (f32, f32), upright: (f32, f32), rotation: u32, mirror: bool }
+
+priv fn Turned.stored(t: Turned, x: f32, y: f32) -> [f32; 2] {
+    let at = nz.engine.gpu.texture_uv(x / t.upright.0, y / t.upright.1, t.rotation, t.mirror)
+    [at[0] * t.size.0, at[1] * t.size.1]
+}
+
+/// An iris on its way, in pixels of the upright picture.
+priv struct Moving { eye: Eye, r: f32, by: f32, half: f32, along: [f32; 2], across: [f32; 2], mid: [f32; 2], target: [f32; 2] }
+
+/// `.None` for an eye that stays or is a few pixels wide, as in a small proxy, with nothing to move.
+priv fn Moving.of(eye: Eye, shift: f32, scale: f32) -> Option<Moving> {
+    let r = eye.radius * scale
+    let by = shift * 2.0 * r
+    let (a, b): ([f32; 2], [f32; 2]) = ([eye.corners[0][0] * scale, eye.corners[0][1] * scale], [eye.corners[1][0] * scale, eye.corners[1][1] * scale])
+    let half = distance(a, b) / 2.0
+    if by.abs() < 0.01 || r < 0.5 || half < 2.0 || !by.is_finite() { return .None }
+    let along: [f32; 2] = [(b[0] - a[0]) / (2.0 * half), (b[1] - a[1]) / (2.0 * half)]
+    .Some(Moving {
+        eye, r, by, half, along, across: [-along[1], along[0]], mid: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+        target: [eye.offset * 2.0 * r + by, eye.across * 2.0 * r],
+    })
+}
+
+priv fn Moving.top(m: Moving, s: f32) -> f32 { poly(m.eye.upper, s / m.half) * m.half }
+
+priv fn Moving.bottom(m: Moving, s: f32) -> f32 { poly(m.eye.lower, s / m.half) * m.half }
+
+priv fn Moving.place(m: Moving, s: f32, t: f32) -> (f32, f32) {
+    (m.mid[0] + s * m.along[0] + t * m.across[0], m.mid[1] + s * m.along[1] + t * m.across[1])
+}
+
+/// The pixels along one side that `reach` around `middle` takes in.
+priv fn reached(middle: f32, reach: f32, side: f32) -> (u64, u64) {
+    (std.f32.max((middle - reach).floor(), 0.0).to_u64(), std.num.min(std.f32.max((middle + reach).ceil(), 0.0).to_u64(), side.to_u64()))
+}
+
+/// Moves one iris. A pixel is read cubic where the 4×4 reach of that stays inside the lids, else bilinear, so no lash bleeds
+/// in.
+priv fn slide(mut out: nz.gpu.Image, frame: nz.gpu.Image, m: Moving, turned: Turned) {
+    let reach = 1.4 * m.half
+    let (x0, x1) = reached(m.mid[0], reach, turned.upright.0)
+    let (y0, y1) = reached(m.mid[1], reach, turned.upright.1)
+    for y in y0..std.num.max(y1, y0) {
+        for x in x0..std.num.max(x1, x0) {
+            let q: [f32; 2] = [x.to_f32() + 0.5 - m.mid[0], y.to_f32() + 0.5 - m.mid[1]]
+            let (s, t) = (q[0] * m.along[0] + q[1] * m.along[1], q[0] * m.across[0] + q[1] * m.across[1])
+            let edge = std.f32.min(std.f32.min(t - m.top(s), m.bottom(s) - t), m.half - s.abs())
+            let inside = smoothstep(-0.5, 0.5, edge)
+            if inside <= 0.0 { continue }
+            let near = 1.0 - smoothstep(m.r + 0.3, m.r + 0.3 + 0.7 * m.half, std.f32.hypot(s - m.target[0], t - m.target[1]))
+            let by = near * m.by
+            if by.abs() < 1e-3 { continue }
+            let from_s = std.f32.clamp(s - by, -m.half + LID_MARGIN, m.half - LID_MARGIN)
+            let (top, bottom) = (m.top(from_s), m.bottom(from_s))
+            let (lo, hi) = (top + LID_MARGIN, bottom - LID_MARGIN)
+            let from_t = if lo < hi { std.f32.clamp(t, lo, hi) } else { (lo + hi) / 2.0 }
+            let sharp = from_s.abs() < m.half - 2.5 && from_t > top + 2.5 && from_t < bottom - 2.5
+            let (px, py) = m.place(from_s, from_t)
+            let from_ = turned.stored(px, py)
+            let sample = if sharp { cubic(frame, from_) } else { bilinear(frame, from_) }
+            let to = turned.stored(x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let (tx, ty) = (std.num.min(to[0].to_u64(), frame.width.to_u64() - 1), std.num.min(to[1].to_u64(), frame.height.to_u64() - 1))
+            let old = pixel(frame, tx, ty)
+            let new: [f32; 4] = [
+                inside * sample[0] + (1.0 - inside) * old[0], inside * sample[1] + (1.0 - inside) * old[1],
+                inside * sample[2] + (1.0 - inside) * old[2], inside * sample[3] + (1.0 - inside) * old[3],
+            ]
+            put(mut out, tx, ty, new)
+        }
+    }
+}
+
+priv fn half_at(data: [u8], at: u64) -> f32 { std.f16.to_f32(std.f16.from_bits(data[at].to_u16() | data[at + 1].to_u16() << 8)) }
+
+priv fn pixel(image: nz.gpu.Image, x: u64, y: u64) -> [f32; 4] {
+    let i = (y * image.width.to_u64() + x) * 4
+    let d = image.data
+    match image.texels {
+        .Rgba8 => [d[i].to_f32(), d[i + 1].to_f32(), d[i + 2].to_f32(), d[i + 3].to_f32()]
+        .Rgba16Float => [half_at(d, i * 2), half_at(d, i * 2 + 2), half_at(d, i * 2 + 4), half_at(d, i * 2 + 6)]
+    }
+}
+
+priv fn put(mut out: nz.gpu.Image, x: u64, y: u64, value: [f32; 4]) {
+    let i = (y * out.width.to_u64() + x) * 4
+    let wide = out.texels is .Rgba16Float
+    for c in 0..4u64 {
+        if wide {
+            let bits = std.f16.to_bits(std.f32.to_f16(value[c]))
+            out.data[(i + c) * 2] = (bits & 255).to_u8()
+            out.data[(i + c) * 2 + 1] = (bits >> 8).to_u8()
+        } else {
+            out.data[i + c] = std.f32.clamp(value[c].round(), 0.0, 255.0).to_u8()
+        }
+    }
+}
+
+priv fn clamped(image: nz.gpu.Image, x: i64, y: i64) -> [f32; 4] {
+    pixel(image, std.num.clamp(x, 0, image.width.to_i64() - 1).to_u64(), std.num.clamp(y, 0, image.height.to_i64() - 1).to_u64())
+}
+
+/// At a point in pixel coordinates, pixel centres at .5.
+priv fn bilinear(image: nz.gpu.Image, at: [f32; 2]) -> [f32; 4] {
+    let (x, y) = (at[0] - 0.5, at[1] - 0.5)
+    let (fx, fy) = (x - x.floor(), y - y.floor())
+    let (x0, y0) = (x.floor().to_i64(), y.floor().to_i64())
+    let (a, b) = (clamped(image, x0, y0), clamped(image, x0 + 1, y0))
+    let (c, d) = (clamped(image, x0, y0 + 1), clamped(image, x0 + 1, y0 + 1))
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..4u64 { out[k] = (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy }
+    out
+}
+
+priv fn weights(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t)
+    [(-t3 + 2.0 * t2 - t) / 2.0, (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0, (-3.0 * t3 + 4.0 * t2 + t) / 2.0, (t3 - t2) / 2.0]
+}
+
+/// Catmull-Rom, kept within the four nearest pixels so a dark iris on white gets no halo.
+priv fn cubic(image: nz.gpu.Image, at: [f32; 2]) -> [f32; 4] {
+    let (x, y) = (at[0] - 0.5, at[1] - 0.5)
+    let (wx, wy) = (weights(x - x.floor()), weights(y - y.floor()))
+    let (x0, y0) = (x.floor().to_i64(), y.floor().to_i64())
+    let sum: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let (lo, hi): ([f32; 4], [f32; 4]) = ([std.f32.MAX; 4], [std.f32.MIN; 4])
+    for j in 0..4u64 {
+        for i in 0..4u64 {
+            let p = clamped(image, x0 - 1 + i.to_i64(), y0 - 1 + j.to_i64())
+            let near = (i == 1 || i == 2) && (j == 1 || j == 2)
+            for k in 0..4u64 {
+                sum[k] += p[k] * wx[i] * wy[j]
+                if near {
+                    lo[k] = std.f32.min(lo[k], p[k])
+                    hi[k] = std.f32.max(hi[k], p[k])
+                }
+            }
+        }
+    }
+    for k in 0..4u64 { sum[k] = std.f32.min(std.f32.max(sum[k], lo[k]), hi[k]) }
+    sum
+}
+
+/// Measured eyes as the renderer reads them, keeping the chunks it read last and the reference of each set of chunks of a
+/// file that clips show.
+pub struct Eyes { priv dir: str, priv chunks: Map<str, Vec<(i64, EyeFrame)>>, priv references: Map<str, Option<Reference>> }
+
+/// What the renderer finds for a frame of a clip with eye contact.
+@derive(Eq, Show) pub enum Found {
+    /// The eyes and the reference to bring them back to.
+    Eyes { frame: EyeFrame, reference: Reference }
+    /// Measured, but nothing to correct: no face in the frame, or too few open eyes in the take.
+    Nothing
+    /// Not measured yet.
+    Missing
+}
+
+pub fn Eyes.new(dir: str) -> Eyes {
+    Eyes { dir: dir.clone(), chunks: std.Map.new<str, Vec<(i64, EyeFrame)>>(), references: std.Map.new<str, Option<Reference>>() }
+}
+
+/// The eyes of the frame of `source` the decoder gave at `t_us` for source time `at_us`, from the chunk of `at_us`, which
+/// export reads too; a frame that is not the one shown there, such as one late in playback, is looked for in its own chunk.
+/// `shown` names the chunks of the file the clips show, whose eyes give the reference, so it waits until they are all
+/// measured.
+pub fn Eyes.find(mut e: Eyes, source: str, shown: [i64], at_us: i64, t_us: i64) -> Found needs { std.sys.Fs } {
+    let key = nz.engine.media.file_key(source)
+    let stretch = key.clone()
+    for chunk in shown { stretch.push(" $chunk") }
+    if !e.references.contains(stretch) {
+        let .Some(found) = referred(e.dir, key, shown) else { return .Missing }
+        e.references.insert(stretch.clone(), found)
+    }
+    let reference = e.references.lookup(stretch) ?? .None
+    let (there, own) = (nz.engine.matte.chunk_of(at_us), nz.engine.matte.chunk_of(t_us))
+    let found = frame_in(mut e, chunk_path(e.dir, key, there), t_us, own != there)
+    if found is .None && own != there { found = frame_in(mut e, chunk_path(e.dir, key, own), t_us, false) }
+    let .Some(seen) = found else { return .Missing }
+    if seen is .Some(frame) && reference is .Some(usual) { return .Eyes { frame, reference: usual } }
+    .Nothing
+}
+
+/// The reference of the chunks `shown`; `.None` until they are all measured. That is checked before anything is read: while
+/// a long take is measured, every frame would read all the chunks done so far.
+priv fn referred(dir: str, key: str, shown: [i64]) -> Option<Option<Reference>> needs { std.sys.Fs } {
+    for chunk in shown { if !nz.engine.files.exists(chunk_path(dir, key, chunk)) { return .None } }
+    let good: Vec<Raw> = []
+    for chunk in shown {
+        let .Some(frames) = read_chunk(chunk_path(dir, key, chunk)) else { return .None }
+        for f in frames { if f.1.weight >= 0.9 { good.push(Raw { eyes: f.1.eyes, yaw: f.1.yaw }) } }
+    }
+    .Some(Reference.of(good))
+}
+
+/// In one chunk, the eyes at `t_us`, exactly that frame's when `exact`, else the last one's before it; `.None` when the
+/// chunk is not made, `.Some(.None)` when it holds no such frame.
+priv fn frame_in(mut e: Eyes, path: str, t_us: i64, exact: bool) -> Option<Option<EyeFrame>> needs { std.sys.Fs } {
+    if !e.chunks.contains(path) {
+        if e.chunks.len() > KEPT_CHUNKS { e.chunks.clear() }
+        e.chunks.insert(path.clone(), read_chunk(path)?)
+    }
+    let chunk = e.chunks.get_view(path)?
+    let near = nz.model.retime.NEAR_US
+    let after = chunk.view_of().partition_point({ f => f.0 <= t_us + near })
+    if after == 0 || (exact && chunk[after - 1].0 < t_us - near) { return .Some(.None) }
+    .Some(.Some(chunk[after - 1].1.clone()))
+}

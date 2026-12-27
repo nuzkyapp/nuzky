@@ -1,0 +1,288 @@
+namespace nz.engine.enhance
+
+/// Pictures enhanced before a run of chunks, so the first one kept has settled as the ones after it.
+priv const CONTEXT: u64 = 4
+priv const TIME_BASE: nz.ff.Rational = nz.ff.Rational { num: 1, den: 1_000_000 }
+/// A keyframe every 15 frames, as in proxies, so a jump in the preview stays short.
+priv const GOP: u32 = 15
+
+/// Where the copies of a file go.
+struct Into { dir: str, key: str }
+
+priv fn Into.part(i: Into) -> str needs { std.sys.Random } fails { nz.engine.Error } {
+    nz.engine.files.join(folder(i.dir), ".${i.key}.${nz.engine.new_id()?}.part")
+}
+
+/// Gives what was written to `part` its place. The gain goes first, so a copy that is there always has it.
+priv fn Into.keep(i: Into, chunk: i64, kind: nz.model.AssetKind, gain: f32, part: str) needs { std.sys.Fs } fails { nz.engine.Error } {
+    nz.engine.files.write(gain_path(i.dir, i.key, chunk), std.text.fmt_f32_fixed_ties_even(gain, 3)) catch { e => fail nz.engine.Error.from_io(e) }
+    std.sys.Fs.rename(part, chunk_path(i.dir, i.key, chunk, kind)) catch {
+        e => fail nz.engine.Error.from_io(e).within("CACHE_UNAVAILABLE: keeping the enhanced copy")
+    }
+}
+
+fn Into.keep_image(i: Into, made: Made, size: (u32, u32)) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let part = i.part()?
+    let bytes = png(made.rgba, size.0, size.1)?
+    errdefer nz.engine.files.discard(part)
+    nz.engine.files.write(part, bytes) catch { e => fail nz.engine.Error.from_io(e) }
+    i.keep(0, .Image, made.gain, part)?
+}
+
+/// Copies the chunks of a run, which follow each other. Each file starts with the picture that still shows when its chunk
+/// begins, so a jump into it finds that one there.
+linear struct Copying {
+    into: Into,
+    size: (u32, u32),
+    frame_us: i64,
+    first: i64,
+    last: i64,
+    /// Up to `CONTEXT` pictures before the run, which wait until the last of them is known.
+    before: Vec<nz.engine.media.Picture>,
+    /// The first picture of the run, while those before it are enhanced.
+    held: Vec<nz.engine.media.Picture>,
+    /// The file being written, none or one.
+    writer: Vec<Writer>,
+    /// The picture enhanced last: its time, itself and what its original says of its colours.
+    shown: Option<(i64, Made)> = .None,
+    facts: Option<nz.ff.FrameFacts> = .None,
+    /// Of the picture given last: its time, whether it is before the run and whether it is the first of all.
+    t_us: i64 = std.i64.MIN,
+    before_run: bool = false,
+    fresh: bool = false,
+    given: bool = false,
+    seen: i64 = std.i64.MIN,
+    gathered: bool = false,
+    ended: bool = false,
+}
+
+fn Copying.new(into: Into, mut decoder: nz.engine.media.VideoDecoder, run: (i64, i64)) -> Copying needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let frame_us = std.num.max(decoder.frame_duration_us, 1)
+    decoder.seek(std.num.max(run.0 * nz.engine.matte.CHUNK_US - CONTEXT.to_i64() * frame_us, 0))?
+    Copying {
+        into: into.clone(), size: decoder.source_size(), frame_us, first: run.0, last: run.1, before: std.Vec.new_linear<nz.engine.media.Picture>(),
+        held: std.Vec.new_linear<nz.engine.media.Picture>(), writer: std.Vec.new_linear<Writer>(),
+    }
+}
+
+fn Copying.close(move c: Copying) needs { std.sys.Fs, nz.ff.Ff } {
+    let Copying { before, held, writer, .. } = move c
+    nz.engine.worker.drop_pictures(move before)
+    nz.engine.worker.drop_pictures(move held)
+    std.Vec.drain_with(move writer) { move w => Writer.abandon(move w) }
+}
+
+/// The next picture to enhance; `.None` when the run is over.
+fn Copying.next_picture(mut c: Copying, mut decoder: nz.engine.media.VideoDecoder) -> Option<Vec<u8>> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if !c.gathered {
+        gather(mut c, mut decoder)?
+        c.gathered = true
+    }
+    c.before_run = !c.before.is_empty_linear()
+    let next = if c.before_run { std.Vec.try_remove(mut c.before, 0) } else if !c.held.is_empty_linear() { std.Vec.try_pop(mut c.held) } else { decoded(mut c, mut decoder)? }
+    let .Some(picture) = move next else { return .None }
+    defer nz.engine.media.Picture.close(move picture)
+    let nz.engine.media.RgbaFrame { image, .. } = decoder.convert(picture, c.size.0, c.size.1)?
+    c.t_us = picture.t_us
+    c.facts = .Some(picture.frame.facts())
+    c.fresh = !c.given
+    c.given = true
+    .Some(image.data)
+}
+
+/// Reads up to the first picture of the run and keeps the last few before it.
+priv fn gather(mut c: Copying, mut decoder: nz.engine.media.VideoDecoder) needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    while move decoded(mut c, mut decoder)? is .Some(picture) {
+        if picture.t_us >= c.first * nz.engine.matte.CHUNK_US {
+            c.held.push_linear(move picture)
+            return
+        }
+        c.before.push_linear(move picture)
+        if c.before.len_linear() > CONTEXT { nz.engine.media.drop_picture(std.Vec.try_remove(mut c.before, 0)) }
+    }
+}
+
+/// The next picture up to the end of the run. A frame at the time of the one before is never shown, and H.264 needs rising
+/// times.
+priv fn decoded(mut c: Copying, mut decoder: nz.engine.media.VideoDecoder) -> Option<nz.engine.media.Picture> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    while !c.ended {
+        let .Some(picture) = decoder.next_frame()? else { break }
+        if picture.t_us >= (c.last + 1) * nz.engine.matte.CHUNK_US {
+            nz.engine.media.Picture.close(move picture)
+            break
+        }
+        if picture.t_us > c.seen {
+            c.seen = picture.t_us
+            return .Some(move picture)
+        }
+        nz.engine.media.Picture.close(move picture)
+    }
+    c.ended = true
+    .None
+}
+
+/// Starts the file of `chunk` with the picture that shows when it begins.
+priv fn begin(mut c: Copying, chunk: i64) needs { std.sys.Fs, std.sys.Random, nz.ff.Ff } fails { nz.engine.Error } {
+    let .Some(facts) = c.facts else { fail nz.engine.Error.new("The video has no pictures there") }
+    c.writer.push_linear(Writer.create(c.into, chunk, facts, enlarged(c.size), c.frame_us)?)
+    if c.shown is .Some(shown) { c.writer[0].add(shown.0, shown.1)? }
+}
+
+priv fn end(mut c: Copying) needs { std.sys.Fs, nz.ff.Ff } fails { nz.engine.Error } {
+    if move std.Vec.try_pop(mut c.writer) is .Some(writer) { Writer.finish(move writer, c.into)? }
+}
+
+/// Writes the enhanced picture given last to the file of its chunk.
+fn Copying.take(mut c: Copying, move made: Made) needs { std.sys.Fs, std.sys.Random, nz.ff.Ff } fails { nz.engine.Error } {
+    if !c.before_run {
+        if c.writer.is_empty_linear() { begin(mut c, c.first)? }
+        while c.writer[0].chunk < nz.engine.matte.chunk_of(c.t_us) {
+            if c.writer[0].count == 0 { c.writer[0].add(c.t_us, made)? }
+            let next = c.writer[0].chunk + 1
+            end(mut c)?
+            begin(mut c, next)?
+        }
+        c.writer[0].add(c.t_us, made)?
+    }
+    c.shown = .Some((c.t_us, made))
+}
+
+/// Writes the files up to the last. Past the last picture of the file that one goes on showing.
+fn Copying.finish(mut c: Copying) needs { std.sys.Fs, std.sys.Random, nz.ff.Ff } fails { nz.engine.Error } {
+    if c.writer.is_empty_linear() { begin(mut c, c.first)? }
+    while c.writer[0].chunk < c.last {
+        let next = c.writer[0].chunk + 1
+        end(mut c)?
+        begin(mut c, next)?
+    }
+    end(mut c)?
+}
+
+/// Writes one chunk of a copy, under a name of its own until it is whole, with the colours a picture of the original names.
+linear struct Writer {
+    chunk: i64,
+    encoder: nz.ff.Encoder,
+    scaler: nz.ff.Scaler,
+    rgba: nz.ff.Frame,
+    yuv: nz.ff.Frame,
+    output: nz.ff.Output,
+    part: str,
+    frame_us: i64,
+    /// The sum of the gains of its pictures and how many there are.
+    gains: f32 = 0.0,
+    count: u64 = 0,
+}
+
+priv fn Writer.create(into: Into, chunk: i64, like: nz.ff.FrameFacts, size: (u32, u32), frame_us: i64) -> Writer needs { std.sys.Fs, std.sys.Random, nz.ff.Ff } fails { nz.engine.Error } {
+    let part = into.part()?
+    errdefer nz.engine.files.discard(part)
+    open(chunk, like, size, frame_us, part) catch {
+        nz.ff.Error { code, text } => fail nz.engine.Error.from_ff(.{ code, text }),
+        nz.engine.Error { kind, message, causes } => fail nz.engine.Error { kind, message, causes },
+    }
+}
+
+/// The encoder: hardly to be told from the pictures themselves, as an export compresses them once more.
+priv fn encoder_for(like: nz.ff.FrameFacts, size: (u32, u32), frame_us: i64) -> nz.ff.Encoder needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let .Some(name) = nz.engine.proxy.encoder() else { fail nz.engine.Error.new("An enhanced copy needs an H.264 encoder") }
+    let own = name == "libx264"
+    let pixels = size.0.to_f64() * size.1.to_f64() * 1e6 / std.num.max(frame_us, 1).to_f64()
+    nz.ff.Encoder.video(.{
+        name: name.clone(),
+        width: size.0,
+        height: size.1,
+        format: "yuv420p",
+        time_base: TIME_BASE,
+        frame_rate: .{ num: 1_000_000, den: std.num.clamp(frame_us, 1, std.i32.MAX.to_i64()).to_i32() },
+        gop: .Some(GOP),
+        max_b_frames: .Some(0),
+        colors: .{ matrix: nz.engine.media.matrix(like), primaries: like.colors.primaries, transfer: like.colors.transfer, range: nz.ff.color.LIMITED },
+        global_header: true,
+        bit_rate: if own { .None } else { .Some((pixels * nz.engine.encoder.hardware_bits_per_pixel(14, false)).to_i64()) },
+        private: if own { [("preset", "veryfast"), ("tune", "fastdecode"), ("crf", "14"), ("threads", "4")] } else { [] },
+    }) catch { e => fail nz.engine.Error.from_ff(e).within("Opening the H.264 encoder for the enhanced copy failed") }
+}
+
+/// The edit list that starts the picture at its time is in the movie's units, by default milliseconds, which would round it.
+priv fn open(chunk: i64, like: nz.ff.FrameFacts, size: (u32, u32), frame_us: i64, part: str) -> Writer needs { nz.ff.Ff } fails { nz.engine.Error, nz.ff.Error } {
+    let encoder = encoder_for(like, size, frame_us)?
+    errdefer nz.ff.Encoder.close(move encoder)
+    let space = nz.engine.media.sws_colorspace(nz.engine.media.matrix(like))
+    let scaler = nz.ff.Scaler.new(.{
+        from_format: "rgba", from_size: size, to_format: "yuv420p", to_size: size, flags: nz.ff.scale.BICUBIC, threads: 1,
+        from_space: (space, true), to_space: (space, false),
+    })?
+    errdefer nz.ff.Scaler.close(move scaler)
+    let rgba = nz.ff.Frame.video("rgba", size.0, size.1)?
+    errdefer nz.ff.Frame.close(move rgba)
+    let yuv = nz.ff.Frame.video("yuv420p", size.0, size.1)?
+    errdefer nz.ff.Frame.close(move yuv)
+    let output = nz.ff.Output.create(part, "mp4") catch { e => fail nz.engine.Error.from_ff(e).within("Cannot create $part") }
+    errdefer nz.ff.Output.abandon(move output)
+    let _ = nz.ff.Output.add_encoded(mut output, encoder, TIME_BASE, .None)?
+    nz.ff.Output.header(mut output, [("movie_timescale", "1000000")])?
+    Writer { chunk, encoder: move encoder, scaler: move scaler, rgba: move rgba, yuv: move yuv, output: move output, part: part.clone(), frame_us }
+}
+
+priv fn Writer.add(mut w: Writer, t_us: i64, made: Made) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let (row, rows) = w.rgba.plane(0)
+    if made.rgba.len() != row * rows { fail nz.engine.Error.new("The model gave a picture of another size") }
+    encode(mut w, t_us, made.rgba) catch { e => fail nz.engine.Error.from_ff(e) }
+    w.gains += made.gain
+    w.count += 1
+}
+
+priv fn encode(mut w: Writer, t_us: i64, rgba: [u8]) needs { nz.ff.Ff } fails { nz.ff.Error } {
+    if !w.yuv.is_writable() {
+        let facts = w.yuv.facts()
+        nz.ff.Frame.close(std.mem.replace(mut w.yuv, nz.ff.Frame.video("yuv420p", facts.width, facts.height)?))
+    }
+    nz.ff.Frame.write_plane(mut w.rgba, 0, rgba)
+    nz.ff.Scaler.run(mut w.scaler, w.rgba, mut w.yuv)?
+    nz.ff.Frame.set_pts(mut w.yuv, t_us)
+    let _ = nz.ff.Encoder.send(mut w.encoder, .Some(w.yuv))?
+    write_packets(mut w)?
+}
+
+priv fn write_packets(mut w: Writer) needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let packet = nz.ff.Packet.new()?
+    defer nz.ff.Packet.close(move packet)
+    while (try nz.ff.Encoder.receive(mut w.encoder, mut packet)) == .Ok(.Done) {
+        let (pts, dts, _) = packet.times()
+        nz.ff.Packet.set_times(mut packet, pts, dts, w.frame_us)
+        nz.ff.Output.write(mut w.output, mut packet, 0, TIME_BASE, false)?
+    }
+}
+
+/// Closes the file and gives it its place, or removes it.
+priv fn Writer.finish(move given: Writer, into: Into) needs { std.sys.Fs, nz.ff.Ff } fails { nz.engine.Error } {
+    let w = move given
+    if (try flushed(mut w)) is .Err(e) {
+        Writer.abandon(move w)
+        fail nz.engine.Error.from_ff(e)
+    }
+    let Writer { chunk, encoder, scaler, rgba, yuv, output, part, gains, count, .. } = move w
+    let_go(move encoder, move scaler, move rgba, move yuv)
+    errdefer nz.engine.files.discard(part)
+    nz.ff.Output.finish(move output) catch { e => fail nz.engine.Error.from_ff(e) }
+    into.keep(chunk, .Video, gains / std.num.max(count, 1).to_f32(), part)?
+}
+
+priv fn flushed(mut w: Writer) needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let _ = nz.ff.Encoder.send(mut w.encoder, .None)?
+    write_packets(mut w)?
+}
+
+priv fn Writer.abandon(move w: Writer) needs { std.sys.Fs, nz.ff.Ff } {
+    let Writer { encoder, scaler, rgba, yuv, output, part, .. } = move w
+    let_go(move encoder, move scaler, move rgba, move yuv)
+    nz.ff.Output.abandon(move output)
+    nz.engine.files.discard(part)
+}
+
+priv fn let_go(move encoder: nz.ff.Encoder, move scaler: nz.ff.Scaler, move rgba: nz.ff.Frame, move yuv: nz.ff.Frame) needs { nz.ff.Ff } {
+    nz.ff.Encoder.close(move encoder)
+    nz.ff.Scaler.close(move scaler)
+    nz.ff.Frame.close(move rgba)
+    nz.ff.Frame.close(move yuv)
+}
