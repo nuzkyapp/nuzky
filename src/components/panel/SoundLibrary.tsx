@@ -325,7 +325,7 @@ function MakeSound({ kind }: { kind: SoundKind }) {
   return (
     // Making a sound edits no project, so an agent's run does not lock it.
     <LockReason.Provider value={null}>
-      <section aria-label="Make with ChatGPT" className="mb-1 flex shrink-0 flex-col">
+      <section data-make-sound={kind} aria-label="Make with ChatGPT" className="mb-1 flex shrink-0 flex-col">
         <div className={MAKE_ROW} title={here?.description}>
           <div className={MAKE_TILE}>{here ? <Loader2 size={16} className="animate-spin text-accent" /> : <ChatGptLogo size={18} />}</div>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">

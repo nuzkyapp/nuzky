@@ -104,7 +104,11 @@ export async function makeSound(kind: SoundKind, description: string, seconds: n
     useEditor.getState().toast({ kind: "success", text: `ChatGPT made “${sound.title}”. Play it in the sound library.` });
   } catch (e) {
     const text = errorText(e);
-    if (!text.startsWith("CANCELLED")) useSounds.setState({ makeError: { kind, description, text } });
+    if (text.startsWith("CANCELLED")) return;
+    // The row says why only under the words that failed; a toast does where it no longer shows them.
+    const shown = !!document.querySelector(`[data-make-sound="${kind}"]`) && useSounds.getState().search[kind].query.trim() === description;
+    if (shown) useSounds.setState({ makeError: { kind, description, text } });
+    else useEditor.getState().toast({ kind: "error", text: `ChatGPT did not make “${description}”: ${text}` });
   } finally {
     useSounds.setState({ making: null });
   }
