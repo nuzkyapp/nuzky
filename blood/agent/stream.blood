@@ -316,7 +316,7 @@ priv linear struct Talk {
     events: std.sync.Sink<AgentEvent>
 }
 
-linear enum Speaks { ChatGpt(ChatGptRequest), Claude(ClaudeRequest) }
+linear enum Speaks { ChatGpt(ChatGptTalk), Claude(ClaudeTalk) }
 
 fn Turn.talk(move with: Speaks, agent: AgentId, move events: std.sync.Sink<AgentEvent>) -> Turn needs { nz.sys.Host, std.Log } fails { nz.model.Error } {
     let (stopping, finished) = (Flag.new(), Flag.new())
@@ -335,12 +335,12 @@ fn Turn.talk(move with: Speaks, agent: AgentId, move events: std.sync.Sink<Agent
         }
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, error } = move e
-            let Talk { with, stopping: its_stop, finished: its_end, inbox: its_inbox, events } = move arg
-            match move with { .ChatGpt(req) => req.release(), .Claude(req) => req.release() }
+            let Talk { with: its_talk, stopping: its_stop, finished: its_end, inbox: its_inbox, events: its_events } = move arg
+            match move its_talk { .ChatGpt(talk) => talk.release(), .Claude(talk) => talk.release() }
             its_stop.release()
             its_end.release()
             std.sync.Shared.release_mutex(move its_inbox)
-            std.sync.Sink.release(move events)
+            std.sync.Sink.release(move its_events)
             stopping.release()
             finished.release()
             std.sync.Shared.release_mutex(move inbox)
@@ -352,14 +352,14 @@ fn Turn.talk(move with: Speaks, agent: AgentId, move events: std.sync.Sink<Agent
 priv fn hold(move talk: Talk) needs { nz.sys.Host, std.Log } {
     let Talk { with, stopping, finished, inbox, events } = move talk
     let end = match move with {
-        .ChatGpt(req) => {
-            let end = nz.agent.chatgpt.run(req, stopping, inbox, events)
-            req.release()
+        .ChatGpt(work) => {
+            let end = nz.agent.chatgpt.run(work, stopping, inbox, events)
+            work.release()
             end
         }
-        .Claude(req) => {
-            let end = nz.agent.anthropic.run(req, stopping, inbox, events)
-            req.release()
+        .Claude(work) => {
+            let end = nz.agent.anthropic.run(work, stopping, inbox, events)
+            work.release()
             end
         }
     }

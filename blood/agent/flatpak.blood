@@ -17,7 +17,7 @@ pub struct Sandbox {
 }
 
 /// The Flatpak this process runs in.
-pub fn sandbox() -> Option<Sandbox> needs { nz.sys.Vars, std.sys.Fs, Kept } {
+pub fn sandbox() -> Option<Sandbox> needs { std.sys.Fs, Kept } {
     let held = Kept.memory()
     defer let_go(move held)
     if held.with_mutex({ mut m => m.sandbox.clone() }) is .Some(known) { return known.clone() }
@@ -26,9 +26,9 @@ pub fn sandbox() -> Option<Sandbox> needs { nz.sys.Vars, std.sys.Fs, Kept } {
     found
 }
 
-priv fn look_for_sandbox() -> Option<Sandbox> needs { nz.sys.Vars, std.sys.Fs } {
+priv fn look_for_sandbox() -> Option<Sandbox> needs { std.sys.Fs } {
     if !(std.os.target() is .Linux) { return .None }
-    let info = std.sys.Fs.read_text("/.flatpak-info") catch { _ => return .None }
+    let info = std.sys.Fs.read_text("/.flatpak-info") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
     sandbox_of(info)
 }
 
@@ -36,7 +36,7 @@ priv fn flatpak_value(info: str, section: str, key: str) -> Option<str> {
     let current = ""
     for line in info.lines() {
         if line.starts_with("[") && line.ends_with("]") && line.len() > 1 { current = line[1..line.len() - 1].clone() }
-        let at = line.find("=") catch { _ => continue }
+        let at = line.find("=") catch { std.NotFound { .. } => continue }
         if current == section && line[0..at] == key { return .Some(line[at + 1..line.len()].clone()) }
     }
     .None
@@ -102,7 +102,7 @@ pub fn videos() -> str needs { nz.sys.Vars, std.sys.Fs } {
         .Some(dir) => if dir.starts_with("/") { dir } else { join(home, ".config") }
         .None => join(home, ".config")
     }
-    let dirs = std.sys.Fs.read_text(join(config, "user-dirs.dirs")) catch { _ => return "Videos" }
+    let dirs = std.sys.Fs.read_text(join(config, "user-dirs.dirs")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return "Videos" }
     user_dir(dirs, "XDG_VIDEOS_DIR", home) ?? "Videos"
 }
 
@@ -110,7 +110,7 @@ pub fn videos() -> str needs { nz.sys.Vars, std.sys.Fs } {
 priv fn user_dir(dirs: str, name: str, home: str) -> Option<str> {
     let found: Option<str> = .None
     for line in dirs.lines() {
-        let at = line.find("=") catch { _ => continue }
+        let at = line.find("=") catch { std.NotFound { .. } => continue }
         if line[0..at].trim() != name { continue }
         let value = line[at + 1..line.len()].trim()
         if value.len() < 2 || !value.starts_with("\"") || !value.ends_with("\"") { continue }

@@ -133,9 +133,8 @@ fn finish(move command: Command, input: Option<str>, timeout: std.time.Duration)
 }
 
 /// `finish` that also ends the command once `stopped` says so; none then too.
-fn finish_unless(move command: Command, input: Option<str>, timeout: std.time.Duration, stopped: () -> bool) -> Option<std.sys.BytesOutput> needs { nz.sys.Host, Kept } fails { std.sys.IoError } {
-    let command = on_host(command)
-    let p = Piped.start(command, input.is_some())?
+fn finish_unless(move asked: Command, input: Option<str>, timeout: std.time.Duration, stopped: () -> bool) -> Option<std.sys.BytesOutput> needs { nz.sys.Host, Kept } fails { std.sys.IoError } {
+    let p = Piped.start(on_host(asked), input.is_some())?
     if input is .Some(text) { p.send(text) }
     p.end_input()
     let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())

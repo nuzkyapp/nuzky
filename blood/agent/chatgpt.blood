@@ -1,6 +1,7 @@
 namespace nz.agent
 
-pub linear struct ChatGptRequest {
+@derive(Eq, Show)
+pub struct ChatGptRequest {
     /// `https://api.openai.com/v1`, or a test server.
     pub api: str
     /// The slug from the account's model list.
@@ -11,23 +12,36 @@ pub linear struct ChatGptRequest {
     /// Nuzky's tools as MCP's `tools/list` lists them; null for a question without any.
     pub tools: nz.serde.Value
     pub prompt: Message
-    /// The conversation as the Responses API takes it, as `input`. Nuzky keeps it: nothing is stored on OpenAI's side. The
-    /// turn adds what it keeps once it ends.
-    pub history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>>
-    pub token: std.sync.Sink<TokenAsk>
-    pub run: std.sync.Sink<ToolAsk>
 }
 
-fn ChatGptRequest.release(move r: ChatGptRequest) {
-    let ChatGptRequest { history, token, run, .. } = move r
+/// What the thread of a ChatGPT turn works with.
+linear struct ChatGptTalk {
+    ask: ChatGptRequest
+    history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>>
+    token: std.sync.Sink<TokenAsk>
+    run: std.sync.Sink<ToolAsk>
+}
+
+fn ChatGptTalk.release(move t: ChatGptTalk) {
+    let ChatGptTalk { history, token, run, .. } = move t
     std.sync.Shared.release_mutex(move history)
     std.sync.Sink.release(move token)
     std.sync.Sink.release(move run)
 }
 
 /// Starts a ChatGPT turn. It sends its events to `events` from a thread of its own, ending with `Done` or `Error`.
-pub fn Turn.chatgpt(move req: ChatGptRequest, move events: std.sync.Sink<AgentEvent>) -> Turn needs { nz.sys.Host, std.Log } fails { nz.model.Error } {
-    Turn.talk(.ChatGpt(move req), .ChatGpt, move events)?
+///
+/// `history` is the conversation as the Responses API takes it, as `input`. Nuzky keeps it: nothing is stored on OpenAI's
+/// side. The turn adds what it keeps once it ends. Whoever reads `token` and `run` answers what the turn asks.
+pub fn Turn.chatgpt(
+    move req: ChatGptRequest,
+    move history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>>,
+    move token: std.sync.Sink<TokenAsk>,
+    move run: std.sync.Sink<ToolAsk>,
+    move events: std.sync.Sink<AgentEvent>,
+) -> Turn needs { nz.sys.Host, std.Log } fails { nz.model.Error } {
+    let talk = ChatGptTalk { ask: req, history: move history, token: move token, run: move run }
+    Turn.talk(.ChatGpt(move talk), .ChatGpt, move events)?
 }
 
 /// `.Some(.None)` when nobody answers.
@@ -70,27 +84,27 @@ priv const TOO_LONG: str = "ChatGPT can read only so much of one chat, and this 
 /// How much of a problem in an unknown shape the panel and the log show.
 priv const MAX_SENT_CHARS: u64 = 500
 
-fn run(req: nz.agent.ChatGptRequest, stopping: nz.agent.Flag, inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>, events: std.sync.Sink<nz.agent.AgentEvent>) -> nz.agent.AgentEvent needs { nz.sys.Host, std.Log } {
-    let before = req.history.with_mutex { mut h => h.clone() }
+fn run(talk: nz.agent.ChatGptTalk, stopping: nz.agent.Flag, inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>, events: std.sync.Sink<nz.agent.AgentEvent>) -> nz.agent.AgentEvent needs { nz.sys.Host, std.Log } {
+    let before = talk.history.with_mutex { mut h => h.clone() }
     let items = before.clone()
     // Without tools it is a question outside the panel, whose guide is all the model is told.
-    if !req.tools.is_null() { instruct(mut items, instructions(req.guide)) }
-    let (end, answered) = match try user(req.prompt) {
+    if !talk.ask.tools.is_null() { instruct(mut items, instructions(talk.ask.guide)) }
+    let (end, answered) = match try user(talk.ask.prompt) {
         .Ok(first) => {
             items.push(first)
-            converse(req, mut items, stopping, inbox, events)
+            converse(talk, mut items, stopping, inbox, events)
         }
         .Err(error) => (nz.agent.failure(.AgentFailed, error.full()), false)
     }
     // A run ChatGPT left open that could not be kept leaves the editor locked, so the panel says so.
-    if (try nz.agent.stream.end_run(req.run)) is .Err(error) && !(end is .Error { .. }) {
+    if (try nz.agent.stream.end_run(talk.run)) is .Err(error) && !(end is .Error { .. }) {
         end = nz.agent.failure(.AgentFailed, "Nuzky couldn't finish ChatGPT's edits. Use Stop and edit in the top bar.\n${error.full()}")
     }
     // A message ChatGPT never answered leaves the conversation when it failed, as the panel gives it back to the field; a
     // stopped one stays, as the panel still shows it.
     if answered { answer_missing(mut items) }
     let kept = if answered || end is .Done { .. } { items } else { before }
-    req.history.with_mutex { mut h => h = kept.clone() }
+    talk.history.with_mutex { mut h => h = kept.clone() }
     end
 }
 
@@ -138,20 +152,20 @@ priv fn instruct(mut items: Vec<nz.serde.Value>, instructions: str) {
 /// Asks ChatGPT and runs the tools it calls until it answers without calling one. Also says whether ChatGPT completed any
 /// answer, which decides what the conversation keeps of this turn.
 priv fn converse(
-    req: nz.agent.ChatGptRequest,
+    talk: nz.agent.ChatGptTalk,
     mut items: Vec<nz.serde.Value>,
     stopping: nz.agent.Flag,
     inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>,
     events: std.sync.Sink<nz.agent.AgentEvent>,
 ) -> (nz.agent.AgentEvent, bool) needs { nz.sys.Host, std.Log } {
-    let question = req.tools.is_null()
+    let question = talk.ask.tools.is_null()
     let answered = false
     for _ in 0..nz.agent.stream.MAX_ROUNDS {
         let tools: Vec<nz.serde.Value> = []
         if !question {
-            if addition(req.tools, items) is .Some(addition) { items.insert(unsent(items), addition.clone()) ?? () }
+            if addition(talk.ask.tools, items) is .Some(addition) { items.insert(unsent(items), addition.clone()) ?? () }
             let first: Vec<nz.serde.Value> = []
-            for tool in nz.agent.items(req.tools) { if nz.agent.offer.always(tool) { first.push(tool.to_owned()) } }
+            for tool in nz.agent.items(talk.ask.tools) { if nz.agent.offer.always(tool) { first.push(tool.to_owned()) } }
             first.push(nz.agent.offer.more("OpenAI"))
             tools.push(namespace_of(first))
         }
@@ -160,19 +174,19 @@ priv fn converse(
         // Codex sends it: no live page fetch.
         if nz.agent.offer.searches(items) { tools.push(nz.agent.literal("{\"type\":\"web_search\",\"external_web_access\":false}")) }
         let body = nz.agent.object([
-            ("model", nz.agent.words(req.model)),
-            ("input", nz.serde.Value.List(sent(req.tools, items))),
+            ("model", nz.agent.words(talk.ask.model)),
+            ("input", nz.serde.Value.List(sent(talk.ask.tools, items))),
             ("tools", nz.serde.Value.List(tools)),
             ("store", nz.agent.yes(false)),
             ("stream", nz.agent.yes(true)),
             // Nothing is stored, so the model's reasoning goes back to it with the history.
             ("include", nz.agent.literal("[\"reasoning.encrypted_content\"]")),
         ])
-        if question { nz.agent.set(mut body, "instructions", nz.agent.words(req.guide)) }
-        if req.effort is .Some(effort) {
-            nz.agent.set(mut body, "reasoning", nz.agent.object([("effort", nz.agent.words(effort.clone()))]))
+        if question { nz.agent.set(mut body, "instructions", nz.agent.words(talk.ask.guide)) }
+        if talk.ask.effort is .Some(effort) {
+            nz.agent.set(mut body, "reasoning", nz.agent.object([("effort", nz.agent.words(effort))]))
         }
-        let output = match respond(req, nz.agent.json_text(body), stopping, events) {
+        let output = match respond(talk, nz.agent.json_text(body), stopping, events) {
             .Ok(output) => output.clone()
             .Err(end) => return (end.clone(), answered)
         }
@@ -194,7 +208,7 @@ priv fn converse(
         // A message that came with the answer is asked about at once rather than ending the turn.
         if calls.is_empty() && nz.agent.stream.close_if_empty(inbox) { return (.Done { stopped: false }, true) }
         for call in calls {
-            let .Some(output) = run_call(req, call, stopping, events) else { return (.Done { stopped: true }, true) }
+            let .Some(output) = run_call(talk, call, stopping, events) else { return (.Done { stopped: true }, true) }
             items.push(call_output(nz.agent.copy_at(call, "call_id"), output))
         }
         for message in nz.agent.stream.waiting(inbox) {
@@ -214,10 +228,10 @@ priv fn call_output(move call: nz.serde.Value, move output: nz.serde.Value) -> n
 
 /// One answer of ChatGPT's, streamed: its words go to the panel as they come, and its output items come back once it
 /// completed. Anything else ends the turn with the event that ends it.
-priv fn respond(req: nz.agent.ChatGptRequest, body: str, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Result<Vec<nz.serde.Value>, nz.agent.AgentEvent> needs { nz.sys.Host, std.Log } {
+priv fn respond(talk: nz.agent.ChatGptTalk, body: str, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Result<Vec<nz.serde.Value>, nz.agent.AgentEvent> needs { nz.sys.Host, std.Log } {
     let (renewed, pauses) = (false, 0u64)
     while true {
-        let token = match nz.agent.ask_token(req.token, renewed, stopping) {
+        let token = match nz.agent.ask_token(talk.token, renewed, stopping) {
             .None => return .Err(.Done { stopped: true })
             .Some(.None) => return .Err(interrupted("ChatGPT answered without a stream"))
             .Some(.Some(.Err(error))) => return .Err(token_failure(error))
@@ -225,7 +239,7 @@ priv fn respond(req: nz.agent.ChatGptRequest, body: str, stopping: nz.agent.Flag
         }
         let request = nz.sys.Request {
             method: .Post,
-            url: "${req.api}/responses",
+            url: "${talk.ask.api}/responses",
             headers: [("Authorization", "Bearer $token"), ("Content-Type", "application/json"), ("Accept", "text/event-stream")],
             body: std.bytes.of_str(body),
         }
@@ -240,7 +254,7 @@ priv fn respond(req: nz.agent.ChatGptRequest, body: str, stopping: nz.agent.Flag
             .Err(.Broken { message }) => {
                 return .Err(nz.agent.failure(.AgentFailed, "Couldn't reach ChatGPT. Check the internet connection.\n$message"))
             }
-            .Err(.Refused { status, body, request, .. }) => {
+            .Err(.Refused { status, body: said, request, .. }) => {
                 // An access token can stop working before it expires, e.g. once another window renewed it.
                 if status == 401 && !renewed {
                     renewed = true
@@ -248,12 +262,18 @@ priv fn respond(req: nz.agent.ChatGptRequest, body: str, stopping: nz.agent.Flag
                     if !nz.agent.stream.pause(BACKOFF_MS[pauses], stopping) { return .Err(.Done { stopped: true }) }
                     pauses += 1
                 } else {
-                    return .Err(refused(status, body, request))
+                    return .Err(refused(status, said, request))
                 }
             }
         }
     }
     .Err(.Done { stopped: true })
+}
+
+/// OpenAI's own name of a request, or else of its answer.
+priv fn name_of(request: Option<str>, event: nz.serde.Value) -> Option<str> {
+    if request.is_some() { return request.clone() }
+    nz.agent.text_at(event, "response.id").map({ move id => id.to_owned() })
 }
 
 priv fn read(mut came: nz.agent.stream.Events, request: Option<str>, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Result<Vec<nz.serde.Value>, nz.agent.AgentEvent> needs { nz.sys.Host, std.Log } {
@@ -266,7 +286,6 @@ priv fn read(mut came: nz.agent.stream.Events, request: Option<str>, stopping: n
             .Broken { message } => return .Err(interrupted(message))
             .End => return .Err(interrupted("The stream ended without response.completed"))
         }
-        let id: Option<str> = if request.is_some() { request.clone() } else { nz.agent.text_at(event, "response.id").map({ move id => id.to_owned() }) }
         match nz.agent.str_at(event, "type") {
             "response.output_text.delta" => {
                 let text = nz.agent.str_at(event, "delta")
@@ -288,11 +307,11 @@ priv fn read(mut came: nz.agent.stream.Events, request: Option<str>, stopping: n
                 return .Ok(output)
             }
             // A usage limit can come this way after the answer began.
-            "response.failed" => return .Err(problem(.None, nz.agent.copy_at(event, "response.error"), id))
+            "response.failed" => return .Err(problem(.None, nz.agent.copy_at(event, "response.error"), name_of(request, event)))
             // OpenAI's own clients read the problem from a nested `error`; the API reference puts it on the event.
             "error" => {
                 let nested = nz.agent.text_at(event, "error.code").is_some() || nz.agent.text_at(event, "error.message").is_some()
-                return .Err(problem(.None, if nested { nz.agent.copy_at(event, "error") } else { event }, id))
+                return .Err(problem(.None, if nested { nz.agent.copy_at(event, "error") } else { event }, name_of(request, event)))
             }
             "response.incomplete" => {
                 let reason = match nz.agent.text_at(event, "response.incomplete_details.reason") { .Some(reason) => reason.to_owned(), .None => "unknown" }
@@ -310,7 +329,7 @@ priv fn search(item: nz.serde.Value, status: nz.agent.ToolStatus) -> nz.agent.Ag
 
 /// Runs one call ChatGPT made and gives back its output for ChatGPT; none when the turn was stopped meanwhile. Stop ends
 /// the turn at once even while it runs; the session refuses its late edits with RUN_STOPPED.
-priv fn run_call(req: nz.agent.ChatGptRequest, call: nz.serde.Value, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Option<nz.serde.Value> {
+priv fn run_call(talk: nz.agent.ChatGptTalk, call: nz.serde.Value, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Option<nz.serde.Value> {
     let (id, name) = (nz.agent.str_at(call, "call_id"), nz.agent.str_at(call, "name"))
     let json = match nz.agent.text_at(call, "arguments") { .Some(json) => json.to_owned(), .None => "{}" }
     let arguments = nz.agent.read_json(json)
@@ -318,14 +337,14 @@ priv fn run_call(req: nz.agent.ChatGptRequest, call: nz.serde.Value, stopping: n
     // Getting tools is no step the panel shows; using them is.
     if name == nz.agent.offer.MORE && ours {
         let asked = match arguments { .Ok(asked) => asked.clone(), .Err(_) => nz.serde.Value.Null }
-        return .Some(nz.agent.words(nz.agent.offer.given(req.tools, asked)))
+        return .Some(nz.agent.words(nz.agent.offer.given(talk.ask.tools, asked)))
     }
     let input: Option<nz.serde.Value> = match arguments { .Ok(input) => .Some(input.clone()), .Err(_) => .None }
     nz.agent.emit(events, nz.agent.tool_event(id, name, .Running, input))
     let result = match arguments {
         .Err(why) => nz.agent.stream.tool_error("INVALID_ARGUMENTS: the arguments are not JSON: $why")
         .Ok(arguments) => if ours {
-            nz.agent.stream.call_tool(req.run, name, arguments, stopping)?
+            nz.agent.stream.call_tool(talk.run, name, arguments, stopping)?
         } else {
             nz.agent.stream.tool_error("UNKNOWN_TOOL: only the tools in the nuzky namespace exist")
         }
@@ -450,7 +469,7 @@ priv fn interrupted(detail: str) -> nz.agent.AgentEvent {
 /// The sign-in's own errors carry a code as their prefix.
 priv fn token_failure(error: nz.model.Error) -> nz.agent.AgentEvent {
     let text = error.full()
-    let at = text.find(": ") catch { _ => return nz.agent.failure(.AgentFailed, text) }
+    let at = text.find(": ") catch { std.NotFound { .. } => return nz.agent.failure(.AgentFailed, text) }
     let (prefix, message) = (text[0..at].clone(), text[at + 2..text.len()].clone())
     if prefix == "NOT_SIGNED_IN" { return nz.agent.failure(.NotSignedIn, message) }
     if prefix == "PLAN_UNAVAILABLE" { return nz.agent.failure(.PlanUnavailable, message) }
@@ -462,9 +481,9 @@ priv fn token_failure(error: nz.model.Error) -> nz.agent.AgentEvent {
 
 /// A request ChatGPT refused before answering: OpenAI's error object, or `{"detail": …}` from the check in front of it.
 priv fn refused(status: u32, body: str, request: Option<str>) -> nz.agent.AgentEvent needs { std.Log } {
-    let body = nz.serde.parse(body) ?? nz.serde.Value.Null
-    let error = nz.agent.copy_at(body, "error")
-    if error.as_object().is_none() { error = nz.agent.object([("message", nz.agent.words(nz.agent.str_at(body, "detail")))]) }
+    let said = nz.serde.parse(body) ?? nz.serde.Value.Null
+    let error = nz.agent.copy_at(said, "error")
+    if error.as_object().is_none() { error = nz.agent.object([("message", nz.agent.words(nz.agent.str_at(said, "detail")))]) }
     problem(.Some(status), error, request)
 }
 
@@ -481,10 +500,10 @@ priv fn problem(status: Option<u32>, error: nz.serde.Value, request: Option<str>
     if error.as_object() is .Some(object) && code.is_empty() && message.is_empty() && object.len() > 0 {
         sent = .Some(first_chars(nz.agent.json_text(error), MAX_SENT_CHARS))
         let names: Vec<str> = []
-        for key in object.keys { names.push(logged(key.clone())) }
+        for key in object.keys { names.push(logged("$key")) }
         fields = ", fields ${std.text.join(names, " ")}"
     }
-    let number = match status { .Some(status) => "$status", .None => "none" }
+    let number = match status { .Some(known) => "$known", .None => "none" }
     std.Log.warn("ChatGPT refused a request: status $number, code ${logged(code)}, param ${logged(nz.agent.str_at(error, "param"))}$fields")
     let http = status ?? 0
     let (kind, text): (nz.agent.ErrorCode, str) = if code == "subscription_sharing_usage_limit_exceeded" || code == "usage_limit_reached" || http == 429 {
@@ -516,8 +535,8 @@ priv fn problem(status: Option<u32>, error: nz.serde.Value, request: Option<str>
     if !code.is_empty() { details.push("Code: $code") }
     if nz.agent.text_at(error, "param") is .Some(param) { details.push("Parameter: $param") }
     if sent is .Some(sent) { details.push("ChatGPT sent: $sent") }
-    if status is .Some(status) { details.push("HTTP $status") }
-    if request is .Some(request) { details.push("Request: $request") }
+    if status is .Some(known) { details.push("HTTP $known") }
+    if request is .Some(id) { details.push("Request: $id") }
     let first = if text.is_empty() { message } else { text }
     nz.agent.failure(kind, "$first\n${std.text.join(details, "\n")}")
 }

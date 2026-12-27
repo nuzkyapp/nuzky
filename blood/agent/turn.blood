@@ -110,7 +110,7 @@ struct Parser {
     antigravity: nz.agent.antigravity.Parser
 }
 
-fn Parser.new(pid: u32, req: TurnRequest) -> Parser needs { nz.sys.Vars, std.sys.Fs, Kept } {
+fn Parser.new(pid: u32, req: TurnRequest) -> Parser needs { std.sys.Fs, Kept } {
     Parser {
         agent: req.agent,
         id: req.session.clone(),
@@ -302,7 +302,7 @@ priv fn release(move job: Job) {
 }
 
 /// Starts the turn. It sends its events to `events` from a thread of its own, ending with exactly one `Done` or `Error`.
-pub fn Turn.start(move req: TurnRequest, move events: std.sync.Sink<AgentEvent>) -> Turn needs { nz.sys.Host, std.Log, Kept } fails { nz.model.Error } {
+pub fn Turn.start(move req: TurnRequest, move events: std.sync.Sink<AgentEvent>) -> Turn needs { nz.sys.Host, Kept } fails { nz.model.Error } {
     let prepared = match try prepare(req) {
         .Ok(prepared) => prepared
         .Err(e) => {
@@ -382,7 +382,7 @@ priv fn end_overdue(agent: AgentId, pid: u32, scope: Option<Scope>, running: boo
     for group in groups { signal(group, true) }
     if running { signal(pid, true) }
     // Also after the agent itself has ended, for what it left behind.
-    if scope is .Some(scope) { scope.kill() }
+    if scope is .Some(unit) { unit.kill() }
     ending = .Some(Ending { until: 0, groups: [], killed: true })
 }
 
@@ -396,7 +396,7 @@ priv struct Heard {
     bridge: nz.agent.opencode.Bridge
 }
 
-priv fn work(move job: Job) needs { nz.sys.Host, std.Log } {
+priv fn work(move job: Job) needs { nz.sys.Host } {
     let Job { req, prepared, stopping, finished, inbox, kept, events, memory, started } = move job
     defer stopping.release()
     defer finished.release()
@@ -405,7 +405,7 @@ priv fn work(move job: Job) needs { nz.sys.Host, std.Log } {
     provide { Kept.Over(move memory) } {
         match move (try Piped.start(prepared.command, true)) {
             .Err(e) => {
-                if req.agent is .Antigravity { nz.agent.antigravity.clean(prepared.cwd) }
+                if req.agent is .Antigravity { let _ = nz.agent.antigravity.clean(prepared.cwd) }
                 let _ = started.send(.Err(system_error(e, "NOT_INSTALLED: could not start ${req.exe}")))
                 std.sync.Sink.release(move started)
                 std.sync.Sink.release(move events)
@@ -488,16 +488,16 @@ priv fn drive(
     while p.errors && std.sys.Clock.now() < last { p.read(mut out.bytes, mut err.bytes, 5) }
     for line in err.take(true) { heard.error_line(line) }
     p.close()
-    if agent is .Antigravity { nz.agent.antigravity.clean(prepared.cwd) }
+    if agent is .Antigravity { let _ = nz.agent.antigravity.clean(prepared.cwd) }
     let _ = close_inbox(inbox)
     let _ = finished.raise()
     let end = heard.end(req, stopping.up(), exit ?? .Unknown)
     if heard.parser.session(end) is .Some(id) { emit(events, .Session { id }) }
     emit(events, end)
     std.sync.Sink.release(move events)
-    let left = prepared.scope.is_some() || agent is .Opencode
-    while left && ending is .Some(due) && !due.killed {
-        std.sys.Clock.sleep(std.time.nanos(due.until.saturating_sub(std.sys.Clock.now())))
+    // What the agent left behind gets the rest of the grace.
+    while ending is .Some(due) && !due.killed && (prepared.scope.is_some() || any_left(due.groups)) {
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(due.until.saturating_sub(std.sys.Clock.now()), 100 * MS)))
         end_overdue(agent, pid, prepared.scope, false, mut ending)
     }
 }
@@ -552,7 +552,7 @@ priv fn Heard.end(h: Heard, req: TurnRequest, stopped: bool, exit: std.sys.Exit)
 /// only one message per turn, and a turn that is ending or stopping takes none.
 pub fn Turn.steer(t: Turn, prompt: Message) -> bool needs { std.sys.Fs } {
     if !t.running() || t.stopping.up() { return false }
-    let line = if t.pid.is_some() { nz.agent.claude.message(prompt) catch { _ => return false } } else { "" }
+    let line = if t.pid.is_some() { nz.agent.claude.message(prompt) catch { nz.model.Error { .. } => return false } } else { "" }
     let cli = t.pid.is_some()
     t.inbox.with_mutex { mut w =>
         let .Some(waiting) = std.mem.replace(mut w, .None) else { return false }

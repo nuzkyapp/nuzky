@@ -32,9 +32,9 @@ fn whole(exe: str, instructions: str) -> bool { !by_cmd(exe) && instructions.len
 priv const LOADS_TOOLS_ON_DEMAND: [u32; 3] = [2, 1, 305]
 
 priv fn loads_tools_on_demand(version: Option<str>) -> bool {
-    let .Some(version) = version else { return false }
+    let .Some(known) = version else { return false }
     let numbers: Vec<u32> = []
-    for part in version.split(".") {
+    for part in known.split(".") {
         let .Some(number) = nz.agent.whole_number(part) else { break }
         numbers.push(number)
     }
@@ -98,7 +98,7 @@ fn question(exe: str, model: Option<str>, system: str, text: str) -> (nz.agent.C
     c.add(["--strict-mcp-config", "--tools", "", "--disable-slash-commands"])
     let input = text.clone()
     if by_cmd(exe) { input = "$system\n\n$text" } else { c.add(["--system-prompt", system.clone()]) }
-    if model is .Some(model) { c.add(["--model", model.clone()]) }
+    if model is .Some(name) { c.add(["--model", name.clone()]) }
     (c, input)
 }
 
@@ -188,7 +188,7 @@ fn Parser.line(mut p: Parser, line: str) -> Vec<nz.agent.Step> {
             let id = nz.agent.str_at(c, "tool_use_id")
             let .Some(name) = p.tools.lookup(id) else { continue }
             let status: nz.agent.ToolStatus = if nz.agent.is_true(c, "is_error") { .Failed } else { .Done }
-            out.push(.Event(nz.agent.tool_event(id, name.clone(), status, .None)))
+            out.push(.Event(nz.agent.tool_event(id, name, status, .None)))
         }
         "result" => {
             if nz.agent.is_true(v, "is_error") {

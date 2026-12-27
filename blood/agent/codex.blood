@@ -44,8 +44,8 @@ priv const DEFERRED: [str; 3] = [
 
 /// The first Codex that reports the calls made from `exec`, checked with a real model, is 0.178.
 fn defers(version: Option<str>) -> bool {
-    let .Some(version) = version else { return false }
-    let parts = version.split(".")
+    let .Some(known) = version else { return false }
+    let parts = known.split(".")
     if parts.len() < 2 { return false }
     match (nz.agent.whole_number(parts[0]), nz.agent.whole_number(parts[1])) {
         (.Some(major), .Some(minor)) => major > 0 || minor >= 178
@@ -112,7 +112,7 @@ priv fn string(text: str) -> str { nz.agent.json_text(nz.agent.words(text)) }
 /// its real path anyway.
 priv fn start(exe: str) -> nz.agent.Command needs { nz.sys.Host } {
     if std.os.target() is .Windows { return nz.agent.user_command(exe) }
-    let real = std.sys.Fs.resolve(exe) catch { _ => return nz.agent.user_command(exe) }
+    let real = std.sys.Fs.resolve(exe) catch { std.sys.IoError { .. } => return nz.agent.user_command(exe) }
     if real == exe || !nz.agent.executable(real) || script(real) { return nz.agent.user_command(exe) }
     let c = nz.agent.user_command(real)
     c.arg0 = .Some(exe.clone())
@@ -120,7 +120,7 @@ priv fn start(exe: str) -> nz.agent.Command needs { nz.sys.Host } {
 }
 
 priv fn script(path: str) -> bool needs { std.sys.Fs } {
-    let fd = std.sys.Fs.open(path, .Read) catch { _ => return false }
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
     defer std.sys.close_quiet(move fd)
     let head = std.bytes.Bytes.new()
     let _ = std.sys.Fs.read_at(fd, 0, 2, mut head) ?? 0
@@ -200,7 +200,7 @@ priv fn once(exe: str, model: Option<str>, system: str, more: [str]) -> nz.agent
     settings.append_cloned(changed)
     settings.push("developer_instructions=${string(system)}")
     for setting in settings { c.add(["-c", setting.clone()]) }
-    if model is .Some(model) { c.add(["-m", model.clone()]) }
+    if model is .Some(name) { c.add(["-m", name.clone()]) }
     c.arg("-")
     c
 }
@@ -234,7 +234,7 @@ fn Parser.session(p: Parser) -> Option<str> { if p.kept { p.thread.clone() } els
 fn Parser.line(mut p: Parser, line: str) -> Vec<nz.agent.Step> needs { nz.agent.Kept } {
     let steps = p.read(line)
     if p.kept && p.thread is .Some(thread) && p.told is .Some(told) { nz.agent.remember_told(thread, told) }
-    if p.kept && p.thread.is_some() { p.told = .None }
+    if p.kept { p.told = .None }
     steps
 }
 

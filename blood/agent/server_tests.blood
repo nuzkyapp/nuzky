@@ -122,6 +122,7 @@ linear struct Played {
     said: Vec<str>
 }
 
+@derive(Copy)
 enum Speaking { ChatGpt, Claude }
 
 priv const TOOLS: str = r#"[
@@ -145,10 +146,7 @@ fn Played.start(with: Speaking, api: str, guide: str, move prior: Vec<nz.serde.V
             guide: guide.clone(),
             tools: literal(TOOLS),
             prompt: Message.new("Cut it"),
-            history: history.share(),
-            token: token.sink(),
-            run: run.sink(),
-        }, events.sink())
+        }, history.share(), token.sink(), run.sink(), events.sink())
         .Claude => try Turn.claude_api(ClaudeRequest {
             api: api.clone(),
             key: "test-key",
@@ -157,9 +155,7 @@ fn Played.start(with: Speaking, api: str, guide: str, move prior: Vec<nz.serde.V
             guide: guide.clone(),
             tools: literal(TOOLS),
             prompt: Message.new("Cut it"),
-            history: history.share(),
-            run: run.sink(),
-        }, events.sink())
+        }, history.share(), run.sink(), events.sink())
     }
     match move begun {
         .Ok(turn) => Played {

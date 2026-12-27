@@ -44,11 +44,8 @@ pub fn ask(who: Asked, system: str, text: str, timeout: std.time.Duration) -> st
                 guide: system.clone(),
                 tools: nz.serde.Value.Null,
                 prompt: Message.new(text),
-                history: std.sync.Shared.new_mutex<Vec<nz.serde.Value>>([]),
-                token: token.share(),
-                run: run.sink(),
             }
-            heard(move (try Turn.chatgpt(move request, events.sink())), move events, move run, timeout)?
+            heard(move (try Turn.chatgpt(request, std.sync.Shared.new_mutex<Vec<nz.serde.Value>>([]), token.share(), run.sink(), events.sink())), move events, move run, timeout)?
         }
         .ClaudeApi { api, key, model } => {
             let (events, run) = (std.sync.Channel.new<AgentEvent>(0), std.sync.Channel.new<ToolAsk>(0))
@@ -60,10 +57,8 @@ pub fn ask(who: Asked, system: str, text: str, timeout: std.time.Duration) -> st
                 guide: system.clone(),
                 tools: nz.serde.Value.Null,
                 prompt: Message.new(text),
-                history: std.sync.Shared.new_mutex<Vec<nz.serde.Value>>([]),
-                run: run.sink(),
             }
-            heard(move (try Turn.claude_api(move request, events.sink())), move events, move run, timeout)?
+            heard(move (try Turn.claude_api(request, std.sync.Shared.new_mutex<Vec<nz.serde.Value>>([]), run.sink(), events.sink())), move events, move run, timeout)?
         }
     }
     if nz.unicode.trim(answer).is_empty() { fail failed("${who.name()} answered nothing") }
@@ -73,9 +68,9 @@ pub fn ask(who: Asked, system: str, text: str, timeout: std.time.Duration) -> st
 /// Follows a turn that answers in Nuzky to its end and gives back its words.
 priv fn heard(move turn: Result<Turn, nz.model.Error>, move events: std.sync.Channel<AgentEvent>, move run: std.sync.Channel<ToolAsk>, timeout: std.time.Duration) -> str needs { nz.sys.Host } fails { nz.model.Error } {
     let answer: Result<str, nz.model.Error> = match move turn {
-        .Ok(turn) => {
-            let answer = listen(turn, events, run, timeout)
-            turn.close()
+        .Ok(begun) => {
+            let answer = listen(begun, events, run, timeout)
+            begun.close()
             answer
         }
         .Err(e) => .Err(e)
@@ -133,7 +128,7 @@ priv fn ask_installed(agent: AgentId, model: Option<str>, cwd: str, system: str,
     command.in_dir(workspace ?? cwd)
     drop_parent_session(mut command)
     let ran = try finish(command, .Some(input), timeout)
-    if workspace is .Some(workspace) { nz.agent.antigravity.clean(workspace) }
+    if workspace is .Some(workspace) { let _ = nz.agent.antigravity.clean(workspace) }
     let output = match ran {
         .Ok(.Some(output)) => output.clone()
         .Ok(.None) => fail failed("${agent.name()} did not answer in ${timeout.ns / 1_000_000_000} s")
@@ -153,7 +148,7 @@ priv fn ask_installed(agent: AgentId, model: Option<str>, cwd: str, system: str,
         }
         for step in steps {
             match step {
-                .Event(.Text { text }) => answer.push(text)
+                .Event(.Text { text: said }) => answer.push(said)
                 .Event(.Tool { name, .. }) => fail failed("${agent.name()} used a tool ($name)")
                 .Fail { code, message } => fail failed("${agent.name()} failed (${code.name()}): $message")
                 .ResultError { message } => fail failed("${agent.name()} failed: $message")

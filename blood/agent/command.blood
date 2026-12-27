@@ -49,7 +49,7 @@ priv fn found_by_path(c: Command) -> str needs { std.sys.Fs } {
     if c.program.contains("/") || std.os.target() is .Windows { return c.program.clone() }
     let .Some(set) = c.env.get("PATH") else { return c.program.clone() }
     if set is .Some(path) {
-        for dir in split_path(path.clone()) {
+        for dir in split_path("$path") {
             let place = join(dir, c.program)
             if executable(place) { return place }
         }

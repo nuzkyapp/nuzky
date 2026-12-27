@@ -11,8 +11,8 @@ priv enum Major { One, Two }
 /// Which OpenCode `--version` names. A version that could not be read runs as OpenCode 1, whose flags OpenCode 2 refuses
 /// before it does anything.
 priv fn major(version: Option<str>) -> Major fails { nz.model.Error } {
-    let .Some(version) = version else { return .One }
-    let newer = nz.agent.whole_number(version[0..version.find(".") ?? version.len()]) ?? 1
+    let .Some(known) = version else { return .One }
+    let newer = nz.agent.whole_number(known[0..known.find(".") ?? known.len()]) ?? 1
     if newer < 2 { return .One }
     if newer == 2 { return .Two }
     fail nz.agent.failed("Nuzky doesn't work with OpenCode $newer yet. Install OpenCode 2 with npm install -g @opencode/cli@2, or choose another agent.")
@@ -26,9 +26,9 @@ priv const MORE_TOOLS: str = "You start with the tools every request needs; any 
 /// Whether it is an OpenCode checked to take tools a server adds in the middle of a message: 1.18.34 or 2.6.6 and those
 /// after them.
 priv fn takes_more_tools(version: Option<str>) -> bool {
-    let .Some(version) = version else { return false }
+    let .Some(known) = version else { return false }
     let numbers: Vec<Option<u32>> = []
-    for part in version.split(".") { numbers.push(nz.agent.whole_number(part)) }
+    for part in known.split(".") { numbers.push(nz.agent.whole_number(part)) }
     if numbers.len() < 3 { return false }
     match (numbers[0], numbers[1], numbers[2]) {
         (.Some(major), .Some(minor), .Some(patch)) => (major == 1 && (minor > 18 || (minor == 18 && patch >= 34)))
@@ -155,8 +155,8 @@ priv fn own_config_2() -> nz.serde.Value { nz.agent.literal(OWN_CONFIG_2) }
 priv fn stop_at(cwd: str) needs { nz.sys.Vars, std.sys.Fs } fails { std.sys.IoError } {
     let .Some(home) = nz.agent.home_dir() else { return }
     // Windows may name the temp folder by its short form, `C:\Users\RUNNER~1\…`.
-    let home = std.sys.Fs.resolve(home) catch { _ => return }
-    let real = std.sys.Fs.resolve(cwd) catch { _ => return }
+    let home = std.sys.Fs.resolve(home) catch { std.sys.IoError { .. } => return }
+    let real = std.sys.Fs.resolve(cwd) catch { std.sys.IoError { .. } => return }
     if !std.path.is_under_in(std.path.host_flavor(), real, home) { return }
     let git = nz.agent.join(cwd, ".git")
     std.sys.Fs.make_dir_all(nz.agent.join(git, "objects"))?
@@ -280,12 +280,13 @@ fn question(exe: str, version: Option<str>, cwd: str, model: Option<str>, system
     }
     c.set("OPENCODE_CONFIG_CONTENT", nz.agent.json_text(config))
     c.add(["--agent", AGENT])
-    if model is .Some(model) { c.add(["--model", model.clone()]) }
+    if model is .Some(name) { c.add(["--model", name.clone()]) }
     c
 }
 
 /// What the log of OpenCode 2's private server says of Nuzky's bridge. A server that has not connected 2 s after OpenCode
 /// started it is left out: the model is asked without Nuzky's tools and answers that it has none.
+@derive(Copy)
 struct Bridge { booted: Option<u32>, connected: Option<u32> }
 
 fn Bridge.new() -> Bridge { Bridge { booted: .None, connected: .None } }

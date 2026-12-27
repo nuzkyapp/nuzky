@@ -44,9 +44,9 @@ pub struct AgentInfo {
 /// launcher.
 priv fn known_dirs(home: Option<str>) -> Vec<str> needs { nz.sys.Vars } {
     let dirs: Vec<str> = []
-    if home is .Some(home) {
+    if home is .Some(own) {
         for dir in [".local/bin", ".claude/local", ".opencode/bin", ".npm-global/bin", ".bun/bin", ".volta/bin"] {
-            dirs.push(join(home, dir))
+            dirs.push(join(own, dir))
         }
     }
     if std.os.target() is .Windows {
@@ -129,9 +129,9 @@ priv fn shell_path(options: str) -> Option<str> needs { nz.sys.Host, Kept } {
     shell.add([options.clone(), script])
     let output = (finish(shell, .None, std.time.seconds(5)) ?? .None)?
     let text = std.text.from_utf8_lossy(output.stdout.view_of())
-    let start = text.rfind("<nuzky-path>") catch { _ => return .None }
+    let start = text.rfind("<nuzky-path>") catch { std.NotFound { .. } => return .None }
     let rest: view str = text[start + 12..text.len()]
-    let end = rest.find("</nuzky-path>") catch { _ => return .None }
+    let end = rest.find("</nuzky-path>") catch { std.NotFound { .. } => return .None }
     .Some(nz.unicode.trim_end(rest[0..end]).to_owned())
 }
 
@@ -213,6 +213,13 @@ fn process_groups(pid: u32) -> Vec<u32> needs { nz.sys.Host, Kept } {
     groups
 }
 
+/// Whether a process of one of `groups` still runs.
+fn any_left(groups: Vec<u32>) -> bool needs { nz.sys.Host, Kept } {
+    if groups.is_empty() { return false }
+    for (_, _, group) in processes() { if groups.contains(group) { return true } }
+    false
+}
+
 /// Every process as its id, its parent's and its group's.
 priv fn processes() -> Vec<(u32, u32, u32)> needs { nz.sys.Host, Kept } {
     let found: Vec<(u32, u32, u32)> = []
@@ -221,7 +228,7 @@ priv fn processes() -> Vec<(u32, u32, u32)> needs { nz.sys.Host, Kept } {
             let .Some(pid) = whole_number(entry.name) else { continue }
             let stat = std.text.from_utf8_lossy((std.sys.Fs.read("/proc/$pid/stat") ?? []).view_of())
             // The program's name, in brackets, may hold spaces and brackets of its own.
-            let end = stat.rfind(")") catch { _ => continue }
+            let end = stat.rfind(")") catch { std.NotFound { .. } => continue }
             let fields = nz.unicode.split_whitespace(stat[end + 1..stat.len()])
             if fields.len() < 3 { continue }
             if whole_number(fields[1]) is .Some(parent) && whole_number(fields[2]) is .Some(group) { found.push((pid, parent, group)) }

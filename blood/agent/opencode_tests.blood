@@ -126,7 +126,7 @@ priv fn of(folder: str, version: str, session: str, resume: bool, text: str) -> 
 }
 
 priv fn lines_of(list: Option<str>) -> str needs { std.sys.Fs } {
-    match list { .Some(list) => std.sys.Fs.read_text(list) ?? "unreadable", .None => "no list" }
+    match list { .Some(file) => std.sys.Fs.read_text(file) ?? "unreadable", .None => "no list" }
 }
 
 test "a conversation keeps its own tools and one nuzky lost track of gets all" {

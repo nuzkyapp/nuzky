@@ -74,6 +74,7 @@ test "a turn streams text once and names tool results" {
         r#"{"type":"result","subtype":"success","is_error":false,"result":"Hotovo."}"#,
     ])
     let tool = "mcp__nuzky__get_state"
+    assert got.len() == 5
     nz.agent.same("events", got, [
         nz.agent.tool_line("t1", tool, "running"),
         nz.agent.asked_line("t1", tool, "running", "{\"range\":null}"),

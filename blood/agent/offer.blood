@@ -85,9 +85,9 @@ fn list(req: nz.agent.TurnRequest) -> Option<str> needs { std.sys.Fs, nz.agent.K
 
 /// Starts the list of a new conversation and adds the tools the message names, which `nuzky mcp` does not see.
 fn start(req: nz.agent.TurnRequest, list: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let .Some(list) = list else { return }
+    let .Some(file) = list else { return }
     std.sys.Fs.make_dir_all(nz.agent.join(req.cwd, "offered-tools"))?
-    let names = if req.resume { std.text.from_utf8_lossy(std.sys.Fs.read(list)?) } else { "" }
+    let names = if req.resume { std.text.from_utf8_lossy(std.sys.Fs.read(file)?) } else { "" }
     let tools: Vec<str> = []
     for tool in nz.agent.items(req.mcp.tools) {
         if nz.agent.text_at(tool, "name") is .Some(name) { tools.push(name.to_owned()) }
@@ -95,7 +95,7 @@ fn start(req: nz.agent.TurnRequest, list: Option<str>) needs { std.sys.Fs } fail
     for name in nz.agent.tools_named(nz.agent.words(req.prompt.text), tools) {
         if !names.lines().contains(name) { names.push("$name\n") }
     }
-    std.sys.write_text(list, names)?
+    std.sys.write_text(file, names)?
 }
 
 /// What a conversation says about the tools it needs.
@@ -128,7 +128,7 @@ fn Seen.read(mut seen: Seen, value: nz.serde.Value) {
                 from = i + 1
             }
         }
-        .List(values) => for value in values { seen.read(value) }
+        .List(values) => for held in values { seen.read(held) }
         .Object(object) => seen.read_object(value, object)
         _ => {}
     }
