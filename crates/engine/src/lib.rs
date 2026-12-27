@@ -29,6 +29,7 @@ pub mod matte;
 pub mod media;
 pub mod model;
 pub mod object;
+pub mod plays;
 pub mod plugin_effects;
 pub mod pointer;
 pub mod proxy;

@@ -17,15 +17,15 @@ The first run makes the media in `tmp-test/long-project-<hash>/`, about a minute
 - `street.mov`, `hands.mov`: 15 s of HEVC b-roll without sound. B-roll with sound needs a transcript of its own before the transcript can cut words, so with it the flow could not time cutting.
 - `photo.png`.
 
-The flow imports them, waits for the preview copies, transcribes the talk with the most accurate model, removes retakes and pauses, makes captions, and puts 12 b-roll clips and pictures, 3 titles and a song with its beats on top: 8:56 long, 48 pieces of talk, 41 captions and 105 clips on 5 tracks. Then it measures:
+The flow imports them, waits until the preview copies are made or found not to be needed, transcribes the talk with the most accurate model, removes retakes and pauses, makes captions, and puts 12 b-roll clips and pictures, 3 titles and a song with its beats on top: 8:56 long, 48 pieces of talk, 41 captions and 105 clips on 5 tracks. Then it measures:
 
 | Key | What a person waits for |
 |---|---|
-| `preview_copies_s` | Import until the three phone videos have their lighter preview copies |
+| `preview_copies_s`, `preview_copies` | Import until each of the three phone videos has its lighter preview copy or was found to play smoothly without one, and which got one |
 | `transcribe_s`, `transcribe_phases` | Transcribe until the words show, and when each step of the job started |
 | `open_ms` | Opening the project from another one: `shown` until the timeline draws its clips, `first` until the preview paints, `strips` until every video has its filmstrip. 4 opens |
 | `seek_ms` | A jump to a random time until its frame is painted, and the longest display frame meanwhile. 24 seeks |
-| `scrub` | Dragging the playhead along the ruler for 3 s, 6 s of video a second, with the preview copies (H.264) ready: seeks the drag makes a second, frames of different times painted a second, how long each takes to show after the drag first asked for its time, and how long the last one takes after letting go. 3 drags |
+| `scrub` | Dragging the playhead along the ruler for 3 s, 6 s of video a second, with the preview copies (H.264) ready where there are any: seeks the drag makes a second, frames of different times painted a second, how long each takes to show after the drag first asked for its time, and how long the last one takes after letting go. 3 drags |
 | `play` | 20 s of playing where b-roll, pictures and captions come and go: frames painted, skipped, shown twice, and display frames the page missed. 2 runs |
 | `zoom` | Ctrl + wheel from 4 px a second to 600 and back, a notch a display frame: how long those frames took. 2 sweeps, 144 frames |
 | `transcript_cut_ms`, `transcript_undo_ms` | Delete on a word of the transcript, and Undo, until the project has changed (`applied`) and the next display frame (`drawn`). 5 each |
@@ -144,6 +144,22 @@ x264 gets half the processor's threads, at most four: four from eight threads on
 The processor time is the steady number: a card saves half of it at 4K and a third at 1080p, where x264 takes most of the rest. How long a copy takes changed threefold with the other work. A clip that is light to decode gains no time on a processor this fast: 11 s of a 1440p test pattern in 10-bit HEVC took 4.6 s with the card and 3.5 s without, one run each.
 
 To see what is left for the preview, the 1080p clip was also decoded at its own speed while its copy was made, both kept on four processor threads, and frames ready more than 0.2 s late were counted. In software with four x264 threads 21 to 84 % of the frames were late in ten runs (median 52 %), with two 3 to 77 % (median 23 %), fewer in nine of the ten pairs; the copy took no measurably different time. With the card 0 to 70 % were late in five runs (median 40 %), against 63 % for the software runs beside them with two threads.
+
+**Preview copies only where the original does not play smoothly** (`crates/engine/src/plays.rs`). Every HEVC, AV1 and VP9 video and every one above 1080p used to get a copy. Now Nuzky first plays the original as the preview does: four jumps to the frame before a keyframe, the slowest there are, then a second forwards and a second backwards, with as many decoders at once as the timeline shows videos over each other. A jump may take 150 ms, playing forwards half of the time shown and backwards three quarters; a try that fails is repeated once, as other work may have held the processor, and anything slower or unknown gets a copy, as do more than four videos at once and every clip played faster than recorded or on a speed ramp, as only normal speed is tried: 1080p HEVC fell behind at four times the speed, and backwards at double speed. A try took 0.4 to 2.9 s.
+
+Measured on 27 Dec 2026 on Linux on a Ryzen 7 5800X3D (8 cores, 16 threads), where the preview decodes in software as on every system, with ten test patterns with grain of 12 or 20 s: HEVC of 720p, 1080p at 30 (with and without rows that decode in parallel) and 60 frames a second and 4K 10 bit at 30 and 60, H.264 of 1440p and 4K, and VP9 and AV1 of 1080p with a keyframe every 5 s. Imported together into the app they got 7 copies instead of 10, 338 MB instead of 514 MB. The 720p, one 1080p at 30 and the 1440p played from the original; the last is at the limit and got a copy in tries outside the app. With the program kept to two threads, only the 720p did without a copy (the five lightest were tried).
+
+From asking for a frame to having it decoded, dragging over 12 s of video there and back at 6 s of video a second; medians of 5 runs in turns, two at once are two videos over each other:
+
+| | Original, median (range) | p95 | Copy, median (range) | p95 |
+|---|---|---|---|---|
+| 720p HEVC, plays from the original now | 20 ms (20–21) | 45 ms | 12 ms (12–12) | 17 ms |
+| 720p HEVC, two at once | 22 ms (22–23) | 52 ms | 13 ms (13–13) | 19 ms |
+| 1080p HEVC, plays from the original now | 36 ms (36–38) | 81 ms | 29 ms (29–30) | 39 ms |
+| 1080p HEVC, two at once | 42 ms (40–43) | 102 ms | 31 ms (30–31) | 42 ms |
+| 4K 10-bit HEVC, still gets a copy | 104 ms (99–106) | 264 ms | 22 ms (22–22) | 29 ms |
+
+In the app two of the 1080p over each other played from the original, and a third made its copy. Not measured: a Mac, Windows, a computer that is really slow, and footage from a real phone. The results of the long project above are from before this change.
 
 ## Not changed
 

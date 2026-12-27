@@ -268,6 +268,14 @@ fn tidy(cache: &Path) -> Result<()> {
             Ok(bytes) => freed += bytes,
             Err(error) => log::warn!("prepared media no project uses stays: {error:#}"),
         }
+        freed += storage::trim_copies(cache, || {
+            match crate::with_open(|open, cache| {
+                open.project().ok().map(|project| storage::kept(cache, &project.assets))
+            }) {
+                Some(open) => open,
+                None => Some(Vec::new()),
+            }
+        });
         std::fs::write(&done, "")?;
     }
     if freed > 0 {

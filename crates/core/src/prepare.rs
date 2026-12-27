@@ -211,22 +211,36 @@ impl Sound {
     }
 }
 
-/// The preview proxies `project` needs (`nuzky_engine::proxy`): its videos without one, each with the proxy's path,
-/// leaving out those `skipped`. Proxy jobs of files that left the project stop.
-pub fn proxies_to_make(
-    project: &Project,
-    cache: &Path,
-    jobs: &Jobs,
-    skipped: &HashSet<PathBuf>,
-) -> Vec<(Asset, PathBuf)> {
+/// A video whose preview may need a proxy.
+pub struct Heavy {
+    pub asset: Asset,
+    /// The proxy's path.
+    pub path: PathBuf,
+    /// How many videos the preview decodes at once where this one shows (`nuzky_engine::plays::at_once`).
+    pub at_once: usize,
+}
+
+/// The videos of `project` without a proxy whose original is not known to play smoothly here (`nuzky_engine::plays`),
+/// leaving out those `skipped`. Proxy jobs of files that left the project stop, and the proxies it has count as used.
+pub fn proxies_to_make(project: &Project, cache: &Path, jobs: &Jobs, skipped: &HashSet<PathBuf>) -> Vec<Heavy> {
     let wanted: HashSet<&str> = project.assets.iter().map(|a| a.path.as_str()).collect();
     jobs.cancel_unwanted("proxy", |source| wanted.contains(source));
-    project
-        .assets
-        .iter()
-        .filter(|a| a.kind == AssetKind::Video && Path::new(&a.path).is_file())
-        .map(|asset| (asset.clone(), nuzky_engine::proxy::proxy_path(cache, Path::new(&asset.path))))
-        .filter(|(_, path)| !path.exists() && !skipped.contains(path))
+    let videos = project.assets.iter().filter(|a| a.kind == AssetKind::Video && Path::new(&a.path).is_file());
+    let without: Vec<_> = videos
+        .map(|asset| (asset, nuzky_engine::proxy::proxy_path(cache, Path::new(&asset.path))))
+        .filter(|(_, path)| !nuzky_engine::proxy::used(path) && !skipped.contains(path))
+        .collect();
+    if without.is_empty() {
+        return Vec::new();
+    }
+    let at_once = nuzky_engine::plays::at_once(project);
+    without
+        .into_iter()
+        .map(|(asset, path)| {
+            let at_once = at_once.get(asset.id.as_str()).copied().unwrap_or(1);
+            Heavy { asset: asset.clone(), path, at_once }
+        })
+        .filter(|heavy| !nuzky_engine::plays::known(cache, Path::new(&heavy.asset.path), heavy.at_once))
         .collect()
 }
 

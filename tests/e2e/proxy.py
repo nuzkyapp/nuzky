@@ -1,6 +1,8 @@
+import os
 import subprocess
 import time
 
+from e2e.diagnostics import restart
 from e2e.harness import CLI, WINDOWS, changed_share, export, flow, preview_crop, preview_rect, wait, webdriver
 
 TIMED = """const done = arguments[arguments.length - 1];
@@ -46,7 +48,16 @@ def shown(r, name, size):
     return preview_crop(r.work / f'{name}.png', preview_rect(r)).resize(size)
 
 
-@flow('proxy', 'Phone HEVC previews from a light copy made in the background, which Stop stops; export reads the original')
+def aged(path, days):
+    if not path.exists():
+        path.write_bytes(b'0' * 1000)
+    then = time.time() - days * 24 * 60 * 60
+    os.utime(path, (then, then))
+    return path
+
+
+@flow('proxy', 'Heavy phone HEVC previews from a light copy made in the background, which Stop stops, and light HEVC from '
+      'the original; export reads the original; copies unused for long go by themselves')
 def proxy(r):
     clip, long_clip = r.work / 'phone.mov', r.work / 'phone-long.mov'
     phone_clip(clip, 3)
@@ -114,4 +125,34 @@ def proxy(r):
     r.add_clip(long_clip.name)
     time.sleep(3)
     r.check('the next edit does not start the stopped preparation again', not job(r, 'running'), r.state()['jobs'])
+
+    # A video the computer plays smoothly gets no copy.
+    light = r.work / 'light.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=3', '-pix_fmt', 'yuv420p',
+                    '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:keyint=15', '-tag:v', 'hvc1',
+                    str(light)], check=True)
+    before = copies(r)
+    r.import_media(light)
+    folder = r.work / 'cache/nuzky/proxy'
+    found = wait(lambda: list(folder.glob(f'{light.stat().st_size}-*.plays.json')), 30)
+    r.check('a light HEVC video plays from the original, without a copy', found and copies(r) == before,
+            [p.name for p in folder.iterdir()])
     r.check('nothing shows an error', not r.errors(), r.errors())
+
+    # When Nuzky starts, the copy no project used for long goes; the open project's and a file of the user's stay.
+    r.wait_saved()
+    [own] = copies(r)
+    aged(own, 50)
+    forgotten = aged(folder / '9-9-0123456789abcdef.v2.mp4', 50)
+    foreign = aged(folder / 'holiday.mp4', 50)
+    restart(r)
+    r.check('a copy unused for 50 days goes when Nuzky starts', wait(lambda: not forgotten.exists(), 20))
+    r.check("the open project's copy and other files stay", own.exists() and foreign.exists())
+    foreign.unlink()
+
+    # A copy that went is made again when its project opens, as this video needs it.
+    own.unlink()
+    restart(r)
+    r.check('a removed copy is made again when its project opens', wait(own.exists, 120), [p.name for p in copies(r)])
+    r.shot('reopened')
+    r.check('nothing shows an error after opening again', not r.errors(), r.errors())

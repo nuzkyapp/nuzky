@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nuzky_core::jobs::check_cancelled;
-use nuzky_core::prepare::{People, Sound, placed, proxies_to_make, sound_to_decode};
+use nuzky_core::prepare::{Heavy, People, Sound, placed, proxies_to_make, sound_to_decode};
 use nuzky_engine::audio::{Chain, ensure_pcm};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{AssetKind, Project};
-use nuzky_engine::{hold, proxy};
+use nuzky_engine::{hold, plays, proxy};
 use nuzky_preview::{Engine, Msg};
 use serde_json::{Value, json};
 
@@ -110,7 +110,7 @@ fn make_voice(skipped: &Arc<Skipped>, project: &Project, cache: &Path) {
 /// comes back.
 fn copy_heavy(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, cache: &Path) {
     let left_out = skipped.copies.lock().unwrap().clone();
-    for (asset, path) in proxies_to_make(project, cache, &jobs::JOBS, &left_out) {
+    for Heavy { asset, path, at_once } in proxies_to_make(project, cache, &jobs::JOBS, &left_out) {
         let key = format!("proxy:{}", asset.path);
         let (skipped, engine, cache) = (skipped.clone(), engine.clone(), cache.to_path_buf());
         let work = move |cancel: &AtomicBool, report: jobs::Report| {
@@ -119,6 +119,9 @@ fn copy_heavy(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, c
             // A file that cannot be read shows its error in the preview.
             if !room || !proxy::wanted(&source).unwrap_or(false) {
                 skipped.copies.lock().unwrap().insert(path);
+                return Ok(Value::Null);
+            }
+            if plays::smoothly(&cache, &source, at_once, cancel) {
                 return Ok(Value::Null);
             }
             let label = format!("Preview of {}", asset.name);
