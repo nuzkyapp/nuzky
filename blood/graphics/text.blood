@@ -1,0 +1,236 @@
+/// Text of motion graphics: laid out with the bundled fonts only, so it wraps the same on every computer, and drawn
+/// from the same glyph coverage as captions, emoji included.
+namespace nz.graphics.text
+
+/// A piece of a text in one look.
+@derive(Eq) pub struct Run { pub text: str, pub color: [f32; 4], pub weight: u16 }
+
+pub struct TextStyle {
+    pub family: str
+    pub size: f32
+    pub min_size: f32
+    pub max_lines: u64
+    pub tracking: f32
+    pub line_height: f32
+    pub align: f32
+    pub tnum: bool
+    pub balance: bool
+    /// Ends in an ellipsis when it does not fit at `min_size`; without it, it keeps every character and runs wider.
+    pub ellipsis: bool
+}
+
+/// A glyph, how far its line is moved, and its baseline.
+@derive(Copy) pub struct Placed { pub glyph: nz.text.Glyph, pub dx: f32, pub baseline: f32 }
+
+pub struct TextLayout {
+    pub runs: Vec<Run>
+    pub size: f32
+    pub w: f32
+    pub h: f32
+    pub cap: f32
+    pub glyphs: Vec<Placed>
+    /// The box of each word: left, top, right, bottom.
+    pub words: Vec<[f32; 4]>
+    pub word_line: Vec<u64>
+    pub baselines: Vec<f32>
+    pub span_box: Vec<Option<[f32; 4]>>
+    /// The text did not fit its lines at its role's smallest size and ends in an ellipsis.
+    pub cut: bool
+}
+
+/// The most a text may be laid out again while it is fitted, so a pathological one cannot stall a frame.
+priv const MAX_FIT_TRIES: u64 = 400
+
+priv fn shape(mut fonts: nz.text.Fonts, runs: [Run], st: TextStyle, size: f32, wrap: Option<f32>) -> Vec<nz.text.Line> needs { nz.text.Type } {
+    let ranges = fonts.weight_ranges(st.family)
+    let spans: Vec<nz.text.Span> = []
+    for i in 0..runs.len {
+        spans.push(nz.text.Span {
+            text: runs[i].text.clone(), family: st.family.clone(), weight: nz.text.nearest_weight(ranges, runs[i].weight), metadata: i
+        })
+    }
+    let features: Vec<(str, u32)> = if st.tnum { [("tnum", 1)] } else { [] }
+    fonts.lay_out(spans, nz.text.Setting { size, line_height: size * st.line_height, wrap, letter_spacing: st.tracking, features })
+}
+
+/// The room after the last letter that does not count.
+priv fn trail(st: TextStyle, size: f32) -> f32 { std.f32.max(st.tracking, 0.0) * size }
+
+/// The widest line and how many there are, at least one.
+priv fn measure(lines: [nz.text.Line], st: TextStyle, size: f32) -> (f32, u64) {
+    let w: f32 = 0.0
+    for line in lines { w = std.f32.max(w, line.w - trail(st, size)) }
+    (w, std.num.max(lines.len, 1))
+}
+
+priv fn cap_height(mut fonts: nz.text.Fonts, lines: [nz.text.Line]) -> f32 needs { nz.text.Type } {
+    for line in lines {
+        let last: Option<(u32, u16)> = .None
+        for g in line.glyphs {
+            if last == .Some((g.font, g.weight)) { continue }
+            last = .Some((g.font, g.weight))
+            if fonts.cap_height(g.font, g.weight) is .Some(cap) { return cap }
+        }
+    }
+    0.72
+}
+
+priv fn joined(runs: [Run]) -> str {
+    let out: str = ""
+    for r in runs { out.push(r.text) }
+    out
+}
+
+priv fn truncate(runs: [Run], bytes: u64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let left = bytes
+    for r in runs {
+        if left == 0 { break }
+        let take = r.text.floor_char_boundary(std.num.min(r.text.len(), left))
+        out.push(Run { text: r.text[0..take].clone(), color: r.color, weight: r.weight })
+        left -= take
+    }
+    out
+}
+
+priv fn ends_badly(c: u32) -> bool {
+    nz.unicode.char.is_whitespace(c) || c == ',' || c == '.' || c == ';' || c == ':' || c == '-' || c == 0x2013 || c == 0x2014
+}
+
+priv fn with_ellipsis(move runs: Vec<Run>) -> Vec<Run> {
+    while !runs.is_empty() {
+        let last = runs.len() - 1
+        runs[last].text = nz.unicode.trim_end_matches(runs[last].text, ends_badly).to_owned()
+        if !runs[last].text.is_empty() || runs.len() == 1 { break }
+        runs.truncate(last)
+    }
+    if !runs.is_empty() { runs[runs.len() - 1].text.push("…") }
+    runs
+}
+
+/// Lays text out in `room` u: it keeps its size and wraps up to `max_lines`, then shrinks toward `min_size`, then
+/// ends in an ellipsis.
+pub fn lay_out(mut fonts: nz.text.Fonts, runs: [Run], st: TextStyle, room: f32, forced_w: Option<f32>) -> TextLayout needs { nz.text.Type } {
+    let avail = std.f32.max(forced_w ?? room, st.min_size)
+    let size = st.size
+    let lines: Vec<nz.text.Line> = []
+    let short: Option<Vec<Run>> = .None
+    while true {
+        lines = shape(mut fonts, runs, st, size, .Some(avail))
+        let (w, n) = measure(lines, st, size)
+        if n <= st.max_lines && w <= avail + 0.5 { break }
+        if size <= st.min_size + 1e-3 {
+            if st.ellipsis {
+                let (kept, laid) = shortened(mut fonts, runs, st, size, avail, lines)
+                short = .Some(kept)
+                lines = laid
+            } else {
+                lines = shape(mut fonts, runs, st, size, .None)
+            }
+            break
+        }
+        size = std.f32.max(size * 0.96, st.min_size)
+    }
+    let (w0, n0) = measure(lines, st, size)
+    if n0 > 1 && st.balance && short.is_none() {
+        let (lo, hi) = (w0 * 0.4, avail)
+        for _ in 0..12u64 {
+            let mid = (lo + hi) / 2.0
+            let (w, n) = measure(shape(mut fonts, runs, st, size, .Some(mid)), st, size)
+            if n <= n0 && w <= mid + 0.5 { hi = mid } else { lo = mid }
+        }
+        lines = shape(mut fonts, runs, st, size, .Some(hi))
+    }
+    let cut = short.is_some()
+    finish(mut fonts, lines, short ?? runs.to_vec(), st, size, forced_w, cut, avail)
+}
+
+/// `runs` cut to the most that fits with an ellipsis, from the end of the last line that may show.
+priv fn shortened(mut fonts: nz.text.Fonts, runs: [Run], st: TextStyle, size: f32, avail: f32, lines: [nz.text.Line]) -> (Vec<Run>, Vec<nz.text.Line>) needs { nz.text.Type } {
+    let text = joined(runs)
+    let starts = nz.text.line_starts(text)
+    let end = text.len()
+    if st.max_lines >= 1 && st.max_lines <= lines.len {
+        let line = lines[st.max_lines - 1]
+        end = 0
+        for g in line.glyphs { end = std.num.max(end, start_of(starts, line.line) + g.end) }
+    }
+    let keep = std.num.min(end, text.len())
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        let kept = with_ellipsis(truncate(runs, keep))
+        let laid = shape(mut fonts, kept, st, size, .Some(avail))
+        let (w, n) = measure(laid, st, size)
+        if (n <= st.max_lines && w <= avail + 0.5) || keep == 0 || tries > MAX_FIT_TRIES { break (kept, laid) }
+        keep = text.floor_char_boundary(keep - 1)
+    }
+}
+
+priv fn start_of(starts: [u64], line: u64) -> u64 { if line < starts.len { starts[line] } else { 0 } }
+
+/// The bytes of each word of `text`.
+priv fn words_of(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let start: Option<u64> = .None
+    for (at, c) in text.char_indices() {
+        if !nz.unicode.char.is_whitespace(c) {
+            if start.is_none() { start = .Some(at) }
+        } else if start is .Some(from) {
+            out.push((from, at))
+            start = .None
+        }
+    }
+    if start is .Some(from) { out.push((from, text.len())) }
+    out
+}
+
+priv fn blank_at(text: str, at: u64) -> bool {
+    at < text.len() && text.is_char_boundary(at) && nz.unicode.char.is_whitespace(std.text.decode_char(text, at).c)
+}
+
+priv fn finish(
+    mut fonts: nz.text.Fonts, lines: [nz.text.Line], move runs: Vec<Run>, st: TextStyle, size: f32, forced_w: Option<f32>, cut: bool, avail: f32
+) -> TextLayout needs { nz.text.Type } {
+    let cap = cap_height(mut fonts, lines) * size
+    let text = joined(runs)
+    let starts = nz.text.line_starts(text)
+    let ranges = words_of(text)
+    let trail = trail(st, size)
+    let content_w: f32 = 0.0
+    for line in lines { content_w = std.f32.max(content_w, line.w - trail) }
+    let box_w = std.f32.max(forced_w ?? content_w, std.f32.min(content_w, avail))
+    let top = (if lines.len == 0 { 0.0 } else { lines[0].y }) - cap
+    let glyphs: Vec<Placed> = []
+    let words = Vec.filled<[f32; 4]>(std.num.max(ranges.len(), 1), [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN])
+    let word_line = Vec.filled<u64>(words.len(), 0)
+    let span_box = Vec.filled<Option<[f32; 4]>>(runs.len(), .None)
+    let span_line = Vec.filled<Option<u64>>(runs.len(), .None)
+    let baselines: Vec<f32> = []
+    for li in 0..lines.len {
+        let line = lines[li]
+        let dx = (box_w - (line.w - trail)) * st.align
+        let baseline = line.y - top
+        baselines.push(baseline)
+        for g in line.glyphs {
+            glyphs.push(Placed { glyph: g, dx, baseline })
+            let byte = start_of(starts, line.line) + g.start
+            if blank_at(text, byte) { continue }
+            let x0 = g.x + dx
+            let x1 = x0 + g.w - (if g.w > trail { trail } else { 0.0 })
+            let wi = std.num.min(ranges.find_index({ r => byte >= r.0 && byte < r.1 }) ?? words.len() - 1, words.len() - 1)
+            words[wi] = [std.f32.min(words[wi][0], x0), baseline - cap, std.f32.max(words[wi][2], x1), baseline]
+            word_line[wi] = li
+            if runs.is_empty() { continue }
+            let si = std.num.min(g.metadata, runs.len() - 1)
+            if span_line[si].is_none() || span_line[si] == .Some(li) {
+                span_line[si] = .Some(li)
+                let b = span_box[si] ?? [std.f32.MAX, baseline - cap, std.f32.MIN, baseline]
+                span_box[si] = .Some([std.f32.min(b[0], x0), b[1], std.f32.max(b[2], x1), b[3]])
+            }
+        }
+    }
+    for i in 0..words.len() { if words[i][0] == std.f32.MAX { words[i] = [0.0, 0.0, 0.0, 0.0] } }
+    let h = if baselines.is_empty() { cap } else { baselines[baselines.len() - 1] }
+    TextLayout { runs, size, w: box_w, h, cap, glyphs, words, word_line, baselines, span_box, cut }
+}

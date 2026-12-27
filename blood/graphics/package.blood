@@ -1,0 +1,18 @@
+/// Motion graphics: scenes an agent writes, laid out with the bundled fonts and drawn at a time. What a scene means without
+/// drawing it is in `nz.model.scene`.
+Package {
+    name: "nz.graphics"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Clock, .Scheduler, .Stdio, .Env]
+    deps: [
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.skia", caps: [] },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+    ]
+    ffi: Ffi {}
+}

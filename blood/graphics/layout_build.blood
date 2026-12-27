@@ -1,0 +1,358 @@
+namespace nz.graphics.layout
+
+/// What every node of a scene is laid out with.
+@derive(Copy) struct Given {
+    theme: view nz.graphics.scene.Theme
+    images: view nz.serde.Sorted<ImageSize>
+    clock: nz.graphics.anim.Clock
+    numbers: view Map<str, f64>
+    /// The bundled fonts' families.
+    families: view Vec<str>
+    /// The largest size a text may take, by path, so the texts of one list share the size the smallest of them fits.
+    caps: view Map<str, f32>
+}
+
+/// What laying out has counted and seen so far.
+struct Counts {
+    on_plate: bool = false
+    ids: Vec<str> = []
+    nodes: u64 = 0
+    chars: u64 = 0
+    path_bytes: u64 = 0
+    /// Nodes laid out so far, those laid out again to share a row included.
+    builds: u64 = 0
+}
+
+/// What laying out a node counts, so a row can lay its items out again from where it started.
+@derive(Copy) struct Mark { nodes: u64, ids: u64, chars: u64, path_bytes: u64 }
+
+fn Counts.mark(c: Counts) -> Mark { Mark { nodes: c.nodes, ids: c.ids.len(), chars: c.chars, path_bytes: c.path_bytes } }
+
+fn Counts.back_to(mut c: Counts, m: Mark) {
+    c.nodes = m.nodes
+    c.ids.truncate(m.ids)
+    c.chars = m.chars
+    c.path_bytes = m.path_bytes
+}
+
+/// The entrance and exit a node takes from its container, and when they start.
+struct Inherit {
+    enter: Option<(nz.graphics.scene.Preset, f64)> = .None
+    exit: Option<(nz.graphics.scene.Preset, Option<f64>)> = .None
+}
+
+/// The room a node is laid out in: `avail` u wide, and the size its container gives it.
+@derive(Copy) struct Room { avail: f32, w: Option<f32> = .None, h: Option<f32> = .None }
+
+/// An error that already says which node it is about.
+struct Located { message: str }
+
+/// A node's size and what it draws, before it has its place.
+struct Made {
+    w: f32
+    h: f32
+    content: Content
+    children: Vec<LNode> = []
+    pad: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    grow: Option<nz.graphics.grow.Grow> = .None
+    shadow: Option<nz.graphics.depth.Drop> = .None
+}
+
+/// A container's children: which come one after another, and the entrance and exit they take from it.
+struct Siblings {
+    path: str
+    depth: u64
+    flow: Vec<u64>
+    enter: Option<(nz.graphics.scene.Preset, f64, f64)>
+    exit: Option<(nz.graphics.scene.Preset, Option<f64>, f64)>
+    duration: f64
+}
+
+fn Siblings.inherit(s: Siblings, i: u64) -> Inherit {
+    let k = s.flow.find_index({ f => f == i }) ?? 0
+    let out = Inherit {}
+    if s.enter is .Some(e) { out.enter = .Some((e.0.clone(), e.1 + k.to_f64() * e.2)) }
+    if s.exit is .Some(e) {
+        let after = if s.flow.len() > k { s.flow.len() - 1 - k } else { 0 }
+        let at = if e.1 is .Some(a) { a + k.to_f64() * e.2 } else { s.duration - (e.0.dur ?? 0.3) - after.to_f64() * e.2 }
+        out.exit = .Some((e.0.clone(), .Some(at)))
+    }
+    out
+}
+
+priv fn target_of(kind: str) -> nz.graphics.anim.Target {
+    match kind {
+        "text" => .Text
+        "number" => .Number
+        "path" | "ellipse" => .Path
+        "stack" | "row" | "group" | "plate" => .Container
+        _ => .Leaf
+    }
+}
+
+priv fn is_container(kind: str) -> bool { kind == "stack" || kind == "row" || kind == "group" || kind == "plate" }
+
+priv fn kinds() -> Vec<str> { ["text", "number", "box", "ellipse", "path", "stack", "row", "group", "plate", "image"] }
+
+priv fn children_of(v: nz.serde.Value) -> Option<view Vec<nz.serde.Value>> from { v } {
+    let held = v.get("children")?
+    held.as_list()
+}
+
+/// Lays out the node `v` at `path` of the scene, `depth` nodes deep.
+priv fn build(
+    mut fonts: nz.text.Fonts, mut ctx: Counts, on: Given, v: nz.serde.Value, path: str, depth: u64, room: Room, inherit: Inherit
+) -> LNode needs { nz.text.Type } fails { Located } {
+    let spec = nz.graphics.scene.parse_node(v, path) catch { nz.model.Error { message, .. } => fail Located { message } }
+    try { build_node(mut fonts, mut ctx, on, v, spec, path, depth, room, inherit)? } catch {
+        nz.model.Error { message, .. } => {
+            let id: str = if spec.id is .Some(id) { " (id \"$id\")" } else { "" }
+            fail Located { message: "$path$id: $message" }
+        }
+        _ => ?
+    }
+}
+
+/// The entrance and exit tracks a node gets.
+struct Moves {
+    motion: nz.graphics.anim.Motion = nz.graphics.anim.Motion {}
+    presence: Vec<nz.graphics.anim.Track> = []
+    pivot: Option<[f32; 2]> = .None
+    flip_out: Option<(f64, [f32; 2])> = .None
+    child_enter: Option<(nz.graphics.scene.Preset, f64, f64)> = .None
+    child_exit: Option<(nz.graphics.scene.Preset, Option<f64>, f64)> = .None
+}
+
+priv fn plain_fade() -> nz.graphics.scene.Preset { nz.graphics.scene.Preset { preset: "fade", dur: .Some(0.3) } }
+
+/// The preset for each child of a container that staggers it.
+priv fn each(p: nz.graphics.scene.Preset) -> nz.graphics.scene.Preset {
+    let out = p.clone()
+    out.stagger = .None
+    out
+}
+
+fn Moves.enter(mut m: Moves, spec: nz.graphics.scene.NodeSpec, on: Given, inherit: Inherit) fails { nz.model.Error } {
+    let (p, at) = if spec.enter is .Some(p) {
+        (p.clone(), if p.at is .Some(at) { on.clock.resolve(at)? } else { 0.0 })
+    } else if inherit.enter is .Some(given) {
+        (given.0.clone(), given.1)
+    } else {
+        return
+    }
+    let target = target_of(spec.kind)
+    if p.stagger is .Some(stagger) && is_container(spec.kind) {
+        m.child_enter = .Some((each(p), at, stagger))
+        if spec.fill.is_some() || spec.kind == "plate" { let _ = nz.graphics.anim.apply_enter(mut m.motion, plain_fade(), at, .Container)? }
+        return
+    }
+    if nz.graphics.anim.entered(p, at, target) is .Some(track) { m.presence.push(track) }
+    m.pivot = nz.graphics.anim.apply_enter(mut m.motion, p, at, target)?
+}
+
+fn Moves.exit(mut m: Moves, spec: nz.graphics.scene.NodeSpec, on: Given, inherit: Inherit, children: u64) fails { nz.model.Error } {
+    let start: Option<f64> = .None
+    let p = if spec.exit is .Some(p) {
+        if p.at is .Some(at) { start = .Some(on.clock.resolve(at)?) }
+        p.clone()
+    } else if inherit.exit is .Some(given) {
+        start = given.1
+        given.0.clone()
+    } else {
+        return
+    }
+    let end = on.clock.duration
+    if p.stagger is .Some(stagger) && is_container(spec.kind) {
+        m.child_exit = .Some((each(p), start, stagger))
+        if spec.fill.is_some() || spec.kind == "plate" {
+            let last: Option<f64> = if start is .Some(a) { .Some(a + (std.num.max(children, 1).to_f64() - 1.0) * stagger) } else { .None }
+            let _ = nz.graphics.anim.apply_exit(mut m.motion, plain_fade(), last, end)?
+        }
+        return
+    }
+    if nz.graphics.anim.left(p, start, end) is .Some(track) { m.presence.push(track) }
+    let pivot = nz.graphics.anim.apply_exit(mut m.motion, p, start, end)?
+    if pivot is .Some(edge) && p.preset == "flip" { m.flip_out = .Some((start ?? end - nz.graphics.anim.exit_dur(p), edge)) }
+    if m.pivot.is_none() { m.pivot = pivot }
+}
+
+priv fn track(on: Given, spec: Option<nz.graphics.scene.AnimSpec>, what: str) -> Option<nz.graphics.anim.Track> fails { nz.model.Error } {
+    let .Some(keys) = spec else { return .None }
+    match try on.clock.track(keys) { .Ok(track) => .Some(track), .Err(e) => fail bad("$what: ${e.message}") }
+}
+
+priv fn add(mut to: Vec<nz.graphics.anim.Track>, on: Given, spec: Option<nz.graphics.scene.AnimSpec>, what: str) fails { nz.model.Error } {
+    if move track(on, spec, what)? is .Some(track) { to.push(track) }
+}
+
+priv fn few_keys(spec: Option<nz.graphics.scene.AnimSpec>, what: str) fails { nz.model.Error } {
+    if spec is .Some(a) && a.keys() > MAX_KEYS { fail bad("$what has more than $MAX_KEYS keyframes") }
+}
+
+priv fn finite(tracks: [nz.graphics.anim.Track], most: f64) -> bool {
+    for t in tracks { for k in t.keys { if !k.value.is_finite() || k.value.abs() > most { return false } } }
+    true
+}
+
+/// Adds the keyframes the node has of its own.
+fn Moves.keyframes(mut m: Moves, s: nz.graphics.scene.NodeSpec, on: Given) fails { nz.model.Error } {
+    few_keys(s.x, "x")?
+    few_keys(s.y, "y")?
+    few_keys(s.rotation, "rotation")?
+    few_keys(s.scale, "scale")?
+    few_keys(s.scale_x, "scaleX")?
+    few_keys(s.scale_y, "scaleY")?
+    few_keys(s.opacity, "opacity")?
+    few_keys(s.tilt_x, "tiltX")?
+    few_keys(s.tilt_y, "tiltY")?
+    few_keys(s.blur, "blur")?
+    few_keys(s.trim, "trim")?
+    few_keys(s.trim_start, "trimStart")?
+    few_keys(s.value, "value")?
+    add(mut m.motion.x, on, s.x, "x")?
+    add(mut m.motion.y, on, s.y, "y")?
+    add(mut m.motion.rotation, on, s.rotation, "rotation")?
+    add(mut m.motion.scale, on, s.scale, "scale")?
+    add(mut m.motion.sx, on, s.scale_x, "scaleX")?
+    add(mut m.motion.sy, on, s.scale_y, "scaleY")?
+    add(mut m.motion.opacity, on, s.opacity, "opacity")?
+    add(mut m.motion.tilt_x, on, s.tilt_x, "tiltX")?
+    add(mut m.motion.tilt_y, on, s.tilt_y, "tiltY")?
+    add(mut m.motion.blur, on, s.blur, "blur")?
+    let most = nz.graphics.depth.MAX_BLUR
+    if !finite(m.motion.tilt_x, 3600.0) || !finite(m.motion.tilt_y, 3600.0) || !finite(m.motion.blur, most) {
+        fail bad("tiltX and tiltY are from -3600 to 3600 degrees, blur from 0 to ${nz.model.display_f64(most)} u")
+    }
+    add(mut m.motion.trim, on, s.trim, "trim")?
+    m.motion.trim_start = track(on, s.trim_start, "trimStart")?
+}
+
+/// A size in u and whether it fills its container.
+priv fn dim(d: Option<nz.graphics.scene.Dim>, on: Given) -> (Option<f32>, bool) fails { nz.model.Error } {
+    let .Some(size) = d else { return (.None, false) }
+    match size {
+        .U(v) => (.Some(v), false)
+        .Word(w) => {
+            if w == "fill" { return (.None, true) }
+            fail bad("bad size \"$w\" (a number in u, \"fill\", or {value, of, max})")
+        }
+        .Share(share) => {
+            let own = number_of(on, share.value)?
+            let largest = own
+            for id in share.of { largest = std.f64.max(largest, number_of(on, id)?) }
+            let ratio = if largest > 0.0 { std.f64.clamp(own / largest, 0.0, 1.0) } else { 0.0 }
+            (.Some(share.max * ratio.to_f32()), false)
+        }
+    }
+}
+
+priv fn number_of(on: Given, id: str) -> f64 fails { nz.model.Error } {
+    on.numbers.lookup_str(id) ?? fail bad("size names no number id \"$id\"")
+}
+
+priv fn some_color(c: Option<str>, theme: nz.graphics.scene.Theme) -> Option<[f32; 4]> fails { nz.model.Error } {
+    if c is .Some(name) { .Some(parse_color(name, theme)?) } else { .None }
+}
+
+priv fn stroke_of(color: Option<str>, width: Option<f32>, usual: f32, theme: nz.graphics.scene.Theme) -> Option<Outline> fails { nz.model.Error } {
+    let .Some(c) = color else { return .None }
+    let w = width ?? usual
+    if !within(w, 0.0, MAX_STROKE) { fail bad("strokeWidth must be from 0 to ${whole(MAX_STROKE)} u") }
+    .Some(Outline { color: parse_color(c, theme)?, width: w })
+}
+
+priv fn check_dash(dash: Option<[f32; 2]>) fails { nz.model.Error } {
+    let .Some(d) = dash else { return }
+    if !(d[0] >= 0.0 && d[1] > 0.0 && d[0] <= MAX_SIDE && d[1] <= MAX_SIDE) { fail bad("dash is [on, off] in u, off above 0") }
+}
+
+priv fn align_frac(s: Option<str>) -> f32 fails { nz.model.Error } {
+    let .Some(name) = s else { return 0.0 }
+    match name {
+        "start" | "left" | "top" => 0.0
+        "center" => 0.5
+        "end" | "right" | "bottom" | "baseline" => 1.0
+        o => fail bad("bad align \"$o\" (start, center, end)")
+    }
+}
+
+/// Where a place such as `topLeft` lines up, from 0 to 1 across and down.
+pub fn place_frac(s: str) -> (f32, f32) fails { nz.model.Error } {
+    match s {
+        "topLeft" => (0.0, 0.0)
+        "top" => (0.5, 0.0)
+        "topRight" => (1.0, 0.0)
+        "left" => (0.0, 0.5)
+        "center" => (0.5, 0.5)
+        "right" => (1.0, 0.5)
+        "bottomLeft" => (0.0, 1.0)
+        "bottom" => (0.5, 1.0)
+        "bottomRight" => (1.0, 1.0)
+        o => fail bad("bad place \"$o\" (topLeft, top, topRight, left, center, right, bottomLeft, bottom, bottomRight)")
+    }
+}
+
+priv fn build_node(
+    mut fonts: nz.text.Fonts, mut ctx: Counts, on: Given, v: nz.serde.Value, spec: nz.graphics.scene.NodeSpec, path: str, depth: u64
+    room: Room, inherit: Inherit
+) -> LNode needs { nz.text.Type } fails { nz.model.Error, Located } {
+    ctx.nodes += 1
+    if ctx.nodes > MAX_NODES { fail bad("a scene has at most $MAX_NODES nodes") }
+    if depth > MAX_DEPTH { fail bad("nodes nest at most $MAX_DEPTH deep") }
+    ctx.builds += 1
+    let kind = spec.kind
+    if !kinds().contains(kind) { fail bad("unknown type \"$kind\" (types: ${std.text.join(kinds(), ", ")})") }
+    if spec.grow.is_some() && !is_container(kind) { fail bad("grow works on a stack, row, plate or group") }
+    if spec.blend.is_some() && kind != "box" && kind != "ellipse" && kind != "path" { fail bad("blend works on a box, ellipse or path") }
+    if kind != "image" && (spec.asset_id.is_some() || spec.crop.is_some() || spec.parts.is_some() || spec.mark.is_some()) {
+        fail bad("assetId, crop, parts and mark belong to an image")
+    }
+    if spec.id is .Some(id) {
+        if ctx.ids.contains(id) { fail bad("id \"$id\" is used twice") }
+        ctx.ids.push(id.clone())
+    }
+    let index = ctx.nodes
+    let held: u64 = if children_of(v) is .Some(list) { list.len() } else { 0 }
+    let m = Moves {}
+    m.enter(spec, on, inherit)?
+    m.exit(spec, on, inherit, held)?
+    m.keyframes(spec, on)?
+
+    let (w_spec, w_fill) = dim(spec.w, on)?
+    let (h_spec, _) = dim(spec.h, on)?
+    if !within(w_spec ?? 0.0, 0.0, MAX_SIDE) || !within(h_spec ?? 0.0, 0.0, MAX_SIDE) { fail bad("w and h are from 0 to ${whole(MAX_SIDE)} u") }
+    check_dash(spec.dash)?
+    let blend = blend_of(spec.blend)?
+    let sides = Sides { w: w_spec, w_fill, h: h_spec, blend }
+    let Moves { motion, presence, pivot: preset_pivot, flip_out, child_enter, child_exit } = move m
+    let made = match kind {
+        "text" => made_text(mut fonts, mut ctx, on, spec, path, room)?
+        "number" => made_number(mut fonts, on, ctx.on_plate, spec, path, room, mut motion)?
+        "box" | "ellipse" => made_shape(on, spec, room, sides)?
+        "image" => made_image(on, spec, room, sides)?
+        "path" => made_path(mut ctx, on, spec, room, sides)?
+        _ => {
+            let siblings = Siblings { path: path.clone(), depth, flow: [], enter: child_enter, exit: child_exit, duration: on.clock.duration }
+            made_container(mut fonts, mut ctx, on, v, spec, siblings, room, sides)?
+        }
+    }
+    let pv: [f32; 2] = if spec.pivot is .Some(p) {
+        match p {
+            .Name(n) => {
+                let at = place_frac(n)?
+                [at.0, at.1]
+            }
+            .Frac(f) => f
+        }
+    } else {
+        preset_pivot ?? [0.5, 0.5]
+    }
+    let Made { w, h, content, children, pad, grow, shadow } = move made
+    let exit_pivot: Option<(f64, (f32, f32))> = if flip_out is .Some(out) && spec.pivot.is_none() { .Some((out.0, (out.1[0] * w, out.1[1] * h))) } else { .None }
+    LNode {
+        index, id: spec.id.clone(), path: path.clone(), kind: kind.clone(), x: 0.0, y: 0.0, w, h, content
+        moving: grow.is_some() || children.find_index({ c => c.moving }).is_some()
+        children, motion, pivot: (pv[0] * w, pv[1] * h), exit_pivot, pad, grow
+        slot: nz.graphics.grow.Slot { presence, ..nz.graphics.grow.Slot.new() }, shadow
+    }
+}

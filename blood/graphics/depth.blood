@@ -1,0 +1,228 @@
+/// Depth of motion graphics: a drop shadow under a filled node, a tilt into the picture and a blur. `nz.skia` draws
+/// flat, so a tilted or blurred node is drawn flat into a picture of its own first; a blur blurs that picture, and a
+/// tilt maps it onto the frame through the tilt's perspective, sampled from smaller copies where it is foreshortened.
+namespace nz.graphics.depth
+
+/// How far the viewer is from a tilted node, in its u: the larger, the flatter the perspective.
+pub const PERSPECTIVE: f32 = 1400.0
+/// Bounds a shadow from any file stays within, in u.
+pub const MAX_SHADOW_BLUR: f32 = 200.0
+pub const MAX_SHADOW_OFFSET: f32 = 200.0
+pub const MAX_BLUR: f64 = 200.0
+/// A tilt this small in degrees moves the corners of an 800 u card less than a pixel even at 4K, so it is drawn flat.
+priv const MIN_TILT: f32 = 0.05
+/// A blur this small in pixels does not show.
+priv const MIN_BLUR_PX: f32 = 0.3
+/// The most a tilted node's picture is drawn larger so the part nearest the viewer stays sharp.
+priv const MAX_SUPERSAMPLE: f32 = 2.0
+/// The largest side of the picture a tilted or blurred node is drawn into.
+priv const MAX_LAYER_SIDE: f32 = 8192.0
+
+/// A drop shadow: offset and blur in the node's u, the blur as a CSS box-shadow's, and its colour.
+@derive(Copy, Eq) pub struct Drop { pub x: f32, pub y: f32, pub blur: f32, pub color: [f32; 4] }
+
+/// The shadow `"shadow": true` gives: soft and below, so a card reads as lifted off the picture.
+pub fn usual_drop() -> Drop { Drop { x: 0.0, y: 14.0, blur: 36.0, color: [0.0, 0.0, 0.0, 0.42] } }
+
+/// How far past the node's outline the shadow reaches, in its u.
+pub fn Drop.reach(d: Drop) -> f32 { d.blur * 1.5 + std.f32.max(d.x.abs(), d.y.abs()) }
+
+/// How far past its box a node and what it holds may draw because of shadows, blur and tilt, in u.
+pub fn reach(n: nz.graphics.layout.LNode) -> f32 {
+    let blur = 0.0
+    for track in n.motion.blur { for k in track.keys { blur = std.f64.max(blur, k.value) } }
+    let own: f32 = if n.shadow is .Some(s) { s.reach() } else { 0.0 }
+    let flat = std.f32.max(own, blur.to_f32() * 3.0)
+    for c in n.children { flat = std.f32.max(flat, reach(c)) }
+    flat + tilted(n, flat)
+}
+
+/// The step between the angles the room for a tilt is measured at, in degrees.
+priv const TILT_STEP: f32 = 3.0
+
+/// The angles the tracks pass through between two scene times, a little past their keyframes.
+priv fn angles(tracks: [nz.graphics.anim.Track], from: f64, to: f64) -> (f32, f32) {
+    let (lo, hi): (f64, f64) = (0.0, 0.0)
+    for track in tracks {
+        let (least, most): (f64, f64) = (std.f64.min(track.at(from), 0.0), std.f64.max(track.at(from), 0.0))
+        least = std.f64.min(least, track.at(to))
+        most = std.f64.max(most, track.at(to))
+        for k in track.keys {
+            if k.at < from || k.at > to { continue }
+            least = std.f64.min(least, k.value)
+            most = std.f64.max(most, k.value)
+        }
+        lo += least
+        hi += most
+    }
+    let past = 0.15 * (hi - lo)
+    (std.f64.max(lo - past, -89.0).to_f32(), std.f64.min(hi + past, 89.0).to_f32())
+}
+
+priv fn steps(range: (f32, f32)) -> Vec<f32> {
+    let count = std.f32.max(std.f32.ceil((range.1 - range.0) / TILT_STEP), 1.0).to_u64()
+    [range.0 + (range.1 - range.0) * i.to_f32() / count.to_f32() for i in 0..count + 1]
+}
+
+/// How far past the node's box, grown by `flat`, its tilt can bring the nearer edge, in u. It is measured over every
+/// angle the tilt passes through, not at moments of the scene: the nearer edge reaches furthest partway through a
+/// turn, and an ease that overshoots goes a little past the keyframes.
+priv fn tilted(n: nz.graphics.layout.LNode, flat: f32) -> f32 {
+    let (always_from, always_to) = (std.f64.NEG_INFINITY, std.f64.INFINITY)
+    let spans: Vec<((f32, f32), f64, f64)> = [(n.pivot, always_from, always_to)]
+    if n.exit_pivot is .Some(out) { spans = [(n.pivot, always_from, out.0), (out.1, out.0, always_to)] }
+    let b: [f32; 4] = [-flat, -flat, n.w + flat, n.h + flat]
+    let most: f32 = 0.0
+    for (pivot, from, to) in spans {
+        let (x, y) = (angles(n.motion.tilt_x, from, to), angles(n.motion.tilt_y, from, to))
+        if x.0 == 0.0 && x.1 == 0.0 && y.0 == 0.0 && y.1 == 0.0 { continue }
+        let at_pivot = nz.skia.Transform.from_translate(pivot.0, pivot.1)
+        for tilt_x in steps(x) {
+            for tilt_y in steps(y) {
+                let .Some(w) = warp(at_pivot, (tilt_x, tilt_y)) else { continue }
+                let .Some(o) = w.map_rect(b) else { continue }
+                most = std.f32.max(std.f32.max(most, b[0] - o[0]), b[1] - o[1])
+                most = std.f32.max(std.f32.max(most, o[2] - b[2]), o[3] - b[3])
+            }
+        }
+    }
+    most
+}
+
+/// A projective map of the plane, row by row: x' = (a x + b y + c) / (g x + h y + i), y' = (d x + e y + f) / (…).
+@derive(Copy, Eq) pub struct Warp { pub m: [f32; 9] }
+
+pub fn Warp.affine(t: nz.skia.Transform) -> Warp { Warp { m: [t.sx, t.kx, t.tx, t.ky, t.sy, t.ty, 0.0, 0.0, 1.0] } }
+
+/// `w` after `other`: a point goes through `other` first.
+pub fn Warp.then(w: Warp, other: Warp) -> Warp {
+    let (a, b) = (w.m, other.m)
+    let out: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for r in 0..3u64 {
+        for c in 0..3u64 { out[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c] }
+    }
+    Warp { m: out }
+}
+
+pub fn Warp.invert(w: Warp) -> Option<Warp> {
+    let m = w.m
+    let c: [f32; 9] = [
+        m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4]
+        m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5]
+        m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3]
+    ]
+    let det = m[0] * c[0] + m[1] * c[3] + m[2] * c[6]
+    if !(det.abs() > 1e-12 && det.is_finite()) { return .None }
+    for i in 0..9u64 { c[i] = c[i] / det }
+    .Some(Warp { m: c })
+}
+
+/// The point's homogeneous weight: how much farther than the plane it is drawn on, 1 on it.
+pub fn Warp.weight(w: Warp, x: f32, y: f32) -> f32 { w.m[6] * x + w.m[7] * y + w.m[8] }
+
+/// Where the point goes, or `.None` when it goes behind the viewer.
+pub fn Warp.map(w: Warp, x: f32, y: f32) -> Option<(f32, f32)> {
+    let m = w.m
+    let far = w.weight(x, y)
+    if !(far > 1e-3) { return .None }
+    .Some(((m[0] * x + m[1] * y + m[2]) / far, (m[3] * x + m[4] * y + m[5]) / far))
+}
+
+/// The box around where the rectangle goes, or `.None` when part of it goes behind the viewer.
+pub fn Warp.map_rect(w: Warp, r: [f32; 4]) -> Option<[f32; 4]> {
+    let o: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+    for i in 0..4u64 {
+        let (x, y) = w.map(r[(i & 1) * 2], r[(i & 2) + 1])?
+        o = [std.f32.min(o[0], x), std.f32.min(o[1], y), std.f32.max(o[2], x), std.f32.max(o[3], y)]
+    }
+    .Some(o)
+}
+
+/// The node's tilt at `t` in degrees about its horizontal and vertical axes, when it has one.
+pub fn tilt(n: nz.graphics.layout.LNode, t: f64) -> Option<(f32, f32)> {
+    let (x, y) = (n.motion.tilt_x(t), n.motion.tilt_y(t))
+    if x.abs() > MIN_TILT || y.abs() > MIN_TILT { .Some((x, y)) } else { .None }
+}
+
+/// Rust's `to_radians` of an `f32`.
+priv fn radians(degrees: f32) -> f32 { degrees * 0.017453292 }
+
+/// A tilt about the origin of the node's own plane, in perspective: `tilt_x` tips its top edge away from the viewer,
+/// `tilt_y` its right edge.
+priv fn perspective(tilt: (f32, f32)) -> Warp {
+    let (st, ct) = std.f32.sin_cos(radians(tilt.0))
+    let (sp, cp) = std.f32.sin_cos(radians(tilt.1))
+    let d = PERSPECTIVE
+    Warp { m: [cp, st * sp, 0.0, 0.0, ct, 0.0, sp / d, -st * cp / d, 1.0] }
+}
+
+/// The tilt as a map of the coordinates the node is drawn in: `at_pivot` takes the node's pivot, unscaled, to them.
+pub fn warp(at_pivot: nz.skia.Transform, tilt: (f32, f32)) -> Option<Warp> {
+    let w = Warp.affine(at_pivot)
+    .Some(w.then(perspective(tilt)).then(w.invert()?))
+}
+
+/// The node's tilt at `t` as a map of the coordinates `flat`, its transform without the tilt, draws it in.
+pub fn warp_of(n: nz.graphics.layout.LNode, t: f64, flat: nz.skia.Transform) -> Option<Warp> {
+    let tilt = tilt(n, t)?
+    let (px, py) = nz.graphics.draw.tilt_pivot_at(n, t)
+    warp(flat.pre_translate(px, py), tilt)
+}
+
+/// How blurred the node is at `t` in the pixels of `world`, when it shows.
+pub fn blur_px(n: nz.graphics.layout.LNode, t: f64, world: nz.skia.Transform) -> Option<f32> {
+    let px = n.motion.blur(t) * scale_of(world)
+    if px >= MIN_BLUR_PX { .Some(px) } else { .None }
+}
+
+/// How much larger the transform draws, whichever way it turns.
+pub fn scale_of(t: nz.skia.Transform) -> f32 { std.f32.sqrt((t.sx * t.sy - t.kx * t.ky).abs()) }
+
+/// Whether the node is drawn through a picture of its own because it is tilted or blurred at `t`.
+pub fn deep(n: nz.graphics.layout.LNode, t: f64, world: nz.skia.Transform) -> bool {
+    if n.motion.tilt_x.is_empty() && n.motion.tilt_y.is_empty() && n.motion.blur.is_empty() { return false }
+    tilt(n, t).is_some() || blur_px(n, t, world).is_some()
+}
+
+/// `b`, the box a node draws in with transform `flat`, grown by its blur and taken through its tilt.
+pub fn spread(n: nz.graphics.layout.LNode, t: f64, flat: nz.skia.Transform, b: [f32; 4]) -> [f32; 4] {
+    let r = (blur_px(n, t, flat) ?? 0.0) * 3.0
+    let soft: [f32; 4] = [b[0] - r, b[1] - r, b[2] + r, b[3] + r]
+    if warp_of(n, t, flat) is .Some(w) { w.map_rect(soft) ?? soft } else { soft }
+}
+
+/// How much larger than drawn flat the tilt shows any corner of `b`, from 1 to `MAX_SUPERSAMPLE`.
+priv fn magnification(w: Warp, b: [f32; 4]) -> f32 {
+    let most: f32 = 1.0
+    for i in 0..4u64 {
+        let weight = w.weight(b[(i & 1) * 2], b[(i & 2) + 1])
+        if weight > 1e-3 { most = std.f32.max(most, 1.0 / weight) }
+    }
+    std.f32.min(most, MAX_SUPERSAMPLE)
+}
+
+/// Where the picture of a tilted or blurred node goes: the part of the coordinates it is drawn in, from `origin`,
+/// `scale` pixels to each of theirs. It moves with the node; the picture is the same wherever it is.
+@derive(Copy) pub struct Place { pub origin: (f32, f32), pub scale: f32, pub size: (u32, u32) }
+
+/// The place for the box `drawn` of what a picture of size `target` shows of the node, or `.None` when nothing of it shows.
+pub fn Place.new(drawn: [f32; 4], warp: Option<Warp>, blur: f32, target: (f32, f32)) -> Option<Place> {
+    let room: [f32; 4] = if warp.is_some() {
+        [-target.0, -target.1, 2.0 * target.0, 2.0 * target.1]
+    } else {
+        [-3.0 * blur, -3.0 * blur, target.0 + 3.0 * blur, target.1 + 3.0 * blur]
+    }
+    let b: [f32; 4] = [std.f32.max(drawn[0], room[0]), std.f32.max(drawn[1], room[1]), std.f32.min(drawn[2], room[2]), std.f32.min(drawn[3], room[3])]
+    let (x0, y0) = (std.f32.floor(b[0]), std.f32.floor(b[1]))
+    let (w, h) = (std.f32.ceil(b[2]) - x0, std.f32.ceil(b[3]) - y0)
+    if w <= 0.0 || h <= 0.0 { return .None }
+    let most: f32 = if warp is .Some(wp) { magnification(wp, b) } else { 1.0 }
+    let larger = if most < 1.1 { 1.0 } else { std.f32.ceil(most * 4.0) / 4.0 }
+    let scale = std.f32.max(std.f32.min(larger, MAX_LAYER_SIDE / std.f32.max(w, h)), 0.05)
+    .Some(Place { origin: (x0, y0), scale, size: (std.f32.ceil(w * scale).to_u32(), std.f32.ceil(h * scale).to_u32()) })
+}
+
+/// The transform that draws what `world` draws into the picture.
+pub fn Place.draw_into(p: Place, world: nz.skia.Transform) -> nz.skia.Transform {
+    nz.skia.Transform.from_scale(p.scale, p.scale).pre_translate(-p.origin.0, -p.origin.1).pre_concat(world)
+}

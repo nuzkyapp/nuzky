@@ -1,0 +1,394 @@
+/// Lays a scene out once per scene, values, cue times and canvas: sizes come from text and containers, motion from
+/// keyframes and presets. Drawing a frame only evaluates the motion.
+namespace nz.graphics.layout
+
+@derive(Copy) pub struct Role {
+    pub size: f32, pub weight: u16, pub min: f32, pub lines: u64, pub tracking: f32, pub line_height: f32, pub upper: bool
+}
+
+priv const ROLES: str = "display, title, body, label"
+
+pub fn role(name: str) -> Option<Role> {
+    match name {
+        "display" => .Some(Role { size: 112.0, weight: 800, min: 64.0, lines: 2, tracking: -0.025, line_height: 1.0, upper: false })
+        "title" => .Some(Role { size: 56.0, weight: 700, min: 36.0, lines: 2, tracking: -0.015, line_height: 1.1, upper: false })
+        "body" => .Some(Role { size: 36.0, weight: 500, min: 28.0, lines: 3, tracking: -0.005, line_height: 1.28, upper: false })
+        "label" => .Some(Role { size: 24.0, weight: 650, min: 20.0, lines: 1, tracking: 0.08, line_height: 1.2, upper: true })
+        _ => .None
+    }
+}
+
+/// How much larger a graphic is drawn on a vertical canvas, where a phone shows the whole frame at the width of a
+/// 16:9 video's height and text sized for 16:9 reads small.
+pub const VERTICAL_SCALE: f32 = 1.25
+
+/// Bounds a scene from any file stays within, so it cannot hang a frame or ask for unbounded memory.
+priv const MAX_NODES: u64 = 200
+priv const MAX_DEPTH: u64 = 8
+priv const MAX_TEXT_CHARS: u64 = 2000
+priv const MAX_PATH_BYTES: u64 = 8192
+priv const MAX_KEYS: u64 = 64
+priv const MAX_STROKE: f32 = 100.0
+priv const MAX_SIDE: f32 = 4000.0
+/// Rows stop sharing their width again once a scene has laid out this many nodes.
+priv const MAX_BUILDS: u64 = 4 * MAX_NODES
+/// Times a scene is laid out again so the texts of a list share one size.
+priv const MAX_LIST_PASSES: u64 = 3
+/// How far in u a root may run past the safe area before it is drawn smaller, as a text may run past its width.
+priv const SAFE_SLACK: f32 = 1.0
+/// The most room around the artboard shadows and blur get, in u.
+priv const MAX_MARGIN: f32 = 320.0
+
+priv fn bad(text: str) -> nz.model.Error { nz.model.Error.new(text) }
+
+priv fn text_or(s: Option<str>, usual: str) -> str { if s is .Some(own) { own.clone() } else { usual.clone() } }
+
+priv fn within(x: f32, least: f32, most: f32) -> bool { x >= least && x <= most }
+
+/// The digits Rust's `{:.0}` writes.
+priv fn whole(x: f32) -> str { std.text.fmt_f32_fixed_ties_even(x, 0) }
+
+/// `#RGB`, `#RRGGBB`, `#RRGGBBAA`, or a name of the theme or of white, black and transparent.
+pub fn parse_color(s: str, theme: nz.graphics.scene.Theme) -> [f32; 4] fails { nz.model.Error } {
+    let named = match s {
+        "text" => theme.text.clone()
+        "muted" => theme.muted.clone()
+        "accent" => theme.accent.clone()
+        "plate" => theme.plate.clone()
+        "ink" => theme.ink.clone()
+        "white" => "#FFFFFF"
+        "black" => "#000000"
+        "transparent" => "#00000000"
+        other => other.clone()
+    }
+    let .Some(c) = hex_color(named) else {
+        fail bad("bad colour \"$s\" (use #RRGGBB, #RRGGBBAA or text, muted, accent, plate, ink)")
+    }
+    [c[0].to_f32() / 255.0, c[1].to_f32() / 255.0, c[2].to_f32() / 255.0, c[3].to_f32() / 255.0]
+}
+
+priv fn hex_color(s: str) -> Option<[u32; 4]> {
+    if !s.starts_with("#") { return .None }
+    match s.len() {
+        4 => .Some([hex(s, 1, 1)? * 17, hex(s, 2, 1)? * 17, hex(s, 3, 1)? * 17, 255])
+        7 => .Some([hex(s, 1, 2)?, hex(s, 3, 2)?, hex(s, 5, 2)?, 255])
+        9 => .Some([hex(s, 1, 2)?, hex(s, 3, 2)?, hex(s, 5, 2)?, hex(s, 7, 2)?])
+        _ => .None
+    }
+}
+
+/// `n` digits from `at`, the first of two may be a plus as Rust's `from_str_radix` takes one.
+priv fn hex(s: str, at: u64, n: u64) -> Option<u32> {
+    let from = if n == 2 && s.byte(at) == '+' { at + 1 } else { at }
+    let out: u32 = 0
+    for i in from..at + n {
+        let b = s.byte(i)
+        let digit = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+        out = out * 16 + digit.to_u32()
+    }
+    .Some(out)
+}
+
+/// A flattened outline and the length up to each of its points.
+pub struct Poly { pub pts: Vec<(f32, f32)>, pub cum: Vec<f32>, pub closed: bool }
+
+/// A stroke's colour and its width in u.
+@derive(Copy, Eq) pub struct Outline { pub color: [f32; 4], pub width: f32 }
+
+pub struct ShapeData {
+    pub path: nz.skia.bez.BezPath
+    pub fill: Option<[f32; 4]>
+    pub stroke: Option<Outline>
+    pub dash: Option<[f32; 2]>
+    pub round_cap: bool
+    pub polys: Vec<Poly>
+    pub total: f32
+    pub blend: Blend = .Normal
+}
+
+/// How a shape's paint mixes with what the graphic drew under it, never with the footage.
+@derive(Copy, Eq, Show) pub enum Blend { Normal, Multiply, Screen }
+
+priv fn blend_of(s: Option<str>) -> Blend fails { nz.model.Error } {
+    let .Some(name) = s else { return .Normal }
+    match name {
+        "normal" => .Normal
+        "multiply" => .Multiply
+        "screen" => .Screen
+        o => fail bad("bad blend \"$o\" (normal, multiply, screen)")
+    }
+}
+
+/// What an image node needs of the media its `assetId` names: the picture's upright size in pixels, or why it cannot
+/// show it.
+@derive(Eq, Show) pub enum ImageSize { Pixels(u32, u32), Fault(str) }
+
+pub struct ImageContent {
+    pub asset_id: str
+    /// The part of the upright picture the node shows, as shares of its width and height: left, top, right, bottom.
+    pub src: [f32; 4]
+    pub radius: f32
+    pub stroke: Option<Outline>
+    /// Pieces of the picture instead of `src`.
+    pub pieces: Vec<Piece>
+    pub mark: Option<Marker>
+}
+
+/// A piece of a picture, as shares of it, and its place in the node's box: left, top, right, bottom.
+@derive(Copy) pub struct Piece { pub src: [f32; 4], pub at: [f32; 4] }
+
+/// A marker that runs over places of the node's box from scene second `from` for `dur` seconds.
+pub struct Marker { pub over: Vec<[f32; 4]>, pub from: f64, pub dur: f64, pub color: [f32; 4] }
+
+priv fn whole_part(p: [f32; 4]) -> bool {
+    for c in p { if !within(c, 0.0, 1.0) { return false } }
+    p[0] < p[2] && p[1] < p[3]
+}
+
+/// The pieces `parts` of a picture of `size` pixels, all as large as their median one is `line` u tall, one after
+/// another in rows at most `wide` u wide, so lines of text cut into them read whole; with the size they take.
+priv fn in_rows(parts: Vec<[f32; 4]>, size: (u32, u32), line: f32, wide: f32) -> (Vec<Piece>, f32, f32) fails { nz.model.Error } {
+    if parts.is_empty() || parts.len() > 40 || parts.find_index({ p => !whole_part(p) }).is_some() {
+        fail bad("parts is 1 to 40 pieces [left, top, right, bottom] of the picture, shares from 0 to 1")
+    }
+    let (pw, ph) = (size.0.to_f32(), size.1.to_f32())
+    let tall: Vec<f32> = [(p[3] - p[1]) * ph for p in parts]
+    tall.sort_by { (a: f32, b: f32) -> Ordering => nz.graphics.anim.order(a.to_f64(), b.to_f64()) }
+    let scale = line / tall[tall.len() / 2]
+    let sizes: Vec<(f32, f32)> = [((p[2] - p[0]) * pw * scale, (p[3] - p[1]) * ph * scale) for p in parts]
+    for k in 0..sizes.len() {
+        if sizes[k].0 > wide + 0.5 {
+            fail bad("parts[$k] is ${whole(sizes[k].0)} u wide at this h and the image ${whole(wide)} u: cut it in two between words, or lower h")
+        }
+    }
+    let (between, under) = (line * 0.26, line * 0.12)
+    let rows: Vec<Vec<u64>> = [[]]
+    let x: f32 = 0.0
+    for k in 0..sizes.len() {
+        if x > 0.0 && x + sizes[k].0 > wide + 0.5 {
+            rows.push([])
+            x = 0.0
+        }
+        rows[rows.len() - 1].push(k)
+        x += sizes[k].0 + between
+    }
+    let pieces: Vec<Piece> = []
+    let (widest, y): (f32, f32) = (0.0, 0.0)
+    for row in rows {
+        let height: f32 = 0.0
+        for k in row { height = std.f32.max(height, sizes[k].1) }
+        let x: f32 = 0.0
+        for k in row {
+            let top = y + (height - sizes[k].1) / 2.0
+            pieces.push(Piece { src: parts[k], at: [x, top, x + sizes[k].0, top + sizes[k].1] })
+            widest = std.f32.max(widest, x + sizes[k].0)
+            x += sizes[k].0 + between
+        }
+        y += height + under
+    }
+    (pieces, widest, y - under)
+}
+
+/// The shape of `path` with its outline flattened, for drawing a part of its length.
+pub fn ShapeData.new(move path: nz.skia.bez.BezPath, fill: Option<[f32; 4]>, stroke: Option<Outline>, dash: Option<[f32; 2]>, round_cap: bool) -> ShapeData {
+    let polys: Vec<Poly> = []
+    for el in nz.skia.bez.flatten(path.elements(), 0.1) {
+        match el {
+            .MoveTo(p) => polys.push(Poly { pts: [(p.x.to_f32(), p.y.to_f32())], cum: [0.0], closed: false })
+            .LineTo(p) => extend(mut polys, (p.x.to_f32(), p.y.to_f32()))
+            .ClosePath => {
+                if polys.is_empty() { continue }
+                let last = polys.len() - 1
+                extend(mut polys, polys[last].pts[0])
+                polys[last].closed = true
+            }
+            _ => {}
+        }
+    }
+    let total: f32 = 0.0
+    for p in polys { total += p.cum[p.cum.len() - 1] }
+    ShapeData { path, fill, stroke, dash, round_cap, polys, total }
+}
+
+priv fn extend(mut polys: Vec<Poly>, to: (f32, f32)) {
+    if polys.is_empty() { return }
+    let last = polys.len() - 1
+    let end = polys[last].pts.len() - 1
+    let (dx, dy) = (to.0 - polys[last].pts[end].0, to.1 - polys[last].pts[end].1)
+    let c = polys[last].cum[end] + std.f32.sqrt(dx * dx + dy * dy)
+    polys[last].pts.push(to)
+    polys[last].cum.push(c)
+}
+
+/// How a number is written.
+pub struct NumFmt { pub decimals: u32, pub separator: str, pub prefix: str, pub suffix: str }
+
+pub fn NumFmt.format(f: NumFmt, v: f64) -> str {
+    let digits = std.text.fmt_f64_fixed_ties_even(v.abs(), f.decimals.to_u64())
+    let dot = std.text.find_byte_in(digits, 0, digits.len(), '.')
+    let out: str = if v < 0.0 { "−" } else { "" }
+    out.push(f.prefix)
+    for i in 0..dot {
+        if i > 0 && (dot - i) % 3 == 0 { out.push(f.separator) }
+        out.push(digits[i..i + 1])
+    }
+    if dot < digits.len() {
+        out.push(if f.separator == "." { "," } else { "." })
+        out.push(digits[dot + 1..digits.len()])
+    }
+    out.push(f.suffix)
+    out
+}
+
+pub struct NumberContent {
+    pub style: nz.graphics.text.TextStyle
+    /// The smallest its role may be drawn, in u.
+    pub min: f32
+    pub color: [f32; 4]
+    pub weight: u16
+    pub fmt: NumFmt
+    pub base: f64
+    pub reserved: f32
+    pub align: f32
+    pub shadow: Option<nz.graphics.text.Shadow>
+}
+
+pub enum Content {
+    Container { bg: Option<ShapeData>, clip: bool }
+    /// `min` is the smallest its role may be drawn, in u.
+    Text { tl: nz.graphics.text.TextLayout, shadow: Option<nz.graphics.text.Shadow>, min: f32 }
+    Number(NumberContent)
+    Shape(ShapeData)
+    Pending(PendingPath)
+    Image(ImageContent)
+}
+
+/// A path drawn `on` a node whose place is not known yet.
+pub struct PendingPath {
+    priv d: str
+    priv on: str
+    priv pad: f32
+    priv fill: Option<[f32; 4]>
+    priv stroke: Option<Outline>
+    priv dash: Option<[f32; 2]>
+    priv round_cap: bool
+    priv blend: Blend
+}
+
+/// A node laid out.
+pub struct LNode {
+    /// The node's place in the scene in the order it was laid out, which keys its cached text.
+    pub index: u64
+    pub id: Option<str>
+    /// Where the node is in the scene, as `root.children[1]`.
+    pub path: str
+    pub kind: str
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub content: Content
+    pub children: Vec<LNode>
+    pub motion: nz.graphics.anim.Motion
+    pub pivot: (f32, f32)
+    /// The pivot from a scene time on, when the node flips out about another edge than its own pivot's.
+    pub exit_pivot: Option<(f64, (f32, f32))>
+    /// A container's padding: top, right, bottom, left.
+    pub pad: [f32; 4]
+    /// With `grow`, how its size follows the children that have come in.
+    pub grow: Option<nz.graphics.grow.Grow>
+    /// Whether it or a container inside it grows, so its children may move from their places.
+    pub moving: bool
+    pub slot: nz.graphics.grow.Slot
+    /// The drop shadow under what it fills.
+    pub shadow: Option<nz.graphics.depth.Drop>
+}
+
+/// A container that draws and holds nothing.
+fn LNode.empty() -> LNode {
+    LNode {
+        index: 0, id: .None, path: "", kind: "group", x: 0.0, y: 0.0, w: 0.0, h: 0.0
+        content: .Container { bg: .None, clip: false }, children: [], motion: nz.graphics.anim.Motion {}, pivot: (0.0, 0.0)
+        exit_pivot: .None, pad: [0.0, 0.0, 0.0, 0.0], grow: .None, moving: false, slot: nz.graphics.grow.Slot.new(), shadow: .None
+    }
+}
+
+/// The drop shadow `spec` gives a node that fills its outline with `fill`.
+priv fn drop_of(spec: Option<nz.graphics.scene.ShadowSpec>, fill: Option<[f32; 4]>, theme: nz.graphics.scene.Theme) -> Option<nz.graphics.depth.Drop> fails { nz.model.Error } {
+    let filled = fill is .Some(f) && f[3] > 0.0
+    let .Some(asked) = spec else { return .None }
+    let usual = nz.graphics.depth.usual_drop()
+    let d = match asked {
+        .On(on) => if on { usual } else { return .None }
+        .Drop(d) => {
+            if !filled { fail bad("shadow {…} works on a box, ellipse, plate or container with a fill") }
+            nz.graphics.depth.Drop {
+                x: d.x ?? usual.x, y: d.y ?? usual.y, blur: d.blur ?? usual.blur
+                color: if d.color is .Some(c) { parse_color(c, theme)? } else { usual.color }
+            }
+        }
+    }
+    let far = nz.graphics.depth.MAX_SHADOW_OFFSET
+    if !within(d.blur, 0.0, nz.graphics.depth.MAX_SHADOW_BLUR) || !within(d.x, -far, far) || !within(d.y, -far, far) {
+        fail bad("a shadow's blur is from 0 to ${whole(nz.graphics.depth.MAX_SHADOW_BLUR)} u, its x and y from -${whole(far)} to ${whole(far)} u")
+    }
+    if filled { .Some(d) } else { .None }
+}
+
+/// A box of `width` by `height` whose corners are `radius` round, as far as they fit.
+pub fn rounded_rect(width: f32, height: f32, radius: f32) -> nz.skia.bez.BezPath {
+    let (w, h) = (width.to_f64(), height.to_f64())
+    let r = std.f64.max(std.f64.min(std.f64.min(radius.to_f64(), w / 2.0), h / 2.0), 0.0)
+    let k = 0.5523 * r
+    let p = nz.skia.bez.BezPath.new()
+    p.move_to(pt(r, 0.0))
+    p.line_to(pt(w - r, 0.0))
+    p.curve_to(pt(w - r + k, 0.0), pt(w, r - k), pt(w, r))
+    p.line_to(pt(w, h - r))
+    p.curve_to(pt(w, h - r + k), pt(w - r + k, h), pt(w - r, h))
+    p.line_to(pt(r, h))
+    p.curve_to(pt(r - k, h), pt(0.0, h - r + k), pt(0.0, h - r))
+    p.line_to(pt(0.0, r))
+    p.curve_to(pt(0.0, r - k), pt(r - k, 0.0), pt(r, 0.0))
+    p.close_path()
+    p
+}
+
+priv fn pt(x: f64, y: f64) -> nz.skia.bez.Point { nz.skia.bez.Point { x, y } }
+
+priv fn ellipse(w: f32, h: f32) -> nz.skia.bez.BezPath {
+    let (rx, ry) = (w.to_f64() / 2.0, h.to_f64() / 2.0)
+    let (kx, ky) = (0.5523 * rx, 0.5523 * ry)
+    let p = nz.skia.bez.BezPath.new()
+    p.move_to(pt(rx, 0.0))
+    p.curve_to(pt(rx + kx, 0.0), pt(2.0 * rx, ry - ky), pt(2.0 * rx, ry))
+    p.curve_to(pt(2.0 * rx, ry + ky), pt(rx + kx, 2.0 * ry), pt(rx, 2.0 * ry))
+    p.curve_to(pt(rx - kx, 2.0 * ry), pt(0.0, ry + ky), pt(0.0, ry))
+    p.curve_to(pt(0.0, ry - ky), pt(rx - kx, 0.0), pt(rx, 0.0))
+    p.close_path()
+    p
+}
+
+priv fn parse_d(d: str) -> nz.skia.bez.BezPath fails { nz.model.Error } {
+    match try nz.skia.bez.BezPath.from_svg(d) { .Ok(p) => p, .Err(e) => fail bad("bad path data: ${e.message}") }
+}
+
+/// The canvas a scene is laid out on: whether it is vertical and its title-safe area in canvas pixels.
+@derive(Copy, Eq) pub struct Canvas { pub w: u32, pub h: u32, priv vertical: bool, priv safe_px: [f32; 4] }
+
+pub fn Canvas.of(canvas: nz.model.Canvas) -> Canvas {
+    let area = canvas.title_safe()
+    Canvas {
+        w: std.num.max(canvas.width, 1), h: std.num.max(canvas.height, 1), vertical: canvas.safe_area().is_some()
+        safe_px: [area.left, area.top, area.right, area.bottom]
+    }
+}
+
+/// Canvas pixels per u.
+pub fn Canvas.u_px(c: Canvas) -> f32 { std.num.min(c.w, c.h).to_f32() / 1080.0 * (if c.vertical { VERTICAL_SCALE } else { 1.0 }) }
+
+/// The title-safe area in u.
+pub fn Canvas.safe(c: Canvas) -> [f32; 4] {
+    let u = c.u_px()
+    [c.safe_px[0] / u, c.safe_px[1] / u, c.safe_px[2] / u, c.safe_px[3] / u]
+}

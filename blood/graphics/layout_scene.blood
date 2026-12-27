@@ -1,0 +1,290 @@
+namespace nz.graphics.layout
+
+/// A node's box in the artboard, and those of its spans.
+priv struct Spot { rect: [f32; 4], spans: Vec<Option<[f32; 4]>> = [] }
+
+/// Grows `out` to hold every box inside `n` as laid out, in the coordinates `n` sits in at `ox`, `oy`. What a clipping
+/// container holds shows only inside it, so its own box counts and nothing past it.
+priv fn extent(n: LNode, ox: f32, oy: f32, mut out: [f32; 4]) {
+    if n.content is .Container { clip, .. } && clip { return }
+    for c in n.children {
+        let (x, y) = (ox + c.x, oy + c.y)
+        if !(c.content is .Pending(_)) {
+            out = [std.f32.min(out[0], x), std.f32.min(out[1], y), std.f32.max(out[2], x + c.w), std.f32.max(out[3], y + c.h)]
+        }
+        extent(c, x, y, mut out)
+    }
+}
+
+priv fn collect_boxes(n: LNode, ox: f32, oy: f32, mut out: Map<str, Spot>) {
+    let (ax, ay) = (ox + n.x, oy + n.y)
+    if n.id is .Some(id) {
+        let spot = Spot { rect: [ax, ay, ax + n.w, ay + n.h] }
+        if n.content is .Text { tl, .. } {
+            for b in tl.span_box {
+                spot.spans.push(if b is .Some(b) { .Some([ax + b[0], ay + b[1], ax + b[2], ay + b[3]]) } else { .None })
+            }
+        }
+        out.insert(id.clone(), spot)
+    }
+    for c in n.children { collect_boxes(c, ax, ay, mut out) }
+}
+
+/// The children from `n` down to the node `id`.
+priv fn path_to(n: LNode, id: str) -> Option<Vec<u64>> {
+    for i in 0..n.children.len() {
+        if n.children[i].id is .Some(own) && own == id { return .Some([i]) }
+        if path_to(n.children[i], id) is .Some(rest) {
+            let out: Vec<u64> = [i]
+            for k in rest { out.push(k) }
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+priv fn PendingPath.target(p: PendingPath) -> str { p.on[0..std.text.find_byte_in(p.on, 0, p.on.len(), '#')].clone() }
+
+/// Where the path goes; `.None` on a span an input's new words no longer have.
+priv fn PendingPath.spot(p: PendingPath, boxes: Map<str, Spot>, moves: nz.graphics.scene.SpanMoves) -> Option<[f32; 4]> fails { nz.model.Error } {
+    let id = p.target()
+    let asked: Option<u64> = .None
+    if id.len() < p.on.len() {
+        asked = nz.model.scene.list_place(p.on[id.len() + 1..p.on.len()].clone())
+        if asked.is_none() { fail bad("bad span in on \"${p.on}\"") }
+    }
+    let .Some(spot) = boxes.get_view_str(id) else { fail bad("on \"${p.on}\" names no node id") }
+    let .Some(s) = asked else { return .Some(spot.rect) }
+    if moves.of(id) is .Some(moved) {
+        if s >= moved.len() { fail bad("node \"$id\" has no span $s") }
+        let .Some(to) = moved[s] else { return .None }
+        return if to < spot.spans.len() { spot.spans[to] } else { .None }
+    }
+    if s >= spot.spans.len() { fail bad("node \"$id\" has no span $s") }
+    spot.spans[s]
+}
+
+/// Places the paths drawn `on` another node. One on a span an input's new words no longer have draws nothing.
+priv fn resolve_pending(mut n: LNode, ox: f32, oy: f32, boxes: Map<str, Spot>, moves: nz.graphics.scene.SpanMoves) fails { nz.model.Error } {
+    let (ax, ay) = (ox + n.x, oy + n.y)
+    for i in 0..n.children.len() {
+        let follow: Option<Vec<u64>> = if n.children[i].content is .Pending(p) { .Some(path_to(n, p.target()) ?? []) } else { .None }
+        if follow.is_some() { n.children[i].slot.follow = follow }
+    }
+    for c in mut n.children {
+        let waiting: Option<PendingPath> = if c.content is .Pending(p) { .Some(p.clone()) } else { .None }
+        if waiting is .Some(p) {
+            let .Some(b) = p.spot(boxes, moves)? else {
+                c.content = .Container { bg: .None, clip: false }
+                continue
+            }
+            let (x0, y0, x1, y1) = (b[0] - p.pad - ax, b[1] - p.pad - ay, b[2] + p.pad - ax, b[3] + p.pad - ay)
+            let path = parse_d(p.d)?
+            path.apply_affine(nz.skia.bez.Affine.new([(x1 - x0).to_f64() / 100.0, 0.0, 0.0, (y1 - y0).to_f64() / 100.0, x0.to_f64(), y0.to_f64()]))
+            let bb = path.bounding_box()
+            c.w = bb.width().to_f32()
+            c.h = bb.height().to_f32()
+            c.x = 0.0
+            c.y = 0.0
+            c.pivot = (((bb.x0 + bb.x1) / 2.0).to_f32(), ((bb.y0 + bb.y1) / 2.0).to_f32())
+            let shape = ShapeData.new(path, p.fill, p.stroke, p.dash, p.round_cap)
+            shape.blend = p.blend
+            c.content = .Shape(shape)
+        }
+        resolve_pending(mut c, ax, ay, boxes, moves)?
+    }
+}
+
+/// A scene laid out on a canvas: its nodes in u inside the artboard, and the artboard's place on the canvas in u.
+pub struct Laid {
+    pub root: LNode
+    pub artboard: [f32; 4]
+    pub u_px: f32
+    /// How much smaller than laid out the root is drawn, so content too large for the safe area with every text at its
+    /// smallest still fits it; 1 when it fits.
+    pub fit: f32
+    pub duration: f64
+    /// Laid out from the scene's `portrait` root.
+    pub portrait: bool
+    /// Room around the artboard that moves, shadows, blur and overshoot may reach, in u.
+    pub margin: f32
+    /// The artboard's anchor is in the middle of the safe area from side to side.
+    pub centred: bool
+}
+
+/// A text or number and what makes it one of a list.
+priv struct Lettered { place: str, kind: str, role: str, size: u32 }
+
+/// Paths of the texts of the root `v` a reader takes for one list, each list sharing one size: texts of one kind,
+/// role and size that are children of one stack, row or plate, or sit at the same place inside its children, as the
+/// text of each row of a dot and a text.
+priv fn lists(v: nz.serde.Value, path: str, mut out: Vec<Vec<str>>) {
+    let .Some(children) = children_of(v) else { return }
+    if v.text("type") is .Some(kind) && (kind == "stack" || kind == "row" || kind == "plate") {
+        let (looks, found): (Vec<Lettered>, Vec<Vec<str>>) = ([], [])
+        for i in 0..children.len() {
+            let texts: Vec<Lettered> = []
+            texts_in(children[i], "", mut texts)
+            for t in texts {
+                let at = "${child_path(path, i)}${t.place}"
+                match looks.find_index({ o => o.place == t.place && o.kind == t.kind && o.role == t.role && o.size == t.size }) {
+                    .Some(k) => found[k].push(at)
+                    .None => {
+                        looks.push(t.clone())
+                        found.push([at])
+                    }
+                }
+            }
+        }
+        for list in found { if list.len() > 1 { out.push(list.clone()) } }
+    }
+    for i in 0..children.len() { lists(children[i], child_path(path, i), mut out) }
+}
+
+/// Each text and number in `v`, with its place under `place`.
+priv fn texts_in(v: nz.serde.Value, place: str, mut out: Vec<Lettered>) {
+    let kind: str = if v.text("type") is .Some(kind) { kind.to_owned() } else { "" }
+    if kind != "text" && kind != "number" {
+        let .Some(children) = children_of(v) else { return }
+        for j in 0..children.len() { texts_in(children[j], child_path(place, j), mut out) }
+        return
+    }
+    if lettered_size(v, kind) is .Some(found) { out.push(Lettered { place: place.clone(), kind, role: found.0.clone(), size: found.1.to_bits() }) }
+}
+
+/// The lists, joined where a text is in more than one.
+priv fn joined_lists(root: nz.serde.Value) -> Vec<Vec<str>> {
+    let found: Vec<Vec<str>> = []
+    lists(root, "root", mut found)
+    let joined: Vec<Vec<str>> = []
+    for list in found {
+        let all = list.clone()
+        let apart: Vec<Vec<str>> = []
+        for j in joined {
+            if j.find_index({ p => list.contains(p) }).is_some() { all.append_cloned(j) } else { apart.push(j.clone()) }
+        }
+        all.sort()
+        all.dedup()
+        apart.push(all)
+        joined = apart
+    }
+    joined
+}
+
+/// The size each text and number was fitted to, by path.
+priv fn fitted(n: LNode, mut out: Map<str, f32>) {
+    match n.content {
+        .Text { tl, .. } => out.insert(n.path.clone(), tl.size)
+        .Number(num) => out.insert(n.path.clone(), num.style.size)
+        _ => {}
+    }
+    for c in n.children { fitted(c, mut out) }
+}
+
+priv fn any_enter(v: nz.serde.Value) -> bool {
+    if v.get("enter").is_some() { return true }
+    if children_of(v) is .Some(children) { for c in children { if any_enter(c) { return true } } }
+    false
+}
+
+priv fn collect_numbers(v: nz.serde.Value, mut out: Map<str, f64>) {
+    if v.text("type") is .Some(kind) && kind == "number" && v.text("id") is .Some(id) && v.get("value") is .Some(held) {
+        let value: Option<f64> = if held.as_list() is .Some(keys) {
+            if !keys.is_empty() && keys[keys.len() - 1].get("value") is .Some(last) { last.as_f64() } else { .None }
+        } else {
+            held.as_f64()
+        }
+        if value is .Some(n) { out.insert(id.to_owned(), n) }
+    }
+    if children_of(v) is .Some(children) { for c in children { collect_numbers(c, mut out) } }
+}
+
+/// The root of the scene's layout for this canvas, which fades out and, when nothing in it has an entrance, in.
+priv fn root_of(scene: nz.graphics.scene.SceneSpec, vertical: bool) -> nz.serde.Value {
+    let own = vertical && scene.portrait is .Some(p) && p.root.is_some()
+    let root = scene.root.clone()
+    if own && scene.portrait is .Some(p) && p.root is .Some(r) { root = r.clone() }
+    let enters = any_enter(root)
+    let _ = root.edit_object { mut o =>
+        if o.get("exit").is_none() { o.insert("exit", nz.serde.Value.Text("fade")) }
+        if !enters { o.insert("enter", nz.serde.Value.Text("fade")) }
+    }
+    root
+}
+
+priv fn build_root(
+    mut fonts: nz.text.Fonts, mut ctx: Counts, on: Given, root: nz.serde.Value, room: Room
+) -> LNode needs { nz.text.Type } fails { nz.model.Error } {
+    try { build(mut fonts, mut ctx, on, root, "root", 1, room, Inherit {})? } catch { Located { message } => fail bad(message) }
+}
+
+/// Lays out `scene` on `canvas`. `moves` says where the spans went whose words the user changed, `cues` holds the scene
+/// seconds of its cues, and `images` the pictures it shows.
+pub fn lay_out_scene(
+    mut fonts: nz.text.Fonts, scene: nz.graphics.scene.SceneSpec, moves: nz.graphics.scene.SpanMoves, canvas: nz.model.Canvas
+    cues: nz.serde.Sorted<f64>, duration: f64, images: nz.serde.Sorted<ImageSize>
+) -> Laid needs { nz.text.Type } fails { nz.model.Error } {
+    let on = Canvas.of(canvas)
+    let artboard = scene.artboard.clone()
+    let portrait = false
+    if on.vertical && scene.portrait is .Some(p) {
+        if p.artboard is .Some(own) { artboard = own.clone() }
+        portrait = p.root.is_some()
+    }
+    let root_v = root_of(scene, on.vertical)
+    let safe = on.safe()
+    let (sw, sh) = (safe[2] - safe[0], safe[3] - safe[1])
+    let aw_spec: Option<f32> = if artboard.w is .Some(w) { .Some(std.f32.clamp(w, 1.0, sw)) } else { .None }
+    let numbers: Map<str, f64> = Map.new()
+    collect_numbers(root_v, mut numbers)
+    let fills = root_v.text("w") is .Some(w) && w == "fill"
+    let avail = aw_spec ?? sw
+    let room = Room { avail, w: if fills { .Some(avail) } else { .None } }
+    let lists = joined_lists(root_v)
+    let families = nz.text.bundled_families()
+    let caps: Map<str, f32> = Map.new()
+    let root = LNode.empty()
+    for _ in 0..MAX_LIST_PASSES {
+        let ctx = Counts {}
+        let given = Given { theme: scene.theme, images, clock: nz.graphics.anim.Clock { cues, duration }, numbers, families, caps }
+        root = build_root(mut fonts, mut ctx, given, root_v, room)?
+        let sizes: Map<str, f32> = Map.new()
+        fitted(root, mut sizes)
+        let shrunk = false
+        for list in lists {
+            let least = std.f32.MAX
+            for p in list { least = std.f32.min(least, sizes.lookup_str(p) ?? least) }
+            for p in list {
+                if sizes.lookup_str(p) is .Some(size) && size > least + 0.01 {
+                    caps.insert(p.clone(), least)
+                    shrunk = true
+                }
+            }
+        }
+        if !shrunk { break }
+    }
+    let held: [f32; 4] = [0.0, 0.0, root.w, root.h]
+    extent(root, 0.0, 0.0, mut held)
+    let (hw, hh) = (held[2] - held[0], held[3] - held[1])
+    let fit: f32 = if hw > sw + SAFE_SLACK || hh > sh + SAFE_SLACK { std.f32.min(sw / hw, sh / hh) } else { 1.0 }
+    let (rw, rh) = (hw * fit, hh * fit)
+    let aw = std.f32.max(aw_spec ?? rw, std.f32.min(rw, sw))
+    let ah = std.f32.max(if artboard.h is .Some(h) { std.f32.clamp(h, 1.0, sh) } else { rh }, std.f32.min(rh, sh))
+    let (fx, fy) = match try place_frac(artboard.anchor) { .Ok(at) => at, .Err(e) => fail bad("artboard.anchor: ${e.message}") }
+    let off = artboard.offset ?? [0.0, 0.0]
+    let ax = safe[0] + fx * (sw - aw) + std.f32.clamp(off[0], -MAX_SIDE, MAX_SIDE)
+    let ay = safe[1] + fy * (sh - ah) + std.f32.clamp(off[1], -MAX_SIDE, MAX_SIDE)
+    root.x = fx * (aw - rw) / fit - held[0]
+    root.y = fy * (ah - rh) / fit - held[1]
+    root.slot.place = (fx, fy)
+    let boxes: Map<str, Spot> = Map.new()
+    collect_boxes(root, 0.0, 0.0, mut boxes)
+    let holder = LNode.empty()
+    holder.moving = root.moving
+    holder.children.push(root)
+    resolve_pending(mut holder, 0.0, 0.0, boxes, moves)?
+    let LNode { children, .. } = move holder
+    let .Some(root) = children.try_remove(0) else { fail bad("the scene has no root") }
+    let margin = std.f32.max(nz.graphics.draw.MARGIN, std.f32.ceil(std.f32.min(nz.graphics.depth.reach(root) * fit, MAX_MARGIN)))
+    Laid { root, artboard: [ax, ay, ax + aw, ay + ah], u_px: on.u_px(), fit, duration, portrait, margin, centred: fx == 0.5 }
+}

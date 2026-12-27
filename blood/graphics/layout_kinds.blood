@@ -1,0 +1,234 @@
+namespace nz.graphics.layout
+
+/// The sizes a node asks for and how it mixes with what is under it.
+@derive(Copy) struct Sides { w: Option<f32>, w_fill: bool, h: Option<f32>, blend: Blend }
+
+/// How a text or a number is set.
+struct Lettering {
+    style: nz.graphics.text.TextStyle
+    min: f32
+    color: [f32; 4]
+    weight: u16
+    upper: bool
+    shadow: Option<nz.graphics.text.Shadow>
+}
+
+priv fn lettering(on: Given, on_plate: bool, spec: nz.graphics.scene.NodeSpec, path: str) -> Lettering fails { nz.model.Error } {
+    let kind = spec.kind
+    let theme = on.theme
+    let name = text_or(spec.role, if kind == "number" { "display" } else { "body" })
+    let .Some(r) = role(name) else { fail bad("unknown role \"$name\" (roles: $ROLES)") }
+    let size = spec.size ?? r.size
+    if !within(size, 4.0, MAX_SIDE) { fail bad("size is from 4 to ${whole(MAX_SIDE)} u") }
+    let min = std.f32.min(r.min, size)
+    let color = parse_color(text_or(spec.color, "text"), theme)?
+    let weight = std.num.clamp(spec.weight ?? r.weight, 100, 900)
+    let upper = if spec.letter_case is .Some(o) {
+        match o { "upper" => true, "none" => false, _ => fail bad("bad case \"$o\" (upper, none)") }
+    } else {
+        r.upper
+    }
+    let family = text_or(spec.font, theme.font)
+    if !on.families.contains(family) { fail bad("font \"$family\" is not bundled (fonts: ${std.text.join(on.families, ", ")})") }
+    let align = align_frac(spec.text_align)?
+    let fit_from = if on.caps.lookup_str(path) is .Some(cap) { std.f32.min(cap, size) } else { size }
+    let style = nz.graphics.text.TextStyle {
+        family, size: fit_from, min_size: std.f32.min(min, fit_from), max_lines: std.num.clamp(spec.max_lines ?? r.lines, 1, 12)
+        tracking: std.f32.clamp(spec.tracking ?? r.tracking, -0.5, 2.0), line_height: std.f32.clamp(spec.line_height ?? r.line_height, 0.5, 4.0)
+        align, tnum: kind == "number", balance: true, ellipsis: kind == "text"
+    }
+    let shadowed = if spec.shadow is .Some(s) {
+        match s { .On(shown) => shown, .Drop(_) => fail bad("a $kind's shadow is true or false") }
+    } else {
+        theme.shadow && !on_plate
+    }
+    let shadow: Option<nz.graphics.text.Shadow> = if shadowed {
+        .Some(nz.graphics.text.Shadow { dy: size * 0.04, blur: size * 0.16, color: [0.0, 0.0, 0.0, 0.5] })
+    } else {
+        .None
+    }
+    Lettering { style, min: r.min, color, weight, upper, shadow }
+}
+
+priv fn made_text(
+    mut fonts: nz.text.Fonts, mut ctx: Counts, on: Given, spec: nz.graphics.scene.NodeSpec, path: str, room: Room
+) -> Made needs { nz.text.Type } fails { nz.model.Error } {
+    let set = lettering(on, ctx.on_plate, spec, path)?
+    let runs: Vec<nz.graphics.text.Run> = []
+    if spec.spans is .Some(spans) {
+        for s in spans {
+            runs.push(match s {
+                .Plain(t) => nz.graphics.text.Run { text: t.clone(), color: set.color, weight: set.weight }
+                .Styled(st) => nz.graphics.text.Run {
+                    text: st.text.clone(), color: if st.color is .Some(c) { parse_color(c, on.theme)? } else { set.color }
+                    weight: std.num.clamp(st.weight ?? set.weight, 100, 900)
+                }
+            })
+        }
+    } else {
+        let .Some(text) = spec.text else { fail bad("text needs \"text\" or \"spans\"") }
+        runs.push(nz.graphics.text.Run { text: text.clone(), color: set.color, weight: set.weight })
+    }
+    for r in runs { ctx.chars += nz.model.count_chars(r.text) }
+    if ctx.chars > MAX_TEXT_CHARS { fail bad("a scene has at most $MAX_TEXT_CHARS characters of text") }
+    if set.upper { for r in mut runs { r.text = nz.unicode.to_uppercase(r.text) } }
+    let tl = nz.graphics.text.lay_out(mut fonts, runs, set.style, room.avail, room.w)
+    Made { w: tl.w, h: tl.h, content: .Text { tl, shadow: set.shadow, min: set.min } }
+}
+
+/// The digits of `text` as zeros, which take the most room of all.
+priv fn zeros(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() { if c >= '0' && c <= '9' { out.push("0") } else { std.text.push_char(mut out, c) } }
+    out
+}
+
+priv fn made_number(
+    mut fonts: nz.text.Fonts, on: Given, on_plate: bool, spec: nz.graphics.scene.NodeSpec, path: str, room: Room, mut motion: nz.graphics.anim.Motion
+) -> Made needs { nz.text.Type } fails { nz.model.Error } {
+    let set = lettering(on, on_plate, spec, path)?
+    let fmt = NumFmt {
+        decimals: std.num.min(spec.decimals ?? 0, 6), separator: text_or(spec.separator, on.theme.separator)
+        prefix: text_or(spec.prefix, ""), suffix: text_or(spec.suffix, "")
+    }
+    let .Some(value) = spec.value else { fail bad("number needs \"value\"") }
+    let (base, values): (f64, Vec<f64>) = match value {
+        .Const(v) => (v, [v])
+        _ => {
+            let t = on.clock.track(value)?
+            let (last, values) = (t.last(), t.values())
+            motion.value = .Some(t)
+            (last, values)
+        }
+    }
+    for v in values { if !v.is_finite() || v.abs() >= 1e15 { fail bad("a number's values are finite and below 10^15") } }
+    if motion.count is .Some(c) { values.push(c.from) }
+    let (widest, most): (str, u64) = ("", 0)
+    for v in values {
+        let written = fmt.format(v)
+        let long = nz.model.count_chars(written)
+        if long >= most {
+            widest = written
+            most = long
+        }
+    }
+    let run = nz.graphics.text.Run { text: zeros(widest), color: set.color, weight: set.weight }
+    let style = set.style.clone()
+    style.max_lines = 1
+    let tl = nz.graphics.text.lay_out(mut fonts, [run], style, room.avail, .None)
+    style.size = tl.size
+    style.min_size = tl.size
+    let w = std.f32.max(room.w ?? tl.w, tl.w)
+    let align = style.align
+    let content = NumberContent { style, min: set.min, color: set.color, weight: set.weight, fmt, base, reserved: w, align, shadow: set.shadow }
+    Made { w, h: tl.h, content: .Number(content) }
+}
+
+priv fn made_shape(on: Given, spec: nz.graphics.scene.NodeSpec, room: Room, sides: Sides) -> Made fails { nz.model.Error } {
+    let w = room.w ?? sides.w ?? (if sides.w_fill { room.avail } else { 0.0 })
+    let h = room.h ?? sides.h ?? 0.0
+    if w <= 0.0 || h <= 0.0 { fail bad("${spec.kind} needs w and h (numbers in u, or \"fill\" inside a stack, row or group)") }
+    let fill = some_color(spec.fill, on.theme)?
+    let stroke = stroke_of(spec.stroke, spec.stroke_width, 4.0, on.theme)?
+    if fill.is_none() && stroke.is_none() { fill = .Some(parse_color("accent", on.theme)?) }
+    let shadow = drop_of(spec.shadow, fill, on.theme)?
+    let path = if spec.kind == "box" { rounded_rect(w, h, spec.radius ?? 0.0) } else { ellipse(w, h) }
+    let shape = ShapeData.new(path, fill, stroke, spec.dash, spec.cap != .Some("butt"))
+    shape.blend = sides.blend
+    Made { w, h, content: .Shape(shape), shadow }
+}
+
+priv fn made_image(on: Given, spec: nz.graphics.scene.NodeSpec, room: Room, sides: Sides) -> Made fails { nz.model.Error } {
+    let .Some(id) = spec.asset_id else { fail bad("image needs \"assetId\", the id of a picture of the project") }
+    let .Some(known) = on.images.get(id) else { fail bad("assetId \"$id\" names no media of the project") }
+    let size = match known { .Pixels(w, h) => (w, h), .Fault(why) => fail bad(why) }
+    if (spec.crop.is_some() && spec.parts.is_some()) || (spec.mark.is_some() && spec.parts.is_none()) {
+        fail bad("an image takes crop or parts, and mark runs over its parts")
+    }
+    let pieces: Vec<Piece> = []
+    let sized: Option<(f32, f32)> = .None
+    if spec.parts is .Some(parts) {
+        let (placed, wide, high) = in_rows(parts, size, sides.h ?? 56.0, room.w ?? sides.w ?? room.avail)?
+        pieces = placed
+        sized = .Some((wide, high))
+    }
+    let mark: Option<Marker> = if spec.mark is .Some(mark) { .Some(marker(mark, pieces, on)?) } else { .None }
+    let crop = spec.crop ?? [0.0, 0.0, 0.0, 0.0]
+    let cut = crop[0] + crop[2] > 0.95 || crop[1] + crop[3] > 0.95
+    for c in crop { if !(c >= 0.0 && c < 1.0) { cut = true } }
+    if cut { fail bad("crop is [left, top, right, bottom], shares from 0 to 1 that leave at least 5% of the picture") }
+    let src: [f32; 4] = [crop[0], crop[1], 1.0 - crop[2], 1.0 - crop[3]]
+    let ratio = (src[2] - src[0]) * size.0.to_f32() / ((src[3] - src[1]) * size.1.to_f32())
+    let set_w: Option<f32> = if room.w.is_some() { room.w } else if sides.w.is_some() { sides.w } else if sides.w_fill { .Some(room.avail) } else { .None }
+    let set_h: Option<f32> = if room.h.is_some() { room.h } else { sides.h }
+    let (w, h) = if sized is .Some(s) { s } else {
+        match (set_w, set_h) {
+            (.Some(w), .Some(h)) => (w, h)
+            (.Some(w), .None) => (w, w / ratio)
+            (.None, .Some(h)) => (h * ratio, h)
+            _ => fail bad("image needs w or h (u, or \"fill\" inside a stack, row or group); the other follows its picture")
+        }
+    }
+    if !(w > 0.0 && h > 0.0 && w <= MAX_SIDE && h <= MAX_SIDE) { fail bad("an image is from 0 to ${whole(MAX_SIDE)} u on each side") }
+    let along_x = !(w / h > ratio)
+    let shown = if along_x { (w / h) / ratio } else { ratio / (w / h) }
+    let a: u64 = if along_x { 0 } else { 1 }
+    let (mid, half) = ((src[a] + src[a + 2]) / 2.0, (src[a + 2] - src[a]) * shown / 2.0)
+    src[a] = mid - half
+    src[a + 2] = mid + half
+    let stroke = stroke_of(spec.stroke, spec.stroke_width, 2.0, on.theme)?
+    let shadow = drop_of(spec.shadow, .Some([0.0, 0.0, 0.0, 1.0]), on.theme)?
+    let radius = std.f32.clamp(spec.radius ?? 0.0, 0.0, MAX_SIDE)
+    Made { w, h, content: .Image(ImageContent { asset_id: id.clone(), src, radius, stroke, pieces, mark }), shadow }
+}
+
+priv fn marker(mark: nz.graphics.scene.MarkSpec, pieces: [Piece], on: Given) -> Marker fails { nz.model.Error } {
+    let over: Vec<[f32; 4]> = []
+    if mark.parts is .Some(named) {
+        for k in named {
+            if k >= pieces.len { fail bad("mark names parts by their place, from 0") }
+            over.push(pieces[k].at)
+        }
+    } else {
+        for p in pieces { over.push(p.at) }
+    }
+    Marker {
+        over, from: if mark.at is .Some(at) { on.clock.resolve(at)? } else { 0.0 }
+        dur: std.f64.clamp(mark.dur ?? 0.5, 0.01, 30.0), color: parse_color(text_or(mark.color, "#FFE45C"), on.theme)?
+    }
+}
+
+priv fn made_path(mut ctx: Counts, on: Given, spec: nz.graphics.scene.NodeSpec, room: Room, sides: Sides) -> Made fails { nz.model.Error } {
+    let .Some(d) = spec.d else { fail bad("path needs \"d\"") }
+    ctx.path_bytes += d.len()
+    if ctx.path_bytes > MAX_PATH_BYTES { fail bad("a scene has at most $MAX_PATH_BYTES bytes of path data") }
+    let fill = some_color(spec.fill, on.theme)?
+    let stroke: Option<Outline> = if spec.stroke.is_none() && fill.is_some() {
+        .None
+    } else {
+        stroke_of(.Some(text_or(spec.stroke, "accent")), spec.stroke_width, 6.0, on.theme)?
+    }
+    let round_cap = spec.cap != .Some("butt")
+    let shadow = drop_of(spec.shadow, .None, on.theme)?
+    let p = parse_d(d)?
+    if spec.on is .Some(target) {
+        let pad = std.f32.clamp(spec.pad ?? 0.0, -MAX_SIDE, MAX_SIDE)
+        let pending = PendingPath { d: d.clone(), on: target.clone(), pad, fill, stroke, dash: spec.dash, round_cap, blend: sides.blend }
+        return Made { w: 0.0, h: 0.0, content: .Pending(pending), shadow }
+    }
+    let set_w: Option<f32> = if room.w.is_some() { room.w } else { sides.w }
+    let set_h: Option<f32> = if room.h.is_some() { room.h } else { sides.h }
+    let (w, h) = match (set_w, set_h) {
+        (.Some(w), .Some(h)) => {
+            p.apply_affine(nz.skia.bez.Affine.new([w.to_f64() / 100.0, 0.0, 0.0, h.to_f64() / 100.0, 0.0, 0.0]))
+            (w, h)
+        }
+        _ => {
+            let b = p.bounding_box()
+            (std.f32.min(std.f64.max(b.x1, 0.0).to_f32(), MAX_SIDE), std.f32.min(std.f64.max(b.y1, 0.0).to_f32(), MAX_SIDE))
+        }
+    }
+    let shape = ShapeData.new(p, fill, stroke, spec.dash, round_cap)
+    shape.blend = sides.blend
+    Made { w, h, content: .Shape(shape), shadow }
+}
