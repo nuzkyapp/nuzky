@@ -1,0 +1,307 @@
+/// Draws lines one pixel wide along a path.
+namespace nz.skia.scan.hairline
+
+priv const MAX_CUBIC_SUBDIVIDE_LEVEL: u32 = 9
+priv const MAX_QUAD_SUBDIVIDE_LEVEL: u32 = 5
+
+/// The largest coordinate that fits the 16.16 numbers of the lines.
+const MAX_COORD: f32 = 32767.0
+
+/// What the lines of one path have in common. Without `clip` they are known to lie inside the picture.
+@derive(Copy) struct Pen { clip: Option<nz.skia.ScreenIntRect>, anti_alias: bool }
+
+priv fn Pen.draw<B: nz.skia.SpanBlitter + nz.skia.Blitter + nz.skia.HairBlitter>(
+    pen: Pen, points: [nz.skia.Point], from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    if pen.anti_alias {
+        nz.skia.scan.hairline_aa.anti_hair_line_rgn(points, pen.clip, from, mut blitter)
+    } else {
+        hair_line_rgn(points, pen.clip, from, mut blitter)
+    }
+}
+
+@overflow(wrap)
+priv fn hair_line_rgn<B: nz.skia.SpanBlitter + nz.skia.Blitter + nz.skia.HairBlitter>(
+    points: [nz.skia.Point], clip: Option<nz.skia.ScreenIntRect>, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    for i in 0..points.len() - 1 {
+        let .Some(pts) = clip_line([points[i], points[i + 1]], if clip is .Some(c) { .Some(c.to_rect()) } else { .None }) else {
+            continue
+        }
+        let (x0, y0) = (nz.skia.fdot6.from_f32(pts[0].x), nz.skia.fdot6.from_f32(pts[0].y))
+        let (x1, y1) = (nz.skia.fdot6.from_f32(pts[1].x), nz.skia.fdot6.from_f32(pts[1].y))
+        let (dx, dy) = (x1 - x0, y1 - y0)
+        if std.i32.unsigned_abs(dx) > std.i32.unsigned_abs(dy) {
+            if x0 > x1 {
+                std.mem.swap(mut x0, mut x1)
+                std.mem.swap(mut y0, mut y1)
+            }
+            let (left, right) = (nz.skia.fdot6.round(x0), nz.skia.fdot6.round(x1))
+            if left == right { continue }
+            let slope = nz.skia.fdot16.div(dy, dx)
+            let y = nz.skia.fdot6.to_fdot16(y0) + ((slope * ((32 - x0) & 63)) >> 6)
+            let max_y = if clip is .Some(c) { nz.skia.fdot16.from_f32(c.to_rect().bottom()) } else { std.i32.MAX }
+            for x in left..right {
+                if x >= 0 && y >= 0 && y < max_y { blitter.blit_h(from, x.to_u32(), (y >> 16).to_u32(), 1) }
+                y = y + slope
+            }
+        } else {
+            if y0 > y1 {
+                std.mem.swap(mut x0, mut x1)
+                std.mem.swap(mut y0, mut y1)
+            }
+            let (top, bottom) = (nz.skia.fdot6.round(y0), nz.skia.fdot6.round(y1))
+            if top == bottom { continue }
+            let slope = nz.skia.fdot16.div(dx, dy)
+            let x = nz.skia.fdot6.to_fdot16(x0) + ((slope * ((32 - y0) & 63)) >> 6)
+            for y in top..bottom {
+                if x >= 0 && y >= 0 && blitter.holds((x >> 16).to_u32(), y.to_u32()) {
+                    blitter.blit_h(from, (x >> 16).to_u32(), y.to_u32(), 1)
+                }
+                x = x + slope
+            }
+        }
+    }
+}
+
+/// The part of a line whose numbers fit and that lies in `bounds`.
+fn clip_line(line: [nz.skia.Point; 2], bounds: Option<nz.skia.Rect>) -> Option<[nz.skia.Point; 2]> {
+    let fixed_bounds = nz.skia.Rect.from_ltrb(-MAX_COORD, -MAX_COORD, MAX_COORD, MAX_COORD)?
+    let fits = nz.skia.line_clipper.intersect(line, fixed_bounds)?
+    if bounds is .Some(b) { nz.skia.line_clipper.intersect(fits, b) } else { .Some(fits) }
+}
+
+/// Where a curve is looked at: not at all outside of `outset`, without a clip inside of `inset`.
+@derive(Copy) struct Cull { inset: nz.skia.Rect, outset: nz.skia.Rect }
+
+/// The pen for a curve with these points; `None` when nothing of it can be seen.
+priv fn Pen.for_curve(pen: Pen, cull: Option<Cull>, points: [nz.skia.Point]) -> Option<Pen> {
+    let .Some(c) = cull else { return .Some(pen) }
+    let min = points[0]
+    let max = min
+    for p in points[1..points.len()] {
+        min = nz.skia.Point { x: pmin(min.x, p.x), y: pmin(min.y, p.y) }
+        max = nz.skia.Point { x: pmax(max.x, p.x), y: pmax(max.y, p.y) }
+    }
+    let bounds = nz.skia.Rect.from_ltrb(min.x, min.y, max.x, max.y)?
+    let (o, i) = (c.outset, c.inset)
+    if !(o.left() < bounds.right() && bounds.left() < o.right() && o.top() < bounds.bottom() && bounds.top() < o.bottom()) {
+        return .None
+    }
+    let inside = bounds.right() <= i.right() && bounds.left() >= i.left() && bounds.bottom() <= i.bottom() &&
+        bounds.top() >= i.top()
+    .Some(if inside { Pen { clip: .None, ..pen } } else { pen })
+}
+
+priv fn pmin(a: f32, b: f32) -> f32 { if b < a { b } else { a } }
+
+priv fn pmax(a: f32, b: f32) -> f32 { if a < b { b } else { a } }
+
+fn stroke_path<B: nz.skia.SpanBlitter + nz.skia.Blitter + nz.skia.HairBlitter>(
+    path: nz.skia.Path, line_cap: nz.skia.LineCap, clip: nz.skia.ScreenIntRect, anti_alias: bool,
+    from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let has_cap = line_cap != .Butt
+    let cap_out: f32 = if has_cap { 2.0 } else { 1.0 }
+    let .Some(outer) = path.bounds().outset(cap_out, cap_out) else { return }
+    let .Some(ibounds) = outer.round_out() else { return }
+    let .Some(clip_rect) = clip.to_int_rect() else { return }
+    if clip_rect.intersect(ibounds).is_none() { return }
+    let cull: Option<Cull> = .None
+    if !clip_rect.contains(ibounds) {
+        let .Some(outset) = clip_rect.make_outset(1, 1) else { return }
+        let .Some(inset) = clip_rect.inset(1, 1) else { return }
+        cull = .Some(Cull { inset: inset.to_rect(), outset: outset.to_rect() })
+    }
+    let pen = Pen { clip: .Some(clip), anti_alias }
+    let prev_verb = nz.skia.PathVerb.Move
+    let first_pt = nz.skia.Point {}
+    let last_pt = nz.skia.Point {}
+    let iter = nz.skia.PathSegmentsIter {}
+    while iter.next(path) is .Some(segment) {
+        let next_verb = iter.next_verb(path)
+        let last_pt2 = last_pt
+        let verb = nz.skia.PathVerb.Move
+        match segment {
+            .MoveTo(p) => {
+                first_pt = p
+                last_pt = p
+                last_pt2 = p
+            }
+            .LineTo(p) => {
+                verb = .Line
+                let points = [last_pt, p]
+                if has_cap { extend_pts(line_cap, prev_verb, next_verb, mut points) }
+                pen.draw(points, from, mut blitter)
+                last_pt = p
+                last_pt2 = points[0]
+            }
+            .QuadTo(p0, p1) => {
+                verb = .Quad
+                let points = [last_pt, p0, p1]
+                if has_cap { extend_pts(line_cap, prev_verb, next_verb, mut points) }
+                if pen.for_curve(cull, points) is .Some(own) { hair_quad(points, own, from, mut blitter) }
+                last_pt = p1
+                last_pt2 = points[0]
+            }
+            .CubicTo(p0, p1, p2) => {
+                verb = .Cubic
+                let points = [last_pt, p0, p1, p2]
+                if has_cap { extend_pts(line_cap, prev_verb, next_verb, mut points) }
+                if pen.for_curve(cull, points) is .Some(own) { hair_cubic(points, own, from, mut blitter) }
+                last_pt = p2
+                last_pt2 = points[0]
+            }
+            .Close => {
+                verb = .Close
+                let points = [last_pt, first_pt]
+                if has_cap && prev_verb == .Move { extend_pts(line_cap, prev_verb, next_verb, mut points) }
+                pen.draw(points, from, mut blitter)
+                last_pt2 = points[0]
+            }
+        }
+        if has_cap {
+            if prev_verb == .Move && verb != .Move && verb != .Close { first_pt = last_pt2 }
+            prev_verb = verb
+        }
+    }
+}
+
+/// Makes a line or a curve longer where it starts or ends its part of the path, by as much as a round or a square cap
+/// covers. One without a direction grows to both sides.
+priv fn extend_pts(
+    line_cap: nz.skia.LineCap, prev_verb: nz.skia.PathVerb, next_verb: Option<nz.skia.PathVerb>,
+    mut points: [nz.skia.Point],
+) {
+    let cap_outset = if line_cap == .Square { 0.5 } else { nz.skia.scalar.FLOAT_PI / 8.0 }
+    let n = points.len()
+    if prev_verb == .Move {
+        let (at, tangent) = (1u64, points[0].minus(points[1]))
+        while tangent.is_zero() && at + 1 < n {
+            at += 1
+            tangent = points[0].minus(points[at])
+        }
+        let moved = at
+        if tangent.is_zero() {
+            tangent = nz.skia.Point { x: 1.0, y: 0.0 }
+            moved = 1
+        } else {
+            tangent = nz.skia.Point.with_length(tangent.x, tangent.y, 1.0).unwrap_or(nz.skia.Point {})
+        }
+        for i in 0..moved { points[i] = points[i].plus(tangent.scaled(cap_outset)) }
+    }
+    let ends = if next_verb is .Some(verb) { verb == .Move || verb == .Close } else { true }
+    if ends {
+        let last = points[n - 1]
+        let (back, tangent) = (1u64, last.minus(points[n - 2]))
+        while tangent.is_zero() && back + 1 < n {
+            back += 1
+            tangent = last.minus(points[n - 1 - back])
+        }
+        let moved = back
+        if tangent.is_zero() {
+            tangent = nz.skia.Point { x: -1.0, y: 0.0 }
+            moved = 1
+        } else {
+            tangent = nz.skia.Point.with_length(tangent.x, tangent.y, 1.0).unwrap_or(nz.skia.Point {})
+        }
+        for i in 0..moved { points[n - 1 - i] = points[n - 1 - i].plus(tangent.scaled(cap_outset)) }
+    }
+}
+
+priv fn hair_quad<B: nz.skia.SpanBlitter + nz.skia.Blitter + nz.skia.HairBlitter>(
+    points: [nz.skia.Point; 3], pen: Pen, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let lines = 1u64 << compute_quad_level(points).to_u64()
+    let c = points[0]
+    let b = points[1].minus(c).scaled(2.0)
+    let a = points[2].minus(points[1].plus(points[1])).plus(c)
+    let tmp = Vec.with_capacity<nz.skia.Point>(lines + 1)
+    tmp.push(c)
+    let t: f32 = 0.0
+    let dt = 1.0 / lines.to_f32()
+    for _ in 1..lines {
+        t = t + dt
+        tmp.push(a.scaled(t).plus(b).scaled(t).plus(c))
+    }
+    tmp.push(points[2])
+    pen.draw(tmp, from, mut blitter)
+}
+
+/// Each level cuts a curve in twice as many lines, which come four times closer.
+priv fn compute_quad_level(points: [nz.skia.Point; 3]) -> u32 {
+    let d = compute_int_quad_dist(points)
+    std.num.min((33 - d.leading_zeros()) >> 1, MAX_QUAD_SUBDIVIDE_LEVEL)
+}
+
+priv fn compute_int_quad_dist(points: [nz.skia.Point; 3]) -> u32 {
+    let dx = std.f32.abs(nz.skia.scalar.half(points[0].x + points[2].x) - points[1].x)
+    let dy = std.f32.abs(nz.skia.scalar.half(points[0].y + points[2].y) - points[1].y)
+    let idx = nz.skia.scalar.saturate_ceil(dx).to_u32()
+    let idy = nz.skia.scalar.saturate_ceil(dy).to_u32()
+    if idx > idy { idx + (idy >> 1) } else { idy + (idx >> 1) }
+}
+
+priv fn hair_cubic<B: nz.skia.SpanBlitter + nz.skia.Blitter + nz.skia.HairBlitter>(
+    points: [nz.skia.Point; 4], pen: Pen, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    if quick_cubic_niceness_check(points) {
+        hair_cubic2(points, pen, from, mut blitter)
+        return
+    }
+    let parts = nz.skia.path_geometry.chop_cubic_at_max_curvature(points)
+    for i in 0..=parts.cuts { hair_cubic2(parts.cubic(i), pen, from, mut blitter) }
+}
+
+/// Whether the inner points lie between the outer ones.
+priv fn quick_cubic_niceness_check(points: [nz.skia.Point; 4]) -> bool {
+    lt_90(points[1], points[0], points[3]) && lt_90(points[2], points[0], points[3]) &&
+        lt_90(points[1], points[3], points[0]) && lt_90(points[2], points[3], points[0])
+}
+
+priv fn lt_90(p0: nz.skia.Point, pivot: nz.skia.Point, p2: nz.skia.Point) -> bool {
+    p0.minus(pivot).dot(p2.minus(pivot)) >= 0.0
+}
+
+priv fn hair_cubic2<B: nz.skia.SpanBlitter + nz.skia.Blitter + nz.skia.HairBlitter>(
+    points: [nz.skia.Point; 4], pen: Pen, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let lines = compute_cubic_segments(points)
+    if lines == 1 {
+        pen.draw([points[0], points[3]], from, mut blitter)
+        return
+    }
+    let d = points[0]
+    let a = points[3].plus(points[1].minus(points[2]).scaled(3.0)).minus(d)
+    let b = points[2].minus(points[1].plus(points[1])).plus(d).scaled(3.0)
+    let c = points[1].minus(d).scaled(3.0)
+    let tmp = Vec.with_capacity<nz.skia.Point>(lines + 1)
+    tmp.push(d)
+    let t: f32 = 0.0
+    let dt = 1.0 / lines.to_f32()
+    for _ in 1..lines {
+        t = t + dt
+        tmp.push(a.scaled(t).plus(b).scaled(t).plus(c).scaled(t).plus(d))
+    }
+    for p in tmp { if !p.is_finite() { return } }
+    tmp.push(points[3])
+    pen.draw(tmp, from, mut blitter)
+}
+
+priv fn compute_cubic_segments(points: [nz.skia.Point; 4]) -> u64 {
+    let (one_third, two_third) = (1.0f32 / 3.0, 2.0f32 / 3.0)
+    let p13 = points[3].scaled(one_third).plus(points[0].scaled(two_third))
+    let p23 = points[0].scaled(one_third).plus(points[3].scaled(two_third))
+    let near = points[1].minus(p13)
+    let far = points[2].minus(p23)
+    let diff = pmax(
+        pmax(std.f32.abs(near.x), std.f32.abs(far.x)),
+        pmax(std.f32.abs(near.y), std.f32.abs(far.y)),
+    )
+    let tol: f32 = 1.0 / 8.0
+    for i in 0..MAX_CUBIC_SUBDIVIDE_LEVEL {
+        if diff < tol { return 1u64 << i.to_u64() }
+        tol = tol * 4.0
+    }
+    1u64 << MAX_CUBIC_SUBDIVIDE_LEVEL.to_u64()
+}

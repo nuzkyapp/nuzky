@@ -1,0 +1,172 @@
+namespace nz.skia
+
+/// A picture of random bytes, or of a colour and some shapes.
+priv fn some_picture(mut r: Rng, w: u32, h: u32, extreme: bool) -> Pixmap {
+    let pix = Pixmap { width: w, height: h, data: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0) }
+    let k = r.pick(8)
+    if k == 0 {
+        for i in 0..pix.data.len() { pix.data[i] = r.byte() }
+        return pix
+    }
+    if k < 6 { pix.fill(some_color(mut r)) }
+    for _ in 0..r.pick(3) {
+        let p = some_shape(mut r, extreme)
+        let f = some_rule(mut r)
+        let t = some_transform(mut r)
+        let shade = some_color(mut r)
+        if p is .Some(shape) { pix.fill_path(shape, Paint { color: shade }, f, t, .None) }
+    }
+    pix
+}
+
+priv fn some_quality(mut r: Rng) -> FilterQuality {
+    let k = r.pick(3)
+    if k == 0 { .Nearest } else if k == 1 { .Bilinear } else { .Bicubic }
+}
+
+priv fn some_blend(mut r: Rng) -> BlendMode {
+    let k = r.pick(10)
+    if k == 0 {
+        .Clear
+    } else if k == 1 {
+        .Source
+    } else if k < 4 {
+        .Multiply
+    } else if k < 6 {
+        .Screen
+    } else {
+        .SourceOver
+    }
+}
+
+priv fn some_place(mut r: Rng) -> Transform {
+    let k = r.pick(4)
+    if k == 0 {
+        let x = r.pick(60).to_f32() - 20.0
+        return Transform.from_translate(x, r.pick(60).to_f32() - 20.0)
+    }
+    if k == 1 {
+        let scale = r.num(0.05, 1.2)
+        return Transform.from_scale(scale, scale)
+    }
+    some_transform(mut r)
+}
+
+priv fn some_opacity(mut r: Rng) -> f32 { if r.pick(2) == 0 { 1.0 } else { r.num(-0.1, 1.1) } }
+
+/// Draws `source` or a shape painted with it or with a colour.
+priv fn paint_something(mut pix: Pixmap, mut r: Rng, source: Pixmap, mask: Option<view Mask>, extreme: bool) {
+    let kind = r.pick(8)
+    let t = some_place(mut r)
+    let blend_mode = some_blend(mut r)
+    if kind < 2 {
+        let x = r.pick(140).to_i32() - 40
+        let y = r.pick(140).to_i32() - 40
+        let opacity = some_opacity(mut r)
+        let quality = some_quality(mut r)
+        pix.draw_pixmap(x, y, source, PixmapPaint { opacity, blend_mode, quality }, t, mask)
+        return
+    }
+    let shade = some_color(mut r)
+    let anti_alias = r.pick(4) != 0
+    let force_hq_pipeline = r.pick(4) == 0
+    let pattern: Option<Pattern> = .None
+    if r.pick(2) == 0 {
+        let k = r.pick(3)
+        let spread_mode = if k == 0 { SpreadMode.Pad } else if k == 1 { SpreadMode.Reflect } else { SpreadMode.Repeat }
+        let quality = some_quality(mut r)
+        let opacity = some_opacity(mut r)
+        pattern = .Some(Pattern.new(source, spread_mode, quality, opacity, some_place(mut r)))
+    }
+    let paint = Paint { color: shade, pattern, blend_mode, anti_alias, force_hq_pipeline }
+    if kind == 2 {
+        let x = coord(mut r, 1)
+        let y = coord(mut r, 1)
+        let a = r.num(0.0, 150.0)
+        if Rect.from_xywh(x, y, a, r.num(0.0, 150.0)) is .Some(rect) { pix.fill_rect(rect, paint, t, mask) }
+        return
+    }
+    let p = some_shape(mut r, extreme)
+    if kind == 3 {
+        let f = some_rule(mut r)
+        if p is .Some(shape) { pix.fill_path(shape, paint, f, t, mask) }
+        return
+    }
+    let k = r.pick(6)
+    let width: f32 = if k == 0 { 0.0 } else if k == 1 { r.num(-0.1, 20.0) } else { r.num(0.0, 1.0) }
+    let cap = r.pick(3)
+    let line_cap = if cap == 0 { LineCap.Butt } else if cap == 1 { LineCap.Round } else { LineCap.Square }
+    let dashed = r.pick(4) == 0
+    let on = r.num(0.0, 30.0)
+    let off = r.num(0.0, 30.0)
+    let offset = r.num(-60.0, 60.0)
+    let .Some(shape) = p else { return }
+    let small = shape.bounds.width() + shape.bounds.height() <= 40000.0
+    let dash: Option<StrokeDash> = if dashed && small { StrokeDash.new([on, off], offset) } else { .None }
+    pix.stroke_path(shape, paint, Stroke { width, line_cap, dash }, t, mask)
+}
+
+/// A digest of the pixels after each step of a random painting, `extreme` with coordinates of any size.
+@overflow(wrap)
+priv fn painting(seed: u64, extreme: bool) -> u64 {
+    let r = Rng { state: (seed * 0xD1342543DE82EF95) ^ 0x5851F42D4C957F2D }
+    let pixels = Digest {}
+    let most: u64 = if r.pick(6) == 0 { 4 } else { 130 }
+    let w = 1 + r.pick(most).to_u32()
+    let h = 1 + r.pick(most).to_u32()
+    let wide = r.pick(400)
+    if wide == 0 { w += 8150 }
+    if wide == 1 { h += 8150 }
+    let pix = some_picture(mut r, w, h, extreme)
+    let a = 1 + r.pick(60).to_u32()
+    let b = 1 + r.pick(60).to_u32()
+    let source = some_picture(mut r, a, b, extreme)
+    let mask: Option<Mask> = .None
+    if r.pick(3) == 0 {
+        let m = Mask { width: w, height: h, data: Vec.filled<u8>(w.to_u64() * h.to_u64(), 0) }
+        for _ in 0..1 + r.pick(2) {
+            let p = some_shape(mut r, extreme)
+            let f = some_rule(mut r)
+            let aa = r.pick(2) == 0
+            let t = some_transform(mut r)
+            if p is .Some(shape) { m.fill_path(shape, f, aa, t) }
+        }
+        if r.pick(4) == 0 { m.invert() }
+        mask = .Some(move m)
+    }
+    for _ in 0..1 + r.pick(4) {
+        if mask is .Some(m) {
+            paint_something(mut pix, mut r, source, .Some(m), extreme)
+        } else {
+            paint_something(mut pix, mut r, source, .None, extreme)
+        }
+        pixels.bytes(pix.data)
+    }
+    pixels.hash
+}
+
+/// Where 250 paintings begin and their digest, from `reference/shapes.rs`, which paints them with tiny-skia itself.
+const PAINTED: [(u64, u64); 8] = [
+    (500, 0x4ddd0a3354b63de2), (750, 0x5e2c03867366dad2), (1250, 0x19ec1bc410da6eba), (1750, 0x36a7a948e53e365a),
+    (2500, 0x097350e8281f85f7), (2750, 0x8c5b28b558bd0ec1), (3000, 0x8300a5d04b031156), (3500, 0x877bc04e3ebdf4d3),
+]
+
+test "random paintings are those of tiny-skia" {
+    for (start, expected) in PAINTED {
+        let all = Digest {}
+        for seed in start..start + 250 {
+            let hash = painting(seed, false)
+            for i in 0..8u32 { all.byte((hash >> (56 - i * 8)).to_u8()) }
+        }
+        assert all.hash == expected
+    }
+}
+
+test "paintings with coordinates of any size do not trap" {
+    let painted: u64 = 0
+    for seed in 0..1000u64 {
+        let _ = painting(seed, true)
+        painted += 1
+    }
+    assert painted == 1000
+}

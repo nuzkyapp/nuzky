@@ -3,82 +3,233 @@ namespace nz.skia
 /// Which parts of a path that crosses itself are inside.
 @derive(Copy, Eq, Show) pub enum FillRule { Winding, EvenOdd }
 
-/// How to draw: a colour over what is there.
-@derive(Copy) pub struct Paint { pub color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, pub anti_alias: bool = true }
+/// How to draw.
+pub struct Paint {
+    pub color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    /// Paints with a picture instead of `color`.
+    pub pattern: Option<Pattern> = .None
+    pub blend_mode: BlendMode = .SourceOver
+    pub anti_alias: bool = true
+    /// Counts colours in `f32` too, which is slower and rounds a little differently. Patterns always do.
+    pub force_hq_pipeline: bool = false
+}
+
+/// The paint for a shape that is moved.
+priv fn Paint.transform(p: Paint, ts: Transform) -> Paint {
+    let .Some(pattern) = p.pattern else { return p.clone() }
+    Paint { pattern: .Some(Pattern { transform: pattern.transform.post_concat(ts), ..pattern }), ..p }
+}
+
+priv fn Paint.apply_opacity(p: Paint, opacity: f32) -> Paint {
+    let color = p.color
+    color.apply_opacity(opacity)
+    let .Some(pattern) = p.pattern else { return Paint { color, ..p } }
+    let less = pattern.opacity * nz.skia.scalar.bound(opacity, 0.0, 1.0)
+    Paint { pattern: .Some(Pattern { opacity: less, ..pattern }), ..p }
+}
 
 /// The largest side drawn at once; the 16.16 numbers of the edges hold no more.
 priv const MAX_DIMENSIONS: u32 = 8191
+
+/// What is drawn. A path is first transformed, as the paint already is.
+@derive(Copy) enum Shape {
+    Rect(Rect)
+    Fill { path: view Path, rule: FillRule, transform: Transform }
+    Hairline { path: view Path, line_cap: LineCap, transform: Transform }
+}
 
 /// Fills a path. Paths without a width or a height draw nothing. `mask` lets the paint through; one of another size than
 /// the picture lets nothing through.
 pub fn Pixmap.fill_path(
     mut p: Pixmap, path: Path, paint: Paint, fill_rule: FillRule, transform: Transform, mask: Option<view Mask>,
 ) {
-    let .Some(blitter) = p.take_blitter(paint, mask) else { return }
-    let none: Vec<u8> = []
-    let from = BlitFrom { mask: if mask is .Some(m) { m.data } else { none } }
-    fill_tiles(path, fill_rule, paint.anti_alias, transform, p.width, p.height, from, mut blitter)
-    let ColorBlitter { data, .. } = move blitter
-    p.data = move data
+    p.draw(Shape.Fill { path, rule: fill_rule, transform }, paint.transform(transform), mask)
 }
 
 /// Fills a rectangle. `mask` is as in `Pixmap.fill_path`.
 pub fn Pixmap.fill_rect(mut p: Pixmap, rect: Rect, paint: Paint, transform: Transform, mask: Option<view Mask>) {
     if !transform.is_identity() || p.width > MAX_DIMENSIONS || p.height > MAX_DIMENSIONS {
         p.fill_path(PathBuilder.from_rect(rect), paint, .Winding, transform, mask)
+    } else {
+        p.draw(Shape.Rect(rect), paint, mask)
+    }
+}
+
+/// Draws along a path. A stroke no wider than a pixel after the transform is a line one pixel wide with less colour, and
+/// one of width 0 a line one pixel wide. `mask` is as in `Pixmap.fill_path`.
+pub fn Pixmap.stroke_path(
+    mut p: Pixmap, path: Path, paint: Paint, stroke: Stroke, transform: Transform, mask: Option<view Mask>,
+) {
+    if stroke.width < 0.0 { return }
+    let scale = compute_resolution_scale(transform)
+    if stroke.dash is .Some(dash) {
+        if path.dash(dash, scale) is .Some(dashed) { p.stroke_dashed(dashed, paint, stroke, scale, transform, mask) }
+    } else {
+        p.stroke_dashed(path, paint, stroke, scale, transform, mask)
+    }
+}
+
+/// Draws along a path that is already cut into dashes.
+priv fn Pixmap.stroke_dashed(
+    mut p: Pixmap, path: Path, paint: Paint, stroke: Stroke, scale: f32, transform: Transform, mask: Option<view Mask>,
+) {
+    let .Some(coverage) = treat_as_hairline(paint, stroke, transform) else {
+        if path.stroke(stroke, scale) is .Some(outline) { p.fill_path(outline, paint, .Winding, transform, mask) }
         return
     }
-    let .Some(blitter) = p.take_blitter(paint, mask) else { return }
-    let none: Vec<u8> = []
-    let from = BlitFrom { mask: if mask is .Some(m) { m.data } else { none } }
-    let whole = ScreenIntRect { x: 0, y: 0, width: p.width, height: p.height }
-    if paint.anti_alias {
-        nz.skia.scan.hairline_aa.fill_rect(rect, whole, from, mut blitter)
-    } else {
-        nz.skia.scan.fill_rect(rect, whole, from, mut blitter)
+    let faded = paint.transform(transform)
+    if coverage != 1.0 && paint.blend_mode.should_pre_scale_coverage() {
+        let alpha = (255 * (coverage * 256.0).to_i32()) >> 8
+        faded = faded.apply_opacity(alpha.to_f32() / 255.0)
     }
-    let ColorBlitter { data, .. } = move blitter
+    p.draw(Shape.Hairline { path, line_cap: stroke.line_cap, transform }, faded, mask)
+}
+
+/// Draws a picture with its upper left corner at (`x`, `y`) and transforms both. `mask` is as in `Pixmap.fill_path`.
+pub fn Pixmap.draw_pixmap(
+    mut p: Pixmap, x: i32, y: i32, pixmap: Pixmap, paint: PixmapPaint, transform: Transform, mask: Option<view Mask>,
+) {
+    let .Some(area) = IntRect.from_xywh(x, y, pixmap.width, pixmap.height) else { return }
+    let place = Transform.from_translate(x.to_f32(), y.to_f32())
+    let pattern = Pattern.new(pixmap, .Pad, paint.quality, paint.opacity, place)
+    let all = Paint { pattern: .Some(pattern), blend_mode: paint.blend_mode, anti_alias: false }
+    p.fill_rect(area.to_rect(), all, transform, mask)
+}
+
+/// How much of a pixel a thin stroke covers; `None` when the stroke has to be filled as an outline.
+priv fn treat_as_hairline(paint: Paint, stroke: Stroke, transform: Transform) -> Option<f32> {
+    if stroke.width == 0.0 { return .Some(1.0) }
+    if !paint.anti_alias { return .None }
+    let ts = Transform { tx: 0.0, ty: 0.0, ..transform }
+    let len0 = fast_len(ts.map_point(Point { x: stroke.width, y: 0.0 }))
+    let len1 = fast_len(ts.map_point(Point { x: 0.0, y: stroke.width }))
+    if len0 <= 1.0 && len1 <= 1.0 { .Some(nz.skia.scalar.ave(len0, len1)) } else { .None }
+}
+
+priv fn fast_len(p: Point) -> f32 {
+    let (x, y) = (std.f32.abs(p.x), std.f32.abs(p.y))
+    if x < y { y + nz.skia.scalar.half(x) } else { x + nz.skia.scalar.half(y) }
+}
+
+priv fn Pixmap.draw(mut p: Pixmap, shape: Shape, paint: Paint, mask: Option<view Mask>) {
+    let none: Vec<u8> = []
+    let from = BlitFrom {
+        mask: if mask is .Some(m) { m.data } else { none },
+        source: if paint.pattern is .Some(pattern) { pattern.pixmap.data } else { none },
+    }
+    let masked = false
+    if mask is .Some(m) {
+        if m.width != p.width || m.height != p.height { return }
+        masked = true
+    }
+    let whole = ScreenIntRect { x: 0, y: 0, width: p.width, height: p.height }
+    let area = Area { stride: p.width.to_u64() }
+    if paint.pattern.is_none() && paint.blend_mode == .SourceOver && !paint.force_hq_pipeline {
+        let blitter = ColorBlitter {
+            data: std.mem.take(mut p.data),
+            area,
+            masked,
+            color: paint.color.premultiplied(),
+            opaque: paint.color.is_opaque(),
+        }
+        draw_shape(shape, paint, whole, from, mut blitter)
+        let ColorBlitter { data, .. } = move blitter
+        p.data = move data
+        return
+    }
+    let .Some(blitter) = RasterPipelineBlitter.new(paint, area, masked) else { return }
+    blitter.data = std.mem.take(mut p.data)
+    draw_shape(shape, paint, whole, from, mut blitter)
+    let RasterPipelineBlitter { data, .. } = move blitter
     p.data = move data
 }
 
-/// Takes the pixels, which have to be put back.
-priv fn Pixmap.take_blitter(mut p: Pixmap, paint: Paint, mask: Option<view Mask>) -> Option<ColorBlitter> {
-    let masked = false
-    if mask is .Some(m) {
-        if m.width != p.width || m.height != p.height { return .None }
-        masked = true
+priv fn draw_shape<B: SpanBlitter + Blitter + HairBlitter>(
+    shape: Shape, paint: Paint, whole: ScreenIntRect, from: BlitFrom, mut blitter: B,
+) {
+    match shape {
+        .Rect(rect) => {
+            if paint.anti_alias {
+                nz.skia.scan.hairline_aa.fill_rect(rect, whole, from, mut blitter)
+            } else {
+                nz.skia.scan.fill_rect(rect, whole, from, mut blitter)
+            }
+        }
+        .Fill { path, rule, transform } => {
+            fill_tiles(path, rule, paint.anti_alias, transform, whole.width, whole.height, from, paint.pattern, mut blitter)
+        }
+        .Hairline { path, line_cap, transform } => {
+            hairline_tiles(path, line_cap, transform, whole, from, paint, mut blitter)
+        }
     }
-    .Some(ColorBlitter {
-        data: std.mem.take(mut p.data),
-        area: Area { stride: p.width.to_u64() },
-        masked,
-        color: paint.color.premultiplied(),
-        opaque: paint.color.is_opaque(),
-    })
 }
 
 /// Fills a path in a picture of any size.
 fn fill_tiles<B: SpanBlitter + Blitter>(
     path: Path, fill_rule: FillRule, anti_alias: bool, transform: Transform, width: u32, height: u32, from: BlitFrom,
-    mut blitter: B,
+    pattern: Option<Pattern>, mut blitter: B,
 ) {
     let .Some(moved) = path.clone().transform(transform) else { return }
     let bounds = moved.bounds
     if nz.skia.scalar.is_nearly_zero(bounds.width()) || nz.skia.scalar.is_nearly_zero(bounds.height()) { return }
     if is_too_big_for_math(bounds) { return }
+    let place = PatternPlace.of(pattern)
     for tile in draw_tiles(width, height) {
         let (x, y) = (tile.x.to_f32(), tile.y.to_f32())
         let .Some(inside) = moved.transform(Transform.from_translate(-x, -y)) else { return }
         let clip = ScreenIntRect { x: 0, y: 0, width: tile.width, height: tile.height }
-        blitter.aim(tile)
-        if anti_alias {
-            nz.skia.scan.path_aa.fill_path(inside, fill_rule, clip, from, mut blitter)
-        } else {
-            nz.skia.scan.path.fill_path(inside, fill_rule, clip, from, mut blitter)
+        if place.enter(x, y, pattern) {
+            blitter.aim(tile, place.sampler)
+            if anti_alias {
+                nz.skia.scan.path_aa.fill_path(inside, fill_rule, clip, from, mut blitter)
+            } else {
+                nz.skia.scan.path.fill_path(inside, fill_rule, clip, from, mut blitter)
+            }
         }
+        place.leave(x, y)
         let .Some(back) = inside.transform(Transform.from_translate(x, y)) else { return }
         moved = move back
     }
+}
+
+/// Draws thin lines along a path in a picture of any size.
+priv fn hairline_tiles<B: SpanBlitter + Blitter + HairBlitter>(
+    path: Path, line_cap: LineCap, transform: Transform, whole: ScreenIntRect, from: BlitFrom, paint: Paint,
+    mut blitter: B,
+) {
+    let .Some(moved) = path.clone().transform(transform) else { return }
+    let place = PatternPlace.of(paint.pattern)
+    for tile in draw_tiles(whole.width, whole.height) {
+        let (x, y) = (tile.x.to_f32(), tile.y.to_f32())
+        let .Some(inside) = moved.transform(Transform.from_translate(-x, -y)) else { return }
+        let clip = ScreenIntRect { x: 0, y: 0, width: tile.width, height: tile.height }
+        if place.enter(x, y, paint.pattern) {
+            blitter.aim(tile, place.sampler)
+            nz.skia.scan.hairline.stroke_path(inside, line_cap, clip, paint.anti_alias, from, mut blitter)
+        }
+        place.leave(x, y)
+        let .Some(back) = inside.transform(Transform.from_translate(x, y)) else { return }
+        moved = move back
+    }
+}
+
+/// Where a pattern lies on the part of a picture that is drawn. It moves there and back with the path, and rounds alike.
+struct PatternPlace { transform: Transform = Transform {}, sampler: Option<Sampler> = .None }
+
+priv fn PatternPlace.of(pattern: Option<Pattern>) -> PatternPlace {
+    if pattern is .Some(p) { PatternPlace { transform: p.transform } } else { PatternPlace {} }
+}
+
+/// Whether there is something to draw with.
+priv fn PatternPlace.enter(mut place: PatternPlace, x: f32, y: f32, pattern: Option<Pattern>) -> bool {
+    place.transform = place.transform.post_translate(-x, -y)
+    let .Some(p) = pattern else { return true }
+    place.sampler = p.sampler(place.transform)
+    place.sampler.is_some()
+}
+
+priv fn PatternPlace.leave(mut place: PatternPlace, x: f32, y: f32) {
+    place.transform = place.transform.post_translate(x, y)
 }
 
 priv fn is_too_big_for_math(b: Rect) -> bool {

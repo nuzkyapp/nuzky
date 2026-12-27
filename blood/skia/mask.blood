@@ -41,7 +41,7 @@ priv fn luminance(red: u8, green: u8, blue: u8, alpha: u8) -> u8 {
 pub fn Mask.fill_path(mut m: Mask, path: Path, fill_rule: FillRule, anti_alias: bool, transform: Transform) {
     let none: Vec<u8> = []
     let blitter = MaskBlitter { data: std.mem.take(mut m.data), area: Area { stride: m.width.to_u64() } }
-    fill_tiles(path, fill_rule, anti_alias, transform, m.width, m.height, BlitFrom { mask: none }, mut blitter)
+    fill_tiles(path, fill_rule, anti_alias, transform, m.width, m.height, BlitFrom { mask: none, source: none }, .None, mut blitter)
     let MaskBlitter { data, .. } = move blitter
     m.data = move data
 }

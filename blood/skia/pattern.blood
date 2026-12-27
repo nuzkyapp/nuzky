@@ -1,0 +1,157 @@
+namespace nz.skia
+
+/// How a pattern goes on beyond its picture.
+@derive(Copy, Eq, Show) pub enum SpreadMode {
+    /// The pixels at the edge go on.
+    Pad
+    /// The picture is mirrored again and again.
+    Reflect
+    /// The picture starts again.
+    Repeat
+}
+
+@derive(Copy, Eq, Show) pub enum FilterQuality { Nearest, Bilinear, Bicubic }
+
+/// How one picture is drawn on another.
+@derive(Copy, Eq, Show) pub struct PixmapPaint {
+    pub opacity: f32 = 1.0
+    pub blend_mode: BlendMode = .SourceOver
+    pub quality: FilterQuality = .Nearest
+}
+
+/// Paint that takes its colours from a picture.
+@derive(Copy) pub struct Pattern {
+    priv pixmap: view Pixmap
+    priv spread_mode: SpreadMode
+    priv quality: FilterQuality
+    priv opacity: f32
+    priv transform: Transform
+}
+
+/// `transform` maps the pixels of `pixmap` to the shape that is painted. `opacity` is held between 0 and 1.
+pub fn Pattern.new(
+    pixmap: Pixmap, spread_mode: SpreadMode, quality: FilterQuality, opacity: f32, transform: Transform,
+) -> Pattern {
+    Pattern { pixmap, spread_mode, quality, opacity: nz.skia.scalar.normalized(opacity), transform }
+}
+
+/// Reads the colours of a pattern.
+@derive(Copy) struct Sampler {
+    width: f32
+    height: f32
+    stride: u64
+    spread_mode: SpreadMode
+    quality: FilterQuality
+    ts: Transform
+    has_ts: bool
+}
+
+/// `None` when the transform cannot be undone.
+fn Pattern.sampler(p: Pattern, transform: Transform) -> Option<Sampler> {
+    let ts = transform.invert()?
+    .Some(Sampler {
+        width: p.pixmap.width.to_f32(),
+        height: p.pixmap.height.to_f32(),
+        stride: p.pixmap.width.to_u64(),
+        spread_mode: p.spread_mode,
+        quality: if ts.is_identity() || ts.is_translate() { .Nearest } else { p.quality },
+        ts,
+        has_ts: ts.is_finite() && !ts.is_identity(),
+    })
+}
+
+/// The colour for the pixel at (`px`, `py`), its parts from 0 to 1.
+@inline
+fn Sampler.color(s: Sampler, pixels: [u8], px: u32, py: u32) -> simd<f32, 4> {
+    let (cx, cy) = (px.to_f32() + 0.5, py.to_f32() + 0.5)
+    let ts = s.ts
+    let (x, y) = if s.has_ts { (cx * ts.sx + (cy * ts.kx + ts.tx), cx * ts.ky + (cy * ts.sy + ts.ty)) } else { (cx, cy) }
+    match s.quality {
+        .Nearest => load(pixels, s.row(y) + s.column(x)),
+        .Bilinear => {
+            let (fx, fy) = (fract(x + 0.5), fract(y + 0.5))
+            s.sample(pixels, 2, x - 0.5, y - 0.5, [1.0 - fx, fx, 0.0, 0.0], [1.0 - fy, fy, 0.0, 0.0])
+        }
+        .Bicubic => {
+            let (wx, wy) = (cubic_weights(fract(x + 0.5)), cubic_weights(fract(y + 0.5)))
+            let sum = s.sample(pixels, 4, x - 1.5, y - 1.5, wx, wy)
+            let positive = std.simd.f32x4.max(std.simd.f32x4.splat(0.0), sum)
+            std.simd.f32x4.min(std.simd.f32x4.splat(1.0), positive)
+        }
+    }
+}
+
+/// The weighted sum of `side` by `side` pixels, the first of them at (`left`, `top`).
+@inline
+priv fn Sampler.sample(
+    s: Sampler, pixels: [u8], side: u64, left: f32, top: f32, wx: [f32; 4], wy: [f32; 4],
+) -> simd<f32, 4> {
+    let columns = [0u64; 4]
+    let x = left
+    for i in 0..side {
+        columns[i] = s.column(x)
+        x = x + 1.0
+    }
+    let sum = std.simd.f32x4.splat(0.0)
+    let y = top
+    for j in 0..side {
+        let row = s.row(y)
+        for i in 0..side { sum = std.simd.f32x4.splat(wx[i] * wy[j]) * load(pixels, row + columns[i]) + sum }
+        y = y + 1.0
+    }
+    sum
+}
+
+@inline
+priv fn Sampler.column(s: Sampler, x: f32) -> u64 { whole_below(tile(x, s.spread_mode, s.width), s.width) }
+
+@inline
+priv fn Sampler.row(s: Sampler, y: f32) -> u64 { whole_below(tile(y, s.spread_mode, s.height), s.height) * s.stride }
+
+/// The whole part of `v`, held between 0 and `limit`, which is left out.
+@inline
+priv fn whole_below(v: f32, limit: f32) -> u64 {
+    let last = std.f32.from_bits(limit.to_bits() - 1)
+    if v > 0.0 { (if v < last { v } else { last }).to_u32().to_u64() } else { 0 }
+}
+
+@inline
+priv fn tile(v: f32, mode: SpreadMode, limit: f32) -> f32 {
+    match mode {
+        .Pad => v,
+        .Repeat => v - floor(v * (1.0 / limit)) * limit,
+        .Reflect => {
+            let past = v - limit
+            std.f32.abs(past - (limit + limit) * floor(past * (1.0 / limit * 0.5)) - limit)
+        }
+    }
+}
+
+/// As the crate's: the number goes through `i32`, whose limits it does not pass.
+@inline
+priv fn floor(v: f32) -> f32 {
+    let whole = v.to_i32().to_f32()
+    if whole > v { whole - 1.0 } else { whole }
+}
+
+@inline
+priv fn fract(v: f32) -> f32 { v - floor(v) }
+
+@inline
+priv fn cubic_weights(t: f32) -> [f32; 4] { [cubic_far(1.0 - t), cubic_near(1.0 - t), cubic_near(t), cubic_far(t)] }
+
+@inline
+priv fn cubic_near(t: f32) -> f32 {
+    t * (t * (-21.0f32 / 18.0 * t + 27.0f32 / 18.0) + 9.0f32 / 18.0) + 1.0f32 / 18.0
+}
+
+@inline
+priv fn cubic_far(t: f32) -> f32 { t * t * (7.0f32 / 18.0 * t + -6.0f32 / 18.0) }
+
+/// The pixel `at` as numbers from 0 to 1.
+@inline
+fn load(pixels: [u8], at: u64) -> simd<f32, 4> {
+    let p = pixels[at * 4..at * 4 + 4]
+    std.simd.f32x4.from_array([p[0].to_f32(), p[1].to_f32(), p[2].to_f32(), p[3].to_f32()]) *
+        std.simd.f32x4.splat(1.0f32 / 255.0)
+}

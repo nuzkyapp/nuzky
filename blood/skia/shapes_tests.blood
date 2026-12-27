@@ -3,34 +3,34 @@ namespace nz.skia
 @derive(Copy) struct Rng { state: u64 }
 
 @overflow(wrap)
-priv fn Rng.next(mut r: Rng) -> u64 {
+fn Rng.next(mut r: Rng) -> u64 {
     r.state = r.state + 0x9E3779B97F4A7C15
     let z = (r.state ^ (r.state >> 30)) * 0xBF58476D1CE4E5B9
     z = (z ^ (z >> 27)) * 0x94D049BB133111EB
     z ^ (z >> 31)
 }
 
-priv fn Rng.pick(mut r: Rng, n: u64) -> u64 { r.next() % n }
+fn Rng.pick(mut r: Rng, n: u64) -> u64 { r.next() % n }
 
-priv fn Rng.byte(mut r: Rng) -> u8 { r.pick(256).to_u8() }
+fn Rng.byte(mut r: Rng) -> u8 { r.pick(256).to_u8() }
 
-priv fn Rng.num(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * (r.pick(1000001).to_f32() / 1000000.0) }
+fn Rng.num(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * (r.pick(1000001).to_f32() / 1000000.0) }
 
 @derive(Copy) struct Digest { hash: u64 = 0xcbf29ce484222325 }
 
 @overflow(wrap)
-priv fn Digest.byte(mut d: Digest, b: u8) { d.hash = (d.hash ^ b.to_u64()) * 0x100000001b3 }
+fn Digest.byte(mut d: Digest, b: u8) { d.hash = (d.hash ^ b.to_u64()) * 0x100000001b3 }
 
-priv fn Digest.bytes(mut d: Digest, bytes: [u8]) { for b in bytes { d.byte(b) } }
+fn Digest.bytes(mut d: Digest, bytes: [u8]) { for b in bytes { d.byte(b) } }
 
-priv fn Digest.float(mut d: Digest, x: f32) {
+fn Digest.float(mut d: Digest, x: f32) {
     let bits = (x + 0.0).to_bits()
     for i in 0..4u32 { d.byte((bits >> (i * 8)).to_u8()) }
 }
 
-priv fn Digest.rect(mut d: Digest, r: Rect) { for x in [r.left, r.top, r.right, r.bottom] { d.float(x) } }
+fn Digest.rect(mut d: Digest, r: Rect) { for x in [r.left, r.top, r.right, r.bottom] { d.float(x) } }
 
-priv fn Digest.path(mut d: Digest, p: Path) {
+fn Digest.path(mut d: Digest, p: Path) {
     for v in p.verbs {
         d.byte(match v { .Move => 0, .Line => 1, .Quad => 2, .Cubic => 3, .Close => 4 })
     }

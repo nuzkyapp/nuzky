@@ -1,0 +1,214 @@
+namespace nz.skia
+
+/// How much of the pixels in a span is painted: `alpha` and `amount` belong to even and odd pixels counted from its
+/// start. `amount` is `alpha` from 0 to 1, rounded as the crate does for this kind of span.
+@derive(Copy) struct Coverage { whole: bool, alpha: [u32; 2], amount: [f32; 2], opacity: f32 }
+
+/// Paints with any colour, pattern and blend mode, as the crate's two pipelines do: colours without a pattern are counted
+/// in whole numbers, sixteen pixels at once, and the rest in `f32`, eight at once. Pixels that a mask hides stay as they
+/// are only when all of those are hidden.
+struct RasterPipelineBlitter {
+    data: Vec<u8>
+    area: Area
+    masked: bool
+    blend_mode: BlendMode
+    /// What whole pixels are set to without looking at them.
+    memset: Option<[u8; 4]>
+    lowp: bool
+    color: [u32; 4]
+    uniform: simd<f32, 4>
+    sampler: Option<Sampler>
+    opacity: f32
+}
+
+/// `None` when there is nothing to draw. The pixels have to be put in after.
+fn RasterPipelineBlitter.new(paint: Paint, area: Area, masked: bool) -> Option<RasterPipelineBlitter> {
+    let sampler: Option<Sampler> = .None
+    let opacity: f32 = 1.0
+    let solid = true
+    if paint.pattern is .Some(p) {
+        sampler = .Some(p.sampler(p.transform)?)
+        opacity = p.opacity
+        solid = false
+    }
+    let color = paint.color.premultiplied()
+    let blend_mode = paint.blend_mode
+    if solid && paint.color.is_opaque() && blend_mode == .SourceOver && !masked { blend_mode = .Source }
+    let memset: Option<[u8; 4]> = .None
+    if solid && blend_mode == .Source && !masked {
+        memset = .Some([color[0].to_u8(), color[1].to_u8(), color[2].to_u8(), color[3].to_u8()])
+    }
+    if blend_mode == .Clear && !paint.anti_alias && !masked { memset = .Some([0, 0, 0, 0]) }
+    .Some(RasterPipelineBlitter {
+        data: [],
+        area,
+        masked,
+        blend_mode,
+        memset,
+        lowp: solid && !paint.force_hq_pipeline,
+        color,
+        uniform: std.simd.f32x4.from_array(paint.color.premultiply()),
+        sampler,
+        opacity,
+    })
+}
+
+priv fn RasterPipelineBlitter.span(
+    mut b: RasterPipelineBlitter, from: BlitFrom, x: u32, y: u32, width: u32, coverage: Coverage,
+) {
+    let at = b.area.at(x, y)
+    if !b.masked {
+        b.pixels(from, x, y, 0, width.to_u64(), coverage)
+        return
+    }
+    let (done, all) = (0u64, width.to_u64())
+    let step: u64 = if b.lowp { 16 } else { 8 }
+    while done < all {
+        let end = std.num.min(done + step, all)
+        let hidden = true
+        for m in from.mask[at + done..at + end] { if m != 0 { hidden = false } }
+        if !hidden { b.pixels(from, x, y, done, end, coverage) }
+        done = end
+    }
+}
+
+/// Paints the pixels from `start` to `end` of a span at (`x`, `y`).
+priv fn RasterPipelineBlitter.pixels(
+    mut b: RasterPipelineBlitter, from: BlitFrom, x: u32, y: u32, start: u64, end: u64, coverage: Coverage,
+) {
+    let at = b.area.at(x, y)
+    if b.lowp {
+        for i in start..end {
+            let mask = if b.masked { from.mask[at + i].to_u32() } else { 255 }
+            b.pixel_lowp((at + i) * 4, mask, coverage.whole, coverage.alpha[i & 1])
+        }
+        return
+    }
+    let one = std.simd.f32x4.splat(1.0)
+    for i in start..end {
+        let s = b.uniform
+        if b.sampler is .Some(sampler) {
+            s = sampler.color(from.source, x + i.to_u32(), y)
+            if b.opacity != 1.0 { s = s * std.simd.f32x4.splat(coverage.opacity) }
+        }
+        if b.masked { s = s * std.simd.f32x4.splat(from.mask[at + i].to_f32() / 255.0) }
+        let amount = std.simd.f32x4.splat(coverage.amount[i & 1])
+        let d = load(b.data, at + i)
+        if coverage.whole {
+            s = b.blend_mode.blend(s, d)
+        } else if b.blend_mode.should_pre_scale_coverage() {
+            s = b.blend_mode.blend(s * amount, d)
+        } else {
+            s = (b.blend_mode.blend(s, d) - d) * amount + d
+        }
+        let positive = std.simd.f32x4.max(s, std.simd.f32x4.splat(0.0))
+        store(std.simd.f32x4.min(positive, one), mut b.data, (at + i) * 4)
+    }
+}
+
+/// Rounds numbers from 0 to 1 to bytes, a half to the even one: added to 2^23 no binary place is left for a fraction.
+@inline
+priv fn store(v: simd<f32, 4>, mut data: Vec<u8>, to: u64) {
+    let rounded = std.simd.f32x4.to_array(v * std.simd.f32x4.splat(255.0) + std.simd.f32x4.splat(8388608.0))
+    let out = data.slice_mut(to, to + 4)
+    for k in 0..4u64 { out[k] = rounded[k].to_bits().to_u8() }
+}
+
+@inline
+priv fn BlendMode.blend(mode: BlendMode, s: simd<f32, 4>, d: simd<f32, 4>) -> simd<f32, 4> {
+    let not_sa = std.simd.f32x4.splat(1.0 - std.simd.f32x4.lane(s, 3))
+    match mode {
+        .Clear => std.simd.f32x4.splat(0.0),
+        .Source => s,
+        .SourceOver => d * not_sa + s,
+        .Multiply => s * std.simd.f32x4.splat(1.0 - std.simd.f32x4.lane(d, 3)) + d * not_sa + s * d,
+        .Screen => s + d - s * d,
+    }
+}
+
+@inline
+priv fn RasterPipelineBlitter.pixel_lowp(mut b: RasterPipelineBlitter, at: u64, mask: u32, whole: bool, alpha: u32) {
+    let s = b.color
+    if b.masked { for k in 0..4u64 { s[k] = div255(s[k] * mask) } }
+    let scaled = b.blend_mode.should_pre_scale_coverage()
+    if !whole && scaled { for k in 0..4u64 { s[k] = div255(s[k] * alpha) } }
+    let sa = s[3]
+    let da = b.data[at + 3].to_u32()
+    for k in 0..4u64 {
+        let d = b.data[at + k].to_u32()
+        let mixed = b.blend_mode.blend_lowp(s[k], d, sa, da)
+        if !whole && !scaled { mixed = div255_u16(d * (255 - alpha) + mixed * alpha) }
+        b.data[at + k] = mixed.to_u8()
+    }
+}
+
+/// In numbers of 16 bits, which wrap around where a colour is above its alpha.
+@inline
+@overflow(wrap)
+priv fn BlendMode.blend_lowp(mode: BlendMode, s: u32, d: u32, sa: u32, da: u32) -> u32 {
+    match mode {
+        .Clear => 0,
+        .Source => s,
+        .SourceOver => s + div255(d * (255 - sa)),
+        .Multiply => div255_u16(s * (255 - da) + d * (255 - sa) + s * d),
+        .Screen => s + d - div255(s * d),
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn div255_u16(v: u32) -> u32 { ((v + 255) & 0xFFFF) >> 8 }
+
+impl SpanBlitter for RasterPipelineBlitter {
+    fn blit_h(mut b: RasterPipelineBlitter, from: BlitFrom, x: u32, y: u32, width: u32) {
+        b.blit_rect(from, ScreenIntRect { x, y, width, height: 1 })
+    }
+}
+
+impl Blitter for RasterPipelineBlitter {
+    fn aim(mut b: RasterPipelineBlitter, tile: ScreenIntRect, sampler: Option<Sampler>) {
+        b.area = b.area.moved_to(tile)
+        b.sampler = sampler
+    }
+    fn blit_run(mut b: RasterPipelineBlitter, from: BlitFrom, x: u32, y: u32, width: u32, alpha: u8) {
+        if alpha == 0 { return }
+        if alpha == 255 {
+            b.blit_h(from, x, y, width)
+            return
+        }
+        let amount = alpha.to_f32() * (1.0 / 255.0)
+        let a = alpha.to_u32()
+        b.span(from, x, y, width, Coverage { whole: false, alpha: [a, a], amount: [amount, amount], opacity: amount })
+    }
+    fn blit_v(mut b: RasterPipelineBlitter, from: BlitFrom, x: u32, y: u32, height: u32, alpha: u8) {
+        let coverage = b.part(alpha, alpha)
+        for i in 0..height { b.span(from, x, y + i, 1, coverage) }
+    }
+    fn blit_rect(mut b: RasterPipelineBlitter, from: BlitFrom, rect: ScreenIntRect) {
+        if b.memset is .Some(pixel) {
+            for y in rect.y..rect.bottom() {
+                let start = b.area.at(rect.x, y) * 4
+                for i in 0..rect.width.to_u64() * 4 { b.data[start + i] = pixel[i & 3] }
+            }
+            return
+        }
+        let coverage = Coverage { whole: true, alpha: [255, 255], amount: [1.0, 1.0], opacity: b.opacity }
+        for y in rect.y..rect.bottom() { b.span(from, rect.x, y, rect.width, coverage) }
+    }
+}
+
+impl HairBlitter for RasterPipelineBlitter {
+    fn blit_anti_h2(mut b: RasterPipelineBlitter, from: BlitFrom, x: u32, y: u32, alpha0: u8, alpha1: u8) {
+        b.span(from, x, y, 2, b.part(alpha0, alpha1))
+    }
+    fn holds(b: RasterPipelineBlitter, x: u32, y: u32) -> bool { b.area.at(x, y) * 4 < b.data.len() }
+}
+
+priv fn RasterPipelineBlitter.part(b: RasterPipelineBlitter, alpha0: u8, alpha1: u8) -> Coverage {
+    Coverage {
+        whole: false,
+        alpha: [alpha0.to_u32(), alpha1.to_u32()],
+        amount: [alpha0.to_f32() / 255.0, alpha1.to_f32() / 255.0],
+        opacity: b.opacity,
+    }
+}

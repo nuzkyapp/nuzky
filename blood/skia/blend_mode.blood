@@ -1,0 +1,18 @@
+namespace nz.skia
+
+/// How a colour is laid on what is there: `s` and `d` are the colours multiplied by their alphas `sa` and `da`.
+@derive(Copy, Eq, Show) pub enum BlendMode {
+    /// 0
+    Clear
+    /// s
+    Source
+    /// s + d * (1 - sa)
+    SourceOver
+    /// s * (1 - da) + d * (1 - sa) + s * d
+    Multiply
+    /// s + d - s * d
+    Screen
+}
+
+/// Whether the source is scaled by the coverage before it is blended, and not the result after.
+fn BlendMode.should_pre_scale_coverage(b: BlendMode) -> bool { b == .SourceOver }

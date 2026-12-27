@@ -1,0 +1,32 @@
+namespace nz.skia
+
+/// One pixel after a colour was laid on another.
+priv fn blended(blend_mode: BlendMode, force_hq_pipeline: bool) -> Vec<u8> fails { std.NotFound } {
+    let pixmap = square(1)
+    pixmap.fill(Color.from_rgba8(50, 127, 150, 200))
+    let paint = Paint { color: Color.from_rgba8(220, 140, 75, 180), blend_mode, anti_alias: false, force_hq_pipeline }
+    pixmap.fill_rect(xywh(0.0, 0.0, 1.0, 1.0)?, paint, Transform.identity(), .None)
+    pixmap.data.clone()
+}
+
+test "clear_lowp" { assert blended(.Clear, false)? == [0, 0, 0, 0] }
+
+test "source_over_lowp" { assert blended(.SourceOver, false)? == [167, 129, 88, 239] }
+
+test "screen_lowp" { assert blended(.Screen, false)? == [170, 160, 146, 239] }
+
+test "multiply_lowp" { assert blended(.Multiply, false)? == [69, 90, 71, 238] }
+
+test "clear_highp" { assert blended(.Clear, true)? == [0, 0, 0, 0] }
+
+test "source_over_highp" { assert blended(.SourceOver, true)? == [167, 128, 88, 239] }
+
+test "screen_highp" { assert blended(.Screen, true)? == [171, 160, 146, 239] }
+
+test "multiply_highp" { assert blended(.Multiply, true)? == [69, 89, 71, 239] }
+
+test "premultiply u8" { assert [premultiply_u8(10, 40), premultiply_u8(20, 40), premultiply_u8(30, 40)] == [2, 3, 5] }
+
+test "premultiply u8 opaque" {
+    assert [premultiply_u8(10, 255), premultiply_u8(20, 255), premultiply_u8(30, 255)] == [10, 20, 30]
+}

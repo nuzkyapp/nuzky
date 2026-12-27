@@ -1,0 +1,79 @@
+namespace nz.skia
+
+/// The digest of a thin stroke in a picture 100 pixels high.
+priv fn thin(width: u32, d: str, anti_alias: bool, stroke_width: f32, line_cap: LineCap) -> u64 fails { std.NotFound, std.Malformed } {
+    let pixmap = Pixmap.new(width, 100).get()?
+    let stroke = Stroke { width: stroke_width, line_cap }
+    pixmap.stroke_path(path(d)?, blue(anti_alias), stroke, Transform.identity(), .None)
+    digest(pixmap.data)
+}
+
+priv const QUAD: str = "M 25 80 Q 155 75 175 20"
+priv const CUBIC: str = "M 25 80 C 55 25 155 75 175 20"
+priv const LONG_CUBIC: str = "M -25 80 C 55 25 155 75 175 20"
+
+test "hline_05" { assert thin(100, "M 10 10 L 90 10", false, 0.5, .Butt)? == EMPTY }
+
+test "hline_05_aa" { assert thin(100, "M 10 10 L 90 10", true, 0.5, .Butt)? == 0xd32a44f1f0997ba5 }
+
+test "hline_05_aa_round" { assert thin(100, "M 10 10 L 90 10", true, 0.5, .Round)? == 0xfc1483a2bc075684 }
+
+test "vline_05" { assert thin(100, "M 10 10 L 10 90", false, 0.5, .Butt)? == EMPTY }
+
+test "vline_05_aa" { assert thin(100, "M 10 10 L 10 90", true, 0.5, .Butt)? == 0x41c7181226c6bba5 }
+
+test "vline_05_aa_round" { assert thin(100, "M 10 10 L 10 90", true, 0.5, .Round)? == 0x9360305099141e90 }
+
+test "horish_05_aa" { assert thin(100, "M 10 10 L 90 70", true, 0.5, .Butt)? == 0x9dc5e248e00eb535 }
+
+test "vertish_05_aa" { assert thin(100, "M 10 10 L 70 90", true, 0.5, .Butt)? == 0xa84b0829358ff935 }
+
+test "clip_line_05_aa" { assert thin(100, "M -10 10 L 110 70", true, 0.5, .Butt)? == 0x1a9e518c4d3f5acd }
+
+test "clip_line_00" { assert thin(100, "M -10 10 L 110 70", false, 0.0, .Butt)? == 0x2ab21d34de865755 }
+
+test "clip_line_00_v2" {
+    let pixmap = square(512)
+    let line = path("M 369.26462 577.8069 L 488.0846 471.04388")?
+    pixmap.stroke_path(line, blue(false), Stroke { width: 0.0 }, Transform.identity(), .None)
+    assert digest(pixmap.data) == 0xd067b2c26b2fbf75
+}
+
+test "clip_hline_top_aa" { assert thin(100, "M -1 0 L 101 0", true, 1.0, .Butt)? == 0xc3779d56e7a2a8ad }
+
+test "clip_hline_bottom_aa" { assert thin(100, "M -1 100 L 101 100", true, 1.0, .Butt)? == 0x78122d43ad744cad }
+
+test "clip_vline_left_aa" { assert thin(100, "M 0 -1 L 0 101", true, 1.0, .Butt)? == 0x5ac87a5dce99b625 }
+
+test "clip_vline_right_aa" { assert thin(100, "M 100 -1 L 100 101", true, 1.0, .Butt)? == 0x74fb6e24ff7da14d }
+
+test "quad_width_05_aa" { assert thin(200, QUAD, true, 0.5, .Butt)? == 0x13e45220105938a1 }
+
+test "quad_width_05_aa_round" { assert thin(200, QUAD, true, 0.5, .Round)? == 0xb24c88dee7978041 }
+
+test "quad_width_00" { assert thin(200, QUAD, false, 0.0, .Butt)? == 0x4145c6dfb1ee5a08 }
+
+test "cubic_width_10_aa" { assert thin(200, CUBIC, true, 1.0, .Butt)? == 0xea8b5764055eee63 }
+
+test "cubic_width_05_aa" { assert thin(200, CUBIC, true, 0.5, .Butt)? == 0x5b5151c4944df571 }
+
+test "cubic_width_00_aa" { assert thin(200, CUBIC, true, 0.0, .Butt)? == 0xea8b5764055eee63 }
+
+test "cubic_width_00" { assert thin(200, CUBIC, false, 0.0, .Butt)? == 0x4d282d5882f5f46d }
+
+test "cubic_width_05_aa_round" { assert thin(200, CUBIC, true, 0.5, .Round)? == 0x5cddb67f368aced2 }
+
+test "cubic_width_00_round" { assert thin(200, CUBIC, false, 0.0, .Round)? == 0x8f89e7495bc1619d }
+
+test "chop_cubic_01" { assert thin(200, "M 57 13 C 17 15 55 97 89 62", true, 0.5, .Butt)? == 0xfc02bf375542b1e4 }
+
+test "clip_cubic_05_aa" { assert thin(200, LONG_CUBIC, true, 0.5, .Butt)? == 0x64f886176215b007 }
+
+test "clip_cubic_00" { assert thin(200, LONG_CUBIC, false, 0.0, .Butt)? == 0x8bdbba01a53c2635 }
+
+test "clipped_circle_aa" {
+    let pixmap = square(100)
+    let circle = PathBuilder.from_circle(50.0, 50.0, 55.0).get()?
+    pixmap.stroke_path(circle, blue(true), Stroke { width: 0.5 }, Transform.identity(), .None)
+    assert digest(pixmap.data) == 0x501e8236c8e607e2
+}
