@@ -106,12 +106,12 @@ fn Speaker.new(kind: nz.model.VoiceEffectKind, strength: f32, mut shape: nz.engi
 
 /// How far around a frame its level is taken.
 priv const NEAR: u64 = 1200
-/// The part of a sound the middle one of its three blocks is filtered from.
-priv const USED_FROM: u64 = GRID - VOICE_REACH
-priv const USED_TO: u64 = 2 * GRID + VOICE_REACH
+/// The part of a voice's three blocks that is made: the middle one and what the equalizer reads around it.
+priv const MADE_FROM: u64 = GRID - EQUALIZER_REACH
+priv const MADE_TO: u64 = 2 * GRID + EQUALIZER_REACH
 
 /// Plays a sound of three blocks whose first frame is `first` on the timeline, for a voice whose level is `reference`. Only
-/// the middle block of the result counts. `same` says that both channels are alike.
+/// the middle block of the result and the frames next to it are made. `same` says that both channels are alike.
 fn Speaker.play(s: Speaker, left: [f32], right: [f32], same: bool, first: i64, reference: f32, mut shape: nz.engine.fft.Fft) -> (Vec<f32>, Vec<f32>) {
     let one = filtered(left, s.before, mut shape)
     let other = if same { one.clone() } else { filtered(right, s.before, mut shape) }
@@ -124,7 +124,7 @@ fn Speaker.play(s: Speaker, left: [f32], right: [f32], same: bool, first: i64, r
     }
     let level = s.drive / (1.0 + s.drive * s.drive).sqrt()
     let (out_one, out_other) = (std.Vec.filled<f32>(SHAPE_FFT, 0.0), std.Vec.filled<f32>(SHAPE_FFT, 0.0))
-    for n in USED_FROM..USED_TO {
+    for n in MADE_FROM - VOICE_REACH..MADE_TO + VOICE_REACH {
         let (from_, to) = (n - NEAR, n + NEAR)
         let near = std.f32.max(std.f64.max((sums[to] - sums[from_]) / (to - from_).to_f64(), 0.0).sqrt().to_f32() / reference, 1e-5)
         let gain = std.f32.pow(std.f32.max(near, QUIET), -s.squeeze) * std.f32.min(near / QUIET, 1.0)
@@ -155,7 +155,7 @@ priv fn filtered(channel: [f32], response: [f32], mut shape: nz.engine.fft.Fft) 
 }
 
 /// A robot's voice: pulses at one pitch, each with the spectrum and the level the sound has around it. Only the middle block
-/// of the three of `channel` is made.
+/// of the three of `channel` and the frames next to it are made.
 priv fn robot(channel: [f32], first: i64, mut fft: nz.engine.fft.Fft) -> Vec<f32> {
     let half = (ROBOT_FRAME / 2).to_i64()
     let out = std.Vec.filled<f32>(channel.len(), 0.0)
@@ -166,7 +166,7 @@ priv fn robot(channel: [f32], first: i64, mut fft: nz.engine.fft.Fft) -> Vec<f32
     while middle + half <= first + 3 * GRID.to_i64() {
         let from_ = (middle - half - first).to_u64()
         middle += ROBOT_PERIOD
-        if from_ + ROBOT_FRAME <= GRID || from_ >= 2 * GRID { continue }
+        if from_ + ROBOT_FRAME <= MADE_FROM || from_ >= MADE_TO { continue }
         let power: f32 = 0.0
         for n in 0..ROBOT_FRAME {
             part[n] = channel[from_ + n] * ROBOT_WINDOW[n]
