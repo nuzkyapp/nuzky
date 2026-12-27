@@ -13,7 +13,7 @@ use nuzky_engine::speech::TimelineWord;
 use crate::{
     emphasis::Energy,
     phrasing::{Language, closed, core},
-    retakes::{Retakes, retakes, token},
+    retakes::{Retakes, Review, retakes, token},
     sentence_case::finishes,
 };
 
@@ -39,6 +39,8 @@ const MOST_SILENCE: f64 = 0.45;
 const TOPIC_WORDS: usize = 90;
 /// The speaker's usual pace and loudness are those within this time of a sentence.
 const AROUND_US: i64 = 150_000_000;
+/// Two sentences this long that say nearly the same are taken for attempts at one.
+const MEANT_WORDS: usize = 6;
 const BREATH_US: i64 = 450_000;
 /// A reaction right after a sentence, such as laughter, applause or a reply nobody wrote down, is this long and at most this far below the voice.
 const REACTION_US: i64 = 800_000;
@@ -77,7 +79,7 @@ const ENGLISH: Lists = Lists {
     to_nobody: "you know|you see|thank you",
     nods: "right okay ok yeah huh correct no",
     housekeeping: "welcome to|welcome back|good morning|good afternoon|good evening|hello everyone|hi everyone|\
-                   thank you very much|thank you so much|thanks for watching|thank you for coming|\
+                   thank you very much|thank you so much|thank you all|thanks for watching|thank you for coming|\
                    thanks for listening|thank you for having|see you next|next question|any questions|\
                    one more question|last question|subscribe|sponsored|sponsor|patreon|newsletter|subtitles by",
 };
@@ -267,13 +269,20 @@ fn pick(
         // Two people talking over each other share a moment of time without sharing a word.
         let before = |a: &Moment, b: &Moment| a.to < b.from && words[a.to].end_us <= words[b.from].start_us;
         if picked.iter().all(|other| before(&moment, other) || before(other, &moment))
-            // Heard on its own, a moment may repeat itself where the whole recording does not show it.
-            && retakes(&words[moment.from..=moment.to], languages).groups.is_empty()
+            && says_once(&words[moment.from..=moment.to], languages)
         {
             picked.push(moment);
         }
     }
     picked
+}
+
+/// Whether no sentence of `words` is an attempt at another, also where only the meaning could tell for sure. Short ones,
+/// "Get to the core. Get to the lowest level.", are mostly said again on purpose.
+fn says_once(words: &[TimelineWord], languages: &HashMap<String, String>) -> bool {
+    let found = retakes(words, languages);
+    let long = |review: &Review| review.sentences.iter().all(|said| said.to - said.from + 1 >= MEANT_WORDS);
+    found.groups.is_empty() && !found.review.iter().any(long)
 }
 
 /// The language whose lists of words fit all of `words`: the one recognised, else the one they look like. Slovak shares
