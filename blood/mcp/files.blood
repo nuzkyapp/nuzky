@@ -5,6 +5,8 @@ fn is_file(path: str) -> bool needs { std.sys.Fs } {
     match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .File, .Err(_) => false }
 }
 
+fn exists(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).is_ok() }
+
 /// Whether anything stands there, also a link to nothing.
 fn stands(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)).is_ok() }
 

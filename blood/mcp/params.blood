@@ -9,12 +9,31 @@ fn decoded<T: std.Json>(arguments: nz.serde.Value) -> Result<T, str> {
     let text = std.json.encode(arguments)
     match try std.json.decode<T>(text) {
         .Ok(args) => .Ok(args)
-        .Err(bad) => {
-            let why = nz.serde.message(bad, text)
-            let wide = nz.mcp.rules.is_in(WIDE, name_before(text, bad.at))
-            .Err(if why.ends_with(", expected u64") && !wide { why.replace(", expected u64", ", expected usize") } else { why })
-        }
+        .Err(bad) => .Err(first_fault<T>(arguments) ?? words_for(bad, text))
     }
+}
+
+/// What is wrong with the first wrong field: serde reads the fields in the order they come and asks last which are missing,
+/// while a type here reads them in its own order.
+priv fn first_fault<T: std.Json>(arguments: nz.serde.Value) -> Option<str> {
+    let .Object(m) = arguments else { return .None }
+    let read = nz.serde.Value.new_object()
+    for i in 0..m.len() {
+        nz.mcp.json.set(mut read, m.keys[i], m.values[i].clone())
+        let text = std.json.encode(read)
+        if (try std.json.decode<T>(text)) is .Err(bad) && !(bad.found is .Missing && bad.at == 0) { return .Some(words_for(bad, text)) }
+    }
+    .None
+}
+
+/// How a batch of edits sent as a text that is no JSON of edits begins to say so; `nz.serde.message` lets it through.
+const NO_EDITS: str = "invalid edits: "
+
+priv fn words_for(bad: std.json.Bad, text: str) -> str {
+    let why = nz.serde.message(bad, text)
+    if why.starts_with(NO_EDITS) { return why.replace(NO_EDITS, "edits must be a JSON array of edits: ") }
+    let wide = nz.mcp.rules.is_in(WIDE, name_before(text, bad.at))
+    if why.ends_with(", expected u64") && !wide { why.replace(", expected u64", ", expected usize") } else { why }
 }
 
 /// The name of the field whose value holds the byte at `at`.
