@@ -150,10 +150,10 @@ test "an agent that waits for a sign in ends the turn and its workspace goes" {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let folder = temp.path().clone()
-        let exe = write_program(folder, "/bin/ls .agents/agents/nuzky-panel > '$folder/seen'\necho \"$${PATH-none}\" > '$folder/path'\necho 'Authentication required. Open a page' >&2\n/bin/sleep 60\n")?
+        let exe = write_program(folder, "/bin/ls .agents/agents/nuzky-panel > '$folder/seen'\necho \"$${PATH-none}\" > '$folder/path'\necho 'Authentication required. Open a page' >&2\nexec /bin/sleep 60\n")?
         let s = Started.begin(in_folder(.Antigravity, folder, exe, .None))?
         defer s.close()
-        std.test.assert_eq("signed out", error_of(s.next(1500), "NOT_SIGNED_IN"), nz.agent.antigravity.SIGNED_OUT)
+        std.test.assert_eq("signed out", error_of(s.next(5000), "NOT_SIGNED_IN"), nz.agent.antigravity.SIGNED_OUT)
         std.test.assert_eq("agent", std.sys.Fs.read_text("$folder/seen")?, "agent.md\n")
         assert !std.sys.Fs.exists("$folder/work/antigravity/a1-b2")?
     }

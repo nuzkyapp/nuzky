@@ -71,7 +71,7 @@ pub fn runtime_dir() -> Option<str> needs { nz.sys.Vars, std.sys.Fs, Kept } {
 
 /// Whether `path` is a file the user picked in the system's dialog outside the folders the Flatpak sees. Flatpak then
 /// shows it in a folder of its own, where only that file reaches the computer.
-pub fn one_file_only(path: str) -> bool needs { nz.sys.Vars, std.sys.Fs, Kept } { sandbox().is_some() && in_documents(path) }
+pub fn one_file_only(path: str) -> bool needs { std.sys.Fs, Kept } { sandbox().is_some() && in_documents(path) }
 
 /// In `/run/flatpak/doc/<file's own folder>/`, or on older systems under the user's own folder in `/run/user`.
 priv fn in_documents(path: str) -> bool {
@@ -164,7 +164,7 @@ priv fn has_systemd() -> bool needs { std.sys.Process, Kept } {
 }
 
 /// `on_host` for an agent that works a while, with the scope to end it by where the system has systemd.
-fn on_host_in_scope(move command: Command) -> (Command, Option<Scope>) needs { nz.sys.Vars, std.sys.Fs, std.sys.Process, std.sys.Clock, Kept } {
+fn on_host_in_scope(move command: Command) -> (Command, Option<Scope>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Kept } {
     let reaches = match sandbox() { .Some(sandbox) => sandbox.reaches_host, .None => false }
     if !reaches || !has_systemd() { return (on_host(command), .None) }
     let held = Kept.memory()
@@ -179,7 +179,7 @@ fn on_host_in_scope(move command: Command) -> (Command, Option<Scope>) needs { n
 
 /// `command`, to run outside the sandbox when the user lets Nuzky: with its folder and the variables it sets, and
 /// otherwise the user's own environment. Its pipes and process group are set where it is started.
-pub fn on_host(move command: Command) -> Command needs { nz.sys.Vars, std.sys.Fs, Kept } {
+pub fn on_host(move command: Command) -> Command needs { std.sys.Fs, Kept } {
     let reaches = match sandbox() { .Some(sandbox) => sandbox.reaches_host, .None => false }
     if reaches { outside(command, .None) } else { command }
 }
