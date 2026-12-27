@@ -1,0 +1,37 @@
+/// SVG pictures, read by usvg and drawn by resvg. They draw no text, and nothing from the files and addresses a picture
+/// names.
+namespace nz.foreign.svg
+
+/// A picture that was read. Give it back with `close`.
+pub linear struct Svg { priv raw: nz.foreign.Picture }
+
+/// Reads an SVG, which must not be compressed.
+pub fn Svg.open(data: [u8]) -> Svg needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    let raw = nz.foreign.Native.svg_open(data)
+    errdefer nz.foreign.Native.svg_free(raw)
+    if nz.foreign.Native.svg_error(raw) is .Some(why) {
+        let text = nz.foreign.copied(why)?
+        fail nz.foreign.Error { message: std.text.from_utf8_lossy(text) }
+    }
+    Svg { raw }
+}
+
+pub fn Svg.close(move s: Svg) needs { nz.foreign.Native } {
+    let Svg { raw } = move s
+    nz.foreign.Native.svg_free(raw)
+}
+
+/// Its width and height in its own units, both above 0.
+pub fn Svg.size(s: Svg) -> (f32, f32) needs { nz.foreign.Native } {
+    (nz.foreign.Native.svg_width(s.raw), nz.foreign.Native.svg_height(s.raw))
+}
+
+/// The picture `scale` times its size as straight RGBA of `width` by `height` pixels.
+pub fn Svg.draw(s: Svg, scale: f32, width: u32, height: u32) -> Vec<u8> needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    let out = Vec.filled<u8>(width.to_u64() * height.to_u64() * 4, 0)
+    match nz.foreign.Native.svg_draw(s.raw, scale, width, height, mut out) {
+        0 => out,
+        1 => fail nz.foreign.Error { message: "a picture cannot be ${width}×${height} px" },
+        _ => fail nz.foreign.Error { message: "the picture could not be drawn" },
+    }
+}

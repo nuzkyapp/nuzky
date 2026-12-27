@@ -1,0 +1,106 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index dde9a8c..f9a7629 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -18,9 +18,6 @@ categories = ["graphics", "rendering"]
+ license = "MIT OR Apache-2.0"
+ 
+ [workspace]
+-members = ["."]
+-default-members = ["."]
+-resolver = "2"
+ 
+ [workspace.dependencies.wgc]
+ package = "wgpu-core"
+@@ -39,7 +36,7 @@ package = "naga"
+ version = "29.0.1"
+ 
+ [lib]
+-crate-type = ["cdylib", "staticlib"]
++crate-type = ["rlib"]
+ 
+ [features]
+ default = ["wgsl", "spirv", "glsl", "dx12", "metal", "vulkan", "gles"]
+diff --git a/src/lib.rs b/src/lib.rs
+index ba92673..ef7aa48 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -187,9 +187,8 @@ impl Drop for WGPUDeviceImpl {
+             let context = &self.context;
+ 
+             // pre v27 this would wait for 60 seconds instead of waiting indefinitely
+-            match context.device_poll(self.id, wgt::PollType::wait_indefinitely()) {
+-                Ok(_) => (),
+-                Err(err) => handle_error_fatal(err, "WGPUDeviceImpl::drop"),
++            if let Err(cause) = context.device_poll(self.id, wgt::PollType::wait_indefinitely()) {
++                log::warn!("WGPUDeviceImpl::drop: {cause}");
+             }
+ 
+             context.device_drop(self.id);
+@@ -3072,9 +3071,9 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+     command_count: usize,
+     commands: *const native::WGPUCommandBuffer,
+ ) {
+-    let (queue_id, context) = {
++    let (queue_id, context, error_sink) = {
+         let queue = queue.as_ref().expect("invalid queue");
+-        (queue.queue.id, &queue.queue.context)
++        (queue.queue.id, &queue.queue.context, &queue.error_sink)
+     };
+ 
+     let command_buffers = make_slice(commands, command_count)
+@@ -3087,7 +3086,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+         .collect::<SmallVec<[_; 4]>>();
+ 
+     if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
+-        handle_error_fatal(cause.1, "wgpuQueueSubmit");
++        handle_error(error_sink, cause.1, None, "wgpuQueueSubmit");
+     }
+ }
+ 
+@@ -4460,9 +4459,9 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+     command_count: usize,
+     commands: *const native::WGPUCommandBuffer,
+ ) -> native::WGPUSubmissionIndex {
+-    let (queue_id, context) = {
++    let (queue_id, context, error_sink) = {
+         let queue = queue.as_ref().expect("invalid queue");
+-        (queue.queue.id, &queue.queue.context)
++        (queue.queue.id, &queue.queue.context, &queue.error_sink)
+     };
+ 
+     let command_buffers = make_slice(commands, command_count)
+@@ -4476,7 +4475,10 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+ 
+     match context.queue_submit(queue_id, &command_buffers) {
+         Ok(submission_index) => submission_index,
+-        Err(cause) => handle_error_fatal(cause.1, "wgpuQueueSubmitForIndex"),
++        Err(cause) => {
++            handle_error(error_sink, cause.1, None, "wgpuQueueSubmitForIndex");
++            0
++        }
+     }
+ }
+ 
+@@ -4487,9 +4489,9 @@ pub unsafe extern "C" fn wgpuDevicePoll(
+     wait: bool,
+     submission_index: Option<&native::WGPUSubmissionIndex>,
+ ) -> bool {
+-    let (device_id, context) = {
++    let (device_id, context, error_sink) = {
+         let device = device.as_ref().expect("invalid device");
+-        (device.id, &device.context)
++        (device.id, &device.context, &device.error_sink)
+     };
+ 
+     let maintain = match wait {
+@@ -4507,7 +4509,8 @@ pub unsafe extern "C" fn wgpuDevicePoll(
+         Ok(wgt::PollStatus::QueueEmpty) => true,
+         Ok(_) => false,
+         Err(cause) => {
+-            handle_error_fatal(cause, "wgpuDevicePoll");
++            handle_error(error_sink, cause, None, "wgpuDevicePoll");
++            true
+         }
+     }
+ }

@@ -24,7 +24,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.model` | The pure part of `crates/engine`: `model`, `edit`, `timelines`, `format`, `chapters`, `retime`, and the pure functions of `effects`, `speech`, `layout`, `render` and `graphics` that edits need. `caps: []`, no FFI |
 | `nz.ff` | FFmpeg behind a small C layer in `native/` |
 | `nz.gpu` | `wgpu-native`, which takes the same WGSL as the Rust engine |
-| `nz.foreign` | C interfaces of the Rust libraries that stay: naga, usvg and resvg, zyphra-textnorm, i_overlay |
+| `nz.foreign` | C interfaces of the Rust libraries that stay: naga, usvg and resvg, zyphra-textnorm, i_overlay. `nz.foreign.shaders` holds the checks of `plugin_effects.rs` for effects and materials |
 | `nz.skia` | New: the parts of tiny-skia, kurbo and earcut that Nuzky draws with. Pure |
 | `nz.text` | Fonts, shaping and glyphs, over HarfBuzz and FreeType |
 | `nz.graphics` | `crates/engine/src/graphics` |
@@ -56,6 +56,26 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 - **Comments:** doc comments of a public API, and nothing else beyond what `AGENTS.md` allows. Carry over a Rust comment only if it is one of these.
 - **Never** run a program of either version against the user's real data. Use `scripts/isolated.sh` or `NUZKY_DATA_DIR` with a folder of your own.
 
+## Native libraries
+
+`scripts/blood-deps.sh` fetches or builds them once, from sources pinned by checksum, into `~/.cache/nuzky-blood/deps`, which all checkouts share, and copies them into `blood/<package>/vendor` (`include`, `lib`, `share`), which git ignores. Run it in a new checkout and after a merge that changed it; when all is there it does nothing. A package folder that does not exist yet is passed over. It needs Xcode's command line tools, cmake and cargo, and knows only macOS on Apple silicon so far.
+
+| Library | Package | Version | Licence |
+|---|---|---|---|
+| FFmpeg, shared, with dav1d, LAME, mpg123, libvpx, OpenSSL, Opus, SVT-AV1, x264 and x265 | `nz.ff` | 8.1.3, Homebrew's build for macOS 15 of the release the Rust app links | GPL-3.0-or-later; BSD-2-Clause, LGPL-2.0-or-later, LGPL-2.1, BSD-3-Clause, Apache-2.0, BSD-3-Clause, BSD-3-Clause-Clear, GPL-2.0-or-later, GPL-2.0-or-later |
+| wgpu-native, `-lwgpu_native` | `nz.gpu` | 29.0.1.1 with `scripts/blood-deps/wgpu-native.patch` | MIT or Apache-2.0 |
+| naga, usvg and resvg, zyphra-textnorm, i_overlay, `-lnuzky_foreign` | `nz.foreign` | 30.0.1 of `nuzkyapp/wgpu`, 0.48.1, 0.3.2, 9.4.0, as in `Cargo.lock` | MIT or Apache-2.0; the same; MIT, Apache-2.0 and Unicode-3.0; MIT or Apache-2.0 |
+| HarfBuzz and FreeType, static | `nz.text` | 12.3.0; 2.14.3 with `scripts/blood-deps/freetype.patch` | MIT (old style); FTL or GPL-2.0 |
+| whisper.cpp with ggml, static | `nz.analysis` | 1.8.3 with the patch of `nuzkyapp/whisper-rs` | MIT |
+| ONNX Runtime, opened at run time | `nz.vision` | 1.28.0, Microsoft's build | MIT |
+| eSpeak NG, static, `-lespeak-ng -lucd`, with its English data in `share` | `nz.vision` | 1.52.0 without sound output | GPL-3.0-or-later |
+
+All of them may be combined in a program under GPL-3.0-or-later. The folder of each library in the cache holds its notices in `licenses`.
+
+- **One Rust library.** Apple's linker takes at most three routines for unwinding in one program, and C++, Objective-C and Rust are three. A second Rust library with a standard library of its own would be the fourth and clash with the first, so wgpu-native and the crates of `nz.foreign` are built into one archive. `nz.gpu` and `nz.foreign` each get it under their own name, and a program that links both takes it once. Any further Rust code goes into `blood/foreign/native`.
+- **A lost GPU.** `wgpuQueueSubmit`, `wgpuQueueSubmitForIndex` and `wgpuDevicePoll` report a failure to the callback for uncaptured errors, or for a lost device, where the published wgpu-native ends the process.
+- FFmpeg's libraries name each other by `@loader_path` and themselves by their place in the cache, so programs and tests find them without an rpath. An installer copies the `lib` folder of the cache and changes the names.
+
 ## The app
 
 The interface is drawn by Blood's `ui`, without a web view. The program is a small C `main` that loads Nuzky as a library, because a trap in an executable ends the process, while in a library it ends only the call: a job that hits a bug must fail with its message, as it does today, and leave the open project alone. Whatever a file, a model, an agent or a person can cause still has to be a failure and not a trap.
@@ -65,6 +85,7 @@ The interface is drawn by Blood's `ui`, without a web view. The program is a sma
 - `blood check` accepts code that `blood build` and `blood test` refuse. Build what you finish.
 - An enum's payload cannot be changed in place: `match` and `is` only look. The variants of `ClipContent` hold structs, and a clip changes through `clip.edit_media { mut m => .. }`.
 
+- Only a package with `ffi` can `provide` an `extern service` outside `main` and tests. A `shareable` one needs no second `provide` on a thread: the closure of `Thread.spawn` calls it as it stands.
 - `@loader_path` in an `-rpath` is refused under `ffi.common`; put it under `ffi.macos`.
 - Every `@export` name must be listed in `ffi.symbols`, although `blood check` passes without it and only `blood build` refuses.
 - The language is pre-alpha and its ownership checker has known gaps. A crash in code without FFI is worth a minimal reproduction.

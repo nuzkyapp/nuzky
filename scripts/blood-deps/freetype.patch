@@ -1,0 +1,57 @@
+--- a/src/truetype/ttobjs.c
++++ b/src/truetype/ttobjs.c
+@@ -967,7 +967,7 @@
+       /* Unscaled CVT values are already stored in 26.6 format.            */
+       /* Note that this scaling operation is very sensitive to rounding;   */
+       /* the integer division by 64 must be applied to the first argument. */
+-      exec->cvt[i] = FT_MulFix( face->cvt[i] / 64, size->ttmetrics.scale );
++      exec->cvt[i] = FT_MulFix( face->cvt[i], size->ttmetrics.scale >> 6 );
+       FT_TRACE6(( "  %3u: %f (%f)\n",
+                   i, (double)face->cvt[i] / 64, (double)exec->cvt[i] / 64 ));
+     }
+--- a/src/autofit/afadjust.c
++++ b/src/autofit/afadjust.c
+@@ -1148,6 +1148,7 @@
+   FT_LOCAL_DEF( FT_UInt32 )
+   af_adjustment_database_lookup( FT_UInt32  codepoint )
+   {
++    return 0;
+     /* Binary search for database entry */
+     FT_Offset  low  = 0;
+     FT_Offset  high = AF_ADJUSTMENT_DATABASE_LENGTH - 1;
+--- a/include/freetype/config/ftmodule.h
++++ b/include/freetype/config/ftmodule.h
+@@ -1,33 +1,7 @@
+-/*
+- * This file registers the FreeType modules compiled into the library.
+- *
+- * If you use GNU make, this file IS NOT USED!  Instead, it is created in
+- * the objects directory (normally `<topdir>/objs/`) based on information
+- * from `<topdir>/modules.cfg`.
+- *
+- * Please read `docs/INSTALL.ANY` and `docs/CUSTOMIZE` how to compile
+- * FreeType without GNU make.
+- *
+- */
+-
+ FT_USE_MODULE( FT_Module_Class, autofit_module_class )
+ FT_USE_MODULE( FT_Driver_ClassRec, tt_driver_class )
+-FT_USE_MODULE( FT_Driver_ClassRec, t1_driver_class )
+ FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )
+-FT_USE_MODULE( FT_Driver_ClassRec, t1cid_driver_class )
+-FT_USE_MODULE( FT_Driver_ClassRec, pfr_driver_class )
+-FT_USE_MODULE( FT_Driver_ClassRec, t42_driver_class )
+-FT_USE_MODULE( FT_Driver_ClassRec, winfnt_driver_class )
+-FT_USE_MODULE( FT_Driver_ClassRec, pcf_driver_class )
+-FT_USE_MODULE( FT_Driver_ClassRec, bdf_driver_class )
+ FT_USE_MODULE( FT_Module_Class, psaux_module_class )
+ FT_USE_MODULE( FT_Module_Class, psnames_module_class )
+ FT_USE_MODULE( FT_Module_Class, pshinter_module_class )
+ FT_USE_MODULE( FT_Module_Class, sfnt_module_class )
+-FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )
+-FT_USE_MODULE( FT_Renderer_Class, ft_raster1_renderer_class )
+-FT_USE_MODULE( FT_Renderer_Class, ft_sdf_renderer_class )
+-FT_USE_MODULE( FT_Renderer_Class, ft_bitmap_sdf_renderer_class )
+-FT_USE_MODULE( FT_Renderer_Class, ft_svg_renderer_class )
+-
+-/* EOF */
