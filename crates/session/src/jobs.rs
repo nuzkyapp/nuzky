@@ -226,7 +226,8 @@ impl Jobs {
         let turns = match kind {
             MAP => Some(Turns::new(LOOKING.clone(), |_| {})),
             // A picture takes its own turn back once the glance is done; a long search for the person would hold it.
-            GLANCE | MATTE => None,
+            // Making a sound only waits for ChatGPT.
+            GLANCE | MATTE | "sound" => None,
             _ => self.turns.clone(),
         };
         let worker = std::thread::Builder::new()

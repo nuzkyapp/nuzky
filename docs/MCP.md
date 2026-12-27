@@ -2490,7 +2490,7 @@ Have ChatGPT make a sound effect, ambience or instrumental music, through the Co
 <details>
 <summary>Full description, as agents read it</summary>
 
-Have ChatGPT make an effect, ambience or instrumental music, never singing, speech or a named artist's style, through the user's Codex. It uses up some of their paid plan, so call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. Only description and seconds leave the computer. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. CODEX_MISSING, CODEX_SIGNED_OUT, SOUND_NOT_OFFERED or USAGE_LIMIT: tell the user and take one from search_sounds.
+Have ChatGPT make an effect, ambience or instrumental music, never singing, speech or a named artist's style, through the user's Codex. It uses up some of their paid plan, so call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. Nuzky gives Codex only description and seconds. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. CODEX_MISSING, CODEX_SIGNED_OUT, SOUND_NOT_OFFERED or USAGE_LIMIT: tell the user and take one from search_sounds.
 
 </details>
 

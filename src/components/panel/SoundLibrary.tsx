@@ -241,6 +241,9 @@ function OnlineResults({ kind, titled = kind === "effect" }: { kind: SoundKind; 
   );
 }
 
+/** The words as the title of a sound made from them has them: on one line and cut, as `make` in crates/mcp/src/sounds.rs does. */
+const asTitle = (words: string) => [...words.trim().split(/\s+/).join(" ")].slice(0, 80).join("").trimEnd();
+
 const LENGTHS: Record<SoundKind, { seconds: number[]; usual: number }> = {
   effect: { seconds: [2, 5, 10, 30], usual: 5 },
   music: { seconds: [15, 30, 60, 120], usual: 30 },
@@ -336,7 +339,7 @@ function Effects() {
   const query = useSounds((s) => s.search.effect.query.trim().toLowerCase());
   const [category, setCategory] = useState<string | null>(null);
   const categories = [...new Set(builtIn.map((s) => s.category ?? ""))];
-  const made = downloaded.filter((s) => madeByChatGpt(s) && s.kind === "effect" && s.title.toLowerCase().includes(query));
+  const made = downloaded.filter((s) => madeByChatGpt(s) && s.kind === "effect" && s.title.toLowerCase().includes(asTitle(query)));
   const shown = builtIn.filter((s) => (query ? [s.title, s.category ?? ""].some((t) => t.toLowerCase().includes(query)) : !category || s.category === category));
   // Kinds and the list scroll together, so the smallest window still shows several sounds.
   return (
@@ -514,9 +517,8 @@ function Music() {
   const words = query.trim().toLowerCase();
   const matching = (s: Sound) => !words || [s.title, s.author, s.mood ?? ""].some((t) => t.toLowerCase().includes(words));
   const songs = builtIn.filter((s) => s.kind === "music" && matching(s));
-  const kept = downloaded.filter((s) => s.kind === "music" && matching(s));
-  const made = kept.filter(madeByChatGpt);
-  const shown = kept.filter((s) => s.id !== linked && !madeByChatGpt(s));
+  const made = downloaded.filter((s) => madeByChatGpt(s) && s.kind === "music" && s.title.toLowerCase().includes(asTitle(words)));
+  const shown = downloaded.filter((s) => s.id !== linked && !madeByChatGpt(s) && matching(s));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3.5">
       <LinkResult />

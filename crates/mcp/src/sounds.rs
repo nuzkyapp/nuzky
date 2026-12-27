@@ -775,7 +775,8 @@ fn silent(wav: &[u8]) -> bool {
 }
 
 /// Has ChatGPT make the sound `description` asks for on the user's plan, through their Codex, and keeps it in the
-/// library, as it cost them some of that plan. Only the description and the length leave the computer.
+/// library, as it cost them some of that plan. Codex gets only the description and the length, and sends the user's global
+/// AGENTS.md with them, which no setting turns off.
 pub fn make(description: &str, kind: Kind, seconds: f64, cancel: &AtomicBool) -> Result<Sound> {
     let description = description.trim();
     ensure!(!description.is_empty(), "INVALID_ARGUMENTS: describe the sound to make");

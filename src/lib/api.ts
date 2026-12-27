@@ -662,6 +662,7 @@ const PLAIN: ErrorWords = {
   SOUND_REFUSED: (detail) => detail,
   SOUND_FAILED: (detail) => detail,
   SOUND_SILENT: (detail) => detail,
+  USAGE_LIMIT: (detail) => detail,
   INVALID_LINK: "That isn't a link to a YouTube or YouTube Music video. Copy the link from the video's Share button.",
   PLAYLIST: "That's a link to a playlist. Open one song and copy its link instead.",
   YTDLP_MISSING: "Music from YouTube needs yt-dlp. Download it under the link field in the Music tab.",
