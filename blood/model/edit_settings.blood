@@ -1,6 +1,6 @@
 namespace nz.model.edit
 
-priv fn apply_tracks(mut p: nz.model.Project, move cmd: EditCmd) fails { nz.model.Error } {
+priv fn apply_tracks(mut p: nz.model.Project, move cmd: EditCmd) needs { Drawing } fails { nz.model.Error } {
     match move cmd {
         .UpdateTrack { track_id, muted, hidden, keep_in_place, locked } => {
             let .Some(i) = track_index(p, track_id) else { fail bad("Unknown track") }
@@ -26,8 +26,45 @@ priv fn apply_tracks(mut p: nz.model.Project, move cmd: EditCmd) fails { nz.mode
             p.template = template
         }
         .LinkTracks { linked } => { p.unlinked = !linked }
-        .SetCanvas { .. } => fail not_ported("setCanvas")
+        .SetCanvas { width, height, background, background_blur, fps } => {
+            set_canvas(mut p, width, height, background_blur, fps)?
+            if background is .Some(colour) { p.canvas.background = colour }
+        }
         _ => fail wrong_group()
+    }
+}
+
+priv fn set_canvas(mut p: nz.model.Project, width: u32, height: u32, background_blur: Option<f32>, fps: Option<u32>)
+    needs { Drawing } fails { nz.model.Error } {
+    let most = nz.model.MAX_CANVAS_SIDE
+    if width < 16 || height < 16 || width > most || height > most { fail bad("Unsupported canvas size") }
+    if fps is .Some(rate) && (rate < 1 || rate > nz.model.MAX_FPS) { fail bad("Frame rate must be between 1 and ${nz.model.MAX_FPS} fps") }
+    if background_blur is .Some(blur) { p.canvas.background_blur = blur.clamp(0.0, 1.0) }
+    if fps is .Some(rate) {
+        p.canvas.fps = rate
+        p.canvas.quality_chosen = true
+    }
+    let before = p.canvas.clone()
+    let (w, h) = (width - width % 2, height - height % 2)
+    let resized = w != before.width || h != before.height
+    let beside = if resized { translations_beside_speech(p) } else { [] }
+    p.canvas.width = w
+    p.canvas.height = h
+    let k = p.canvas.unit() / before.unit()
+    if k != 1.0 { scale_everything(mut p, k) }
+    if resized { lay_captions_out(mut p, before, beside) }
+}
+
+priv fn scale_everything(mut p: nz.model.Project, k: f32) {
+    let canvas = p.canvas.clone()
+    if p.caption_look is .Some(look) {
+        let scaled = look.clone()
+        scaled.style.scale_pixels(k)
+        p.caption_look = .Some(scaled)
+    }
+    for t in mut p.tracks { for clip in mut t.clips { scale_pixels(mut clip, k, canvas) } }
+    for cut in mut p.speech_cuts {
+        for kept in mut cut.tracks { for clip in mut kept.track.clips { scale_pixels(mut clip, k, canvas) } }
     }
 }
 

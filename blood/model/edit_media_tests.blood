@@ -1,0 +1,220 @@
+namespace nz.model.edit_media_tests
+
+fn cmd(text: str) -> nz.model.edit.EditCmd fails { std.json.Bad } { std.json.decode<nz.model.edit.EditCmd>(text)? }
+
+/// Applies one edit and gives the first clip it selects.
+fn added(mut p: nz.model.Project, move edit: nz.model.edit.EditCmd) -> str fails { nz.model.Error } {
+    let out = p.changed(edit)?
+    if out.select.is_empty() { "" } else { out.select[0].clone() }
+}
+
+fn title(start_us: i64, text: str) -> nz.model.edit.EditCmd fails { std.json.Bad } {
+    cmd("{\"type\":\"addText\",\"startUs\":$start_us,\"text\":\"$text\",\"style\":{\"fontSize\":60.0,\"color\":\"#ffffff\"}}")?
+}
+
+fn clip_of(p: nz.model.Project, id: str) -> nz.model.Clip fails { nz.model.Error } {
+    let .Some(clip) = p.clip(id) else { fail nz.model.Error.new("no clip $id") }
+    clip.to_owned()
+}
+
+fn track_of(p: nz.model.Project, id: str) -> nz.model.Track fails { nz.model.Error } {
+    let .Some(at) = p.find_clip(id) else { fail nz.model.Error.new("no clip $id") }
+    p.tracks[at.0].clone()
+}
+
+fn media_of(p: nz.model.Project, id: str) -> nz.model.MediaClip fails { nz.model.Error } {
+    let clip = clip_of(p, id)?
+    let .Media(m) = clip.content else { fail nz.model.Error.new("$id is no media clip") }
+    m.clone()
+}
+
+/// Why an edit of a copy of `p` is refused; empty when it is not.
+fn refusal(p: nz.model.Project, move edit: nz.model.edit.EditCmd) -> str {
+    let copy = p.clone()
+    match try copy.changed(edit) { .Ok(_) => "", .Err(why) => why.full() }
+}
+
+fn spans(track: nz.model.Track) -> Vec<(i64, i64)> { [(c.start_us / 1000, c.duration_us / 1000) for c in track.clips] }
+
+priv fn file(id: str, name: str, kind: nz.model.AssetKind, secs: i64) -> nz.model.Asset {
+    nz.model.Asset { name: name.clone(), path: "/new/$name", ..nz.model.edit.test_asset(id, kind, secs) }
+}
+
+priv fn relink(move files: Vec<nz.model.Asset>) -> nz.model.edit.EditCmd { nz.model.edit.EditCmd.RelinkAssets { assets: files } }
+
+test "relinked media keeps its clips and refuses a file that does not fit" {
+    let p = nz.model.Project.new("t")
+    let song = nz.model.Asset {
+        name: "My song",
+        part: .Some(nz.model.Part { start_us: 2_000_000, end_us: 8_000_000 }),
+        ..nz.model.edit.test_asset("song", .Audio, 10)
+    }
+    let _ = p.changed(.AddAssets { assets: [nz.model.edit.test_asset("v.mp4", .Video, 10), song.clone()] })?
+    let _ = p.changed(nz.model.edit.test_add("v.mp4", .None))?
+    let before = p.clone()
+    assert refusal(p, relink([file("v.mp4", "v.wav", .Audio, 10)])) == "v.wav is a sound file and v.mp4 was a video"
+    let silent = nz.model.Asset { has_audio: false, ..file("v.mp4", "v.mov", .Video, 10) }
+    assert refusal(p, relink([silent])) == "v.mov has no sound and v.mp4 had"
+    assert refusal(p, relink([file("v.mp4", "v.mov", .Video, 5)])) == "v.mov is 5.0 s and the clips of v.mp4 need 10.0 s of it"
+    assert refusal(p, relink([file("song", "song.m4a", .Audio, 7)])) == "song.m4a is 7.0 s and the clips of My song need 8.0 s of it"
+    assert (try p.changed(relink([file("song", "song.m4a", .Audio, 7)]))) is .Err(_)
+    assert p == before
+
+    let _ = p.changed(relink([file("v.mp4", "v.mov", .Video, 12), file("song", "song.m4a", .Audio, 9)]))?
+    assert p.tracks == before.tracks
+    assert p.asset("v.mp4") is .Some(video) && video.name == "v.mov" && video.path == "/new/v.mov" && video.duration_us == 12_000_000
+    assert p.asset("song") is .Some(sound) && sound.name == "My song" && sound.path == "/new/song.m4a" && sound.part == song.part
+}
+
+test "a clip put between main track clips opens its time on the other tracks" {
+    let p = nz.model.edit.test_project()?
+    let first = added(mut p, nz.model.edit.test_add("a", .None))?
+    let _ = added(mut p, nz.model.edit.test_add("a", .None))?
+    let music = added(mut p, nz.model.edit.test_add("m", .Some(0)))?
+    let over = added(mut p, title(6_000_000, "Hi")?)?
+    let _ = p.changed(nz.model.edit.test_add("b", .Some(5_000_000)))?
+    assert p.tracks[0].clips[2].start_us == 8_000_000
+    assert clip_of(p, over)?.start_us == 9_000_000 && clip_of(p, music)?.start_us == 0
+    let end = added(mut p, title(14_000_000, "Hi")?)?
+    let _ = p.changed(nz.model.edit.test_add("b", .None))?
+    let _ = p.changed(.MoveClip { clip_id: first.clone(), track_id: .Some("main"), start_us: 9_000_000, new_track: .None })?
+    assert clip_of(p, over)?.start_us == 9_000_000 && clip_of(p, music)?.start_us == 0 && clip_of(p, end)?.start_us == 14_000_000
+    let _ = p.changed(.DuplicateClip { clip_id: first })?
+    assert clip_of(p, over)?.start_us == 14_000_000 && clip_of(p, music)?.start_us == 0 && clip_of(p, end)?.start_us == 19_000_000
+    let pip = added(mut p, cmd(r#"{"type":"addPictureInPicture","assetId":"b","startUs":0,"durationUs":null}"#)?)?
+    let sound = added(mut p, .DetachAudio { clip_id: pip.clone() })?
+    let _ = p.changed(.MoveClip { clip_id: pip, track_id: .Some("main"), start_us: 0, new_track: .None })?
+    assert p.tracks[0].clips[0].duration_us == 3_000_000 && clip_of(p, sound)?.start_us == 0
+    assert clip_of(p, over)?.start_us == 14_000_000 && clip_of(p, music)?.start_us == 0 && clip_of(p, end)?.start_us == 19_000_000
+}
+
+priv fn speech(id: str, secs: i64) -> nz.model.Asset {
+    nz.model.Asset { speech: .Some(nz.model.Speech { text: id.clone(), voice: "en-heart" }), ..nz.model.edit.test_asset(id, .Audio, secs) }
+}
+
+priv fn placed(mut p: nz.model.Project, id: str, at: i64, move track_id: Option<str>) -> str fails { nz.model.Error } {
+    added(mut p, .AddClip { asset_id: id.clone(), start_us: .Some(at * 1_000_000), track_id })?
+}
+
+priv fn read_again(id: str, name: str, secs: i64) -> nz.model.edit.EditCmd {
+    nz.model.edit.EditCmd.ReplaceSpeech { clip_id: id.clone(), asset: speech(name, secs) }
+}
+
+priv fn split(id: str, at_us: i64) -> nz.model.edit.EditCmd { nz.model.edit.EditCmd.SplitClip { clip_id: id.clone(), at_us } }
+
+test "speech read again takes the place of its pieces and never covers another clip" {
+    let p = nz.model.Project.new("speech")
+    let _ = p.changed(.AddAssets { assets: [speech("old", 4), nz.model.edit.test_asset("song", .Audio, 9)] })?
+    let clip = placed(mut p, "old", 1, .None)?
+    let track = track_of(p, clip)?.id.clone()
+    let copy = placed(mut p, "old", 20, .Some(track.clone()))?
+    let song = placed(mut p, "song", 6, .Some(track.clone()))?
+    let second = added(mut p, split(clip, 3_000_000))?
+
+    let _ = p.changed(read_again(second, "new", 7))?
+    let new = clip_of(p, second)?
+    assert new.start_us == 1_000_000 && new.duration_us == 7_000_000
+    assert track_of(p, second)?.id != track
+    assert p.find_clip(clip) is .None
+    assert p.find_clip(copy) is .Some(_) && p.find_clip(song) is .Some(_)
+    assert p.asset("old") is .Some(_)
+
+    let _ = p.changed(.DeleteClips { clip_ids: [copy] })?
+    let _ = p.changed(read_again(second, "newest", 2))?
+    assert p.asset("new") is .None && p.asset("newest") is .Some(_)
+    assert refusal(p, read_again(song, "more", 2)) == "Only a clip read aloud from text can be read again"
+}
+
+priv fn sounds(p: nz.model.Project) -> Vec<nz.model.Clip> {
+    let out: Vec<nz.model.Clip> = []
+    for i in 1..p.tracks.len() { for c in p.tracks[i].clips { out.push(c.clone()) } }
+    out
+}
+
+priv fn each_read_alone(p: nz.model.Project, read: [nz.model.Clip], stay: [nz.model.Clip]) -> bool fails { nz.model.Error } {
+    let start = read[0].start_us
+    for c in read { start = std.num.min(start, c.start_us) }
+    for piece in read {
+        let again = p.clone()
+        let _ = again.changed(read_again(piece.id, "new", 1))?
+        if clip_of(again, piece.id)?.start_us != start { return false }
+        let old: Vec<nz.model.Clip> = [c.clone() for c in sounds(again) if c.id != piece.id]
+        if old.len() != stay.len() { return false }
+        for c in stay { if !old.contains(c) { return false } }
+    }
+    true
+}
+
+test "a copy of cut speech is read again on its own" {
+    for case in [(3i64, 2u64, 5i64), (3, 1, 5), (12, 1, 15), (12, 2, 20), (2, 2, 4)] {
+        let (second_at, copied, paste_at) = case
+        let p = nz.model.Project.new("copies")
+        let _ = p.changed(.AddAssets { assets: [speech("old", 4)] })?
+        let first = placed(mut p, "old", 1, .None)?
+        let _ = p.changed(split(first, 3_000_000))?
+        p.tracks[1].clips[0].duration_us = (std.num.min(second_at, 3) - 1) * 1_000_000
+        p.tracks[1].clips[1].start_us = second_at * 1_000_000
+        let own: Vec<str> = [c.id.clone() for c in p.tracks[1].clips]
+        let clips: Vec<nz.model.edit.CopiedClip> = []
+        for i in 0..copied {
+            clips.push(nz.model.edit.CopiedClip {
+                clip: p.tracks[1].clips[i].clone(), track_id: p.tracks[1].id.clone(), track_kind: .Audio, keep_in_place: false,
+            })
+        }
+        let _ = p.changed(.PasteClips { clips, at_us: paste_at * 1_000_000, unit: .None })?
+        let mine: Vec<nz.model.Clip> = [c.clone() for c in sounds(p) if own.contains(c.id)]
+        let pasted: Vec<nz.model.Clip> = [c.clone() for c in sounds(p) if !own.contains(c.id)]
+        assert mine.len() == 2 && pasted.len() == copied
+        assert each_read_alone(p, mine, pasted)? && each_read_alone(p, pasted, mine)?
+    }
+}
+
+priv fn seconds(p: nz.model.Project) -> Vec<i64> {
+    let out: Vec<i64> = [c.start_us / 1_000_000 for c in sounds(p)]
+    out.sort()
+    out
+}
+
+priv fn starting_at(p: nz.model.Project, secs: i64) -> str {
+    for c in sounds(p) { if c.start_us == secs * 1_000_000 { return c.id.clone() } }
+    "none"
+}
+
+test "a cut and pasted piece stays of its speech and later copies do not" {
+    let cut = nz.model.Project.new("cut")
+    let _ = cut.changed(.AddAssets { assets: [speech("old", 4)] })?
+    let first = placed(mut cut, "old", 1, .None)?
+    let second = added(mut cut, split(first, 3_000_000))?
+    let piece = nz.model.edit.copied(cut, second)?
+    piece.keep_in_place = false
+    let _ = cut.changed(.DeleteClips { clip_ids: [second] })?
+    for at_us in [20_000_000i64, 30_000_000] { let _ = cut.changed(.PasteClips { clips: [piece.clone()], at_us, unit: .None })? }
+    let again = cut.clone()
+    let _ = again.changed(read_again(first, "new", 1))?
+    assert seconds(again) == [1, 30]
+    let _ = cut.changed(.DeleteClips { clip_ids: [starting_at(cut, 30)] })?
+    for clip_id in [first.clone(), starting_at(cut, 20)] { let _ = cut.changed(.DuplicateClip { clip_id: clip_id.clone() })? }
+    assert seconds(cut) == [1, 3, 20, 22]
+    let _ = cut.changed(read_again(first, "new", 1))?
+    assert seconds(cut) == [1, 3, 22]
+    let _ = cut.changed(read_again(starting_at(cut, 3), "newer", 1))?
+    assert seconds(cut) == [1, 3]
+}
+
+test "set canvas scales text and shape pixels with short side" {
+    let p = nz.model.edit.test_project()?
+    let _ = p.changed(nz.model.edit.test_add("a", .None))?
+    let _ = p.tracks[0].clips[0].edit_media { mut m => {
+        m.shape = .Some(nz.model.Shape { radius: 0.0, border_width: 6.0, border_color: "#ffffff", shadow: 0.0 })
+    } }
+    let text = r##"{"type":"addText","startUs":0,"text":"Title",
+        "style":{"fontSize":95.0,"strokeWidth":7.5,"maxWidth":800.0,"color":"#ffffff"}}"##
+    let _ = p.changed(cmd(text)?)?
+    for size in [(2160u32, 3840u32, 2.0f32), (3840, 2160, 2.0), (1080, 1920, 1.0)] {
+        let (width, height, k) = size
+        let _ = p.changed(.SetCanvas { width, height, background: .None, background_blur: .None, fps: .None })?
+        let .Text(t) = p.tracks[1].clips[0].content else { return std.test.fail_msg("a text") }
+        assert t.style.font_size == 95.0 * k && t.style.stroke_width == 7.5 * k && t.style.max_width == .Some(800.0 * k)
+        assert p.tracks[0].clips[0].content is .Media(m) && m.shape is .Some(shape) && shape.border_width == 6.0 * k
+    }
+}

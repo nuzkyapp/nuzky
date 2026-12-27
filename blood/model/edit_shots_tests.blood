@@ -1,0 +1,113 @@
+namespace nz.model.edit_shots_tests
+
+priv fn picture(name: str, kind: nz.model.AssetKind, size: (u32, u32), duration_us: i64) -> nz.model.Asset {
+    nz.model.Asset {
+        id: "asset-$name", name: name.clone(), path: "/$name", kind, duration_us, width: size.0, height: size.1, fps: 30.0,
+        has_audio: kind is .Video, ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+/// A vertical project with an empty shot of 2 s placed by `transform`, and the footage given.
+priv fn project(size: (u32, u32), move transform: nz.model.Transform, footage: nz.model.Asset) -> nz.model.Project {
+    let empty = nz.model.Asset { empty_shot: true, has_audio: false, ..picture("Shot 1", .Image, size, 0) }
+    let p = nz.model.Project.new("template")
+    p.tracks[0].clips.push(nz.model.Clip.new("shot", 0, 2_000_000, nz.model.edit.media(empty, transform, .None)))
+    p.assets = [empty, footage.clone()]
+    p
+}
+
+priv fn put_in(clip_id: str, footage: nz.model.Asset, source_in_us: Option<i64>) -> nz.model.edit.EditCmd {
+    nz.model.edit.EditCmd.ReplaceClip { clip_id: clip_id.clone(), asset_id: footage.id.clone(), source_in_us }
+}
+
+priv fn media_at(clip: nz.model.Clip) -> nz.model.MediaClip fails { nz.model.Error } {
+    let .Media(m) = clip.content else { fail nz.model.Error.new("no media clip") }
+    m.clone()
+}
+
+priv fn whole() -> nz.model.Transform { std.Default.default() }
+
+test "a shot another timeline still waits for keeps its place" {
+    let footage = picture("a.mp4", .Video, (1080, 1920), 5_000_000)
+    let p = project((1080, 1920), whole(), footage)
+    let first = p.open_timeline().0
+    let empty = p.assets[0].id.clone()
+    let _ = p.changed(.DuplicateTimeline { timeline_id: first.clone(), name: .None, width: .None, height: .None })?
+    let _ = p.changed(put_in(p.tracks[0].clips[0].id, footage, .None))?
+    assert p.asset(empty) is .Some(_)
+    p.open(first)?
+    let _ = p.changed(put_in(p.tracks[0].clips[0].id, footage, .None))?
+    assert p.asset(empty) is .None
+}
+
+test "a shot fits its time and one too short is refused" {
+    let long = picture("long.mp4", .Video, (1080, 1920), 9_000_000)
+    let p = project((1080, 1920), whole(), long)
+    let _ = p.changed(put_in("shot", long, .Some(8_500_000)))?
+    let clip = p.tracks[0].clips[0].clone()
+    let m = media_at(clip)?
+    assert clip.duration_us == 2_000_000 && m.source_in_us == 7_000_000 && m.speed == 1.0
+    assert p.empty_shots().is_empty() && p.assets.len() == 1
+    assert p.format() == 1
+
+    let short = picture("short.mp4", .Video, (1080, 1920), 1_200_000)
+    let p = project((1080, 1920), whole(), short)
+    let _ = p.changed(put_in("shot", short, .None))?
+    let slowed = media_at(p.tracks[0].clips[0])?
+    assert p.tracks[0].clips[0].duration_us == 2_000_000
+    assert (slowed.speed - 0.6).abs() < 1e-3 && slowed.keep_pitch
+
+    let flash = picture("flash.mp4", .Video, (1080, 1920), 700_000)
+    let p = project((1080, 1920), whole(), flash)
+    assert (try p.changed(put_in("shot", flash, .None))) is .Err(why)
+        && why.message == "flash.mp4 is 0.7 s and Shot 1 needs 2.0 s. Pick a longer shot."
+}
+
+test "a shot a transcript cut went through still fills" {
+    let sea = picture("sea.mp4", .Video, (1080, 1920), 9_000_000)
+    let p = project((1080, 1920), whole(), sea)
+    let over = nz.model.Track { id: "over", name: "Overlay", ..p.tracks[0].clone() }
+    p.tracks[0].clips = [nz.model.Clip.new("sea", 0, 2_000_000, nz.model.edit.media(sea, whole(), .None))]
+    p.tracks.push(over)
+    let cut = nz.model.edit.SpeechCutRange { start_us: 500_000, end_us: 1_000_000, kind: .Pause }
+    let _ = p.changed(.CutSpeech { cuts: [cut], keep_track_ids: [] })?
+    let empty: Vec<str> = [c.id.clone() for c in p.empty_shots()]
+    for id in empty { let _ = p.changed(put_in(id, sea, .None))? }
+    assert p.empty_shots().is_empty()
+    let ids: Vec<str> = [c.id.clone() for c in p.speech_cuts]
+    let _ = p.changed(.RestoreSpeechCuts { ids })?
+    for t in p.tracks { for c in t.clips { assert p.asset(media_at(c)?.asset_id) is .Some(_) } }
+}
+
+/// What the picture shows on the canvas, as left, top, right and bottom thousandths of it.
+priv fn shown(clip: nz.model.Clip, size: (u32, u32)) -> [i64; 4] fails { nz.model.Error } {
+    let t = media_at(clip)?.transform.clone()
+    let fit = std.f32.min(1080.0 / size.0.to_f32(), 1920.0 / size.1.to_f32()) * t.scale
+    let (w, h) = (size.0.to_f32() * fit / 1080.0, size.1.to_f32() * fit / 1920.0)
+    let edges = nz.model.Crop.visible(t.crop)
+    let (x, y) = (0.5 + t.x - w / 2.0, 0.5 + t.y - h / 2.0)
+    [share(x + edges[0] * w), share(y + edges[1] * h), share(x + edges[2] * w), share(y + edges[3] * h)]
+}
+
+priv fn share(at: f32) -> i64 { (at.clamp(0.0, 1.0) * 1000.0).round().to_i64() }
+
+test "footage of another shape covers what the shot covered" {
+    let wide: (u32, u32) = (1920, 1080)
+    let landscape = picture("wide.mp4", .Video, wide, 9_000_000)
+    let portrait = picture("tall.mp4", .Video, (1080, 1920), 9_000_000)
+    let p = project((1080, 1920), whole(), landscape)
+    let _ = p.changed(put_in("shot", landscape, .None))?
+    assert shown(p.tracks[0].clips[0], wide)? == [0, 0, 1000, 1000]
+
+    let zoomed = nz.model.Transform { x: 0.3, scale: 1920.0 / 607.5 * 1.2, ..whole() }
+    let p = project(wide, zoomed, portrait)
+    let _ = p.changed(put_in("shot", portrait, .None))?
+    let framing = media_at(p.tracks[0].clips[0])?.transform.clone()
+    assert (framing.scale - 1.2).abs() < 0.01 && (framing.x - 0.1).abs() < 0.01
+    assert shown(p.tracks[0].clips[0], (1080, 1920))? == [0, 0, 1000, 1000]
+
+    let half = nz.model.edit.cell_transform(p.canvas, picture("place", .Image, (1080, 1920), 0), [0.0, 0.0, 1.0, 0.5], 1.0)
+    let p = project((1080, 1920), half, landscape)
+    let _ = p.changed(put_in("shot", landscape, .None))?
+    assert shown(p.tracks[0].clips[0], wide)? == [0, 0, 1000, 500]
+}

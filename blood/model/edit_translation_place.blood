@@ -1,0 +1,146 @@
+/// Where captions translated into another language go: right under the captions of the speech, or right over them where
+/// the frame has no room under them, measured on their texts as they wrap.
+namespace nz.model.edit
+
+priv const MAY_REACH: f32 = 0.03
+priv const BESIDE: f32 = 0.005
+priv const AROUND_LETTERS: f32 = 24.0
+priv const MEASURED: u64 = 8
+
+priv struct Written { text: str, style: nz.model.TextStyle, y: f32, scale: f32 }
+
+/// The y offset that clears the lowest or the highest of the `speech` captions by the tallest of the `translated` texts,
+/// each with its style and scale.
+pub fn translation_y(speech: nz.model.Track, translated: [(str, nz.model.TextStyle, f32)], canvas: nz.model.Canvas) -> f32
+    needs { Drawing } {
+    let height = std.num.max(canvas.height, 1).to_f32()
+    let (top, bottom) = span(unkeyed_texts(speech), canvas) ?? {
+        let middle = (0.5 + caption_layout(canvas).y) * height
+        (middle, middle)
+    }
+    let texts = [Written { text: t.0.clone(), style: t.1.clone(), y: 0.0, scale: t.2 } for t in translated]
+    let half: f32 = if span(texts, canvas) is .Some(tall) { (tall.1 - tall.0) / 2.0 } else { 0.0 }
+    let gap: f32 = if translated.len() > 0 { 0.2 * translated[0].1.font_size * translated[0].2 } else { 0.0 }
+    let under = bottom + gap + half
+    let fits = under + half <= canvas.title_safe().bottom + MAY_REACH * height
+    (if fits { under } else { top - gap - half }) / height - 0.5
+}
+
+priv struct Alike { look: [u32; 4], captions: Vec<Written> }
+
+priv fn span(move captions: Vec<Written>, canvas: nz.model.Canvas) -> Option<(f32, f32)> needs { Drawing } {
+    let height = std.num.max(canvas.height, 1).to_f32()
+    let width = canvas.width.to_f32()
+    let usual_wrap = if canvas.safe_area() is .Some(area) { area.centered_width(width) } else { width * 0.9 }
+    let alike: Vec<Alike> = []
+    for c in move captions {
+        let look: [u32; 4] = [c.y.to_bits(), c.scale.to_bits(), c.style.font_size.to_bits(), (c.style.max_width ?? 0.0).to_bits()]
+        match alike.find_index({ a => a.look == look }) {
+            .Some(i) => alike[i].captions.push(c)
+            .None => alike.push(Alike { look, captions: [c] })
+        }
+    }
+    let found: Option<(f32, f32)> = .None
+    for group in mut alike { group.captions.sort_by { (a: Written, b: Written) -> Ordering => longer_first(a, b) } }
+    for group in alike {
+        for i in 0..std.num.min(group.captions.len(), MEASURED) {
+            let c = group.captions[i]
+            let bare = nz.model.TextStyle { shadow: .None, ..c.style.clone() }
+            let half = Drawing.text_height(c.text, bare, c.style.max_width ?? usual_wrap) * c.scale / 2.0
+            let middle = (0.5 + c.y) * height
+            let (top, bottom) = found ?? (middle - half, middle + half)
+            found = .Some((std.f32.min(top, middle - half), std.f32.max(bottom, middle + half)))
+        }
+    }
+    found
+}
+
+priv fn longer_first(a: Written, b: Written) -> Ordering {
+    let (lines, others) = (a.text.lines_views().len(), b.text.lines_views().len())
+    if lines != others { return others.cmp(lines) }
+    nz.model.count_chars(b.text).cmp(nz.model.count_chars(a.text))
+}
+
+priv fn translations_beside_speech(p: nz.model.Project) -> Vec<str> needs { Drawing } {
+    let out: Vec<str> = []
+    for t in p.tracks {
+        let .Some(language) = t.translation else { continue }
+        if !t.is_captions() { continue }
+        let .Some(y) = usual_y(t) else { continue }
+        if translation_place(p, t) is .Some(place) && (y - place).abs() <= BESIDE { out.push(language.clone()) }
+    }
+    out
+}
+
+priv fn translations_over_speech(p: nz.model.Project) -> Vec<str> needs { Drawing } {
+    let speech: Vec<Written> = []
+    for t in p.tracks { if t.is_speech_captions() { speech.append_move(unkeyed_texts(t)) } }
+    let .Some((top, bottom)) = span(speech, p.canvas) else { return [] }
+    let clear = AROUND_LETTERS * p.canvas.unit()
+    let out: Vec<str> = []
+    for t in p.tracks {
+        let .Some(language) = t.translation else { continue }
+        if !t.is_captions() { continue }
+        if span(unkeyed_texts(t), p.canvas) is .Some(at) && at.0 + clear < bottom && top + clear < at.1 { out.push(language.clone()) }
+    }
+    out
+}
+
+priv fn is_translation(t: nz.model.Track, language: str) -> bool { t.is_captions() && t.translation is .Some(own) && own == language }
+
+priv fn place_translations(mut p: nz.model.Project, languages: Vec<str>) needs { Drawing } {
+    for language in languages {
+        let .Some(ti) = p.tracks.find_index({ t => is_translation(t, language) }) else { continue }
+        if p.tracks[ti].locked { continue }
+        let .Some(was) = usual_y(p.tracks[ti]) else { continue }
+        let .Some(now) = translation_place(p, p.tracks[ti]) else { continue }
+        for t in mut p.tracks { if is_translation(t, language) { place_captions(mut t, was, now) } }
+        for cut in mut p.speech_cuts {
+            for kept in mut cut.tracks { if is_translation(kept.track, language) { place_captions(mut kept.track, was, now) } }
+        }
+    }
+}
+
+priv fn place_captions(mut track: nz.model.Track, was: f32, now: f32) {
+    for clip in mut track.clips {
+        if !clip.keyframes.is_empty() { continue }
+        let _ = clip.edit_text { mut t => { if (t.transform.y - was).abs() <= BESIDE { t.transform.y = now } } }
+    }
+}
+
+priv fn translation_place(p: nz.model.Project, translation: nz.model.Track) -> Option<f32> needs { Drawing } {
+    let texts = [(c.text.clone(), c.style.clone(), c.scale) for c in unkeyed_texts(translation)]
+    if translation.translation is .None || texts.is_empty() { return .None }
+    for t in p.tracks {
+        if t.is_speech_captions() && !unkeyed_texts(t).is_empty() { return .Some(translation_y(t, texts, p.canvas)) }
+    }
+    .None
+}
+
+priv fn unkeyed_texts(track: nz.model.Track) -> Vec<Written> {
+    let out: Vec<Written> = []
+    for c in track.clips {
+        if !c.keyframes.is_empty() { continue }
+        let .Text(t) = c.content else { continue }
+        out.push(Written { text: t.text.clone(), style: t.style.clone(), y: t.transform.y, scale: t.transform.scale })
+    }
+    out
+}
+
+priv fn usual_y(track: nz.model.Track) -> Option<f32> {
+    let counts: Vec<(u32, u64)> = []
+    for c in track.clips {
+        let .Text(t) = c.content else { continue }
+        if !c.keyframes.is_empty() { continue }
+        let y = t.transform.y.to_bits()
+        match counts.find_index({ known => known.0 == y }) {
+            .Some(i) => counts[i].1 += 1
+            .None => counts.push((y, 1))
+        }
+    }
+    let most: Option<(u32, u64)> = .None
+    for c in counts {
+        if most is .None || (most is .Some(m) && (c.1 > m.1 || (c.1 == m.1 && c.0 > m.0))) { most = .Some((c.0, c.1)) }
+    }
+    if most is .Some(m) { .Some(std.f32.from_bits(m.0)) } else { .None }
+}

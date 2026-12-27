@@ -59,6 +59,11 @@ test "media belongs to every timeline" {
     let merged = copied.with_open(short)
     assert [a.id.clone() for a in merged.assets] == ["a", "b"]
     assert merged.timelines == copied.timelines && merged.version == 16
+
+    let _ = copied.changed(.AddTimeline { name: .None, width: .None, height: .None })?
+    let .Some(whole) = copied.asset("a") else { return std.test.fail_msg("media a") }
+    let shorter = nz.model.Asset { duration_us: 5_000_000, ..whole.to_owned() }
+    assert (try copied.changed(.RelinkAssets { assets: [shorter] })) is .Err(why) && why.message.contains("need 10.0 s of it")
 }
 
 test "clips copied to another timeline land after its end at the same size" {

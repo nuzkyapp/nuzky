@@ -1,0 +1,428 @@
+namespace nz.model.edit_placement_tests
+
+priv fn cmd(text: str) -> nz.model.edit.EditCmd fails { std.json.Bad } { nz.model.edit_media_tests.cmd(text)? }
+priv fn added(mut p: nz.model.Project, move edit: nz.model.edit.EditCmd) -> str fails { nz.model.Error } {
+    nz.model.edit_media_tests.added(mut p, edit)?
+}
+priv fn title(start_us: i64, text: str) -> nz.model.edit.EditCmd fails { std.json.Bad } { nz.model.edit_media_tests.title(start_us, text)? }
+priv fn clip_of(p: nz.model.Project, id: str) -> nz.model.Clip fails { nz.model.Error } { nz.model.edit_media_tests.clip_of(p, id)? }
+priv fn track_of(p: nz.model.Project, id: str) -> nz.model.Track fails { nz.model.Error } { nz.model.edit_media_tests.track_of(p, id)? }
+priv fn media_of(p: nz.model.Project, id: str) -> nz.model.MediaClip fails { nz.model.Error } { nz.model.edit_media_tests.media_of(p, id)? }
+priv fn refusal(p: nz.model.Project, move edit: nz.model.edit.EditCmd) -> str { nz.model.edit_media_tests.refusal(p, edit) }
+priv fn spans(track: nz.model.Track) -> Vec<(i64, i64)> { nz.model.edit_media_tests.spans(track) }
+
+priv fn sound_track(p: nz.model.Project, kept: bool) -> nz.model.Track fails { nz.model.Error } {
+    for t in p.tracks { if t.kind is .Audio && t.keep_in_place == kept { return t.clone() } }
+    fail nz.model.Error.new("no such track")
+}
+
+priv fn cut_out(start_us: i64, end_us: i64, keep_track_ids: Option<Vec<str>>) -> nz.model.edit.EditCmd {
+    let ranges = [nz.model.edit.TimeRange { start_us, end_us }]
+    nz.model.edit.EditCmd.RippleDeleteRanges { ranges: ranges.to_vec(), keep_track_ids: keep_track_ids.clone() }
+}
+
+priv fn trim(id: str, start_us: i64, duration_us: i64, source_in_us: Option<i64>) -> nz.model.edit.EditCmd {
+    nz.model.edit.EditCmd.TrimClip { clip_id: id.clone(), start_us, duration_us, source_in_us }
+}
+
+priv fn onto(ids: Vec<str>, offset_us: i64, track_id: Option<str>, new_track: Option<nz.model.edit.TrackSide>) -> nz.model.edit.EditCmd {
+    nz.model.edit.EditCmd.MoveClips { clip_ids: ids.clone(), offset_us, track_id: track_id.clone(), new_track }
+}
+
+test "music stays in place through ripple cuts and detached sound does not" {
+    let p = nz.model.edit.test_project()?
+    let video = added(mut p, nz.model.edit.test_add("a", .None))?
+    let _ = p.changed(nz.model.edit.test_add("m", .Some(0)))?
+    let _ = p.changed(.DetachAudio { clip_id: video })?
+    let (music, sound) = (sound_track(p, true)?.id.clone(), sound_track(p, false)?.id.clone())
+    let count: u64 = 0
+    for t in p.tracks { if t.kind is .Audio { count += 1 } }
+    assert count == 2
+    let _ = p.changed(cut_out(0, 1_000_000, .None))?
+    assert sound_track(p, true)?.id == music && sound_track(p, true)?.clips[0].end_us() == 20_000_000
+    assert sound_track(p, false)?.id == sound && sound_track(p, false)?.clips[0].end_us() == 4_000_000
+    let _ = p.changed(.UpdateTrack { track_id: music.clone(), muted: .None, hidden: .None, keep_in_place: .Some(false), locked: .None })?
+    let _ = p.changed(cut_out(0, 1_000_000, .None))?
+    for t in p.tracks { if t.id == music { assert t.clips[0].end_us() == 19_000_000 } }
+}
+
+priv fn linked_setup(linked: bool) -> (nz.model.Project, str) fails { nz.model.Error, std.json.Bad } {
+    let p = nz.model.edit.test_project()?
+    let first = added(mut p, nz.model.edit.test_add("a", .None))?
+    let _ = p.changed(nz.model.edit.test_add("b", .None))?
+    let _ = p.changed(.DetachAudio { clip_id: first.clone() })?
+    let _ = p.changed(.SetLayout { width: 1080, height: 1920, clip_ids: .Some([first.clone()]), layout: .Stack })?
+    let _ = p.changed(nz.model.edit.test_add("m", .Some(0)))?
+    let _ = p.changed(title(5_500_000, "Hi")?)?
+    let _ = p.changed(.LinkTracks { linked })?
+    (p, first)
+}
+
+priv fn others(p: nz.model.Project) -> Vec<nz.model.Track> { [t.clone() for t in p.tracks if t.id != "main"] }
+
+priv fn other_spans(p: nz.model.Project) -> Vec<(str, i64, i64)> {
+    let out: Vec<(str, i64, i64)> = []
+    for t in others(p) { for c in t.clips { out.push((t.id.clone(), c.start_us, c.duration_us)) } }
+    out
+}
+
+priv fn main_edits(first: str) -> Vec<(nz.model.edit.EditCmd, i64, i64)> {
+    [
+        (trim(first, 0, 4_000_000, .None), 4_000_000, 5_000_000),
+        (trim(first, 1_000_000, 4_000_000, .Some(1_000_000)), 0, 1_000_000),
+        (nz.model.edit.EditCmd.DeleteClips { clip_ids: [first.clone()] }, 0, 5_000_000),
+    ]
+}
+
+test "unlinked tracks stay put when main track clips are trimmed, deleted or inserted" {
+    for linked in [false, true] {
+        let (before, first) = linked_setup(linked)?
+        let saved = std.json.encode(before)
+        assert saved.starts_with(if linked { "{\"version\":1," } else { "{\"version\":2," }) && saved.contains("\"unlinked\"") != linked
+        for edit in main_edits(first) {
+            let p = before.clone()
+            let _ = p.changed(edit.0.clone())?
+            for c in p.tracks[0].clips { if c.id != first { assert c.start_us == 5_000_000 - (edit.2 - edit.1) } }
+            if !linked { assert others(p) == others(before) }
+        }
+        if linked { continue }
+        let inserts: Vec<nz.model.edit.EditCmd> = [
+            nz.model.edit.test_add("b", .Some(0)),
+            .FreezeFrame { clip_id: first.clone(), at_us: 2_000_000, duration_us: .None },
+        ]
+        for edit in inserts {
+            let p = before.clone()
+            let _ = p.changed(edit.clone())?
+            assert p.tracks[0].clips != before.tracks[0].clips && others(p) == others(before)
+        }
+    }
+}
+
+test "edits of the main track move linked tracks as cutting its time does" {
+    let (before, first) = linked_setup(true)?
+    for edit in main_edits(first) {
+        let (p, rippled) = (before.clone(), before.clone())
+        let _ = p.changed(edit.0.clone())?
+        let _ = rippled.changed(cut_out(edit.1, edit.2, .None))?
+        assert other_spans(p) == other_spans(rippled)
+    }
+    let (before, first) = linked_setup(false)?
+    let kept: Vec<str> = [t.id.clone() for t in others(before)]
+    for edit in [cmd("{\"type\":\"updateClip\",\"clipId\":\"$first\",\"speed\":2}")?, cut_out(1_000_000, 2_000_000, .Some(kept))] {
+        let p = before.clone()
+        let _ = p.changed(edit.clone())?
+        assert p.tracks[0].clips != before.tracks[0].clips && others(p) == others(before)
+    }
+}
+
+priv fn change(id: str, field: str, value: str) -> nz.model.edit.EditCmd fails { std.json.Bad } {
+    cmd("{\"type\":\"updateClip\",\"clipId\":\"$id\",\"$field\":$value}")?
+}
+
+priv fn freeze(id: str, at_us: i64) -> nz.model.edit.EditCmd {
+    nz.model.edit.EditCmd.FreezeFrame { clip_id: id.clone(), at_us, duration_us: .None }
+}
+
+test "a freeze frame holds the frame at the playhead and trims like a picture" {
+    let near = nz.model.retime.NEAR_US
+    let p = nz.model.edit.test_project()?
+    let clip = added(mut p, nz.model.edit.test_add("a", .None))?
+    let _ = p.changed(change(clip, "speed", "2.0")?)?
+    let over = added(mut p, title(2_000_000, "Hi")?)?
+    let still = added(mut p, freeze(clip, 1_000_000))?
+    assert spans(p.tracks[0]) == [(0, 1000), (1000, 3000), (4000, 1500)]
+    let held = media_of(p, still)?
+    assert held.source_in_us == 2_000_000 + near && held.speed == 0.0 && held.volume == 0.0
+    assert clip_of(p, over)?.start_us == 5_000_000
+    let before = added(mut p, freeze(clip, 10_000))?
+    assert media_of(p, before)?.source_in_us == 20_000 + near && spans(p.tracks[0])[0] == (0, 3000)
+    for step in [(4_000_000i64, 1_000_000i64), (4_000_000, 10_000_000)] { let _ = p.changed(trim(still, step.0, step.1, .Some(0)))? }
+    assert spans(p.tracks[0])[2] == (4000, 10_000) && media_of(p, still)?.source_in_us == 2_000_000 + near
+    let _ = p.changed(trim(still, 3_500_000, 10_500_000, .Some(0)))?
+    assert spans(p.tracks[0])[2] == (4000, 10_500) && media_of(p, still)?.source_in_us == 2_000_000 + near
+    let refused: Vec<nz.model.edit.EditCmd> = [
+        change(still, "speed", "1.0")?,
+        change(still, "volume", "1.0")?,
+        change(still, "cleanVoice", "true")?,
+        .DetachAudio { clip_id: still.clone() },
+        .ReplaceClip { clip_id: still.clone(), asset_id: "b", source_in_us: .None },
+        freeze(still, 5_000_000),
+    ]
+    for edit in refused {
+        let why = refusal(p, edit.clone())
+        assert !why.is_empty() && !why.starts_with("NOT_PORTED")
+    }
+    let _ = p.changed(.SplitClip { clip_id: still, at_us: 6_000_000 })?
+    let second = media_of(p, p.tracks[0].clips[3].id)?
+    assert second.source_in_us == 2_000_000 + near && second.speed == 0.0 && second.volume == 0.0
+}
+
+test "a freeze frame on an overlay track pushes the rest of its clip along" {
+    let p = nz.model.edit.test_project()?
+    let _ = p.changed(nz.model.edit.test_add("a", .None))?
+    let pip = added(mut p, cmd(r#"{"type":"addPictureInPicture","assetId":"b","startUs":0,"durationUs":null}"#)?)?
+    let held = added(mut p, freeze(pip, 1_000_000))?
+    assert spans(track_of(p, pip)?) == [(0, 1000), (1000, 3000), (4000, 2000)]
+    let _ = p.changed(trim(held, 1_000_000, 4_000_000, .None))?
+    assert spans(track_of(p, pip)?) == [(0, 1000), (1000, 4000), (5000, 2000)]
+}
+
+test "moving on main track reorders" {
+    let p = nz.model.edit.test_project()?
+    let _ = p.changed(nz.model.edit.test_add("a", .None))?
+    let b = added(mut p, nz.model.edit.test_add("b", .None))?
+    let _ = p.changed(.MoveClip { clip_id: b.clone(), track_id: .Some("main"), start_us: 0, new_track: .None })?
+    assert p.tracks[0].clips[0].id == b
+    assert spans(p.tracks[0]) == [(0, 3000), (3000, 5000)]
+}
+
+test "moving clips keeps the group together and rejects main track" {
+    let p = nz.model.edit.test_project()?
+    let main = added(mut p, nz.model.edit.test_add("a", .None))?
+    let ids: Vec<str> = []
+    for start_us in [4_000_000i64, 10_000_000, 22_000_000, 10_000_000] { ids.push(added(mut p, title(start_us, "Hi")?)?) }
+    let tracks: Vec<str> = [p.tracks[1].id.clone(), p.tracks[2].id.clone()]
+    let moving: Vec<str> = [ids[0].clone(), ids[1].clone(), ids[3].clone()]
+    for step in [(1_000_000i64, 5i64, 11i64), (-20_000_000, 0, 6)] {
+        let _ = p.changed(onto(moving, step.0, .None, .None))?
+        assert p.tracks.len() == 3
+        for case in [(0u64, 0u64, step.1), (1, 0, step.2), (3, 1, step.2)] {
+            assert track_of(p, ids[case.0])?.id == tracks[case.1] && clip_of(p, ids[case.0])?.start_us == case.2 * 1_000_000
+        }
+    }
+    let own = tracks[0].clone()
+    let _ = p.changed(.UpdateTrack { track_id: own, muted: .Some(true), hidden: .Some(true), keep_in_place: .None, locked: .None })?
+    let _ = p.changed(onto(moving, 16_000_000, .None, .None))?
+    assert p.tracks.len() == 4
+    assert p.tracks[2].hidden && p.tracks[2].muted
+    assert p.tracks[1].id == tracks[0] && p.tracks[1].clips.len() == 1
+    assert p.tracks[1].clips[0].id == ids[2] && p.tracks[1].clips[0].start_us == 22_000_000
+    assert starts(p.tracks[2]) == [(ids[0].clone(), 16_000_000), (ids[1].clone(), 22_000_000)]
+    assert p.tracks[3].id == tracks[1] && p.tracks[3].clips[0].id == ids[3] && p.tracks[3].clips[0].start_us == 22_000_000
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1000u64)), nz.model.edit.Drawing.None } {
+        let before = p.clone()
+        let editor = nz.model.edit.Editor.new(p)
+        assert (try editor.apply(onto([ids[0].clone(), main], 1_000_000, .None, .None), .None)) is .Err(why)
+            && why.message.starts_with("Main-track clips sit back to back")
+        assert editor.project == before
+    }
+}
+
+priv fn stands(p: nz.model.Project, id: str) -> (str, i64) fails { nz.model.Error } {
+    (track_of(p, id)?.id.clone(), clip_of(p, id)?.start_us)
+}
+
+priv fn starts(track: nz.model.Track) -> Vec<(str, i64)> { [(c.id.clone(), c.start_us) for c in track.clips] }
+
+test "main track clips go together onto one layer and the main track closes up" {
+    let p = nz.model.edit.test_project()?
+    let main: Vec<str> = []
+    for asset in ["a", "b", "a", "b"] { main.push(added(mut p, nz.model.edit.test_add(asset, .None))?) }
+    let music = added(mut p, nz.model.edit.test_add("m", .Some(0)))?
+    let over = added(mut p, title(9_000_000, "Hi")?)?
+    let two: Vec<str> = [main[2].clone(), main[0].clone()]
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1000u64)), nz.model.edit.Drawing.None } {
+        let editor = nz.model.edit.Editor.new(p)
+        let out = editor.apply(onto(two, 1_000_000, .Some("main"), .Some(.Above)), .None)?
+        assert out.select == [main[0].clone(), main[2].clone()]
+        let layer = editor.project.tracks[1].id.clone()
+        assert editor.project.tracks[1].kind is .Video
+        assert stands(editor.project, main[0])? == (layer.clone(), 1_000_000)
+        assert stands(editor.project, main[2])? == (layer.clone(), 9_000_000)
+        assert stands(editor.project, main[1])?.1 == 0 && stands(editor.project, main[3])?.1 == 3_000_000
+        assert stands(editor.project, over)?.1 == 9_000_000 && stands(editor.project, music)?.1 == 0
+
+        let _ = editor.apply(onto(two, 1_000_000, .Some(layer.clone()), .None), .None)?
+        assert stands(editor.project, main[0])? == (layer.clone(), 2_000_000)
+        assert stands(editor.project, main[2])? == (layer.clone(), 10_000_000)
+        let overlay = cmd(r#"{"type":"addOverlay","assetId":"b","startUs":7000000,"durationUs":null}"#)?
+        let other = editor.project.apply(overlay)?.select[0].clone()
+        assert stands(editor.project, other)?.0 == layer
+        let tracks = editor.project.tracks.len()
+        let _ = editor.apply(onto(two, 1_000_000, .Some(layer.clone()), .None), .None)?
+        assert editor.project.tracks.len() == tracks + 1 && editor.project.tracks[1].id == layer
+        assert [c.id.clone() for c in editor.project.tracks[1].clips] == [other.clone()]
+        assert starts(editor.project.tracks[2]) == [(main[0].clone(), 3_000_000), (main[2].clone(), 11_000_000)]
+
+        let before = editor.project.clone()
+        let on_layer: Option<str> = .Some(layer)
+        let refused = [
+            onto(two, 1_000_000, .Some("main"), .None),
+            onto(two, 1_000_000, .Some("main"), .Some(.Below)),
+            onto([main[0].clone(), over.clone()], 0, on_layer, .None),
+            onto([main[0].clone(), other], 0, on_layer, .Some(.Above)),
+            onto([over], 0, on_layer, .None),
+            onto([main[1].clone()], 0, .None, .Some(.Above)),
+        ]
+        for edit in refused {
+            assert (try editor.apply(edit.clone(), .None)) is .Err(_)
+            assert editor.project == before
+        }
+    }
+}
+
+test "trim is clamped to source length" {
+    let p = nz.model.edit.test_project()?
+    let id = added(mut p, nz.model.edit.test_add("b", .None))?
+    let _ = p.changed(trim(id, 0, 60_000_000, .None))?
+    assert p.tracks[0].clips[0].duration_us == 3_000_000
+    let _ = p.changed(trim(id, 1_000_000, 2_000_000, .Some(1_000_000)))?
+    assert spans(p.tracks[0]) == [(0, 2000)] && media_of(p, id)?.source_in_us == 1_000_000
+}
+
+test "trimming a main clip moves the other tracks with its edge" {
+    let p = nz.model.edit.test_project()?
+    let a = added(mut p, nz.model.edit.test_add("a", .None))?
+    let b = added(mut p, nz.model.edit.test_add("b", .None))?
+    let first = added(mut p, title(1_000_000, "over a")?)?
+    let second = added(mut p, title(6_000_000, "over b")?)?
+    let music = added(mut p, nz.model.edit.test_add("m", .Some(5_000_000)))?
+    let steps: Vec<(nz.model.edit.EditCmd, i64, i64)> = [
+        (trim(a, 0, 4_000_000, .None), 1_000_000, 5_000_000),
+        (trim(a, 0, 5_000_000, .None), 1_000_000, 6_000_000),
+        (trim(b, 6_000_000, 2_000_000, .Some(1_000_000)), 1_000_000, 5_000_000),
+        (trim(b, 4_000_000, 3_000_000, .Some(0)), 1_000_000, 6_000_000),
+        (trim(b, 5_000_000, 2_000_000, .Some(1_000_000)), 1_000_000, 5_000_000),
+        (trim(a, 0, 4_000_000, .Some(1_000_000)), 0, 4_000_000),
+        (trim(a, 0, 5_000_000, .Some(0)), 1_000_000, 5_000_000),
+    ]
+    for step in steps {
+        let _ = p.changed(step.0.clone())?
+        assert clip_of(p, first)?.start_us == step.1 && clip_of(p, second)?.start_us == step.2
+        assert clip_of(p, music)?.start_us == 5_000_000
+    }
+    assert spans(p.tracks[0]) == [(0, 5000), (5000, 2000)]
+}
+
+test "opening time at a main cut splits what crosses it" {
+    let p = nz.model.edit.test_project()?
+    let first = added(mut p, nz.model.edit.test_add("a", .None))?
+    let _ = p.changed(.SplitClip { clip_id: first.clone(), at_us: 3_000_000 })?
+    let _ = p.changed(cmd(r##"{"type":"addCaptions","style":{"fontSize":60.0,"color":"#ffffff"},
+        "segments":[{"startUs":2000000,"endUs":4000000,"text":"one two",
+        "words":[{"text":"one","startUs":2100000,"endUs":2500000},{"text":"two","startUs":3200000,"endUs":3600000}]}]}"##)?)?
+    let over = added(mut p, title(2_500_000, "title")?)?
+    let keyframes = [nz.model.Keyframe { t_us, transform: std.Default.default(), ease: .Linear } for t_us in [0i64, 1_000_000]]
+    let _ = p.changed(.SetKeyframes { clip_id: over.clone(), keyframes })?
+    let music = added(mut p, nz.model.edit.test_add("m", .Some(1_000_000)))?
+    let sound = track_of(p, music)?.id.clone()
+    let _ = p.changed(.UpdateTrack { track_id: sound, muted: .None, hidden: .None, keep_in_place: .Some(false), locked: .None })?
+
+    let before = p.clone()
+    let _ = p.changed(trim(first, 0, 3_000_000, .None))?
+    assert p.tracks == before.tracks
+
+    let _ = p.changed(trim(first, 0, 4_000_000, .None))?
+    let spoken: Vec<(str, i64)> = []
+    for t in p.tracks {
+        if !t.is_captions() { continue }
+        for c in t.clips { if c.content is .Text(said) { spoken.push((said.text.clone(), c.start_us + said.words[0].start_us)) } }
+    }
+    assert spoken == [("one", 2_100_000), ("two", 4_200_000)]
+    let grown = clip_of(p, over)?
+    assert grown.start_us == 2_500_000 && grown.duration_us == 4_000_000
+    assert [k.t_us for k in grown.keyframes] == [0, 2_000_000]
+    let pieces: Vec<(i64, i64)> = []
+    for c in track_of(p, music)?.clips { if c.content is .Media(m) { pieces.push((c.start_us, m.source_in_us)) } }
+    assert pieces == [(1_000_000, 0), (4_000_000, 2_000_000)]
+}
+
+priv fn paste(move clips: Vec<nz.model.edit.CopiedClip>, at_us: i64) -> nz.model.edit.EditCmd {
+    nz.model.edit.EditCmd.PasteClips { clips, at_us, unit: .None }
+}
+
+test "paste keeps offsets and tracks and puts main clips in at the nearest cut" {
+    let p = nz.model.edit.test_project()?
+    let a = added(mut p, nz.model.edit.test_add("a", .None))?
+    let b = added(mut p, nz.model.edit.test_add("b", .None))?
+    let dissolve = nz.model.Transition.new(.Dissolve, 500_000)
+    let _ = p.changed(.SetTransition { clip_id: b.clone(), transition: .Some(dissolve.clone()) })?
+    let over = added(mut p, title(1_000_000, "Hook")?)?
+    let text_track = p.tracks[1].id.clone()
+
+    let (take, hook) = (nz.model.edit.copied(p, a)?, nz.model.edit.copied(p, over)?)
+    let out = p.changed(paste([take, hook.clone()], 6_400_000))?
+    assert spans(p.tracks[0]) == [(0, 5000), (5000, 5000), (10_000, 3000)]
+    assert p.tracks[0].clips[2].id == b && p.tracks[0].clips[1].transition_in is .None
+    assert p.tracks[1].id == text_track && [c.start_us for c in p.tracks[1].clips] == [1_000_000, 6_000_000]
+    assert out.select == [p.tracks[0].clips[1].id.clone(), p.tracks[1].clips[1].id.clone()]
+
+    let _ = p.changed(paste([hook], 6_000_000))?
+    assert p.tracks[2].kind is .Text && p.tracks[2].clips[0].start_us == 6_000_000
+
+    let apart: Vec<nz.model.edit.CopiedClip> = [nz.model.edit.copied(p, a)?, nz.model.edit.copied(p, p.tracks[0].clips[1].id)?]
+    let _ = p.changed(paste(apart, std.i64.MAX / 4))?
+    assert p.tracks[0].clips[3].transition_in is .None && p.tracks[0].clips[4].transition_in is .None
+    let together: Vec<nz.model.edit.CopiedClip> = [nz.model.edit.copied(p, p.tracks[0].clips[1].id)?, nz.model.edit.copied(p, b)?]
+    let _ = p.changed(paste(together, 0))?
+    assert spans(p.tracks[0])[0] == (0, 5000) && spans(p.tracks[0])[1] == (5000, 3000)
+    assert p.tracks[0].clips[1].transition_in == .Some(dissolve)
+
+    let only = nz.model.edit.copied(p, p.tracks[2].clips[0].id)?
+    let _ = p.changed(.DeleteClips { clip_ids: [only.clip.id.clone()] })?
+    let tracks = p.tracks.len()
+    let _ = p.changed(paste([only], 9_000_000))?
+    assert p.tracks.len() == tracks + 1
+    let gone = nz.model.edit.copied(p, b)?
+    let _ = p.changed(.RemoveAsset { asset_id: "b" })?
+    assert refusal(p, paste([gone], 0)) == "The copied media is no longer in the project"
+}
+
+priv fn copies(track: nz.model.Track, originals: nz.model.Track) -> bool {
+    if track.clips.len() != originals.clips.len() { return false }
+    for i in 0..track.clips.len() {
+        let copy = nz.model.Clip { id: originals.clips[i].id.clone(), ..track.clips[i].clone() }
+        let silent = nz.model.Clip { layer: true, ..originals.clips[i].clone() }
+        let _ = silent.edit_media { mut m => m.volume = 0.0 }
+        if copy == originals.clips[i] || copy != silent { return false }
+    }
+    true
+}
+
+priv fn laid(ids: Vec<str>, layout: nz.model.edit.Layout) -> nz.model.edit.EditCmd {
+    nz.model.edit.EditCmd.SetLayout { width: 1080, height: 1920, clip_ids: .Some(ids.clone()), layout }
+}
+
+test "duplicate as layer copies clips onto a new track right above their own" {
+    let p = nz.model.edit.test_project()?
+    let first = added(mut p, nz.model.edit.test_add("a", .None))?
+    let second = added(mut p, nz.model.edit.test_add("b", .None))?
+    let pip = added(mut p, cmd(r#"{"type":"addPictureInPicture","assetId":"b","startUs":1000000,"durationUs":null}"#)?)?
+    let over = added(mut p, title(0, "Hi")?)?
+    let before = p.clone()
+    assert (try p.changed(.DuplicateAsLayer { clip_ids: [first.clone(), over] })) is .Err(_)
+    assert p == before
+
+    let out = p.changed(.DuplicateAsLayer { clip_ids: [pip, first.clone(), second] })?
+    assert p.tracks.len() == 5
+    assert p.tracks[0] == before.tracks[0] && p.tracks[2] == before.tracks[1] && p.tracks[4] == before.tracks[2]
+    assert copies(p.tracks[1], before.tracks[0]) && copies(p.tracks[3], before.tracks[1])
+    assert p.tracks[1].kind is .Video && p.tracks[3].kind is .Video
+    let selected: Vec<str> = []
+    for i in [3u64, 1] { for c in p.tracks[i].clips { selected.push(c.id.clone()) } }
+    assert out.select == selected
+
+    let one: Vec<str> = [first.clone()]
+    assert nz.model.layout.stack_copies(p, one).is_empty()
+    let _ = p.changed(laid(one, .Stack))?
+    let stack = nz.model.layout.stack_copies(p, one)
+    assert stack.len() == 1
+    let layer = added(mut p, .DuplicateAsLayer { clip_ids: one.clone() })?
+    assert nz.model.layout.stack_copies(p, one) == stack
+    for at in nz.model.layout.targets(p, .None)? { assert !p.tracks[at.0].clips[at.1].layer }
+    let whole = p.clone()
+    assert (try p.changed(laid([layer], .Stack))) is .Err(why) && why.message.contains("A layout leaves layer copies as they are")
+    assert p == whole
+    let shape = added(mut p, cmd(r#"{"type":"addShape","startUs":0,"kind":"rectangle"}"#)?)?
+    let shape_layer = added(mut p, .DuplicateAsLayer { clip_ids: [shape] })?
+    let _ = p.changed(laid([shape_layer, first], .Fade))?
+
+    provide { std.Log.Null } {
+        let opened = nz.model.format.read(nz.model.format.write(p))?
+        assert opened.version == 3 && opened.project.version == 3 && !opened.newer()
+    }
+    let layers: Vec<str> = []
+    for t in p.tracks { for c in t.clips { if c.layer { layers.push(c.id.clone()) } } }
+    let _ = p.changed(.DeleteClips { clip_ids: layers })?
+    assert p.version == 1
+}
