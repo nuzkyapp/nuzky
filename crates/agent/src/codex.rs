@@ -205,14 +205,38 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
 
 /// The command that answers one question on stdin without tools, the user's settings or a kept session.
 pub(crate) fn question(exe: &Path, model: Option<&str>, system: &str) -> Command {
+    once(exe, model, system, &[])
+}
+
+/// OpenAI's Sound among the apps of the user's ChatGPT account.
+const SOUND_APP: &str = "apps.connector_openai_audiogen";
+
+/// The command that makes the sound the JSON on stdin describes. Of the apps the user connected to ChatGPT, such as
+/// their mail, it reaches none but Sound, and of Sound's tools none but the two that make a sound.
+pub(crate) fn sound(exe: &Path, system: &str) -> Command {
+    let sound = |setting: &str| format!("{SOUND_APP}.{setting}");
+    let settings = [
+        "features.apps=true".into(),
+        "apps._default.enabled=false".into(),
+        sound("enabled=true"),
+        sound("default_tools_enabled=false"),
+        sound("tools.generate_audio.enabled=true"),
+        sound("tools.get_audio_result.enabled=true"),
+        "model_reasoning_effort=\"low\"".into(),
+    ];
+    once(exe, None, system, &settings)
+}
+
+fn once(exe: &Path, model: Option<&str>, system: &str, more: &[String]) -> Command {
     let mut c = start(exe);
     c.env("PATH", crate::discover::agent_path());
     c.args(["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]);
     let sandbox = if LIMITS_READS { MINIMAL_READS } else { READ_ONLY };
-    let tools = ["web_search", "features.image_generation"];
-    let off = OFF.iter().chain(sandbox).filter(|setting| !tools.iter().any(|tool| setting.starts_with(tool)));
-    let mut settings: Vec<String> = off.map(|setting| (*setting).to_owned()).collect();
-    settings.extend(["web_search=\"disabled\"".into(), "features.image_generation=false".into()]);
+    let changed = [&["web_search=\"disabled\"".into(), "features.image_generation=false".into()], more].concat();
+    let key = |setting: &str| setting.split('=').next().map(str::to_owned);
+    let kept = OFF.iter().chain(sandbox).filter(|setting| !changed.iter().any(|new| key(new) == key(setting)));
+    let mut settings: Vec<String> = kept.map(|setting| (*setting).to_owned()).collect();
+    settings.extend(changed);
     settings.push(format!("developer_instructions={}", string(system)));
     for setting in &settings {
         c.args(["-c", setting]);

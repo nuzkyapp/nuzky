@@ -62,6 +62,24 @@ pub async fn sound_downloaded() -> CmdResult<Vec<Sound>> {
     blocking(|| Ok(sounds::downloaded())).await
 }
 
+/// Has ChatGPT make the sound `description` asks for, into the library; `sound_cancel("make-sound")` stops it.
+#[tauri::command]
+pub async fn sound_make(app: AppHandle, description: String, kind: Kind, seconds: f64) -> CmdResult<Sound> {
+    const ID: &str = "make-sound";
+    let state = app.state::<AppState>();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut downloads = state.sounds.downloads.lock().unwrap();
+        if downloads.contains_key(ID) {
+            return Err("BUSY: ChatGPT is already making a sound".into());
+        }
+        downloads.insert(ID.into(), cancel.clone());
+    }
+    let result = blocking(move || sounds::make(&description, kind, seconds, &cancel)).await;
+    state.sounds.downloads.lock().unwrap().remove(ID);
+    result
+}
+
 #[tauri::command]
 pub async fn sound_search(query: String, kind: Kind, page: u32) -> CmdResult<Page> {
     blocking(move || sounds::search(&query, kind, None, page)).await

@@ -239,6 +239,16 @@ fn run_in(
 
 /// Runs `command` to its end like `run`.
 pub(crate) fn finish(command: Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<Option<Output>> {
+    finish_unless(command, input, timeout, &|| false)
+}
+
+/// `finish` that also ends the command once `stopped` says so; None then too.
+pub(crate) fn finish_unless(
+    command: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    stopped: &dyn Fn() -> bool,
+) -> std::io::Result<Option<Output>> {
     let mut command = on_host(command);
     command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -267,7 +277,7 @@ pub(crate) fn finish(command: Command, input: Option<&[u8]>, timeout: Duration) 
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(Some(status)),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline && !stopped() => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => break Ok(None),
             Err(error) => break Err(error),
         }

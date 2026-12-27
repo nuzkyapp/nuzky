@@ -365,9 +365,18 @@ pub struct SearchSounds {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GenerateSound {
+    /// What to hear, best in English: for an effect the source, how it moves and how near it is; for music the tempo, mood, instruments and how it goes on. At most 1000 characters.
+    pub description: String,
+    pub kind: crate::sounds::Kind,
+    /// 0.5 to 180.
+    pub seconds: f64,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AddSound {
     pub run_id: String,
-    /// A sound id from search_sounds.
+    /// A sound id from search_sounds or generate_sound.
     pub id: String,
     /// Where the clip starts on the timeline.
     pub at_us: i64,

@@ -29,8 +29,12 @@ const waitsForYtdlp = (link: Link) => !!link.error?.startsWith("YTDLP_");
 type State = {
   tab: AudioTab;
   builtIn: Sound[];
-  /** Songs from YouTube links already in the sound library, from any project. */
+  /** Songs from YouTube links and sounds ChatGPT made, already in the sound library, from any project. */
   downloaded: Sound[];
+  /** What ChatGPT is making now, one sound at a time. */
+  making: { kind: SoundKind; description: string } | null;
+  /** Why the last sound was not made, under the words it was asked with. */
+  makeError: { kind: SoundKind; description: string; text: string } | null;
   search: Record<SoundKind, Search>;
   /** The sound playing, or still loading to play. */
   preview: { id: string; loading: boolean } | null;
@@ -51,6 +55,8 @@ export const useSounds = create<State>(() => ({
   tab: "project",
   builtIn: [],
   downloaded: [],
+  making: null,
+  makeError: null,
   search: { music: EMPTY, effect: EMPTY },
   preview: null,
   progress: {},
@@ -84,6 +90,24 @@ export async function loadBuiltIn() {
 
 export async function loadDownloaded() {
   useSounds.setState({ downloaded: await api.soundDownloaded() });
+}
+
+export const madeByChatGpt = (sound: Sound) => sound.id.startsWith("openai:");
+
+/** Has ChatGPT make the sound; it then leads the ones it made in the library, to be played and added like any other. */
+export async function makeSound(kind: SoundKind, description: string, seconds: number) {
+  if (useSounds.getState().making) return;
+  useSounds.setState({ making: { kind, description }, makeError: null });
+  try {
+    const sound = await api.soundMake(description, kind, seconds);
+    useSounds.setState((s) => ({ downloaded: [sound, ...s.downloaded.filter((d) => d.id !== sound.id)] }));
+    useEditor.getState().toast({ kind: "success", text: `ChatGPT made “${sound.title}”. Play it in the sound library.` });
+  } catch (e) {
+    const text = errorText(e);
+    if (!text.startsWith("CANCELLED")) useSounds.setState({ makeError: { kind, description, text } });
+  } finally {
+    useSounds.setState({ making: null });
+  }
 }
 
 const searches: Record<SoundKind, number> = { music: 0, effect: 0 };

@@ -22,7 +22,7 @@ pub const MATTE: &str = "matte";
 pub const GLANCE: &str = "glance";
 /// The kinds that change nothing in the run they are started in, which they name only to stop with it.
 const ONLY_READ: &[&str] =
-    &["activity", "analysis", "describe", "export", GLANCE, MATTE, "segment", "track", "transcription"];
+    &["activity", "analysis", "describe", "export", GLANCE, MATTE, "segment", "sound", "track", "transcription"];
 /// One project at a time looks at its files. The copies several agents work on have the same ones, so the next finds
 /// done what the one before it saw, and none holds a place their frames wait for.
 static LOOKING: LazyLock<Arc<Queue>> = LazyLock::new(|| Queue::new(1));

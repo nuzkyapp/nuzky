@@ -197,6 +197,7 @@ pub const COMMANDS: &[&str] = &[
     "sound_link",
     "sound_only_in",
     "sound_preview",
+    "sound_make",
     "sound_search",
     "sound_settings",
     "sound_stop",

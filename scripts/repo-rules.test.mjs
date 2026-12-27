@@ -32,7 +32,7 @@ const REACHES_NETWORK = {
   'crates/mcp/src/model_download.rs': 'models from pinned addresses, checked by SHA-256',
   'crates/mcp/src/plugin_gallery.rs': 'raw.githubusercontent.com/nuzkyapp/nuzky-plugins, once the user opens the Gallery, asks for its looks in a tab, for an effect a project lacks, through an agent or with nuzky gallery, or installs one',
   'crates/mcp/src/plugin_system.rs': 'whatever a full-access plugin the user allowed asks for',
-  'crates/mcp/src/sounds.rs': 'Openverse or Freesound search and the chosen sound, over https',
+  'crates/mcp/src/sounds.rs': 'Openverse or Freesound search and the chosen sound, over https, and the file of a sound ChatGPT made, from oaiusercontent.com',
   'crates/mcp/src/web_image.rs': 'the one public https picture an agent names, at most 20 MB',
   'crates/mcp/src/youtube.rs': 'github.com yt-dlp releases, when the user downloads or updates yt-dlp',
   'crates/oauth/src/lib.rs': 'the token and revoke addresses of the sign-in it serves',
