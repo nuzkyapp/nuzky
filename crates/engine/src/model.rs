@@ -232,7 +232,7 @@ pub struct Imported {
 pub const MAX_LEFT_OUT: usize = 200;
 pub const MAX_LEFT_OUT_CHARS: usize = 300;
 
-/// A moment an agent proposed as a reel. It is the transcript's words `from` to `to`, inclusive, which played
+/// A moment proposed as a reel, by an agent or found by Nuzky. It is the transcript's words `from` to `to`, inclusive, which played
 /// from `start_us` to `end_us` when it was proposed; a reel is made of it only while they still do.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

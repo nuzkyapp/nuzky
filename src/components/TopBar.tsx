@@ -152,8 +152,8 @@ export function JobIndicator() {
       {running.length > 1 && <span className="text-muted">+{running.length - 1}</span>}
     </>
   );
-  // A reframe, a follow or a split of sound shows its progress and Stop on the preview, making reels and reading text aloud beside their button.
-  if (j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels" || j.kind === "split-sound" || (j.kind === "speech" && reading))
+  // A reframe, a follow or a split of sound shows its progress and Stop on the preview, finding and making reels and reading text aloud beside their button.
+  if (j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels" || j.kind === "reels-find" || j.kind === "split-sound" || (j.kind === "speech" && reading))
     return (
       <span className="bar flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}

@@ -1786,7 +1786,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "speech-model" | "agent" | "beats" | "zooms",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "reels-find" | "speech-model" | "agent" | "beats" | "zooms",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -2381,7 +2381,7 @@ export type RecordedClicks = {
 };
 
 /**
- * A moment an agent proposed as a reel. It is the transcript's words `from` to `to`, inclusive, which played
+ * A moment proposed as a reel, by an agent or found by Nuzky. It is the transcript's words `from` to `to`, inclusive, which played
  * from `start_us` to `end_us` when it was proposed; a reel is made of it only while they still do.
  */
 export type ReelCandidate = {

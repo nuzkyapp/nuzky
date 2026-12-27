@@ -520,7 +520,7 @@ export function blobUrl(url: string): string {
 function stopsFor(job: JobEvent, project: Project): boolean {
   const at = job.id.indexOf(":");
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
-  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "cover-pick", "cover-mask", "split-sound", "speech", "zooms"].includes(kind)) return true;
+  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "reels-find", "cover-pick", "cover-mask", "split-sound", "speech", "zooms"].includes(kind)) return true;
   if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
   if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize" || kind === "enhance" || kind === "object") return !project.assets.some((a) => a.path === key);
   return false;

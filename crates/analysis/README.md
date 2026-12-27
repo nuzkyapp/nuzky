@@ -37,6 +37,10 @@ that preserves both size and mtime is not detected; this is not a content hash.
   with: `integrated_lufs` (K-weighted, gated; `None` when nothing passes the -70 LUFS gate)
   and `true_peak_dbtp` (4x oversampled; -120 for digital silence). It agrees with FFmpeg's
   `ebur128` within 0.1 LU and 0.1 dB.
+- `moments` finds stretches of a long recording that may work as videos of their own, without a model: it scores
+  whole sentences of 15 to 60 s by their opening, the turn of the topic (words before against words after), pace and
+  loudness against the speech within 150 s, and the ending. Word rules exist for Czech and English; what it takes for
+  laughter or applause is only a loud pause, and it does not understand what is said.
 - Silence uses 10 ms RMS windows. Default threshold is the 10th percentile +6 dB,
   capped at -35 dBFS to avoid treating a steady foreground signal as silence.
   `threshold_db: Some(dbfs)` overrides it. Runs must last 400 ms before subtracting

@@ -51,7 +51,7 @@ import { listenTemplate, measure, useTemplate } from "./lib/template";
 import { TEMPLATE_EXTENSION, importTemplate } from "./lib/templates";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
 import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./lib/exportFolder";
-import { candidateOf, closeReels, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
+import { candidateOf, closeReels, onFindHereJob, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
 import { closeLooks, stepLook, useLooks } from "./lib/compareLooks";
 import { useChapters } from "./lib/chapters";
 import { onBeatsFound } from "./lib/beats";
@@ -233,6 +233,7 @@ function onJob(job: JobEvent) {
   if (job.kind === "own-voice") void onOwnVoiceJob(job);
   if (job.id.startsWith("split:") && job.status === "done") useEditor.getState().reloadWaveform(job.id.slice("split:".length));
   if (job.kind === "reels") onReelsJob(job);
+  if (job.kind === "reels-find" || job.kind === "transcript") onFindHereJob(job);
   if (job.kind === "zooms") onZoomsJob(job);
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });

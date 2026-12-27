@@ -492,6 +492,8 @@ export const api = {
     invoke<BeatCutDone>("cut_to_beat", { clipId, rhythm, keepVideoSound, expectedEpoch: epoch }),
   /** The reel candidate with the words `from` to `to`, measured as making it would cut it; nothing changes. */
   reelBounds: (id: string, from: number, to: number) => invoke<ReelCandidate>("reel_bounds", { id, from, to }),
+  /** Finds reels without an AI as a `reels-find` job; they replace those not made yet, and its output is how many. */
+  startFindReels: (epoch: Epoch) => invoke<string>("start_find_reels", { expectedEpoch: epoch }),
   /** A project of its own beside this one for each reel candidate, as a `reels` job; marked made here as one undo step. */
   startMakeReels: (ids: string[], canvas: ReelFraming, finish: ReelFinish, epoch: Epoch) =>
     invoke<string>("start_make_reels", { ids, canvas, finish, expectedEpoch: epoch }),
