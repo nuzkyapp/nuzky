@@ -1,0 +1,57 @@
+namespace nz.serde
+
+/// `value["key"]`, none when it is not an object or has no such key.
+pub fn Value.get(v: Value, key: str) -> Option<view Value> from { v } {
+    if v is .Object(m) { m.get(key) } else { .None }
+}
+
+pub fn Value.as_str(v: Value) -> Option<view str> from { v } { if v is .Text(s) { .Some(s) } else { .None } }
+pub fn Value.as_list(v: Value) -> Option<view Vec<Value>> from { v } { if v is .List(items) { .Some(items) } else { .None } }
+pub fn Value.as_u64(v: Value) -> Option<u64> { if v is .Unsigned(n) { .Some(n) } else { .None } }
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    match v { .Unsigned(n) => .Some(n.to_f64()), .Signed(n) => .Some(n.to_f64()), .Float(f) => .Some(f), _ => .None }
+}
+pub fn Value.is_null(v: Value) -> bool { v is .Null }
+
+/// Puts `new` at the place `path` leads to; false when there is no such place.
+pub fn Value.put(mut v: Value, path: [Step], move new: Value) -> bool {
+    if path.len() == 0 {
+        v = new
+        return true
+    }
+    let done = false
+    v = match move v {
+        .Object(m) => {
+            if path[0] is .Key(key) {
+                let (i, there) = place(m.keys, key)
+                if there { done = m.values[i].put(path[1..path.len()], new) }
+            }
+            Value.Object(m)
+        }
+        .List(items) => {
+            if path[0] is .Item(i) && i < items.len() { done = items[i].put(path[1..path.len()], new) }
+            Value.List(items)
+        }
+        other => other
+    }
+    done
+}
+
+pub fn Value.at(v: Value, path: [Step]) -> Option<view Value> from { v } {
+    if path.len() == 0 { return .Some(v) }
+    match path[0] {
+        .Key(key) => {
+            let .Some(next) = v.get(key) else { return .None }
+            next.at(path[1..path.len()])
+        }
+        .Item(i) => {
+            let .Some(items) = v.as_list() else { return .None }
+            if i >= items.len() { return .None }
+            items[i].at(path[1..path.len()])
+        }
+    }
+}
+
+/// One step into a value.
+@derive(Eq, Show)
+pub enum Step { Key(str), Item(u64) }

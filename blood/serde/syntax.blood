@@ -1,0 +1,218 @@
+namespace nz.serde
+
+/// What `serde_json::from_slice` says is wrong with the JSON in `bytes`, with the line and the column; none when it is
+/// well formed.
+pub fn syntax_error(bytes: [u8]) -> Option<str> {
+    let at: u64 = 0
+    if value_error(bytes, mut at, 1) is .Some(why) { return .Some(why.clone()) }
+    if peek(bytes, mut at) is .Some(_) { return next_place(bytes, at, "trailing characters") }
+    .None
+}
+
+/// `why` at the place already read up to.
+priv fn place_of(bytes: [u8], at: u64, why: str) -> Option<str> {
+    let (line, start) = (1u64, 0u64)
+    for i in 0..std.num.min(at, bytes.len()) {
+        if bytes[i] == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    .Some("$why at line $line column ${at - start}")
+}
+
+/// `why` at the byte that comes next.
+priv fn next_place(bytes: [u8], at: u64, why: str) -> Option<str> { place_of(bytes, std.num.min(at + 1, bytes.len()), why) }
+
+/// The byte after white space, which it skips.
+priv fn peek(bytes: [u8], mut at: u64) -> Option<u8> {
+    at = std.json.skip_ws(bytes, at)
+    if at < bytes.len() { .Some(bytes[at]) } else { .None }
+}
+
+priv fn digit_at(bytes: [u8], at: u64) -> bool { at < bytes.len() && bytes[at] >= '0' && bytes[at] <= '9' }
+
+priv fn value_error(bytes: [u8], mut at: u64, depth: u64) -> Option<str> {
+    let .Some(first) = peek(bytes, mut at) else { return next_place(bytes, at, "EOF while parsing a value") }
+    if first == 'n' { return word_error(bytes, mut at, "null") }
+    if first == 't' { return word_error(bytes, mut at, "true") }
+    if first == 'f' { return word_error(bytes, mut at, "false") }
+    if first == '-' || digit_at(bytes, at) { return number_error(bytes, mut at) }
+    if first == '"' { return string_error(bytes, mut at) }
+    if first != '[' && first != '{' { return next_place(bytes, at, "expected value") }
+    if depth >= std.json.MAX_DEPTH { return next_place(bytes, at, "recursion limit exceeded") }
+    at += 1
+    if first == '[' { list_error(bytes, mut at, depth) } else { object_error(bytes, mut at, depth) }
+}
+
+priv fn word_error(bytes: [u8], mut at: u64, word: str) -> Option<str> {
+    for i in 0..word.len() {
+        if at >= bytes.len() { return place_of(bytes, at, "EOF while parsing a value") }
+        at += 1
+        if bytes[at - 1] != word.byte(i) { return place_of(bytes, at, "expected ident") }
+    }
+    .None
+}
+
+priv fn number_error(bytes: [u8], mut at: u64) -> Option<str> {
+    let start = at
+    if bytes[at] == '-' { at += 1 }
+    if at >= bytes.len() { return place_of(bytes, at, "EOF while parsing a value") }
+    if !digit_at(bytes, at) { return place_of(bytes, at + 1, "invalid number") }
+    at += 1
+    if bytes[at - 1] == '0' && digit_at(bytes, at) { return next_place(bytes, at, "invalid number") }
+    while digit_at(bytes, at) { at += 1 }
+    if at < bytes.len() && bytes[at] == '.' {
+        at += 1
+        if at >= bytes.len() { return next_place(bytes, at, "EOF while parsing a value") }
+        if !digit_at(bytes, at) { return next_place(bytes, at, "invalid number") }
+        while digit_at(bytes, at) { at += 1 }
+    }
+    if at < bytes.len() && (bytes[at] == 'e' || bytes[at] == 'E') {
+        at += 1
+        if at < bytes.len() && (bytes[at] == '+' || bytes[at] == '-') { at += 1 }
+        if at >= bytes.len() { return place_of(bytes, at, "EOF while parsing a value") }
+        if !digit_at(bytes, at) { return place_of(bytes, at + 1, "invalid number") }
+        while digit_at(bytes, at) { at += 1 }
+    }
+    if number(bytes[start..at]) is .Float(f) && f.is_infinite() { return place_of(bytes, at, "number out of range") }
+    .None
+}
+
+priv fn string_error(bytes: [u8], mut at: u64) -> Option<str> {
+    at += 1
+    let start = at
+    while true {
+        if at >= bytes.len() { return place_of(bytes, at, "EOF while parsing a string") }
+        let c = bytes[at]
+        at += 1
+        if c == '"' { break }
+        if c < 32 { return place_of(bytes, at, "control character (\\u0000-\\u001F) found while parsing a string") }
+        if c == '\\' && escape_error(bytes, mut at) is .Some(why) { return .Some(why.clone()) }
+    }
+    let inside = bytes[start..at - 1]
+    match try std.text.from_utf8_slice(inside) {
+        .Ok(_) => .None
+        .Err(why) => place_of(bytes, at - decoded_len(inside[character_start(inside, why.at)..inside.len()]), "invalid unicode code point")
+    }
+}
+
+/// Where the character starts that breaks off at `at`, or `at` when one starts there.
+priv fn character_start(text: [u8], at: u64) -> u64 {
+    for k in 1..=std.num.min(at, 3) {
+        let c = text[at - k]
+        if c < 0x80 { return at }
+        if c >= 0xC0 {
+            let size: u64 = if c >= 0xF0 { 4 } else if c >= 0xE0 { 3 } else { 2 }
+            return if k < size { at - k } else { at }
+        }
+    }
+    at
+}
+
+/// How many bytes the well-formed inside of a string takes once its escapes are read: serde_json counts the column of a
+/// broken character back from the closing quote in those.
+priv fn decoded_len(text: [u8]) -> u64 {
+    let (i, n) = (0u64, 0u64)
+    while i < text.len() {
+        if text[i] != '\\' {
+            i += 1
+            n += 1
+        } else if text[i + 1] != 'u' {
+            i += 2
+            n += 1
+        } else {
+            let from = i + 2
+            let code = match hex_escape(text, mut from) { .Ok(c) => c, .Err(_) => 0 }
+            let half = code >= 0xD800 && code <= 0xDBFF
+            i = if half { from + 6 } else { from }
+            n += if half { 4 } else if code < 0x80 { 1 } else if code < 0x800 { 2 } else { 3 }
+        }
+    }
+    n
+}
+
+/// Reads the four digits of `\u`.
+priv fn hex_escape(bytes: [u8], mut at: u64) -> Result<u64, str> {
+    if at + 4 > bytes.len() {
+        at = bytes.len()
+        return .Err(place_of(bytes, at, "EOF while parsing a string") ?? "")
+    }
+    let n: u64 = 0
+    at += 4
+    for i in at - 4..at {
+        let c = std.text.ascii_lower(bytes[i])
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else {
+            return .Err(place_of(bytes, at, "invalid escape") ?? "")
+        }
+        n = n * 16 + digit.to_u64()
+    }
+    .Ok(n)
+}
+
+priv fn escape_error(bytes: [u8], mut at: u64) -> Option<str> {
+    if at >= bytes.len() { return place_of(bytes, at, "EOF while parsing a string") }
+    let c = bytes[at]
+    at += 1
+    if c == '"' || c == '\\' || c == '/' || c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't' { return .None }
+    if c != 'u' { return place_of(bytes, at, "invalid escape") }
+    let lone = "lone leading surrogate in hex escape"
+    match hex_escape(bytes, mut at) {
+        .Err(why) => return .Some(why.clone())
+        .Ok(n) => {
+            if n >= 0xDC00 && n <= 0xDFFF { return place_of(bytes, at, lone) }
+            if n < 0xD800 || n > 0xDBFF { return .None }
+        }
+    }
+    let pair: [u8; 2] = ['\\', 'u']
+    for want in pair {
+        if at >= bytes.len() { return place_of(bytes, at, "EOF while parsing a string") }
+        at += 1
+        if bytes[at - 1] != want { return place_of(bytes, at, "unexpected end of hex escape") }
+    }
+    match hex_escape(bytes, mut at) {
+        .Err(why) => .Some(why.clone())
+        .Ok(n) => if n < 0xDC00 || n > 0xDFFF { place_of(bytes, at, lone) } else { .None }
+    }
+}
+
+priv fn list_error(bytes: [u8], mut at: u64, depth: u64) -> Option<str> {
+    let first = true
+    while true {
+        let .Some(c) = peek(bytes, mut at) else { return next_place(bytes, at, "EOF while parsing a list") }
+        if c == ']' { break }
+        if !first {
+            if c != ',' { return next_place(bytes, at, "expected `,` or `]`") }
+            at += 1
+            let .Some(next) = peek(bytes, mut at) else { return next_place(bytes, at, "EOF while parsing a value") }
+            if next == ']' { return next_place(bytes, at, "trailing comma") }
+        }
+        first = false
+        if value_error(bytes, mut at, depth + 1) is .Some(why) { return .Some(why.clone()) }
+    }
+    at += 1
+    .None
+}
+
+priv fn object_error(bytes: [u8], mut at: u64, depth: u64) -> Option<str> {
+    let first = true
+    while true {
+        let .Some(c) = peek(bytes, mut at) else { return next_place(bytes, at, "EOF while parsing an object") }
+        if c == '}' { break }
+        if !first {
+            if c != ',' { return next_place(bytes, at, "expected `,` or `}`") }
+            at += 1
+        }
+        first = false
+        let .Some(quote) = peek(bytes, mut at) else { return next_place(bytes, at, "EOF while parsing a value") }
+        if quote == '}' { return next_place(bytes, at, "trailing comma") }
+        if quote != '"' { return next_place(bytes, at, "key must be a string") }
+        if string_error(bytes, mut at) is .Some(why) { return .Some(why.clone()) }
+        let .Some(colon) = peek(bytes, mut at) else { return next_place(bytes, at, "EOF while parsing an object") }
+        if colon != ':' { return next_place(bytes, at, "expected `:`") }
+        at += 1
+        if value_error(bytes, mut at, depth + 1) is .Some(why) { return .Some(why.clone()) }
+    }
+    at += 1
+    .None
+}
