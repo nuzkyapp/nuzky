@@ -153,6 +153,23 @@ def flipped(r):
         return [...c.querySelectorAll('div')].map((d) => d.style.transform).find((t) => t) ?? null;""", clip_id)
     r.check("the timeline mirrors the clip's frames", mirror == 'scale(-1, 1)', mirror)
 
+    # The eyedropper of Chroma key takes the colour that shows under it, not the one at the same place of the file.
+    key = "return window.__nuzky.store.getState().snap.project.tracks[0].clips[0].content.chromaKey?.color ?? null"
+    r.s.run("""window.__nuzky.store.getState().edit({type: 'updateClip', clipId: arguments[0],
+        chromaKey: {type: 'color', color: '#00ff00', strength: 0.1, softness: 0.1, spill: 0}})""", clip_id)
+    select(r, [clip_id])
+    unfold(r, 'Chroma key')
+    wait(lambda: r.s.run("const b = document.querySelector('[data-pick-screen]'); b?.click(); return !!b"), 5)
+    wait(lambda: r.s.run("return !!document.querySelector('[data-testid=screen-picker]')"), 5)
+    time.sleep(0.5)
+    r.s.run("""const p = document.querySelector('[data-testid=screen-picker]'), b = p.getBoundingClientRect();
+        p.dispatchEvent(new PointerEvent('pointerdown', {clientX: b.left + b.width / 4, clientY: b.top + b.height / 2, button: 0, bubbles: true, cancelable: true}));""")
+    picked = wait(lambda: (c := r.s.run(key)) and c != '#00ff00' and c, 10) or r.s.run(key)
+    r.check('the eyedropper on the left, where blue shows, takes blue',
+            picked and named(tuple(int(picked[i:i + 2], 16) for i in (1, 3, 5))) == 'blue', picked)
+    r.s.run("window.__nuzky.store.getState().edit({type: 'updateClip', clipId: arguments[0], chromaKey: {type: 'none'}})", clip_id)
+    wait(lambda: r.s.run(key) is None, 5)
+
     # Crop's Left cuts what shows on the left: the picture's right side, kept on the picture as it flips.
     select(r, [clip_id])
     unfold(r, 'Crop and shape')

@@ -1,3 +1,4 @@
+import type { Pt } from "./hit";
 import { masksOf, withMasks } from "./keyframes";
 import type { Clip, Crop, Mask, Transform } from "./types";
 
@@ -24,6 +25,15 @@ export function flipCrop(crop: Crop, [horizontal, vertical]: Flips): Crop {
     top: vertical ? crop.bottom : crop.top,
     bottom: vertical ? crop.top : crop.bottom,
   };
+}
+
+/**
+ * The corners of a clip's box in the order the picture as recorded has them, from its top left clockwise, so a point
+ * along them is the point of the recorded picture that shows there.
+ */
+export function recordedFrame([a, b, c, d]: Pt[], [horizontal, vertical]: Flips): Pt[] {
+  const [left, right, lowRight, lowLeft] = horizontal ? [b, a, d, c] : [a, b, c, d];
+  return vertical ? [lowLeft, lowRight, right, left] : [left, right, lowRight, lowLeft];
 }
 
 const turn = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180;

@@ -38,10 +38,12 @@ pub struct ZoomSuggestions {
     session_epoch: String,
 }
 
+/// Refuses with AUDIO_NOT_READY while the sound is still being prepared, as nothing can stop it.
 pub fn suggest(host: &Host) -> Result<ZoomSuggestions> {
     let state = host.session.state()?;
-    let epoch = state.stamp.session_epoch;
-    suggest_cancellable(&state.project, &host.transcripts, &host.cache_dir, epoch, || false, |_| {})
+    let derived = transcript::derive(&state.project, &host.transcripts)?;
+    let found = zooms::suggest(&state.project, &derived, &host.cache_dir)?;
+    Ok(suggestions(&state.project, &derived, found, state.stamp.session_epoch))
 }
 
 /// `suggest` for a project read before, which stops when `cancelled` says so and tells how far it is, 0 to 1.
@@ -58,7 +60,17 @@ pub fn suggest_cancellable(
         ensure!(Path::new(&asset.path).is_file(), "MEDIA_MISSING: {}", asset.path);
     }
     let derived = transcript::derive(project, transcripts)?;
-    let zooms = zooms::suggest_cancellable(project, &derived, cache, cancelled, progress)?
+    let found = zooms::suggest_cancellable(project, &derived, cache, cancelled, progress)?;
+    Ok(suggestions(project, &derived, found, session_epoch))
+}
+
+fn suggestions(
+    project: &Project,
+    derived: &transcript::Derived,
+    found: Vec<nuzky_analysis::Zoom>,
+    session_epoch: String,
+) -> ZoomSuggestions {
+    let zooms = found
         .into_iter()
         .map(|z| SuggestedZoom {
             from: z.from,
@@ -69,7 +81,7 @@ pub fn suggest_cancellable(
             scale: z.scale,
         })
         .collect();
-    Ok(ZoomSuggestions { key: transcript::word_key(project, &derived.words), zooms, session_epoch })
+    ZoomSuggestions { key: transcript::word_key(project, &derived.words), zooms, session_epoch }
 }
 
 /// Applies the zooms as one user edit. Returns whether the project changed and how many clips with
@@ -200,6 +212,11 @@ mod tests {
         assert!(explain(apply(&host, &found.key, &zooms).unwrap_err()).starts_with("The transcript changed"));
         host.session.undo().unwrap();
         assert_eq!(host.session.state().unwrap().project, before);
+        // The phone's `suggest` holds the whole app and cannot be stopped, so it never prepares the sound itself.
+        assert_eq!(suggest(&host).unwrap().key, found.key);
+        std::fs::remove_dir_all(dir.join("cache/pcm")).unwrap();
+        let waiting = suggest(&host).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(waiting.starts_with("AUDIO_NOT_READY"), "{waiting}");
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Loader2, Minus, Plus } from "lucide-react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
+import { flipsOf, NO_FLIPS, recordedFrame } from "../../lib/flip";
 import { alongQuad, type Pt } from "../../lib/hit";
 import { finishMarking, paint, readFrame, setTaking, stopMarking, undoStroke, useObject, whyNotDone, type Selected } from "../../lib/object";
+import { findClip } from "../../lib/project";
 import { useEditor } from "../../lib/store";
 import { CHIP, ChipButton, useChoosing } from "./ReframeStatus";
 
@@ -51,8 +53,10 @@ export function ObjectBrush({ width, height }: { width: number; height: number }
   // Fractions of the frame, so the brush keeps its place when the window changes.
   const [brush, setBrush] = useState<Pt>([0.5, 0.5]);
   const [line, setLine] = useState<{ points: Pt[]; taking: boolean } | null>(null);
-  // The corners of the clip's whole picture on the canvas; null while they are asked for or it does not show.
-  const [frame, setFrame] = useState<Pt[] | null>(null);
+  // The corners of the clip's whole recorded picture on the canvas; null while they are asked for or it does not show.
+  const [box, setBox] = useState<Pt[] | null>(null);
+  const clip = useEditor((s) => findClip(s.snap!.project, clipId)?.clip);
+  const frame = box && recordedFrame(box, clip ? flipsOf(clip) : NO_FLIPS);
   const k = width / canvas.width;
 
   useEffect(() => ref.current?.focus(), []);
@@ -68,8 +72,8 @@ export function ObjectBrush({ width, height }: { width: number; height: number }
     let alive = true;
     api
       .layerBounds(timeUs)
-      .then((all) => alive && setFrame((all.find((b) => b.clipId === clipId)?.frame as Pt[] | undefined) ?? null))
-      .catch(() => alive && setFrame(null));
+      .then((all) => alive && setBox((all.find((b) => b.clipId === clipId)?.frame as Pt[] | undefined) ?? null))
+      .catch(() => alive && setBox(null));
     return () => {
       alive = false;
     };
