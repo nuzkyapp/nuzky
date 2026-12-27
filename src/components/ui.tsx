@@ -174,7 +174,7 @@ export function DisabledHint() {
   return (
     <div
       aria-hidden
-      className={`overlay pointer-events-none fixed z-[130] -translate-x-1/2 text-fg ${hint.above ? "-translate-y-full" : ""} ${
+      className={`overlay pointer-events-none fixed z-[130] w-max -translate-x-1/2 text-fg ${hint.above ? "-translate-y-full" : ""} ${
         hint.text === AI_EDITING ? "flex max-w-[340px] items-center gap-2.5 rounded-xl px-3 py-[9px] text-[13px] leading-4 font-medium" : "max-w-[260px] rounded-lg px-2.5 py-1.5 text-[12px]"
       }`}
       style={{ left: hint.x, top: hint.y }}
@@ -197,8 +197,9 @@ const TIP_WARM_MS = 800;
  * keeps a parent's title from showing, so the system's own tooltip never shows; React's changes to it land here
  * meanwhile, and leaving puts the current one back. A title React adds under a resting pointer is taken over too. The
  * first tooltip waits 600 ms; moving on to a neighbour within 800 ms of one closing shows the neighbour's at once, as on
- * macOS. A press, a key, the wheel or scrolling closes it until the pointer leaves. It is a popover, so it lies in the
- * top layer over a modal dialog too. Mount once.
+ * macOS. A press, a key, the wheel or scrolling closes it until the pointer leaves; after a press or a key it stays
+ * closed over what takes the control's place too, as Stop takes Send's. It is a popover, so it lies in the top layer
+ * over a modal dialog too. Mount once.
  */
 export function Tooltip() {
   const [tip, setTip] = useState<{ text: string; key: string | null; x: number; start: number; y: number; above: boolean; end: boolean; instant: boolean; lock: boolean } | null>(null);
@@ -229,6 +230,8 @@ export function Tooltip() {
     let shown = false;
     let warm = false;
     let quiet = false;
+    /** The control pressed last, or what took its place under the pointer, and where that place is. */
+    let pressed: { el: Element; place: DOMRect } | null = null;
     let gone = 0;
     /** The attribute hovering put on the target for screen readers, while its title is held here. */
     let named: string | null = null;
@@ -301,21 +304,34 @@ export function Tooltip() {
       el.removeAttribute = (name: string) => (name === "title" ? retitle(null) : remove.call(el, name));
       el.getAttribute = (name: string) => (name === "title" ? (present ? title : null) : Element.prototype.getAttribute.call(el, name));
     };
-    const enter = (pointerAt: Element | null, pressed: boolean) => {
+    const enter = (pointerAt: Element | null, dragging: boolean) => {
       at = pointerAt;
       const el = at?.closest<HTMLElement>("[title]") ?? null;
       // Still on the same element, unless a part of it has a title of its own, as a media tile's Remove has.
       if (target && at && target.contains(at) && (!el || el === target || !target.contains(el))) return;
       release();
-      if (!el || pressed) return;
+      if (!el || dragging) return;
       hold(el);
-      if (warm) show(true);
+      if (pressed) {
+        quiet = true;
+        pressed.el = el;
+      } else if (warm) show(true);
       else timer = window.setTimeout(() => show(false), TIP_DELAY_MS);
     };
-    const over = (e: PointerEvent) => e.pointerType !== "touch" && enter(e.target instanceof Element ? e.target : null, e.buttons !== 0);
+    const over = (e: PointerEvent) => {
+      if (e.pointerType === "touch") return;
+      const to = e.target instanceof Element ? e.target : null;
+      if (pressed) {
+        const { el, place } = pressed;
+        const left = e.clientX < place.left || e.clientX > place.right || e.clientY < place.top || e.clientY > place.bottom;
+        if (left || (el.isConnected && to?.closest("[title]") !== el)) pressed = null;
+      }
+      enter(to, e.buttons !== 0);
+    };
     const out = (e: PointerEvent) => {
       if (e.relatedTarget) return;
       at = null;
+      pressed = null;
       release();
     };
     const close = (e: Event) => {
@@ -323,6 +339,8 @@ export function Tooltip() {
       if (e.type === "scroll" && !(e.target instanceof Node && target && (e.target === document || e.target.contains(target)))) return;
       hide();
       quiet = !!target;
+      if (e.type === "wheel" || e.type === "scroll") pressed = null;
+      else if (target?.isConnected) pressed = { el: target, place: target.getBoundingClientRect() };
     };
     // A title given to what the pointer rests on, as when the AI starts editing under it, is taken over at once.
     const titled = new MutationObserver((records) => {
@@ -349,7 +367,7 @@ export function Tooltip() {
       data-tooltip
       aria-hidden
       popover="manual"
-      className={`overlay pointer-events-none fixed inset-auto z-[150] m-0 flex items-center overflow-visible border-0 leading-4 text-fg ${
+      className={`overlay pointer-events-none fixed inset-auto z-[150] m-0 flex w-max items-center overflow-visible border-0 leading-4 text-fg ${
         tip.lock
           ? "max-w-[340px] gap-2.5 rounded-xl px-3 py-[9px] text-[13px] font-medium"
           : tip.end

@@ -61,12 +61,47 @@ def new_chat(r):
         raise RuntimeError('New chat stayed locked')
 
 
-def send(r, text):
-    """Fills the field as typing does (WebKitWebDriver cannot send keys to it), then presses Enter."""
+def fill(r, text):
+    """Fills the field as typing does (WebKitWebDriver cannot send keys to it)."""
     r.s.run("""const t = document.querySelector('aside[aria-label=AI] textarea'); t.focus();
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, arguments[0]);
         t.dispatchEvent(new Event('input', {bubbles: true}));""", text)
+
+
+def send(r, text):
+    fill(r, text)
     r.key('Enter')
+
+
+# The panel's button named arguments[0] gets the mouse events in arguments[1], at the middle of where Send was.
+MOUSE = """const b = [...document.querySelectorAll('aside[aria-label=AI] button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent.trim()) === arguments[0]);
+if (!b) return false;
+if (arguments[0] === 'Send') { const r = b.getBoundingClientRect(); window.__sendAt = {clientX: r.left + r.width / 2, clientY: r.top + r.height / 2}; }
+for (const type of arguments[1]) b.dispatchEvent(new PointerEvent(type, {bubbles: true, pointerType: 'mouse', ...window.__sendAt}));
+return true;"""
+STOP_TIP = """const t = document.querySelector('[data-tooltip]'); if (!t) return null; const r = t.getBoundingClientRect();
+return {text: t.textContent, width: Math.round(r.width), inside: r.left >= 0 && r.right <= innerWidth,
+        overSteps: r.top < document.querySelector('[data-tour=ai-field]').getBoundingClientRect().top};"""
+
+
+def send_with_mouse(r, text):
+    """Presses Send with the pointer on it and leaves the pointer there, where Stop then takes its place."""
+    fill(r, text)
+    wait(lambda: r.s.run(MOUSE, 'Send', ['pointerover']) and r.s.run("return !document.querySelector('aside[aria-label=AI] button[aria-label=Send]').hasAttribute('aria-disabled')"), 3)
+    r.s.run(MOUSE, 'Send', ['pointerdown', 'pointerup', 'click'])
+    # The webview tells the page what came under a resting pointer.
+    wait(lambda: r.s.run(MOUSE, 'Stop', ['pointerover']), 5)
+
+
+def stop_tooltip(r):
+    time.sleep(1)  # A tooltip waits 600 ms.
+    r.check('after a click on Send, the tooltip of the Stop that takes its place stays closed', r.s.run(STOP_TIP) is None, r.s.run(STOP_TIP))
+    r.s.run(MOUSE, 'Stop', ['pointerout', 'pointerover'])
+    tip = wait(lambda: r.s.run(STOP_TIP), 3)
+    r.check('pointing at Stop again shows it, in lines of several words that leave the steps in view',
+            tip and tip['text'].startswith('Stop the agent.') and tip['width'] > 200 and tip['inside'] and not tip['overSteps'], tip)
+    r.shot('stop-tooltip')
+    r.s.run(MOUSE, 'Stop', ['pointerout'])
 
 
 def alive(pid):
@@ -1056,8 +1091,13 @@ def ai_panel(r):
 
     # Stop, in the panel and in the timeline.
     for where in ('Stop', 'the run\'s Stop'):
-        send(r, 'slow edit please')
+        if where == 'Stop':
+            send_with_mouse(r, 'slow edit please')
+        else:
+            send(r, 'slow edit please')
         r.check(f'a slow edit locks the editor ({where})', wait(lambda: r.state()['aiRun'] and 'Pracuju' in panel(r)['text'], 15))
+        if where == 'Stop':
+            stop_tooltip(r)
         pid = runs(r)[-1]['pid']
         bridge = next(b['bridge'] for b in bridges(r) if b['pid'] == pid)
         started = time.time()
