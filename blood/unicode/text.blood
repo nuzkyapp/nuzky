@@ -98,3 +98,36 @@ pub fn split_whitespace(text: view str) -> Vec<view str> {
     }
     words
 }
+
+/// The first and last of characters that show nothing or have no shape of their own, such as a joiner.
+priv const UNSEEN: [(u32, u32); 22] = [
+    (0xad, 0xad), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f), (0x890, 0x891), (0x8e2, 0x8e2), (0x180e, 0x180e), (0x200b, 0x200f),
+    (0x2028, 0x202e), (0x2060, 0x206f), (0xe000, 0xf8ff), (0xfeff, 0xfeff), (0xfff0, 0xfffb), (0xfffe, 0xffff), (0x110bd, 0x110bd), (0x110cd, 0x110cd),
+    (0x13430, 0x1343f), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0xe0fff), (0xf0000, 0x10ffff),
+]
+
+/// The text in quotes as Rust's `{:?}` prints it: quotes, line ends and what cannot be seen are written out. Marks that
+/// stand alone and characters no version of Unicode has yet can differ.
+pub fn quoted(text: str) -> str {
+    let out: str = "\""
+    for c in text.chars() {
+        match c {
+            0 => out.push("\\0")
+            9 => out.push("\\t")
+            10 => out.push("\\n")
+            13 => out.push("\\r")
+            34 => out.push("\\\"")
+            92 => out.push("\\\\")
+            _ => if is_unseen(c) { out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}") } else { out.push_scalar(c) }
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn is_unseen(c: u32) -> bool {
+    if c >= 0x20 && c < 0x7f { return false }
+    if nz.unicode.char.is_control(c) || nz.unicode.char.is_combining_mark(c) || nz.unicode.char.is_whitespace(c) { return true }
+    for (first, last) in UNSEEN { if c >= first && c <= last { return true } }
+    false
+}
