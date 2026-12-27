@@ -50,6 +50,7 @@ import {
   Settings,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Snowflake,
   Sparkles,
   SquareDashed,
@@ -362,10 +363,6 @@ function CaptionsTab() {
               </span>
               <IconBtn i={Eye} size={14} className="size-7 text-fg/80" />
             </span>
-            <span className="flex h-11 items-center justify-center gap-1.5 rounded-[10px] border border-dashed border-white/15 text-[12px]">
-              <Icon i={Plus} size={13} />
-              Add captions in another language
-            </span>
           </Labelled>
           <Labelled label="Spoken language">
             <Select value="English" />
@@ -379,6 +376,15 @@ function CaptionsTab() {
           <Labelled label="Lines">
             <Seg items={["Auto", "1", "2", "3"]} on={0} />
           </Labelled>
+          <div className="flex flex-col gap-1.5">
+            <span className="flex items-center justify-between text-[13px] font-semibold">
+              Style <span className="text-[12px] font-normal text-muted">Karaoke</span>
+            </span>
+            <span className={`flex h-8 items-center justify-center gap-1.5 rounded-lg text-[13px] font-medium ${SECONDARY}`}>
+              <Icon i={SlidersHorizontal} size={14} />
+              Edit style in the inspector
+            </span>
+          </div>
         </div>
       </Scrolled>
       <div className="flex shrink-0 flex-col gap-2 border-t border-white/[0.1] bg-panel p-3.5">
@@ -720,7 +726,7 @@ function SizeRow({ at, value }: { at: number; value: string }) {
   );
 }
 
-// The first caption styles (assets/presets/captions.json), each shown on the video's own frame as the inspector shows it: a
+// Four of the caption styles (assets/presets/captions.json), each shown on the video's own frame as the inspector shows it: a
 // karaoke style lights the word being said.
 const captionStyles: { name: string; bold?: boolean; outline?: number; box?: boolean; color?: string; lit?: string }[] = [
   { name: "Reel", outline: 1.9 },
