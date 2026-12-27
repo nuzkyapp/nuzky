@@ -30,6 +30,8 @@ const BACKWARDS: f64 = 0.75;
 const TRIES: usize = 2;
 /// With more videos at once than this a copy is made without trying.
 const MOST_AT_ONCE: usize = 4;
+/// Up to this speed a clip plays in time where `FORWARDS` holds.
+const FASTEST: f64 = 1.0 / FORWARDS;
 /// Places in the video tried.
 const SPOTS: i64 = 4;
 const PLAYED_US: i64 = 1_000_000;
@@ -193,11 +195,13 @@ pub fn at_once(project: &Project) -> HashMap<&str, usize> {
     most
 }
 
-/// How many videos at normal speed `clip` costs as much as.
+/// How many videos at normal speed `clip` costs as much as; too many to try above `FASTEST`, as its one decoder does not
+/// keep up as several do.
 fn decoders(clip: &Clip) -> usize {
     let Some(map) = Retime::of(clip) else { return 1 };
     let speeds = (0..=16).map(|i| map.speed_at(clip.duration_us as f64 * f64::from(i) / 16.0));
-    speeds.fold(1.0, f64::max).ceil() as usize
+    let fastest = speeds.fold(1.0, f64::max);
+    if fastest > FASTEST { MOST_AT_ONCE + 1 } else { fastest.ceil() as usize }
 }
 
 #[cfg(test)]
@@ -233,6 +237,6 @@ mod tests {
             project
         };
         let at_once = at_once(&project);
-        assert_eq!(["alone", "below", "over", "fast"].map(|id| at_once[id]), [1, 2, 2, 3]);
+        assert_eq!(["alone", "below", "over", "fast"].map(|id| at_once[id]), [1, 2, 2, MOST_AT_ONCE + 1]);
     }
 }
