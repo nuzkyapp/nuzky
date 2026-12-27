@@ -38,13 +38,14 @@ pub struct TimelineWord {
 
 /// The file may hold speech: a video with sound, or the user's own sound file, such as a recorded
 /// voice-over. Sounds from the sound library are music or effects: the credited ones, music from
-/// YouTube and a plugin's own sounds, told apart by the folder Nuzky keeps them in, read from the
+/// YouTube, those ChatGPT made and a plugin's own sounds, told apart by the folder Nuzky keeps them in, read from the
 /// path alone since the mix asks for every buffer.
 pub fn speaks(asset: &Asset) -> bool {
     let path = Path::new(&asset.path);
     let folder = path.parent().and_then(Path::file_name).and_then(|n| n.to_str());
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let library = (folder == Some("sounds") && name.starts_with("youtube-")) || folder == Some("plugin-files");
+    let library = (folder == Some("sounds") && (name.starts_with("youtube-") || name.starts_with("openai-")))
+        || folder == Some("plugin-files");
     has_audio(asset) && (asset.kind == AssetKind::Video || (asset.credit.is_none() && !library))
 }
 

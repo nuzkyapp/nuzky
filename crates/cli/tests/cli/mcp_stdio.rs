@@ -286,8 +286,10 @@ fn a_sound_chatgpt_made_is_kept_in_the_library_and_placed() {
     let added = c.call("add_sound", place(0));
     assert_eq!(added["needs_credit"], false, "{added}");
     assert_eq!(c.call("add_sound", place(2_000_000))["asset_id"], added["asset_id"]);
-    // Another project finds it later without Codex.
     c.finish();
+    let saved: Project = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    assert!(!nuzky_engine::speech::speaks(&saved.assets[0]), "a made sound would be transcribed");
+    // Another project finds it later without Codex.
     let mut later = Client::spawn_at(dir, &project, true, Some(None));
     let found = later.call("search_sounds", json!({"query": "", "kind": "effect"}));
     assert!(found["sounds"].as_array().unwrap().iter().any(|s| s["id"] == sound["id"]), "{found}");
