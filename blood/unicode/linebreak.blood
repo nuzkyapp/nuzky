@@ -1,0 +1,49 @@
+/// Where a line of text may end, by the line breaking algorithm of Unicode (UAX #14) as `unicode-linebreak` has it.
+namespace nz.unicode.linebreak
+
+priv const UNKNOWN: u8 = 42
+priv const ZERO_WIDTH_JOINER: u8 = 10
+priv const END_OF_TEXT: u8 = 43
+priv const START_OF_TEXT: u8 = 44
+priv const CLASSES: u64 = 44
+priv const ALLOWED_BREAK: u8 = 0x80
+priv const MANDATORY_BREAK: u8 = 0x40
+
+@derive(Copy, Eq, Show)
+pub enum BreakOpportunity {
+    /// A line must end here.
+    Mandatory,
+    /// A line may end here.
+    Allowed,
+}
+
+@inline
+priv fn break_property(c: u32) -> u8 {
+    if c >= BREAK_CLASS_END { return UNKNOWN }
+    let block = BREAK_CLASS_INDEX[(c >> BREAK_CLASS_SHIFT).to_u64()].to_u32() << BREAK_CLASS_SHIFT
+    BREAK_CLASS_DATA[(block | (c & ((1 << BREAK_CLASS_SHIFT) - 1))).to_u64()]
+}
+
+/// The places where a line may or must end, each as the byte its next line starts with. The last one is the end of the
+/// text; an empty text has none.
+pub fn linebreaks(text: str) -> Vec<(u64, BreakOpportunity)> {
+    let breaks: Vec<(u64, BreakOpportunity)> = []
+    let state = START_OF_TEXT
+    let after_joiner = false
+    for (at, c) in text.char_indices() {
+        step(mut breaks, mut state, mut after_joiner, at, break_property(c))
+    }
+    step(mut breaks, mut state, mut after_joiner, text.len, END_OF_TEXT)
+    breaks
+}
+
+@inline
+priv fn step(mut breaks: Vec<(u64, BreakOpportunity)>, mut state: u8, mut after_joiner: bool, at: u64, class: u8) {
+    let next = PAIR_TABLE[state.to_u64() * CLASSES + class.to_u64()]
+    let mandatory = next & MANDATORY_BREAK != 0
+    if next & ALLOWED_BREAK != 0 && (!after_joiner || mandatory) {
+        breaks.push((at, if mandatory { .Mandatory } else { .Allowed }))
+    }
+    state = next & 0x3f
+    after_joiner = class == ZERO_WIDTH_JOINER
+}

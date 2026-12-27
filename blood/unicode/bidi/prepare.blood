@@ -1,0 +1,134 @@
+namespace nz.unicode.bidi
+
+@derive(Eq, Show)
+priv struct IsolatingRunSequence { runs: Vec<LevelRun>, sos: BidiClass, eos: BidiClass }
+
+priv fn removed_by_x9(class: BidiClass) -> bool {
+    match class {
+        .RLE | .LRE | .RLO | .LRO | .PDF | .BN => true,
+        _ => false,
+    }
+}
+
+priv fn first_kept(classes: [BidiClass], from: u64, to: u64) -> Option<u64> {
+    for i in from..to {
+        if !removed_by_x9(classes[i]) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn last_kept(classes: [BidiClass], from: u64, to: u64) -> Option<u64> {
+    let i = to
+    while i > from {
+        i -= 1
+        if !removed_by_x9(classes[i]) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn level_at(levels: [Level], at: Option<u64>, fallback: Level) -> Level {
+    if at is .Some(i) { levels[i] } else { fallback }
+}
+
+priv fn higher(a: Level, b: Level) -> Level { if a > b { a } else { b } }
+
+priv fn isolating_run_sequences(
+    paragraph_level: Level,
+    original_classes: [BidiClass],
+    levels: [Level],
+    move runs: Vec<LevelRun>,
+) -> Vec<IsolatingRunSequence> {
+    let grouped = joined_over_isolates(original_classes, move runs)
+    let sequences: Vec<IsolatingRunSequence> = Vec.with_capacity(grouped.len())
+    for group in move grouped {
+        let start = group[0].start
+        let last = group[group.len() - 1]
+        let first: Option<u64> = .None
+        for run in group {
+            first = first_kept(original_classes, run.start, run.end)
+            if first.is_some() { break }
+        }
+        let final: Option<u64> = .None
+        for i in 0..group.len() {
+            let run = group[group.len() - 1 - i]
+            final = last_kept(original_classes, run.start, run.end)
+            if final.is_some() { break }
+        }
+        let start_level = level_at(levels, first, levels[start])
+        let end_level = level_at(levels, final, levels[last.end - 1])
+        let before = level_at(levels, last_kept(original_classes, 0, start), paragraph_level)
+        let opens_isolate = if last_kept(original_classes, 0, last.end) is .Some(i) {
+            is_isolate_initiator(original_classes[i])
+        } else {
+            false
+        }
+        let after = if opens_isolate {
+            paragraph_level
+        } else {
+            level_at(levels, first_kept(original_classes, last.end, original_classes.len), paragraph_level)
+        }
+        sequences.push(IsolatingRunSequence {
+            runs: group,
+            sos: class_of(higher(start_level, before)),
+            eos: class_of(higher(end_level, after)),
+        })
+    }
+    sequences
+}
+
+priv fn is_isolate_initiator(class: BidiClass) -> bool { class == .RLI || class == .LRI || class == .FSI }
+
+priv fn joined_over_isolates(original_classes: [BidiClass], move runs: Vec<LevelRun>) -> Vec<Vec<LevelRun>> {
+    let done: Vec<Vec<LevelRun>> = []
+    let waiting: Vec<Vec<LevelRun>> = []
+    for run in runs {
+        let starts_with = original_classes[run.start]
+        let ends_with = if last_kept(original_classes, run.start, run.end) is .Some(i) {
+            original_classes[i]
+        } else {
+            starts_with
+        }
+        let group: Vec<LevelRun> = if starts_with == .PDI { waiting.pop() ?? [] } else { [] }
+        group.push(run)
+        if is_isolate_initiator(ends_with) { waiting.push(group) } else { done.push(group) }
+    }
+    done.append_move(move waiting)
+    done
+}
+
+@derive(Copy)
+priv struct Place { run: u64, at: u64 }
+
+@inline
+priv fn next_byte(runs: Vec<LevelRun>, mut place: Place) -> Option<u64> {
+    while place.at >= runs[place.run].end {
+        if place.run + 1 >= runs.len() { return .None }
+        place.run += 1
+        place.at = runs[place.run].start
+    }
+    place.at += 1
+    .Some(place.at - 1)
+}
+
+/// A walk over the bytes before a place: back to the start of its run, then over the runs before it. unicode-bidi 0.3.18
+/// goes through each of those from its start, and the levels must come out the same.
+@derive(Copy)
+priv struct WalkBefore { run: u64, at: u64, in_first_run: bool = true }
+
+priv fn before(place: Place) -> WalkBefore { WalkBefore { run: place.run, at: place.at } }
+
+@inline
+priv fn previous_byte(runs: Vec<LevelRun>, mut walk: WalkBefore) -> Option<u64> {
+    if walk.in_first_run && walk.at > runs[walk.run].start {
+        walk.at -= 1
+        return .Some(walk.at)
+    }
+    while walk.in_first_run || walk.at >= runs[walk.run].end {
+        if walk.run == 0 { return .None }
+        walk.in_first_run = false
+        walk.run -= 1
+        walk.at = runs[walk.run].start
+    }
+    walk.at += 1
+    .Some(walk.at - 1)
+}

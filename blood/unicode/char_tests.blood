@@ -1,0 +1,40 @@
+namespace nz.unicode.char
+
+test "every character has the properties it has in Rust" {
+    let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.CHARS) { mut got, c =>
+        let bits: u8 = 0
+        if is_alphabetic(c) { bits += 1 }
+        if is_numeric(c) { bits += 2 }
+        if is_lowercase(c) { bits += 4 }
+        if is_uppercase(c) { bits += 8 }
+        if is_alphanumeric(c) { bits += 16 }
+        if is_whitespace(c) { bits += 32 }
+        if is_control(c) { bits += 64 }
+        if is_combining_mark(c) { bits += 128 }
+        got.byte(bits)
+    }
+    assert differs == .None
+}
+
+test "every character has the cases it has in Rust" {
+    let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.CASES) { mut got, c =>
+        got.text(to_lowercase(c))
+        got.text(to_uppercase(c))
+    }
+    assert differs == .None
+}
+
+test "a number that is no character has no property" {
+    for c in [0xd800u32, 0xdfff, 0x110000, 0xffff_ffff] {
+        assert !is_alphanumeric(c) && !is_whitespace(c) && !is_control(c) && !is_combining_mark(c)
+    }
+}
+
+test "ascii is no combining mark" {
+    for c in 0..0x7fu32 { assert !is_combining_mark(c) }
+}
+
+test "marks of bhaiksuki are combining marks" {
+    assert is_combining_mark(0x11c3a)
+    assert is_combining_mark(0x11c3f)
+}

@@ -1,0 +1,281 @@
+namespace nz.unicode.bidi
+
+priv fn run(start: u64, end: u64) -> LevelRun { LevelRun { start, end } }
+
+priv fn paragraph(start: u64, end: u64, level: Level) -> ParagraphInfo { ParagraphInfo { range: run(start, end), level } }
+
+priv fn levels_of(numbers: Vec<u8>) -> Vec<Level> { [Level { number } for number in numbers] }
+
+priv fn class_number(class: BidiClass) -> u8 {
+    for i in 0..CLASSES.len {
+        if CLASSES[i] == class { return i.to_u8() }
+    }
+    0xff
+}
+
+test "every character has the class and the bracket it has in Rust" {
+    let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.BIDI_CLASSES) { mut got, c =>
+        got.byte(class_number(bidi_class(c)))
+        if matched_opening_bracket(c) is .Some(found) {
+            got.number(found.opening.to_u64())
+            got.byte(if found.is_open { 1 } else { 0 })
+        }
+    }
+    assert differs == .None
+}
+
+test "made up texts have the levels they have in Rust" {
+    let differs = nz.unicode.answers.same_for_made_up_texts(nz.unicode.answers.DIRECTED_TEXTS, 400) { mut got, mut random =>
+        let text = random.text(nz.unicode.answers.DIRECTED, 40)
+        let defaults: [Option<Level>; 3] = [.None, .Some(Level.ltr()), .Some(Level.rtl())]
+        for level in defaults {
+            let info = BidiInfo.new(text, level)
+            for paragraph in info.paragraphs {
+                got.number(paragraph.range.start)
+                got.number(paragraph.range.end)
+                got.byte(paragraph.level.number)
+            }
+            for level in info.levels { got.byte(level.number) }
+            for class in info.original_classes { got.byte(class_number(class)) }
+        }
+    }
+    assert differs == .None
+}
+
+test "classes of ascii" {
+    assert bidi_class(0) == .BN
+    assert bidi_class(0x40) == .ON
+    assert bidi_class(0x41) == .L
+    assert bidi_class(0x62) == .L
+    assert bidi_class(0x7f) == .BN
+}
+
+test "classes of the basic plane" {
+    for c in [0x590u32, 0x5d0, 0x5d1, 0x5ff, 0x7c0, 0x85f, 0xfb1d, 0xfb4f] { assert bidi_class(c) == .R }
+    for c in [0x627u32, 0x7bf, 0x860, 0x870, 0x8a0, 0xfb50, 0xfdf0, 0xfe70, 0xfefe] { assert bidi_class(c) == .AL }
+    for c in [0x89fu32, 0x8ff] { assert bidi_class(c) == .NSM }
+    for c in [0x20a0u32, 0x20cf] { assert bidi_class(c) == .ET }
+    for c in [0xfdcfu32, 0xfdff] { assert bidi_class(c) == .ON }
+    for c in [0xfdd0u32, 0xfdd1, 0xfdee, 0xfdef, 0xfffe, 0xffff] { assert bidi_class(c) == .L }
+    assert bidi_class(0x600) == .AN
+    assert bidi_class(0xfeff) == .BN
+}
+
+test "classes of the supplementary plane" {
+    for c in [0x10800u32, 0x10fff, 0x1e800, 0x1edff, 0x1ef00, 0x1efff] { assert bidi_class(c) == .R }
+    for c in [0x1ee00u32, 0x1eeff] { assert bidi_class(c) == .AL }
+}
+
+test "classes of unassigned planes" {
+    for plane in 3..=10u32 { assert bidi_class(plane * 0x10000) == .L }
+}
+
+test "a level has a limit" {
+    for number in [0u8, 1, 10, 125, 126] { assert Level.new(number)?.number == number }
+    for number in [127u8, 255] { assert (try Level.new(number)) is .Err(_) }
+}
+
+test "an explicit level has a lower limit" {
+    for number in [0u8, 1, 10, 125] { assert explicit_level(number) == .Some(Level { number }) }
+    for number in [126u8, 255] { assert explicit_level(number) == .None }
+}
+
+test "even levels run to the right and odd ones to the left" {
+    for number in [0u8, 10, 124] { assert Level { number }.is_ltr() && !Level { number }.is_rtl() }
+    for number in [1u8, 11, 125] { assert Level { number }.is_rtl() && !Level { number }.is_ltr() }
+}
+
+test "a level is not lowered below zero" {
+    let level = Level.rtl()
+    level.lower(1)?
+    assert level.number == 0
+    assert (try level.lower(1)) is .Err(_)
+    assert (try level.lower(250)) is .Err(_)
+    assert level.number == 0
+}
+
+test "the lowest odd level from here" {
+    assert Level { number: 0 }.new_lowest_ge_rtl()? == Level.rtl()
+    assert Level { number: 1 }.new_lowest_ge_rtl()? == Level.rtl()
+    assert Level { number: 2 }.new_lowest_ge_rtl()?.number == 3
+    assert (try Level { number: 126 }.new_lowest_ge_rtl()) is .Err(_)
+}
+
+priv fn level_runs(levels: Vec<Level>, classes: Vec<BidiClass>) -> Vec<LevelRun> {
+    let runs: Vec<LevelRun> = []
+    if levels.is_empty() { return runs }
+    let level = levels[0]
+    let start: u64 = 0
+    for i in 1..levels.len() {
+        if !removed_by_x9(classes[i]) && levels[i] != level {
+            runs.push(run(start, i))
+            level = levels[i]
+            start = i
+        }
+    }
+    runs.push(run(start, levels.len()))
+    runs
+}
+
+priv fn sequences_of(classes: Vec<BidiClass>, numbers: Vec<u8>) -> Vec<IsolatingRunSequence> {
+    let levels = levels_of(numbers)
+    let sequences = isolating_run_sequences(Level.ltr(), classes, levels, level_runs(levels, classes))
+    sequences.sort_by { a, b => a.runs[0].start.cmp(b.runs[0].start) }
+    sequences
+}
+
+priv fn runs_of(classes: Vec<BidiClass>, numbers: Vec<u8>) -> Vec<Vec<LevelRun>> {
+    [sequence.runs.clone() for sequence in sequences_of(classes, numbers)]
+}
+
+test "level runs" {
+    assert level_runs([], []).is_empty()
+    assert level_runs(levels_of([0, 0, 0, 1, 1, 2, 0, 0]), [.L, .L, .L, .L, .L, .L, .L, .L])
+        == [run(0, 3), run(3, 5), run(5, 6), run(6, 8)]
+}
+
+test "isolating run sequences of the examples of BD13" {
+    assert runs_of([.L, .RLE, .L, .PDF, .RLE, .L, .PDF, .L], [0, 1, 1, 1, 1, 1, 1, 0])
+        == [[run(0, 2)], [run(2, 7)], [run(7, 8)]]
+    assert runs_of([.L, .RLI, .L, .PDI, .RLI, .L, .PDI, .L], [0, 0, 1, 0, 0, 1, 0, 0])
+        == [[run(0, 2), run(3, 5), run(6, 8)], [run(2, 3)], [run(5, 6)]]
+    assert runs_of(
+        [.L, .RLI, .L, .LRI, .L, .RLE, .L, .PDF, .L, .PDI, .L, .PDI, .L],
+        [0, 0, 1, 1, 2, 3, 3, 3, 2, 1, 1, 0, 0],
+    ) == [[run(0, 2), run(11, 13)], [run(2, 4), run(9, 11)], [run(4, 6)], [run(6, 8)], [run(8, 9)]]
+}
+
+test "classes around the sequences of the examples of X10" {
+    assert sequences_of(
+        [.L, .RLE, .L, .LRE, .L, .PDF, .L, .PDF, .RLE, .L, .PDF, .L],
+        [0, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 0],
+    ) == [
+        IsolatingRunSequence { runs: [run(0, 2)], sos: .L, eos: .R },
+        IsolatingRunSequence { runs: [run(2, 4)], sos: .R, eos: .L },
+        IsolatingRunSequence { runs: [run(4, 6)], sos: .L, eos: .L },
+        IsolatingRunSequence { runs: [run(6, 11)], sos: .L, eos: .R },
+        IsolatingRunSequence { runs: [run(11, 12)], sos: .R, eos: .L },
+    ]
+    assert sequences_of(
+        [.L, .RLI, .L, .LRI, .L, .PDI, .L, .PDI, .RLI, .L, .PDI, .L],
+        [0, 0, 1, 1, 2, 1, 1, 0, 0, 1, 0, 0],
+    ) == [
+        IsolatingRunSequence { runs: [run(0, 2), run(7, 9), run(10, 12)], sos: .L, eos: .L },
+        IsolatingRunSequence { runs: [run(2, 4), run(5, 7)], sos: .R, eos: .R },
+        IsolatingRunSequence { runs: [run(4, 5)], sos: .L, eos: .L },
+        IsolatingRunSequence { runs: [run(9, 10)], sos: .R, eos: .R },
+    ]
+}
+
+test "rule X9 removes embeddings and overrides" {
+    let removed: [BidiClass; 6] = [.RLE, .LRE, .RLO, .LRO, .PDF, .BN]
+    for class in removed { assert removed_by_x9(class) }
+}
+
+test "rule X9 keeps every other class" {
+    let kept: [BidiClass; 17] = [
+        .L, .R, .AL, .EN, .ES, .ET, .AN, .CS, .NSM, .B, .S, .WS, .ON, .LRI, .RLI, .FSI, .PDI,
+    ]
+    for class in kept { assert !removed_by_x9(class) }
+}
+
+priv fn has_start(text: str, classes: Vec<BidiClass>, paragraphs: Vec<ParagraphInfo>) -> bool {
+    let info = initial_info(text, .None)
+    info.original_classes == classes && info.paragraphs == paragraphs
+}
+
+test "initial info" {
+    let ltr = Level.ltr()
+    let rtl = Level.rtl()
+    assert has_start("a1", [.L, .EN], [paragraph(0, 2, ltr)])
+    assert has_start("\u{639} \u{5d0}", [.AL, .AL, .WS, .R, .R], [paragraph(0, 5, rtl)])
+    assert has_start(
+        "\u{10a00}\u{12000}\u{1e900}",
+        [.R, .R, .R, .R, .L, .L, .L, .L, .R, .R, .R, .R],
+        [paragraph(0, 12, rtl)],
+    )
+    assert has_start("a\u{2029}b", [.L, .B, .B, .B, .L], [paragraph(0, 4, ltr), paragraph(4, 5, ltr)])
+    assert has_start(
+        "\u{2068}א\u{2069}a",
+        [.RLI, .RLI, .RLI, .R, .R, .PDI, .PDI, .PDI, .L],
+        [paragraph(0, 9, ltr)],
+    )
+}
+
+test "levels of a text" {
+    let ltr = Level.ltr()
+    let rtl = Level.rtl()
+    assert BidiInfo.new("", .Some(rtl)) == BidiInfo { original_classes: [], levels: [], paragraphs: [] }
+    assert BidiInfo.new("abc123", .Some(ltr)) == BidiInfo {
+        original_classes: [.L, .L, .L, .EN, .EN, .EN],
+        levels: levels_of([0, 0, 0, 0, 0, 0]),
+        paragraphs: [paragraph(0, 6, ltr)],
+    }
+    assert BidiInfo.new("abc \u{5d0}\u{5d1}\u{5d2}", .Some(ltr)) == BidiInfo {
+        original_classes: [.L, .L, .L, .WS, .R, .R, .R, .R, .R, .R],
+        levels: levels_of([0, 0, 0, 0, 1, 1, 1, 1, 1, 1]),
+        paragraphs: [paragraph(0, 10, ltr)],
+    }
+    assert BidiInfo.new("abc \u{5d0}\u{5d1}\u{5d2}", .Some(rtl)) == BidiInfo {
+        original_classes: [.L, .L, .L, .WS, .R, .R, .R, .R, .R, .R],
+        levels: levels_of([2, 2, 2, 1, 1, 1, 1, 1, 1, 1]),
+        paragraphs: [paragraph(0, 10, rtl)],
+    }
+    assert BidiInfo.new("\u{5d0}\u{5d1}\u{5d2} abc", .Some(ltr)) == BidiInfo {
+        original_classes: [.R, .R, .R, .R, .R, .R, .WS, .L, .L, .L],
+        levels: levels_of([1, 1, 1, 1, 1, 1, 0, 0, 0, 0]),
+        paragraphs: [paragraph(0, 10, ltr)],
+    }
+    assert BidiInfo.new("\u{5d0}\u{5d1}\u{5d2} abc", .None) == BidiInfo {
+        original_classes: [.R, .R, .R, .R, .R, .R, .WS, .L, .L, .L],
+        levels: levels_of([1, 1, 1, 1, 1, 1, 1, 2, 2, 2]),
+        paragraphs: [paragraph(0, 10, rtl)],
+    }
+    assert BidiInfo.new("\u{63a}2\u{638} \u{5d0}2\u{5d2}", .Some(ltr)) == BidiInfo {
+        original_classes: [.AL, .AL, .EN, .AL, .AL, .WS, .R, .R, .EN, .R, .R],
+        levels: levels_of([1, 1, 2, 1, 1, 1, 1, 1, 2, 1, 1]),
+        paragraphs: [paragraph(0, 11, ltr)],
+    }
+    assert BidiInfo.new("a א.\nג", .None) == BidiInfo {
+        original_classes: [.L, .WS, .R, .R, .CS, .B, .R, .R],
+        levels: levels_of([0, 0, 1, 1, 0, 0, 1, 1]),
+        paragraphs: [paragraph(0, 6, ltr), paragraph(6, 8, rtl)],
+    }
+    assert BidiInfo.new("\u{60b}\u{20cf}\u{6f9}", .None) == BidiInfo {
+        original_classes: [.AL, .AL, .ET, .ET, .ET, .EN, .EN],
+        levels: levels_of([1, 1, 1, 1, 1, 2, 2]),
+        paragraphs: [paragraph(0, 7, rtl)],
+    }
+}
+
+test "length of a paragraph" {
+    let text = "hello world"
+    let alone = BidiInfo.new(text, .None)
+    assert alone.paragraphs.len() == 1
+    assert alone.paragraphs[0].range.len() == text.len
+    let second = "How are you"
+    let both = BidiInfo.new("$text\n$second", .None)
+    assert both.paragraphs.len() == 2
+    assert both.paragraphs[0].range.len() == text.len + 1
+    assert both.paragraphs[1].range.len() == second.len
+}
+
+test "a line break alone takes the level it is given" {
+    assert BidiInfo.new("", .Some(Level.rtl())).paragraphs.is_empty()
+    assert BidiInfo.new("\n", .None).levels == [Level.ltr()]
+    assert BidiInfo.new("\n", .Some(Level.ltr())).levels == [Level.ltr()]
+    assert BidiInfo.new("\n", .Some(Level.rtl())).levels == [Level.rtl()]
+}
+
+test "levels of paragraphs with both directions" {
+    let ltr = "hello world"
+    let info = BidiInfo.new("$ltr\nأهلا بكم\n${ltr}أهلا بكم", .None)
+    assert info.paragraphs.len() == 3
+    assert info.levels.len() == 54
+    assert info.levels[info.paragraphs[0].range.start] == Level.ltr()
+    assert info.levels[info.paragraphs[1].range.start] == Level.rtl()
+    let mixed = info.paragraphs[2].range.start
+    assert mixed == 28
+    assert info.levels[mixed] == Level.ltr()
+    assert info.levels[mixed + ltr.len] == Level.rtl()
+}

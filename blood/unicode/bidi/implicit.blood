@@ -1,0 +1,273 @@
+namespace nz.unicode.bidi
+
+priv fn resolve_weak(text: str, sequence: IsolatingRunSequence, mut classes: Vec<BidiClass>) {
+    let before_w4 = sequence.sos
+    let before_w5 = sequence.sos
+    let before_w1 = sequence.sos
+    let last_strong_is_al = false
+    let terminators: Vec<u64> = []
+    let removed: Vec<u64> = []
+    for run in 0..sequence.runs.len() {
+        for i in sequence.runs[run].start..sequence.runs[run].end {
+            if classes[i] == .BN {
+                removed.push(i)
+                continue
+            }
+            if classes[i] == .NSM {
+                classes[i] = if is_isolate_initiator(before_w1) || before_w1 == .PDI { .ON } else { before_w1 }
+            }
+            let class = classes[i]
+            before_w1 = class
+            match class {
+                .EN => { if last_strong_is_al { classes[i] = .AN } }
+                .AL => {
+                    classes[i] = .R
+                    last_strong_is_al = true
+                }
+                .L | .R => { last_strong_is_al = false }
+                _ => {}
+            }
+            let before_w456 = classes[i]
+            match before_w456 {
+                .EN => {
+                    for at in terminators { classes[at] = .EN }
+                    terminators.clear()
+                }
+                .ES | .CS => {
+                    if text.is_char_boundary(i) {
+                        resolve_separator(text, sequence, Place { run, at: i }, before_w4, last_strong_is_al, mut classes)
+                    } else {
+                        classes[i] = classes[i - 1]
+                    }
+                }
+                .ET => {
+                    if before_w5 == .EN {
+                        classes[i] = .EN
+                    } else {
+                        terminators.append_copy(removed)
+                        terminators.push(i)
+                    }
+                }
+                _ => {}
+            }
+            removed.clear()
+            before_w5 = classes[i]
+            if before_w5 != .ET {
+                for at in terminators { classes[at] = .ON }
+                terminators.clear()
+            }
+            before_w4 = before_w456
+        }
+    }
+    for at in terminators { classes[at] = .ON }
+
+    let last_strong_is_l = sequence.sos == .L
+    for run in sequence.runs {
+        for i in run.start..run.end {
+            match classes[i] {
+                .EN => { if last_strong_is_l { classes[i] = .L } }
+                .L => { last_strong_is_l = true }
+                .R | .AL => { last_strong_is_l = false }
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn resolve_separator(
+    text: str,
+    sequence: IsolatingRunSequence,
+    place: Place,
+    before: BidiClass,
+    last_strong_is_al: bool,
+    mut classes: Vec<BidiClass>,
+) {
+    let behind = Place { run: place.run, at: place.at + char_len(text.decode_char(place.at).c) }
+    let after = sequence.eos
+    let walk = behind
+    while next_byte(sequence.runs, mut walk) is .Some(i) {
+        if !removed_by_x9(classes[i]) {
+            after = classes[i]
+            break
+        }
+    }
+    if after == .EN && last_strong_is_al { after = .AN }
+    let resolved: BidiClass = if before == .EN && after == .EN {
+        .EN
+    } else if before == .AN && after == .AN && classes[place.at] == .CS {
+        .AN
+    } else {
+        .ON
+    }
+    classes[place.at] = resolved
+    if resolved == .ON {
+        set_removed_before(sequence, place, .ON, mut classes)
+        let walk = behind
+        while next_byte(sequence.runs, mut walk) is .Some(i) {
+            if classes[i] != .BN { break }
+            classes[i] = .ON
+        }
+    }
+}
+
+priv fn set_removed_before(
+    sequence: IsolatingRunSequence,
+    place: Place,
+    class: BidiClass,
+    mut classes: Vec<BidiClass>,
+) {
+    let walk = before(place)
+    while previous_byte(sequence.runs, mut walk) is .Some(i) {
+        if classes[i] != .BN { break }
+        classes[i] = class
+    }
+}
+
+@derive(Copy)
+priv struct BracketPair { start: Place, end: Place }
+
+@derive(Copy)
+priv struct OpenBracket { bracket: u32, place: Place }
+
+priv fn resolve_neutral(
+    text: str,
+    sequence: IsolatingRunSequence,
+    levels: [Level],
+    original_classes: [BidiClass],
+    mut classes: Vec<BidiClass>,
+) {
+    let embedding = class_of(levels[sequence.runs[0].start])
+    for pair in bracket_pairs(text, sequence, classes) {
+        resolve_pair(text, sequence, pair, embedding, original_classes, mut classes)
+    }
+    let walk = Place { run: 0, at: sequence.runs[0].start }
+    let before = sequence.sos
+    let neutral: Vec<u64> = []
+    while next_byte(sequence.runs, mut walk) is .Some(i) {
+        if is_neutral(classes[i]) {
+            neutral.push(i)
+            continue
+        }
+        set_neutral(neutral, before, classes[i], embedding, mut classes)
+        neutral.clear()
+        before = classes[i]
+    }
+    set_neutral(neutral, before, sequence.eos, embedding, mut classes)
+}
+
+priv fn is_right(class: BidiClass) -> bool { class == .R || class == .AN || class == .EN }
+
+priv fn set_neutral(
+    neutral: Vec<u64>,
+    before: BidiClass,
+    after: BidiClass,
+    embedding: BidiClass,
+    mut classes: Vec<BidiClass>,
+) {
+    let class: BidiClass = if before == .L && after == .L {
+        .L
+    } else if is_right(before) && is_right(after) {
+        .R
+    } else {
+        embedding
+    }
+    for i in neutral { classes[i] = class }
+}
+
+priv fn is_neutral(class: BidiClass) -> bool {
+    match class {
+        .B | .S | .WS | .ON | .FSI | .LRI | .RLI | .PDI | .BN => true,
+        _ => false,
+    }
+}
+
+priv fn resolve_pair(
+    text: str,
+    sequence: IsolatingRunSequence,
+    pair: BracketPair,
+    embedding: BidiClass,
+    original_classes: [BidiClass],
+    mut classes: Vec<BidiClass>,
+) {
+    let after_start = Place { run: pair.start.run, at: pair.start.at + char_len(text.decode_char(pair.start.at).c) }
+    let after_end = Place { run: pair.end.run, at: pair.end.at + char_len(text.decode_char(pair.end.at).c) }
+    let opposite: BidiClass = if embedding == .L { .R } else { .L }
+    let found_embedding = false
+    let found_opposite = false
+    let walk = after_start
+    while next_byte(sequence.runs, mut walk) is .Some(i) {
+        if i >= pair.end.at { break }
+        let class: BidiClass = if is_right(classes[i]) { .R } else { classes[i] }
+        if class == embedding {
+            found_embedding = true
+            break
+        }
+        if class == opposite { found_opposite = true }
+    }
+    if !found_embedding && !found_opposite { return }
+    let class = if found_embedding { embedding } else { strong_before(sequence, pair.start, classes) }
+    for i in pair.start.at..after_start.at { classes[i] = class }
+    for i in pair.end.at..after_end.at { classes[i] = class }
+    set_removed_before(sequence, pair.start, class, mut classes)
+    for place in [after_start, after_end] {
+        let walk = place
+        while next_byte(sequence.runs, mut walk) is .Some(i) {
+            if original_classes[i] != .NSM && classes[i] != .BN { break }
+            classes[i] = class
+        }
+    }
+}
+
+priv fn strong_before(sequence: IsolatingRunSequence, place: Place, classes: Vec<BidiClass>) -> BidiClass {
+    let walk = before(place)
+    while previous_byte(sequence.runs, mut walk) is .Some(i) {
+        match classes[i] {
+            .L => { return .L }
+            .R | .EN | .AN => { return .R }
+            _ => {}
+        }
+    }
+    sequence.sos
+}
+
+priv fn bracket_pairs(text: str, sequence: IsolatingRunSequence, classes: Vec<BidiClass>) -> Vec<BracketPair> {
+    let pairs: Vec<BracketPair> = []
+    let open: Vec<OpenBracket> = []
+    for run in 0..sequence.runs.len() {
+        let range = sequence.runs[run]
+        for (offset, c) in text[range.start..range.end].char_indices() {
+            let place = Place { run, at: range.start + offset }
+            if classes[place.at] != .ON { continue }
+            let .Some(matched) = matched_opening_bracket(c) else { continue }
+            if matched.is_open {
+                if open.len() >= 63 { break }
+                open.push(OpenBracket { bracket: matched.opening, place })
+                continue
+            }
+            let left = open.len()
+            while left > 0 {
+                left -= 1
+                if open[left].bracket == matched.opening {
+                    pairs.push(BracketPair { start: open[left].place, end: place })
+                    open.truncate(left)
+                    break
+                }
+            }
+        }
+    }
+    pairs.sort_by { a, b => a.start.at.cmp(b.start.at) }
+    pairs
+}
+
+priv fn resolve_levels(classes: Vec<BidiClass>, mut levels: [Level]) {
+    for i in 0..levels.len {
+        let number = levels[i].number
+        let deeper: u8 = match classes[i] {
+            .AN | .EN => if levels[i].is_rtl() { 1 } else { 2 },
+            .R => if levels[i].is_rtl() { 0 } else { 1 },
+            .L => if levels[i].is_rtl() { 1 } else { 0 },
+            _ => 0,
+        }
+        levels[i] = Level { number: number + deeper }
+    }
+}
