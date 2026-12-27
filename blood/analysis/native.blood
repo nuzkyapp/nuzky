@@ -1,0 +1,66 @@
+/// whisper.cpp with Nuzky's patch, ggml and Accelerate's matrix product, by their C interfaces.
+namespace nz.analysis.native
+
+@repr(transparent) @derive(Copy) struct Recogniser { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Voice { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct VoiceSegments { priv raw: u64 }
+
+/// How a pass recognises. No limit of tokens is 0, and no language -1.
+@repr(C) @derive(Copy) struct Asked { threads: i32, max_tokens: i32, language: i32, detect: i32 }
+
+@repr(C) @derive(Copy) struct Token { id: i32, p: f32, plog: f32, priv reserved: i32, t0: i64, t1: i64 }
+
+/// `kind` is 1 for a graphics card, 2 for integrated graphics and 0 for another device.
+@repr(C) @derive(Copy) struct Device { kind: i32, priv reserved: i32, memory: u64 }
+
+pub shareable extern service Speech {
+    fn open(model: std.ffi.CStr, gpu: bool, flash: bool) -> Option<Recogniser> = "nz_whisper_open"
+    fn close(r: Recogniser) = "nz_whisper_close"
+    fn new_state(r: Recogniser) -> bool = "nz_whisper_new_state"
+    fn stop(r: Recogniser, on: bool) = "nz_whisper_stop"
+    fn percent(r: Recogniser) -> i32 = "nz_whisper_percent"
+    fn polls(r: Recogniser) -> i32 = "nz_whisper_polls"
+    fn audio_layers(r: Recogniser) -> i32 = "nz_whisper_audio_layers"
+    fn text_layers(r: Recogniser) -> i32 = "nz_whisper_text_layers"
+    fn end_token(r: Recogniser) -> i32 = "nz_whisper_end_token"
+    fn tokenize(r: Recogniser, text: std.ffi.CStr, mut out: [i32]) -> i32 = "nz_whisper_tokenize"
+    fn decode_region(r: Recogniser, from: i32, len: i32, encoded: bool, heard: [u8]) = "nz_whisper_region"
+    fn full(r: Recogniser, asked: Asked, hint: [i32], samples: [f32]) -> i32 = "nz_whisper_full"
+    fn heard_language(r: Recogniser) -> i32 = "nz_whisper_heard_language"
+    fn segments(r: Recogniser) -> i32 = "nz_whisper_segments"
+    fn tokens(r: Recogniser, segment: i32) -> i32 = "nz_whisper_tokens"
+    fn no_speech(r: Recogniser, segment: i32) -> f32 = "nz_whisper_no_speech"
+    fn token(r: Recogniser, segment: i32, index: i32) -> Token = "nz_whisper_token"
+    fn token_text(r: Recogniser, segment: i32, index: i32, mut out: [u8]) -> i64 = "nz_whisper_token_text"
+    fn segment_text(r: Recogniser, segment: i32, mut out: [u8]) -> i64 = "nz_whisper_segment_text"
+    fn languages() -> i32 = "nz_whisper_languages"
+    fn language_id(code: std.ffi.CStr) -> i32 = "nz_whisper_language_id"
+    fn language_code(id: i32, mut out: [u8]) -> i64 = "nz_whisper_language_code"
+    fn language_logits(r: Recogniser, mut out: [f32]) -> bool = "nz_whisper_language_logits"
+    fn hears(r: Recogniser, samples: [f32], threads: i32, mut chances: [f32]) -> i32 = "nz_whisper_hears"
+
+    fn voice_open(model: std.ffi.CStr, threads: i32) -> Option<Voice> = "nz_voice_open"
+    fn voice_close(v: Voice) = "nz_voice_close"
+    fn voice_segments(v: Voice, pad_ms: i32, min_silence_ms: i32, samples: [f32]) -> Option<VoiceSegments> = "nz_voice_segments"
+    fn voice_count(s: VoiceSegments) -> i32 = "nz_voice_count"
+    fn voice_start(s: VoiceSegments, i: i32) -> f32 = "nz_voice_start"
+    fn voice_end(s: VoiceSegments, i: i32) -> f32 = "nz_voice_end"
+    fn voice_free(s: VoiceSegments) = "nz_voice_free"
+
+    fn metal() -> bool = "nz_ggml_metal"
+    fn on_abort(hook: std.ffi.CFn<fn(std.ffi.CStr) -> ()>) = "nz_ggml_on_abort"
+    fn has_processor() -> bool = "nz_ggml_has_processor"
+    fn devices() -> u64 = "nz_ggml_devices"
+    fn device(i: u64) -> Device = "nz_ggml_device"
+    fn set_variable(name: std.ffi.CStr, value: std.ffi.CStr) -> bool = "nz_ggml_set_variable"
+
+    fn card_watch(file: i32) -> bool = "nz_card_watch"
+    fn card_leave() = "nz_card_leave"
+    fn card_crash() = "nz_card_crash"
+
+    @target(os = "macos")
+    fn sgemm(
+        order: i32, trans_a: i32, trans_b: i32, rows: i32, cols: i32, inner: i32, alpha: f32, @ptr a: [f32], a_step: i32,
+        @ptr b: [f32], b_step: i32, beta: f32, @ptr mut out: [f32], out_step: i32,
+    ) = "cblas_sgemm"
+}

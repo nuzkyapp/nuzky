@@ -1,8 +1,36 @@
-/// Local analysis for editing. So far what is said, as text alone: which words belong together, where sentences end,
-/// fillers, and what is said with emphasis.
+/// Local analysis for editing: what is said and with what emphasis, speech recognition over whisper.cpp, measured word
+/// times, and what the sound itself tells. The headers and libraries are in `vendor/`, outside git, which
+/// `scripts/blood-deps.sh analysis` fetches.
+///
+/// Tests that need models are tagged `models` and read them from `tmp-test/xdg/data/nuzky/models`, where
+/// `scripts/fixtures.sh` puts them: `blood test blood/analysis --tag models`.
 Package {
     name: "nz.analysis"
     version: "0.1.0"
     caps: []
-    deps: [Dep { name: "nz.model", caps: [] }, Dep { name: "nz.serde", caps: [] }, Dep { name: "nz.unicode", caps: [] }]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+        Dep { name: "gguf", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["nz_whisper_*", "nz_voice_*", "nz_ggml_*", "nz_card_*", "cblas_sgemm"]
+        common: Link {
+            c_sources: ["native/whisper.c", "native/ggml.c", "native/card.c"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["whisper", "ggml", "ggml-cpu", "ggml-base"]
+            lib_dirs: ["vendor/lib"]
+        }
+        macos: Link {
+            libs: ["ggml-metal", "ggml-blas", "c++"]
+            frameworks: ["Accelerate", "CoreFoundation", "Foundation", "Metal", "MetalKit"]
+        }
+    }
 }

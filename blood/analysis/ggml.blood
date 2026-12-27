@@ -1,0 +1,68 @@
+namespace nz.analysis
+
+/// All that the package asks of the computer.
+pub bundle Host = { nz.engine.Host, std.tasks.Tasks, nz.analysis.native.Speech }
+
+/// What recognition needs of `Host` beside the sound.
+pub bundle Hearing = {
+    std.sys.Fs, std.sys.Clock, std.Log, nz.sys.Vars, nz.sys.Machine, std.tasks.Tasks, nz.analysis.native.Speech,
+}
+
+/// Where the models are: `models` in Nuzky's data folder.
+pub fn models_dir() -> str needs { nz.sys.Vars } { std.path.join(nz.engine.data_dir() ?? "/tmp/nuzky", "models") }
+
+/// Silero voice detector shared by desktop, MCP and the analysis CLI.
+pub const VAD_MODEL: str = "ggml-silero-v5.1.2.bin"
+
+/// Gives `hook`, a C function, why ggml stops the app, just before it aborts, as a failed `GGML_ASSERT` in one of its
+/// backends does. Without one ggml prints its message and backtrace itself.
+pub fn on_abort(hook: std.ffi.CFn<fn(std.ffi.CStr) -> ()>) needs { nz.analysis.native.Speech } {
+    nz.analysis.native.Speech.on_abort(hook)
+}
+
+/// Fails unless whisper.cpp knows the language code; "auto" detects it.
+pub fn check_language(code: str) needs { nz.analysis.native.Speech } fails { nz.engine.Error } {
+    if code == "auto" { return }
+    nz.analysis.ggml.ready()?
+    if nz.analysis.ggml.language_id(code) is .None { fail nz.engine.Error.new("Unknown language: $code") }
+}
+
+/// Keeps Vulkan on FP32: FP16 moves Whisper word times by up to 330 ms, and FP32 is as fast. ggml reads
+/// `GGML_VK_DISABLE_F16` once, when its backend starts, so a program calls this first in `main`, before it starts a
+/// thread. A value that is set stays.
+pub fn keep_vulkan_fp32() needs { nz.analysis.native.Speech } {
+    let _ = nz.analysis.native.Speech.set_variable(c"GGML_VK_DISABLE_F16", c"1")
+}
+
+/// Whether recognition runs on the graphics card: Metal on a Mac that has a Metal device, elsewhere a card ggml found that
+/// did not end Nuzky before. whisper.cpp lists a Metal device even without one and then crashes allocating the model
+/// there, before the CPU retry.
+pub fn use_gpu() -> bool needs { std.sys.Fs, nz.sys.Vars, nz.analysis.native.Speech } {
+    if std.os.target() is .MacOs { nz.analysis.native.Speech.metal() } else { nz.analysis.card.usable() }
+}
+
+namespace nz.analysis.ggml
+
+/// Fails where ggml has no code for this processor, before anything calls into whisper.cpp.
+fn ready() needs { nz.analysis.native.Speech } fails { nz.engine.Error } {
+    if !nz.analysis.native.Speech.has_processor() {
+        fail nz.engine.Error.new("Speech recognition cannot start: none of its libraries runs on this processor")
+    }
+}
+
+/// whisper.cpp's number of a language.
+fn language_id(code: str) -> Option<i32> needs { nz.analysis.native.Speech } {
+    let id: i32 = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(code) catch { std.Malformed { .. } => return .None }
+        nz.analysis.native.Speech.language_id(text)
+    }
+    if id < 0 { .None } else { .Some(id) }
+}
+
+/// The ISO code of a language by whisper.cpp's number.
+fn language_code(id: i32) -> Option<str> needs { nz.analysis.native.Speech } {
+    let bytes: [u8; 16] = [0; 16]
+    let n = nz.analysis.native.Speech.language_code(id, mut bytes)
+    if n < 0 || n > 16 { return .None }
+    .Some(std.text.from_utf8_lossy(bytes[0..n.to_u64()]))
+}

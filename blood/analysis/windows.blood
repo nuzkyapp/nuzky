@@ -1,3 +1,9 @@
+/// Several regions of speech recognised from one pass of Whisper's encoder, which always works on 30 s however short the
+/// speech is. The regions lie in one window with silence between them, and the decoder writes each on its own, hearing the
+/// silence but not the speech of the others, so no word moves from one region into the next and a sentence said twice is
+/// written twice. What the encoder makes of one region still depends a little on its neighbours, and the decoder may loop or
+/// stop early. So each region is written more than once, with other parts of the silence heard, and its text counts only when
+/// two of them agree; a region without such a text is recognised alone.
 namespace nz.analysis
 
 /// Levenshtein distance: the fewest items to replace, add or leave out to turn `a` into `b`.
@@ -15,4 +21,296 @@ pub fn distance<T: std.Eq>(a: [T], b: [T]) -> u64 {
         }
     }
     row[b.len]
+}
+
+namespace nz.analysis.windows
+
+/// Samples of one encoder frame.
+priv const FRAME: u64 = 320
+/// Frames the encoder works on.
+priv const FRAMES: u64 = 1500
+/// Silence between two regions of a window, in frames. With one second, and more so with half of one, more texts loop.
+priv const BETWEEN: u64 = 100
+/// The last region ends by this frame: the decoder tells the end of speech by the silence after it.
+priv const LAST: u64 = 1400
+/// The part of its letters two texts of one region may differ in, as "Danielle" and "Daniel" do.
+priv const ALIKE: f32 = 0.06
+/// The mean log-probability of its tokens a text needs.
+priv const SURE: f32 = -0.7
+
+/// Which silence the decoder hears beside the region it writes, in the order they are tried.
+@derive(Copy, Eq, Show) enum Heard {
+    /// The silence right after the region and the one that ends the window.
+    After
+    /// All of it.
+    All
+    /// Only the silence around the region.
+    Around
+}
+
+/// How the decoder wrote a region once.
+priv struct Text { said: nz.analysis.Transcript, letters: Vec<u32>, words: Vec<str>, sure: f32 }
+
+priv fn like(a: [u32], b: [u32]) -> bool {
+    !a.is_empty() && !b.is_empty() &&
+        nz.analysis.distance(a, b).to_f32() <= ALIKE * std.num.max(a.len(), b.len()).to_f32()
+}
+
+/// Says three words in a row twice. The decoder may write a whole region again after its end, the same way whatever silence
+/// it hears; someone who did say it twice is heard right when recognised alone.
+fn repeats(words: [str]) -> bool {
+    for i in 3..std.num.max(words.len(), 5) - 2 {
+        for j in 0..i - 2 {
+            if words[i] == words[j] && words[i + 1] == words[j + 1] && words[i + 2] == words[j + 2] { return true }
+        }
+    }
+    false
+}
+
+/// The same text with a last word or two that `other` lacks.
+priv fn completes(words: [str], other: [str]) -> bool {
+    if words.len() <= other.len() || words.len() > other.len() + 2 { return false }
+    for i in 0..other.len() { if words[i] != other[i] { return false } }
+    true
+}
+
+priv fn spelled(words: [nz.model.speech.Word]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words {
+        let letters = ""
+        for c in w.text.chars() { if nz.unicode.char.is_alphanumeric(c) { nz.unicode.char.push_lowercase(mut letters, c) } }
+        if !letters.is_empty() { out.push(letters) }
+    }
+    out
+}
+
+priv fn letters_of(words: [str]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for w in words {
+        for c in w.chars() {
+            let letter: u32 = c
+            out.push(letter)
+        }
+    }
+    out
+}
+
+/// Runs of `regions` that fit one window each, in order.
+fn groups(regions: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (first, end) = (0u64, 0u64)
+    for i in 0..regions.len() {
+        let len = (regions[i].1 - regions[i].0 + FRAME - 1) / FRAME
+        if i > first && end + BETWEEN + len > LAST {
+            out.push((first, i))
+            first = i
+            end = 0
+        }
+        end += len + (if i > first { BETWEEN } else { 0 })
+    }
+    if first < regions.len() { out.push((first, regions.len())) }
+    out
+}
+
+/// Recognises `regions` of `audio`, mono at 16 kHz, into `transcript`. `recognised` gets the transcript so far after each
+/// region, and whether more follow.
+fn recognise_regions(
+    mut r: nz.analysis.speech.Recogniser,
+    audio: [f32],
+    regions: [(u64, u64)],
+    hint: [i32],
+    mut transcript: nz.analysis.Transcript,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+    recognised: (nz.analysis.Transcript, bool) -> (),
+) needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let samples: u64 = 0
+    for (start, end) in regions { samples += end - start }
+    let total = std.num.max(samples, 1).to_f32()
+    let done: u64 = 0
+    let left = regions.len()
+    let windows = r.gains_by_windows()?
+    for (first, stop) in groups(regions) {
+        let group = regions[first..stop]
+        let texts: Vec<Option<nz.analysis.Transcript>> = if group.len() == 1 || !windows {
+            Vec.filled<Option<nz.analysis.Transcript>>(group.len(), .None)
+        } else {
+            recognise_window(
+                mut r, audio, group, transcript.language, hint, { => cancelled() },
+                { heard => progress((done + heard).to_f32() / total) },
+            )?
+        }
+        // Those of the window that came out are counted already.
+        let at = done
+        for k in 0..group.len() { if texts[k].is_some() { at += group[k].1 - group[k].0 } }
+        let k: u64 = 0
+        for text in move texts {
+            let place = group[k]
+            k += 1
+            let said = match move text {
+                .Some(said) => said,
+                .None => {
+                    let len = place.1 - place.0
+                    let alone = recognise_alone(
+                        mut r, audio, place, transcript.language, hint, { => cancelled() },
+                        { part => progress((at.to_f32() + len.to_f32() * part) / total) },
+                    )?
+                    at += len
+                    progress(at.to_f32() / total)
+                    alone
+                }
+            }
+            let nz.analysis.Transcript { language, words, segments, .. } = move said
+            transcript.language = language
+            transcript.words.append_move(move words)
+            transcript.segments.append_move(move segments)
+            left -= 1
+            recognised(transcript, left > 0)
+        }
+        for (start, end) in group { done += end - start }
+    }
+}
+
+priv fn recognise_alone(
+    mut r: nz.analysis.speech.Recogniser,
+    audio: [f32],
+    place: (u64, u64),
+    language: str,
+    hint: [i32],
+    cancelled: () -> bool,
+    within: (f32) -> (),
+) -> nz.analysis.Transcript needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let (compact, mapping) = nz.analysis.speech.compact_audio(audio, [place])
+    let pass = nz.analysis.speech.Pass { language: nz.analysis.ggml.language_id(language), hint }
+    // A long region without a pause would otherwise report nothing until it is done.
+    r.recognise(
+        compact, .None, pass, "Recognising speech region", { => cancelled() },
+        { percent => within(std.num.clamp(percent, 0, 100).to_f32() / 100.0) },
+    )?
+    let (said, _, _) = r.said(mapping, false, { => cancelled() })?
+    said
+}
+
+/// The regions of one window, each written twice or more; `None` for one whose texts do not agree. `heard` counts the samples
+/// of those that do.
+priv fn recognise_window(
+    mut r: nz.analysis.speech.Recogniser,
+    audio: [f32],
+    regions: [(u64, u64)],
+    language: str,
+    hint: [i32],
+    cancelled: () -> bool,
+    heard: (u64) -> (),
+) -> Vec<Option<nz.analysis.Transcript>> needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let window: Vec<f32> = Vec.with_capacity<f32>(nz.analysis.speech.WINDOW)
+    let mapping: Vec<nz.analysis.speech.Mapping> = []
+    let places: Vec<(u64, u64)> = []
+    for (start, end) in regions {
+        if !window.is_empty() {
+            let to = (window.len() + FRAME - 1) / FRAME * FRAME + BETWEEN * FRAME
+            nz.analysis.speech.push_silence(mut window, to - window.len())
+        }
+        let from = window.len()
+        mapping.push(nz.analysis.speech.Mapping { compact_start: from, source_start: start, len: end - start })
+        places.push((from / FRAME, (from + end - start + FRAME - 1) / FRAME))
+        nz.analysis.speech.push_samples(mut window, audio[start..end])
+    }
+    let number = r.next_window()
+    let id = nz.analysis.ggml.language_id(language)
+    let together: Option<Text> = .None
+    let joined = false
+    let came_out: u64 = 0
+    let texts: Vec<Option<nz.analysis.Transcript>> = []
+    for k in 0..places.len() {
+        let (from, end) = places[k]
+        // As when recognised alone, where audio shorter than a second is padded to one.
+        let whole = (from, std.num.max(end, from + 50))
+        let written: Vec<Text> = []
+        let agree: Vec<u64> = []
+        for silence in [Heard.After, Heard.All, Heard.Around] {
+            let frames = hears(places, k, silence)
+            let wrote = write(mut r, window, number, whole, frames, [mapping[k]], id, hint, { => cancelled() })?
+            let .Some(text) = move wrote else { continue }
+            let other = written.find_index({ t => like(t.letters, text.letters) })
+            written.push(move text)
+            if other is .Some(i) {
+                agree = [i, written.len() - 1]
+                break
+            }
+        }
+        if agree.is_empty() && !written.is_empty() {
+            // The regions written as one text: words may change regions and repeated ones get lost, so it only confirms.
+            if !joined {
+                joined = true
+                together = write(
+                    mut r, window, number, (0, places[places.len() - 1].1), [], mapping, id, hint, { => cancelled() },
+                )?
+            }
+            let (start, stop) = (nz.analysis.speech.sample_us(regions[k].0), nz.analysis.speech.sample_us(regions[k].1))
+            let words: Vec<nz.model.speech.Word> = []
+            if together is .Some(text) {
+                for w in text.said.words {
+                    let middle = (w.start_us + w.end_us) / 2
+                    if middle >= start && middle < stop { words.push(w.clone()) }
+                }
+            }
+            let letters = letters_of(spelled(words))
+            for i in 0..written.len() { if like(written[i].letters, letters) { agree.push(i) } }
+        }
+        if agree.is_empty() {
+            texts.push(.None)
+            continue
+        }
+        let best = agree[0]
+        for i in agree { if written[i].sure >= written[best].sure { best = i } }
+        let chosen = written.find_index({ t => completes(t.words, written[best].words) }) ?? best
+        came_out += regions[k].1 - regions[k].0
+        heard(came_out)
+        texts.push(.Some(written[chosen].said.clone()))
+    }
+    texts
+}
+
+/// Writes the frames `place` of a window. No text that goes round in a loop, that is not sure or that repeats itself.
+priv fn write(
+    mut r: nz.analysis.speech.Recogniser,
+    window: [f32],
+    number: u64,
+    place: (u64, u64),
+    heard: [u8],
+    mapping: [nz.analysis.speech.Mapping],
+    language: Option<i32>,
+    hint: [i32],
+    cancelled: () -> bool,
+) -> Option<Text> needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let len = place.1 - place.0
+    // Czech in noise takes up to 11 tokens a second; a text that needs more goes round in a loop.
+    let most = 20 + 15 * len * FRAME / nz.analysis.speech.RATE
+    let piece = nz.analysis.speech.Piece { window: number, from: place.0, len, heard }
+    let pass = nz.analysis.speech.Pass { language, hint, max_tokens: most }
+    r.recognise(window, .Some(piece), pass, "Recognising speech region", { => cancelled() }, { _ => () })?
+    let (said, tokens, sure) = r.said(mapping, mapping.len() == 1, { => cancelled() })?
+    let words = spelled(said.words)
+    if tokens >= most || !(sure >= SURE) || mapping.len() == 1 && repeats(words) { return .None }
+    .Some(Text { said, letters: letters_of(words), words, sure })
+}
+
+/// Which frames the decoder hears while it writes region `k` of a window; it hears all after the last of them.
+fn hears(places: [(u64, u64)], k: u64, silence: Heard) -> Vec<u8> {
+    let (from, end) = places[k]
+    let frames = if silence == .Around { FRAMES } else { places[places.len() - 1].1 }
+    let near = if from > BETWEEN { from - BETWEEN } else { 0u64 }
+    let out: Vec<u8> = Vec.with_capacity<u8>(frames)
+    let at: u64 = 0
+    for frame in 0..frames {
+        while at < places.len() && frame >= places[at].1 { at += 1 }
+        let hears = if at < places.len() && frame >= places[at].0 {
+            at == k
+        } else {
+            let around = frame >= near && frame < end + BETWEEN
+            match silence { .After => frame >= from && around, .All => true, .Around => around }
+        }
+        out.push(if hears { 1 } else { 0 })
+    }
+    out
 }
