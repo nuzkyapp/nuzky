@@ -110,7 +110,7 @@ pub fn Fonts.bundled() -> Fonts needs { Type } { fonts(Database {}, "en-US") }
 
 /// The installed fonts, those in the folder `added`, and the bundled ones in place of any installed copy. `locale` is
 /// the person's language, such as `zh-TW`.
-pub fn Fonts.installed(added: Option<str>, locale: str) -> Fonts needs { Type, std.sys.Fs, std.sys.Env } {
+pub fn Fonts.installed(added: Option<str>, locale: str) -> Fonts needs { Type, std.sys.Fs, nz.sys.Vars } {
     let db = Database {}
     db.load_installed()
     if added is .Some(dir) {

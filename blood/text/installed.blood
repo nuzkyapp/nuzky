@@ -1,11 +1,11 @@
 namespace nz.text
 
-fn Database.load_installed(mut db: Database) needs { Type, std.sys.Fs, std.sys.Env } {
+fn Database.load_installed(mut db: Database) needs { Type, std.sys.Fs, nz.sys.Vars } {
     let seen: Set<str> = Set.new()
     for dir in installed_dirs(std.os.target()) { db.load_dir(dir, mut seen) }
 }
 
-priv fn installed_dirs(os: std.os.Os) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+priv fn installed_dirs(os: std.os.Os) -> Vec<str> needs { std.sys.Fs, nz.sys.Vars } {
     match os {
         .MacOs => {
             let dirs: Vec<str> = ["/Library/Fonts", "/System/Library/Fonts"]
@@ -13,14 +13,14 @@ priv fn installed_dirs(os: std.os.Os) -> Vec<str> needs { std.sys.Fs, std.sys.En
                 if entry.name.starts_with("com_apple_MobileAsset_Font") { dirs.push("/System/Library/AssetsV2/${entry.name}") }
             }
             dirs.push("/Network/Library/Fonts")
-            if std.sys.Env.var("HOME") is .Some(home) { dirs.push("$home/Library/Fonts") }
+            if nz.sys.Vars.var("HOME") is .Some(home) { dirs.push("$home/Library/Fonts") }
             dirs
         }
         .Linux => {
             let dirs = fontconfig_dirs()
             if dirs.is_empty() {
                 dirs = ["/usr/share/fonts/", "/usr/local/share/fonts/"]
-                if std.sys.Env.var("HOME") is .Some(home) {
+                if nz.sys.Vars.var("HOME") is .Some(home) {
                     dirs.push("$home/.fonts")
                     dirs.push("$home/.local/share/fonts")
                 }
@@ -28,8 +28,8 @@ priv fn installed_dirs(os: std.os.Os) -> Vec<str> needs { std.sys.Fs, std.sys.En
             dirs
         }
         .Windows => {
-            let dirs: Vec<str> = [if std.sys.Env.var("SYSTEMROOT") is .Some(root) { "$root\\Fonts" } else { "C:\\Windows\\Fonts\\" }]
-            if std.sys.Env.var("USERPROFILE") is .Some(home) {
+            let dirs: Vec<str> = [if nz.sys.Vars.var("SYSTEMROOT") is .Some(root) { "$root\\Fonts" } else { "C:\\Windows\\Fonts\\" }]
+            if nz.sys.Vars.var("USERPROFILE") is .Some(home) {
                 dirs.push("$home\\AppData\\Local\\Microsoft\\Windows\\Fonts")
                 dirs.push("$home\\AppData\\Roaming\\Microsoft\\Windows\\Fonts")
             }

@@ -65,7 +65,7 @@ test "what a font lacks comes from the emoji font at any weight, then from the o
 }
 
 test "installed fonts are found, and an installed copy gives way to the bundled one" {
-    provide { std.sys.Host, Type } {
+    provide { std.sys.Host, Type, nz.sys.Vars.Live, nz.sys.Sys } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-fonts")?
         defer dir.close()?
         std.sys.Fs.make_dir_all(dir.join("more/deep"))?
@@ -95,13 +95,17 @@ priv fn renamed(move data: Vec<u8>) -> Vec<u8> {
     data
 }
 
+priv layer OneVar(name: str, value: str): nz.sys.Vars {
+    fn var(asked: str) -> Option<str> { if asked == name { .Some(value.clone()) } else { .None } }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
 test "fontconfig says where fonts are, with the files it includes" {
     let main = r#"<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd"><fontconfig>
         <!-- <dir>/commented</dir> --><dir>/old</dir><reset-dirs /><dir>/usr/share/fonts</dir><dir prefix="xdg">fonts</dir><dir>~/.fonts</dir>
         <match target="pattern"><test name="family"><string>mono</string></test><dir>/nested</dir></match>
         <include ignore_missing="yes">conf.d</include><include>/missing.conf</include></fontconfig>"#
-    provide { std.sys.MemFs, std.sys.Env.Test } {
-        std.sys.Env.TestControl.set("HOME", "/home/me")
+    provide { std.sys.MemFs, OneVar("HOME", "/home/me") } {
         std.sys.Fs.make_dir_all("/etc/fonts/conf.d")?
         std.sys.Fs.write("/etc/fonts/fonts.conf", std.bytes.of_str(main))?
         std.sys.Fs.write("/etc/fonts/conf.d/20.conf", std.bytes.of_str("<fontconfig><dir prefix=\"relative\">b&amp;b</dir><dir/><dir>/after</dir></fontconfig>"))?
@@ -110,7 +114,6 @@ test "fontconfig says where fonts are, with the files it includes" {
         assert fontconfig_dirs() == [
             "/usr/share/fonts", "/home/me/.local/share/fonts", "/home/me/.fonts", "/first", "/etc/fonts/conf.d/b&b"
         ]
-        std.sys.Env.TestControl.set("FONTCONFIG_FILE", "/missing")
-        assert fontconfig_dirs().is_empty()
+        provide { OneVar("FONTCONFIG_FILE", "/missing") } { assert fontconfig_dirs().is_empty() }
     }
 }
