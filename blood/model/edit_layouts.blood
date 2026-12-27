@@ -1,0 +1,14 @@
+namespace nz.model.edit
+
+priv fn apply_layouts(mut p: nz.model.Project, move cmd: EditCmd, mut out: EditOutcome) needs { Ids } fails { nz.model.Error } {
+    match move cmd {
+        .PasteClips { clips, at_us, unit } => paste_clips(mut p, clips, at_us, unit, mut out)?
+        .SplitScreen { .. } => fail not_ported("splitScreen")
+        .SetLayout { .. } => fail not_ported("setLayout")
+        .ReplaceMainClips { .. } => fail not_ported("replaceMainClips")
+        .PasteAttributes { .. } => fail not_ported("pasteAttributes")
+        .RestyleTrack { .. } => fail not_ported("restyleTrack")
+        .UseTemplate { .. } => fail not_ported("useTemplate")
+        _ => fail wrong_group()
+    }
+}

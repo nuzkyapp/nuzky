@@ -1,0 +1,294 @@
+namespace nz.serde
+
+/// `source_in_us` as `sourceInUs`, as serde names a field.
+priv fn camel_field(name: str) -> str {
+    let out: str = ""
+    let up = false
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '_' {
+            up = true
+        } else {
+            out.push(if up { std.text.ascii_upper_str(name[i..i + 1].clone()) } else { name[i..i + 1].clone() })
+            up = false
+        }
+    }
+    out
+}
+
+/// `SLog3Cine` as `sLog3Cine`, as serde names a variant.
+priv fn camel_variant(name: str) -> str {
+    "${std.text.ascii_lower_str(name[0..1].clone())}${name[1..name.len()]}"
+}
+
+priv struct Head {
+    tag: str
+    deny: bool
+    plain: bool
+}
+
+priv struct Policy {
+    name: str
+    skip: bool
+    default: bool
+    ignore: bool
+    flatten: bool
+    present: bool
+}
+
+priv fn policy(f: std.meta.Field, plain: bool) -> Policy fails { std.meta.Refused } {
+    let renamed = std.meta.attr_str(f.attrs, "rename", "")?
+    Policy {
+        name: if renamed != "" { renamed } else if plain { f.name.clone() } else { camel_field(f.name) },
+        skip: std.meta.attr_bool(f.attrs, "skip")?,
+        default: std.meta.attr_bool(f.attrs, "default")?,
+        ignore: std.meta.attr_bool(f.attrs, "ignore")?,
+        flatten: std.meta.attr_bool(f.attrs, "flatten")?,
+        present: std.meta.attr_bool(f.attrs, "present")?,
+    }
+}
+
+priv fn variant_name(v: std.meta.Variant, plain: bool) -> str fails { std.meta.Refused } {
+    let renamed = std.meta.attr_str(v.attrs, "rename", "")?
+    if renamed != "" { renamed } else if plain { v.name.clone() } else { camel_variant(v.name) }
+}
+
+/// Writes each field; `base` is the struct it is read from, or none for the locals of a variant.
+priv fn write_fields(
+    mut b: std.meta.Builder,
+    u: Use,
+    fields: Vec<std.meta.Field>,
+    base: Option<std.meta.Expr>,
+    plain: bool,
+    mut stmts: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let json = u.json
+    for f in fields {
+        let p = policy(f, plain)?
+        if p.ignore { continue }
+        let value = match base {
+            .Some(x) => quote { $x.$(f.name) },
+            .None => std.meta.local(mut b, "l_${f.name}"),
+        }
+        let (out, at, opened) = (std.meta.param(mut b, 1), std.meta.param(mut b, 2), std.meta.local(mut b, "n_opened"))
+        if p.flatten {
+            stmts.push(quote { $(u.flat)::<$(f.ty)>($value, mut $out, mut $at, $opened) })
+            continue
+        }
+        let name = std.meta.str_lit(mut b, p.name)
+        let write = quote { $(u.key)(mut $out, mut $at, $opened, $name); $json.to_json::<$(f.ty)>($value, mut $out, mut $at) }
+        if !p.skip {
+            stmts.push(write)
+        } else if f.default is .Literal { value: lit } {
+            let usual = std.meta.push_expr(mut b, std.meta.ExprNode.Lit { lit: lit.clone() })
+            stmts.push(quote { if $value != $usual { $write } else { () } })
+        } else {
+            stmts.push(quote { if !($(u.skip).skip::<$(f.ty)>($value)) { $write } else { () } })
+        }
+    }
+}
+
+/// The value of each field, read from the local `n_fields`.
+priv fn read_fields(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    u: Use,
+    fields: Vec<std.meta.Field>,
+    plain: bool,
+) -> Vec<std.meta.FieldInit> fails { std.meta.Refused } {
+    let inits: Vec<std.meta.FieldInit> = []
+    for f in fields {
+        let p = policy(f, plain)?
+        let (bytes, depth, found) = (std.meta.param(mut b, 0), std.meta.param(mut b, 2), std.meta.local(mut b, "n_fields"))
+        let name = std.meta.str_lit(mut b, p.name)
+        let opt = std.meta.instance_item(s, f.ty, "std.Option")
+        let value = if p.ignore {
+            quote { $(u.default).default::<$(f.ty)>() }
+        } else if p.flatten {
+            quote { $(u.whole)::<$(f.ty)>($found, $bytes, $depth)? }
+        } else if p.present {
+            let .Some(inner) = opt else { fail std.meta.Refused { field: f.name.clone(), reason: "present needs an Option<Option<T>>" } }
+            quote { $(u.optional)::<$inner>($found, $bytes, $name, $depth)? }
+        } else if f.default is .Literal { value: lit } {
+            let usual = std.meta.push_expr(mut b, std.meta.ExprNode.Lit { lit: lit.clone() })
+            quote { $(u.usual)::<$(f.ty)>($found, $bytes, $name, $depth, $usual)? }
+        } else if p.default {
+            quote { $(u.or_default)::<$(f.ty)>($found, $bytes, $name, $depth)? }
+        } else if opt is .Some(inner) {
+            quote { $(u.or_none)::<$inner>($found, $bytes, $name, $depth)? }
+        } else {
+            quote { $(u.required)::<$(f.ty)>($found, $bytes, $name, $depth)? }
+        }
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value })
+    }
+    inits
+}
+
+priv fn names_of(mut b: std.meta.Builder, fields: Vec<std.meta.Field>, plain: bool) -> std.meta.Expr fails { std.meta.Refused } {
+    let names: Vec<std.meta.Expr> = []
+    for f in fields { names.push(std.meta.str_lit(mut b, policy(f, plain)?.name)) }
+    quote { [..$names] }
+}
+
+@derive(Copy)
+priv struct Bodies {
+    to_json: std.meta.Expr
+    from_json_at: std.meta.Expr
+}
+
+priv fn struct_bodies(mut b: std.meta.Builder, s: std.meta.Schema, u: Use, head: Head, fields: Vec<std.meta.Field>, title: str) -> Bodies fails { std.meta.Refused } {
+    let u64_ty = std.meta.u64_ty(mut b)
+    let fields_ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: u.fields, args: [] })
+    let (x, out, at) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1), std.meta.param(mut b, 2))
+    let stmts: Vec<std.meta.Expr> = []
+    write_fields(mut b, u, fields, .Some(x), head.plain, mut stmts)?
+    stmts.push(quote { std.json.put(mut $out, mut $at, "}") })
+    let opening = quote { $(u.open)(mut $out, mut $at) }
+    let writes = quote { ..$stmts; }
+    let to_json = std.meta.let_expr(mut b, "n_opened", u64_ty, opening, writes)
+
+    let (bytes, from, depth) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1), std.meta.param(mut b, 2))
+    let what = std.meta.str_lit(mut b, "struct $title")
+    let scanned = quote { $(u.scan)($bytes, mut $from, $depth, $what)? }
+    let inits = read_fields(mut b, s, u, fields, head.plain)?
+    let target = s.target
+    let built = quote { $target { ..$inits } }
+    if head.deny {
+        let names = names_of(mut b, fields, head.plain)?
+        let found = std.meta.local(mut b, "n_fields")
+        let check = quote { $(u.deny)($found, $names)? }
+        built = quote { $check; $built }
+    }
+    Bodies { to_json, from_json_at: std.meta.let_expr(mut b, "n_fields", fields_ty, scanned, built) }
+}
+
+priv fn enum_bodies(mut b: std.meta.Builder, s: std.meta.Schema, u: Use, head: Head, variants: Vec<std.meta.Variant>, title: str) -> Bodies fails { std.meta.Refused } {
+    let u64_ty = std.meta.u64_ty(mut b)
+    let str_ty = std.meta.push_ty(mut b, std.meta.TyNode.Str)
+    let fields_ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: u.fields, args: [] })
+    let target = s.target
+    let json = u.json
+    let write_arms: Vec<std.meta.MatchArm> = []
+    let read_arms: Vec<std.meta.MatchArm> = []
+    let names: Vec<std.meta.Expr> = []
+    for v in variants {
+        let wire = variant_name(v, head.plain)?
+        let wire_lit = std.meta.str_lit(mut b, wire)
+        names.push(std.meta.str_lit(mut b, wire))
+        let (out, at) = (std.meta.param(mut b, 1), std.meta.param(mut b, 2))
+        let (bytes, depth) = (std.meta.param(mut b, 0), std.meta.param(mut b, 2))
+        let opened = std.meta.local(mut b, "n_opened")
+        let opening = quote { $(u.open)(mut $out, mut $at) }
+        let closing = quote { std.json.put(mut $out, mut $at, "}") }
+        let stmts: Vec<std.meta.Expr> = []
+        let write = if head.tag != "" {
+            let tag = std.meta.str_lit(mut b, head.tag)
+            stmts.push(quote { $(u.key)(mut $out, mut $at, $opened, $tag); std.json.put_str(mut $out, mut $at, $wire_lit) })
+            if v.positional && v.fields.len() == 1 {
+                let value = std.meta.local(mut b, "l_${v.fields[0].name}")
+                stmts.push(quote { $(u.flat)::<$(v.fields[0].ty)>($value, mut $out, mut $at, $opened) })
+            } else {
+                write_fields(mut b, u, v.fields, .None, head.plain, mut stmts)?
+            }
+            stmts.push(closing)
+            let body = quote { ..$stmts; }
+            std.meta.let_expr(mut b, "n_opened", u64_ty, opening, body)
+        } else if v.fields.len() == 0 {
+            quote { std.json.put_str(mut $out, mut $at, $wire_lit) }
+        } else if v.positional && v.fields.len() == 1 {
+            let value = std.meta.local(mut b, "l_${v.fields[0].name}")
+            let ty = v.fields[0].ty
+            stmts.push(quote { $(u.key)(mut $out, mut $at, $opened, $wire_lit); $json.to_json::<$ty>($value, mut $out, mut $at) })
+            stmts.push(closing)
+            let body = quote { ..$stmts; }
+            std.meta.let_expr(mut b, "n_opened", u64_ty, opening, body)
+        } else {
+            fail std.meta.Refused { field: v.name.clone(), reason: "an enum without a tag has plain variants or ones of one unnamed value" }
+        }
+        let pat = std.meta.variant_bind_pat(mut b, target, v.name, "l_", v.fields)
+        write_arms.push(std.meta.arm(mut b, pat, write))
+
+        let inits: Vec<std.meta.FieldInit> = if head.tag != "" && v.positional && v.fields.len() == 1 {
+            let found = std.meta.local(mut b, "n_fields")
+            [std.meta.FieldInit { name: v.fields[0].name.clone(), value: quote { $(u.whole)::<$(v.fields[0].ty)>($found, $bytes, $depth)? } }]
+        } else if head.tag != "" {
+            read_fields(mut b, s, u, v.fields, head.plain)?
+        } else if v.fields.len() == 1 {
+            let start = std.meta.local(mut b, "n_start")
+            [std.meta.FieldInit { name: v.fields[0].name.clone(), value: quote { $(u.payload)::<$(v.fields[0].ty)>($bytes, $start, $depth)? } }]
+        } else {
+            []
+        }
+        let made = if v.positional {
+            std.meta.positional_variant(mut b, target, v.name, inits)
+        } else {
+            std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: target, type_args: [], variant: v.name.clone(), fields: inits })
+        }
+        let name_pat = std.meta.str_pat(mut b, wire)
+        read_arms.push(std.meta.arm(mut b, name_pat, made))
+    }
+    let (x, bytes, from, depth) = (std.meta.param(mut b, 0), std.meta.param(mut b, 0), std.meta.param(mut b, 1), std.meta.param(mut b, 2))
+    let to_json = std.meta.match_expr(mut b, x, write_arms)
+    let name = std.meta.local(mut b, "n_name")
+    let all = quote { [..$names] }
+    let other = quote { fail $(u.unknown_variant)($from, $name, $all) }
+    let rest = std.meta.wild_pat(mut b)
+    read_arms.push(std.meta.arm(mut b, rest, other))
+    let pick = std.meta.match_expr(mut b, name, read_arms)
+    let from_json_at = if head.tag != "" {
+        let what = std.meta.str_lit(mut b, "internally tagged enum $title")
+        let scanned = quote { $(u.scan)($bytes, mut $from, $depth, $what)? }
+        let found = std.meta.local(mut b, "n_fields")
+        let tag = std.meta.str_lit(mut b, head.tag)
+        let named = quote { $(u.tag_of)($found, $bytes, $tag)? }
+        let inner = std.meta.let_expr(mut b, "n_name", str_ty, named, pick)
+        std.meta.let_expr(mut b, "n_fields", fields_ty, scanned, inner)
+    } else {
+        let what = std.meta.str_lit(mut b, "enum $title")
+        let both = quote { $(u.variant_of)($bytes, mut $from, $depth, $what)? }
+        std.meta.tuple_bind(mut b, ["n_name", "n_start"], both, pick)
+    }
+    Bodies { to_json, from_json_at }
+}
+
+@budget(max_steps: 5000000)
+pub fn derive_serde(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let u = uses(s)?
+    let b = std.meta.builder(s)
+    let info = std.meta.def_info(s, s.target)
+    let attrs = std.meta.def_attrs(s, s.target)
+    let head = Head {
+        tag: std.meta.attr_str(attrs, "tag", "")?,
+        deny: std.meta.attr_bool(attrs, "deny")?,
+        plain: std.meta.attr_bool(attrs, "plain")?,
+    }
+    let bodies = match info.shape {
+        .Struct { fields, .. } => struct_bodies(mut b, s, u, head, fields, info.name)?,
+        .Enum { variants, .. } => enum_bodies(mut b, s, u, head, variants, info.name)?,
+        _ => fail std.meta.Refused { field: "", reason: "Serde is for structs and enums" },
+    }
+    let target_ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: s.target, args: [] })
+    let (bytes, from) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1))
+    let json = u.json
+    let from_json = quote { $json.from_json_at::<$target_ty>($bytes, mut $from, 0u64)? }
+    let title = std.meta.str_lit(mut b, info.name)
+    let absent = quote { fail $(u.missing)(0u64, $title) }
+    let named = std.meta.str_lit(mut b, info.name)
+    std.meta.items(b, [
+        std.meta.Item.Impl {
+            trait_def: u.json,
+            self_type: target_ty,
+            fns: [
+                std.meta.ImplFn { name: "to_json", overflow: .Default, body: bodies.to_json },
+                std.meta.ImplFn { name: "from_json", overflow: .Default, body: from_json },
+                std.meta.ImplFn { name: "from_json_at", overflow: .Default, body: bodies.from_json_at },
+                std.meta.ImplFn { name: "absent", overflow: .Default, body: absent },
+            ],
+        },
+        std.meta.Item.Impl {
+            trait_def: s.trait_def,
+            self_type: target_ty,
+            fns: [std.meta.ImplFn { name: "serde_name", overflow: .Default, body: named }],
+        },
+    ])
+}

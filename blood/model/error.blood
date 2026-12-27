@@ -1,0 +1,24 @@
+namespace nz.model
+
+/// Why something could not be done, in the words a person or an agent reads. `message` is what anyhow's `{}` prints and
+/// `Error.full` its `{:#}`: the message, then the causes under it, outermost first.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+    pub causes: Vec<str> = []
+}
+
+pub fn Error.new(message: str) -> Error { Error { message: message.clone() } }
+
+pub fn Error.full(e: Error) -> str {
+    let out = e.message.clone()
+    for cause in e.causes { out.push(": $cause") }
+    out
+}
+
+/// The same error under `message`, as anyhow's `context`.
+pub fn Error.context(move e: Error, message: str) -> Error {
+    let causes: Vec<str> = [e.message.clone()]
+    for cause in e.causes { causes.push(cause.clone()) }
+    Error { message: message.clone(), causes }
+}

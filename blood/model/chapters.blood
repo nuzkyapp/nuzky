@@ -1,0 +1,220 @@
+/// YouTube chapters: where each chapter of the project starts in the exported video, and the list for the video's
+/// description. YouTube shows chapters only when the first starts at 00:00, there are at least three in ascending
+/// order and each lasts 10 s or more (https://support.google.com/youtube/answer/9884579). A chapter that would break
+/// that is left out of the list with the reason, and no list is given when fewer than three would be left.
+namespace nz.model.chapters
+
+/// YouTube's shortest chapter.
+pub const MIN_CHAPTER_US: i64 = 10_000_000
+/// YouTube's fewest chapters.
+pub const MIN_CHAPTERS: u64 = 3
+/// The shortest video three chapters fit in.
+pub const MIN_VIDEO_US: i64 = 30_000_000
+pub const WORDS_CUT: str = "its words were cut or moved"
+pub const TOO_CLOSE: str = "less than 10 s from the chapter next to it"
+pub const TOO_LATE: str = "less than 10 s before the end"
+
+priv const SECOND: i64 = 1_000_000
+priv const HOUR: i64 = 3_600_000_000
+
+/// A chapter of the project where it plays in the video.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct PlacedChapter {
+    pub title: str
+    /// Where its first word is heard, 0 for the first chapter; none when cuts took all its words.
+    pub start_us: Option<i64>
+    /// Its time as YouTube reads it, in whole seconds: "01:23", or "1:01:23" in a video over an hour; empty without
+    /// a start.
+    pub time: str
+    /// Why YouTube would not take it, when it is left out of the list.
+    pub left_out: Option<str>
+}
+
+/// The project's chapters and the list YouTube takes from them.
+@derive(nz.serde.Serde, Eq, Show, Default)
+pub struct ChapterList {
+    /// Every chapter of the project, in its order.
+    pub chapters: Vec<PlacedChapter>
+    /// The list for the description, a "time title" line for each chapter not left out; empty while `problem` says
+    /// why there is none.
+    pub text: str
+    pub problem: Option<str>
+}
+
+/// Places the project's chapters on the timeline, whose `words` were placed by `speech.map_words`. A chapter starts
+/// where a clip plays its first word's start in the file now; when a cut took that moment, at the first of its words
+/// still heard. Of those places, the list takes the ones that keep the chapters in order, 10 s or more apart and 10 s
+/// or more before the end, placing the most chapters, then the most at their own first word, then the nearest to it,
+/// then the earliest. A chapter it cannot take is left out with the reason. The list counts whole seconds down, so it
+/// never jumps past a chapter's first word.
+pub fn place(p: nz.model.Project, words: [nz.model.speech.TimelineWord]) -> ChapterList {
+    let duration = p.duration_us()
+    let long = duration > HOUR
+    let found = candidates(p, words)
+    let listed = in_order(found, p.chapters.len(), duration)
+    let chapters: Vec<PlacedChapter> = []
+    for i in 0..p.chapters.len() {
+        let (start, left_out): (Option<i64>, Option<str>) = if i == 0 {
+            (.Some(0), .None)
+        } else if listed[i] is .Some(us) {
+            (.Some(us), .None)
+        } else {
+            left(found, listed, i, duration)
+        }
+        chapters.push(PlacedChapter {
+            title: nz.model.trimmed(p.chapters[i].title).to_owned(),
+            start_us: start,
+            time: match start { .Some(us) => time(us, long), .None => "" },
+            left_out,
+        })
+    }
+    let lines: Vec<str> = ["${c.time} ${c.title}" for c in chapters if c.left_out is .None]
+    let problem: Option<str> = if chapters.is_empty() {
+        .None
+    } else if duration < MIN_VIDEO_US {
+        .Some("The video is ${duration / SECOND} s long. YouTube shows chapters only in a video of 30 s or more: 3 chapters of 10 s.")
+    } else if lines.len() < MIN_CHAPTERS {
+        .Some("YouTube needs 3 chapters, each 10 s or longer, and only ${lines.len()} ${if lines.len() == 1 { "is" } else { "are" }} left.")
+    } else {
+        .None
+    }
+    let text: str = if problem is .Some(_) { "" } else { std.text.join(lines, "\n") }
+    ChapterList { chapters, text, problem }
+}
+
+/// Where the chapter `i`, which the list does not take, starts, and why it is left out.
+priv fn left(found: Vec<Candidate>, listed: Vec<Option<i64>>, i: u64, duration: i64) -> (Option<i64>, Option<str>) {
+    let before: i64 = 0
+    for k in 0..i { if listed[k] is .Some(us) { before = us } }
+    let after: Option<i64> = .None
+    for k in i + 1..listed.len() { if after is .None { after = listed[k] } }
+    for c in found {
+        if c.chapter != i || c.at_us <= before { continue }
+        if after is .Some(a) && c.at_us >= a { continue }
+        let late = after is .None && !ends_in_time(c.at_us, duration)
+        return (.Some(c.at_us), .Some(if late { TOO_LATE } else { TOO_CLOSE }))
+    }
+    (.None, .Some(WORDS_CUT))
+}
+
+/// A chapter starting at `at_us` lasts 10 s or more before the end, counted from its whole second.
+@overflow(wrap)
+priv fn ends_in_time(at_us: i64, duration: i64) -> bool { duration - at_us / SECOND * SECOND >= MIN_CHAPTER_US }
+
+/// A place a chapter could start: its chapter, the time on the timeline, whether it is the chapter's own first word
+/// and how far into the file after it, when not.
+@derive(Copy)
+priv struct Candidate { chapter: u64, at_us: i64, exact: bool, drift_us: i64 }
+
+/// Every place each chapter after the first could start, in chapter order.
+@overflow(wrap)
+priv fn candidates(p: nz.model.Project, words: [nz.model.speech.TimelineWord]) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    for i in 1..std.num.max(p.chapters.len(), 1) {
+        let chapter = p.chapters[i]
+        let exact = heard_at(p, chapter.asset_id, chapter.source_us)
+        for at_us in exact { out.push(Candidate { chapter: i, at_us, exact: true, drift_us: 0 }) }
+        if !exact.is_empty() { continue }
+        let until: Option<i64> = .None
+        if i + 1 < p.chapters.len() {
+            let next = p.chapters[i + 1]
+            if next.asset_id == chapter.asset_id && next.source_us > chapter.source_us { until = .Some(next.source_us) }
+        }
+        let first: Option<i64> = .None
+        for w in words {
+            if w.asset_id != chapter.asset_id || w.source_start_us < chapter.source_us { continue }
+            if until is .Some(end) && w.source_start_us >= end { continue }
+            if first is .Some(earliest) && earliest <= w.source_start_us { continue }
+            first = .Some(w.source_start_us)
+        }
+        let .Some(first) = first else { continue }
+        for w in words {
+            if w.asset_id != chapter.asset_id || w.source_start_us != first { continue }
+            out.push(Candidate { chapter: i, at_us: w.start_us, exact: false, drift_us: first - chapter.source_us })
+        }
+    }
+    out
+}
+
+/// How many chapters a choice places, how many exactly, and how near and how early; more is better in each.
+@derive(Copy)
+priv struct Score { placed: i64, exact: i64, near: i64, early: i64 }
+
+priv fn beats(a: Score, b: Score) -> bool {
+    if a.placed != b.placed { return a.placed > b.placed }
+    if a.exact != b.exact { return a.exact > b.exact }
+    if a.near != b.near { return a.near > b.near }
+    a.early >= b.early
+}
+
+priv fn apart(from: i64, to: i64) -> bool { to / SECOND - from / SECOND >= MIN_CHAPTER_US / SECOND }
+
+/// The start of each of `count` chapters from `candidates`, none for the first, which is at 0: the places in
+/// ascending order 10 s or more apart, the last 10 s or more before the end, that place the most chapters, then the
+/// most exactly, then with the least drift, then the earliest.
+@overflow(wrap)
+priv fn in_order(candidates: Vec<Candidate>, count: u64, duration: i64) -> Vec<Option<i64>> {
+    let best: Vec<Option<(Score, Option<u64>)>> = []
+    for k in 0..candidates.len() {
+        let c = candidates[k]
+        if !apart(0, c.at_us) {
+            best.push(.None)
+            continue
+        }
+        let score = Score { placed: 0, exact: 0, near: 0, early: 0 }
+        let before: Option<u64> = .None
+        for i in 0..k {
+            let .Some(entry) = best[i] else { continue }
+            if candidates[i].chapter >= c.chapter || !apart(candidates[i].at_us, c.at_us) { continue }
+            if before is .None || beats(entry.0, score) {
+                score = entry.0
+                before = .Some(i)
+            }
+        }
+        let own = Score {
+            placed: score.placed + 1,
+            exact: score.exact + if c.exact { 1 } else { 0 },
+            near: score.near - c.drift_us,
+            early: score.early - c.at_us,
+        }
+        best.push(.Some((own, before)))
+    }
+    let starts: Vec<Option<i64>> = Vec.filled(count, .None)
+    let last: Option<(Score, u64)> = .None
+    for k in 0..candidates.len() {
+        let .Some(entry) = best[k] else { continue }
+        if !ends_in_time(candidates[k].at_us, duration) { continue }
+        if last is .None || (last is .Some(l) && beats(entry.0, l.0)) { last = .Some((entry.0, k)) }
+    }
+    let at: Option<u64> = match last { .Some(l) => .Some(l.1), .None => .None }
+    while at is .Some(k) {
+        starts[candidates[k].chapter] = .Some(candidates[k].at_us)
+        at = match best[k] { .Some(entry) => entry.1, .None => .None }
+    }
+    starts
+}
+
+/// Every time a heard clip plays the moment `source_us` of the file, forwards.
+priv fn heard_at(p: nz.model.Project, asset_id: str, source_us: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for clip in nz.model.speech.heard_clips(p) {
+        if nz.model.speech.plays_at(clip, asset_id, source_us) is .Some(at) { out.push(at) }
+    }
+    out
+}
+
+/// A time on the timeline in whole seconds, counted down: "01:23", or "1:01:23" with `long`.
+priv fn time(us: i64, long: bool) -> str {
+    let s = us / SECOND
+    if long { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${two(s / 60)}:${two(s % 60)}" }
+}
+
+priv fn two(n: i64) -> str { if n >= 0 && n < 10 { "0$n" } else { "$n" } }
+
+/// The chapters file written beside an export: `reel.mp4` gets `reel.chapters.txt`.
+pub fn file_path(video: str) -> str { std.path.with_extension(video, "chapters.txt") ?? video.clone() }
+
+/// What the chapters file holds: the list, ending with a line break.
+pub fn file_text(list: ChapterList) -> Option<str> {
+    if list.problem is .Some(_) || list.text.is_empty() { .None } else { .Some("${list.text}\n") }
+}

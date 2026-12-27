@@ -1,0 +1,11 @@
+namespace nz.model.color
+
+/// A LUT's id: the first 16 hex digits of its file's SHA-256, so it never names a path.
+pub fn is_lut_id(id: str) -> bool {
+    if id.len() != 16 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}

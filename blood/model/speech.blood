@@ -1,0 +1,178 @@
+/// Where transcript words are heard on the timeline. Words belong to media files and are timed
+/// in the file's own time; they are placed through the clips that play them, so cuts, speed
+/// changes, undo and redo never make a transcript wrong.
+namespace nz.model.speech
+
+/// A recognised word, timed in its media file.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Word {
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+    /// Mean probability of the constituent text tokens, not calibrated confidence.
+    pub probability: f32
+}
+
+/// A word where it is heard on the timeline.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TimelineWord {
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+    pub probability: f32
+    pub clip_id: str
+    pub asset_id: str
+    /// Where the word starts in its media file.
+    pub source_start_us: i64
+}
+
+priv fn folder_of(path: str) -> Option<view str> {
+    let parent = std.path.parent_view(path)?
+    std.path.file_name_view(parent)
+}
+
+/// The file may hold speech: a video with sound, or the user's own sound file, such as a recorded
+/// voice-over. Sounds from the sound library are music or effects: the credited ones, music from
+/// YouTube, those ChatGPT made and a plugin's own sounds, told apart by the folder Nuzky keeps them in, read from the
+/// path alone since the mix asks for every buffer.
+pub fn speaks(asset: nz.model.Asset) -> bool {
+    if !nz.model.audio.has_audio(asset) { return false }
+    if asset.kind is .Video { return true }
+    if asset.credit is .Some(_) { return false }
+    let .Some(folder) = folder_of(asset.path) else { return true }
+    if folder == "plugin-files" { return false }
+    if folder != "sounds" { return true }
+    let .Some(name) = std.path.file_name_view(asset.path) else { return true }
+    !name.starts_with("youtube-") && !name.starts_with("openai-")
+}
+
+/// The clip plays speech: a file that `speaks` on an unmuted track, not silenced. Detached sound
+/// counts; the silenced video it came from and the background split from a voice do not.
+pub fn is_heard(p: nz.model.Project, track: nz.model.Track, clip: nz.model.Clip) -> bool {
+    let .Media(m) = clip.content else { return false }
+    if m.stem is .Background || track.muted || !(m.volume > 0.0) { return false }
+    p.asset(m.asset_id) is .Some(asset) && speaks(asset)
+}
+
+/// The clips that are heard, track by track.
+fn heard_clips(p: nz.model.Project) -> Vec<view nz.model.Clip> from { p } {
+    let out: Vec<view nz.model.Clip> = []
+    for ti in 0..p.tracks.len() {
+        for ci in 0..p.tracks[ti].clips.len() {
+            let clip: view nz.model.Clip = p.tracks[ti].clips[ci]
+            if is_heard(p, p.tracks[ti], clip) { out.push(clip) }
+        }
+    }
+    out
+}
+
+/// The words of a file, found by the middle of each.
+@derive(Copy)
+pub struct ByMiddle {
+    words: [Word]
+    in_order: bool
+}
+
+@overflow(wrap)
+priv fn twice_middle(w: Word) -> i64 { w.start_us + w.end_us }
+
+priv fn middle(w: Word) -> f64 { twice_middle(w).to_f64() / 2.0 }
+
+pub fn ByMiddle.new(words: [Word]) -> ByMiddle from { words } {
+    let in_order = true
+    for i in 1..std.num.max(words.len(), 1) { if twice_middle(words[i - 1]) > twice_middle(words[i]) { in_order = false } }
+    ByMiddle { words, in_order }
+}
+
+/// Where the first word from `start` on is whose middle is not before `at`.
+priv fn first_from(words: [Word], start: u64, at: f64) -> u64 {
+    let (low, high) = (start, words.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if middle(words[mid]) < at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// The words whose middle lies from `from` up to `to`, in their order.
+pub fn ByMiddle.within(b: ByMiddle, from: f64, to: f64) -> Vec<view Word> from { b } {
+    let out: Vec<view Word> = []
+    if b.in_order {
+        let start = first_from(b.words, 0, from)
+        for i in start..first_from(b.words, start, to) {
+            let word: view Word = b.words[i]
+            out.push(word)
+        }
+    } else {
+        for i in 0..b.words.len() {
+            let word: view Word = b.words[i]
+            if middle(word) >= from && middle(word) < to { out.push(word) }
+        }
+    }
+    out
+}
+
+/// The source time at which the clip stops, by its average speed.
+priv fn source_end(m: nz.model.MediaClip, duration_us: i64) -> f64 {
+    m.source_in_us.to_f64() + duration_us.to_f64() * m.speed.to_f64()
+}
+
+/// Where a clip that plays forwards plays the moment `source_us` of its file, when it does.
+@overflow(wrap)
+fn plays_at(clip: nz.model.Clip, asset_id: str, source_us: i64) -> Option<i64> {
+    let .Media(m) = clip.content else { return .None }
+    if m.asset_id != asset_id || m.reverse { return .None }
+    let .Some(map) = nz.model.retime.Retime.of(clip) else { return .None }
+    let at = source_us.to_f64()
+    if at < m.source_in_us.to_f64() || at >= source_end(m, clip.duration_us) { return .None }
+    .Some(clip.start_us + map.offset_of(at).round().to_i64())
+}
+
+/// Words of every heard clip in timeline order, from transcripts keyed by asset id. A word
+/// belongs to the clip whose source range holds its midpoint, so a word cut in two stays with
+/// the side that has most of it; its times are clamped to that clip. A clip played backwards says no
+/// words, and one on a speed ramp places them where the ramp plays them.
+@overflow(wrap)
+pub fn map_words(p: nz.model.Project, transcripts: Map<str, Vec<Word>>) -> Vec<TimelineWord> {
+    let out: Vec<TimelineWord> = []
+    for clip in heard_clips(p) {
+        let .Media(m) = clip.content else { continue }
+        if m.reverse { continue }
+        let .Some(words) = transcripts.get_view(m.asset_id) else { continue }
+        let .Some(map) = nz.model.retime.Retime.of(clip) else { continue }
+        for word in ByMiddle.new(words.view_of()).within(m.source_in_us.to_f64(), source_end(m, clip.duration_us)) {
+            let start = clip.start_us + map.offset_of(word.start_us.to_f64()).round().to_i64()
+            let end = clip.start_us + map.offset_of(word.end_us.to_f64()).round().to_i64()
+            out.push(TimelineWord {
+                start_us: std.num.max(start, clip.start_us),
+                end_us: std.num.min(end, clip.end_us()),
+                text: word.text.clone(),
+                probability: word.probability,
+                clip_id: clip.id.clone(),
+                asset_id: m.asset_id.clone(),
+                source_start_us: word.start_us,
+            })
+        }
+    }
+    out.sort_by { (a: TimelineWord, b: TimelineWord) -> Ordering =>
+        if a.start_us == b.start_us { a.end_us.cmp(b.end_us) } else { a.start_us.cmp(b.start_us) }
+    }
+    out
+}
+
+/// Changes whenever `map_words` could place a word differently, and stays the same through edits
+/// that leave the heard clips alone, such as text, transforms, grading or volume above zero.
+/// Comparable within one process only.
+pub fn speech_layout_key(p: nz.model.Project) -> str {
+    let said: str = ""
+    for clip in heard_clips(p) {
+        let .Media(m) = clip.content else { continue }
+        said.push("${m.asset_id.len()} ${m.asset_id} ${clip.start_us} ${clip.end_us()} ${m.source_in_us} ${m.speed.to_bits()} ${m.reverse}")
+        for point in m.ramp { said.push(" ${point.at.to_bits()} ${point.speed.to_bits()}") }
+        said.push("\n")
+    }
+    let out: str = ""
+    std.text.push_hex_u64(mut out, std.hash.xxh64(said, 0), 16)
+    out
+}

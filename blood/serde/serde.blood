@@ -1,0 +1,124 @@
+/// JSON as serde writes it, for the types that leave a field out while it holds its default.
+///
+/// `@derive(nz.serde.Serde)` implements `std.Json`, so `std.json.encode` and `decode` work as for
+/// `@derive(std.Json)`.
+namespace nz.serde
+
+/// What `@nz.serde.Serde(..)` sets.
+///
+/// - `skip`: leaves the key out while the field equals its literal default, or else while `Skip.skip` says so.
+/// - `rename`: the key or the variant's name in place of its camelCase one.
+/// - `default`: a missing key takes `std.Default.default()`. A literal default needs no attribute.
+/// - `ignore`: the field is not part of the JSON; it is read as `std.Default.default()`.
+/// - `flatten`: the field's own keys stand among those of the struct.
+/// - `present`: on `Option<Option<T>>`, a key given as null is `.Some(.None)` and one left out is `.None`.
+/// - `tag`: on an enum, the key that holds the variant's name.
+/// - `deny`: on a struct, a key it does not know fails.
+/// - `plain`: on a struct or enum, names stay as they are written instead of camelCase.
+pub struct Attrs {
+    pub skip: bool = false,
+    pub rename: str = "",
+    pub default: bool = false,
+    pub ignore: bool = false,
+    pub flatten: bool = false,
+    pub present: bool = false,
+    pub tag: str = "",
+    pub deny: bool = false,
+    pub plain: bool = false,
+}
+
+/// Whether a field marked `skip` stays out of the file.
+pub trait Skip {
+    fn skip(x: Self) -> bool
+}
+impl Skip for bool { fn skip(x: Self) -> bool { !x } }
+impl Skip for f32 { fn skip(x: Self) -> bool { x == 0.0 } }
+impl Skip for i64 { fn skip(x: Self) -> bool { x == 0 } }
+impl Skip for str { fn skip(x: Self) -> bool { x.is_empty() } }
+impl<T> Skip for Option<T> { fn skip(x: Self) -> bool { x is .None } }
+impl<T> Skip for Vec<T> { fn skip(x: Self) -> bool { x.is_empty() } }
+
+@deriver(
+    nz.serde.derive_serde,
+    attrs: nz.serde.Attrs,
+    outputs: ["default", "impl std.Json for {T}"],
+    uses: [
+        std.Json,
+        std.Default,
+        std.Option,
+        nz.serde.Skip,
+        nz.serde.Fields,
+        nz.serde.scan,
+        nz.serde.open,
+        nz.serde.key,
+        nz.serde.flat,
+        nz.serde.deny,
+        nz.serde.required,
+        nz.serde.optional,
+        nz.serde.usual,
+        nz.serde.or_default,
+        nz.serde.or_none,
+        nz.serde.whole,
+        nz.serde.tag_of,
+        nz.serde.variant_of,
+        nz.serde.payload,
+        nz.serde.unknown_variant,
+        nz.serde.missing,
+    ],
+)
+pub trait Serde {
+    /// The Rust name of the type, which its errors say.
+    fn serde_name() -> str
+}
+
+priv struct Use {
+    json: std.meta.Def
+    default: std.meta.Def
+    skip: std.meta.Def
+    scan: std.meta.Def
+    fields: std.meta.Def
+    open: std.meta.Def
+    key: std.meta.Def
+    flat: std.meta.Def
+    deny: std.meta.Def
+    required: std.meta.Def
+    optional: std.meta.Def
+    usual: std.meta.Def
+    or_default: std.meta.Def
+    or_none: std.meta.Def
+    whole: std.meta.Def
+    tag_of: std.meta.Def
+    variant_of: std.meta.Def
+    payload: std.meta.Def
+    unknown_variant: std.meta.Def
+    missing: std.meta.Def
+}
+
+priv fn own(s: std.meta.Schema, name: str) -> std.meta.Def fails { std.meta.Refused } {
+    std.meta.declared_use(s, "nz.serde.$name")?
+}
+
+priv fn uses(s: std.meta.Schema) -> Use fails { std.meta.Refused } {
+    Use {
+        json: std.meta.declared_use(s, "std.Json")?,
+        default: std.meta.declared_use(s, "std.Default")?,
+        skip: own(s, "Skip")?,
+        scan: own(s, "scan")?,
+        fields: own(s, "Fields")?,
+        open: own(s, "open")?,
+        key: own(s, "key")?,
+        flat: own(s, "flat")?,
+        deny: own(s, "deny")?,
+        required: own(s, "required")?,
+        optional: own(s, "optional")?,
+        usual: own(s, "usual")?,
+        or_default: own(s, "or_default")?,
+        or_none: own(s, "or_none")?,
+        whole: own(s, "whole")?,
+        tag_of: own(s, "tag_of")?,
+        variant_of: own(s, "variant_of")?,
+        payload: own(s, "payload")?,
+        unknown_variant: own(s, "unknown_variant")?,
+        missing: own(s, "missing")?,
+    }
+}

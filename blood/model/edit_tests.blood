@@ -1,0 +1,35 @@
+namespace nz.model.edit_tests
+
+priv fn again(text: str) -> bool {
+    let cmd = std.json.decode<nz.model.edit.EditCmd>(text) ?? nz.model.edit.EditCmd.DetachAudio { clip_id: "" }
+    std.json.encode(cmd) == text
+}
+
+test "a field given as null is told from one left out" {
+    let text = "{\"type\":\"restyleTrack\",\"trackId\":\"t\",\"style\":{\"fontFamily\":null,\"fontSize\":12.0,\"keywords\":{\"color\":\"#ffffff\",\"pick\":null}},\"transform\":null}"
+    let .RestyleTrack { style: .Some(style), .. } = std.json.decode<nz.model.edit.EditCmd>(text)? else { return }
+    assert style.font_family == .Some(.None)
+    assert style.font_weight == .None
+    assert style.keywords is .Some(.Some(_))
+    assert again(text)
+}
+
+test "a patch refuses a field it does not know" {
+    let text = "{\"glow\":1}"
+    try {
+        let _ = std.json.decode<nz.model.edit.TransformPatch>(text)?
+        assert false
+    } catch {
+        std.json.Bad { at, field, expected, found } => {
+            let why = nz.serde.message(std.json.Bad { at, field, expected, found }, std.bytes.of_str(text))
+            std.test.assert_eq("why", why, "unknown field `glow`, expected one of `x`, `y`, `scale`, `rotation`, `opacity`")
+        }
+    }
+}
+
+test "commands keep their names" {
+    assert again("{\"type\":\"setLoop\",\"clipId\":\"c\",\"loop\":null}")
+    assert again("{\"type\":\"updateGraphic\",\"clipId\":\"c\",\"scene\":null,\"set\":{\"#a.b\":null,\"three.x\":[1,2.5]},\"values\":null,\"cues\":null}")
+    assert again("{\"type\":\"setLayout\",\"width\":1080,\"height\":1920,\"clipIds\":[\"a\"],\"layout\":\"stack\"}")
+    assert again("{\"type\":\"applyMotion\",\"clipId\":null,\"range\":{\"startUs\":1,\"endUs\":2},\"kind\":\"kenBurns\",\"strength\":0.06}")
+}

@@ -1,0 +1,31 @@
+namespace nz.model.edit
+
+/// The id of the track at the bottom, whose clips stand one after another without gaps.
+pub const MAIN_TRACK: str = "main"
+
+/// New ids for clips, tracks and timelines: 12 hex digits.
+pub shareable service Ids {
+    fn new_id() -> str
+}
+
+/// What an edit asks of the text and graphics engines, which stand above this package.
+pub shareable service Drawing {
+    /// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
+    fn text_height(text: str, style: nz.model.TextStyle, max_width: f32) -> f32
+    /// Why the graphic `clip` cannot be drawn on `project`; none when it can.
+    fn check_graphic(project: nz.model.Project, clip: nz.model.Clip) -> Option<str>
+}
+
+/// Ids that count up, for tests.
+pub layer Ids.Counting(move next: std.sync.Atomic<u64>): Ids {
+    fn new_id() -> str {
+        let out: str = ""
+        std.text.push_hex_u64(mut out, next.fetch_add(1, .SeqCst), 12)
+        out
+    }
+}
+
+pub layer Drawing.None: Drawing {
+    fn text_height(_text: str, style: nz.model.TextStyle, _max_width: f32) -> f32 { style.font_size }
+    fn check_graphic(_project: nz.model.Project, _clip: nz.model.Clip) -> Option<str> { .None }
+}

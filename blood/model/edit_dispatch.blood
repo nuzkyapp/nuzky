@@ -1,0 +1,117 @@
+namespace nz.model.edit
+
+/// Applies one edit. On error the project may be partly changed; `Editor.apply`
+/// restores it, so callers that need atomic edits go through the editor.
+pub fn nz.model.Project.apply(mut p: nz.model.Project, move cmd: EditCmd) -> EditOutcome
+    needs { Ids, Drawing } fails { nz.model.Error } {
+    if locked_by(p, cmd) is .Some(why) { fail why.clone() }
+    let locked = false
+    for t in p.all_tracks() { if t.locked { locked = true } }
+    if !locked { return apply_edit(mut p, cmd)? }
+    let before = p.clone()
+    let out = apply_edit(mut p, cmd)?
+    kept_locked(p, before)?
+    out
+}
+
+@derive(Copy)
+priv enum Group { Media, Placement, Clip, Tracks, Beside, Captions, Ranges, Layouts, Timelines, KeyWord, Words }
+
+priv fn group_of(cmd: EditCmd) -> Group {
+    match cmd {
+        .AddAssets { .. } | .RemoveAsset { .. } | .AddClip { .. } | .AddPictureInPicture { .. } | .AddOverlay { .. }
+        | .AddSticker { .. } | .AddText { .. } | .AddShape { .. } | .AddGraphic { .. } | .UpdateGraphic { .. }
+        | .AddAdjustment { .. } | .DetachAudio { .. } | .SplitSound { .. } | .ReplaceSpeech { .. }
+        | .ReplaceClip { .. } => .Media
+        .MoveClip { .. } | .MoveClips { .. } | .TrimClip { .. } | .SplitClip { .. } | .FreezeFrame { .. }
+        | .DeleteClips { .. } | .DuplicateClip { .. } | .DuplicateAsLayer { .. } => .Placement
+        .UpdateClip { .. } | .SetAnimation { .. } | .SetLoop { .. } | .SetTransition { .. } | .SetKeyframes { .. }
+        | .SetEffects { .. } => .Clip
+        .UpdateTrack { .. } | .SetCanvas { .. } | .RenameProject { .. } | .SetScript { .. } | .SetTemplate { .. }
+        | .LinkTracks { .. } => .Tracks
+        .RelinkAssets { .. } | .SetThumbnail { .. } | .RemoveThumbnail { .. } | .SetReelCandidates { .. }
+        | .UpdateReelCandidate { .. } | .SetChapters { .. } => .Beside
+        .AddCaptions { .. } | .ReplaceCaptions { .. } | .RippleDeleteRanges { .. } | .CutSpeech { .. } => .Captions
+        .RestoreSpeechCuts { .. } | .SpeedUpRanges { .. } | .ZoomRanges { .. } | .ApplyMotion { .. } => .Ranges
+        .PasteClips { .. } | .SplitScreen { .. } | .SetLayout { .. } | .ReplaceMainClips { .. }
+        | .PasteAttributes { .. } | .RestyleTrack { .. } | .UseTemplate { .. } => .Layouts
+        .AddTimeline { .. } | .DuplicateTimeline { .. } | .RenameTimeline { .. } | .MoveTimeline { .. }
+        | .DeleteTimeline { .. } | .OpenTimeline { .. } | .CopyClipsToTimeline { .. } => .Timelines
+        .MarkKeyWord { .. } => .KeyWord
+        .CorrectWords { .. } => .Words
+    }
+}
+
+priv fn apply_edit(mut p: nz.model.Project, move cmd: EditCmd) -> EditOutcome needs { Ids, Drawing } fails { nz.model.Error } {
+    let out: EditOutcome = std.Default.default()
+    let moved: Option<(str, i64)> = .None
+    let moving = cmd is .MoveClip { .. }
+    let colours = cmd is .AddCaptions { .. } | .ReplaceCaptions { .. } | .AddGraphic { .. } | .UpdateGraphic { .. }
+    match group_of(cmd) {
+        .Media => apply_media(mut p, cmd, mut out, mut moved)?
+        .Placement => apply_placement(mut p, cmd, mut out, mut moved)?
+        .Clip => apply_clip(mut p, cmd)?
+        .Tracks => apply_tracks(mut p, cmd)?
+        .Beside => apply_beside(mut p, cmd)?
+        .Captions => apply_captions(mut p, cmd, mut out)?
+        .Ranges => apply_ranges(mut p, cmd, mut out)?
+        .Layouts => apply_layouts(mut p, cmd, mut out)?
+        .Timelines => apply_timelines(mut p, cmd, mut out)?
+        .KeyWord => { if cmd is .MarkKeyWord { clip_id, word, marked } { mark_key_word(mut p, clip_id, word, marked)? } }
+        .Words => { if move cmd is .CorrectWords { corrections } { correct_words(mut p, corrections.clone())? } }
+    }
+    if pack_main(mut p, moved) is .Some(added) && !moving {
+        let min = min_duration(p)
+        ripple_others(mut p, added.0, added.1, min)
+    }
+    if colours { match_captions_to_graphics(mut p) }
+    tidy(mut p)
+    clamp_timing_windows(mut p)
+    p.version = p.format()
+    out
+}
+
+priv fn apply_timelines(mut p: nz.model.Project, move cmd: EditCmd, mut out: EditOutcome) needs { Ids, Drawing } fails { nz.model.Error } {
+    match move cmd {
+        .AddTimeline { name, width, height } => {
+            let size = canvas_size(width, height)?
+            p.add_timeline(name)?
+            resize(mut p, size)?
+        }
+        .DuplicateTimeline { timeline_id, name, width, height } => {
+            let size = canvas_size(width, height)?
+            p.duplicate_timeline(timeline_id, name)?
+            resize(mut p, size)?
+        }
+        .RenameTimeline { timeline_id, name } => p.rename_timeline(timeline_id, name)?
+        .MoveTimeline { timeline_id, index } => p.move_timeline(timeline_id, index)?
+        .DeleteTimeline { timeline_id } => p.delete_timeline(timeline_id)?
+        .OpenTimeline { timeline_id } => p.open(timeline_id)?
+        .CopyClipsToTimeline { clip_ids, timeline_id, at_us } => copy_clips_to(mut p, clip_ids, timeline_id, at_us, mut out)?
+        _ => fail wrong_group()
+    }
+}
+
+priv fn resize(mut p: nz.model.Project, size: Option<(u32, u32)>) needs { Ids, Drawing } fails { nz.model.Error } {
+    let .Some((width, height)) = size else { return }
+    let _ = p.apply(EditCmd.SetCanvas { width, height, background: .None, background_blur: .None, fps: .None })?
+}
+
+priv fn copy_clips_to(mut p: nz.model.Project, clip_ids: Vec<str>, timeline_id: str, at_us: Option<i64>, mut out: EditOutcome)
+    needs { Ids, Drawing } fails { nz.model.Error } {
+    let from = p.open_timeline().0
+    if from == timeline_id { fail bad("The clips are on this timeline; paste or duplicate them instead") }
+    let clips: Vec<CopiedClip> = []
+    for id in clip_ids {
+        let (ti, ci) = place_of(p, id)?
+        let t = p.tracks[ti]
+        clips.push(CopiedClip { clip: t.clips[ci].clone(), track_id: t.id.clone(), track_kind: t.kind, keep_in_place: t.keep_in_place })
+    }
+    let unit = p.canvas.unit()
+    p.open(timeline_id)?
+    let end: Option<i64> = .None
+    for t in p.tracks { for c in t.clips { end = .Some(std.num.max(end ?? c.end_us(), c.end_us())) } }
+    let _ = p.apply(EditCmd.PasteClips { clips, at_us: at_us ?? end ?? 0, unit: .Some(unit) })?
+    out.skipped.clear()
+    p.open(from)?
+}

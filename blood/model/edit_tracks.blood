@@ -1,0 +1,235 @@
+namespace nz.model.edit
+
+priv fn track_index(p: nz.model.Project, id: str) -> Option<u64> {
+    for i in 0..p.tracks.len() { if p.tracks[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn place_of(p: nz.model.Project, id: str) -> (u64, u64) fails { nz.model.Error } {
+    match p.find_clip(id) { .Some(at) => at, .None => fail bad("Unknown clip") }
+}
+
+priv fn asset_of(p: nz.model.Project, id: str) -> nz.model.Asset fails { nz.model.Error } {
+    match p.asset(id) { .Some(asset) => asset.to_owned(), .None => fail bad("Unknown media") }
+}
+
+priv fn is_free(p: nz.model.Project, track: u64, start: i64, end: i64) -> bool {
+    for c in p.tracks[track].clips { if end > c.start_us && start < c.end_us() { return false } }
+    true
+}
+
+priv fn is_free_beside(p: nz.model.Project, track: u64, start: i64, end: i64, ignore: str) -> bool {
+    for c in p.tracks[track].clips { if c.id != ignore && end > c.start_us && start < c.end_us() { return false } }
+    true
+}
+
+priv fn all_fit(p: nz.model.Project, track: u64, clips: [nz.model.Clip]) -> bool {
+    for c in clips { if !is_free(p, track, c.start_us, c.end_us()) { return false } }
+    true
+}
+
+priv fn reading_for(p: nz.model.Project, clips: [nz.model.Clip]) -> Option<str> {
+    if clips.len() == 0 { return .None }
+    let id = clips[0].reading_id()?
+    if !is_said(p, clips, id) { return clips[0].reading.clone() }
+    let copy: u64 = 1
+    while is_said(p, clips, "$id+$copy") { copy += 1 }
+    .Some("$id+$copy")
+}
+
+priv fn is_said(p: nz.model.Project, clips: [nz.model.Clip], id: str) -> bool {
+    for there in nz.model.timelines.every_clip(p.tracks, p.speech_cuts) {
+        if !(there.reading_id() is .Some(reading) && reading == id) { continue }
+        for clip in clips { if says_the_same(there, clip) { return true } }
+    }
+    false
+}
+
+priv fn is_read_aloud(p: nz.model.Project, clip: nz.model.Clip) -> bool {
+    p.clip_asset(clip) is .Some(asset) && asset.speech is .Some(_)
+}
+
+priv fn new_track_beside(p: nz.model.Project, at: u64, side: TrackSide, kind: nz.model.TrackKind) -> u64 fails { nz.model.Error } {
+    let audio = kind is .Audio
+    if (p.tracks[at].kind is .Audio) != audio {
+        fail bad("A new track for this clip goes beside ${if audio { "an audio" } else { "a video or text" }} track")
+    }
+    if (side is .Above) != audio { return at + 1 }
+    if at == 0 { fail bad("Nothing goes below the main track") }
+    at
+}
+
+priv struct TrackLook { name: str, translation: Option<str>, muted: bool, hidden: bool }
+
+@overflow(wrap)
+priv fn move_clips_onto(
+    mut p: nz.model.Project,
+    ids: [str],
+    offset_us: i64,
+    track_id: str,
+    side: Option<TrackSide>,
+    mut out: EditOutcome,
+) needs { Ids } fails { nz.model.Error } {
+    let .Some(at) = track_index(p, track_id) else { fail bad("Unknown track") }
+    if side is .None && track_id == MAIN_TRACK {
+        fail bad("The main track is magnetic; move clips onto it one at a time with moveClip")
+    }
+    let clips: Vec<nz.model.Clip> = []
+    let from: Vec<u64> = []
+    for id in ids {
+        let (ti, ci) = place_of(p, id)?
+        from.push(ti)
+        clips.push(p.tracks[ti].clips.remove(ci) ?? fail bad("Unknown clip"))
+    }
+    if from.is_empty() { return }
+    let first = from[0]
+    let (kind, keep) = (p.tracks[first].kind, p.tracks[first].keep_in_place)
+    let together = first != 0 && p.tracks[first].clips.is_empty()
+    for ti in from {
+        if p.tracks[ti].kind != kind { fail bad("Only clips of one kind go onto one track") }
+        if ti != first { together = false }
+    }
+    let t = p.tracks[first]
+    let look = TrackLook { name: t.name.clone(), translation: t.translation.clone(), muted: t.muted, hidden: t.hidden }
+    clips.sort_by_key { c => c.start_us }
+    for i in 1..clips.len() {
+        if clips[i - 1].end_us() > clips[i].start_us {
+            fail bad("These clips overlap in time, so they cannot go onto one track")
+        }
+    }
+    let offset = std.num.max(offset_us, -clips[0].start_us)
+    for c in mut clips { c.start_us += offset }
+    let target = at
+    if side is .Some(beside) {
+        target = insert_track(mut p, new_track_beside(p, at, beside, kind)?, kind, keep)
+    } else {
+        if p.tracks[at].kind != kind {
+            fail bad("These clips go onto a track of their kind, or a new track beside it with newTrack")
+        }
+        if !all_fit(p, at, clips) { target = insert_track(mut p, at + 1, kind, keep) }
+    }
+    if together && p.tracks[target].clips.is_empty() {
+        p.tracks[target].name = look.name
+        p.tracks[target].translation = look.translation
+        p.tracks[target].muted = look.muted
+        p.tracks[target].hidden = look.hidden
+    }
+    for clip in move clips {
+        out.select.push(clip.id.clone())
+        p.tracks[target].clips.push(clip)
+    }
+}
+
+priv fn insert_track(mut p: nz.model.Project, at: u64, kind: nz.model.TrackKind, keep_in_place: bool) -> u64 needs { Ids } {
+    let name = match kind { .Video => "Overlay", .Audio => "Audio", .Text => "Text" }
+    let place = std.num.min(std.num.max(at, 1), p.tracks.len())
+    let track = nz.model.Track { id: Ids.new_id(), kind, name, keep_in_place, clips: [], translation: .None }
+    p.tracks.insert(place, track) ?? ()
+    place
+}
+
+priv fn detach_audio(mut p: nz.model.Project, clip_id: str) -> str needs { Ids } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let clip = p.tracks[ti].clips[ci].clone()
+    let .Media(m) = clip.content else { fail bad("Only video clips have sound to detach") }
+    if !(p.tracks[ti].kind is .Video) { fail bad("This clip is already sound on its own track") }
+    let asset = asset_of(p, m.asset_id)?
+    if !(asset.kind is .Video) || !asset.has_audio || m.volume <= 0.0 { fail bad("This clip has no sound to detach") }
+    let sound = nz.model.Clip.new(Ids.new_id(), clip.start_us, clip.duration_us, nz.model.ClipContent.Media(nz.model.MediaClip {
+        flip_horizontal: false,
+        flip_vertical: false,
+        cutout: .None,
+        chroma_key: .None,
+        eye_contact: false,
+        stabilize: .None,
+        enhance: false,
+        transform: std.Default.default(),
+        adjust: std.Default.default(),
+        shape: .None,
+        background: .None,
+        log: .None,
+        lut: .None,
+        ..m.clone()
+    }))
+    let _ = p.tracks[ti].clips[ci].edit_media { mut m => m.volume = 0.0 }
+    let target = free_track(mut p, .Audio, clip.start_us, clip.end_us(), false)
+    let id = sound.id.clone()
+    p.tracks[target].clips.push(sound)
+    id
+}
+
+priv fn top_video(p: nz.model.Project, end: u64) -> u64 {
+    let top: u64 = 0
+    for i in 0..end { if p.tracks[i].kind is .Video { top = i } }
+    top
+}
+
+priv fn free_track(mut p: nz.model.Project, kind: nz.model.TrackKind, start: i64, end: i64, keep_in_place: bool) -> u64 needs { Ids } {
+    let below = p.tracks.len()
+    if kind is .Video {
+        for i in 1..p.tracks.len() {
+            if shows_title(p, i, start, end) {
+                below = i
+                break
+            }
+        }
+    }
+    for i in 1..below {
+        let t = p.tracks[i]
+        if t.kind == kind && !t.is_captions() && !t.locked && t.keep_in_place == keep_in_place && is_free(p, i, start, end) {
+            return i
+        }
+    }
+    let at = if kind is .Video { top_video(p, below) + 1 } else { p.tracks.len() }
+    insert_track(mut p, at, kind, keep_in_place)
+}
+
+priv fn shows_title(p: nz.model.Project, i: u64, start: i64, end: i64) -> bool {
+    p.tracks[i].kind is .Text && !p.tracks[i].is_captions() && !is_free(p, i, start, end)
+}
+
+priv fn sticker_track(mut p: nz.model.Project, start: i64, end: i64) -> u64 needs { Ids } {
+    let title: Option<u64> = .None
+    for i in 1..p.tracks.len() { if shows_title(p, i, start, end) { title = .Some(i) } }
+    let .Some(over) = title else { return free_track(mut p, .Video, start, end, false) }
+    for i in over + 1..p.tracks.len() {
+        if p.tracks[i].kind is .Video && !p.tracks[i].locked && is_free(p, i, start, end) { return i }
+    }
+    insert_track(mut p, std.num.max(top_video(p, p.tracks.len()), over) + 1, .Video, false)
+}
+
+priv fn add_overlay(mut p: nz.model.Project, move clip: nz.model.Clip, mut out: EditOutcome) needs { Ids } {
+    let track = free_track(mut p, .Video, clip.start_us, clip.end_us(), false)
+    out.select.push(clip.id.clone())
+    p.tracks[track].clips.push(clip)
+}
+
+priv fn source_limit(p: nz.model.Project, clip: nz.model.Clip) -> Option<i64> {
+    let asset = p.clip_asset(clip)?
+    if clip.is_freeze() || asset.kind is .Image { .None } else { .Some(asset.duration_us) }
+}
+
+priv fn caption_track(p: nz.model.Project, track_id: str) -> u64 fails { nz.model.Error } {
+    if track_index(p, track_id) is .Some(i) && p.tracks[i].is_captions() { return i }
+    fail bad("Unknown captions track: replaceCaptions needs a text track named Captions")
+}
+
+priv fn clamp_timing_windows(mut p: nz.model.Project) { for track in mut p.tracks { clamp_timing(mut track) } }
+
+priv fn tidy(mut p: nz.model.Project) {
+    p.tracks.retain { t => t.id == MAIN_TRACK || !t.clips.is_empty() }
+    for t in mut p.tracks { t.clips.sort_by_key { c => c.start_us } }
+}
+
+priv fn settle_graphic(p: nz.model.Project, mut clip: nz.model.Clip) needs { Drawing } fails { nz.model.Error } {
+    nz.model.scene.settle_cues(p, mut clip)
+    let format: u32 = if nz.model.scene.has_fields(clip) { nz.model.scene.API }
+        else if nz.model.scene.has_three(clip) { nz.model.scene.THREE_API }
+        else { 0 }
+    if format > 0 {
+        let _ = clip.edit_graphic { mut g => {
+            let _ = g.scene.edit_object { mut map => map.insert("api", nz.serde.Value.Unsigned(format.to_u64())) }
+        } }
+    }
+    if Drawing.check_graphic(p, clip) is .Some(why) { fail bad("GRAPHIC_BROKEN: $why") }
+}

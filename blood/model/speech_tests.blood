@@ -1,0 +1,42 @@
+namespace nz.model.speech
+
+priv const S: i64 = 1_000_000
+
+/// A word every second of the 10 s talking-head video: "w0" at 0.2 to 0.6 s, "w1" at 1.2 to 1.6 s and so on.
+priv fn said(asset_id: str) -> Map<str, Vec<Word>> {
+    let words: Vec<Word> = []
+    for i in 0i64..10 { words.push(Word { start_us: i * S + 200_000, end_us: i * S + 600_000, text: "w$i", probability: 1.0 }) }
+    let out: Map<str, Vec<Word>> = Map.new()
+    out.insert(asset_id.clone(), words)
+    out
+}
+
+priv fn after(text: str) -> nz.model.Project { nz.model.recorded_tests.project(text) }
+
+test "detached sound is heard once and moves its words" {
+    let words = said("v")
+    let detached = after(nz.model.recorded_tests.talk_detached())
+    assert map_words(detached, words).len() == 10
+    let moved = after(nz.model.recorded_tests.talk_sound_moved())
+    let placed = map_words(moved, words)
+    assert placed[0].text == "w0" && placed[0].start_us == 1_200_000
+    assert speech_layout_key(moved) != speech_layout_key(detached)
+    let sound = moved.tracks[1].clips[0].id.clone()
+    for w in placed { assert w.clip_id == sound }
+}
+
+test "muted, silenced and music clips say nothing" {
+    let with_song = after(nz.model.recorded_tests.talk_with_song())
+    assert with_song.tracks[1].clips.len() == 1
+    assert map_words(with_song, said("song")).is_empty()
+    assert map_words(with_song, said("v")).len() == 10
+    assert map_words(after(nz.model.recorded_tests.talk_muted()), said("v")).is_empty()
+}
+
+test "the key changes only when speech moves" {
+    let key = speech_layout_key(after(nz.model.recorded_tests.talk()))
+    let titled = after(nz.model.recorded_tests.talk_titled())
+    assert titled.tracks[0].clips[0].content is .Media(m) && m.volume == 0.5 && m.transform.scale == 1.2
+    assert speech_layout_key(titled) == key
+    assert speech_layout_key(after(nz.model.recorded_tests.talk_cut())) != key
+}

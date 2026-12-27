@@ -1,0 +1,58 @@
+namespace nz.model.edit
+
+priv fn apply_tracks(mut p: nz.model.Project, move cmd: EditCmd) fails { nz.model.Error } {
+    match move cmd {
+        .UpdateTrack { track_id, muted, hidden, keep_in_place, locked } => {
+            let .Some(i) = track_index(p, track_id) else { fail bad("Unknown track") }
+            if muted is .Some(x) { p.tracks[i].muted = x }
+            if hidden is .Some(x) { p.tracks[i].hidden = x }
+            if keep_in_place is .Some(x) {
+                if x && !(p.tracks[i].kind is .Audio) { fail bad("Only audio tracks can keep their place while cutting") }
+                p.tracks[i].keep_in_place = x
+            }
+            if locked is .Some(x) { p.tracks[i].locked = x }
+        }
+        .RenameProject { name } => {
+            let kept = nz.model.trimmed(name).to_owned()
+            if !kept.is_empty() { p.name = kept }
+        }
+        .SetScript { text } => {
+            let (chars, most) = (nz.model.count_chars(text), nz.model.MAX_SCRIPT_CHARS)
+            if chars > most { fail bad("The script has $chars characters; keep it to $most at most, about an hour of speech") }
+            p.script = if nz.model.trimmed(text).is_empty() { "" } else { text }
+        }
+        .SetTemplate { template } => {
+            if template is .Some(t) { check_template(t)? }
+            p.template = template
+        }
+        .LinkTracks { linked } => { p.unlinked = !linked }
+        .SetCanvas { .. } => fail not_ported("setCanvas")
+        _ => fail wrong_group()
+    }
+}
+
+priv fn apply_beside(mut p: nz.model.Project, move cmd: EditCmd) fails { nz.model.Error } {
+    match move cmd {
+        .RelinkAssets { assets } => { for asset in move assets { relink(mut p, asset)? } }
+        .SetThumbnail { thumbnail } => {
+            p.thumbnails.retain { t => t.format != thumbnail.format }
+            p.thumbnails.push(thumbnail)
+            p.thumbnails.sort_by_key { t => if t.format is .Cover9x16 { 0u8 } else { 1u8 } }
+        }
+        .RemoveThumbnail { format } => p.thumbnails.retain { t => t.format != format }
+        .SetReelCandidates { candidates } => {
+            p.reel_candidates = candidates
+            p.reel_candidates.sort_by_key { c => c.start_us }
+        }
+        .UpdateReelCandidate { candidate } => {
+            let .Some(i) = p.reel_candidates.find_index({ c => c.id == candidate.id }) else { fail bad("Unknown reel candidate") }
+            p.reel_candidates[i] = candidate
+            p.reel_candidates.sort_by_key { c => c.start_us }
+        }
+        .SetChapters { chapters } => {
+            for c in mut chapters { c.title = nz.model.trimmed(c.title).to_owned() }
+            p.chapters = chapters
+        }
+        _ => fail wrong_group()
+    }
+}
