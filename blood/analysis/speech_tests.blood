@@ -44,7 +44,9 @@ priv fn spin(done: std.sync.Atomic<bool>) { while !done.load(.Relaxed) { } }
         defer Recogniser.close(move r)
         r.new_state()?
         let pass = Pass { language: nz.analysis.ggml.language_id("en") }
-        let recognised = try r.recognise(tone(5), .None, pass, "Recognising", { => true }, { _ => () })
+        let sound = std.sync.Shared.new(tone(5))
+        defer std.sync.Shared.release(move sound)
+        let recognised = try r.recognise(sound, .None, pass, "Recognising", { => true }, { _ => () })
         assert recognised is .Err(why) && why.message == "CANCELLED: transcription cancelled"
         // Whisper asked once, after the encoder, and stopped there instead of decoding.
         assert nz.analysis.native.Speech.polls(r.native()?) == 1

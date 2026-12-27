@@ -132,31 +132,27 @@ fn recognise_regions(
     let windows = r.gains_by_windows()?
     for (first, stop) in groups(regions) {
         let group = regions[first..stop]
-        let texts: Vec<Option<nz.analysis.Transcript>> = if group.len() == 1 || !windows {
-            Vec.filled<Option<nz.analysis.Transcript>>(group.len(), .None)
-        } else {
-            recognise_window(
+        let texts: Vec<Option<nz.analysis.Transcript>> = []
+        if group.len() > 1 && windows {
+            texts = recognise_window(
                 mut r, audio, group, transcript.language, hint, { => cancelled() },
-                { heard => progress((done + heard).to_f32() / total) },
+                done, total, { p => progress(p) },
             )?
         }
         // Those of the window that came out are counted already.
-        let at = done
-        for k in 0..group.len() { if texts[k].is_some() { at += group[k].1 - group[k].0 } }
-        let k: u64 = 0
-        for text in move texts {
+        for k in 0..texts.len() { if texts[k].is_some() { done += group[k].1 - group[k].0 } }
+        for k in 0..group.len() {
+            let known: Option<nz.analysis.Transcript> = if k < texts.len() { std.mem.take(mut texts[k]) } else { .None }
             let place = group[k]
-            k += 1
-            let said = match move text {
-                .Some(said) => said,
+            let said = match move known {
+                .Some(text) => text,
                 .None => {
-                    let len = place.1 - place.0
                     let alone = recognise_alone(
-                        mut r, audio, place, transcript.language, hint, { => cancelled() },
-                        { part => progress((at.to_f32() + len.to_f32() * part) / total) },
+                        mut r, audio, place, transcript.language, hint, { => cancelled() }, done, total,
+                        { p => progress(p) },
                     )?
-                    at += len
-                    progress(at.to_f32() / total)
+                    done += place.1 - place.0
+                    progress(done.to_f32() / total)
                     alone
                 }
             }
@@ -167,7 +163,6 @@ fn recognise_regions(
             left -= 1
             recognised(transcript, left > 0)
         }
-        for (start, end) in group { done += end - start }
     }
 }
 
@@ -178,21 +173,26 @@ priv fn recognise_alone(
     language: str,
     hint: [i32],
     cancelled: () -> bool,
-    within: (f32) -> (),
+    done: u64,
+    total: f32,
+    progress: (f32) -> (),
 ) -> nz.analysis.Transcript needs { nz.analysis.Hearing } fails { nz.engine.Error } {
     let (compact, mapping) = nz.analysis.speech.compact_audio(audio, [place])
     let pass = nz.analysis.speech.Pass { language: nz.analysis.ggml.language_id(language), hint }
+    let speech = std.sync.Shared.new(move compact)
+    defer std.sync.Shared.release(move speech)
+    let (from, len) = (done.to_f32(), (place.1 - place.0).to_f32())
     // A long region without a pause would otherwise report nothing until it is done.
     r.recognise(
-        compact, .None, pass, "Recognising speech region", { => cancelled() },
-        { percent => within(std.num.clamp(percent, 0, 100).to_f32() / 100.0) },
+        speech, .None, pass, "Recognising speech region", { => cancelled() },
+        { percent => progress((from + len * std.num.clamp(percent, 0, 100).to_f32() / 100.0) / total) },
     )?
     let (said, _, _) = r.said(mapping, false, { => cancelled() })?
     said
 }
 
-/// The regions of one window, each written twice or more; `None` for one whose texts do not agree. `heard` counts the samples
-/// of those that do.
+/// The regions of one window, each written twice or more; `None` for one whose texts do not agree. `progress` counts the
+/// samples of those that do on top of the `done` ones, out of `total`.
 priv fn recognise_window(
     mut r: nz.analysis.speech.Recogniser,
     audio: [f32],
@@ -200,21 +200,25 @@ priv fn recognise_window(
     language: str,
     hint: [i32],
     cancelled: () -> bool,
-    heard: (u64) -> (),
+    done: u64,
+    total: f32,
+    progress: (f32) -> (),
 ) -> Vec<Option<nz.analysis.Transcript>> needs { nz.analysis.Hearing } fails { nz.engine.Error } {
-    let window: Vec<f32> = Vec.with_capacity<f32>(nz.analysis.speech.WINDOW)
+    let sound: Vec<f32> = Vec.with_capacity<f32>(nz.analysis.speech.WINDOW)
     let mapping: Vec<nz.analysis.speech.Mapping> = []
     let places: Vec<(u64, u64)> = []
     for (start, end) in regions {
-        if !window.is_empty() {
-            let to = (window.len() + FRAME - 1) / FRAME * FRAME + BETWEEN * FRAME
-            nz.analysis.speech.push_silence(mut window, to - window.len())
+        if !sound.is_empty() {
+            let to = (sound.len() + FRAME - 1) / FRAME * FRAME + BETWEEN * FRAME
+            nz.analysis.speech.push_silence(mut sound, to - sound.len())
         }
-        let from = window.len()
+        let from = sound.len()
         mapping.push(nz.analysis.speech.Mapping { compact_start: from, source_start: start, len: end - start })
         places.push((from / FRAME, (from + end - start + FRAME - 1) / FRAME))
-        nz.analysis.speech.push_samples(mut window, audio[start..end])
+        nz.analysis.speech.push_samples(mut sound, audio[start..end])
     }
+    let window = std.sync.Shared.new(move sound)
+    defer std.sync.Shared.release(move window)
     let number = r.next_window()
     let id = nz.analysis.ggml.language_id(language)
     let together: Option<Text> = .None
@@ -265,7 +269,7 @@ priv fn recognise_window(
         for i in agree { if written[i].sure >= written[best].sure { best = i } }
         let chosen = written.find_index({ t => completes(t.words, written[best].words) }) ?? best
         came_out += regions[k].1 - regions[k].0
-        heard(came_out)
+        progress((done + came_out).to_f32() / total)
         texts.push(.Some(written[chosen].said.clone()))
     }
     texts
@@ -274,7 +278,7 @@ priv fn recognise_window(
 /// Writes the frames `place` of a window. No text that goes round in a loop, that is not sure or that repeats itself.
 priv fn write(
     mut r: nz.analysis.speech.Recogniser,
-    window: [f32],
+    window: std.sync.Shared<Vec<f32>>,
     number: u64,
     place: (u64, u64),
     heard: [u8],

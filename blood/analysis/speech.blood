@@ -103,7 +103,9 @@ fn transcribe<E>(
     }
     let r = Recogniser.load(model_path)?
     defer Recogniser.close(move r)
-    let (speech, _) = compact_audio(audio, first_regions(regions))
+    let (compact, _) = compact_audio(audio, first_regions(regions))
+    let speech = std.sync.Shared.new(move compact)
+    defer std.sync.Shared.release(move speech)
     if transcript.language == "auto" {
         let (heard, sure) = r.detect(speech, likely, { => cancelled() })?
         if cancelled() { fail cancelled_error() }
@@ -276,7 +278,7 @@ fn Recogniser.next_window(mut r: Recogniser) -> u64 {
 /// The language `speech` is in and whether Whisper is sure of it. Its own state: recognising on the detecting one marked the
 /// first region as no speech. Without the user's names, which are often English and would pull a Czech take towards English.
 priv fn Recogniser.detect(
-    mut r: Recogniser, speech: [f32], likely: Option<str>, cancelled: () -> bool,
+    mut r: Recogniser, speech: std.sync.Shared<Vec<f32>>, likely: Option<str>, cancelled: () -> bool,
 ) -> (str, bool) needs { nz.analysis.Hearing } fails { nz.engine.Error } {
     r.new_state()?
     r.recognise(speech, .None, Pass {}, "Detecting the spoken language", { => cancelled() }, { _ => () })?
@@ -301,10 +303,15 @@ priv fn Recogniser.chances(r: Recogniser) -> Vec<(str, f32)> needs { nz.analysis
 }
 
 /// The language Whisper is sure `speech` is in. Leaves the state unfit for recognising.
-priv fn Recogniser.hears(mut r: Recogniser, speech: [f32]) -> Option<str> needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+priv fn Recogniser.hears(
+    mut r: Recogniser, speech: std.sync.Shared<Vec<f32>>,
+) -> Option<str> needs { nz.analysis.Hearing } fails { nz.engine.Error } {
     r.new_state()?
     let chances: Vec<f32> = Vec.filled<f32>(std.num.max(nz.analysis.native.Speech.languages(), 0).to_u64(), 0.0)
-    let id = nz.analysis.native.Speech.hears(r.native()?, speech, 4, mut chances.view_of_mut())
+    let raw = r.native()?
+    let id = std.sync.Shared.with(speech) { samples =>
+        nz.analysis.native.Speech.hears(raw, samples, 4, mut chances.view_of_mut())
+    }
     if id < 0 || id.to_u64() >= chances.len() || chances[id.to_u64()] < SURE { return .None }
     nz.analysis.ggml.language_code(id)
 }
@@ -343,7 +350,7 @@ priv fn reason(code: i32) -> str {
 /// percentage of the audio.
 fn Recogniser.recognise(
     mut r: Recogniser,
-    audio: [f32],
+    audio: std.sync.Shared<Vec<f32>>,
     piece: Option<Piece>,
     pass: Pass,
     doing: str,
@@ -365,7 +372,7 @@ fn Recogniser.recognise(
         }
         let code: i32 = 7
         if !r.fails_for_test("recognition") {
-            code = heard_through(raw, asked, pass.hint, audio, { => cancelled() }, { p => progress(p) })
+            code = heard_through(raw, asked, pass.hint, audio, { => cancelled() }, { p => progress(p) })?
         }
         r.encoded = if code == 0 && piece is .Some(p) { .Some(p.window) } else { .None }
         if code == 0 { return }
@@ -376,37 +383,63 @@ fn Recogniser.recognise(
     }
 }
 
+/// A pass of whisper.cpp for a thread of its own.
+priv linear struct Job {
+    raw: nz.analysis.native.Recogniser
+    asked: nz.analysis.native.Asked
+    hint: Vec<i32>
+    audio: std.sync.Shared<Vec<f32>>
+    done: std.sync.Sink<i32>
+}
+
+priv fn run(move job: Job) needs { nz.analysis.native.Speech } {
+    let Job { raw, asked, hint, audio, done } = move job
+    let code = std.sync.Shared.with(audio) { samples => nz.analysis.native.Speech.full(raw, asked, hint, samples) }
+    std.sync.Shared.release(move audio)
+    let _ = done.send(code)
+    std.sync.Sink.release(move done)
+}
+
 /// Runs a pass of whisper.cpp beside this thread, which asks `cancelled` meanwhile and reports how far it is. whisper.cpp
 /// stops after its current encoder or decoder step.
 priv fn heard_through(
     raw: nz.analysis.native.Recogniser,
     asked: nz.analysis.native.Asked,
     hint: [i32],
-    audio: [f32],
+    audio: std.sync.Shared<Vec<f32>>,
     cancelled: () -> bool,
     progress: (i32) -> (),
-) -> i32 needs { std.tasks.Tasks, nz.analysis.native.Speech } {
+) -> i32 needs { std.sys.Threads, nz.analysis.native.Speech } fails { nz.engine.Error } {
     nz.analysis.native.Speech.stop(raw, cancelled())
-    let done = std.sync.WaitFlag.new()
-    let code: i32 = scope {
-        let pass = fork {
-            let code = nz.analysis.native.Speech.full(raw, asked, hint, audio)
-            done.notify_all()
-            code
+    let results = std.sync.Channel.unbounded<i32>()
+    defer std.sync.Channel.release(move results)
+    let job = Job { raw, asked, hint: hint.to_vec(), audio: audio.share(), done: results.sink() }
+    let thread = match std.sys.Thread.spawn(move job, .{ name: .Some("speech") }, { move job => run(move job) }) {
+        .Ok(thread) => thread,
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Job { audio, done, .. } = move arg
+            std.sync.Shared.release(move audio)
+            std.sync.Sink.release(move done)
+            fail nz.engine.Error.new("The system starts no thread for speech recognition")
         }
-        let last: i32 = -1
-        while !done.wait_timeout(ASK_EVERY_NS) {
-            if cancelled() { nz.analysis.native.Speech.stop(raw, true) }
-            let now = nz.analysis.native.Speech.percent(raw)
-            if now != last {
-                last = now
-                progress(now)
-            }
-        }
-        pass.join_ok()
     }
-    std.sync.WaitFlag.close(move done)
-    code
+    defer std.sys.Thread.join(move thread)
+    let last: i32 = -1
+    while true {
+        match results.recv_timeout(ASK_EVERY_NS) {
+            .Ok(code) => return code,
+            .Err(.Timeout) => {}
+            .Err(.Closed) => fail nz.engine.Error.new("Speech recognition ended without an answer")
+        }
+        if cancelled() { nz.analysis.native.Speech.stop(raw, true) }
+        let now = nz.analysis.native.Speech.percent(raw)
+        if now != last {
+            last = now
+            progress(now)
+        }
+    }
+    0
 }
 
 priv fn segment_bytes(raw: nz.analysis.native.Recogniser, s: i32, mut buffer: Vec<u8>) -> Option<u64> needs { nz.analysis.native.Speech } {

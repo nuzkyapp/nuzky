@@ -29,7 +29,6 @@ pub fn align_transcript(
     )?
     if cancelled() { fail nz.analysis.speech.cancelled_error() }
     nz.analysis.boundaries.refine_words(mut transcript.words, pcm.samples(), placed)
-    let measured = placed.contains(true)
     let candidates: Vec<nz.analysis.restarts.Candidate> = []
     for k in 0..regions.len() {
         let from = nz.analysis.speech.sample_us(regions[k].0) - 200000
@@ -49,36 +48,11 @@ pub fn align_transcript(
             candidates.push(nz.analysis.restarts.Candidate { place: regions[k], range: ranges[k], heard: own, score, missing })
         }
     }
-    let count = candidates.len()
-    let recogniser: Option<nz.analysis.speech.Recogniser> = .None
-    defer nz.analysis.restarts.close(move recogniser)
-    for i in 0..count {
-        let c = candidates[count - 1 - i]
-        if cancelled() { fail nz.analysis.speech.cancelled_error() }
-        progress(0.8 + 0.2 * i.to_f32() / count.to_f32())
-        let pieces = nz.analysis.restarts.pieces(c)
-        if pieces.len() < 2 { continue }
-        if recogniser.is_none() {
-            let before = std.mem.replace(mut recogniser, .Some(nz.analysis.speech.Recogniser.load(model)?))
-            nz.analysis.restarts.close(move before)
-        }
-        let replacement = nz.analysis.restarts.recognise_again(
-            mut recogniser, audio, pieces, transcript.language, names, { => cancelled() },
-            { p => progress(0.8 + 0.2 * (i.to_f32() + p * 0.5) / count.to_f32()) },
-        )?
-        let (score, _) = nz.analysis.restarts.mismatch(replacement.words, c.heard)
-        if !(score + 0.01 < c.score) { continue }
-        let again = aligner.align(
-            mut replacement.words, audio, { => cancelled() },
-            { p => progress(0.8 + 0.2 * (i.to_f32() + 0.5 + p * 0.5) / count.to_f32()) },
-        )?
-        if cancelled() { fail nz.analysis.speech.cancelled_error() }
-        nz.analysis.boundaries.refine_words(mut replacement.words, pcm.samples(), again)
-        if again.contains(true) { measured = true }
-        nz.analysis.restarts.put_in(mut transcript, c, move replacement)
-    }
+    let again = nz.analysis.restarts.retry(
+        mut transcript, candidates, pcm.samples(), audio, aligner, model, names, { => cancelled() }, { p => progress(0.8 + 0.2 * p) },
+    )?
     progress(1.0)
-    measured
+    again || placed.contains(true)
 }
 
 /// Hears each transcript sent on `transcripts`, the words so far as recognition goes on, with the word timing model of its
@@ -137,6 +111,48 @@ fn word_at(words: [nz.model.speech.Word], at: i64) -> u64 {
         if (words[mid].start_us + words[mid].end_us) / 2 < at { low = mid + 1 } else { high = mid }
     }
     low
+}
+
+/// Recognises the regions of `candidates` again, cut at the silences near what is missing, and keeps what comes closer to
+/// what the model heard. True when the model measured one of the new words.
+fn retry<S: nz.engine.audio.Sound>(
+    mut transcript: nz.analysis.Transcript,
+    candidates: [Candidate],
+    sound: S,
+    audio: [f32],
+    aligner: nz.analysis.Aligner,
+    model: str,
+    names: [str],
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> bool needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let recogniser: Option<nz.analysis.speech.Recogniser> = .None
+    defer close(move recogniser)
+    let measured = false
+    let count = candidates.len()
+    for i in 0..count {
+        let c = candidates[count - 1 - i]
+        if cancelled() { fail nz.analysis.speech.cancelled_error() }
+        progress(i.to_f32() / count.to_f32())
+        let pieces = pieces(c)
+        if pieces.len() < 2 { continue }
+        if recogniser.is_none() {
+            close(std.mem.replace(mut recogniser, .Some(nz.analysis.speech.Recogniser.load(model)?)))
+        }
+        let again = recognise_again(
+            mut recogniser, audio, pieces, transcript.language, names, { => cancelled() },
+            { p => progress((i.to_f32() + p * 0.5) / count.to_f32()) },
+        )?
+        if !(mismatch(again.words, c.heard).0 + 0.01 < c.score) { continue }
+        let placed = aligner.align(
+            mut again.words, audio, { => cancelled() }, { p => progress((i.to_f32() + 0.5 + p * 0.5) / count.to_f32()) },
+        )?
+        if cancelled() { fail nz.analysis.speech.cancelled_error() }
+        nz.analysis.boundaries.refine_words(mut again.words, sound, placed)
+        if placed.contains(true) { measured = true }
+        put_in(mut transcript, c, move again)
+    }
+    measured
 }
 
 fn close(move r: Option<nz.analysis.speech.Recogniser>) needs { std.sys.Fs, nz.analysis.native.Speech } {

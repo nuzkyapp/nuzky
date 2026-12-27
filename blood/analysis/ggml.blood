@@ -5,7 +5,7 @@ pub bundle Host = { nz.engine.Host, std.tasks.Tasks, nz.analysis.native.Speech }
 
 /// What recognition needs of `Host` beside the sound.
 pub bundle Hearing = {
-    std.sys.Fs, std.sys.Clock, std.Log, nz.sys.Vars, nz.sys.Machine, std.tasks.Tasks, nz.analysis.native.Speech,
+    std.sys.Fs, std.sys.Clock, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, std.tasks.Tasks, nz.analysis.native.Speech,
 }
 
 /// Where the models are: `models` in Nuzky's data folder.

@@ -1,0 +1,43 @@
+namespace nz.analysis.clarity
+
+/// A hiss with the bands of a voice that comes in words, or a steady one.
+priv fn sound(seed: u32, gain: f32, words: bool) -> Vec<f32> {
+    let state = seed
+    let low: f32 = 0.0
+    let out: Vec<f32> = []
+    for i in 0..192000u64 {
+        state = std.u32.wrapping_add(std.u32.wrapping_mul(state, 1664525), 1013904223)
+        low += 0.2 * ((state >> 8u32).to_f32() / 8388608.0 - 1.0 - low)
+        let value = if !words || i / 14400 % 2 == 0 { low * gain } else { 0.0 }
+        out.push(value)
+        out.push(value)
+    }
+    out
+}
+
+priv fn levels(samples: [f32]) -> nz.analysis.BandLevels {
+    let levels = nz.analysis.BandLevels.new()
+    for at in 0..samples.len() / 9600 { levels.push(samples[at * 9600..(at + 1) * 9600]) }
+    levels
+}
+
+priv fn over(voice: nz.analysis.BandLevels, db: f32) -> f64 {
+    let rest = levels(sound(2, 0.3 * std.f32.pow(10.0, db / 20.0), false))
+    nz.analysis.clarity(voice, rest, 0, 4000000) ?? -1.0
+}
+
+test "the_index_falls_as_the_music_rises_and_only_where_it_plays" {
+    let voice = levels(sound(1, 0.3, true))
+    let silence: Vec<f32> = Vec.filled<f32>(384000, 0.0)
+    assert (nz.analysis.clarity(voice, levels(silence), 0, 4000000) ?? 0.0) > 0.99
+    let steps = [over(voice, -20.0), over(voice, -10.0), over(voice, 0.0), over(voice, 10.0)]
+    assert steps[0] > 0.95 && steps[0] > steps[1] && steps[1] > steps[2] && steps[2] > steps[3] && steps[3] < 0.3
+    // As loud as the speech, a sound leaves half of it.
+    assert std.f64.abs(steps[2] - 0.5) < 0.06
+    let late = sound(2, 0.3, false)
+    for i in 0..192000u64 { late[i] = 0.0 }
+    let rest = levels(late)
+    assert (nz.analysis.clarity(voice, rest, 0, 280000) ?? 0.0) > 0.99
+    assert (nz.analysis.clarity(voice, rest, 2400000, 2680000) ?? 1.0) < 0.6
+    assert nz.analysis.clarity(voice, rest, 20000000, 21000000) == .None
+}
