@@ -15,7 +15,6 @@ use crate::effects::transition_window;
 use crate::media::VideoDecoder;
 use crate::model::{AssetKind, Clip, ClipContent, TrackKind};
 use crate::proxy::{PHONE, proxy_path, used};
-use crate::retime::Retime;
 use crate::worker::{Patience, VideoWorker};
 
 /// The longest a jump to the last frame before a keyframe, which decodes everything since the keyframe before, may
@@ -30,8 +29,6 @@ const BACKWARDS: f64 = 0.75;
 const TRIES: usize = 2;
 /// With more videos at once than this a copy is made without trying.
 const MOST_AT_ONCE: usize = 4;
-/// Up to this speed a clip plays in time where `FORWARDS` holds.
-const FASTEST: f64 = 1.0 / FORWARDS;
 /// Places in the video tried.
 const SPOTS: i64 = 4;
 const PLAYED_US: i64 = 1_000_000;
@@ -167,7 +164,7 @@ fn last_before_keyframe(file: &mut VideoDecoder, t_us: i64, duration: i64) -> Re
 }
 
 /// How many videos the preview decodes at once at most where each asset shows, by its id: those over each other or in a
-/// transition, one played faster counting as many.
+/// transition, and more than are tried where one plays faster than recorded.
 pub fn at_once(project: &Project) -> HashMap<&str, usize> {
     let mut shown: Vec<(i64, i64, usize, &str)> = Vec::new();
     for track in project.tracks.iter().filter(|track| track.kind == TrackKind::Video && !track.hidden) {
@@ -195,13 +192,10 @@ pub fn at_once(project: &Project) -> HashMap<&str, usize> {
     most
 }
 
-/// How many videos at normal speed `clip` costs as much as; too many to try above `FASTEST`, as its one decoder does not
-/// keep up as several do.
+/// One, or too many to try where `clip` plays faster than recorded or on a ramp: only normal speed is tried.
 fn decoders(clip: &Clip) -> usize {
-    let Some(map) = Retime::of(clip) else { return 1 };
-    let speeds = (0..=16).map(|i| map.speed_at(clip.duration_us as f64 * f64::from(i) / 16.0));
-    let fastest = speeds.fold(1.0, f64::max);
-    if fastest > FASTEST { MOST_AT_ONCE + 1 } else { fastest.ceil() as usize }
+    let faster = matches!(&clip.content, ClipContent::Media { speed, ramp, .. } if *speed > 1.0 || !ramp.is_empty());
+    if faster { MOST_AT_ONCE + 1 } else { 1 }
 }
 
 #[cfg(test)]
@@ -230,7 +224,7 @@ mod tests {
             (over.id, over.kind, over.hidden) = ("over".into(), TrackKind::Video, false);
             let main = project.tracks.iter_mut().find(|track| track.id == crate::edit::MAIN_TRACK).unwrap();
             main.clips = vec![clip(media("alone", 0, 1.0)), clip(media("below", 1_000_000, 1.0))];
-            over.clips = vec![clip(media("over", 1_500_000, 1.0)), clip(media("fast", 5_000_000, 2.5))];
+            over.clips = vec![clip(media("over", 1_500_000, 1.0)), clip(media("fast", 5_000_000, 1.5))];
             let mut hidden = over.clone();
             (hidden.id, hidden.hidden) = ("hidden".into(), true);
             project.tracks.extend([over, hidden]);
