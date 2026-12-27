@@ -184,8 +184,8 @@ export const api = {
   library: () => invoke<Library>("library"),
   /** The project's picture, or null when it has none. */
   projectPoster: (path: string) => invoke<ProjectPoster | null>("project_poster", { path }),
-  /** A frame of the open timeline as a PNG data URL, or null when it cannot be drawn. */
-  exportPicture: (epoch: string) => invoke<string | null>("export_picture", { expectedEpoch: epoch }),
+  /** A frame of the timeline as a PNG data URL, or null when it cannot be drawn. */
+  exportPicture: (timelineId: string, epoch: string) => invoke<string | null>("export_picture", { timelineId, expectedEpoch: epoch }),
   searchSaid: (query: string, collection: string | null = null) => invoke<Said>("search_said", { query, collection }),
   /** For a project that is not open; the open one is renamed with an edit. */
   renameProject: (path: string, name: string) => invoke<void>("rename_project", { path, name }),

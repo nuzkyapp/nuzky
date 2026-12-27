@@ -238,11 +238,11 @@ function holds(project: Project) {
   return [count(clips, "clip"), count(titles, "title"), captions && "captions", audio && "audio"].filter(Boolean).join(", ");
 }
 
-function ProjectThumb({ project }: { project: Project }) {
+function ProjectThumb({ timelineId, width, height }: { timelineId?: string; width: number; height: number }) {
   useEditor((s) => s.snap?.revision);
   return (
     <span data-export-picture className="relative flex h-[63px] w-[112px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-stage text-muted after:absolute after:inset-0 after:rounded-lg after:border after:border-white/[.08]">
-      <ExportPicture image={exportPicture()} waiting={<FormatShape width={project.canvas.width} height={project.canvas.height} size={26} />} />
+      <ExportPicture image={exportPicture(timelineId)} waiting={<FormatShape width={width} height={height} size={26} />} />
     </span>
   );
 }
@@ -572,6 +572,7 @@ export function ExportDialog() {
   const misfits = several && what === "video" && options.preset ? chosen.filter((t) => !fits(options.preset!, t)) : [];
   const format = formatOf(made.codec);
   const goingOut = chosen.length === 1 ? `“${chosen[0].name}”` : `${chosen.length} timelines`;
+  const pictured = several && !chosen.some((t) => t.id === openId) ? chosen[0] : undefined;
   /** How long all that goes out is, and what each timeline of several comes to. */
   const total = several ? chosen.reduce((sum, t) => sum + t.durationUs, 0) : length;
   const sizeOf = (t: TimelineInfo) => {
@@ -684,7 +685,7 @@ export function ExportDialog() {
           ? { w: 0, h: 0, fps: 0, durationUs: total }
           : { ...size, fps: options.fps, durationUs: length };
     const many = files && files.length > 1 ? { name: `${files.length} timelines of ${project.name}`, files: files.length } : { name: fileOf(alone) };
-    const facts: ExportStarted = { projectPath: snap?.path ?? null, path: alone, folder: folderOf(path), ...many, ...picture, image: exportPicture(), startedAtMs: Date.now() };
+    const facts: ExportStarted = { projectPath: snap?.path ?? null, path: alone, folder: folderOf(path), ...many, ...picture, image: exportPicture(files?.some((f) => f.timelineId === openId) ? undefined : (files?.[0]?.timelineId ?? undefined)), startedAtMs: Date.now() };
     try {
       if (files) {
         useEditor.setState({ exportJobId: null });
@@ -859,7 +860,7 @@ export function ExportDialog() {
             </IconButton>
           </div>
           <div className="flex min-w-0 items-center gap-3.5 px-5">
-            <ProjectThumb project={project} />
+            <ProjectThumb timelineId={pictured?.id} width={pictured?.width ?? project.canvas.width} height={pictured?.height ?? project.canvas.height} />
             <div className="flex min-w-0 flex-col gap-1">
               <span className="truncate text-[14px] leading-[17px] font-semibold text-fg">{project.name}</span>
               <Facts

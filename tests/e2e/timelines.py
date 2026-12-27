@@ -140,6 +140,13 @@ input.dispatchEvent(new Event('input', {bubbles: true})); return true;"""), 5)
         r.check(f'the export dialog shows the whole picture of {name}', whole and whole['fit'] == 'contain', r.s.run(PICTURE))
         r.shot(f'export-picture-{name}')
         close_dialog(r)
+    open_dialog(r)
+    r.s.run(CHECK, 'Timeline 1')
+    r.s.run(CHECK, 'Short')
+    other = wait(lambda: (p := r.s.run(PICTURE)) and p['shape'] > 1 and p, 30)
+    r.check('the export dialog shows the timeline chosen instead of the open one', other, r.s.run(PICTURE))
+    r.shot('export-picture-chosen')
+    close_dialog(r)
 
     # Both as one job.
     open_dialog(r)
