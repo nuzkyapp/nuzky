@@ -1,0 +1,597 @@
+namespace nz.text
+
+/// Text laid out and coloured, straight RGBA, and the output pixels per canvas pixel it was drawn at. Large text is drawn
+/// at a lower scale than asked for, so a layer is sized with this one.
+@derive(Eq) pub struct TextImage { pub width: u32, pub height: u32, pub data: Vec<u8>, pub scale: f32 }
+
+/// A picture a renderer keeps: `id` never names another one, so a texture can be kept by it.
+@derive(Copy, Eq, Show) pub struct Drawn { pub id: u64, pub width: u32, pub height: u32, pub scale: f32 }
+
+/// Bytes of a text.
+@derive(Copy, Eq, Show) pub struct Range { pub start: u64, pub end: u64 }
+
+/// Counts of the expensive steps, so a benchmark can show they do not happen per frame.
+@derive(Copy, Eq, Show) pub struct TextStats {
+    /// Shaping, glyph rasterising and outline dilation of one text at one size.
+    pub layouts: u64 = 0
+    /// Colouring a layout into an image: once per text, and once per spoken word of a karaoke caption.
+    pub paints: u64 = 0
+}
+
+priv const MAX_GLYPH_PX: f32 = 2048.0
+priv const MAX_RASTER_SIDE: u64 = 8192
+priv const MAX_RASTER_PIXELS: u64 = 16 * 1024 * 1024
+priv const MAX_TEXT_CACHE: u64 = 512
+priv const MAX_TEXT_CACHE_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_LAYOUT_CACHE: u64 = 64
+priv const MAX_LAYOUT_CACHE_BYTES: u64 = 32 * 1024 * 1024
+priv const MAX_RASTER_SCALE: f32 = 8.0
+priv const MIN_RASTER_SCALE: f32 = 0.01
+priv const EVEN_WITHIN: f32 = 0.1
+priv const MAX_LAYOUT_SIDE: f32 = 4.0 * 7680.0
+priv const MAX_TEXT_LINES: f32 = 1000.0
+priv const MEASURE_SCALE: f32 = 0.25
+
+/// Draws titles and captions with their outline, shadow and box, and keeps the pictures by text, style and size. Karaoke
+/// captions also keep their layout, so the spoken word changes colour without laying out again.
+pub linear struct TextRenderer {
+    priv fonts: Fonts
+    priv drawn: Map<str, u64> = Map.new()
+    priv pictures: Vec<TextImage> = []
+    priv picture_bytes: u64 = 0
+    priv first_id: u64 = 0
+    priv layouts: Map<str, Layout> = Map.new()
+    priv stats: TextStats = TextStats {}
+}
+
+/// The installed fonts, those in the folder `added`, and the bundled ones in place of any installed copy. `locale` is the
+/// person's language, such as `zh-TW`.
+pub fn TextRenderer.new(added: Option<str>, locale: str) -> TextRenderer needs { Type, std.sys.Fs, std.sys.Env } {
+    TextRenderer { fonts: Fonts.installed(added, locale) }
+}
+
+/// Only the bundled fonts, for tests.
+pub fn TextRenderer.bundled() -> TextRenderer needs { Type } { TextRenderer { fonts: Fonts.bundled() } }
+
+pub fn TextRenderer.close(move r: TextRenderer) needs { Type } {
+    let TextRenderer { fonts, .. } = move r
+    fonts.close()
+}
+
+/// Bundled families first, then installed families, each group sorted and unique.
+pub fn TextRenderer.font_families(r: TextRenderer) -> Vec<str> {
+    let bundled = bundled_families()
+    let out = bundled.clone()
+    for family in r.fonts.families() { if !bundled.contains(family) { out.push(family.clone()) } }
+    out
+}
+
+/// Whether text in `family` is drawn in it: bundled and installed families match by exact name. Text in any other family
+/// is drawn in [[DEFAULT_FAMILY]].
+pub fn TextRenderer.has_family(r: TextRenderer, family: str) -> bool { r.fonts.has_family(family) }
+
+/// The weights from 100 to 900 a text in `family` can pick, each drawn as the family's nearest one.
+pub fn TextRenderer.font_weights(mut r: TextRenderer, family: Option<str>) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for range in r.fonts.weight_ranges(r.fonts.drawn_family(family)) {
+        let weight = whole_weight(range.0)
+        while weight <= whole_weight(range.1) {
+            out.push(weight)
+            weight += 100
+        }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+priv fn whole_weight(weight: u16) -> u16 { std.num.clamp((weight.to_u32() + 50) / 100 * 100, 100, 900).to_u16() }
+
+priv fn Fonts.drawn_family(f: Fonts, family: Option<str>) -> str {
+    if family is .Some(name) { if f.has_family(name) { return name.clone() } }
+    DEFAULT_FAMILY.clone()
+}
+
+/// Draws `text` with `style` scaled by `scale`, output pixels per canvas pixel. `max_width` is the wrap width in output
+/// pixels at the requested scale.
+pub fn TextRenderer.render(mut r: TextRenderer, text: str, style: nz.model.TextStyle, scale: f32, max_width: f32) -> Drawn needs { Type } {
+    r.render_spoken(text, style, scale, max_width, .None, [])
+}
+
+/// Like [[TextRenderer.render]], with the words at `keys` of `text` filled in the colour of `style.keywords`, or
+/// `nz.model.KEYWORD_COLOR` without it, and the word at `spoken` in `style.highlight`, over a key word too. Every variant
+/// uses the same layout, so the size and wrapping never change between words. The layout is kept, so a new spoken word only
+/// repaints colours; shaping, glyph rasterising and the outline happen once per text, never per frame.
+pub fn TextRenderer.render_spoken(
+    mut r: TextRenderer, text: str, style: nz.model.TextStyle, scale: f32, max_width: f32, spoken: Option<Range>, keys: [Range]
+) -> Drawn needs { Type } {
+    let karaoke = style.highlight.is_some() || style.keywords.is_some() || keys.len > 0
+    let lit: Vec<Range> = []
+    if spoken is .Some(range) { if style.highlight.is_some() && range.start < range.end { lit.push(range) } }
+    let layout_key = "${scale.to_bits()} ${max_width.to_bits()} ${text.len()} $text $style"
+    let key = "$layout_key"
+    for range in lit { key.push(" lit ${range.start} ${range.end}") }
+    for range in keys { key.push(" key ${range.start} ${range.end}") }
+    if r.drawn.lookup_str(key) is .Some(id) { return r.kept(id) }
+    let image = if karaoke {
+        if !r.layouts.contains_str(layout_key) {
+            let layout = lay_out(mut r.fonts, mut r.stats, text, style, scale, max_width)
+            let bytes = layout.bytes()
+            for kept in r.layouts.values_view() { bytes += kept.bytes() }
+            if r.layouts.len() >= MAX_LAYOUT_CACHE || bytes > MAX_LAYOUT_CACHE_BYTES { r.layouts.clear() }
+            r.layouts.insert(layout_key.clone(), move layout)
+        }
+        paint_kept(mut r, layout_key, style, keys, lit)
+    } else {
+        r.stats.paints += 1
+        paint(lay_out(mut r.fonts, mut r.stats, text, style, scale, max_width), style, [], [])
+    }
+    if r.pictures.len() >= MAX_TEXT_CACHE || r.picture_bytes + image.data.len() > MAX_TEXT_CACHE_BYTES {
+        r.first_id += r.pictures.len()
+        r.pictures.clear()
+        r.drawn.clear()
+        r.picture_bytes = 0
+    }
+    let id = r.first_id + r.pictures.len()
+    r.picture_bytes += image.data.len()
+    r.pictures.push(move image)
+    r.drawn.insert(key, id)
+    r.kept(id)
+}
+
+priv fn paint_kept(mut r: TextRenderer, key: str, style: nz.model.TextStyle, keys: [Range], lit: [Range]) -> TextImage needs { Type } {
+    let .Some(layout) = r.layouts.get_view_str(key) else { return TextImage { width: 0, height: 0, data: [], scale: 1.0 } }
+    r.stats.paints += 1
+    let key_mask = word_mask(mut r.fonts, layout, keys)
+    let lit_mask = word_mask(mut r.fonts, layout, lit)
+    paint(layout, style, key_mask, lit_mask)
+}
+
+priv fn TextRenderer.kept(r: TextRenderer, id: u64) -> Drawn {
+    let image = r.pictures[id - r.first_id]
+    Drawn { id, width: image.width, height: image.height, scale: image.scale }
+}
+
+/// The picture of `d`; none once the renderer has let it go, which only another `render` does.
+pub fn TextRenderer.picture(r: TextRenderer, d: Drawn) -> Option<view TextImage> from { r } {
+    if d.id < r.first_id { return .None }
+    r.pictures.get_view(d.id - r.first_id)
+}
+
+/// How wide `text` is on one line in `style` with its outline and box, in canvas pixels before a transform's scale: it
+/// stays on one line while this is no more than the wrap width.
+pub fn TextRenderer.line_width(mut r: TextRenderer, text: str, style: nz.model.TextStyle) -> f32 needs { Type } {
+    let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE)
+    let line = style.clone()
+    line.max_lines = .Some(1)
+    widest(shape_caption(mut r.fonts, text, line, size, MAX_LAYOUT_SIDE, .Left).lines) + 2.0 * text_pad(style, size)
+}
+
+/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
+pub fn TextRenderer.text_height(mut r: TextRenderer, text: str, style: nz.model.TextStyle, max_width: f32) -> f32 needs { Type } {
+    let drawn = r.render(text, style, MEASURE_SCALE, max_width * MEASURE_SCALE)
+    drawn.height.to_f32() / drawn.scale
+}
+
+/// How often text was laid out and painted since the renderer started, for benchmarks.
+pub fn TextRenderer.stats(r: TextRenderer) -> TextStats { r.stats }
+
+priv fn finite_clamp(value: f32, least: f32, most: f32) -> f32 { if value.is_finite() { value.clamp(least, most) } else { least } }
+
+priv fn outline_width(style: nz.model.TextStyle, size: f32) -> f32 {
+    let unit = nz.model.unit_of(nz.model.MAX_CANVAS_SIDE, nz.model.MAX_CANVAS_SIDE)
+    finite_clamp(style.stroke_width, 0.0, nz.model.max_stroke_width(size, unit))
+}
+
+priv fn text_pad(style: nz.model.TextStyle, size: f32) -> f32 {
+    let pad_box: f32 = if style.background.is_some() { size * 0.3 } else { 0.0 }
+    std.f32.ceil(outline_width(style, size)) + std.f32.ceil(pad_box) + 2.0
+}
+
+priv fn letter_spacing(style: nz.model.TextStyle) -> f32 {
+    finite_clamp(style.letter_spacing, nz.model.MIN_LETTER_SPACING, nz.model.MAX_LETTER_SPACING)
+}
+
+priv fn line_spacing(style: nz.model.TextStyle, size: f32) -> f32 {
+    finite_clamp(style.line_spacing, nz.model.MIN_LINE_SPACING, nz.model.MAX_LINE_SPACING) * size
+}
+
+priv fn widest(lines: [Line]) -> f32 {
+    let w: f32 = 0.0
+    for line in lines { w = std.f32.max(w, line.w) }
+    w
+}
+
+priv struct Caption { lines: Vec<Line>, typed_lines: u64, starts: Vec<u64>, typed: Option<Vec<u64>> }
+
+priv fn shape_caption(mut f: Fonts, text: str, style: nz.model.TextStyle, size: f32, wrap: f32, align: Align) -> Caption needs { Type } {
+    let line_height = size * 1.2 + line_spacing(style, size)
+    let family = f.drawn_family(style.font_family)
+    let weight = nearest_weight(f.weight_ranges(family), style.weight())
+    let spacing = letter_spacing(style)
+    let features: Vec<(str, u32)> = if spacing != 0.0 { [("liga", 0), ("clig", 0)] } else { [] }
+    let (shown, typed) = cased(if nz.unicode.trim(text).is_empty() { " " } else { text.clone() }, style.letter_case)
+    let requests = emoji_requests(shown)
+    let lines: Vec<Paragraph> = []
+    for range in text_lines(shown) {
+        let looks: Vec<Look> = []
+        let at = range.0
+        for request in requests {
+            if request.start < range.0 || request.end > range.1 { continue }
+            if request.start > at { looks.push(Look { end: request.start - range.0, face: 0 }) }
+            looks.push(Look { end: request.end - range.0, face: 1 })
+            at = request.end
+        }
+        if at < range.1 || looks.is_empty() { looks.push(Look { end: range.1 - range.0, face: 0 }) }
+        lines.push(Paragraph { text: shown[range.0..range.1].clone(), looks })
+    }
+    let faces: Vec<Span> = [Span { text: "", family, weight }, Span { text: "", family: EMOJI_FAMILY.clone(), weight }]
+    let setting = Setting {
+        size, line_height, wrap: if style.max_lines == .Some(1) { .None } else { .Some(wrap) }
+        width: .Some(wrap), height: .Some(std.f32.max(MAX_TEXT_LINES * line_height, MAX_LAYOUT_SIDE)), align, letter_spacing: spacing, features
+    }
+    Caption { lines: f.lay_out_lines(lines, Styled { faces, setting }), typed_lines: lines.len(), starts: line_starts(shown), typed }
+}
+
+priv fn even_wrap(mut f: Fonts, text: str, style: nz.model.TextStyle, size: f32, wrap: f32, laid: [Line]) -> f32 needs { Type } {
+    let total: f32 = 0.0
+    for line in laid { total += line.w }
+    let (narrow, wide) = (total / laid.len.to_f32() * 0.9, wrap)
+    while wide - narrow > EVEN_WITHIN * size {
+        let width = (narrow + wide) / 2.0
+        let lines = shape_caption(mut f, text, style, size, width, .Left).lines
+        if lines.len() <= laid.len && lines.find_index({ line => !(line.w <= width) }).is_none() { wide = width } else { narrow = width }
+    }
+    wide
+}
+
+@derive(Copy) priv struct PlacedGlyph { start: u64, key: GlyphKey, x: i32, y: i32 }
+
+priv struct Layout {
+    w: u64, h: u64, scale: f32, radius: f32, inset: f32
+    fill: Vec<u8>, colour: Vec<u8>, outline: Option<Vec<u8>>, shadow: Option<Vec<u8>>, glyphs: Vec<PlacedGlyph>
+}
+
+priv const PLACED_BYTES: u64 = 40
+
+priv fn Layout.bytes(l: Layout) -> u64 {
+    let masks: u64 = 1 + (if l.outline.is_some() { 1u64 } else { 0u64 }) + (if l.shadow.is_some() { 1u64 } else { 0u64 })
+    l.fill.len() * masks + l.colour.len() + l.glyphs.len() * PLACED_BYTES
+}
+
+priv fn lay_out(mut f: Fonts, mut stats: TextStats, text: str, style: nz.model.TextStyle, scale: f32, requested_width: f32) -> Layout needs { Type } {
+    let wanted = finite_clamp(scale, MIN_RASTER_SCALE, MAX_RASTER_SCALE)
+    let max_width = finite_clamp(requested_width / wanted, 1.0, MAX_LAYOUT_SIDE)
+    let look = style.clone()
+    loop {
+        stats.layouts += 1
+        let size = finite_clamp(look.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE)
+        let stroke = outline_width(look, size)
+        let wrap = std.f32.max(max_width - 2.0 * text_pad(look, size), size)
+        let align: Align = match look.align { .Left => .Left, .Center => .Center, .Right => .Right }
+        let caption = shape_caption(mut f, text, look, size, wrap, align)
+        if look.even_lines && caption.typed_lines == 1 && caption.lines.len() > 1 {
+            let even = even_wrap(mut f, text, look, size, wrap, caption.lines)
+            if even < wrap {
+                wrap = even
+                caption = shape_caption(mut f, text, look, size, wrap, align)
+            }
+        }
+        let most = if look.max_lines is .Some(most) { std.num.max(most.to_u64(), caption.typed_lines) } else { std.u64.MAX }
+        let fit = std.f32.min(wrap / widest(caption.lines), if caption.lines.len() > most { 0.95 } else { 1.0 })
+        if fit < 0.999 && size * fit >= 1.0 {
+            look.font_size = size * fit
+            look.stroke_width = stroke * fit
+            continue
+        }
+        break raster(mut f, caption, look, size, wrap, wanted)
+    }
+}
+
+priv fn raster(mut f: Fonts, caption: Caption, style: nz.model.TextStyle, size: f32, wrap: f32, wanted: f32) -> Layout needs { Type } {
+    let (stroke, spacing, between) = (outline_width(style, size), letter_spacing(style), line_spacing(style, size))
+    let shadow: Option<((f32, f32), f32)> = if style.shadow is .Some(shadow) { .Some(shadow.in_pixels(size)) } else { .None }
+    let room: f32 = if shadow is .Some(s) { std.f32.ceil(std.f32.max(s.0.0.abs(), s.0.1.abs()) + s.1) } else { 0.0 }
+    let pad = (text_pad(style, size) + room).to_i32().to_f32()
+    let line_w = widest(caption.lines)
+    let (left, right, text_h) = (std.f32.MAX, std.f32.MIN, 0.0f32)
+    for line in caption.lines {
+        for glyph in line.glyphs {
+            left = std.f32.min(left, glyph.x)
+            right = std.f32.max(right, glyph.x + glyph.w - spacing * size)
+        }
+        text_h = std.f32.max(text_h, line.top + size * 1.2)
+    }
+    let start = match style.align { .Left => 0.0, .Center => (wrap - line_w) / 2.0, .Right => wrap - line_w }
+    line_w = std.f32.max(line_w - spacing * size, 0.0)
+    if spacing < 0.0 && left <= right {
+        start = left
+        line_w = right - left
+    }
+    let x0 = std.f32.floor(start).to_i32().to_i64()
+    let canvas_w = std.f32.max(std.f32.ceil(line_w) + 2.0 * pad, 1.0)
+    let canvas_h = std.f32.max(std.f32.ceil(text_h) + 2.0 * pad, 1.0)
+    let scale = raster_scale(canvas_w, canvas_h, wanted, size)
+    let (w, h) = (pixels(canvas_w, scale), pixels(canvas_h, scale))
+    w = std.num.clamp(w, 1, MAX_RASTER_SIDE)
+    h = std.num.clamp(h, 1, std.num.min(MAX_RASTER_SIDE, MAX_RASTER_PIXELS / w))
+
+    let fill = Vec.filled<u8>(w * h, 0)
+    let colour: Vec<u8> = []
+    let glyphs: Vec<PlacedGlyph> = []
+    for line in caption.lines {
+        let line_start = if line.line < caption.starts.len() { caption.starts[line.line] } else { 0 }
+        for glyph in line.glyphs {
+            let offset = ((pad.to_i64() - x0).to_f32() * scale, (line.y - between / 2.0 + pad) * scale)
+            let (key, x, y) = glyph.physical(offset, scale)
+            let start = line_start + glyph.start
+            if caption.typed is .Some(typed) { if start < typed.len() { start = typed[start] } }
+            let placed = PlacedGlyph { start, key, x, y }
+            stamp(mut f, placed, mut fill, mut colour, true, w, h)
+            glyphs.push(placed)
+        }
+    }
+
+    let outline: Option<Vec<u8>> = if stroke > 0.0 { .Some(dilate(fill, w, h, stroke * scale)) } else { .None }
+    let shadow_mask: Option<Vec<u8>> = .None
+    if shadow is .Some(s) {
+        let (dx, dy) = (std.f32.round(s.0.0 * scale), std.f32.round(s.0.1 * scale))
+        let mask = if outline is .Some(o) { shifted(o, w, h, dx, dy) } else { shifted(fill, w, h, dx, dy) }
+        box_blur(mut mask, w, h, s.1 * scale)
+        shadow_mask = .Some(move mask)
+    }
+    let inset = room * scale
+    let radius = std.f32.min(finite_clamp(style.box_radius, 0.0, 1.0) * size * scale, (std.num.min(w, h).to_f32() - 2.0 * inset) / 2.0)
+    Layout { w, h, scale, radius: std.f32.max(radius, 0.0), inset, fill, colour, outline, shadow: shadow_mask, glyphs }
+}
+
+priv fn pixels(canvas: f32, scale: f32) -> u64 { std.f32.ceil(canvas * scale).to_u64() }
+
+priv fn raster_scale(canvas_w: f32, canvas_h: f32, wanted: f32, size: f32) -> f32 {
+    let scale = std.f32.min(wanted, MAX_GLYPH_PX / size)
+    scale = std.f32.min(scale, MAX_RASTER_SIDE.to_f32() / std.f32.max(canvas_w, canvas_h))
+    scale = std.f32.min(scale, std.f32.sqrt(MAX_RASTER_PIXELS.to_f32() / (canvas_w * canvas_h)))
+    scale = std.f32.max(scale, MIN_RASTER_SCALE)
+    while scale > MIN_RASTER_SCALE {
+        let (w, h) = (pixels(canvas_w, scale), pixels(canvas_h, scale))
+        if std.num.max(w, h) <= MAX_RASTER_SIDE && w * h <= MAX_RASTER_PIXELS { break }
+        scale = std.f32.max(scale * 0.999, MIN_RASTER_SCALE)
+    }
+    scale
+}
+
+priv fn emoji_requests(text: str) -> Vec<Range> {
+    let chars = [c for c in text.char_indices()]
+    let out: Vec<Range> = []
+    let i: u64 = 0
+    while i < chars.len() {
+        if i + 1 >= chars.len() || chars[i + 1].1 != 0xFE0F {
+            i += 1
+            continue
+        }
+        let start = chars[i].0
+        i += 2
+        while i < chars.len() {
+            let c = chars[i].1
+            if c == 0x200D {
+                i += 2
+            } else if c == 0xFE0F || c == 0x20E3 || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0xE0020 && c <= 0xE007F) {
+                i += 1
+            } else {
+                break
+            }
+        }
+        out.push(Range { start, end: if i < chars.len() { chars[i].0 } else { text.len() } })
+    }
+    out
+}
+
+priv fn cased(move text: str, letter_case: nz.model.LetterCase) -> (str, Option<Vec<u64>>) {
+    if letter_case == .None { return (text, .None) }
+    let shown = ""
+    let typed: Vec<u64> = []
+    let word_start = true
+    for (at, c) in text.char_indices() {
+        let upper = letter_case == .Upper || (letter_case == .Title && word_start && nz.unicode.char.is_alphabetic(c))
+        if upper {
+            nz.unicode.char.push_uppercase(mut shown, c)
+        } else if letter_case == .Lower {
+            nz.unicode.char.push_lowercase(mut shown, c)
+        } else {
+            shown.push_scalar(c)
+        }
+        word_start = nz.unicode.char.is_whitespace(c) || (word_start && !nz.unicode.char.is_alphanumeric(c))
+        while typed.len() < shown.len() { typed.push(at) }
+    }
+    typed.push(text.len())
+    (shown, .Some(typed))
+}
+
+priv fn word_mask(mut f: Fonts, layout: Layout, ranges: [Range]) -> Vec<u8> needs { Type } {
+    if ranges.len == 0 { return [] }
+    let mask = Vec.filled<u8>(layout.w * layout.h, 0)
+    let none: Vec<u8> = []
+    for glyph in layout.glyphs {
+        for range in ranges {
+            if glyph.start < range.start || glyph.start >= range.end { continue }
+            stamp(mut f, glyph, mut mask, mut none, false, layout.w, layout.h)
+            break
+        }
+    }
+    mask
+}
+
+priv fn stamp(mut f: Fonts, glyph: PlacedGlyph, mut mask: Vec<u8>, mut colour: Vec<u8>, with_colour: bool, w: u64, h: u64) needs { Type } {
+    let .Some(image) = f.glyph(glyph.key) else { return }
+    if image.colour {
+        if !with_colour { return }
+        if colour.is_empty() { colour = Vec.filled<u8>(w * h * 4, 0) }
+    }
+    let (x0, y0) = (glyph.x.to_i64() + image.left.to_i64(), glyph.y.to_i64() - image.top.to_i64())
+    let (iw, ih) = (image.width.to_i64(), image.height.to_i64())
+    let (from, to) = (std.num.max(0, -x0), std.num.min(iw, w.to_i64() - x0))
+    if from >= to { return }
+    for row in std.num.max(0, -y0)..std.num.max(0, std.num.min(ih, h.to_i64() - y0)) {
+        let source = (row * iw).to_u64()
+        let target = ((y0 + row) * w.to_i64() + x0 + from).to_u64()
+        for step in 0..(to - from).to_u64() {
+            let s = source + from.to_u64() + step
+            if image.colour {
+                lay_over(mut colour, (target + step) * 4, image.data, s * 4)
+            } else if image.data[s] > mask[target + step] {
+                mask[target + step] = image.data[s]
+            }
+        }
+    }
+}
+
+priv fn lay_over(mut to: Vec<u8>, at: u64, from_: [u8], source: u64) {
+    let sa = from_[source + 3].to_f32() / 255.0
+    let da = to[at + 3].to_f32() / 255.0 * (1.0 - sa)
+    let a = sa + da
+    if a <= 0.0 { return }
+    for k in 0..3u64 { to[at + k] = std.f32.round((from_[source + k].to_f32() * sa + to[at + k].to_f32() * da) / a).to_u8() }
+    to[at + 3] = std.f32.round(a * 255.0).to_u8()
+}
+
+priv fn shifted(mask: [u8], w: u64, h: u64, right: f32, down: f32) -> Vec<u8> {
+    let out = Vec.filled<u8>(w * h, 0)
+    let (dx, dy) = (right.to_i64(), down.to_i64())
+    let (wide, high) = (w.to_i64(), h.to_i64())
+    if dx <= -wide || dx >= wide || dy <= -high || dy >= high { return out }
+    let len = (wide - std.num.max(dx, -dx)).to_u64()
+    for y in std.num.max(dy, 0)..std.num.min(high, high + dy) {
+        let to = (y * wide + std.num.max(dx, 0)).to_u64()
+        out.copy_from_slice(to, mask, ((y - dy) * wide + std.num.max(-dx, 0)).to_u64(), len)
+    }
+    out
+}
+
+priv fn box_blur(mut mask: Vec<u8>, w: u64, h: u64, radius: f32) {
+    let k = std.f32.round(radius / 3.0).to_u64()
+    if k == 0 { return }
+    let line = Vec.filled<u8>(std.num.max(w, h), 0)
+    for _ in 0..3u64 {
+        for y in 0..h { blur_line(mut mask, y * w, 1, w, k, mut line) }
+        for x in 0..w { blur_line(mut mask, x, w, h, k, mut line) }
+    }
+}
+
+priv fn blur_line(mut mask: Vec<u8>, start: u64, step: u64, n: u64, k: u64, mut line: Vec<u8>) {
+    let window = (2 * k + 1).to_u32()
+    let sum: u32 = 0
+    for i in 0..n {
+        line[i] = mask[start + i * step]
+        if i < k { sum += line[i].to_u32() }
+    }
+    for i in 0..n {
+        if i + k < n { sum += line[i + k].to_u32() }
+        mask[start + i * step] = ((sum + window / 2) / window).to_u8()
+        if i >= k { sum -= line[i - k].to_u32() }
+    }
+}
+
+priv fn dilate(mask: [u8], w: u64, h: u64, width: f32) -> Vec<u8> {
+    let share = std.f32.min(width * 512.0, 256.0).to_u32()
+    let radius = std.f32.max(width, 0.5)
+    let out = mask.to_vec()
+    let (wide, high) = (w.to_i64(), h.to_i64())
+    for offset in ring_offsets(radius) {
+        let (dx, dy) = (offset.0.to_i64(), offset.1.to_i64())
+        let (from, to) = (std.num.max(dx, 0), std.num.min(wide, wide + dx))
+        if from >= to { continue }
+        for y in std.num.max(dy, 0)..std.num.max(std.num.min(high, high + dy), std.num.max(dy, 0)) {
+            let (row, source) = ((y * wide + from).to_u64(), ((y - dy) * wide + from - dx).to_u64())
+            for x in 0..(to - from).to_u64() {
+                let v = ((mask[source + x].to_u32() * share) >> 8).to_u8()
+                if v > out[row + x] { out[row + x] = v }
+            }
+        }
+    }
+    out
+}
+
+priv fn ring_offsets(radius: f32) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    for ring in [1.0f32, 0.66, 0.33] {
+        let r = radius * ring
+        let steps = std.num.clamp((r * 2.0).to_u64(), 8, 32)
+        for k in 0..steps {
+            let a = k.to_f32() / steps.to_f32() * std.f32.TAU
+            out.push((std.f32.round(a.cos() * r).to_i32(), std.f32.round(a.sin() * r).to_i32()))
+        }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+priv fn rounded_rect_coverage(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = (x - w / 2.0).abs() - (w / 2.0 - r)
+    let qy = (y - h / 2.0).abs() - (h / 2.0 - r)
+    let (ox, oy) = (std.f32.max(qx, 0.0), std.f32.max(qy, 0.0))
+    let outside = std.f32.sqrt(ox * ox + oy * oy) + std.f32.min(std.f32.max(qx, qy), 0.0) - r
+    (0.5 - outside).clamp(0.0, 1.0)
+}
+
+@inline priv fn over(mut to: [f32; 4], c: [f32; 4], coverage: f32) {
+    let a = c[3] * coverage
+    for k in 0..3u64 { to[k] = c[k] * a + to[k] * (1.0 - a) }
+    to[3] = a + to[3] * (1.0 - a)
+}
+
+@inline priv fn share(mask: [u8], i: u64, whole: u8) -> f32 {
+    if mask.len == 0 { return 0.0 }
+    std.f32.min(mask[i].to_f32() / std.num.max(whole, 1).to_f32(), 1.0)
+}
+
+priv fn paint(layout: Layout, style: nz.model.TextStyle, keys: [u8], lit: [u8]) -> TextImage {
+    let (w, h, inset) = (layout.w, layout.h, layout.inset)
+    let fill_color = nz.model.parse_color(style.color)
+    let stroke_color = nz.model.parse_color(style.stroke_color)
+    let lit_color = if style.highlight is .Some(color) { nz.model.parse_color(color) } else { fill_color }
+    let key_color = if style.keywords is .Some(k) { nz.model.parse_color(k.color) } else { nz.model.parse_color(nz.model.KEYWORD_COLOR) }
+    let shadow_color: [f32; 4] = [0.0; 4]
+    if style.shadow is .Some(shadow) {
+        shadow_color = nz.model.parse_color(shadow.color)
+        shadow_color[3] = shadow_color[3] * finite_clamp(shadow.opacity, 0.0, 1.0)
+    }
+    let boxed = style.background.is_some()
+    let box_color = if style.background is .Some(color) { nz.model.parse_color(color) } else { fill_color }
+    let (box_w, box_h) = (w.to_f32() - 2.0 * inset, h.to_f32() - 2.0 * inset)
+    let none: Vec<u8> = []
+    let outline = if layout.outline is .Some(mask) { mask.view_of() } else { none.view_of() }
+    let shadow = if layout.shadow is .Some(mask) { mask.view_of() } else { none.view_of() }
+    let (fill, colour) = (layout.fill.view_of(), layout.colour.view_of())
+    let data = Vec.filled<u8>(w * h * 4, 0)
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            let to: [f32; 4] = [0.0; 4]
+            if boxed {
+                let coverage = rounded_rect_coverage(x.to_f32() + 0.5 - inset, y.to_f32() + 0.5 - inset, box_w, box_h, layout.radius)
+                over(mut to, box_color, coverage)
+            }
+            if shadow.len > 0 { over(mut to, shadow_color, shadow[i].to_f32() / 255.0) }
+            if outline.len > 0 { over(mut to, stroke_color, outline[i].to_f32() / 255.0) }
+            if fill[i] > 0 {
+                let (key, spoken) = (share(keys, i, fill[i]), share(lit, i, fill[i]))
+                let color: [f32; 4] = [0.0; 4]
+                for k in 0..4u64 {
+                    let base = fill_color[k] + (key_color[k] - fill_color[k]) * key
+                    color[k] = base + (lit_color[k] - base) * spoken
+                }
+                over(mut to, color, fill[i].to_f32() / 255.0)
+            }
+            if colour.len > 0 && colour[i * 4 + 3] > 0 {
+                let own = [colour[i * 4].to_f32() / 255.0, colour[i * 4 + 1].to_f32() / 255.0, colour[i * 4 + 2].to_f32() / 255.0, 1.0]
+                over(mut to, own, colour[i * 4 + 3].to_f32() / 255.0)
+            }
+            if to[3] > 0.0 {
+                for k in 0..3u64 { data[i * 4 + k] = std.f32.round((to[k] / to[3]).clamp(0.0, 1.0) * 255.0).to_u8() }
+                data[i * 4 + 3] = std.f32.round(to[3] * 255.0).to_u8()
+            }
+        }
+    }
+    TextImage { width: w.to_u32(), height: h.to_u32(), data, scale: layout.scale }
+}

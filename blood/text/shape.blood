@@ -64,6 +64,12 @@ priv fn Fonts.first_of(f: Fonts, key: (str, u16), family: str, from: u64) -> Opt
     .None
 }
 
+/// The glyph the font has for a character before anything joins or replaces it; 0 when it has none.
+fn Fonts.nominal(mut f: Fonts, font: u32, weight: u16, character: u32) -> u32 needs { Type } {
+    let at = f.open_face(font, weight) ?? return 0
+    Type.shaper_glyph(f.open[at].shaper, character)
+}
+
 /// The glyphs of `text` in one font, in the order they are drawn. `features` are OpenType features and their values, such
 /// as `("liga", 0)`. A glyph with the id 0 is one the font does not have.
 pub fn Fonts.shape(mut f: Fonts, font: u32, weight: u16, text: view str, rtl: bool, features: [(str, u32)]) -> Vec<Shaped> needs { Type } {

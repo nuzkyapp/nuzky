@@ -3,7 +3,10 @@
 Package {
     name: "nz.text"
     version: "0.1.0"
-    deps: [Dep { name: "image", source: .Blood }, Dep { name: "xml", source: .Blood }]
+    deps: [
+        Dep { name: "image", source: .Blood }, Dep { name: "xml", source: .Blood }
+        Dep { name: "nz.model", caps: [] }, Dep { name: "nz.unicode", caps: [] }
+    ]
     ffi: Ffi {
         symbols: [
             "nzt_*", "hb_blob_get_length", "hb_blob_destroy", "hb_font_destroy", "hb_ot_metrics_get_variation",
