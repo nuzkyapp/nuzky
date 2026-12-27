@@ -218,6 +218,83 @@ fn built_in_sounds_are_listed_and_added_with_their_credit() {
     assert_eq!(starts, [0, 1_500_000, 4_000_000]);
 }
 
+/// A sound ChatGPT made through a stand-in Codex is kept in the library and placed, and Codex gets no app but Sound.
+#[cfg(unix)]
+#[test]
+fn a_sound_chatgpt_made_is_kept_in_the_library_and_placed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("nuzky-mcp-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = dir.join("project.nuzky");
+    std::fs::write(&project, serde_json::to_vec(&Project::new("Original")).unwrap()).unwrap();
+
+    let samples: Vec<u8> =
+        (0..48_000u32).flat_map(|i| [(i / 50 % 2 * 8000) as i16; 2]).flat_map(i16::to_le_bytes).collect();
+    let mut wav = [b"RIFF".as_slice(), &(36 + samples.len() as u32).to_le_bytes(), b"WAVEfmt "].concat();
+    wav.extend(
+        [16u32.to_le_bytes(), 0x0002_0001u32.to_le_bytes(), 48_000u32.to_le_bytes(), 192_000u32.to_le_bytes()].concat(),
+    );
+    wav.extend([0x0010_0004u32.to_le_bytes(), *b"data", (samples.len() as u32).to_le_bytes()].concat());
+    wav.extend(samples);
+    let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", web.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in web.incoming().flatten() {
+            let request = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+            request.take_while(|line| !line.is_empty()).for_each(drop);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", wav.len());
+            stream.write_all(&[head.as_bytes(), &wav].concat()).ok();
+        }
+    });
+
+    let answer = json!({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "codex_apps",
+        "tool": "sound.generate_audio", "status": "completed", "error": null, "result": {"content": [
+            {"type": "resource_link", "mimeType": "audio/wav", "_meta": {"openai/downloadUrl": format!("{address}/raw?sig=x")}}]}}});
+    let codex = dir.join("codex");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && echo codex-cli 0.180.0 && exit\nprintf '%s\\n' \"$@\" > '{0}/args'\ncat > '{0}/asked'\ncat <<'END'\n{answer}\nEND\n",
+        dir.display()
+    );
+    std::fs::write(&codex, script).unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("NUZKY_AGENT_CODEX", codex.as_path()), ("NUZKY_OPENVERSE_URL", std::path::Path::new(&address))];
+    let mut c = Client::spawn_at_env(dir.clone(), &project, true, Some(None), &env);
+
+    let made = c.call("generate_sound", json!({"description": "a door creaks", "kind": "effect", "seconds": 1}));
+    let sound = &made["sound"];
+    assert_eq!((&sound["title"], &sound["durationUs"]), (&json!("a door creaks"), &json!(1_000_000)), "{made}");
+    let asked: Value = serde_json::from_slice(&std::fs::read(dir.join("asked")).unwrap()).unwrap();
+    assert_eq!(asked["seconds"], 1.0);
+    assert!(asked["description"].as_str().unwrap().starts_with("a door creaks. "), "{asked}");
+    let args = std::fs::read_to_string(dir.join("args")).unwrap();
+    let given: Vec<&str> =
+        args.lines().filter(|arg| arg.starts_with("apps.") || arg.starts_with("features.apps")).collect();
+    assert_eq!(
+        given,
+        [
+            "features.apps=true",
+            "apps._default.enabled=false",
+            "apps.connector_openai_audiogen.enabled=true",
+            "apps.connector_openai_audiogen.default_tools_enabled=false",
+            "apps.connector_openai_audiogen.tools.generate_audio.enabled=true",
+            "apps.connector_openai_audiogen.tools.get_audio_result.enabled=true",
+        ]
+    );
+
+    let run = c.call("begin_run", json!({"label": "Add a creak"}))["run_id"].clone();
+    let place = |at: i64| json!({"run_id": run, "id": sound["id"], "at_us": at});
+    let added = c.call("add_sound", place(0));
+    assert_eq!(added["needs_credit"], false, "{added}");
+    assert_eq!(c.call("add_sound", place(2_000_000))["asset_id"], added["asset_id"]);
+    c.finish();
+    let saved: Project = serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+    assert!(!nuzky_engine::speech::speaks(&saved.assets[0]), "a made sound would be transcribed");
+    // Another project finds it later without Codex.
+    let mut later = Client::spawn_at(dir, &project, true, Some(None));
+    let found = later.call("search_sounds", json!({"query": "", "kind": "effect"}));
+    assert!(found["sounds"].as_array().unwrap().iter().any(|s| s["id"] == sound["id"]), "{found}");
+}
+
 #[test]
 fn stickers_are_added_by_emoji_and_name_as_one_asset() {
     let mut c = Client::start(true, None, Some(None));
@@ -1480,7 +1557,7 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 152_500, "every tool: {all} characters");
+    assert!(all <= 153_900, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md").replace("\r\n", "\n");
     let graphics = include_str!("../../../../skills/nuzky-edit/motion-graphics.md").replace("\r\n", "\n").len();

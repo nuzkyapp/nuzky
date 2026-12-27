@@ -43,6 +43,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("relink_media", Never, false, true, false),
     // Searching reads catalogues only; adding downloads the one sound, then edits like import_media.
     rules("search_sounds", Always, false, true, false),
+    // Keeps the sound in Nuzky's library; the project is not touched.
+    rules("generate_sound", Never, false, false, true),
     rules("add_sound", Never, false, false, false),
     // Without a run it only listens; mixing takes the place of the music it laid before.
     rules("mix_sound", When("without `run_id`", |args| args["run_id"].is_null()), true, false, false),
@@ -179,6 +181,7 @@ pub(crate) const TOOLS: &[Rules] = &[
 /// Tools that reach the internet.
 pub(crate) const ONLINE: &[&str] = &[
     "search_sounds",
+    "generate_sound",
     "add_sound",
     "mix_sound",
     "add_youtube_video",

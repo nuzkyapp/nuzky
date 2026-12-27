@@ -1,7 +1,8 @@
-import { AlertCircle, AudioLines, Check, Copy, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, WifiOff, X } from "lucide-react";
+import { AlertCircle, AudioLines, Check, ChevronDown, Copy, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, WifiOff, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../../lib/api";
-import { addSound, answerRights, copyCredits, installYtdlp, loadBuiltIn, loadDownloaded, openLink, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
+import { loadAgents, useAgent } from "../../lib/agent";
+import { addSound, answerRights, copyCredits, installYtdlp, loadBuiltIn, loadDownloaded, madeByChatGpt, makeSound, openLink, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
 import { creditsNeeded } from "../../lib/usage";
 import { FreesoundKey, OPENVERSE, SEARCH_SENDS } from "./FreesoundKey";
@@ -9,7 +10,8 @@ import { formatDuration } from "../../lib/time";
 import { SONG, useTour } from "../../lib/tour";
 import type { Sound, SoundKind } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
-import { Button, Chip, IconButton, LockReason, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
+import { ChatGptLogo } from "../ChatGptLogo";
+import { Button, Chip, ElapsedSince, IconButton, LockReason, Menu, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
 import { GetYtdlp, Nowrap } from "../YoutubeDialog";
 
 /** Round row action, as on the project's own audio. */
@@ -164,8 +166,8 @@ function SoundSearch({ kind }: { kind: SoundKind }) {
   return <SearchField value={query} onChange={change} onEnter={() => change(query, true)} placeholder={kind === "music" ? "Search free music" : "Search sound effects"} />;
 }
 
-/** Music from YouTube has no credit; its file in the library is named after the video. */
-const YOUTUBE_FILE = /^youtube-([\w-]{11})\.\w+$/;
+/** Music from YouTube and sounds ChatGPT made have no credit; their files in the library are named after them. */
+const KEPT_FILE = /^(youtube-[\w-]{11}|openai-[a-z\d]+)\.\w+$/;
 
 /** Ids of the library sounds the project already has. A credited video, such as the tour's sample from YouTube, is no sound. */
 function useInProject() {
@@ -174,8 +176,8 @@ function useInProject() {
     (assets ?? []).flatMap((a) => {
       if (a.kind !== "audio") return [];
       if (a.credit) return [`${a.credit.source}:${a.credit.id}`];
-      const video = YOUTUBE_FILE.exec(a.path.split(/[\\/]/).pop() ?? "")?.[1];
-      return video ? [`youtube:${video}`] : [];
+      const kept = KEPT_FILE.exec(a.path.split(/[\\/]/).pop() ?? "")?.[1];
+      return kept ? [kept.replace("-", ":")] : [];
     }),
   );
 }
@@ -239,6 +241,141 @@ function OnlineResults({ kind, titled = kind === "effect" }: { kind: SoundKind; 
   );
 }
 
+/** The words as the title of a sound made from them has them: on one line and cut, as `make` in crates/mcp/src/sounds.rs does. */
+const asTitle = (words: string) => [...words.trim().split(/\s+/).join(" ")].slice(0, 80).join("").trimEnd();
+
+const LENGTHS: Record<SoundKind, { seconds: number[]; usual: number }> = {
+  effect: { seconds: [2, 5, 10, 30], usual: 5 },
+  music: { seconds: [15, 30, 60, 120], usual: 30 },
+};
+
+const lengthLabel = (seconds: number) => (seconds < 60 ? `${seconds} s` : `${seconds / 60} min`);
+
+/** How long the made sound will be, as a small button that opens the choices. */
+function LengthMenu({ kind, seconds, onChange }: { kind: SoundKind; seconds: number; onChange: (seconds: number) => void }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; align: "end"; keyboard: boolean; opener: HTMLElement } | null>(null);
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        aria-label={`Length: ${lengthLabel(seconds)}`}
+        title="Length"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.right, y: r.bottom + 4, align: "end", keyboard: e.detail === 0, opener: e.currentTarget });
+        }}
+        className="tabular flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg aria-expanded:bg-white/[.08] aria-expanded:text-fg"
+      >
+        {lengthLabel(seconds)}
+        <ChevronDown size={12} />
+      </button>
+      {menu && (
+        <Menu
+          label="Length"
+          at={menu}
+          keyboard={menu.keyboard}
+          minWidth={120}
+          onClose={() => {
+            menu.opener.focus({ preventScroll: true });
+            setMenu(null);
+          }}
+          items={LENGTHS[kind].seconds.map((length) => ({ label: lengthLabel(length), checked: length === seconds, run: () => onChange(length) }))}
+        />
+      )}
+    </>
+  );
+}
+
+const MAKE_ROW = "flex w-full items-center gap-2.5 rounded-xl p-1.5 text-left";
+const MAKE_TILE = "flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-white/[.07] text-fg";
+
+/** Has ChatGPT make what is typed in the search, when Codex, which reaches it, is on this computer. */
+function MakeSound({ kind }: { kind: SoundKind }) {
+  const typed = useSounds((s) => s.search[kind].query.trim());
+  const making = useSounds((s) => s.making);
+  const failed = useSounds((s) => s.makeError);
+  const agents = useAgent((s) => s.agents);
+  const [seconds, setSeconds] = useState(LENGTHS[kind].usual);
+  useEffect(() => {
+    if (!agents) void loadAgents();
+  }, [agents]);
+  if (!agents?.some((a) => a.id === "codex" && a.path)) return null;
+  const here = making?.kind === kind ? making : null;
+  const what = kind === "music" ? "music" : "a sound";
+  if (!here && !typed)
+    return (
+      <button
+        type="button"
+        onClick={(e) => e.currentTarget.closest("[data-sound-library]")?.querySelector<HTMLElement>("input[type=search]")?.focus()}
+        className={`mb-1 shrink-0 transition-colors duration-[120ms] ease-out hover:bg-raised ${MAKE_ROW}`}
+      >
+        <span className={MAKE_TILE}>
+          <ChatGptLogo size={18} />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[13px] text-fg">Make {what} with ChatGPT</span>
+          <span className="truncate text-[12px] text-muted">Describe it in the search</span>
+        </span>
+      </button>
+    );
+  const busy = making && !here ? "ChatGPT is making another sound" : null;
+  const error = !here && failed?.kind === kind && failed.description === typed ? failed.text : null;
+  return (
+    // Making a sound edits no project, so an agent's run does not lock it.
+    <LockReason.Provider value={null}>
+      <section data-make-sound={kind} aria-label="Make with ChatGPT" className="mb-1 flex shrink-0 flex-col">
+        <div className={MAKE_ROW} title={here?.description}>
+          <div className={MAKE_TILE}>{here ? <Loader2 size={16} className="animate-spin text-accent" /> : <ChatGptLogo size={18} />}</div>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-[13px] text-fg" role={here ? "status" : undefined}>
+              {here ? `Making ${what}` : kind === "music" ? "New music" : "New sound"}
+            </span>
+            <span className="tabular truncate text-[12px] text-muted">
+              {here ? (
+                <>
+                  ChatGPT · <ElapsedSince start={here.startedAt} />
+                </>
+              ) : (
+                "ChatGPT"
+              )}
+            </span>
+          </div>
+          {here ? (
+            // Stop and Make take each other's place, so the second click of a double click on one lands on the other and must do nothing.
+            <Button className="h-7 shrink-0 text-[12px]" aria-label={`Stop making ${here.description}`} onClick={(e) => e.detail <= 1 && api.soundCancel("make-sound")}>
+              Stop
+            </Button>
+          ) : (
+            <div className="flex shrink-0 items-center gap-1">
+              <LengthMenu kind={kind} seconds={seconds} onChange={setSeconds} />
+              <Button className="h-7 px-2.5 text-[12px]" aria-label={`Make ${typed} with ChatGPT`} title="Uses some of your ChatGPT plan" onClick={(e) => e.detail <= 1 && makeSound(kind, typed, seconds)} {...lockedProps(busy)}>
+                Make
+              </Button>
+            </div>
+          )}
+        </div>
+        {error && (
+          <div role="alert" className="flex items-start gap-2 px-1.5 pt-1 pb-1.5 text-[12px] text-muted">
+            <AlertCircle size={14} className="mt-px shrink-0 text-warn" />
+            <span className="min-w-0 flex-1 select-text">{plainError(error)}</span>
+          </div>
+        )}
+      </section>
+    </LockReason.Provider>
+  );
+}
+
+/** Songs added from links and sounds ChatGPT made, read again when the user or an agent adds one to the project. */
+function useDownloaded() {
+  const assets = useEditor((s) => s.snap?.project.assets.length);
+  useEffect(() => {
+    loadDownloaded().catch((e) => useEditor.getState().toast({ kind: "error", text: `The sounds you added before could not be read: ${errorText(e)}` }));
+  }, [assets]);
+  return useSounds((s) => s.downloaded);
+}
+
 /** Sounds under their heading with how many there are, without it unless `titled`; nothing when there are none. */
 function SoundList({ title, titled = true, sounds, className = "", showKind }: { title: string; titled?: boolean; sounds: Sound[]; className?: string; showKind?: boolean }) {
   const inProject = useInProject();
@@ -260,9 +397,11 @@ function SoundList({ title, titled = true, sounds, className = "", showKind }: {
 function Effects() {
   const all = useSounds((s) => s.builtIn);
   const builtIn = all.filter((s) => s.kind === "effect");
+  const downloaded = useDownloaded();
   const query = useSounds((s) => s.search.effect.query.trim().toLowerCase());
   const [category, setCategory] = useState<string | null>(null);
   const categories = [...new Set(builtIn.map((s) => s.category ?? ""))];
+  const made = downloaded.filter((s) => madeByChatGpt(s) && s.kind === "effect" && s.title.toLowerCase().includes(asTitle(query)));
   const shown = builtIn.filter((s) => (query ? [s.title, s.category ?? ""].some((t) => t.toLowerCase().includes(query)) : !category || s.category === category));
   // Kinds and the list scroll together, so the smallest window still shows several sounds.
   return (
@@ -276,7 +415,9 @@ function Effects() {
           ))}
         </div>
       )}
-      <SoundList title="Built in" titled={!!query} sounds={shown} showKind={!!query || !category} />
+      <MakeSound kind="effect" />
+      {(query || !category) && <SoundList title="Made with ChatGPT" sounds={made} className="mb-2" />}
+      <SoundList title="Built in" titled={!!query || made.length > 0} sounds={shown} showKind={!!query || !category} />
       <OnlineResults kind="effect" />
     </div>
   );
@@ -433,17 +574,13 @@ function RightsDialog() {
 function Music() {
   const query = useSounds((s) => s.search.music.query);
   const linked = useSounds((s) => s.link.sound?.id);
-  const downloaded = useSounds((s) => s.downloaded);
+  const downloaded = useDownloaded();
   const builtIn = useSounds((s) => s.builtIn);
-  // A song the user or an agent adds from a link joins the list with the asset.
-  const assets = useEditor((s) => s.snap?.project.assets.length);
-  useEffect(() => {
-    loadDownloaded().catch((e) => useEditor.getState().toast({ kind: "error", text: `The songs from YouTube could not be read: ${errorText(e)}` }));
-  }, [assets]);
   const words = query.trim().toLowerCase();
   const matching = (s: Sound) => !words || [s.title, s.author, s.mood ?? ""].some((t) => t.toLowerCase().includes(words));
   const songs = builtIn.filter((s) => s.kind === "music" && matching(s));
-  const shown = downloaded.filter((s) => s.id !== linked && matching(s));
+  const made = downloaded.filter((s) => madeByChatGpt(s) && s.kind === "music" && s.title.toLowerCase().includes(asTitle(words)));
+  const shown = downloaded.filter((s) => s.id !== linked && !madeByChatGpt(s) && matching(s));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3.5">
       <LinkResult />
@@ -456,9 +593,11 @@ function Music() {
           ))}
         </div>
       )}
+      <MakeSound kind="music" />
+      <SoundList title="Made with ChatGPT" sounds={made} className="mb-2" />
       <SoundList title="Built in" sounds={songs} />
       <SoundList title="From YouTube" sounds={shown} className={songs.length > 0 ? "mt-2" : ""} />
-      {words && <OnlineResults kind="music" titled={shown.length + songs.length > 0} />}
+      {words && <OnlineResults kind="music" titled={made.length + shown.length + songs.length > 0} />}
     </div>
   );
 }
@@ -474,7 +613,7 @@ export function SoundLibrary({ kind }: { kind: SoundKind }) {
     };
   }, []);
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div data-sound-library className="relative flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-1.5 px-3.5 pt-1 pb-2">
         <SoundSearch kind={kind} />
         <div ref={sourcesButton} className="contents">

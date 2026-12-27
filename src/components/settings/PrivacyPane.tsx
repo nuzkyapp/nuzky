@@ -116,6 +116,7 @@ export function PrivacyPane() {
     { title: "Model downloads", detail: "Only when you click Download. Every file is checked before Nuzky uses it.", state: "When you ask", pane: "models", target: "speech" },
     { title: "Sound library", detail: "Openverse, or Freesound with your key, gets only the words you search for.", state: "When you search", pane: "sounds", target: "freesound" },
     { title: "YouTube", detail: "yt-dlp reaches YouTube only for a link you paste. Nuzky looks for a newer yt-dlp on GitHub once a week.", state: "When you paste a link", pane: "sounds", target: "ytdlp" },
+    { title: "Sounds made by ChatGPT", detail: "Nuzky gives your own Codex only the words that describe the sound and its length. Codex sends them to OpenAI with your global instructions (AGENTS.md), as it always does.", state: "When you ask" },
     {
       title: "ChatGPT",
       detail: "OpenAI gets the conversation, Nuzky's guide and what its tools found, while ChatGPT answers in the AI panel.",

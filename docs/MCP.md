@@ -3,7 +3,7 @@
 
 # MCP tools
 
-Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 71 tools.
+Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 72 tools.
 New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.
 
 The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `timeline`, the id and name of the timeline an answer is about, which every answer has in a project with several, is not shown.
@@ -16,8 +16,8 @@ The inputs, the access and the full descriptions come from the running program, 
 | Only reads with some arguments, named at the tool | [`job`](#job), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`get_cuts`](#get_cuts), [`translate_captions`](#translate_captions), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`cut_to_beats`](#cut_to_beats), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery), [`run_plugin`](#run_plugin) |
 | Changes the project | [`begin_run`](#begin_run), [`apply_edits`](#apply_edits), [`end_run`](#end_run), [`undo_run`](#undo_run), [`undo_to`](#undo_to), [`resolve_recovery`](#resolve_recovery), [`import_media`](#import_media), [`relink_media`](#relink_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`rough_cut`](#rough_cut), [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels), [`use_template`](#use_template), [`run_plugin`](#run_plugin) |
 | Writes new files | [`get_cuts`](#get_cuts), [`rough_cut`](#rough_cut), [`export_thumbnail`](#export_thumbnail), [`make_reels`](#make_reels), [`export_video`](#export_video), [`export_timeline`](#export_timeline) |
-| Changes Nuzky's own data on this computer | [`import_media`](#import_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`transcribe`](#transcribe), [`analyze`](#analyze), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`add_speech`](#add_speech), [`export_video`](#export_video), [`change_style`](#change_style), [`measure_template`](#measure_template), [`save_template`](#save_template), [`use_template`](#use_template), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin), [`run_plugin`](#run_plugin) |
-| Uses the internet | [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`add_sound`](#add_sound), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery) |
+| Changes Nuzky's own data on this computer | [`import_media`](#import_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`transcribe`](#transcribe), [`analyze`](#analyze), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut), [`mix_sound`](#mix_sound), [`generate_sound`](#generate_sound), [`add_sound`](#add_sound), [`add_speech`](#add_speech), [`export_video`](#export_video), [`change_style`](#change_style), [`measure_template`](#measure_template), [`save_template`](#save_template), [`use_template`](#use_template), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin), [`run_plugin`](#run_plugin) |
+| Uses the internet | [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`generate_sound`](#generate_sound), [`add_sound`](#add_sound), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery) |
 
 Everything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`. The tools that recognise speech, [`transcribe`](#transcribe) and [`measure_template`](#measure_template), download the model that times words without asking. Tools that only read may still keep what they prepared, such as sound or outlines of people, in Nuzky's own folders.
 
@@ -29,7 +29,7 @@ Everything but reading needs a server started with `--allow-write`; without it t
 - **Speech and cuts:** [`list_speech_models`](#list_speech_models), [`transcribe`](#transcribe), [`get_transcript`](#get_transcript), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`get_cuts`](#get_cuts), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut)
 - **Captions and titles:** [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`text_styles`](#text_styles)
 - **Picture and camera:** [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip)
-- **Sound:** [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech)
+- **Sound:** [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`generate_sound`](#generate_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech)
 - **Check your work:** [`inspect_frames`](#inspect_frames), [`activity`](#activity)
 - **Covers:** [`segment_subject`](#segment_subject), [`inspect_thumbnail`](#inspect_thumbnail), [`export_thumbnail`](#export_thumbnail)
 - **Chapters and reels:** [`get_chapters`](#get_chapters), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels)
@@ -2440,20 +2440,70 @@ Find free music and sound effects. The ones built into Nuzky work offline.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Find music (kind music) or sound effects (kind effect) that a monetized video may use, by short English words ("whoosh", "cinematic"). First the sounds built into Nuzky, which work offline, and for music the songs the user added from YouTube links before; then, with a query, CC0 (no credit needed) and CC BY (must be credited) sounds from Openverse, or from Freesound with the user's key. Only the query leaves the computer. Each sound has id, title, author, durationUs, license (null for a YouTube song: its rights are the user's to check, so use one only when they ask for it) and provider; more is true while page 2-12 has results. Offline, online_error says so beside the built-in ones; with nothing to show it fails with OFFLINE, RATE_LIMITED or SOURCE_FAILED. The query may be a link to one YouTube video the user gave (INVALID_LINK or PLAYLIST otherwise): it returns that song through yt-dlp, with rights_confirmed; YTDLP_MISSING, YTDLP_OUTDATED: topic music. settings_error says why the user's Freesound key could not be read.
+Find music (kind music) or sound effects (kind effect) that a monetized video may use, by short English words ("whoosh", "cinematic"). First the sounds built into Nuzky, which work offline, and the ones added from YouTube links or made by ChatGPT before; then, with a query, CC0 (no credit needed) and CC BY (must be credited) sounds from Openverse, or from Freesound with the user's key. Only the query leaves the computer. Each sound has id, title, author, durationUs, license (null for one ChatGPT made, which is free to use, and for a YouTube song: its rights are the user's to check, so use one only when they ask for it) and provider; more is true while page 2-12 has results. Offline, online_error says so beside the built-in ones; with nothing to show it fails with OFFLINE, RATE_LIMITED or SOURCE_FAILED. The query may be a link to one YouTube video the user gave (INVALID_LINK or PLAYLIST otherwise): it returns that song through yt-dlp, with rights_confirmed; YTDLP_MISSING, YTDLP_OUTDATED: topic music. settings_error says why the user's Freesound key could not be read.
+
+</details>
+
+### generate_sound
+
+Have ChatGPT make a sound effect, ambience or instrumental music, through the Codex on this computer.
+
+**Access:** Changes Nuzky's own data on this computer. Uses the internet.
+
+**Not settled yet:** OpenAI offers sound generation only inside Codex and ChatGPT, not in its API, and may change it.
+
+**Input**
+
+- `description` (string; required): What to hear, best in English: for an effect the source, how it moves and how near it is; for music the tempo, mood, instruments and how it goes on. At most 1000 characters.
+- `kind` (one of `"music"`, `"effect"`; required)
+- `seconds` (number; required): 0.5 to 180.
+
+**Output:** The `sound`, whose `id` works in `add_sound` and `mix_sound`. It usually answers with a job first; wait for it with `job`.
+
+**Errors:** `CANCELLED`, `CODEX_MISSING`, `CODEX_SIGNED_OUT`, `SOUND_FAILED`, `SOUND_NOT_OFFERED`, `SOUND_REFUSED`, `SOUND_SILENT`, `USAGE_LIMIT`
+
+**Example**
+
+```json
+{"name": "generate_sound", "arguments": {"description": "a single soft wooden door creak", "kind": "effect", "seconds": 2}}
+```
+
+```json
+{
+  "revision": 1,
+  "sound": {
+    "author": "Made by AI",
+    "category": null,
+    "durationUs": 2000000,
+    "id": "openai:f13b60ff7543",
+    "kind": "effect",
+    "license": null,
+    "licenseUrl": "",
+    "licenseVersion": "",
+    "provider": "ChatGPT",
+    "title": "a single soft wooden door creak",
+    "url": ""
+  }
+}
+```
+
+<details>
+<summary>Full description, as agents read it</summary>
+
+Have ChatGPT make an effect, ambience or instrumental music, never singing, speech or a named artist's style, through the user's Codex. It uses up some of their paid plan, so call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. Nuzky gives Codex only description and seconds. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. CODEX_MISSING, CODEX_SIGNED_OUT, SOUND_NOT_OFFERED or USAGE_LIMIT: tell the user and take one from search_sounds.
 
 </details>
 
 ### add_sound
 
-Put a sound from `search_sounds` on the timeline.
+Put a sound from `search_sounds` or `generate_sound` on the timeline.
 
 **Access:** Changes the project and changes Nuzky's own data on this computer. Uses the internet.
 
 **Input**
 
 - `at_us` (integer; required): Where the clip starts on the timeline.
-- `id` (string; required): A sound id from search_sounds.
+- `id` (string; required): A sound id from search_sounds or generate_sound.
 - `run_id` (string; required)
 - `request_id` (string; optional): Reuse this id with the same sound to retry a failed save without adding it twice.
 - `rights_confirmed` (boolean; optional): true only after the user agreed that the rights to music from YouTube links are theirs to check.
@@ -2493,7 +2543,7 @@ Put a sound from `search_sounds` on the timeline.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Place one sound from search_sounds from at_us on an audio track, as it is, as one edit of your run; mix_sound sets the music's length, level and ducking and puts an effect's hit on the picture. Downloads the file first when needed (seconds for music). Returns asset_id, clip_id, track_id, start_us, duration_us, needs_credit and credit: when needs_credit is true, tell the user the video's description must credit it (Copy credits in the app and the .credits.txt beside the export have the text). Reuse request_id with the same id after a save failure. SOUND_UNKNOWN: not an id from search_sounds. RIGHTS_UNCONFIRMED before the first YouTube song: tell the user they are responsible for the rights to the music and for following YouTube's terms, ask with suggest_options, and only when they agree call again with rights_confirmed true.
+Place one sound from search_sounds or generate_sound from at_us on an audio track, as it is, as one edit of your run; mix_sound sets the music's length, level and ducking and puts an effect's hit on the picture. Downloads the file first when needed (seconds for music). Returns asset_id, clip_id, track_id, start_us, duration_us, needs_credit and credit: when needs_credit is true, tell the user the video's description must credit it (Copy credits in the app and the .credits.txt beside the export have the text). Reuse request_id with the same id after a save failure. SOUND_UNKNOWN: not an id from search_sounds. RIGHTS_UNCONFIRMED before the first YouTube song: tell the user they are responsible for the rights to the music and for following YouTube's terms, ask with suggest_options, and only when they agree call again with rights_confirmed true.
 
 </details>
 
@@ -3945,6 +3995,8 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `CHAPTER_ORDER` | Chapters have to go in the order they play. |
 | `CHAPTER_OUTSIDE_TRANSCRIPT` | A chapter starts at a word that does not exist. |
 | `CHAPTER_TITLE` | A chapter title is one line of up to 100 characters. |
+| `CODEX_MISSING` | Codex is not on this computer. ChatGPT makes sounds only through it. |
+| `CODEX_SIGNED_OUT` | Codex is not signed in to ChatGPT. |
 | `CUTS_CHANGED` | The timeline changed between two pages. Start again without `cursor`. |
 | `CUT_LEVEL_UNWRITABLE` | The setting could not be saved. |
 | `EDIT_REJECTED` | An edit does not fit the project, such as one of an unknown clip. Nothing of the batch was applied. |
@@ -4040,8 +4092,12 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `SCREEN_NOT_FOUND` | No green or blue screen fills enough of the clip. Give its colour. |
 | `SHOT_TOO_SHORT` | No shot is long enough for a piece between two beats. |
 | `SIMILAR_RULE` | The style has a rule about the same thing. The message names it; change that one. |
+| `SOUND_FAILED` | ChatGPT did not make the sound, or its file did not arrive. The message says why. |
+| `SOUND_NOT_OFFERED` | The Codex or the ChatGPT account has no sound generation. It needs the newest Codex and a paid plan. |
+| `SOUND_REFUSED` | OpenAI refused the description, such as one that asks for singing or a named artist's style. |
+| `SOUND_SILENT` | ChatGPT sent a file with nothing to hear, which happens now and then. Ask once more. |
 | `SOUND_UNAVAILABLE` | The video is private, removed, too large or cannot be played. |
-| `SOUND_UNKNOWN` | This id is not from `search_sounds`. |
+| `SOUND_UNKNOWN` | This id is not from `search_sounds` or `generate_sound`. |
 | `SOURCE_FAILED` | The server failed or stopped sending. |
 | `SOURCE_REFUSED` | The service refused the request. Try again later. |
 | `SPEECH_CHANGED` | The words moved since you read them. Read `get_transcript` again and use its new `transcript_key`. |
@@ -4073,6 +4129,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `UNKNOWN_VERSION` | This version is not kept. |
 | `UNKNOWN_VOICE` | There is no such voice. The message lists them. |
 | `UNREADABLE` | Nuzky cannot read the video. |
+| `USAGE_LIMIT` | The limit of the ChatGPT plan is reached. |
 | `VISION_UNAVAILABLE` | The models for faces and people cannot run on this computer. |
 | `VOICE_LOST` | A natural voice could not say a sentence even when it tried again. Write that sentence in other words. |
 | `VOICE_NOT_DOWNLOADED` | The model that the person's own voice speaks with was removed. They download it again in Voiceover, Read aloud. |

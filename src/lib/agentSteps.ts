@@ -99,6 +99,7 @@ const TITLES: Record<string, string> = {
   relink_media: "Relinking missing media",
   add_sticker: "Adding a sticker",
   search_sounds: "Looking for sounds",
+  generate_sound: "Making a sound with ChatGPT",
   add_sound: "Adding a sound",
   mix_sound: "Mixing the sound",
   find_broll: "Looking for B-roll",
@@ -177,6 +178,7 @@ const LOOKS = new Set([
 ]);
 
 const JOBS: Record<string, string> = {
+  sound: "Making a sound",
   transcription: "Transcribing",
   export: "Exporting",
   activity: "Scanning picture and sound",

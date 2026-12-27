@@ -814,6 +814,7 @@ impl Backend {
             "import_media" => self.import(parse(arguments)?, state),
             "relink_media" => self.relink(parse(arguments)?, state),
             "search_sounds" => search_sounds(parse(arguments)?),
+            "generate_sound" => self.generate_sound(parse(arguments)?, state),
             "add_sound" => self.add_sound(parse(arguments)?, state),
             "mix_sound" => self.mix_sound(parse(arguments)?, state),
             "add_youtube_video" => self.add_youtube_video(parse(arguments)?, state),
@@ -1480,6 +1481,15 @@ impl Backend {
             "revision": result.stamp.revision,
             "asset_ids": ids,
         }))
+    }
+
+    fn generate_sound(&self, args: GenerateSound, state: &SessionState) -> Result<Value> {
+        let job = self.start_job(state, "sound", move |cancel, progress| {
+            progress.set("making_sound", None);
+            let sound = crate::sounds::make(&args.description, args.kind, args.seconds, &cancel)?;
+            Ok(json!({"sound": sound}))
+        })?;
+        self.answer_job(&job)
     }
 
     /// Downloads the sound when needed, then adds it and its clip as one edit of the run.
@@ -5013,10 +5023,10 @@ fn texts(thumbnail: &Thumbnail, hidden: &[f32]) -> Value {
     )
 }
 
-/// Built-in sounds of the kind, and music already added from YouTube, first, then a page from online; offline
+/// Built-in sounds of the kind, and those already added from YouTube or made by ChatGPT, first, then a page from online; offline
 /// those still come back.
 fn search_sounds(args: SearchSounds) -> Result<Value> {
-    use crate::sounds::{Kind, built_in, search};
+    use crate::sounds::{built_in, search};
     // Without the user's settings, effects come from Openverse and YouTube rights count as not confirmed.
     let settings_error = crate::sounds::settings_error();
     let said = |mut result: Value| {
@@ -5037,11 +5047,12 @@ fn search_sounds(args: SearchSounds) -> Result<Value> {
     if page == 1 && args.license != Some(nuzky_engine::model::License::CcBy) {
         sounds.extend(built_in(&args.query).into_iter().filter(|s| s.kind == args.kind));
     }
-    if args.kind == Kind::Music && page == 1 && args.license.is_none() {
+    if page == 1 && args.license.is_none() {
         let query = args.query.trim().to_lowercase();
         sounds.extend(
             crate::sounds::downloaded()
                 .into_iter()
+                .filter(|s| s.kind == args.kind)
                 .filter(|s| s.title.to_lowercase().contains(&query) || s.author.to_lowercase().contains(&query)),
         );
     }

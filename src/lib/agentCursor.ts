@@ -142,7 +142,7 @@ const READS = new Map<string, Place>(
     transcript: ["get_transcript", "transcribe"],
     preview: ["inspect_frames", "frame_sheet", "describe_clip", "track_object", "inspect_image"],
     text: ["text_styles"],
-    audio: ["search_sounds", "add_sound"],
+    audio: ["search_sounds", "generate_sound", "add_sound"],
     media: ["find_broll", "import_media", "relink_media", "import_web_image", "add_youtube_video"],
     cover: ["inspect_thumbnail", "export_thumbnail"],
     export: ["export_video"],

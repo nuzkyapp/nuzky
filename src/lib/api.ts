@@ -201,9 +201,11 @@ export const api = {
   soundLibrary: () => invoke<Sound[]>("sound_library"),
   /** One page of online results; only the query leaves the computer. */
   soundSearch: (query: string, kind: SoundKind, page: number) => invoke<SoundPage>("sound_search", { query, kind, page }),
+  /** Has ChatGPT make a sound through the user's Codex and keeps it in the library; `soundCancel("make-sound")` stops it. */
+  soundMake: (description: string, kind: SoundKind, seconds: number) => invoke<Sound>("sound_make", { description, kind, seconds }),
   /** The video of a YouTube or YouTube Music link as a sound, looked up through the user's yt-dlp. */
   soundLink: (url: string) => invoke<Sound>("sound_link", { url }),
-  /** Songs from YouTube links that any project added, newest first; they play and add without the network. */
+  /** Songs from YouTube links that any project added and sounds ChatGPT made, newest first; they play and add without the network. */
   soundDownloaded: () => invoke<Sound[]>("sound_downloaded"),
   /** Downloads yt-dlp from its GitHub releases; progress comes as `sound-progress` for "yt-dlp", `soundCancel("yt-dlp")` stops it. */
   installYtdlp: () => invoke<void>("install_ytdlp"),
@@ -654,6 +656,13 @@ const PLAIN: ErrorWords = {
   UNLICENSED: (detail) => sentence(detail) + ".",
   KEY_REJECTED: (detail) => `${detail} Check it under Where to search, the sliders button beside the search field.`,
   KEY_MISSING: "Add your Freesound API key under Where to search, the sliders button beside the search field.",
+  CODEX_MISSING: (detail) => detail,
+  CODEX_SIGNED_OUT: (detail) => detail,
+  SOUND_NOT_OFFERED: (detail) => detail,
+  SOUND_REFUSED: (detail) => detail,
+  SOUND_FAILED: (detail) => detail,
+  SOUND_SILENT: (detail) => detail,
+  USAGE_LIMIT: (detail) => detail,
   INVALID_LINK: "That isn't a link to a YouTube or YouTube Music video. Copy the link from the video's Share button.",
   PLAYLIST: "That's a link to a playlist. Open one song and copy its link instead.",
   YTDLP_MISSING: "Music from YouTube needs yt-dlp. Download it under the link field in the Music tab.",

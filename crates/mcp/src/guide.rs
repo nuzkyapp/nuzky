@@ -147,7 +147,7 @@ pub(crate) const TOPICS: &[Topic] = &[
         "music",
         "Music and sound effects",
         "music, sound effects, better sound, a livelier video, a YouTube link",
-        &["mix_sound", "search_sounds", "add_sound", "add_youtube_video"],
+        &["mix_sound", "search_sounds", "generate_sound", "add_sound", "add_youtube_video"],
     ),
     topic("beats", "Beat cuts", "cutting to the beat", &["add_sound", "analyze", "cut_to_beats"]),
     topic("headless", "Without the app", "no app open, AGENT_ACCESS_OFF, APP_NOT_RUNNING, APP_CLOSED", &[]),

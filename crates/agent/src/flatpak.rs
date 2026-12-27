@@ -208,6 +208,12 @@ fn outside(command: &Command, through: Option<Command>) -> Command {
     host
 }
 
+/// An empty folder of Nuzky's own outside the home folder, so no CLAUDE.md, AGENTS.md or
+/// project settings above it load into the agent.
+pub fn work_dir() -> PathBuf {
+    runtime_dir().filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir).join("nuzky-agent")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

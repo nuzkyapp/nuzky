@@ -2,7 +2,8 @@
 //! Openverse, or Freesound with the user's own key. Only CC0 and CC BY ever show, the licences that
 //! allow monetized videos. Searching sends the search text; previewing or adding a sound downloads
 //! that one file. Nothing from the project leaves the computer. Music from a YouTube link comes through
-//! the user's own yt-dlp (`crate::youtube`), and the user answers for its rights.
+//! the user's own yt-dlp (`crate::youtube`), and the user answers for its rights. A sound nobody has yet is made by
+//! ChatGPT from the user's words (`nuzky_agent::make_sound`).
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -54,14 +55,15 @@ pub enum Kind {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Sound {
-    /// `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>` or `youtube:<video id>`.
+    /// `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>` or
+    /// `openai:<id>` for one made by ChatGPT.
     pub id: String,
     pub kind: Kind,
     pub title: String,
     pub author: String,
     /// 0 when the source does not say.
     pub duration_us: i64,
-    /// None for music from a YouTube link: its rights are the user's to check.
+    /// None for music from a YouTube link, whose rights are the user's to check, and for a sound ChatGPT made.
     pub license: Option<License>,
     pub license_version: String,
     pub license_url: String,
@@ -619,14 +621,20 @@ struct Downloaded {
     author: String,
     duration_us: i64,
     file: String,
+    /// Music when it is not said, as every song from YouTube is.
+    #[serde(default)]
+    kind: Option<Kind>,
+}
+
+fn details_of(source: &str, id: &str) -> Option<Downloaded> {
+    serde_json::from_slice(&std::fs::read(library_dir().join(format!("{source}-{id}.json"))).ok()?).ok()
 }
 
 fn saved_youtube(id: &str) -> Option<Sound> {
     if !crate::youtube::valid_id(id) {
         return None;
     }
-    let details: Downloaded =
-        serde_json::from_slice(&std::fs::read(library_dir().join(format!("youtube-{id}.json"))).ok()?).ok()?;
+    let details = details_of("youtube", id)?;
     let sound = Sound {
         id: format!("youtube:{id}"),
         kind: Kind::Music,
@@ -646,7 +654,7 @@ fn saved_youtube(id: &str) -> Option<Sound> {
     (file_name(&sound) == details.file && library_dir().join(&details.file).is_file()).then_some(sound)
 }
 
-/// Songs added from YouTube in any project, newest first, without a network lookup.
+/// Songs added from YouTube in any project and the sounds ChatGPT made, newest first, without a network lookup.
 pub fn downloaded() -> Vec<Sound> {
     let mut found: Vec<_> = std::fs::read_dir(library_dir())
         .into_iter()
@@ -654,8 +662,13 @@ pub fn downloaded() -> Vec<Sound> {
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let name = entry.file_name();
-            let id = name.to_str()?.strip_prefix("youtube-")?.strip_suffix(".json")?;
-            Some((entry.metadata().ok()?.modified().ok()?, saved_youtube(id)?))
+            let (source, id) = name.to_str()?.strip_suffix(".json")?.split_once('-')?;
+            let sound = match source {
+                "youtube" => saved_youtube(id)?,
+                MADE => saved_made(id)?,
+                _ => return None,
+            };
+            Some((entry.metadata().ok()?.modified().ok()?, sound))
         })
         .collect();
     found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
@@ -702,6 +715,117 @@ pub fn confirm_youtube_rights() -> Result<()> {
     save_settings(&Settings { youtube_rights: true, ..settings() })
 }
 
+// ---------- Made by ChatGPT ----------
+
+const MADE: &str = "openai";
+/// What OpenAI's Sound makes in one go.
+pub const MADE_SECONDS: std::ops::RangeInclusive<f64> = 0.5..=180.0;
+const MAX_DESCRIPTION_CHARS: usize = 1000;
+/// OpenAI keeps the files its tools make on hosts under this one.
+const MADE_HOST: &str = ".oaiusercontent.com";
+
+fn made(id: &str, title: String, kind: Kind, duration_us: i64, file: String) -> Sound {
+    Sound {
+        id: format!("{MADE}:{id}"),
+        kind,
+        title,
+        author: "Made by AI".into(),
+        duration_us,
+        license: None,
+        license_version: String::new(),
+        license_url: String::new(),
+        url: String::new(),
+        provider: "ChatGPT".into(),
+        category: None,
+        mood: None,
+        file,
+        filetype: Some("wav".into()),
+    }
+}
+
+fn saved_made(id: &str) -> Option<Sound> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let details = details_of(MADE, id)?;
+    let title = line(Some(&details.title), 300);
+    let sound = made(id, title, details.kind.unwrap_or(Kind::Effect), details.duration_us, String::new());
+    (file_name(&sound) == details.file && library_dir().join(&details.file).is_file()).then_some(sound)
+}
+
+fn from_openai(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or_default();
+    fetchable(url)
+        && (testing()
+            || host.ends_with(MADE_HOST) && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')))
+}
+
+/// Of ten 3 s effects made on 27 Dec 2026, two of the four asked for in a few words came out silent and none of the six
+/// with this after the same words.
+const AUDIBLE: &str = "Clearly audible throughout, at a normal recording level.";
+
+/// Whether a 16-bit WAV, as Sound makes them, holds nothing above -60 dBFS. Now and then one comes out silent, while the
+/// same description makes a normal sound the next time.
+fn silent(wav: &[u8]) -> bool {
+    const HEARD: u16 = 33;
+    let Some(data) = wav.windows(4).take(4096).position(|chunk| chunk == b"data") else { return false };
+    let sixteen_bit = wav.get(34..36) == Some(&[16, 0]);
+    let (samples, _) = wav.get(data + 8..).unwrap_or_default().as_chunks::<2>();
+    sixteen_bit && samples.iter().all(|s| i16::from_le_bytes(*s).unsigned_abs() < HEARD)
+}
+
+/// Has ChatGPT make the sound `description` asks for on the user's plan, through their Codex, and keeps it in the
+/// library, as it cost them some of that plan. Codex gets only the description and the length, and sends the user's global
+/// AGENTS.md with them, which no setting turns off.
+pub fn make(description: &str, kind: Kind, seconds: f64, cancel: &AtomicBool) -> Result<Sound> {
+    let description = description.trim();
+    ensure!(!description.is_empty(), "INVALID_ARGUMENTS: describe the sound to make");
+    ensure!(
+        description.chars().count() <= MAX_DESCRIPTION_CHARS,
+        "INVALID_ARGUMENTS: describe the sound in at most {MAX_DESCRIPTION_CHARS} characters"
+    );
+    ensure!(MADE_SECONDS.contains(&seconds), "INVALID_ARGUMENTS: seconds must be 0.5 to 180");
+    let what = if kind == Kind::Music { "Instrumental music: " } else { "" };
+    let asked = format!("{what}{}. {AUDIBLE}", description.trim_end_matches('.'));
+    let stopped = || cancel.load(Ordering::Relaxed);
+    let url = nuzky_agent::make_sound(&asked, (seconds * 10.0).round() / 10.0, &stopped)?;
+    ensure!(from_openai(&url), "SOUND_FAILED: ChatGPT answered with an address Nuzky does not download from");
+    let id = new_id();
+    let mut sound = made(&id, line(Some(description), 80), kind, 0, url);
+    let path = library_dir().join(file_name(&sound));
+    download(&sound, &path, cancel, |_| {})?;
+    let kept = nuzky_engine::media::probe(&path, new_id())
+        .and_then(|asset| {
+            ensure!(asset.kind == AssetKind::Audio, "not a sound");
+            sound.duration_us = asset.duration_us;
+            Ok(())
+        })
+        .map_err(|e| anyhow!("SOUND_FAILED: ChatGPT sent a file Nuzky can't play ({e:#})"))
+        .and_then(|()| {
+            ensure!(!silent(&std::fs::read(&path)?), "SOUND_SILENT: ChatGPT sent a silent sound. Try again.");
+            Ok(())
+        })
+        .and_then(|()| save_details(&sound, &path));
+    if kept.is_err() {
+        std::fs::remove_file(&path).ok();
+    }
+    kept?;
+    sound.file = String::new();
+    remember(std::slice::from_ref(&sound));
+    Ok(sound)
+}
+
+fn save_details(sound: &Sound, path: &Path) -> Result<()> {
+    let details = Downloaded {
+        title: sound.title.clone(),
+        author: sound.author.clone(),
+        duration_us: sound.duration_us,
+        file: file_name(sound),
+        kind: Some(sound.kind),
+    };
+    publish(&path.with_extension("json"), |file| Ok(serde_json::to_writer(file, &details)?))
+}
+
 // ---------- Search and download ----------
 
 /// One page of online results. Sound effects come from Freesound when the user turned it on with a key,
@@ -735,6 +859,7 @@ pub fn sound(id: &str) -> Result<Sound> {
             freesound_sound(number)
         }
         ("youtube", video) => youtube_sound(video),
+        (MADE, made) => saved_made(made).ok_or_else(unknown),
         _ => Err(unknown()),
     }
 }
@@ -918,13 +1043,7 @@ pub fn asset(id: &str, cache_dir: &Path, cancelled: impl Fn() -> bool, progress:
         .map_err(|e| anyhow!("SOUND_UNAVAILABLE: {} is not a sound file Nuzky can play ({e:#})", sound.title))?;
     ensure!(asset.kind == AssetKind::Audio, "SOUND_UNAVAILABLE: {} is not a sound file", sound.title);
     if sound.id.starts_with("youtube:") {
-        let details = Downloaded {
-            title: sound.title.clone(),
-            author: sound.author.clone(),
-            duration_us: sound.duration_us,
-            file: file_name(&sound),
-        };
-        publish(&path.with_extension("json"), |file| Ok(serde_json::to_writer(file, &details)?))?;
+        save_details(&sound, &path)?;
     }
     asset.name = sound.title.clone();
     asset.credit = sound.credit();
@@ -934,13 +1053,13 @@ pub fn asset(id: &str, cache_dir: &Path, cancelled: impl Fn() -> bool, progress:
 /// The asset of a project that already holds this sound, so adding it again places another clip.
 pub fn existing<'a>(assets: &'a [Asset], id: &str) -> Option<&'a Asset> {
     let (source, id) = id.split_once(':')?;
-    // Music from YouTube has no credit: it is the sound in the library named after the video.
-    let youtube = format!("youtube-{id}");
+    // Music from YouTube and a sound ChatGPT made have no credit: they are the files in the library named after them.
+    let name = format!("{source}-{id}");
     let linked = |a: &Asset| {
         let path = Path::new(&a.path);
         // Asset paths are canonical, as probe stores them.
-        source == "youtube"
-            && path.file_stem().is_some_and(|s| *s == *youtube)
+        matches!(source, "youtube" | MADE)
+            && path.file_stem().is_some_and(|s| *s == *name)
             && path.parent().map(Path::to_path_buf) == dunce::canonicalize(library_dir()).ok()
     };
     // Footage credits its source too, such as the tour's sample video from YouTube.

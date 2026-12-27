@@ -30,12 +30,6 @@ struct PanelEvent<'a, E> {
     event: &'a E,
 }
 
-/// An empty folder of Nuzky's own outside the home folder, so no CLAUDE.md, AGENTS.md or
-/// project settings above it load into the agent.
-fn work_dir() -> PathBuf {
-    nuzky_agent::runtime_dir().filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir).join("nuzky-agent")
-}
-
 /// The agent for a question outside the panel; none when it is not installed or not signed in.
 pub(crate) fn asked(agent: AgentId, model: Option<String>) -> Option<Asked> {
     if agent == AgentId::ChatGpt {
@@ -49,7 +43,7 @@ pub(crate) fn asked(agent: AgentId, model: Option<String>) -> Option<Asked> {
     (nuzky_agent::signed_in(agent, &path) != nuzky_agent::SignIn::SignedOut).then(|| Asked::Installed {
         agent,
         model,
-        cwd: work_dir(),
+        cwd: nuzky_agent::work_dir(),
     })
 }
 
@@ -121,7 +115,7 @@ pub async fn agent_models(agent: AgentId) -> CmdResult<Vec<AgentModel>> {
         AgentId::Opencode => {
             let info = nuzky_agent::find(agent);
             info.path
-                .and_then(|path| nuzky_agent::opencode_models(&path, info.version.as_deref(), &work_dir()))
+                .and_then(|path| nuzky_agent::opencode_models(&path, info.version.as_deref(), &nuzky_agent::work_dir()))
                 .map(|slugs| {
                     slugs
                         .into_iter()
@@ -442,7 +436,7 @@ fn cli_request(
         model,
         effort,
         prompt,
-        cwd: work_dir(),
+        cwd: nuzky_agent::work_dir(),
         mcp: McpServer { command: bridge.program.into(), args: bridge.args, env, tools, instructions },
     })
 }
