@@ -75,7 +75,8 @@ test "media belongs to every timeline" {
         let _ = editor.apply(nz.model.edit.EditCmd.AddTimeline { name: .None, width: .None, height: .None }, .None)?
         let shorter = before.assets[0].clone()
         shorter.duration_us = 5_000_000
-        assert (try editor.apply(nz.model.edit.EditCmd.RelinkAssets { assets: [shorter] }, .None)) is .Err(_)
+        assert (try editor.apply(nz.model.edit.EditCmd.RelinkAssets { assets: [shorter] }, .None)) is .Err(why)
+            && why.message.contains("need 10.0 s of it")
     }
 }
 
