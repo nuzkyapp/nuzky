@@ -1,0 +1,50 @@
+/// FFmpeg's numbers for how a picture stores colour, as `Colors` holds them.
+namespace nz.ff.color
+
+pub const UNSPECIFIED: i32 = 2
+
+/// Matrices.
+pub const BT709: i32 = 1
+pub const FCC: i32 = 4
+pub const BT470BG: i32 = 5
+pub const SMPTE170M: i32 = 6
+pub const SMPTE240M: i32 = 7
+pub const BT2020_NCL: i32 = 9
+pub const BT2020_CL: i32 = 10
+
+/// Primaries; BT.709 has the number of its matrix.
+pub const BT2020: i32 = 9
+
+/// Transfers; BT.709 has the number of its matrix.
+pub const PQ: i32 = 16
+pub const HLG: i32 = 18
+
+/// Ranges.
+pub const LIMITED: i32 = 1
+pub const FULL: i32 = 2
+
+/// The matrices of `ScalerOptions`, which swscale numbers in its own way.
+namespace nz.ff.space
+
+pub const ITU709: i32 = 1
+pub const FCC: i32 = 4
+pub const ITU601: i32 = 5
+/// What swscale takes for RGB.
+pub const DEFAULT: i32 = 5
+pub const SMPTE240M: i32 = 7
+pub const BT2020: i32 = 9
+
+/// The flags of `ScalerOptions`.
+namespace nz.ff.scale
+
+pub const BILINEAR: i32 = 0x2
+pub const BICUBIC: i32 = 0x4
+pub const POINT: i32 = 0x10
+pub const FULL_CHR_H_INT: i32 = 0x2000
+pub const ACCURATE_RND: i32 = 0x40000
+
+/// The profiles of `VideoOptions`.
+namespace nz.ff.profile
+
+pub const HEVC_MAIN: i32 = 1
+pub const HEVC_MAIN_10: i32 = 2

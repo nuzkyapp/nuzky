@@ -1,0 +1,76 @@
+namespace nz.ff
+
+/// Creates a media file, over one that is there. `muxer` is FFmpeg's name for the container, such as `mp4`.
+pub fn Output.create(path: str, muxer: str) -> Output needs { Ff } fails { Error } {
+    let code: i32 = 0
+    let created = provide { std.mem.Arena } { Ff.create(c_text(path)?, c_text(muxer)?, mut code) }
+    let .Some(output) = created else { fail error(code) }
+    output
+}
+
+/// Whether the container keeps the headers of its streams once, so its encoders need `global_header`.
+pub fn Output.wants_global_header(o: Output) -> bool needs { Ff } { Ff.wants_global_header(o) != 0 }
+
+/// Adds the stream `e` writes and answers its index. `tag`, such as `hvc1`, names the codec in the file; without one the
+/// muxer chooses.
+pub fn Output.add_encoded(mut o: Output, e: Encoder, time_base: Rational, tag: Option<str>) -> u32 needs { Ff } fails { Error } {
+    let p = e.parameters()?
+    defer Parameters.close(move p)
+    Output.add(mut o, p, time_base, tag)?
+}
+
+/// `Output.add_encoded` for an encoder that is on another thread or gone.
+pub fn Output.add(mut o: Output, p: Parameters, time_base: Rational, tag: Option<str>) -> u32 needs { Ff } fails { Error } {
+    let number: u32 = 0
+    if tag is .Some(text) {
+        if text.len() != 4 { fail error(Ff.invalid_argument()) }
+        for i in 0..4u64 { number = number | text.byte(i).to_u32() << (i.to_u32() * 8) }
+    }
+    added(Ff.add_stream(o, p, time_base.num, time_base.den, number, flag(tag is .Some(_))))?
+}
+
+/// Adds a stream for packets of `i` as they are and answers its index.
+pub fn Output.add_copied(mut o: Output, i: Input, stream: u32) -> u32 needs { Ff } fails { Error } {
+    assert stream < Ff.streams(i)
+    added(Ff.add_copied(o, i, stream))?
+}
+
+priv fn added(index: i32) -> u32 needs { Ff } fails { Error } {
+    done(index)?
+    index.to_u32()
+}
+
+/// Writes the start of the file, after which no stream can be added.
+pub fn Output.header(mut o: Output, options: Vec<(str, str)>) -> () needs { Ff } fails { Error } {
+    done(Ff.header(o, packed(options)?))?
+}
+
+/// The units a stream has in the file, which the header can change.
+pub fn Output.time_base(o: Output, stream: u32) -> Rational needs { Ff } {
+    assert stream < Ff.output_streams(o)
+    let base = Rational { num: 0, den: 1 }
+    Ff.time_base(o, stream, mut base.num, mut base.den)
+    base
+}
+
+/// Writes a packet whose times are in units of `from_`. `interleaved` orders the streams by time, for which it may hold
+/// packets back; without it they come in order. The packet's times and, interleaved, its content are gone afterwards.
+pub fn Output.write(mut o: Output, mut p: Packet, stream: u32, from_: Rational, interleaved: bool) -> () needs { Ff } fails { Error } {
+    assert stream < Ff.output_streams(o)
+    done(Ff.write(o, p, stream, from_.num, from_.den, flag(interleaved)))?
+}
+
+/// Writes the end of a file that has its header and closes it.
+pub fn Output.finish(move o: Output) -> () needs { Ff } fails { Error } {
+    let ended = Ff.trailer(o)
+    let closed = Ff.close_output(o)
+    let Output { .. } = move o
+    done(ended)?
+    done(closed)?
+}
+
+/// Closes the file without an end, as a failed export does before it removes it.
+pub fn Output.abandon(move o: Output) needs { Ff } {
+    let _ = Ff.close_output(o)
+    let Output { .. } = move o
+}
