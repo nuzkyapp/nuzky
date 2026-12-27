@@ -5,6 +5,7 @@ import { glowFade, makeGlow, type GlowLayout } from "../../lib/glow";
 import { AudioLines, Maximize2, Minimize2, Repeat, SkipBack, SkipForward, ScreenShare, SquareDashed, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { useCover } from "../../lib/cover";
+import { finishCrop } from "../../lib/cropUi";
 import { stopPickingScreen, useKey } from "../../lib/chromaKey";
 import { stopPicking, useFollow } from "../../lib/follow";
 import { stopMarking, useObject } from "../../lib/object";
@@ -19,6 +20,7 @@ import { formatTime } from "../../lib/time";
 import { CoverBar, CoverStage } from "../cover/CoverStage";
 import { CropGuide, ReelBar } from "../reels/ReelBar";
 import { AiRunCapsule } from "../AiRunCapsule";
+import { CropOverlay, CropStatus, useCropAspect } from "./CropOverlay";
 import { CompareDivider } from "./CompareDivider";
 import { PlayButton, TimeFace } from "./Transport";
 import { IconButton, LockReason, RangeInput, trapTab } from "../ui";
@@ -131,6 +133,7 @@ function SourceChip() {
 
 /** What the status chip takes at the bottom of the preview area, with the gap around it. */
 const CHIP_ROOM = 40;
+const HANDLE_ROOM = 14;
 
 export function Preview() {
   const { withKey } = useKeyLabels();
@@ -211,6 +214,7 @@ export function Preview() {
       stopPicking();
       stopPickingScreen();
       stopMarking();
+      finishCrop();
     }
   }, [cover, reels, source, home, compare]);
   const deviceBox = useRef({ w: 0, h: 0 });
@@ -262,7 +266,10 @@ export function Preview() {
     };
   }, []);
 
-  const aspect = canvas ? canvas.width / canvas.height : 9 / 16;
+  // While a clip is cropped, the frame is its whole picture instead of the canvas.
+  const cropAspect = useCropAspect();
+  const cropping = cropAspect !== null;
+  const aspect = cropAspect ?? (canvas ? canvas.width / canvas.height : 9 / 16);
   useKeptShape(canvasRef, aspect);
   const area = canvas?.safeArea ?? null;
   const [showSafe, setShowSafe] = useState(() => localStorage.getItem(SAFE_ZONE_KEY) === "1");
@@ -271,8 +278,10 @@ export function Preview() {
     setShowSafe(!showSafe);
   };
   // The brush's chip would cover the bottom of a tall picture, where feet and the base of a product are.
-  const room = marking || drawing ? Math.max(1, box.h - 2 * CHIP_ROOM) : box.h;
-  const fit = box.w / room > aspect ? { h: room, w: room * aspect } : { w: box.w, h: box.w / aspect };
+  const room = marking || drawing || cropping ? Math.max(1, box.h - 2 * CHIP_ROOM) : box.h;
+  // The crop's handles reach past the picture's edges.
+  const across = cropping ? Math.max(1, box.w - 2 * HANDLE_ROOM) : box.w;
+  const fit = across / room > aspect ? { h: room, w: room * aspect } : { w: across, h: across / aspect };
   const bleed = { x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 };
   const empty = duration === 0;
   const sourceAspect = sourcePreview ? sourcePreview.width / sourcePreview.height : source && source.width > 0 && source.height > 0 ? source.width / source.height : 16 / 9;
@@ -319,6 +328,7 @@ export function Preview() {
             <ScreenPickerStatus />
             <ObjectBrushStatus />
             <MaskPenStatus />
+            <CropStatus />
             <FacesStatus />
             <SplitSoundStatus />
           </div>
@@ -353,7 +363,7 @@ export function Preview() {
                 WebKitGTK a blurred shadow on this box left the canvas black. */}
             <div className="absolute inset-0 overflow-hidden bg-black shadow-[0_0_0_1px_rgb(255_255_255/.07)]">
               <canvas ref={canvasRef} data-preview-frame className="h-full w-full" style={{ imageRendering: "auto" }} />
-              {showSafe && area && canvas && !reels && <SafeZone area={area} width={canvas.width} height={canvas.height} />}
+              {showSafe && area && canvas && !reels && !cropping && <SafeZone area={area} width={canvas.width} height={canvas.height} />}
               {reels && crop && canvas && picture > 0 && <CropGuide width={canvas.width} height={canvas.height} picture={picture} />}
               {empty && !engineError && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-6 text-center">
@@ -374,14 +384,15 @@ export function Preview() {
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && pickingScreen && <ScreenPicker width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && marking && <ObjectBrush width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && drawing && <MaskPen width={fit.w} height={fit.h} />}
-            {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && !marking && !drawing && (
+            {!empty && !engineError && cropping && fit.w > 0 && <CropOverlay width={fit.w} height={fit.h} />}
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && !marking && !drawing && !cropping && (
               <>
                 <LayerOverlay width={fit.w} height={fit.h} bleed={bleed} />
                 {!cover && <MaskOverlay width={fit.w} height={fit.h} bleed={bleed} />}
               </>
             )}
-            {!empty && !engineError && !reels && !looks && !cover && compare === null && !picking && !pickingScreen && !marking && !drawing && <EmptyShotHint />}
-            {!empty && !engineError && canvas && !reels && !looks && !cover && <PreviewDrop canvas={canvas} />}
+            {!empty && !engineError && !reels && !looks && !cover && compare === null && !picking && !pickingScreen && !marking && !drawing && !cropping && <EmptyShotHint />}
+            {!empty && !engineError && canvas && !reels && !looks && !cover && !cropping && <PreviewDrop canvas={canvas} />}
             {compare !== null && !empty && !engineError && !reels && !cover && !source && fit.w > 0 && <CompareDivider width={fit.w} />}
             <VoiceoverCountdown />
           </div>

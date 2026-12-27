@@ -108,6 +108,34 @@ pub struct Whole {
     pub clip_id: String,
     /// A stabilized clip stays steady, as while a mask is drawn; else it shows as recorded.
     pub steady: bool,
+    /// While its crop is chosen, the clip shows alone and uncropped, turned by this many quarter turns clockwise.
+    pub turns: Option<u8>,
+}
+
+impl Whole {
+    /// The project to draw in place of `project` while the clip's crop is chosen: the clip alone, its whole picture
+    /// filling a canvas of the picture's own shape, wherever its transform, keyframes and animations put it.
+    pub fn stage(&self, project: &Project) -> Option<Project> {
+        let turns = self.turns? % 4;
+        let (track, clip) =
+            project.tracks.iter().find_map(|t| Some((t, t.clips.iter().find(|c| c.id == self.clip_id)?)))?;
+        let asset = project.clip_asset(clip).filter(|a| a.width > 0 && a.height > 0)?;
+        let mut clip = clip.clone();
+        (clip.anim_in, clip.anim_out, clip.anim_loop, clip.transition_in) = (None, None, None, None);
+        clip.keyframes.clear();
+        let mut stage = project.clone();
+        let (w, h) = (asset.width, asset.height);
+        (stage.canvas.width, stage.canvas.height) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+        stage.canvas.background = "#000000".into();
+        stage.canvas.background_blur = 0.0;
+        let ClipContent::Media { transform, shape, .. } = &mut clip.content else { return None };
+        // A layer of scale 1 fits the canvas before it is turned.
+        let scale = if turns % 2 == 1 { w.max(h) as f32 / w.min(h) as f32 } else { 1.0 };
+        *transform = Transform { scale, rotation: 90.0 * f32::from(turns), ..Transform::default() };
+        *shape = None;
+        stage.tracks = vec![Track { hidden: false, clips: vec![clip], ..track.clone() }];
+        Some(stage)
+    }
 }
 
 pub struct Renderer {
@@ -778,7 +806,7 @@ impl Renderer {
     }
 
     /// Draws this clip without its chroma key, cut out object, background or masks, so the user can pick the screen's
-    /// colour, mark an object or draw a mask in the picture. Only the preview sets it; an export never does.
+    /// colour, mark an object, draw a mask or crop the picture. Only the preview sets it; an export never does.
     pub fn set_unkeyed(&mut self, clip: Option<Whole>) {
         self.unkeyed = clip;
     }

@@ -3,6 +3,7 @@ import { flipCrop, flipsOf } from "../../lib/flip";
 import { RotateCcw } from "lucide-react";
 import { NO_CROP, NO_SHAPE } from "../../lib/presets";
 import { EDGES, cornerEdits, cornersOf, isCropped, uncropEdits, withEdge, type Corners } from "../../lib/crop";
+import { cancelCrop, finishCrop, typeCrop, useCropping } from "../../lib/cropUi";
 import { editClip, readoutTime, setClipTransform, transformAtPlayhead, useCanvasUnit, useEditor } from "../../lib/store";
 import type { Clip, Crop, Shape } from "../../lib/types";
 import { ColorInput, IconButton, NumberInput, Section, Segmented, Slider } from "../ui";
@@ -18,10 +19,15 @@ const half = (v: number) => String(Math.round(v * 2) / 2);
 /** Left, Right, Top and Bottom, two to a row, at the playhead, each the side the clip's box shows there after a flip. */
 export function CropFields({ clip }: { clip: Clip }) {
   const flips = flipsOf(clip);
+  // While the preview shows the crop, the fields are that crop's.
+  const chosen = useCropping((s) => (s.at?.clipId === clip.id ? s.at.crop : null));
   // Plain values, so playback re-renders the fields only when a keyframed crop moves.
-  const crop = useEditor(useShallow((s) => flipCrop(transformAtPlayhead(clip, readoutTime(s)).crop ?? NO_CROP, flips)));
-  const setEdge = (edge: keyof Crop, v: number) =>
-    setClipTransform(clip.id, (t) => ({ crop: flipCrop(withEdge(flipCrop(t.crop ?? NO_CROP, flips), edge, v / 100), flips) }), `${clip.id}:crop:${edge}`);
+  const crop = useEditor(useShallow((s) => flipCrop(chosen ?? transformAtPlayhead(clip, readoutTime(s)).crop ?? NO_CROP, flips)));
+  const setEdge = (edge: keyof Crop, v: number) => {
+    const cut = (from: Crop | null | undefined) => flipCrop(withEdge(flipCrop(from ?? NO_CROP, flips), edge, v / 100), flips);
+    if (chosen) typeCrop(cut(chosen));
+    else void setClipTransform(clip.id, (t) => ({ crop: cut(t.crop) }), `${clip.id}:crop:${edge}`);
+  };
   return (
     <div className="grid grid-cols-2 gap-2" role="group" aria-label="Crop">
       {EDGES.map((e) => (
@@ -51,9 +57,15 @@ export function ShapeSection({ clip, content }: { clip: Clip; content: Media }) 
   const setShape = (patch: Partial<Shape>, key: string) =>
     editClip(clip.id, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, shape: { ...NO_SHAPE, ...c.content.shape, ...patch } } : null), `${clip.id}:shape:${key}`);
   // A circle needs a square: picking it crops the longer side too, in the same undo step.
-  const pickKind = (corners: Corners) => editClip(clip.id, (c, _track, project) => cornerEdits(c, project, useEditor.getState().timeUs, corners));
+  const pickKind = (corners: Corners) => {
+    finishCrop();
+    void editClip(clip.id, (c, _track, project) => cornerEdits(c, project, useEditor.getState().timeUs, corners));
+  };
   // Shows the whole picture with plain edges again, in every keyframe too.
-  const reset = () => editClip(clip.id, (c) => uncropEdits(c, NO_SHAPE));
+  const reset = () => {
+    cancelCrop();
+    void editClip(clip.id, (c) => uncropEdits(c, NO_SHAPE));
+  };
   const kind = cornersOf(shape.radius);
   const cropped = isCropped(clip);
   const said = summaryOf([kind !== "rectangle" && kind, cropped && "cropped", shape.borderWidth > 0 && "border", shape.shadow > 0 && "shadow"].filter((p): p is string => !!p));

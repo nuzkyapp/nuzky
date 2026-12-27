@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
+import { croppable, startCrop } from "../../lib/cropUi";
 import { followPointer } from "../../lib/drag";
 import { NO_FLIPS, flipCrop, flipMask, flipsOf, type Flips } from "../../lib/flip";
 import { NO_CROP } from "../../lib/presets";
@@ -84,6 +85,8 @@ export interface LayerSource {
   locked: () => boolean;
   /** The box hides, e.g. while the video plays. */
   hidden: boolean;
+  /** What a double click on the layer opens. */
+  open?: (id: string) => void;
   /** The layer's mask the preview's handles change in place of the layer, or -1. */
   heldMask?: number;
 }
@@ -92,7 +95,7 @@ export interface LayerSource {
  * Selection box over the preview frame: click selects the top-most layer under the pointer,
  * dragging moves it, corners scale it, the top handle rotates it (Shift snaps to 15°). On videos and
  * images the bars in the middle of each edge crop that edge; on shapes they stretch it, keeping its outline as wide.
- * Moving, scaling, cropping and stretching snap the box to the edges and middle of the frame.
+ * A double click on a video or an image opens its crop. Moving, scaling, cropping and stretching snap the box to the edges and middle of the frame.
  * Draws nothing while the engine reports no layer bounds.
  *
  * `bleed` is how far the visible preview area reaches past the frame on each side. The box may
@@ -175,6 +178,7 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
     shapeHit: (id) => shapeHit(findClip(project(), id)?.clip),
     locked: () => !!useEditor.getState().aiRun,
     hidden: playing,
+    open: (id) => croppable(id) && startCrop(id),
   };
   return <LayerBox width={width} height={height} bleed={bleed} source={source} />;
 }
@@ -310,6 +314,20 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     return { mode, shape, clipId: b.clipId, corners: b.corners as Pt[], frame: b.frame as Pt[], base, flips, start: toCanvas(e.clientX, e.clientY), key: `preview:${b.clipId}:${Date.now()}` };
   };
 
+  /** The top-most of the layers under the pointer. */
+  const layerAt = (list: LayerBounds[], e: { clientX: number; clientY: number }) => {
+    const [p, at] = [toCanvas(e.clientX, e.clientY), src.current];
+    return list.findLast((b) => onLayer(p, b, { radius: at.radius(b.clipId), masks: shownMasks(at, b.clipId), shape: at.shapeHit?.(b.clipId) }, MIN_HIT / k));
+  };
+
+  const onDoubleClick = async (e: React.MouseEvent) => {
+    if (source.hidden || !source.open || (e.target as Element).closest("[data-handle]")) return;
+    const at = { clientX: e.clientX, clientY: e.clientY };
+    const list = await src.current.current().catch(() => []);
+    const hit = ref.current && layerAt(list, at);
+    if (hit) src.current.open?.(hit.clipId);
+  };
+
   // Moves that arrive while the bounds request is in flight are replayed once it resolves.
   const onPointerDown = async (e: React.PointerEvent) => {
     if (e.button !== 0 || source.hidden) return;
@@ -337,13 +355,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     const at = src.current;
     at.onBounds(list);
     if (list.length === 0) return;
-    const p = toCanvas(down.clientX, down.clientY);
-    const hit = [...list]
-      .reverse()
-      .find((b) => {
-        const id = b.clipId;
-        return onLayer(p, b, { radius: at.radius(id), masks: shownMasks(at, id), shape: at.shapeHit?.(id) }, MIN_HIT / k);
-      });
+    const hit = layerAt(list, down);
     if (!hit) {
       at.select(null);
       return;
@@ -397,7 +409,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   const guide = "pointer-events-none absolute bg-warn shadow-[0_0_0_1px_rgba(0,0,0,0.55)]";
 
   return (
-    <div ref={ref} className="absolute inset-0" style={{ cursor: selected && !locked ? "move" : "default" }} onPointerDown={onPointerDown} data-testid="layer-overlay">
+    <div ref={ref} className="absolute inset-0" style={{ cursor: selected && !locked ? "move" : "default" }} onPointerDown={onPointerDown} onDoubleClick={onDoubleClick} data-testid="layer-overlay">
       {screen && selected && !source.hidden && top && (
         <>
           <svg className="pointer-events-none absolute inset-0 overflow-visible" width={width} height={height}>

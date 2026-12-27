@@ -488,7 +488,9 @@ fn run<F: Frames>(
             let settled = !playing && !st.dirty && st.whole_at.is_some_and(|at| at <= Instant::now());
             if playing || st.dirty || settled {
                 let level = if settled { 0 } else { detail.level(playing) };
-                let whole = render_size(&st.project, st.box_size, st.window_box);
+                let stage = st.unkeyed.as_ref().filter(|_| !playing).and_then(|whole| whole.stage(&st.project));
+                let drawn = stage.as_ref().unwrap_or(&st.project);
+                let whole = render_size(drawn, st.box_size, st.window_box);
                 let ((w, h), simpler) = drawn_at(level, whole);
                 let t_us = ahead.map_or(st.t_us, |(t, _)| t);
                 if playing {
@@ -501,7 +503,7 @@ fn run<F: Frames>(
                 renderer.unkeyed(st.unkeyed.clone());
                 renderer.simpler(simpler);
                 st.whole_at = None;
-                match renderer.frame(&st.project, last_frame_at_end(&st.project, t_us), w, h, wait, playing) {
+                match renderer.frame(drawn, last_frame_at_end(&st.project, t_us), w, h, wait, playing) {
                     Ok(rgba) => {
                         let flags = if playing { FLAG_PLAYING } else { 0 };
                         server.publish(w, h, flags, t_us, due, st.generation, &rgba);

@@ -131,7 +131,7 @@ export default function PreviewWindow() {
         <div className="absolute inset-0 flex items-center justify-center">
           {/* Square corners and a hairline without a blurred shadow, as the editor's frame (DESIGN.md, Platform notes). */}
           <div className="relative overflow-hidden bg-black shadow-[0_0_0_1px_rgb(255_255_255/.07)]" style={{ width: fit.w, height: fit.h }} onDoubleClick={() => void toggleFull()}>
-            <canvas ref={canvasRef} className="h-full w-full" />
+            <canvas ref={canvasRef} className="h-full w-full object-contain" />
             {empty && !engineError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-6 text-center">
                 <p className="text-[13px] text-fg">Your video appears here</p>
