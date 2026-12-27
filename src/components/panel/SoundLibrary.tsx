@@ -343,7 +343,8 @@ function MakeSound({ kind }: { kind: SoundKind }) {
             </span>
           </div>
           {here ? (
-            <Button className="h-7 shrink-0 text-[12px]" aria-label={`Stop making ${here.description}`} onClick={() => api.soundCancel("make-sound")}>
+            // The second click of a double click on Make lands here and must not stop what it started.
+            <Button className="h-7 shrink-0 text-[12px]" aria-label={`Stop making ${here.description}`} onClick={(e) => e.detail <= 1 && api.soundCancel("make-sound")}>
               Stop
             </Button>
           ) : (
