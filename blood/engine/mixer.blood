@@ -1,0 +1,469 @@
+namespace nz.engine.audio
+
+/// What mixing needs.
+pub bundle Mixing = { std.sys.Fs, nz.engine.Kept }
+
+/// How far a cut's crossfade reaches on each side of it.
+priv const CUT_FADE_US: i64 = 10_000
+priv const QUIET_BELOW_KEPT: f32 = 0.1
+priv const KEPT_CONTEXT_US: i64 = 200_000
+/// 48 kHz samples in a microsecond, as the sums of fractional places have them.
+priv const RATE: f64 = 48_000.0
+
+/// The caches a mixer has open. A place stays that of a file for as long as the file plays.
+linear struct Files { priv places: Map<str, u64>, priv open: Vec<Pcm> }
+
+fn Files.new() -> Files { Files { places: Map.new<str, u64>(), open: std.Vec.new_linear<Pcm>() } }
+
+fn Files.close(move f: Files) {
+    let Files { open, .. } = move f
+    std.Vec.drain_with(move open) { move pcm => Pcm.close(move pcm) }
+}
+
+/// The place of the cache at `path` of `asset`, or none while it is not there: missing caches are tried again, since
+/// extraction or cleaning may still be running. Another revision of this asset's cache of the same kind (raw, cleaned,
+/// without reverb) is no longer played.
+priv fn Files.place(mut f: Files, path: str, asset: nz.model.Asset) -> Option<u64> needs { std.sys.Fs } {
+    if f.places.lookup(path) is .Some(place) { return .Some(place) }
+    let .Ok(pcm) = move (try Pcm.open(path)) else { return .None }
+    let older: Option<str> = .None
+    for other in f.places.keys_view() { if is_revision(other, path, asset.id) { older = .Some(other.clone()) } }
+    let place = f.open.len_linear()
+    if older is .Some(other) {
+        place = f.places.remove(other) ?? place
+        let before = std.mem.replace(mut f.open[place], move pcm)
+        Pcm.close(move before)
+    } else {
+        f.open.push_linear(move pcm)
+    }
+    f.places.insert(path.clone(), place)
+    .Some(place)
+}
+
+/// Whether both paths are the same kind of cache of the asset, of its file as it was at different times.
+priv fn is_revision(a: str, b: str, asset: str) -> bool {
+    let prefix = "$asset."
+    let (x, y): (view str, view str) = (nz.engine.files.file_name(a) ?? "", nz.engine.files.file_name(b) ?? "")
+    if !x.starts_with(prefix) || !y.starts_with(prefix) { return false }
+    let (one, other) = (kind_of(x[prefix.len()..x.len()]), kind_of(y[prefix.len()..y.len()]))
+    one == other && nz.engine.files.parent(a) == nz.engine.files.parent(b)
+}
+
+@inline fn Files.samples(f: Files, place: u64) -> Samples { f.open.view_linear()[place].samples() }
+
+/// Where a cut is in the files on both sides: their caches, where each side stops or starts in its file and its speed.
+@derive(Eq, std.Hash) priv struct CutKey { before: str, stop: i64, speed: u32, after: str, start: i64, next_speed: u32 }
+/// What gains of Match loudness and Even out volume follow from: the cache a clip plays, the one without reverb with its
+/// share, and the two settings.
+@derive(Eq, std.Hash) priv struct LevelKey { dry: str, wet: Option<str>, share: u32, normalize: bool, leveler: u32 }
+/// Pieces of sound that keeps its pitch, by cache, the file frame at the anchor and speed.
+@derive(Eq, std.Hash) struct StretchKey { path: str, anchor: i64, speed: u32 }
+
+/// Mixes the sound of a timeline. Used by one thread; a caller that plays holds one for as long as it plays and closes it.
+pub linear struct Mixer {
+    priv cache_dir: str,
+    files: Files,
+    /// How far each cut's crossfade reads past its clips, measured once from the files.
+    priv cuts: Map<CutKey, (i64, i64)>,
+    /// Which 10 ms blocks of each raw cache are speech, found once when ducking first asks.
+    speech: Map<str, Speech>,
+    stretches: Map<StretchKey, nz.engine.stretch.Stretch>,
+    priv levels: Map<LevelKey, Vec<f32>>,
+    priv even: Vec<f32>,
+    /// The effects of the clips played last, with the sound they made, the latest last.
+    racks: Vec<Playing>,
+    /// How many of them stay for the next buffer.
+    racks_kept: u64,
+    /// The transforms of the effects, once a clip has some.
+    plans: Vec<nz.engine.sound_effects.Plans>,
+    /// Mixes only this track, by its place in the project, as it sounds in the whole mix, ducking included.
+    only: Option<u64>,
+}
+
+pub fn Mixer.new(cache_dir: str) -> Mixer {
+    Mixer {
+        cache_dir: cache_dir.clone(), files: Files.new(), cuts: Map.new<CutKey, (i64, i64)>(), speech: Map.new<str, Speech>(),
+        stretches: Map.new<StretchKey, nz.engine.stretch.Stretch>(), levels: Map.new<LevelKey, Vec<f32>>(), even: [],
+        racks: std.Vec.new_linear<Playing>(), racks_kept: 16, plans: [], only: .None,
+    }
+}
+
+pub fn Mixer.close(move m: Mixer) {
+    let Mixer { files, racks, .. } = move m
+    Files.close(move files)
+    std.Vec.drain_with(move racks) { move playing => Playing.close(move playing) }
+}
+
+/// The sound a clip plays: the places of its cache and of the one without reverb when it plays that too, and of the gain of
+/// each block of the file.
+priv struct Prepared { path: str, pcm: u64, wet: Option<str>, wet_pcm: u64, levels: Option<u64> }
+
+/// The sound of a clip where it lies: `share` of `wet` mixed into `dry`, by the gains of `levels`.
+@derive(Copy) struct Source { dry: Samples, wet: Option<Samples>, share: f32, mono: nz.model.Mono, levels: [f32] }
+
+/// `levels` are the measured gains of a mixer, and `even` the ones of a file that plays at its own level: none.
+fn source_of(files: Files, levels: Map<LevelKey, Vec<f32>>, even: [f32], p: Prepared, c: nz.model.MediaClip) -> Source from { files, levels, even } {
+    let wet: Option<Samples> = if p.wet is .Some(_) { .Some(files.samples(p.wet_pcm)) } else { .None }
+    let gains: [f32] = if p.levels is .Some(at) { levels.values_view()[at].view_of() } else { even }
+    Source { dry: files.samples(p.pcm), wet, share: c.dereverb, mono: c.mono, levels: gains }
+}
+
+/// The sound `stem` of `asset` plays with: the best of `played` that is ready. Only cache files change hands here; no
+/// processing runs.
+fn Mixer.source(mut m: Mixer, asset: nz.model.Asset, stem: nz.model.Stem, clean_voice: bool) -> Option<(Chain, str, u64)> needs { std.sys.Fs } {
+    for chain in played(stem, clean_voice) {
+        let path = chain.path(m.cache_dir, asset)
+        if m.files.place(path, asset) is .Some(place) { return .Some((chain, path, place)) }
+    }
+    .None
+}
+
+fn Mixer.prepared(mut m: Mixer, asset: nz.model.Asset, c: nz.model.MediaClip) -> Option<Prepared> needs { std.sys.Fs } {
+    let (chain, path, pcm) = m.source(asset, c.stem, c.clean_voice)?
+    let out = Prepared { path, pcm, wet: .None, wet_pcm: 0, levels: .None }
+    if c.dereverb > 0.0 {
+        let without = Chain { dereverb: true, ..chain }.path(m.cache_dir, asset)
+        if m.files.place(without, asset) is .Some(place) {
+            out.wet = .Some(without)
+            out.wet_pcm = place
+        }
+    }
+    if c.normalize || c.leveler > 0.0 { out.levels = m.levels(out, c) }
+    .Some(out)
+}
+
+/// The place of the gains of each block of the file that a clip plays, once measured.
+priv fn Mixer.levels(mut m: Mixer, p: Prepared, c: nz.model.MediaClip) -> Option<u64> needs { std.sys.Fs } {
+    let key = LevelKey { dry: p.path.clone(), wet: p.wet.clone(), share: c.dereverb.to_bits(), normalize: c.normalize, leveler: c.leveler.to_bits() }
+    if m.levels.index_of_opt(key) is .Some(at) { return .Some(at) }
+    let gains = levels_of(p.path, p.wet, c.dereverb, c.normalize, c.leveler)?.gains
+    if m.levels.len() >= 64 { m.levels.clear() }
+    .Some(m.levels.put(move key, gains))
+}
+
+/// Mixes the stereo frames of `out` from timeline sample `start` on.
+pub fn Mixer.mix(mut m: Mixer, project: nz.model.Project, start: i64, mut out: [f32]) needs { Mixing } {
+    m.mix_unclipped(project, start, mut out)
+    clip_at_full_scale(mut out)
+}
+
+fn clip_at_full_scale(mut out: [f32]) {
+    for i in 0..out.len() { if out[i] > 1.0 { out[i] = 1.0 } else if out[i] < -1.0 { out[i] = -1.0 } }
+}
+
+/// The mix before it is clipped at full scale, for a limiter to hold its peaks instead.
+fn Mixer.mix_unclipped(mut m: Mixer, project: nz.model.Project, start: i64, mut out: [f32]) needs { Mixing } {
+    std.slice.fill(mut out, 0.0)
+    let end = start + (out.len() / 2).to_i64()
+    let ducking: Vec<f32> = []
+    for place in 0..project.tracks.len() {
+        let track: view nz.model.Track = project.tracks[place]
+        if track.muted || track.kind is .Text || (m.only is .Some(only) && only != place) { continue }
+        for index in 0..track.clips.len() {
+            let clip: view nz.model.Clip = track.clips[index]
+            let .Media(c) = clip.content else { continue }
+            if nz.model.sound_effects.Effects.of(clip) is .Some(effects) {
+                m.mix_effects(project, track, index, effects, start, mut ducking, mut out)
+            } else if c.volume > 0.0 && sounds(track, index, start, end) {
+                m.mix_clip(project, track, index, start, mut ducking, mut out)
+            }
+        }
+    }
+}
+
+/// Whether a clip can sound from `start` to `end`. Cuts read the files, so only clips that can sound in this buffer look at
+/// theirs.
+priv fn sounds(track: nz.model.Track, index: u64, start: i64, end: i64) -> bool {
+    let (from_, to) = reach_of(track, index, index)
+    std.num.max(start, from_) < std.num.min(end, to)
+}
+
+/// The samples the clips `first` to `last`, split from one, may sound from and to with their crossfades.
+priv fn reach_of(track: nz.model.Track, first: u64, last: u64) -> (i64, i64) {
+    let reach = us_to_samples(CUT_FADE_US)
+    let from_ = us_to_samples(track.clips[first].start_us) - reach
+    if first > 0 && transition_into(track, first) is .Some(w) { from_ = us_to_samples(w.0) }
+    let to = us_to_samples(track.clips[last].end_us()) + reach
+    if last + 1 < track.clips.len() && transition_into(track, last + 1) is .Some(w) { to = us_to_samples(w.1) }
+    (from_, to)
+}
+
+/// Where a transition into the clip at `index` plays; only the main track has them.
+fn transition_into(track: nz.model.Track, index: u64) -> Option<(i64, i64)> {
+    if track.id == nz.model.edit.MAIN_TRACK { nz.model.effects.transition_window(track.clips[index]) } else { .None }
+}
+
+/// Where the sound of the clip at `index` starts before the clip: a transition or a cut's crossfade.
+fn Mixer.incoming(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64) -> Option<(i64, i64)> needs { std.sys.Fs } {
+    if index == 0 { return .None }
+    if transition_into(track, index) is .Some(w) { return .Some(w) }
+    m.cut_window(project, track.clips[index - 1], track.clips[index])
+}
+
+/// Where the sound of the clip at `index` plays on after the clip: a transition or a cut's crossfade.
+fn Mixer.outgoing(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64) -> Option<(i64, i64)> needs { std.sys.Fs } {
+    if index + 1 >= track.clips.len() { return .None }
+    m.incoming(project, track, index + 1)
+}
+
+fn in_samples(w: Option<(i64, i64)>) -> Option<(i64, i64)> { if w is .Some(x) { .Some((us_to_samples(x.0), us_to_samples(x.1))) } else { .None } }
+
+fn exact(us: i64) -> f64 { us.to_f64() * RATE / 1_000_000.0 }
+
+/// The timeline samples a file of `frames` frames can sound at: PCM cannot hold an edge sample like video holds a frame.
+fn available(map: nz.model.retime.Retime, src0: f64, origin: f64, speed: f64, frames: u64) -> (i64, i64) {
+    if map.is_retimed() {
+        let a = origin + map.offset_of(0.0) * RATE / 1e6
+        let b = origin + map.offset_of(frames.to_f64() * 1e6 / RATE) * RATE / 1e6
+        return (std.f64.min(a, b).ceil().to_i64(), std.f64.max(a, b).ceil().to_i64())
+    }
+    ((origin - src0 / speed).ceil().to_i64(), (origin + (frames.to_f64() - src0) / speed).ceil().to_i64())
+}
+
+/// The file sample a clip plays at timeline sample `i`, where the picture is (`nz.model.retime`): `src0` and `origin` are its
+/// source start and its start on the timeline, in samples.
+@inline
+fn file_sample(map: nz.model.retime.Retime, src0: f64, origin: f64, speed: f64, i: f64) -> f64 {
+    if map.is_retimed() { map.source_at((i - origin) * 1e6 / RATE) * RATE / 1e6 } else { src0 + (i - origin) * speed }
+}
+
+/// The sound between two samples of a file.
+@inline
+priv fn sample_at(samples: Samples, position: f64) -> simd<f32, 2> {
+    let frames = samples.count() / 2
+    if !(position >= 0.0 && position < frames.to_f64()) { return std.simd.f32x2.splat(0.0) }
+    let index = position.to_u64()
+    let a = samples.pair(index)
+    let b = if index + 1 < frames { samples.pair(index + 1) } else { std.simd.f32x2.splat(0.0) }
+    a + (b - a) * std.simd.f32x2.splat((position - index.to_f64()).to_f32())
+}
+
+/// Two versions of a sound mixed, as the clip plays it.
+@inline
+fn Source.mixed(s: Source, dry: simd<f32, 2>, wet: simd<f32, 2>) -> simd<f32, 2> { s.heard(dry + (wet - dry) * std.simd.f32x2.splat(s.share)) }
+
+/// A stereo frame of a clip's file as a clip set to mono plays it.
+@inline
+fn Source.heard(s: Source, frame: simd<f32, 2>) -> simd<f32, 2> {
+    if s.mono is .Off { return frame }
+    let (left, right) = (std.simd.f32x2.lane(frame, 0), std.simd.f32x2.lane(frame, 1))
+    std.simd.f32x2.splat(match s.mono { .Off | .Left => left, .Both => (left + right) / 2.0, .Right => right })
+}
+
+/// The sound at a place of the file.
+@inline
+fn Source.at(s: Source, position: f64) -> simd<f32, 2> {
+    let dry = sample_at(s.dry, position)
+    if s.wet is .Some(wet) { s.mixed(dry, sample_at(wet, position)) } else { s.heard(dry) }
+}
+
+/// The sound of a stretch, `at` frames after its anchor's place.
+@inline
+fn Source.stretched(s: Source, stretch: nz.engine.stretch.Stretch, at: i64, kept: (i64, i64)) -> simd<f32, 2> {
+    let dry = stretch.frame(s.dry, at, kept)
+    if s.wet is .Some(wet) { s.mixed(dry, stretch.frame(wet, at, kept)) } else { s.heard(dry) }
+}
+
+/// Pieces split from one clip, whose sound plays on from one to the next: where the first starts on the timeline, the frame
+/// of the file it starts at and the part of the file they play, so sound cut away stays away.
+@derive(Copy) struct Run { place: i64, anchor: i64, kept: (i64, i64) }
+
+fn run_of(first: nz.model.Clip, last: nz.model.Clip, heard_from: i64, heard_until: i64, speed: f64) -> Run {
+    let kept = (source_at(first, heard_from, speed).floor().to_i64(), source_at(last, heard_until, speed).ceil().to_i64())
+    let origin = exact(first.start_us)
+    let place = std.f64.round(origin)
+    Run { place: place.to_i64(), anchor: std.f64.round(exact(source_in(first)) + (place - origin) * speed).to_i64(), kept }
+}
+
+priv fn source_in(clip: nz.model.Clip) -> i64 { if clip.content is .Media(c) { c.source_in_us } else { 0 } }
+
+priv fn source_at(clip: nz.model.Clip, us: i64, speed: f64) -> f64 { (source_in(clip).to_f64() + (us - clip.start_us).to_f64() * speed) * RATE / 1_000_000.0 }
+
+/// The place of the pieces of a stretched sound.
+fn stretch_at(mut stretches: Map<StretchKey, nz.engine.stretch.Stretch>, path: str, anchor: i64, speed: f64) -> u64 {
+    let key = StretchKey { path: path.clone(), anchor, speed: speed.to_f32().to_bits() }
+    if stretches.index_of_opt(key) is .Some(at) { return at }
+    if stretches.len() >= 256 { stretches.clear() }
+    stretches.put(move key, nz.engine.stretch.Stretch.new(anchor, speed))
+}
+
+/// Adds the sound of a clip without effects to `out`, which starts at `start`.
+priv fn Mixer.mix_clip(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64, start: i64, mut ducking: Vec<f32>, mut out: [f32]) needs { Mixing } {
+    let clip: view nz.model.Clip = track.clips[index]
+    let .Media(c) = clip.content else { return }
+    let end = start + (out.len() / 2).to_i64()
+    let (c0, c1) = (us_to_samples(clip.start_us), us_to_samples(clip.end_us()))
+    let incoming = in_samples(m.incoming(project, track, index))
+    let outgoing = in_samples(m.outgoing(project, track, index))
+    let begin = if incoming is .Some(w) { w.0 } else { c0 }
+    let finish = if outgoing is .Some(w) { w.1 } else { c1 }
+    if std.num.max(start, begin) >= std.num.min(end, finish) { return }
+    let .Some(asset) = project.asset(c.asset_id) else { return }
+    if !nz.model.audio.has_audio(asset) { return }
+    let .Some(map) = nz.model.retime.Retime.of(clip) else { return }
+    let .Some(prepared) = m.prepared(asset, c) else { return }
+    let (src0, origin, speed) = (exact(c.source_in_us), exact(clip.start_us), c.speed.to_f64())
+    let (first, past) = available(map, src0, origin, speed, m.files.samples(prepared.pcm).count() / 2)
+    begin = std.num.max(begin, first)
+    finish = std.num.min(finish, past)
+    let edges = (
+        if begin == c0 && index > 0 && continues(track.clips[index - 1], clip) { 0i64 } else { EDGE_FADE },
+        if finish == c1 && index + 1 < track.clips.len() && continues(clip, track.clips[index + 1]) { 0i64 } else { EDGE_FADE },
+    )
+    let (from_, to) = (std.num.max(start, begin), std.num.min(end, finish))
+    if from_ >= to { return }
+    if c.duck_db > 0.0 && ducking.is_empty() { ducking = m.ducking(project, start, end) }
+    let stretch: Option<(u64, Run)> = .None
+    if keeps_pitch(clip) {
+        let run = m.run_around(project, track, index, speed)
+        let at = stretch_at(mut m.stretches, prepared.path, run.anchor, speed)
+        reach(mut m.stretches, at, m.files.samples(prepared.pcm), from_ - run.place, to - run.place)
+        stretch = .Some((at, run))
+    }
+    let (fade_in, fade_out) = (us_to_samples(c.fade_in_us), us_to_samples(c.fade_out_us))
+    let open_from = std.num.max(std.num.max(begin + edges.0, c0 + fade_in), if incoming is .Some(w) { w.1 } else { begin })
+    let open_to = std.num.min(std.num.min(finish - 1 - edges.1, c1 - 1 - fade_out), if outgoing is .Some(w) { w.0 } else { finish })
+    let source = source_of(m.files, m.levels, m.even, prepared, c)
+    let duck = Duck.new(c.duck_db)
+    for i in from_..to {
+        let src = file_sample(map, src0, origin, speed, i.to_f64())
+        let gain = c.volume
+        if i < open_from || i > open_to { gain = gain * gain_at(i, begin, finish, edges, incoming, outgoing) * fade_gain(i, c0, c1, fade_in, fade_out) }
+        let place = (i - start).to_u64()
+        if c.duck_db > 0.0 { gain *= duck.gain(ducking[place]) }
+        if source.levels.len() > 0 { gain *= nz.engine.level.gain_at(source.levels, src) }
+        let frame = if stretch is .Some(s) { source.stretched(m.stretches.values_view()[s.0], i - s.1.place, s.1.kept) } else { source.at(src) }
+        std.simd.f32x2.store_slice(std.simd.f32x2.load_slice(out, place * 2) + frame * std.simd.f32x2.splat(gain), mut out, place * 2)
+    }
+}
+
+/// Finds the pieces of the stretch at a place.
+fn reach(mut stretches: Map<StretchKey, nz.engine.stretch.Stretch>, at: u64, samples: Samples, from_: i64, to: i64) {
+    stretches.with_value_mut(at) { mut s => s.reach(samples, from_, to) }
+}
+
+/// The run of the pieces around the clip at `index` that play on from each other.
+priv fn Mixer.run_around(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64, speed: f64) -> Run needs { std.sys.Fs } {
+    let (first, last) = (index, index)
+    while first > 0 && continues(track.clips[first - 1], track.clips[first]) { first -= 1 }
+    while last + 1 < track.clips.len() && continues(track.clips[last], track.clips[last + 1]) { last += 1 }
+    let heard_from = if m.incoming(project, track, first) is .Some(w) { w.0 } else { track.clips[first].start_us }
+    let heard_until = if m.outgoing(project, track, last) is .Some(w) { w.1 } else { track.clips[last].end_us() }
+    run_of(track.clips[first], track.clips[last], heard_from, heard_until, speed)
+}
+
+/// The gain of ducking, which stays the same for long.
+struct Duck { db: f32, share: f32, gain: f32 }
+
+fn Duck.new(db: f32) -> Duck { Duck { db, share: 0.0, gain: 1.0 } }
+
+/// The gain where the clip is `share` of the way down.
+@inline
+fn Duck.gain(mut d: Duck, share: f32) -> f32 {
+    if share != d.share {
+        d.share = share
+        d.gain = nz.engine.loudness.db_to_gain(-(d.db * share).to_f64())
+    }
+    d.gain
+}
+
+/// Only a steady speed forwards keeps the pitch; on a ramp or backwards the pitch follows the speed, as a tape's does.
+fn keeps_pitch(clip: nz.model.Clip) -> bool { clip.content is .Media(c) && c.keep_pitch && c.speed != 1.0 && !nz.model.retime.is_retimed(clip) }
+
+/// Whether `next` starts where `clip` ends and plays on from the same source at the same level, as the two halves of a split
+/// do. Halves that differ in a Voice setting or Keep pitch, or that duck differently, sound different, so they crossfade like
+/// a cut.
+fn continues(clip: nz.model.Clip, next: nz.model.Clip) -> bool {
+    if clip.end_us() != next.start_us { return false }
+    let .Media(a) = clip.content else { return false }
+    let .Media(b) = next.content else { return false }
+    a.asset_id == b.asset_id && a.volume == b.volume && a.duck_db == b.duck_db && a.mono == b.mono && a.stem == b.stem
+        && a.dereverb == b.dereverb && a.normalize == b.normalize && a.leveler == b.leveler && a.clean_voice == b.clean_voice
+        && plays_on(clip, next, a, b)
+        && nz.model.sound_effects.Effects.of(clip) == nz.model.sound_effects.Effects.of(next)
+        && keeps_pitch(clip) == keeps_pitch(next)
+}
+
+/// Pieces of a clip played backwards or on a ramp meet where the one before stops, at the same speed.
+priv fn plays_on(clip: nz.model.Clip, next: nz.model.Clip, a: nz.model.MediaClip, b: nz.model.MediaClip) -> bool {
+    let near = samples_to_us(1)
+    if nz.model.retime.Retime.of(clip) is .Some(x) {
+        if nz.model.retime.Retime.of(next) is .Some(y) {
+            if x.is_retimed() || y.is_retimed() {
+                let end = clip.duration_us.to_f64()
+                return a.reverse == b.reverse && (x.source_at(end) - y.source_at(0.0)).abs() <= near.to_f64()
+                    && (x.speed_at(end) - y.speed_at(0.0)).abs() <= 1e-3 * x.speed_at(end)
+            }
+        }
+    }
+    let source_end = a.source_in_us + std.f64.round(clip.duration_us.to_f64() * a.speed.to_f64()).to_i64()
+    a.speed == b.speed && (b.source_in_us - source_end).abs() <= near
+}
+
+/// Where two pieces of sound that do not play on from each other meet, they overlap and crossfade over up to 10 ms on each
+/// side of the cut, so a cut neither clicks nor dips. Each side reaches past its clip only into quiet sound its file has; a
+/// cut with nothing quiet to spare on either side keeps the edge ramps, and so does a clip played backwards or on a ramp,
+/// which has the file past its edge on another side than its speed says.
+fn Mixer.cut_window(mut m: Mixer, project: nz.model.Project, before: nz.model.Clip, after: nz.model.Clip) -> Option<(i64, i64)> needs { std.sys.Fs } {
+    if before.end_us() != after.start_us || continues(before, after) { return .None }
+    if nz.model.retime.is_retimed(before) || nz.model.retime.is_retimed(after) { return .None }
+    let .Media(a) = before.content else { return .None }
+    let .Media(b) = after.content else { return .None }
+    let one = project.asset(a.asset_id)?
+    let other = project.asset(b.asset_id)?
+    let (speed, next_speed) = (a.speed.to_f64(), b.speed.to_f64())
+    let stop = a.source_in_us + std.f64.round(before.duration_us.to_f64() * speed).to_i64()
+    let (path, pcm) = m.beside_cut(one, a.stem)?
+    let (next_path, next_pcm) = m.beside_cut(other, b.stem)?
+    let key = CutKey { before: path, stop, speed: a.speed.to_bits(), after: next_path, start: b.source_in_us, next_speed: b.speed.to_bits() }
+    let reach: (i64, i64) = (0, 0)
+    if m.cuts.lookup(key) is .Some(known) {
+        reach = known
+    } else {
+        let start = b.source_in_us
+        let ahead = std.num.max(std.num.min((CUT_FADE_US.to_f64() * next_speed).to_i64(), start), 0)
+        let behind = std.num.max(std.num.min((CUT_FADE_US.to_f64() * speed).to_i64(), one.duration_us - stop), 0)
+        if ahead > 0 && next_pcm is .Some(p) && quiet(m.files.samples(p), (start - ahead, start), (start, start + KEPT_CONTEXT_US)) {
+            reach.0 = (ahead.to_f64() / next_speed).to_i64()
+        }
+        if behind > 0 && pcm is .Some(p) && quiet(m.files.samples(p), (stop, stop + behind), (stop - KEPT_CONTEXT_US, stop)) {
+            reach.1 = (behind.to_f64() / speed).to_i64()
+        }
+        if m.cuts.len() >= 4096 { m.cuts.clear() }
+        m.cuts.insert(move key, reach)
+    }
+    if reach.0 + reach.1 > 0 { .Some((after.start_us - reach.0, after.start_us + reach.1)) } else { .None }
+}
+
+/// The cache on one side of a cut and its place; a picture has none. A cache still being made is measured once it is there.
+priv fn Mixer.beside_cut(mut m: Mixer, asset: nz.model.Asset, stem: nz.model.Stem) -> Option<(str, Option<u64>)> needs { std.sys.Fs } {
+    if !nz.model.audio.has_audio(asset) { return .Some((pcm_path(m.cache_dir, asset), .None)) }
+    let (_, path, place) = m.source(asset, stem, false)?
+    .Some((path, .Some(place)))
+}
+
+/// Whether `range` of the file is quiet next to the sound kept in `kept` (both in the file's own time).
+priv fn quiet(samples: Samples, range: (i64, i64), kept: (i64, i64)) -> bool {
+    let level = rms(samples, frame_at(samples, range.0), frame_at(samples, range.1))
+    if level <= QUIET_RMS { return true }
+    let (at, to) = (frame_at(samples, kept.0), frame_at(samples, kept.1))
+    let loudest: f32 = 0.0
+    while at < to {
+        loudest = std.f32.max(loudest, rms(samples, at, std.num.min(at + 480, to)))
+        at += 480
+    }
+    level <= loudest * QUIET_BELOW_KEPT
+}
+
+priv fn frame_at(samples: Samples, us: i64) -> u64 { std.num.min(us_to_samples(std.num.max(us, 0)).to_u64(), samples.count() / 2) }
+
+/// RMS of the frames from `a` to `b`.
+fn rms(samples: Samples, a: u64, b: u64) -> f32 {
+    let end = std.num.max(b, a)
+    let sum: f32 = 0.0
+    for i in a * 2..end * 2 {
+        let s = samples.at(i)
+        sum += s * s
+    }
+    (sum / std.num.max((end - a) * 2, 1).to_f32()).sqrt()
+}

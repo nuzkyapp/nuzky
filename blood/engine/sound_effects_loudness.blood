@@ -1,0 +1,200 @@
+namespace nz.engine.sound_effects
+
+/// The loudness an effect changes is measured on this many half seconds of a file where it is loud.
+priv const LOUD_LOOKS: u64 = 6
+priv const LOOK: u64 = 6 * GRID
+/// Peaks this near the word they are in make it a word, 60 ms of it; stored peaks all under this one are too coarse to tell,
+/// and without stored ones at most this many are read, 10 min of them.
+priv const WORD_PEAKS: u64 = 3
+priv const COARSE_PEAK: u8 = 16
+priv const PEAKS_READ: u64 = 30_000
+priv const MAKEUP_DB: f64 = 18.0
+
+/// What the process knows of effects: how loud files are through them, and the loud parts of the files heard last, the latest
+/// first.
+struct Measured { known: Map<str, Calibration>, heard: Vec<(str, Vec<f32>)> }
+
+fn Measured.new() -> Measured { Measured { known: Map.new<str, Calibration>(), heard: [] } }
+
+/// The calibration of `effects` for the sound that `file` names, with all that changes how it sounds before them.
+fn known(file: str, effects: nz.model.sound_effects.Effects) -> Option<Calibration> needs { nz.engine.Kept } {
+    let key = "$file $effects"
+    nz.engine.kept { mut s => s.measured.known.lookup(key) }
+}
+
+/// The loud parts of the sound that `file` names, if they were read.
+fn heard(file: str) -> Option<Vec<f32>> needs { nz.engine.Kept } {
+    nz.engine.kept { mut s => find_heard(s.measured, file) }
+}
+
+priv fn find_heard(m: Measured, file: str) -> Option<Vec<f32>> {
+    for i in 0..m.heard.len() { if m.heard[i].0 == file { return .Some(m.heard[i].1.clone()) } }
+    .None
+}
+
+/// Measures `effects` on the loud parts `sound` of a file. `rate` is how fast it is read, as a pitch does.
+fn calibrate(file: str, effects: nz.model.sound_effects.Effects, rate: f64, move sound: Vec<f32>, mut plans: Plans) -> Calibration needs { nz.engine.Kept } {
+    let reference = level_of(sound)
+    let found = Calibration { reference: std.f32.max(reference, 1e-4), gain: 1.0 }
+    if reference > 1e-4 {
+        let processed = through(sound, effects, found, rate, mut plans)
+        let before = nz.engine.level.integrated_lufs(nz.engine.level.blocks_of(sound))
+        let after = nz.engine.level.integrated_lufs(nz.engine.level.blocks_of(processed))
+        if before is .Some(was) { if after is .Some(now) { found.gain = nz.engine.loudness.db_to_gain(std.f64.clamp(was - now, -MAKEUP_DB, MAKEUP_DB)) } }
+    }
+    let (key, name) = ("$file $effects", file.clone())
+    nz.engine.kept { mut s =>
+        remember(mut s.measured, name, std.mem.take(mut sound))
+        if s.measured.known.len() >= 1024 { s.measured.known.clear() }
+        s.measured.known.insert(key.clone(), found)
+    }
+    found
+}
+
+priv fn remember(mut m: Measured, file: str, move sound: Vec<f32>) {
+    for i in 0..m.heard.len() { if m.heard[i].0 == file { return } }
+    m.heard.insert(0, (file.clone(), move sound)) ?? ()
+    m.heard.truncate(8)
+}
+
+/// The sound played round and round through the effects, once their room has filled.
+priv fn through(sound: [f32], effects: nz.model.sound_effects.Effects, calibration: Calibration, rate: f64, mut plans: Plans) -> Vec<f32> needs { nz.engine.Kept } {
+    let rack = Rack.new(effects, calibration, answer_of(effects.room.kind), mut plans)
+    defer Rack.close(move rack)
+    let length = sound.len() / 2
+    let settled = effects.tail() / GRID.to_i64()
+    let out: Vec<f32> = []
+    for n in settled..settled + std.num.max(length / GRID, 1).to_i64() {
+        for k in rack.wants(n, Fades.none()) { rack.give(k, round(sound, k * GRID.to_i64(), rate)) }
+        rack.make(n, Fades.none(), mut plans)
+        out.append_copy(block_of(rack.finished, n).to_vec())
+    }
+    out
+}
+
+priv fn round(sound: [f32], from_: i64, rate: f64) -> Vec<f32> {
+    let length = sound.len() / 2
+    let out = std.Vec.with_capacity<f32>(2 * GRID)
+    for i in 0..GRID.to_i64() {
+        let at = std.f64.rem_euclid((from_ + i).to_f64() * rate, length.to_f64())
+        let index = std.num.min(at.to_u64(), length - 1)
+        let t = (at - at.floor()).to_f32()
+        let next = (index + 1) % length
+        for c in 0..2u64 { out.push(sound[2 * index + c] + (sound[2 * next + c] - sound[2 * index + c]) * t) }
+    }
+    out
+}
+
+/// The level of a sound without its pauses: of its 10 ms that are at most 10 dB under the mean.
+priv fn level_of(sound: [f32]) -> f32 {
+    let parts: Vec<f64> = []
+    let at: u64 = 0
+    let step = nz.engine.level.BLOCK * 2
+    while at < sound.len() {
+        let end = std.num.min(at + step, sound.len())
+        let sum = 0.0f64
+        for s in sound[at..end] { sum += (s * s).to_f64() }
+        parts.push(sum / (end - at).to_f64())
+        at = end
+    }
+    let gate = mean_from(parts, 0.0) * 0.1
+    mean_from(parts, gate).sqrt().to_f32()
+}
+
+priv fn mean_from(parts: [f64], gate: f64) -> f64 {
+    let (sum, count) = (0.0f64, 0u64)
+    for p in parts {
+        if p >= gate {
+            sum += p
+            count += 1
+        }
+    }
+    sum / std.num.max(count, 1).to_f64()
+}
+
+/// Up to `LOUD_LOOKS` parts of a file where it is loud, one after another: its speech, however little of it there is, and of
+/// all of it rather than its loudest shout. `peaks` are the file's peaks over 20 ms, all of them, so not even one word is
+/// missed; without them they are read here. A clap is over sooner than any word and is no measure of a voice.
+fn loud_parts(frames: u64, peaks: Option<Vec<u8>>, read: (u64) -> (f32, f32)) -> Vec<f32> {
+    let step = nz.engine.audio.PEAK_FRAMES
+    let all = (frames + step - 1) / step
+    let loudness: Vec<f32> = []
+    let apart: u64 = 1
+    if peaks is .Some(stored) && stored.len() == all && is_fine(stored) {
+        for p in stored { loudness.push(p.to_f32()) }
+    } else {
+        apart = std.num.max((all + PEAKS_READ - 1) / PEAKS_READ, 1)
+        let index: u64 = 0
+        while index < all {
+            let most: f32 = 0.0
+            let at = index * step
+            while at < std.num.min((index + 1) * step, frames) {
+                let (l, r) = read(at)
+                most = std.f32.max(std.f32.max(most, l.abs()), r.abs())
+                at += 4
+            }
+            loudness.push(most)
+            index += apart
+        }
+    }
+    let loud = ranked(loudness, apart)
+    if loud.is_empty() { return [] }
+
+    let look = std.num.min(LOOK, frames)
+    let out: Vec<f32> = []
+    let fade = std.num.max(std.num.min(240u64, look / 2), 1)
+    for from_ in chosen(loud, apart, frames, look) {
+        for i in 0..look {
+            let edge = std.f32.min(std.num.min(i, look - 1 - i).to_f32() / fade.to_f32(), 1.0)
+            let (l, r) = read(from_ + i)
+            out.push(l * edge)
+            out.push(r * edge)
+        }
+    }
+    out
+}
+
+priv fn is_fine(peaks: [u8]) -> bool {
+    for p in peaks { if p >= COARSE_PEAK { return true } }
+    false
+}
+
+/// The peaks that belong to words, the loudest first.
+priv fn ranked(peaks: [f32], apart: u64) -> Vec<u64> {
+    let loud: Vec<u64> = [i for i in 0..peaks.len() if peaks[i] > 0.0]
+    let words: Vec<u64> = [i for i in loud if lasts(peaks, i, apart)]
+    if !words.is_empty() { loud = words }
+    if loud.is_empty() { return loud }
+    loud.sort_by { (a: u64, b: u64) -> Ordering => peaks[b].cmp(peaks[a]) }
+    let sorted = peaks.to_vec()
+    std.slice.sort_f32(mut sorted.view_of_mut())
+    let (loudest, room) = (peaks[loud[0]], sorted[sorted.len() / 10])
+    let bar = if loudest >= room * 4.0 { std.f32.max(loudest / 10.0, room * 3.16) } else { loudest / 4.0 }
+    [i for i in loud if peaks[i] >= bar]
+}
+
+/// Whether the peak at `index` is part of something as long as a word.
+priv fn lasts(peaks: [f32], index: u64, apart: u64) -> bool {
+    if apart > 1 { return true }
+    let near: u64 = 0
+    for p in peaks[index - std.num.min(index, 5)..std.num.min(index + 6, peaks.len())] { if p >= peaks[index] / 4.0 { near += 1 } }
+    near >= std.num.min(WORD_PEAKS, peaks.len())
+}
+
+/// Where the parts of `look` frames start, none over another: spread over the loud peaks from the loudest to the faintest.
+priv fn chosen(loud: [u64], apart: u64, frames: u64, look: u64) -> Vec<u64> {
+    let step = std.num.max(loud.len() / LOUD_LOOKS, 1)
+    let step_frames = nz.engine.audio.PEAK_FRAMES
+    let out: Vec<u64> = []
+    for i in 0..step {
+        let rank = if i < step - step / 2 { step / 2 + i } else { i - (step - step / 2) }
+        while rank < loud.len() {
+            let middle = loud[rank] * apart * step_frames + step_frames / 2
+            let from_ = std.num.min(middle - std.num.min(middle, look / 2), frames - look)
+            if std.slice.all(out, { other => (if other > from_ { other - from_ } else { from_ - other }) >= look }) { out.push(from_) }
+            if out.len() == LOUD_LOOKS { return out }
+            rank += step
+        }
+    }
+    out
+}

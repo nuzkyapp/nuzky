@@ -1,0 +1,248 @@
+namespace nz.engine.sound_effects
+
+priv const RATE: f64 = 48_000.0
+/// How far the filters of a voice and those of the equalizer reach, each side.
+priv const VOICE_REACH: u64 = 512
+priv const EQUALIZER_REACH: u64 = 1024
+
+/// The corners of the equalizer's shelves and the middle of its bell, in Hz.
+priv const BASS_HZ: f64 = 200.0
+priv const MID_HZ: f64 = 1_000.0
+priv const TREBLE_HZ: f64 = 4_000.0
+
+/// A robot speaks at one pitch: every period of it is a pulse with the sound's spectrum at that moment.
+priv const ROBOT_PERIOD: i64 = 400
+priv const ROBOT_FRAME: u64 = 768
+/// Bins below 4.5 kHz; above them the pulses keep the voice's own phase, so s and t stay crisp.
+priv const ROBOT_CRISP: u64 = 72
+priv const ROBOT_WINDOW: [f32; 768] = robot_window()
+
+priv fn robot_window() -> [f32; 768] {
+    let out: [f32; 768] = [0.0; 768]
+    for n in 0..768u64 { out[n] = hann(n, 768).to_f32() }
+    out
+}
+
+/// The response, for the transform `shape`, of a filter that changes levels by `curve`, one level for each bin, and moves
+/// nothing in time, so a filtered sound mixes with its original without a hole. It reaches `reach` frames each side.
+priv fn filter(reach: u64, move curve: Vec<f32>, mut shape: nz.engine.fft.Fft) -> Vec<f32> {
+    let taps = signal(mut shape, nz.engine.fft.Spectrum { im: std.Vec.filled<f32>(curve.len(), 0.0), re: curve })
+    for n in 0..SHAPE_FFT {
+        let away = std.num.min(n, SHAPE_FFT - n)
+        taps[n] *= if away < reach { hann(reach + away, 2 * reach).to_f32() } else { 0.0 }
+    }
+    let nz.engine.fft.Spectrum { re, .. } = spectrum_of(mut shape, taps)
+    re
+}
+
+/// The frequency of a bin of the transform `Plans.shape`.
+priv fn shape_hz(bin: u64) -> f64 { bin.to_f64() * RATE / SHAPE_FFT.to_f64() }
+
+/// 0 below `from_`, 1 above `to`, on the scale of octaves.
+priv fn rise(hz: f64, from_: f64, to: f64) -> f64 {
+    let hz = std.f64.max(hz, 1.0)
+    if hz <= from_ { return 0.0 }
+    if hz >= to { return 1.0 }
+    0.5 - 0.5 * std.f64.cos(std.f64.PI * std.f64.clamp(std.f64.log2(hz / from_) / std.f64.log2(to / from_), 0.0, 1.0))
+}
+
+/// A hill of `db` at `at` Hz, about `octaves` wide.
+priv fn hill(hz: f64, at: f64, octaves: f64, db: f64) -> f64 {
+    let away = std.f64.log2(std.f64.max(hz, 1.0) / at) / octaves
+    std.f64.pow(10.0, db * std.f64.exp(-away * away) / 20.0)
+}
+
+/// What the equalizer does: shelves that are halfway at their corner, and a bell between them.
+priv fn equalizer(e: nz.model.Equalizer, mut shape: nz.engine.fft.Fft) -> Vec<f32> {
+    let curve = std.Vec.with_capacity<f32>(SHAPE_FFT / 2 + 1)
+    for bin in 0..SHAPE_FFT / 2 + 1 {
+        let hz = std.f64.max(shape_hz(bin), 1.0)
+        let db = e.bass_db.to_f64() * shelf(hz / BASS_HZ) + e.treble_db.to_f64() * shelf(TREBLE_HZ / hz)
+        curve.push((std.f64.pow(10.0, db / 20.0) * hill(hz, MID_HZ, 1.3, e.mid_db.to_f64())).to_f32())
+    }
+    filter(EQUALIZER_REACH, move curve, mut shape)
+}
+
+priv fn shelf(away: f64) -> f64 { 1.0 / (1.0 + away * away) }
+
+/// A small loudspeaker with a voice squeezed into it.
+struct Speaker {
+    before: Vec<f32>,
+    after: Vec<f32>,
+    /// How far quiet and loud words come together, 0 to 1.
+    squeeze: f32,
+    /// How hard it is driven, where it starts to distort.
+    drive: f32,
+    /// Noise of the air under the voice, relative to it.
+    hiss: f32,
+}
+
+fn Speaker.new(kind: nz.model.VoiceEffectKind, strength: f32, mut shape: nz.engine.fft.Fft) -> Option<Speaker> {
+    let harder = strength / FULL_FROM
+    let (low, high): (f64, f64) = match kind {
+        .Telephone => (300.0, 3_400.0)
+        .Megaphone => (480.0, 4_600.0)
+        .Radio => (190.0, 4_300.0)
+        _ => return .None
+    }
+    let (squeeze, drive, hiss): (f32, f32, f32) = match kind { .Telephone => (0.3, 0.3, 0.0), .Megaphone => (0.5, 1.1, 0.0), _ => (0.55, 0.45, 0.02) }
+    let (before, after) = (std.Vec.with_capacity<f32>(SHAPE_FFT / 2 + 1), std.Vec.with_capacity<f32>(SHAPE_FFT / 2 + 1))
+    for bin in 0..SHAPE_FFT / 2 + 1 {
+        let hz = shape_hz(bin)
+        let band = rise(hz, low * 0.8, low * 1.2) * (1.0 - rise(hz, high * 0.9, high * 1.15))
+        let voicing = match kind {
+            .Telephone => hill(hz, 1_900.0, 0.8, 3.0)
+            .Megaphone => hill(hz, 1_500.0, 0.55, 10.0) * hill(hz, 2_900.0, 0.35, 5.0)
+            _ => hill(hz, 1_100.0, 1.0, 4.0)
+        }
+        before.push((band * voicing).to_f32())
+        after.push(band.to_f32())
+    }
+    .Some(Speaker {
+        before: filter(VOICE_REACH, move before, mut shape), after: filter(VOICE_REACH, move after, mut shape),
+        squeeze, drive: drive * harder, hiss: hiss * harder,
+    })
+}
+
+/// How far around a frame its level is taken.
+priv const NEAR: u64 = 1200
+/// The part of a sound the middle one of its three blocks is filtered from.
+priv const USED_FROM: u64 = GRID - VOICE_REACH
+priv const USED_TO: u64 = 2 * GRID + VOICE_REACH
+
+/// Plays a sound of three blocks whose first frame is `first` on the timeline, for a voice whose level is `reference`. Only
+/// the middle block of the result counts. `same` says that both channels are alike.
+fn Speaker.play(s: Speaker, left: [f32], right: [f32], same: bool, first: i64, reference: f32, mut shape: nz.engine.fft.Fft) -> (Vec<f32>, Vec<f32>) {
+    let one = filtered(left, s.before, mut shape)
+    let other = if same { one.clone() } else { filtered(right, s.before, mut shape) }
+    let sums = std.Vec.with_capacity<f64>(SHAPE_FFT + 1)
+    let sum = 0.0f64
+    sums.push(0.0)
+    for n in 0..SHAPE_FFT {
+        sum += (one[n] * one[n] + other[n] * other[n]).to_f64() / 2.0
+        sums.push(sum)
+    }
+    let level = s.drive / (1.0 + s.drive * s.drive).sqrt()
+    let (out_one, out_other) = (std.Vec.filled<f32>(SHAPE_FFT, 0.0), std.Vec.filled<f32>(SHAPE_FFT, 0.0))
+    for n in USED_FROM..USED_TO {
+        let (from_, to) = (n - NEAR, n + NEAR)
+        let near = std.f32.max(std.f64.max((sums[to] - sums[from_]) / (to - from_).to_f64(), 0.0).sqrt().to_f32() / reference, 1e-5)
+        let gain = std.f32.pow(std.f32.max(near, QUIET), -s.squeeze) * std.f32.min(near / QUIET, 1.0)
+        let hiss = noise(first + n.to_i64()) * s.hiss
+        out_one[n] = (std.f32.tanh(one[n] / reference * gain * s.drive) / level + hiss) * reference
+        out_other[n] = if same { out_one[n] } else { (std.f32.tanh(other[n] / reference * gain * s.drive) / level + hiss) * reference }
+    }
+    let one = filtered(out_one, s.after, mut shape)
+    let other = if same { one.clone() } else { filtered(out_other, s.after, mut shape) }
+    (one, other)
+}
+
+priv const QUIET: f32 = 0.1
+
+/// White noise that depends on the place on the timeline alone, -1 to 1.
+@overflow(wrap)
+priv fn noise(at: i64) -> f32 {
+    let z = (at.to_u64() + 1) * 0x9e37_79b9_7f4a_7c15
+    z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    ((z ^ (z >> 31)) >> 40).to_f32() / 8_388_608.0 - 1.0
+}
+
+priv fn filtered(channel: [f32], response: [f32], mut shape: nz.engine.fft.Fft) -> Vec<f32> {
+    let spectrum = spectrum_of(mut shape, channel)
+    spectrum.scale(response)
+    signal(mut shape, spectrum)
+}
+
+/// A robot's voice: pulses at one pitch, each with the spectrum and the level the sound has around it. Only the middle block
+/// of the three of `channel` is made.
+priv fn robot(channel: [f32], first: i64, mut fft: nz.engine.fft.Fft) -> Vec<f32> {
+    let half = (ROBOT_FRAME / 2).to_i64()
+    let out = std.Vec.filled<f32>(channel.len(), 0.0)
+    let part: [f32; 768] = [0.0; 768]
+    let pulse: [f32; 768] = [0.0; 768]
+    let spectrum = nz.engine.fft.Spectrum.new(ROBOT_FRAME / 2 + 1)
+    let middle = nz.engine.audio.div_floor(first + half, ROBOT_PERIOD) * ROBOT_PERIOD + ROBOT_PERIOD
+    while middle + half <= first + 3 * GRID.to_i64() {
+        let from_ = (middle - half - first).to_u64()
+        middle += ROBOT_PERIOD
+        if from_ + ROBOT_FRAME <= GRID || from_ >= 2 * GRID { continue }
+        let power: f32 = 0.0
+        for n in 0..ROBOT_FRAME {
+            part[n] = channel[from_ + n] * ROBOT_WINDOW[n]
+            power += part[n] * part[n]
+        }
+        if !(power > 1e-12) { continue }
+        fft.forward(part[0..768], mut spectrum)
+        for bin in 0..ROBOT_CRISP {
+            let size = std.f32.hypot(spectrum.re[bin], spectrum.im[bin])
+            spectrum.re[bin] = if bin % 2 == 0 { size } else { -size }
+            spectrum.im[bin] = 0.0
+        }
+        fft.inverse(spectrum, mut pulse[0..768])
+        let pulsed: f32 = 0.0
+        for n in 0..ROBOT_FRAME {
+            pulse[n] = pulse[n] * (1.0 / 768.0) * ROBOT_WINDOW[n]
+            pulsed += pulse[n] * pulse[n]
+        }
+        let level = (power / (0.375 * 768.0) * ROBOT_PERIOD.to_f32() / std.f32.max(pulsed, 1e-20)).sqrt()
+        for n in 0..ROBOT_FRAME { out[from_ + n] += pulse[n] * level }
+    }
+    out
+}
+
+/// Reads a sound `rate` times as fast, between its frames too, without the frequencies that would not fit.
+struct Resample { rate: f64, reach: i64, taps: Vec<f32> }
+
+priv const STEPS: u64 = 256
+
+fn Resample.new(rate: f64) -> Resample {
+    let cutoff = std.f64.min(1.0 / rate, 1.0) * 0.95
+    let reach = std.f64.ceil(12.0 / cutoff).to_i64()
+    let taps = std.Vec.with_capacity<f32>((STEPS + 1) * 2 * reach.to_u64())
+    for step in 0..=STEPS {
+        for k in 0..2 * reach {
+            let x = k.to_f64() - (reach - 1).to_f64() - step.to_f64() / STEPS.to_f64()
+            let sinc = if x.abs() < 1e-9 { 1.0 } else { std.f64.sin(std.f64.PI * x * cutoff) / (std.f64.PI * x * cutoff) }
+            let window = if x.abs() < reach.to_f64() { 0.5 + 0.5 * std.f64.cos(std.f64.PI * x / reach.to_f64()) } else { 0.0 }
+            taps.push((sinc * window * cutoff).to_f32())
+        }
+    }
+    Resample { rate, reach, taps }
+}
+
+/// The frames of the sound that frames `from_..to` of the result need.
+fn Resample.needs_frames(r: Resample, from_: i64, to: i64) -> (i64, i64) {
+    ((from_.to_f64() * r.rate).floor().to_i64() - r.reach, (to.to_f64() * r.rate).floor().to_i64() + r.reach + 2)
+}
+
+/// Frame `i` of the result, from both channels of a sound that starts at its frame `first`.
+fn Resample.frame(r: Resample, left: [f32], right: [f32], first: i64, i: i64) -> (f32, f32) {
+    let at = i.to_f64() * r.rate
+    let whole = at.floor()
+    let step = (at - whole) * STEPS.to_f64()
+    let row = step.to_u64()
+    let t = (step - step.floor()).to_f32()
+    let width = 2 * r.reach.to_u64()
+    let from_ = (whole.to_i64() - r.reach + 1 - first).to_u64()
+    let (a, b) = (row * width, (row + 1) * width)
+    let taps: [f32] = r.taps.view_of()
+    let (l, m) = (std.simd.f32x4.splat(0.0), std.simd.f32x4.splat(0.0))
+    let share = std.simd.f32x4.splat(t)
+    let k: u64 = 0
+    while k + 4 <= width {
+        let x = std.simd.f32x4.load_slice(taps, a + k)
+        let tap = x + (std.simd.f32x4.load_slice(taps, b + k) - x) * share
+        l = l + std.simd.f32x4.load_slice(left, from_ + k) * tap
+        m = m + std.simd.f32x4.load_slice(right, from_ + k) * tap
+        k += 4
+    }
+    let (x, y) = (std.simd.f32x4.reduce_add(l), std.simd.f32x4.reduce_add(m))
+    while k < width {
+        let tap = taps[a + k] + (taps[b + k] - taps[a + k]) * t
+        x += left[from_ + k] * tap
+        y += right[from_ + k] * tap
+        k += 1
+    }
+    (x, y)
+}

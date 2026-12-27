@@ -1,0 +1,175 @@
+namespace nz.engine.audio
+
+/// Ducking listens to speech in 10 ms blocks of the files: a block louder than -40 dBFS is speech, or in a recording whose
+/// room is louder than -50 dBFS or whose voice is fainter than -20 dBFS, one between the two (`what_tells_speech`).
+priv const SPEECH_BLOCK: i64 = 480
+priv const SPEECH_RMS: f32 = 0.01
+/// The loud blocks of a recording stand this far, 12 dB, over its quiet ones when somebody speaks in it.
+priv const SPOKEN: f32 = 4.0
+/// How far speech stands out of its room, 10 dB, and its quiet syllables lie under its loud ones, 20 dB.
+priv const OVER_ROOM: f32 = 3.162
+priv const UNDER_VOICE: f32 = 0.1
+/// How many blocks spread over a file tell its room and its voice, so an hour is read as little as a minute.
+priv const SPEECH_LOOKS: u64 = 1024
+/// A ducked clip starts going down 150 ms before speech, so the first word is clear, stays down through gaps between words up
+/// to the hold of 250 ms and comes back over the release of 400 ms.
+priv const DUCK_ATTACK: i64 = 7_200
+priv const DUCK_HOLD: i64 = 12_000
+priv const DUCK_RELEASE: i64 = 19_200
+/// Blocks a voice is listened for in at once, 2 s, after a second that only lets the model settle.
+priv const HEARD_AT_ONCE: u64 = 200
+priv const SETTLES: u64 = 100
+/// A block this likely is a voice.
+priv const VOICE: f32 = 0.5
+
+/// How the speech of a recording is told from the rest of it.
+@derive(Copy) priv enum Tells {
+    /// Blocks louder than this are speech.
+    Level(f32)
+    /// Somebody speaks in a place about as loud as they are, such as beside a waterfall, so their voice tells.
+    Voice
+}
+
+/// What is known of the blocks of a file.
+@derive(Copy, Eq) priv enum Mark { Unheard, Quiet, Speech }
+
+/// What tells speech in a raw cache, and which of its blocks are speech.
+struct Speech { tells: Tells, marks: Vec<Mark> }
+
+/// How far ducked clips are down at each frame of `start..end`: 0 at full level, 1 down by their whole `duck_db`. Speech is
+/// heard clips that do not duck themselves; the result depends only on the timeline, never on where a buffer starts, so
+/// playback and export agree.
+fn Mixer.ducking(mut m: Mixer, project: nz.model.Project, start: i64, end: i64) -> Vec<f32> needs { std.sys.Fs } {
+    let first = div_floor(start - DUCK_HOLD - DUCK_RELEASE, SPEECH_BLOCK)
+    let last = div_floor(end + DUCK_ATTACK, SPEECH_BLOCK) + 1
+    let speech = std.Vec.filled<bool>((last - first).to_u64(), false)
+    for t in 0..project.tracks.len() {
+        let track: view nz.model.Track = project.tracks[t]
+        for index in 0..track.clips.len() { m.listen(project, track, index, first, mut speech) }
+    }
+    if m.speech.len() > 256 { m.speech.clear() }
+    let n = speech.len()
+    let ended = std.Vec.filled<i64>(n, NEVER)
+    let starts = std.Vec.filled<i64>(n, NEVER)
+    for i in 1..n { ended[i] = if speech[i - 1] { (first + i.to_i64()) * SPEECH_BLOCK } else { ended[i - 1] } }
+    for back in 1..n {
+        let i = n - 1 - back
+        starts[i] = if speech[i + 1] { (first + i.to_i64() + 1) * SPEECH_BLOCK } else { starts[i + 1] }
+    }
+    let out = std.Vec.with_capacity<f32>((end - start).to_u64())
+    for i in start..end {
+        let block = (div_floor(i, SPEECH_BLOCK) - first).to_u64()
+        if speech[block] {
+            out.push(1.0)
+            continue
+        }
+        let release: f32 = if ended[block] == NEVER { 0.0 } else { 1.0 - std.num.max(i - ended[block] - DUCK_HOLD, 0).to_f32() / DUCK_RELEASE.to_f32() }
+        let attack: f32 = if starts[block] == NEVER { 0.0 } else { 1.0 - (starts[block] - i).to_f32() / DUCK_ATTACK.to_f32() }
+        out.push(std.f32.clamp(std.f32.max(release, attack), 0.0, 1.0))
+    }
+    out
+}
+
+priv const NEVER: i64 = std.i64.MIN
+
+/// Marks the blocks of the timeline from `first` on in which the clip at `index` speaks. A clip that lowers itself is never
+/// speech. Across a transition its sound starts early or plays on, as the mix has it.
+priv fn Mixer.listen(mut m: Mixer, project: nz.model.Project, track: nz.model.Track, index: u64, first: i64, mut speech: Vec<bool>) needs { std.sys.Fs } {
+    let clip: view nz.model.Clip = track.clips[index]
+    let .Media(c) = clip.content else { return }
+    let last = first + speech.len().to_i64()
+    if c.duck_db != 0.0 { return }
+    let (begin, finish) = (clip.start_us, clip.end_us())
+    if index > 0 && transition_into(track, index) is .Some(w) { begin = w.0 }
+    if index + 1 < track.clips.len() && transition_into(track, index + 1) is .Some(w) { finish = w.1 }
+    let (c0, c1) = (us_to_samples(begin), us_to_samples(finish))
+    let (from_, to) = (std.num.max(div_floor(c0, SPEECH_BLOCK), first), std.num.min(div_floor(c1, SPEECH_BLOCK) + 1, last))
+    if from_ >= to || !nz.model.speech.is_heard(project, track, clip) { return }
+    let .Some(asset) = project.asset(c.asset_id) else { return }
+    let .Some((_, path, place)) = m.source(asset, c.stem, false) else { return }
+    let .Some(map) = nz.model.retime.Retime.of(clip) else { return }
+    let samples = m.files.samples(place)
+    let known = m.speech.index_of_opt(path) ?? std.u64.MAX
+    if known == std.u64.MAX {
+        known = m.speech.put(path, Speech { tells: what_tells_speech(samples), marks: std.Vec.filled<Mark>((samples.count() / 2 + 479) / 480, .Unheard) })
+    }
+    let (src0, origin, speed) = (exact(c.source_in_us), exact(clip.start_us), c.speed.to_f64())
+    for block in from_..to {
+        let (a, b) = (std.num.max(block * SPEECH_BLOCK, c0), std.num.min((block + 1) * SPEECH_BLOCK, c1))
+        let (x, y) = (file_sample(map, src0, origin, speed, a.to_f64()), file_sample(map, src0, origin, speed, (b - 1).to_f64()))
+        let (low, high) = (std.f64.min(x, y), std.f64.max(x, y))
+        if a >= b || high < 0.0 { continue }
+        let (one, other) = ((std.f64.max(low, 0.0).to_i64() / SPEECH_BLOCK).to_u64(), (high.to_i64() / SPEECH_BLOCK).to_u64())
+        let heard = false
+        m.speech.with_value_mut(known) { mut s => heard = s.speaks(samples, one, other) }
+        if heard { speech[(block - first).to_u64()] = true }
+    }
+}
+
+/// Whether any block from `first` to `last` of the file is speech.
+priv fn Speech.speaks(mut s: Speech, samples: Samples, first: u64, last: u64) -> bool {
+    let any = false
+    for i in first..std.num.min(last + 1, s.marks.len()) {
+        if s.marks[i] == .Unheard {
+            match s.tells {
+                .Level(level) => s.marks[i] = if block_rms(samples, i) > level { .Speech } else { .Quiet }
+                .Voice => hear(samples, i, mut s.marks)
+            }
+        }
+        any = any || s.marks[i] == .Speech
+    }
+    any
+}
+
+/// RMS of the 10 ms block `index`.
+priv fn block_rms(samples: Samples, index: u64) -> f32 {
+    let frames = samples.count() / 2
+    rms(samples, std.num.min(index * 480, frames), std.num.min((index + 1) * 480, frames))
+}
+
+/// -40 dBFS, higher where the room alone is about that loud, so music still comes back in the pauses, and lower where the
+/// voice is faint, so it still goes down. A recording that is as loud throughout tells by its level neither: with a voice in
+/// it the voice does, and without one, such as the street under a shot nobody speaks in, it stays at -40 dBFS.
+priv fn what_tells_speech(samples: Samples) -> Tells {
+    let blocks = samples.count() / 960
+    let looks = std.num.min(blocks, SPEECH_LOOKS)
+    let levels: Vec<f32> = []
+    for i in 0..looks {
+        let level = block_rms(samples, i * blocks / looks)
+        if level > 1e-5 { levels.push(level) }
+    }
+    if levels.len() < 20 { return .Level(SPEECH_RMS) }
+    std.slice.sort_f32(mut levels.view_of_mut())
+    let (room, voice) = (levels[levels.len() / 20], levels[levels.len() * 19 / 20])
+    if voice < SPEECH_RMS { return .Level(SPEECH_RMS) }
+    if voice < room * SPOKEN {
+        return if room > SPEECH_RMS / 2.0 && somebody_speaks(samples) { .Voice } else { .Level(SPEECH_RMS) }
+    }
+    .Level(std.f32.max(std.f32.min(SPEECH_RMS, voice * UNDER_VOICE), std.f32.min(room * OVER_ROOM, voice / 2.0)))
+}
+
+/// Marks the 2 s around block `i`.
+priv fn hear(samples: Samples, i: u64, mut marks: Vec<Mark>) {
+    let from_ = i / HEARD_AT_ONCE * HEARD_AT_ONCE
+    let to = std.num.min(from_ + HEARD_AT_ONCE, marks.len())
+    let before = from_ - std.num.min(from_, SETTLES)
+    let likely = nz.engine.voice.likelihood_within(samples, before * 480, std.num.min(to * 480, samples.count() / 2))
+    for block in from_..to {
+        let at = block - before
+        marks[block] = if at < likely.len() && likely[at] >= VOICE { .Speech } else { .Quiet }
+    }
+}
+
+/// Whether there is a voice in a twentieth or more of up to 8 stretches of a recording.
+priv fn somebody_speaks(samples: Samples) -> bool {
+    let blocks = samples.count() / 960
+    let stretches = std.num.min((blocks + HEARD_AT_ONCE - 1) / HEARD_AT_ONCE, 8)
+    let marks = std.Vec.filled<Mark>(blocks, .Unheard)
+    for stretch in 0..stretches { hear(samples, stretch * blocks / stretches, mut marks) }
+    let (heard, spoken) = (0u64, 0u64)
+    for mark in marks {
+        if mark != .Unheard { heard += 1 }
+        if mark == .Speech { spoken += 1 }
+    }
+    spoken * 20 >= std.num.max(heard, 1)
+}

@@ -5,6 +5,8 @@ pub trait Sound {
     /// How many samples there are, of both channels together.
     fn count(s: Self) -> u64
     fn at(s: Self, i: u64) -> f32
+    /// Both channels of frame `i`.
+    fn pair(s: Self, i: u64) -> simd<f32, 2>
     /// Samples `i` to `i + 4`.
     fn four(s: Self, i: u64) -> simd<f32, 4>
 }
@@ -18,12 +20,14 @@ pub trait Sound {
 impl Sound for Samples {
     @inline(always) fn count(s: Samples) -> u64 { s.bytes.len() / 4 }
     @inline(always) fn at(s: Samples, i: u64) -> f32 { std.simd.f32x2.lane(std.simd.f32x2.load(s.bytes, i / 2 * 8), i % 2) }
+    @inline(always) fn pair(s: Samples, i: u64) -> simd<f32, 2> { std.simd.f32x2.load(s.bytes, i * 8) }
     @inline(always) fn four(s: Samples, i: u64) -> simd<f32, 4> { std.simd.f32x4.load(s.bytes, i * 4) }
 }
 
 impl Sound for Floats {
     @inline(always) fn count(s: Floats) -> u64 { s.samples.len() }
     @inline(always) fn at(s: Floats, i: u64) -> f32 { s.samples[i] }
+    @inline(always) fn pair(s: Floats, i: u64) -> simd<f32, 2> { std.simd.f32x2.load_slice(s.samples, i * 2) }
     @inline(always) fn four(s: Floats, i: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(s.samples, i) }
 }
 
@@ -47,3 +51,7 @@ fn is_mono<S: Sound>(sound: S) -> bool {
     for i in 0..sound.count() / 2 { if sound.at(2 * i) != sound.at(2 * i + 1) { return false } }
     true
 }
+
+/// `a / b` rounded down, for a positive `b`, and what is left.
+@inline(always) fn div_floor(a: i64, b: i64) -> i64 { if a % b < 0 { a / b - 1 } else { a / b } }
+@inline(always) fn rem_floor(a: i64, b: i64) -> i64 { if a % b < 0 { a % b + b } else { a % b } }
