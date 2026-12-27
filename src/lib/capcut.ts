@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "./pick";
 import { api } from "./api";
 import { newProjectFromDraft, openProject, refreshLibrary, useLibrary } from "./library";
 import { blobUrl, toast, useEditor } from "./store";
@@ -53,7 +53,7 @@ export async function findDrafts() {
 
 /** Asks for a folder: one draft opens at once, a folder of drafts joins the list. */
 export async function addDraftFolder() {
-  const picked = await pickFolder({ directory: true, multiple: false, title: "Choose a CapCut draft, or the folder that holds them" });
+  const picked = await pickFiles({ directory: true, multiple: false, title: "Choose a CapCut draft, or the folder that holds them" });
   if (typeof picked === "string") await openDraftFolder(picked);
 }
 

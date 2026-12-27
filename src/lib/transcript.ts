@@ -27,6 +27,9 @@ export const SPEECH_LANGUAGES: [string, string][] = [
 /** "English" for "en"; the code itself for a language Nuzky does not name. */
 export const languageName = (code: string) => SPEECH_LANGUAGES.find(([c]) => c === code)?.[1] ?? code;
 
+/** The model used and the better one a job names when it stopped with MODEL_WEAK; none for any other failure. */
+export const weakModels = (message: string) => [...(message.split("MODEL_WEAK: ")[1] ?? "").matchAll(/\(([\w.-]+)\)/g)].map((m) => m[1]);
+
 /** The Whisper models the app downloads, as `MODELS` in crates/mcp/src/transcript.rs, smallest first. */
 export const SPEECH_MODEL_IDS = ["base", "small", "large-v3-turbo-q5_0"];
 

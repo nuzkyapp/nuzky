@@ -626,3 +626,110 @@ fn decode_next(decoder: &mut VideoDecoder, size: (u32, u32)) -> anyhow::Result<S
         None => None,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::Pieces;
+
+    const WANT_US: i64 = 9_000_000;
+    const SIZE: (u32, u32) = (64, 64);
+
+    fn until(what: &str, reached: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !reached() {
+            assert!(started.elapsed() < STALL * 2, "never happened: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[derive(Default)]
+    struct GateInsideSeek {
+        reached: AtomicBool,
+        open: AtomicBool,
+    }
+
+    fn held_worker(video: &std::path::Path) -> (VideoWorker, Arc<GateInsideSeek>) {
+        let gate = Arc::new(GateInsideSeek::default());
+        let (video, held) = (video.to_path_buf(), gate.clone());
+        const PIECE_SOUGHT: i64 = 1;
+        let piece = move |at| {
+            if at == PIECE_SOUGHT {
+                held.reached.store(true, Ordering::Relaxed);
+                until("the gate opens", || held.open.load(Ordering::Acquire));
+            }
+            video.clone()
+        };
+        let pieces = Pieces::new(WANT_US, Box::new(piece));
+        let worker = VideoWorker::start("held".into(), None, false, move || VideoDecoder::open_pieces(pieces, 0));
+        (worker, gate)
+    }
+
+    fn get_and_once_asleep(
+        worker: &mut VideoWorker,
+        stop: &AtomicBool,
+        then: impl FnOnce() + Send,
+    ) -> Result<i64, Missed> {
+        let shared = worker.shared.clone();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                until("the caller waits", || shared.state.lock().unwrap().unhurried);
+                then();
+            });
+            let got = worker.get(WANT_US, SIZE, false, Some(Patience { stop, within: None }), false);
+            got.map(|frame| frame.expect("a frame").t_us)
+        })
+    }
+
+    #[test]
+    fn waiting_through_a_long_seek_gives_way_to_stop_and_to_a_caller_that_asks_again() {
+        let video = std::env::temp_dir().join(format!("nuzky-long-seek-{}.mp4", uuid::Uuid::new_v4()));
+        let encoded = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=25:d=10", "-c:v", "libx264"])
+            .args(["-preset", "ultrafast", "-threads", "2", "-g", "250", "-keyint_min", "250", "-sc_threshold", "0"])
+            .arg(&video)
+            .status();
+        assert!(encoded.unwrap().success());
+
+        let (mut worker, gate) = held_worker(&video);
+        let stop = AtomicBool::new(false);
+        let stopped = get_and_once_asleep(&mut worker, &stop, || {
+            until("the decoder seeks", || gate.reached.load(Ordering::Relaxed));
+            stop.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(stopped, Err(Missed::Stopped));
+
+        stop.store(false, Ordering::Relaxed);
+        let soon = Patience { stop: &stop, within: Some(Duration::from_millis(1)) };
+        let pending = worker.get(WANT_US, SIZE, false, Some(soon), false);
+        assert_eq!(pending.map(|_| ()), Err(Missed::Pending));
+
+        let mut resumed = None;
+        let frame = get_and_once_asleep(&mut worker, &stop, || {
+            resumed = Some(Instant::now());
+            gate.open.store(true, Ordering::Release);
+        });
+        assert_eq!((frame, worker.exact), (Ok(WANT_US), true));
+        assert!(worker.last_used >= resumed.unwrap(), "a renderer would drop it as idle after a long wait");
+        drop(worker);
+
+        let (worker, gate) = held_worker(&video);
+        {
+            let mut state = worker.shared.state.lock().unwrap();
+            (state.want_us, state.size) = (WANT_US, SIZE);
+        }
+        worker.shared.cv.notify_all();
+        until("the decoder seeks", || gate.reached.load(Ordering::Relaxed));
+        let activity = worker.activity.clone();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                until("the decoder is told to stop", || activity.abandon.load(Ordering::Relaxed));
+                gate.open.store(true, Ordering::Release);
+            });
+            drop(worker);
+        });
+        until("the decoder ends", || Arc::strong_count(&activity) == 1);
+        assert_eq!(activity.steps(), 0, "the decoder went on with its seek after it was let go");
+        std::fs::remove_file(video).ok();
+    }
+}

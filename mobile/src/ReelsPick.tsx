@@ -120,7 +120,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
     } finally {
       setChoosing(false);
     }
-    run(transcribe, "Couldn't transcribe the video");
+    run(() => transcribe(), "Couldn't transcribe the video");
   };
 
   const run = async (work: () => Promise<string | null>, failed: string) => {
@@ -153,7 +153,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
       setChoosing(false);
     }
     if (held) router.push('/reels-moments');
-    else run(transcribe, "Couldn't transcribe the video");
+    else run(() => transcribe(), "Couldn't transcribe the video");
   };
 
   const find = () => {

@@ -3,13 +3,13 @@ import { Alert } from 'react-native';
 import { router } from 'expo-router';
 import { create } from 'zustand';
 
-import { languageName } from '../../src/lib/transcript';
+import { languageName, weakModels } from '../../src/lib/transcript';
 import { useEditor } from './editor/state';
 import type { CaptionPreset } from './editor/styles';
 import { latestJob, message, runJob, sessionEpoch, useEngine } from './engine';
 import { say } from './Messages';
-import { choiceLabel, downloadSpeech, refreshModels, useModels } from './models';
-import { onCellular, useSettings } from './settings';
+import { SPEECH_CHOICES, choiceLabel, downloadSpeech, refreshModels, useModels } from './models';
+import { onCellular, setSettings, useSettings } from './settings';
 
 /**
  * What captions are made in: a built-in style by its name, or a `look` sized for the canvas, such as that of the captions
@@ -17,17 +17,47 @@ import { onCellular, useSettings } from './settings';
  */
 export type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: number | null; clipIds?: string[] | null };
 
-/** Recognises the timeline's speech, every file again with `refresh`, and makes `captions` from it when given. */
-export type SpeechRequest = { captions?: CaptionRequest; refresh?: boolean };
+/** Recognises the timeline's speech, every file again with `refresh`, and makes `captions` from it when given; `anyModel` goes
+ * on with a model that writes nonsense in the language heard. */
+export type SpeechRequest = { captions?: CaptionRequest; refresh?: boolean; anyModel?: boolean };
 
 /** Speech recognition waits for a model download that started for it, also after its panel closed. */
 export const useWaitingSpeech = create<{ request: SpeechRequest | null; epoch?: string }>(() => ({ request: null }));
 
-/** The engine says how a desktop user brings a file back; the phone's button is Find video. */
-const onPhone = (text: string) => text.replace('Relink it to', 'Find it to');
+/** The engine says how a desktop user brings a file back and what the desktop calls the models; the phone's button is Find video. */
+const onPhone = (text: string) =>
+  text
+    .replace('Relink it to', 'Find it to')
+    .replace('under Accuracy', 'under Recognition')
+    .replace(/\b(Fast|Balanced|Most accurate)\b(?= gets| \d| under|,)/g, (name) => SPEECH_CHOICES[['Fast', 'Balanced', 'Most accurate'].indexOf(name)].label);
 
 /** What the engine says about recognition that ended, for this phone. */
 export const speechMessage = (error: unknown) => onPhone(message(error));
+
+/** Asks whether to go on with a better model after the one used turned out to write nonsense in the language heard, as `error`
+ * says. Resolves whether to start again, with the better one then chosen, or with any model; null when the user leaves it. */
+export function askModel(error: string): Promise<{ anyModel: boolean } | null> {
+  const [used, better] = weakModels(error);
+  return new Promise((resolve) =>
+    Alert.alert(
+      `Use the ${choiceLabel(better)} model?`,
+      speechMessage(error),
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(null) },
+        { text: `Use ${choiceLabel(used)} anyway`, onPress: () => resolve({ anyModel: true }) },
+        {
+          text: `Use ${choiceLabel(better)}`,
+          isPreferred: true,
+          onPress: () => {
+            setSettings({ speechModel: better });
+            resolve({ anyModel: false });
+          },
+        },
+      ],
+      { onDismiss: () => resolve(null) },
+    ),
+  );
+}
 
 /** Why the last recognition of the `kind` failed, until the project changes, as it may not fail any more. */
 export function useSpeechFailure(kind: 'captions' | 'transcribe') {
@@ -47,15 +77,18 @@ export async function speechArgs() {
  * a message when its panel does not show it. */
 export async function startSpeech(request: SpeechRequest) {
   const epoch = sessionEpoch();
-  const { captions, refresh } = request;
-  const args = { ...(await speechArgs()), refresh, epoch };
+  const { captions, refresh, anyModel } = request;
+  const args = { ...(await speechArgs()), refresh, anyModel, epoch };
   try {
     const job = await (captions ? runJob('captions', { ...args, ...captions }) : runJob('transcribe', args));
     const { panel } = useEditor.getState();
     const seen = panel === (captions ? 'captions' : 'transcript');
     const note: string | undefined = job.result?.note;
     if (note && (!seen || note.includes('. '))) say(onPhone(`${captions ? 'Added' : 'Transcribed'} ${note}`).replace(/\.?$/, '.'));
-    if (job.error && !job.cancelled && !seen) useEngine.setState({ error: speechMessage(job.error) });
+    if (job.error?.includes('MODEL_WEAK')) {
+      const answer = epoch === sessionEpoch() ? await askModel(job.error) : null;
+      if (answer && epoch === sessionEpoch()) await startSpeech({ ...request, ...answer });
+    } else if (job.error && !job.cancelled && !seen) useEngine.setState({ error: speechMessage(job.error) });
   } catch (e) {
     if (!String(e).includes('MODEL_MISSING')) throw e;
     await refreshModels();

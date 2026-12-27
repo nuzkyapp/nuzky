@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "../../lib/pick";
 import { AlertTriangle, Copy, Download, Image as ImageIcon, ImagePlus, Plus, RotateCcw, Trash2, Type } from "lucide-react";
 import {
   COVERED_TOO_MUCH,
@@ -91,7 +91,7 @@ export function CoverInspector({ format }: { format: ThumbnailFormat }) {
 
 async function importOverlay(format: ThumbnailFormat) {
   if (aiLocked()) return;
-  const picked = await open({ multiple: false, filters: [{ name: "Images", extensions: IMAGE_EXTENSIONS }] });
+  const picked = await pickFiles({ multiple: false, filters: [{ name: "Images", extensions: IMAGE_EXTENSIONS }] });
   if (typeof picked !== "string") return;
   const [assetId] = await importPaths([picked], undefined, { plugins: false });
   if (assetId) await addOverlay(format, assetId);

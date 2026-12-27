@@ -25,6 +25,8 @@ export const SHARED_WORDS: ErrorWords = {
   AUDIO_NOT_READY: "The sound of the clips is still being prepared. Try again in a moment.",
   DESTINATION_EXISTS: "A file with that name already exists.",
   HISTORY_CORRUPT: "That version could not be read, so the project is unchanged.",
+  // The models' ids are for agents.
+  MODEL_WEAK: (detail) => detail.replace(/ \([\w.-]+\)/g, ""),
   MODEL_INVALID: "The model did not download completely. Try again to download it anew.",
   NO_ROOM: (detail) => sentence(detail),
   THUMBNAIL_MISSING: "This project has no cover in that format yet.",

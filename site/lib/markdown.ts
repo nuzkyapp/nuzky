@@ -295,6 +295,8 @@ ${sh([
   `curl -fL -o ~/Applications/Nuzky.AppImage.part "${download("appimage")}" && chmod +x ~/Applications/Nuzky.AppImage.part && mv ~/Applications/Nuzky.AppImage.part ~/Applications/Nuzky.AppImage`,
 ])}
 
+The AppImage needs \`fusermount3\` or \`fusermount\` to start, which a minimal system may lack. If \`command -v fusermount3 fusermount\` prints nothing, install it with the person's agreement, on Arch Linux with \`sudo pacman -S fuse3\`.
+
 Check: \`ls -l ~/Applications/Nuzky.AppImage\` shows an executable file. An AppImage shows its version only in Nuzky, at the bottom of the home screen's sidebar.
 
 ## 4. Tell the person how to start

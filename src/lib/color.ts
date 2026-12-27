@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { open as pickFile } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "./pick";
 import { api, errorText, plainError } from "./api";
 import { editClip, findClip, useEditor } from "./store";
 import { lutEdit, type LutInfo } from "./looks";
@@ -65,7 +65,7 @@ export async function importLutPaths(paths: string[]) {
 }
 
 export async function pickAndImportLut() {
-  const picked = await pickFile({ multiple: true, filters: [{ name: "LUT", extensions: ["cube", "CUBE"] }] });
+  const picked = await pickFiles({ multiple: true, filters: [{ name: "LUT", extensions: ["cube", "CUBE"] }] });
   if (picked && picked.length > 0) await importLutPaths(Array.isArray(picked) ? picked : [picked]);
 }
 

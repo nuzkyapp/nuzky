@@ -920,7 +920,7 @@ pub type DecodedFrame = (i64, frame::Video);
 #[derive(Default)]
 pub struct Activity {
     steps: AtomicU64,
-    abandon: AtomicBool,
+    pub(crate) abandon: AtomicBool,
 }
 
 impl Activity {

@@ -55,7 +55,7 @@ export function chooseLanguage() {
     },
     (i) => {
       if (i >= SPEECH_LANGUAGES.length) return;
-      setSettings({ speechLanguage: SPEECH_LANGUAGES[i][0] });
+      setSettings({ speechLanguage: SPEECH_LANGUAGES[i][0], speechLanguageChosen: true });
       refreshModels().catch((e) => useEngine.setState({ error: message(e) }));
     },
   );

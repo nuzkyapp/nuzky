@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "../../lib/pick";
 import { AlertTriangle, ArrowRight, Check, Film, FolderPlus, Plus, X } from "lucide-react";
 import { api, plainError } from "../../lib/api";
 import { plural } from "../../lib/beatText";
@@ -26,12 +26,12 @@ import { AiLock, Button, Checkbox, IconButton, ProgressBar, TabBar, TabPanel, tr
 import { TemplatePanel } from "./TemplatePanel";
 
 async function pickProjects() {
-  const picked = await open({ multiple: true, filters: [{ name: "OpenTimelineIO", extensions: ["otio"] }] });
+  const picked = await pickFiles({ multiple: true, filters: [{ name: "OpenTimelineIO", extensions: ["otio"] }] });
   if (picked?.length) await addProjects(picked);
 }
 
 async function pickDraftFolder() {
-  const picked = await open({ directory: true, multiple: false });
+  const picked = await pickFiles({ directory: true, multiple: false });
   if (typeof picked === "string") await findDrafts(picked);
 }
 

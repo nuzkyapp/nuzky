@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFiles } from "../../lib/pick";
 import { AlertTriangle, ChevronDown } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { isKeyed } from "../../lib/chromaKey";
@@ -55,7 +55,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
   const set = (background: Background, coalesce?: string) => setBackground(ids, background, coalesce);
   const importImage = async () => {
     if (aiLocked()) return;
-    const picked = await open({ multiple: false, filters: [{ name: "Images", extensions: IMAGE_EXTENSIONS }] });
+    const picked = await pickFiles({ multiple: false, filters: [{ name: "Images", extensions: IMAGE_EXTENSIONS }] });
     if (typeof picked !== "string") return;
     const [assetId] = await importPaths([picked], undefined, { plugins: false });
     if (assetId) set({ type: "image", assetId });

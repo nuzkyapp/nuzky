@@ -1,9 +1,10 @@
 import json
 import subprocess
 import time
+from pathlib import Path
 
 from e2e.export import EXPORT, export_now, save_as, sound_of
-from e2e.harness import CLI, FIXTURES, changed_share, flow, wait
+from e2e.harness import CLI, FIXTURES, LINUX, changed_share, flow, wait
 
 DIALOG = "return document.querySelector('[role=dialog]')?.textContent ?? ''"
 PRESSED = "return document.querySelector(`[role=dialog] [aria-label='${arguments[0]}'] [aria-pressed=true]`)?.textContent"
@@ -46,11 +47,20 @@ def close_dialog(r):
     wait(lambda: not r.s.run(DIALOG), 5)
 
 
+def without_videos_folder(r):
+    """On Linux, a system such as a minimal Arch, which names no Videos folder."""
+    if LINUX:
+        (r.work / 'config' / 'user-dirs.dirs').unlink()
+
+
 @flow('export_part', 'Range › Part in the export dialog saves only a part of the timeline, starting from the playhead or the '
       'selected clips or typed times, as a video that shows and plays what the timeline does there, its cut, title and '
       'music included, and as the sound alone of those very samples; .srt and chapters stay with the whole video and '
-      'Esc puts a typed time back')
+      'Esc puts a typed time back', before=without_videos_folder)
 def export_part(r):
+    if LINUX:
+        # What Nuzky 0.1.22 remembers from an AppImage's failed export.
+        r.s.run("""localStorage.setItem('nuzky.exportFolders', JSON.stringify({'': '/tmp/.mount_Nuzky_fCMAaf/usr'}))""")
     r.import_media(FIXTURES / 'talk.mp4', FIXTURES / 'portrait.mp4', FIXTURES / 'music.mp3')
     r.add_clip('talk.mp4')
     r.add_clip('portrait.mp4')
@@ -105,6 +115,9 @@ def export_part(r):
     target = r.work / 'part.mp4'
     offered, job = export_to(r, target)
     r.check('File name names the file after the project and the part', offered and offered.endswith('0m11s-0m15s'), offered)
+    if LINUX:
+        started = r.s.run('return window.__nuzky.foldersAsked[0] ?? null')
+        r.check('without a Videos folder Save to starts in the home folder, not in the AppImage it once failed in', started and Path(started) == Path.home(), started)
     r.check('the part exports', job and job['status'] == 'done' and target.exists(), job)
     r.shot('export-part-done')
     probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames,duration,r_frame_rate',

@@ -1774,7 +1774,7 @@ pub fn video(
         return Ok(Video { asset, record });
     }
     let Hearing { model, timing } = hearing;
-    let record = recognise(store, &asset, cache, model, &models(model)?, language, *timing, cancel, stage)?;
+    let record = recognise(store, &asset, cache, model, &models(model)?, language, true, *timing, cancel, stage)?;
     Ok(Video { asset, record })
 }
 

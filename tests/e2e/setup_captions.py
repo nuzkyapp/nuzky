@@ -1,6 +1,6 @@
-"""Get set up's Captions model step on an empty install: the spoken language starts as the system's, three models
-with their size, state and the recommended one, and Download gets everything the first transcript in that language
-needs, with the percentage, Stop and resuming, Try again after a network failure and a free space check. The choice
+"""Get set up's Captions model step on an empty install: the spoken language starts as Detect automatically, three
+models with their size, state and the recommended one for the system's language, and Download gets everything the first
+transcript in that language needs, with the percentage, Stop and resuming, Try again after a network failure and a free space check. The choice
 and the step stay after a restart, and the first captions download nothing more. On the processor, where the recommended
 model depends on the language, a model picked stays when the language changes. Settings › Models removes the model in use:
 Nuzky chooses again and the captions made with it stay. Czech is only the test's system language here."""
@@ -124,7 +124,8 @@ def run(r):
                    and [c['lines'][0] for c in d['cards']] == ['Fast', 'Balanced', 'Most accurate'], d):
         return
     r.check('opening puts the focus on the step in the rail, not on Download or Skip', d['focus'] == 'tab', d['focus'])
-    r.check('the spoken language starts as the system language, Czech', d['language'] == 'cs', d['language'])
+    r.check('the spoken language starts as Detect automatically, which goes with Czech, the system language, when unsure',
+            d['language'] == 'auto' and "goes with Czech when it can't tell" in d['text'], d)
     sizes = [next((l for l in c['lines'] if l.endswith(' MB')), None) for c in d['cards']]
     r.check('each model shows the size of its file and that it is not downloaded', sizes == ['141 MB', f'{mb(SMALL)} MB', f'{mb(TURBO)} MB']
             and all('Not downloaded' in c['lines'] for c in d['cards']), d['cards'])
@@ -143,7 +144,7 @@ def run(r):
     r.check('opening the step picks no model', json.loads(r.s.call(SETUP, 'cs')['value'])['picked'] is None)
     file, label = (TURBO, 'Most accurate') if recommended == 'large-v3-turbo-q5_0' else (SMALL, 'Balanced')
     full = mb(file, VAD, CS_TIMING)
-    r.check(f'in Czech Download gets the word timing model too, {full} MB, and the line above it adds up to that size',
+    r.check(f'for Czech Download gets the word timing model too, {full} MB, and the line above it adds up to that size',
             d['buttons'] == [f'Download {full} MB', 'Skip'] and 'Czech has a word timing model, so cuts land between words.' in d['text']
             and f'Download gets the {label} model ({mb(file)} MB), the Czech word timing model ({mb(CS_TIMING)} MB), and the voice detector (1 MB).' in d['text'], d)
     r.shot('captions-step')

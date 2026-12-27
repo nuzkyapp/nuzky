@@ -94,7 +94,7 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
       {action && !stacked && choice(action)}
       {/* After the text, so Tab reaches the actions before Dismiss, which `order` keeps on the first line. */}
       {action && stacked && (
-        <div className="order-2 mt-1 flex basis-full justify-end gap-1">
+        <div className="order-2 mt-1 flex basis-full flex-wrap justify-end gap-1">
           {t.secondary && choice(t.secondary)}
           {choice(action)}
         </div>

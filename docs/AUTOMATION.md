@@ -33,7 +33,6 @@ Agents start the installed app's own program with `mcp`:
 | --- | --- |
 | macOS | `/Applications/Nuzky.app/Contents/MacOS/nuzky-app` |
 | Linux, `.deb` | `/usr/bin/nuzky-app` |
-| Linux, AUR | `/opt/nuzky/usr/bin/nuzky-app` |
 | Linux, AppImage | the AppImage itself |
 | Any of them, with [the `nuzky` command](#the-command-line) | `nuzky` |
 | Windows, or if you are not sure | In Settings › AI, copy the setup for **Other agent**. It has the right path in it. |
@@ -245,7 +244,7 @@ From 0.1.22 on, every Nuzky brings the `nuzky` command. It starts the installed 
 | You installed | How you get `nuzky` | How it goes away |
 | --- | --- | --- |
 | Windows `-setup.exe` | It is there. Open a new terminal. | With Nuzky |
-| `.deb`, `.rpm` or AUR | It is there. | With Nuzky |
+| `.deb` or `.rpm` | It is there. | With Nuzky |
 | Homebrew | It is there. If you installed Nuzky before 0.1.22 and it updated itself since, press **Add** as below. | With `brew uninstall nuzky`. If you pressed **Add**, press **Remove** first. |
 | macOS `.dmg` | In Nuzky open **Settings › General › Terminal** and press **Add**. macOS asks for your password, as the command goes to `/usr/local/bin`. | Press **Remove** there before you delete Nuzky, or run `sudo rm /usr/local/bin/nuzky` |
 | AppImage | In the same place, press **Add**. The command goes to `~/.local/bin`. | Press **Remove** there, or run `rm ~/.local/bin/nuzky` |

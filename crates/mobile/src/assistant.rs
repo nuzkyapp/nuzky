@@ -173,7 +173,10 @@ pub fn keep_speech(args: &Args) -> Result<()> {
 
 fn speech() -> Speech {
     let said = SPEECH.lock().unwrap().clone();
-    said.unwrap_or_else(|| Speech { model: best_model().into(), language: "auto".into(), timing: Timing::Installed })
+    let any_model = !crate::words::holds_every_model();
+    let unsaid =
+        || Speech { model: best_model().into(), language: "auto".into(), timing: Timing::Installed, any_model };
+    Speech { any_model, ..said.unwrap_or_else(unsaid) }
 }
 
 /// What the phone does otherwise for the AI's tools.

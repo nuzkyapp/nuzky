@@ -4,7 +4,6 @@ import { create } from 'zustand';
 
 import { skinTone, type SkinTone } from '../../src/lib/emoji';
 import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
-import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
 import type { AudioFormat, SavedOptions } from '../../src/lib/exportOptions';
 import type { AudioLoudness, ReelFinish, ReelFraming, TimelineFormat } from '../../src/lib/types';
 
@@ -15,6 +14,8 @@ export type Settings = {
   speechModel: string;
   /** The language spoken in the videos as Whisper names it, or `auto`. */
   speechLanguage: string;
+  /** The user chose that language; before Dec 2026 the phone's was kept as if they had. */
+  speechLanguageChosen: boolean;
   exactTiming: boolean;
   /** How many times faster pauses play instead of being cut; null cuts them. */
   pauseSpeed: number | null;
@@ -66,6 +67,7 @@ const DEFAULTS: Settings = {
   setUp: false,
   speechModel: 'small',
   speechLanguage: 'auto',
+  speechLanguageChosen: false,
   exactTiming: true,
   pauseSpeed: null,
   showCuts: true,
@@ -95,18 +97,18 @@ const DEFAULTS: Settings = {
 
 const file = () => new File(Paths.document, 'nuzky', 'settings.json');
 
-/** The phone's language when speech can be recognised in it, else detection. */
-function phoneLanguage() {
-  const language = Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2).toLowerCase();
-  return SPEECH_LANGUAGES.some(([code]) => code === language) ? language : 'auto';
+/** The language chosen, else the one heard in each video. */
+function keptLanguage({ speechLanguage, speechLanguageChosen }: Partial<Settings>) {
+  const phone = Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2).toLowerCase();
+  return speechLanguage && (speechLanguageChosen || speechLanguage !== phone) ? speechLanguage : 'auto';
 }
 
 function read(): Settings {
   try {
     const kept = JSON.parse(file().textSync());
-    return { ...DEFAULTS, ...kept, layouts: readLayouts(kept.layouts), skinTone: skinTone(kept.skinTone) };
+    return { ...DEFAULTS, ...kept, speechLanguage: keptLanguage(kept), layouts: readLayouts(kept.layouts), skinTone: skinTone(kept.skinTone) };
   } catch {
-    return { ...DEFAULTS, speechLanguage: phoneLanguage() };
+    return DEFAULTS;
   }
 }
 

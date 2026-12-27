@@ -9,10 +9,15 @@
   <a href="https://nuzky.app">nuzky.app</a> · <a href="#install">Download</a> · <a href="#build-and-run">Build it</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-<img src="assets/readme/retakes.webp" width="100%" alt="Nuzky 0.1.20 alpha: one click on Remove retakes and pauses cuts a repeated sentence and the long pauses out of a narrated snowboard video, the timeline splits into the kept parts and the video goes from 0:27 to 0:19">
-<p align="center"><sub>Remove retakes and pauses on a narrated video, in Nuzky 0.1.20.</sub></p>
+<p align="center"><img src="assets/readme/delete-words.webp" width="640" alt="Nuzky 0.1.22 alpha: someone selects the sentence 'They're not wondering if you have no friends.' in the transcript and presses Delete. The sentence is crossed out, the clip on the timeline gets 2.9 seconds shorter, and playback skips that part"></p>
+<p align="center"><sub>Deleting a sentence in Nuzky 0.1.22, at normal speed.<br>Talking clip: "Stop Performing and Unlock Confidence, Creativity &amp; Calm (Solo Table Theory)" by Dianne Glavaš, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, edited. <a href="https://www.youtube.com/watch?v=SfmKRW_bSHI">https://www.youtube.com/watch?v=SfmKRW_bSHI</a></sub></p>
 
-Cut a talking video by deleting words from its transcript, caption it with speech recognition that runs on your own machine, and let an AI agent do the tedious parts while you watch. Nuzky is licensed under GPLv3 and has a native Rust engine.
+Cut a talking video by deleting words from its transcript. Speech recognition and captions run on your own computer, and an AI agent can do the tedious parts while you watch. Nuzky is licensed under GPLv3 and has a native Rust engine.
+
+Paint over an object once and Nuzky cuts it out and follows it through the clip.
+
+<p align="center"><img src="assets/readme/cut-out.webp" width="640" alt="Nuzky 0.1.22 alpha: one brush stroke over a dog sitting in the sea, Nuzky outlines the dog, and then the dog sits and turns its head next to an astronaut on the Moon"></p>
+<p align="center"><sub>One brush stroke in Nuzky 0.1.22. Following the dog through the 9-second clip took 21 seconds, which this recording skips.<br>Dog: "A Happy Dog on a Papuan Beach" by Joaquim Baeta, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, edited. <a href="https://commons.wikimedia.org/wiki/File:A_Happy_Dog_on_a_Papuan_Beach.webm">Wikimedia Commons</a><br>Moon: NASA, <a href="https://images.nasa.gov/details/as17-140-21388">AS17-140-21388</a>, cropped.</sub></p>
 
 Tell an AI agent what you want in one sentence. Here Claude Code cuts and captions the project you have open while you watch, and one Undo takes it all back.
 
@@ -21,17 +26,13 @@ Tell an AI agent what you want in one sentence. Here Claude Code cuts and captio
 
 **Nuzky is in alpha.** It is early, so expect rough edges. Nuzky never changes or deletes your original videos.
 
-<table>
-  <tr>
-    <td width="50%"><img src="assets/readme/editor.webp" alt="The editor: four snowboard clips on the main track, an AIRTIME title above them and a built-in song below, with the title selected in the inspector"><br><sub><b>Edit</b> on a timeline with a main track, titles and music.</sub></td>
-    <td width="50%"><img src="assets/readme/captions.webp" alt="Captions: the caption settings on the left, a Karaoke caption with the spoken word lit up over the jump, and the caption's text and style on the right"><br><sub><b>Captions</b> written by Whisper on your computer, with the spoken word lit up.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="assets/readme/cover.webp" alt="Cover: a YouTube thumbnail of the jump with the AIRTIME title behind the snowboarder, and the text settings with Behind person on"><br><sub><b>Covers</b> and YouTube thumbnails from a frame of your video, with the title behind the person.</sub></td>
-    <td width="50%"><img src="assets/readme/export.webp" alt="Export: the export window with the YouTube 1080p preset, resolution, frame rate and quality"><br><sub><b>Export</b> from the same renderer as the preview, with a preset for each platform.</sub></td>
-  </tr>
-</table>
-<p align="center"><sub>Screenshots of Nuzky 0.1.20. The snowboard shots are AI-generated and the narration is a synthetic voice.</sub></p>
+<p align="center">
+  <img src="assets/readme/retakes.webp" width="410" alt="Retakes: the transcript shows three tries at the same sentence, two marked as cut short and the third as the best take, under the button Remove retakes and pauses">
+  <img src="assets/readme/captions.webp" width="410" alt="Captions: a vertical short with a Karaoke caption and the spoken word lit up, next to the tab of the full video in the same project">
+  <img src="assets/readme/cover.webp" width="410" alt="Cover: a YouTube thumbnail with the title SPOTLIGHT behind the speaker, and the text settings with Behind person on">
+  <img src="assets/readme/export.webp" width="410" alt="Export: the export window with the full video and the short both ticked, resolution, frame rate and quality">
+</p>
+<p align="center"><sub>Screenshots of Nuzky 0.1.22 with the same talking clip as at the top. One line in it is repeated on purpose to show the retakes.</sub></p>
 
 ## What you can do
 
@@ -72,7 +73,7 @@ Download the installer for your system from [Releases](https://github.com/nuzkya
 | System | Download | First open |
 |---|---|---|
 | macOS 15 or newer, Apple Silicon | `.dmg` | Drag Nuzky to Applications. When macOS asks whether to open an app downloaded from the internet, click Open. |
-| Windows 10 or 11, x64 | `-setup.exe` | When SmartScreen says "Windows protected your PC", click More info, then Run anyway. The installer downloads Microsoft WebView2 if it is missing. |
+| Windows 10 or 11, x64 | `-setup.exe` | If Edge says the file isn't commonly downloaded, choose Keep in the menu beside it, then Keep anyway under the arrow beside Delete. When SmartScreen says "Windows protected your PC", click More info, then Run anyway. The installer downloads Microsoft WebView2 if it is missing. |
 | Ubuntu 24.04, x86_64 | `.deb` | `sudo apt install ./Nuzky_*.deb` |
 | Fedora 45, x86_64 | `.rpm`, from 0.1.22 on | `sudo dnf install ./Nuzky_*.rpm` |
 | Any Linux with Flatpak, x86_64 | `.flatpak`, from 0.1.22 on | `flatpak install ./Nuzky_*.flatpak` |
@@ -80,7 +81,9 @@ Download the installer for your system from [Releases](https://github.com/nuzkya
 
 On a Mac with Homebrew, `brew install nuzkyapp/tap/nuzky` installs the same app.
 
-From 0.1.22 on, Nuzky also brings `nuzky`, a command to edit and export from a terminal or a script. On Windows, with the `.deb` or `.rpm`, from the AUR and with Homebrew it is there after the install. With the `.dmg` and the AppImage, press Add in Settings › General › Terminal; for the Flatpak the same place gives you a command to copy. [More about it](docs/AUTOMATION.md#the-command-line).
+Nuzky isn't in the AUR yet. On Arch Linux and distributions based on it, use the `.AppImage`, which needs `fuse3` (`sudo pacman -S fuse3`), or the `.flatpak`, which needs `flatpak` and a file dialog for it, such as `xdg-desktop-portal-gtk`. When Export in the 0.1.22 AppImage offers a folder in `/tmp`, choose one of yours.
+
+From 0.1.22 on, Nuzky also brings `nuzky`, a command to edit and export from a terminal or a script. On Windows, with the `.deb` or `.rpm` and with Homebrew it is there after the install. With the `.dmg` and the AppImage, press Add in Settings › General › Terminal; for the Flatpak the same place gives you a command to copy. [More about it](docs/AUTOMATION.md#the-command-line).
 
 The Flatpak keeps its projects apart from any other Nuzky on the computer and can't start Claude Code or Codex in its AI panel until you let it with one command, which the panel shows. [docs/BUILDING.md](docs/BUILDING.md#flatpak-permissions) lists what it may do and why.
 

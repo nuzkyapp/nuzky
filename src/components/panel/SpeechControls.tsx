@@ -115,7 +115,7 @@ export function JobError({ job }: { job: JobEvent | undefined }) {
       <AlertCircle size={14} className="mt-px shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
         <p>{plainError(job.message ?? "")}</p>
-        <LogsButton />
+        {!job.message?.includes("MODEL_WEAK") && <LogsButton />}
       </div>
     </div>
   );

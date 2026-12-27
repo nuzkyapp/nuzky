@@ -80,7 +80,7 @@ export default function CaptionsModel() {
 
   /** How many words the model gets wrong in the spoken language, as Nuzky measured. */
   const accuracy = (model: Model | undefined, detail: string) =>
-    typeof model?.wordsWrong === 'number' ? `${Math.round(model.wordsWrong)}% of words wrong in ${languageName(speechLanguage)}` : detail;
+    typeof model?.wordsWrong === 'number' ? `${Math.round(model.wordsWrong)}% of words wrong in ${languageName(speech?.language ?? speechLanguage)}` : detail;
   const askName = () =>
     (names?.length ?? 0) >= MAX_NAMES
       ? sayWhy(`Nuzky keeps up to ${MAX_NAMES} names. Delete one you no longer say first.`)

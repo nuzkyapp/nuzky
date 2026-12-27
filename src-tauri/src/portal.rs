@@ -77,6 +77,30 @@ pub fn trash(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether GTK asks the desktop for its file dialog, as in a Flatpak, and the desktop has none: the dialog then closes at
+/// once, as if cancelled. The portal runs without one when no package that draws it is installed.
+pub fn file_dialog_missing() -> bool {
+    let asks = nuzky_agent::sandbox().is_some() || std::env::var("GTK_USE_PORTAL").is_ok_and(|on| on.starts_with('1'));
+    if !asks {
+        return false;
+    }
+    let Ok(bus) = Connection::new_session() else { return false };
+    let version: Result<(Variant<u32>,), dbus::Error> = bus.with_proxy(NAME, PATH, TIMEOUT).method_call(
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        ("org.freedesktop.portal.FileChooser", "version"),
+    );
+    // Any other error, such as a portal slow to start, says nothing about the dialog.
+    let missing =
+        ["InvalidArgs", "UnknownInterface", "UnknownMethod", "UnknownObject", "ServiceUnknown", "NameHasNoOwner"];
+    version.is_err_and(|error| {
+        error
+            .name()
+            .and_then(|name| name.strip_prefix("org.freedesktop.DBus.Error."))
+            .is_some_and(|name| missing.contains(&name))
+    })
+}
+
 /// Shows a file in the file manager.
 pub fn show_in_folder(path: &Path) -> Result<()> {
     let file = descriptor(path, 0)?;

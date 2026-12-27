@@ -25,6 +25,9 @@ pub struct Speech {
     pub model: String,
     pub language: String,
     pub timing: Timing,
+    /// This phone cannot hold a better model where this one writes nonsense, so it goes on with it.
+    #[serde(skip)]
+    pub any_model: bool,
 }
 
 impl Phone {
@@ -63,7 +66,8 @@ mod tests {
     #[test]
     fn an_export_stays_in_the_folder_the_app_shows() {
         let dir = std::env::temp_dir().join(format!("nuzky-phone-{}", nuzky_engine::edit::new_id()));
-        let speech = || Speech { model: "small".into(), language: "auto".into(), timing: Timing::Off };
+        let speech =
+            || Speech { model: "small".into(), language: "auto".into(), timing: Timing::Off, any_model: false };
         let phone = Phone { exports: dir.join("exports"), encoder: Arc::default(), speech };
         for path in ["reel.mp4", "/tmp/reel.mp4", "../../reel.mp4"] {
             assert_eq!(phone.export_path(path).unwrap(), dir.join("exports/reel.mp4"), "{path}");

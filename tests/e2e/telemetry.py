@@ -138,7 +138,7 @@ def telemetry(r):
     locked = r.work / 'data/nuzky/models'
     locked.mkdir(parents=True, exist_ok=True)
     allow = deny(locked, 0o500)
-    r.s.call("window.__nuzky.api.startTranscript('small', 'en', false, arguments[0])", r.state()['epoch'])
+    r.s.call("window.__nuzky.api.startTranscript('small', 'en', false, false, arguments[0])", r.state()['epoch'])
     failed = lambda: [e['data'] for e in events(r, 'job') if e['data']['kind'] == 'transcript' and e['data']['status'] == 'failed']
     r.check("a failed job arrives with its error, the last actions and the files' formats",
             wait(failed, 60) and failed()[0]['error'] and 'job transcript started' in failed()[0]['actions']

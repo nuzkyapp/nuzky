@@ -1,10 +1,13 @@
 import { homeDir, join, sep, videoDir } from "@tauri-apps/api/path";
-import { open, save, type DialogFilter } from "@tauri-apps/plugin-dialog";
+import type { DialogFilter } from "@tauri-apps/plugin-dialog";
 import { api, type ExportDestination } from "./api";
 import { ONE_FILE_FOLDER } from "./folder";
+import { pickFiles, pickSavePath } from "./pick";
 import { useEditor } from "./store";
 
 const KEY = "nuzky.exportFolders";
+/** Where a running AppImage keeps its own read-only files. Nuzky 0.1.22 could offer it for an export and remember it. */
+const APPIMAGE_MOUNT = /\/\.mount_[^/]+(\/|$)/;
 
 /** The folder each project last exported to, by its file; "" holds the one any project last exported to. */
 function folders(): Record<string, string> {
@@ -21,17 +24,12 @@ function rememberFolder(folder: string) {
 
 /**
  * The folder every export of the open project starts in: the one it last exported to, else the one any project did,
- * else Videos, so the files of one video land together. Null without a Videos folder.
+ * else Videos, or home on a system without one, so the files of one video land together. Null when neither is known.
  */
 export async function exportFolder(): Promise<string | null> {
   const saved = folders();
-  const folder = saved[useEditor.getState().snap?.path ?? ""] ?? saved[""];
-  if (folder) return folder;
-  try {
-    return await videoDir();
-  } catch {
-    return null;
-  }
+  const last = [saved[useEditor.getState().snap?.path ?? ""], saved[""]].find((folder) => folder && !APPIMAGE_MOUNT.test(folder));
+  return last ?? videoDir().catch(homeDir).catch(() => null);
 }
 
 let home: string | null = null;
@@ -86,7 +84,7 @@ export async function chooseExportFolder(current: string | null) {
   const answered = import.meta.env.DEV ? folderAnswer : null;
   folderAnswer = null;
   if (answered) foldersAsked.push(current ?? "");
-  const picked = answered ?? (await open({ directory: true, defaultPath: current ?? undefined, title: "Save exports to" }));
+  const picked = answered ?? (await pickFiles({ directory: true, defaultPath: current ?? undefined, title: "Save exports to" }));
   if (typeof picked !== "string") return null;
   rememberFolder(picked);
   return picked;
@@ -136,7 +134,7 @@ export async function askExportPath(name: string, filters: DialogFilter[]) {
   const answered = import.meta.env.DEV ? answer : null;
   answer = null;
   if (answered) savesAsked.push(defaultPath);
-  const picked = answered ? (answered === true ? defaultPath : answered) : await save({ defaultPath, filters });
+  const picked = answered ? (answered === true ? defaultPath : answered) : await pickSavePath({ defaultPath, filters });
   const chosen = picked?.replace(/[\\/][^\\/]*$/, "");
   // A Flatpak gets a file outside the folders it sees in a folder made for that file alone, which takes no other export.
   if (picked && chosen && chosen !== picked && !ONE_FILE_FOLDER.test(chosen)) rememberFolder(chosen);

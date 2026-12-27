@@ -35,7 +35,6 @@ export interface Toast {
   secondary?: { label: string; run: () => void };
 }
 
-/** A media item being dragged from the media panel onto the timeline. */
 /** An export as it was asked for: the file and the picture it writes, kept apart from the project open now. */
 export interface ExportStarted {
   /** The project it exports, which may no longer be the one open. */
@@ -62,6 +61,7 @@ export interface LastExport extends ExportStarted {
   bytes: number | null;
 }
 
+/** A media item being dragged from the media panel onto the timeline. */
 export interface AssetDrag {
   assetId: string;
   x: number;

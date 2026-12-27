@@ -26,6 +26,7 @@ resvg = { version = "0.48.1", default-features = false }
 roxmltree = "0.21.1"
 ruzstd = "0.9.1"
 log = "0.4"
+sys-locale = "0.3.2"
 ureq = "3.4.2"
 sha2 = "0.11.0"
 dirs = "6"
