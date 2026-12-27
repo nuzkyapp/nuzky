@@ -1,0 +1,185 @@
+namespace nz.graphics.text
+
+/// A shadow straight below, in u.
+@derive(Copy, Eq) pub struct Shadow { pub dy: f32, pub blur: f32, pub color: [f32; 4] }
+
+/// One word's part of a text's picture, and where it is in it.
+pub struct Tile { pub x: i32, pub y: i32, pub pix: nz.skia.Pixmap }
+
+/// A text's picture; its layout starts at `ox`, `oy`.
+pub struct TextRaster { pub pix: nz.skia.Pixmap, pub ox: f32, pub oy: f32, pub tiles: Vec<Tile> }
+
+pub fn TextRaster.bytes(r: TextRaster) -> u64 {
+    let out = r.pix.data.len()
+    for tile in r.tiles { out += tile.pix.data.len() }
+    out
+}
+
+/// The largest side of a text's picture in pixels, so text scaled up far cannot ask for gigabytes.
+priv const MAX_RASTER_SIDE: u64 = 8192
+
+/// Three box blurs of radius `r` each way.
+priv fn box_blur(mut mask: Vec<f32>, w: u64, h: u64, r: u64) {
+    if r == 0 { return }
+    let n = (2 * r + 1).to_f32()
+    let out = Vec.filled<f32>(w * h, 0.0)
+    let acc = Vec.filled<f32>(w, 0.0)
+    for _ in 0..3u64 {
+        for y in 0..h { blur_row(mask.view_of()[y * w..y * w + w], mut out.slice_mut(y * w, y * w + w), r, n) }
+        for x in 0..w { acc[x] = 0.0 }
+        for y in 0..h + r {
+            if y < h { add_row(mut acc, out.view_of()[y * w..y * w + w], 1.0) }
+            if y > 2 * r && y - 2 * r - 1 < h { add_row(mut acc, out.view_of()[(y - 2 * r - 1) * w..(y - 2 * r) * w], -1.0) }
+            if y >= r && y - r < h { mean_row(mut mask.slice_mut((y - r) * w, (y - r + 1) * w), acc, n) }
+        }
+    }
+}
+
+priv fn blur_row(row: [f32], mut out: [f32], r: u64, n: f32) {
+    let w = row.len
+    let acc: f32 = 0.0
+    for x in 0..w + r {
+        if x < w { acc += row[x] }
+        if x > 2 * r && x - 2 * r - 1 < w { acc -= row[x - 2 * r - 1] }
+        if x >= r && x - r < w { out[x - r] = acc / n }
+    }
+}
+
+priv fn add_row(mut acc: [f32], row: [f32], sign: f32) { for x in 0..acc.len { acc[x] = acc[x] + sign * row[x] } }
+
+priv fn mean_row(mut out: [f32], acc: [f32], n: f32) { for x in 0..out.len { out[x] = acc[x] / n } }
+
+/// Lays the colour `c` over pixel `i` with the coverage `cov`.
+@inline
+priv fn over(mut out: [f32], i: u64, c: [f32; 4], cov: f32) {
+    let a = c[3] * cov
+    if a <= 0.0 { return }
+    let keep = 1.0 - a
+    let at = i * 4
+    out[at] = c[0] * a + out[at] * keep
+    out[at + 1] = c[1] * a + out[at + 1] * keep
+    out[at + 2] = c[2] * a + out[at + 2] * keep
+    out[at + 3] = a + out[at + 3] * keep
+}
+
+/// The coverage of each run and the coloured glyphs, premultiplied; empty while nothing was drawn there.
+priv struct Coverage { w: u64, h: u64, runs: Vec<Vec<u8>>, colour: Vec<f32> = [] }
+
+priv fn Coverage.stamp(mut c: Coverage, run: u64, image: nz.text.GlyphImage, x: i32, y: i32) {
+    let (iw, ih) = (image.width.to_i64(), image.height.to_i64())
+    let (left, top) = (x.to_i64() + image.left.to_i64(), y.to_i64() - image.top.to_i64())
+    let (x0, x1) = (std.num.max(-left, 0), std.num.min(iw, c.w.to_i64() - left))
+    let (y0, y1) = (std.num.max(-top, 0), std.num.min(ih, c.h.to_i64() - top))
+    if x0 >= x1 { return }
+    for yy in y0..y1 {
+        let from = (yy * iw).to_u64()
+        let to = (top + yy).to_u64() * c.w
+        for xx in x0..x1 {
+            let i = to + (left + xx).to_u64()
+            if image.colour {
+                let o = (from + xx.to_u64()) * 4
+                let a = image.data[o + 3].to_f32() / 255.0
+                if a <= 0.0 { continue }
+                if c.colour.is_empty() { c.colour = Vec.filled<f32>(c.w * c.h * 4, 0.0) }
+                for k in 0..3u64 { c.colour[i * 4 + k] = image.data[o + k].to_f32() / 255.0 * a + c.colour[i * 4 + k] * (1.0 - a) }
+                c.colour[i * 4 + 3] = a + c.colour[i * 4 + 3] * (1.0 - a)
+            } else {
+                let a = image.data[from + xx.to_u64()]
+                if a == 0 { continue }
+                if c.runs[run].is_empty() { c.runs[run] = Vec.filled<u8>(c.w * c.h, 0) }
+                if a > c.runs[run][i] { c.runs[run][i] = a }
+            }
+        }
+    }
+}
+
+/// Draws a layout at `scale` px per u into a premultiplied picture. With `tiles`, it also cuts the picture into one
+/// piece per word so the words can move on their own.
+pub fn raster(mut fonts: nz.text.Fonts, tl: TextLayout, scale: f32, shadow: Option<Shadow>, tiles: bool) -> TextRaster needs { nz.text.Type } {
+    let reach: f32 = if shadow is .Some(s) { s.dy.abs() + s.blur * 1.5 } else { 0.0 }
+    let pad = std.f32.ceil((tl.size * 0.6 + reach) * scale)
+    let w = std.num.clamp(std.f32.ceil(tl.w * scale + 2.0 * pad).to_u64(), 1, MAX_RASTER_SIDE)
+    let h = std.num.clamp(std.f32.ceil(tl.h * scale + 2.0 * pad).to_u64(), 1, MAX_RASTER_SIDE)
+    let nspan = std.num.max(tl.runs.len(), 1)
+    let cov = Coverage { w, h, runs: Vec.filled<Vec<u8>>(nspan, []) }
+    for g in tl.glyphs {
+        let (key, x, y) = g.glyph.physical((pad + g.dx * scale, pad + g.baseline * scale), scale)
+        if fonts.glyph(key) is .Some(image) { cov.stamp(std.num.min(g.glyph.metadata, nspan - 1), image, x, y) }
+    }
+    let out = Vec.filled<f32>(w * h * 4, 0.0)
+    if shadow is .Some(s) {
+        let m = Vec.filled<f32>(w * h, 0.0)
+        let dy = std.f32.round(s.dy * scale).to_i64()
+        for c in cov.runs {
+            if c.is_empty() { continue }
+            for y in 0..h {
+                let sy = y.to_i64() - dy
+                if sy < 0 || sy >= h.to_i64() { continue }
+                for x in 0..w {
+                    let v = c[sy.to_u64() * w + x].to_f32() / 255.0
+                    if v > m[y * w + x] { m[y * w + x] = v }
+                }
+            }
+        }
+        box_blur(mut m, w, h, std.f32.round((s.blur * scale) / 1.7).to_u64())
+        for i in 0..m.len() { over(mut out, i, s.color, std.f32.min(m[i], 1.0)) }
+    }
+    for si in 0..nspan {
+        if cov.runs[si].is_empty() { continue }
+        let color: [f32; 4] = if si < tl.runs.len() { tl.runs[si].color } else { [1.0, 1.0, 1.0, 1.0] }
+        for i in 0..w * h {
+            let v = cov.runs[si][i]
+            if v > 0 { over(mut out, i, color, v.to_f32() / 255.0) }
+        }
+    }
+    if !cov.colour.is_empty() {
+        for i in 0..w * h {
+            let a = cov.colour[i * 4 + 3]
+            if a > 0.0 { over(mut out, i, [cov.colour[i * 4] / a, cov.colour[i * 4 + 1] / a, cov.colour[i * 4 + 2] / a, 1.0], a) }
+        }
+    }
+    let data = Vec.from_fn<u8>(out.len(), { i => std.f32.round(std.f32.clamp(out[i], 0.0, 1.0) * 255.0).to_u8() })
+    let pix = nz.skia.Pixmap { width: w.to_u32(), height: h.to_u32(), data }
+    let cut: Vec<Tile> = if tiles { word_tiles(tl, pix, pad, scale) } else { [] }
+    TextRaster { pix, ox: pad, oy: pad, tiles: cut }
+}
+
+/// The rows of the picture that belong to line `li`.
+priv fn line_bounds(tl: TextLayout, li: u64, pad: f32, s: f32, h: i32) -> (i32, i32) {
+    (if li == 0 { 0 } else { border(tl, li - 1, pad, s) }, if li + 1 >= tl.baselines.len() { h } else { border(tl, li, pad, s) })
+}
+
+/// The row where line `upper` ends and the next one starts.
+priv fn border(tl: TextLayout, upper: u64, pad: f32, s: f32) -> i32 {
+    std.f32.round(pad + std.f32.min(tl.baselines[upper] + tl.size * 0.25, tl.baselines[upper + 1] - tl.cap) * s).to_i32()
+}
+
+priv fn word_tiles(tl: TextLayout, pix: nz.skia.Pixmap, pad: f32, s: f32) -> Vec<Tile> {
+    let (w, h) = (pix.width.to_i32(), pix.height.to_i32())
+    let out: Vec<Tile> = []
+    for i in 0..tl.words.len() {
+        let li = tl.word_line[i]
+        let (y0, y1) = line_bounds(tl, li, pad, s, h)
+        let (x0, x1) = (0i32, w)
+        for j in 0..i {
+            if tl.word_line[j] == li { x0 = std.f32.round(pad + (tl.words[j][2] + tl.words[i][0]) / 2.0 * s).to_i32() }
+        }
+        for j in i + 1..tl.words.len() {
+            if tl.word_line[j] == li {
+                x1 = std.f32.round(pad + (tl.words[i][2] + tl.words[j][0]) / 2.0 * s).to_i32()
+                break
+            }
+        }
+        x0 = std.num.clamp(x0, 0, w)
+        x1 = std.num.clamp(x1, 0, w)
+        y0 = std.num.clamp(y0, 0, h)
+        y1 = std.num.clamp(y1, 0, h)
+        let rect = nz.skia.IntRect.from_xywh(x0, y0, std.num.max(x1 - x0, 0).to_u32(), std.num.max(y1 - y0, 0).to_u32())
+        let tile: Option<nz.skia.Pixmap> = if rect is .Some(r) { pix.clone_rect(r) } else { .None }
+        out.push(match move tile {
+            .Some(part) => Tile { x: x0, y: y0, pix: part }
+            .None => Tile { x: 0, y: 0, pix: nz.skia.Pixmap { width: 1, height: 1, data: [0, 0, 0, 0] } }
+        })
+    }
+    out
+}

@@ -239,7 +239,7 @@ priv fn has_colour(image: TextImage) -> bool {
 }
 
 test "emoji keep their own colours on every machine" {
-    provide { std.sys.Host, Type } {
+    provide { std.sys.Host, Type, nz.sys.Vars.Live, nz.sys.Sys } {
         let bundled = TextRenderer.bundled()
         defer bundled.close()
         let installed = TextRenderer.new(.None, "en-US")

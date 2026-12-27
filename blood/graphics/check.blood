@@ -1,0 +1,25 @@
+/// What a graphic does over time that a still does not show, read from its layout and motion without drawing it.
+namespace nz.graphics.check
+
+/// A text that does not fit its lines and ends in an ellipsis.
+struct CutText { id: Option<str>, path: str }
+
+/// Those under `n`.
+fn cut_texts(n: nz.graphics.layout.LNode) -> Vec<CutText> {
+    let out: Vec<CutText> = []
+    collect_cut(n, mut out)
+    out
+}
+
+priv fn collect_cut(n: nz.graphics.layout.LNode, mut out: Vec<CutText>) {
+    if n.content is .Text { tl, .. } && tl.cut { out.push(CutText { id: n.id.clone(), path: n.path.clone() }) }
+    for c in n.children { collect_cut(c, mut out) }
+}
+
+/// What an agent should fix in the graphic `clip` as it plays on `project`. So far only texts that end in an ellipsis.
+pub fn findings(project: nz.model.Project, clip: nz.model.Clip) -> Vec<nz.model.edit.Finding> needs { nz.graphics.Kept, nz.text.Type } {
+    [
+        nz.model.edit.Finding { kind: "text_cut", node: node.clone(), at: 0.0, message: "does not fit its lines and ends in an ellipsis" }
+        for node in nz.graphics.cut_labels(project, clip)
+    ]
+}

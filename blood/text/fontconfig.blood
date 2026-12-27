@@ -46,15 +46,15 @@ priv fn read_config(text: str) -> (Vec<ConfigPart>, bool) fails { xml.Error } {
     if open.is_empty() { (parts, whole) } else { ([], false) }
 }
 
-priv fn fontconfig_dirs() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+priv fn fontconfig_dirs() -> Vec<str> needs { std.sys.Fs, nz.sys.Vars } {
     let found = Config {}
-    if std.sys.Env.var("FONTCONFIG_FILE") is .Some(file) {
+    if nz.sys.Vars.var("FONTCONFIG_FILE") is .Some(file) {
         let _ = found.merge(file)
         return found.dirs.clone()
     }
-    let own: Option<str> = if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) {
+    let own: Option<str> = if nz.sys.Vars.var("XDG_CONFIG_HOME") is .Some(dir) {
         .Some(dir.clone())
-    } else if std.sys.Env.var("HOME") is .Some(home) {
+    } else if nz.sys.Vars.var("HOME") is .Some(home) {
         .Some("$home/.config")
     } else {
         .None
@@ -67,7 +67,7 @@ priv fn fontconfig_dirs() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
 
 priv struct Config { dirs: Vec<str> = [], seen: Set<str> = Set.new() }
 
-priv fn Config.merge(mut c: Config, path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+priv fn Config.merge(mut c: Config, path: str) -> bool needs { std.sys.Fs, nz.sys.Vars } {
     let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
     if !(std.sys.Fs.exists(real) ?? false) { return false }
     if !c.seen.insert(move real) { return true }
@@ -83,7 +83,7 @@ priv fn Config.merge(mut c: Config, path: str) -> bool needs { std.sys.Fs, std.s
     whole
 }
 
-priv fn Config.include(mut c: Config, path: str) needs { std.sys.Fs, std.sys.Env } {
+priv fn Config.include(mut c: Config, path: str) needs { std.sys.Fs, nz.sys.Vars } {
     let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return }
     let kind = (std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => return }).kind
     if kind is .File {
@@ -99,20 +99,20 @@ priv fn Config.include(mut c: Config, path: str) needs { std.sys.Fs, std.sys.Env
 
 priv struct Base { usual: str, variable: str, without: str }
 
-priv fn config_path(file: str, prefix: str, path: str, base: Base) -> str needs { std.sys.Env } {
+priv fn config_path(file: str, prefix: str, path: str, base: Base) -> str needs { nz.sys.Vars } {
     let whole = expand_tilde(path)
     if whole.starts_with("/") { return whole }
     let folder = match prefix {
         "cwd" => "."
-        "xdg" => expand_tilde(std.sys.Env.var(base.variable) ?? base.without.clone())
+        "xdg" => expand_tilde(nz.sys.Vars.var(base.variable) ?? base.without.clone())
         "relative" => std.path.parent_in(.Posix, file) ?? "."
         _ => base.usual.clone()
     }
     "$folder/$whole"
 }
 
-priv fn expand_tilde(path: str) -> str needs { std.sys.Env } {
+priv fn expand_tilde(path: str) -> str needs { nz.sys.Vars } {
     if path != "~" && !path.starts_with("~/") { return path.clone() }
-    let home = std.sys.Env.var("HOME") ?? "/"
+    let home = nz.sys.Vars.var("HOME") ?? "/"
     if path == "~" { home } else { "$home${path[1..path.len]}" }
 }

@@ -66,8 +66,12 @@ pub layer Migrations.Own: Migrations {
     fn steps() -> Vec<nz.model.format.Migration> { [] }
 }
 
+/// What saving and closing a session needs. Its own threads get no more, as they cannot reach the state of a layer of
+/// `nz.model.edit.Drawing`.
+pub bundle Saving = { nz.session.network.Reading, std.sys.Clock, std.sys.Stdio, Migrations }
+
 /// What reading, editing and saving a session needs.
-pub bundle Editing = { nz.session.network.Reading, std.sys.Clock, std.sys.Stdio, nz.model.edit.Drawing, Migrations }
+pub bundle Editing = { Saving, nz.model.edit.Drawing }
 
 /// What `main` and tests provide for `Host` besides `std.Log`, `nz.model.edit.Drawing` and `Kept`.
 pub bundle Live = { nz.sys.Live, RandomIds, Migrations.Own }
@@ -214,7 +218,7 @@ priv fn release_watch(move w: Watch) needs { std.sys.Fs } {
 }
 
 /// Ends an open run once its agent went quiet.
-priv fn watch(move w: Watch) needs { Editing } {
+priv fn watch(move w: Watch) needs { Saving } {
     while w.stop.recv_timeout(w.look) is .Err(.Timeout) {
         let ended = w.inner.with_mutex({ mut inner => try inner.expire() })
         if ended is .Err(why) { std.sys.Stdio.eprintln("Cannot end idle run: ${why.full()}") }
@@ -314,7 +318,7 @@ priv fn Inner.new(
 }
 
 /// Ends an open run, saves and lets go of the lock.
-priv fn Inner.close(mut inner: Inner) needs { Editing } {
+priv fn Inner.close(mut inner: Inner) needs { Saving } {
     if (try inner.disconnect()) is .Err(why) { std.sys.Stdio.eprintln("Cannot finish disconnected run: ${why.full()}") }
     if move inner.writer.take() is .Some(writer) { nz.session.writer.Writer.close(move writer) }
     if move inner.lock.take() is .Some(lock) { std.sys.Fs.close_quiet(move lock) }
@@ -332,7 +336,7 @@ priv fn Inner.release(move inner: Inner) needs { std.sys.Fs } {
 /// Another handle on the same session.
 pub fn ProjectSession.share(s: ProjectSession) -> ProjectSession { ProjectSession { inner: s.inner.share(), idle: s.idle.share() } }
 
-pub fn ProjectSession.release(move s: ProjectSession) needs { Editing } {
+pub fn ProjectSession.release(move s: ProjectSession) needs { Saving } {
     let ProjectSession { inner, idle } = move s
     std.sync.Shared.release_mutex_with(move idle, { move last =>
         let Idle { stop, worker } = move last
@@ -479,7 +483,7 @@ pub fn ProjectSession.flush(s: ProjectSession) fails { nz.model.Error } {
 }
 
 /// A clean transport disconnect keeps edits as one undoable run and drains autosave.
-pub fn ProjectSession.disconnect(s: ProjectSession) needs { Editing } fails { nz.model.Error } {
+pub fn ProjectSession.disconnect(s: ProjectSession) needs { Saving } fails { nz.model.Error } {
     s.inner.with_mutex({ mut inner => inner.disconnect()? })
 }
 
@@ -602,7 +606,7 @@ priv fn Inner.go_back(mut inner: Inner, redo: bool, steps: u64) -> Stamp needs {
     inner.stamp()
 }
 
-priv fn Inner.disconnect(mut inner: Inner) needs { Editing } fails { nz.model.Error } {
+priv fn Inner.disconnect(mut inner: Inner) needs { Saving } fails { nz.model.Error } {
     if inner.run is .Some(_) {
         inner.finish(.Keep)?
     } else if inner.mode is .Write {

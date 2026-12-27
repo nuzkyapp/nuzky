@@ -1,0 +1,23 @@
+namespace nz.graphics.text
+
+priv fn gap(mut fonts: nz.text.Fonts, family: str, weight: u16) -> f32 needs { nz.text.Type, std.test.Asserts } {
+    let style = TextStyle {
+        family: family.clone(), size: 100.0, min_size: 100.0, max_lines: 1, tracking: 0.0, line_height: 1.2, align: 0.0
+        tnum: false, balance: false, ellipsis: true
+    }
+    let run = Run { text: "two words 123", color: [1.0, 1.0, 1.0, 1.0], weight }
+    let tl = lay_out(mut fonts, [run], style, 1e6, .None)
+    for g in tl.glyphs { assert fonts.family_of(g.glyph.font) == family }
+    tl.words[1][0] - tl.words[0][2]
+}
+
+test "every bundled font draws its own spaces and digits at every weight" {
+    provide { nz.text.Type } {
+        let fonts = nz.text.Fonts.bundled()
+        defer nz.text.Fonts.close(move fonts)
+        for family in nz.text.bundled_families() {
+            for hundreds in 1..=9u16 { assert gap(mut fonts, family, hundreds * 100) < 50.0 }
+            if family == "Poppins" { assert gap(mut fonts, family, 800) == gap(mut fonts, family, 700) }
+        }
+    }
+}

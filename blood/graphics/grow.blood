@@ -1,0 +1,175 @@
+/// Containers with `grow: true`. Such a container's size follows the children that have entered: room for each child
+/// opens from just before its entrance to the entrance's middle, and closes after it leaves on its own exit. The
+/// children after it along the stack or row move to make room, and the container keeps the edge its own container or
+/// the artboard lines it up to. Layout stays as it was; this moves and stretches its results.
+namespace nz.graphics.grow
+
+/// How a growing container arranges its children.
+@derive(Copy) pub struct Grow {
+    pub axis: Axis
+    pub gap: f32
+    /// Where the children start in the room left along the axis, from 0 to 1, or `between` spreads them over it.
+    pub justify: f32
+    pub between: bool
+    /// The inner width and height `w` and `h` fix.
+    pub fixed: (Option<f32>, Option<f32>)
+    pub radius: f32
+}
+
+@derive(Copy, Eq, Show) pub enum Axis { Down, Across, Over }
+
+/// What a node's container needs to know of it to grow with it.
+pub struct Slot {
+    /// How far it has come in, as a product of tracks: 0 before its entrance, 1 once in, 0 again after it leaves.
+    pub presence: Vec<nz.graphics.anim.Track> = []
+    /// Where its container lines it up in the room left on each side, from 0 to 1; it keeps that edge as it grows.
+    pub place: (f32, f32)
+    /// Whether it stretches to its container's width and height.
+    pub fill: (bool, bool)
+    /// For a path drawn `on` a node: the children from its container down to that node, whose moves it follows.
+    pub follow: Option<Vec<u64>> = .None
+}
+
+pub fn Slot.new() -> Slot { Slot { place: (0.0, 0.0), fill: (false, false) } }
+
+/// How far a child is moved and stretched from its place in the layout.
+@derive(Copy, Eq, Show) pub struct Shift { pub dx: f32 = 0.0, pub dy: f32 = 0.0, pub sx: f32 = 1.0, pub sy: f32 = 1.0 }
+
+/// Whether anything of the shape shows.
+priv fn draws(bg: Option<nz.graphics.layout.ShapeData>) -> bool {
+    let .Some(b) = bg else { return false }
+    if b.fill is .Some(f) && f[3] > 0.0 { return true }
+    if b.stroke is .Some(s) { s.color[3] > 0.0 && s.width > 0.0 } else { false }
+}
+
+/// How much of the node has come in at `t`. A container that draws nothing of its own is in as far as the most of
+/// its children is, so one whose items come in or leave one by one takes its room with the first and gives it back
+/// after the last; one with its own fill or outline shows from its own entrance.
+pub fn presence(n: nz.graphics.layout.LNode, t: f64) -> f32 {
+    let own = std.f64.max(nz.graphics.anim.prod(n.slot.presence, t), 0.0).to_f32()
+    let inner: f32 = 1.0
+    if n.content is .Container { bg, .. } && !draws(bg) && !n.children.is_empty() {
+        inner = 0.0
+        for c in n.children { inner = std.f32.max(inner, presence(c, t)) }
+    }
+    own * inner
+}
+
+/// The node's size at `t`: as laid out, or for a growing container, of what has come in.
+pub fn size_at(n: nz.graphics.layout.LNode, t: f64) -> (f32, f32) {
+    if n.grow is .Some(g) { arrange(n, g, t).0 } else { (n.w, n.h) }
+}
+
+/// The shift that keeps the edge the node is lined up to.
+priv fn kept_edge(n: nz.graphics.layout.LNode, t: f64) -> Shift {
+    let (w, h) = size_at(n, t)
+    Shift { dx: n.slot.place.0 * (n.w - w), dy: n.slot.place.1 * (n.h - h) }
+}
+
+/// How the root moves from its place at `t` so the artboard's anchor keeps it.
+pub fn root_shift(root: nz.graphics.layout.LNode, t: f64) -> Shift { if root.grow.is_none() { Shift {} } else { kept_edge(root, t) } }
+
+/// How each child of `n` moves at `t`; empty when nothing inside it grows.
+pub fn shifts(n: nz.graphics.layout.LNode, t: f64) -> Vec<Shift> {
+    if !n.moving { return [] }
+    let out: Vec<Shift> = if n.grow is .Some(g) {
+        arrange(n, g, t).1
+    } else {
+        [if c.grow.is_some() && c.slot.follow.is_none() { kept_edge(c, t) } else { Shift {} } for c in n.children]
+    }
+    for i in 0..n.children.len() {
+        if n.children[i].slot.follow is .Some(way) && !way.is_empty() && way[0] < out.len() {
+            let first = out[way[0]]
+            let (dx, dy) = followed(n.children[way[0]], way.view_of()[1..way.len()], t, (first.dx, first.dy))
+            out[i] = Shift { dx, dy }
+        }
+    }
+    out
+}
+
+/// `by` and how far each of the nodes down `way` from `node` is moved.
+priv fn followed(node: nz.graphics.layout.LNode, way: [u64], t: f64, by: (f32, f32)) -> (f32, f32) {
+    if way.len == 0 { return by }
+    let s = nth(shifts(node, t), way[0])
+    let sum = (by.0 + s.dx, by.1 + s.dy)
+    if way[0] < node.children.len() { followed(node.children[way[0]], way[1..way.len], t, sum) } else { sum }
+}
+
+/// The `i`th of `shifts`, or none.
+pub fn nth(shifts: [Shift], i: u64) -> Shift { if i < shifts.len { shifts[i] } else { Shift {} } }
+
+/// The background of the growing container `n` at `t`, the size it has then.
+pub fn background(n: nz.graphics.layout.LNode, g: Grow, bg: nz.graphics.layout.ShapeData, t: f64) -> nz.graphics.layout.ShapeData {
+    let (w, h) = size_at(n, t)
+    nz.graphics.layout.ShapeData.new(nz.graphics.layout.rounded_rect(w, h, g.radius), bg.fill, bg.stroke, bg.dash, true)
+}
+
+priv fn is_shape(n: nz.graphics.layout.LNode) -> bool { n.content is .Shape(_) }
+
+priv fn side<T: std.Copy>(pair: (T, T), axis: u64) -> T { if axis == 0 { pair.0 } else { pair.1 } }
+
+/// Whether child `c` counts for how long the container is on `axis`.
+priv fn counted(c: nz.graphics.layout.LNode, g: Grow, axis: u64) -> bool {
+    if side(c.slot.fill, axis) { return !is_shape(c) }
+    if g.axis is .Over { !side(c.slot.fill, 1 - axis) } else { true }
+}
+
+priv fn widest(n: nz.graphics.layout.LNode, g: Grow, sizes: [(f32, f32)], shares: [f32], axis: u64, laid: f32) -> f32 {
+    let most: Option<f32> = .None
+    for i in 0..n.children.len() {
+        let c = n.children[i]
+        if c.slot.follow.is_some() || !counted(c, g, axis) { continue }
+        let wide = shares[i] * side(sizes[i], axis)
+        most = .Some(if most is .Some(m) { std.f32.max(m, wide) } else { wide })
+    }
+    most ?? laid
+}
+
+/// The size of the growing container `n` at `t` and how each of its children moves.
+priv fn arrange(n: nz.graphics.layout.LNode, g: Grow, t: f64) -> ((f32, f32), Vec<Shift>) {
+    let pad = n.pad
+    let start: [f32; 2] = [pad[3], pad[0]]
+    let laid: [f32; 2] = [n.w - pad[1] - pad[3], n.h - pad[0] - pad[2]]
+    let sizes: Vec<(f32, f32)> = [size_at(c, t) for c in n.children]
+    let shares: Vec<f32> = [presence(c, t) for c in n.children]
+    let flow: Vec<u64> = [i for i in 0..n.children.len() if n.children[i].slot.follow.is_none()]
+    let inner: [f32; 2] = [0.0, 0.0]
+    let at = Vec.filled<[f32; 2]>(n.children.len(), [0.0, 0.0])
+    let stretch_axes: [bool; 2] = [true, true]
+    if g.axis is .Over {
+        for axis in 0..2u64 { inner[axis] = side(g.fixed, axis) ?? widest(n, g, sizes, shares, axis, laid[axis]) }
+        for i in flow {
+            for axis in 0..2u64 { at[i][axis] = start[axis] + side(n.children[i].slot.place, axis) * (inner[axis] - side(sizes[i], axis)) }
+        }
+    } else {
+        let main: u64 = if g.axis is .Down { 1 } else { 0 }
+        let cross = 1 - main
+        let (present, total): (f32, f32) = (0.0, 0.0)
+        for i in flow {
+            present += shares[i]
+            total += shares[i] * (side(sizes[i], main) + g.gap)
+        }
+        total = total - g.gap * std.f32.min(present, 1.0)
+        inner[main] = side(g.fixed, main) ?? total
+        inner[cross] = side(g.fixed, cross) ?? widest(n, g, sizes, shares, cross, laid[cross])
+        let room = inner[main] - total
+        let spread = g.between && flow.len() > 1
+        let cursor: f32 = if spread { 0.0 } else { g.justify * room }
+        let extra: f32 = if spread { room / (flow.len() - 1).to_f32() } else { 0.0 }
+        for i in flow {
+            at[i][main] = start[main] + cursor
+            cursor += shares[i] * (side(sizes[i], main) + g.gap + extra)
+            at[i][cross] = start[cross] + side(n.children[i].slot.place, cross) * (inner[cross] - side(sizes[i], cross))
+        }
+        stretch_axes[main] = false
+    }
+    let out = Vec.filled<Shift>(n.children.len(), Shift {})
+    for i in flow {
+        let c = n.children[i]
+        let stretches = is_shape(c)
+        let sx: f32 = if stretches && stretch_axes[0] && c.slot.fill.0 && c.w > 0.0 { inner[0] / c.w } else { 1.0 }
+        let sy: f32 = if stretches && stretch_axes[1] && c.slot.fill.1 && c.h > 0.0 { inner[1] / c.h } else { 1.0 }
+        out[i] = Shift { dx: at[i][0] - c.x, dy: at[i][1] - c.y, sx, sy }
+    }
+    ((inner[0] + pad[1] + pad[3], inner[1] + pad[0] + pad[2]), out)
+}

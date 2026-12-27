@@ -1,0 +1,175 @@
+namespace nz.graphics.depth
+
+/// The most samples a pixel of a tilted picture takes along the direction it is foreshortened in.
+priv const MAX_TAPS: u64 = 4
+/// The most smaller copies a tilted picture is sampled from.
+priv const MAX_MIPS: u64 = 10
+
+/// The picture a tilted or blurred node is drawn into, with its smaller copies once a tilt needs them.
+struct Layer { pix: nz.skia.Pixmap, priv smaller: Vec<nz.skia.Pixmap> = [] }
+
+fn Layer.new(place: Place) -> Option<Layer> { .Some(Layer { pix: nz.skia.Pixmap.new(place.size.0, place.size.1)? }) }
+
+/// The bytes the picture and its smaller copies take.
+fn Layer.bytes(l: Layer) -> u64 { l.pix.data.len() / 3 * 4 }
+
+/// Draws the picture onto `target`, blurred by `blur` pixels of the target and through `warp`, at `op`.
+fn Layer.finish(mut l: Layer, place: Place, mut target: nz.skia.Pixmap, warp: Option<Warp>, blur: f32, op: f32) needs { std.tasks.Tasks } {
+    let sigma = blur * place.scale
+    if sigma >= MIN_BLUR_PX {
+        let (soft, step) = blurred(l.pix, sigma)
+        let back = place.back(step)
+        if warp is .Some(w) { warp_onto(mut target, soft, chain(soft), w.then(Warp.affine(back)), op) } else { lay_flat(mut target, soft, back, op) }
+        return
+    }
+    let back = place.back(1.0)
+    let .Some(w) = warp else { return lay_flat(mut target, l.pix, back, op) }
+    if l.smaller.is_empty() { l.smaller = chain(l.pix) }
+    warp_onto(mut target, l.pix, l.smaller, w.then(Warp.affine(back)), op)
+}
+
+/// The transform from the picture, drawn `step` times smaller, to where it goes.
+priv fn Place.back(p: Place, step: f32) -> nz.skia.Transform {
+    nz.skia.Transform.from_translate(p.origin.0, p.origin.1).pre_scale(step / p.scale, step / p.scale)
+}
+
+priv fn lay_flat(mut target: nz.skia.Pixmap, pix: nz.skia.Pixmap, back: nz.skia.Transform, op: f32) {
+    target.draw_pixmap(0, 0, pix, nz.skia.PixmapPaint { opacity: std.f32.clamp(op, 0.0, 1.0), quality: .Bilinear }, back, .None)
+}
+
+/// The copies of `base`, each half the size of the one before, down to a pixel or `MAX_MIPS` of them.
+priv fn chain(base: nz.skia.Pixmap) -> Vec<nz.skia.Pixmap> {
+    let smaller: Vec<nz.skia.Pixmap> = []
+    if base.width <= 1 && base.height <= 1 { return smaller }
+    smaller.push(shrink(base, 2))
+    while smaller.len() < MAX_MIPS {
+        let last = smaller[smaller.len() - 1]
+        if last.width <= 1 && last.height <= 1 { break }
+        let next = shrink(last, 2)
+        smaller.push(next)
+    }
+    smaller
+}
+
+/// Target pixels a thread of `warp_onto` draws at least, so a small picture is drawn on one.
+priv const PIXELS_PER_THREAD: u64 = 16_384
+priv const MAX_THREADS: u64 = 8
+/// Pixels along a row that share one choice of copy and samples.
+priv const SPAN: u64 = 8
+
+/// What `warp_onto` draws each row with: the way back to the picture, its size, and the part of the rows it touches.
+priv struct Rows { back: [f32; 9], width: f32, height: f32, op: f32, x0: u64, x1: u64, stride: u64 }
+
+/// Draws the picture `base` onto `target` through `warp`, from its pixels to `target`'s, at `op`. Each target pixel samples
+/// the copy of the picture as small as the warp shows it across, a few times along the way it is foreshortened. Rows
+/// are drawn on several threads.
+priv fn warp_onto(mut target: nz.skia.Pixmap, base: nz.skia.Pixmap, smaller: Vec<nz.skia.Pixmap>, warp: Warp, op: f32) needs { std.tasks.Tasks } {
+    let .Some(back) = warp.invert() else { return }
+    let (tw, th) = (target.width.to_f32(), target.height.to_f32())
+    let (width, height) = (base.width.to_f32(), base.height.to_f32())
+    let b = warp.map_rect([0.0, 0.0, width, height]) ?? [0.0, 0.0, tw, th]
+    let (x0, y0) = (std.f32.max(std.f32.floor(b[0]), 0.0).to_u64(), std.f32.max(std.f32.floor(b[1]), 0.0).to_u64())
+    let x1 = std.f32.max(std.f32.min(std.f32.ceil(b[2]), tw), 0.0).to_u64()
+    let y1 = std.f32.max(std.f32.min(std.f32.ceil(b[3]), th), 0.0).to_u64()
+    if x1 <= x0 || y1 <= y0 { return }
+    let stride = target.width.to_u64() * 4
+    let rows = y1 - y0
+    let job = Rows { back: back.m, width, height, op: std.f32.clamp(op, 0.0, 1.0), x0, x1, stride }
+    let threads = std.num.clamp(rows * (x1 - x0) / PIXELS_PER_THREAD, 1, MAX_THREADS)
+    if threads == 1 {
+        job.draw(base, smaller, mut target.data.slice_mut(y0 * stride, y1 * stride), y0)
+        return
+    }
+    let per = (rows + threads - 1) / threads
+    std.tasks.par_for_chunks_mut(mut target.data.slice_mut(y0 * stride, y1 * stride), per * stride, { i, mut band =>
+        job.draw(base, smaller, mut band, y0 + i * per)
+    })
+}
+
+/// How the pixels of a span are sampled: how often, from which copy, how much of the next smaller one, and the step
+/// from one sample to the next.
+@derive(Copy) priv struct Pick { taps: u64 = 1, level: u64 = 0, blend: f32 = 0.0, du: f32 = 0.0, dv: f32 = 0.0 }
+
+priv fn Rows.pick(r: Rows, u: f32, v: f32, inv: f32, levels: u64) -> Pick {
+    let m = r.back
+    let (ax, ay) = ((m[0] - m[6] * u) * inv, (m[3] - m[6] * v) * inv)
+    let (bx, by) = ((m[1] - m[7] * u) * inv, (m[4] - m[7] * v) * inv)
+    let (lx, ly) = (std.f32.hypot(ax, ay), std.f32.hypot(bx, by))
+    let along = lx >= ly
+    let (major, minor) = if along { (lx, ly) } else { (ly, lx) }
+    let most = MAX_TAPS.to_f32()
+    let taps = std.f32.clamp(std.f32.ceil(major / std.f32.max(minor, 1.0)), 1.0, most).to_u64()
+    let lod = std.f32.log2(std.f32.max(std.f32.max(minor, major / most), 1.0))
+    let level = std.num.min(lod.to_u64(), levels - 1)
+    let blend = if level + 1 < levels { std.f32.fract(lod) } else { 0.0 }
+    Pick { taps, level, blend: if blend > 0.02 { blend } else { 0.0 }, du: if along { ax } else { bx }, dv: if along { ay } else { by } }
+}
+
+/// Draws the rows of `band`, the first of them row `first` of the target.
+priv fn Rows.draw(r: Rows, base: nz.skia.Pixmap, smaller: Vec<nz.skia.Pixmap>, mut band: [u8], first: u64) {
+    let m = r.back
+    let levels = smaller.len() + 1
+    for row in 0..band.len / r.stride {
+        let (x, y) = (r.x0.to_f32() + 0.5, (first + row).to_f32() + 0.5)
+        let nu = m[0] * x + m[1] * y + m[2]
+        let nv = m[3] * x + m[4] * y + m[5]
+        let nw = m[6] * x + m[7] * y + m[8]
+        let pick = Pick {}
+        for k in 0..r.x1 - r.x0 {
+            if k > 0 {
+                nu += m[0]
+                nv += m[3]
+                nw += m[6]
+            }
+            if nw <= 1e-6 { continue }
+            let inv = 1.0 / nw
+            let (u, v) = (nu * inv, nv * inv)
+            if u < -2.0 || v < -2.0 || u > r.width + 2.0 || v > r.height + 2.0 { continue }
+            if k % SPAN == 0 { pick = r.pick(u, v, inv, levels) }
+            let near: view nz.skia.Pixmap = if pick.level == 0 { base } else { smaller[pick.level - 1] }
+            let c = std.simd.f32x4.splat(0.0)
+            for t in 0..pick.taps {
+                let s = if pick.taps == 1 { 0.0 } else { (t.to_f32() + 0.5) / pick.taps.to_f32() - 0.5 }
+                let (su, sv) = (u + s * pick.du, v + s * pick.dv)
+                let a = bilinear(near, pick.level, su, sv)
+                if pick.blend > 0.0 {
+                    a = a + (bilinear(smaller[pick.level], pick.level + 1, su, sv) - a) * std.simd.f32x4.splat(pick.blend)
+                }
+                c = c + a
+            }
+            let f = r.op / pick.taps.to_f32()
+            let alpha = std.simd.f32x4.lane(c, 3) * f
+            if alpha < 0.5 { continue }
+            let i = row * r.stride + (r.x0 + k) * 4
+            let keep = std.simd.f32x4.splat(1.0 - alpha / 255.0)
+            let mixed = std.simd.f32x4.to_array(c * std.simd.f32x4.splat(f) + pixel(band, i) * keep)
+            for j in 0..4u64 { band[i + j] = level(mixed[j]) }
+        }
+    }
+}
+
+@inline
+priv fn pixel(data: [u8], i: u64) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([data[i].to_f32(), data[i + 1].to_f32(), data[i + 2].to_f32(), data[i + 3].to_f32()])
+}
+
+/// The premultiplied colour of the copy `pix`, `level` times halved, at `(u, v)` in the whole picture's pixels, clear
+/// outside it.
+@inline
+priv fn bilinear(pix: nz.skia.Pixmap, level: u64, u: f32, v: f32) -> simd<f32, 4> {
+    let s = 1.0 / (1u64 << level).to_f32()
+    let (x, y) = (u * s - 0.5, v * s - 0.5)
+    let (x0, y0) = (std.f32.floor(x), std.f32.floor(y))
+    let (fx, fy) = (std.simd.f32x4.splat(x - x0), std.simd.f32x4.splat(y - y0))
+    let (xi, yi) = (x0.to_i64(), y0.to_i64())
+    let (a, b) = (texel_at(pix, xi, yi), texel_at(pix, xi + 1, yi))
+    let (c, d) = (texel_at(pix, xi, yi + 1), texel_at(pix, xi + 1, yi + 1))
+    let top = a + (b - a) * fx
+    top + (c + (d - c) * fx - top) * fy
+}
+
+@inline
+priv fn texel_at(pix: nz.skia.Pixmap, x: i64, y: i64) -> simd<f32, 4> {
+    if x < 0 || y < 0 || x >= pix.width.to_i64() || y >= pix.height.to_i64() { return std.simd.f32x4.splat(0.0) }
+    pixel(pix.data, (y.to_u64() * pix.width.to_u64() + x.to_u64()) * 4)
+}

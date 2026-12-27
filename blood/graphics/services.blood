@@ -1,0 +1,39 @@
+/// Motion graphics an agent writes as a scene (the guide's motion-graphics topic): text, numbers, boxes, ellipses and paths in
+/// stacks, rows and plates, moved by keyframes and presets. A scene is plain data, so a project runs no code when it
+/// opens; Nuzky lays it out with the bundled fonts only and draws each frame into one picture, the same in the preview,
+/// the export, saved frames and the CLI. Times are explained in `nz.model.scene`.
+namespace nz.graphics
+
+/// The picture files graphics show. The layer is in `nz.engine`, which decodes media; it holds no state, as threads use it.
+pub shareable service Pictures {
+    /// The upright picture of `asset`, straight RGBA with 8 bits, its long side at most `max_side`; `.None` when it cannot
+    /// be read, which the layer writes to the log.
+    fn decode(asset: nz.model.Asset, max_side: u32) -> Option<nz.gpu.Image>
+    /// Names the version of a file: another text whenever the file changes.
+    fn file_key(path: str) -> str
+    fn is_file(path: str) -> bool
+}
+
+/// What the findings need of the frame around a graphic. The layer is in `nz.engine`, which knows where every clip lies.
+pub shareable service Stage {
+    /// The boxes the clips `ids` show in on the canvas at `t_us`, in canvas pixels: left, top, right, bottom.
+    fn boxes(project: nz.model.Project, ids: [str], t_us: i64) -> Vec<[f32; 4]>
+}
+
+/// Answers what an edit asks about texts and graphics.
+///
+/// A thread that applies edits cannot reach the `Kept` of its caller. It takes a [[Handle]] in its argument and provides
+/// both again, in a function its entry calls:
+///
+/// ```blood
+/// std.sys.Thread.spawn(nz.graphics.Kept.share(), .{}, { move kept => job(move kept) })
+///
+/// priv fn job(move kept: nz.graphics.Handle) needs { .. } { provide { nz.graphics.Kept.Over(move kept), nz.graphics.Draws } { work() } }
+/// ```
+pub layer Draws: nz.model.edit.Drawing needs { Kept, nz.text.Type, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    fn text_height(text: str, style: nz.model.TextStyle, max_width: f32) -> f32 { nz.graphics.text_height(text, style, max_width) }
+    fn check_graphic(project: nz.model.Project, clip: nz.model.Clip) -> Option<str> {
+        match try check(project, clip) { .Ok(_) => .None, .Err(e) => .Some(e.message.clone()) }
+    }
+    fn findings(project: nz.model.Project, clip: nz.model.Clip) -> Vec<nz.model.edit.Finding> { nz.graphics.check.findings(project, clip) }
+}

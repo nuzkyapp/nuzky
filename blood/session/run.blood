@@ -358,7 +358,7 @@ priv fn Inner.run_origin(inner: Inner) -> Origin fails { nz.model.Error } {
     if inner.run is .Some(run) { .Run { run_id: run.info.run_id.clone(), label: run.info.label.clone() } } else { fail no_run() }
 }
 
-fn Inner.expire(mut inner: Inner) needs { Editing } fails { nz.model.Error } {
+fn Inner.expire(mut inner: Inner) needs { Saving } fails { nz.model.Error } {
     let now = std.sys.Clock.now()
     let over = inner.run is .Some(run) && now - std.num.min(run.touched, now) >= inner.timeout_ns
     if over { inner.finish(.Keep)? }
@@ -432,7 +432,7 @@ priv fn Inner.summarize(inner: Inner, run_id: str, step: str, before: nz.model.P
 
 /// Ends the run. A run that is taken back leaves the user on the timeline it began on, a kept one is a version. When
 /// that fails, the checkpoint and the run stay for another try, which ends it as the first one would have.
-fn Inner.finish(mut inner: Inner, action: EndAction) needs { Editing } fails { nz.model.Error } {
+fn Inner.finish(mut inner: Inner, action: EndAction) needs { Saving } fails { nz.model.Error } {
     let .Some(open) = inner.run.take() else { fail no_run() }
     let ends = open.ending ?? action
     if open.awake && inner.awake is .Some(hook) { let _ = hook.try_send(false) }

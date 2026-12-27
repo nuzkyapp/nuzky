@@ -1,0 +1,155 @@
+namespace nz.graphics.scene
+
+/// For each text whose words an input changed, where each of its old spans went: `.None` for a span whose words are
+/// gone, so a path drawn `on` it disappears instead of breaking the scene.
+pub struct SpanMoves { by_node: Map<str, Vec<Option<u64>>> = Map.new() }
+
+fn SpanMoves.of(m: SpanMoves, node: str) -> Option<view Vec<Option<u64>>> from { m } { m.by_node.get_view_str(node) }
+
+fn SpanMoves.extend(mut m: SpanMoves, move more: SpanMoves) {
+    let SpanMoves { by_node } = move more
+    for (node, spans) in move by_node.into_entries() { m.by_node.insert(node, spans) }
+}
+
+/// The steps to the first of `list` or of the nodes under them with the id.
+priv fn path_in(list: Vec<nz.serde.Value>, id: str) -> Option<Vec<nz.serde.Step>> {
+    for i in 0..list.len() {
+        let found = path_from(list[i], id) ?? continue
+        let steps: Vec<nz.serde.Step> = [nz.serde.Step.Item(i)]
+        for step in found { steps.push(step.clone()) }
+        return .Some(steps)
+    }
+    .None
+}
+
+/// The steps from `node` to itself or the first node under it with the id.
+priv fn path_from(node: nz.serde.Value, id: str) -> Option<Vec<nz.serde.Step>> {
+    if node.text("id") is .Some(own) && own == id { return .Some([]) }
+    let children = node.get("children")?
+    let steps: Vec<nz.serde.Step> = [nz.serde.Step.Key("children")]
+    for step in path_in(children.as_list()?, id)? { steps.push(step.clone()) }
+    .Some(steps)
+}
+
+priv fn set_key(mut v: nz.serde.Value, key: str, move new: nz.serde.Value) {
+    let _ = v.edit_object { mut m => m.insert(key.clone(), new.clone()) }
+}
+
+/// Puts the user's values into the 3D part's texts and numbers, and gives back the values its flat part takes.
+pub fn apply_to_three(
+    mut three: nz.serde.Value, inputs: nz.serde.Sorted<str>, values: nz.serde.Sorted<nz.model.GraphicValue>
+) -> nz.serde.Sorted<nz.model.GraphicValue> fails { nz.model.Error } {
+    let left = nz.serde.Sorted.new<nz.model.GraphicValue>()
+    for i in 0..values.len() {
+        let name = values.keys[i]
+        let .Some(path) = object_path(three, inputs, name) else {
+            left.insert(name.clone(), values.values[i].clone())
+            continue
+        }
+        let number = three.at(path) is .Some(object) && object.get("value") is .Some(_)
+        let new = match values.values[i] {
+            .Text(text) if !number => nz.serde.Value.Text(text.clone())
+            .Number(n) if number => nz.serde.Value.from_f64(n)
+            _ => fail nz.model.Error.new("input \"$name\" needs a ${if number { "number" } else { "text" }}")
+        }
+        let _ = three.edit_at(path) { mut object => set_key(mut object, if number { "value" } else { "text" }, new.clone()) }
+    }
+    left
+}
+
+priv fn object_path(three: nz.serde.Value, inputs: nz.serde.Sorted<str>, name: str) -> Option<Vec<nz.serde.Step>> {
+    let id = inputs.get(name)?
+    let objects = three.get("objects")?
+    let steps: Vec<nz.serde.Step> = [nz.serde.Step.Key("objects")]
+    for step in path_in(objects.as_list()?, id)? { steps.push(step.clone()) }
+    .Some(steps)
+}
+
+/// Puts the user's input values into the scene's nodes. A number sets the node's value, or the last keyframe's when it
+/// animates; a text replaces the node's text and keeps each of its spans on its words where they are still there.
+/// With `every`, each input must name a node of `root`; without, as in a scene's portrait layout, one it lacks is skipped.
+pub fn apply_values(
+    mut root: nz.serde.Value, inputs: nz.serde.Sorted<str>, values: nz.serde.Sorted<nz.model.GraphicValue>, every: bool
+) -> SpanMoves fails { nz.model.Error } {
+    let moves = SpanMoves {}
+    for i in 0..values.len() {
+        let name = values.keys[i]
+        let .Some(node_id) = inputs.get(name) else { fail nz.model.Error.new("the scene has no input \"$name\"") }
+        let .Some(path) = path_from(root, node_id) else {
+            if every { fail nz.model.Error.new("input \"$name\" names no node id \"$node_id\"") }
+            continue
+        }
+        let .Some(found) = root.at(path) else { continue }
+        let node = found.to_owned()
+        let kind: str = if node.text("type") is .Some(kind) { kind.to_owned() } else { "" }
+        match values.values[i] {
+            .Number(n) if kind == "number" => set_number(mut node, n)
+            .Text(text) if kind == "text" => { if set_text(mut node, text)? is .Some(moved) { moves.by_node.insert(node_id.to_owned(), moved) } }
+            _ => {
+                if kind == "number" || kind == "text" { fail nz.model.Error.new("input \"$name\" is a $kind and needs a $kind") }
+                fail nz.model.Error.new("input \"$name\" names node \"$node_id\", which is not a text or a number")
+            }
+        }
+        let _ = root.put(path, node)
+    }
+    moves
+}
+
+priv fn set_number(mut node: nz.serde.Value, n: f64) {
+    let animated = node.get("value") is .Some(held) && held.as_list() is .Some(_)
+    if !animated { return set_key(mut node, "value", nz.serde.Value.from_f64(n)) }
+    let _ = node.edit("value") { mut keys => {
+        let _ = keys.edit_list { mut list => {
+            if !list.is_empty() {
+                let last = list.len() - 1
+                if list[last].is_null() { list[last] = nz.serde.Value.new_object() }
+                set_key(mut list[last], "value", nz.serde.Value.from_f64(n))
+            }
+        } }
+    } }
+}
+
+/// Where the node's spans went, when it has any.
+priv fn set_text(mut node: nz.serde.Value, text: str) -> Option<Vec<Option<u64>>> fails { nz.model.Error } {
+    let old: Option<Vec<SpanSpec>> = if node.get("spans") is .Some(held) { .Some(span_list(held)?) } else { .None }
+    let .Some(old) = old else {
+        set_key(mut node, "text", nz.serde.Value.Text(text.clone()))
+        return .None
+    }
+    let (spans, moved) = respan(old, text)
+    set_key(mut node, "spans", nz.serde.Value.List([span_value(s) for s in spans]))
+    .Some(moved)
+}
+
+priv fn span_value(s: SpanSpec) -> nz.serde.Value {
+    match s {
+        .Plain(text) => nz.serde.Value.Text(text.clone())
+        .Styled(styled) => {
+            let m = nz.serde.Sorted.new<nz.serde.Value>()
+            m.insert("text", nz.serde.Value.Text(styled.text.clone()))
+            m.insert("color", if styled.color is .Some(c) { nz.serde.Value.Text(c.clone()) } else { nz.serde.Value.Null })
+            m.insert("weight", if styled.weight is .Some(w) { nz.serde.Value.Unsigned(w.to_u64()) } else { nz.serde.Value.Null })
+            nz.serde.Value.Object(m)
+        }
+    }
+}
+
+/// `text` split into spans that keep the old spans' looks on their words, found in order, with the rest plain.
+priv fn respan(old: [SpanSpec], text: str) -> (Vec<SpanSpec>, Vec<Option<u64>>) {
+    let (spans, moved): (Vec<SpanSpec>, Vec<Option<u64>>) = ([], [])
+    let cursor: u64 = 0
+    for span in old {
+        let words = match span { .Plain(t) => t.clone(), .Styled(s) => s.text.clone() }
+        let found: Option<u64> = if nz.unicode.trim(words).is_empty() { .None } else { try text.find_from(words, cursor) }
+        let .Some(at) = found else {
+            moved.push(.None)
+            continue
+        }
+        if at > cursor { spans.push(SpanSpec.Plain(text[cursor..at].clone())) }
+        moved.push(.Some(spans.len()))
+        spans.push(span.clone())
+        cursor = at + words.len()
+    }
+    if cursor < text.len() || spans.is_empty() { spans.push(SpanSpec.Plain(text[cursor..text.len()].clone())) }
+    (spans, moved)
+}
