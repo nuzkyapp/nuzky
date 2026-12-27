@@ -490,7 +490,7 @@ fn liveliness(words: &[TimelineWord], energy: &[Energy], spans: &[(usize, usize)
             let spread = (levels.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / levels.len().max(1) as f64).sqrt();
             Said {
                 at: words[a].start_us,
-                pace: long.then(|| letters as f64 / (time as f64 / 1e6)),
+                pace: long.then_some(letters as f64 / (time as f64 / 1e6)),
                 level: long.then(|| level(sound)).flatten(),
                 swing: (long && levels.len() >= 4).then_some(spread),
             }
