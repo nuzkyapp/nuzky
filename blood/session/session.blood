@@ -1,0 +1,46 @@
+/// One editing authority for user edits and agent runs, with ordered background saves.
+namespace nz.session
+
+/// What the file beside a project that holds its versions ends with.
+pub const HISTORY_SUFFIX: str = ".history.jsonl"
+
+/// What Rust keeps in statics: the locks one process has once, whatever projects it has open. `main` and each test make
+/// one.
+pub struct Memory {
+    priv servers: std.sync.Shared<std.sync.Mutex<()>>
+}
+
+pub fn Memory.new() -> Memory { Memory { servers: std.sync.Shared.new_mutex(()) } }
+
+/// Another handle on the same locks.
+pub fn Memory.share(m: Memory) -> Memory { Memory { servers: m.servers.share() } }
+
+pub fn Memory.release(move m: Memory) {
+    let Memory { servers } = move m
+    std.sync.Shared.release_mutex(move servers)
+}
+
+/// How deep code reaches `Memory`. A thread gets it from `Kept.memory()`, moved in with the spawn argument, and provides
+/// `Kept.Over(move memory)` in the function it runs: `Thread.spawn` refuses a layer with state from outside.
+pub shareable service Kept {
+    fn memory() -> Memory from {}
+}
+
+pub layer Kept.Over(move given: Memory): Kept {
+    let held: Memory = move given
+    defer Memory.release(move held)
+    fn memory() -> Memory { held.share() }
+}
+
+/// Ids as `new_id` of the Rust engine makes them: the first 12 digits of a random UUID.
+pub layer RandomIds: nz.model.edit.Ids needs { std.sys.Random } {
+    fn new_id() -> str {
+        let made: Option<std.Uuid> = try std.Uuid.v4()
+        assert made.is_some()
+        let id = made ?? std.Uuid.nil()
+        id.text().replace("-", "")[0..12].clone()
+    }
+}
+
+/// What a session needs. Ids and Drawing because an edit makes ids and measures text.
+pub bundle Host = { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.model.edit.Drawing, Kept }

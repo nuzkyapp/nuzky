@@ -1,0 +1,14 @@
+/// What an agent's run changed, in the words the app shows.
+namespace nz.session.summary
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct RunChange {
+    pub text: str
+    /// Clips of the project after the run that the line is about, to select them.
+    pub clip_ids: Vec<str>
+    /// Where on the timeline to look.
+    pub at_us: Option<i64>
+    /// The timeline the line is about, once the project has more than one, to open it first.
+    @nz.serde.Serde(skip: true)
+    pub timeline_id: Option<str>
+}

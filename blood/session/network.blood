@@ -1,0 +1,92 @@
+/// Media on another computer. Windows connects to `\\server` as soon as it looks at a path there and tells that server
+/// who asks, so a project waits for the user's word before anything looks at its media on a server they never allowed.
+namespace nz.session.network
+
+/// What reading the list of allowed servers needs.
+pub bundle Reading = { std.sys.Fs, std.Log, nz.sys.Notices, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids }
+
+@derive(nz.serde.Serde, Default)
+priv struct Allowed {
+    servers: Vec<str>
+}
+
+priv fn file() -> str needs { nz.sys.Vars, nz.sys.Machine } {
+    nz.session.files.join(nz.session.store.data_dir(), "network-servers.json")
+}
+
+priv fn allowed(file: str) -> Vec<str> needs { std.sys.Fs, std.Log, nz.sys.Notices, nz.model.edit.Ids } fails { nz.model.Error } {
+    let Allowed { servers } = nz.session.read_settings<Allowed>(file, "The servers Nuzky may connect to")?
+    nz.session.files.sorted_set(servers)
+}
+
+/// The server a Windows path is on, such as `\\nas`, or the whole path when it names neither a drive nor a server for
+/// certain: Windows follows `..` out of a drive or a server in `//?/C:/../UNC/server`, though not in `\\?\`.
+priv fn server(raw: str) -> Option<str> {
+    let path = nz.unicode.to_lowercase(raw.replace("/", "\\"))
+    let verbatim = path.starts_with("\\\\?\\")
+    if verbatim || path.starts_with("\\\\.\\") {
+        if !raw.starts_with("\\\\?\\") || path.split("\\").contains("..") { return .Some(path) }
+    }
+    let plain = if verbatim { path[4..path.len()].clone() } else { path.clone() }
+    if plain.len() > 1 && std.text.is_ascii_alpha(plain.byte(0)) && plain.byte(1) == ':' { return .None }
+    let before = if verbatim { "unc\\" } else { "\\\\" }
+    if !plain.starts_with(before) { return .Some(path) }
+    let name = plain[before.len()..plain.len()].clone().split("\\")[0].clone()
+    .Some(if name.is_empty() { path } else { "\\\\$name" })
+}
+
+priv fn waiting_in(assets: [nz.model.Asset], file: str) -> Vec<str> needs { std.sys.Fs, std.Log, nz.sys.Notices, nz.model.edit.Ids } {
+    let servers: Vec<str> = []
+    for asset in assets { if server(asset.path) is .Some(name) { servers.push(name) } }
+    if servers.is_empty() { return servers }
+    let known = match try allowed(file) {
+        .Ok(known) => known
+        .Err(e) => {
+            std.Log.error(e.full())
+            []
+        }
+    }
+    if server(file) is .Some(own) { known.push(own) }
+    [name.clone() for name in nz.session.files.sorted_set(servers) if !known.contains(name)]
+}
+
+/// Only Windows connects by looking at a path.
+priv fn waiting_for(assets: [nz.model.Asset]) -> Vec<str> needs { Reading } {
+    if std.os.target() is .Windows { waiting_in(assets, file()) } else { [] }
+}
+
+/// The servers `project` has media on that the user has not allowed yet.
+pub fn waiting(project: nz.model.Project) -> Vec<str> needs { Reading } { waiting_for(project.assets) }
+
+/// Fails before anything looks at the media of a project that waits for the user's word.
+pub fn check(project: nz.model.Project) needs { Reading } fails { nz.model.Error } {
+    let servers = waiting(project)
+    if !servers.is_empty() {
+        fail nz.model.Error.new("NETWORK_MEDIA: This project uses media on ${std.text.join(servers, ", ")}. Open it from Projects in the Nuzky app, which asks first whether to connect.")
+    }
+}
+
+/// Keeps that the user allows `servers`, for every project.
+pub fn allow(move servers: Vec<str>) needs { Reading, std.sys.Clock, nz.session.Kept } fails { nz.model.Error } {
+    allow_in(servers, file())?
+}
+
+/// Keeps the servers of media the user picked from their own files as allowed, so their own project is not refused.
+pub fn allow_picked(assets: [nz.model.Asset]) needs { Reading, std.sys.Clock, nz.session.Kept } fails { nz.model.Error } {
+    let servers = waiting_for(assets)
+    if !servers.is_empty() { allow(servers)? }
+}
+
+priv fn allow_in(move servers: Vec<str>, file: str)
+    needs { std.sys.Fs, std.sys.Clock, std.Log, nz.sys.Notices, nz.model.edit.Ids, nz.session.Kept } fails { nz.model.Error } {
+    let memory = nz.session.Kept.memory()
+    defer nz.session.Memory.release(move memory)
+    memory.servers.with_mutex() { mut _ =>
+        let kept = allowed(file)?
+        for name in servers { kept.push(name.clone()) }
+        nz.session.files.make_folder_of(file)?
+        nz.session.write_json_atomic(file, Allowed { servers: nz.session.files.sorted_set(kept) }) catch {
+            e => fail e.context("STORE_WRITE_FAILED: cannot keep which servers Nuzky may connect to")
+        }
+    }
+}

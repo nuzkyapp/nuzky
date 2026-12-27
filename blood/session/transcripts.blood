@@ -1,0 +1,184 @@
+/// Source-time recognition shared by projects, keyed by media content rather than its path.
+namespace nz.session.transcripts
+
+/// Version 3 records how word times were measured; version 2 records, made before, still read as
+/// Whisper's estimates aligned to pauses, so a project and its word corrections keep their words.
+pub const VERSION: u32 = 3
+priv const OLDEST: u32 = 2
+priv const SAMPLE_BYTES: u64 = 1_048_576
+priv const INTERIOR_CHUNKS: u64 = 32
+priv const CHUNK_BYTES: u64 = 65_536
+priv const DURATION_TOLERANCE_US: u64 = 1_000
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Segment {
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Record {
+    pub version: u32
+    pub fingerprint: str
+    pub duration_us: i64
+    pub model: str
+    pub language: str
+    pub words: Vec<nz.model.speech.Word>
+    pub segments: Vec<Segment>
+    /// The word timing model that measured the words, none when they are Whisper's estimates
+    /// aligned to pauses.
+    pub alignment: Option<str>
+    /// The language clearly heard in it when another one was asked for, or the one detection chose; none when it was not
+    /// clear or, as before 24 Dec 2026 and on a processor, not looked for.
+    @nz.serde.Serde(skip: true)
+    pub heard: Option<str>
+}
+
+/// The language it is spoken in when it was recognised in another one, so its words are wrong.
+pub fn Record.mistaken_for(r: Record) -> Option<view str> from { r } {
+    if r.heard is .Some(heard) && heard != r.language { .Some(heard) } else { .None }
+}
+
+@derive(nz.serde.Serde, Copy)
+priv struct Header { version: u32 }
+
+priv struct CachedFingerprint {
+    modified: std.time.Timestamp
+    size: u64
+    fingerprint: str
+}
+
+/// The transcripts kept in one folder. `share` gives another handle, as for a thread; each is released.
+pub struct TranscriptStore {
+    priv directory: str
+    priv events: Option<std.sync.Sink<nz.session.SessionEvent>>
+    priv fingerprints: std.sync.Shared<std.sync.Mutex<Map<str, CachedFingerprint>>>
+}
+
+pub fn TranscriptStore.open() -> TranscriptStore needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let .Some(data) = nz.session.store.known_data_dir() else { fail nz.model.Error.new("STORE_UNAVAILABLE: no data directory") }
+    TranscriptStore.at(nz.session.files.join(data, "transcripts"))?
+}
+
+pub fn TranscriptStore.at(move directory: str) -> TranscriptStore needs { std.sys.Fs } fails { nz.model.Error } {
+    std.sys.Fs.make_dir_all(directory) catch {
+        e => fail nz.session.files.io(e).context("STORE_UNAVAILABLE: creating transcript directory")
+    }
+    TranscriptStore { directory, events: .None, fingerprints: std.sync.Shared.new_mutex(Map.new<str, CachedFingerprint>()) }
+}
+
+pub fn TranscriptStore.share(s: TranscriptStore) -> TranscriptStore {
+    let events: Option<std.sync.Sink<nz.session.SessionEvent>> = if s.events is .Some(sink) { .Some(sink.share()) } else { .None }
+    TranscriptStore { directory: s.directory.clone(), events: move events, fingerprints: s.fingerprints.share() }
+}
+
+pub fn TranscriptStore.release(move s: TranscriptStore) {
+    let TranscriptStore { events, fingerprints, .. } = move s
+    if move events is .Some(sink) { std.sync.Sink.release(move sink) }
+    std.sync.Shared.release_mutex(move fingerprints)
+}
+
+pub fn TranscriptStore.directory(s: TranscriptStore) -> view str { s.directory }
+
+fn TranscriptStore.with_events(move s: TranscriptStore, move events: Option<std.sync.Sink<nz.session.SessionEvent>>) -> TranscriptStore {
+    let TranscriptStore { directory, events: before, fingerprints } = move s
+    if move before is .Some(sink) { std.sync.Sink.release(move sink) }
+    TranscriptStore { directory, events: move events, fingerprints: move fingerprints }
+}
+
+pub fn TranscriptStore.fingerprint(s: TranscriptStore, asset: nz.model.Asset) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    let path: view str = asset.path
+    let about = nz.session.files.metadata(path) catch { e => fail nz.session.files.io(e).context("MEDIA_MISSING: reading transcript source") }
+    s.fingerprints.with_mutex() { mut known =>
+        if known.get_view(path) is .Some(hit) && hit.modified == about.modified && hit.size == about.len {
+            hit.fingerprint.clone()
+        } else {
+            let fingerprint = "${hex(about.len)}-${hex(content_hash(path, about.len)?)}"
+            known.insert(path.to_owned(), CachedFingerprint { modified: about.modified, size: about.len, fingerprint: fingerprint.clone() })
+            fingerprint
+        }
+    }
+}
+
+priv fn content_hash(path: str, size: u64) -> u64 needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => fail nz.session.files.io(e).context("MEDIA_UNREADABLE: fingerprint source") }
+    defer std.sys.Fs.close_quiet(move file)
+    let hash = nz.session.hash.FNV_OFFSET
+    let length = std.bytes.Bytes.new()
+    length.push_u64_le(size)
+    nz.session.hash.hash_bytes(mut hash, length)
+    let sample = std.num.min(size, SAMPLE_BYTES)
+    hash_chunk(file, 0, sample, mut hash)?
+    hash_chunk(file, size - sample, sample, mut hash)?
+    let chunk = std.num.min(size, CHUNK_BYTES)
+    let (span, steps) = (size - chunk, INTERIOR_CHUNKS - 1)
+    for i in 0..INTERIOR_CHUNKS { hash_chunk(file, span / steps * i + span % steps * i / steps, chunk, mut hash)? }
+    hash
+}
+
+priv fn hash_chunk(file: std.os.Fd, offset: u64, length: u64, mut hash: u64) needs { std.sys.Fs } fails { nz.model.Error } {
+    let bytes = std.sys.Fs.read_exact_at(file, offset, length) catch {
+        e => fail nz.session.files.io(e).context("MEDIA_UNREADABLE: hashing source")
+    }
+    nz.session.hash.hash_bytes(mut hash, bytes)
+}
+
+fn hex(number: u64) -> str {
+    let out: str = ""
+    std.text.push_hex_u64(mut out, number, 16)
+    out
+}
+
+priv fn TranscriptStore.file(s: TranscriptStore, fingerprint: str) -> str { nz.session.files.join(s.directory, "$fingerprint.json") }
+
+priv fn readable(version: u32) -> bool { version >= OLDEST && version <= VERSION }
+
+pub fn TranscriptStore.get(s: TranscriptStore, asset: nz.model.Asset) -> Option<Record> needs { std.sys.Fs } fails { nz.model.Error } {
+    let fingerprint = s.fingerprint(asset)?
+    let bytes = match try std.sys.Fs.read(s.file(fingerprint)) {
+        .Ok(bytes) => bytes
+        .Err(e) => {
+            if e.kind is .NotFound { return .None }
+            fail nz.session.files.io(e).context("STORE_UNREADABLE: reading transcript")
+        }
+    }
+    let header = match nz.session.decoded<Header>(bytes) {
+        .Ok(header) => header
+        .Err(why) => fail nz.model.Error.new(why).context("INVALID_TRANSCRIPT: parsing version")
+    }
+    if !readable(header.version) { return .None }
+    let record = match nz.session.decoded<Record>(bytes) {
+        .Ok(record) => record
+        .Err(why) => fail nz.model.Error.new(why).context("INVALID_TRANSCRIPT: parsing record")
+    }
+    if !readable(record.version) || record.fingerprint != fingerprint {
+        fail nz.model.Error.new("INVALID_TRANSCRIPT: version or fingerprint mismatch")
+    }
+    if apart(record.duration_us, asset.duration_us) > DURATION_TOLERANCE_US { .None } else { .Some(record) }
+}
+
+/// When the transcript of `asset` was stored.
+pub fn TranscriptStore.stored_at(s: TranscriptStore, asset: nz.model.Asset) -> Option<std.time.Timestamp> needs { std.sys.Fs } {
+    let fingerprint: Option<str> = try s.fingerprint(asset)
+    match try nz.session.files.metadata(s.file(fingerprint?)) { .Ok(about) => .Some(about.modified), .Err(_) => .None }
+}
+
+pub fn TranscriptStore.put(s: TranscriptStore, asset: nz.model.Asset, record: Record)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    let fingerprint = s.fingerprint(asset)?
+    let same = record.version == VERSION && record.fingerprint == fingerprint
+    if !same || apart(record.duration_us, asset.duration_us) > DURATION_TOLERANCE_US {
+        fail nz.model.Error.new("SOURCE_CHANGED: recognition source, duration or record version changed")
+    }
+    if !record.words.all({ w => w.start_us >= 0 && w.end_us >= w.start_us && w.probability.is_finite() }) {
+        fail nz.model.Error.new("INVALID_TRANSCRIPT: invalid word timing or probability")
+    }
+    nz.session.write_json_atomic(s.file(fingerprint), record) catch { e => fail e.context("STORE_WRITE_FAILED: publishing transcript") }
+    if s.events is .Some(events) { let _ = events.try_send(nz.session.SessionEvent.TranscriptsChanged) }
+}
+
+@overflow(wrap)
+priv fn apart(a: i64, b: i64) -> u64 { if a > b { (a - b).to_u64() } else { (b - a).to_u64() } }

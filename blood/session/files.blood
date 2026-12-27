@@ -1,0 +1,73 @@
+namespace nz.session.files
+
+fn file_name(path: str) -> Option<view str> { std.path.file_name_view_in(std.path.host_flavor(), path) }
+
+fn parent(path: str) -> Option<view str> { std.path.parent_view_in(std.path.host_flavor(), path) }
+
+fn below(path: str, above: str) -> Option<str> {
+    let flavor = std.path.host_flavor()
+    if !std.path.is_under_in(flavor, path, above) { return .None }
+    let at = above.len()
+    while at < path.len() && std.path.is_sep_in(flavor, path.byte(at)) { at += 1 }
+    .Some(path[at..path.len()].clone())
+}
+
+fn folder(path: str) -> Option<view str> {
+    let folder = parent(path)?
+    if folder.is_empty() || folder == "." && !path.starts_with(".") { .None } else { .Some(folder) }
+}
+
+fn join(folder: str, name: str) -> str from {} { std.path.join_in(std.path.host_flavor(), folder, name) }
+
+/// On Windows a drive or a server has to be named too.
+fn is_absolute(path: str) -> bool {
+    if std.path.host_flavor() is .Windows { std.path.is_fully_qualified_win(path) } else { path.starts_with("/") }
+}
+
+fn metadata(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { (try metadata(path)).is_ok() }
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match try metadata(path) { .Ok(about) => about.kind is .File, .Err(_) => false }
+}
+
+fn stands(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn make_folder_of(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    if folder(path) is .Some(dir) { std.sys.Fs.make_dir_all(dir) catch { e => fail io(e) } }
+}
+
+fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes)?
+    std.sys.Fs.sync(file, std.os.SyncMode.Stable)?
+}
+
+fn io(e: std.sys.IoError) -> nz.model.Error {
+    let code: i32 = match e.kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .NotPermitted => std.os.EPERM
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .Other { code } => code
+        .UnexpectedEof => return nz.model.Error.new("failed to fill whole buffer")
+    }
+    nz.model.Error.new("${e.kind.message()} (os error $code)")
+}
+
+fn sorted_set(move texts: Vec<str>) -> Vec<str> {
+    texts.sort()
+    texts.dedup()
+    texts
+}

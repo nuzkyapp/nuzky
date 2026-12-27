@@ -1,0 +1,88 @@
+namespace nz.session.transcripts
+
+priv const SOURCE_BYTES: u64 = 3 * SAMPLE_BYTES
+
+priv fn media(path: str, duration_us: i64) -> nz.model.Asset {
+    nz.model.Asset {
+        id: "a", name: "a", path: path.clone(), duration_us, width: 1, height: 1, fps: 30.0, has_audio: true,
+        ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+priv fn recognised(fingerprint: str, duration_us: i64, language: str) -> Record {
+    Record {
+        version: VERSION, fingerprint: fingerprint.clone(), duration_us, model: "small", language: language.clone(),
+        words: [], segments: [], alignment: .None, heard: .None,
+    }
+}
+
+test "fingerprint survives copy move and invalidates changed content" {
+    provide { nz.sys.Live, std.sys.SystemEnv, nz.session.RandomIds } {
+        let temp = std.r#test.TempDir.with_prefix("transcripts")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let store = TranscriptStore.at("$dir/store")?
+        defer TranscriptStore.release(move store)
+        std.sys.Fs.write("$dir/source", Vec.filled<u8>(SOURCE_BYTES, 7))?
+        let asset = media("$dir/source", 1)
+        let fingerprint = store.fingerprint(asset)?
+        let record = recognised(fingerprint, asset.duration_us, "cs")
+        store.put(asset, record)?
+        let _ = std.sys.Fs.copy_file("$dir/source", "$dir/copy")?
+        asset.path = "$dir/copy"
+        assert store.get(asset)? == .Some(record.clone())
+        std.sys.Fs.rename("$dir/copy", "$dir/moved")?
+        asset.path = "$dir/moved"
+        assert store.fingerprint(asset)? == fingerprint
+        assert store.get(asset)? == .Some(record.clone())
+        let newer = Record { language: "en", ..record }
+        store.put(asset, newer)?
+        assert store.get(asset)? == .Some(newer)
+        std.sys.Fs.write("$dir/moved", Vec.filled<u8>(SOURCE_BYTES, 9))?
+        assert store.fingerprint(asset)? != fingerprint
+        assert store.get(asset)? is .None
+    }
+}
+
+test "middle content changes fingerprint and old or wrong duration records are absent" {
+    provide { nz.sys.Live, std.sys.SystemEnv, nz.session.RandomIds } {
+        let temp = std.r#test.TempDir.with_prefix("transcript-middle")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let store = TranscriptStore.at("$dir/store")?
+        defer TranscriptStore.release(move store)
+        let bytes = Vec.filled<u8>(SOURCE_BYTES, 7)
+        std.sys.Fs.write("$dir/a", bytes)?
+        for i in SAMPLE_BYTES..2 * SAMPLE_BYTES { bytes[i] = 9 }
+        std.sys.Fs.write("$dir/b", bytes)?
+        let asset = media("$dir/a", 1_000_000)
+        let fingerprint = store.fingerprint(asset)?
+        let record = recognised(fingerprint, asset.duration_us, "en")
+        store.put(asset, record)?
+        asset.path = "$dir/b"
+        assert store.fingerprint(asset)? != fingerprint
+        assert store.get(asset)? is .None
+        asset.path = "$dir/a"
+        asset.duration_us += 1_000
+        assert store.get(asset)? is .Some(_)
+        asset.duration_us += 1
+        assert store.get(asset)? is .None
+        asset.duration_us = record.duration_us - 1_001
+        assert store.get(asset)? is .None
+        let file = "$dir/store/$fingerprint.json"
+        write_changed(file, record, 2, "alignment")?
+        asset.duration_us = record.duration_us
+        assert store.get(asset)? == .Some(Record { version: 2, ..record.clone() })
+        write_changed(file, record, 1, "duration_us")?
+        assert store.get(asset)? is .None
+    }
+}
+
+priv fn write_changed(file: str, record: Record, version: u64, without: str) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let value = nz.serde.parse(std.json.encode(record))?
+    let _ = value.edit_object { mut fields =>
+        fields.insert("version", nz.serde.Value.Unsigned(version))
+        let _ = fields.remove(without)
+    }
+    std.sys.write_text(file, std.json.encode(value))?
+}

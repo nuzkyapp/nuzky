@@ -1,0 +1,71 @@
+namespace nz.session
+
+/// The media whose file is gone, by id; the plain picture of an empty shot is no one's file to find.
+pub fn missing(project: nz.model.Project) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for a in project.assets { if !a.empty_shot && !nz.session.files.is_file(a.path) { out.push(a.id.clone()) } }
+    out
+}
+
+/// The media for `RelinkAssets`: `asset_id`, whose file must be missing, read from `path`, then every other missing
+/// media of the project found where it moved too: under the folder that took the place of its old one, as when a folder
+/// on the way was renamed, or else beside `path` by its file's name when no other media of the project has that name.
+/// Found files that do not fit their clips stay missing. `probe` reads the media file of a path under the id it is
+/// given, as `nz.engine.media.probe` does.
+pub fn relink(
+    project: nz.model.Project,
+    asset_id: str,
+    path: str,
+    probe: (str, str) -> Result<nz.model.Asset, nz.model.Error>,
+) -> Vec<nz.model.Asset>
+    needs { nz.session.network.Reading, std.sys.Clock, nz.model.edit.Drawing, Kept } fails { nz.model.Error } {
+    local_media_path(path)?
+    let .Some(old) = project.asset(asset_id) else { fail nz.model.Error.new("Unknown media") }
+    if nz.session.files.is_file(old.path) { fail nz.model.Error.new("${old.name} is not missing") }
+    let name = (nz.session.files.file_name(path) ?? path).to_owned()
+    if !nz.session.files.is_file(path) { fail nz.model.Error.new("$name is not a file") }
+    let .Ok(picked) = probe(path, asset_id) else {
+        fail nz.model.Error.new("$name is not a video, sound or picture Nuzky can open")
+    }
+    let trial = project.clone()
+    let _ = trial.apply(nz.model.edit.EditCmd.RelinkAssets { assets: [picked.clone()] })?
+    let moved = moved_folder(old.path, picked.path)
+    let beside = nz.session.files.folder(picked.path)
+    let assets: Vec<nz.model.Asset> = [picked.clone()]
+    for other in project.assets {
+        if other.id == asset_id || nz.session.files.is_file(other.path) { continue }
+        for candidate in candidates(project, other.path, moved, beside) {
+            if !nz.session.files.is_file(candidate) { continue }
+            let .Ok(found) = probe(candidate, other.id) else { continue }
+            let fits = try trial.apply(nz.model.edit.EditCmd.RelinkAssets { assets: [found.clone()] })
+            if fits.is_ok() {
+                assets.push(found.clone())
+                break
+            }
+        }
+    }
+    nz.session.network.allow_picked(assets)?
+    assets
+}
+
+priv fn candidates(project: nz.model.Project, gone: str, moved: Option<(str, str)>, beside: Option<view str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if moved is .Some((from, to)) && nz.session.files.below(gone, from) is .Some(rest) { out.push(nz.session.files.join(to, rest)) }
+    let .Some(file) = nz.session.files.file_name(gone) else { return out }
+    let name = nz.unicode.to_lowercase(file)
+    let alone = project.assets.all({ a => a.path == gone || lowered_name(a.path) != .Some(name.clone()) })
+    if alone && beside is .Some(dir) { out.push(nz.session.files.join(dir.to_owned(), file.to_owned())) }
+    out
+}
+
+priv fn lowered_name(path: str) -> Option<str> { .Some(nz.unicode.to_lowercase(nz.session.files.file_name(path)?)) }
+
+priv fn moved_folder(old: str, new: str) -> Option<(str, str)> {
+    let (from, to) = (old.clone(), new.clone())
+    while nz.session.files.file_name(from) is .Some(a) && nz.session.files.file_name(to) is .Some(b) && a == b {
+        let above = (nz.session.files.parent(from)?.to_owned(), nz.session.files.parent(to)?.to_owned())
+        from = above.0.clone()
+        to = above.1.clone()
+    }
+    if from == old { .None } else { .Some((from, to)) }
+}

@@ -1,0 +1,19 @@
+namespace nz.session
+
+fn changes(before: nz.model.Project, after: nz.model.Project, outcome: nz.model.edit.EditOutcome) -> (Vec<str>, Vec<ClipChange>) {
+    let were = before.tracks_beside(after)
+    let old = Map.new<str, (u64, u64)>()
+    for ti in 0..were.len() { for ci in 0..were[ti].clips.len() { old.insert(were[ti].clips[ci].id.clone(), (ti, ci)) } }
+    let created = Set.new<str>()
+    for id in outcome.created { created.insert(id.clone()) }
+    let changed: Vec<str> = []
+    let clips: Vec<ClipChange> = []
+    for track in after.tracks_beside(before) {
+        for clip in track.clips {
+            let differs = old.lookup(clip.id) is .Some(at) && (were[at.0].id != track.id || were[at.0].clips[at.1] != clip)
+            if differs { changed.push(clip.id.clone()) }
+            if differs || created.contains(clip.id) { clips.push(ClipChange { track_id: track.id.clone(), clip: clip.clone() }) }
+        }
+    }
+    (changed, clips)
+}
