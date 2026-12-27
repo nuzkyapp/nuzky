@@ -9,6 +9,7 @@ Package {
     caps: []
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
+        Dep { name: "image", source: .Blood },
         Dep { name: "nz.ff", allow_ffi: true },
         Dep { name: "nz.gpu", allow_ffi: true },
         Dep { name: "nz.model", caps: [] },

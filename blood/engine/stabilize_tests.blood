@@ -1,0 +1,18 @@
+namespace nz.engine.stabilize
+
+priv fn mirror(at: [f32; 2], flips: nz.model.Flips) -> [f32; 2] {
+    [if flips.horizontal { 1.0 - at[0] } else { at[0] }, if flips.vertical { 1.0 - at[1] } else { at[1] }]
+}
+
+/// The camera's motion was once taken out of a flipped picture the wrong way round, so it shook twice as much.
+test "a flipped picture is steadied as the recorded one seen in a mirror" {
+    let warp = Warp { m: [0.98, 0.03, 0.02, -0.04, 0.97, 0.05] }
+    for (horizontal, vertical) in [(true, false), (false, true), (true, true)] {
+        let flips = nz.model.Flips { horizontal, vertical }
+        let points: Vec<[f32; 2]> = [[0.1, 0.2], [0.8, 0.35], [1.0, 0.0]]
+        for at in points {
+            let (flipped, seen) = (warp.flipped(flips).recorded(at), mirror(warp.recorded(mirror(at, flips)), flips))
+            for i in 0..2u64 { std.test.assert_msg((flipped[i] - seen[i]).abs() < 1e-5, "$flips: ${flipped[i]}, not ${seen[i]}") }
+        }
+    }
+}

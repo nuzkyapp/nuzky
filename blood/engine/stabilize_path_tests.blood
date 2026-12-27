@@ -1,0 +1,51 @@
+namespace nz.engine.stabilize.path
+
+priv const HALF: [f64; 2] = [0.28125, 0.5]
+
+/// Ten seconds at 30 fps of a hand that shakes and, for four seconds, turns a whole picture's width to the side, with a
+/// knock in the middle.
+priv fn shaky() -> Vec<Frame> {
+    let poses: Vec<nz.engine.stabilize.motion.Similar> = [pose(i) for i in 0..300u64]
+    let out: Vec<Frame> = []
+    for i in 0..300u64 {
+        let by = if i == 0 { nz.engine.stabilize.motion.Similar.still() } else { poses[i].after(poses[i - 1].inverse()) }
+        out.push(Frame { at: i.to_f64() / 30.0, moved: .{ by, cut: i == 0 } })
+    }
+    out
+}
+
+priv fn pose(i: u64) -> nz.engine.stabilize.motion.Similar {
+    let t = i.to_f64() / 30.0
+    let turn = 0.6 * std.f64.clamp((t - 3.0) / 4.0, 0.0, 1.0)
+    let knock = if i >= 150 && i < 153 { 0.2 } else { 0.0 }
+    let (x, y) = (turn + 0.01 * std.f64.sin(9.0 * t) + knock, 0.012 * std.f64.sin(7.0 * t) + 0.004 * std.f64.cos(31.0 * t))
+    nz.engine.stabilize.motion.Similar { a: turned(0.02 * std.f64.sin(6.0 * t), 0.01 * std.f64.cos(5.0 * t)), b: [-x, -y] }
+}
+
+test "no frame shows past its edge and the zoom stays within its limit" {
+    let frames = shaky()
+    let cases: Vec<(nz.model.Stabilize, f64)> = [
+        (.Smooth { strength: 0.0 }, LEAST_ZOOM), (.Smooth { strength: 0.5 }, 1.15), (.Smooth { strength: 1.0 }, MOST_ZOOM), (.Tripod, MOST_ZOOM),
+    ]
+    let corners: Vec<[f64; 2]> = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+    for (how, most) in cases {
+        let camera = steady(frames, HALF, how)
+        std.test.assert_msg(camera.zoom <= most + 1e-9, "$how: ${camera.zoom}")
+        std.test.assert_msg(!camera.still, "the camera turned away")
+        for warp in camera.warps {
+            for corner in corners {
+                let at = warp.apply([corner[0] * HALF[0], corner[1] * HALF[1]])
+                std.test.assert_msg(at[0].abs() <= HALF[0] + 1e-9 && at[1].abs() <= HALF[1] + 1e-9, "$how: ${at[0]}, ${at[1]}")
+            }
+        }
+    }
+    assert steady(frames.view_of()[0..80], HALF, .Tripod).still
+}
+
+test "few frames and none are shown as they are" {
+    let frames = shaky()
+    for n in 0..3u64 {
+        let camera = steady(frames.view_of()[0..n], HALF, .Smooth { strength: 1.0 })
+        assert (camera.warps.len(), camera.zoom) == (n, 1.0)
+    }
+}
