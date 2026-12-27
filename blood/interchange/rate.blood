@@ -1,0 +1,111 @@
+namespace nz.interchange.rate
+
+@derive(Copy, Eq, Show)
+struct Rate {
+    num: i64
+    den: i64
+}
+
+@overflow(wrap)
+fn Rate.of(fps: f64) -> Rate {
+    if !(fps.is_finite() && fps > 0.0) { return Rate { num: 30, den: 1 } }
+    let whole = fps.round()
+    if (fps - whole).abs() < 0.005 { return Rate { num: std.f64.max(whole, 1.0).to_i64(), den: 1 } }
+    let ntsc = (fps * 1.001).round()
+    if (fps - ntsc / 1.001).abs() < 0.005 { return Rate { num: ntsc.to_i64() * 1000, den: 1001 } }
+    Rate { num: std.f64.max((fps * 1000.0).round(), 1.0).to_i64(), den: 1000 }
+}
+
+fn Rate.fps(r: Rate) -> f64 { r.num.to_f64() / r.den.to_f64() }
+
+priv fn big(n: i64) -> std.bigint.BigInt { std.bigint.BigInt.from_i64(n) }
+
+priv fn over(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt { a.div(b) ?? std.bigint.BigInt.zero() }
+
+fn Rate.frames(r: Rate, us: i64) -> i64 {
+    let n = big(us).mul(big(r.num))
+    let d = big(r.den).mul(big(1_000_000))
+    let nearest = over(n.abs().add(n.abs()).add(d), d.add(d))
+    (if n.is_neg() { nearest.neg() } else { nearest }).to_i64_wrapping()
+}
+
+fn Rate.frame_at(r: Rate, us: i64) -> i64 {
+    let at = big(std.num.max(us, 0))
+    let n = at.add(at).add(big(1)).mul(big(r.num))
+    over(n.sub(big(1)), big(r.den).mul(big(2_000_000))).to_i64_wrapping()
+}
+
+fn Rate.past_end_us(r: Rate, speed: f64) -> f64 { (1e6 / r.fps()).ceil() * std.f64.max(speed, 0.0) }
+
+fn Rate.time(r: Rate, frames: i64) -> str { "${r.at(frames)}" }
+
+fn Rate.at(r: Rate, frames: i64) -> Time { Time { num: big(frames).mul(big(r.den)), den: big(r.num) } }
+
+fn Time.exact(us: f64) -> Time { Time { num: whole(us.round()), den: big(1_000_000) } }
+
+fn Rate.between(r: Rate, frames: f64) -> Time {
+    Time { num: whole((frames * 1000.0).round()).mul(big(r.den)), den: big(r.num).mul(big(1000)) }
+}
+
+fn Rate.timecode(r: Rate, frames: i64) -> str {
+    let counted = std.num.max(frames, 0)
+    let seconds = counted / r.num
+    let out: str = ""
+    for (i, part) in [(0u64, seconds / 3600), (1, seconds / 60 % 60), (2, seconds % 60), (3, counted % r.num)] {
+        if i > 0 { out.push(":") }
+        out.push_u64_pad_start(part.to_u64(), 2, std.text.Char('0'))
+    }
+    out
+}
+
+@derive(Eq)
+struct Time {
+    priv num: std.bigint.BigInt
+    priv den: std.bigint.BigInt
+}
+
+fn Time.add(a: Time, b: Time) -> Time {
+    let den = over(a.den, divisor(a.den, b.den)).mul(b.den)
+    let num = a.num.mul(over(den, a.den)).add(b.num.mul(over(den, b.den)))
+    let shared = divisor(num.abs(), den)
+    Time { num: over(num, shared), den: over(den, shared) }
+}
+
+impl std.Show for Time {
+    fn show(x: Self, mut out: str) {
+        if x.num.is_zero() {
+            out.push("0s")
+            return
+        }
+        let shared = divisor(x.num.abs(), x.den)
+        out.push(over(x.num, shared).to_str())
+        let den = over(x.den, shared).to_str()
+        if den != "1" { out.push("/$den") }
+        out.push("s")
+    }
+}
+
+priv fn divisor(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    let (larger, smaller) = (a.clone(), b.clone())
+    while !smaller.is_zero() {
+        let rest = larger.rem(smaller) ?? std.bigint.BigInt.zero()
+        larger = smaller
+        smaller = rest
+    }
+    if larger.is_pos() { larger } else { std.bigint.BigInt.one() }
+}
+
+priv const MOST_BITS: u64 = 127
+
+priv fn whole(x: f64) -> std.bigint.BigInt {
+    if x.is_nan() { return std.bigint.BigInt.zero() }
+    if x.abs() < 9e18 { return big(x.to_i64()) }
+    let bits = x.to_bits()
+    let exponent = (bits >> 52) & 0x7FF
+    let size = if exponent - 1075 + 53 > MOST_BITS {
+        std.bigint.BigInt.one().shl(MOST_BITS).sub(big(1))
+    } else {
+        std.bigint.BigInt.from_u64((bits & 0xF_FFFF_FFFF_FFFF) | 0x10_0000_0000_0000).shl(exponent - 1075)
+    }
+    if x < 0.0 { size.neg() } else { size }
+}

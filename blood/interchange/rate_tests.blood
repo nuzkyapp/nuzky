@@ -1,0 +1,13 @@
+namespace nz.interchange.rate_tests
+
+test "the frame at a time is the one a decoder shows" {
+    for fps in [24.0f64, 25.0, 30.0, 60.0, 24000.0 / 1001.0, 30000.0 / 1001.0, 60000.0 / 1001.0] {
+        let rate = nz.interchange.rate.Rate.of(fps)
+        for k in 1i64..5000 {
+            let t = (k.to_f64() * 1e6 * rate.den.to_f64() / rate.num.to_f64()).round().to_i64()
+            std.test.assert_eq("$fps fps frame $k", (rate.frame_at(t), rate.frame_at(t - 1)), (k, k - 1))
+        }
+    }
+    let r60 = nz.interchange.rate.Rate.of(60.0)
+    assert (r60.frame_at(266_666), r60.frame_at(266_667), r60.frame_at(33_333)) == (15, 16, 2)
+}

@@ -1,0 +1,29 @@
+namespace nz.interchange.xml_tests
+
+test "text and paths are escaped" {
+    std.test.assert_eq("text", nz.interchange.xml.escape("a <b> & \"c\" 'd'\u{1}"), "a &lt;b&gt; &amp; &quot;c&quot; &apos;d&apos;")
+    for (path, url) in [
+        ("/Users/me/My Talk #1.mov", "file:///Users/me/My%20Talk%20%231.mov"),
+        ("/Users/me/čau.mov", "file:///Users/me/%C4%8Dau.mov"),
+        ("C:\\Users\\me\\a.mov", "file:///C:/Users/me/a.mov"),
+        ("\\\\nas\\footage\\a b.mov", "file://nas/footage/a%20b.mov"),
+        ("\\\\?\\UNC\\nas\\footage\\a.mov", "file://nas/footage/a.mov"),
+        ("Media/My Talk.mov", "Media/My%20Talk.mov"),
+    ] { std.test.assert_eq("address", nz.interchange.xml.file_url(path), url) }
+    provide { std.sys.Host } {
+        let read = nz.interchange.local_path(nz.interchange.xml.file_url("/Users/me/My Talk #1.mov"), "/")
+        std.test.assert_msg(read == .Some("/Users/me/My Talk #1.mov"), "Nuzky reads back the file it wrote")
+    }
+    let xml = nz.interchange.xml.Xml.new("x")
+    xml.open("a", [("n", "1 & 2")])
+    xml.text("b", "<c>")
+    xml.empty("d", [])
+    xml.open("e", [])
+    xml.close()
+    xml.close()
+    std.test.assert_eq(
+        "xml",
+        xml.finish(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE x>\n<a n=\"1 &amp; 2\">\n\t<b>&lt;c&gt;</b>\n\t<d/>\n\t<e/>\n</a>\n",
+    )
+}

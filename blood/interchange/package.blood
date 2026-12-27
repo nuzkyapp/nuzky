@@ -1,0 +1,7 @@
+Package {
+    name: "nz.interchange"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env]
+    deps: [Dep { name: "nz.model", caps: [] }, Dep { name: "nz.serde", caps: [] }]
+}
