@@ -28,7 +28,10 @@ pub struct Saved {
 
 /// The bytes a save writes.
 pub fn write(project: nz.model.Project) -> str {
-    std.json.encode_pretty(Saved { project: project.clone(), saved_by: NUZKY_VERSION })
+    std.json.encode_pretty_with(
+        Saved { project: project.clone(), saved_by: NUZKY_VERSION }
+        std.json.PrettyOptions { max_output: std.u64.MAX }
+    )
 }
 
 /// A project file as this Nuzky reads it.

@@ -1,5 +1,5 @@
-/// FFmpeg, from 7.1 on, behind a small C layer. The headers and libraries are in `vendor/`, outside git: copied from
-/// where they are installed by `vendor.sh`.
+/// FFmpeg, from 7.1 on, behind a small C layer. The headers and libraries are in `vendor/`, outside git, which
+/// `scripts/blood-deps.sh ff` fetches.
 Package {
     name: "nz.ff"
     version: "0.1.0"

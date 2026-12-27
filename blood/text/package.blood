@@ -1,5 +1,5 @@
 /// Fonts, glyphs, line layout and the pictures of titles and captions, over HarfBuzz and FreeType. Both are static
-/// libraries in `vendor/`, outside git, which `vendor.sh` builds. The bundled fonts are compiled in from `assets/fonts`.
+/// libraries in `vendor/`, outside git, which `scripts/blood-deps.sh text` builds. The bundled fonts are compiled in from `assets/fonts`.
 Package {
     name: "nz.text"
     version: "0.1.0"

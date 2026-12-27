@@ -1,5 +1,5 @@
 /// wgpu-native, whose WGSL is that of the Rust engine's wgpu, behind a small C layer. The headers and the static library
-/// are in `vendor/`, outside git: copied from an unpacked release by `vendor.sh`.
+/// are in `vendor/`, outside git, which `scripts/blood-deps.sh gpu` builds.
 Package {
     name: "nz.gpu"
     version: "0.1.0"

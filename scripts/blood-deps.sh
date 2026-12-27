@@ -150,14 +150,18 @@ build_espeak() {
   cp espeak/COPYING* "$OUT/licenses/"
 }
 
+# HarfBuzz as harfrust shapes, which has no list of fonts whose tables are not trusted.
 build_harfbuzz() {
   source_of https://github.com/harfbuzz/harfbuzz/archive/refs/tags/12.3.0.tar.gz \
     e93af4816128fc0a02d2e84106fdfe36a3fde01086b723be8f0656a65562ca9e harfbuzz
-  clang++ -c -O2 -fPIC -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics harfbuzz/src/harfbuzz.cc -o harfbuzz.o
+  patch -d harfbuzz -p1 --quiet < "$ROOT/scripts/blood-deps/harfbuzz.patch"
+  clang++ -c -O2 -fPIC -fvisibility=hidden -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+    -DHB_NO_OT_LAYOUT_BLOCKLIST -DHAVE_PTHREAD -DHAVE_MMAP -DHAVE_SYS_MMAN_H -DHAVE_UNISTD_H -DHAVE_SYSCONF \
+    harfbuzz/src/harfbuzz.cc -o harfbuzz.o
   mkdir -p "$OUT/lib" "$OUT/include" "$OUT/licenses"
-  libtool -static -o "$OUT/lib/libharfbuzz.a" harfbuzz.o
+  libtool -static -o "$OUT/lib/libnzharfbuzz.a" harfbuzz.o
   cp harfbuzz/src/hb*.h "$OUT/include/"
-  cp harfbuzz/COPYING "$OUT/licenses/"
+  cp harfbuzz/COPYING "$OUT/licenses/harfbuzz.txt"
 }
 
 # FreeType as skrifa draws: scripts/blood-deps/freetype.patch.
@@ -165,19 +169,19 @@ build_freetype() {
   source_of https://github.com/freetype/freetype/archive/refs/tags/VER-2-14-3.tar.gz \
     dc49de6b01a266eef4876a4dd34d9842c475d3e28ff2eff63bd2fb760ab56261 freetype
   patch -d freetype -p1 --quiet < "$ROOT/scripts/blood-deps/freetype.patch"
+  cp "$ROOT/scripts/blood-deps/ftmodule_nuzky.h" freetype/include/
   local file
   mkdir objects
   for file in base/ft{base,init,system,mm,debug,bitmap} gzip/ftgzip autofit/autofit truetype/truetype sfnt/sfnt cff/cff \
     psaux/psaux pshinter/pshinter psnames/psnames; do
-    clang -c -O2 -fPIC -DFT2_BUILD_LIBRARY -Ifreetype/include "freetype/src/$file.c" -o "objects/$(basename "$file").o"
+    clang -c -O2 -fPIC -fvisibility=hidden -DFT2_BUILD_LIBRARY '-DFT_CONFIG_MODULES_H=<ftmodule_nuzky.h>' -Ifreetype/include \
+      "freetype/src/$file.c" -o "objects/$(basename "$file").o"
   done
-  mkdir -p "$OUT/lib" "$OUT/licenses"
-  libtool -static -o "$OUT/lib/libfreetype.a" objects/*.o
-  cp -R freetype/include "$OUT/include"
-  # The size of a TrueType font says there whether its own program switched hinting off.
-  mkdir "$OUT/include/truetype"
-  cp freetype/src/truetype/*.h "$OUT/include/truetype/"
-  cp freetype/LICENSE.TXT freetype/docs/FTL.TXT freetype/docs/GPLv2.TXT "$OUT/licenses/"
+  mkdir -p "$OUT/lib" "$OUT/licenses" "$OUT/include/internal"
+  libtool -static -o "$OUT/lib/libnzfreetype.a" objects/*.o
+  cp -R freetype/include/ft2build.h freetype/include/freetype "$OUT/include/"
+  cp freetype/src/truetype/{ttobjs,ttinterp}.h "$OUT/include/internal/"
+  cp freetype/docs/FTL.TXT "$OUT/licenses/freetype.txt"
 }
 
 # What a library is made of: its recipe here and the files it takes from this repository.
@@ -187,7 +191,8 @@ key_of() {
     case $1 in
       ffmpeg) declare -f bottle ;;
       rust) (cd "$ROOT" && cat scripts/blood-deps/wgpu-native.patch blood/foreign/native/Cargo.{toml,lock} blood/foreign/native/src/*.rs) ;;
-      freetype) cat "$ROOT/scripts/blood-deps/freetype.patch" ;;
+      harfbuzz) cat "$ROOT/scripts/blood-deps/harfbuzz.patch" ;;
+      freetype) cat "$ROOT/scripts/blood-deps/freetype.patch" "$ROOT/scripts/blood-deps/ftmodule_nuzky.h" ;;
     esac
   } | shasum -a 256 | cut -c1-16
 }

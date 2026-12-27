@@ -65,7 +65,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 | FFmpeg, shared, with dav1d, LAME, mpg123, libvpx, OpenSSL, Opus, SVT-AV1, x264 and x265 | `nz.ff` | 8.1.3, Homebrew's build for macOS 15 of the release the Rust app links | GPL-3.0-or-later; BSD-2-Clause, LGPL-2.0-or-later, LGPL-2.1, BSD-3-Clause, Apache-2.0, BSD-3-Clause, BSD-3-Clause-Clear, GPL-2.0-or-later, GPL-2.0-or-later |
 | wgpu-native, `-lwgpu_native` | `nz.gpu` | 29.0.1.1 with `scripts/blood-deps/wgpu-native.patch` | MIT or Apache-2.0 |
 | naga, usvg and resvg, zyphra-textnorm, i_overlay, `-lnuzky_foreign` | `nz.foreign` | 30.0.1 of `nuzkyapp/wgpu`, 0.48.1, 0.3.2, 9.4.0, as in `Cargo.lock` | MIT or Apache-2.0; the same; MIT, Apache-2.0 and Unicode-3.0; MIT or Apache-2.0 |
-| HarfBuzz and FreeType, static | `nz.text` | 12.3.0; 2.14.3 with `scripts/blood-deps/freetype.patch` | MIT (old style); FTL or GPL-2.0 |
+| HarfBuzz and FreeType, static | `nz.text` | 12.3.0 with `scripts/blood-deps/harfbuzz.patch`; 2.14.3 with `scripts/blood-deps/freetype.patch` | MIT (old style); FTL or GPL-2.0 |
 | whisper.cpp with ggml, static | `nz.analysis` | 1.8.3 with the patch of `nuzkyapp/whisper-rs` | MIT |
 | ONNX Runtime, opened at run time | `nz.vision` | 1.28.0, Microsoft's build | MIT |
 | eSpeak NG, static, `-lespeak-ng -lucd`, with its English data in `share` | `nz.vision` | 1.52.0 without sound output | GPL-3.0-or-later |
