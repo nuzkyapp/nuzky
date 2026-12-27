@@ -51,6 +51,8 @@ _Static_assert(SWS_CS_ITU709 == 1 && SWS_CS_FCC == 4 && SWS_CS_ITU601 == 5 && SW
 _Static_assert(SWS_BILINEAR == 2 && SWS_BICUBIC == 4 && SWS_POINT == 0x10 && SWS_FULL_CHR_H_INT == 0x2000 &&
                    SWS_ACCURATE_RND == 0x40000,
                "nz.ff.scale");
+_Static_assert(AVMEDIA_TYPE_VIDEO == 0 && AVMEDIA_TYPE_AUDIO == 1 && AV_DISPOSITION_DEFAULT == 1 && AV_DISPOSITION_ATTACHED_PIC == 1024, "stream_of");
+_Static_assert(FF_THREAD_FRAME == 1 && FF_THREAD_SLICE == 2, "threads_of");
 _Static_assert(AV_PROFILE_HEVC_MAIN == 1 && AV_PROFILE_HEVC_MAIN_10 == 2, "nz.ff.profile");
 
 __attribute__((constructor)) static void quiet(void) { av_log_set_level(AV_LOG_ERROR); }

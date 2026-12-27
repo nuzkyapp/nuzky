@@ -357,8 +357,8 @@ WGPUTextureView nz_gpu_view(WGPUTexture t, int32_t mip, int32_t layer, uint32_t 
   if (layer >= 0) { d.baseArrayLayer = (uint32_t)layer; d.arrayLayerCount = 1; }
   return wgpuTextureCreateView(t, &d);
 }
-WGPUSampler nz_gpu_sampler(NzGpu *g, uint32_t compare, uint32_t repeat) {
-  WGPUAddressMode at = repeat ? WGPUAddressMode_Repeat : WGPUAddressMode_ClampToEdge;
+WGPUSampler nz_gpu_sampler(NzGpu *g, uint32_t compare) {
+  WGPUAddressMode at = WGPUAddressMode_ClampToEdge;
   return wgpuDeviceCreateSampler(g->device, &(WGPUSamplerDescriptor){.addressModeU = at, .addressModeV = at, .addressModeW = at,
                                                                       .magFilter = WGPUFilterMode_Linear, .minFilter = WGPUFilterMode_Linear, .mipmapFilter = WGPUMipmapFilterMode_Linear,
                                                                       .lodMaxClamp = 32, .compare = compare ? WGPUCompareFunction_LessEqual : WGPUCompareFunction_Undefined, .maxAnisotropy = 1});

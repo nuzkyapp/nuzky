@@ -132,7 +132,7 @@ pub shareable extern service Wgpu {
     priv fn write_texture(g: Raw, t: Raw, mip: u32, layer: u32, w: u32, h: u32, d: u32, row: u32, @ptr data: [u8], bytes: u64) = "nz_gpu_write_texture"
     priv fn write_texture_f32(g: Raw, t: Raw, mip: u32, layer: u32, w: u32, h: u32, d: u32, row: u32, @ptr data: [f32], bytes: u64) = "nz_gpu_write_texture"
     priv fn view(t: Raw, mip: i32, layer: i32, dimension: u32) -> Raw = "nz_gpu_view"
-    priv fn sampler(g: Raw, compare: u32, repeat: u32) -> Raw = "nz_gpu_sampler"
+    priv fn sampler(g: Raw, compare: u32) -> Raw = "nz_gpu_sampler"
     priv fn buffer(g: Raw, kind: u32, @ptr data: Option<[u8]>, bytes: u64) -> Raw = "nz_gpu_buffer"
     priv fn buffer_f32(g: Raw, kind: u32, @ptr data: [f32], bytes: u64) -> Raw = "nz_gpu_buffer"
     priv fn buffer_u32(g: Raw, kind: u32, @ptr data: [u32], bytes: u64) -> Raw = "nz_gpu_buffer"

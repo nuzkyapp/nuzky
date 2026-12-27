@@ -302,8 +302,8 @@ test "every kind of texture, view and sampler a scene needs reaches its shader" 
         }
         let group = d.bind(kinds, [
             (0, .Texture { view: d.view(curve, .None, .None) }), (1, .Texture { view: d.view(cube, .None, .None) }),
-            (2, .Texture { view: d.view(layers, .None, .None) }), (3, .Sampler { sampler: d.sampler(false, false) }),
-            (4, .Texture { view: d.view(depths, .None, .None) }), (5, .Sampler { sampler: d.sampler(true, false) }),
+            (2, .Texture { view: d.view(layers, .None, .None) }), (3, .Sampler { sampler: d.sampler(false) }),
+            (4, .Texture { view: d.view(depths, .None, .None) }), (5, .Sampler { sampler: d.sampler(true) }),
             (6, .Texture { view: d.view(small, .Some(1), .Some(0)) }),
         ])
         let picture = d.texture(.{ size: (6, 1, 1), format: .Rgba8, drawn: true })

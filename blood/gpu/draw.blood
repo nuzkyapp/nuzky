@@ -88,9 +88,9 @@ pub fn Device.view(d: Device, t: Texture, mip: Option<u32>, layer: Option<u32>) 
     View { id: keep(d.objects, Object { made: .View, at: Wgpu.view(o.at, level, one, seen) }) }
 }
 
-/// Smooth between texels; `compare` is for depth, less or equal. Outside the picture it `repeat`s or keeps the edge.
-pub fn Device.sampler(d: Device, compare: bool, repeat: bool) -> Sampler needs { Wgpu } {
-    Sampler { id: keep(d.objects, Object { made: .Sampler, at: Wgpu.sampler(d.at, flag(compare), flag(repeat)) }) }
+/// Smooth between texels, with the edge kept outside the picture; `compare` is for depth, less or equal.
+pub fn Device.sampler(d: Device, compare: bool) -> Sampler needs { Wgpu } {
+    Sampler { id: keep(d.objects, Object { made: .Sampler, at: Wgpu.sampler(d.at, flag(compare)) }) }
 }
 
 priv fn buffer_of(d: Device, at: Raw, bytes: u64) -> Buffer { Buffer { id: keep(d.objects, Object { made: .Buffer, at, bytes }) } }

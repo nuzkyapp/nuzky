@@ -3,6 +3,8 @@
 Package {
     name: "nz.ff"
     version: "0.1.0"
+    caps: []
+    test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     ffi: Ffi {
         symbols: [
             "nz_ff_*",
