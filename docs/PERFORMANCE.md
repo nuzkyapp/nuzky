@@ -145,6 +145,22 @@ The processor time is the steady number: a card saves half of it at 4K and a thi
 
 To see what is left for the preview, the 1080p clip was also decoded at its own speed while its copy was made, both kept on four processor threads, and frames ready more than 0.2 s late were counted. In software with four x264 threads 21 to 84 % of the frames were late in ten runs (median 52 %), with two 3 to 77 % (median 23 %), fewer in nine of the ten pairs; the copy took no measurably different time. With the card 0 to 70 % were late in five runs (median 40 %), against 63 % for the software runs beside them with two threads.
 
+**Preview copies only where the original does not play smoothly** (`crates/engine/src/plays.rs`). Every HEVC, AV1 and VP9 video and every one above 1080p used to get a copy. Now Nuzky first plays the original as the preview does: four jumps to the frame before a keyframe, the slowest there are, then a second forwards and a second backwards, with as many decoders at once as the timeline shows videos over each other (one played at double speed counts as two). A jump may take 150 ms, playing forwards half of the time shown and backwards three quarters; a try that fails is repeated once, as other work may have held the processor, and anything slower or unknown gets a copy, as do more than four videos at once. A try took 0.4 to 2.9 s.
+
+Measured on 27 Dec 2026 on Linux on a Ryzen 7 5800X3D (8 cores, 16 threads), where the preview decodes in software as on every system, with ten test patterns with grain of 12 or 20 s: HEVC of 720p, 1080p at 30 (with and without rows that decode in parallel) and 60 frames a second and 4K 10 bit at 30 and 60, H.264 of 1440p and 4K, and VP9 and AV1 of 1080p with a keyframe every 5 s. Imported together into the app they got 7 copies instead of 10, 338 MB instead of 514 MB. The 720p, one 1080p at 30 and the 1440p played from the original; the last is at the limit and got a copy in tries outside the app. With the program kept to two threads, only the 720p did without a copy (the five lightest were tried).
+
+From asking for a frame to having it decoded, dragging over 12 s of video there and back at 6 s of video a second; medians of 5 runs in turns, two at once are two videos over each other:
+
+| | Original, median (range) | p95 | Copy, median (range) | p95 |
+|---|---|---|---|---|
+| 720p HEVC, plays from the original now | 20 ms (20–21) | 45 ms | 12 ms (12–12) | 17 ms |
+| 720p HEVC, two at once | 22 ms (22–23) | 52 ms | 13 ms (13–13) | 19 ms |
+| 1080p HEVC, plays from the original now | 36 ms (36–38) | 81 ms | 29 ms (29–30) | 39 ms |
+| 1080p HEVC, two at once | 42 ms (40–43) | 102 ms | 31 ms (30–31) | 42 ms |
+| 4K 10-bit HEVC, still gets a copy | 104 ms (99–106) | 264 ms | 22 ms (22–22) | 29 ms |
+
+In the app two of the 1080p over each other played from the original, and a third made its copy. Not measured: a Mac, Windows, a computer that is really slow, and footage from a real phone. The results of the long project above are from before this change.
+
 ## Not changed
 
 - Export keeps its output exactly as it is. Decoding the phone video on the GPU for export, with its frames laid out as the software decoder's, gave the same frames, byte for byte, but 2 minutes took 27.0 and 34.5 s instead of 22.5 and 23.9 s: FFmpeg hands the GPU's decoder one frame at a time. x264 at `veryfast` would take about a third off by the shares above, but changes the file.

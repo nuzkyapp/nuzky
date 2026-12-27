@@ -117,8 +117,8 @@ fn try_out(source: &Path, at_once: usize, stop: &AtomicBool) -> Result<()> {
                 _ => bail!("the frame at {t} us took over {} ms", within.as_millis()),
             }
         };
-        // Opening the file is not part of a jump.
-        get(0, false, false, JUMP * 10)?;
+        const OPENING: Duration = Duration::from_millis(1500);
+        get(0, false, false, OPENING)?;
         for i in 0..spots.len() {
             get(spots[(i + shift) % spots.len()], false, false, JUMP)?;
         }

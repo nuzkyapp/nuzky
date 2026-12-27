@@ -295,9 +295,9 @@ fn ensure_sound(state: &AppState, project: &Project) {
 }
 
 /// Makes the preview proxy (`nuzky_engine::proxy`) of each video this computer does not play smoothly from the original
-/// (`nuzky_engine::plays`), one file at a time; the preview switches to it once it is there. Jobs are per file. A file that leaves the project stops its proxy,
-/// and starts it again when it comes back. One that failed, or that the user stopped (`cancel_job`), is not
-/// tried again until the app restarts.
+/// (`nuzky_engine::plays`), one file at a time; the preview switches to it once it is there. Jobs are per file. A file
+/// that leaves the project stops its proxy, and starts it again when it comes back. One that failed, or that the user
+/// stopped (`cancel_job`), is not tried again until the app restarts.
 fn ensure_proxies(state: &AppState, project: &Project) {
     let app = state.app.clone();
     let skipped = state.proxy_skipped.lock().unwrap().clone();

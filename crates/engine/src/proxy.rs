@@ -1,8 +1,8 @@
 //! Preview proxies: a light H.264 copy of video this computer does not preview smoothly from the original
-//! (`crate::plays`), such as 4K HEVC from phones, made in the background. The preview and thumbnails decode it instead of the original once it is there; export
-//! never reads it. A proxy keeps the original's frame times, colours and stored orientation, so the two
-//! swap without moving a cut, and differs from it only by compression. It is a pure cache, named after the
-//! file's path, size and time: a missing one only makes the preview slower.
+//! (`crate::plays`), such as 4K HEVC from phones, made in the background. The preview and thumbnails decode it
+//! instead of the original once it is there; export never reads it. A proxy keeps the original's frame times,
+//! colours and stored orientation, so the two swap without moving a cut, and differs from it only by compression.
+//! It is a pure cache, named after the file's path, size and time: a missing one only makes the preview slower.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -65,9 +65,9 @@ pub fn open_decoder(cache_dir: &Path, source: &Path) -> Result<VideoDecoder> {
     }
 }
 
-/// Whether the video at `path` may be too slow to preview from the original (`crate::plays` finds out): HEVC, AV1 and VP9, which phones record and which
-/// decode slowly, and anything larger than a proxy. Not stills, nor video with transparency, which a proxy
-/// would show opaque.
+/// Whether the video at `path` may be too slow to preview from the original (`crate::plays` finds out): HEVC, AV1 and
+/// VP9, which phones record and which decode slowly, and anything larger than a proxy. Not stills, nor video with
+/// transparency, which a proxy would show opaque.
 pub fn wanted(path: &Path) -> Result<bool> {
     let input = open_input(path)?;
     let Some(stream) = video_stream(&input).filter(|_| !is_image_format(&input)) else { return Ok(false) };

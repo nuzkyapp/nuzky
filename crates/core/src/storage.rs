@@ -208,7 +208,8 @@ pub fn sweep(cache: &Path, listed: impl FnOnce() -> Result<Vec<PathBuf>>) -> Res
 /// Removes the preview copies no project used for `COPY_UNUSED_AGE`, then the longest unused ones while all of them take
 /// more than their share of the disk; answers the bytes that came free. `keep` gives the names the open project uses
 /// (`kept`), asked again before each removal as another project may open meanwhile, and `None` when that is not known,
-/// which ends the removing. Copies being made or used within the last hour stay.
+/// which ends the removing. Copies being made or used within the last hour stay, as do those from a time ahead of the
+/// clock.
 pub fn trim_copies(cache: &Path, keep: impl Fn() -> Option<Vec<String>>) -> u64 {
     let copies = cache.join("proxy");
     let free = crate::speech::free_bytes(&copies).unwrap_or(u64::MAX / 2);
@@ -229,7 +230,6 @@ fn trim(copies: &Path, at_most: impl Fn(u64) -> u64, keep: impl Fn() -> Option<V
     let all: u64 = found.iter().map(|(.., bytes)| bytes).sum();
     let (at_most, mut freed) = (at_most(all), 0);
     for (used, path, bytes) in found {
-        // A time ahead of the clock counts as just used.
         let unused = now.duration_since(used).unwrap_or_default();
         if unused < COPY_IN_USE || (unused < COPY_UNUSED_AGE && all - freed <= at_most) {
             break;
