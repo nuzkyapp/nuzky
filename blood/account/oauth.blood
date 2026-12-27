@@ -1,0 +1,216 @@
+/// What Nuzky's sign-ins through the system browser share (RFC 8252): a listener on 127.0.0.1 the browser comes back to,
+/// PKCE, the token and revocation requests, and the tokens in the system keychain.
+namespace nz.account.oauth
+
+/// What a sign-in needs. The layer of `std.Log` must not hold state when a sign-in runs on a thread of its own.
+pub bundle Host = { nz.sys.Host, std.Log }
+
+/// Token answers are a few kilobytes.
+pub const MAX_BYTES: u64 = 262_144
+
+priv const MS: u64 = 1_000_000
+
+/// Requests that never follow a redirect and give up after 15 s.
+pub fn http() -> nz.sys.HttpOptions {
+    nz.sys.HttpOptions { https_only: false, total_ms: 15_000, user_agent: "Nuzky/${nz.model.format.NUZKY_VERSION}" }
+}
+
+/// The secrets of one sign-in attempt, fresh each time.
+pub struct Attempt {
+    pub state: str
+    pub nonce: str
+    pub verifier: str
+    pub redirect_uri: str
+}
+
+pub fn Attempt.new(redirect_uri: str) -> Attempt needs { std.sys.Random } fails { nz.model.Error } {
+    Attempt { state: random()?, nonce: random()?, verifier: random()?, redirect_uri: redirect_uri.clone() }
+}
+
+/// PKCE S256 for this attempt's verifier.
+pub fn Attempt.challenge(a: Attempt) -> str needs { nz.sys.Machine } { challenge(a.verifier) }
+
+/// 32 random bytes as base64url: 43 characters, also a valid PKCE verifier.
+priv fn random() -> str needs { std.sys.Random } fails { nz.model.Error } {
+    let bytes = std.sys.Random.bytes(32) catch { std.os.Errno { code } => fail failed("no random numbers (os error $code)") }
+    std.enc.base64_str(bytes.view_of(), .UrlNoPad)
+}
+
+/// A new id for a file or this computer.
+fn new_id() -> str needs { std.sys.Random } fails { nz.model.Error } {
+    let id = std.Uuid.v4() catch { std.os.Errno { code } => fail failed("no random numbers (os error $code)") }
+    id.text()
+}
+
+/// PKCE S256: the base64url SHA-256 of the verifier, without padding.
+pub fn challenge(verifier: str) -> str needs { nz.sys.Machine } {
+    let digest = nz.sys.Machine.digest()
+    nz.sys.Machine.update(mut digest, std.bytes.of_str(verifier).view_of())
+    let sum = nz.sys.Machine.finish(move digest)
+    std.enc.base64_str(sum, .UrlNoPad)
+}
+
+/// Percent-encoding with spaces as %20, which every server reads as a space.
+pub fn encode(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in std.bytes.of_str(value) {
+        if std.text.is_ascii_alnum(byte) || byte == '*' || byte == '-' || byte == '.' || byte == '_' {
+            out.push_byte(byte)
+        } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper((byte >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((byte & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// `url` with the query, each value encoded.
+pub fn with_query(url: str, query: [(str, str)]) -> str {
+    let parts: Vec<str> = []
+    for (key, value) in query { parts.push("$key=${encode(value)}") }
+    "$url?${std.text.join(parts, "&")}"
+}
+
+/// One parameter of a query.
+pub fn param(query: str, name: str) -> Option<str> {
+    for pair in query.split("&") {
+        if pair.is_empty() { continue }
+        let at = pair.find("=") ?? pair.len()
+        if decoded(pair[0..at]) == name { return .Some(decoded(pair[std.num.min(at + 1, pair.len())..pair.len()])) }
+    }
+    .None
+}
+
+priv fn decoded(text: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_form_lossy(mut out, text)
+    out
+}
+
+@derive(Eq, Show)
+pub enum Callback { Code(str), Denied }
+
+@derive(Eq, Show)
+pub enum CallbackError {
+    /// Not the answer to this attempt.
+    WrongState
+    Failed { why: str }
+}
+
+/// The browser's return to /auth/callback; `who` names the service in what goes wrong.
+pub fn parse_callback(query: str, state: str, who: str) -> Callback fails { CallbackError } {
+    if param(query, "state") != .Some(state.clone()) { fail .WrongState }
+    if param(query, "error") is .Some(error) {
+        if error == "access_denied" { return .Denied }
+        fail .Failed { why: "$who refused the sign-in: ${param(query, "error_description") ?? error}" }
+    }
+    let code = param(query, "code") ?? ""
+    if code.is_empty() { fail .Failed { why: "$who sent no authorization code" } }
+    .Code(code)
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct TokenResponse {
+    pub access_token: str
+    pub refresh_token: Option<str>
+    pub id_token: Option<str>
+    pub expires_in: Option<u64>
+    /// The granted scopes, separated by spaces.
+    pub scope: Option<str>
+}
+
+@derive(Eq)
+pub enum TokenError {
+    /// The token endpoint answered with an OAuth error code.
+    Refused { code: str, description: Option<str> }
+    /// The network, or an answer that is no OAuth error.
+    Other { error: nz.model.Error }
+}
+
+impl Show for TokenError {
+    fn show(e: Self, mut s: str) {
+        match e {
+            .Refused { code, description } => {
+                s.push(code)
+                if description is .Some(why) { s.push(": $why") }
+            }
+            .Other { error } => s.push(error.full())
+        }
+    }
+}
+
+/// A request to the token endpoint at `url`: a code exchange or a refresh.
+pub fn token_request(http: nz.sys.HttpOptions, url: str, form: [(str, str)]) -> TokenResponse needs { nz.sys.Http } fails { TokenError } {
+    let (status, body) = post_form(http, url, form) catch { e => fail TokenError.Other { error: e } }
+    if status == 200 {
+        // The message names what is wrong, never the text, which holds the tokens.
+        return match read_json<TokenResponse>(body) {
+            .Ok(tokens) => move tokens
+            .Err(why) => fail TokenError.Other { error: failed("Reading the tokens: $why") }
+        }
+    }
+    if status >= 400 && status < 500 && oauth_error(body) is .Some(refusal) {
+        fail TokenError.Refused { code: refusal.0.clone(), description: refusal.1.clone() }
+    }
+    fail TokenError.Other { error: failed("The token endpoint answered $status") }
+}
+
+/// `{"error": "code"}` as OAuth has it, or `{"error": {"code": …}}` as OpenAI's API does.
+priv fn oauth_error(body: str) -> Option<(str, Option<str>)> {
+    let value = nz.serde.parse(body) ?? nz.serde.Value.Null
+    let (code, about) = match value.get("error") {
+        .Some(error) => if error is .Object(_) { (error.text("code"), error.text("message")) } else { (error.as_str(), value.text("error_description")) }
+        .None => return .None
+    }
+    let description: Option<str> = match about { .Some(text) => .Some(text.to_owned()), .None => .None }
+    match code { .Some(code) => .Some((code.to_owned(), description)), .None => .None }
+}
+
+/// Ends a renewable session at the revocation endpoint `url` (RFC 7009). True once the server confirmed it; a failed
+/// connection or a server error is tried three times. `who` names the service in the log.
+pub fn revoke(http: nz.sys.HttpOptions, url: str, client_id: str, refresh_token: str, who: str) -> bool needs { Host } {
+    let form = [("token", refresh_token.clone()), ("token_type_hint", "refresh_token"), ("client_id", client_id.clone())]
+    for attempt in 0..3i64 {
+        if attempt > 0 { std.sys.Clock.sleep(std.time.millis(500 * attempt)) }
+        match try post_form(http, url, form) {
+            .Ok((status, _)) => {
+                if status == 200 { return true }
+                if status < 500 {
+                    std.Log.warn("Ending the $who session was refused ($status)")
+                    return false
+                }
+                std.Log.warn("Ending the $who session failed ($status)")
+            }
+            .Err(error) => std.Log.warn("Ending the $who session failed: ${error.full()}")
+        }
+    }
+    false
+}
+
+priv fn post_form(http: nz.sys.HttpOptions, url: str, form: [(str, str)]) -> (u32, str) needs { nz.sys.Http } fails { nz.model.Error } {
+    let request = nz.sys.Request.form(url, form)
+    request.headers.push(("Accept", "application/json"))
+    let answer = nz.sys.send(http, request, MAX_BYTES) catch { e => fail e.error() }
+    (answer.head.status, text_of(answer)?)
+}
+
+/// The body of an answer as text.
+fn text_of(answer: nz.sys.Answer) -> str fails { nz.model.Error } {
+    std.text.from_utf8_slice(answer.body.view_of()) catch { std.Malformed { .. } => fail failed("stream did not contain valid UTF-8") }
+}
+
+fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// JSON as a value of `T`, or what serde would say is wrong with it.
+fn read_json<T: std.Json>(text: str) -> Result<T, str> {
+    if (try nz.serde.parse(text)) is .Err(bad) { return .Err(nz.serde.syntax_error(text) ?? nz.serde.message(bad, text)) }
+    match try std.json.decode<T>(text) {
+        .Ok(value) => .Ok(value)
+        .Err(bad) => .Err(nz.serde.message(bad, text))
+    }
+}
+
+/// Unix seconds.
+fn now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64() }

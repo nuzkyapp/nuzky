@@ -1,0 +1,94 @@
+namespace nz.agent
+
+fn object(move fields: Vec<(str, nz.serde.Value)>) -> nz.serde.Value {
+    let m = nz.serde.Sorted.new<nz.serde.Value>()
+    for (name, value) in move fields { m.insert(name, value) }
+    nz.serde.Value.Object(m)
+}
+
+fn words(text: str) -> nz.serde.Value { nz.serde.Value.Text(text.clone()) }
+
+fn yes(is: bool) -> nz.serde.Value { nz.serde.Value.Bool(is) }
+
+fn all_words(texts: [str]) -> nz.serde.Value {
+    let items: Vec<nz.serde.Value> = []
+    for text in texts { items.push(words(text)) }
+    nz.serde.Value.List(items)
+}
+
+/// JSON that Nuzky wrote itself.
+fn literal(json: str) -> nz.serde.Value { nz.serde.parse(json) ?? nz.serde.Value.Null }
+
+/// JSON from outside, or what `serde_json` says is wrong with it.
+fn read_json(json: str) -> Result<nz.serde.Value, str> {
+    match try nz.serde.parse(json) {
+        .Ok(value) => .Ok(value)
+        .Err(bad) => .Err(nz.serde.syntax_error(json) ?? nz.serde.message(bad, json))
+    }
+}
+
+/// `value["a"]["b"]` for the path `a.b`.
+fn at(value: nz.serde.Value, path: str) -> Option<view nz.serde.Value> from { value } {
+    let dot = path.find(".") ?? path.len()
+    let next = value.get(path[0..dot])?
+    if dot == path.len() { return .Some(next) }
+    at(next, path[dot + 1..path.len()])
+}
+
+fn text_at(value: nz.serde.Value, path: str) -> Option<view str> from { value } {
+    let held = at(value, path)?
+    held.as_str()
+}
+
+/// The text at `path`, empty when there is none.
+fn str_at(value: nz.serde.Value, path: str) -> str {
+    match text_at(value, path) { .Some(text) => text.to_owned(), .None => "" }
+}
+
+fn says(value: nz.serde.Value, path: str, text: str) -> bool {
+    match text_at(value, path) { .Some(held) => held == text, .None => false }
+}
+
+fn is_true(value: nz.serde.Value, path: str) -> bool {
+    match at(value, path) { .Some(held) => held is .Bool(true), .None => false }
+}
+
+/// The value at `path`, null when there is none.
+fn copy_at(value: nz.serde.Value, path: str) -> nz.serde.Value {
+    match at(value, path) { .Some(held) => held.to_owned(), .None => nz.serde.Value.Null }
+}
+
+/// The items of the list at `path`, none for anything else.
+fn each(value: nz.serde.Value, path: str) -> Vec<view nz.serde.Value> from { value } {
+    let out: Vec<view nz.serde.Value> = []
+    let .Some(held) = at(value, path) else { return out }
+    items(held)
+}
+
+fn items(value: nz.serde.Value) -> Vec<view nz.serde.Value> from { value } {
+    let out: Vec<view nz.serde.Value> = []
+    let .Some(list) = value.as_list() else { return out }
+    for i in 0..list.len() {
+        let item: view nz.serde.Value = list[i]
+        out.push(move item)
+    }
+    out
+}
+
+/// Whether `value["key"]` is there and is not null.
+fn has(value: nz.serde.Value, key: str) -> bool {
+    match value.get(key) { .Some(held) => !held.is_null(), .None => false }
+}
+
+fn set(mut value: nz.serde.Value, key: str, move new: nz.serde.Value) {
+    if value.is_null() { value = nz.serde.Value.new_object() }
+    value = match move value {
+        .Object(m) => {
+            m.insert(key.clone(), new)
+            nz.serde.Value.Object(m)
+        }
+        other => other
+    }
+}
+
+fn json_text(value: nz.serde.Value) -> str { std.json.encode(value) }

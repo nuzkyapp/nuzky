@@ -1,0 +1,57 @@
+/// What the tests of the agents share.
+namespace nz.agent
+
+/// Everything a test of this package runs in. `Kept.Over(memory())` goes beside it.
+bundle Around = { nz.sys.Live, std.Log.Null }
+
+fn memory() -> std.sync.Shared<std.sync.Mutex<Memory>> { std.sync.Shared.new_mutex(Memory.new()) }
+
+/// A step in one line: what the panel shows, or the code and message of a failure.
+fn step_line(step: Step) -> str {
+    match step {
+        .Event(event) => std.json.encode(event)
+        .Fail { code, message } => "${code.name()}: $message"
+        .ResultError { message } => "AgentFailed: $message"
+        .Answered => ""
+    }
+}
+
+fn step_lines(steps: [Step]) -> Vec<str> {
+    let lines: Vec<str> = []
+    for step in steps { if !(step is .Answered) { lines.push(step_line(step)) } }
+    lines
+}
+
+fn same(label: str, got: [str], want: [str]) needs { std.test.Asserts } {
+    std.test.assert_eq(label, std.text.join(got.to_vec(), "\n"), std.text.join(want.to_vec(), "\n"))
+}
+
+fn tool_line(id: str, name: str, status: str) -> str { "{\"type\":\"tool\",\"id\":\"$id\",\"name\":\"$name\",\"status\":\"$status\"}" }
+
+fn asked_line(id: str, name: str, status: str, input: str) -> str {
+    "{\"type\":\"tool\",\"id\":\"$id\",\"name\":\"$name\",\"status\":\"$status\",\"input\":$input}"
+}
+
+fn text_line(text: str) -> str { "{\"type\":\"text\",\"text\":${json_text(words(text))}}" }
+
+/// The argument after `name`.
+fn option_of(args: [str], name: str) -> str {
+    for i in 1..std.num.max(args.len(), 1) { if args[i - 1] == name { return args[i].clone() } }
+    ""
+}
+
+fn a_request(agent: AgentId, exe: str, version: Option<str>, session: str) -> TurnRequest {
+    TurnRequest {
+        agent,
+        exe: exe.clone(),
+        version: version.clone(),
+        session: session.clone(),
+        resume: false,
+        fork_of: .None,
+        model: .None,
+        effort: .None,
+        prompt: Message.new(""),
+        cwd: "",
+        mcp: McpServer { command: "nuzky", args: [], env: [], tools: nz.serde.Value.Null, instructions: "" },
+    }
+}

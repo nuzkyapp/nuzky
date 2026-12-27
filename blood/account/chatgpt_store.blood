@@ -1,0 +1,89 @@
+/// What the sign-in keeps: the tokens in the system keychain, and beside Nuzky's data the host id and which account Nuzky
+/// is registered with, which are not secret.
+namespace nz.account.chatgpt
+
+/// Whose sign-in the keychain entry and the messages name.
+priv const NAME: str = "ChatGPT"
+priv const FILE: str = "chatgpt.json"
+
+/// This computer's sign-in. The host id stays for the life of the data folder; the account stays after signing out, so
+/// signing in again reuses Nuzky's registration with it.
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct Registration {
+    /// `urn:uuid:…`, sent as `ext_agent_host_id`.
+    host_id: str
+    /// The client ChatGPT issued to Nuzky for the account (`oaiapp_…`).
+    client_id: Option<str>
+    /// The account's `sub`, checked when the same registration signs in again.
+    subject: Option<str>
+    email: Option<str>
+}
+
+fn Registration.load(dir: str) -> Option<Registration> needs { nz.account.oauth.Host } { nz.account.oauth.load_registration<Registration>(dir, FILE) }
+
+/// The host id is kept before the first sign-in uses it.
+fn Registration.load_or_create(dir: str) -> Registration needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    if Registration.load(dir) is .Some(reg) { return reg }
+    let reg = Registration { host_id: nz.account.oauth.new_host_id(dir, FILE)?, client_id: .None, subject: .None, email: .None }
+    reg.save(dir)?
+    reg
+}
+
+fn Registration.save(r: Registration, dir: str) needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    nz.account.oauth.save_registration(dir, FILE, r)?
+}
+
+/// This data folder's tokens in the keychain.
+fn Registration.entry(r: Registration) -> nz.account.oauth.Entry { nz.account.oauth.Entry { name: NAME, host_id: r.host_id.clone() } }
+
+/// One token set, replaced as a whole, so the access token, its expiry, the scopes and the rotated refresh token always
+/// belong together. It cannot be shown, so it cannot end up in a log.
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct Tokens {
+    client_id: str
+    access_token: str
+    refresh_token: str
+    /// Kept to name the account to ChatGPT on the next sign-in (`id_token_hint`).
+    id_token: str
+    /// Unix seconds.
+    expires_at: u64
+    scopes: Vec<str>
+}
+
+/// From the code exchange. Without a refresh token Nuzky would be signed out within the hour.
+fn Tokens.issued(client_id: str, id_token: str, response: nz.account.oauth.TokenResponse, now: u64) -> Tokens fails { nz.model.Error } {
+    let .Some(refresh_token) = response.refresh_token.clone() else { fail nz.account.oauth.failed("ChatGPT sent no refresh token") }
+    Tokens {
+        client_id: client_id.clone(),
+        access_token: response.access_token.clone(),
+        refresh_token,
+        id_token: id_token.clone(),
+        expires_at: now.saturating_add(response.expires_in ?? 3600),
+        scopes: scopes(response.scope ?? ""),
+    }
+}
+
+/// After a refresh. What the answer leaves out stays as it was, as OAuth says.
+fn Tokens.renewed(t: Tokens, response: nz.account.oauth.TokenResponse, now: u64) -> Tokens {
+    Tokens {
+        client_id: t.client_id.clone(),
+        access_token: response.access_token.clone(),
+        refresh_token: response.refresh_token.clone() ?? t.refresh_token.clone(),
+        id_token: response.id_token.clone() ?? t.id_token.clone(),
+        expires_at: now.saturating_add(response.expires_in ?? 3600),
+        scopes: match response.scope { .Some(granted) => scopes(granted), .None => t.scopes.clone() },
+    }
+}
+
+fn Tokens.plan(t: Tokens) -> bool { t.scopes.contains(nz.account.chatgpt.oauth.PLAN_SCOPE) }
+
+priv fn scopes(granted: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for scope in nz.unicode.split_whitespace(granted) { out.push(scope.to_owned()) }
+    out
+}
+
+/// Held while the sign-in is read or changed, so two windows never refresh the same rotating token.
+priv fn lock(dir: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { nz.model.Error } { nz.account.oauth.lock(dir, "chatgpt.lock", NAME)? }

@@ -1,0 +1,314 @@
+namespace nz.account.chatgpt
+
+priv const CLIENT: str = "oaiapp_nuzky_test"
+priv const EMAIL: str = "editor@example.test"
+
+test "chatgpt pkce and fresh attempt secrets" {
+    provide { nz.account.oauth.Around } {
+        std.test.assert_eq("RFC 7636", nz.account.oauth.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        let a = nz.account.oauth.Attempt.new("http://127.0.0.1:1234/auth/callback")?
+        let b = nz.account.oauth.Attempt.new(a.redirect_uri)?
+        let secrets = [a.state, a.nonce, a.verifier, b.state, b.nonce, b.verifier].to_vec()
+        for i in 0..secrets.len() {
+            assert secrets[i].len() == 43
+            for byte in std.bytes.of_str(secrets[i]) { assert std.text.is_ascii_alnum(byte) || byte == '-' || byte == '_' }
+            assert std.enc.base64_decode_vec(secrets[i], .UrlNoPad)?.len() == 32
+            for j in i + 1..secrets.len() { assert secrets[i] != secrets[j] }
+        }
+    }
+}
+
+/// What the browser's return means, in one line.
+priv fn returned(query: str, saved: Option<str>) -> str {
+    match try nz.account.chatgpt.oauth.parse_callback(query, "expected", saved) {
+        .Ok(.Code { code, client_id }) => "$code for $client_id"
+        .Ok(.Denied) => "denied"
+        .Err(.WrongState) => "wrong state"
+        .Err(.Failed { why }) => "failed: $why"
+    }
+}
+
+test "chatgpt callback state registration and errors" {
+    let own: Option<str> = .Some(CLIENT)
+    std.test.assert_eq("issued", returned("state=expected&code=issued-code&client_id=$CLIENT", .None), "issued-code for $CLIENT")
+    std.test.assert_eq("denied", returned("state=expected&error=access_denied", .None), "denied")
+    for suffix in ["code=issued-code", "error=access_denied", "error=server_error"] {
+        for prefix in ["", "state=wrong&"] { std.test.assert_eq("state", returned("$prefix$suffix", own), "wrong state") }
+    }
+    for query in ["state=expected&code=issued-code", "state=expected&code=issued-code&client_id=dynamic_agent_client", "state=expected&client_id=oaiapp_nuzky_test"] {
+        assert returned(query, .None).starts_with("failed: ")
+    }
+    std.test.assert_eq("saved", returned("state=expected&code=issued-code", own), "issued-code for $CLIENT")
+    assert returned("state=expected&code=issued-code&client_id=oaiapp_other", own).starts_with("failed: ")
+    assert returned("state=expected&error=server_error&error_description=Try%20later", .None).contains("Try later")
+}
+
+priv const HEADER: str = "{\"alg\":\"RS256\",\"kid\":\"test-key\"}"
+
+/// The claims of a valid ID token, with one of them replaced.
+priv fn claims(now: u64, name: str, value: str) -> str {
+    let fields: Vec<str> = []
+    for (key, usual) in [
+        ("iss", "\"$ISSUER\""),
+        ("aud", "\"$CLIENT\""),
+        ("azp", "\"$CLIENT\""),
+        ("exp", "${now + 3600}"),
+        ("nonce", "\"attempt-nonce\""),
+        ("sub", "\"test-editor\""),
+        ("email", "\"$EMAIL\""),
+    ] {
+        if key == name { fields.push("\"$key\":$value") } else { fields.push("\"$key\":$usual") }
+    }
+    "{${std.text.join(fields, ",")}}"
+}
+
+priv fn keys_of(key: str) -> nz.account.chatgpt.oauth.Jwks needs { std.sys.Process } fails { std.sys.IoError } {
+    let n = nz.account.oauth.modulus(key)?
+    nz.account.oauth.read_json<nz.account.chatgpt.oauth.Jwks>("{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"test-key\",\"alg\":\"RS256\",\"use\":\"sig\",\"n\":\"$n\",\"e\":\"AQAB\"}]}").ok()
+        ?? nz.account.chatgpt.oauth.Jwks { keys: [] }
+}
+
+priv fn verified(token: str, keys: nz.account.chatgpt.oauth.Jwks, now: u64) -> str needs { nz.sys.Machine } {
+    match try nz.account.chatgpt.oauth.verify_id_token(token, keys, ISSUER, CLIENT, "attempt-nonce", now) {
+        .Ok(who) => "${who.subject} ${who.email ?? ""}"
+        .Err(e) => "refused: ${e.full()}"
+    }
+}
+
+test "chatgpt id token identity and rejected claims" {
+    provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let key = "${temp.path()}/key"
+        nz.account.oauth.new_key(key)?
+        let (keys, now) = (keys_of(key)?, nz.account.oauth.now())
+        for (name, value) in [("", ""), ("aud", "[\"another-app\",\"$CLIENT\"]"), ("exp", "${now - 59}")] {
+            std.test.assert_eq(name, verified(nz.account.oauth.signed(key, HEADER, claims(now, name, value))?, keys, now), "test-editor $EMAIL")
+        }
+        for (name, value) in [
+            ("iss", "\"https://other.example.test\""),
+            ("aud", "\"another-app\""),
+            ("aud", "[\"another-app\",\"also-other\"]"),
+            ("azp", "\"another-app\""),
+            ("exp", "${now - 61}"),
+            ("nonce", "\"another-attempt\""),
+            ("sub", "\"\""),
+        ] {
+            let got = verified(nz.account.oauth.signed(key, HEADER, claims(now, name, value))?, keys, now)
+            assert got.starts_with("refused: ") && !got.contains("signature")
+        }
+    }
+}
+
+test "chatgpt id token signature key algorithm and malformed input" {
+    provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let (key, other) = ("${temp.path()}/key", "${temp.path()}/other")
+        nz.account.oauth.new_key(key)?
+        nz.account.oauth.new_key(other)?
+        let (keys, now) = (keys_of(key)?, nz.account.oauth.now())
+        let valid = claims(now, "", "")
+        let original = nz.account.oauth.signed(key, HEADER, valid)?
+        std.test.assert_eq("valid", verified(original, keys, now), "test-editor $EMAIL")
+        let parts = original.split(".")
+        let changed = std.enc.base64_str(claims(now, "email", "\"intruder@example.test\""), .UrlNoPad)
+        let none = "The ID token's signature matches none of OpenAI's keys"
+        std.test.assert_eq("tampered", verified("${parts[0]}.$changed.${parts[2]}", keys, now), "refused: $none")
+        std.test.assert_eq("unknown key", verified(nz.account.oauth.signed(key, "{\"alg\":\"RS256\",\"kid\":\"unknown-key\"}", valid)?, keys, now), "refused: $none")
+        std.test.assert_eq("another key", verified(nz.account.oauth.signed(other, HEADER, valid)?, keys, now), "refused: $none")
+        for alg in ["none", "HS256"] {
+            std.test.assert_eq(alg, verified(nz.account.oauth.signed(key, "{\"alg\":\"$alg\",\"kid\":\"test-key\"}", valid)?, keys, now), "refused: The ID token is signed with $alg, not RS256")
+        }
+        for malformed in ["", "not-a-jwt", "a.b", "a.b.c", "a.b.c.d"] { assert verified(malformed, keys, now).starts_with("refused: ") }
+    }
+}
+
+priv fn app(s: nz.account.oauth.Server) -> ChatGpt { ChatGpt.with(s.issuer, s.dir, .File { path: tokens_path(s) }) }
+
+priv fn tokens_path(s: nz.account.oauth.Server) -> str { "${s.dir}/tokens.json" }
+
+priv fn tokens(s: nz.account.oauth.Server) -> nz.serde.Value needs { std.sys.Fs } {
+    nz.serde.parse(std.sys.Fs.read_text(tokens_path(s)) ?? "") ?? nz.serde.Value.Null
+}
+
+/// Signs in with the browser and checks the page it ends on.
+priv fn sign_in(s: nz.account.oauth.Server, another: bool = false) -> Status needs { nz.account.oauth.Host, std.test.Asserts } fails { nz.model.Error } {
+    let cancel = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move cancel)
+    let issuer = s.issuer.clone()
+    let result = try app(s).sign_in(another, cancel, { url => nz.account.oauth.browse(issuer, url) })
+    let page = s.page()
+    if !page.contains(if result.is_ok() { PAGE_DONE } else { PAGE_DENIED }) { std.test.fail_msg("the page: $page") }
+    result?
+}
+
+test "chatgpt access token fresh expiring and forced refresh" {
+    for (expires_in, renew, refreshed) in [(3600u64, false, false), (60, false, true), (3600, true, true)] {
+        provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+            let s = nz.account.oauth.Server.new()?
+            defer s.close()
+            s.set("{\"expires_in\":$expires_in}")
+            assert sign_in(s)? == Status.SignedIn { email: .Some(EMAIL), plan: true }
+            let before = std.sys.Fs.read_text(tokens_path(s))?
+            let token = app(s).access_token(renew)?
+            std.test.assert_eq("token", token, if refreshed { "test-access-2" } else { "test-access-1" })
+            let state = s.state()
+            assert nz.account.oauth.count(state, "token_requests") == if refreshed { 2u64 } else { 1u64 }
+            let kept = tokens(s)
+            if refreshed {
+                let last = nz.serde.parse(nz.account.oauth.field(state, "last"))?
+                for name in ["access_token", "refresh_token", "id_token"] { std.test.assert_eq(name, nz.account.oauth.field(kept, name), nz.account.oauth.field(last, name)) }
+                let scopes = nz.account.oauth.field(last, "scope").replace(" ", "\",\"")
+                std.test.assert_eq("scopes", nz.account.oauth.field(kept, "scopes"), "[$scopes]")
+                assert (std.num.parse_u64(nz.account.oauth.field(kept, "expires_at")) ?? 0) > nz.account.oauth.now()
+            } else {
+                std.test.assert_eq("as it was", std.sys.Fs.read_text(tokens_path(s))?, before)
+            }
+        }
+    }
+}
+
+test "chatgpt access token refusal clears tokens and invalid client registration" {
+    let codes = nz.account.chatgpt.oauth.UNUSABLE_REFRESH.to_vec()
+    codes.push("invalid_client")
+    provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+        let s = nz.account.oauth.Server.new()?
+        defer s.close()
+        for code in codes {
+            s.set("{\"token_requests\":[],\"refresh_error\":null,\"pages\":[]}")
+            let _ = sign_in(s, true)?
+            s.set("{\"refresh_error\":[400,{\"error\":\"$code\"}]}")
+            assert nz.account.oauth.starts((try app(s).access_token(true)).err(), "NOT_SIGNED_IN:")
+            assert !nz.account.oauth.exists(tokens_path(s))
+            let reg = std.sys.Fs.read_text("${s.dir}/chatgpt.json")?
+            assert reg.contains("\"client_id\": null") == (code == "invalid_client") && reg.contains("\"subject\": null") == (code == "invalid_client")
+            assert nz.account.oauth.count(s.state(), "token_requests") == 2
+        }
+    }
+}
+
+test "chatgpt refresh 503 preserves sign in and tokens" {
+    provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+        let s = nz.account.oauth.Server.new()?
+        defer s.close()
+        s.set("{\"expires_in\":60}")
+        let _ = sign_in(s)?
+        let before = std.sys.Fs.read_text(tokens_path(s))?
+        s.set("{\"refresh_error\":[503,{\"error\":\"unavailable\"}]}")
+        assert app(s).status(true)? == Status.SignedIn { email: .Some(EMAIL), plan: true }
+        std.test.assert_eq("as they were", std.sys.Fs.read_text(tokens_path(s))?, before)
+        assert nz.account.oauth.count(s.state(), "token_requests") == 2
+        assert nz.account.oauth.starts((try app(s).access_token(true)).err(), "OFFLINE: Couldn't reach ChatGPT.")
+    }
+}
+
+test "chatgpt sign out revokes and clears tokens even on 503" {
+    for status in [200u32, 503] {
+        provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+            let s = nz.account.oauth.Server.new()?
+            defer s.close()
+            let _ = sign_in(s)?
+            let refresh = nz.account.oauth.field(tokens(s), "refresh_token")
+            s.set("{\"revoke_status\":$status}")
+            let notice: Option<Notice> = if status == 503 { .Some(.NotRevoked) } else { .None }
+            assert app(s).sign_out()? == Status.SignedOut { email: .Some(EMAIL), notice }
+            assert !nz.account.oauth.exists(tokens_path(s))
+            assert app(s).status(true)? == Status.SignedOut { email: .Some(EMAIL), notice: .None }
+            let once = "{\"client_id\":\"$CLIENT\",\"token\":$refresh,\"token_type_hint\":\"refresh_token\"}"
+            std.test.assert_eq("revoked", nz.account.oauth.field(s.state(), "revokes"), if status == 200 { "[$once]" } else { "[$once,$once,$once]" })
+        }
+    }
+}
+
+test "chatgpt cancel during the exchange stores no tokens but keeps the client" {
+    provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+        let s = nz.account.oauth.Server.new()?
+        defer s.close()
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let watch = nz.account.oauth.cancel_on_exchange(s, cancel)?
+        let issuer = s.issuer.clone()
+        let result = try app(s).sign_in(false, cancel, { url => nz.account.oauth.browse(issuer, url) })
+        std.sys.Thread.join(move watch)
+        assert nz.account.oauth.starts(result.err(), "CANCELLED")
+        assert !nz.account.oauth.exists(tokens_path(s)) && s.page().contains(PAGE_FAILED)
+        assert std.sys.Fs.read_text("${s.dir}/chatgpt.json")?.contains("\"client_id\": \"$CLIENT\"")
+    }
+}
+
+test "chatgpt says no and asks for the plan again" {
+    provide { nz.account.oauth.Around, std.sys.SystemEnv } {
+        let s = nz.account.oauth.Server.new()?
+        defer s.close()
+        s.set("{\"denied\":true}")
+        assert nz.account.oauth.starts((try sign_in(s)).err(), "SIGN_IN_DENIED:")
+        s.set("{\"denied\":false,\"plan\":false,\"pages\":[]}")
+        assert sign_in(s)? == Status.SignedIn { email: .Some(EMAIL), plan: false }
+        assert nz.account.oauth.starts((try app(s).access_token(false)).err(), "PLAN_UNAVAILABLE:")
+        s.set("{\"plan\":true,\"pages\":[],\"authorize\":[]}")
+        assert sign_in(s)? == Status.SignedIn { email: .Some(EMAIL), plan: true }
+        let asked = nz.account.oauth.field(s.state(), "authorize")
+        assert asked.contains("\"prompt\":\"consent\"") && asked.contains("\"login_hint\":\"$EMAIL\"") && asked.contains("\"id_token_hint\"")
+            && asked.contains("\"client_id\":\"$CLIENT\"") && !asked.contains("agent_name_hint")
+        s.set(r#"{"model_statuses":[401],"tokens_seen":[],"models":{"models":[
+            {"slug":"b","display_name":"B","visibility":"list","priority":2,"supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}],"default_reasoning_level":"ultra"},
+            {"slug":"h","display_name":"H","visibility":"hide"},
+            {"slug":"a","display_name":"A","visibility":"list","priority":1,"supported_reasoning_levels":[{"effort":"high"}],"default_reasoning_level":"high"}
+        ]}}"#)
+        let models = app(s).models()?
+        std.test.assert_eq("models", std.json.encode(models), r#"[{"slug":"b","displayName":"B","efforts":["low"],"defaultEffort":null},{"slug":"a","displayName":"A","efforts":["high"],"defaultEffort":"high"}]"#)
+        std.test.assert_eq("tokens", nz.account.oauth.field(s.state(), "tokens_seen"), "[\"test-access-2\",\"test-access-3\"]")
+        assert listed_models(nz.account.oauth.field(s.state(), "models"), true)?[0].slug == "a"
+        std.sys.write_text("${s.dir}/chatgpt.json", "damaged")?
+        assert app(s).status(false)? == Status.SignedOut { email: .None, notice: .None }
+        assert !nz.account.oauth.exists("${s.dir}/chatgpt.json")
+    }
+}
+
+/// A connection to a listener on this computer that sends `text`.
+priv fn connected(l: nz.account.oauth.Listener, text: str) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    let uri = l.redirect_uri()
+    let port = std.num.parse_u64(uri[17..uri.len() - 14]) ?? 0
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, text)?
+    fd
+}
+
+priv fn read_page(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let page = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(fd, mut page, 4096) ?? 0) > 0 { }
+    page.to_str() ?? ""
+}
+
+test "chatgpt listener drops a stalled connection" {
+    provide { nz.account.oauth.Around } {
+        let listener = nz.account.oauth.Listener.bind()?
+        defer listener.close()
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let stalled = connected(listener, "GGG")?
+        defer std.sys.Net.close_quiet(move stalled)
+        let icon = connected(listener, "GET /favicon.ico HTTP/1.1\r\n\r\n")?
+        defer std.sys.Net.close_quiet(move icon)
+        let browser = connected(listener, "GET /auth/callback?state=s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?
+        defer std.sys.Net.close_quiet(move browser)
+        let began = std.sys.Clock.now()
+        let request = listener.next(began + 20_000_000_000, cancel)?
+        let ms = (std.sys.Clock.now() - began) / 1_000_000
+        std.test.assert_eq("query", request.query, "state=s")
+        request.reply(200, PAGE_DONE)
+        assert ms >= 1900 && ms < 3000
+        assert read_page(browser).contains(PAGE_DONE) && read_page(icon).starts_with("HTTP/1.1 404 Not Found\r\n")
+        assert nz.account.oauth.starts(refused(mut listener, 0, cancel), "SIGN_IN_TIMEOUT:")
+    }
+}
+
+/// Why no request came.
+priv fn refused(mut l: nz.account.oauth.Listener, deadline: u64, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> Option<nz.model.Error> needs { std.sys.Net, std.sys.Clock } {
+    match move (try l.next(deadline, cancel)) {
+        .Ok(request) => { request.reply(200, ""); .None }
+        .Err(e) => .Some(e)
+    }
+}

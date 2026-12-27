@@ -1,0 +1,283 @@
+/// Nuzky's own Flatpak, whose sandbox hides the programs on the computer and their settings. Agents run outside it, and
+/// only once the user lets Nuzky start programs there (`Sandbox.allow_command`), which the Flatpak never asks for itself.
+namespace nz.agent
+
+/// The name through which Flatpak starts a program outside the sandbox.
+priv const HOST: str = "org.freedesktop.Flatpak"
+/// Flathub builds this branch; the file on GitHub's releases is built as another (packaging/flatpak/build.sh).
+priv const FLATHUB_BRANCH: str = "stable"
+
+@derive(Eq, Show)
+pub struct Sandbox {
+    pub id: str
+    /// It came from Flathub, which also updates it.
+    pub flathub: bool
+    /// The user lets Nuzky start programs outside the sandbox.
+    pub reaches_host: bool
+}
+
+/// The Flatpak this process runs in.
+pub fn sandbox() -> Option<Sandbox> needs { std.sys.Fs, Kept } {
+    let held = Kept.memory()
+    defer let_go(move held)
+    if held.with_mutex({ mut m => m.sandbox.clone() }) is .Some(known) { return known.clone() }
+    let found = look_for_sandbox()
+    held.with_mutex { mut m => m.sandbox = .Some(found.clone()) }
+    found
+}
+
+priv fn look_for_sandbox() -> Option<Sandbox> needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return .None }
+    let info = std.sys.Fs.read_text("/.flatpak-info") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    sandbox_of(info)
+}
+
+priv fn flatpak_value(info: str, section: str, key: str) -> Option<str> {
+    let current = ""
+    for line in info.lines() {
+        if line.starts_with("[") && line.ends_with("]") && line.len() > 1 { current = line[1..line.len() - 1].clone() }
+        let at = line.find("=") catch { std.NotFound { .. } => continue }
+        if current == section && line[0..at] == key { return .Some(line[at + 1..line.len()].clone()) }
+    }
+    .None
+}
+
+priv fn sandbox_of(info: str) -> Option<Sandbox> {
+    let id = flatpak_value(info, "Application", "name")?
+    let policy = flatpak_value(info, "Session Bus Policy", HOST) ?? ""
+    .Some(Sandbox {
+        id,
+        flathub: (flatpak_value(info, "Instance", "branch") ?? "") == FLATHUB_BRANCH,
+        reaches_host: policy == "talk" || policy == "own",
+    })
+}
+
+/// What the user runs in a terminal to let Nuzky start the agents installed on the computer.
+pub fn Sandbox.allow_command(s: Sandbox) -> str { "flatpak override --user --talk-name=$HOST ${s.id}" }
+
+/// Nuzky as a program outside the sandbox starts it.
+pub fn Sandbox.run_command(s: Sandbox) -> Vec<str> { ["flatpak", "run", "--command=nuzky-app", s.id.clone()] }
+
+/// The folder for sockets and working files that the user's other programs and another start of Nuzky see too: in a
+/// Flatpak the one it shares with them, as the rest of `XDG_RUNTIME_DIR` is each start's own.
+pub fn runtime_dir() -> Option<str> needs { nz.sys.Vars, std.sys.Fs, Kept } {
+    let dir = nz.sys.Vars.var("XDG_RUNTIME_DIR")?
+    if dir.is_empty() { return .None }
+    match sandbox() {
+        .Some(sandbox) => .Some(join(join(dir, "app"), sandbox.id))
+        .None => .Some(dir)
+    }
+}
+
+/// Whether `path` is a file the user picked in the system's dialog outside the folders the Flatpak sees. Flatpak then
+/// shows it in a folder of its own, where only that file reaches the computer.
+pub fn one_file_only(path: str) -> bool needs { std.sys.Fs, Kept } { sandbox().is_some() && in_documents(path) }
+
+/// In `/run/flatpak/doc/<file's own folder>/`, or on older systems under the user's own folder in `/run/user`.
+priv fn in_documents(path: str) -> bool {
+    let parts: Vec<str> = []
+    for part in path.split("/") { if !part.is_empty() && part != "." { parts.push(part.clone()) } }
+    let flatpak = parts.len() == 5 && parts[0] == "run" && parts[1] == "flatpak" && parts[2] == "doc"
+    let user = parts.len() == 6 && parts[0] == "run" && parts[1] == "user" && parts[3] == "doc"
+    flatpak || user
+}
+
+/// Why nobody would find a file an agent names at `path`, or puts there: the Flatpak does not see its folder, or has one
+/// of its own in that place, which goes when Nuzky quits, or it is the folder of one file picked elsewhere, such as the
+/// project's, where another would vanish unseen. None outside a Flatpak.
+pub fn hidden(path: str) -> Option<str> needs { nz.sys.Vars, std.sys.Fs, std.sys.Process, Kept } {
+    let sandbox = sandbox()?
+    let folder = parent(path)?
+    while !((try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder))).is_ok()) { folder = parent(folder)? }
+    if !passing(folder) && !in_documents(path) { return .None }
+    .Some("FLATPAK_FOLDER: $path is out of reach: Nuzky runs in a Flatpak (${sandbox.id}). Of the user's folders it sees ${videos()}: copy a file there before you import it, and export there")
+}
+
+/// The user's Videos folder, by the name their system gives it.
+pub fn videos() -> str needs { nz.sys.Vars, std.sys.Fs } {
+    let .Some(home) = home_dir() else { return "Videos" }
+    if std.os.target() is .MacOs { return join(home, "Movies") }
+    if std.os.target() is .Windows { return "$home\\Videos" }
+    let config = match nz.sys.Vars.var("XDG_CONFIG_HOME") {
+        .Some(dir) => if dir.starts_with("/") { dir } else { join(home, ".config") }
+        .None => join(home, ".config")
+    }
+    let dirs = std.sys.Fs.read_text(join(config, "user-dirs.dirs")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return "Videos" }
+    user_dir(dirs, "XDG_VIDEOS_DIR", home) ?? "Videos"
+}
+
+/// The folder `name` has in a `user-dirs.dirs`, such as `XDG_VIDEOS_DIR="$HOME/Videos"`.
+priv fn user_dir(dirs: str, name: str, home: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in dirs.lines() {
+        let at = line.find("=") catch { std.NotFound { .. } => continue }
+        if line[0..at].trim() != name { continue }
+        let value = line[at + 1..line.len()].trim()
+        if value.len() < 2 || !value.starts_with("\"") || !value.ends_with("\"") { continue }
+        let path = value[1..value.len() - 1].clone().replace("\\", "")
+        if path == "$$HOME/" { continue }
+        if path.starts_with("$$HOME/") {
+            found = .Some(join(home, path[6..path.len()].clone()))
+        } else if path.starts_with("/") {
+            found = .Some(path)
+        }
+    }
+    found
+}
+
+/// The user's home folder.
+fn home_dir() -> Option<str> needs { nz.sys.Vars } {
+    let home = nz.sys.Vars.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" })?
+    if home.is_empty() { .None } else { .Some(home) }
+}
+
+fn parent(path: str) -> Option<str> { std.path.parent_view_in(std.path.host_flavor(), path).map({ move p => p.to_owned() }) }
+
+/// Whether what is written in `folder` stays in the Flatpak's memory.
+priv fn passing(folder: str) -> bool needs { std.sys.Process } {
+    if !(std.os.target() is .Linux) { return false }
+    let stat = std.sys.command("/usr/bin/stat")
+    stat.args = ["-f", "-c", "%T", "--", folder.clone()]
+    (answer_of(stat) ?? "").trim() == "tmpfs"
+}
+
+/// The agent's processes outside the sandbox, which Nuzky does not see: the systemd scope they run in, where one that
+/// makes a process group of its own stays too.
+struct Scope { name: str }
+
+/// Kills whatever is left of the agent.
+fn Scope.kill(s: Scope) needs { std.sys.Process } {
+    let kill = std.sys.command("flatpak-spawn")
+    kill.args = ["--host", "systemctl", "--user", "--quiet", "kill", "--signal=SIGKILL", "${s.name}.scope"]
+    let _ = answer_of(kill)
+}
+
+priv fn has_systemd() -> bool needs { std.sys.Process, Kept } {
+    let held = Kept.memory()
+    defer let_go(move held)
+    if held.with_mutex({ mut m => m.systemd }) is .Some(known) { return known }
+    let ask = std.sys.command("flatpak-spawn")
+    ask.args = ["--host", "sh", "-c", "command -v systemd-run"]
+    let found = answer_of(ask).is_some()
+    held.with_mutex { mut m => m.systemd = .Some(found) }
+    found
+}
+
+/// `on_host` for an agent that works a while, with the scope to end it by where the system has systemd.
+fn on_host_in_scope(move command: Command) -> (Command, Option<Scope>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Kept } {
+    let reaches = match sandbox() { .Some(sandbox) => sandbox.reaches_host, .None => false }
+    if !reaches || !has_systemd() { return (on_host(command), .None) }
+    let held = Kept.memory()
+    defer let_go(move held)
+    let count = held.with_mutex { mut m => m.scopes += 1; m.scopes - 1 }
+    let scope = Scope { name: "nuzky-agent-${std.sys.Clock.wall().ns / 1_000_000}-$count" }
+    // systemd-run becomes the program itself, so its pipes and signals stay the same.
+    let through = Command.new("systemd-run")
+    through.add(["--user", "--scope", "--quiet", "--collect", "--unit=${scope.name}", "--"])
+    (outside(command, .Some(through)), .Some(scope))
+}
+
+/// `command`, to run outside the sandbox when the user lets Nuzky: with its folder and the variables it sets, and
+/// otherwise the user's own environment. Its pipes and process group are set where it is started.
+pub fn on_host(move command: Command) -> Command needs { std.sys.Fs, Kept } {
+    let reaches = match sandbox() { .Some(sandbox) => sandbox.reaches_host, .None => false }
+    if reaches { outside(command, .None) } else { command }
+}
+
+/// `through`: a program outside that starts the command.
+priv fn outside(command: Command, through: Option<Command>) -> Command {
+    let host = Command.new("flatpak-spawn")
+    // The program ends with Nuzky's own process of it, also when Nuzky kills that.
+    host.add(["--host", "--watch-bus"])
+    if command.cwd is .Some(dir) { host.arg("--directory=$dir") }
+    // What the command goes without, which the user's environment outside may still have.
+    let without: Vec<str> = []
+    for i in 0..command.env.len() {
+        let name = command.env.keys[i].clone()
+        match command.env.values[i] {
+            .Some(value) => host.arg("--env=$name=$value")
+            .None => without.push("--unset=$name")
+        }
+    }
+    if through is .Some(starter) {
+        host.arg(starter.program)
+        host.add(starter.args)
+    }
+    if !without.is_empty() {
+        host.arg("/usr/bin/env")
+        host.add(without)
+    }
+    host.arg(command.program)
+    host.add(command.args)
+    host
+}
+
+/// An empty folder of Nuzky's own outside the home folder, so no CLAUDE.md, AGENTS.md or project settings above it load
+/// into the agent.
+pub fn work_dir() -> str needs { nz.sys.Vars, std.sys.Fs, Kept } {
+    let dir = runtime_dir() ?? ""
+    if dir.is_empty() || !is_dir(dir) { dir = temp_dir() }
+    join(dir, "nuzky-agent")
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(stat) => stat.kind is .Dir, .Err(_) => false }
+}
+
+fn temp_dir() -> str needs { nz.sys.Vars } {
+    if std.os.target() is .Windows { return nz.sys.Vars.var("TEMP") ?? "C:\\Windows\\Temp" }
+    let dir = nz.sys.Vars.var("TMPDIR") ?? ""
+    if dir.is_empty() { "/tmp" } else { dir }
+}
+
+priv fn info(branch: str, policy: str) -> Sandbox needs { std.test.Asserts } {
+    let text = "[Application]\nname=app.nuzky.Nuzky\nruntime=runtime/org.gnome.Platform/x86_64/51\n\n[Instance]\nbranch=$branch\n\n[Session Bus Policy]\norg.freedesktop.secrets=talk\n$policy"
+    sandbox_of(text) ?? {
+        std.test.fail_msg("no Flatpak")
+        Sandbox { id: "", flathub: false, reaches_host: false }
+    }
+}
+
+test "the flatpak says where it came from and what it may" {
+    let flathub = info("stable", "")
+    assert flathub.flathub && !flathub.reaches_host && flathub.id == "app.nuzky.Nuzky"
+    let file = info("github", "org.freedesktop.Flatpak=talk\n")
+    assert !file.flathub && file.reaches_host
+    assert !info("github", "org.freedesktop.Flatpak=none\n").reaches_host
+}
+
+test "only a file picked outside the shared folders stands alone" {
+    assert in_documents("/run/flatpak/doc/_rzz9pSea0tJjSh9xPwjMw/reel.mp4")
+    assert in_documents("/run/user/1000/doc/a1b2c3/reel.mp4")
+    // A folder the user picked takes other files too.
+    assert !in_documents("/run/flatpak/doc/a1b2c3/Exports/reel.mp4")
+    assert !in_documents("/home/me/Videos/reel.mp4")
+}
+
+test "a program outside the sandbox keeps its folder variables and arguments" {
+    let command = Command.new("/home/me/.local/bin/claude")
+    command.add(["-p", "a b"])
+    command.set("PATH", "/usr/bin")
+    command.unset("CLAUDECODE")
+    command.in_dir("/run/user/1000")
+    let host = outside(command, .None)
+    assert host.program == "flatpak-spawn"
+    assert host.args == [
+        "--host",
+        "--watch-bus",
+        "--directory=/run/user/1000",
+        "--env=PATH=/usr/bin",
+        "/usr/bin/env",
+        "--unset=CLAUDECODE",
+        "/home/me/.local/bin/claude",
+        "-p",
+        "a b",
+    ]
+}
+
+test "the videos folder has the name the system gives it" {
+    let dirs = "# made by xdg-user-dirs\nXDG_MUSIC_DIR=\"$$HOME/Hudba\"\nXDG_VIDEOS_DIR=\"$$HOME/Videa a filmy\"\n"
+    assert user_dir(dirs, "XDG_VIDEOS_DIR", "/home/me") == .Some("/home/me/Videa a filmy")
+    assert user_dir("XDG_VIDEOS_DIR=\"/data/video\"\n", "XDG_VIDEOS_DIR", "/home/me") == .Some("/data/video")
+    assert user_dir("XDG_VIDEOS_DIR=\"$$HOME/\"\n", "XDG_VIDEOS_DIR", "/home/me") == .None
+}

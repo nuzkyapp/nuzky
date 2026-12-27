@@ -1,0 +1,319 @@
+namespace nz.agent.chatgpt
+
+priv const GUIDE: str = "Our editing guide"
+priv const CALL: str = r#"{"id":"item-1","type":"function_call","namespace":"nuzky","name":"cut","call_id":"call-1","arguments":"{\"at\":2}"}"#
+/// The call as the next request sends it back.
+priv const CALLED: str = r#"{"type":"function_call","namespace":"nuzky","name":"cut","call_id":"call-1","arguments":"{\"at\":2}"}"#
+priv const COMPLETED: str = r#"{"type":"response.completed","response":{"id":"response-1"}}"#
+priv const USER: str = r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"Cut it"}]}"#
+priv const MESSAGE: str = r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Cut done"}]}"#
+priv const EDITED: str = r#"{"type":"function_call_output","call_id":"call-1","output":"Edited"}"#
+
+priv fn delta(text: str) -> str { "{\"type\":\"response.output_text.delta\",\"delta\":\"$text\"}" }
+priv fn done(item: str) -> str { "{\"type\":\"response.output_item.done\",\"item\":$item}" }
+
+/// The instructions a conversation starts with.
+priv fn told(guide: str) -> str { nz.agent.json_text(said("developer", [input_text(instructions(guide))])) }
+
+priv fn answer() -> str {
+    let message = MESSAGE.replace("{\"type\":\"message\"", "{\"id\":\"message-1\",\"type\":\"message\"")
+    nz.agent.sse([delta("Cut "), delta("done"), done(message), COMPLETED])
+}
+
+priv fn start(s: nz.agent.Server, result: str = nz.agent.EDITED) -> nz.agent.Played needs { nz.sys.Host, std.Log } fails { nz.model.Error } {
+    nz.agent.Played.start(.ChatGpt, s.api, GUIDE, [], result)?
+}
+
+priv fn check_json(label: str, got: str, want: [str]) needs { std.test.Asserts } {
+    std.test.assert_eq(label, got, nz.agent.json_text(nz.agent.literal("[${std.text.join(want.to_vec(), ",")}]")))
+}
+
+priv fn input(body: nz.serde.Value) -> str { nz.agent.json_text(nz.agent.copy_at(body, "input")) }
+
+priv fn all_text() -> Vec<str> { [nz.agent.text_line("Cut "), nz.agent.text_line("done"), nz.agent.done_line(false)] }
+
+test "steering during tool follows its output and stays in history" {
+    provide { nz.agent.Around } {
+        let server = nz.agent.Server.new([nz.agent.sse([done(CALL), COMPLETED]), answer()])?
+        defer server.close()
+        let f = start(server)?
+        defer f.close()
+        let held = f.held()
+        let accepted = f.turn.steer(nz.agent.Message.new("Keep the ending")) && f.turn.steer(nz.agent.Message.new("Keep the sound too"))
+        if move held is .Some(ask) { ask.answer(f.result.clone()) }
+        let events = f.finish()
+        assert accepted
+        std.test.assert_eq("last", events[events.len() - 1], nz.agent.done_line(false))
+        let ending = USER.replace("Cut it", "Keep the ending")
+        let sound = USER.replace("Cut it", "Keep the sound too")
+        let bodies = server.bodies()
+        assert bodies.len() == 2
+        check_json("first", input(bodies[0]), [told(GUIDE), USER])
+        check_json("second", input(bodies[1]), [told(GUIDE), USER, CALLED, EDITED, ending.clone(), sound.clone()])
+        check_json("kept", f.kept(), [told(GUIDE), USER, CALLED, EDITED, ending, sound, MESSAGE])
+    }
+}
+
+test "text stream and request contract" {
+    provide { nz.agent.Around } {
+        let server = nz.agent.Server.new([answer()])?
+        defer server.close()
+        let f = start(server)?
+        defer f.close()
+        nz.agent.same("events", f.finish(), all_text())
+        check_json("kept", f.kept(), [told(GUIDE), USER, MESSAGE])
+        assert f.renews == [false]
+        let seen = server.seen()
+        let requests = nz.agent.items(seen)
+        assert requests.len() == 1
+        std.test.assert_eq("path", nz.agent.str_at(requests[0], "path"), "/responses")
+        std.test.assert_eq("token", nz.agent.str_at(requests[0], "headers.authorization"), "Bearer test-token")
+        std.test.assert_eq("agent", nz.agent.str_at(requests[0], "headers.user-agent"), "Nuzky/${nz.model.format.NUZKY_VERSION}")
+        // Without "instructions", which OpenAI never caches, and without what the plan does not support.
+        let body = nz.agent.copy_at(requests[0], "body")
+        let keys = match body.as_object() { .Some(object) => std.text.join(object.keys, " "), .None => "" }
+        std.test.assert_eq("fields", keys, "include input model store stream tools")
+        assert nz.agent.says(body, "model", "test-model")
+        assert !nz.agent.is_true(body, "store") && nz.agent.is_true(body, "stream")
+        check_json("include", nz.agent.json_text(nz.agent.copy_at(body, "include")), ["\"reasoning.encrypted_content\""])
+        check_json("input", input(body), [told(GUIDE), USER])
+        // No web search before ChatGPT asks for it.
+        let tools = nz.agent.each(body, "tools")
+        assert tools.len() == 1 && nz.agent.says(tools[0], "type", "namespace") && nz.agent.says(tools[0], "name", "nuzky")
+        let functions = nz.agent.each(tools[0], "tools")
+        assert functions.len() == 2 && nz.agent.says(functions[1], "name", "use_tools")
+        let cut = r#"{"type":"function","name":"cut","description":"Cut a clip","strict":false,"parameters":{"type":"object","properties":{"at":{"type":"number"}},"required":["at"]}}"#
+        std.test.assert_eq("cut", nz.agent.json_text(functions[0]), nz.agent.json_text(nz.agent.literal(cut)))
+    }
+}
+
+priv fn asks(id: str, name: str, arguments: str) -> str {
+    done("{\"type\":\"function_call\",\"namespace\":\"nuzky\",\"name\":\"$name\",\"call_id\":\"$id\",\"arguments\":${nz.agent.json_text(nz.agent.words(arguments))}}")
+}
+
+priv fn first_tool(body: nz.serde.Value, at: u64) -> str {
+    let tools = nz.agent.each(body, "tools")
+    if at < tools.len() { nz.agent.json_text(tools[at]) } else { "" }
+}
+
+/// OpenAI's prompt cache holds only what starts a request, so what an earlier request sent never changes: a tool the
+/// conversation comes to need and a changed style follow it.
+test "every request begins with the one before it" {
+    provide { nz.agent.Around } {
+        let server = nz.agent.Server.new([
+            nz.agent.sse([asks("call-1", "get_guide", "{\"topics\":[\"reels\"]}"), COMPLETED]),
+            nz.agent.sse([asks("call-2", "use_tools", "{\"names\":[\"web_search\"]}"), COMPLETED]),
+            answer(),
+            answer(),
+        ])?
+        defer server.close()
+        let first = start(server)?
+        defer first.close()
+        let events = first.finish()
+        std.test.assert_eq("last", events[events.len() - 1], nz.agent.done_line(false))
+        let said = first.history.with_mutex { mut h => h.clone() }
+        let second = nz.agent.Played.start(.ChatGpt, server.api, "A new style", said)?
+        defer second.close()
+        nz.agent.same("second", second.finish(), all_text())
+        let bodies = server.bodies()
+        assert bodies.len() == 4
+        for i in 1..4u64 {
+            let (before, now) = (nz.agent.each(bodies[i - 1], "input"), nz.agent.each(bodies[i], "input"))
+            assert now.len() > before.len()
+            for j in 0..before.len() { std.test.assert_eq("request $i", nz.agent.json_text(now[j]), nz.agent.json_text(before[j])) }
+            std.test.assert_eq("tools $i", first_tool(bodies[i], 0), first_tool(bodies[0], 0))
+        }
+        let items = nz.agent.each(bodies[1], "input")
+        // The cache reaches up to it.
+        assert nz.agent.says(items[items.len() - 1], "type", "function_call_output")
+        let added = nz.agent.copy_at(items[items.len() - 2], "tools")
+        assert nz.agent.says(items[items.len() - 2], "type", "additional_tools") && nz.agent.says(items[items.len() - 2], "role", "developer")
+        let namespaces = nz.agent.items(added)
+        assert nz.agent.says(namespaces[0], "name", "nuzky")
+        let tools = nz.agent.each(namespaces[0], "tools")
+        assert tools.len() == 1 && nz.agent.says(tools[0], "name", "reframe")
+        for (i, searches) in [(0u64, false), (1, false), (2, true), (3, true)] {
+            assert first_tool(bodies[i], 1).contains("\"type\":\"web_search\"") == searches
+        }
+        let last = nz.agent.each(bodies[3], "input")
+        let changed = last[last.len() - 2]
+        let text = nz.agent.str_at(nz.agent.each(changed, "content")[0], "text")
+        assert nz.agent.says(changed, "role", "developer") && text.starts_with(CHANGED) && text.ends_with("A new style")
+    }
+}
+
+test "tools reasoning images and failures round trip" {
+    let reasoning = r#"{"type":"reasoning","summary":[],"encrypted_content":"encrypted"}"#
+    let picture = r#"{"content":[{"type":"text","text":"Frame"},{"type":"image","mimeType":"image/png","data":"aGVsbG8="}],"isError":false}"#
+    let pictured = r#"[{"type":"input_text","text":"Frame"},{"type":"input_image","image_url":"data:image/png;base64,aGVsbG8="}]"#
+    for (result, output, status) in [
+        (nz.agent.EDITED, "\"Edited\"", "done"),
+        (picture, pictured, "done"),
+        (r#"{"content":[{"type":"text","text":"Cannot cut"}],"isError":true}"#, "\"Cannot cut\"", "failed"),
+    ] {
+        provide { nz.agent.Around } {
+            let wire = reasoning.replace("{\"type\"", "{\"id\":\"reasoning-1\",\"type\"")
+            let server = nz.agent.Server.new([nz.agent.sse([done(wire), done(CALL), COMPLETED]), answer()])?
+            defer server.close()
+            let f = start(server, result)?
+            defer f.close()
+            let want = [nz.agent.asked_line("call-1", "cut", "running", "{\"at\":2}"), nz.agent.tool_line("call-1", "cut", status)].to_vec()
+            want.append_move(all_text())
+            nz.agent.same("events", f.finish(), want)
+            nz.agent.same("calls", f.calls, ["cut {\"at\":2}"])
+            let answered = "{\"type\":\"function_call_output\",\"call_id\":\"call-1\",\"output\":$output}"
+            let bodies = server.bodies()
+            assert bodies.len() == 2
+            check_json("input", input(bodies[1]), [told(GUIDE), USER, reasoning.clone(), CALLED, answered.clone()])
+            check_json("kept", f.kept(), [told(GUIDE), USER, reasoning.clone(), CALLED, answered, MESSAGE])
+        }
+    }
+}
+
+test "another hosted tool ends the turn" {
+    for kind in ["image_generation_call", "code_interpreter_call"] {
+        provide { nz.agent.Around } {
+            let server = nz.agent.Server.new([nz.agent.sse([done("{\"type\":\"$kind\",\"id\":\"hosted-1\",\"status\":\"completed\"}"), COMPLETED])])?
+            defer server.close()
+            let f = start(server)?
+            defer f.close()
+            let events = f.finish()
+            assert events.len() == 1 && nz.agent.error_of(events[0], "AGENT_FAILED").contains(kind)
+            assert server.bodies().len() == 1
+        }
+    }
+}
+
+test "incomplete and unterminated streams fail" {
+    let incomplete = r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#
+    for (last, why) in [(incomplete, "Reason: max_output_tokens"), ("", "The stream ended without response.completed")] {
+        provide { nz.agent.Around } {
+            let events = [delta("Partial")].to_vec()
+            if !last.is_empty() { events.push(last.clone()) }
+            let server = nz.agent.Server.new([nz.agent.sse(events)])?
+            defer server.close()
+            let f = start(server)?
+            defer f.close()
+            let events = f.finish()
+            assert events.len() == 2
+            std.test.assert_eq("text", events[0], nz.agent.text_line("Partial"))
+            assert nz.agent.error_of(events[1], "AGENT_FAILED").contains(why)
+            std.test.assert_eq("kept", f.kept(), "[]")
+        }
+    }
+}
+
+test "unauthorized renews once and token errors make no request" {
+    for succeeds in [true, false] {
+        provide { nz.agent.Around } {
+            let refusal = nz.agent.reply(401, "{\"error\":{\"message\":\"Expired\"}}")
+            let server = nz.agent.Server.new([refusal.clone(), if succeeds { answer() } else { refusal }])?
+            defer server.close()
+            let f = start(server)?
+            defer f.close()
+            let events = f.finish()
+            if succeeds {
+                nz.agent.same("events", events, all_text())
+            } else {
+                assert events.len() == 1 && !nz.agent.error_of(events[0], "NOT_SIGNED_IN").is_empty()
+                std.test.assert_eq("kept", f.kept(), "[]")
+            }
+            assert f.renews == [false, true]
+            let seen = server.seen()
+            let requests = nz.agent.items(seen)
+            assert requests.len() == 2 && nz.agent.says(requests[1], "headers.authorization", "Bearer renewed-token")
+        }
+    }
+    for (problem, code, message) in [
+        ("NOT_SIGNED_IN: Sign in again", "NOT_SIGNED_IN", "Sign in again"),
+        ("PLAN_UNAVAILABLE: Enable your plan", "PLAN_UNAVAILABLE", "Enable your plan"),
+    ] {
+        provide { nz.agent.Around } {
+            let server = nz.agent.Server.new([])?
+            defer server.close()
+            let f = start(server)?
+            defer f.close()
+            f.refused = .Some(problem.clone())
+            let events = f.finish()
+            assert events.len() == 1
+            std.test.assert_eq("message", nz.agent.error_of(events[0], code), message)
+            assert f.renews == [false] && server.bodies().is_empty()
+        }
+    }
+}
+
+test "stop during tool ends promptly and answers pending call" {
+    provide { nz.agent.Around } {
+        let server = nz.agent.Server.new([nz.agent.sse([done(CALL), COMPLETED])])?
+        defer server.close()
+        let f = start(server)?
+        defer f.close()
+        let held = f.held()
+        nz.agent.same("calls", f.calls, ["cut {\"at\":2}"])
+        std.test.assert_eq("running", f.next(1000) ?? "", nz.agent.asked_line("call-1", "cut", "running", "{\"at\":2}"))
+        f.turn.stop()
+        std.test.assert_eq("stopped", f.next(1000) ?? "", nz.agent.done_line(true))
+        assert f.ended && !f.turn.running() && !f.turn.steer(nz.agent.Message.new("Too late"))
+        assert f.turn.inbox.with_mutex { mut w => w.is_none() }
+        let kept = nz.agent.items(nz.agent.literal(f.kept()))
+        assert kept.len() == 4 && nz.agent.says(kept[3], "type", "function_call_output") && nz.agent.says(kept[3], "call_id", "call-1")
+        assert nz.agent.str_at(kept[3], "output").starts_with("RUN_STOPPED")
+        if move held is .Some(ask) { ask.answer(f.result.clone()) }
+        assert f.next(1000).is_none()
+    }
+}
+
+test "a run that cannot be kept ends the turn with an error" {
+    provide { nz.agent.Around } {
+        let server = nz.agent.Server.new([nz.agent.sse([done(CALL), COMPLETED]), answer()])?
+        defer server.close()
+        let f = start(server)?
+        defer f.close()
+        f.unsaved = true
+        let events = f.finish()
+        let message = nz.agent.error_of(events[events.len() - 1], "AGENT_FAILED")
+        assert message.starts_with("Nuzky couldn't finish ChatGPT's edits") && message.contains("SAVE_FAILED")
+    }
+}
+
+test "stop while the token renews sends nothing" {
+    provide { nz.agent.Around } {
+        let server = nz.agent.Server.new([answer()])?
+        defer server.close()
+        let f = start(server)?
+        defer f.close()
+        // A renewal stuck on a slow network: nobody answers yet.
+        std.sys.Clock.sleep(std.time.millis(100))
+        f.turn.stop()
+        let until = std.sys.Clock.now() + 500_000_000
+        while f.events.len() == 0 && std.sys.Clock.now() < until {
+            if move f.run.try_recv() is .Ok(ask) { ask.ended(.Ok(())); f.ended = true }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        assert f.events.len() == 1 && f.ended
+        std.test.assert_eq("stopped", f.next(500) ?? "", nz.agent.done_line(true))
+        std.sys.Clock.sleep(std.time.millis(200))
+        assert f.renews == [false] && server.bodies().is_empty()
+    }
+}
+
+test "a refusal says what to do about it" {
+    provide { nz.agent.Around } {
+        for (status, body, code, message) in [
+            (429u32, "{}", "USAGE_LIMIT", LIMIT),
+            (403, "{\"error\":{\"code\":\"usage_not_included\"}}", "PLAN_UNAVAILABLE", "This ChatGPT account can't use its plan in Nuzky. It takes a plan such as Plus or Pro, in a workspace that allows it."),
+            (400, "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Too long\"}}", "SESSION_GONE", TOO_LONG),
+            (400, "{\"detail\":\"No  such\\nthing\"}", "AGENT_FAILED", "No such thing\nHTTP 400\nRequest: req-test"),
+            (400, "{\"error\":{\"odd\":\"é\"}}", "AGENT_FAILED", "ChatGPT refused the request without saying why.\nChatGPT sent: {\"odd\":\"é\"}\nHTTP 400\nRequest: req-test"),
+            (404, "{\"error\":{\"code\":\"model_not_found\",\"message\":\"No model\",\"param\":\"model\"}}", "AGENT_FAILED", "ChatGPT doesn't offer this model on your plan. Choose another model.\nNo model\nCode: model_not_found\nParameter: model\nHTTP 404\nRequest: req-test"),
+        ] {
+            let server = nz.agent.Server.new([nz.agent.reply(status, body)])?
+            defer server.close()
+            let f = start(server)?
+            defer f.close()
+            let events = f.finish()
+            assert events.len() == 1
+            std.test.assert_eq("$status $body", nz.agent.error_of(events[0], code), message)
+        }
+    }
+}

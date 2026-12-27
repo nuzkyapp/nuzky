@@ -1,0 +1,193 @@
+namespace nz.agent
+
+/// A program that stands in for an agent, in a folder of its own.
+priv fn write_program(folder: str, script: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$folder/agent"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0x1c0)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "#!/bin/bash\n$script")?
+    path
+}
+
+/// A turn of an installed agent and its events.
+linear struct Started { turn: Turn, events: std.sync.Channel<AgentEvent> }
+
+fn Started.begin(move req: TurnRequest) -> Started needs { nz.sys.Host, Kept } fails { nz.model.Error } {
+    let events = std.sync.Channel.new<AgentEvent>(0)
+    match move (try Turn.start(req, events.sink())) {
+        .Ok(turn) => Started { turn: move turn, events: move events }
+        .Err(e) => {
+            std.sync.Channel.release(move events)
+            fail e
+        }
+    }
+}
+
+fn Started.next(s: Started, within_ms: u64) -> str {
+    match s.events.recv_timeout(within_ms * MS) {
+        .Ok(event) => std.json.encode(event)
+        .Err(.Timeout) => "nothing"
+        .Err(.Closed) => "the end"
+    }
+}
+
+fn Started.rest(s: Started) -> Vec<str> {
+    let lines: Vec<str> = []
+    while true {
+        let line = s.next(5000)
+        if line == "the end" { break }
+        lines.push(line.clone())
+        if line == "nothing" { break }
+    }
+    lines
+}
+
+fn Started.close(move s: Started) {
+    let Started { turn, events } = move s
+    turn.close()
+    std.sync.Channel.release(move events)
+}
+
+fn in_folder(agent: AgentId, folder: str, exe: str, version: Option<str>) -> TurnRequest {
+    let req = a_request(agent, exe, version, "a1-b2")
+    req.cwd = "$folder/work"
+    req.prompt.text = "Cut it"
+    req
+}
+
+priv const INIT: str = r#"{"type":"system","subtype":"init","tools":["mcp__nuzky__cut"],"mcp_servers":[{"name":"nuzky","status":"connected"}]}"#
+
+/// A line of Claude Code that says what the shell variable `line` holds, a message as it came.
+priv const ECHO: str = "text=$${line#*'\"content\":\"'}; text=$${text%%'\"'*}\necho '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"heard '\"$$text\"'\"}]}}'\n"
+
+test "claude code takes another message while it works and ends once it answered" {
+    provide { Around, std.sys.SystemEnv, Kept.Over(memory()) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let result = r#"{"type":"result","is_error":false,"result":""}"#
+        let exe = write_program(folder, "echo '$INIT'\nread -r line; ${ECHO}read -r line; ${ECHO}echo '$result'\nread -r line || echo done > '$folder/closed'\n")?
+        let s = Started.begin(in_folder(.Claude, folder, exe, .None))?
+        defer s.close()
+        std.test.assert_eq("first", s.next(5000), text_line("heard Cut it"))
+        assert s.turn.running() && !s.turn.resumable()
+        assert s.turn.steer(Message.new("Shorter"))
+        same("rest", s.rest(), [text_line("heard Shorter"), "{\"type\":\"session\",\"id\":\"a1-b2\"}", done_line(false)])
+        assert !s.turn.running() && !s.turn.steer(Message.new("Too late"))
+        assert std.sys.Fs.exists("$folder/closed")?
+        assert std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$folder/work"))?.mode & 0x1ff == 0x1c0
+    }
+}
+
+/// Whether the process still runs, asked for a while.
+priv fn is_gone(pid: str) -> bool needs { nz.sys.Host } {
+    let number = whole_number(pid.trim()) ?? 0
+    if number == 0 { return false }
+    for _ in 0..100u64 {
+        if nz.sys.Machine.group_of(number).is_none() { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "a stopped agent is interrupted and killed with its helpers when it goes on" {
+    for (trap, slow) in [("trap 'echo \"{\\\"type\\\":\\\"turn.completed\\\"}\"; exit 130' INT", false), ("trap '' INT", true)] {
+        provide { Around, std.sys.SystemEnv, Kept.Over(memory()) } {
+            let temp = std.r#test.TempDir.new()?
+            defer temp.close_quiet()
+            let folder = temp.path().clone()
+            let started = r#"{"type":"thread.started","thread_id":"t1"}"#
+            let said = r#"{"type":"item.completed","item":{"type":"agent_message","text":"Working"}}"#
+            let exe = write_program(folder, "$trap\ncat > '$folder/message'\n${if slow { "sleep 60 >/dev/null 2>&1 & echo $$! > '$folder/helper'\n" } else { "" }}echo '$started'\necho '$said'\nwhile true; do sleep 0.05; done\n")?
+            let s = Started.begin(in_folder(.Codex, folder, exe, .Some("0.177.0")))?
+            defer s.close()
+            std.test.assert_eq("first", s.next(5000), text_line("Working"))
+            std.test.assert_eq("message", std.sys.Fs.read_text("$folder/message")?, "Cut it")
+            let until = std.sys.Clock.now() + 2000 * MS
+            while !s.turn.resumable() && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(5)) }
+            assert s.turn.resumable() && !s.turn.steer(Message.new("Codex reads one"))
+            let began = std.sys.Clock.now()
+            s.turn.stop()
+            same("rest", s.rest(), ["{\"type\":\"session\",\"id\":\"t1\"}", done_line(true)])
+            let ms = (std.sys.Clock.now() - began) / MS
+            assert (ms >= 1900) == slow && ms < 4000
+            if slow { assert is_gone(std.sys.Fs.read_text("$folder/helper")?) }
+        }
+    }
+}
+
+test "an agent that fails says why without the colours of a terminal" {
+    provide { Around, std.sys.SystemEnv, Kept.Over(memory()) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        for (script, message) in [
+            ("cat >/dev/null; printf '\\033[91mError: \\033[0mno rollout found for thread id x\\n' >&2; exit 3", "Error: no rollout found for thread id x"),
+            ("cat >/dev/null; exit 3", "The agent exited with code 3."),
+            ("kill -9 $$$$", "The agent exited with a signal."),
+        ] {
+            let exe = write_program(folder, script)?
+            for resume in [false, true] {
+                let req = in_folder(.Codex, folder, exe, .None)
+                req.resume = resume
+                let s = Started.begin(req)?
+                defer s.close()
+                let code = if resume && message.contains("rollout") { "SESSION_GONE" } else { "AGENT_FAILED" }
+                std.test.assert_eq(script, error_of(s.next(5000), code), message)
+                std.test.assert_eq("end", s.next(5000), "the end")
+            }
+        }
+        let missing = match move (try Started.begin(in_folder(.Codex, folder, "$folder/none", .None))) {
+            .Ok(s) => { s.close(); "" }
+            .Err(e) => e.full()
+        }
+        std.test.assert_eq("missing", missing, "NOT_INSTALLED: could not start $folder/none: No such file or directory (os error 2)")
+    }
+}
+
+test "an agent that waits for a sign in ends the turn and its workspace goes" {
+    provide { Around, std.sys.SystemEnv, Kept.Over(memory()) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let exe = write_program(folder, "/bin/ls .agents/agents/nuzky-panel > '$folder/seen'\necho \"$${PATH-none}\" > '$folder/path'\necho 'Authentication required. Open a page' >&2\nexec /bin/sleep 60\n")?
+        let s = Started.begin(in_folder(.Antigravity, folder, exe, .None))?
+        defer s.close()
+        std.test.assert_eq("signed out", error_of(s.next(5000), "NOT_SIGNED_IN"), nz.agent.antigravity.SIGNED_OUT)
+        std.test.assert_eq("agent", std.sys.Fs.read_text("$folder/seen")?, "agent.md\n")
+        assert !std.sys.Fs.exists("$folder/work/antigravity/a1-b2")?
+    }
+}
+
+test "ending the turn also ends the server opencode started in a group of its own" {
+    provide { Around, std.sys.SystemEnv, Kept.Over(memory()) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let step = r#"{"type":"step_start","sessionID":"ses_1"}"#
+        let exe = write_program(folder, "cat > /dev/null\nset -m\nbash -c \"trap '' INT; sleep 60\" >/dev/null 2>&1 & echo $$! > '$folder/helper'\necho '$step'\nwait\n")?
+        let s = Started.begin(in_folder(.Opencode, folder, exe, .Some("2.6.6")))?
+        defer s.close()
+        let until = std.sys.Clock.now() + 5000 * MS
+        while !s.turn.resumable() && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(5)) }
+        s.turn.end()
+        same("rest", s.rest(), ["{\"type\":\"session\",\"id\":\"ses_1\"}", done_line(true)])
+        std.sys.Clock.sleep(std.time.millis(2000))
+        assert is_gone(std.sys.Fs.read_text("$folder/helper")?)
+    }
+}
+
+test "a short query ends with what it left running" {
+    provide { Around, std.sys.SystemEnv, Kept.Over(memory()) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let exe = write_program(folder, "sleep 60 & cat; echo \"$$NZ in $$(basename \"$$PWD\")\"; echo oops >&2; exit 4")?
+        let began = std.sys.Clock.now()
+        let output = run_with_input(exe, [], [("NZ", "here")], .Some("/usr"), .Some("in "), std.time.seconds(5))?
+        assert output is .Some(out) && out.status is .Code { code } && code == 4
+            && std.text.from_utf8_lossy(out.stdout.view_of()) == "in here in usr\n" && std.text.from_utf8_lossy(out.stderr.view_of()) == "oops\n"
+        assert run("/bin/sleep", ["60"], [], .None, std.time.millis(200))?.is_none()
+        assert std.sys.Clock.now() - began < 4000 * MS
+    }
+}

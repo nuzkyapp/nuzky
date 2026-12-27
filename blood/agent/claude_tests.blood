@@ -1,0 +1,106 @@
+namespace nz.agent.claude
+
+priv fn request(exe: str, version: Option<str>) -> nz.agent.TurnRequest {
+    let req = nz.agent.a_request(.Claude, exe, version, "session")
+    req.fork_of = .Some("first")
+    req.mcp.instructions = "The creator's rules"
+    req
+}
+
+test "the command keeps user settings without instruction files" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let args = command(request("claude", .None)).args
+        let said = std.text.join(args, "\u{1}")
+        assert said.contains(std.text.join(["--session-id", "session", "--resume", "first", "--fork-session"], "\u{1}"))
+        std.test.assert_eq("sources", nz.agent.option_of(args, "--setting-sources"), "user")
+        std.test.assert_eq("prompt", nz.agent.option_of(args, "--append-system-prompt"), "${nz.agent.SYSTEM} ${nz.agent.IN_ORDER}\n\nThe creator's rules")
+        let settings = nz.agent.literal(nz.agent.option_of(args, "--settings"))
+        assert nz.agent.copy_at(settings, "claudeMdExcludes") == nz.agent.literal("[\"**\"]")
+        assert nz.agent.copy_at(settings, "autoMemoryEnabled") == nz.serde.Value.Bool(false)
+    }
+}
+
+priv fn server(args: [str]) -> nz.serde.Value { nz.agent.copy_at(nz.agent.literal(nz.agent.option_of(args, "--mcp-config")), "mcpServers.nuzky") }
+
+test "only a claude code that can loads tools on demand and instructions come once" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let olds: Vec<Option<str>> = [.None, .Some("2.1.304"), .Some("1.9.999")]
+        for version in olds {
+            let args = command(request("claude", version)).args
+            std.test.assert_eq("tools", nz.agent.option_of(args, "--tools"), "WebSearch")
+            std.test.assert_eq("allowed", nz.agent.option_of(args, "--allowedTools"), "mcp__nuzky,WebSearch")
+            assert !nz.agent.has(server(args), "alwaysLoad")
+        }
+        for version in ["2.1.305", "2.2.0", "3.0.1"] {
+            let args = command(request("claude", .Some(version.clone()))).args
+            std.test.assert_eq(version, nz.agent.option_of(args, "--tools"), "WebSearch,ToolSearch")
+            std.test.assert_eq("allowed", nz.agent.option_of(args, "--allowedTools"), "mcp__nuzky,WebSearch,ToolSearch")
+            assert nz.agent.is_true(server(args), "alwaysLoad")
+            assert nz.agent.says(server(args), "env.${nz.agent.INSTRUCTED_VAR}", "1")
+        }
+        let by_cmd = command(request("claude.cmd", .Some("2.1.305"))).args
+        assert !nz.agent.option_of(by_cmd, "--append-system-prompt").contains("The creator's rules")
+        // The server is the only one to give them.
+        assert !nz.agent.has(nz.agent.copy_at(server(by_cmd), "env"), nz.agent.INSTRUCTED_VAR)
+    }
+}
+
+priv fn events(lines: [str]) -> Vec<str> {
+    let p = Parser.new()
+    let out: Vec<str> = []
+    for line in lines { out.append_move(nz.agent.step_lines(p.line(line))) }
+    out
+}
+
+priv fn init_line(tools: str, style: str) -> str {
+    "{\"type\":\"system\",\"subtype\":\"init\",\"tools\":$tools,\"mcp_servers\":[{\"name\":\"nuzky\",\"status\":\"connected\"}],\"output_style\":\"$style\"}"
+}
+
+/// Shapes from a real claude 2.1.292 turn (docs/research/2026-10-08-acp-spike.md and the panel transport proposals).
+test "a turn streams text once and names tool results" {
+    let got = events([
+        init_line("[\"ToolSearch\",\"mcp__nuzky__get_state\"]", "default"),
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t0","name":"ToolSearch","input":{}}}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t0","name":"ToolSearch","input":{"query":"select:mcp__nuzky__get_state"}}]}}"#,
+        r#"{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t0","content":[{"type":"tool_reference","tool_name":"mcp__nuzky__get_state"}]}]}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1","name":"mcp__nuzky__get_state","input":{}}}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__nuzky__get_state","input":{"range":null}}]}}"#,
+        r#"{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"{}"}]}]}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hoto"}}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"vo."}}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Hotovo."}]}}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Hotovo."}"#,
+    ])
+    let tool = "mcp__nuzky__get_state"
+    assert got.len() == 5
+    nz.agent.same("events", got, [
+        nz.agent.tool_line("t1", tool, "running"),
+        nz.agent.asked_line("t1", tool, "running", "{\"range\":null}"),
+        nz.agent.tool_line("t1", tool, "done"),
+        nz.agent.text_line("Hoto"),
+        nz.agent.text_line("vo."),
+    ])
+}
+
+test "foreign tools ignored settings and login problems fail the turn" {
+    assert events([init_line("[\"mcp__nuzky__get_state\",\"Bash\"]", "default")])[0].starts_with("AgentFailed: ")
+    assert events([init_line("[\"mcp__nuzky__get_state\"]", "Proactive")])[0].starts_with("AgentFailed: ")
+    let logged_out = r#"{"type":"assistant","error":"authentication_failed","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Not logged in · Please run /login"}]}}"#
+    nz.agent.same("logged out", events([logged_out]), ["NotSignedIn: Not logged in · Please run /login"])
+    let limit = r#"{"type":"assistant","error":"rate_limit","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"You've hit your limit · resets 9pm"}]}}"#
+    nz.agent.same("limit", events([limit]), ["UsageLimit: You've hit your limit · resets 9pm"])
+}
+
+test "a tool nuzky did not give fails the turn when offered or used" {
+    let offered = events([init_line("[\"WebSearch\",\"WebFetch\",\"mcp__nuzky__get_state\"]", "default")])
+    assert offered[0].contains("(WebFetch)")
+    for name in ["Bash", "WebFetch"] {
+        let started = "{\"type\":\"stream_event\",\"parent_tool_use_id\":null,\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"$name\",\"input\":{}}}}"
+        let used = "{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"$name\",\"input\":{\"url\":\"http://192.168.1.1/\"}}]}}"
+        for line in [started, used] {
+            nz.agent.same(name, events([line.clone()]), ["AgentFailed: Claude Code used a tool Nuzky did not give it ($name), so Nuzky stopped it. Update Claude Code and Nuzky."])
+        }
+    }
+}

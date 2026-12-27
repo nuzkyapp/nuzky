@@ -1,0 +1,166 @@
+/// The address the browser comes back to: `http://127.0.0.1:<free port>/auth/callback`, listening before the browser
+/// opens and only for as long as one sign-in waits.
+namespace nz.account.oauth
+
+pub const CALLBACK_PATH: str = "/auth/callback"
+/// A request line and headers; anything longer is not the browser coming back.
+priv const MAX_REQUEST: u64 = 16_384
+/// How long a connection may take to send its request, such as a browser's spare one or a slow local process.
+priv const REQUEST_MS: u64 = 2000
+
+pub linear struct Listener {
+    priv port: u16
+    /// None from when the system took it away until `next` listens on the same port again.
+    priv socket: Option<std.os.Fd>
+}
+
+/// The browser's request for the callback, waiting for its answer.
+pub linear struct Request {
+    pub query: str
+    priv stream: std.os.Fd
+}
+
+/// On 127.0.0.1, never `localhost`, which can resolve elsewhere; for port 0 the system picks one.
+priv fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), .{})?
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    socket
+}
+
+/// Listens on a free port.
+pub fn Listener.bind() -> Listener needs { std.sys.Net } fails { nz.model.Error } {
+    let socket = listen(0) catch { e => fail failed(system_text(e.kind)) }
+    match try std.sys.Net.local_port(socket) {
+        .Ok(port) => Listener { port, socket: .Some(move socket) }
+        .Err(e) => {
+            std.sys.Net.close_quiet(move socket)
+            fail failed(system_text(e.kind))
+        }
+    }
+}
+
+pub fn Listener.redirect_uri(l: Listener) -> str { "http://127.0.0.1:${l.port}$CALLBACK_PATH" }
+
+pub fn Listener.close(move l: Listener) needs { std.sys.Net } {
+    let Listener { socket, .. } = move l
+    if move socket is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+/// The next connection, none when there is none yet.
+priv fn Listener.accept(mut l: Listener) -> Option<std.os.Fd> from {} needs { std.sys.Net } {
+    if l.socket.is_none() {
+        let Listener { port, socket } = move l
+        if move socket is .Some(old) { std.sys.Net.close_quiet(move old) }
+        l = Listener { port, socket: match move (try listen(port)) { .Ok(open) => .Some(move open), .Err(_) => .None } }
+    }
+    let accepted = match l.socket {
+        .Some(open) => try std.sys.Net.accept_nonblocking(open)
+        .None => return .None
+    }
+    match move accepted {
+        .Ok(stream) => .Some(move stream)
+        .Err(e) => {
+            if !(e.kind is .WouldBlock) { l.forget() }
+            .None
+        }
+    }
+}
+
+/// Lets go of a socket that no longer works.
+fn Listener.forget(mut l: Listener) needs { std.sys.Net } {
+    let Listener { port, socket } = move l
+    if move socket is .Some(old) { std.sys.Net.close_quiet(move old) }
+    l = Listener { port, socket: .None }
+}
+
+/// The next request for the callback; other requests, such as a favicon, get 404. `deadline` is on the clock of
+/// `std.sys.Clock.now`.
+pub fn Listener.next(mut l: Listener, deadline: u64, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> Request from {} needs { std.sys.Net, std.sys.Clock } fails { nz.model.Error } {
+    while true {
+        if is_cancelled(cancel) { fail failed("CANCELLED: Signing in was cancelled.") }
+        if std.sys.Clock.now() >= deadline { fail failed("SIGN_IN_TIMEOUT: Nuzky waited 5 minutes for the browser.") }
+        match move l.accept() {
+            .None => std.sys.Clock.sleep(std.time.millis(50))
+            .Some(stream) => match read_target(stream) {
+                .None => std.sys.Net.close_quiet(move stream)
+                .Some(target) => {
+                    let at = target.find("?") ?? target.len()
+                    let query = target[std.num.min(at + 1, target.len())..target.len()].clone()
+                    if target[0..at] == CALLBACK_PATH { return Request { query, stream: move stream } }
+                    answer(move stream, 404, "Not found.")
+                }
+            }
+        }
+    }
+    fail failed("SIGN_IN_TIMEOUT: Nuzky waited 5 minutes for the browser.")
+}
+
+fn is_cancelled(cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { cancel.with({ flag => flag.load(.Acquire) }) }
+
+pub fn Request.reply(move r: Request, status: u16, message: str) needs { std.sys.Net } {
+    let Request { stream, .. } = move r
+    answer(move stream, status, message)
+}
+
+/// Sends the browser on to `location`, such as the server's own page saying the sign-in worked.
+pub fn Request.redirect(move r: Request, location: str) needs { std.sys.Net } {
+    let Request { stream, .. } = move r
+    send(move stream, "HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+}
+
+/// The target of a GET, such as `/auth/callback?code=…`; none when it does not come whole in time.
+priv fn read_target(stream: std.os.Fd) -> Option<str> needs { std.sys.Net, std.sys.Clock } {
+    let until = std.sys.Clock.now() + REQUEST_MS * MS
+    let request = std.bytes.Bytes.new()
+    while !has_head(request) && request.len() < MAX_REQUEST {
+        if std.sys.Clock.now() >= until { return .None }
+        match try std.sys.Net.recv_upto(stream, mut request, 2048) {
+            .Ok(n) => if n == 0 { return .None }
+            .Err(e) => if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(5)) } else { return .None }
+        }
+    }
+    let text = std.text.from_utf8_slice(request.view_of()) catch { std.Malformed { .. } => return .None }
+    let parts = text.lines()[0].split(" ")
+    if parts.len() < 2 || parts[0] != "GET" { .None } else { .Some(parts[1].clone()) }
+}
+
+priv fn has_head(request: std.bytes.Bytes) -> bool {
+    let bytes = request.view_of()
+    for i in 3..std.num.max(bytes.len(), 3) {
+        if bytes[i - 3] == '\r' && bytes[i - 2] == '\n' && bytes[i - 1] == '\r' && bytes[i] == '\n' { return true }
+    }
+    false
+}
+
+priv fn answer(move stream: std.os.Fd, status: u16, message: str) needs { std.sys.Net } {
+    let reason = match status { 200 => "OK", 404 => "Not Found", _ => "Bad Request" }
+    let body = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Nuzky</title><body style=\"margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0c0e;color:#f2f2f5;font:15px/1.5 system-ui,sans-serif\"><p style=\"max-width:28em;padding:0 24px\">$message</p></body></html>"
+    send(move stream, "HTTP/1.1 $status $reason\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body")
+}
+
+/// Sends the answer; a browser that left does not matter.
+priv fn send(move stream: std.os.Fd, text: str) needs { std.sys.Net } {
+    if (try std.sys.Net.set_nonblocking(stream, false)).is_ok() { let _ = (try std.sys.Net.send(stream, text)).is_ok() }
+    std.sys.Net.close_quiet(move stream)
+}
+
+/// What `std::io::Error` prints.
+fn system_text(kind: std.sys.IoKind) -> str {
+    let code: i32 = match kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .NotPermitted => std.os.EPERM
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .Other { code } => code
+        .UnexpectedEof => return "failed to fill whole buffer"
+    }
+    "${kind.message()} (os error $code)"
+}
