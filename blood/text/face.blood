@@ -1,0 +1,153 @@
+namespace nz.text
+
+priv const FT_LOAD_NO_HINTING: i32 = 1 << 1
+priv const FT_LOAD_NO_BITMAP: i32 = 1 << 3
+priv const FT_LOAD_FORCE_AUTOHINT: i32 = 1 << 5
+priv const FT_LOAD_NO_AUTOHINT: i32 = 1 << 15
+priv const FT_LOAD_TARGET_LCD: i32 = 3 << 16
+
+@derive(Copy, Eq) priv enum Hinter {
+    TrueType { whole: bool }
+    Cff
+    Auto
+}
+
+struct Open {
+    blob: Blob, shaper: Shaper, index: u32
+    upem: f32, ascent: f32, descent: f32
+    cap_height: Option<f32>
+    strikes: Option<Strikes>, layers: Option<ColorLayers>
+    priv hinter: Hinter, priv scaler: Option<Scaler>, priv scaler_failed: bool = false
+    priv size: i32 = 0
+}
+
+fn Open.new(blob: Blob, index: u32, weight: u32) -> Option<Open> needs { Type } {
+    let opened = open(blob, index, weight)
+    if opened.is_none() { Type.blob_close(blob) }
+    opened
+}
+
+priv fn open(blob: Blob, index: u32, weight: u32) -> Option<Open> needs { Type } {
+    let t = Tables.of(blob, index)?
+    let shaper = Type.shaper_open(blob, index)?
+    Type.shaper_vary(shaper, tag("wght"), weight.to_f32())
+    let head = t.get("head") ?? []
+    let upem = (u16_at(head, 18) ?? 0).to_f32()
+    if upem == 0.0 {
+        Type.shaper_close(shaper)
+        return .None
+    }
+    let (ascent, descent) = line_metrics(t, shaper)
+    .Some(Open {
+        blob, shaper, index, upem, ascent: ascent / upem, descent: -descent / upem
+        cap_height: cap_height(t, upem), strikes: Strikes.of(t, upem), layers: ColorLayers.of(t)
+        hinter: hinter(t, head), scaler: .None
+    })
+}
+
+fn Open.close(o: Open) needs { Type } {
+    if o.scaler is .Some(scaler) { let _ = Type.scaler_close(scaler) }
+    Type.shaper_close(o.shaper)
+    Type.blob_close(o.blob)
+}
+
+priv fn line_metrics(t: Tables, shaper: Shaper) -> (f32, f32) needs { Type } {
+    let os2 = t.get("OS/2") ?? []
+    let hhea = t.get("hhea") ?? []
+    let typographic = (i16_at(os2, 68) ?? 0, i16_at(os2, 70) ?? 0)
+    let (ascent, descent) = if (u16_at(os2, 62) ?? 0) & 0x80 != 0 { typographic } else { (i16_at(hhea, 4) ?? 0, i16_at(hhea, 6) ?? 0) }
+    if ascent == 0 && descent == 0 {
+        let known = typographic.0 != 0 || typographic.1 != 0
+        ascent = if known { typographic.0 } else { (u16_at(os2, 74) ?? 0).to_i32() }
+        descent = if known { typographic.1 } else { -(u16_at(os2, 76) ?? 0).to_i32() }
+    }
+    (ascent.to_f32() + metric_delta(shaper, "hasc"), descent.to_f32() + metric_delta(shaper, "hdsc"))
+}
+
+priv fn metric_delta(shaper: Shaper, name: str) -> f32 needs { Type } {
+    std.f32.floor(Type.shaper_metric_delta(shaper, tag(name)) + 0.5)
+}
+
+priv fn cap_height(t: Tables, upem: f32) -> Option<f32> needs { Type } {
+    let os2 = t.get("OS/2")?
+    let height = i16_at(os2, 88)?
+    if u16_at(os2, 0)? < 2 || height <= 0 || upem <= 0.0 { return .None }
+    .Some(height.to_f32() / upem)
+}
+
+priv fn hinter(t: Tables, head: [u8]) -> Hinter needs { Type } {
+    if t.len("glyf") == 0 || t.len("loca") == 0 { return .Cff }
+    let instructions = if t.get("maxp") is .Some(maxp) { u16_at(maxp, 26) ?? 0 } else { 0 }
+    if instructions == 0 && t.len("fpgm") == 0 && t.len("prep") == 0 { return .Auto }
+    .TrueType { whole: (u16_at(head, 16) ?? 0) & 8 != 0 }
+}
+
+fn Open.outline(mut o: Open, library: Library, glyph: u32, size: f32) -> Option<Vec<Seg>> needs { Type } {
+    let scaler = o.scaler_in(library)?
+    let asked = (size * 64.0).to_i32()
+    if asked <= 0 { return .None }
+    let hinted = match o.hinter { .TrueType { whole } => whole, _ => false }
+    let rounded = if hinted { ((asked + 32) >> 6) << 6 } else { asked }
+    let how = FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LCD | (if o.hinter == .Auto { FT_LOAD_FORCE_AUTOHINT } else { FT_LOAD_NO_AUTOHINT })
+    let drawn = o.set_size(scaler, rounded) && Type.scaler_load(scaler, glyph, how) == 0
+    let off = match o.hinter { .TrueType { .. } => Type.scaler_instruct_control(scaler) & 1 != 0, _ => false }
+    if !drawn || (off && rounded != asked) {
+        if !o.set_size(scaler, asked) || Type.scaler_load(scaler, glyph, FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) != 0 { return .None }
+    }
+    segments(scaler)
+}
+
+fn Open.layer_outlines(mut o: Open, library: Library, glyph: u32, size: f32) -> Option<(Vec<Vec<Seg>>, Vec<ColorLayer>)> needs { Type } {
+    let layers = if o.layers is .Some(l) { l.of_glyph(glyph)? } else { return .None }
+    let outlines: Vec<Vec<Seg>> = []
+    for layer in layers { outlines.push(o.outline(library, layer.glyph, size)?) }
+    .Some((outlines, layers))
+}
+
+priv fn Open.scaler_in(mut o: Open, library: Library) -> Option<Scaler> needs { Type } {
+    if o.scaler.is_some() || o.scaler_failed { return o.scaler }
+    let scaler = Type.scaler_open(library, o.blob, o.index)
+    o.scaler_failed = scaler.is_none()
+    o.scaler = scaler
+    if scaler is .Some(s) {
+        let coords: [i32; 64] = [0; 64]
+        let len = std.num.min(Type.shaper_coords(o.shaper, mut coords).to_u64(), 64)
+        for i in 0..len { coords[i] = coords[i] * 4 }
+        if len > 0 { let _ = Type.scaler_vary(s, coords[0..len]) }
+    }
+    scaler
+}
+
+priv fn Open.set_size(mut o: Open, scaler: Scaler, size: i32) -> bool needs { Type } {
+    if o.size == size { return true }
+    let set = Type.scaler_size(scaler, size) == 0
+    o.size = if set { size } else { 0 }
+    set
+}
+
+priv fn segments(scaler: Scaler) -> Option<Vec<Seg>> needs { Type } {
+    let raw = Vec.filled<i32>(7 * 256, 0)
+    let count = Type.scaler_outline(scaler, mut raw.slice_mut(0, raw.len()))
+    if count > 256 {
+        raw = Vec.filled<i32>(count.to_u64() * 7, 0)
+        count = Type.scaler_outline(scaler, mut raw.slice_mut(0, raw.len()))
+    }
+    if count < 0 { return .None }
+    let out: Vec<Seg> = []
+    for i in 0..count.to_u64() {
+        let seg = Seg { verb: raw[i * 7].to_u8(), a: point(raw, i * 7 + 1), b: point(raw, i * 7 + 3), c: point(raw, i * 7 + 5) }
+        if seg.verb == 0 { end_contour(mut out) }
+        out.push(seg)
+    }
+    end_contour(mut out)
+    .Some(out)
+}
+
+priv fn end_contour(mut out: Vec<Seg>) {
+    if out.is_empty() { return }
+    let close = Seg { verb: 4, a: (0.0, 0.0), b: (0.0, 0.0), c: (0.0, 0.0) }
+    let last = out.len() - 1
+    if out[last].verb == 1 { out[last] = close } else { out.push(close) }
+}
+
+priv fn point(raw: [i32], at: u64) -> (f32, f32) { (raw[at].to_f32() / 64.0, raw[at + 1].to_f32() / 64.0) }

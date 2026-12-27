@@ -1,0 +1,172 @@
+namespace nz.text
+
+@derive(Copy, Eq, Show) enum Slant { Normal, Italic, Oblique }
+
+@derive(Eq, Show) enum Source { Bundled { font: u32 }, File { path: str } }
+
+struct Face {
+    source: u32, index: u32, families: Vec<str>, post_script_name: str, slant: Slant, weight: u32
+    stretch: u32
+    wght: Option<(f32, f32)>
+}
+
+@derive(Copy, Eq, Show) struct Match { id: u32, fits: bool }
+
+priv const NORMAL_STRETCH: u32 = 5
+priv const NORMAL_WEIGHT: u32 = 400
+
+struct Database { slots: Vec<Option<Face>> = [], free: Vec<u32> = [], sources: Vec<Source> = [] }
+
+fn Database.add(mut db: Database, move face: Face) -> u32 {
+    if db.free.is_empty() {
+        db.slots.push(.Some(move face))
+        return db.slots.len().to_u32() - 1
+    }
+    let last = db.free.len() - 1
+    let id = db.free[last]
+    db.free.truncate(last)
+    db.slots[id.to_u64()] = .Some(move face)
+    id
+}
+
+fn Database.remove(mut db: Database, id: u32) {
+    db.slots[id.to_u64()] = .None
+    db.free.push(id)
+}
+
+fn Database.face(db: Database, id: u32) -> Option<view Face> from { db } {
+    if id.to_u64() >= db.slots.len() { return .None }
+    if db.slots[id.to_u64()] is .Some(face) { .Some(face) } else { .None }
+}
+
+fn Database.has_family(db: Database, id: u32, family: str) -> bool {
+    if db.face(id) is .Some(face) { face.families.contains(family) } else { false }
+}
+
+fn Database.ids(db: Database) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..db.slots.len() { if db.slots[i].is_some() { out.push(i.to_u32()) } }
+    out
+}
+
+fn Database.load(mut db: Database, move source: Source, blob: Blob) -> Vec<u32> needs { Type } {
+    let at = db.sources.len().to_u32()
+    db.sources.push(move source)
+    let out: Vec<u32> = []
+    let count = face_count({ (from: u64, len: u64) -> Option<Vec<u8>> => blob.bytes(from, len) })
+    for index in 0..count {
+        let tables = Tables.of(blob, index) ?? break
+        let face = face_of(tables.get("name"), tables.get("OS/2"), tables.head("post", 16), tables.get("fvar"), at, index) ?? continue
+        out.push(db.add(move face))
+    }
+    out
+}
+
+priv fn face_of(naming: Option<Vec<u8>>, os2: Option<Vec<u8>>, post: Option<Vec<u8>>, fvar: Option<Vec<u8>>, source: u32, index: u32) -> Option<Face> {
+    let .Some(name) = naming else { return .None }
+    let families = names(name, TYPOGRAPHIC_FAMILY)
+    if families.is_empty() { families = names(name, FAMILY) }
+    if families.is_empty() { return .None }
+    let post_script_name = post_script_name(name)?
+    let (slant, weight, stretch) = if os2 is .Some(d) { look(d) ?? (Slant.Normal, NORMAL_WEIGHT, NORMAL_STRETCH) } else { (Slant.Normal, NORMAL_WEIGHT, NORMAL_STRETCH) }
+    if slant == .Normal && post is .Some(d) {
+        if u32_at(d, 4) != .Some(0) { slant = .Italic }
+    }
+    let wght: Option<(f32, f32)> = if fvar is .Some(d) { weight_axis(d) } else { .None }
+    .Some(Face { source, index, families, post_script_name, slant, weight, stretch, wght })
+}
+
+priv fn look(d: [u8]) -> Option<(Slant, u32, u32)> {
+    let version = u16_at(d, 0)?
+    let least: u64 = match version { 0 => 78, 1 => 86, 2 | 3 | 4 => 96, 5 => 100, _ => return .None }
+    if d.len < least { return .None }
+    let selection = u16_at(d, 62)?
+    let slant: Slant = if selection & 1 != 0 { .Italic } else if version >= 4 && selection & 0x200 != 0 { .Oblique } else { .Normal }
+    let stretch = u16_at(d, 6)?
+    .Some((slant, u16_at(d, 4)?, if stretch >= 1 && stretch <= 9 { stretch } else { NORMAL_STRETCH }))
+}
+
+priv fn weight_axis(d: [u8]) -> Option<(f32, f32)> {
+    let (axes, count, size) = (u16_at(d, 4)?.to_u64(), u16_at(d, 8)?.to_u64(), u16_at(d, 10)?.to_u64())
+    for i in 0..count {
+        let at = axes + i * size
+        if u32_at(d, at)? == tag("wght") { return .Some((fixed_at(d, at + 4)?, fixed_at(d, at + 12)?)) }
+    }
+    .None
+}
+
+fn Face.fits(f: Face, weight: u32) -> bool {
+    if f.weight == weight { return true }
+    if f.wght is .Some(range) { weight.to_f32() >= range.0 && weight.to_f32() <= range.1 } else { false }
+}
+
+fn Database.query(db: Database, family: str, weight: u32) -> Option<u32> {
+    let best: Option<(u64, u32)> = .None
+    for id in db.ids() {
+        if db.face(id) is .Some(face) {
+            if !face.families.contains(family) { continue }
+            let far = css_distance(face, weight)
+            if best is .Some(b) { if far >= b.0 { continue } }
+            best = .Some((far, id))
+        }
+    }
+    if best is .Some(b) { .Some(b.1) } else { .None }
+}
+
+priv fn css_distance(f: Face, weight: u32) -> u64 {
+    let stretch = if f.stretch <= NORMAL_STRETCH { NORMAL_STRETCH - f.stretch } else { f.stretch }
+    let slant: u64 = match f.slant { .Normal => 0, .Oblique => 1, .Italic => 2 }
+    let far = if f.weight > weight { f.weight - weight } else { weight - f.weight }
+    let regular = (weight >= 400 && weight < 450 && f.weight == 500) || (weight >= 450 && weight <= 500 && f.weight == 400)
+    let wrong_way = if weight <= 500 { f.weight > weight } else { f.weight < weight }
+    let heavy: u32 = if far == 0 { 0 } else if regular { 1 } else if wrong_way { 0x20000 + far } else { 1 + far }
+    stretch.to_u64() << 40 | slant << 32 | heavy.to_u64()
+}
+
+fn Database.matches(db: Database, family: str, weight: u32) -> Vec<Match> {
+    let own = db.query(family, weight)
+    let keyed: Vec<(u64, Match)> = []
+    for id in db.ids() {
+        if db.face(id) is .Some(face) {
+            let key = if own == .Some(id) { 0 } else { 1 + (distance(face, weight) << 20 | id.to_u64()) }
+            keyed.push((key, Match { id, fits: face.fits(weight) }))
+        }
+    }
+    keyed.sort_by_key({ k => k.0 })
+    [k.1 for k in keyed]
+}
+
+priv fn distance(f: Face, weight: u32) -> u64 {
+    let far = if f.weight > weight { f.weight - weight } else { weight - f.weight }
+    let wide = if f.stretch > NORMAL_STRETCH { f.stretch - NORMAL_STRETCH } else { NORMAL_STRETCH - f.stretch }
+    let emoji = f.post_script_name.contains("Emoji")
+    let key: u64 = if emoji { 0 } else { 1 }
+    key = key << 16 | far.to_u64()
+    key = key << 3 | wide.to_u64()
+    key = key << 1 | (if f.slant == .Normal { 0u64 } else { 1u64 })
+    key = key << 16 | f.weight.to_u64()
+    key << 4 | f.stretch.to_u64()
+}
+
+fn Database.open(db: Database, id: u32, weight: u32) -> Option<Open> needs { Type } {
+    let face = db.face(id)?
+    let blob = match db.sources[face.source.to_u64()] { .Bundled { font } => Type.blob_bundled(font), .File { path } => Blob.open(path)? }
+    Open.new(blob, face.index, weight)
+}
+
+fn Database.weight_ranges(db: Database, family: str) -> Vec<(u16, u16)> {
+    let upright: Vec<(u16, u16)> = []
+    let slanted: Vec<(u16, u16)> = []
+    for id in db.ids() {
+        if db.face(id) is .Some(face) {
+            if !face.families.contains(family) { continue }
+            let range = (face.weight.to_u16(), face.weight.to_u16())
+            if face.wght is .Some(axis) {
+                let (least, most) = (std.f32.ceil(axis.0).to_u16(), std.f32.floor(axis.1).to_u16())
+                if least <= most { range = (least, most) }
+            }
+            if face.slant == .Normal { upright.push(range) } else { slanted.push(range) }
+        }
+    }
+    if upright.is_empty() { slanted } else { upright }
+}

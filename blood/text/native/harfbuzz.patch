@@ -1,0 +1,13 @@
+Makes HarfBuzz shape text without letters as harfrust does, which laid out every project so far: signs alone, such as
+"->", have no script and so no direction of their own, and are not turned around in text that runs from right to left.
+
+--- a/src/hb-common.cc
++++ b/src/hb-common.cc
+@@ -599,6 +599,7 @@
+     case HB_SCRIPT_OLD_ITALIC:
+     case HB_SCRIPT_RUNIC:
+     case HB_SCRIPT_TIFINAGH:
++    case HB_SCRIPT_INVALID:
+ 
+       return HB_DIRECTION_INVALID;
+   }

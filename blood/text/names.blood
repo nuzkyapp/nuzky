@@ -1,0 +1,102 @@
+namespace nz.text
+
+priv const FAMILY: u32 = 1
+priv const POST_SCRIPT: u32 = 6
+priv const TYPOGRAPHIC_FAMILY: u32 = 16
+
+@derive(Copy) priv struct NameRecord { platform: u32, encoding: u32, language: u32, id: u32, at: u64, len: u64 }
+
+priv fn name_records(d: [u8]) -> Option<Vec<NameRecord>> {
+    let version = u16_at(d, 0)?
+    let count = u16_at(d, 2)?.to_u64()
+    let base: u64 = 6
+    if version == 1 { base = 8 + u16_at(d, 6)?.to_u64() * 4 } else if version != 0 { return .None }
+    let end = base + count * 12
+    if end > d.len { return .None }
+    let storage = std.num.max(end, u16_at(d, 4)?.to_u64())
+    let out: Vec<NameRecord> = []
+    for i in 0..count {
+        let r = base + i * 12
+        let platform = u16_at(d, r)?
+        let (at, len) = (storage + u16_at(d, r + 10)?.to_u64(), u16_at(d, r + 8)?.to_u64())
+        if platform > 4 || at + len > d.len { return .Some(out) }
+        out.push(NameRecord { platform, encoding: u16_at(d, r + 2)?, language: u16_at(d, r + 4)?, id: u16_at(d, r + 6)?, at, len })
+    }
+    .Some(out)
+}
+
+priv fn NameRecord.is_unicode(r: NameRecord) -> bool { r.platform == 0 || (r.platform == 3 && r.encoding < 2) }
+
+priv fn NameRecord.is_mac_roman(r: NameRecord) -> bool { r.platform == 1 && r.encoding == 0 }
+
+priv fn NameRecord.is_english(r: NameRecord) -> bool {
+    (r.platform == 3 && r.language == 0x0409) || (r.is_mac_roman() && r.language == 0)
+}
+
+priv fn NameRecord.text(r: NameRecord, d: [u8]) -> Option<str> {
+    let units: Vec<u16> = []
+    if r.is_unicode() {
+        for i in 0..r.len / 2 { units.push(u16_at(d, r.at + i * 2)?.to_u16()) }
+    } else {
+        for i in 0..r.len { units.push(mac_roman(d[r.at + i])) }
+    }
+    .Some(std.sys.utf16_to_utf8(units) catch { std.sys.Utf16Invalid { .. } => return .None })
+}
+
+priv fn names(d: [u8], id: u32) -> Vec<str> {
+    let records = name_records(d) ?? return []
+    let out: Vec<str> = []
+    let english: Option<u64> = .None
+    for r in records {
+        if r.id != id || !r.is_unicode() { continue }
+        if r.text(d) is .Some(text) {
+            if english.is_none() && r.is_english() { english = .Some(out.len()) }
+            out.push(text.clone())
+        }
+    }
+    if english.is_none() {
+        for r in records {
+            if r.id != id || !r.is_mac_roman() { continue }
+            if r.text(d) is .Some(text) {
+                if r.is_english() { english = .Some(out.len()) }
+                out.push(text.clone())
+                break
+            }
+        }
+    }
+    if english is .Some(at) { out.swap(0, at) }
+    out
+}
+
+priv fn post_script_name(d: [u8]) -> Option<str> {
+    for r in name_records(d)? {
+        if r.id == POST_SCRIPT && (r.is_unicode() || r.is_mac_roman()) { return r.text(d) }
+    }
+    .None
+}
+
+priv fn mac_roman(b: u8) -> u16 {
+    if b >= 128 { return MAC_ROMAN[b.to_u64() - 128] }
+    match b {
+        0x11 => 0x2318, 0x12 => 0x21E7, 0x13 => 0x2325, 0x14 => 0x2303, _ => b.to_u16()
+    }
+}
+
+priv const MAC_ROMAN: [u16; 128] = [
+    0x00C4, 0x00C5, 0x00C7, 0x00C9, 0x00D1, 0x00D6, 0x00DC, 0x00E1,
+    0x00E0, 0x00E2, 0x00E4, 0x00E3, 0x00E5, 0x00E7, 0x00E9, 0x00E8,
+    0x00EA, 0x00EB, 0x00ED, 0x00EC, 0x00EE, 0x00EF, 0x00F1, 0x00F3,
+    0x00F2, 0x00F4, 0x00F6, 0x00F5, 0x00FA, 0x00F9, 0x00FB, 0x00FC,
+    0x2020, 0x00B0, 0x00A2, 0x00A3, 0x00A7, 0x2022, 0x00B6, 0x00DF,
+    0x00AE, 0x00A9, 0x2122, 0x00B4, 0x00A8, 0x2260, 0x00C6, 0x00D8,
+    0x221E, 0x00B1, 0x2264, 0x2265, 0x00A5, 0x00B5, 0x2202, 0x2211,
+    0x220F, 0x03C0, 0x222B, 0x00AA, 0x00BA, 0x03A9, 0x00E6, 0x00F8,
+    0x00BF, 0x00A1, 0x00AC, 0x221A, 0x0192, 0x2248, 0x2206, 0x00AB,
+    0x00BB, 0x2026, 0x00A0, 0x00C0, 0x00C3, 0x00D5, 0x0152, 0x0153,
+    0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0x00F7, 0x25CA,
+    0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+    0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1,
+    0x00CB, 0x00C8, 0x00CD, 0x00CE, 0x00CF, 0x00CC, 0x00D3, 0x00D4,
+    0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC,
+    0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
+]

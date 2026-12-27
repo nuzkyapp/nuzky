@@ -1,0 +1,137 @@
+namespace nz.text
+
+test "the quarter of a pixel a glyph starts in has its borders at an eighth" {
+    let place = [
+        (0.0f32, 0i32, 0u8), (0.124f32, 0i32, 0u8), (0.125f32, 0i32, 1u8), (0.25f32, 0i32, 1u8), (0.374f32, 0i32, 1u8)
+        (0.375f32, 0i32, 2u8), (0.5f32, 0i32, 2u8), (0.624f32, 0i32, 2u8), (0.625f32, 0i32, 3u8), (0.75f32, 0i32, 3u8)
+        (0.874f32, 0i32, 3u8), (0.875f32, 1i32, 0u8), (0.999f32, 1i32, 0u8), (1.0f32, 1i32, 0u8), (1.124f32, 1i32, 0u8)
+        (-0.0f32, 0i32, 0u8), (-0.124f32, 0i32, 0u8), (-0.125f32, -1i32, 3u8), (-0.25f32, -1i32, 3u8), (-0.374f32, -1i32, 3u8)
+        (-0.375f32, -1i32, 2u8), (-0.5f32, -1i32, 2u8), (-0.624f32, -1i32, 2u8), (-0.625f32, -1i32, 1u8), (-0.75f32, -1i32, 1u8)
+        (-0.874f32, -1i32, 1u8), (-0.875f32, -1i32, 0u8), (-0.999f32, -1i32, 0u8), (-1.0f32, -1i32, 0u8), (-1.124f32, -1i32, 0u8)
+    ]
+    for p in place {
+        let (key, whole) = GlyphKey.at(0, 1, 400, 16.0, p.0)
+        std.test.assert_msg(whole == p.1 && key.x_quarter == p.2, "${p.0}: $whole and ${key.x_quarter} quarters")
+    }
+}
+
+@overflow(wrap) priv fn add(mut digest: u64, v: u32, bytes: u64) {
+    for i in 0..bytes { digest = (digest ^ ((v >> (i.to_u32() * 8)) & 0xFF).to_u64()) * 0x100000001b3 }
+}
+
+priv fn digests(mut f: Fonts, font: u32, words: str) -> (u64, u64, u64) needs { Type } {
+    let (pictures, outlines, shapes) = (0xcbf29ce484222325u64, 0xcbf29ce484222325u64, 0xcbf29ce484222325u64)
+    let tables = Tables.of(Type.blob_bundled(font), 0) ?? return (0, 0, 0)
+    let count = u16_at(tables.get("maxp") ?? [], 4) ?? 0
+    for size in [23.7f32, 95.0f32] {
+        let glyph: u32 = 1
+        while glyph < count {
+            let (key, _) = GlyphKey.at(font, glyph.to_u16(), 637, size, 0.25)
+            if f.glyph(key) is .Some(image) {
+                for v in [image.left.to_u32(), image.top.to_u32(), image.width, image.height] { add(mut pictures, v, 4) }
+                for b in image.data { add(mut pictures, b.to_u32(), 1) }
+            }
+            for seg in f.outline(key) {
+                add(mut outlines, seg.verb.to_u32(), 1)
+                if seg.verb == 4 { continue }
+                for at in 0..std.num.max(seg.verb.to_u32(), 1) {
+                    let p = if at == 0 { seg.a } else if at == 1 { seg.b } else { seg.c }
+                    add(mut outlines, p.0.to_bits(), 4)
+                    add(mut outlines, p.1.to_bits(), 4)
+                }
+            }
+            glyph = glyph + 97
+        }
+    }
+    for word in words.split(" ") {
+        for g in f.shape(font, 637, word, false, []) {
+            add(mut shapes, g.id.to_u32(), 2)
+            add(mut shapes, g.cluster.to_u32(), 4)
+            for v in [g.x_advance, g.x_offset, g.y_offset] { add(mut shapes, v.to_bits(), 4) }
+        }
+    }
+    (pictures, outlines, shapes)
+}
+
+test "every bundled font gives the pictures, outlines and shapes the Rust engine drew" {
+    let expected: Vec<(str, u64, u64, u64)> = [
+        ("anton/Anton-Regular.ttf", 0x6537ed7363c34e1b, 0x440a7ddd486d5f18, 0xf22a3fe6ea22b306),
+        ("bebasneue/BebasNeue-Regular.ttf", 0x31b0194b16711e65, 0x2b57c9e5ddfc51b8, 0x4993ffb4c7e3d3d9),
+        ("inter/Inter[opsz,wght].ttf", 0x6b7193f66021ac98, 0xab7fd92660a6aeb1, 0x9a0f14b0fdbf6b33),
+        ("lexend/Lexend[wght].ttf", 0x4a589bdd3d9b1647, 0xf8db06c1224db900, 0x2013c65f8655e06f),
+        ("literata/Literata[wght].ttf", 0xe22f1e1ba7de2406, 0x28cdbef280a1c091, 0x7ca9bf03601f1b97),
+        ("literata/LiterataDisplay[wght].ttf", 0x856411a2cd89c08f, 0x925e2748784306ab, 0x070b7a520558ef2a),
+        ("montserrat/Montserrat[wght].ttf", 0x66c68a1c519fd52f, 0x7e92a6f7cd50fa0d, 0x24c3c847859e5f34),
+        ("oswald/Oswald[wght].ttf", 0x034910b0027423e9, 0x4baffff64ec2de81, 0x7f976c0141256b57),
+        ("poppins/Poppins-Regular.ttf", 0x84701dba45076ecb, 0x3bfd7861b7bd475d, 0xd0b2b670094fecc4),
+        ("poppins/Poppins-Bold.ttf", 0xc2eba85611a61832, 0xcd7f587bd6880776, 0xca3aaf2eb547111e),
+        ("roboto/Roboto[wdth,wght].ttf", 0x84b18d1d428fd2a9, 0x41ee23b7930b43c5, 0xee5d0afa2cef03d6),
+        ("notocoloremoji/NotoColorEmoji.ttf", 0xc7658994ca7351bb, 0xcbf29ce484222325, 0xc53a626331595340),
+    ]
+    provide { Type } {
+        let f = Fonts.bundled()
+        defer f.close()
+        for i in 0..expected.len() {
+            let font = expected[i].0
+            let words: str = if font.starts_with("noto") { "👍🏽🇨🇿" } else { "příliš AVA ffi" }
+            let (pictures, outlines, shapes) = digests(mut f, i.to_u32(), words)
+            std.test.assert_msg(pictures == expected[i].1, "$font draws other pictures")
+            std.test.assert_msg(outlines == expected[i].2, "$font has other outlines")
+            std.test.assert_msg(shapes == expected[i].3, "$font shapes words otherwise")
+        }
+    }
+}
+
+test "a font keeps its look after another one was drawn at another weight" {
+    provide { Type } {
+        let (regular, _) = GlyphKey.at(2, 36, 400, 16.0, 0.0)
+        let (bold, _) = GlyphKey.at(6, 36, 700, 16.0, 0.0)
+        let alone = Fonts.bundled()
+        defer alone.close()
+        let after = Fonts.bundled()
+        defer after.close()
+        assert after.glyph(bold).is_some()
+        let wanted: Option<GlyphImage> = if alone.glyph(regular) is .Some(image) { .Some(image.to_owned()) } else { .None }
+        let got: Option<GlyphImage> = if after.glyph(regular) is .Some(image) { .Some(image.to_owned()) } else { .None }
+        assert wanted.is_some() && got == wanted
+    }
+}
+
+test "a broken font file is refused or drawn wrongly, and never stops the program" (seed: u64) {
+    provide { std.sys.Host, Type } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-fonts")?
+        defer dir.close()?
+        for file in ["anton/Anton-Regular.ttf", "oswald/Oswald[wght].ttf"] {
+            let whole = std.sys.Fs.read("assets/fonts/$file")?
+            let rng = seed * 7919 + whole.len()
+            for round in 0..6u64 {
+                let data = whole.clone()
+                for _ in 0..1u64 << round {
+                    rng = (rng * 48271 + 11) % 2147483647
+                    let at = if rng % 3 == 0 { rng % 400 } else { rng % data.len() }
+                    data[at] = (rng >> 8).to_u8()
+                }
+                if round == 5 { data.truncate(rng % data.len()) }
+                let path = dir.join("$round.ttf")?
+                std.sys.Fs.write(path, data)?
+                let db = Database {}
+                db.load_file(path)
+                let _ = families_in(data)
+                let ids = db.ids()
+                let f = fonts_among(move db)
+                defer f.close()
+                for id in ids {
+                    let _ = f.shape(id, 637, "Příliš ffi", false, [("liga", 0)])
+                    let _ = f.line_metrics(id, 637)
+                    for glyph in 0..40u16 {
+                        let (key, _) = GlyphKey.at(id, glyph * 9, 637, 41.5, 0.5)
+                        let _ = f.glyph(key)
+                        let _ = f.outline(key)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn fonts_among(move db: Database) -> Fonts needs { Type } { Fonts { library: Type.library_open(), db, locale: "en-US" } }

@@ -1,0 +1,72 @@
+namespace nz.text
+
+fn Database.load_installed(mut db: Database) needs { Type, std.sys.Fs, std.sys.Env } {
+    let seen: Set<str> = Set.new()
+    for dir in installed_dirs(std.os.target()) { db.load_dir(dir, mut seen) }
+}
+
+priv fn installed_dirs(os: std.os.Os) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    match os {
+        .MacOs => {
+            let dirs: Vec<str> = ["/Library/Fonts", "/System/Library/Fonts"]
+            for entry in std.sys.Fs.list("/System/Library/AssetsV2") ?? [] {
+                if entry.name.starts_with("com_apple_MobileAsset_Font") { dirs.push("/System/Library/AssetsV2/${entry.name}") }
+            }
+            dirs.push("/Network/Library/Fonts")
+            if std.sys.Env.var("HOME") is .Some(home) { dirs.push("$home/Library/Fonts") }
+            dirs
+        }
+        .Linux => {
+            let dirs = fontconfig_dirs()
+            if dirs.is_empty() {
+                dirs = ["/usr/share/fonts/", "/usr/local/share/fonts/"]
+                if std.sys.Env.var("HOME") is .Some(home) {
+                    dirs.push("$home/.fonts")
+                    dirs.push("$home/.local/share/fonts")
+                }
+            }
+            dirs
+        }
+        .Windows => {
+            let dirs: Vec<str> = [if std.sys.Env.var("SYSTEMROOT") is .Some(root) { "$root\\Fonts" } else { "C:\\Windows\\Fonts\\" }]
+            if std.sys.Env.var("USERPROFILE") is .Some(home) {
+                dirs.push("$home\\AppData\\Local\\Microsoft\\Windows\\Fonts")
+                dirs.push("$home\\AppData\\Roaming\\Microsoft\\Windows\\Fonts")
+            }
+            dirs
+        }
+        .Wasm => []
+    }
+}
+
+fn Database.load_dir(mut db: Database, dir: str, mut seen: Set<str>) needs { Type, std.sys.Fs } {
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let path = std.path.join_in(std.path.host_flavor(), dir, entry.name)
+        let kind = entry.kind
+        if kind is .Symlink {
+            path = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => continue }
+            kind = (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }).kind
+            if !seen.insert(path.clone()) { continue }
+        } else if !seen.is_empty() {
+            if !seen.insert(path.clone()) { continue }
+        }
+        if kind is .Dir {
+            db.load_dir(path, mut seen)
+        } else if kind is .File && is_font(path) {
+            db.load_file(path)
+        }
+    }
+}
+
+fn Database.load_file(mut db: Database, path: str) needs { Type } {
+    if Blob.open(path) is .Some(blob) {
+        let _ = db.load(.File { path: path.clone() }, blob)
+        Type.blob_close(blob)
+    }
+}
+
+priv fn is_font(path: str) -> bool {
+    match std.path.extension_in(std.path.host_flavor(), path) ?? "" {
+        "ttf" | "ttc" | "TTF" | "TTC" | "otf" | "otc" | "OTF" | "OTC" => true, _ => false
+    }
+}

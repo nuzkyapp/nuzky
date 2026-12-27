@@ -1,0 +1,116 @@
+namespace nz.text
+
+priv const CZECH: str = "Příliš žluťoučký kůň ěščřžýáíéúůťďň ĚŠČŘŽÝÁÍÉÚŮŤĎŇ"
+
+@derive(std.Json) priv struct ManifestFace { family: str, file: str, weight: str }
+
+test "the manifest and the fonts compiled in are those of assets/fonts" {
+    provide { std.sys.Host, Type } {
+        let faces = std.json.decode<Vec<ManifestFace>>(std.sys.Fs.read_text("assets/fonts/manifest.json")?)?
+        let ours = manifest()
+        assert faces.len() == ours.len()
+        for i in 0..ours.len() {
+            assert ours[i] == FontFace { family: faces[i].family.clone(), file: faces[i].file.clone(), weight: faces[i].weight.clone() }
+            let data = std.sys.Fs.read("assets/fonts/${ours[i].file}")?
+            let blob = Type.blob_bundled(i.to_u32())
+            std.test.assert_msg(blob.bytes(0, data.len()) == .Some(data.clone()), "${ours[i].file} is not the font compiled in")
+            assert families_in(data) == [ours[i].family.clone()]
+        }
+        assert families_in(std.sys.Fs.read("assets/fonts/manifest.json")?).is_empty()
+        assert bundled_families() == [
+            "Anton", "Bebas Neue", "Inter", "Lexend", "Literata", "Literata Display", "Montserrat", "Oswald", "Poppins", "Roboto"
+        ]
+    }
+}
+
+test "every weight of a family is drawn in it, by the nearest weight it has" {
+    provide { Type } {
+        let f = Fonts.bundled()
+        defer f.close()
+        for family in bundled_families() {
+            for hundreds in 1..=9u16 {
+                let ranges = f.weight_ranges(family)
+                let weight = nearest_weight(ranges, hundreds * 100)
+                let run = f.fallback(family, weight, [])
+                let font = f.next(mut run) ?? 1000
+                std.test.assert_msg(f.family_of(font) == family, "$family at $weight is drawn in ${f.family_of(font)}")
+                let missing = f.shape(font, weight, CZECH, false, []).find_index({ g => g.id == 0 })
+                std.test.assert_msg(missing.is_none(), "$family misses a Czech letter")
+            }
+        }
+        assert f.weight_ranges("Oswald") == [(200, 700)]
+        assert f.weight_ranges("Poppins") == [(400, 400), (700, 700)]
+        assert nearest_weight([(400, 400), (700, 700)], 550) == 700
+        assert nearest_weight([], 550) == 550
+    }
+}
+
+test "what a font lacks comes from the emoji font at any weight, then from the others" {
+    provide { Type } {
+        let f = Fonts.bundled()
+        defer f.close()
+        for weight in [400u16, 700u16] {
+            let run = f.fallback("Inter", weight, ["Han"])
+            assert f.family_of(f.next(mut run) ?? 1000) == "Inter"
+            let second = f.next(mut run) ?? 1000
+            assert f.family_of(second) == EMOJI_FAMILY
+            assert f.shape(second, weight, "😀", false, [])[0].id != 0
+            let left = 0u64
+            while f.next(mut run).is_some() { left = left + 1 }
+            assert left == f.db.ids().len()
+        }
+        let lost = f.fallback("No Such Family", 400, [])
+        assert f.family_of(f.next(mut lost) ?? 1000) == EMOJI_FAMILY
+    }
+}
+
+test "installed fonts are found, and an installed copy gives way to the bundled one" {
+    provide { std.sys.Host, Type } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-fonts")?
+        defer dir.close()?
+        std.sys.Fs.make_dir_all(dir.join("more/deep"))?
+        std.sys.Fs.write(dir.join("more/deep/Mine.ttf"), renamed(std.sys.Fs.read("assets/fonts/anton/Anton-Regular.ttf")?))?
+        std.sys.Fs.write(dir.join("more/Inter.ttf"), std.sys.Fs.read("assets/fonts/poppins/Poppins-Bold.ttf")?)?
+        std.sys.Fs.write(dir.join("more/notes.ttf"), std.bytes.of_str("not a font"))?
+        let f = Fonts.installed(.Some(dir.path()), "cs-CZ")
+        defer f.close()
+        assert f.has_family("Zebra") && !f.has_family("zebra")
+        assert f.weight_ranges("Poppins") == [(400, 400), (700, 700)]
+        assert f.weight_ranges("Inter") == [(100, 900)]
+        let run = f.fallback("Zebra", 400, [])
+        let font = f.next(mut run) ?? 0
+        assert f.family_of(font) == "Zebra"
+        let (key, _) = GlyphKey.at(font, 36, 400, 40.0, 0.0)
+        assert f.glyph(key).is_some()
+    }
+}
+
+priv fn renamed(move data: Vec<u8>) -> Vec<u8> {
+    for i in 0..data.len() - 10 {
+        let wide = data[i] == 0 && data[i + 1] == 65 && data[i + 3] == 110 && data[i + 5] == 116 && data[i + 7] == 111 && data[i + 9] == 110
+        if wide && data[i + 2] == 0 && data[i + 4] == 0 {
+            for c in 0..5u64 { data[i + c * 2 + 1] = "Zebra".byte(c) }
+        }
+    }
+    data
+}
+
+test "fontconfig says where fonts are, with the files it includes" {
+    let main = r#"<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd"><fontconfig>
+        <!-- <dir>/commented</dir> --><dir>/old</dir><reset-dirs /><dir>/usr/share/fonts</dir><dir prefix="xdg">fonts</dir><dir>~/.fonts</dir>
+        <match target="pattern"><test name="family"><string>mono</string></test><dir>/nested</dir></match>
+        <include ignore_missing="yes">conf.d</include><include>/missing.conf</include></fontconfig>"#
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("HOME", "/home/me")
+        std.sys.Fs.make_dir_all("/etc/fonts/conf.d")?
+        std.sys.Fs.write("/etc/fonts/fonts.conf", std.bytes.of_str(main))?
+        std.sys.Fs.write("/etc/fonts/conf.d/20.conf", std.bytes.of_str("<fontconfig><dir prefix=\"relative\">b&amp;b</dir><dir/><dir>/after</dir></fontconfig>"))?
+        std.sys.Fs.write("/etc/fonts/conf.d/10.conf", std.bytes.of_str("<fontconfig><dir>/first</dir><include>fonts.conf</include></fontconfig>"))?
+        std.sys.Fs.write("/etc/fonts/conf.d/30.conf", std.bytes.of_str("<fontconfig><dir>/broken</dir>"))?
+        assert fontconfig_dirs() == [
+            "/usr/share/fonts", "/home/me/.local/share/fonts", "/home/me/.fonts", "/first", "/etc/fonts/conf.d/b&b"
+        ]
+        std.sys.Env.TestControl.set("FONTCONFIG_FILE", "/missing")
+        assert fontconfig_dirs().is_empty()
+    }
+}

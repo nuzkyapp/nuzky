@@ -1,0 +1,258 @@
+namespace nz.text
+
+@derive(Copy) struct Strikes { index: u64, data: u64, sbix: bool, apple: bool, upem: f32, count: u32 }
+
+@derive(Copy) priv struct Placed { ppem: u32, depth: u32, flags: u32, format: u32, at: u64, len: u64, x: i32, y: i32 }
+
+@derive(Copy) priv struct Metrics { width: u32, height: u32, x: i32, y: i32 }
+
+priv struct Stored { ppem: u32, width: u32, height: u32, left: i32, top: i32, raw: bool, data: Vec<u8> }
+
+priv const SBIX_PNG: u32 = 0xFF
+
+fn Strikes.of(t: Tables, upem: f32) -> Option<Strikes> needs { Type } {
+    if record(t.records, tag("sbix")) is .Some(r) {
+        let at = r.offset.to_u64()
+        let apple = if t.get("name") is .Some(name) { names(name, FAMILY).contains("Apple Color Emoji") } else { false }
+        return .Some(Strikes { index: at, data: at, sbix: true, apple, upem, count: t.blob.u32(at + 4) ?? 0 })
+    }
+    let index = record(t.records, tag("CBLC"))?.offset.to_u64()
+    let data = record(t.records, tag("CBDT"))?.offset.to_u64()
+    .Some(Strikes { index, data, sbix: false, apple: false, upem, count: t.blob.u32(index + 4) ?? 0 })
+}
+
+fn Strikes.picture(s: Strikes, blob: Blob, glyph: u32, size: f32) -> Option<GlyphImage> needs { Type } {
+    let strike = s.nearest(blob, glyph, size.to_u16().to_u32())?
+    let stored = s.stored(blob, s.place(blob, strike, glyph)?)?
+    if stored.ppem == 0 { return .None }
+    let pixels: Vec<u8> = if stored.raw { stored.data.clone() } else { png_pixels(stored.data)? }
+    let (w, h) = (stored.width, stored.height)
+    if pixels.len() != w.to_u64() * h.to_u64() * 4 { return .None }
+    let scale = size / stored.ppem.to_f32()
+    if scale == 1.0 {
+        return .Some(GlyphImage { left: stored.left, top: stored.top, width: w, height: h, colour: true, data: move pixels })
+    }
+    let (width, height) = ((w.to_f32() * scale).to_u32(), (h.to_f32() * scale).to_u32())
+    if width.to_u64() * height.to_u64() > MAX_MASK_PIXELS { return .None }
+    .Some(GlyphImage {
+        left: (stored.left.to_f32() * scale).to_i32(), top: (stored.top.to_f32() * scale).to_i32(), width, height, colour: true
+        data: resize(pixels, w.to_u64(), h.to_u64(), width.to_u64(), height.to_u64())
+    })
+}
+
+priv fn png_pixels(data: [u8]) -> Option<Vec<u8>> {
+    let decoded = try image.png_decode(data, .{}, .Libpng)
+    .Some(decoded.ok()?.pixels)
+}
+
+priv fn Strikes.strike(s: Strikes, blob: Blob, i: u32) -> Option<u64> needs { Type } {
+    if s.sbix { .Some(blob.u32(s.index + 8 + i.to_u64() * 4)?.to_u64()) } else { .Some(8 + i.to_u64() * 48) }
+}
+
+priv fn Strikes.ppem(s: Strikes, blob: Blob, strike: u64) -> u32 needs { Type } {
+    if s.sbix { blob.u16(s.index + strike) ?? 0 } else { blob.u8(s.index + strike + 45) ?? 0 }
+}
+
+priv fn Strikes.nearest(s: Strikes, blob: Blob, glyph: u32, ppem: u32) -> Option<u64> needs { Type } {
+    let best: Option<u64> = .None
+    for i in 0..s.count {
+        let strike = s.strike(blob, i) ?? continue
+        if !s.covers(blob, strike, glyph) { continue }
+        best = .Some(strike)
+        if s.ppem(blob, strike) >= ppem { break }
+    }
+    best
+}
+
+priv fn Strikes.covers(s: Strikes, blob: Blob, strike: u64, glyph: u32) -> bool needs { Type } {
+    if s.sbix { s.sbix_range(blob, strike, glyph).is_some() } else { s.subtable(blob, strike, glyph).is_some() }
+}
+
+priv fn Strikes.subtable(s: Strikes, blob: Blob, strike: u64, glyph: u32) -> Option<(u64, u32)> needs { Type } {
+    let at = s.index + strike
+    if glyph < blob.u16(at + 40)? || glyph > blob.u16(at + 42)? { return .None }
+    let array = s.index + blob.u32(at)?.to_u64()
+    for i in 0..blob.u32(at + 8)?.to_u64() {
+        let entry = array + i * 8
+        let first = blob.u16(entry)?
+        if glyph < first { return .None }
+        if glyph > blob.u16(entry + 2)? { continue }
+        return .Some((array + blob.u32(entry + 4)?.to_u64(), first))
+    }
+    .None
+}
+
+priv fn Strikes.sbix_range(s: Strikes, blob: Blob, strike: u64, glyph: u32) -> Option<(u64, u64)> needs { Type } {
+    let id = glyph
+    for _ in 0..2 {
+        let offsets = s.index + strike + 4 + id.to_u64() * 4
+        let (start, end) = (blob.u32(offsets)?.to_u64(), blob.u32(offsets + 4)?.to_u64())
+        if end <= start { return .None }
+        let kind = blob.u32(s.index + strike + start + 4)?
+        if kind == tag("png ") { return .Some((strike + start, strike + end)) }
+        if kind != tag("dupe") { return .None }
+        id = blob.u16(s.index + strike + start + 8)?
+    }
+    .None
+}
+
+priv fn Strikes.place(s: Strikes, blob: Blob, strike: u64, glyph: u32) -> Option<Placed> needs { Type } {
+    if s.sbix {
+        let (start, end) = s.sbix_range(blob, strike, glyph)?
+        if end - start < 8 { return .None }
+        let at = s.index + start
+        return .Some(Placed {
+            ppem: blob.u16(s.index + strike)?, depth: 32, flags: 1, format: SBIX_PNG, at: at + 8, len: end - start - 8
+            x: blob.i16(at)?.to_i8().to_i32(), y: blob.i16(at + 2)?.to_i8().to_i32()
+        })
+    }
+    let (table, first) = s.subtable(blob, strike, glyph)?
+    let at = s.index + strike
+    let kind = blob.u16(table)?
+    let images = s.data + blob.u32(table + 4)?.to_u64()
+    let base = table + 8
+    let nth = (glyph - first).to_u64()
+    let placed = Placed {
+        ppem: blob.u8(at + 45)?, depth: blob.u8(at + 46)?, flags: blob.u8(at + 47)?, format: blob.u16(table + 2)? & 0xFF, at: images, len: 0
+        x: 0, y: 0
+    }
+    if kind == 1 {
+        return .Some(Placed { at: images + blob.u32(base + nth * 4)?.to_u64(), ..placed })
+    }
+    if kind == 2 {
+        let len = blob.u32(base)?.to_u64()
+        let m = metrics(blob, base + 4, placed.flags, true)?
+        return .Some(Placed { at: images + len * nth, len, x: m.x, y: m.y, ..placed })
+    }
+    if kind == 3 {
+        return .Some(Placed { at: images + blob.u16(base + nth * 2)?.to_u64(), ..placed })
+    }
+    if kind == 4 {
+        for i in 0..blob.u32(base)?.to_u64() {
+            let pair = base + 4 + i * 4
+            if blob.u16(pair)? != glyph { continue }
+            let (start, end) = (blob.u16(pair + 2)?.to_u64(), blob.u16(pair + 6)?.to_u64())
+            if end <= start { return .None }
+            return .Some(Placed { at: images + start, len: end - start, ..placed })
+        }
+    }
+    .None
+}
+
+priv fn metrics(blob: Blob, at: u64, flags: u32, big: bool) -> Option<Metrics> needs { Type } {
+    let (height, width, x, y) = (blob.u8(at)?, blob.u8(at + 1)?, blob.i8(at + 2)?, blob.i8(at + 3)?)
+    if big || flags & 2 == 0 { .Some(Metrics { width, height, x, y }) } else { .Some(Metrics { width, height, x: 0, y: 0 }) }
+}
+
+priv fn Strikes.stored(s: Strikes, blob: Blob, p: Placed) -> Option<Stored> needs { Type } {
+    if p.format == SBIX_PNG { return s.png(p, p.x, p.y, blob.bytes(p.at, p.len)?) }
+    if p.format == 17 {
+        let m = metrics(blob, p.at, p.flags, false)?
+        return s.png(p, m.x, m.y, blob.bytes(p.at + 9, blob.u32(p.at + 5)?.to_u64())?)
+    }
+    if p.format == 18 {
+        let m = metrics(blob, p.at, p.flags, true)?
+        return s.png(p, m.x, m.y, blob.bytes(p.at + 12, blob.u32(p.at + 8)?.to_u64())?)
+    }
+    if p.format == 19 { return s.png(p, p.x, p.y, blob.bytes(p.at + 4, blob.u32(p.at)?.to_u64())?) }
+    if p.depth != 32 { return .None }
+    if p.format == 1 { return raw(p, metrics(blob, p.at, p.flags, false)?, blob, p.at + 5) }
+    if p.format == 6 { return raw(p, metrics(blob, p.at, p.flags, true)?, blob, p.at + 8) }
+    .None
+}
+
+priv fn raw(p: Placed, m: Metrics, blob: Blob, at: u64) -> Option<Stored> needs { Type } {
+    let data = blob.bytes(at, m.width.to_u64() * m.height.to_u64() * 4)?
+    .Some(Stored { ppem: p.ppem, width: m.width, height: m.height, left: m.x, top: m.y, raw: true, data: move data })
+}
+
+priv fn Strikes.png(s: Strikes, p: Placed, left: i32, y: i32, move data: Vec<u8>) -> Option<Stored> {
+    let (width, height) = (u32_at(data, 16)?, u32_at(data, 20)?)
+    if width > 0x7FFF || height > 0x7FFF { return .None }
+    let top = y
+    if s.sbix {
+        if y == 0 && s.apple { top = std.f32.round(-100.0 * (p.ppem.to_f32() / s.upem)).to_i32() }
+        top = top + height.to_i32()
+    }
+    .Some(Stored { ppem: p.ppem, width, height, left, top, raw: false, data: move data })
+}
+
+priv fn resize(src: [u8], w: u64, h: u64, width: u64, height: u64) -> Vec<u8> {
+    if width == 0 || height == 0 { return [] }
+    let across = turned(resample(src, w, h, width), width, h)
+    turned(resample(across, h, width, height), height, width)
+}
+
+priv fn turned(src: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..4u64 { out[(x * h + y) * 4 + c] = src[(y * w + x) * 4 + c] }
+        }
+    }
+    out
+}
+
+priv const MAX_WEIGHTS: i32 = 64
+
+priv fn resample(src: [u8], width: u64, height: u64, new: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(new * height * 4, 0)
+    let unit: f32 = 1.0 / 255.0
+    let ratio = width.to_f32() / new.to_f32()
+    let wide = std.f32.max(ratio, 1.0)
+    let reach = 2.0 * wide
+    let narrow = 1.0 / wide
+    for column in 0..new {
+        let centre = (column.to_f32() + 0.5) * ratio
+        let left = std.num.min(std.num.max(std.f32.floor(centre - reach).to_i32(), 0), width.to_i32() - 1)
+        let right = std.num.min(std.num.max(std.f32.ceil(centre + reach).to_i32(), left + 1), width.to_i32())
+        while right - left > MAX_WEIGHTS {
+            right = right - 1
+            left = left + 1
+        }
+        let weights: Vec<f32> = []
+        let sum: f32 = 0.0
+        for i in left..right {
+            let w = mitchell((i.to_f32() - (centre - 0.5)) * narrow)
+            weights.push(w)
+            sum = sum + w
+        }
+        let share = 1.0 / sum
+        for y in 0..height {
+            let (r, g, b, a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            for i in 0..weights.len() {
+                let at = (y * width + left.to_u64() + i) * 4
+                let w = weights[i]
+                let alpha = src[at + 3].to_f32() * unit
+                r = r + src[at].to_f32() * unit * w * alpha
+                g = g + src[at + 1].to_f32() * unit * w * alpha
+                b = b + src[at + 2].to_f32() * unit * w * alpha
+                a = a + alpha * w
+            }
+            if a != 0.0 {
+                let straight = 1.0 / a
+                r = r * straight
+                g = g * straight
+                b = b * straight
+                a = a * share
+            }
+            let to = (y * new + column) * 4
+            out[to] = (r * 255.0).to_u8()
+            out[to + 1] = (g * 255.0).to_u8()
+            out[to + 2] = (b * 255.0).to_u8()
+            out[to + 3] = (a * 255.0).to_u8()
+        }
+    }
+    out
+}
+
+priv fn mitchell(v: f32) -> f32 {
+    let x = std.f32.abs(v)
+    if x < 1.0 {
+        std.f32.abs((16.0 + x * x * (21.0 * x - 36.0)) / 18.0)
+    } else if x < 2.0 {
+        std.f32.abs((32.0 + x * (-60.0 + x * (36.0 - 7.0 * x))) / 18.0)
+    } else {
+        0.0
+    }
+}
