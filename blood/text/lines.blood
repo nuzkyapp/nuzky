@@ -1,0 +1,466 @@
+namespace nz.text
+
+@derive(Copy, Eq, Show) pub enum Align { Left, Center, Right }
+
+/// A piece of text in one font. `metadata` comes back with each of its glyphs.
+pub struct Span { pub text: str, pub family: str, pub weight: u16, pub metadata: u64 = 0 }
+
+/// How text is laid out.
+pub struct Setting {
+    pub size: f32
+    pub line_height: f32
+    /// None keeps each line whole.
+    pub wrap: Option<f32> = .None
+    /// The room lines are aligned in; None takes `wrap`, or the widest line without one.
+    pub width: Option<f32> = .None
+    /// Layout stops below this height.
+    pub height: Option<f32> = .None
+    pub align: Align = .Left
+    /// A share of the size after every letter.
+    pub letter_spacing: f32 = 0.0
+    /// OpenType features and their values, such as ("tnum", 1).
+    pub features: Vec<(str, u32)> = []
+}
+
+/// `start` and `end` are bytes of the glyph's own line. `x` is where its room of `w` starts; the offsets are shares of
+/// `size`.
+@derive(Copy, Eq, Show) pub struct Glyph {
+    pub start: u64, pub end: u64, pub font: u32, pub weight: u16, pub id: u16, pub size: f32
+    pub x: f32, pub w: f32, pub x_offset: f32, pub y_offset: f32, pub metadata: u64
+}
+
+/// A line as it is drawn, its glyphs from left to right, or from right to left in a paragraph of such a script. `line` is
+/// the line of the text it belongs to, `y` its baseline, `top` its upper edge and `w` its width without a blank at the end.
+@derive(Eq, Show) pub struct Line { pub line: u64, pub glyphs: Vec<Glyph>, pub y: f32, pub top: f32, pub w: f32 }
+
+/// The glyph's key and whole pixel at `scale`, moved by `offset`.
+pub fn Glyph.physical(g: Glyph, offset: (f32, f32), scale: f32) -> (GlyphKey, i32, i32) {
+    let (key, x) = GlyphKey.at(g.font, g.id, g.weight, g.size * scale, std.f32.fma(g.x + g.size * g.x_offset, scale, offset.0))
+    (key, x, std.f32.trunc(std.f32.fma(-(g.size * g.y_offset), scale, offset.1)).to_i32())
+}
+
+/// The bytes each line of `text` starts at, as the layout of captions splits it: at `\n`, `\r`, `\r\n` and `\n\r`.
+pub fn line_starts(text: str) -> Vec<u64> { [r.0 for r in ended_lines(text)] }
+
+priv fn ended_lines(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (start, at) = (0u64, 0u64)
+    while at < text.len() {
+        let b = text.byte(at)
+        if b != 10 && b != 13 {
+            at += 1
+            continue
+        }
+        out.push((start, at))
+        at += if at + 1 < text.len() && text.byte(at + 1) == 23 - b { 2 } else { 1 }
+        start = at
+    }
+    if start < text.len() { out.push((start, text.len())) }
+    out
+}
+
+priv fn text_lines(text: str) -> Vec<(u64, u64)> {
+    let out = ended_lines(text)
+    if out.is_empty() || out[out.len() - 1].1 < text.len() { out.push((text.len(), text.len())) }
+    out
+}
+
+priv fn paragraphs(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if [b for b in std.bytes.of_str(text)].find_index({ b => b >= 127 || (b < 32 && b != 9 && b != 10 && b != 13) }).is_none() {
+        let start: u64 = 0
+        for at in 0..text.len() {
+            if text.byte(at) == 10 {
+                out.push((start, at))
+                start = at + 1
+            }
+        }
+        if start < text.len() { out.push((start, text.len())) }
+    } else {
+        for paragraph in nz.unicode.bidi.BidiInfo.new(text, .None).paragraphs { out.push((paragraph.range.start, paragraph.range.end)) }
+    }
+    [(p.0, without_separator(text, p.0, p.1)) for p in out]
+}
+
+priv fn without_separator(text: str, start: u64, end: u64) -> u64 {
+    let last = end
+    for (at, c) in text[start..end].char_indices() {
+        last = if nz.unicode.bidi.bidi_class(c) == .B { start + at } else { end }
+    }
+    last
+}
+
+@derive(Copy) priv struct Look { end: u64, face: u64 }
+
+priv struct Paragraph { text: str, looks: Vec<Look> }
+
+priv struct Styled { faces: Vec<Span>, setting: Setting }
+
+@derive(Copy) priv struct Cluster {
+    start: u64, end: u64, x_advance: f32, y_offset: f32, x_offset: f32
+    ascent: f32, descent: f32, font: u32, weight: u16, id: u16, metadata: u64
+}
+
+priv struct Word { blank: bool, clusters: Vec<Cluster> }
+
+priv struct Run { level: nz.unicode.bidi.Level, words: Vec<Word> }
+
+@derive(Copy) priv struct Piece { run: u64, from: u64, to: u64 }
+
+priv struct Row { pieces: Vec<Piece> = [], w: f32 = 0.0 }
+
+priv struct Laid { w: f32 = 0.0, ascent: f32 = 0.0, descent: f32 = 0.0, glyphs: Vec<Glyph> = [] }
+
+/// Lays out `spans` one after the other. Lines end where Unicode ends a paragraph, unlike [[line_starts]] in rare cases.
+pub fn Fonts.lay_out(mut f: Fonts, spans: [Span], s: Setting) -> Vec<Line> needs { Type } {
+    let text = ""
+    let ends: Vec<u64> = []
+    for span in spans {
+        text.push(span.text)
+        ends.push(text.len())
+    }
+    let lines: Vec<Paragraph> = []
+    for range in paragraphs(text) {
+        let looks: Vec<Look> = []
+        for face in 0..ends.len() {
+            let (from, to) = (if face == 0 { 0 } else { ends[face - 1] }, std.num.min(ends[face], range.1))
+            if std.num.max(from, range.0) < to { looks.push(Look { end: to - range.0, face }) }
+        }
+        lines.push(Paragraph { text: text[range.0..range.1].clone(), looks })
+    }
+    if lines.is_empty() { lines.push(Paragraph { text: "", looks: [] }) }
+    let faces = [Span { text: "", family: span.family.clone(), weight: span.weight, metadata: span.metadata } for span in spans]
+    let setting = Setting { features: [(x.0.clone(), x.1) for x in s.features], ..s.clone() }
+    f.lay_out_lines(lines, Styled { faces, setting })
+}
+
+fn Fonts.lay_out_lines(mut f: Fonts, lines: [Paragraph], s: Styled) -> Vec<Line> needs { Type } {
+    let out: Vec<Line> = []
+    let line_height = s.setting.line_height
+    let top: f32 = 0.0
+    for line in 0..lines.len {
+        if s.setting.height is .Some(height) { if top > height { return out } }
+        let (rtl, runs) = f.runs_of(lines[line], s)
+        for laid in move laid_rows(rtl, runs, rows_of(rtl, runs, s.setting), s.setting) {
+            let Laid { w, ascent, descent, glyphs } = move laid
+            let y = top + (line_height - (ascent + descent)) / 2.0 + ascent
+            if s.setting.height is .Some(height) { if y - ascent > height { return out } }
+            let line_top = top
+            top += line_height
+            if y + descent < 0.0 { continue }
+            out.push(Line { line, glyphs, y, top: line_top, w })
+        }
+    }
+    out
+}
+
+priv fn face_at(looks: [Look], at: u64) -> u64 {
+    for look in looks { if at < look.end { return look.face } }
+    if looks.is_empty() { 0 } else { looks[looks.len - 1].face }
+}
+
+priv fn alike(a: Span, b: Span) -> bool { a.weight == b.weight && a.family == b.family }
+
+priv fn Fonts.runs_of(mut f: Fonts, line: Paragraph, s: Styled) -> (bool, Vec<Run>) needs { Type } {
+    let info = nz.unicode.bidi.BidiInfo.new(line.text, .None)
+    let runs: Vec<Run> = []
+    if info.paragraphs.is_empty() { return (false, runs) }
+    for paragraph in info.paragraphs {
+        let (rtl, levels) = (paragraph.level.is_rtl(), line_levels(line.text, info, paragraph.level))
+        let start = paragraph.range.start
+        for at in start + 1..=paragraph.range.end {
+            if at < paragraph.range.end && levels[at] == levels[start] { continue }
+            runs.push(f.run_of(line, s, start, at, rtl, levels[start]))
+            start = at
+        }
+    }
+    if std.text.contains(line.text, "\t") { stop_at_tabs(line.text, mut runs) }
+    (info.paragraphs[0].level.is_rtl(), runs)
+}
+
+priv const TAB_WIDTH: f32 = 8.0
+
+priv fn stop_at_tabs(text: str, mut runs: Vec<Run>) {
+    let x: f32 = 0.0
+    for run in mut runs {
+        for word in mut run.words {
+            for c in mut word.clusters {
+                if c.end == c.start + 1 && text.byte(c.start) == 9 {
+                    let tab = TAB_WIDTH * c.x_advance
+                    c.x_advance = (std.f32.floor(x / tab) + 1.0) * tab - x
+                }
+                x += c.x_advance
+            }
+        }
+    }
+}
+
+priv fn line_levels(text: str, info: nz.unicode.bidi.BidiInfo, base: nz.unicode.bidi.Level) -> Vec<nz.unicode.bidi.Level> {
+    let levels = info.levels.clone()
+    let from: Option<u64> = .Some(0)
+    for (at, c) in text.char_indices() {
+        match info.original_classes[at] {
+            .RLE | .LRE | .RLO | .LRO | .PDF | .BN => {}
+            .B | .S => {
+                for i in (from ?? at)..at + std.text.scalar_len(text.byte(at)) { levels[i] = base }
+                from = .None
+            }
+            .WS | .FSI | .LRI | .RLI | .PDI => { if from.is_none() { from = .Some(at) } }
+            _ => { from = .None }
+        }
+    }
+    if from is .Some(start) { for i in start..levels.len() { levels[i] = base } }
+    levels
+}
+
+priv fn Fonts.run_of(mut f: Fonts, line: Paragraph, s: Styled, start: u64, end: u64, line_rtl: bool, level: nz.unicode.bidi.Level) -> Run needs { Type } {
+    let text: view str = line.text[start..end]
+    let rtl = level.is_rtl()
+    let words: Vec<Word> = []
+    let word_start = start
+    for stop in nz.unicode.linebreak.linebreaks(text) {
+        let at = start + stop.0
+        if at > start && at < end {
+            if is_punctuation(line.text.byte(at - 1)) && is_punctuation(line.text.byte(at)) {
+                if f.joins(line.text[at - 1..at + 1], s.faces[face_at(line.looks, at)], s.setting.features) { continue }
+            }
+        }
+        let blanks = at
+        let in_blanks = false
+        for (i, c) in line.text[word_start..at].char_indices() {
+            let blank = nz.unicode.char.is_whitespace(c)
+            if blank && !in_blanks { blanks = word_start + i }
+            if !blank { blanks = at }
+            in_blanks = blank
+        }
+        if word_start < blanks { words.push(Word { blank: false, clusters: f.word(line, s, word_start, blanks, rtl) }) }
+        while blanks < at {
+            let next = blanks + std.text.scalar_len(line.text.byte(blanks))
+            words.push(Word { blank: true, clusters: f.word(line, s, blanks, next, rtl) })
+            blanks = next
+        }
+        word_start = at
+    }
+    if line_rtl { for word in mut words { word.clusters.reverse() } }
+    if line_rtl != rtl { words.reverse() }
+    Run { level, words }
+}
+
+priv fn is_punctuation(b: u8) -> bool { b > 32 && b < 127 && !std.text.is_ascii_alnum(b) }
+
+priv fn Fonts.joins(mut f: Fonts, pair: view str, face: Span, features: [(str, u32)]) -> bool needs { Type } {
+    let run = f.fallback(face.family, face.weight, [])
+    let .Some(font) = f.next(mut run) else { return false }
+    let shaped = f.shape(font, face.weight, pair, false, features)
+    if shaped.len() != 2 { return shaped.len() < 2 }
+    for i in 0..2u64 { if shaped[i].id.to_u32() != f.nominal(font, face.weight, pair.byte(i).to_u32()) { return true } }
+    false
+}
+
+priv fn Fonts.word(mut f: Fonts, line: Paragraph, s: Styled, start: u64, end: u64, rtl: bool) -> Vec<Cluster> needs { Type } {
+    let out: Vec<Cluster> = []
+    let from = start
+    if line.looks.len() > 1 {
+        let word: view str = line.text[start..end]
+        let (at, face) = (0u64, face_at(line.looks, start))
+        while at < word.len() {
+            let here = face_at(line.looks, start + at)
+            if here != face && !alike(s.faces[here], s.faces[face]) {
+                f.shape_run(mut out, line, s, from, start + at, rtl)
+                from = start + at
+                face = here
+            }
+            at = std.text.next_grapheme(word, at)
+        }
+    }
+    f.shape_run(mut out, line, s, from, end, rtl)
+    out
+}
+
+priv fn scripts_of(text: view str) -> Vec<str> {
+    let found: Vec<nz.unicode.script.Script> = []
+    for c in text.chars() {
+        let script = nz.unicode.script.script(c)
+        match script {
+            .Common | .Inherited | .Latin | .Unknown => {}
+            _ => { if !found.contains(script) { found.push(script) } }
+        }
+    }
+    ["$script"["Script.".len()..].clone() for script in found]
+}
+
+priv fn Fonts.shape_run(mut f: Fonts, mut out: Vec<Cluster>, line: Paragraph, s: Styled, start: u64, end: u64, rtl: bool) needs { Type } {
+    let text: view str = line.text[start..end]
+    let face = face_at(line.looks, start)
+    let weight = s.faces[face].weight
+    let fonts = f.fallback(s.faces[face].family, weight, scripts_of(text))
+    let .Some(first) = f.next(mut fonts) else { return }
+    let clusters = f.clusters(first, weight, line, s, start, end, rtl)
+    let missing = [c.start for c in clusters if c.id == 0]
+    while !missing.is_empty() {
+        let .Some(font) = f.next(mut fonts) else { break }
+        let found = f.clusters(font, weight, line, s, start, end, rtl)
+        let still = [c.start for c in found if c.id == 0]
+        let i: u64 = 0
+        while i < found.len() {
+            let (from, to) = (found[i].start, found[i].end)
+            if !missing.contains(from) || still.contains(from) {
+                i += 1
+                continue
+            }
+            missing.retain({ at => at < from || at >= to })
+            let put = clusters.find_index({ c => c.start >= from && c.end <= to }) ?? clusters.len()
+            let rest = put
+            while rest < clusters.len() && clusters[rest].start >= from && clusters[rest].end <= to { rest += 1 }
+            let merged = clusters.slice(0, put)
+            while i < found.len() && found[i].start >= from && found[i].end <= to {
+                merged.push(found[i])
+                i += 1
+            }
+            for c in clusters.view_of()[rest..clusters.len()] { merged.push(c) }
+            clusters = merged
+        }
+    }
+    for c in clusters { out.push(c) }
+}
+
+priv fn Fonts.clusters(mut f: Fonts, font: u32, weight: u16, line: Paragraph, s: Styled, start: u64, end: u64, rtl: bool) -> Vec<Cluster> needs { Type } {
+    let (ascent, descent) = f.line_metrics(font, weight) ?? (0.0, 0.0)
+    let out: Vec<Cluster> = []
+    for g in f.shape(font, weight, line.text[start..end], rtl, s.setting.features) {
+        let at = start + g.cluster
+        let face = face_at(line.looks, at)
+        out.push(Cluster {
+            start: at, end, x_advance: g.x_advance + s.setting.letter_spacing, x_offset: g.x_offset, y_offset: g.y_offset
+            ascent, descent, font, weight: s.faces[face].weight, id: g.id, metadata: s.faces[face].metadata
+        })
+    }
+    let len = out.len()
+    for step in 1..len {
+        let (at, beside) = if rtl { (step, step - 1) } else { (len - 1 - step, len - step) }
+        out[at].end = if out[at].start == out[beside].start { out[beside].end } else { out[beside].start }
+    }
+    out
+}
+
+priv fn Word.width(w: Word, size: f32) -> f32 {
+    let width: f32 = 0.0
+    for c in w.clusters { width += size * c.x_advance }
+    width
+}
+
+priv fn Row.add(mut row: Row, piece: Piece, width: f32) {
+    if piece.from == piece.to { return }
+    row.pieces.push(piece)
+    row.w += width
+}
+
+priv fn rows_of(rtl: bool, runs: [Run], s: Setting) -> Vec<Row> {
+    let .Some(limit) = s.wrap else { return whole_row(rtl, runs, s.size) }
+    let rows: Vec<Row> = []
+    let row = Row {}
+    for run in 0..runs.len {
+        let words = runs[run].words.view_of()
+        let along = rtl == runs[run].level.is_rtl()
+        let (width, before_blank): (f32, f32) = (0.0, 0.0)
+        let fitting: u64 = 0
+        for step in 0..words.len {
+            let i = if along { step } else { words.len - 1 - step }
+            let (blank, word) = (words[i].blank, words[i].width(s.size))
+            if row.w + (width + word) <= limit || (blank && row.w + width <= limit) {
+                if blank { before_blank = width }
+                width += word
+                continue
+            }
+            if width > 0.0 {
+                if step > 0 && words[if along { i - 1 } else { i + 1 }].blank {
+                    row.add(piece(run, fitting, step - 1, words.len, along), before_blank)
+                } else {
+                    row.add(piece(run, fitting, step, words.len, along), width)
+                }
+            }
+            if !row.pieces.is_empty() { rows.push(std.mem.replace(mut row, Row {})) }
+            width = if blank { 0.0 } else { word }
+            fitting = if blank { step + 1 } else { step }
+        }
+        row.add(piece(run, fitting, words.len, words.len, along), width)
+    }
+    if !row.pieces.is_empty() { rows.push(move row) }
+    rows
+}
+
+priv fn piece(run: u64, from: u64, to: u64, words: u64, along: bool) -> Piece {
+    if along { Piece { run, from, to } } else { Piece { run, from: words - to, to: words - from } }
+}
+
+priv fn whole_row(rtl: bool, runs: [Run], size: f32) -> Vec<Row> {
+    let row = Row {}
+    for run in 0..runs.len {
+        let words = runs[run].words.view_of()
+        let along = rtl == runs[run].level.is_rtl()
+        // cosmic-text leaves out a first run that goes against its line, such as the number in "123 שלום".
+        if run == 0 && !along { continue }
+        let width: f32 = 0.0
+        for step in 0..words.len { width += words[if along { step } else { words.len - 1 - step }].width(size) }
+        row.add(Piece { run, from: 0, to: words.len }, width)
+    }
+    if row.pieces.is_empty() { [] } else { [move row] }
+}
+
+priv fn drawn_order(levels: [u8]) -> Vec<u64> {
+    let order = Vec.from_fn<u64>(levels.len, { i => i })
+    let (least, most) = (255u8, 0u8)
+    for level in levels {
+        least = std.num.min(least, level)
+        most = std.num.max(most, level)
+    }
+    while most >= least | 1 {
+        let start: u64 = 0
+        while start < levels.len {
+            if levels[order[start]] < most {
+                start += 1
+                continue
+            }
+            let end = start + 1
+            while end < levels.len && levels[order[end]] >= most { end += 1 }
+            for i in 0..(end - start) / 2 { order.swap(start + i, end - 1 - i) }
+            start = end
+        }
+        most -= 1
+    }
+    order
+}
+
+priv fn laid_rows(rtl: bool, runs: [Run], rows: [Row], s: Setting) -> Vec<Laid> {
+    let widest: f32 = 0.0
+    for row in rows { widest = std.f32.max(widest, row.w) }
+    let line_width = if s.width is .Some(width) { width } else { s.wrap ?? widest }
+    let out: Vec<Laid> = []
+    for row in rows {
+        let room = std.f32.max(line_width - row.w, 0.0)
+        let moved = match (s.align, rtl) { (.Left, true) | (.Right, false) => room, (.Center, _) => room / 2.0, _ => 0.0 }
+        let x = if rtl { line_width - moved } else { moved }
+        let laid = Laid { w: row.w }
+        let order = drawn_order([runs[p.run].level.number for p in row.pieces])
+        if rtl { order.reverse() }
+        for at in order {
+            let piece = row.pieces[at]
+            for word in runs[piece.run].words.view_of()[piece.from..piece.to] {
+                for c in word.clusters {
+                    let w = s.size * c.x_advance
+                    if rtl { x -= w }
+                    laid.glyphs.push(Glyph {
+                        start: c.start, end: c.end, font: c.font, weight: c.weight, id: c.id, size: s.size
+                        x, w, x_offset: c.x_offset, y_offset: c.y_offset, metadata: c.metadata
+                    })
+                    if !rtl { x += w }
+                    laid.ascent = std.f32.max(laid.ascent, s.size * c.ascent)
+                    laid.descent = std.f32.max(laid.descent, s.size * c.descent)
+                }
+            }
+        }
+        out.push(laid)
+    }
+    if out.is_empty() { out.push(Laid {}) }
+    out
+}

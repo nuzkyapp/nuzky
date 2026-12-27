@@ -48,6 +48,12 @@ uint32_t nzt_shaper_coords(hb_font_t *font, int32_t *out, size_t cap) {
     return len;
 }
 
+uint32_t nzt_shaper_glyph(hb_font_t *font, uint32_t character) {
+    hb_codepoint_t glyph = 0;
+    hb_font_get_nominal_glyph(font, character, &glyph);
+    return glyph;
+}
+
 uint32_t nzt_shape(hb_font_t *font, const uint8_t *text, size_t text_len, int32_t rtl, const uint32_t *features,
                    size_t features_len, int32_t *out, size_t cap) {
     hb_buffer_t *buffer = hb_buffer_create();
@@ -101,7 +107,10 @@ int32_t nzt_scaler_vary(FT_Face face, const int32_t *coords, size_t len) {
     return FT_Set_Var_Blend_Coordinates(face, (FT_UInt)count, fixed);
 }
 
-int32_t nzt_scaler_size(FT_Face face, int32_t size) { return FT_Set_Char_Size(face, size, size, 72, 72); }
+int32_t nzt_scaler_size(FT_Face face, int32_t size) {
+    FT_Size_RequestRec request = {FT_SIZE_REQUEST_TYPE_NOMINAL, size, size, 0, 0};
+    return FT_Request_Size(face, &request);
+}
 
 uint32_t nzt_scaler_instruct_control(FT_Face face) { return ((TT_Size)face->size)->GS.instruct_control; }
 

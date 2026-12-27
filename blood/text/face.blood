@@ -87,7 +87,8 @@ fn Open.outline(mut o: Open, library: Library, glyph: u32, size: f32) -> Option<
     let asked = (size * 64.0).to_i32()
     if asked <= 0 { return .None }
     let hinted = match o.hinter { .TrueType { whole } => whole, _ => false }
-    let rounded = if hinted { ((asked + 32) >> 6) << 6 } else { asked }
+    let rounded = if hinted { ((std.f64.round(size.to_f64() * 64.0).to_i32() + 32) >> 6) << 6 } else { asked }
+    if rounded == 0 { return .Some([]) }
     let how = FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LCD | (if o.hinter == .Auto { FT_LOAD_FORCE_AUTOHINT } else { FT_LOAD_NO_AUTOHINT })
     let drawn = o.set_size(scaler, rounded) && Type.scaler_load(scaler, glyph, how) == 0
     let off = match o.hinter { .TrueType { .. } => Type.scaler_instruct_control(scaler) & 1 != 0, _ => false }

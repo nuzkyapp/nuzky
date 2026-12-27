@@ -12,6 +12,7 @@ pub shareable extern service Type {
     priv fn shaper_vary(shaper: Shaper, tag: u32, value: f32) = "nzt_shaper_vary"
     priv fn shaper_coords(shaper: Shaper, mut out: [i32]) -> u32 = "nzt_shaper_coords"
     priv fn shaper_metric_delta(shaper: Shaper, tag: u32) -> f32 = "hb_ot_metrics_get_variation"
+    priv fn shaper_glyph(shaper: Shaper, character: u32) -> u32 = "nzt_shaper_glyph"
     priv fn shape(shaper: Shaper, text: [u8], rtl: i32, features: [u32], mut out: [i32]) -> u32 = "nzt_shape"
     priv fn shaper_close(shaper: Shaper) = "hb_font_destroy"
 

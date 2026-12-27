@@ -3,6 +3,8 @@ Makes FreeType draw outlines as skrifa does, which drew every project so far.
 ftoption.h, sfobjs.c: skrifa looks at outlines alone. FreeType would take the size of a picture the font has near the
 size asked for, and leaves out the outlines of a font with coloured pictures.
 afadjust.c: skrifa's hinter for fonts without instructions has no spacing between a letter and its accent.
+aflatin.c: skrifa moves every serif with its stem, also one with another edge in between, and leaves the first edge of a
+letter where it is, which FreeType compares with memory before the list.
 ttload.c: skrifa takes the number of functions a font states; one with more is drawn without hints.
 ttgload.c: skrifa never lets a font leave the backward compatibility of ClearType.
 ttobjs.c: skrifa scales the control values with the precision of an older FreeType, and has less room for the stack.
@@ -27,6 +29,26 @@ ttobjs.c: skrifa scales the control values with the precision of an older FreeTy
      /* Binary search for database entry */
      FT_Offset  low  = 0;
      FT_Offset  high = AF_ADJUSTMENT_DATABASE_LENGTH - 1;
+--- a/src/autofit/aflatin.c
++++ b/src/autofit/aflatin.c
+@@ -4677,7 +4677,7 @@
+             bottom = edge;
+           }
+ 
+-          if ( delta < 64 + 32 )
++          if ( 0 && delta < 64 + 32 )
+           {
+             /* take care of outline orientation while computing extrema */
+             min_pos = FT_MIN( FT_MIN( FT_MIN( top->first->first->v,
+@@ -4805,7 +4805,7 @@
+           }
+         }
+ 
+-        if ( edge + 1 < edge_limit                                   &&
++        if ( edge > edges && edge + 1 < edge_limit                   &&
+              edge[1].flags & AF_EDGE_DONE                            &&
+              ( top_to_bottom_hinting ? ( edge->pos < edge[1].pos )
+                                      : ( edge->pos > edge[1].pos ) ) )
 --- a/src/sfnt/sfobjs.c
 +++ b/src/sfnt/sfobjs.c
 @@ -901,10 +901,6 @@
