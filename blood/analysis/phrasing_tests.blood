@@ -1,0 +1,44 @@
+namespace nz.analysis.phrasing
+
+priv fn found(language: nz.analysis.Language, text: str) -> Vec<str> {
+    let words = nz.unicode.split_whitespace(text)
+    let out: Vec<str> = []
+    for (a, b) in number_ranges(language, words) {
+        let run: Vec<str> = []
+        for i in a..=b { run.push(words[i].to_owned()) }
+        out.push(std.text.join(run, " "))
+    }
+    out
+}
+
+test "a_range_of_numbers_runs_from_the_first_to_the_unit" {
+    for (text, range) in [
+        ("ušetříte 10 až 15 procent nákladů", "10 až 15 procent"),
+        ("trvá to od 5 do 10 minut.", "5 do 10 minut."),
+        ("vyjde to na 10 000 až 15 000 korun a dost", "10 000 až 15 000 korun"),
+        ("za dva nebo tři dny", "dva nebo tři dny"),
+        ("mezi 5 a 10 lidmi", "5 a 10 lidmi"),
+        ("stojí dva nebo tři tisíce korun", "dva nebo tři tisíce korun"),
+        ("10 – 15 procent", "10 – 15 procent"),
+        ("stálo to 10, až 15 lidí přišlo", ""),
+        ("mám 3 psy a 2 kočky", ""),
+        ("zhruba 10 až 15 % nákladů", "10 až 15 %"),
+        ("za dvě stě až tři sta korun", "dvě stě až tři sta korun"),
+        ("jdu do 10 obchodů", ""),
+    ] {
+        let want: Vec<str> = if range == "" { [] } else { [range.clone()] }
+        assert found(.Czech, text) == want
+    }
+    for (text, range) in [
+        ("it takes 10 to 15 percent of it", "10 to 15 percent"),
+        ("two or three days later", "two or three days"),
+        ("about fifteen to twenty minutes", "fifteen to twenty minutes"),
+        ("between 5 and 10 people came", "5 and 10 people"),
+        ("I have 5 and 10 is enough", ""),
+        ("I went to 3 shops", ""),
+        ("I need 20 to do it", ""),
+    ] {
+        let want: Vec<str> = if range == "" { [] } else { [range.clone()] }
+        assert found(.English, text) == want
+    }
+}

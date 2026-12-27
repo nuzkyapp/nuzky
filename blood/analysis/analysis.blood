@@ -1,0 +1,30 @@
+/// Deterministic local editing analysis. Times are half-open microsecond ranges relative to the media/container origin, or
+/// to the supplied timeline audio.
+namespace nz.analysis
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Range {
+    pub start_us: i64
+    pub end_us: i64
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Segment {
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Transcript {
+    /// Detected ISO language, or the requested code. "auto" if no speech was found.
+    pub language: str
+    pub words: Vec<nz.model.speech.Word>
+    pub segments: Vec<Segment>
+    /// The language Whisper clearly hears in it, whatever was requested.
+    @nz.serde.Serde(skip: true, default: true)
+    pub heard: Option<str> = .None
+}

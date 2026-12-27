@@ -1,0 +1,40 @@
+namespace nz.analysis
+
+priv fn transcript(text: str) -> Transcript {
+    let words: Vec<nz.model.speech.Word> = []
+    for word in nz.unicode.split_whitespace(text) {
+        let at = words.len().to_i64() * 200000
+        words.push(nz.model.speech.Word { start_us: at, end_us: at + 180000, text: word.to_owned(), probability: 1.0 })
+    }
+    Transcript { language: "cs", words, segments: [] }
+}
+
+test "conservative_cs_and_stutter_keep_last_copy" {
+    let ranges = filler_words(transcript("Ehm je je je to prostě jednoduché jakoby nic hmm"), "cs")
+    assert ranges.map { r => r.start_us } == [0, 200000, 400000, 1800000]
+    assert filler_words(transcript("To, prostě, funguje"), "cs") == [gap(200000, 380000)]
+    assert filler_words(transcript("Je. Je to tak"), "cs").is_empty()
+}
+
+/// Peaks of a file whose room is at 2 and speech at 120, with voice loud at the 20 ms peaks from the first number of each
+/// pair to the second.
+priv fn peaks(voice: [(u64, u64)]) -> Vec<u8> {
+    let peaks: Vec<u8> = Vec.filled<u8>(200, 2)
+    for i in 0..30u64 { peaks[i] = 120 }
+    for (from, to) in voice { for i in from..to { peaks[i] = 110 } }
+    peaks
+}
+
+priv fn gap(start_us: i64, end_us: i64) -> Range { Range { start_us, end_us } }
+
+test "a_hesitation_parted_from_both_words_by_quiet_is_found_whole" {
+    assert hesitations(peaks([(50, 65)]), [gap(800000, 1500000)]) == [.Some(gap(1000000, 1300000))]
+    let voice = peaks([(50, 57), (58, 65), (68, 76)])
+    assert hesitations(voice, [gap(800000, 1700000)]) == [.Some(gap(1000000, 1520000))]
+}
+
+test "sound_running_into_a_word_is_the_word" {
+    assert hesitations(peaks([(40, 60)]), [gap(800000, 1500000)]) == [.None]
+    assert hesitations(peaks([(40, 45), (50, 60)]), [gap(800000, 1500000)]) == [.Some(gap(1000000, 1200000))]
+    assert hesitations(peaks([(60, 75)]), [gap(800000, 1500000)]) == [.None]
+}

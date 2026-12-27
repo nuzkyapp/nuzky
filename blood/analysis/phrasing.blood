@@ -1,0 +1,438 @@
+namespace nz.analysis
+
+/// The language whose small words are known. Any other is split by punctuation, pauses and short words alone.
+@derive(Copy, Eq, Show) pub enum Language {
+    English
+    /// Czech and Slovak, whose small words work alike.
+    Czech
+    Other
+}
+
+/// The language of `texts`, known by its small words, which make up a third and more of ordinary speech.
+pub fn Language.of(texts: [view str]) -> Language {
+    let words: u64 = 0
+    let english: u64 = 0
+    let czech: u64 = 0
+    for text in texts {
+        for word in nz.unicode.split_whitespace(text) {
+            let small = nz.analysis.phrasing.core(word)
+            words += 1
+            if Language.English.role(small) != .Plain { english += 1 }
+            if Language.Czech.role(small) != .Plain { czech += 1 }
+        }
+    }
+    if std.num.max(english, czech) * 5 < std.num.max(words, 1) { return .Other }
+    if english >= czech { .English } else { .Czech }
+}
+
+fn Language.role(language: Language, word: str) -> nz.analysis.phrasing.Role { nz.analysis.phrasing.role_in(language, word) }
+
+/// Whether `text` names a number worth remembering, unlike "one" or "dva".
+fn Language.is_number(language: Language, text: str) -> bool { nz.analysis.phrasing.is_number(language, text) }
+
+/// Whether `text` has a capital that inside a sentence only a name gets, in a language known not to give one to others.
+fn Language.is_capital(language: Language, text: str) -> bool {
+    if language == .Other || !nz.analysis.phrasing.starts_upper(text) { return false }
+    let word = nz.analysis.phrasing.core(text)
+    word != "i" && !word.starts_with("i'")
+}
+
+/// Whether `text` says too little to stand out in a caption, however loud: a small word or one that only fills or softens
+/// a sentence.
+fn Language.is_weak(language: Language, text: str) -> bool { nz.analysis.phrasing.is_weak(language, text) }
+
+/// Which words belong together on screen: how much a caption loses when it ends between two words. A preposition holds on
+/// to its noun, a number to its unit, a negation to its verb and a Czech enclitic to the word before it, while a comma, a
+/// pause or a new clause is where a reader expects the next caption.
+namespace nz.analysis.phrasing
+
+/// What a small word does to the words around it.
+@derive(Copy, Eq) enum Role {
+    /// Says nothing without the next word: "to", "my", "not", "v", "každý".
+    Leads
+    /// Starts a clause: "because", "že".
+    Opens
+    /// The subject before its verb: "I", "já".
+    Subject
+    /// A verb that needs another: "have", "will", "můžu".
+    Helps
+    /// Leans on the word before it: "ago", "se", "jsem".
+    Follows
+    /// Colours the word after it: "really", "úplně".
+    Modifies
+    Plain
+}
+
+priv const LEADS_TO_NEXT: i32 = 160
+/// A preposition before "the" or "můj": the break before the noun is the worse one.
+priv const LEADS_TO_SMALL: i32 = 90
+priv const OPENS_NEXT: i32 = 160
+priv const SUBJECT_AND_VERB: i32 = 110
+priv const HELPS_NEXT: i32 = 60
+priv const MODIFIES_NEXT: i32 = 70
+priv const LEANS_BACK: i32 = 110
+priv const NUMBER_AND_UNIT: i32 = 260
+/// Inside "10 až 15 procent", on top of what else holds the words together: only a limit of words or characters parts it,
+/// and then the number still stays with its unit.
+priv const RANGE: i32 = 1000
+priv const NAME: i32 = 130
+priv const SHORT_WORD: i32 = 60
+priv const PLAIN: i32 = 20
+priv const BEFORE_CLAUSE: i32 = -35
+priv const AFTER_COMMA: i32 = -90
+priv const BEFORE_UNMARKED_SENTENCE: i32 = -120
+priv const BEFORE_CAPITAL: i32 = -20
+/// A pause of 10 ms takes a point off, up to this many.
+priv const MOST_FOR_PAUSE: i64 = 45
+/// From here on a capital after a pause starts a sentence rather than a name.
+priv const LONG_PAUSE: i32 = 30
+
+priv const ENGLISH: [(Role, str); 6] = [
+    (
+        .Leads,
+        r#"a an the my your his our their its this these those some any every each no not of in on at to for from with
+        by about into onto over under between through during without within against before after as than per via
+        like zero one two three four five six seven eight nine ten twenty fifty hundred thousand million few many
+        much another other same whole first last next best new old big small good bad great little own right-hand mr
+        mrs don't doesn't didn't won't can't couldn't wouldn't shouldn't isn't aren't wasn't weren't haven't hasn't
+        hadn't cannot"#,
+    ),
+    (
+        .Opens,
+        r#"and but or so because if when while where who which what why how that although since until unless whether"#,
+    ),
+    (
+        .Subject,
+        r#"i you he she it we they there i'm i've i'll i'd you're you've you'll you'd he's she's it's it'll we're we've
+        we'll we'd they're they've they'll they'd that's there's here's what's let's"#,
+    ),
+    (
+        .Helps,
+        r#"is are was were am be been have has had do does did will would can could should must may might gonna wanna
+        going want need get got make"#,
+    ),
+    (
+        .Follows,
+        r#"ago too me him her them us enough myself yourself itself themselves"#,
+    ),
+    (
+        .Modifies,
+        r#"very really most more only just even never always still quite pretty almost"#,
+    ),
+]
+
+priv const CZECH: [(Role, str); 6] = [
+    (
+        .Leads,
+        r#"v ve na do z ze s k ke ku o u po při pro za před přes bez od ode podle kolem okolo mezi nad pod proti kvůli
+        díky během místo skrz včetně vedle mimo kromě vůči můj moje mého mém mou moji mých mým tvůj tvoje tvou svůj
+        svoje svou svého svých svému svým náš naše naší našich našem váš vaše vaší vašich jeho její jejich ten ta to
+        toho tomu tom té tu těch těm tento tato toto tenhle tahle tohle tyhle každý každá každé každou nějaký nějaká
+        nějaké nějakou žádný žádná žádné žádnou jeden jedna jedno jednu dva dvě tři čtyři pět šest sedm osm devět
+        deset sto tisíc milion pár ne ani celý celá celé celou první další poslední nový nová nové velký velká velké
+        dobrý dobrá dobré pre cez podľa medzi môj moja nie"#,
+    ),
+    (
+        .Opens,
+        r#"a i ale že aby když protože nebo jestli jestliže pokud kdyby zda než co kdo kde kdy kam kudy jak jaký jaká
+        jaké proč který která které kteří kterou kterého kterých kterým takže tak proto potom pak jako až dokud
+        přestože keď pretože lebo alebo ako čo prečo ktorý ktorá ktoré ktorí"#,
+    ),
+    (
+        .Subject,
+        r#"já ty on ona ono my vy oni ja ony"#,
+    ),
+    (
+        .Helps,
+        r#"je jsou byl byla bylo byli bude budu budeš budeme budete budou mám máš má máme máte mají měl měla měli můžu
+        můžeš může můžeme můžete mohou musím musíš musí musíme musíte chci chceš chce chceme chcete není nejsem
+        nejsou nemám nemáš nemá nemáme nemůžu nemůžeš nemůže nemusím nemusíš nemusí nechci nebyl nebyla nebylo
+        nebude nebudu začal začala jde sú môžem môžeš môže"#,
+    ),
+    (
+        .Follows,
+        r#"se si jsem jsi jsme jste bych bys by bychom byste mi ti mu ho ji jí mě tě nás vás nám vám jim li totiž však
+        prý sis ses sa som sme ste"#,
+    ),
+    (
+        .Modifies,
+        r#"nikdy vždy mnohem velmi úplně fakt opravdu příliš docela strašně hrozně jen jenom pouze víc více nejvíc méně
+        nejen pořád skoro hodně moc veľmi"#,
+    ),
+]
+
+/// Pairs that read as one word whatever their own words do.
+priv const PAIRS: [(str, str); 24] = [
+    ("kind", "of"), ("sort", "of"), ("lot", "of"), ("because", "of"), ("out", "of"), ("instead", "of"),
+    ("such", "as"), ("each", "other"), ("right", "now"), ("as", "well"), ("you", "know"), ("i", "mean"),
+    ("so", "much"), ("so", "many"), ("as", "much"), ("as", "many"), ("at", "all"), ("no", "one"), ("se", "mnou"),
+    ("se", "sebou"), ("a", "tak"), ("tak", "jo"), ("co", "nejvíc"), ("co", "nejvíce"),
+]
+
+priv const WEAK_ENGLISH: str =
+    r#"probably maybe actually basically literally obviously definitely certainly perhaps anyway well okay yeah yes
+    today here then again also somehow someone somebody something somewhere everyone everybody everything anyone
+    anybody anything thing things stuff people guys whatever kind sort feel feels feeling felt think thinks thinking
+    thought know knows knowing knew wonder wondering wondered mean means said says saying tell telling talk talking
+    look looks looking come comes coming goes went gone doing done making made take takes taking took give gives
+    giving gave keep keeps keeping kept start started trying tried paying getting walk being having around above
+    below along together almost already later since"#
+
+priv const WEAK_CZECH: str =
+    r#"třeba možná asi vlastně prostě určitě samozřejmě nějak někdo něco někde někdy někoho nikdo nikoho všichni
+    všechno všechny všem každopádně tady tam teď teďka dneska dnes včera zase znovu potom později trochu trošku
+    jasně dobře dobrý jinak jenže hlavně právě stejně zatím věc věci lidi lidé lidí člověk myslím myslíš myslel říct
+    říkám říká říkal řekl řekla vím víš víte vědět dělat dělám dělá dělal udělat udělal jít jdeme šel přišel vypadá
+    mohli mohl mohla měli chtěl chtěla dát dal dala vzít vzal nechat začít takhle takový taková takové tím tomhle"#
+
+/// Numbers worth remembering.
+priv const NUMBERS_ENGLISH: str =
+    r#"zero three four five six seven eight nine ten twenty thirty forty fifty hundred thousand million billion"#
+
+priv const NUMBERS_CZECH: str =
+    r#"nula nulu tři čtyři pět šest sedm osm devět deset dvacet třicet padesát sto tisíc milion milionů miliarda"#
+
+/// Other words that count.
+priv const COUNTS_ENGLISH: str =
+    r#"one two eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen sixty seventy eighty ninety"#
+
+priv const COUNTS_CZECH: str =
+    r#"jeden jedna jedno jednu dva dvě dvou tří čtyř pěti šesti sedmi osmi devíti deseti jedenáct dvanáct třináct
+    čtrnáct patnáct patnácti šestnáct sedmnáct osmnáct devatenáct šedesát sedmdesát osmdesát devadesát stě dvaceti
+    třiceti čtyřicet padesáti sta set stovky tisíce tisíců miliony milióny"#
+
+/// Whether `word` is one of those in `list`, which blanks part.
+fn holds(list: str, word: str) -> bool {
+    if word.is_empty() || std.text.find_byte_from(word, 0, { b => b <= ' ' }).is_some() { return false }
+    let from: u64 = 0
+    while (try std.text.find_from(list, word, from)) is .Ok(at) {
+        let end = at + word.len
+        if (at == 0 || list.byte(at - 1) <= ' ') && (end == list.len || list.byte(end) <= ' ') { return true }
+        from = end
+    }
+    false
+}
+
+fn any_char(text: str, is: u32 -> bool) -> bool {
+    for c in text.chars() { if is(c) { return true } }
+    false
+}
+
+fn first_char(text: str) -> Option<u32> { if text.is_empty() { .None } else { .Some(text.decode_char(0).c) } }
+
+fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+fn is_mark(c: u32) -> bool { !nz.unicode.char.is_alphanumeric(c) }
+
+/// The word in lower case without what stands round it.
+fn core(text: str) -> str { std.text.replace(nz.unicode.to_lowercase(nz.unicode.trim_matches(text, is_mark)), "’", "'") }
+
+fn role_in(language: nz.analysis.Language, word: str) -> Role {
+    let lists = match language { .English => ENGLISH, .Czech => CZECH, .Other => { return .Plain } }
+    for (role, list) in lists { if holds(list, word) { return role } }
+    .Plain
+}
+
+fn is_number(language: nz.analysis.Language, text: str) -> bool {
+    match language {
+        .English => holds(NUMBERS_ENGLISH, core(text)),
+        .Czech => holds(NUMBERS_CZECH, core(text)),
+        .Other => false,
+    }
+}
+
+fn is_weak(language: nz.analysis.Language, text: str) -> bool {
+    let word = core(text)
+    if role_in(language, word) != .Plain { return true }
+    match language { .English => holds(WEAK_ENGLISH, word), .Czech => holds(WEAK_CZECH, word), .Other => false }
+}
+
+fn starts_upper(text: str) -> bool {
+    first_char(nz.unicode.trim_start_matches(text, is_mark)) is .Some(c) && nz.unicode.char.is_uppercase(c)
+}
+
+fn has_digit(text: str) -> bool { any_char(text, is_digit) }
+
+fn ends_sentence(text: str) -> bool {
+    let end = closed(text)
+    end.ends_with(".") || end.ends_with("!") || end.ends_with("?") || end.ends_with("…")
+}
+
+fn ends_clause(text: str) -> bool {
+    let end = closed(text)
+    end.ends_with(",") || end.ends_with(";") || end.ends_with(":") || end.ends_with("–") || end.ends_with("—")
+}
+
+fn is_dash(text: str) -> bool { text == "-" || text == "–" || text == "—" }
+
+priv fn closes(text: str) -> bool { ends_sentence(text) || ends_clause(text) && !is_dash(nz.unicode.trim(text)) }
+
+priv fn is_closing(c: u32) -> bool {
+    c is '"' | '\'' | '”' | '“' | '’' | '»' | '«' | ')' | ']'
+}
+
+/// `text` without the blanks, quotation marks and brackets at its end.
+fn closed(text: str) -> view str from { text } { nz.unicode.trim_end_matches(nz.unicode.trim_end(text), is_closing) }
+
+fn is_stop(c: u32) -> bool { c is '.' | ',' | '!' | '?' }
+
+priv fn is_letter_free(text: str) -> bool {
+    first_char(nz.unicode.trim_start(text)) is .Some(c) && !nz.unicode.char.is_alphabetic(c)
+}
+
+priv fn counts(language: nz.analysis.Language, texts: [view str], i: u64) -> bool {
+    if i >= texts.len { return false }
+    let text = texts[i]
+    if is_letter_free(text) && has_digit(text) { return true }
+    let more = match language { .English => COUNTS_ENGLISH, .Czech => COUNTS_CZECH, .Other => { return false } }
+    is_number(language, text) || holds(more, core(text))
+}
+
+/// The last word of the number that starts at `from`.
+priv fn last_of(language: nz.analysis.Language, texts: [view str], from: u64) -> Option<u64> {
+    let i = from
+    while counts(language, texts, i) && (i == from || !closes(texts[i - 1])) { i += 1 }
+    if i == from { .None } else { .Some(i - 1) }
+}
+
+/// Whether the word at `i` joins the number that starts at `first` with the next one.
+priv fn joins(language: nz.analysis.Language, texts: [view str], first: u64, i: u64) -> bool {
+    if i >= texts.len { return false }
+    let word = core(texts[i])
+    if word.is_empty() { return is_dash(nz.unicode.trim(texts[i])) }
+    let before = if first > 0 { core(texts[first - 1]) } else { "" }
+    match language {
+        .English => word == "to" || word == "or" || word == "and" && before == "between",
+        .Czech => {
+            word == "až" || word == "nebo" || word == "či" || word == "alebo" || word == "do" && before == "od" ||
+                word == "a" && before == "mezi"
+        }
+        .Other => false,
+    }
+}
+
+priv fn is_unit(language: nz.analysis.Language, text: str) -> bool {
+    let word = core(text)
+    if !word.is_empty() { return role_in(language, word) == .Plain }
+    let sign = nz.unicode.trim_end_matches(text, is_stop)
+    sign == "%" || sign == "€" || sign == "$$" || sign == "°"
+}
+
+/// The ranges and choices of numbers in `texts` as inclusive runs of words, from the first number to the unit after the
+/// last: "10 až 15 procent", "od pěti do 10 minut" from "pěti", "two or three days", "between 5 and 10".
+fn number_ranges(language: nz.analysis.Language, texts: [view str]) -> Vec<(u64, u64)> {
+    let ranges: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < texts.len {
+        let .Some(first) = last_of(language, texts, i) else {
+            i += 1
+            continue
+        }
+        let end: Option<u64> = if !closes(texts[first]) && joins(language, texts, i, first + 1) {
+            last_of(language, texts, first + 2)
+        } else {
+            .None
+        }
+        let .Some(last) = end else {
+            i = first + 1
+            continue
+        }
+        let unit = !closes(texts[last]) && last + 1 < texts.len && is_unit(language, texts[last + 1])
+        let to = if unit { last + 1 } else { last }
+        ranges.push((i, to))
+        i = to + 1
+    }
+    ranges
+}
+
+priv fn is_pair(a: str, b: str) -> bool {
+    for (first, second) in PAIRS { if a == first && b == second { return true } }
+    false
+}
+
+priv fn text_of(word: nz.model.speech.Word) -> view str from { word } { word.text }
+
+priv fn texts_of(words: [nz.model.speech.Word]) -> Vec<view str> from { words } {
+    let out: Vec<view str> = []
+    for i in 0..words.len { out.push(text_of(words[i])) }
+    out
+}
+
+/// What ending a caption after each word but the last costs: below zero is a good place, 100 and more a bad one.
+/// `cuts` are the times the picture was cut at, where a pause may have gone.
+@overflow(wrap)
+fn break_costs(words: [nz.model.speech.Word], cuts: [i64], language: nz.analysis.Language) -> Vec<i32> {
+    let cores: Vec<str> = []
+    let roles: Vec<Role> = []
+    let part_of_name: Vec<bool> = []
+    for i in 0..words.len {
+        let word = core(words[i].text)
+        let role = role_in(language, word)
+        let named = false
+        if i > 0 {
+            let before = nz.unicode.trim(words[i - 1].text)
+            named = has_digit(words[i].text) && roles[i - 1] == .Plain && any_char(before, nz.unicode.char.is_uppercase)
+            if has_digit(before) && starts_upper(words[i].text) && !ends_sentence(before) { role = .Plain }
+        }
+        cores.push(word)
+        roles.push(role)
+        part_of_name.push(named)
+    }
+    let costs: Vec<i32> = []
+    if words.len == 0 { return costs }
+    let clause_open = true
+    for i in 0..words.len - 1 {
+        let word = nz.unicode.trim(words[i].text)
+        let next = nz.unicode.trim(words[i + 1].text)
+        let (role, next_role) = (roles[i], roles[i + 1])
+        clause_open = role == .Opens || role == .Follows && clause_open
+        let gap = (words[i + 1].start_us - words[i].end_us) / 10000
+        for at in cuts { if words[i].start_us < at && at <= words[i + 1].start_us { gap = MOST_FOR_PAUSE } }
+        let pause = std.num.clamp(gap, 0, MOST_FOR_PAUSE).to_i32()
+        let small = next_role != .Plain
+        let last = i + 2 == words.len || ends_clause(next)
+        let upper = starts_upper(next)
+        let cost = if ends_clause(word) {
+            AFTER_COMMA
+        } else if has_digit(word) && !small && (!part_of_name[i] || upper) {
+            NUMBER_AND_UNIT
+        } else if upper && !cores[i + 1].starts_with("i'") && cores[i + 1] != "i" &&
+            (small || pause >= LONG_PAUSE && role != .Leads && !starts_upper(word))
+        {
+            BEFORE_UNMARKED_SENTENCE
+        } else if is_pair(cores[i], cores[i + 1]) {
+            LEADS_TO_NEXT
+        } else if next_role == .Follows || last && small && role != .Leads && next_role != .Opens {
+            LEANS_BACK
+        } else if part_of_name[i + 1] {
+            NUMBER_AND_UNIT
+        } else if role == .Plain && !small && upper && any_char(word, nz.unicode.char.is_uppercase) {
+            NAME
+        } else if role == .Leads && cores[i + 1] == "of" {
+            PLAIN
+        } else if role == .Leads || role == .Opens {
+            if small { LEADS_TO_SMALL } else if role == .Leads { LEADS_TO_NEXT } else { OPENS_NEXT }
+        } else if role == .Follows && clause_open {
+            SUBJECT_AND_VERB
+        } else if next_role == .Opens {
+            BEFORE_CLAUSE
+        } else if role == .Subject {
+            SUBJECT_AND_VERB
+        } else if role == .Helps {
+            HELPS_NEXT
+        } else if role == .Modifies {
+            if small { PLAIN } else { MODIFIES_NEXT }
+        } else if role == .Plain && language == .Other && !has_digit(word) && std.text.char_count(cores[i]) <= 3 {
+            SHORT_WORD
+        } else if small {
+            PLAIN / 2
+        } else if upper && !starts_upper(word) {
+            BEFORE_CAPITAL
+        } else {
+            PLAIN
+        }
+        costs.push(cost - pause)
+    }
+    for (first, last) in number_ranges(language, texts_of(words)) { for i in first..last { costs[i] = costs[i] + RANGE } }
+    costs
+}
