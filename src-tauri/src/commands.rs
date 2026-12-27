@@ -73,6 +73,7 @@ pub const COMMANDS: &[&str] = &[
     "export_formats",
     "export_hdr_unavailable",
     "export_models",
+    "export_picture",
     "export_timeline",
     "filmstrip",
     "find_beats",

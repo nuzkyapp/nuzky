@@ -35,7 +35,8 @@ def fake_export(r, out, on):
             s.setState({jobs: {...st.jobs, 'export:screens': {id: 'export:screens', kind: 'export', label: 'Exporting Morning run.mp4', status: 'running',
                                                              progress: 0.64, phase: 'Rendering', message: null, output: null}},
                         exportStarted: {...st.exportStarted, 'export:screens': {projectPath: st.snap.path, path: arguments[0] + '/Morning run.mp4',
-                            name: 'Morning run.mp4', folder: arguments[0], w: 1920, h: 1080, fps: 30, durationUs: 12000000, startedAtMs: Date.now() - 14000}}});""",
+                            name: 'Morning run.mp4', folder: arguments[0], w: 1920, h: 1080, fps: 30, durationUs: 12000000, startedAtMs: Date.now() - 14000,
+                            image: window.__nuzky.api.exportPicture(st.snap.timelines.find((t) => t.open).id, st.snap.sessionEpoch)}}});""",
               str(out))
     else:
         r.s.run("""const s = window.__nuzky.store, st = s.getState(); const jobs = {...st.jobs}; delete jobs['export:screens'];

@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { showInFolder } from "../lib/folder";
 import { CheckCircle2, Film, FolderOpen, Loader2, Play } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
-import { loadPoster, refreshLibrary, useLibrary } from "../lib/library";
 import { exportEta, runningExports, useEditor, type ExportStarted } from "../lib/store";
 import { formatTime, when } from "../lib/time";
 import { useWindowSize } from "../lib/dock";
 import { folderLabel } from "../lib/exportFolder";
 import type { JobEvent } from "../lib/types";
 import { formatBytes } from "./ExportDialog";
+import { ExportPicture } from "./ExportPicture";
 import { Button, ProgressBar } from "./ui";
 
 const seen = new Map<string, number>();
@@ -33,17 +33,10 @@ function ago(ms: number, now: number) {
   return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : when(ms);
 }
 
-function Thumb({ projectPath }: { projectPath: string | null }) {
-  const url = useLibrary((s) => (projectPath ? s.posters[projectPath]?.url : null));
-  const project = useLibrary((s) => (projectPath ? s.projects?.find((p) => p.path === projectPath) : undefined));
-  useEffect(() => {
-    if (!projectPath) return;
-    if (project) loadPoster(project);
-    else void refreshLibrary(3000);
-  }, [projectPath, project]);
+function Thumb({ image }: { image: ExportStarted["image"] }) {
   return (
-    <span className="relative flex h-9 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-stage text-muted after:absolute after:inset-0 after:rounded-md after:border after:border-white/[.08]">
-      {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : <Film size={15} />}
+    <span data-export-picture className="relative flex h-9 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-stage text-muted after:absolute after:inset-0 after:rounded-md after:border after:border-white/[.08]">
+      <ExportPicture image={image} waiting={<Film size={15} />} />
     </span>
   );
 }
@@ -56,7 +49,7 @@ function Running({ job, now }: { job: JobEvent; now: number }) {
   return (
     <div className="flex flex-col gap-2.5 p-4" role="group" aria-label={`Exporting ${e.name}`}>
       <div className="flex items-center gap-3">
-        <Thumb projectPath={e.projectPath} />
+        <Thumb image={e.image} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[13px] font-semibold text-fg" title={e.path || undefined}>
             {e.name}
@@ -87,7 +80,7 @@ function Finished({ now }: { now: number }) {
   return (
     <div className="flex flex-col gap-3 p-4" role="group" aria-label={`Exported ${last.name}`}>
       <div className="flex items-center gap-3">
-        <Thumb projectPath={last.projectPath} />
+        <Thumb image={last.image} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-fg" title={last.path}>
             <CheckCircle2 size={14} className="shrink-0 text-ok" />
