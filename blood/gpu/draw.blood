@@ -1,0 +1,253 @@
+namespace nz.gpu
+
+/// What the bindings 0, 1, 2 and so on of a group hold, at most 16.
+pub fn Device.layout(d: Device, entries: [Entry]) -> Layout needs { Wgpu } {
+    assert entries.len() <= 16
+    let raw = [raw_entry(e) for e in entries]
+    Layout { id: keep(d.objects, Object { made: .Layout, at: Wgpu.layout(d.at, raw) }) }
+}
+
+priv fn raw_entry(e: Entry) -> RawEntry {
+    match e {
+        .Uniform => RawEntry { kind: 0, dimension: 0, flag: 0 },
+        .Texture { dimension, filterable } => RawEntry { kind: 1, dimension: dimension_number(dimension), flag: flag(filterable) },
+        .Depth { dimension, multisampled } => RawEntry { kind: 2, dimension: dimension_number(dimension), flag: flag(multisampled) },
+        .Filtering => RawEntry { kind: 3, dimension: 0, flag: 0 },
+        .Comparison => RawEntry { kind: 4, dimension: 0, flag: 0 },
+    }
+}
+
+/// Compiles `wgsl` and builds the pipeline, whose groups 0, 1 and so on have `layouts`. What the GPU refuses is
+/// `Refused` with wgpu's text, and the device goes on.
+pub fn Device.pipeline(d: Device, layouts: [Layout], wgsl: str, o: PipelineOptions) -> Pipeline needs { Wgpu } fails { Error } {
+    assert o.vertices.len() <= 4
+    let raw_layouts = [find(d.objects, l.id, .Layout).at for l in layouts]
+    let (vertices, attributes): (Vec<RawVertices>, Vec<RawAttribute>) = ([], [])
+    for v in o.vertices {
+        vertices.push(RawVertices { stride: v.stride, per_instance: flag(v.per_instance), first: attributes.len().to_u32(), count: v.floats.len().to_u32() })
+        for (location, offset, floats) in v.floats {
+            assert floats >= 1 && floats <= 4
+            attributes.push(RawAttribute { offset, location, floats })
+        }
+    }
+    assert attributes.len() <= 32
+    let depth = o.depth ?? DepthState { write: false }
+    let raw = RawPipeline {
+        format: if o.format is .Some(f) { format_number(f) } else { 0 },
+        blend: match o.blend { .Replace => 0, .Over => 1, .Add => 2, .Constant => 3 },
+        strip: flag(o.strip), samples: o.samples, depth: flag(o.depth is .Some(_)), depth_write: flag(depth.write),
+        constant_bias: depth.constant_bias, slope_bias: depth.slope_bias,
+    }
+    let why = room()
+    let n: u64 = 0
+    let fs = if o.fs is .Some(name) { name.clone() } else { "" }
+    let built = Wgpu.pipeline(
+        d.at, raw_layouts, std.bytes.of_str(wgsl), std.bytes.of_str(o.vs), std.bytes.of_str(fs), raw, vertices, attributes, mut why.slice_mut(0, 8192), mut n,
+    )
+    let .Some(at) = built else {
+        lost(d)?
+        fail .Refused { why: said(why, n) }
+    }
+    Pipeline { id: keep(d.objects, Object { made: .Pipeline, at }) }
+}
+
+pub fn Device.texture(d: Device, o: TextureOptions) -> Texture needs { Wgpu } {
+    let shape: u32 = match o.dimension { .D1 => 1, .D2 | .D2Array => 2, .D3 => 3 }
+    let at = Wgpu.texture(d.at, shape, o.size.0, o.size.1, o.size.2, format_number(o.format), o.mips, o.samples, flag(o.drawn))
+    Texture { id: keep(d.objects, Object { made: .Texture, at, size: [o.size.0, o.size.1, o.size.2], format: o.format, volume: o.dimension == .D3 }) }
+}
+
+/// The width, height and bytes of a row of a mip level, and how deep it is.
+priv fn level_of(o: Object, mip: u32) -> [u32; 4] {
+    let side = o.size
+    let (w, h) = (std.num.max(side[0] >> mip, 1), std.num.max(side[1] >> mip, 1))
+    [w, h, w * o.format.bytes().to_u32(), if o.volume { std.num.max(side[2] >> mip, 1) } else { 1 }]
+}
+
+/// All of one mip level and layer, rows packed; of a `D3` texture all its depth.
+pub fn Device.write_texture(d: Device, t: Texture, mip: u32, layer: u32, data: [u8]) needs { Wgpu } {
+    let o = find(d.objects, t.id, .Texture)
+    let at = level_of(o, mip)
+    assert data.len() == at[2].to_u64() * at[1].to_u64() * at[3].to_u64()
+    Wgpu.write_texture(d.at, o.at, mip, layer, at[0], at[1], at[3], at[2], data, data.len())
+}
+
+/// `Device.write_texture` for formats of 32-bit floats.
+pub fn Device.write_texture_f32(d: Device, t: Texture, mip: u32, layer: u32, data: [f32]) needs { Wgpu } {
+    let o = find(d.objects, t.id, .Texture)
+    let at = level_of(o, mip)
+    assert data.len() * 4 == at[2].to_u64() * at[1].to_u64() * at[3].to_u64()
+    Wgpu.write_texture_f32(d.at, o.at, mip, layer, at[0], at[1], at[3], at[2], data, data.len() * 4)
+}
+
+/// One mip level and layer, or with `.None` all of them. A single layer is seen as `D2`, all of several as `D2Array`.
+pub fn Device.view(d: Device, t: Texture, mip: Option<u32>, layer: Option<u32>) -> View needs { Wgpu } {
+    let o = find(d.objects, t.id, .Texture)
+    let level: i32 = if mip is .Some(m) { m.to_i32() } else { -1 }
+    let (one, seen): (i32, u32) = if layer is .Some(l) { (l.to_i32(), 2) } else { (-1, 0) }
+    View { id: keep(d.objects, Object { made: .View, at: Wgpu.view(o.at, level, one, seen) }) }
+}
+
+/// Smooth between texels; `compare` is for depth, less or equal. Outside the picture it `repeat`s or keeps the edge.
+pub fn Device.sampler(d: Device, compare: bool, repeat: bool) -> Sampler needs { Wgpu } {
+    Sampler { id: keep(d.objects, Object { made: .Sampler, at: Wgpu.sampler(d.at, flag(compare), flag(repeat)) }) }
+}
+
+priv fn buffer_of(d: Device, at: Raw, bytes: u64) -> Buffer { Buffer { id: keep(d.objects, Object { made: .Buffer, at, bytes }) } }
+
+pub fn Device.uniform(d: Device, data: [u8]) -> Buffer needs { Wgpu } { buffer_of(d, Wgpu.buffer(d.at, 0, .Some(data), data.len()), data.len()) }
+pub fn Device.uniform_f32(d: Device, data: [f32]) -> Buffer needs { Wgpu } { buffer_of(d, Wgpu.buffer_f32(d.at, 0, data, data.len() * 4), data.len() * 4) }
+pub fn Device.vertices(d: Device, data: [u8]) -> Buffer needs { Wgpu } { buffer_of(d, Wgpu.buffer(d.at, 1, .Some(data), data.len()), data.len()) }
+pub fn Device.vertices_f32(d: Device, data: [f32]) -> Buffer needs { Wgpu } { buffer_of(d, Wgpu.buffer_f32(d.at, 1, data, data.len() * 4), data.len() * 4) }
+pub fn Device.indices(d: Device, data: [u32]) -> Buffer needs { Wgpu } { buffer_of(d, Wgpu.buffer_u32(d.at, 2, data, data.len() * 4), data.len() * 4) }
+/// A buffer for `Encoder.read_back`, of the size `readback_bytes` tells.
+pub fn Device.readback(d: Device, bytes: u64) -> Buffer needs { Wgpu } { buffer_of(d, Wgpu.buffer(d.at, 3, .None, bytes), bytes) }
+
+/// A row with the padding the GPU copies it with.
+priv fn padded_row(w: u32, texel_bytes: u32) -> u32 { (w * texel_bytes + 255) / 256 * 256 }
+
+/// The bytes a picture takes in a buffer for reading it back.
+pub fn readback_bytes(w: u32, h: u32, texel_bytes: u32) -> u64 { padded_row(w, texel_bytes).to_u64() * h.to_u64() }
+
+pub fn Device.bind(d: Device, l: Layout, entries: [(u32, Resource)]) -> Bind needs { Wgpu } {
+    assert entries.len() <= 16
+    let raw: Vec<RawBinding> = []
+    for (binding, resource) in entries {
+        let (kind, o): (u32, Object) = match resource {
+            .Uniform { buffer } => (0, find(d.objects, buffer.id, .Buffer)),
+            .Texture { view } => (1, find(d.objects, view.id, .View)),
+            .Sampler { sampler } => (2, find(d.objects, sampler.id, .Sampler)),
+        }
+        raw.push(RawBinding { binding, kind, raw: o.at.raw })
+    }
+    let at = Wgpu.bind(d.at, find(d.objects, l.id, .Layout).at, raw)
+    Bind { id: keep(d.objects, Object { made: .Bind, at }) }
+}
+
+/// Lets go of a texture. What was recorded or bound with it keeps it as long as it needs it, here and below.
+pub fn Device.free_texture(d: Device, t: Texture) needs { Wgpu } { release(d, t.id) }
+pub fn Device.free_view(d: Device, v: View) needs { Wgpu } { release(d, v.id) }
+pub fn Device.free_buffer(d: Device, b: Buffer) needs { Wgpu } { release(d, b.id) }
+pub fn Device.free_bind(d: Device, b: Bind) needs { Wgpu } { release(d, b.id) }
+pub fn Device.free_pipeline(d: Device, p: Pipeline) needs { Wgpu } { release(d, p.id) }
+
+pub fn Device.encoder(d: Device) -> Encoder needs { Wgpu } { Encoder { at: Wgpu.encoder(d.at), objects: d.objects.share() } }
+
+pub fn Encoder.pass(mut e: Encoder, to: Attachment) -> Pass needs { Wgpu } {
+    let raw = RawAttach { color: [0.0, 0.0, 0.0, 0.0], depth: 0.0, clear_color: 0, clear_depth: 0 }
+    let (color, resolve, depth): (Option<Raw>, Option<Raw>, Option<Raw>) = (.None, .None, .None)
+    if to.color is .Some(c) {
+        color = .Some(find(e.objects, c.0.id, .View).at)
+        if c.1 is .Some(into) { resolve = .Some(find(e.objects, into.id, .View).at) }
+        if c.2 is .Some(clear) {
+            raw.color = clear
+            raw.clear_color = 1
+        }
+    }
+    if to.depth is .Some(z) {
+        depth = .Some(find(e.objects, z.0.id, .View).at)
+        if z.1 is .Some(clear) {
+            raw.depth = clear
+            raw.clear_depth = 1
+        }
+    }
+    Pass { at: Wgpu.pass(e.at, color, resolve, depth, raw), objects: e.objects.share() }
+}
+
+/// Copies a picture into a buffer of `Device.readback`.
+pub fn Encoder.read_back(mut e: Encoder, from_: Texture, to: Buffer) needs { Wgpu } {
+    let (t, b) = (find(e.objects, from_.id, .Texture), find(e.objects, to.id, .Buffer))
+    let (w, h, texel) = (t.size[0], t.size[1], t.format.bytes().to_u32())
+    assert b.bytes >= readback_bytes(w, h, texel)
+    Wgpu.copy(e.at, t.at, b.at, w, h, padded_row(w, texel))
+}
+
+pub fn Encoder.abandon(move e: Encoder) needs { Wgpu } {
+    let Encoder { at, objects } = move e
+    Wgpu.encoder_free(at)
+    std.sync.Shared.release_mutex(move objects)
+}
+
+/// From the top left corner.
+pub fn Pass.viewport(mut p: Pass, w: f32, h: f32) needs { Wgpu } { Wgpu.viewport(p.at, w, h) }
+pub fn Pass.scissor(mut p: Pass, x: u32, y: u32, w: u32, h: u32) needs { Wgpu } { Wgpu.scissor(p.at, x, y, w, h) }
+pub fn Pass.blend_constant(mut p: Pass, value: f32) needs { Wgpu } { Wgpu.blend_constant(p.at, value) }
+
+pub fn Pass.draw(mut p: Pass, line: Pipeline, group: Bind, vertices: u32) needs { Wgpu } {
+    Pass.draw_instances(mut p, line, [group], vertices, (0, 1))
+}
+
+/// Draws with the groups 0, 1 and so on; `instances` are the first and how many.
+pub fn Pass.draw_instances(mut p: Pass, line: Pipeline, groups: [Bind], vertices: u32, instances: (u32, u32)) needs { Wgpu } {
+    set(p, line, groups)
+    Wgpu.draw(p.at, vertices, instances.1, 0, instances.0)
+}
+
+/// Draws the first `count` of `indices` with the buffers 0, 1 and so on of `vertices`.
+pub fn Pass.draw_indexed(mut p: Pass, line: Pipeline, groups: [Bind], vertices: [Buffer], indices: Buffer, count: u32, instances: (u32, u32)) needs { Wgpu } {
+    set(p, line, groups)
+    for i in 0..vertices.len() { Wgpu.set_vertices(p.at, i.to_u32(), find(p.objects, vertices[i].id, .Buffer).at) }
+    Wgpu.set_indices(p.at, find(p.objects, indices.id, .Buffer).at)
+    Wgpu.draw_indexed(p.at, count, instances.1, 0, 0, instances.0)
+}
+
+priv fn set(p: Pass, line: Pipeline, groups: [Bind]) needs { Wgpu } {
+    Wgpu.set_pipeline(p.at, find(p.objects, line.id, .Pipeline).at)
+    for i in 0..groups.len() { Wgpu.set_bind(p.at, i.to_u32(), find(p.objects, groups[i].id, .Bind).at) }
+}
+
+pub fn Pass.end(move p: Pass) needs { Wgpu } {
+    let Pass { at, objects } = move p
+    Wgpu.end(at)
+    std.sync.Shared.release_mutex(move objects)
+}
+
+/// Hands the commands to the GPU. `Device.check` comes first, as wgpu-native ends the process on a submit to a lost
+/// device and on one of commands it refused.
+pub fn Device.submit(d: Device, move e: Encoder) -> () needs { Wgpu } fails { Error } {
+    let Encoder { at, objects } = move e
+    std.sync.Shared.release_mutex(move objects)
+    let commands = Wgpu.finish(at)
+    defer Wgpu.commands_free(commands)
+    d.check()?
+    Wgpu.submit(d.at, commands)
+}
+
+/// How often a wait looks whether it is to stop.
+priv const SLICE_NS: u64 = 25_000_000
+/// Between two looks at the GPU, at first and once a frame takes long.
+priv const REST_US: u32 = 50
+priv const LONG_REST_US: u32 = 500
+priv const LONG_NS: u64 = 10_000_000
+
+/// Waits for all that was submitted, looking at `stop` every 25 ms, and copies the picture in `b` to `out`, rows packed.
+/// After `Timeout` and `Stopped` the device is still busy and must not draw again.
+pub fn Device.read(d: Device, b: Buffer, w: u32, h: u32, texel_bytes: u32, limit_ns: Option<u64>, stop: std.sync.Atomic<bool>, mut out: Vec<u8>) -> () needs { Wgpu } fails { Error } {
+    let o = find(d.objects, b.id, .Buffer)
+    assert o.bytes >= readback_bytes(w, h, texel_bytes)
+    let m = Wgpu.map(o.at)
+    defer Wgpu.map_free(m)
+    let started = std.perf.now_ns()
+    let looked: u64 = 0
+    let state: i32 = 0
+    if stop.load(.Relaxed) { fail .Stopped }
+    while true {
+        lost(d)?
+        state = Wgpu.mapped(m)
+        if state != 0 { break }
+        let passed = std.perf.now_ns() - started
+        if passed - looked >= SLICE_NS {
+            looked = passed
+            if stop.load(.Relaxed) { fail .Stopped }
+        }
+        if limit_ns is .Some(limit) { if passed >= limit { fail .Timeout { seconds: (limit.to_f64() / 1e9).to_f32() } } }
+        Wgpu.rest(if passed < LONG_NS { REST_US } else { LONG_REST_US })
+    }
+    d.check()?
+    if state != 1 { fail .Lost { why: "the frame could not be read back" } }
+    let bytes = w.to_u64() * texel_bytes.to_u64() * h.to_u64()
+    if out.len() != bytes { out = Vec.filled<u8>(bytes, 0) }
+    if Wgpu.read(o.at, mut out.slice_mut(0, bytes), w * texel_bytes, h, padded_row(w, texel_bytes)) == 0 {
+        fail .Lost { why: "the frame could not be read back" }
+    }
+}

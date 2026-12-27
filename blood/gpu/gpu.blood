@@ -1,0 +1,329 @@
+/// wgpu-native for `nz.engine` and `nz.graphics`: a device, its objects and a pass. It draws nothing of its own.
+namespace nz.gpu
+
+/// Why the device cannot go on. `Refused` is about what was asked of it, and it does go on.
+@derive(std.Eq, std.Show) pub enum Error { Timeout { seconds: f32 }, Lost { why: str }, Refused { why: str }, Stopped, NoDevice { why: str } }
+
+/// The sentence `GpuFault` had for it in the Rust engine.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Timeout { seconds } => "the GPU took longer than ${plain(seconds)} s to draw it",
+        .Lost { why } => "the GPU stopped while drawing it ($why)",
+        .Refused { why } => "the GPU refused to draw it ($why)",
+        .Stopped => "CANCELLED: stopped while the GPU drew the frame",
+        .NoDevice { why } => why.clone(),
+    }
+}
+
+/// A number without a fraction it does not have.
+priv fn plain(x: f32) -> str { if std.f32.fract(x) == 0.0 { "${x.to_i64()}" } else { "$x" } }
+
+/// A copy of a handle names the same object. The `Device` that made it lets it go in `Device.free_*` or at its close, and
+/// one that is gone, or of another device, traps where it is used.
+@derive(Copy, std.Eq) pub struct Texture { priv id: u64 }
+@derive(Copy, std.Eq) pub struct View { priv id: u64 }
+@derive(Copy, std.Eq) pub struct Buffer { priv id: u64 }
+@derive(Copy, std.Eq) pub struct Sampler { priv id: u64 }
+@derive(Copy, std.Eq) pub struct Layout { priv id: u64 }
+@derive(Copy, std.Eq) pub struct Pipeline { priv id: u64 }
+@derive(Copy, std.Eq) pub struct Bind { priv id: u64 }
+
+/// In the order the C layer numbers them.
+@derive(Copy, std.Eq, std.Show) priv enum Made { Texture, View, Buffer, Sampler, Layout, Pipeline, Bind }
+
+@repr(transparent) @derive(Copy) priv struct Raw { priv raw: u64 }
+
+@derive(Copy) priv struct Object {
+    made: Made,
+    at: Raw,
+    /// Of a texture.
+    size: [u32; 3] = [0, 0, 0],
+    format: Format = .Rgba8,
+    volume: bool = false,
+    /// Of a buffer that is read back.
+    bytes: u64 = 0,
+}
+
+/// What a device made and did not let go of yet.
+priv struct Objects { live: Map<u64, Object> }
+
+pub linear struct Device { priv at: Raw, priv name: str, priv objects: std.sync.Shared<std.sync.Mutex<Objects>> }
+/// The commands of one frame.
+pub linear struct Encoder { priv at: Raw, priv objects: std.sync.Shared<std.sync.Mutex<Objects>> }
+pub linear struct Pass { priv at: Raw, priv objects: std.sync.Shared<std.sync.Mutex<Objects>> }
+
+@derive(Copy, std.Eq, std.Show) pub enum Format { Rgba8, Rgba16Float, Rgba32Float, R32Float, Depth32Float }
+@derive(Copy, std.Eq, std.Show) pub enum Dimension { D1, D2, D2Array, D3 }
+/// wgpu-native tells a virtual GPU as `Cpu`.
+@derive(Copy, std.Eq, std.Show) pub enum Kind { Discrete, Integrated, Other, Virtual, Cpu }
+pub struct Adapter { pub index: u64, pub name: str, pub backend: str, pub kind: Kind, pub driver: str, priv backends: u32 }
+
+@derive(Copy, std.Eq, std.Show) pub enum Entry { Uniform, Texture { dimension: Dimension, filterable: bool }, Depth { dimension: Dimension, multisampled: bool }, Filtering, Comparison }
+/// `Over` takes premultiplied colour, `Constant` adds the colour times `Pass.blend_constant`.
+@derive(Copy, std.Eq, std.Show) pub enum Blend { Replace, Over, Add, Constant }
+@derive(Copy) pub struct DepthState { pub write: bool, pub constant_bias: i32 = 0, pub slope_bias: f32 = 0.0 }
+/// `floats` lists location, offset and how many.
+pub struct VertexLayout { pub stride: u64, pub per_instance: bool, pub floats: Vec<(u32, u64, u32)> }
+pub struct PipelineOptions {
+    /// The entry points; without `fs` only depth is drawn.
+    pub vs: str,
+    pub fs: Option<str>,
+    /// Of what it draws into; `.None` draws no colour.
+    pub format: Option<Format>,
+    pub blend: Blend = .Replace,
+    /// Triangles that share their sides, or each with three corners of its own.
+    pub strip: bool = true,
+    pub samples: u32 = 1,
+    pub depth: Option<DepthState> = .None,
+    pub vertices: Vec<VertexLayout> = [],
+}
+/// The third side of `size` is the depth of a `D3` texture and the layers of others. One that is `drawn` into can be read
+/// by shaders and back, but not written by `Device.write_texture`.
+@derive(Copy) pub struct TextureOptions { pub dimension: Dimension = .D2, pub size: (u32, u32, u32), pub format: Format, pub mips: u32 = 1, pub samples: u32 = 1, pub drawn: bool = false }
+@derive(Copy) pub enum Resource { Uniform { buffer: Buffer }, Texture { view: View }, Sampler { sampler: Sampler } }
+/// What a pass draws into: a view with the one its samples are resolved into, and a view of depth. Each has what it is
+/// cleared to; `.None` keeps what is there.
+pub struct Attachment { pub color: Option<(View, Option<View>, Option<[f32; 4]>)>, pub depth: Option<(View, Option<f32>)> = .None }
+
+@derive(Copy, std.Eq, std.Show) pub enum Texels { Rgba8, Rgba16Float }
+/// Straight RGBA, 8 bits or 16-bit floats little-endian, rows packed.
+@derive(std.Eq) pub struct Image { pub width: u32, pub height: u32, pub data: Vec<u8>, pub texels: Texels = .Rgba8 }
+/// The bytes of one.
+pub fn Texels.bytes(t: Texels) -> u64 { match t { .Rgba8 => 4, .Rgba16Float => 8 } }
+pub fn Texels.format(t: Texels) -> Format { match t { .Rgba8 => .Rgba8, .Rgba16Float => .Rgba16Float } }
+
+/// How RGB values encode light; the numbers go to the shaders.
+@derive(Copy, std.Eq, std.Show) pub enum Transfer { Sdr, Pq, Hlg }
+
+@repr(C) @derive(Copy) priv struct RawEntry { kind: u32, dimension: u32, flag: u32 }
+@repr(C) @derive(Copy) priv struct RawVertices { stride: u64, per_instance: u32, first: u32, count: u32 }
+@repr(C) @derive(Copy) priv struct RawAttribute { offset: u64, location: u32, floats: u32 }
+@repr(C) @derive(Copy) priv struct RawBinding { binding: u32, kind: u32, raw: u64 }
+@repr(C) @derive(Copy) priv struct RawPipeline {
+    format: u32, blend: u32, strip: u32, samples: u32, depth: u32, depth_write: u32, constant_bias: i32, slope_bias: f32,
+}
+@repr(C) @derive(Copy) priv struct RawAttach { color: [f32; 4], depth: f32, clear_color: u32, clear_depth: u32 }
+
+/// Every call into wgpu-native. It keeps no state, so any thread may use it.
+pub shareable extern service Wgpu {
+    priv fn backends() -> u32 = "nz_gpu_backends"
+    priv fn backend(which: u32) -> u32 = "nz_gpu_backend"
+    priv fn adapters(backends: u32) -> Raw = "nz_gpu_adapters"
+    priv fn adapters_count(a: Raw) -> u64 = "nz_gpu_adapters_count"
+    priv fn adapter_kind(a: Raw, at: u64, mut kind: u32, mut backend: u32) = "nz_gpu_adapter_kind"
+    priv fn adapter_name(a: Raw, at: u64, mut out: [u8]) -> u64 = "nz_gpu_adapter_name"
+    priv fn adapter_vendor(a: Raw, at: u64, mut out: [u8]) -> u64 = "nz_gpu_adapter_vendor"
+    priv fn adapter_description(a: Raw, at: u64, mut out: [u8]) -> u64 = "nz_gpu_adapter_description"
+    priv fn preferred(a: Raw, mut out: [u8]) -> u64 = "nz_gpu_preferred"
+    priv fn adapters_free(a: Raw) = "nz_gpu_adapters_free"
+
+    priv fn open(a: Raw, at: u64, mut why: [u8], mut why_len: u64) -> Option<Raw> = "nz_gpu_open"
+    priv fn close(g: Raw) = "nz_gpu_close"
+    priv fn destroy(g: Raw) = "nz_gpu_destroy"
+    priv fn max_side(g: Raw) -> u32 = "nz_gpu_max_side"
+    priv fn errors(g: Raw, mut out: [u8]) -> u64 = "nz_gpu_errors"
+    priv fn lost(g: Raw, mut out: [u8], mut len: u64) -> i32 = "nz_gpu_lost"
+
+    priv fn layout(g: Raw, entries: [RawEntry]) -> Raw = "nz_gpu_layout"
+    priv fn pipeline(
+        g: Raw, layouts: [Raw], wgsl: [u8], vs: [u8], fs: [u8], o: RawPipeline, vertices: [RawVertices], attributes: [RawAttribute], mut why: [u8], mut why_len: u64,
+    ) -> Option<Raw> = "nz_gpu_pipeline"
+    priv fn texture(g: Raw, dimension: u32, w: u32, h: u32, d: u32, format: u32, mips: u32, samples: u32, drawn: u32) -> Raw = "nz_gpu_texture"
+    priv fn write_texture(g: Raw, t: Raw, mip: u32, layer: u32, w: u32, h: u32, d: u32, row: u32, @ptr data: [u8], bytes: u64) = "nz_gpu_write_texture"
+    priv fn write_texture_f32(g: Raw, t: Raw, mip: u32, layer: u32, w: u32, h: u32, d: u32, row: u32, @ptr data: [f32], bytes: u64) = "nz_gpu_write_texture"
+    priv fn view(t: Raw, mip: i32, layer: i32, dimension: u32) -> Raw = "nz_gpu_view"
+    priv fn sampler(g: Raw, compare: u32, repeat: u32) -> Raw = "nz_gpu_sampler"
+    priv fn buffer(g: Raw, kind: u32, @ptr data: Option<[u8]>, bytes: u64) -> Raw = "nz_gpu_buffer"
+    priv fn buffer_f32(g: Raw, kind: u32, @ptr data: [f32], bytes: u64) -> Raw = "nz_gpu_buffer"
+    priv fn buffer_u32(g: Raw, kind: u32, @ptr data: [u32], bytes: u64) -> Raw = "nz_gpu_buffer"
+    priv fn bind(g: Raw, l: Raw, entries: [RawBinding]) -> Raw = "nz_gpu_bind"
+    priv fn free(kind: u32, at: Raw) = "nz_gpu_free"
+
+    priv fn encoder(g: Raw) -> Raw = "nz_gpu_encoder"
+    priv fn encoder_free(e: Raw) = "wgpuCommandEncoderRelease"
+    priv fn pass(e: Raw, color: Option<Raw>, resolve: Option<Raw>, depth: Option<Raw>, o: RawAttach) -> Raw = "nz_gpu_pass"
+    priv fn set_pipeline(p: Raw, line: Raw) = "wgpuRenderPassEncoderSetPipeline"
+    priv fn set_bind(p: Raw, at: u32, b: Raw) = "nz_gpu_set_bind"
+    priv fn set_vertices(p: Raw, at: u32, b: Raw) = "nz_gpu_set_vertices"
+    priv fn set_indices(p: Raw, b: Raw) = "nz_gpu_set_indices"
+    priv fn blend_constant(p: Raw, value: f32) = "nz_gpu_blend_constant"
+    priv fn viewport(p: Raw, w: f32, h: f32) = "nz_gpu_viewport"
+    priv fn scissor(p: Raw, x: u32, y: u32, w: u32, h: u32) = "wgpuRenderPassEncoderSetScissorRect"
+    priv fn draw(p: Raw, vertices: u32, instances: u32, first: u32, first_instance: u32) = "wgpuRenderPassEncoderDraw"
+    priv fn draw_indexed(p: Raw, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) = "wgpuRenderPassEncoderDrawIndexed"
+    priv fn end(p: Raw) = "nz_gpu_end"
+    priv fn copy(e: Raw, from_: Raw, to: Raw, w: u32, h: u32, padded: u32) = "nz_gpu_copy"
+    priv fn finish(e: Raw) -> Raw = "nz_gpu_finish"
+    priv fn submit(g: Raw, c: Raw) = "nz_gpu_submit"
+    priv fn commands_free(c: Raw) = "wgpuCommandBufferRelease"
+
+    priv fn map(b: Raw) -> Raw = "nz_gpu_map"
+    priv fn mapped(m: Raw) -> i32 = "nz_gpu_mapped"
+    priv fn map_free(m: Raw) = "nz_gpu_map_free"
+    priv fn read(b: Raw, @ptr mut out: [u8], row: u32, rows: u32, padded: u32) -> i32 = "nz_gpu_read"
+    priv fn rest(microseconds: u32) = "nz_gpu_rest"
+}
+
+priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
+
+priv fn format_number(f: Format) -> u32 {
+    match f { .Rgba8 => 0x16, .Rgba16Float => 0x28, .Rgba32Float => 0x29, .R32Float => 0x0e, .Depth32Float => 0x30 }
+}
+
+/// The bytes of one texel.
+pub fn Format.bytes(f: Format) -> u64 { match f { .Rgba8 => 4, .Rgba16Float => 8, .Rgba32Float => 16, .R32Float => 4, .Depth32Float => 4 } }
+
+priv fn dimension_number(d: Dimension) -> u32 { match d { .D1 => 1, .D2 => 2, .D2Array => 3, .D3 => 6 } }
+
+priv fn Made.number(m: Made) -> u32 {
+    match m { .Texture => 0, .View => 1, .Buffer => 2, .Sampler => 3, .Layout => 4, .Pipeline => 5, .Bind => 6 }
+}
+
+/// Room for what the C layer says.
+priv fn room() -> Vec<u8> { Vec.filled<u8>(8192, 0) }
+priv fn said(bytes: Vec<u8>, n: u64) -> str { std.text.from_utf8_lossy(bytes.view_of()[0..n]) }
+
+/// The backends a list such as `metal` or `dx12,vk` names and this system has; 0 for none.
+priv fn named_backends(names: str) -> u32 needs { Wgpu } {
+    let found: u32 = 0
+    for name in std.text.lower(names).split(",") {
+        let one = name.trim()
+        if one == "vulkan" || one == "vk" { found = found | Wgpu.backend(0) }
+        if one == "dx12" || one == "d3d12" { found = found | Wgpu.backend(1) }
+        if one == "metal" || one == "mtl" { found = found | Wgpu.backend(2) }
+        if one == "opengl" || one == "gles" || one == "gl" { found = found | Wgpu.backend(3) }
+    }
+    found & Wgpu.backends()
+}
+
+/// The backends `WGPU_BACKEND` names, or all of this system when it names none of them, such as `dx11`.
+priv fn backends(named: Option<str>) -> u32 needs { Wgpu } {
+    let .Some(names) = named else { return Wgpu.backends() }
+    let known = named_backends(names)
+    if known == 0 { Wgpu.backends() } else { known }
+}
+
+/// Whether `WGPU_BACKEND` set to `names` names a backend of this system. When it does not, `adapters` ignores it.
+pub fn knows_backend(names: str) -> bool needs { Wgpu } { named_backends(names) != 0 }
+
+priv fn kind_of(number: u32) -> Kind { match number { 1 => .Discrete, 2 => .Integrated, 3 => .Cpu, _ => .Other } }
+
+/// wgpu's own order for speed.
+priv fn preference(kind: Kind) -> u32 { match kind { .Discrete => 1, .Integrated => 2, .Other => 3, .Virtual => 4, .Cpu => 5 } }
+
+priv fn backend_name(number: u32) -> str { match number { 4 => "dx12", 5 => "metal", 6 => "vulkan", 7 => "gl", 8 => "gl", _ => "noop" } }
+
+priv fn adapter_of(list: Raw, at: u64, backends: u32) -> Adapter needs { Wgpu } {
+    let (kind, backend): (u32, u32) = (0, 0)
+    Wgpu.adapter_kind(list, at, mut kind, mut backend)
+    let (name, vendor, description) = (room(), room(), room())
+    let name_len = Wgpu.adapter_name(list, at, mut name.slice_mut(0, 8192))
+    let vendor_len = Wgpu.adapter_vendor(list, at, mut vendor.slice_mut(0, 8192))
+    let description_len = Wgpu.adapter_description(list, at, mut description.slice_mut(0, 8192))
+    let driver = "${said(vendor, vendor_len).trim()} ${said(description, description_len).trim()}".trim()
+    Adapter { index: at, name: said(name, name_len), backend: backend_name(backend), kind: kind_of(kind), driver, backends }
+}
+
+/// The adapters in the order wgpu prefers for speed: discrete, integrated, other, virtual, CPU. `named` is the value of
+/// `WGPU_BACKEND`.
+pub fn adapters(named: Option<str>) -> Vec<Adapter> needs { Wgpu } {
+    let which = backends(named)
+    let list = Wgpu.adapters(which)
+    let all = [adapter_of(list, at, which) for at in 0..Wgpu.adapters_count(list)]
+    Wgpu.adapters_free(list)
+    all.sort_by { (a: Adapter, b: Adapter) -> Ordering => if a.kind == b.kind { a.index.cmp(b.index) } else { preference(a.kind).cmp(preference(b.kind)) } }
+    all
+}
+
+/// Its name with its backend, as reports and logs show it.
+pub fn Adapter.label(a: Adapter) -> str { "${a.name} (${a.backend})" }
+
+/// Opens the first of the adapters named `names` that `open` can. The first `refused` act as if they did not open. `say`
+/// gets the warnings for the log.
+pub fn open_first<T: ?Discard>(names: [str], refused: u64, open: (u64) -> Result<T, str> from { open }, say: (str) -> () from { say }) -> T fails { Error } {
+    for at in 0..names.len() {
+        let opened: Result<T, str> = if at < refused { .Err("NUZKY_TEST_REFUSE_GPUS refuses it") } else { open(at) }
+        match move opened {
+            .Ok(it) => {
+                if at > 0 { say("Drawing on the GPU ${names[at]} instead") }
+                return it
+            }
+            .Err(why) => say("The GPU ${names[at]} did not open: $why"),
+        }
+    }
+    if names.len() == 0 { say("No GPU adapter found") }
+    fail .NoDevice { why: "Nuzky cannot draw with any graphics driver on this computer. Update the graphics driver." }
+}
+
+pub fn Device.open(a: Adapter) -> Device needs { Wgpu } fails { Error } {
+    let list = Wgpu.adapters(a.backends)
+    defer Wgpu.adapters_free(list)
+    let same = a.index < Wgpu.adapters_count(list) && adapter_of(list, a.index, a.backends).label() == a.label()
+    if !same { fail .NoDevice { why: "Cannot open GPU device: ${a.label()} is gone" } }
+    let why = room()
+    let n: u64 = 0
+    let .Some(at) = Wgpu.open(list, a.index, mut why.slice_mut(0, 8192), mut n) else {
+        fail .NoDevice { why: "Cannot open GPU device: ${said(why, n)}" }
+    }
+    Device { at, name: a.label(), objects: std.sync.Shared.new_mutex(Objects { live: Map.new() }) }
+}
+
+/// The name of its adapter with its backend.
+pub fn Device.name(d: Device) -> str { d.name.clone() }
+/// The longest side a texture can have.
+pub fn Device.max_side(d: Device) -> u32 needs { Wgpu } { Wgpu.max_side(d.at) }
+
+/// Ends the device as a crashed driver would.
+pub fn Device.destroy(d: Device) needs { Wgpu } { Wgpu.destroy(d.at) }
+
+/// Lets go of the device and all it made. May block on a stuck shader, so it runs on a thread of its own.
+pub fn Device.close(move d: Device) needs { Wgpu } {
+    let Device { at, objects, .. } = move d
+    let left = objects.with_mutex({ mut o => std.mem.replace(mut o.live, Map.new<u64, Object>()) })
+    for id in left.keys_view() {
+        if left.get_view(id) is .Some(one) { Wgpu.free(one.made.number(), one.at) }
+    }
+    std.sync.Shared.release_mutex(move objects)
+    Wgpu.close(at)
+}
+
+/// Lets the device get on with what it finished, and fails when it is lost.
+priv fn lost(d: Device) -> () needs { Wgpu } fails { Error } {
+    let why = room()
+    let n: u64 = 0
+    let reason = match Wgpu.lost(d.at, mut why.slice_mut(0, 8192), mut n) {
+        0 => return,
+        2 => "Destroyed",
+        3 => "CallbackCancelled",
+        4 => "FailedCreation",
+        _ => "Unknown",
+    }
+    fail .Lost { why: "$reason: ${said(why, n)}" }
+}
+
+/// Fails with what the device reported since the last call. A lost device fails every time.
+pub fn Device.check(d: Device) -> () needs { Wgpu } fails { Error } {
+    lost(d)?
+    let why = room()
+    let n = Wgpu.errors(d.at, mut why.slice_mut(0, 8192))
+    if n > 0 { fail .Refused { why: said(why, n) } }
+}
+
+priv fn keep(shelf: std.sync.Shared<std.sync.Mutex<Objects>>, move o: Object) -> u64 {
+    let id = std.sync.next_unique_id()
+    std.sync.Shared.with_mutex(shelf, { mut all => all.live.insert(id, o) })
+    id
+}
+
+priv fn find(shelf: std.sync.Shared<std.sync.Mutex<Objects>>, id: u64, made: Made) -> Object {
+    let found = std.sync.Shared.with_mutex(shelf, { mut all => all.live.lookup(id) })
+    assert found is .Some(_)
+    let o = found ?? Object { made, at: Raw { raw: 0 } }
+    assert o.made == made
+    o
+}
+
+priv fn release(d: Device, id: u64) needs { Wgpu } {
+    let gone = std.sync.Shared.with_mutex(d.objects, { mut all => all.live.remove(id) })
+    if gone is .Some(o) { Wgpu.free(o.made.number(), o.at) }
+}
