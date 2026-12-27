@@ -5,8 +5,6 @@ priv const GRAPHIC_DURATION_US: i64 = 4_000_000
 priv const SHAPE_DURATION_US: i64 = 3_000_000
 priv const ADJUSTMENT_DURATION_US: i64 = 3_000_000
 
-priv fn not_ported(command: str) -> nz.model.Error { bad("NOT_PORTED: $command does not work in this Nuzky yet") }
-
 priv fn picture_of(p: nz.model.Project, id: str, what: str) -> nz.model.Asset fails { nz.model.Error } {
     let asset = asset_of(p, id)?
     if asset.kind is .Audio || asset.width == 0 || asset.height == 0 { fail bad("Only a video or an image can $what") }
