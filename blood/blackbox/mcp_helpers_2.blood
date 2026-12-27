@@ -1,0 +1,114 @@
+/// What the second half of the tests of the MCP server shares.
+namespace nz.blackbox
+
+/// The error of a call that has to fail, without the rest of what the answer says, such as `REEL_MADE: ...`.
+pub fn Client.refusal(mut c: Client, tool: str, args: str) -> str needs { Machine, std.test.Asserts } {
+    json(c.error(tool, args)).str("error")
+}
+
+/// What get_state says of the whole project.
+pub fn Client.state(mut c: Client) -> Json needs { Machine, std.test.Asserts } { c.call("get_state", "{}") }
+
+/// Applies `edits`, a list as apply_edits takes it, in the open run `run`.
+pub fn Client.apply_in(mut c: Client, run: Json, request: str, edits: str) -> Json needs { Machine, std.test.Asserts } {
+    c.call("apply_edits", "{run_id: $run, request_id: '$request', edits: $edits}")
+}
+
+pub fn Client.keep_run(mut c: Client, run: Json) needs { Machine, std.test.Asserts } {
+    let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+}
+
+/// The captions of the project in full, in their order.
+pub fn Client.captions_whole(mut c: Client) -> Vec<Json> needs { Machine, std.test.Asserts } {
+    let ids = every_clip(c.state())
+    let state = c.call("get_state", ids)
+    for track in state.list("tracks") {
+        if track.at("name") == Json.of_text("Captions") { return track.list("clips") }
+    }
+    die<Vec<Json>>("there are no captions in $state")
+}
+
+/// Ends the test unless `text` holds each of `wanted`.
+pub fn check_has(text: str, wanted: [str]) needs { std.test.Asserts } {
+    for part in wanted { check(text.contains(part), "no \"$part\" in $text") }
+}
+
+/// Whole numbers as a JSON list.
+pub fn whole_numbers(numbers: [i64]) -> Json needs { std.test.Asserts } {
+    let texts: Vec<str> = ["$n" for n in numbers]
+    json("[${std.text.join(texts, ", ")}]")
+}
+
+/// A still on the main track, so the timeline has a picture.
+pub fn Home.place_still_of(h: Home, mut c: Client) needs { Machine, std.test.Asserts } {
+    let _ = c.place_file(h.write("still.ppm", TINY_PICTURE))
+}
+
+/// A picture of 2 by 2 pixels as PPM.
+pub const TINY_PICTURE: str = "P6\n2 2\n255\nabcdefghijkl"
+
+/// A tone from one time to another in microseconds, at a frequency and level.
+@derive(Copy)
+pub struct LoudTone {
+    pub from_us: i64,
+    pub to_us: i64,
+    pub hz: u64,
+    pub level: f64,
+}
+
+/// A test picture of `size` whose sound is `tones`, as `talk.mp4`.
+pub fn Home.tone_words_video(h: Home, size: str, seconds: u64, tones: [LoudTone]) -> str needs { Machine, std.test.Asserts } {
+    let sound: Vec<str> = []
+    for tone in tones {
+        let (from, to) = (tone.from_us.to_f64() / 1e6, tone.to_us.to_f64() / 1e6)
+        sound.push("${tone.level}*between(t\\,$from\\,$to)*sin(2*PI*${tone.hz}*t)")
+    }
+    h.media(
+        "talk.mp4",
+        ["testsrc2=s=$size:r=30:d=$seconds", "aevalsrc=${std.text.join(sound, "+")}:s=48000:d=$seconds"],
+        ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"],
+    )
+}
+
+/// A picture as rows of RGBA.
+pub struct Drawn {
+    pub width: u64,
+    pub height: u64,
+    pub rgba: Vec<u8>,
+}
+
+pub fn Drawn.pixel(d: Drawn, x: u64, y: u64) -> (u8, u8, u8) {
+    let at = (y * d.width + x) * 4
+    (d.rgba[at], d.rgba[at + 1], d.rgba[at + 2])
+}
+
+/// The picture in the PNG file at `path`, which has to be RGBA with 8 bits a channel.
+pub fn Home.drawn(h: Home, path: str) -> Drawn needs { Machine, std.test.Asserts } {
+    let png = read_bytes(path)
+    check(std.bytes.starts_with(png, b"\x89PNG\r\n\x1a\n") && png.len() > 26, "$path is no PNG")
+    check(png[24] == 8 && png[25] == 6, "$path has depth ${png[24]} and colour type ${png[25]}, not RGBA")
+    let d = Drawn {
+        width: std.bytes.load_u32_be(png, 16).to_u64(),
+        height: std.bytes.load_u32_be(png, 20).to_u64(),
+        rgba: h.decoded(path, "rgba"),
+    }
+    check(d.rgba.len() == d.width * d.height * 4, "$path decodes to ${d.rgba.len()} bytes, not ${d.width}x${d.height}")
+    d
+}
+
+/// The picture in the item `item` of what a tool answered.
+pub fn Home.picture_in(h: Home, item: Json) -> Drawn needs { Machine, std.test.Asserts } {
+    check(item.str("mimeType") == "image/png", "no PNG but ${item.str("mimeType")}")
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(item.str("data")), .Standard) ?? die<Vec<u8>>("the picture is not Base64")
+    let path = h.write_bytes("answer-${std.sys.Clock.now()}.png", bytes)
+    let d = h.drawn(path)
+    remove(path)
+    d
+}
+
+/// What `tool` answers in words, and the first picture that comes with it.
+pub fn Home.picture_of(h: Home, mut c: Client, tool: str, args: str) -> (Json, Drawn) needs { Machine, std.test.Asserts } {
+    let result = c.result(tool, args)
+    check(!failed(result), "$tool $args failed: $result")
+    (json(result.str("content/0/text")), h.picture_in(result.at("content/1")))
+}

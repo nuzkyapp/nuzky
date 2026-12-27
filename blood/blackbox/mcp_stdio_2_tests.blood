@@ -1,0 +1,1676 @@
+/// The second half of the tests of the MCP server over standard input and output, from a caption typed over by hand to
+/// choosing a take. Ported from crates/cli/tests/cli/mcp_stdio.rs, whose test of speech without a Vulkan loader is for
+/// Windows only and is not here.
+namespace nz.blackbox
+
+priv fn correct_second_word(mut c: Client, run: Json, text: str) -> Json needs { Machine, std.test.Asserts } {
+    let key = c.call("get_transcript", "{}").at("transcript_key")
+    c.call("correct_words", "{run_id: $run, transcript_key: $key, corrections: [{i: 1, text: ${quoted(text)}}]}")
+}
+
+/// "Tak Vzal bys ji? nebo ne." has "Vzal bys ji?" as one recognised word, its parts over two captions.
+@timeout(ms: 120000)
+test "a part of a word typed over by hand is never overwritten" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let run = c.begin_run("fix a word")
+        h.place_take(mut c, run, 4_000_000, spaced(["Tak", "vzalbysi", "nebo", "ne."]))
+        let _ = correct_second_word(mut c, run, "Vzal bys ji?")
+        let _ = c.call("build_captions", "{run_id: $run, max_words: 2}")
+        let built = Json.of_list(c.captions_whole())
+        assert quoted_list(built.strs("", "content/text")) == quoted_list(["Tak", "Vzal bys", "ji?", "nebo ne."])
+
+        let _ = c.apply_in(run, "shout", "[{type: 'updateClip', clipId: ${built.at("2/id")}, text: 'JI!!!'}]")
+        let fixed = correct_second_word(mut c, run, "Vzala bys jí?")
+        assert fixed.at("captions_changed") == json("[]")
+        let kept: Vec<str> = [built.str("1/id"), built.str("2/id")]
+        kept.sort()
+        assert fixed.at("captions_kept") == json(quoted_list(kept))
+        let now = Json.of_list(c.captions_whole())
+        assert quoted_list(now.strs("", "content/text")) == quoted_list(["Tak", "Vzal bys", "JI!!!", "nebo ne."])
+        c.keep_run(run)
+        c.finish()
+    }
+}
+
+/// A 12 s talk of three sentences of four 0.4 s tone "words", the middle sentence 12 dB louder, with its words stored as
+/// if recognised.
+@timeout(ms: 180000)
+test "emphasis suggests zooms and apply_zooms punches in as one undo" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let tones: Vec<LoudTone> = []
+        let words: Vec<Word> = []
+        for sentence in 0..3i64 {
+            for word in 0..4i64 {
+                let start = 1_000_000 + sentence * 4_000_000 + word * 500_000
+                tones.push(LoudTone { from_us: start, to_us: start + 400_000, hz: 440, level: if sentence == 1 { 0.4 } else { 0.1 } })
+                let end = if word == 3 { "." } else { "" }
+                words.push(Word { text: " w$sentence$word$end", start_us: start, end_us: start + 400_000 })
+            }
+        }
+        let _ = c.place_file(h.tone_words_video("360x640", 12, tones))
+        check_has(c.error("analyze", "{kind: 'emphasis'}"), ["TRANSCRIPT_MISSING"])
+        h.transcribed(c.state().at("assets/0"), "cs", words)
+
+        let found = c.call("analyze", "{kind: 'emphasis'}")
+        std.test.assert_msg(found == c.call("analyze", "{kind: 'emphasis'}"), "the same words and sound gave another result")
+        let key = c.call("get_transcript", "{}").at("transcript_key")
+        assert found.at("transcript_key") == key
+        std.test.assert_msg(found.len("zooms") == 1, "the loud sentence is less than 5 s after the hook and 12 s allow one zoom: $found")
+        assert found.at("zooms/0/from") == json("4") && found.at("zooms/0/to") == json("7")
+        assert found.str("zooms/0/text") == "w10 w11 w12 w13."
+        assert found.at("zooms/0/score") == json("0.6")
+        assert found.at("zooms/0/scale") == json("1.24")
+
+        let run = c.begin_run("zoom")
+        check_has(c.error("apply_zooms", "{run_id: $run, transcript_key: 'stale', zooms: [{from: 4, to: 7, scale: 1.24}]}"), ["SPEECH_CHANGED"])
+        let args = "{run_id: $run, request_id: 'zoom', transcript_key: $key, zooms: [{from: 4, to: 7, scale: 1.24}]}"
+        let applied = c.call("apply_zooms", args)
+        assert applied.at("ranges") == json("[{startUs: 4_850_000, endUs: 7_050_000, scale: 1.24}]")
+        assert applied.at("skipped") == json("[]")
+        std.test.assert_msg(c.call("apply_zooms", args) == applied, "a retry zooms again")
+        check_has(c.error("apply_zooms", args.replace("scale: 1.24", "scale: 1.3")), ["REQUEST_CONFLICT"])
+        assert c.call("get_transcript", "{}").at("transcript_key") == applied.at("transcript_key")
+        c.keep_run(run)
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert c.state().len("tracks/0/clips") == 1
+        c.finish()
+    }
+}
+
+priv const SPOKEN: str = "Welcome back to the channel. Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound."
+
+/// Holds the lock that lets one Nuzky at a time recognise speech, as another one that is at work does.
+priv const LOCK_HOLDER: str = r#"import fcntl, sys, time
+lock = open(sys.argv[1], "a+")
+fcntl.flock(lock, fcntl.LOCK_EX)
+print("held")
+time.sleep(600)"#
+
+/// Each caption of `state` has to light its spoken words up, and they have to spell its text.
+priv fn check_karaoke(state: Json) needs { std.test.Asserts } {
+    let captions: Vec<Json> = []
+    for track in state.list("tracks") { if track.at("name") == Json.of_text("Captions") { captions.append_move(track.list("clips")) } }
+    check(!captions.is_empty(), "there are no captions in $state")
+    for caption in captions {
+        check(caption.str("content/style/highlight") == "#ffe14d", "$caption")
+        check(std.text.join(caption.strs("content/words", "text"), " ") == caption.str("content/text"), "$caption")
+    }
+}
+
+/// Ten minutes of speech, as the time that is left is known only after 5 s of work.
+@tag("speech") @timeout(ms: 1200000)
+test "real speech is transcribed, edited by its words and captioned" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        h.speech_models(ENGLISH)
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let speech = h.path("speech.wav")
+        let _ = h.tool("espeak-ng", ["-v", "en-us", "-s", "150", "-w", "$speech", SPOKEN])
+        let media = h.path("long-speech.mp4")
+        h.ffmpeg([
+            "-i", "$speech", "-f", "lavfi", "-i", "color=s=16x16:r=1", "-af", "aresample=16000,apad=whole_dur=16,aloop=loop=39:size=256000",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", "$media",
+        ])
+        let asset = c.place_file(media)
+        let job = c.call("transcribe", "{asset_ids: [$asset], model: 'small'}").at("job_id")
+        let until = std.sys.Clock.now() + 600 * SECOND
+        let (recognising, measuring, estimate) = (false, false, false)
+        let previous: f64 = 0.0
+        let asked = std.sys.Clock.now()
+        assert c.call("job", "{job_id: $job, action: 'wait', timeout_s: 1}").str("status") == "running"
+        std.test.assert_msg(std.sys.Clock.now() - asked >= SECOND, "a wait ends before its time is up")
+        while true {
+            std.sys.Clock.sleep(std.time.millis(20))
+            let status = c.call("job", "{job_id: $job, action: 'get'}")
+            if status.str("status") == "done" {
+                std.test.assert_msg(status.str("result/assets/0/word_times") == "measured", "$status")
+                break
+            }
+            std.test.assert_msg(status.str("status") == "running", "$status")
+            let progress = status.at("progress").value.as_f64() ?? 0.0
+            std.test.assert_msg(progress >= previous, "progress went backwards: $status")
+            previous = progress
+            let phase = status.at("phase")
+            if phase == Json.of_text("transcribing") && progress > 0.0 && progress < 0.5 { recognising = true }
+            if phase == Json.of_text("measuring_word_times") && progress > 0.5 && progress < 1.0 { measuring = true }
+            if (status.at("remaining_s").value.as_i64() ?? -1) >= 0 { estimate = true }
+            std.test.assert_msg(std.sys.Clock.now() < until, "transcription timed out")
+        }
+        std.test.assert_msg(recognising && measuring && estimate, "recognising=$recognising, measuring=$measuring, estimate=$estimate")
+        let at = std.sys.Clock.now()
+        assert c.call("job", "{job_id: $job, action: 'wait'}").str("status") == "done"
+        std.test.assert_msg(std.sys.Clock.now() - at < 250_000_000, "waiting for a job that is done takes long")
+
+        let transcript = c.call("get_transcript", "{}")
+        assert transcript.len("words") >= 2
+        assert transcript.at("untranscribed") == json("[]")
+        let run = c.begin_run("words and captions")
+        let key = transcript.at("transcript_key")
+        let args = "run_id: $run, transcript_key: $key, delete: [[0, 0]]"
+        let preview = c.call("edit_transcript", "{$args, dry_run: true}")
+        assert c.call("get_transcript", "{}").at("transcript_key") == key
+        let edited = c.call("edit_transcript", "{$args, dry_run: false}")
+        assert preview.has("duration_us") && preview.at("duration_us") == edited.at("duration_us")
+        assert c.call("build_captions", "{run_id: $run}").int("caption_count") > 0
+        check_has(c.error("build_captions", "{run_id: $run, style_preset: 'unknown_caption_package'}"), ["karaoke"])
+        assert c.call("build_captions", "{run_id: $run, style_preset: 'karaoke'}").int("caption_count") > 0
+        let first_minute = every_clip(c.call("get_state", "{range: {startUs: 0, endUs: 60_000_000}}"))
+        check_karaoke(c.call("get_state", first_minute))
+        c.keep_run(run)
+        check_karaoke(read_json(project))
+
+        let other = h.start("python3", ["-u", "-c", LOCK_HOLDER, h.path("data/nuzky/models/.recognition.lock")], [])
+        assert other.line(20) == "held"
+        let job = c.call("transcribe", "{asset_ids: [$asset], model: 'small'}").at("job_id")
+        let _ = c.begin("job", "{job_id: $job, action: 'wait', timeout_s: 30}")
+        std.sys.Clock.sleep(std.time.millis(50))
+        let closed = std.sys.Clock.now()
+        c.finish()
+        let took = (std.sys.Clock.now() - closed) / 1_000_000
+        other.kill()
+        std.test.assert_msg(took < 2000, "a wait held the end of the server up for $took ms")
+    }
+}
+
+priv const HEARD: (u8, u8, u8) = (0x29, 0x97, 0xff)
+priv const THROWN: (u8, u8, u8) = (0x6e, 0x6e, 0x75)
+
+/// Where a time of the 2.1 s that the waveform shows is in its 800 pixels.
+priv fn waveform_x(offset_us: i64) -> u64 { std.f64.round(offset_us.to_f64() / 2_100_000.0 * 800.0).to_u64() }
+
+priv fn is_cut_line(p: Drawn, x: u64) -> bool {
+    for y in 16u64..156 { if p.pixel(x, y) != (0xff, 0x9f, 0x0a) { return false } }
+    true
+}
+
+@timeout(ms: 180000)
+test "get_waveform shows what a cut threw away" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let tones: Vec<LoudTone> = []
+        let words: Vec<Word> = []
+        for start in [1_000_000i64, 1_600_000, 2_100_000, 3_000_000] {
+            words.push(Word { text: " w${tones.len()}", start_us: start, end_us: start + 400_000 })
+            tones.push(LoudTone { from_us: start, to_us: start + 400_000, hz: 440, level: 0.5 })
+        }
+        let _ = c.place_file(h.tone_words_video("360x640", 4, tones))
+        h.transcribed(c.state().at("assets/0"), "cs", words)
+        let run = c.begin_run("cut and change speed")
+        let _ = c.apply_in(run, "cut", "[{type: 'rippleDeleteRanges', ranges: [{startUs: 1_200_000, endUs: 1_800_000}]}]")
+        let clip = c.state().at("tracks/0/clips/1/id")
+        let _ = c.apply_in(run, "split", "[{type: 'splitClip', clipId: $clip, atUs: 1_950_000}]")
+        let clip = c.state().at("tracks/0/clips/2/id")
+        let _ = c.apply_in(run, "speed", "[{type: 'updateClip', clipId: $clip, speed: 2.0}]")
+        c.keep_run(run)
+
+        let (info, wave) = h.picture_of(mut c, "get_waveform", "{range_us: [500_000, 2_000_000], width: 800}")
+        assert info.at("cuts") == json("[{t_us: 1_200_000, split_words: ['w0', 'w1']}]")
+        assert info.at("untranscribed") == json("[]")
+        assert info.at("range_us") == json("[500_000, 2_000_000]")
+        assert wave.width == 800 && wave.height == 216
+        let each = c.result("get_waveform", "{each_cut: true}")
+        std.test.assert_msg(!failed(each), "$each")
+        let listed = json(each.str("content/0/text"))
+        assert listed.at("cuts/0") == json("{t_us: 1_200_000, range_us: [200_000, 2_200_000], split_words: ['w0', 'w1']}")
+        assert listed.is_null("next_from_us")
+        assert each.len("content") == listed.len("cuts") + 1
+        assert h.picture_in(each.at("content/1")).width == 600
+        check_has(c.error("get_waveform", "{}"), ["INVALID_ARGUMENTS"])
+
+        let (left, right) = (waveform_x(700_000), waveform_x(1_300_000))
+        for expected in [left, right] {
+            let found = false
+            for x in expected - 2..=expected + 2 { if is_cut_line(wave, x) { found = true } }
+            std.test.assert_msg(found, "no solid cut line near x=$expected")
+        }
+        for y in [46u64, 86, 126] {
+            std.test.assert_msg(wave.pixel(left - 10, y) == HEARD, "no heard w0 at y=$y")
+            std.test.assert_msg(wave.pixel(left + 10, y) == THROWN, "no thrown w0 at y=$y")
+        }
+        let above = wave.pixel(left + 10, 20)
+        std.test.assert_msg(above == (0x0c, 0x0c, 0x0e) || above == (0x2c, 0x2c, 0x30), "no shade above the thrown waveform")
+        let silence = waveform_x(1_000_000)
+        assert wave.pixel(silence, 86) == THROWN
+        for y in 16u64..156 {
+            if y < 84 || y > 88 {
+                std.test.assert_msg(wave.pixel(silence, y) != THROWN, "the discarded silence between w0 and w1 has a tall waveform")
+            }
+        }
+        c.finish()
+    }
+}
+
+/// The answer of inspect_frames, which has to come with one sheet of the frames.
+priv fn frames_seen(mut c: Client, args: str) -> Json needs { Machine, std.test.Asserts } {
+    let result = c.result("inspect_frames", args)
+    check(!failed(result), "inspect_frames $args failed: $result")
+    check(result.len("content") == 2 && result.str("content/1/mimeType") == "image/png", "not one sheet with the frames for $args")
+    json(result.str("content/0/text"))
+}
+
+/// 14 s of known pictures: three still patterns cut at 4 s and 8 s, moving footage from 12 s, and silence with a loud
+/// tone from 6 s to 7 s; music on its own track sounds from 12.5 s to 13.5 s.
+@timeout(ms: 240000)
+test "activity and changes find what happens and page without repeats" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let video = h.media("scenes.mp4", [
+            "smptebars=s=360x640:r=30:d=4", "rgbtestsrc=s=360x640:r=30:d=4", "colorchart=r=30:d=4", "testsrc2=s=360x640:r=30:d=2",
+            "aevalsrc=if(between(t\\,6\\,7)\\,0.5*sin(2*PI*1000*t)\\,0):s=48000:d=14",
+        ], [
+            "-filter_complex", "[0:v]setsar=1[a];[1:v]setsar=1[b];[2:v]scale=360:640,setsar=1[c];[3:v]setsar=1[d];[a][b][c][d]concat=n=4,format=yuv420p[v]",
+            "-map", "[v]", "-map", "4:a", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac",
+        ])
+        let music = h.media("music.wav", ["sine=frequency=440:duration=1"], [])
+        let run = c.begin_run("place")
+        let ids = c.call("import_media", "{run_id: $run, paths: [${quoted(video)}, ${quoted(music)}]}").at("asset_ids")
+        let _ = c.apply_in(run, "place", "[{type: 'addClip', assetId: ${ids.at("0")}}, {type: 'addClip', assetId: ${ids.at("1")}, startUs: 12_500_000}]")
+        c.keep_run(run)
+
+        let activity = c.call("activity", "{points: 56}")
+        if activity.at("status") == Json.of_text("running") { activity = c.wait_job(activity, 120).at("result") }
+        assert activity.at("points") == json("56") && activity.at("step_us") == json("250_000")
+        let cuts = activity.list("peaks/change")
+        cuts.sort_by { a, b => if b.num("value") > a.num("value") { .Greater } else if b.num("value") < a.num("value") { .Less } else { .Equal } }
+        let strongest: Vec<i64> = [cuts[i].int("t_us") for i in 0..3u64]
+        strongest.sort()
+        std.test.assert_msg(whole_numbers(strongest) == json("[4_000_000, 8_000_000, 12_000_000]"), "$activity")
+        std.test.assert_msg(cuts[2].num("value") >= 18.0, "a cut does not score like a scene cut: $activity")
+        for i in 1u64..32 {
+            if i != 16 { std.test.assert_msg(activity.num("change/$i") < 1.0, "a still changes at point $i: $activity") }
+        }
+        let moving = activity.ints("peaks/motion", "t_us")
+        std.test.assert_msg(!moving.is_empty() && moving.all({ t => t >= 12_000_000 }), "$activity")
+        let loud = activity.ints("peaks/loudness_db", "t_us")
+        std.test.assert_msg(loud.len() == 2 && loud[0] >= 6_000_000 && loud[0] < 7_000_000, "$activity")
+        std.test.assert_msg(loud[1] >= 12_500_000 && loud[1] < 13_500_000, "$activity")
+        std.test.assert_msg(activity.num("loudness_db/4") < -60.0, "$activity")
+
+        let stills = frames_seen(mut c, "{sample: 'changes', range_us: [0, 12_000_000], width: 96}")
+        assert stills.at("times_us") == json("[0, 4_000_000, 8_000_000]")
+        assert stills.at("skipped") == json("45") && stills.is_null("next")
+        let page = frames_seen(mut c, "{sample: 'changes', range_us: [0, 12_000_000], max_frames: 1, width: 96}")
+        let cursor = page.at("next")
+        assert !cursor.is_null("")
+        let times = page.ints("times_us", "")
+        let skipped = page.int("skipped")
+        let pages: u64 = 1
+        while !page.is_null("next") {
+            std.test.assert_msg(pages < 5, "the pages do not end: $page")
+            page = frames_seen(mut c, "{sample: 'changes', cursor: ${page.at("next")}, max_frames: 1, width: 96}")
+            times.append_move(page.ints("times_us", ""))
+            skipped += page.int("skipped")
+            pages += 1
+        }
+        assert whole_numbers(times) == stills.at("times_us")
+        assert skipped == 45
+        let given = frames_seen(mut c, "{times_us: [0, 4_500_000], width: 96}")
+        assert given.at("times_us") == json("[0, 4_500_000]")
+        assert !given.has("next") && !given.has("skipped")
+
+        check_has(c.error("inspect_frames", "{sample: 'changes', cursor: $cursor, range_us: [0, 1_000_000]}"), ["INVALID_ARGUMENTS"])
+        check_has(c.error("inspect_frames", "{times_us: [0], range_us: [0, 1_000_000]}"), ["INVALID_ARGUMENTS"])
+        check_has(c.error("activity", "{range_us: [20_000_000, 30_000_000]}"), ["INVALID_RANGE"])
+        let run = c.begin_run("rename")
+        let _ = c.apply_in(run, "rename", "[{type: 'renameProject', name: 'Renamed'}]")
+        check_has(c.error("inspect_frames", "{sample: 'changes', cursor: $cursor}"), ["STALE_REVISION"])
+        c.keep_run(run)
+        c.finish()
+    }
+}
+
+/// The edit that puts `keys` on `clip`, its first on the curve `curve`.
+priv fn on_curve(clip: Json, keys: Json, curve: str) -> str needs { std.test.Asserts } {
+    let curved = keys.clone()
+    curved.set("0/ease", json("{curve: $curve}"))
+    "[{type: 'setKeyframes', clipId: $clip, keyframes: $curved}]"
+}
+
+/// A push-in on one clip and one over a "sentence" across a cut, with no keyframes to work out: clips that already move
+/// are named, not changed, and one undo takes the run back.
+@timeout(ms: 120000)
+test "apply_motion moves clips on a smooth curve and skips those with keyframes" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let required = Json.null()
+        for tool in c.rpc("tools/list", "{}").list("result/tools") {
+            if tool.str("name") == "apply_motion" { required = tool.at("inputSchema/required") }
+        }
+        assert required == json("['run_id', 'kind', 'strength']")
+        let image = h.write("still.ppm", TINY_PICTURE)
+        let run = c.begin_run("motion")
+        let asset = c.call("import_media", "{run_id: $run, paths: [${quoted(image)}]}").at("asset_ids/0")
+        let _ = c.apply_in(run, "place", "[{type: 'addClip', assetId: $asset}, {type: 'addClip', assetId: $asset}]")
+        let placed = c.state()
+        let (first, second) = (placed.at("tracks/0/clips/0/id"), placed.at("tracks/0/clips/1/id"))
+
+        let pushed = c.call("apply_motion", "{run_id: $run, clip_id: $first, kind: 'pushIn', strength: 0.1}")
+        assert pushed.at("changed") == json("[$first]") && pushed.at("skipped") == json("[]")
+        let keys = c.state().at("tracks/0/clips/0/keyframes")
+        assert whole_numbers(keys.ints("", "tUs")) == json("[0, 3_000_000]")
+        assert quoted_list(keys.strs("", "ease")) == quoted_list(["smooth", "smooth"])
+        assert keys.num("0/transform/scale") == 1.0
+        assert near(keys.num("1/transform/scale"), 1.1, 1e-6)
+
+        let back = on_curve(first, keys, "[1.2, 0, 0.5, 1]")
+        check_has(c.error("apply_edits", "{run_id: $run, request_id: 'back', edits: $back}"), ["x from 0 to 1 and y from -0.6 to 1.6"])
+        let _ = c.apply_in(run, "curve", on_curve(first, keys, "[0.25, 1.5, 0.5, 1]"))
+        assert c.state().at("tracks/0/clips/0/keyframes/0/ease") == json("{curve: [0.25, 1.5, 0.5, 1]}")
+        let _ = c.apply_in(run, "smooth", "[{type: 'setKeyframes', clipId: $first, keyframes: $keys}]")
+
+        let sentence = c.call("apply_motion", "{run_id: $run, range_us: [2_500_000, 3_500_000], kind: 'kenBurns', strength: 0.1}")
+        assert sentence.at("changed") == json("[$second]") && sentence.at("skipped") == json("[$first]")
+        let moved = c.state()
+        assert moved.int("tracks/0/clips/1/keyframes/0/tUs") == -500_000
+        assert moved.int("tracks/0/clips/1/keyframes/1/tUs") == 500_000
+        assert near(moved.num("tracks/0/clips/1/keyframes/1/transform/scale"), 1.1, 1e-6)
+        std.test.assert_msg(moved.at("tracks/0/clips/0/keyframes") == keys, "the clip that already moved lost its motion")
+
+        check_has(c.error("apply_motion", "{run_id: $run, clip_id: $first, kind: 'pushIn', strength: 10}"), ["strength"])
+        let outside = "{run_id: $run, range_us: [9_000_000, 10_000_000], kind: 'pullOut', strength: 0.1}"
+        check_has(c.error("apply_motion", outside), ["No video or image clip"])
+        c.keep_run(run)
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert c.state().list("tracks/0/clips").is_empty()
+        c.finish()
+    }
+}
+
+@timeout(ms: 120000)
+test "reframe names the missing models without changing the project" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        h.place_still_of(mut c)
+        let run = c.begin_run("reframe")
+        let before = read_bytes(project)
+        let revision = c.state().at("revision")
+        check_has(c.error("reframe", "{run_id: $run, format: '9:16'}"), ["MODEL_MISSING", "yunet-2026may.onnx"])
+        check_has(c.error("reframe", "{run_id: $run, format: '16:9'}"), ["INVALID_ARGUMENTS"])
+        assert c.state().at("revision") == revision
+        assert read_bytes(project) == before
+        assert !h.exists("data/nuzky/models")
+        c.finish()
+    }
+}
+
+/// A 160 px test pattern crossing a textured wide picture, followed onto a vertical canvas inside a run: the clip fills
+/// the canvas and moves with keyframes, the whole change undoes with the run, and a picture that just fills its canvas
+/// or a box off the picture is refused without touching the project.
+@timeout(ms: 400000)
+test "follow_object keeps a crossing pattern in a vertical frame and undoes with the run" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let wide = h.media("crossing.mp4", [
+            "color=c=gray:s=640x360:r=30:d=4,geq=lum='128+50*sin(X/9)*cos(Y/13)':cb=128:cr=128", "testsrc2=s=80x80:r=30:d=4",
+        ], ["-filter_complex", "[0][1]overlay=x='60+100*t':y=140", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+        let import = c.begin_run("import")
+        let asset = c.call("import_media", "{run_id: $import, paths: [${quoted(wide)}]}").at("asset_ids/0")
+        let _ = c.apply_in(import, "place", "[{type: 'setCanvas', width: 640, height: 360}, {type: 'addClip', assetId: $asset}]")
+        c.keep_run(import)
+        let clip = c.state().at("tracks/0/clips/0/id")
+
+        let run = c.begin_run("follow")
+        let before = read_bytes(project)
+        let args = "{run_id: $run, clip_id: $clip, at_us: 1_000_000, box: [0.25, ${140.0f64 / 360.0}, 0.125, ${80.0f64 / 360.0}]}"
+        let job = c.call("follow_object", args)
+        let done = c.wait_job(job, 60)
+        std.test.assert_msg(done.str("status") == "failed", "a picture that just fills its canvas has no room: $done")
+        check_has(done.str("error"), ["NO_ROOM"])
+        let job = c.call("follow_object", "{run_id: $run, clip_id: $clip, at_us: 1_000_000, box: [1.2, 0.2, 0.1, 0.1]}")
+        check_has(c.wait_job(job, 60).str("error"), ["INVALID_ARGUMENTS"])
+        assert read_bytes(project) == before
+
+        let _ = c.apply_in(run, "tall", "[{type: 'setCanvas', width: 360, height: 640}]")
+        let job = c.call("follow_object", args)
+        let done = c.done(job, 60)
+        let state = c.state()
+        assert done.at("result/clip_id") == clip
+        assert done.int("result/lost_us") == 0
+        assert done.at("result/revision") == state.at("revision")
+        let followed = state.at("tracks/0/clips/0")
+        std.test.assert_msg(followed.num("content/transform/scale") > 3.0, "it does not fill the tall canvas: $followed")
+        let keys = followed.list("keyframes")
+        std.test.assert_msg(keys.len() >= 2 && done.int("result/keyframes") == keys.len().to_i64(), "$done $followed")
+        std.test.assert_msg(
+            keys[0].num("transform/x") > keys[keys.len() - 1].num("transform/x"),
+            "the picture does not move left as the pattern moves right: $followed",
+        )
+
+        let _ = c.apply_in(run, "copy", "[{type: 'duplicateTimeline', timelineId: 'timeline-1', name: 'Short'}]")
+        let short = c.state().at("timeline/id")
+        let _ = c.apply_in(run, "back", "[{type: 'openTimeline', timelineId: 'timeline-1'}]")
+        let job = c.call("follow_object", args)
+        let _ = c.apply_in(run, "away", "[{type: 'openTimeline', timelineId: $short}]")
+        let _ = c.done(job, 60)
+        c.keep_run(run)
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert read_bytes(project) == before
+        c.finish()
+    }
+}
+
+@timeout(ms: 180000)
+test "tools name the model they miss and never download it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        h.place_still_of(mut c)
+        check_has(c.error("analyze", "{kind: 'thumbnail_frames'}"), ["MODEL_MISSING: face detector", "nuzky vision-models"])
+        check_has(c.error("segment_subject", "{time_us: 0}"), ["MODEL_MISSING", "birefnet-lite.onnx"])
+        std.test.assert_msg(!h.exists("data/nuzky/models"), "something was downloaded")
+        check_has(c.error("analyze", "{kind: 'thumbnail_frames', params: {format: '4:3'}}"), ["INVALID_ARGUMENTS"])
+        check_has(c.error("segment_subject", "{time_us: 60_000_000}"), ["INVALID_RANGE"])
+        let run = c.begin_run("cover")
+        let _ = c.apply_in(run, "c", "[{type: 'setThumbnail', thumbnail: {format: 'cover_9x16', timeUs: 0, outline: {color: '#ffffff', width: 8}}}]")
+        for (tool, args) in [
+            ("inspect_thumbnail", "{format: 'cover_9x16'}"),
+            ("export_thumbnail", "{format: 'cover_9x16', path: 'cover.png'}"),
+        ] {
+            check_has(c.error(tool, args), ["MODEL_MISSING", "birefnet-lite.onnx"])
+        }
+        assert !h.exists("cover.png")
+
+        let still = c.state().at("tracks/0/clips/0/id")
+        check_has(c.error("split_voice", "{run_id: $run, clip_ids: [$still]}"), ["INVALID_ARGUMENTS"])
+        let wav = h.media("tone.wav", ["sine=duration=1"], [])
+        let sound = c.call("import_media", "{run_id: $run, paths: [${quoted(wav)}]}").at("asset_ids/0")
+        let placed = c.apply_in(run, "s", "[{type: 'addClip', assetId: $sound}]").at("created/0/0")
+        assert !placed.is_null("")
+        let before = c.state().at("revision")
+        check_has(c.error("split_voice", "{run_id: $run, clip_ids: [$placed]}"), ["MODEL_MISSING", "nuzky vision-models separation"])
+        check_has(c.error("enhance_clip", "{run_id: $run, clip_id: $placed}"), ["CANNOT_ENHANCE"])
+        check_has(c.error("enhance_clip", "{clip_id: $still}"), ["INVALID_ARGUMENTS"])
+        check_has(c.error("enhance_clip", "{clip_id: $still, compare_at_us: 0}"), ["MODEL_MISSING", "nuzky vision-models enhance"])
+        check_has(c.error("mark_object", "{clip_id: $still, at_us: 0, object: [[0.5, 0.5]]}"), ["pass run_id"])
+        check_has(
+            c.error("mark_object", "{clip_id: $still, at_us: 0, object: [[0.5, 0.5]], dry_run: true}"),
+            ["MODEL_MISSING", "nuzky vision-models object"],
+        )
+
+        let hello = "run_id: $run, text: 'Hello.'"
+        let czech = "run_id: $run, text: 'Ahoj, dneska vám ukážu novou věc.', start_us: 0"
+        check_has(c.error("add_speech", "{$hello, voice: 'en-heart', start_us: 0}"), ["MODEL_MISSING", "nuzky voices download en-heart"])
+        check_has(c.error("add_speech", "{$hello, voice: 'cs-jirka'}"), ["UNKNOWN_VOICE", "en-heart (English (US), woman, light"])
+        check_has(c.error("add_speech", "{$hello, voice: 'own', start_us: 0}"), ["NO_OWN_VOICE", "Only they can"])
+        check_has(c.error("add_speech", "{$czech, voice: 'en-heart'}"), ["LANGUAGE_NOT_SPOKEN", "cs-klara (Czech)"])
+        check_has(c.error("add_speech", "{$czech, voice: 'cs-marek'}"), ["MODEL_MISSING", "only the user decides"])
+        check_has(c.error("add_speech", "{$hello, clip_id: $placed}"), ["NOT_READ_ALOUD"])
+        assert c.state().at("revision") == before
+        std.test.assert_msg(!h.exists("data/nuzky/models"), "something was downloaded")
+        c.finish()
+    }
+}
+
+/// How many pixels of the rows from `from` up to `to` are pure green.
+priv fn green_in(p: Drawn, from: u64, to: u64) -> u64 {
+    let count: u64 = 0
+    for y in from..to {
+        for x in 0..p.width { if p.pixel(x, y) == (0, 255, 0) { count += 1 } }
+    }
+    count
+}
+
+/// Width and height from a JPEG's start-of-frame segment.
+priv fn jpeg_size(bytes: [u8]) -> (u16, u16) needs { std.test.Asserts } {
+    check(bytes.len() > 4 && bytes[0] == 0xff && bytes[1] == 0xd8, "not a JPEG")
+    let at: u64 = 2
+    while bytes[at + 1] < 0xc0 || bytes[at + 1] > 0xc2 { at += 2 + std.bytes.load_u16_be(bytes, at + 2).to_u64() }
+    (std.bytes.load_u16_be(bytes, at + 7), std.bytes.load_u16_be(bytes, at + 5))
+}
+
+priv fn thumbnail_with_hook(format: str, y: f64) -> str {
+    "{type: 'setThumbnail', thumbnail: {format: '$format', timeUs: 1_000_000, texts: [{
+        text: 'HOOK', style: {fontSize: 200, color: '#00ff00', strokeWidth: 0}, transform: {x: 0, y: $y, scale: 1, rotation: 0, opacity: 1}}]}}"
+}
+
+/// A cover and a YouTube thumbnail are set in a run, drawn, written to new files and undone with the run. Their
+/// background is the frame as it is and no text is behind anyone, so no mask is needed.
+@timeout(ms: 240000)
+test "thumbnails are set, drawn, exported and undone" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let ppm = std.bytes.of_str("P6\n64 64\n255\n")
+        for _ in 0..64 * 64 * 3u64 { ppm.push(128) }
+        let image = h.write_bytes("grey.ppm", ppm)
+        let run = c.begin_run("covers")
+        let asset = c.call("import_media", "{run_id: $run, paths: [${quoted(image)}]}").at("asset_ids/0")
+        let _ = c.apply_in(run, "place", "[{type: 'addClip', assetId: $asset}]")
+        check_has(c.error("inspect_thumbnail", "{format: 'cover_9x16'}"), ["THUMBNAIL_MISSING"])
+
+        let blurry = "[{type: 'setThumbnail', thumbnail: {format: 'cover_9x16', timeUs: 0, background: {blur: 2}}}]"
+        check_has(c.error("apply_edits", "{run_id: $run, request_id: 'bad', edits: $blurry}"), ["INVALID_PROJECT", "blur"])
+        let _ = c.apply_in(run, "covers", "[${thumbnail_with_hook("cover_9x16", -0.25)}, ${thumbnail_with_hook("youtube_16x9", 0.0)}]")
+        assert c.state().len("thumbnails") == 2
+
+        let (info, cover) = h.picture_of(mut c, "inspect_thumbnail", "{format: 'cover_9x16', width: 270}")
+        assert cover.width == 270 && cover.height == 480
+        assert info.at("width") == json("270") && info.at("height") == json("480")
+        assert info.at("texts") == json("[{text: 'HOOK', behind: false, hidden: 0.0}]")
+        assert green_in(cover, 100, 140) > 300
+        assert green_in(cover, 0, 90) + green_in(cover, 150, 480) == 0
+        assert cover.pixel(135, 300) == (128, 128, 128)
+        let (_, zones) = h.picture_of(mut c, "inspect_thumbnail", "{format: 'cover_9x16', width: 270, safe_zones: true}")
+        let tinted = zones.pixel(260, 240)
+        std.test.assert_msg(tinted.0 > 150 && tinted.2 < 140, "the rail is ${tinted.0}, ${tinted.1}, ${tinted.2}")
+        assert zones.pixel(135, 300) == (128, 128, 128)
+
+        let job = c.call("export_thumbnail", "{format: 'youtube_16x9', path: 'thumb.jpg'}")
+        let done = c.done(job, 30)
+        let jpeg = read_bytes(h.path("thumb.jpg"))
+        assert jpeg_size(jpeg) == (1280, 720)
+        assert jpeg.len() < 2 * 1024 * 1024 && done.int("result/bytes") == jpeg.len().to_i64()
+        check_has(c.error("export_thumbnail", "{format: 'youtube_16x9', path: 'thumb.jpg'}"), ["OUTPUT_EXISTS"])
+        std.test.assert_msg(read_bytes(h.path("thumb.jpg")) == jpeg, "the first file was touched")
+        check_has(c.error("export_thumbnail", "{format: 'cover_9x16', path: 'cover.gif'}"), ["INVALID_ARGUMENTS"])
+        let job = c.call("export_thumbnail", "{format: 'cover_9x16', path: 'cover.png'}")
+        let _ = c.done(job, 30)
+        let cover = h.drawn(h.path("cover.png"))
+        assert cover.width == 1080 && cover.height == 1920
+        std.test.assert_msg(green_in(cover, 400, 560) > 16 * 300, "the cover at full size has not the same hook")
+
+        c.keep_run(run)
+        let saved = read_json(project)
+        assert saved.len("thumbnails") == 2
+        std.test.assert_msg(!saved.has("thumbnails/0/overlays"), "a cover without images saves overlays")
+        let _ = c.call("undo_run", "{run_id: $run}")
+        let state = c.state()
+        assert state.at("thumbnails") == json("[]") && state.at("tracks/0/clips") == json("[]")
+        c.finish()
+    }
+}
+
+/// A logo of 400 by 200 with a red block on `around`, as an RGBA PNG.
+priv fn block_logo(h: Home, name: str, around: [u8; 4]) -> str needs { Machine, std.test.Asserts } {
+    let rgba: Vec<u8> = []
+    for y in 0..200u64 {
+        for x in 0..400u64 {
+            let color: [u8; 4] = if x >= 60 && x < 240 && y >= 50 && y < 150 { [0xe5, 0x09, 0x14, 255] } else { around }
+            for part in color { rgba.push(part) }
+        }
+    }
+    let raw = h.write_bytes("$name.raw", rgba)
+    let path = h.path(name)
+    h.ffmpeg(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "400x200", "-i", "$raw", "-pix_fmt", "rgba", "$path"])
+    path
+}
+
+/// inspect_image names a logo's exact colour from the file with its transparency, which the picture shows black, and
+/// marks the white it sits on as the backdrop.
+@timeout(ms: 120000)
+test "inspect_image names the colours of a logo" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let paths = quoted_list([block_logo(h, "logo.png", [0, 0, 0, 0]), block_logo(h, "card.png", [255, 255, 255, 255])])
+        let run = c.begin_run("brand")
+        let ids = c.call("import_media", "{run_id: $run, paths: $paths}").at("asset_ids")
+        let (info, image) = h.picture_of(mut c, "inspect_image", "{asset_id: ${ids.at("0")}}")
+        assert info.at("width") == json("400") && info.at("height") == json("200")
+        assert image.pixel(5, 5) == (0, 0, 0)
+        assert image.pixel(150, 100) == (0xe5, 0x09, 0x14)
+        assert info.at("colors") == json("[{hex: '#e50914', share: 1.0}]")
+        std.test.assert_msg(info.num("visible") == 0.23, "the transparency shows: $info")
+
+        let (info, _) = h.picture_of(mut c, "inspect_image", "{asset_id: ${ids.at("1")}}")
+        assert info.num("visible") == 1.0
+        assert info.str("colors/0/hex") == "#ffffff" && info.bool("colors/0/background")
+        let share = info.num("colors/0/share")
+        std.test.assert_msg(share >= 0.72 && share < 0.8, "$info")
+        assert info.str("colors/1/hex") == "#e50914"
+        assert !info.has("colors/1/background")
+        c.keep_run(run)
+        c.finish()
+    }
+}
+
+/// 2200 words in sentences of ten over a video of 1060 s, placed and transcribed.
+priv fn long_talk(h: Home, mut c: Client) -> Vec<Word> needs { Machine, std.test.Asserts } {
+    let video = h.media(
+        "long-talk.mp4", ["color=s=192x108:r=2", "anullsrc=r=8000:cl=stereo"],
+        ["-t", "1060", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"],
+    )
+    let _ = c.place_file(video)
+    let said: Vec<str> = ["a", "story", "continues", "here"]
+    let words: Vec<Word> = []
+    let start: i64 = 0
+    for i in 0..2200u64 {
+        let ends = i % 10 == 9
+        words.push(Word { text: " ${said[i % 4]}${if ends { "." } else { "" }}", start_us: start, end_us: start + 300_000 })
+        start += if ends { 1_000_000 } else { 400_000 }
+    }
+    h.transcribed(c.state().at("assets/0"), "en", words)
+    words
+}
+
+/// A candidate for propose_reels of the sentences `a` to `b`.
+priv fn candidate(sentences: Json, a: u64, b: u64, title: str) -> str {
+    "{from: ${sentences.at("$a/from")}, to: ${sentences.at("$b/to")}, title: '$title', why: 'One idea and its payoff.', score: 0.7}"
+}
+
+/// A long talk becomes reels: proposals out of bounds are refused, three picked ones become projects beside it with only
+/// their words on a 9:16 canvas, the talk and its video stay as they were, and undo takes it all back.
+@timeout(ms: 400000)
+test "reels are proposed and made beside a long talk" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let words = long_talk(h, mut c)
+        let transcript = c.call("get_transcript", "{detail: 'sentences'}")
+        let key = transcript.at("transcript_key")
+        let sentences = transcript.at("sentences")
+
+        let run = c.begin_run("Reels")
+        let mid_sentence = "{from: ${sentences.at("2/from")}, to: ${sentences.int("6/to") - 1}, title: 'Mid sentence', why: '', score: 0.5}"
+        for (candidates, code) in [
+            (candidate(sentences, 0, 19, "Twenty sentences"), "REEL_TOO_LONG"),
+            ("${candidate(sentences, 0, 4, "One")}, ${candidate(sentences, 4, 8, "Two")}", "REEL_OVERLAP"),
+            ("{from: 2190, to: 2209, title: 'Past the end', why: '', score: 0.5}", "REEL_OUTSIDE_TRANSCRIPT"),
+            (mid_sentence.clone(), "REEL_BOUNDARY"),
+        ] {
+            check_has(c.error("propose_reels", "{run_id: $run, transcript_key: $key, candidates: [$candidates]}"), ["$code"])
+        }
+        assert c.state().at("reel_candidates") == json("[]")
+        let picks: Vec<(u64, u64, str)> = [(2, 6, "Sleep"), (40, 45, "Money"), (100, 113, "Fear")]
+        let candidates: Vec<str> = []
+        for (a, b, title) in picks { candidates.push(candidate(sentences, a, b, title)) }
+        candidates.push(candidate(sentences, 150, 152, "Habits"))
+        let proposed = c.call("propose_reels", "{run_id: $run, transcript_key: $key, candidates: [${std.text.join(candidates, ", ")}]}").at("candidates")
+        assert proposed.len("") == 4
+        for i in 0..picks.len() {
+            let (a, b) = (picks[i].0, picks[i].1)
+            let made = proposed.at("$i")
+            let from = words[sentences.int("$a/from").to_u64()].start_us
+            let to = words[sentences.int("$b/to").to_u64()].end_us
+            assert made.str("title") == picks[i].2 && made.str("status") == "proposed"
+            assert made.int("startUs") == from && made.int("endUs") == to
+            assert made.at("hook") == sentences.at("$a/text")
+            let expected = to - from + 200_000 - (b - a).to_i64() * 400_000
+            let off = made.int("durationUs") - expected
+            std.test.assert_msg(off >= -1_000 && off <= 1_000, "$made should take $expected")
+        }
+        assert proposed.int("2/durationUs") <= 60_000_000
+        c.keep_run(run)
+
+        let video = h.path("long-talk.mp4")
+        let source = read_json(project)
+        let video_bytes = read_bytes(video)
+        let second = c.begin_run("Make reels")
+        let make = "{run_id: $second, request_id: 'make', ids: [${proposed.at("0/id")}, ${proposed.at("1/id")}, ${proposed.at("2/id")}]}"
+        let made = c.call("make_reels", make)
+        std.test.assert_msg(c.call("make_reels", make) == made, "a retry answers otherwise")
+        assert made.len("reels") == 3
+        let blurred = c.call("make_reels", "{run_id: $second, ids: [${proposed.at("3/id")}], canvas: 'blur'}")
+        check_has(c.error("make_reels", "{run_id: $second, ids: [${proposed.at("0/id")}]}"), ["REEL_MADE"])
+        c.keep_run(second)
+        let projects: Vec<str> = names_in(h.dir).filter({ name => name.ends_with(".nuzky") })
+        std.test.assert_msg(projects.len() == 5, quoted_list(projects))
+
+        let reels = made.list("reels")
+        reels.append_move(blurred.list("reels"))
+        assert reels.len() == 4
+        for i in 0..reels.len() {
+            let path = reels[i].str("path")
+            assert path == h.path("project-reel-${i + 1}.nuzky")
+            let _ = h.must(["timelines", "$path"])
+            let reel = read_json(path)
+            assert reel.int("canvas/width") == 1080 && reel.int("canvas/height") == 1920
+            let ends: i64 = 0
+            for track in reel.list("tracks") {
+                for clip in track.list("clips") { ends = std.num.max(ends, clip.int("startUs") + clip.int("durationUs")) }
+            }
+            assert ends == proposed.int("$i/durationUs")
+            assert reels[i].at("durationUs") == proposed.at("$i/durationUs")
+            assert reel.at("name") == proposed.at("$i/title")
+            assert reel.at("assets") == source.at("assets")
+            assert reel.len("reelCandidates") == 0
+            assert reel.str("tracks/0/clips/0/content/type") == "media"
+            let (scale, blur): (f64, f64) = if i < 3 { ((1920.0 / 108.0) / (1080.0 / 192.0), 0.0) } else { (1.0, 0.5) }
+            assert near(reel.num("tracks/0/clips/0/content/transform/scale"), scale, 1e-4)
+            assert reel.num("canvas/backgroundBlur") == blur
+        }
+        let reader = h.connect(reels[0].str("path"), .{})
+        let inside = reader.call("get_transcript", "{detail: 'sentences'}")
+        reader.finish()
+        let said: Vec<str> = [sentences.str("$k/text") for k in 2..=6u64]
+        assert quoted_list(inside.strs("sentences", "text")) == quoted_list(said)
+
+        let expected = source.clone()
+        for i in 0..reels.len() {
+            assert expected.at("reelCandidates/$i/id") == reels[i].at("id")
+            expected.set("reelCandidates/$i/status", Json.of_text("made"))
+            expected.set("reelCandidates/$i/projectPath", reels[i].at("path"))
+        }
+        assert read_json(project) == expected
+        std.test.assert_msg(read_bytes(video) == video_bytes, "the talk's video changed")
+
+        let _ = c.call("undo_run", "{run_id: $second}")
+        assert c.state().at("reel_candidates") == source.at("reelCandidates")
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert c.state().at("reel_candidates") == json("[]")
+        assert h.exists("project-reel-3.nuzky")
+        c.finish()
+    }
+}
+
+/// A moving picture of `seconds` with a tone of `hz` for `sound_seconds`, in a MOV whose PCM sound is exactly that long,
+/// so clips land on whole frames.
+priv fn tone_video(h: Home, name: str, seconds: u64, look: str, hz: u64, sound_seconds: u64) -> str needs { Machine, std.test.Asserts } {
+    h.media(
+        name,
+        ["testsrc2=s=360x640:r=30:d=$seconds,$look", "sine=frequency=$hz:sample_rate=48000:duration=$sound_seconds"],
+        ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
+    )
+}
+
+/// Silences the second second of the prepared sound of `asset`, 32-bit stereo samples at 48 kHz.
+priv fn break_sound_cache(h: Home, asset: str) needs { Machine, std.test.Asserts } {
+    let caches: Vec<str> = names_in(h.path("cache/pcm")).filter({ name => name.starts_with("$asset.") && name.ends_with(".f32") })
+    check(caches.len() == 1, "not one cache of the sound of $asset: ${quoted_list(caches)}")
+    let samples = read_bytes(h.path("cache/pcm/${caches[0]}"))
+    let second: u64 = 48_000 * 2 * 4
+    check(samples.len() == 3 * second, "3 s of sound take ${samples.len()} bytes")
+    for i in second..2 * second { samples[i] = 0 }
+    let _ = h.write_bytes("cache/pcm/${caches[0]}", samples)
+}
+
+/// Defects planted on purpose come back as findings and look-alikes the project makes on purpose do not: a title running
+/// past the last clip leaves a black tail, a clip whose picture ends before its sound holds its last frame, and a broken
+/// sound cache exports silence where the file has sound. A second of black in the footage, a fade through black and a
+/// still image are intended. inspect_frames then shows the exported file, not the timeline changed since.
+@timeout(ms: 400000)
+test "an export is checked for black, frozen and silent stretches" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let a = tone_video(h, "a.mov", 3, "drawbox=t=fill:c=black:enable='between(n,30,59)'", 440, 3)
+        let b = tone_video(h, "b.mov", 2, "hue=h=120", 660, 2)
+        let d = tone_video(h, "d.mov", 1, "hue=h=240", 550, 2)
+        let still = h.media("still.png", ["testsrc2=s=360x640:d=1"], ["-frames:v", "1"])
+        let run = c.begin_run("plant")
+        let ids = c.call("import_media", "{run_id: $run, paths: ${quoted_list([a, b, still, d])}}").at("asset_ids")
+        let _ = c.apply_in(run, "place", "[
+            {type: 'addClip', assetId: ${ids.at("0")}}, {type: 'addClip', assetId: ${ids.at("1")}}, {type: 'addClip', assetId: ${ids.at("2")}},
+            {type: 'addText', startUs: 0, text: 'Check', style: {fontSize: 40.0, color: '#ffffff'}}]")
+        let state = c.state()
+        let title = Json.null()
+        for track in state.list("tracks") { if track.str("kind") == "text" { title = track.at("clips/0/id") } }
+        let _ = c.apply_in(run, "shape", "[
+            {type: 'setTransition', clipId: ${state.at("tracks/0/clips/1/id")}, transition: {kind: 'fadeBlack', durationUs: 600_000}},
+            {type: 'trimClip', clipId: ${state.at("tracks/0/clips/2/id")}, startUs: 5_000_000, durationUs: 1_000_000},
+            {type: 'trimClip', clipId: $title, startUs: 0, durationUs: 9_000_000}]")
+        let _ = c.apply_in(run, "held", "[{type: 'addClip', assetId: ${ids.at("3")}}]")
+        c.keep_run(run)
+        let state = c.state()
+        assert whole_numbers(state.ints("tracks/0/clips", "startUs")) == json("[0, 3_000_000, 5_000_000, 6_000_000]")
+        assert state.int("duration_us") == 9_000_000
+
+        let hearer = h.connect(project, .{})
+        let heard = hearer.result("get_waveform", "{range_us: [0, 1_000_000]}")
+        std.test.assert_msg(!failed(heard), "$heard")
+        hearer.finish()
+        break_sound_cache(h, ids.str("0"))
+
+        let out = h.path("checked.mp4")
+        let job = c.call("export_video", "{path: ${quoted(out)}, resolution: 360, fps: 30}")
+        let check = c.done(job, 120).at("result/check")
+        std.test.assert_msg(!check.is_null("") && !check.has("skipped"), "$check")
+        let block: i64 = 21_334
+        let expected: Vec<(str, str, i64, i64, i64)> = [
+            ("silent", "null", 1_000_000, 2_000_000, block),
+            ("silent", "'nothing_heard'", 5_000_000, 6_000_000, block),
+            ("frozen", "'held_last_frame'", 6_966_667, 8_000_000, 0),
+            ("black", "'uncovered'", 8_000_000, 9_000_000, 0),
+            ("silent", "'nothing_heard'", 8_000_000, 9_000_000, block),
+        ]
+        std.test.assert_msg(check.len("findings") == expected.len(), "$check")
+        for i in 0..expected.len() {
+            let (kind, cause, start, end, slack) = expected[i]
+            let found = check.at("findings/$i")
+            let (from, to) = (found.int("start_us"), found.int("end_us"))
+            std.test.assert_msg(
+                found.str("kind") == kind && found.at("cause") == json(cause) && from >= start && from <= start + slack
+                    && to >= end - slack && to <= end,
+                "$found is not $kind $cause $start..$end: $check",
+            )
+        }
+        assert check.int("more_findings") == 0
+        assert check.at("explained") == json("{dark_source: 1, fade_transition: 1, image: 1}")
+        let looks: Vec<i64> = []
+        for page in check.list("frame_time_us") {
+            std.test.assert_msg(page.len("") >= 1 && page.len("") <= 16, "$check")
+            looks.append_move(page.ints("", ""))
+        }
+        for cut in [3_000_000i64, 5_000_000, 6_000_000, 8_000_000] {
+            std.test.assert_msg(looks.contains(cut - 33_333) && looks.contains(cut), "no frames around the cut at $cut: $check")
+        }
+        assert looks.contains(8_966_667)
+        for i in 1..looks.len() { std.test.assert_msg(looks[i - 1] < looks[i], "$check") }
+
+        let run = c.begin_run("red")
+        let _ = c.apply_in(run, "red", "[{type: 'setCanvas', width: 1080, height: 1920, background: '#ff0000'}]")
+        c.keep_run(run)
+        let (_, timeline) = h.picture_of(mut c, "inspect_frames", "{times_us: [8_500_000], width: 96}")
+        assert timeline.pixel(8, 8) == (255, 0, 0)
+        let exported = "export_job_id: ${job.at("job_id")}"
+        let (info, file) = h.picture_of(mut c, "inspect_frames", "{$exported, times_us: [8_500_000, 500_000, 7_500_000], width: 96}")
+        assert info.str("path") == out
+        assert info.at("times_us") == json("[8_500_000, 500_000, 7_500_000]")
+        assert file.width == 3 * 96 && file.height == 170 + 24
+        std.test.assert_msg(alike(file.pixel(8, 8), (0, 0, 0), 23), "the file's tail is not black")
+        for tile in 1..=2u64 {
+            let (red, green, blue) = file.pixel(tile * 96 + 8, 8)
+            std.test.assert_msg(
+                (red > 60 || green > 60 || blue > 60) && !(red > 200 && green < 40 && blue < 40),
+                "tile $tile does not show the clip: $red, $green, $blue",
+            )
+        }
+        check_has(c.error("inspect_frames", "{$exported, times_us: [0], safe_area: true}"), ["INVALID_ARGUMENTS"])
+        check_has(c.error("inspect_frames", "{$exported, sample: 'changes'}"), ["INVALID_ARGUMENTS"])
+        check_has(c.error("inspect_frames", "{$exported, times_us: [9_100_000]}"), ["inside the exported video"])
+        check_has(c.error("inspect_frames", "{export_job_id: 'nope', times_us: [0]}"), ["UNKNOWN_JOB"])
+        c.finish()
+    }
+}
+
+/// Exports to `path`, stops the job as soon as it is in `phase`, and answers how it ended and after how many
+/// milliseconds.
+priv fn stop_export_in(mut c: Client, path: str, phase: str) -> (Json, u64) needs { Machine, std.test.Asserts } {
+    let job = c.call("export_video", "{path: ${quoted(path)}, resolution: 360, fps: 30}")
+    let until = std.sys.Clock.now() + 300 * SECOND
+    let seen = c.call("job", "{job_id: ${job.at("job_id")}, action: 'get'}")
+    while seen.at("phase") != Json.of_text(phase) && seen.str("status") == "running" && std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.millis(5))
+        seen = c.call("job", "{job_id: ${job.at("job_id")}, action: 'get'}")
+    }
+    check(seen.at("phase") == Json.of_text(phase), "the export was never $phase: $seen")
+    let at = std.sys.Clock.now()
+    let _ = c.call("job", "{job_id: ${job.at("job_id")}, action: 'cancel'}")
+    let ended = c.wait_job(job, 10)
+    (ended, (std.sys.Clock.now() - at) / 1_000_000)
+}
+
+/// Stopping an export while it renders stops it within seconds; stopping it while the finished file is checked leaves
+/// the export done, with a check that says it did not complete.
+@timeout(ms: 900000)
+test "stopping an export while it is checked keeps the video" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let still = h.media(
+            "still.mp4", ["color=c=gray:s=1920x1080:r=30:d=60"],
+            ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"],
+        )
+        let _ = c.place_file(still)
+        let (stopped, took) = stop_export_in(mut c, h.path("rendering.mp4"), "exporting")
+        std.test.assert_msg(stopped.str("status") == "cancelled", "$stopped")
+        std.test.assert_msg(took < 3000, "the export stopped after $took ms")
+        assert !h.exists("rendering.mp4")
+
+        let (done, took) = stop_export_in(mut c, h.path("checked.mp4"), "checking_export")
+        std.test.assert_msg(done.str("status") == "done", "$done")
+        assert done.at("result/check") == json("{skipped: 'the check was stopped'}")
+        std.test.assert_msg(took < 3000, "the check stopped after $took ms")
+        assert h.exists("checked.mp4")
+        c.finish()
+    }
+}
+
+/// Serves the folder of a gallery as GitHub does: its files under `/main/` and under the commit, whatever is asked.
+priv const GALLERY_SERVER: str = r#"import http.server, os, sys
+root, commit = sys.argv[1:]
+class Files(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path
+        for prefix in ("/main/", f"/{commit}/"):
+            path = path.removeprefix(prefix)
+        try:
+            with open(os.path.join(root, path), "rb") as file:
+                body = file.read()
+        except OSError:
+            body = b""
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
+print(server.server_port)
+server.serve_forever()"#
+
+/// The gallery's repository with the guide's paper-tear in it, served to a server of ours only.
+@timeout(ms: 120000)
+test "an agent finds a transition in the gallery and adds it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        for file in ["plugin.json", "effects/paper-tear.wgsl", "effects/paper-tear.jpg"] {
+            let bytes = read_bytes(in_repository("skills/nuzky-plugin/examples/paper-tear/$file"))
+            let _ = h.write_bytes("gallery/plugins/paper-tear/$file", bytes)
+        }
+        let (gallery, commit) = (h.path("gallery"), "c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ff")
+        let _ = h.must(["gallery", "index", "$gallery", "$commit"])
+        let server = h.start("python3", ["-u", "-c", GALLERY_SERVER, "$gallery", "$commit"], [])
+        let address = "http://127.0.0.1:${server.line(20)}"
+        let c = h.connect(project, write: true, env: [("NUZKY_GALLERY_URL", address)])
+        let found = c.call("plugin_gallery", "{}").at("plugins")
+        assert found.len("") == 1
+        assert found.str("0/state") == "available" && found.str("0/license") == "GPL-3.0-or-later"
+        let added = c.call("plugin_gallery", "{install: 'paper-tear'}")
+        assert added.str("installed/state") == "installed"
+        assert added.at("use") == json("[{look: {plugin: 'paper-tear', effect: 'paper-tear', name: 'Paper tear', version: '1.0.0'}}]")
+        assert c.call("list_plugins", "{}").str("plugins/0/effects/0/status") == "ok"
+        let gone = c.refusal("plugin_gallery", "{install: 'no-such-look'}")
+        std.test.assert_msg(gone.starts_with("GALLERY_GONE"), gone)
+        c.finish()
+        server.kill()
+    }
+}
+
+/// Saves a plugin of one script with the inputs `inputs`.
+priv fn save_script(mut c: Client, id: str, script: str, inputs: str) -> Json needs { Machine, std.test.Asserts } {
+    c.call("save_plugin", "{
+        manifest: {nuzkyPlugin: 1, id: '$id', name: 'Test $id', description: 'A test plugin', version: '1.0.0', inputs: $inputs},
+        script: ${quoted(script)}}")
+}
+
+priv fn check_starts(text: str, start: str) needs { std.test.Asserts } {
+    check(text.starts_with(start), "\"$text\" does not start with \"$start\"")
+}
+
+/// The plugin `id` of what list_plugins answered.
+priv fn listed_plugin(list: Json, id: str) -> Json needs { std.test.Asserts } {
+    for plugin in list.list("plugins") { if plugin.at("id") == Json.of_text(id) { return plugin.clone() } }
+    die<Json>("$id is not in $list")
+}
+
+/// The way an agent makes a plugin: save, fix the syntax error it reports, try it with a dry run, then run it in its own
+/// run, whose single undo step takes the plugin's edits back with its own.
+@timeout(ms: 120000)
+test "a plugin is saved, listed, tried, run and undone" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let typo = c.refusal("save_plugin", "{
+            manifest: {nuzkyPlugin: 1, id: 'rename', name: 'Rename', description: 'Renames', version: '1.0.0'},
+            script: ${quoted("function run(ctx) {\n  return [\n}\n")}}")
+        check_starts(typo, "PLUGIN_BROKEN: plugin.js:3:1: SyntaxError")
+        let rename = r#"function run(ctx) {
+  nuzky.log("renaming", ctx.project.name, ctx.inputs);
+  return {edits: [{type: "renameProject", name: ctx.inputs.name + " " + ctx.inputs.times}], message: "Renamed"};
+}"#
+        let saved = save_script(mut c, "rename", rename, "[
+            {type: 'text', id: 'name', label: 'Name', default: 'Renamed'},
+            {type: 'number', id: 'times', label: 'Times', min: 0, max: 10, step: 1, default: 5}]")
+        assert saved.str("plugin/status") == "ok"
+        for (id, manifest) in [
+            ("broken", "{nuzkyPlugin: 1, id: 'broken'}"),
+            ("future", "{nuzkyPlugin: 5, id: 'future', somethingNew: true}"),
+            ("old-beats", "{nuzkyPlugin: 1, id: 'old-beats', name: 'Old beats', description: 'Reads beats', version: '1', needs: ['beats']}"),
+        ] {
+            let _ = h.save("data/nuzky/plugins/$id/plugin.json", json(manifest))
+        }
+        let list = c.call("list_plugins", "{guide: true}")
+        let renamer = listed_plugin(list, "rename")
+        assert renamer.str("status") == "ok"
+        assert renamer.str("manifest/action") == "Run"
+        assert renamer.num("manifest/inputs/1/max") == 10.0
+        let broken = listed_plugin(list, "broken")
+        assert broken.str("status") == "broken"
+        check_starts(broken.str("error"), "PLUGIN_BROKEN: plugin.json: missing field `name`")
+        check_starts(listed_plugin(list, "future").str("error"), "PLUGIN_API_NEWER: This plugin needs a newer Nuzky.")
+        check_starts(
+            listed_plugin(list, "old-beats").str("error"),
+            "PLUGIN_BROKEN: plugin.json: needs silences, loudness or beats only with nuzkyPlugin 2",
+        )
+        assert list.int("api") == 4
+        check_has(list.str("guide"), ["function run(ctx)"])
+        check_starts(
+            c.refusal("run_plugin", "{id: 'rename', dry_run: true, inputs: {times: 11}}"),
+            "INVALID_INPUT: times must be a number from 0 to 10",
+        )
+        let _ = save_script(mut c, "throws", "function run(ctx) {\n  nuzky.log('looking');\n  return ctx.nothing.here;\n}\n", "[]")
+        let thrown = c.refusal("run_plugin", "{id: 'throws', dry_run: true}")
+        check_starts(thrown, "PLUGIN_FAILED: plugin.js:3:")
+        std.test.assert_msg(
+            thrown.ends_with("TypeError: cannot read property 'here' of undefined\nLast lines of its log:\nlooking"), thrown,
+        )
+        let before = c.state()
+        let dry = c.call("run_plugin", "{id: 'rename', dry_run: true, inputs: {name: 'Plugged'}}")
+        assert dry.bool("valid")
+        assert dry.at("edits") == json("[{type: 'renameProject', name: 'Plugged 5'}]")
+        assert dry.str("message") == "Renamed"
+        assert quoted_list(dry.strs("logs", "")) == quoted_list([r#"renaming Original {"name":"Plugged","times":5}"#])
+        assert c.state() == before
+
+        let run = c.begin_run("Agent")
+        let _ = c.apply_in(run, "square", "[{type: 'setCanvas', width: 1080, height: 1080}]")
+        let ran = c.call("run_plugin", "{id: 'rename', run_id: $run}")
+        assert ran.at("applied") == json("1") && ran.str("message") == "Renamed"
+        let after = c.state()
+        assert after.str("name") == "Renamed 5" && after.int("canvas/height") == 1080
+        c.keep_run(run)
+        let _ = c.call("undo_run", "{run_id: $run}")
+        let undone = c.state()
+        assert undone.at("name") == before.at("name") && undone.at("canvas") == before.at("canvas")
+        c.finish()
+    }
+}
+
+/// An agent may write a plugin with full access and see its preview, which reaches nothing, but only the user runs it, so
+/// no agent gets the user's files, network or programs through a plugin.
+@timeout(ms: 120000)
+test "an agent cannot run a plugin with full access" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let script = "function run(ctx) { nuzky.fs.write(${quoted(h.path("touched.txt"))}, 'x'); return []; }"
+        let saved = c.call("save_plugin", "{
+            manifest: {nuzkyPlugin: 3, id: 'toucher', name: 'Toucher', description: 'Writes a file', version: '1.0.0', fullAccess: true},
+            script: ${quoted(script)}}")
+        assert saved.str("plugin/status") == "ok"
+        assert !saved.bool("plugin/allowed")
+        check_has(c.refusal("run_plugin", "{id: 'toucher', dry_run: true}"), ["PLUGIN_PREVIEW: nuzky.fs.write does not run in a preview"])
+        let run = c.begin_run("Agent")
+        check_starts(c.refusal("run_plugin", "{id: 'toucher', run_id: $run}"), "PLUGIN_FULL_ACCESS: Toucher has full access")
+        let _ = c.call("end_run", "{run_id: $run, action: 'discard'}")
+        let asks = "{nuzkyPlugin: 3, id: 'asks', name: 'Asks', description: 'Asks', version: '1', actions: [{id: 'go', label: 'Go', ask: {kind: 'save'}}]}"
+        check_starts(
+            c.refusal("save_plugin", "{manifest: $asks, script: 'function run() { return []; }'}"),
+            "PLUGIN_BROKEN: plugin.json: ask of action go needs \"fullAccess\": true",
+        )
+        let old = "{nuzkyPlugin: 2, id: 'old', name: 'Old', description: 'Old', version: '1', fullAccess: true}"
+        check_starts(
+            c.refusal("save_plugin", "{manifest: $old, script: 'function run() { return []; }'}"),
+            "PLUGIN_BROKEN: plugin.json: fullAccess needs nuzkyPlugin 3",
+        )
+        assert !h.exists("touched.txt")
+        c.finish()
+    }
+}
+
+/// A plugin that tries to add a file changes nothing, and one stuck in a loop stops at once when cancelled.
+@timeout(ms: 120000)
+test "a plugin cannot add a file and a stuck one stops" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let _ = save_script(mut c, "adds-file", r#"function run(ctx) {
+  return [{type: "renameProject", name: "Changed"}, {type: "addAssets", assets: [{id: "x", name: "x",
+    path: "/etc/hostname", kind: "image", durationUs: 0, width: 1, height: 1, fps: 0, hasAudio: false, rotation: 0,
+    mirror: false}]}];
+}"#, "[]")
+        let _ = save_script(mut c, "spin", "function run(ctx) {\n  while (true) {}\n}\n", "[]")
+        let before = c.state()
+        assert before.at("assets") == json("[]")
+        let dry = c.call("run_plugin", "{id: 'adds-file', dry_run: true}")
+        assert !dry.bool("valid")
+        check_starts(dry.str("error"), "PLUGIN_FORBIDDEN_EDIT: edit 1 (addAssets)")
+        let run = c.begin_run("Agent")
+        check_starts(c.refusal("run_plugin", "{id: 'adds-file', run_id: $run}"), "PLUGIN_FORBIDDEN_EDIT: edit 1 (addAssets)")
+        assert c.state().at("name") == before.at("name")
+
+        let job = c.call("run_plugin", "{id: 'spin', run_id: $run}")
+        assert job.str("status") == "running"
+        let stopping = std.sys.Clock.now()
+        let _ = c.call("job", "{job_id: ${job.at("job_id")}, action: 'cancel'}")
+        let stopped = c.wait_job(job, 2)
+        let took = (std.sys.Clock.now() - stopping) / 1_000_000
+        std.test.assert_msg(stopped.str("status") == "cancelled", "$stopped")
+        std.test.assert_msg(took < 2000, "it stopped after $took ms")
+        c.keep_run(run)
+        let after = c.state()
+        for field in ["name", "assets", "tracks"] { assert after.at(field) == before.at(field) }
+        c.finish()
+    }
+}
+
+/// The time nearest to `t_us` that a frame has at 30 fps, as export draws frames.
+priv fn on_frame_at_30(t_us: i64) -> i64 { std.f64.round(std.f64.round(t_us.to_f64() * 30.0 / 1e6) * 1e6 / 30.0).to_i64() }
+
+/// Red and blue takes with a song that has a beat: an agent recuts the takes to the beat. The plan reads the same for a
+/// read-only client, every cut lands on a frame, the song fades out over its last bar, a retry changes nothing and one
+/// undo takes it back.
+@timeout(ms: 400000)
+test "cut_to_beats recuts the main track on frames and undoes" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let takes: Vec<str> = []
+        for (color, hz) in [("red", 440u64), ("blue", 660)] {
+            takes.push(h.media(
+                "$color.mov", ["color=$color:s=180x320:r=30:d=80", "sine=frequency=$hz:sample_rate=48000:duration=80"],
+                ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
+            ))
+        }
+        let beat = "mod(t,0.46875)"
+        let ticks = "0.03*exp(-200*$beat)*sin(2*PI*2000*t)"
+        let kicks = "if(eq(mod(floor(t/0.46875+1e-9),4),0),0.9,0.45)*(exp(-20*$beat)*sin(2*PI*60*$beat)+0.3*exp(-300*$beat)*sin(2*PI*3000*$beat))"
+        takes.push(h.media("song.wav", ["aevalsrc='if(lt(t,7.5), $ticks, $kicks)':s=48000:d=130"], ["-ac", "2", "-c:a", "pcm_s16le"]))
+        let run = c.begin_run("place")
+        let ids = c.call("import_media", "{run_id: $run, paths: ${quoted_list(takes)}}").at("asset_ids")
+        let song = ids.at("2")
+        let _ = c.apply_in(run, "place", "[
+            {type: 'addClip', assetId: ${ids.at("0")}}, {type: 'addClip', assetId: ${ids.at("1")}}, {type: 'addClip', assetId: $song, startUs: 0}]")
+        c.keep_run(run)
+        let before = c.state()
+
+        let _ = c.call("cut_to_beats", "{dry_run: true}")
+        let length = c.state().at("assets/2/durationUs")
+        let job = c.call("analyze", "{kind: 'beats', asset_id: $song, params: {range_us: [0, $length]}}")
+        let beats = c.wait_job(job, 60).at("result/analysis")
+        std.test.assert_msg(near(beats.num("bpm"), 128.0, 0.1), "${beats.at("bpm")} BPM")
+        let beats_us = beats.ints("beats_us", "")
+        let steady: u64 = 0
+        while beats_us[steady] != beats.int("steady_from_us") { steady += 1 }
+        let down = beats.int("first_downbeat").to_u64()
+        assert steady % 4 == down % 4
+
+        let last_bar: i64 = 0
+        let i = down
+        while i < beats_us.len() {
+            if beats_us[i] <= 130_000_000 { last_bar = beats_us[i] }
+            i += 4
+        }
+        let end = on_frame_at_30(last_bar)
+        let expected: Vec<i64> = [0]
+        for i in steady..beats_us.len() {
+            let t = on_frame_at_30(beats_us[i])
+            if t < end { expected.push(t) }
+        }
+        std.test.assert_msg(expected[expected.len() - 1] > 120_000_000, "the beats end too soon: $beats")
+
+        let reader = h.connect(project, .{})
+        let planned = reader.call("cut_to_beats", "{every: 'beat', dry_run: true}")
+        reader.finish()
+        assert planned.at("cut_us") == whole_numbers(expected)
+        assert planned.at("end_us") == json("$end")
+        assert planned.int("repeated") == 0
+        assert c.state().at("revision") == before.at("revision")
+
+        let run = c.begin_run("beat cut")
+        let apply = "{every: 'beat', run_id: $run, request_id: 'cut'}"
+        let applied = c.call("cut_to_beats", apply)
+        assert applied.at("cut_us") == planned.at("cut_us")
+        let whole = c.state()
+        assert whole.int("tracks/0/clips_omitted") == expected.len().to_i64()
+        assert whole.at("tracks/0/clips_between_us") == json("[0, $end]")
+        let after = c.call("get_state", "{range: {startUs: 0, endUs: $end}}")
+        assert whole_numbers(after.ints("tracks/0/clips", "startUs")) == whole_numbers(expected)
+        assert applied.int("music/fade_out_us") == 1_875_000
+        assert c.call("cut_to_beats", apply).at("cut_us") == applied.at("cut_us")
+        assert c.state().at("revision") == after.at("revision")
+        check_has(c.error("cut_to_beats", apply.replace("'beat'", "'bar'")), ["REQUEST_CONFLICT"])
+        c.keep_run(run)
+
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert c.state().at("tracks") == before.at("tracks")
+        c.finish()
+    }
+}
+
+priv fn vhs_manifest(api: u64, more: str) -> str {
+    "{nuzkyPlugin: $api, id: 'vhs', name: 'VHS', description: 'A tape look', version: '1.0.0', effects: [{id: 'vhs', name: 'VHS', params: [
+        {type: 'number', id: 'amount', label: 'Amount', min: 0, max: 1, step: 0.1, default: 0.5}]}]$more}"
+}
+
+/// An agent saves a plugin's effect, is told the line of its mistake, puts the fixed effect on a clip, and learns from
+/// get_state what the project is drawn without once the plugin is gone.
+@timeout(ms: 120000)
+test "a plugin effect is saved, checked and put on a clip" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        h.place_still_of(mut c)
+        let clip = c.state().at("tracks/0/clips/0/id")
+        let looped = quoted("fn effect(p: Pixel) -> vec4<f32> {\n    var c = p.color;\n    for (var i = 0; i < 3; i++) { c *= 0.9; }\n    return c;\n}\n")
+        check_starts(
+            c.refusal("save_plugin", "{manifest: ${vhs_manifest(2, "")}, effects: {vhs: $looped}}"),
+            "PLUGIN_BROKEN: effects/vhs.wgsl:3:5: an effect cannot use loops",
+        )
+        let dim = quoted("fn effect(p: Pixel) -> vec4<f32> {\n    return vec4<f32>(p.color.rgb * (1.0 - p.params[0]), p.color.a);\n}\n")
+        for (field, value) in [("actions", "[{id: 'go', label: 'Go'}]"), ("files", "['logo.png']"), ("tools", "['apply_motion']")] {
+            check_starts(
+                c.refusal("save_plugin", "{manifest: ${vhs_manifest(2, ", $field: $value")}, effects: {vhs: $dim}}"),
+                "PLUGIN_BROKEN: plugin.json: $field needs a plugin.js",
+            )
+        }
+        check_starts(
+            c.refusal("save_plugin", "{manifest: ${vhs_manifest(1, "")}, effects: {vhs: $dim}}"),
+            "PLUGIN_BROKEN: plugin.json: effects needs nuzkyPlugin 2",
+        )
+        let saved = c.call("save_plugin", "{manifest: ${vhs_manifest(2, "")}, effects: {vhs: $dim}}")
+        assert saved.str("plugin/status") == "ok"
+        assert !saved.bool("plugin/runs")
+        assert saved.at("plugin/effects") == json("[{id: 'vhs', status: 'ok', error: null}]")
+        assert c.call("list_plugins", "{}").str("plugins/0/manifest/effects/0/params/0/id") == "amount"
+        check_starts(c.refusal("run_plugin", "{id: 'vhs', dry_run: true}"), "PLUGIN_NO_SCRIPT")
+
+        let run = c.begin_run("VHS look")
+        let effect = "{plugin: 'vhs', effect: 'vhs', name: 'VHS', version: '1.0.0', params: {amount: 0.8}}"
+        let _ = c.apply_in(run, "vhs", "[{type: 'setEffects', clipId: $clip, effects: [$effect]}]")
+        let five = "[{type: 'setEffects', clipId: $clip, effects: [$effect, $effect, $effect, $effect, $effect]}]"
+        check_has(c.error("apply_edits", "{run_id: $run, request_id: 'five', edits: $five}"), ["at most 4"])
+        c.keep_run(run)
+        let state = c.state()
+        assert state.at("tracks/0/clips/0/effects") == json("[$effect]")
+        assert !state.has("effect_issues")
+
+        remove_folder(h.path("data/nuzky/plugins/vhs"))
+        assert c.state().at("effect_issues") == json("[{
+            plugin: 'vhs', effect: 'vhs', version: '1.0.0', clip_ids: [$clip],
+            message: 'VHS is not installed on this computer, so the clip is drawn without it.'}]")
+        c.finish()
+    }
+}
+
+/// A phone video lying on its side, with the iPhone's QuickTime tags of when and where, and sound: a voice (a tone with
+/// harmonics) for 1 s, 0.4 s of only the room, the voice again, all over 50 Hz mains hum with harmonics and a 15 kHz
+/// whine.
+priv fn phone_take(h: Home) -> str needs { Machine, std.test.Asserts } {
+    let voice = "if(between(t,1,1.4),0,0.3*sin(2*PI*220*t)+0.15*sin(2*PI*440*t)+0.1*sin(2*PI*660*t))"
+    let noise = "0.02*sin(2*PI*50*t)+0.012*sin(2*PI*100*t)+0.008*sin(2*PI*150*t)+0.004*sin(2*PI*15000*t)"
+    let flat = h.media(
+        "flat.mov", ["testsrc2=s=320x180:r=30:d=3", "aevalsrc='$voice+$noise':s=48000:d=3"],
+        ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
+    )
+    let path = h.path("IMG_0042.MOV")
+    h.ffmpeg([
+        "-display_rotation", "90", "-i", "$flat", "-c", "copy", "-movflags", "use_metadata_tags",
+        "-metadata", "com.apple.quicktime.creationdate=2024-05-12T14:03:22+0200",
+        "-metadata", "com.apple.quicktime.location.ISO6709=+50.0755+014.4378+250.000/",
+        "-metadata", "com.apple.quicktime.make=Apple", "-metadata", "com.apple.quicktime.model=iPhone 15 Pro", "$path",
+    ])
+    path
+}
+
+@timeout(ms: 300000)
+test "agents read when, where, frames, quiet and hum of a clip" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let take = phone_take(h)
+        let tone = h.media("song.wav", ["sine=frequency=440:sample_rate=48000:duration=2"], [])
+        let silent = h.media("silent.mp4", ["testsrc2=s=160x90:r=30:d=1"], ["-c:v", "libx264", "-preset", "ultrafast"])
+        let run = c.begin_run("inputs")
+        let ids = c.call("import_media", "{run_id: $run, paths: ${quoted_list(["$take", tone, silent])}}").at("asset_ids")
+        let _ = c.apply_in(run, "place", "[{type: 'addClip', assetId: ${ids.at("0")}}]")
+        c.keep_run(run)
+        let clip = c.state().at("tracks/0/clips/0/id")
+
+        let meta = c.call("clip_metadata", "{}")
+        assert meta.len("assets") == 3
+        assert meta.str("assets/0/recorded_at") == "2024-05-12T14:03:22+02:00"
+        assert meta.str("assets/0/time_basis") == "local"
+        assert meta.at("assets/0/location") == json("{latitude: 50.0755, longitude: 14.4378, altitude_m: 250}")
+        assert meta.str("assets/0/device") == "Apple iPhone 15 Pro"
+        assert meta.is_null("assets/1/recorded_at") && meta.is_null("assets/1/location")
+
+        let (info, sheet) = h.picture_of(mut c, "frame_sheet", "{clip_id: $clip, count: 4, width: 180}")
+        let times = json("[375_000, 1_125_000, 1_875_000, 2_625_000]")
+        assert info.at("times_us") == times
+        assert info.at("timeline_us") == times
+        assert sheet.width == 720 && sheet.height == 344
+        let tile: Vec<u8> = []
+        for y in 0..320u64 {
+            for i in (y * 720 + 180) * 4..(y * 720 + 360) * 4 { tile.push(sheet.rgba[i]) }
+        }
+        let error = mean_error(tile, h.ffmpeg_frame(take, 1_125_000, 180, 320))
+        std.test.assert_msg(error < 6.0, "the second frame differs from FFmpeg's by $error levels")
+        let other = mean_error(tile, h.ffmpeg_frame(take, 2_625_000, 180, 320))
+        std.test.assert_msg(other > 2.0 * error, "frames at other times look the same: $other against $error")
+        check_has(c.error("frame_sheet", "{asset_id: ${ids.at("1")}}"), ["NO_PICTURE"])
+        check_has(c.error("frame_sheet", "{asset_id: ${ids.at("0")}, range_us: [0, 9_000_000]}"), ["INVALID_RANGE"])
+
+        let quiet = c.call("quiet_point", "{time_us: 1_150_000}")
+        let at = quiet.int("quiet_us")
+        std.test.assert_msg(at >= 1_000_000 && at < 1_400_000 && quiet.bool("pause"), "$quiet")
+        std.test.assert_msg(((at * 30) % 1_000_000) / 30 == 0, "not on a frame: $quiet")
+        let voice = c.call("quiet_point", "{time_us: 2_200_000, within_us: 100_000}")
+        assert !voice.bool("pause")
+        let both = c.call("quiet_point", "{times_us: [1_150_000, 2_200_000], within_us: 100_000}")
+        let alone = c.call("quiet_point", "{time_us: 1_150_000, within_us: 100_000}")
+        alone.remove("revision")
+        voice.remove("revision")
+        assert both.at("points") == json("[$alone, $voice]")
+        check_has(c.error("quiet_point", "{}"), ["INVALID_ARGUMENTS"])
+
+        let heard = c.call("mix_sound", "{}").at("voice/0")
+        check_has(heard.str("problems"), ["50 Hz mains hum", "whine at 15000 Hz"])
+        assert heard.at("set") == json("{cleanVoice: true}")
+
+        for (tool, args) in [("describe_clip", "{clip_id: $clip}"), ("track_object", "{clip_id: $clip, words: 'dog'}")] {
+            check_has(c.error(tool, args), ["MODEL_MISSING", "nuzky vision-models scene"])
+        }
+        check_has(c.error("track_object", "{clip_id: $clip, words: '  '}"), ["INVALID_ARGUMENTS"])
+        let long = h.media("long.mp4", ["testsrc2=s=64x36:r=1:d=660"], ["-c:v", "libx264", "-preset", "ultrafast"])
+        let run = c.begin_run("long")
+        let long = c.call("import_media", "{run_id: $run, paths: [${quoted(long)}]}").at("asset_ids/0")
+        c.keep_run(run)
+        check_has(c.error("track_object", "{asset_id: $long, words: 'dog'}"), ["MODEL_MISSING"])
+        check_has(c.error("track_object", "{asset_id: $long, words: 'dog', every_us: 11_000_000}"), ["INVALID_ARGUMENTS"])
+        check_has(c.error("describe_clip", "{asset_id: ${ids.at("1")}}"), ["NO_PICTURE"])
+        c.finish()
+
+        let c = h.connect(project, .{})
+        assert c.call("clip_metadata", "{asset_ids: [${ids.at("0")}]}").str("assets/0/device") == "Apple iPhone 15 Pro"
+        assert c.call("mix_sound", "{}").at("voice/0") == heard
+        c.finish()
+    }
+}
+
+/// The clips of every audio track of `state`.
+priv fn sound_clips(state: Json) -> Vec<Json> needs { std.test.Asserts } {
+    let clips: Vec<Json> = []
+    for track in state.list("tracks") { if track.str("kind") == "audio" { clips.append_move(track.list("clips")) } }
+    clips
+}
+
+/// One call listens to the sample's clean voice, lays a song under all of it that ends with the video and goes down under
+/// the speech, and puts the hit of each effect on the picture's change, as one edit the run takes back.
+@timeout(ms: 400000)
+test "an agent mixes the sound of a whole video in one call" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let sample = in_repository("assets/sample/spotlight-effect.mp4")
+        let run = c.begin_run("sample")
+        let id = c.call("import_media", "{run_id: $run, paths: [${quoted(sample)}]}").at("asset_ids/0")
+        let _ = c.apply_in(run, "place", "[{type: 'addClip', assetId: $id}]")
+        let clip = c.state().at("tracks/0/clips/0/id")
+        let _ = c.apply_in(run, "cut", "[
+            {type: 'trimClip', clipId: $clip, startUs: 0, durationUs: 20_000_000, sourceInUs: 0}, {type: 'splitClip', clipId: $clip, atUs: 8_000_000}]")
+        let placed = c.state()
+        let (cut, length) = (placed.int("tracks/0/clips/1/startUs"), placed.int("duration_us"))
+        let _ = c.apply_in(run, "move", "[
+            {type: 'setTransition', clipId: ${placed.at("tracks/0/clips/1/id")}, transition: {kind: 'whipLeft', durationUs: 400_000}}]")
+        let heard = c.call("mix_sound", "{}")
+        assert heard.at("voice") == json("'clean, nothing to set'")
+        assert heard.at("speech") == json("'every word is clear'")
+        let intro = c.call("add_sound", "{run_id: $run, id: 'nuzky:into-the-mist', at_us: 0}").at("clip_id")
+        let _ = c.apply_in(run, "intro", "[
+            {type: 'trimClip', clipId: $intro, startUs: 0, durationUs: 6_000_000}, {type: 'updateClip', clipId: $intro, fadeOutUs: 2_000_000}]")
+        let kept = c.call("mix_sound", "{run_id: $run}").at("music")
+        assert kept.bool("kept") && kept.at("range_us") == json("[0, 6_000_000]")
+        let _ = c.apply_in(run, "no-intro", "[{type: 'deleteClips', clipIds: [$intro]}]")
+        let revision = c.state().int("revision")
+        let mixed = c.call("mix_sound", "{run_id: $run, music: 'upbeat', auto_effects: 10, effects: [{at_us: 14_000_000, sound: 'pop'}]}")
+        assert mixed.at("voice") == heard.at("voice") && mixed.at("speech") == heard.at("speech")
+        std.test.assert_msg(mixed.int("revision") == revision + 1, "not one edit: $mixed")
+        assert whole_numbers(mixed.ints("effects", "at_us")) == json("[$cut, 14_000_000]")
+        let state = c.state()
+        let song_ends: i64 = 0
+        let songs: u64 = 0
+        let hits: Vec<i64> = []
+        for sound in sound_clips(state) {
+            let start = sound.int("startUs")
+            if (sound.at("content/duckDb").value.as_f64() ?? 0.0) >= 10.0 {
+                if songs == 0 { std.test.assert_msg(start == 0, "the music starts late: $state") }
+                songs += 1
+                song_ends = std.num.max(song_ends, start + sound.int("durationUs"))
+            } else {
+                hits.push(start)
+            }
+        }
+        std.test.assert_msg(songs > 0 && song_ends == length, "the music does not end with the video: $state")
+        std.test.assert_msg(hits.len() == 2 && hits[0] < cut, "a whoosh does not start before its hit: $state")
+
+        let loud = c.call("mix_sound", "{run_id: $run, voice: [], music_under_db: -10, duck_db: 0}")
+        assert loud.at("music/under_db") == json("-10") && loud.at("music/duck_db") == json("0")
+        let before = Json.of_list(sound_clips(c.state()))
+        let again = c.call("mix_sound", "{run_id: $run, auto_effects: 10, effects: [{at_us: 14_000_000, sound: 'pop'}]}")
+        std.test.assert_msg(Json.of_list(sound_clips(c.state())) == before, "mixing again changed the sound: $again")
+        assert loud.at("speech/hard_to_understand").value.is_array()
+        assert again.at("speech/hard_to_understand").value.is_array()
+        let song = Json.null()
+        for sound in before.list("") { if song.is_null("") && sound.int("startUs") == 0 { song = sound.at("id") } }
+        let _ = c.apply_in(run, "bare", "[{type: 'trimClip', clipId: $song, startUs: 0, durationUs: 5_000_000}]")
+        let bare = Json.of_list(sound_clips(c.state()))
+        assert c.call("mix_sound", "{run_id: $run}").bool("music/kept")
+        assert Json.of_list(sound_clips(c.state())) == bare
+        check_has(c.error("mix_sound", "{run_id: $run, music: 'loud'}"), ["MUSIC_UNKNOWN", "calm"])
+        c.finish()
+    }
+}
+
+/// Where each beep of `hz` starts in the sound of `video`, found 5 ms at a time with the Goertzel filter.
+priv fn beeps(h: Home, video: str, hz: f64) -> Vec<i64> needs { Machine, std.test.Asserts } {
+    let raw = h.path("beeps.raw")
+    h.ffmpeg(["-i", "$video", "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "$raw"])
+    let bytes = read_bytes(raw)
+    let window: u64 = 240
+    let k = 2.0 * std.f64.cos(2.0 * std.f64.PI * hz / 48_000.0)
+    let onsets: Vec<i64> = []
+    let on = false
+    let total = bytes.len() / 2
+    let from: u64 = 0
+    while from < total {
+        let count = std.num.min(window, total - from)
+        let (s1, s2): (f64, f64) = (0.0, 0.0)
+        for i in from..from + count {
+            let s = std.bytes.load_i16_le(bytes, i * 2).to_f64() / 32768.0 + k * s1 - s2
+            s2 = s1
+            s1 = s
+        }
+        let amplitude = std.f64.sqrt(std.f64.max(s1 * s1 + s2 * s2 - k * s1 * s2, 0.0)) * 2.0 / count.to_f64()
+        if amplitude > 0.1 && !on { onsets.push((from / window).to_i64() * 5_000) }
+        on = amplitude > 0.05
+        from += window
+    }
+    onsets
+}
+
+/// Where word `k` of the talk is in the transcript: words 5 to 7 are cut.
+priv fn after_the_cut(k: u64) -> u64 { if k < 5 { k } else { k - 3 } }
+
+priv fn chapter(k: u64, title: str) -> str { "{from: ${after_the_cut(k)}, title: ${quoted(title)}}" }
+
+/// A minute of talk with a word every 2 s, the three that open its chapters said at 880 Hz and the rest at 440 Hz. The
+/// agent cuts 6 s out and speeds the rest up by half, then proposes chapters: Nuzky times them on the cut video, refuses
+/// lists YouTube would not show, and export_video with chapters writes the list beside the MP4, where each chapter's time
+/// is the second its first word is heard in the file.
+@timeout(ms: 400000)
+test "chapters are timed on the cut and sped up video" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let words: Vec<Word> = []
+        let sound: Vec<str> = []
+        for k in 0..30u64 {
+            let start = 500_000 + k.to_i64() * 2_000_000
+            words.push(Word { text: "w$k.", start_us: start, end_us: start + 300_000 })
+            let hz: u64 = if k == 0 || k == 10 || k == 20 { 880 } else { 440 }
+            sound.push("between(t\\,${seconds(start)}\\,${seconds(start + 300_000)})*sin(2*PI*$hz*t)")
+        }
+        let video = h.media(
+            "talk.mov", ["color=c=gray:s=320x180:r=30:d=60", "aevalsrc=0.5*(${std.text.join(sound, "+")}):s=48000:d=60"],
+            ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
+        )
+        let asset = h.probe(video, "talk")
+        h.transcribed(asset, "cs", words)
+
+        let run = c.begin_run("chapters")
+        let _ = c.apply_in(run, "place", "[
+            {type: 'addAssets', assets: [$asset]}, {type: 'addClip', assetId: 'talk'}, {type: 'setCanvas', width: 320, height: 180}]")
+        let _ = c.apply_in(run, "cut", "[{type: 'rippleDeleteRanges', ranges: [{startUs: 10_000_000, endUs: 16_000_000}]}]")
+        let rest = c.state().at("tracks/0/clips/1/id")
+        let _ = c.apply_in(run, "speed", "[{type: 'updateClip', clipId: $rest, speed: 1.5, keepPitch: true}]")
+        let transcript = c.call("get_transcript", "{}")
+        assert transcript.str("words/${after_the_cut(10)}/text") == "w10."
+        let given = "run_id: $run, transcript_key: ${transcript.at("transcript_key")}"
+        let revision = c.state().at("revision")
+        for (chapters, code, more) in [
+            (
+                "${chapter(0, "Úvod")}, ${chapter(10, "Proč")}, ${chapter(11, "Hned")}, ${chapter(20, "Jak")}",
+                "CHAPTERS_INVALID", "chapter 3 \"Hned\" at 00:14",
+            ),
+            ("${chapter(0, "Úvod")}, ${chapter(20, "Jak")}", "CHAPTERS_INVALID", "3 or more"),
+            ("${chapter(0, "Úvod")}, ${chapter(20, "Jak")}, ${chapter(10, "Proč")}", "CHAPTER_ORDER", ""),
+            ("${chapter(0, "Úvod")}, ${chapter(10, "Pro\nč")}, ${chapter(20, "Jak")}", "CHAPTER_TITLE", ""),
+            ("${chapter(0, "A")}, ${chapter(10, "B")}, {from: 99, title: 'C'}", "CHAPTER_OUTSIDE_TRANSCRIPT", ""),
+        ] {
+            let refused = c.refusal("propose_chapters", "{$given, chapters: [$chapters]}")
+            check_starts(refused, code)
+            check_has(refused, ["$more"])
+        }
+        std.test.assert_msg(c.state().at("revision") == revision, "a refused list changes something")
+        assert c.call("get_chapters", "{}").at("chapters") == json("[]")
+
+        let proposed = c.call("propose_chapters", "{$given, chapters: [
+            ${chapter(0, "Úvod")}, ${chapter(10, " Proč to dělat ")}, ${chapter(20, "Jak na to")}]}")
+        assert whole_numbers(proposed.ints("chapters", "startUs")) == json("[0, 13_000_000, 26_333_333]")
+        assert proposed.str("text") == "00:00 Úvod\n00:13 Proč to dělat\n00:26 Jak na to"
+        assert proposed.is_null("problem")
+        c.keep_run(run)
+        let listed = c.call("get_chapters", "{}")
+        assert listed.at("text") == proposed.at("text")
+        assert listed.at("duration_us") == json("39_333_333")
+
+        let out = h.path("talk export.mp4")
+        let job = c.call("export_video", "{path: ${quoted(out)}, resolution: 180, fps: 30, chapters: true}")
+        let done = c.done(job, 180)
+        std.test.assert_msg(
+            done.str("result/chapters_path").replace(".chapters.txt", ".mp4") == done.str("result/path"), "not beside the video: $done",
+        )
+        assert read_text(h.path("talk export.chapters.txt")) == "00:00 Úvod\n00:13 Proč to dělat\n00:26 Jak na to\n"
+
+        let heard = beeps(h, out, 880.0)
+        std.test.assert_msg(heard.len() == 3, "heard at ${whole_numbers(heard)}")
+        for i in 1..3u64 {
+            let made = proposed.at("chapters/$i")
+            let off = made.int("startUs") - heard[i]
+            std.test.assert_msg(off >= -25_000 && off <= 25_000, "$made, its word is heard at ${heard[i]}")
+            assert made.str("time") == "00:${heard[i] / 1_000_000}"
+        }
+        std.test.assert_msg(heard[0] <= 1_000_000, "the first chapter's word does not open the video: ${whole_numbers(heard)}")
+
+        let other = quoted(h.path("other.mp4"))
+        let again = c.error("export_video", "{path: $other, resolution: 180, fps: 30, chapters: true, leave_out_us: [[2_000_000, 7_000_000]]}")
+        std.test.assert_msg(again.contains("CHAPTERS_INVALID"), "leaving out 5 s brings the chapters too close: $again")
+        c.finish()
+    }
+}
+
+/// A project a newer Nuzky saved with what this one does not know: an agent may read it, never save it.
+@timeout(ms: 120000)
+test "an agent reads a project a newer Nuzky saved and never saves it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let file = empty_project("From the future")
+        file.set("savedBy", Json.of_text("9.0.0"))
+        file.set("grade", json("{look: 'warm'}"))
+        let project = h.save("project.nuzky", file)
+        let bytes = read_bytes(project)
+
+        let refused = h.nuzky(["mcp", "--project", "$project", "--allow-write"])
+        std.test.assert_msg(!refused.ok(), refused.stderr)
+        check_has(refused.stderr, [
+            "NEWER_PROJECT: “From the future” was saved by Nuzky 9.0.0 with things this Nuzky", "Without --allow-write it opens to read",
+        ])
+
+        let c = h.connect(project, .{})
+        assert c.state().str("name") == "From the future"
+        check_has(c.error("begin_run", "{label: 'edit'}"), ["READ_ONLY"])
+        c.finish()
+
+        let frame = h.nuzky(["frame", "$project", "0", h.path("frame.png"), "64"])
+        check_has(frame.stderr, ["was saved by Nuzky 9.0.0 with what this Nuzky"])
+        assert read_bytes(project) == bytes
+    }
+}
+
+/// All words of the transcript, as it reads now.
+priv fn all_said(mut c: Client) -> str needs { Machine, std.test.Asserts } {
+    let words: Vec<str> = [word.trim() for word in c.call("get_transcript", "{}").strs("words", "text")]
+    std.text.join(words, " ")
+}
+
+/// An agent sees the takes of a sentence said twice, the cut one too, and keeps another with choose_take: first the take
+/// cut short, cutting the whole one, then the whole one again, which comes back while the short one goes.
+@timeout(ms: 120000)
+test "choose_take keeps another take" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let words: Vec<Word> = []
+        let t: i64 = 500_000
+        for sentence in ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."] {
+            for text in sentence.split(" ") {
+                words.push(Word { text: text.clone(), start_us: t, end_us: t + 300_000 })
+                t += 400_000
+            }
+            t += 800_000
+        }
+        let run = c.begin_run("place")
+        h.place_take(mut c, run, 10_000_000, words)
+        c.keep_run(run)
+
+        let retakes = c.call("analyze", "{kind: 'retakes'}")
+        std.test.assert_msg(retakes.is_null("takes"), "before any cut the groups are the takes: $retakes")
+        assert retakes.int("groups/0/keep") == 1
+        check_has(retakes.str("groups/0/sentences/0"), [" [incomplete] "])
+        assert retakes.str("groups/0/why") == "only whole take"
+
+        let run = c.begin_run("keep the short take")
+        let stale = retakes.at("takes_key")
+        let short = c.call("choose_take", "{run_id: $run, takes_key: $stale, group: 0, take: 0}")
+        assert short.int("restored_us") == 0 && short.int("removed_us") > 0
+        assert all_said(mut c) == "Kamera musí stát. Celé to zabere deset minut."
+        let again = c.error("choose_take", "{run_id: $run, takes_key: $stale, group: 0, take: 1}")
+        std.test.assert_msg(again.contains("INVALID_TAKE"), "the takes changed, so the old key is refused: $again")
+        let retakes = c.call("analyze", "{kind: 'retakes'}")
+        assert retakes.at("transcript_key") == short.at("transcript_key")
+        assert retakes.int("takes/0/kept") == 0
+        assert retakes.is_null("takes/0/takes/1/words") && retakes.len("takes/0/takes/1/cut_ids") == 1
+
+        let whole = c.call("choose_take", "{run_id: $run, takes_key: ${retakes.at("takes_key")}, group: 0, take: 1}")
+        assert whole.int("restored_us") > 0
+        assert all_said(mut c) == "Kamera musí stát pevně na stativu. Celé to zabere deset minut."
+        let retakes = c.call("analyze", "{kind: 'retakes'}")
+        assert retakes.int("takes/0/kept") == 1
+        check_has(c.error("choose_take", "{run_id: $run, takes_key: ${retakes.at("takes_key")}, group: 0, take: 1}"), ["TAKE_KEPT"])
+        c.keep_run(run)
+        c.finish()
+    }
+}
