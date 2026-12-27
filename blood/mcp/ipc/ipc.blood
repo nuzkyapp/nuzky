@@ -75,7 +75,7 @@ fn Request.line(id: u64, tool: str, args: nz.serde.Value) -> str { "{\"id\":$id,
 /// between the app and an agent of another version may ask.
 fn response_line(id: Option<u64>, result: nz.mcp.ToolResult) -> str {
     let written = result.to_json()
-    let which = if id is .Some(id) { "$id" } else { "null" }
+    let which = if id is .Some(known) { "$known" } else { "null" }
     "{\"id\":$which,\"result\":{\"resultType\":\"complete\",${written[1..written.len()]}}"
 }
 

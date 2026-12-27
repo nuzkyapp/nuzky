@@ -7,7 +7,7 @@ pub struct End {
     pub action: EndAction
 }
 
-@derive(nz.serde.Serde, Eq, Show)
+@derive(nz.serde.Serde, Eq, Show, Copy)
 pub enum EndAction {
     Keep
     Discard

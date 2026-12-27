@@ -58,9 +58,7 @@ fn names_a_run(arguments: nz.serde.Value) -> bool { nz.mcp.json.has(arguments, "
 /// The name of a run Nuzky opens for `tool`, which the editor and the versions show: `build_captions` is "Build captions".
 fn label(tool: str) -> str {
     let words = tool.replace("_", " ")
-    let out = ""
-    for i in 0..words.len() { out.push_byte(if i == 0 { std.text.ascii_upper(words.byte(i)) } else { words.byte(i) }) }
-    out
+    if words.is_empty() { words } else { "${nz.unicode.to_uppercase(words[0..1])}${words[1..words.len()]}" }
 }
 
 namespace nz.mcp

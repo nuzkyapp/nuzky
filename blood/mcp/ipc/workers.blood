@@ -9,6 +9,7 @@ struct Queue<W> {
     waiting: std.VecDeque<W>
 }
 
+@derive(Copy)
 enum Place<W> {
     /// The caller starts a worker with it, which goes on with `next`.
     Start(W)

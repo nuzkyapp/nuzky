@@ -6,7 +6,7 @@ fn flag(b: bool) -> nz.serde.Value { nz.serde.Value.Bool(b) }
 fn count(n: u64) -> nz.serde.Value { nz.serde.Value.Unsigned(n) }
 fn int(n: i64) -> nz.serde.Value { if n >= 0 { nz.serde.Value.Unsigned(n.to_u64()) } else { nz.serde.Value.Signed(n) } }
 
-fn or_null(s: Option<str>) -> nz.serde.Value { if s is .Some(s) { text(s) } else { nz.serde.Value.Null } }
+fn or_null(s: Option<str>) -> nz.serde.Value { if s is .Some(known) { text(known) } else { nz.serde.Value.Null } }
 
 fn texts(items: [str]) -> nz.serde.Value {
     let all: Vec<nz.serde.Value> = []

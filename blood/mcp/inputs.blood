@@ -105,9 +105,9 @@ priv fn fit(start: i64, end: i64, length: i64) -> (i64, i64) {
 
 /// `count` times spread evenly over `range`, each in the middle of its share.
 pub fn spread(range: (i64, i64), count: u64) -> Vec<i64> {
-    let count = std.num.max(count, 1).to_i64()
+    let n = std.num.max(count, 1).to_i64()
     let times: Vec<i64> = []
-    for i in 0i64..count { times.push(range.0 + (2 * i + 1) * (range.1 - range.0) / (2 * count)) }
+    for i in 0i64..n { times.push(range.0 + (2 * i + 1) * (range.1 - range.0) / (2 * n)) }
     times.dedup()
     times
 }

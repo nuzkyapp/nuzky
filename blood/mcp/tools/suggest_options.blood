@@ -51,7 +51,7 @@ priv fn characters(text: str) -> u64 {
     n
 }
 
-priv fn is_short(text: Option<str>) -> bool { if text is .Some(text) { characters(text) <= 300 } else { true } }
+priv fn is_short(text: Option<str>) -> bool { if text is .Some(known) { characters(known) <= 300 } else { true } }
 
 fn run(_b: nz.mcp.Backend, args: nz.mcp.params.SuggestOptions, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {

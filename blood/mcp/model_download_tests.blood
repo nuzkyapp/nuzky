@@ -1,0 +1,241 @@
+namespace nz.mcp.model_download
+
+/// A server on this computer that answers each connection with the next script, then hangs up on every other one. A held
+/// answer says so and keeps its connection open until it is let go. It ends when its input does.
+priv const SERVER: str = r#"
+import json, os, socket, sys, threading
+
+scripts = json.loads(sys.stdin.readline())
+heads = []
+let_go = threading.Event()
+listener = socket.create_server(("127.0.0.1", 0))
+
+def serve():
+    while True:
+        peer, _ = listener.accept()
+        with peer:
+            head = b""
+            while not head.endswith(b"\r\n\r\n"):
+                byte = peer.recv(1)
+                if not byte:
+                    break
+                head += byte
+            heads.append(head.decode().lower())
+            if not scripts:
+                continue
+            script = scripts.pop(0)
+            answer = script["answer"]
+            if script.get("resumes") and "range: bytes=4-" in heads[-1]:
+                answer = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\n\r\nl-v1"
+            peer.sendall(answer.encode())
+            if script.get("holds"):
+                print("held", flush=True)
+                let_go.wait()
+
+threading.Thread(target=serve, daemon=True).start()
+print(listener.getsockname()[1], flush=True)
+for line in sys.stdin:
+    if line == "go\n":
+        let_go.set()
+    else:
+        print(json.dumps(["range: bytes=4-" in head for head in heads]), flush=True)
+os._exit(0)
+"#
+
+priv linear struct Server { url: str, child: std.sys.IoChild }
+
+priv fn Server.new(scripts: [str]) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("/usr/bin/env")
+    command.args = ["python3", "-I", "-c", SERVER]
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    errdefer child.abort()
+    child.write_all("[${std.text.join(scripts.to_vec(), ",")}]\n")?
+    let port = line_of(mut child)?
+    Server { url: "http://127.0.0.1:$port/model.bin", child: move child }
+}
+
+/// The next line the server says.
+priv fn line_of(mut child: std.sys.IoChild) -> str fails { std.sys.IoError } {
+    let said = std.bytes.Bytes.new()
+    while !(said.to_str() ?? "").contains("\n") {
+        if child.read_stdout_some(mut said)? == 0 { fail std.sys.io(.UnexpectedEof, "the server") }
+    }
+    (said.to_str() ?? "").trim()
+}
+
+/// For each request so far, whether it asked for the rest after four bytes.
+priv fn Server.resumed(mut s: Server) -> str fails { std.sys.IoError } {
+    s.child.write_all("seen\n")?
+    line_of(mut s.child)?
+}
+
+priv fn Server.close(move s: Server) needs { std.sys.Process } {
+    let Server { child, .. } = move s
+    child.close_stdin()
+    let _ = try child.close_exit()
+}
+
+priv fn script(answer: str, more: str = "") -> str { "{\"answer\":${nz.mcp.json.quoted(answer)}$more}" }
+
+priv fn whole(body: str, advertised: u64) -> str { "HTTP/1.1 200 OK\r\nContent-Length: $advertised\r\nConnection: close\r\n\r\n$body" }
+
+/// The rest of the model for a request that asks for it, otherwise all of it.
+priv fn resumes() -> str { script(whole("model-v1", 8), ",\"resumes\":true") }
+
+priv fn integrity() -> Integrity {
+    Integrity { size: 8, sha256: "1a1f4502024df8a68d12e64bb2364ad6308d04ed0a7d5e8300a676ec70867140" }
+}
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+/// A download in a thread of its own, with a memory of its own as another process has.
+priv struct Attempt { url: str, path: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, memory: nz.mcp.Memory }
+
+/// Why the download failed; empty when it did not.
+priv fn attempt(move a: Attempt) -> str needs { std.sys.Fs, std.sys.Clock, nz.sys.Machine, nz.sys.Http } {
+    let Attempt { url, path, cancel, memory } = move a
+    let why = provide { nz.mcp.Kept.Over(move memory) } { cancel.with({ flag => nz.mcp.why_of(try download(url, path, integrity(), flag, { _ => })) }) }
+    std.sync.Shared.release_atomic(move cancel)
+    why
+}
+
+priv fn started(url: str, path: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> Option<std.sys.Thread<str>>
+    needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, nz.sys.Machine, nz.sys.Http } {
+    let job = Attempt { url: url.clone(), path: path.clone(), cancel: cancel.share(), memory: nz.mcp.Memory.new() }
+    match move std.sys.Thread.spawn(move job, .{}, { move a => attempt(move a) }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Attempt { cancel: held, memory, .. } = move arg
+            std.sync.Shared.release_atomic(move held)
+            nz.mcp.Memory.release(move memory)
+            .None
+        }
+    }
+}
+
+priv fn ended(move thread: Option<std.sys.Thread<str>>) -> str { if move thread is .Some(t) { std.sys.Thread.join(move t) } else { "no thread" } }
+
+test "failed or cancelled downloads preserve existing files and keep only resumable parts" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        for (body, advertised, cancels, resumable) in [
+            ("short", 5u64, false, false), ("short", 8, false, true), ("too long!", 9, false, false),
+            ("corrupt!", 8, false, false), ("model-v1", 8, true, true),
+        ] {
+            let temp = std.r#test.TempDir.new_in("/private/tmp", "download-failed")?
+            defer temp.close_quiet()
+            let (path, foreign) = ("${temp.path()}/model.bin", "${temp.path()}/model.part")
+            std.sys.write_text(path, "old invalid file")?
+            std.sys.write_text(foreign, "another process owns this")?
+            let server = Server.new([script(whole(body, advertised))])?
+            defer Server.close(move server)
+            let cancel = std.sync.Atomic.new(false)
+            let why = nz.mcp.why_of(try download(server.url, path, integrity(), cancel, { share => if cancels && share > 0.0 { cancel.store(true, .SeqCst) } }))
+            assert why != "" && (!cancels || why.starts_with("CANCELLED:"))
+            assert text_of(path) == "old invalid file" && text_of(foreign) == "another process owns this"
+            assert nz.mcp.stands("$path.part") == resumable
+        }
+    } }
+}
+
+test "silent connections cancel promptly and the next attempt resumes" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        for sends_part in [false, true] {
+            let temp = std.r#test.TempDir.new_in("/private/tmp", "download-silent")?
+            defer temp.close_quiet()
+            let path = "${temp.path()}/model.bin"
+            let server = Server.new([script(if sends_part { whole("mode", 8) } else { "" }, ",\"holds\":true"), resumes()])?
+            defer Server.close(move server)
+            let cancel = std.sync.Shared.new_atomic(false)
+            defer std.sync.Shared.release_atomic(move cancel)
+            let worker = started(server.url, path, cancel)
+            let held = line_of(mut server.child) ?? ""
+            let came = !sends_part || nz.mcp.within(10_000, { => text_of("$path.part") == "mode" })
+            cancel.with({ flag => flag.store(true, .SeqCst) })
+            let began = std.sys.Clock.now()
+            let why = ended(move worker)
+            assert held == "held" && came && why.starts_with("CANCELLED:")
+            assert std.sys.Clock.now() - began < STALL_NS / 2
+            server.child.write_all("go\n")?
+            download(server.url, path, integrity(), std.sync.Atomic.new(false), { _ => })?
+            assert server.resumed()? == "[false, $sends_part]"
+            assert text_of(path) == "model-v1" && !nz.mcp.stands("$path.part")
+        }
+    } }
+}
+
+test "an ignored range or a corrupt part restarts from zero" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        for (partial, ignores) in [("mode", true), ("XXXX", false)] {
+            let temp = std.r#test.TempDir.new_in("/private/tmp", "download-again")?
+            defer temp.close_quiet()
+            let (path, foreign) = ("${temp.path()}/model.bin", "${temp.path()}/model.part")
+            std.sys.write_text("$path.part", partial)?
+            std.sys.write_text(foreign, "another model")?
+            let server = if ignores { Server.new([script(whole("model-v1", 8))])? } else { Server.new([resumes(), resumes()])? }
+            defer Server.close(move server)
+            download(server.url, path, integrity(), std.sync.Atomic.new(false), { _ => })?
+            assert server.resumed()? == (if ignores { "[true]" } else { "[true, false]" })
+            assert text_of(path) == "model-v1" && !nz.mcp.stands("$path.part") && text_of(foreign) == "another model"
+        }
+    } }
+}
+
+test "a corrupt installed model is replaced and a valid one is reused offline" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "download-installed")?
+        defer temp.close_quiet()
+        let path = "${temp.path()}/model.bin"
+        std.sys.write_text(path, "corrupt!")?
+        let server = Server.new([script(whole("model-v1", 8))])?
+        defer Server.close(move server)
+        let cancel = std.sync.Atomic.new(false)
+        download(server.url, path, integrity(), cancel, { _ => })?
+        assert text_of(path) == "model-v1"
+        let moved = 0u64
+        download("invalid URL", path, integrity(), cancel, { _ => moved += 1 })?
+        assert moved == 0
+    } }
+}
+
+test "downloads take turns and look again after the lock" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "download-turns")?
+        defer temp.close_quiet()
+        let path = "${temp.path()}/model.bin"
+        let server = Server.new([script(whole("model-v1", 8))])?
+        defer Server.close(move server)
+        let lock = open_to_write("$path.lock")?
+        let locked = try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let (one, other) = (started(server.url, path, cancel), started(server.url, path, cancel))
+        nz.mcp.pause(300)
+        let before = server.resumed() ?? ""
+        let early = nz.mcp.stands(path)
+        std.sys.Fs.close_quiet(move lock)
+        let (first, second) = (ended(move one), ended(move other))
+        assert locked.is_ok() && before == "[]" && !early
+        assert first == "" && second == ""
+        assert server.resumed()? == "[false]"
+        assert text_of(path) == "model-v1" && !nz.mcp.stands("$path.part")
+    }
+}
+
+test "cancelling while waiting for the lock does not start a download" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "download-waiting")?
+        defer temp.close_quiet()
+        let path = "${temp.path()}/model.bin"
+        let lock = open_to_write("$path.lock")?
+        defer std.sys.Fs.close_quiet(move lock)
+        std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let worker = started("invalid URL", path, cancel)
+        nz.mcp.pause(100)
+        cancel.with({ flag => flag.store(true, .SeqCst) })
+        assert ended(move worker).starts_with("CANCELLED:")
+        assert !nz.mcp.stands("$path.part")
+    }
+}

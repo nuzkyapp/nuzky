@@ -11,7 +11,7 @@ const READ_MORE: str = "read_more"
 /// Room for the line that says which part it is, and for the one agy puts before a slow answer.
 priv const NOTE_BYTES: u64 = 500
 
-@derive(nz.serde.Serde)
+@derive(nz.serde.Serde, Copy)
 @nz.serde.Serde(plain: true)
 priv struct ReadMore { answer: u64, part: u64 }
 

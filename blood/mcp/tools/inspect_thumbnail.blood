@@ -1,6 +1,6 @@
 namespace nz.mcp.params
 
-@derive(nz.serde.Serde, Eq, Show)
+@derive(nz.serde.Serde, Eq, Show, Copy)
 @nz.serde.Serde(plain: true, deny: true)
 pub struct InspectThumbnail {
     pub format: nz.model.ThumbnailFormat

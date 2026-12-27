@@ -1,12 +1,12 @@
 namespace nz.mcp.params
 
-@derive(nz.serde.Serde, Eq, Show)
+@derive(nz.serde.Serde, Eq, Show, Copy)
 @nz.serde.Serde(plain: true, deny: true)
 pub struct Recovery {
     pub action: RecoveryAction
 }
 
-@derive(nz.serde.Serde, Eq, Show)
+@derive(nz.serde.Serde, Eq, Show, Copy)
 pub enum RecoveryAction {
     Keep
     Restore

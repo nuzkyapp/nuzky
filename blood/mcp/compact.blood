@@ -277,7 +277,7 @@ priv fn omit_clips(mut track: nz.serde.Value) {
     nz.mcp.json.set(mut track, "clips_between_us", nz.serde.Value.List([or_null(from), or_null(to)]))
 }
 
-priv fn or_null(at: Option<i64>) -> nz.serde.Value { if at is .Some(at) { nz.mcp.json.int(at) } else { nz.serde.Value.Null } }
+priv fn or_null(at: Option<i64>) -> nz.serde.Value { if at is .Some(known) { nz.mcp.json.int(known) } else { nz.serde.Value.Null } }
 
 priv fn time_at(row: nz.serde.Value, column: u64) -> Option<i64> {
     match row.at([.Item(column)]) ?? nz.serde.Value.Null {

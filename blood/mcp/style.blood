@@ -28,7 +28,8 @@ pub fn style_path() -> str needs { nz.sys.Vars, nz.sys.Machine } { "${nz.session
 
 /// The creator's EDIT.md, read anew each time so edits to it apply to the next request.
 fn text() -> Option<str> needs { nz.sys.Vars, nz.sys.Machine, std.sys.Fs } {
-    let text = try { std.sys.Fs.read_text(style_path())? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    let read: Option<str> = try { .Some(std.sys.Fs.read_text(style_path())?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    let text = read?
     if nz.unicode.trim(text).is_empty() { .None } else { .Some(text) }
 }
 

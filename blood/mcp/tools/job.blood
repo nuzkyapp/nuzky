@@ -8,7 +8,7 @@ pub struct Job {
     pub timeout_s: Option<u64>
 }
 
-@derive(nz.serde.Serde, Eq, Show)
+@derive(nz.serde.Serde, Eq, Show, Copy)
 pub enum JobAction {
     Get
     Wait

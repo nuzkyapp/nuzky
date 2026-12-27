@@ -336,7 +336,7 @@ priv fn Backend.timeline_of(
         return timeline
     }
     if name == "job" { return .None }
-    if after is .Some(after) { timeline_meant(after.project) } else { timeline_meant(state.project) }
+    if after is .Some(later) { timeline_meant(later.project) } else { timeline_meant(state.project) }
 }
 
 /// The timeline an answer about `project` is about, once there is more than one to mean.

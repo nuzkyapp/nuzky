@@ -9,7 +9,7 @@ pub struct GetTranscript {
     pub cursor: Option<str>
 }
 
-@derive(nz.serde.Serde, Eq, Show)
+@derive(nz.serde.Serde, Eq, Show, Copy)
 pub enum TranscriptDetail {
     Full
     Sentences

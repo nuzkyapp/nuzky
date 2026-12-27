@@ -243,14 +243,13 @@ priv fn Text.new(defs: nz.serde.Value, union: str, brief: bool) -> Text {
 /// Each type written under its name, once, after what used it.
 priv fn Text.declare_named(mut t: Text, defs: nz.serde.Value) -> str {
     let (declared, text) = (Set.new<str>(), "")
-    let unknown: (str, Vec<str>) = ("any", [])
     while true {
         t.named.sort()
         let next = t.named.find_index({ name => !declared.contains(name) })
         let .Some(i) = next else { break }
         let name = t.named[i].clone()
         t.stack = [name.clone()]
-        let (body, notes) = if defs.get(name) is .Some(held) { t.of(defs, held, "") } else { unknown.clone() }
+        let (body, notes) = if defs.get(name) is .Some(held) { t.of(defs, held, "") } else { ("any", std.Vec.new<str>()) }
         text.push("\n$name = $body${if t.brief { "" } else { trailing(notes) }}")
         let _ = declared.insert(name)
     }
