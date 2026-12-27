@@ -1,0 +1,11 @@
+namespace nz.model.edit
+
+priv fn apply_ranges(mut _p: nz.model.Project, move cmd: EditCmd, mut _out: EditOutcome) fails { nz.model.Error } {
+    match move cmd {
+        .RestoreSpeechCuts { .. } => fail not_ported("restoreSpeechCuts")
+        .SpeedUpRanges { .. } => fail not_ported("speedUpRanges")
+        .ZoomRanges { .. } => fail not_ported("zoomRanges")
+        .ApplyMotion { .. } => fail not_ported("applyMotion")
+        _ => fail wrong_group()
+    }
+}

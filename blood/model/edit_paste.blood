@@ -1,0 +1,131 @@
+namespace nz.model.edit
+
+priv fn check_copied(p: nz.model.Project, copied: CopiedClip) fails { nz.model.Error } {
+    let ids: Vec<str> = []
+    if copied.clip.content is .Media(m) {
+        ids.push(m.asset_id.clone())
+        if m.background is .Image { asset_id } { ids.push(asset_id.clone()) }
+    }
+    if copied.clip.content is .Graphic(g) { ids = nz.model.scene.images(g.scene) }
+    for id in ids { if p.asset(id) is .None { fail bad("The copied media is no longer in the project") } }
+    let fits = match copied.clip.content {
+        .Text(_) => copied.track_kind is .Text
+        .Media(_) => !(copied.track_kind is .Text)
+        .Graphic(_) | .Adjustment(_) | .Shape(_) => copied.track_kind is .Video
+    }
+    if !fits { fail bad("A copied clip names a track of another kind") }
+}
+
+priv struct Pasted { track_id: str, kind: nz.model.TrackKind, keep_in_place: bool, clips: Vec<nz.model.Clip> }
+
+@overflow(wrap)
+priv fn paste_clips(
+    mut p: nz.model.Project,
+    move clips: Vec<CopiedClip>,
+    at_us: i64,
+    unit: Option<f32>,
+    mut out: EditOutcome,
+) needs { Ids } fails { nz.model.Error } {
+    if clips.is_empty() { fail bad("Copy clips first") }
+    if p.tracks.is_empty() { fail bad("No main track") }
+    for copied in mut clips { scale_from(mut copied.clip, unit, p.canvas)? }
+    for copied in clips { check_copied(p, copied)? }
+    let at = std.num.max(at_us, 0)
+    let main: Vec<nz.model.Clip> = []
+    let rest: Vec<CopiedClip> = []
+    for copied in move clips {
+        if copied.track_id == MAIN_TRACK && copied.track_kind is .Video { main.push(copied.clip.clone()) } else { rest.push(copied) }
+    }
+    main.sort_by_key { c => c.start_us }
+    let readings = new_readings(p, rest)
+    let anchors = paste_main(mut p, main, at, mut out)
+    let earliest: Option<i64> = .None
+    for copied in rest { earliest = .Some(std.num.min(earliest ?? copied.clip.start_us, copied.clip.start_us)) }
+    let usual = at - (earliest ?? 0)
+    let groups: Vec<Pasted> = []
+    for copied in move rest {
+        let CopiedClip { clip, track_id, track_kind, keep_in_place } = copied
+        clip.start_us = std.num.max(clip.start_us + offset_for(anchors, clip.start_us, usual), 0)
+        if clip.reading_id() is .Some(id) && readings.lookup(id) is .Some(reading) { clip.reading = .Some(reading) }
+        clip.id = Ids.new_id()
+        clip.transition_in = .None
+        match groups.find_index({ g => g.track_id == track_id }) {
+            .Some(i) => groups[i].clips.push(clip)
+            .None => groups.push(Pasted { track_id, kind: track_kind, keep_in_place, clips: [clip] })
+        }
+    }
+    for group in move groups { paste_group(mut p, group, mut out) }
+}
+
+priv fn new_readings(p: nz.model.Project, rest: [CopiedClip]) -> Map<str, str> {
+    let speech: Map<str, Vec<nz.model.Clip>> = Map.new()
+    for copied in rest {
+        if !is_read_aloud(p, copied.clip) { continue }
+        let .Some(id) = copied.clip.reading_id() else { continue }
+        speech.push_entry(id.to_owned(), copied.clip.clone())
+    }
+    let out: Map<str, str> = Map.new()
+    speech.for_each { id, clips => {
+        if reading_for(p, clips) is .Some(reading) { out.insert(id.clone(), reading) }
+    } }
+    out
+}
+
+@overflow(wrap)
+priv fn paste_main(mut p: nz.model.Project, move main: Vec<nz.model.Clip>, at: i64, mut out: EditOutcome) -> Vec<(i64, i64)> needs { Ids } {
+    let anchors: Vec<(i64, i64)> = []
+    if main.is_empty() { return anchors }
+    let length: i64 = 0
+    for c in main { length += c.duration_us }
+    let end: Option<i64> = .None
+    let cut: Option<i64> = .None
+    for c in p.tracks[0].clips {
+        if cut is .None && c.start_us + c.duration_us / 2 > at { cut = .Some(c.start_us) }
+        end = .Some(std.num.max(end ?? c.end_us(), c.end_us()))
+    }
+    let t = cut ?? end ?? 0
+    let from = t
+    let min = min_duration(p)
+    ripple_others(mut p, from, length, min)
+    for c in mut p.tracks[0].clips { if c.start_us >= from { c.start_us += length } }
+    let previous: Option<i64> = .None
+    for clip in move main {
+        if previous != .Some(clip.start_us) { clip.transition_in = .None }
+        previous = .Some(clip.end_us())
+        anchors.push((clip.start_us, t))
+        clip.id = Ids.new_id()
+        clip.start_us = t
+        t += clip.duration_us
+        put(mut p, 0, clip, mut out)
+    }
+    anchors
+}
+
+@overflow(wrap)
+priv fn offset_for(anchors: Vec<(i64, i64)>, start: i64, usual: i64) -> i64 {
+    if anchors.is_empty() { return usual }
+    let i = anchors.len()
+    while i > 0 {
+        i -= 1
+        if anchors[i].0 <= start { return anchors[i].1 - anchors[i].0 }
+    }
+    anchors[0].1 - anchors[0].0
+}
+
+priv fn paste_group(mut p: nz.model.Project, move group: Pasted, mut out: EditOutcome) needs { Ids } {
+    let Pasted { track_id, kind, keep_in_place, clips } = group
+    clips.sort_by_key { c => c.start_us }
+    if clips.is_empty() { return }
+    let (start, end) = (clips[0].start_us, clips[0].end_us())
+    for c in clips { end = std.num.max(end, c.end_us()) }
+    let target: u64 = 0
+    if track_index(p, track_id) is .Some(i) && i != 0 && p.tracks[i].kind == kind {
+        target = if !p.tracks[i].locked && all_fit(p, i, clips) { i } else { insert_track(mut p, i + 1, kind, keep_in_place) }
+    } else {
+        target = free_track(mut p, kind, start, end, keep_in_place)
+    }
+    for clip in move clips {
+        if !is_free(p, target, clip.start_us, clip.end_us()) { target = insert_track(mut p, target + 1, kind, keep_in_place) }
+        put(mut p, target, clip, mut out)
+    }
+}

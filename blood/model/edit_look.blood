@@ -1,0 +1,13 @@
+namespace nz.model.edit
+
+priv fn apply_clip(mut _p: nz.model.Project, move cmd: EditCmd) fails { nz.model.Error } {
+    match move cmd {
+        .UpdateClip { .. } => fail not_ported("updateClip")
+        .SetAnimation { .. } => fail not_ported("setAnimation")
+        .SetLoop { .. } => fail not_ported("setLoop")
+        .SetTransition { .. } => fail not_ported("setTransition")
+        .SetKeyframes { .. } => fail not_ported("setKeyframes")
+        .SetEffects { .. } => fail not_ported("setEffects")
+        _ => fail wrong_group()
+    }
+}

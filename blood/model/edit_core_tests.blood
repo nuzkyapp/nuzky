@@ -1,0 +1,195 @@
+namespace nz.model.edit
+
+fn test_asset(id: str, kind: nz.model.AssetKind, secs: i64) -> nz.model.Asset {
+    nz.model.Asset {
+        id: id.clone(),
+        name: id.clone(),
+        path: "/tmp/$id",
+        kind,
+        duration_us: secs * 1_000_000,
+        width: 1080,
+        height: 1920,
+        fps: 30.0,
+        has_audio: true,
+        ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+fn test_project() -> nz.model.Project fails { nz.model.Error } {
+    let p = nz.model.Project.new("t")
+    let _ = p.changed(EditCmd.AddAssets { assets: [test_asset("a", .Video, 5), test_asset("b", .Video, 3), test_asset("m", .Audio, 20)] })?
+    p
+}
+
+fn nz.model.Project.changed(mut p: nz.model.Project, move cmd: EditCmd) -> EditOutcome fails { nz.model.Error } {
+    let used: u64 = 1
+    for t in p.all_tracks() {
+        used = std.num.max(used, id_number(t.id) + 1)
+        for c in t.clips { used = std.num.max(used, id_number(c.id) + 1) }
+    }
+    for c in p.speech_cuts { for t in c.tracks { for clip in t.track.clips { used = std.num.max(used, id_number(clip.id) + 1) } } }
+    provide { Ids.Counting(std.sync.Atomic.new(used)), Drawing.None } { p.apply(cmd)? }
+}
+
+priv fn id_number(id: str) -> u64 { if id.len() == 12 { std.num.parse_u64_radix(id, 16) ?? 0 } else { 0 } }
+
+fn test_add(id: str, start_us: Option<i64>) -> EditCmd { EditCmd.AddClip { asset_id: id.clone(), start_us, track_id: .None } }
+
+fn rename(name: str) -> EditCmd { EditCmd.RenameProject { name: name.clone() } }
+
+fn copied(p: nz.model.Project, id: str) -> CopiedClip fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, id)?
+    let t = p.tracks[ti]
+    CopiedClip { clip: t.clips[ci].clone(), track_id: t.id.clone(), track_kind: t.kind, keep_in_place: t.keep_in_place }
+}
+
+fn main_layout(p: nz.model.Project) -> Vec<(i64, i64)> {
+    [(c.start_us / 1000, c.duration_us / 1000) for c in p.tracks[0].clips]
+}
+
+priv fn accept(_: nz.model.Project) -> Result<(), nz.model.Error> { .Ok(()) }
+priv fn refuse(_: nz.model.Project) -> Result<(), nz.model.Error> { .Err(nz.model.Error.new("invalid")) }
+
+test "checked batch rejection preserves project history and coalescing" {
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)), Drawing.None } {
+        let editor = Editor.new(nz.model.Project.new("original"))
+        let _ = editor.apply(rename("first"), .Some("gesture"))?
+        let before = editor.project.clone()
+        assert (try editor.apply_batch_checked([rename("rejected")], .None, refuse)) is .Err(_)
+        assert editor.project == before && editor.revision == 1
+        let _ = editor.apply(rename("second"), .Some("gesture"))?
+        let _ = editor.undo()
+        assert editor.project.name == "original" && !editor.can_undo()
+        assert (try editor.apply_batch_checked([rename("rejected")], .None, refuse)) is .Err(_)
+        assert editor.can_redo()
+        let _ = editor.redo()
+        assert editor.project.name == "second" && editor.revision == 4
+    }
+}
+
+test "checked replacement rejection and noop preserve history" {
+    let original = nz.model.Project.new("original")
+    let editor = Editor.new(original.clone())
+    editor.replace_project_checked(original.clone(), .None, accept)?
+    assert editor.revision == 0 && !editor.can_undo()
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)), Drawing.None } {
+        let _ = editor.apply(rename("first"), .Some("gesture"))?
+    }
+    let before = editor.project.clone()
+    assert (try editor.replace_project_checked(test_project()?, .None, refuse)) is .Err(_)
+    assert editor.project == before && editor.revision == 1
+    editor.replace_project_checked(before, .None, accept)?
+    let replacement = test_project()?
+    editor.replace_project_checked(replacement.clone(), .Some("gesture"), accept)?
+    assert editor.undo() is .Some(_)
+    assert editor.project == original && !editor.can_undo()
+    assert (try editor.replace_project_checked(test_project()?, .None, refuse)) is .Err(_)
+    editor.replace_project_checked(original, .None, accept)?
+    assert editor.revision == 3 && !editor.can_undo() && editor.can_redo()
+    assert editor.redo() is .Some(_)
+    assert editor.project == replacement
+}
+
+test "the video ends with its last picture and music past it is cut" {
+    let p = test_project()?
+    let _ = p.changed(test_add("m", .Some(0)))?
+    assert p.duration_us() == 20_000_000
+    let _ = p.changed(test_add("a", .None))?
+    assert p.duration_us() == 5_000_000
+}
+
+priv fn spans(p: nz.model.Project) -> Vec<(i64, i64)> {
+    for t in p.tracks { if t.is_captions() { return [(c.start_us, c.end_us()) for c in t.clips] } }
+    []
+}
+
+test "deleting on main track closes the gap" {
+    let p = test_project()?
+    let _ = p.changed(test_add("a", .None))?
+    let _ = p.changed(test_add("b", .None))?
+    let _ = p.changed(test_add("m", .Some(0)))?
+    let style = std.json.decode<nz.model.TextStyle>(r##"{"fontSize":40.0,"color":"#fff","strokeColor":"#000"}"##)?
+    let segments: Vec<CaptionSegment> = [
+        CaptionSegment { start_us: 1_000_000, end_us: 2_000_000, text: "over a", words: [], reading: .None },
+        CaptionSegment { start_us: 6_000_000, end_us: 7_000_000, text: "over b", words: [], reading: .None },
+    ]
+    let _ = p.changed(EditCmd.AddCaptions { segments, style, anim_in: .None, anim_out: .None, transform: .None, translation: .None })?
+    let first = p.tracks[0].clips[0].id.clone()
+    let cut = copied(p, first)?
+    let without_file = p.clone()
+    let _ = p.changed(EditCmd.DeleteClips { clip_ids: [first] })?
+    assert main_layout(p) == [(0, 3000)]
+    let _ = without_file.changed(EditCmd.RemoveAsset { asset_id: "a" })?
+    assert without_file.tracks == p.tracks
+    assert spans(p) == [(1_000_000, 2_000_000)]
+    let music = p.tracks.find_index { t => t.kind is .Audio } ?? 0
+    assert p.tracks[music].clips[0].start_us == 0 && p.tracks[music].clips[0].duration_us == 20_000_000
+    let _ = p.changed(EditCmd.PasteClips { clips: [cut], at_us: 0, unit: .None })?
+    assert main_layout(p) == [(0, 5000), (5000, 3000)]
+    assert spans(p) == [(6_000_000, 7_000_000)]
+}
+
+priv fn trim(id: str, duration_us: i64) -> EditCmd {
+    EditCmd.TrimClip { clip_id: id.clone(), start_us: 0, duration_us, source_in_us: .None }
+}
+
+test "rejected edit leaves the project untouched" {
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)), Drawing.None } {
+        let e = Editor.new(test_project()?)
+        let _ = e.apply(test_add("m", .Some(0)), .None)?
+        let track = e.project.tracks[1].id.clone()
+        let first = e.project.tracks[1].clips[0].id.clone()
+        let _ = e.apply(trim(first, 5_000_000), .None)?
+        let _ = e.apply(EditCmd.AddClip { asset_id: "m", start_us: .Some(10_000_000), track_id: .Some(track) }, .None)?
+        assert e.project.tracks[1].clips.len() == 2
+        let before = e.project.clone()
+        assert (try e.apply(trim(first, 15_000_000), .None)) is .Err(why) && why.message == "Clips on the same track cannot overlap"
+        assert e.project == before
+    }
+}
+
+test "batches are atomic and one undo step" {
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)), Drawing.None } {
+        let e = Editor.new(test_project()?)
+        let _ = e.apply(test_add("a", .None), .None)?
+        let id = e.project.tracks[0].clips[0].id.clone()
+        let before = e.project.clone()
+        assert (try e.apply_batch([split(id, 1_000_000), split(id, 60_000_000)], .None)) is .Err(_)
+        assert e.project == before
+        let out = e.apply_batch([split(id, 1_000_000), split(id, 500_000)], .None)?
+        assert e.project.tracks[0].clips.len() == 3
+        assert out.created.len() == 2 && out.removed.is_empty() && out.select.len() == 2
+        assert out.made_by.lookup(out.select[0]) == .Some(0) && out.made_by.lookup(out.select[1]) == .Some(1)
+        assert e.undo() is .Some(_)
+        assert e.project == before
+        for name in ["typed", "typed after undo"] {
+            let _ = e.apply(rename(name), .Some("typing"))?
+            assert e.undo() is .Some(_)
+            assert e.project == before
+        }
+    }
+}
+
+priv fn split(id: str, at_us: i64) -> EditCmd { EditCmd.SplitClip { clip_id: id.clone(), at_us } }
+
+priv fn template(name: str, text: str) -> EditCmd {
+    EditCmd.SetTemplate { template: .Some(nz.model.ProjectTemplate { name: name.clone(), summaries: ["A new shot every 1.6 s"], text: text.clone() }) }
+}
+
+test "a template is one undo step and stays within its limits" {
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)), Drawing.None } {
+        let editor = Editor.new(nz.model.Project.new("talk"))
+        let _ = editor.apply(template("reel.mp4", "# Template: reel.mp4\n"), .None)?
+        assert editor.project.template is .Some(t) && t.name == "reel.mp4"
+        let _ = editor.apply(EditCmd.SetTemplate { template: .None }, .None)?
+        assert editor.project.template is .None
+        let _ = editor.undo()
+        assert editor.project.template is .Some(t) && t.name == "reel.mp4"
+        let long = "a".repeat(nz.model.MAX_TEMPLATE_CHARS + 1)
+        for wrong in [("reel.mp4", long), ("", "# T\n"), ("a\nb", "# T\n")] {
+            assert (try editor.apply(template(wrong.0, wrong.1), .None)) is .Err(_)
+        }
+        assert std.json.encode(editor.project).contains("\"template\":{\"name\":\"reel.mp4\"")
+        assert !std.json.encode(nz.model.Project.new("talk")).contains("template")
+    }
+}

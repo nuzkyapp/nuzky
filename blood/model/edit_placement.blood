@@ -1,0 +1,161 @@
+namespace nz.model.edit
+
+priv fn apply_placement(
+    mut p: nz.model.Project,
+    move cmd: EditCmd,
+    mut out: EditOutcome,
+    mut moved: Option<(str, i64)>,
+) needs { Ids } fails { nz.model.Error } {
+    let min = min_duration(p)
+    match move cmd {
+        .MoveClips { clip_ids, offset_us, track_id, new_track } => {
+            let .Some(onto) = track_id else { fail not_ported("moveClips without trackId") }
+            move_clips_onto(mut p, clip_ids, offset_us, onto, new_track, mut out)?
+        }
+        .TrimClip { clip_id, start_us, duration_us, source_in_us } => trim_clip(mut p, clip_id, start_us, duration_us, source_in_us, min)?
+        .SplitClip { clip_id, at_us } => split_at(mut p, clip_id, at_us, mut out, min)?
+        .DeleteClips { clip_ids } => {
+            let gone: Set<str> = Set.new()
+            for id in move clip_ids { let _ = gone.insert(id) }
+            delete_clips(mut p, gone, min)
+        }
+        .MoveClip { .. } => fail not_ported("moveClip")
+        .FreezeFrame { .. } => fail not_ported("freezeFrame")
+        .DuplicateClip { .. } => fail not_ported("duplicateClip")
+        .DuplicateAsLayer { .. } => fail not_ported("duplicateAsLayer")
+        _ => fail wrong_group()
+    }
+}
+
+@overflow(wrap)
+priv fn split_at(mut p: nz.model.Project, clip_id: str, at_us: i64, mut out: EditOutcome, min: i64)
+    needs { Ids } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    if at_us == p.tracks[ti].clips[ci].end_us() && has_original(p, ti, ci) {
+        if ci + 1 < p.tracks[ti].clips.len() { out.select.push(p.tracks[ti].clips[ci + 1].id.clone()) }
+        return
+    }
+    let clip = p.tracks[ti].clips[ci]
+    if at_us < clip.start_us + min || at_us > clip.end_us() - min { fail bad("Move the playhead inside the clip to split it") }
+    let second = split_clip(mut p, ti, ci, at_us)
+    out.select.push(p.tracks[ti].clips[second].id.clone())
+}
+
+priv fn has_original(p: nz.model.Project, ti: u64, ci: u64) -> bool {
+    for tj in 0..ti { for other in p.tracks[tj].clips { if nz.model.layout.is_copy(p.tracks[ti].clips[ci], other) { return true } } }
+    false
+}
+
+@derive(Copy)
+priv struct Trimmed { start: i64, duration: i64, left_edge: bool }
+
+@overflow(wrap)
+priv fn trim_clip(mut p: nz.model.Project, clip_id: str, start_us: i64, duration_us: i64, source_in_us: Option<i64>, min: i64)
+    needs { Ids } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let clip = p.tracks[ti].clips[ci].clone()
+    let limit = source_limit(p, clip)
+    let main = p.tracks[ti].id == MAIN_TRACK
+    let (old_start, old_end) = (clip.start_us, clip.end_us())
+    let new = trimmed(mut clip, start_us, duration_us, source_in_us, limit, main, min)
+    shift_content(mut clip, new.start - old_start)
+    clip.start_us = if main { old_start } else { new.start }
+    clip.duration_us = new.duration
+    let end = new.start + new.duration
+    let _ = clip.edit_graphic { mut g => {
+        nz.model.scene.retime_edges(mut g.scene_us, mut g.offset_us, (old_start, old_end), (new.start, end))
+    } }
+    let freeze = clip.is_freeze()
+    p.tracks[ti].clips[ci] = clip
+    if main {
+        let old_duration = old_end - old_start
+        if new.left_edge {
+            ripple_others(mut p, old_start, old_start - new.start, min)
+        } else {
+            ripple_others(mut p, old_start + std.num.min(new.duration, old_duration), new.duration - old_duration, min)
+        }
+    }
+    if ti == 0 { return }
+    if freeze && end > old_end {
+        for c in mut p.tracks[ti].clips { if c.id != clip_id && c.start_us >= old_end { c.start_us += end - old_end } }
+    }
+    if !is_free_beside(p, ti, new.start, end, clip_id) { fail bad("Clips on the same track cannot overlap") }
+}
+
+@overflow(wrap)
+priv fn trimmed(
+    mut clip: nz.model.Clip,
+    start_us: i64,
+    duration_us: i64,
+    source_in_us: Option<i64>,
+    limit: Option<i64>,
+    main: bool,
+    min: i64,
+) -> Trimmed {
+    let (old_start, old_end) = (clip.start_us, clip.end_us())
+    let new = Trimmed { start: std.num.max(start_us, 0), duration: std.num.max(duration_us, min), left_edge: false }
+    let moves_left = start_us != old_start || is_head_trim(clip, duration_us, source_in_us)
+    new.left_edge = moves_left && (source_in_us is .Some(_) || limit is .None)
+    let .Media(m) = clip.content else { return new }
+    let (speed, old_src) = (m.speed.to_f64(), m.source_in_us)
+    if nz.model.retime.is_retimed(clip) && speed > 0.0 { return trim_retimed(mut clip, start_us, duration_us, source_in_us, limit, main, min) }
+    if !(speed > 0.0) { return new }
+    let src = std.num.max(source_in_us ?? old_src, 0)
+    if source_in_us is .Some(_) && moves_left {
+        let shift = ((src - old_src).to_f64() / speed).round().to_i64()
+        new.start = if main { old_start + shift } else { std.num.max(old_start + shift, 0) }
+        src = old_src + ((new.start - old_start).to_f64() * speed).round().to_i64()
+        new.duration = std.num.max(old_end - new.start, min)
+    }
+    if limit is .Some(length) {
+        let reserve = (min.to_f64() * speed).ceil().to_i64()
+        src = std.num.min(src, std.num.max(length - reserve, 0))
+        new.duration = std.num.max(std.num.min(new.duration, ((length - src).to_f64() / speed).to_i64()), min)
+    }
+    let _ = clip.edit_media { mut m => m.source_in_us = src }
+    new
+}
+
+@overflow(wrap)
+priv fn is_head_trim(clip: nz.model.Clip, duration_us: i64, source_in_us: Option<i64>) -> bool {
+    let .Some(s) = source_in_us else { return false }
+    let (speed, old_src) = match clip.content { .Media(m) => (m.speed.to_f64(), m.source_in_us), _ => (1.0f64, 0i64) }
+    let off = s - old_src - ((clip.duration_us - duration_us).to_f64() * speed).round().to_i64()
+    s != old_src && off >= -1 && off <= 1
+}
+
+@overflow(wrap)
+priv fn trim_retimed(
+    mut clip: nz.model.Clip,
+    start_us: i64,
+    duration_us: i64,
+    source_in_us: Option<i64>,
+    limit: Option<i64>,
+    main: bool,
+    min: i64,
+) -> Trimmed {
+    let old = clip.clone()
+    let old_start = old.start_us
+    let same = Trimmed { start: old_start, duration: old.duration_us, left_edge: false }
+    let .Media(m) = old.content else { return same }
+    let .Some(map) = nz.model.retime.Retime.of(old) else { return same }
+    let from = if source_in_us is .Some(s) && start_us == old_start && s != m.source_in_us && !m.reverse {
+        map.offset_of(s.to_f64()).round().to_i64()
+    } else if main {
+        start_us - old_start
+    } else {
+        std.num.max(start_us, 0) - old_start
+    }
+    let to = from + std.num.max(duration_us, min)
+    if limit is .Some(length) {
+        let (a, b) = (map.offset_of(0.0), map.offset_of(length.to_f64()))
+        from = std.num.max(from, std.f64.min(a, b).ceil().to_i64())
+        to = std.num.min(to, std.f64.max(a, b).floor().to_i64())
+    }
+    if to - from < min { if from != 0 { from = to - min } else { to = from + min } }
+    let part = piece(map.part(from, to))
+    part.source_in_us = std.num.max(part.source_in_us, 0)
+    let _ = clip.edit_media { mut other => play(mut other, part) }
+    let start = if main { old_start + from } else { std.num.max(old_start + from, 0) }
+    Trimmed { start, duration: to - from, left_edge: from != 0 }
+}

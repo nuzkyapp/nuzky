@@ -1,0 +1,204 @@
+namespace nz.model.edit
+
+/// Sorted, non-empty, non-overlapping ranges.
+pub fn merge_ranges(move ranges: Vec<TimeRange>) -> Vec<TimeRange> {
+    ranges.retain { r => r.end_us > std.num.max(r.start_us, 0) }
+    ranges.sort_by_key { r => r.start_us }
+    let out: Vec<TimeRange> = []
+    for r in ranges {
+        let start_us = std.num.max(r.start_us, 0)
+        let last = out.len()
+        if last > 0 && start_us <= out[last - 1].end_us {
+            out[last - 1].end_us = std.num.max(out[last - 1].end_us, r.end_us)
+        } else {
+            out.push(TimeRange { start_us, end_us: r.end_us })
+        }
+    }
+    out
+}
+
+priv fn quoted(text: str) -> str { std.text.fmt_quoted(text) }
+
+@overflow(wrap)
+priv fn caption_clips(
+    move segments: Vec<CaptionSegment>,
+    move style: nz.model.TextStyle,
+    animations: (Option<nz.model.Animation>, Option<nz.model.Animation>),
+    place: Option<TransformPatch>,
+    canvas: nz.model.Canvas,
+    min: i64,
+) -> Vec<nz.model.Clip> needs { Ids } fails { nz.model.Error } {
+    let layout = caption_layout(canvas)
+    let transform = nz.model.Transform { y: layout.y, scale: layout.scale, ..std.Default.default<nz.model.Transform>() }
+    if place is .Some(patch) { patch.apply(mut transform) }
+    if style.max_width is .None { style.max_width = safe_caption_width(canvas, transform.scale) }
+    style.even_lines = true
+    segments.retain { s => s.end_us > s.start_us && !nz.model.trimmed(s.text).is_empty() }
+    segments.sort_by_key { s => s.start_us }
+    let merged: Vec<CaptionSegment> = []
+    for s in move segments {
+        let text = nz.model.trimmed(s.text).to_owned()
+        let said = std.text.join([w.text.clone() for w in s.words], " ")
+        if !s.words.is_empty() && said != text {
+            fail bad("Caption words must be the caption text split at single spaces: ${quoted(text)}")
+        }
+        let start_us = std.num.max(s.start_us, 0)
+        let n = merged.len()
+        if n > 0 && start_us < merged[n - 1].start_us + min {
+            merged[n - 1].text = "${merged[n - 1].text} $text"
+            merged[n - 1].end_us = std.num.max(merged[n - 1].end_us, s.end_us)
+            if merged[n - 1].words.is_empty() || s.words.is_empty() {
+                merged[n - 1].words.clear()
+            } else {
+                merged[n - 1].words.append_cloned(s.words)
+            }
+            continue
+        }
+        if n > 0 { merged[n - 1].end_us = std.num.min(merged[n - 1].end_us, start_us) }
+        merged.push(CaptionSegment { start_us, text, ..s })
+    }
+    let out: Vec<nz.model.Clip> = []
+    for s in move merged {
+        let (start_us, duration_us) = (s.start_us, std.num.max(s.end_us - s.start_us, min))
+        for w in mut s.words {
+            w.start_us = less(w.start_us, start_us)
+            w.end_us = less(w.end_us, start_us)
+        }
+        let content = nz.model.ClipContent.Text(nz.model.TextClip {
+            text: s.text.clone(), style: style.clone(), transform: transform.clone(), words: s.words.clone(),
+        })
+        let clip = nz.model.Clip.new(Ids.new_id(), start_us, duration_us, content)
+        clip.anim_in = animations.0
+        clip.anim_out = animations.1
+        clip.reading = s.reading.clone()
+        out.push(clip)
+    }
+    out
+}
+
+priv fn plain(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() { if std.text.is_alphanumeric(c) { out.push_scalar(c) } }
+    std.text.lower(out)
+}
+
+@overflow(wrap)
+priv fn middle(word: nz.model.CaptionWord) -> i64 { (word.start_us + word.end_us) / 2 }
+
+priv fn heard(word: nz.model.CaptionWord, duration_us: i64) -> bool { middle(word) >= 0 && middle(word) < duration_us }
+
+@overflow(wrap)
+priv fn keep_marks(old: [nz.model.Clip], mut new: Vec<nz.model.Clip>) {
+    let marks: Vec<(i64, str, bool)> = []
+    for clip in old {
+        let .Text(t) = clip.content else { continue }
+        for w in t.words {
+            let .Some(marked) = w.marked else { continue }
+            if heard(w, clip.duration_us) { marks.push((clip.start_us + middle(w), plain(w.text), marked)) }
+        }
+    }
+    if marks.is_empty() { return }
+    for clip in mut new {
+        let start = clip.start_us
+        let _ = clip.edit_text { mut t => {
+            for word in mut t.words {
+                if word.marked is .Some(_) { continue }
+                let text = plain(word.text)
+                for mark in marks {
+                    if start + word.start_us <= mark.0 && mark.0 < start + word.end_us && mark.1 == text {
+                        word.marked = .Some(mark.2)
+                        break
+                    }
+                }
+            }
+        } }
+    }
+}
+
+priv fn is_apart(c: u8) -> bool { c == ' ' || c == '\n' }
+
+priv fn split_apart(text: str) -> Vec<view str> from { text } {
+    let out: Vec<view str> = []
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if is_apart(text.byte(i)) {
+            let piece: view str = text[from..i]
+            out.push(move piece)
+            from = i + 1
+        }
+    }
+    let last: view str = text[from..text.len()]
+    out.push(move last)
+    out
+}
+
+priv fn retext_words(mut words: Vec<nz.model.CaptionWord>, new: str) {
+    let (from, to) = (0u64, new.len())
+    while from < to && is_apart(new.byte(from)) { from += 1 }
+    while to > from && is_apart(new.byte(to - 1)) { to -= 1 }
+    let left: str = new[from..to].clone()
+    let typed = split_apart(left)
+    let had: u64 = 0
+    for word in words { had += split_apart(word.text).len() }
+    for piece in typed { if piece.is_empty() { return } }
+    if typed.len() != had { return }
+    let (at, next) = (0u64, 0u64)
+    for word in mut words {
+        let end = at
+        for i in 0..split_apart(word.text).len() { end += typed[next + i].len() + if i > 0 { 1 } else { 0 } }
+        next += split_apart(word.text).len()
+        word.text = left[at..end].clone()
+        at = end + 1
+    }
+}
+
+priv fn heard_sides(clip: nz.model.Clip, from: i64, to: i64) -> Option<(Vec<nz.model.CaptionWord>, Vec<nz.model.CaptionWord>)> {
+    let .Text(t) = clip.content else { return .None }
+    if t.words.is_empty() || nz.model.word_ranges(t.text, t.words) is .None { return .None }
+    let before = [w.clone() for w in t.words if heard(w, clip.duration_us) && middle(w) < from]
+    let after = [w.clone() for w in t.words if heard(w, clip.duration_us) && middle(w) >= to]
+    .Some((before, after))
+}
+
+priv fn set_words(mut clip: nz.model.Clip, move kept: Vec<nz.model.CaptionWord>) {
+    let _ = clip.edit_text { mut t => {
+        if nz.model.word_ranges(t.text, kept) is .None { t.text = said_as(t.text, t.words, kept) }
+        t.words = kept.clone()
+    } }
+}
+
+priv fn said_as(text: str, words: [nz.model.CaptionWord], kept: [nz.model.CaptionWord]) -> str {
+    let ranges = nz.model.word_ranges(text, words) ?? []
+    let said: str = ""
+    let before: Option<nz.model.ByteRange> = .None
+    for i in 0..kept.len() {
+        let at: Option<nz.model.ByteRange> = .None
+        for j in 0..words.len() {
+            if words[j].start_us == kept[i].start_us && words[j].text == kept[i].text {
+                if j < ranges.len() { at = .Some(ranges[j]) }
+                break
+            }
+        }
+        if i > 0 {
+            let broken_there = false
+            if before is .Some(a) && at is .Some(b) {
+                for k in a.to..b.from { if text.byte(k) == '\n' { broken_there = true } }
+            }
+            said.push(if broken_there { "\n" } else { " " })
+        }
+        said.push(kept[i].text)
+        before = at
+    }
+    said
+}
+
+@overflow(wrap)
+priv fn keep_side(mut clip: nz.model.Clip, before: bool, range: TimeRange) {
+    if before {
+        clip.duration_us = range.start_us - clip.start_us
+        return
+    }
+    shift_content(mut clip, range.end_us - clip.start_us)
+    clip.duration_us = clip.end_us() - range.end_us
+    clip.start_us = range.end_us
+}

@@ -1,0 +1,216 @@
+namespace nz.model.edit
+
+@derive(Copy)
+priv struct Change { start: i64, end: i64, delta: i64, now_us: i64, length: f64 }
+
+@overflow(wrap)
+priv fn placed(c: Change, was: nz.model.retime.Retime, now: nz.model.retime.Retime, t: i64) -> f64 {
+    if t <= c.start { return t.to_f64() }
+    if t >= c.end { return (t - c.end + c.start).to_f64() + c.length }
+    c.start.to_f64() + std.f64.clamp(now.offset_of(was.source_at((t - c.start).to_f64())), 0.0, c.length)
+}
+
+@overflow(wrap)
+priv fn placed_us(c: Change, was: nz.model.retime.Retime, now: nz.model.retime.Retime, t: i64) -> i64 {
+    if t >= c.end { return t + c.delta }
+    std.num.min(placed(c, was, now, t).round().to_i64(), c.start + c.now_us)
+}
+
+priv fn in_step(clip: nz.model.Clip, of: nz.model.Clip) -> bool {
+    let .Media(m) = clip.content else { return false }
+    let .Media(n) = of.content else { return false }
+    let .Some(x) = nz.model.retime.Retime.of(clip) else { return false }
+    let .Some(y) = nz.model.retime.Retime.of(of) else { return false }
+    let from = std.num.max(clip.start_us, of.start_us).to_f64()
+    let to = std.num.min(clip.end_us(), of.end_us()).to_f64()
+    if m.asset_id != n.asset_id || !(from < to) { return false }
+    let ts: Vec<f64> = [from, to]
+    for k in m.ramp { add_between(mut ts, clip.start_us.to_f64() + k.at.to_f64() * clip.duration_us.to_f64(), from, to) }
+    for k in n.ramp { add_between(mut ts, of.start_us.to_f64() + k.at.to_f64() * of.duration_us.to_f64(), from, to) }
+    ts.sort()
+    let near = true
+    for i in 0..ts.len() {
+        if gap(x, y, clip, of, ts[i]) > 400.0 { near = false }
+        if i > 0 && gap(x, y, clip, of, (ts[i - 1] + ts[i]) / 2.0) > 400.0 { near = false }
+    }
+    near
+}
+
+priv fn add_between(mut ts: Vec<f64>, t: f64, from: f64, to: f64) { if t >= from && t <= to { ts.push(t) } }
+
+priv fn gap(x: nz.model.retime.Retime, y: nz.model.retime.Retime, clip: nz.model.Clip, of: nz.model.Clip, t: f64) -> f64 {
+    (x.source_at(t - clip.start_us.to_f64()) - y.source_at(t - of.start_us.to_f64())).abs()
+}
+
+@overflow(wrap)
+priv fn retime_others(mut p: nz.model.Project, old: nz.model.Clip) needs { Ids } fails { nz.model.Error } {
+    let .Some(found) = p.clip(old.id) else { return }
+    let new = found.to_owned()
+    let .Media(m) = new.content else { return }
+    let .Media(o) = old.content else { return }
+    let .Some(was) = nz.model.retime.Retime.of(old) else { return }
+    if nz.model.retime.Retime.of(new) is .None { return }
+    if new.duration_us == old.duration_us && m.source_in_us == o.source_in_us && m.speed == o.speed && m.ramp == o.ramp
+        && m.reverse == o.reverse {
+        return
+    }
+    let now = nz.model.retime.Retime.new(m.source_in_us, new.duration_us, m.speed, o.reverse, m.ramp)
+    let c = Change {
+        start: old.start_us,
+        end: old.end_us(),
+        delta: new.duration_us - old.duration_us,
+        now_us: new.duration_us,
+        length: std.f64.max(old.duration_us.to_f64() * o.speed.to_f64() / m.speed.to_f64(), new.duration_us.to_f64()),
+    }
+    for t in mut p.thumbnails { t.time_us = placed_us(c, was, now, t.time_us) }
+    for tj in 0..p.tracks.len() {
+        if !follows_main(p, tj) { continue }
+        for edge in [c.start, c.end] {
+            for cj in 0..p.tracks[tj].clips.len() {
+                let clip = p.tracks[tj].clips[cj]
+                if clip.start_us < edge && edge < clip.end_us() && in_step(clip, old) {
+                    let _ = split_one(mut p, tj, cj, edge)
+                    break
+                }
+            }
+        }
+        for cj in 0..p.tracks[tj].clips.len() {
+            if p.tracks[tj].clips[cj].end_us() <= c.start { continue }
+            if p.tracks[tj].clips[cj].start_us >= c.end {
+                p.tracks[tj].clips[cj].start_us += c.delta
+                continue
+            }
+            let clip = p.tracks[tj].clips[cj].clone()
+            let timed = source_limit(p, clip) is .Some(_)
+            if in_step(clip, old) {
+                play_along(mut clip, old, new, c, was, now)
+            } else {
+                let factor = clip.duration_us.to_f64()
+                    / std.f64.max(placed(c, was, now, clip.end_us()) - placed(c, was, now, clip.start_us), 1.0)
+                if timed { check_speeds(p, clip, factor)? }
+                follow_picture(mut clip, factor, timed, c, was, now)
+            }
+            p.tracks[tj].clips[cj] = clip
+        }
+    }
+}
+
+priv fn check_speeds(p: nz.model.Project, clip: nz.model.Clip, factor: f64) fails { nz.model.Error } {
+    let .Media(m) = clip.content else { return }
+    if !(m.speed > 0.0) { return }
+    let slowest = m.speed.to_f64() * factor
+    let fastest = std.f64.max(slowest, 0.0)
+    for point in m.ramp {
+        slowest = std.f64.min(slowest, point.speed.to_f64() * factor)
+        fastest = std.f64.max(fastest, point.speed.to_f64() * factor)
+    }
+    let (least, most) = (nz.model.retime.MIN_SPEED, nz.model.retime.MAX_SPEED)
+    let (min, max) = (least.to_f64() * (1.0 - 1e-5), most.to_f64() * (1.0 + 1e-5))
+    if slowest >= min && fastest <= max { return }
+    let how = if fastest > max { "faster than ${nz.model.display_f32(most)}x" } else { "slower than ${nz.model.display_f32(least)}x" }
+    let name = match p.asset(m.asset_id) { .Some(asset) => asset.name.clone(), .None => "A clip" }
+    fail bad("$name over this clip would have to play $how to stay over the same picture; trim it or change its speed first")
+}
+
+@overflow(wrap)
+priv fn carry(mut clip: nz.model.Clip, c: Change, was: nz.model.retime.Retime, now: nz.model.retime.Retime) -> (i64, i64) {
+    let (was_at, was_end) = (clip.start_us, clip.end_us())
+    let (from, to) = (placed_us(c, was, now, was_at), placed_us(c, was, now, was_end))
+    let duration = std.num.max(to - from, 1)
+    for k in mut clip.keyframes { k.t_us = placed_us(c, was, now, was_at + k.t_us) - from }
+    one_keyframe_a_moment(mut clip)
+    let _ = clip.edit_text { mut t => {
+        for w in mut t.words {
+            w.start_us = placed_us(c, was, now, was_at + w.start_us) - from
+            w.end_us = placed_us(c, was, now, was_at + w.end_us) - from
+        }
+    } }
+    let _ = clip.edit_graphic { mut g => {
+        nz.model.scene.retime_edges(mut g.scene_us, mut g.offset_us, (was_at, was_end), (from, from + duration))
+    } }
+    clip.start_us = from
+    clip.duration_us = duration
+    (from, to)
+}
+
+@overflow(wrap)
+priv fn play_along(
+    mut clip: nz.model.Clip,
+    old: nz.model.Clip,
+    new: nz.model.Clip,
+    c: Change,
+    was: nz.model.retime.Retime,
+    now: nz.model.retime.Retime,
+) {
+    let (from, to) = carry(mut clip, c, was, now)
+    let .Media(m) = new.content else { return }
+    let .Media(o) = old.content else { return }
+    let .Some(plays) = nz.model.retime.Retime.of(new) else { return }
+    let part = Piece { source_in_us: m.source_in_us, speed: m.speed, ramp: m.ramp.clone() }
+    if from != c.start || to != new.end_us() {
+        part = piece(plays.part(from - c.start, to - c.start))
+        part.source_in_us = std.num.max(part.source_in_us, 0)
+    }
+    let _ = clip.edit_media { mut other => {
+        play(mut other, part)
+        other.reverse = m.reverse
+        if other.keep_pitch == o.keep_pitch { other.keep_pitch = m.keep_pitch }
+    } }
+}
+
+priv fn follow_picture(
+    mut clip: nz.model.Clip,
+    factor: f64,
+    timed: bool,
+    c: Change,
+    was: nz.model.retime.Retime,
+    now: nz.model.retime.Retime,
+) {
+    let _ = carry(mut clip, c, was, now)
+    if !timed || factor == 1.0 { return }
+    let _ = clip.edit_media { mut m => {
+        if m.speed == 1.0 { m.keep_pitch = true }
+        m.speed = times(m.speed, factor)
+        for point in mut m.ramp { point.speed = times(point.speed, factor) }
+    } }
+}
+
+priv fn times(speed: f32, factor: f64) -> f32 {
+    std.f32.clamp((speed.to_f64() * factor).to_f32(), nz.model.retime.MIN_SPEED, nz.model.retime.MAX_SPEED)
+}
+
+priv fn stem_of(clip: nz.model.Clip) -> nz.model.Stem { match clip.content { .Media(m) => m.stem, _ => .Full } }
+
+priv fn retime_other_stem(mut p: nz.model.Project, old: nz.model.Clip) fails { nz.model.Error } {
+    let other = match stem_of(old) {
+        .Full => return
+        .Voice => nz.model.Stem.Background
+        .Background => nz.model.Stem.Voice
+    }
+    let .Some(found) = p.clip(old.id) else { return }
+    let now = found.to_owned()
+    let .Some((ti, ci)) = beside(p, old, other) else { return }
+    if !is_free_beside(p, ti, now.start_us, now.end_us(), p.tracks[ti].clips[ci].id) {
+        fail bad("There is no room for the other part of this sound at the new speed")
+    }
+    if now.content is .Media(m) {
+        let _ = p.tracks[ti].clips[ci].edit_media { mut o => {
+            o.source_in_us = m.source_in_us
+            o.speed = m.speed
+            o.ramp = m.ramp.clone()
+            o.reverse = m.reverse
+            o.keep_pitch = m.keep_pitch
+        } }
+    }
+    p.tracks[ti].clips[ci].duration_us = now.duration_us
+}
+
+priv fn beside(p: nz.model.Project, old: nz.model.Clip, stem: nz.model.Stem) -> Option<(u64, u64)> {
+    for ti in 0..p.tracks.len() {
+        for ci in 0..p.tracks[ti].clips.len() {
+            let clip = p.tracks[ti].clips[ci]
+            if stem_of(clip) == stem && nz.model.same_time(clip, old) && in_step(clip, old) { return .Some((ti, ci)) }
+        }
+    }
+    .None
+}

@@ -129,3 +129,22 @@ priv fn renewed_edge(edge: Option<nz.model.CutEdge>, ids: Map<str, str>) -> Opti
     if found.clip_id is .Some(id) { out.clip_id = .Some(renewed(id, ids)) }
     .Some(out)
 }
+
+fn nz.model.Project.add_timeline(mut p: nz.model.Project, name: Option<str>) needs { nz.model.edit.Ids } fails { nz.model.Error } {
+    p.keep_list()
+    let given = match name { .Some(chosen) => timeline_name(chosen)?, .None => p.free_name() }
+    let content = TimelineContent.empty(p.canvas.clone())
+    content.caption_look = p.caption_look.clone()
+    p.insert_timeline(p.timelines.len(), given, content)?
+}
+
+fn nz.model.Project.duplicate_timeline(mut p: nz.model.Project, id: str, name: Option<str>)
+    needs { nz.model.edit.Ids } fails { nz.model.Error } {
+    p.keep_list()
+    let at = p.timeline_at(id)?
+    let given = match name { .Some(chosen) => timeline_name(chosen)?, .None => p.copy_name(p.timelines[at].name) }
+    let shown = p.viewing(id)?
+    let content = shown.take_content()
+    content.renew_clip_ids()
+    p.insert_timeline(at + 1, given, content)?
+}

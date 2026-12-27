@@ -1,0 +1,91 @@
+namespace nz.model.edit
+
+/// Why an edit of `track`, which is locked, is refused.
+pub fn refused(track: nz.model.Track) -> nz.model.Error {
+    let name = track.name.clone()
+    if track.translation is .Some(code) {
+        name = nz.model.language_name(code) ?? code.clone()
+    } else if name.is_empty() {
+        name = match track.kind { .Video => "Video", .Audio => "Audio", .Text => "Text" }
+    }
+    bad("“$name” is locked. Unlock the track to change its clips")
+}
+
+priv fn named_by(cmd: EditCmd) -> (Vec<str>, Vec<str>) {
+    match cmd {
+        .UpdateGraphic { clip_id, .. } | .TrimClip { clip_id, .. } | .SplitClip { clip_id, .. }
+        | .FreezeFrame { clip_id, .. } | .UpdateClip { clip_id, .. } | .SetAnimation { clip_id, .. }
+        | .SetLoop { clip_id, .. } | .SetTransition { clip_id, .. } | .SetKeyframes { clip_id, .. }
+        | .SetEffects { clip_id, .. } | .DuplicateClip { clip_id } | .DetachAudio { clip_id }
+        | .SplitSound { clip_id } | .ReplaceSpeech { clip_id, .. } | .ReplaceClip { clip_id, .. }
+        | .MarkKeyWord { clip_id, .. } => ([clip_id.clone()], [])
+        .ApplyMotion { clip_id, .. } => (one(clip_id), [])
+        .MoveClip { clip_id, track_id, new_track, .. } => ([clip_id.clone()], if new_track is .None { one(track_id) } else { [] })
+        .MoveClips { clip_ids, track_id, new_track, .. } => (clip_ids.clone(), if new_track is .None { one(track_id) } else { [] })
+        .DeleteClips { clip_ids } | .DuplicateAsLayer { clip_ids } | .PasteAttributes { clip_ids, .. }
+        | .SplitScreen { clip_ids, .. } => (clip_ids.clone(), [])
+        .SetLayout { clip_ids, .. } => (clip_ids.clone() ?? [], [])
+        .RestyleTrack { track_id, .. } | .ReplaceCaptions { track_id, .. } => ([], [track_id.clone()])
+        _ => ([], [])
+    }
+}
+
+priv fn one(id: Option<str>) -> Vec<str> { if id is .Some(known) { [known.clone()] } else { [] } }
+
+priv fn locked_by(p: nz.model.Project, cmd: EditCmd) -> Option<nz.model.Error> {
+    let (clip_ids, track_ids) = named_by(cmd)
+    for id in clip_ids {
+        if p.find_clip(id) is .Some(at) && p.tracks[at.0].locked { return .Some(refused(p.tracks[at.0])) }
+    }
+    for id in track_ids {
+        if track_index(p, id) is .Some(i) && p.tracks[i].locked { return .Some(refused(p.tracks[i])) }
+    }
+    .None
+}
+
+priv fn kept_locked(p: nz.model.Project, before: nz.model.Project) fails { nz.model.Error } {
+    kept_locked_on(p, before.open_timeline().0, before.canvas, before.tracks)?
+    for t in before.closed() {
+        let .Some(was) = t.content else { continue }
+        if !has_locked(was.content.tracks) { continue }
+        let left_alone = false
+        for other in p.closed() { if other.content is .Some(now) && now.same(was) { left_alone = true } }
+        if !left_alone { kept_locked_on(p, t.id, was.content.canvas, was.content.tracks)? }
+    }
+}
+
+priv fn has_locked(tracks: [nz.model.Track]) -> bool {
+    for t in tracks { if t.locked { return true } }
+    false
+}
+
+priv fn kept_locked_on(p: nz.model.Project, timeline: str, canvas: nz.model.Canvas, tracks: [nz.model.Track]) fails { nz.model.Error } {
+    if p.open_timeline().0 == timeline {
+        same_locked(p.canvas, p.tracks, canvas, tracks)?
+        return
+    }
+    for t in p.closed() {
+        if t.id == timeline && t.content is .Some(now) { same_locked(now.content.canvas, now.content.tracks, canvas, tracks)? }
+    }
+}
+
+priv fn same_locked(
+    new_canvas: nz.model.Canvas,
+    now: [nz.model.Track],
+    canvas: nz.model.Canvas,
+    tracks: [nz.model.Track],
+) fails { nz.model.Error } {
+    let k = new_canvas.unit() / canvas.unit()
+    for track in tracks {
+        if !track.locked { continue }
+        let was = track.clone()
+        was.clips.sort_by_key { c => c.start_us }
+        for clip in mut was.clips { scale_pixels(mut clip, k, new_canvas) }
+        clamp_timing(mut was)
+        let kept = false
+        for t in now { if t.id == was.id && t.clips == was.clips { kept = true } }
+        if !kept { fail refused(was) }
+    }
+}
+
+priv fn locked_ids(p: nz.model.Project) -> Vec<str> { [t.id.clone() for t in p.tracks if t.locked] }
