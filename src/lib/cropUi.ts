@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { stopPickingScreen, useKey } from "./chromaKey";
-import { cropAt, cropEdits, dragCrop, ratioCrop, recordedCrop, ratioOf, resizeCrop, seenCrop, shareRatio, turnsOf, type CropGrip, type CropRatio } from "./crop";
+import { cropEdits, dragCrop, ratioCrop, recordedCrop, ratioOf, resizeCrop, sameCrop, seenCrop, shareRatio, turnsOf, type CropGrip, type CropRatio } from "./crop";
 import { flipsOf } from "./flip";
 import { stopPicking, useFollow } from "./follow";
 import type { Pt } from "./hit";
@@ -24,6 +24,10 @@ interface Cropping extends Shaped {
   clipId: string;
   /** Quarter turns clockwise the picture shows at. */
   turns: number;
+  /** The crop the clip had when this one opened. */
+  start: Crop;
+  /** The playhead when the crop opened or last changed, where a crop that changes between keyframes is written. */
+  timeUs: number;
   /** What each drag and choice of a ratio started from, the last one at the end. */
   past: Shaped[];
 }
@@ -34,6 +38,8 @@ export const useCropping = create<{ at: Cropping | null }>(() => ({ at: null }))
 useEditor.subscribe((s, prev) => {
   if (prev.snap && s.snap !== prev.snap && !sameTimeline(s.snap, prev.snap)) cancelCrop();
 });
+// An export has the crop that shows, not the one before it.
+useEditor.subscribe((s, prev) => void (s.exportOpen && !prev.exportOpen && finishCrop()));
 // The preview shows one thing to choose at a time.
 useFollow.subscribe((s) => void (s.picking && finishCrop()));
 useKey.subscribe((s) => void (s.picking && finishCrop()));
@@ -51,7 +57,7 @@ export function croppable(id: string | undefined): { clip: Clip; asset: Asset } 
 
 /** Opens the crop over the clip at the playhead, or at its start. A playing video pauses first. */
 export function startCrop(clipId: string) {
-  if (!croppable(clipId) || aiLocked()) return;
+  if (useCropping.getState().at?.clipId === clipId || !croppable(clipId) || aiLocked()) return;
   whenPaused(() => {
     const found = croppable(clipId);
     if (!found) return;
@@ -68,9 +74,10 @@ export function startCrop(clipId: string) {
     useFollow.setState({ done: null });
     useReframe.setState({ done: null });
     usePreview.setState({ compare: null });
-    const transform = transformAtPlayhead(clip, over ? timeUs : clip.startUs);
+    const at = over ? timeUs : clip.startUs;
+    const transform = transformAtPlayhead(clip, at);
     const [crop, turns] = [transform.crop ?? NO_CROP, turnsOf(transform.rotation)];
-    useCropping.setState({ at: { clipId, turns, crop, ratio: ratioOf(seenCrop(crop, flipsOf(clip), turns), asset, turns), past: [] } });
+    useCropping.setState({ at: { clipId, turns, crop, start: crop, timeUs: at, ratio: ratioOf(seenCrop(crop, flipsOf(clip), turns), asset, turns), past: [] } });
   });
 }
 
@@ -82,7 +89,7 @@ function change(build: (seen: Crop, share: number | null) => Crop, step: boolean
   const flips = flipsOf(found.clip);
   const ratio = chosen ?? at.ratio;
   const crop = recordedCrop(build(seenCrop(at.crop, flips, at.turns), shareRatio(ratio, found.asset, at.turns)), flips, at.turns);
-  useCropping.setState({ at: { ...at, crop, ratio, past: step ? [...at.past, { crop: at.crop, ratio: at.ratio }] : at.past } });
+  useCropping.setState({ at: { ...at, crop, ratio, timeUs: useEditor.getState().timeUs, past: step ? [...at.past, { crop: at.crop, ratio: at.ratio }] : at.past } });
 }
 
 export const chooseRatio = (ratio: CropRatio) => change((seen, share) => (share === null ? seen : ratioCrop(seen, share)), true, ratio);
@@ -95,7 +102,7 @@ export const nudgeCrop = (by: Pt) => change((seen) => dragCrop(seen, [0, 0], by,
 export const growCrop = (factor: number) => change((seen) => resizeCrop(seen, factor), true);
 
 /** A crop typed in the inspector while the preview shows the crop. */
-export const typeCrop = (crop: Crop) => useCropping.setState(({ at }) => ({ at: at && { ...at, crop, ratio: "free", past: [...at.past, { crop: at.crop, ratio: at.ratio }] } }));
+export const typeCrop = (crop: Crop) => useCropping.setState(({ at }) => ({ at: at && { ...at, crop, ratio: "free", timeUs: useEditor.getState().timeUs, past: [...at.past, { crop: at.crop, ratio: at.ratio }] } }));
 
 export const undoCrop = () =>
   useCropping.setState(({ at }) => {
@@ -112,10 +119,8 @@ export function finishCrop() {
   const { at } = useCropping.getState();
   if (!at) return;
   useCropping.setState({ at: null });
-  const { timeUs } = useEditor.getState();
-  const clip = croppable(at.clipId)?.clip;
-  if (!clip || cropAt(clip, timeUs, at.crop) || aiLocked()) return;
-  void editClip(at.clipId, (c, _track, project) => cropEdits(c, project, timeUs, at.crop));
+  if (!croppable(at.clipId) || sameCrop(at.crop, at.start) || aiLocked()) return;
+  void editClip(at.clipId, (c, _track, project) => cropEdits(c, project, at.timeUs, at.crop));
 }
 
 /** The key's action: crops the one selected video or picture, or puts the open crop on it. */

@@ -177,10 +177,7 @@ export function dragCrop(crop: Crop, [x, y]: CropGrip, [dx, dy]: Pt, snap: Pt, s
   return boxed(left, top, w, h);
 }
 
-const sameCrop = (a: Crop | null | undefined, b: Crop | null | undefined) => EDGES.every(({ key }) => Math.abs((a ?? NO_CROP)[key] - (b ?? NO_CROP)[key]) < 1e-6);
-
-/** Whether the clip shows this crop at `timeUs` already. */
-export const cropAt = (clip: Clip, timeUs: number, crop: Crop) => sameCrop(transformAtPlayhead(clip, timeUs).crop, crop);
+export const sameCrop = (a: Crop | null | undefined, b: Crop | null | undefined) => EDGES.every(({ key }) => Math.abs((a ?? NO_CROP)[key] - (b ?? NO_CROP)[key]) < 1e-6);
 
 /**
  * The edits that give a picture this crop: in every keyframe while they all have the same one, so a zoom or a move

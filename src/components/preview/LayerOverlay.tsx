@@ -20,6 +20,8 @@ const HANDLE = 9;
 const CROP_BAR = 18;
 const ROTATE_GAP = 24;
 const SNAP_SCREEN_PX = 6;
+/** How far a press may shake, in screen pixels, before it moves the layer; a double click shakes too. */
+const SHAKE = 3;
 /** A line or an arrow thinner than this on screen still catches a click this wide. */
 const MIN_HIT = 20;
 
@@ -263,7 +265,9 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     const apply = () => {
       raf = 0;
       if (!ref.current) return;
-      const { patch, size, corners, guides } = solve(g, toCanvas(latest.x, latest.y), latest.shift);
+      const to = toCanvas(latest.x, latest.y);
+      if (g.mode === "move" && !lastEdit && Math.hypot(to[0] - g.start[0], to[1] - g.start[1]) * k < SHAKE) return;
+      const { patch, size, corners, guides } = solve(g, to, latest.shift);
       // While cropping, a dashed outline shows the whole layer.
       setLive({ corners, frame: g.mode in NO_CROP && !g.shape ? g.frame : undefined, guides });
       lastEdit = size && src.current.stretch ? src.current.stretch(g.clipId, size, patch, g.key) : src.current.change(g.clipId, patch, g.key);

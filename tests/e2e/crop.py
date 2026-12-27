@@ -182,6 +182,25 @@ def crop(r):
     undo()
     r.check('which is one undo step too', wait(lambda: not any(crops()), 5), crops())
 
+    # A crop that changes between keyframes stays as it is when the playhead moves under the open crop.
+    wide = {'left': 0, 'top': 0, 'right': 0, 'bottom': 0}
+    edit({'type': 'setKeyframes', 'clipId': clip, 'keyframes': [{'tUs': 0, 'transform': {**plain, 'crop': wide}, 'ease': 'linear'}, {'tUs': 2_000_000, 'transform': {**plain, 'crop': {**wide, 'left': .4}}, 'ease': 'linear'}]})
+    r.seek(500_000)
+    before = revision()
+    r.key('c')
+    wait(frame, 5)
+    r.seek(1_500_000)
+    done()
+    r.check('a moving crop opened and closed at another time adds nothing', wait(lambda: not frame(), 5) and revision() == before, crops())
+    r.seek(500_000)
+    r.key('c')
+    wait(frame, 5)
+    drag('left', (60, 0))
+    r.s.run("window.__nuzky.store.getState().select([]); window.__nuzky.store.getState().seek(1500000)")
+    times = lambda: [k['tUs'] for k in held()['keyframes']]
+    r.check('and a change goes where it was made', wait(lambda: times() == [0, 500_000, 2_000_000], 5), times())
+    r.focus_clip(clip)
+
     # Where a text lies over the picture, the double click is the text's.
     edit({'type': 'setKeyframes', 'clipId': clip, 'keyframes': []}, {'type': 'updateClip', 'clipId': clip, 'transform': {**plain, 'x': 0, 'y': 0}})
     r.s.run("window.__nuzky.store.getState().edit({type: 'addText', text: 'Title', startUs: 0, style: {fontSize: 160, color: '#ffffff'}})")
