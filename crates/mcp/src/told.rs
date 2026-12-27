@@ -75,6 +75,8 @@ fn clip_field(name: &str) -> Option<&'static str> {
         "mono",
         "background",
         "eyeContact",
+        "flipHorizontal",
+        "flipVertical",
         "stabilize",
         "enhance",
         "log",
