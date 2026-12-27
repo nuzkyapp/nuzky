@@ -1,0 +1,230 @@
+/// Opens a CapCut draft through the CLI and compares its cut with FFmpeg's source frames. Ported from
+/// crates/cli/tests/cli/capcut_open.rs.
+namespace nz.blackbox
+
+priv const PALETTE: [str; 12] = ["red", "lime", "blue", "yellow", "cyan", "orange", "purple", "pink", "teal", "navy", "gold", "green"]
+
+/// A segment of a draft as CapCut writes one.
+priv fn segment(id: str, at: i64, duration: i64, source: i64, speed: f64) -> Json needs { std.test.Asserts } {
+    json("{
+        material_id: '$id', target_timerange: {start: $at, duration: $duration},
+        source_timerange: {start: $source, duration: ${(duration.to_f64() * speed).to_i64()}},
+        speed: $speed, volume: 1.0, clip: {scale: {x: 1.0, y: 1.0}, transform: {x: 0.0, y: 0.0}},
+    }")
+}
+
+/// The draft: a talk with a colour for each second and a white square in the middle, whose second clip is missing, a
+/// photo over it, a hidden track, captions, a title and music, with a zoom, an effect and transitions.
+priv fn draft_of(talk: str, gone: str, photo: str, song: str) -> Json needs { std.test.Asserts } {
+    let first = segment("talk", 0, 2_000_000, 0, 1.0)
+    first.set("volume", json("0.5"))
+    first.set("common_keyframes", json("[{property_type: 'KFTypeScaleX', keyframe_list: [
+        {time_offset: 0, values: [1.0], curveType: 'Line'},
+        {time_offset: 2_000_000, values: [1.5], curveType: 'Line'}]}]"))
+    first.set("extra_material_refs", json("['brightness']"))
+    let missing = segment("gone", 2_000_000, 1_000_000, 0, 1.0)
+    missing.set("extra_material_refs", json("['woosh']"))
+    let fast = segment("talk", 3_000_000, 2_000_000, 5_000_000, 2.0)
+    fast.set("extra_material_refs", json("['mix']"))
+    let overlay = segment("photo", 500_000, 2_000_000, 0, 1.0)
+    overlay.set("clip", json("{scale: {x: 0.4, y: 0.4}, transform: {x: -0.5, y: 0.5}}"))
+    let music = segment("song", 0, 7_000_000, 0, 1.0)
+    music.set("volume", json("0.3"))
+    music.set("extra_material_refs", json("['fade']"))
+    let texts: Vec<Json> = []
+    let captions: Vec<Json> = []
+    for (i, text) in [(0u64, "First words"), (1, "Next words"), (2, "Last words"), (3, "My title")] {
+        let content = json("{text: '$text', styles: [{size: 12, range: [0, ${text.len()}],
+            fill: {content: {solid: {color: [1.0, 1.0, 1.0]}}},
+            strokes: [{content: {solid: {color: [0.0, 0.0, 0.0]}}, width: 0.08}]}]}")
+        let kind = if i < 3 { "subtitle" } else { "text" }
+        texts.push(json("{id: 'text$i', type: '$kind', has_shadow: ${i == 0}, content: ${quoted("$content")}}"))
+        if i < 3 {
+            let caption = segment("text$i", i.to_i64() * 1_000_000, 1_000_000, 0, 1.0)
+            caption.set("clip/transform/y", json("-0.8"))
+            captions.push(move caption)
+        }
+    }
+    let title = segment("text3", 0, 3_000_000, 0, 1.0)
+    title.set("clip/transform/y", json("0.8"))
+    json("{
+        fps: 30, canvas_config: {width: 540, height: 960, ratio: 'original'},
+        platform: {app_source: 'cc', app_version: '9.5.0', os: 'mac'},
+        materials: {
+            videos: [
+                {id: 'talk', type: 'video', path: ${quoted(talk)}, material_name: 'talk.mp4', width: 540, height: 960},
+                {id: 'gone', type: 'video', path: ${quoted(gone)}, material_name: 'gone.mov', width: 540, height: 960},
+                {id: 'photo', type: 'photo', path: ${quoted(photo)}, material_name: 'photo.png', width: 540, height: 960}],
+            audios: [{id: 'song', type: 'music', path: ${quoted(song)}, name: 'song.mp3'}],
+            texts: ${Json.of_list(move texts)}, effects: [{id: 'brightness', type: 'brightness', value: 0.3}],
+            transitions: [{id: 'woosh', name: 'Woosh', duration: 400_000}, {id: 'mix', name: 'Mix', duration: 400_000}],
+            audio_fades: [{id: 'fade', fade_in_duration: 1_000_000}]},
+        tracks: [
+            {type: 'video', attribute: 0, segments: [$first, $missing, $fast, ${segment("talk", 5_000_000, 2_000_000, 9_000_000, 1.0)}]},
+            {type: 'video', attribute: 0, segments: [$overlay]},
+            {type: 'video', attribute: 2, segments: [${segment("talk", 0, 7_000_000, 0, 1.0)}]},
+            {type: 'text', attribute: 0, segments: ${Json.of_list(move captions)}},
+            {type: 'text', attribute: 0, segments: [$title]},
+            {type: 'audio', attribute: 1, segments: [$music]},
+            {type: 'effect', segments: [${segment("brightness", 0, 7_000_000, 0, 1.0)}]}],
+    }")
+}
+
+/// The path and the bytes of every file in a folder and in those inside it.
+priv fn contents(folder: str) -> Vec<(str, Vec<u8>)> needs { Machine, std.test.Asserts } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let names = names_in(folder)
+    names.sort()
+    for name in names {
+        let path = "$folder/$name"
+        let stat = std.sys.Fs.stat(path) ?? die<std.sys.Stat>("there is no $path")
+        if stat.kind is .Dir { out.append_move(contents(path)) } else { out.push(("$path", read_bytes(path))) }
+    }
+    out
+}
+
+/// The path of the file a clip shows.
+priv fn file_of(project: Json, clip: Json) -> str needs { std.test.Asserts } {
+    for asset in project.list("assets") { if asset.at("id") == clip.at("content/assetId") { return asset.str("path") } }
+    die<str>("$clip has no asset")
+}
+
+priv fn check_project(project: Json, draft: str, left: str, gone: str, photo: str, song: str) needs { std.test.Asserts } {
+    assert project.str("name") == "Test reel"
+    assert project.int("canvas/width") == 540 && project.int("canvas/height") == 960 && project.int("canvas/fps") == 30
+    assert project.str("imported/editor") == "CapCut"
+    assert project.str("imported/path") == draft
+    assert project.at("imported/leftOut") == json(left)
+    assert project.len("tracks") == 6
+
+    assert project.str("tracks/0/kind") == "video"
+    assert project.len("tracks/0/clips") == 4
+    for (i, at, duration, source, speed) in [
+        (0u64, 0i64, 2_000_000i64, 0i64, 1.0f64),
+        (1, 2_000_000, 1_000_000, 0, 1.0),
+        (2, 3_000_000, 2_000_000, 5_000_000, 2.0),
+        (3, 5_000_000, 2_000_000, 9_000_000, 1.0),
+    ] {
+        let clip = project.at("tracks/0/clips/$i")
+        assert clip.int("startUs") == at
+        assert clip.int("durationUs") == duration
+        assert clip.int("content/sourceInUs") == source
+        assert clip.num("content/speed") == speed
+    }
+    let clip = project.at("tracks/0/clips/0")
+    assert clip.num("content/volume") == 0.5
+    assert clip.len("keyframes") == 2
+    assert clip.int("keyframes/0/tUs") == 0 && clip.num("keyframes/0/transform/scale") == 1.0
+    assert clip.int("keyframes/1/tUs") == 2_000_000 && clip.num("keyframes/1/transform/scale") == 1.5
+    assert project.is_null("tracks/0/clips/2/transitionIn")
+    assert project.at("tracks/0/clips/3/transitionIn") == json("{kind: 'dissolve', durationUs: 400_000}")
+    assert file_of(project, project.at("tracks/0/clips/1")) == gone
+
+    assert project.str("tracks/1/kind") == "video"
+    assert project.len("tracks/1/clips") == 1
+    let image = project.at("tracks/1/clips/0")
+    assert file_of(project, image) == photo
+    for asset in project.list("assets") { if asset.str("path") == photo { assert asset.str("kind") == "image" } }
+    assert image.int("startUs") == 500_000 && image.int("durationUs") == 2_000_000
+    assert near(image.num("content/transform/scale"), 0.4, 1e-6)
+    assert image.num("content/transform/x") == -0.25 && image.num("content/transform/y") == -0.25
+
+    assert project.bool("tracks/2/hidden")
+    assert project.int("tracks/2/clips/0/durationUs") == 7_000_000
+
+    assert project.str("tracks/3/kind") == "text" && project.str("tracks/3/name") == "Captions"
+    assert project.len("tracks/3/clips") == 3
+    for (i, text) in [(0u64, "First words"), (1, "Next words"), (2, "Last words")] {
+        let caption = project.at("tracks/3/clips/$i")
+        assert caption.str("content/text") == text
+        assert caption.int("startUs") == i.to_i64() * 1_000_000
+        assert caption.int("durationUs") == 1_000_000
+        assert near(caption.num("content/style/fontSize"), 30.6, 1e-4)
+        assert caption.str("content/style/color") == "#ffffff"
+        assert caption.str("content/style/strokeColor") == "#000000"
+        assert near(caption.num("content/style/strokeWidth"), 2.448, 1e-4)
+        assert caption.is_object("content/style/shadow") == (i == 0)
+    }
+
+    assert project.str("tracks/4/kind") == "text" && project.str("tracks/4/name") != "Captions"
+    assert project.len("tracks/4/clips") == 1
+    assert project.str("tracks/4/clips/0/content/text") == "My title"
+    assert project.int("tracks/4/clips/0/startUs") == 0 && project.int("tracks/4/clips/0/durationUs") == 3_000_000
+
+    assert project.str("tracks/5/kind") == "audio"
+    assert project.bool("tracks/5/muted") && project.bool("tracks/5/keepInPlace")
+    assert project.len("tracks/5/clips") == 1
+    assert file_of(project, project.at("tracks/5/clips/0")) == song
+    assert near(project.num("tracks/5/clips/0/content/volume"), 0.3, 1e-6)
+    assert project.int("tracks/5/clips/0/content/fadeInUs") == 1_000_000
+}
+
+priv fn frame_at(h: Home, seconds: str) -> Picture needs { Machine, std.test.Asserts } {
+    let out = h.path("frame-$seconds.png")
+    let _ = h.must(["frame", h.path("out.nuzky"), "$seconds", "$out", "270"])
+    let picture = h.picture(out)
+    check(picture.width == 270 && picture.height == 480, "the frame is ${picture.width}x${picture.height}")
+    picture
+}
+
+/// How many pixels across the middle of the picture are white.
+priv fn white_across(p: Picture) -> u64 {
+    let count: u64 = 0
+    for x in 0..p.width {
+        let (r, g, b) = p.at((x.to_f64() + 0.5) / p.width.to_f64(), 0.5)
+        if r > 235 && g > 235 && b > 235 { count += 1 }
+    }
+    count
+}
+
+@timeout(ms: 240000)
+test "a CapCut draft opens as a project that plays as cut" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let picture = "color=c=black:s=540x960:r=30:d=12"
+        for i in 0..PALETTE.len() {
+            picture.push(",drawbox=x=0:y=0:w=iw:h=ih:color=${PALETTE[i]}:t=fill:enable='gte(t,$i)*lt(t,${i + 1})'")
+        }
+        picture.push(",drawbox=x=220:y=430:w=100:h=100:color=white:t=fill")
+        let talk = h.media("draft/media/talk.mp4", [picture, "sine=frequency=440:duration=12"], [
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-c:a", "aac", "-shortest",
+        ])
+        let photo = h.media("draft/media/photo.png", ["color=c=gray:s=540x960"], ["-frames:v", "1", "-threads", "1"])
+        let song = h.media("draft/media/song.mp3", ["sine=frequency=880:duration=10"], ["-c:a", "libmp3lame"])
+        let gone = h.path("nonexistent/gone.mov")
+        let _ = h.save("draft/draft_info.json", draft_of(talk, gone, photo, song))
+        let _ = h.save("draft/draft_meta_info.json", json("{draft_name: 'Test reel', tm_duration: 7_000_000}"))
+        let draft = h.path("draft")
+        let before = contents(draft)
+        let project = h.path("out.nuzky")
+
+        let said = h.must(["new", "$project", "--from", "$draft"]).stderr
+        std.test.assert_msg(!said.contains("Text shadows"), said)
+        let left: Vec<str> = []
+        for line in said.lines() {
+            if line.starts_with("Not brought over: ") { left.push(line["Not brought over: ".len()..].clone()) }
+        }
+        for what in ["gone.mov", "Transition: Woosh", "Effects", "Color adjustments"] {
+            std.test.assert_msg(left.any({ line => line.contains(what) }), "missing $what: $said")
+        }
+        check_project(read_json(project), draft, quoted_list(left), gone, photo, song)
+
+        for (seconds, source) in [("0.5", "0.5"), ("3.25", "5.5"), ("4.5", "8"), ("6", "10")] {
+            let drawn = frame_at(h, seconds)
+            let reference = h.path("reference-$source.png")
+            h.ffmpeg(["-ss", "$source", "-i", "$talk", "-frames:v", "1", "-vf", "scale=270:480", "-threads", "1", "$reference"])
+            std.test.assert_msg(alike(drawn.at(0.3, 0.75), h.picture(reference).at(0.3, 0.75), 12), "the frame at $seconds s")
+            if seconds == "0.5" { assert alike(drawn.at(0.25, 0.25), (128, 128, 128), 12) }
+        }
+        let missing = h.nuzky(["frame", "$project", "2.5", h.path("missing.png")])
+        assert !missing.ok()
+        std.test.assert_msg(missing.stderr.contains("gone.mov"), missing.stderr)
+        let small = white_across(frame_at(h, "0.1"))
+        let large = white_across(frame_at(h, "1.9"))
+        let grown = large.to_f64() / small.to_f64()
+        std.test.assert_msg(small >= 48 && grown >= 1.4 && grown < 1.55, "white square widths: $small, $large")
+        std.test.assert_msg(contents(draft) == before, "opening and rendering changed the CapCut draft")
+    }
+}

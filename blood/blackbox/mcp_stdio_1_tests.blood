@@ -1,0 +1,1315 @@
+/// What an agent does through the MCP server, first half: sounds, stickers and pictures from the web, titles, relinking,
+/// cut lists, the style, templates, the guide, recovery, the rough cut and captions. Ported from
+/// crates/cli/tests/cli/mcp_stdio.rs up to `correct_words_refuses_a_word_that_reads_otherwise_than_expected`; the rest is
+/// in mcp_stdio_2_tests.blood.
+namespace nz.blackbox
+
+priv const BUILT_IN_SONGS: [str; 5] =
+    ["nuzky:dancing", "nuzky:into-the-mist", "nuzky:walking-away", "nuzky:bouncing", "nuzky:dangerous-voyage"]
+priv const GUIDE: str = "skills/nuzky-edit/SKILL.md"
+
+/// The file of every asset in `project` is there and in `folder`.
+priv fn check_kept_in(project: Json, folder: str) needs { Machine, std.test.Asserts } {
+    for path in project.strs("assets", "path") {
+        check(path.starts_with("$folder/") && is_plain_file(path), "$path is no file in $folder")
+    }
+}
+
+/// A picture of 2 by 2 pixels.
+priv fn grey_dot(h: Home, rel: str) -> str needs { Machine, std.test.Asserts } {
+    let dot = std.bytes.Bytes.new()
+    dot.push_str("P6\n2 2\n255\n")
+    for _ in 0..12u64 { dot.push_byte(200) }
+    h.write_bytes(rel, std.bytes.Bytes.into_vec(move dot))
+}
+
+/// What measure_template answers for a file, at once or by its job, with the id of the job.
+priv fn measured(mut c: Client, path: str) -> Json needs { Machine, std.test.Asserts } {
+    let answer = c.call("measure_template", "{path: ${quoted(path)}}")
+    if answer.has("template") { return answer }
+    let result = c.done(answer, 60).at("result")
+    result.set("job_id", answer.at("job_id"))
+    result
+}
+
+test "built-in sounds are listed and added with their credit" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let listed = c.call("search_sounds", "{query: '', kind: 'effect'}")
+        assert listed.len("sounds") >= 40
+        let whooshes: u64 = 0
+        for sound in listed.list("sounds") {
+            std.test.assert_msg(sound.str("license") == "cc0" && sound.str("provider") == "Built in" && sound.str("kind") == "effect", "$sound")
+            if sound.str("id") == "nuzky:whoosh" && sound.str("category") == "Whoosh" { whooshes += 1 }
+        }
+        assert whooshes > 0
+        let music = c.call("search_sounds", "{query: ' ', kind: 'music'}")
+        for song in music.list("sounds") { std.test.assert_msg(song.str("kind") == "music" && song.str("license") == "cc0", "$song") }
+        assert music.strs("sounds", "id") == BUILT_IN_SONGS.to_vec()
+
+        let run = c.begin_run("Add a whoosh")
+        let added = c.call("add_sound", "{run_id: $run, id: 'nuzky:whoosh', at_us: 1_500_000}")
+        assert added.int("start_us") == 1_500_000
+        assert !added.bool("needs_credit")
+        assert added.str("credit/source") == "nuzky"
+        let again = c.call("add_sound", "{run_id: $run, id: 'nuzky:whoosh', at_us: 4_000_000}")
+        assert again.str("asset_id") == added.str("asset_id")
+        assert again.str("clip_id") != added.str("clip_id")
+        let unknown = c.error("add_sound", "{run_id: $run, id: 'https://example.org/x.mp3', at_us: 0}")
+        std.test.assert_msg(unknown.contains("SOUND_UNKNOWN"), unknown)
+        let song = c.call("add_sound", "{run_id: $run, id: 'nuzky:dancing', at_us: 0}")
+        assert !song.bool("needs_credit") && song.str("credit/license") == "cc0"
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+
+        let disk = read_json(project)
+        assert disk.strs("assets", "credit/title") == ["Whoosh", "Dancing"]
+        assert disk.strs("assets", "credit/license") == ["cc0", "cc0"]
+        check_kept_in(disk, h.path("data/nuzky/sounds"))
+        let starts: Vec<i64> = []
+        for track in disk.list("tracks") { for at in track.ints("clips", "startUs") { starts.push(at) } }
+        starts.sort()
+        assert starts == [0, 1_500_000, 4_000_000]
+        c.finish()
+    }
+}
+
+@timeout(ms: 60000)
+test "a sound ChatGPT made is kept in the library and placed" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let _ = h.write_bytes("web/raw", square_wave())
+        let (web, address) = h.serve(h.path("web"))
+        let answer = json("{type: 'item.completed', item: {type: 'mcp_tool_call', server: 'codex_apps',
+            tool: 'sound.generate_audio', status: 'completed', error: null, result: {content: [
+                {type: 'resource_link', mimeType: 'audio/wav', _meta: {\"openai/downloadUrl\": '$address/raw?sig=x'}},
+            ]}}}")
+        let codex = h.script("codex", "#!/bin/sh\n[ \"$$1\" = --version ] && echo codex-cli 0.180.0 && exit\nprintf '%s\\n' \"$$@\" > '${h.dir}/args'\ncat > '${h.dir}/asked'\ncat <<'END'\n$answer\nEND\n")
+        let c = h.connect(project, write: true, env: [("NUZKY_AGENT_CODEX", codex.clone()), ("NUZKY_OPENVERSE_URL", address.clone())])
+
+        let made = c.call("generate_sound", "{description: 'a door creaks', kind: 'effect', seconds: 1}")
+        assert made.str("sound/title") == "a door creaks" && made.int("sound/durationUs") == 1_000_000
+        let asked = read_json(h.path("asked"))
+        assert asked.num("seconds") == 1.0
+        std.test.assert_msg(asked.str("description").starts_with("a door creaks. "), "$asked")
+        let given: Vec<str> = []
+        for arg in read_text(h.path("args")).lines() {
+            if arg.starts_with("apps.") || arg.starts_with("features.apps") { given.push(arg.clone()) }
+        }
+        assert given == [
+            "features.apps=true",
+            "apps._default.enabled=false",
+            "apps.connector_openai_audiogen.enabled=true",
+            "apps.connector_openai_audiogen.default_tools_enabled=false",
+            "apps.connector_openai_audiogen.tools.generate_audio.enabled=true",
+            "apps.connector_openai_audiogen.tools.get_audio_result.enabled=true",
+        ]
+
+        let sound = made.at("sound/id")
+        let run = c.begin_run("Add a creak")
+        let added = c.call("add_sound", "{run_id: $run, id: $sound, at_us: 0}")
+        assert !added.bool("needs_credit")
+        assert c.call("add_sound", "{run_id: $run, id: $sound, at_us: 2_000_000}").str("asset_id") == added.str("asset_id")
+        let own = h.write_bytes("own.wav", square_wave())
+        let voice = c.call("import_media", "{run_id: $run, paths: [${quoted(own)}]}").at("asset_ids/0")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'own', edits: [{type: 'addClip', assetId: $voice}]}")
+        let heard = c.call("get_state", "{}").at("untranscribed")
+        std.test.assert_msg(heard == json("[$voice]"), "only the user's own file would be transcribed, not the made sound: $heard")
+        c.finish()
+        web.kill()
+
+        let later = h.connect(project, write: true)
+        let _ = later.call("search_sounds", "{query: '', kind: 'effect'}").item_with("sounds", "id", sound.str(""))
+        later.finish()
+    }
+}
+
+test "stickers are added by emoji and name as one asset" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let run = c.begin_run("Add stickers")
+        let args = "{run_id: $run, sticker: '🔥', at_us: 1_500_000, request_id: 'fire'}"
+        let added = c.call("add_sticker", args)
+        assert added.int("start_us") == 1_500_000
+        assert added.int("duration_us") == 3_000_000
+        assert added.at("sticker") == json("{key: '1f525', emoji: '🔥', name: 'fire'}")
+        assert near(added.num("transform/scale"), 0.3, 1e-6)
+        assert added.num("transform/x") == 0.0 && added.num("transform/y") == 0.0
+        assert added.num("transform/rotation") == 0.0 && added.num("transform/opacity") == 1.0
+        let first = read_json(project)
+        check_kept_in(first, h.path("data/nuzky/stickers"))
+        assert first.str("assets/0/kind") == "image"
+        assert first.str("tracks/0/id") == "main" && first.at("tracks/0/clips") == json("[]")
+        assert first.str("tracks/1/kind") == "video"
+        assert first.str("tracks/1/id") == added.str("track_id")
+        assert first.str("tracks/1/clips/0/content/assetId") == added.str("asset_id")
+        assert c.call("add_sticker", args).str("clip_id") == added.str("clip_id")
+        assert read_json(project) == first
+        let conflict = c.error("add_sticker", "{run_id: $run, sticker: 'arrow', at_us: 1_500_000, request_id: 'fire'}")
+        std.test.assert_msg(conflict.contains("REQUEST_CONFLICT"), conflict)
+        for name in ["fire", ":fire:"] {
+            let again = c.call("add_sticker", "{run_id: $run, sticker: '$name', at_us: 1_500_000}")
+            assert again.str("asset_id") == added.str("asset_id")
+            assert again.str("clip_id") != added.str("clip_id")
+            assert again.str("track_id") != added.str("track_id")
+        }
+        for heart in ["❤", "❤️"] { let _ = c.call("add_sticker", "{run_id: $run, sticker: '$heart', at_us: 0}") }
+        assert c.call("add_sticker", "{run_id: $run, sticker: 'arrow', at_us: 0}").str("sticker/key") == "arrow"
+        let error = c.error("add_sticker", "{run_id: $run, sticker: 'firee', at_us: 0}")
+        std.test.assert_msg(error.contains("STICKER_UNKNOWN") && error.contains("fire 🔥"), error)
+        let before = read_json(project)
+        for bad in [
+            "at_us: -1",
+            "at_us: 0, duration_us: 0",
+            "at_us: 0, transform: {x: 0, y: 0, scale: 0, rotation: 0, opacity: 1}",
+        ] {
+            let error = c.error("add_sticker", "{run_id: $run, sticker: '👍🏽', $bad}")
+            std.test.assert_msg(error.contains("INVALID_ARGUMENTS") || error.contains("INVALID_PROJECT"), "$bad: $error")
+            assert read_json(project) == before
+        }
+        assert before.len("assets") == 3
+        let clips: u64 = 0
+        for track in before.list("tracks") { clips += track.len("clips") }
+        assert clips == 6
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let _ = c.call("undo_run", "{run_id: $run}")
+        let undone = read_json(project)
+        assert undone.at("assets") == json("[]")
+        for track in undone.list("tracks") { assert track.at("clips") == json("[]") }
+        c.finish()
+    }
+}
+
+@timeout(ms: 120000)
+test "parts of a YouTube video download with a stand-in yt-dlp and need the user's rights" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("YouTube video test")
+        let picture = h.media("picture.mp4", ["testsrc2=s=64x64:r=25:d=10"], ["-c", "libx264"])
+        let audio = h.media("sound.m4a", ["sine=frequency=1000:duration=10"], ["-c", "aac"])
+        let ytdlp = h.script("yt-dlp", ONE_VIDEO_YTDLP)
+        let log = h.path("ytdlp.jsonl")
+        let c = h.connect(project, write: true, env: [
+            ("NUZKY_YTDLP", ytdlp.clone()), ("NUZKY_FAKE_YTDLP_PICTURE", picture.clone()),
+            ("NUZKY_FAKE_YTDLP_AUDIO", audio.clone()), ("NUZKY_FAKE_YTDLP_LOG", log.clone()),
+        ])
+        let run = c.begin_run("Add YouTube video")
+        let link = "run_id: $run, link: 'https://youtu.be/ytVideo0001?si=test'"
+        let part = "$link, start_us: 2_000_000, end_us: 4_000_000, request_id: 'video-part'"
+        let unchanged = c.call("get_state", "{}")
+        let unconfirmed = c.error("add_youtube_video", "{$part, at_us: 0}")
+        std.test.assert_msg(unconfirmed.contains("RIGHTS_UNCONFIRMED"), unconfirmed)
+        assert c.call("get_state", "{}") == unchanged
+        let added = c.call("add_youtube_video", "{$part, at_us: 0, rights_confirmed: true}")
+        assert c.call("add_youtube_video", "{$part, at_us: 0}") == added
+        assert added.int("start_us") == 0
+        assert added.int("duration_us") == 2_000_000
+        let conflict = c.error("add_youtube_video", "{$part, at_us: 5_000_000}")
+        std.test.assert_msg(conflict.contains("REQUEST_CONFLICT"), conflict)
+        let endless = c.error("add_youtube_video", "{$link, start_us: 2_000_000}")
+        std.test.assert_msg(endless.contains("INVALID_ARGUMENTS"), endless)
+        let whole = c.call("add_youtube_video", "{$link}")
+        assert whole.is_null("part") && whole.is_null("clip_id")
+        assert whole.int("duration_us") == whole.int("asset_duration_us")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+
+        let disk = read_json(project)
+        assert disk.len("assets") == 2
+        let asset = disk.item_with("assets", "id", added.str("asset_id"))
+        let (start, end) = (asset.int("part/startUs"), asset.int("part/endUs"))
+        assert 0 <= start && start < end && end <= asset.int("durationUs")
+        assert added.at("part") == asset.at("part")
+        assert added.int("asset_duration_us") == asset.int("durationUs")
+        check_kept_in(disk, h.path("data/nuzky/videos"))
+        for asset in disk.list("assets") { assert asset.bool("hasAudio") }
+        assert disk.item_with("assets", "id", whole.str("asset_id")).is_null("part")
+        let clip = disk.item_with("tracks", "id", added.str("track_id")).at("clips/0")
+        assert clip.str("id") == added.str("clip_id")
+        assert clip.str("content/assetId") == added.str("asset_id")
+        assert clip.int("content/sourceInUs") == start
+        assert clip.int("durationUs") == end - start
+        assert clip.int("startUs") == added.int("start_us")
+        let downloads: u64 = 0
+        for call in read_text(log).lines() { if !exact_json(call).strs("", "").contains("--skip-download") { downloads += 1 } }
+        assert downloads == 2
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert c.call("get_state", "{}").at("assets") == json("[]")
+        c.finish()
+    }
+}
+
+/// Why import_web_image refuses an address.
+priv fn web_refusal(mut c: Client, run: Json, url: str) -> str needs { Machine, std.test.Asserts } {
+    exact_json(c.error("import_web_image", "{run_id: $run, url: ${quoted(url)}}")).str("error")
+}
+
+priv fn web_image(mut c: Client, run: Json, url: str) -> Json needs { Machine, std.test.Asserts } {
+    c.call("import_web_image", "{run_id: $run, url: ${quoted(url)}}")
+}
+
+/// Only the public internet is reached, never this computer or a private network, not by a redirect, another spelling
+/// of the address or a proxy. What arrives is judged by its bytes and by the frames FFmpeg decodes from it within the
+/// size limit, whatever its header says.
+@timeout(ms: 180000)
+test "a picture from the web comes only from the public internet" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Brand deal")
+        let secret = h.write("secret.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#ff0000\"/></svg>")
+        let (web, base) = h.picture_web(secret)
+        let (_, port) = cut(base, "127.0.0.1:")
+        let proxy = "$base/"
+        let c = h.connect(project, write: true, env: [
+            ("NUZKY_WEB_TEST_URL", base.clone()), ("ALL_PROXY", proxy.clone()), ("HTTPS_PROXY", proxy.clone()),
+            ("HTTP_PROXY", proxy.clone()), ("NO_PROXY", ""), ("no_proxy", ""),
+        ])
+        let run = c.begin_run("Add the brand's logo")
+        for url in [
+            "https://10.0.0.1/x.png",
+            "https://[::ffff:127.0.0.1]:$port/logo.png",
+            "https://localhost:$port/logo.png",
+            "$base/redirect",
+        ] {
+            let error = web_refusal(mut c, run, url)
+            std.test.assert_msg(error.starts_with("BLOCKED_ADDRESS"), "$url: $error")
+        }
+        std.test.assert_msg(!h.exists("reached"), "the redirect reached this computer")
+        for url in ["http://example.com/x.png", "file:///etc/hosts", "https://user:secret@example.com/x.png", "logo.png"] {
+            let error = web_refusal(mut c, run, url)
+            std.test.assert_msg(error.starts_with("INVALID_URL"), "$url: $error")
+        }
+        let refused: [(str, str); 9] = [
+            ("/huge.png", "TOO_LARGE"), ("/endless.png", "TOO_LARGE"), ("/giant.png", "TOO_LARGE"),
+            ("/lying.png", "NOT_A_PICTURE"), ("/animated.webp", "NOT_A_PICTURE"), ("/logo.gif", "NOT_A_PICTURE"),
+            ("/text.svg", "NOT_A_PICTURE"), ("/prefixed-text.svg", "NOT_A_PICTURE"), ("/missing.png", "NOT_FOUND"),
+        ]
+        for (path, code) in refused {
+            let error = web_refusal(mut c, run, "$base$path")
+            std.test.assert_msg(error.starts_with(code), "$path: $error")
+        }
+        let unchanged = c.call("get_state", "{}")
+        assert unchanged.at("assets") == json("[]")
+
+        let page = web_image(mut c, run, "$base/page.html")
+        assert page.is_null("asset_id")
+        assert page.strs("pictures", "") == [
+            "https://cdn.example.com/brand.svg?v=1&s=2",
+            "https://cdn.example.com/touch.png",
+            "$base/favicon.ico",
+            "https://cdn.example.com/share.jpg",
+            "https://cdn.example.com/hero.jpg",
+        ]
+        assert page.at("revision") == unchanged.at("revision")
+
+        let added = web_image(mut c, run, "$base/logo.png")
+        assert added.str("name") == "logo.png" && added.int("width") == 40 && added.int("height") == 20
+        assert added.str("url") == "$base/logo.png"
+        assert added.at("revision") != unchanged.at("revision")
+        let again = web_image(mut c, run, "$base/logo.png")
+        assert again.at("asset_id") == added.at("asset_id") && again.at("revision") == added.at("revision")
+        let svg = web_image(mut c, run, "$base/brand.svg")
+        assert svg.str("name") == "brand.svg" && svg.int("width") == 2048 && svg.int("height") == 1024
+
+        remove(project)
+        let _ = h.folder("project.nuzky")
+        let unsaved = web_refusal(mut c, run, "$base/mark.png")
+        std.test.assert_msg(unsaved.starts_with("SAVE_FAILED"), unsaved)
+        remove_folder(project)
+        let saved = web_image(mut c, run, "$base/mark.png")
+        let _ = read_json(project).item_with("assets", "id", saved.str("asset_id"))
+
+        let state = c.call("get_state", "{}")
+        assert state.len("assets") == 3
+        let folder = h.path("data/nuzky/web-images")
+        for asset in state.list("assets") {
+            assert asset.str("kind") == "image"
+            assert (std.path.parent(asset.str("path")) ?? "") == folder
+        }
+        assert read_bytes(state.str("assets/0/path")) == read_bytes(h.path("web/logo.png"))
+        let drawn = state.str("assets/1/path")
+        assert h.shown(drawn, ["-show_entries", "stream=codec_name,width,height,pix_fmt"]) == "png,2048,1024,rgba"
+        let rgba = h.decoded(drawn, "rgba")
+        let (left, right): (u64, u64) = ((512 * 2048 + 512) * 4, (512 * 2048 + 1536) * 4)
+        assert rgba[left] == 0 && rgba[left + 1] == 0 && rgba[left + 2] == 255 && rgba[left + 3] == 255
+        std.test.assert_msg(rgba[right + 3] == 0, "the SVG drew a file from this computer")
+        assert read_bytes(state.str("assets/2/path")) == read_bytes(h.path("web/mark.png"))
+        let kept = names_in(folder)
+        assert kept.len() == 3
+        for name in kept { std.test.assert_msg(!name.starts_with(".nuzky-part-"), name) }
+        for line in read_text(h.path("requests")).lines() { std.test.assert_msg(line.starts_with("GET /"), line) }
+
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let _ = c.call("undo_run", "{run_id: $run}")
+        assert c.call("get_state", "{}").at("assets") == json("[]")
+        c.finish()
+        web.kill()
+    }
+}
+
+/// The clip whose text has `color`, among all tracks of a state.
+priv fn text_in(state: Json, color: str) -> Json needs { std.test.Asserts } {
+    for track in state.list("tracks") {
+        for clip in track.list("clips") { if clip.at("content/style/color") == Json.of_text(color) { return clip.clone() } }
+    }
+    die<Json>("no text is $color: $state")
+}
+
+/// The track that holds the only clip a state shows.
+priv fn track_shown(state: Json) -> Json needs { std.test.Asserts } {
+    for track in state.list("tracks") { if track.has("clips/0") { return track.clone() } }
+    die<Json>("no track has a clip: $state")
+}
+
+test "a title goes in by its style's name, placed and moving" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let _ = h.save("data/nuzky/caption-styles.json", json("[{name: 'Poster', style: {fontSize: 50, color: '#123456'}, animIn: {kind: 'pop', durationUs: 200_000}}]"))
+        let c = h.connect(h.project("Original"), write: true)
+        let run = c.begin_run("titles")
+        let title: str = "type: 'addText', startUs: 0, durationUs: 2_000_000, text: 'Hi'"
+        let made = c.call("apply_edits", "{run_id: $run, request_id: 'add', edits: [
+            {$title, stylePreset: 'poster', transform: {x: 0.1, y: -0.2, scale: 1.5, rotation: 0.0, opacity: 1.0}, style: {maxWidth: 700.0}},
+            {$title, stylePreset: 'Rise', animOut: null},
+        ]}")
+        std.test.assert_msg(made.is_null("set_by_nuzky"), "what was asked for came back as changed: $made")
+        let state = c.call("get_state", "{clip_ids: ${quoted_list(made.strs("created", "0"))}}")
+        let (own, built_in) = (text_in(state, "#123456"), text_in(state, "#ffffff"))
+        assert own.int("durationUs") == 2_000_000
+        assert own.num("content/style/maxWidth") == 700.0
+        assert near(own.num("content/transform/y"), -0.2, 1e-6)
+        assert own.str("animIn/kind") == "pop" && own.is_null("animOut")
+        assert built_in.str("animIn/kind") == "slideUp" && built_in.is_null("animOut")
+
+        let id = own.at("id")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'smaller', edits: [
+            {type: 'updateClip', clipId: $id, style: {maxWidth: 600.0}},
+            {type: 'updateClip', clipId: $id, style: {fontSize: 40.0}},
+        ]}")
+        let titles = track_shown(c.call("get_state", "{clip_ids: [$id]}"))
+        let style = titles.at("clips/0/content/style")
+        assert style.at("fontSize") == json("40") && style.at("maxWidth") == json("600") && style.str("color") == "#123456"
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'both', edits: [
+            {type: 'restyleTrack', trackId: ${titles.at("id")}, style: {color: '#ff0000'}},
+            {type: 'updateClip', clipId: $id, style: {fontSize: 70.0}},
+        ]}")
+        let style = track_shown(c.call("get_state", "{clip_ids: [$id]}")).at("clips/0/content/style")
+        assert style.at("fontSize") == json("70") && style.str("color") == "#ff0000"
+
+        let bare = c.error("apply_edits", "{run_id: $run, request_id: 'bare', edits: [
+            {type: 'addText', startUs: 0, durationUs: 1_000_000, text: 'Hi', style: {maxWidth: 9}},
+        ]}")
+        std.test.assert_msg(bare.contains("fontSize and color") && bare.contains("stylePreset"), bare)
+        let unknown = c.error("apply_edits", "{run_id: $run, request_id: 'unknown', edits: [{$title, stylePreset: 'Plakát'}]}")
+        std.test.assert_msg(unknown.contains("INVALID_ARGUMENTS") && unknown.contains("Punch in"), unknown)
+        let listed = c.call("text_styles", "{kind: 'titles'}")
+        let _ = listed.str("my_styles/Poster")
+        assert listed.is_null("captions")
+        c.finish()
+    }
+}
+
+test "an agent lists the tools, reads the state, edits, ends its run and undoes it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let list = c.rpc("tools/list", "{}")
+        assert list.item_with("result/tools", "name", "text_styles").bool("annotations/readOnlyHint")
+        let beats = list.item_with("result/tools", "name", "cut_to_beats")
+        assert !beats.bool("annotations/readOnlyHint") && beats.bool("annotations/destructiveHint")
+        let before = c.call("get_state", "{}")
+        assert before.str("name") == "Original"
+        let speech = quoted(before.str("speech_layout_key"))
+        assert before.at("selection") == json("[]")
+        assert before.int("playhead_us") == 0
+        let run = c.call("begin_run", "{label: 'integration'}")
+        let id = run.at("run_id")
+        let stale = c.error("apply_edits", "{run_id: $id, request_id: 'wrong-speech', expected_speech_layout_key: 'stale',
+            edits: [{type: 'renameProject', name: 'Must not apply'}]}")
+        std.test.assert_msg(stale.contains("SPEECH_CHANGED"), stale)
+        let args = "{run_id: $id, request_id: 'rename', expected_revision: ${run.at("revision")}, expected_speech_layout_key: $speech,
+            edits: [{type: 'renameProject', name: 'Edited via MCP'}]}"
+        let applied = c.call("apply_edits", args)
+        assert c.call("apply_edits", args) == applied
+        assert c.call("get_state", "{}").str("name") == "Edited via MCP"
+        let _ = c.call("end_run", "{run_id: $id, action: 'keep'}")
+        let _ = c.call("undo_run", "{run_id: $id}")
+        assert c.call("get_state", "{}").str("name") == "Original"
+        c.finish()
+        assert read_json(project).str("name") == "Original"
+    }
+}
+
+test "relink_media finds the rest of a renamed folder" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let paths = [grey_dot(h, "Shots/a.ppm"), grey_dot(h, "Shots/b.ppm")]
+        let run = c.begin_run("relink")
+        let ids = c.call("import_media", "{run_id: $run, paths: ${quoted_list(paths)}}").at("asset_ids")
+        let moved = h.path("Shots 2")
+        try { std.sys.Fs.rename(h.path("Shots"), moved)? } catch { std.sys.IoError { .. } => die<()>("cannot rename the folder") }
+        let first = "id: ${ids.at("0")}, path: ${quoted("$moved/a.ppm")}"
+        assert c.call("relink_media", "{run_id: $run, asset_id: ${ids.at("0")}, path: ${quoted("$moved/a.ppm")}}").at("asset_ids") == ids
+        let found = c.call("get_state", "{}").strs("assets", "path")
+        assert found.len() == 2
+        for path in found { std.test.assert_msg(path.contains("Shots 2"), path) }
+        let refused = c.error("apply_edits", "{run_id: $run, request_id: 'r', edits: [{type: 'relinkAssets', assets: [
+            {$first, name: 'a.ppm', kind: 'image', durationUs: 0, width: 2, height: 2, fps: 0.0, hasAudio: false},
+        ]}]}")
+        std.test.assert_msg(refused.contains("relink missing media with relink_media"), refused)
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        c.finish()
+    }
+}
+
+test "zoom_on_clicks plans and applies the zooms of a recording" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let screen = h.media("screen.mov", ["color=s=64x36:r=30:d=6"], ["-c:v", "libx264"])
+        let pointer = h.save("screen.mov.pointer.json", json("{version: 1, moves: [[0, 0.5, 0.5], [1_500_000, 0.8, 0.2]], clicks: [[1_500_000, 0.8, 0.2]]}"))
+        let run = c.begin_run("zoom")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'place', edits: [
+            {type: 'addAssets', assets: [${h.probe(screen, "screen")}]}, {type: 'addClip', assetId: 'screen'},
+        ]}")
+        let planned = c.call("zoom_on_clicks", "{dry_run: true}")
+        assert planned.len("clips/0/clicks") == 1 && planned.len("clips/0/zooms") == 1
+        let applied = c.call("zoom_on_clicks", "{run_id: $run}")
+        assert applied.int("revision") >= 0
+        let state = c.call("get_state", "{clip_ids: [${planned.at("clips/0/clip_id")}]}")
+        std.test.assert_msg(state.list("tracks/0/clips/0/keyframes").len() >= 3, "$state")
+        remove(pointer)
+        let error = c.error("zoom_on_clicks", "{dry_run: true}")
+        std.test.assert_msg(error.contains("NO_POINTER"), error)
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        c.finish()
+    }
+}
+
+test "export_timeline writes the cut for another editor" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let _ = c.place_file(grey_dot(h, "shot.ppm"))
+        let written = c.call("export_timeline", "{path: 'cut.fcpxml'}")
+        assert written.str("editor") == "Final Cut Pro XML" && written.list("left_out").len() == 0
+        let text = read_text(h.path("cut.fcpxml"))
+        std.test.assert_msg(text.contains("<fcpxml version=\"1.10\">") && text.contains("/shot.ppm\""), text)
+        let there = c.error("export_timeline", "{path: 'cut.fcpxml'}")
+        std.test.assert_msg(there.contains("OUTPUT_EXISTS: cut.fcpxml already exists"), there)
+        let unknown = c.error("export_timeline", "{path: 'cut.edl'}")
+        std.test.assert_msg(unknown.contains("INVALID_ARGUMENTS"), unknown)
+        c.finish()
+    }
+}
+
+test "find_broll suggests the screen recording a sentence names" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let talk = h.probe(h.media("talk.mp4", ["color=s=16x16:r=30:d=6", "sine=duration=6"], ["-c:v", "libx264", "-c:a", "aac"]), "talk")
+        let recording = h.probe(h.media("screen.mov", ["color=c=red:s=32x16:r=30:d=4"], ["-c:v", "libx264", "-an"]), "claude")
+        recording.set("name", Json.of_text("Ghostty · ✳ Claude Code"))
+        let figma = recording.clone()
+        figma.set("id", Json.of_text("figma"))
+        figma.set("name", Json.of_text("Figma"))
+        let words: Vec<Word> = []
+        for text in ["Teď", "otevřu", "Claudu", "Code.", "Pak", "napíšu", "prompt."] {
+            let at = 200_000 + words.len().to_i64() * 700_000
+            words.push(Word { text: text.clone(), start_us: at, end_us: at + 500_000 })
+        }
+        h.transcribed(talk, "cs", words)
+        let run = c.begin_run("media")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'place', edits: [
+            {type: 'addAssets', assets: [$talk, $recording, $figma]}, {type: 'addClip', assetId: 'talk'},
+        ]}")
+
+        let found = c.call("find_broll", "{}")
+        assert found.len("recordings") == 2
+        assert found.len("suggestions") == 1
+        let named = found.at("suggestions/0")
+        assert named.int("from") == 0 && named.int("to") == 3
+        assert named.str("asset_id") == "claude" && named.strs("said", "") == ["Claudu", "Code"]
+        assert named.int("start_us") == 200_000 && named.int("duration_us") == 2_600_000 && !named.has("said_us")
+
+        let key = found.at("transcript_key")
+        assert c.call("find_broll", "{words: [4, 6], transcript_key: $key}").at("suggestions") == json("[]")
+        let keyless = c.error("find_broll", "{words: [0, 3]}")
+        std.test.assert_msg(keyless.contains("transcript_key"), keyless)
+        let short = c.call("find_broll", "{words: [0, 6], transcript_key: $key}").at("suggestions/0")
+        assert short.int("duration_us") == 4_000_000 && short.int("said_us") == 4_700_000
+
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'broll', edits: [
+            {type: 'addOverlay', assetId: 'claude', startUs: ${named.at("start_us")}, durationUs: ${named.at("duration_us")}},
+        ]}")
+        let overlay = c.call("get_state", "{}").at("tracks/1/clips/0")
+        assert overlay.int("startUs") == 200_000 && overlay.int("durationUs") == 2_600_000
+        assert c.call("find_broll", "{}").at("suggestions") == json("[]")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        c.finish()
+    }
+}
+
+/// The word `k` of a talk whose sentences have ten words.
+priv fn numbered_word(k: u64) -> str {
+    let digits = "$k"
+    while digits.len() < 4 { digits = "0$digits" }
+    if k % 10 == 9 { "spoken$digits." } else { "spoken$digits" }
+}
+
+/// An agent asked for every cut of a long talk with its words as JSON gets all 40 without splitting the work by hand
+/// (issue #511): page by page, each short enough for the client to read whole, or all at once in a file.
+@timeout(ms: 180000)
+test "get_cuts gives forty cuts with every word in pages and in one file" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let talk = h.probe(h.media("talk.mp4", ["color=s=16x16:r=30:d=400", "sine=duration=400"], ["-c:v", "libx264", "-c:a", "aac"]), "talk")
+        let words: Vec<Word> = []
+        for k in 0..4000u64 {
+            let at = k.to_i64() * 100_000
+            words.push(Word { text: numbered_word(k), start_us: at + 10_000, end_us: at + 90_000 })
+        }
+        h.transcribed(talk, "en", words)
+        let run = c.begin_run("cuts")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'place', edits: [{type: 'addAssets', assets: [$talk]}, {type: 'addClip', assetId: 'talk'}]}")
+        let first = c.call("get_state", "{}").at("tracks/0/clips/0/id")
+        let splits: Vec<str> = []
+        for k in 1..40i64 { splits.push("{type: 'splitClip', clipId: $first, atUs: ${(40 - k) * 10_000_000}}") }
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'split', edits: [${std.text.join(splits, ", ")}]}")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+
+        let cuts: Vec<Json> = []
+        let cursors: Vec<Json> = []
+        let cursor = Json.null()
+        while cursors.is_empty() || !cursor.is_null("") {
+            let answer = c.result("get_cuts", "{cursor: $cursor}")
+            std.test.assert_msg(answer.len("content/0/text") < 50_000, "Claude Code reads a result whole only under 50,000 characters")
+            let page = answer.at("structuredContent")
+            assert page.int("count") == 40
+            cuts.append_move(page.list("cuts"))
+            cursor = page.at("next_cursor")
+            cursors.push(cursor.clone())
+        }
+        std.test.assert_msg(cursors.len() > 1, "40 cuts with 4000 words do not fit one page")
+        assert cuts.len() == 40
+        for i in 0..40u64 {
+            assert cuts[i].at("0") == json("$i") && cuts[i].at("2") == json("${i * 10_000_000}")
+            assert cuts[i].at("5") == json("[${i * 100}, ${i * 100 + 99}]")
+            let said: Vec<str> = [numbered_word(k) for k in i * 100..i * 100 + 100]
+            assert cuts[i].str("6") == std.text.join(said, " ")
+        }
+
+        let written = c.call("get_cuts", "{path: 'cuts.json'}")
+        assert written.int("count") == 40 && !written.has("cuts")
+        let file = read_json(h.path("cuts.json"))
+        assert file.len("cuts") == 40
+        for i in 0..40u64 {
+            let row: Vec<Json> = []
+            for column in ["index", "clip_id", "start_us", "end_us", "source_in_us", "words", "text"] { row.push(file.at("cuts/$i/$column")) }
+            assert Json.of_list(move row) == cuts[i]
+        }
+        let _ = file.str("cuts/39/asset_name")
+        let there = c.error("get_cuts", "{path: 'cuts.json'}")
+        std.test.assert_msg(there.contains("OUTPUT_EXISTS"), there)
+        let sidecar = c.error("get_cuts", "{path: 'project.nuzky.checkpoint.json'}")
+        std.test.assert_msg(sidecar.contains("INVALID_ARGUMENTS"), sidecar)
+
+        let run = c.begin_run("one more cut")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'split', edits: [{type: 'splitClip', clipId: $first, atUs: 5_000_000}]}")
+        let changed = c.error("get_cuts", "{cursor: ${cursors[0]}}")
+        std.test.assert_msg(changed.contains("CUTS_CHANGED"), changed)
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        c.finish()
+    }
+}
+
+/// The text of the resource at `uri`.
+priv fn resource(mut c: Client, uri: str) -> str needs { Machine, std.test.Asserts } {
+    c.rpc("resources/read", "{uri: '$uri'}").str("result/contents/0/text")
+}
+
+/// The first message of a prompt.
+priv fn prompt(mut c: Client, params: str) -> str needs { Machine, std.test.Asserts } {
+    c.rpc("prompts/get", params).str("result/messages/0/content/text")
+}
+
+priv fn check_says(text: str, wanted: [str]) needs { std.test.Asserts } {
+    for part in wanted { check(text.contains(part), "no \"$part\" in $text") }
+}
+
+test "a client that only reads gets the resources, the prompts and clear errors" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), .{})
+        assert c.call("get_state", "{}").bool("read_only")
+        let denied = c.error("begin_run", "{label: 'denied'}")
+        std.test.assert_msg(denied.contains("READ_ONLY"), denied)
+        assert c.rpc("resources/list", "{}").len("result/resources") == 3
+        check_says(resource(mut c, "nuzky://plugin-guide"), ["# Write a Nuzky plugin"])
+        check_says(resource(mut c, "nuzky://guide"), [
+            "rippleDeleteRanges", "`duckDb`", "\"keepPitch\":false", "positive y DOWN", "−(draft y) / 2 is `y`",
+        ])
+        check_says(resource(mut c, "nuzky://schema"), [
+            "\"duckDb\"", "\"keepPitch\"", "\"dereverb\"", "\"normalize\"", "\"leveler\"", "Positive moves down",
+        ])
+        check_says(prompt(mut c, "{name: 'edit_selected', arguments: {goal: 'Make a reel'}}"), ["Make a reel"])
+        assert c.rpc("prompts/list", "{}").strs("result/prompts", "name") == ["edit_selected", "thumbnail", "rough_cut"]
+        check_says(prompt(mut c, "{name: 'rough_cut', arguments: {wishes: 'keep the call to action'}}"), [
+            "analyze(kind: \"retakes\")", "rough_cut once", "preset \"reels\"", "keep the call to action",
+        ])
+        check_says(prompt(mut c, "{name: 'rough_cut'}"), ["wishes, which win over the steps: none"])
+        check_says(prompt(mut c, "{name: 'thumbnail', arguments: {wishes: 'a red hook'}}"), [
+            "thumbnail_frames", "segment_subject", "setThumbnail", "inspect_thumbnail", "export_thumbnail", "\"Big\"",
+            "wishes, which win over the steps: a red hook",
+        ])
+        let _ = c.error("inspect_frames", "{times_us: [0]}")
+        let offer: str = "{question: 'Which take?', options: [{label: 'The first one'}, {label: 'The last one', detail: 'Clearer'}]}"
+        assert c.call("suggest_options", offer).int("shown") == 2
+        let one = c.error("suggest_options", "{options: [{label: 'Only one'}]}")
+        std.test.assert_msg(one.contains("2 to 6 options"), one)
+        let same = c.error("suggest_options", "{options: [{label: 'Same'}, {label: 'same'}]}")
+        std.test.assert_msg(same.contains("labels must differ"), same)
+        c.finish()
+    }
+}
+
+test "an agent reads the style and keeps what the creator agreed to" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let reader = h.connect(project, .{})
+        let denied = reader.error("change_style", "{action: {type: 'setOwn', text: 'x'}}")
+        std.test.assert_msg(denied.contains("READ_ONLY"), denied)
+        assert !h.exists("data/nuzky/EDIT.md")
+        reader.finish()
+
+        let c = h.connect(project, write: true)
+        let style = c.call("get_style", "{}")
+        assert style.is_null("learned") && style.at("own") == json("[]") && style.int("version") == 0
+        let rule: str = "Never cut my sign-off."
+        let changed = c.call("change_style", "{action: {type: 'setOwn', text: '$rule'}}")
+        assert changed.strs("own", "") == [rule.clone()]
+        assert changed.str("versions/0/label") == "AI: Added your rule"
+        let file = read_text(h.path("data/nuzky/EDIT.md"))
+        check_says(file, ["## Your rules\n\nThe creator's own instructions. A rule holds for every video unless it starts with what it is only for.\n\n- $rule\n"])
+        assert resource(mut c, "nuzky://style") == file
+        assert c.call("get_style", "{whole: true}").str("text") == file
+        std.test.assert_msg(changed.is_null("text"), "an agent that edits does not pay for the whole file: $changed")
+        let edited = quoted(file.replace(rule, "Keep my sign-off."))
+        let stale = c.error("change_style", "{action: {type: 'setText', text: $edited, baseVersion: 0}}")
+        std.test.assert_msg(stale.contains("STYLE_CHANGED"), stale)
+        let changed = c.call("change_style", "{action: {type: 'setText', text: $edited, baseVersion: ${changed.at("version")}}}")
+        assert changed.strs("own", "") == ["Keep my sign-off."]
+        let reset = c.error("change_style", "{action: {type: 'reset'}}")
+        std.test.assert_msg(reset.contains("only the creator"), reset)
+        assert c.call("get_state", "{}").int("revision") == 0
+        c.finish()
+    }
+}
+
+@timeout(ms: 240000)
+test "an agent measures a template and uses it for the project and the style" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let video = h.media("template.mp4", ["testsrc2=s=360x640:r=30:d=3", "smptebars=s=360x640:r=30:d=1", "testsrc2=s=360x640:r=30:d=3"], [
+            "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0", "-c:v", "libx264", "-preset", "ultrafast",
+        ])
+        let nothing = c.error("measure_template", "{}")
+        std.test.assert_msg(nothing.contains("give one of path, asset_id or link"), nothing)
+        let answer = measured(mut c, video)
+        let titles = answer.strs("template/rules", "title")
+        std.test.assert_msg(titles.contains("Cuts") && titles.contains("Zoom") && titles.contains("Format and length"), std.text.join(titles, ", "))
+        assert answer.int("template/numbers/hardCuts") == 2
+        assert answer.int("template/numbers/cutaways") == 1
+        let unmeasured = answer.strs("template/unmeasured", "title")
+        std.test.assert_msg(unmeasured.contains("Pauses") && unmeasured.contains("Music under the voice"), std.text.join(unmeasured, ", "))
+        let job = quoted(answer.str("job_id"))
+
+        let runless = c.error("use_template", "{job_id: $job, target: 'project'}")
+        std.test.assert_msg(runless.contains("needs run_id"), runless)
+        let run = c.begin_run("template")
+        let unknown = c.error("use_template", "{job_id: $job, target: 'project', run_id: $run, leave_out: ['Spelling']}")
+        std.test.assert_msg(unknown.contains("has no rule Spelling"), unknown)
+        let used = c.call("use_template", "{job_id: $job, target: 'project', run_id: $run, leave_out: ['Zoom']}")
+        assert used.str("template/name") == "template.mp4"
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let state = c.call("get_state", "{}")
+        let kept = state.str("template/text")
+        std.test.assert_msg(kept.starts_with("# Template: template.mp4\n") && kept.contains("## Cuts") && !kept.contains("## Zoom"), kept)
+        check_says(state.str("template/note"), ["instead of the creator's style"])
+
+        let style = c.call("use_template", "{job_id: $job, target: 'style'}")
+        assert style.str("versions/0/label") == "AI: Learned from template.mp4"
+        check_says(read_text(h.path("data/nuzky/EDIT.md")), ["## Cuts", "| Punch in | none |"])
+        let zoom = c.call("get_style", "{whole: true}").item_with("rules", "title", "Zoom")
+        assert zoom.str("state") == "fromTemplate" && zoom.str("template") == "template.mp4"
+
+        let run = c.begin_run("no template")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'off', edits: [{type: 'setTemplate', template: null}]}")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        assert c.call("get_state", "{}").is_null("template")
+
+        let lying = h.media("lying.mp4", ["testsrc2=s=640x360:r=30:d=2"], ["-c:v", "libx264", "-preset", "ultrafast"])
+        let standing = h.path("standing.mov")
+        h.ffmpeg(["-display_rotation:v:0", "-90", "-i", "$lying", "-c", "copy", "$standing"])
+        let upright = measured(mut c, standing)
+        assert upright.int("template/width") == 360 && upright.int("template/height") == 640
+        let shape = upright.item_with("template/rules", "title", "Format and length").str("summary")
+        std.test.assert_msg(shape.starts_with("9:16"), shape)
+        c.finish()
+
+        let reader = h.connect(project, .{})
+        let read = reader.call("measure_template", "{path: ${quoted(video)}}").at("job_id")
+        let denied = reader.error("use_template", "{job_id: ${if read.is_null("") { json("''") } else { read.clone() }}, target: 'style'}")
+        std.test.assert_msg(denied.contains("READ_ONLY"), denied)
+        reader.finish()
+    }
+}
+
+/// The cuts go to the beat of the template's song, the footage fits its shots, an empty shot holds back the export, and
+/// one undo takes it all back.
+@timeout(ms: 180000)
+test "an agent makes a video by a template and one undo takes it back" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let quick = c.call("list_templates", "{}").item_with("templates", "name", "Quick cuts")
+        assert quick.len("shots") == 10 && quick.int("shots/0/duration_us") == 2_000_000
+
+        let run = c.begin_run("format")
+        let made = c.call("use_template", "{run_id: $run, template: 'quick cuts', on_beat: false}")
+        assert made.int("empty_shots") == 10
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'off-beat', edits: [
+            {type: 'trimClip', clipId: ${made.at("shots/0/clip_id")}, startUs: 0, durationUs: 2_133_333, sourceInUs: null},
+            {type: 'setTemplate', template: {name: 'reel.mp4', summaries: ['Fast'], text: '# Template: reel.mp4\n'}},
+        ]}")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let _ = c.call("save_template", "{name: 'Mine'}")
+        let twice = c.error("save_template", "{name: 'mine'}")
+        std.test.assert_msg(twice.contains("TEMPLATE_EXISTS"), twice)
+        c.finish()
+
+        let c = h.connect(h.save("next.nuzky", empty_project("Next")), write: true)
+        let long = h.media("long.mov", ["testsrc2=s=360x640:r=30:d=6,hue=h=0", "sine=frequency=440:sample_rate=48000:duration=6"], [
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le",
+        ])
+        let short = h.media("short.mp4", ["testsrc2=s=640x360:r=30:d=0.7"], ["-c:v", "libx264", "-preset", "ultrafast"])
+        let run = c.begin_run("by the template")
+        let _ = c.call("import_media", "{run_id: $run, paths: [${quoted(long)}, ${quoted(short)}]}")
+        let before = c.call("get_state", "{}")
+        let long = before.item_with("assets", "name", "long.mov").at("id")
+        let short = before.item_with("assets", "name", "short.mp4").at("id")
+        let _ = c.call("use_template", "{run_id: $run, template: 'Mine'}")
+        let made = c.call("use_template", "{run_id: $run, template: 'Mine', shots: [{asset_id: $long, source_in_us: 1_500_000}, {asset_id: $short}]}")
+        assert made.int("music/cuts_moved_to_beat") == 1 && made.int("shots/0/duration_us") == 2_000_000
+        assert made.int("shots/0/source_in_us") == 1_500_000
+        std.test.assert_msg(std.f64.abs(made.num("shots/1/speed") - 0.7) < 0.02, "${made.at("shots/1")}")
+        assert made.int("empty_shots") == 8
+        let state = c.call("get_state", "{}")
+        assert state.str("template/name") == "reel.mp4" && state.len("empty_shots") == 8
+        let rest: Vec<str> = ["{asset_id: $long, source_in_us: ${n * 400_000}}" for n in 0..8i64]
+        let shots = std.text.join(rest, ", ")
+        let many = c.error("use_template", "{run_id: $run, shots: [$shots, $shots]}")
+        std.test.assert_msg(many.contains("TOO_MANY_SHOTS"), many)
+        assert c.call("use_template", "{run_id: $run, shots: [$shots]}").int("empty_shots") == 0
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let _ = c.call("undo_run", "{run_id: $run}")
+        let state = c.call("get_state", "{}")
+        assert state.is_null("empty_shots") && state.int("duration_us") == 0 && state.at("assets") == json("[]")
+        c.finish()
+    }
+}
+
+test "an agent reads and moves the transcript slider" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let reader = h.connect(project, .{})
+        let denied = reader.error("set_cut_level", "{level: 2}")
+        std.test.assert_msg(denied.contains("READ_ONLY"), denied)
+        assert !h.exists("data/nuzky/cut-level.json")
+        reader.finish()
+
+        let _ = h.write("data/nuzky/EDIT.md", "# Editing style\n\n## Settings\n\n| Setting | Value |\n|---|---|\n| edit_transcript shorten_pauses_us | 200000 |\n")
+        let c = h.connect(project, write: true)
+        assert c.call("get_transcript", "{}").at("cut_level") == json("{level: 5, source: 'style',
+            tightness: {pauseUs: 200_000, sentencePauseUs: 200_000, beforeWordUs: 40_000, afterWordUs: 60_000}}")
+        let moved = c.call("set_cut_level", "{level: 1}")
+        assert moved.int("cut_level/level") == 1 && moved.str("cut_level/source") == "chosen"
+        assert c.call("get_transcript", "{}").int("cut_level/tightness/sentencePauseUs") == 1_200_000
+        let beyond = c.error("set_cut_level", "{level: 6}")
+        std.test.assert_msg(beyond.contains("INVALID_CUT_LEVEL"), beyond)
+        assert c.call("get_state", "{}").int("revision") == 0
+        c.finish()
+    }
+}
+
+/// The section of the guide under `heading`, up to the next one.
+priv fn section(guide: str, heading: str) -> str needs { std.test.Asserts } {
+    let (_, rest) = cut(guide, "\n## $heading\n")
+    "## $heading\n${rest[..rest.find("\n## ") ?? rest.len()]}".trim()
+}
+
+/// Whether get_guide failed, and its text.
+priv fn guide_on(mut c: Client, args: str) -> (bool, str) needs { Machine, std.test.Asserts } {
+    let result = c.result("get_guide", args)
+    (failed(result), result.str("content/0/text"))
+}
+
+test "the guide is read by topic and every description fits a client" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let guide = read_text(in_repository(GUIDE))
+        let c = h.connect(h.project("Original"), .{})
+        let (wrong, cut_topic) = guide_on(mut c, "{topics: ['cut']}")
+        assert !wrong && cut_topic == section(guide, "Cut slips and pauses, then caption")
+        assert cut_topic.contains("`rough_cut`") && !cut_topic.contains("\\n")
+        let (wrong, steps) = guide_on(mut c, "{topics: ['cut-steps']}")
+        std.test.assert_msg(!wrong && steps.contains("`edit_transcript(transcript_key, delete: [[from,to],...]"), steps)
+        let (_, two) = guide_on(mut c, "{topics: ['speed', 'beats']}")
+        assert two == "${section(guide, "Beat cuts")}\n\n${section(guide, "Freeze, speed, slow motion and reverse")}"
+        let (wrong, list) = guide_on(mut c, "{}")
+        std.test.assert_msg(!wrong && list.starts_with("# Edit with Nuzky\n") && list.contains("\n- beats: cutting to the beat\n"), list)
+        let (wrong, unknown) = guide_on(mut c, "{topics: ['cuts']}")
+        std.test.assert_msg(wrong && unknown.starts_with("INVALID_ARGUMENTS: no topic \"cuts\"; the topics are cut, "), unknown)
+        let (wrong, full) = guide_on(mut c, "{edits: ['trimClip', 'TextStyle']}")
+        std.test.assert_msg(!wrong && full.contains("type: \"trimClip\"") && full.contains("\nTextStyle = {") && full.contains("// "), full)
+        let (wrong, unknown) = guide_on(mut c, "{edits: ['trimclip']}")
+        std.test.assert_msg(wrong && unknown.contains("no edit or type \"trimclip\""), unknown)
+
+        let listed = c.rpc("tools/list", "{}")
+        let described = listed.item_with("result/tools", "name", "get_guide")
+        assert described.bool("annotations/readOnlyHint")
+        let skills: u64 = 0
+        for name in names_in(std.path.parent(in_repository(GUIDE)) ?? "") {
+            if name.ends_with(".md") && name != "SKILL.md" && name != "AGENTS.md" { skills += 1 }
+        }
+        assert skills > 0
+        assert std.text.count(described.str("description"), "\n- ") == std.text.count(guide, "\n## ") + skills
+        for tool in listed.list("result/tools") {
+            let name = tool.str("name")
+            let length = tool.str("description").len()
+            std.test.assert_msg(length <= 4096, "$name is described in $length characters, and Claude Code cuts a description at 4,096")
+            assert tool.at("_meta").field("anthropic/maxResultSizeChars") == json("200_000")
+            let schema = "${tool.at("inputSchema")}"
+            std.test.assert_msg(!schema.contains("\"$$schema\"") && !schema.contains("\"format\":\"int64\""), schema)
+            assert !tool.has("inputSchema/title") && tool.str("inputSchema/type") == "object"
+        }
+        c.finish()
+    }
+}
+
+/// The names of the tools a client is offered now.
+priv fn offered(mut c: Client) -> Vec<str> needs { Machine, std.test.Asserts } {
+    c.rpc("tools/list", "{}").strs("result/tools", "name")
+}
+
+/// OpenCode in the panel takes more tools as it works. Each of its messages has a server of its own, and one that lost
+/// the conversation's list must not leave the agent without a tool it has read about.
+test "tools come once an answer names them and stay for the next message" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let list = h.write("offered", "")
+        let first = h.connect(project, env: [("NUZKY_OFFERED_TOOLS", list.clone())])
+        assert first.init.bool("result/capabilities/tools/listChanged")
+        let start = offered(mut first)
+        std.test.assert_msg(start.contains("get_guide") && start.contains("job") && !start.contains("rough_cut"), std.text.join(start, ", "))
+        let _ = first.result("get_guide", "{topics: ['cut']}")
+        let more = offered(mut first)
+        std.test.assert_msg(more.contains("rough_cut") && more.contains("analyze") && !more.contains("cut_to_beats"), std.text.join(more, ", "))
+        first.finish()
+        let second = h.connect(project, env: [("NUZKY_OFFERED_TOOLS", list.clone())])
+        assert offered(mut second) == more
+        second.finish()
+        remove(list)
+        let lost = h.connect(project, env: [("NUZKY_OFFERED_TOOLS", list.clone())])
+        let without_a_list = h.connect(project, .{})
+        assert offered(mut lost) == offered(mut without_a_list)
+        lost.finish()
+        without_a_list.finish()
+    }
+}
+
+/// Antigravity CLI hands its model an answer of up to 10,240 bytes and keeps a longer one in a file.
+@timeout(ms: 120000)
+test "a client of short answers reads a long transcript whole before it edits" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true, env: [("NUZKY_ANSWER_BYTES", "10240")])
+        let run = c.begin_run("cut")
+        let words: Vec<Word> = []
+        for i in 0..1500i64 { words.push(Word { text: "slovíčko$i", start_us: i * 400_000, end_us: i * 400_000 + 300_000 }) }
+        h.place_take(mut c, run, 600_000_000, words)
+
+        let first = c.read_text_of("get_transcript", "{}")
+        let (note, whole) = cut(first, "\n\n")
+        assert note.starts_with("[Nuzky] Part 1 of ")
+        let parts = number(cut(cut(note, "[Nuzky] Part 1 of ").1, " ").0)
+        std.test.assert_msg(parts > 2 && first.len() <= 10_240, note)
+        for part in 2..=parts {
+            let early = c.error("edit_transcript", "{run_id: $run, transcript_key: 'unread', delete: [[1, 2]]}")
+            std.test.assert_msg(early.starts_with("ANSWER_UNREAD"), early)
+            let text = c.read_text_of("read_more", "{answer: 1, part: $part}")
+            assert text.len() <= 10_240
+            whole.push(cut(text, "\n\n").1)
+        }
+        let transcript = named("get_transcript", exact_json(whole))
+        let read = transcript.ints("words", "i")
+        assert read.len() > 500
+        for i in 0..read.len() { assert read[i] == i.to_i64() }
+        let edited = c.call("edit_transcript", "{run_id: $run, transcript_key: ${transcript.at("transcript_key")}, delete: [[1, 2]]}")
+        assert edited.int("removed_us") > 0
+        assert offered(mut c).contains("read_more")
+        let other = h.connect(project, .{})
+        std.test.assert_msg(!"${other.rpc("tools/list", "{}").at("result/tools")}".contains("read_more"), "a client of long answers is told of read_more")
+        other.finish()
+        c.finish()
+    }
+}
+
+/// The characters of a tool in every request.
+priv fn size_of(tool: Json) -> u64 {
+    "${tool.at("name")}".len() + "${tool.at("description")}".len() + "${tool.at("inputSchema")}".len()
+}
+
+/// The words of a text as the panel's turns look for the names of tools in it.
+priv fn words_in(text: str) -> Set<str> {
+    let words: Set<str> = Set.new<str>()
+    let word: str = ""
+    for c in text.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+            word.push_byte(c.to_u8())
+        } else if !word.is_empty() {
+            let _ = words.insert(word.clone())
+            word = ""
+        }
+    }
+    if !word.is_empty() { let _ = words.insert(move word) }
+    words
+}
+
+/// The names of the tools besides those offered from the start that `topics` of the guide bring, in the order of `held`.
+priv fn brought_by(topics: [str], known: [(str, Vec<str>)], held: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in held {
+        let asked = false
+        for (topic, tools) in known { if tools.contains(name) && topics.any({ wanted => wanted == topic }) { asked = true } }
+        if asked { out.push(name.clone()) }
+    }
+    out
+}
+
+/// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
+/// (docs/AI-ARCHITECTURE.md, What a request costs). This keeps the characters from growing back unnoticed, and keeps
+/// every tool the panel's own turns hold back reachable.
+test "the tools every request carries stay small" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, env: [("NUZKY_CONVERSATION", "chat")])
+        let catalog = c.rpc("tools/list", "{}")
+        c.finish()
+        let c = h.connect(project, env: [("NUZKY_CONVERSATION", "chat"), ("NUZKY_OFFERED_TOOLS", h.write("offered", ""))])
+        let always = offered(mut c)
+        c.finish()
+        for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
+            std.test.assert_msg(always.contains(name), "$name is not offered from the start: ${std.text.join(always, ", ")}")
+        }
+        let (all, first): (u64, u64) = (0, 0)
+        let held: Vec<str> = []
+        for tool in catalog.list("result/tools") {
+            all += size_of(tool)
+            if always.contains(tool.str("name")) { first += size_of(tool) } else { held.push(tool.str("name")) }
+        }
+        std.test.assert_msg(all <= 153_900, "every tool: $all characters")
+        std.test.assert_msg(first <= 36_000, "the tools offered from the start: $first characters")
+
+        let guide = read_text(in_repository(GUIDE)).replace("\r\n", "\n")
+        let folder = std.path.parent(in_repository(GUIDE)) ?? ""
+        let graphics = read_text("$folder/motion-graphics.md").replace("\r\n", "\n").len()
+        std.test.assert_msg(graphics <= 22_900, "the motion-graphics topic: $graphics characters")
+        let limits: [(str, u64); 8] = [
+            ("Cut slips and pauses, then caption", 6_500),
+            ("Captions on the speech", 2_400),
+            ("Wide footage for a reel", 3_700),
+            ("Crop a picture or show it in a shape", 2_900),
+            ("Log footage and LUTs", 1_100),
+            ("Blur or replace what is behind a person", 750),
+            ("Green and blue screens", 1_400),
+            ("Keep or take out one object", 1_800),
+        ]
+        for (heading, most) in limits {
+            let (_, rest) = cut(guide, "\n## $heading\n")
+            let topic = "\n## $heading\n${cut(rest, "\n## ").0}"
+            std.test.assert_msg(topic.len() <= most, "the topic $heading: ${topic.len()} characters")
+            std.test.assert_msg(!topic.contains("updateClip") || topic.contains("apply_edits"), "$heading does not name apply_edits")
+        }
+
+        let texts = cut(guide, "\n## ").1
+        for name in names_in(folder) {
+            if name != "SKILL.md" && name.ends_with(".md") { texts.push(read_text("$folder/$name")) }
+        }
+        let words = words_in(texts)
+        for name in held { std.test.assert_msg(words.contains(name), "no topic names $name") }
+
+        let known = topics_with_tools()
+        let about = catalog.item_with("result/tools", "name", "get_guide").str("description")
+        std.test.assert_msg(known.len() == std.text.count(about, "\n- "), "read ${known.len()} topics from crates/mcp/src/guide.rs, but get_guide lists others")
+        assert brought_by(["cut"], known, held) == ["analyze", "rough_cut"]
+        assert brought_by(["captions"], known, held) == ["build_captions"]
+        assert brought_by(["footage", "clips"], known, held) == ["frame_sheet"]
+        let with_cut: u64 = 0
+        for name in ["analyze", "rough_cut"] { with_cut += size_of(catalog.item_with("result/tools", "name", name)) }
+        std.test.assert_msg(with_cut <= 8_500, "the tools the cut topic brings: $with_cut characters")
+        let every: Vec<str> = [topic.clone() for (topic, _) in known]
+        let reached = brought_by(every, known, held)
+        let left: Vec<str> = []
+        for name in held { if !reached.contains(name) { left.push(name.clone()) } }
+        assert left == ["relink_media", "activity", "list_speech_models", "transcribe", "describe_clip"]
+    }
+}
+
+test "quitting keeps the open run and removes the checkpoint" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Original")
+        let c = h.connect(project, write: true)
+        let run = c.begin_run("disconnect")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'rename', edits: [{type: 'renameProject', name: 'Kept'}]}")
+        std.test.assert_msg(h.exists("project.nuzky.checkpoint.json"), "an open run has no checkpoint")
+        c.finish()
+        assert !h.exists("project.nuzky.checkpoint.json")
+        assert read_json(project).str("name") == "Kept"
+    }
+}
+
+test "resolve_recovery keeps the project or restores the checkpoint" {
+    provide { std.sys.Host } {
+        let choices: [(str, str, i64); 2] = [("keep", "Original", 0), ("restore", "Before", 1)]
+        for (action, name, revision) in choices {
+            let h = Home.new()
+            defer h.close()
+            let _ = h.save("project.nuzky.checkpoint.json", json("{project: ${empty_project("Before")}}"))
+            let c = h.connect(h.project("Original"), write: true)
+            let _ = c.call("get_state", "{}").str("recovery_checkpoint")
+            assert c.call("resolve_recovery", "{action: '$action'}").int("revision") == revision
+            let state = c.call("get_state", "{}")
+            assert state.str("name") == name
+            assert state.is_null("recovery_checkpoint")
+            assert !h.exists("project.nuzky.checkpoint.json")
+            let _ = c.begin_run("after recovery")
+            c.finish()
+        }
+    }
+}
+
+/// rough_cut does the cut topic's steps 5 to 9 in one call: it widens the canvas for YouTube, corrects a misheard word,
+/// cuts what the agent decided, a filler and an "eee", captions what is left and keeps it all as one version, then
+/// hands over the export's job. A correction of another word than expected refuses it all.
+@timeout(ms: 240000)
+test "a rough cut cuts, captions and exports in one call and one undo step" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let words: [Word; 4] = [
+            Word { text: " Kamera", start_us: 300_000, end_us: 700_000 },
+            Word { text: " ehm", start_us: 800_000, end_us: 1_000_000 },
+            Word { text: " stojí", start_us: 1_100_000, end_us: 1_500_000 },
+            Word { text: " pevně.", start_us: 2_100_000, end_us: 2_500_000 },
+        ]
+        let tones: Vec<Tone> = [Tone { from_us: word.start_us, to_us: word.end_us } for word in words]
+        tones.push(Tone { from_us: 1_650_000, to_us: 1_950_000, hz: 220 })
+        let video = h.talk_of_tones("640x360", 3, tones)
+        let run = c.begin_run("place")
+        let asset = c.call("import_media", "{run_id: $run, paths: [${quoted(video)}]}").at("asset_ids/0")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'place', edits: [{type: 'addClip', assetId: $asset}]}")
+        let clip = c.call("get_state", "{}").item_with("tracks", "id", "main").at("clips/0/id")
+        let framed: str = "type: 'updateClip', clipId: $clip, transform: {x: 0.0, y: 0.0, rotation: 0.0, opacity: 1.0"
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'fill', edits: [{$framed, scale: 3.2}}]}")
+        let state = c.call("get_state", "{}")
+        assert state.at("untranscribed") == json("[$asset]")
+        h.transcribed(state.at("assets/0"), "cs", words)
+        let key = c.call("get_transcript", "{}").at("transcript_key")
+        let busy = c.error("rough_cut", "{transcript_key: $key}")
+        std.test.assert_msg(busy.contains("RUN_ACTIVE"), busy)
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let zoomed = c.error("rough_cut", "{transcript_key: $key, format: '16:9'}")
+        std.test.assert_msg(zoomed.contains("FOOTAGE_FRAMED"), "a wide video would keep the crop of the reel: $zoomed")
+        let run = c.begin_run("whole")
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'whole', edits: [{$framed, scale: 1.0}}]}")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        let versions = c.call("list_history", "{}").list("versions").len()
+
+        let ask: str = "transcript_key: $key, delete: [[1, 1]], delete_hesitations: [2], project_name: 'Kamera',
+            format: '16:9', path: 'cut.mp4', preset: 'youtube_1080p'"
+        let before = c.call("get_state", "{}").at("revision")
+        let refused = c.error("rough_cut", "{$ask, corrections: [{i: 2, text: 'stála', expected: 'pevně.'}]}")
+        std.test.assert_msg(refused.contains("WORD_MISMATCH"), refused)
+        std.test.assert_msg(c.call("get_state", "{}").at("revision") == before, "a wrong correction changes something")
+        let cut = c.call("rough_cut", "{$ask, corrections: [{i: 2, text: 'stála', expected: 'stojí'}]}")
+        assert cut.int("words_corrected") == 1
+        std.test.assert_msg(cut.int("cut/duration_us/after") < cut.int("cut/duration_us/before") - 400_000, "$cut")
+        std.test.assert_msg(!"${cut.at("cuts/problems")}".contains("takes part of"), "$cut")
+        let state = c.call("get_state", "{}")
+        assert state.is_null("open_run")
+        assert state.at("untranscribed") == json("[]")
+        assert c.call("get_transcript", "{detail: 'sentences'}").str("sentences/0/text") == "Kamera stála pevně."
+        std.test.assert_msg("${cut.at("captions/captions")}".contains("stála"), "$cut")
+        assert state.int("canvas/width") == 1920 && state.int("canvas/height") == 1080
+        let _ = state.item_with("tracks", "name", "Captions")
+        let history = c.call("list_history", "{}")
+        assert history.len("versions") == versions + 1
+        assert history.str("versions/0/label") == "Rough cut"
+        let _ = c.done(cut.at("export"), 120)
+        assert is_plain_file(h.path("cut.mp4"))
+        c.finish()
+    }
+}
+
+/// The track of the English captions.
+priv fn english(tracks: [Json]) -> Json needs { std.test.Asserts } {
+    for track in tracks { if track.at("translation") == Json.of_text("en") { return track.clone() } }
+    die<Json>("no track is a translation into English")
+}
+
+/// Czech captions translated into English by the agent become a track of their own: timed over the sentences they
+/// translate, in a smaller look under the Czech, and out of reach of everything made from the transcript, so making the
+/// Czech captions again or correcting a word that English also has leaves them as they are.
+test "captions translate into a track of their own" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let run = c.begin_run("English captions")
+        h.place_take(mut c, run, 4_000_000, spaced(["Dneska", "vám", "to", "ukážu.", "Titulky."]))
+        let _ = c.call("build_captions", "{run_id: $run}")
+        let czech = c.speech_captions()
+
+        let read = c.call("translate_captions", "{language: 'en'}")
+        assert read.strs("sentences", "text") == ["Dneska vám to ukážu.", "Titulky."]
+        assert read.is_null("translation_track_id")
+        let write: str = "language: 'en', run_id: $run"
+        let first: str = "{i: 0, text: 'Today I want to show you.'}"
+        let whole: str = "translations: [$first, {i: 1, text: 'Captions.'}]"
+        let stale = c.error("translate_captions", "{$write, key: 'stale', $whole}")
+        std.test.assert_msg(stale.contains("CAPTIONS_CHANGED"), stale)
+        let half = c.error("translate_captions", "{$write, key: ${read.at("key")}, translations: [$first]}")
+        std.test.assert_msg(half.contains("missing [1]"), half)
+        let unknown = c.error("translate_captions", "{language: 'xx'}")
+        std.test.assert_msg(unknown.contains("INVALID_LANGUAGE"), unknown)
+        let length = c.call("get_state", "{}").int("duration_us")
+        let made = c.call("translate_captions", "{$write, key: ${read.at("key")}, $whole}")
+        std.test.assert_msg(c.call("get_state", "{}").int("duration_us") == length, "the last translation does not end with the video")
+
+        let tracks = c.whole_tracks()
+        let en = english(tracks)
+        assert en.at("id") == made.at("track_id") && en.str("name") == "Captions"
+        assert texts_on(en) == ["Today", "I want to show you.", "Captions."]
+        assert en.int("clips/0/startUs") == read.int("sentences/0/start_us")
+        for clip in en.list("clips") { assert clip.len("content/words") == 0 }
+        let cs = Json.null()
+        for track in tracks { if cs.is_null("") && track.str("name") == "Captions" && track.is_null("translation") { cs = track.clone() } }
+        assert near(en.num("clips/0/content/style/fontSize"), cs.num("clips/0/content/style/fontSize") * 0.7, 0.01)
+        std.test.assert_msg(en.num("clips/0/content/transform/y") > cs.num("clips/0/content/transform/y"), "English is not under the Czech")
+
+        let _ = c.call("build_captions", "{run_id: $run}")
+        assert c.speech_captions() == czech
+        let transcript = c.call("get_transcript", "{}")
+        assert transcript.str("words/2/text") == "to"
+        let fixed = c.call("correct_words", "{run_id: $run, transcript_key: ${transcript.at("transcript_key")},
+            corrections: [{i: 2, text: 'tohle', expected: 'to'}]}")
+        assert fixed.list("captions_changed").len() == 1
+        assert std.text.join(c.speech_captions(), "\n").contains("tohle")
+        assert texts_on(english(c.whole_tracks())) == texts_on(en)
+
+        let _ = c.call("apply_edits", "{run_id: $run, request_id: 'yellow', edits: [{type: 'restyleTrack', trackId: ${en.at("id")}, style: {color: '#ffd400'}}]}")
+        let read = c.call("translate_captions", "{language: 'en'}")
+        assert read.at("translation_track_id") == en.at("id")
+        let _ = c.call("translate_captions", "{$write, key: ${read.at("key")}, translations: [{i: 0, text: \"Today I'll show you this.\"}, {i: 1, text: 'The captions.'}]}")
+        let after = english(c.whole_tracks())
+        assert after.at("id") == en.at("id")
+        assert texts_on(after) == ["Today I'll show you this.", "The captions."]
+        assert after.str("clips/0/content/style/color") == "#ffd400"
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        c.finish()
+    }
+}
+
+/// Why correct_words refuses `corrections`.
+priv fn correction_refusal(mut c: Client, run: Json, key: Json, corrections: str) -> str needs { Machine, std.test.Asserts } {
+    exact_json(c.error("correct_words", "{run_id: $run, transcript_key: $key, corrections: $corrections}")).str("error")
+}
+
+/// An agent off by one word once overwrote "něco" instead of "natchne" with a current transcript_key. `expected` names
+/// the word the agent means, so a shifted index changes nothing.
+test "correct_words refuses a word that reads otherwise than expected" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Original"), write: true)
+        let run = c.begin_run("fix a word")
+        h.place_take(mut c, run, 4_000_000, spaced(["Mikrofon", "něco", "natchne", "nejblíž."]))
+        let _ = c.call("build_captions", "{run_id: $run}")
+        let transcript = c.call("get_transcript", "{}")
+        let key = transcript.at("transcript_key")
+        let revision = c.call("get_state", "{}").at("revision")
+        let captions = c.speech_captions()
+
+        for (corrections, wanted) in [
+            ("[{i: 1, text: 'nadchne', expected: 'natchne'}]", "WORD_MISMATCH: word 1 reads \"něco\", expected \"natchne\"; read get_transcript again"),
+            ("[{i: 0, text: 'Mikrofón', expected: 'Mikrofon'}, {i: 3, text: 'nejbližší.', expected: 'natchne'}]", "WORD_MISMATCH: word 3 reads \"nejblíž.\", expected \"natchne\"; read get_transcript again"),
+        ] {
+            assert correction_refusal(mut c, run, key, corrections) == wanted
+            assert c.call("get_state", "{}").at("revision") == revision
+            assert c.speech_captions() == captions
+            assert c.call("get_transcript", "{}") == transcript
+        }
+
+        let right = "{run_id: $run, request_id: 'nadchne', transcript_key: $key, corrections: [{i: 2, text: 'nadchne', expected: ' natchne '}]}"
+        let fixed = c.call("correct_words", right)
+        assert fixed.at("words") == json("[{i: 2, before: 'natchne', after: 'nadchne'}]")
+        assert c.call("correct_words", right) == fixed
+        assert std.text.join(c.speech_captions(), "\n").contains("nadchne")
+
+        let key = fixed.at("transcript_key")
+        let original = correction_refusal(mut c, run, key, "[{i: 2, text: 'nadchne!', expected: 'natchne'}]")
+        std.test.assert_msg(original.starts_with("WORD_MISMATCH: word 2 reads \"nadchne\""), original)
+        let fixed = c.call("correct_words", "{run_id: $run, transcript_key: $key, corrections: [{i: 0, text: 'nadchne!', expected: 'nadchne'}]}")
+        assert fixed.at("words") == json("[{i: 2, before: 'nadchne', after: 'nadchne!'}]")
+        let _ = c.call("end_run", "{run_id: $run, action: 'keep'}")
+        c.finish()
+    }
+}

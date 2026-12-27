@@ -1,0 +1,129 @@
+/// A frame whose decoding takes longer than it used to be allowed, because the computer slept or the app did not run in
+/// the middle of it, still comes out of `nuzky frame` exact, as FFmpeg decodes it. Ported from
+/// crates/cli/tests/cli/slow_decoding.rs.
+namespace nz.blackbox
+
+/// HEVC as a phone records it, stored landscape and shown portrait at a jittered frame rate, with its only keyframe at
+/// the start, so a frame near the end decodes the whole clip first.
+priv fn phone_clip(h: Home) -> str needs { Machine, std.test.Asserts } {
+    let stored = h.media("stored.mov", ["testsrc2=s=1920x1080:r=60:d=4,noise=alls=6:allf=t"], [
+        "-vf", "settb=1/600,setpts='(N*10+eq(mod(N\\,4)\\,1)*4)/600/TB'", "-fps_mode", "vfr", "-enc_time_base", "1/600",
+        "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:keyint=600", "-tag:v", "hvc1",
+        "-video_track_timescale", "600", "-pix_fmt", "yuv420p",
+    ])
+    let phone = h.path("phone.mov")
+    h.ffmpeg(["-display_rotation", "-90", "-i", "$stored", "-c", "copy", "$phone"])
+    phone
+}
+
+/// The times of the frames of a video in order, in microseconds.
+priv fn frame_times(h: Home, path: str) -> Vec<i64> needs { Machine, std.test.Asserts } {
+    let times: Vec<i64> = []
+    for line in h.shown(path, ["-select_streams", "v", "-show_entries", "frame=pts_time"]).lines() {
+        let first = line[..line.find(",") ?? line.len()].trim()
+        if first != "N/A" { times.push((decimal(first) * 1e6 + 0.5).to_i64()) }
+    }
+    times.sort()
+    times
+}
+
+/// Whether the process `pid` has `path` open: the CLI opens the clip when it starts decoding it.
+priv fn has_open(h: Home, pid: u32, path: str) -> bool needs { Machine, std.test.Asserts } {
+    if std.os.target() is .Linux {
+        return names_in("/proc/$pid/fd").any({ fd => (std.sys.Fs.read_link("/proc/$pid/fd/$fd") ?? "") == path })
+    }
+    let asked = h.start("lsof", ["-p", "$pid", "-Fn"], [])
+    asked.finish_within(30).stdout.lines().any({ line => line == "n$path" })
+}
+
+priv fn send(pid: u32, signal: i32) needs { Machine, std.test.Asserts } {
+    try { std.sys.Process.kill(pid.to_u64(), signal)? } catch { std.os.Errno { code } => die<()>("cannot signal $pid: $code") }
+}
+
+/// Marks every frame of a VP8 video in IVF as not to be shown. After a header of 32 bytes each frame follows a header
+/// of 12, whose first 4 say its size, and bit 4 of its first byte says whether it is shown.
+priv fn hide_frames(mut video: Vec<u8>) {
+    let at: u64 = 32
+    while at + 12 < video.len() {
+        let size = std.bytes.load_u32_le(video, at).to_u64()
+        video[at + 12] = video[at + 12] & 0xef
+        at += 12 + size
+    }
+}
+
+@timeout(ms: 240000)
+test "a frame decoding while the computer sleeps comes out exact" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        if !h.can_encode("libx265") { std.test.skip("FFmpeg with libx265 is required") }
+        let clip = phone_clip(h)
+        let project = h.path("project.nuzky")
+        let _ = h.must(["new", "$project", "$clip"])
+        let times = frame_times(h, clip)
+        let t = times[times.len() - 2]
+        let out = h.path("frame.png")
+
+        let drawing = h.start_nuzky(["frame", "$project", seconds(t), "$out", "360"])
+        let until = std.sys.Clock.now() + 60_000_000_000
+        while !has_open(h, drawing.pid(), clip) && !drawing.has_ended() {
+            std.test.assert_msg(std.sys.Clock.now() < until, "the CLI never opened the clip")
+        }
+        std.test.assert_msg(!drawing.has_ended(), "the frame was drawn before the CLI could be paused")
+        let (stop, go): (i32, i32) = if std.os.target() is .Linux { (19, 18) } else { (17, 19) }
+        send(drawing.pid(), stop)
+        std.sys.Clock.sleep(std.time.seconds(10))
+        send(drawing.pid(), go)
+        let ran = drawing.finish_within(120)
+        std.test.assert_msg(ran.ok(), ran.stderr)
+
+        let drawn = h.decoded(out, "rgba")
+        let closest: (i64, f64) = (0, 1e9)
+        let near = ""
+        for i in times.len() - 4..times.len() {
+            let error = mean_error(drawn, h.ffmpeg_frame(clip, times[i], 360, 640))
+            near.push(" ${times[i]}: $error")
+            if error < closest.1 { closest = (times[i], error) }
+        }
+        std.test.assert_msg(closest.0 == t && closest.1 < 10.0, "the frame at $t µs drew as$near")
+    }
+}
+
+@timeout(ms: 180000)
+test "a video that stops coming ends with what to do" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let clip = h.media("clip.ts", ["testsrc2=s=320x180:r=30:d=1"], ["-c:v", "libx264"])
+        let project = h.path("project.nuzky")
+        let _ = h.must(["new", "$project", "$clip"])
+        let stuck = h.path("stuck.ts")
+        let _ = h.tool("mkfifo", ["$stuck"])
+        let changed = read_json(project)
+        changed.set("assets/0/path", Json.of_text(stuck))
+        let _ = h.save("project.nuzky", changed)
+        let drawing = h.start_nuzky(["frame", "$project", "0.5", h.path("frame.png"), "160"])
+        let ran = drawing.finish_within(60)
+        assert !ran.ok()
+        std.test.assert_msg(ran.stderr.contains("no picture came") && ran.stderr.contains("copy it to this computer"), ran.stderr)
+    }
+}
+
+@timeout(ms: 120000)
+test "a video without a picture to show fails at once" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        if !h.can_encode("libvpx") { std.test.skip("FFmpeg with libvpx is required") }
+        let clip = h.media("hidden.ivf", ["testsrc2=s=320x180:r=10:d=1"], ["-c:v", "libvpx"])
+        let data = read_bytes(clip)
+        hide_frames(mut data)
+        let _ = h.write_bytes("hidden.ivf", data)
+        let project = h.path("project.nuzky")
+        let _ = h.must(["new", "$project", "$clip"])
+        let drawing = h.start_nuzky(["frame", "$project", "0.5", h.path("frame.png"), "160"])
+        let ran = drawing.finish_within(10)
+        assert !ran.ok()
+        std.test.assert_msg(ran.stderr.contains("No picture in the video decodes"), ran.stderr)
+    }
+}
