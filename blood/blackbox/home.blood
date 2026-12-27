@@ -248,7 +248,8 @@ priv fn code_of(ended: std.sys.Exit) -> i32 {
 priv fn Home.environment(h: Home, more: [(str, str)]) -> Vec<str> needs { Machine } {
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
-        if !name.starts_with("NUZKY_") && !name.starts_with("XDG_") && name != "HOME" { env.push("$name=$value") }
+        let replaced = more.any({ given => given.0 == name })
+        if !replaced && !name.starts_with("NUZKY_") && !name.starts_with("XDG_") && name != "HOME" { env.push("$name=$value") }
     }
     let own: Vec<(str, str)> = [
         ("HOME", h.path("home")),
