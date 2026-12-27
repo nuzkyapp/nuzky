@@ -1,0 +1,70 @@
+namespace nz.unicode.whatlang
+
+@derive(Copy, Eq, Show)
+priv struct Scored { lang: Lang, score: f64 }
+
+priv const STABLE: u64 = 32
+
+@inline
+priv fn is_less(a: Scored, b: Scored) -> bool { b.score < a.score }
+
+/// Sorts by score, the highest first, and leaves equal scores where `sort_unstable_by` of Rust's standard library leaves
+/// them: the detector names the first of them. For fewer than 64 items.
+priv fn sort_unstable(mut scores: Vec<Scored>) {
+    let sorted = for i in 1..scores.len() {
+        if is_less(scores[i], scores[i - 1]) { break false }
+    } else {
+        true
+    }
+    if !sorted {
+        let end = scores.len()
+        quicksort(mut scores, 0, end, .None)
+    }
+}
+
+priv fn quicksort(mut scores: Vec<Scored>, from: u64, end: u64, before: Option<Scored>) {
+    let start = from
+    let ancestor = before
+    while end - start > STABLE {
+        let pivot = choose_pivot(scores, start, end)
+        if ancestor is .Some(ancestor_pivot) && !is_less(ancestor_pivot, scores[pivot]) {
+            start = partition(mut scores, start, end, pivot, true) + 1
+            ancestor = .None
+            continue
+        }
+        let middle = partition(mut scores, start, end, pivot, false)
+        quicksort(mut scores, start, middle, ancestor)
+        ancestor = .Some(scores[middle])
+        start = middle + 1
+    }
+    let part = scores.slice(start, end)
+    part.sort_by { a, b => if is_less(a, b) { .Less } else if is_less(b, a) { .Greater } else { .Equal } }
+    for i in 0..part.len() { scores[start + i] = part[i] }
+}
+
+priv fn choose_pivot(scores: Vec<Scored>, start: u64, end: u64) -> u64 {
+    let eighth = (end - start) / 8
+    let a = start
+    let b = start + eighth * 4
+    let c = start + eighth * 7
+    let x = is_less(scores[a], scores[b])
+    if x != is_less(scores[a], scores[c]) { return a }
+    if is_less(scores[b], scores[c]) != x { c } else { b }
+}
+
+priv fn partition(mut scores: Vec<Scored>, start: u64, end: u64, pivot_at: u64, with_equal: bool) -> u64 {
+    scores.swap(start, pivot_at)
+    let pivot = scores[start]
+    let first = scores[start + 1]
+    let gap = start + 1
+    let left = start + 1
+    for right in start + 2..=end {
+        let value = if right == end { first } else { scores[right] }
+        scores[gap] = scores[left]
+        scores[left] = value
+        gap = right
+        if (if with_equal { !is_less(pivot, value) } else { is_less(value, pivot) }) { left += 1 }
+    }
+    scores.swap(start, left - 1)
+    left - 1
+}

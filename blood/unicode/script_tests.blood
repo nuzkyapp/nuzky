@@ -1,0 +1,9 @@
+namespace nz.unicode.script
+
+test "every character has the script it has in Rust" {
+    let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.SCRIPT_NAMES) { mut got, c =>
+        let shown = "${script(c)}"
+        got.text(shown["Script.".len..shown.len])
+    }
+    assert differs == .None
+}

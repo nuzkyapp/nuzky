@@ -1,0 +1,78 @@
+namespace nz.unicode.whatlang
+
+priv const MAX_TRIGRAM_DISTANCE: u64 = 300
+priv const MAX_TOTAL_DISTANCE: u64 = 90_000
+priv const TEXT_TRIGRAMS: u64 = 600
+
+priv struct Trigrams { count: u64, scores: Vec<Scored> }
+
+@derive(Copy)
+priv struct Repeated { times: u64, trigram: u64 }
+
+@inline
+priv fn packed(a: u32, b: u32, c: u32) -> u64 { (a.to_u64() << 42) | (b.to_u64() << 21) | c.to_u64() }
+
+priv fn count_trigrams(lowercase: str) -> Map<u64, u64> {
+    let counts: Map<u64, u64> = Map.new()
+    let first: u32 = 0x20
+    let second: Option<u32> = .None
+    for c: u32 in lowercase.chars() {
+        let third: u32 = if is_stop_char(c) { 0x20 } else { c }
+        if second is .Some(middle) {
+            add_trigram(mut counts, first, middle, third)
+            first = middle
+        }
+        second = .Some(third)
+    }
+    if second is .Some(middle) { add_trigram(mut counts, first, middle, 0x20) }
+    counts
+}
+
+priv fn add_trigram(mut counts: Map<u64, u64>, a: u32, b: u32, c: u32) {
+    if b == 0x20 && (a == 0x20 || c == 0x20) { return }
+    let at = counts.ensure(packed(a, b, c), 0)
+    counts.with_value_mut(at) { mut times => times += 1 }
+}
+
+priv fn trigram_positions(lowercase: str) -> Map<u64, u64> {
+    let repeated: Vec<Repeated> = []
+    count_trigrams(lowercase).for_each { trigram, times => repeated.push(Repeated { times, trigram }) }
+    repeated.sort_by { a, b => if a.times == b.times { b.trigram.cmp(a.trigram) } else { b.times.cmp(a.times) } }
+    let positions: Map<u64, u64> = Map.new()
+    for i in 0..std.num.min(repeated.len(), TEXT_TRIGRAMS) { positions.insert(repeated[i].trigram, i) }
+    positions
+}
+
+priv fn trigram_scores(lowercase: str, profiles: [(Lang, str)]) -> Trigrams {
+    let positions = trigram_positions(lowercase)
+    let max = positions.len() * MAX_TRIGRAM_DISTANCE
+    let scores: Vec<Scored> = Vec.with_capacity(profiles.len)
+    for i in 0..profiles.len {
+        let (lang, profile) = profiles[i]
+        let score = (max - distance(profile, positions)).to_f64() / max.to_f64()
+        scores.push(Scored { lang, score })
+    }
+    Trigrams { count: positions.len(), scores }
+}
+
+priv fn distance(profile: str, positions: Map<u64, u64>) -> u64 {
+    let total: u64 = 0
+    let place: u64 = 0
+    let at: u64 = 0
+    while at < profile.len {
+        let a = profile.decode_char(at)
+        let b = profile.decode_char(at + a.len)
+        let c = profile.decode_char(at + a.len + b.len)
+        at += a.len + b.len + c.len
+        total += if positions.get_view(packed(a.c, b.c, c.c)) is .Some(position) {
+            if position > place { position - place } else { place - position }
+        } else {
+            MAX_TRIGRAM_DISTANCE
+        }
+        place += 1
+    }
+    if positions.len() < MAX_TRIGRAM_DISTANCE {
+        total -= (MAX_TRIGRAM_DISTANCE - positions.len()) * MAX_TRIGRAM_DISTANCE
+    }
+    std.num.min(total, MAX_TOTAL_DISTANCE)
+}

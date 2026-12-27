@@ -1,0 +1,9 @@
+/// Which writing system a character belongs to.
+namespace nz.unicode.script
+
+/// The script of `c`; `Common` for digits and punctuation, `Inherited` for accents.
+pub fn script(c: u32) -> Script {
+    if c >= SCRIPT_END { return .Unknown }
+    let block = SCRIPT_INDEX[(c >> SCRIPT_SHIFT).to_u64()].to_u32() << SCRIPT_SHIFT
+    SCRIPTS[SCRIPT_DATA[(block | (c & ((1 << SCRIPT_SHIFT) - 1))).to_u64()].to_u64()]
+}

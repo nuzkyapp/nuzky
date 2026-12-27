@@ -1,0 +1,63 @@
+namespace nz.unicode.answers
+
+@derive(Copy)
+pub struct Fnv1a { pub hash: u64 = 0xcbf2_9ce4_8422_2325 }
+
+pub fn Fnv1a.byte(mut a: Fnv1a, byte: u8) {
+    a.hash = (a.hash ^ byte.to_u64()).wrapping_mul(0x0100_0000_01b3)
+}
+
+pub fn Fnv1a.text(mut a: Fnv1a, text: str) {
+    let bytes: [u8] = text
+    for i in 0..bytes.len { a.byte(bytes[i]) }
+    a.byte(0xff)
+}
+
+pub fn Fnv1a.number(mut a: Fnv1a, number: u64) {
+    for i in 0..8u64 { a.byte(((number >> (i * 8)) & 0xff).to_u8()) }
+}
+
+@derive(Copy)
+pub struct SplitMix64 { pub state: u64 }
+
+pub fn SplitMix64.below(mut r: SplitMix64, limit: u64) -> u64 {
+    r.state = r.state.wrapping_add(0x9e37_79b9_7f4a_7c15)
+    let z = (r.state ^ (r.state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
+    (z ^ (z >> 31)) % limit
+}
+
+pub fn SplitMix64.text(mut r: SplitMix64, ranges: [(u32, u32)], longest: u64) -> str {
+    let count = r.below(longest + 1)
+    let text = ""
+    for _ in 0..count {
+        let range = ranges[r.below(ranges.len)]
+        let c = range.0 + r.below((range.1 - range.0).to_u64() + 1).to_u32()
+        if is_char(c) { text.push_scalar(c) }
+    }
+    text
+}
+
+pub fn is_char(c: u32) -> bool { c < 0xd800 || (c > 0xdfff && c < 0x110000) }
+
+pub fn same_for_every_character(known: [u64; 272], answer: (mut Fnv1a, u32) -> ()) -> Option<u64> {
+    for block in 0..272u64 {
+        let got = Fnv1a {}
+        for low in 0..0x1000u32 {
+            let c = block.to_u32() * 0x1000 + low
+            if is_char(c) { answer(mut got, c) }
+        }
+        if got.hash != known[block] { return .Some(block * 0x1000) }
+    }
+    .None
+}
+
+pub fn same_for_made_up_texts(known: [u64; 64], count: u64, answer: (mut Fnv1a, mut SplitMix64) -> ()) -> Option<u64> {
+    for batch in 0..64u64 {
+        let got = Fnv1a {}
+        let random = SplitMix64 { state: batch }
+        for _ in 0..count { answer(mut got, mut random) }
+        if got.hash != known[batch] { return .Some(batch) }
+    }
+    .None
+}

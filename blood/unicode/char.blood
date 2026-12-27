@@ -1,0 +1,98 @@
+/// What Rust's `char` tells about a character. A number that is no character has no property and maps to itself.
+namespace nz.unicode.char
+
+priv const ALPHABETIC: u8 = 1
+priv const NUMERIC: u8 = 2
+priv const LOWERCASE: u8 = 4
+priv const UPPERCASE: u8 = 8
+priv const CASED: u8 = 16
+priv const CASE_IGNORABLE: u8 = 32
+priv const COMBINING_MARK: u8 = 64
+
+@inline
+priv fn has(c: u32, flags: u8) -> bool {
+    if c >= FLAGS_END { return false }
+    let block = FLAGS_INDEX[(c >> FLAGS_SHIFT).to_u64()].to_u32() << FLAGS_SHIFT
+    FLAGS_DATA[(block | (c & ((1 << FLAGS_SHIFT) - 1))).to_u64()] & flags != 0
+}
+
+pub fn is_alphabetic(c: u32) -> bool { has(c, ALPHABETIC) }
+
+pub fn is_numeric(c: u32) -> bool { has(c, NUMERIC) }
+
+pub fn is_alphanumeric(c: u32) -> bool { has(c, ALPHABETIC | NUMERIC) }
+
+pub fn is_lowercase(c: u32) -> bool { has(c, LOWERCASE) }
+
+pub fn is_uppercase(c: u32) -> bool { has(c, UPPERCASE) }
+
+/// Whether the character is a mark, such as an accent, which combines with the one before it.
+pub fn is_combining_mark(c: u32) -> bool { has(c, COMBINING_MARK) }
+
+pub fn is_whitespace(c: u32) -> bool {
+    c == 0x20 || (c >= 0x9 && c <= 0xd) || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+pub fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7f && c < 0xa0) }
+
+/// Whether the character is a letter with a lower or upper case, or one of the two.
+pub fn is_cased(c: u32) -> bool { has(c, CASED) }
+
+/// Whether the character does not count when a text tells where a word ends, such as an apostrophe or an accent.
+pub fn is_case_ignorable(c: u32) -> bool { has(c, CASE_IGNORABLE) }
+
+@inline
+priv fn case_deltas(c: u32) -> (i32, i32) {
+    if c >= CASE_END { return (0, 0) }
+    let block = CASE_INDEX[(c >> CASE_SHIFT).to_u64()].to_u32() << CASE_SHIFT
+    CASE_DELTAS[CASE_DATA[(block | (c & ((1 << CASE_SHIFT) - 1))).to_u64()].to_u64()]
+}
+
+priv fn several(c: u32, known: [(u32, str)]) -> Option<view str> from { known } {
+    let from: u64 = 0
+    let to = known.len
+    while from < to {
+        let at = (from + to) / 2
+        if known[at].0 == c { return .Some(known[at].1) }
+        if known[at].0 < c { from = at + 1 } else { to = at }
+    }
+    .None
+}
+
+/// Appends the lower case of `c`, which may be several characters. A sigma is always `σ`: only a whole text tells where a
+/// word ends.
+pub fn push_lowercase(mut out: str, c: u32) {
+    let delta = case_deltas(c).0
+    if delta != 0 || c < 0x80 {
+        out.push_scalar((c.to_i32() + delta).to_u32())
+    } else if several(c, LOWER_SEVERAL) is .Some(text) {
+        out.push(text)
+    } else {
+        out.push_scalar(c)
+    }
+}
+
+/// Appends the upper case of `c`, which may be several characters, such as "SS" for `ß`.
+pub fn push_uppercase(mut out: str, c: u32) {
+    let delta = case_deltas(c).1
+    if delta != 0 || c < 0x80 {
+        out.push_scalar((c.to_i32() + delta).to_u32())
+    } else if several(c, UPPER_SEVERAL) is .Some(text) {
+        out.push(text)
+    } else {
+        out.push_scalar(c)
+    }
+}
+
+pub fn to_lowercase(c: u32) -> str {
+    let out = ""
+    push_lowercase(mut out, c)
+    out
+}
+
+pub fn to_uppercase(c: u32) -> str {
+    let out = ""
+    push_uppercase(mut out, c)
+    out
+}

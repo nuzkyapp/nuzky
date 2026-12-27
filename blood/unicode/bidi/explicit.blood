@@ -1,0 +1,103 @@
+namespace nz.unicode.bidi
+
+@derive(Copy, Eq)
+priv enum OverrideStatus { Neutral, RTL, LTR, Isolate }
+
+@derive(Copy)
+priv struct Status { level: Level, status: OverrideStatus }
+
+@inline
+priv fn overridden(status: OverrideStatus, class: BidiClass) -> BidiClass {
+    match status {
+        .RTL => .R,
+        .LTR => .L,
+        .Neutral | .Isolate => class,
+    }
+}
+
+priv fn resolve_explicit(
+    text: str,
+    paragraph_level: Level,
+    original_classes: [BidiClass],
+    mut levels: [Level],
+    mut classes: Vec<BidiClass>,
+) -> Vec<LevelRun> {
+    let stack: Vec<Status> = [Status { level: paragraph_level, status: .Neutral }]
+    let overflow_isolates: u64 = 0
+    let overflow_embeddings: u64 = 0
+    let valid_isolates: u64 = 0
+    let runs: Vec<LevelRun> = []
+    let run_level = Level.ltr()
+    let run_start: u64 = 0
+    for (at, c) in text.char_indices() {
+        let class = original_classes[at]
+        let last = stack[stack.len() - 1]
+        match class {
+            .RLE | .LRE | .RLO | .LRO | .RLI | .LRI | .FSI => {
+                levels[at] = last.level
+                let is_isolate = class == .RLI || class == .LRI || class == .FSI
+                if is_isolate { classes[at] = overridden(last.status, class) }
+                let is_rtl = class == .RLE || class == .RLO || class == .RLI
+                let number = last.level.number
+                let deeper = explicit_level(if is_rtl { (number + 1) | 1 } else { (number + 2) & 0xfe })
+                if deeper is .Some(level) && overflow_isolates == 0 && overflow_embeddings == 0 {
+                    let status: OverrideStatus = match class {
+                        .RLO => .RTL,
+                        .LRO => .LTR,
+                        .RLI | .LRI | .FSI => .Isolate,
+                        _ => .Neutral,
+                    }
+                    stack.push(Status { level, status })
+                    if is_isolate { valid_isolates += 1 } else { levels[at] = level }
+                } else if is_isolate {
+                    overflow_isolates += 1
+                } else if overflow_isolates == 0 {
+                    overflow_embeddings += 1
+                }
+                if !is_isolate { classes[at] = .BN }
+            }
+            .PDI => {
+                if overflow_isolates > 0 {
+                    overflow_isolates -= 1
+                } else if valid_isolates > 0 {
+                    overflow_embeddings = 0
+                    while stack[stack.len() - 1].status != .Isolate { stack.truncate(stack.len() - 1) }
+                    stack.truncate(stack.len() - 1)
+                    valid_isolates -= 1
+                }
+                let last = stack[stack.len() - 1]
+                levels[at] = last.level
+                classes[at] = overridden(last.status, class)
+            }
+            .PDF => {
+                if overflow_isolates == 0 {
+                    if overflow_embeddings > 0 {
+                        overflow_embeddings -= 1
+                    } else if last.status != .Isolate && stack.len() >= 2 {
+                        stack.truncate(stack.len() - 1)
+                    }
+                }
+                levels[at] = stack[stack.len() - 1].level
+                classes[at] = .BN
+            }
+            .B => {}
+            _ => {
+                levels[at] = last.level
+                if class != .BN { classes[at] = overridden(last.status, class) }
+            }
+        }
+        for i in 1..char_len(c) {
+            levels[at + i] = levels[at]
+            classes[at + i] = classes[at]
+        }
+        if at == 0 {
+            run_level = levels[at]
+        } else if !removed_by_x9(class) && levels[at] != run_level {
+            runs.push(LevelRun { start: run_start, end: at })
+            run_level = levels[at]
+            run_start = at
+        }
+    }
+    if levels.len > run_start { runs.push(LevelRun { start: run_start, end: levels.len }) }
+    runs
+}

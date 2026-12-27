@@ -1,0 +1,37 @@
+namespace nz.unicode
+
+test "made up texts have the cases they have in Rust" {
+    let differs = nz.unicode.answers.same_for_made_up_texts(nz.unicode.answers.CASED_TEXTS, 200) { mut got, mut random =>
+        let text = random.text(nz.unicode.answers.CASED_TEXT, 12)
+        got.text(to_lowercase(text))
+        got.text(to_uppercase(text))
+    }
+    assert differs == .None
+}
+
+test "every character is trimmed as in Rust" {
+    let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.TRIMMED) { mut got, c =>
+        let one = std.text.from_scalar(c)
+        let text = "$one a${one}b $one"
+        got.text(trim(text))
+        got.text(trim_start(text))
+        got.text(trim_end(text))
+        for word in split_whitespace(text) { got.text(word) }
+    }
+    assert differs == .None
+}
+
+test "case grows and depends on the word" {
+    assert to_uppercase("Příliš straße ﬁ") == "PŘÍLIŠ STRASSE FI"
+    assert to_lowercase("ΌΣΟΣ ΧΑΟΣ. Σ") == "όσος χαος. σ"
+    assert to_lowercase("İ") == "i\u{307}"
+}
+
+test "cuts what the caller names" {
+    let edge = "„(Ahoj, 2×!)“"
+    assert trim_matches(edge, { c => !nz.unicode.char.is_alphanumeric(c) }) == "Ahoj, 2"
+    assert trim_start_matches(edge, { c => !nz.unicode.char.is_alphanumeric(c) }) == "Ahoj, 2×!)“"
+    assert trim_end_matches(edge, { c => !nz.unicode.char.is_alphanumeric(c) }) == "„(Ahoj, 2"
+    assert trim_matches("...", { c => c == 0x2e }) == ""
+    assert trim("\u{a0}\u{2003}") == ""
+}

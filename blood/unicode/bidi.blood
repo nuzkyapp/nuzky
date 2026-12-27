@@ -1,0 +1,193 @@
+/// The direction of text by the bidirectional algorithm of Unicode (UAX #9) as `unicode-bidi` has it: the paragraphs of
+/// a text and the level of each of its bytes. A level is even for text that runs to the right and odd for text that runs
+/// to the left.
+namespace nz.unicode.bidi
+
+/// How a character takes part in the algorithm (UAX #9, table 4).
+@derive(Copy, Eq, Show)
+pub enum BidiClass { AL, AN, B, BN, CS, EN, ES, ET, FSI, L, LRE, LRI, LRO, NSM, ON, PDF, PDI, R, RLE, RLI, RLO, S, WS }
+
+priv const CLASSES: [BidiClass; 23] = [
+    .AL, .AN, .B, .BN, .CS, .EN, .ES, .ET, .FSI, .L, .LRE, .LRI, .LRO, .NSM, .ON, .PDF, .PDI, .R, .RLE, .RLI, .RLO, .S,
+    .WS,
+]
+
+pub fn bidi_class(c: u32) -> BidiClass {
+    if c >= BIDI_CLASS_END { return .L }
+    let block = BIDI_CLASS_INDEX[(c >> BIDI_CLASS_SHIFT).to_u64()].to_u32() << BIDI_CLASS_SHIFT
+    CLASSES[BIDI_CLASS_DATA[(block | (c & ((1 << BIDI_CLASS_SHIFT) - 1))).to_u64()].to_u64()]
+}
+
+@derive(Copy, Eq, Show)
+priv struct MatchedOpeningBracket { opening: u32, is_open: bool }
+
+priv fn matched_opening_bracket(c: u32) -> Option<MatchedOpeningBracket> {
+    let from: u64 = 0
+    let to = BRACKETS.len
+    while from < to {
+        let at = (from + to) / 2
+        let (bracket, opening, is_open) = BRACKETS[at]
+        if bracket == c { return .Some(MatchedOpeningBracket { opening, is_open }) }
+        if bracket < c { from = at + 1 } else { to = at }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { OutOfRangeNumber }
+
+priv const MAX_EXPLICIT_DEPTH: u8 = 125
+priv const MAX_IMPLICIT_DEPTH: u8 = 126
+
+/// How deep a character is nested in text of the other direction.
+@derive(Copy, Eq, Ord, Show)
+pub struct Level { pub number: u8 }
+
+pub fn Level.ltr() -> Level { Level { number: 0 } }
+
+pub fn Level.rtl() -> Level { Level { number: 1 } }
+
+pub fn Level.new(number: u8) -> Level fails { Error } {
+    if number > MAX_IMPLICIT_DEPTH { fail .OutOfRangeNumber }
+    Level { number }
+}
+
+pub fn Level.is_ltr(level: Level) -> bool { level.number % 2 == 0 }
+
+pub fn Level.is_rtl(level: Level) -> bool { level.number % 2 == 1 }
+
+pub fn Level.lower(mut level: Level, amount: u8) fails { Error } {
+    if amount > level.number { fail .OutOfRangeNumber }
+    level.number -= amount
+}
+
+/// The lowest odd level that is not below this one.
+pub fn Level.new_lowest_ge_rtl(level: Level) -> Level fails { Error } { Level.new(level.number | 1)? }
+
+priv fn explicit_level(number: u8) -> Option<Level> {
+    if number <= MAX_EXPLICIT_DEPTH { .Some(Level { number }) } else { .None }
+}
+
+priv fn class_of(level: Level) -> BidiClass { if level.is_rtl() { .R } else { .L } }
+
+/// A part of a text, from the byte `start` up to the byte `end`.
+@derive(Copy, Eq, Show)
+pub struct LevelRun { pub start: u64, pub end: u64 }
+
+pub fn LevelRun.len(run: LevelRun) -> u64 { run.end - run.start }
+
+@derive(Copy, Eq, Show)
+pub struct ParagraphInfo {
+    /// With the separator at its end.
+    pub range: LevelRun,
+    pub level: Level,
+}
+
+/// What the algorithm finds out about a text. Each byte has a class and a level, so those of a longer character repeat.
+@derive(Eq, Show)
+pub struct BidiInfo {
+    pub original_classes: Vec<BidiClass>,
+    pub levels: Vec<Level>,
+    pub paragraphs: Vec<ParagraphInfo>,
+}
+
+@derive(Eq, Show)
+priv struct InitialInfo {
+    original_classes: Vec<BidiClass> = [],
+    paragraphs: Vec<ParagraphInfo> = [],
+    is_pure_ltr: Vec<bool> = [],
+}
+
+@inline
+priv fn char_len(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+priv fn initial_info(text: str, default_level: Option<Level>) -> InitialInfo {
+    let info = InitialInfo { original_classes: Vec.with_capacity(text.len) }
+    let isolates: Vec<u64> = []
+    let start: u64 = 0
+    let level = default_level
+    let is_pure_ltr = true
+    for (at, c) in text.char_indices() {
+        let class = bidi_class(c)
+        let len = char_len(c)
+        for _ in 0..len { info.original_classes.push(class) }
+        match class {
+            .B => {
+                info.paragraphs.push(ParagraphInfo {
+                    range: LevelRun { start, end: at + len },
+                    level: level ?? Level.ltr(),
+                })
+                info.is_pure_ltr.push(is_pure_ltr)
+                start = at + len
+                level = default_level
+                is_pure_ltr = true
+                isolates.clear()
+            }
+            .L | .R | .AL => {
+                if class != .L { is_pure_ltr = false }
+                if isolates.is_empty() {
+                    if level.is_none() { level = .Some(if class == .L { Level.ltr() } else { Level.rtl() }) }
+                } else {
+                    let isolate = isolates[isolates.len() - 1]
+                    if info.original_classes[isolate] == .FSI {
+                        for i in 0..3u64 { info.original_classes[isolate + i] = if class == .L { .LRI } else { .RLI } }
+                    }
+                }
+            }
+            .AN | .LRE | .RLE | .LRO | .RLO => { is_pure_ltr = false }
+            .RLI | .LRI | .FSI => {
+                is_pure_ltr = false
+                isolates.push(at)
+            }
+            .PDI => { if !isolates.is_empty() { isolates.truncate(isolates.len() - 1) } }
+            _ => {}
+        }
+    }
+    if start < text.len {
+        info.paragraphs.push(ParagraphInfo {
+            range: LevelRun { start, end: text.len },
+            level: level ?? Level.ltr(),
+        })
+        info.is_pure_ltr.push(is_pure_ltr)
+    }
+    info
+}
+
+/// Finds the paragraphs of a text and the levels of its bytes. Without `default_level` the first letter of a paragraph
+/// decides its direction.
+pub fn BidiInfo.new(text: str, default_level: Option<Level>) -> BidiInfo {
+    let InitialInfo { original_classes, paragraphs, is_pure_ltr } = initial_info(text, default_level)
+    let levels: Vec<Level> = Vec.with_capacity(text.len)
+    for i in 0..paragraphs.len() {
+        let paragraph = paragraphs[i]
+        let range = paragraph.range
+        for _ in 0..range.len() { levels.push(paragraph.level) }
+        if paragraph.level == Level.ltr() && is_pure_ltr[i] { continue }
+        resolve_paragraph(
+            text[range.start..range.end],
+            paragraph.level,
+            original_classes.view_of()[range.start..range.end],
+            mut levels.slice_mut(range.start, range.end),
+        )
+    }
+    BidiInfo { original_classes, levels, paragraphs }
+}
+
+priv fn resolve_paragraph(
+    text: str,
+    paragraph_level: Level,
+    original_classes: [BidiClass],
+    mut levels: [Level],
+) {
+    let classes = original_classes.to_vec()
+    let runs = resolve_explicit(text, paragraph_level, original_classes, mut levels, mut classes)
+    let sequences = isolating_run_sequences(paragraph_level, original_classes, levels, move runs)
+    for sequence in sequences {
+        resolve_weak(text, sequence, mut classes)
+        resolve_neutral(text, sequence, levels, original_classes, mut classes)
+    }
+    resolve_levels(classes, mut levels)
+    for i in 0..levels.len {
+        if removed_by_x9(original_classes[i]) { levels[i] = if i > 0 { levels[i - 1] } else { paragraph_level } }
+    }
+}
