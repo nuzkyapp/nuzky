@@ -1,4 +1,4 @@
-import { AlertCircle, AudioLines, Check, Copy, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, WifiOff, X } from "lucide-react";
+import { AlertCircle, AudioLines, Check, ChevronDown, Copy, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, WifiOff, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../../lib/api";
 import { loadAgents, useAgent } from "../../lib/agent";
@@ -11,7 +11,7 @@ import { SONG, useTour } from "../../lib/tour";
 import type { Sound, SoundKind } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
 import { ChatGptLogo } from "../ChatGptLogo";
-import { Button, Chip, IconButton, LockReason, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
+import { Button, Chip, ElapsedSince, IconButton, LockReason, Menu, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
 import { GetYtdlp, Nowrap } from "../YoutubeDialog";
 
 /** Round row action, as on the project's own audio. */
@@ -249,6 +249,48 @@ const LENGTHS: Record<SoundKind, { seconds: number[]; usual: number }> = {
   music: { seconds: [15, 30, 60, 120], usual: 30 },
 };
 
+const lengthLabel = (seconds: number) => (seconds < 60 ? `${seconds} s` : `${seconds / 60} min`);
+
+/** How long the made sound will be, as a small button that opens the choices. */
+function LengthMenu({ kind, seconds, onChange }: { kind: SoundKind; seconds: number; onChange: (seconds: number) => void }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; align: "end"; keyboard: boolean; opener: HTMLElement } | null>(null);
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        aria-label={`Length: ${lengthLabel(seconds)}`}
+        title="Length"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.right, y: r.bottom + 4, align: "end", keyboard: e.detail === 0, opener: e.currentTarget });
+        }}
+        className="tabular flex h-7 shrink-0 items-center gap-1 rounded-md pr-1.5 pl-2 text-[12px] font-medium text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg aria-expanded:bg-white/[.08] aria-expanded:text-fg"
+      >
+        {lengthLabel(seconds)}
+        <ChevronDown size={12} />
+      </button>
+      {menu && (
+        <Menu
+          label="Length"
+          at={menu}
+          keyboard={menu.keyboard}
+          minWidth={120}
+          onClose={() => {
+            menu.opener.focus({ preventScroll: true });
+            setMenu(null);
+          }}
+          items={LENGTHS[kind].seconds.map((length) => ({ label: lengthLabel(length), checked: length === seconds, run: () => onChange(length) }))}
+        />
+      )}
+    </>
+  );
+}
+
+const MAKE_ROW = "flex w-full items-center gap-2.5 rounded-xl p-1.5 text-left";
+const MAKE_TILE = "flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-white/[.07] text-fg";
+
 /** Has ChatGPT make what is typed in the search, when Codex, which reaches it, is on this computer. */
 function MakeSound({ kind }: { kind: SoundKind }) {
   const typed = useSounds((s) => s.search[kind].query.trim());
@@ -259,49 +301,68 @@ function MakeSound({ kind }: { kind: SoundKind }) {
   useEffect(() => {
     if (!agents) void loadAgents();
   }, [agents]);
+  if (!agents?.some((a) => a.id === "codex" && a.path)) return null;
   const here = making?.kind === kind ? making : null;
-  const description = here?.description ?? typed;
-  if (!description || !agents?.some((a) => a.id === "codex" && a.path)) return null;
+  const what = kind === "music" ? "music" : "a sound";
+  if (!here && !typed)
+    return (
+      <button
+        type="button"
+        onClick={(e) => e.currentTarget.closest("[data-sound-library]")?.querySelector<HTMLElement>("input[type=search]")?.focus()}
+        className={`mb-1 shrink-0 transition-colors duration-[120ms] ease-out hover:bg-raised ${MAKE_ROW}`}
+      >
+        <span className={MAKE_TILE}>
+          <ChatGptLogo size={18} />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[13px] text-fg">Make {what} with ChatGPT</span>
+          <span className="truncate text-[12px] text-muted">Describe it in the search</span>
+        </span>
+      </button>
+    );
   const busy = making && !here ? "ChatGPT is making another sound" : null;
   const error = !here && failed?.kind === kind && failed.description === typed ? failed.text : null;
   return (
-    <section aria-label="Make with ChatGPT" className="mb-1 flex flex-col gap-2 p-1.5">
-      <div className="flex items-center gap-2.5">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-white/[.07] text-fg">
-          {here ? <Loader2 size={16} className="animate-spin" /> : <ChatGptLogo size={18} />}
+    // Making a sound edits no project, so an agent's run does not lock it.
+    <LockReason.Provider value={null}>
+      <section aria-label="Make with ChatGPT" className="mb-1 flex shrink-0 flex-col">
+        <div className={MAKE_ROW} title={here?.description}>
+          <div className={MAKE_TILE}>{here ? <Loader2 size={16} className="animate-spin text-accent" /> : <ChatGptLogo size={18} />}</div>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-[13px] text-fg" role={here ? "status" : undefined}>
+              {here ? `Making ${what}` : kind === "music" ? "New music" : "New sound"}
+            </span>
+            <span className="tabular truncate text-[12px] text-muted">
+              {here ? (
+                <>
+                  ChatGPT · <ElapsedSince start={here.startedAt} />
+                </>
+              ) : (
+                "With ChatGPT"
+              )}
+            </span>
+          </div>
+          {here ? (
+            <Button className="h-7 shrink-0 text-[12px]" aria-label={`Stop making ${here.description}`} onClick={() => api.soundCancel("make-sound")}>
+              Stop
+            </Button>
+          ) : (
+            <>
+              <LengthMenu kind={kind} seconds={seconds} onChange={setSeconds} />
+              <Button className="h-7 shrink-0 text-[12px]" aria-label={`Make ${typed} with ChatGPT`} title="Uses some of your ChatGPT plan" onClick={() => makeSound(kind, typed, seconds)} {...lockedProps(busy)}>
+                Make
+              </Button>
+            </>
+          )}
         </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5" role={here ? "status" : undefined}>
-          <span className="truncate text-[13px] text-fg" title={description}>
-            {here ? "Making" : "Make"} “{description}”
-          </span>
-          <span className="truncate text-[12px] text-muted">With ChatGPT</span>
-        </div>
-        {here ? (
-          <Button className="h-7 shrink-0 text-[12px]" onClick={() => api.soundCancel("make-sound")}>
-            Stop
-          </Button>
-        ) : (
-          <Button className="h-7 shrink-0 text-[12px]" title="Uses some of your ChatGPT plan" onClick={() => makeSound(kind, typed, seconds)} {...lockedProps(busy)}>
-            Make
-          </Button>
+        {error && (
+          <div role="alert" className="flex items-start gap-2 px-1.5 pt-1 pb-1.5 text-[12px] text-muted">
+            <AlertCircle size={14} className="mt-px shrink-0 text-warn" />
+            <span className="min-w-0 flex-1 select-text">{plainError(error)}</span>
+          </div>
         )}
-      </div>
-      {!here && (
-        <div role="group" aria-label="Length" className="flex flex-wrap gap-1.5 pl-[50px]">
-          {LENGTHS[kind].seconds.map((length) => (
-            <Chip key={length} pressed={length === seconds} onClick={() => setSeconds(length)}>
-              {length < 60 ? `${length} s` : `${length / 60} min`}
-            </Chip>
-          ))}
-        </div>
-      )}
-      {error && (
-        <div role="alert" className="flex items-start gap-2 text-[12px] text-muted">
-          <AlertCircle size={14} className="mt-px shrink-0 text-warn" />
-          <span className="min-w-0 flex-1 select-text">{plainError(error)}</span>
-        </div>
-      )}
-    </section>
+      </section>
+    </LockReason.Provider>
   );
 }
 
@@ -551,7 +612,7 @@ export function SoundLibrary({ kind }: { kind: SoundKind }) {
     };
   }, []);
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div data-sound-library className="relative flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-1.5 px-3.5 pt-1 pb-2">
         <SoundSearch kind={kind} />
         <div ref={sourcesButton} className="contents">

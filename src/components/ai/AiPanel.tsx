@@ -88,7 +88,7 @@ import { chose } from "../../lib/exit";
 import { openSettings } from "../../lib/settings";
 import { AI_EDITING, openRecap, undoRun, useAiLocked, useEditor } from "../../lib/store";
 import { formatTime, whenLabel } from "../../lib/time";
-import { Button, IconButton, LockReason, ProgressBar, SegThumb, Segmented, lockedProps, tabListKeys } from "../ui";
+import { Button, ElapsedSince, IconButton, LockReason, ProgressBar, SegThumb, Segmented, lockedProps, tabListKeys } from "../ui";
 import { answerModelQuestion, questionTitle } from "../ModelQuestionDialog";
 import { AgentMark } from "./AgentMark";
 import { formatBytes } from "../settings/parts";
@@ -1215,14 +1215,7 @@ function Chip({ icon, children, onRemove, label }: { icon: ReactNode; children: 
 
 export function Elapsed() {
   // The start lives in the store, so moving the panel during a run does not restart the count.
-  const start = useAgent((s) => s.startedAt) ?? Date.now();
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const id = window.setInterval(() => tick((n) => n + 1), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  const s = Math.floor((Date.now() - start) / 1000);
-  return <>{`${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`}</>;
+  return <ElapsedSince start={useAgent((s) => s.startedAt)} />;
 }
 
 /** Pasting holds the whole file in memory on its way; + reads a larger one from its place instead. */

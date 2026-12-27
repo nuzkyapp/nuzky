@@ -1638,6 +1638,17 @@ export function KeyCaps({ chord, className = "" }: { chord: string | undefined; 
   );
 }
 
+/** The time since `start`, in ms as Date.now() gives it, counting by the second. */
+export function ElapsedSince({ start }: { start: number | null }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const s = start === null ? 0 : Math.floor((Date.now() - start) / 1000);
+  return <>{`${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`}</>;
+}
+
 export type MenuEntry =
   | {
       label: string;

@@ -32,7 +32,7 @@ type State = {
   /** Songs from YouTube links and sounds ChatGPT made, already in the sound library, from any project. */
   downloaded: Sound[];
   /** What ChatGPT is making now, one sound at a time. */
-  making: { kind: SoundKind; description: string } | null;
+  making: { kind: SoundKind; description: string; startedAt: number } | null;
   /** Why the last sound was not made, under the words it was asked with. */
   makeError: { kind: SoundKind; description: string; text: string } | null;
   search: Record<SoundKind, Search>;
@@ -97,7 +97,7 @@ export const madeByChatGpt = (sound: Sound) => sound.id.startsWith("openai:");
 /** Has ChatGPT make the sound; it then leads the ones it made in the library, to be played and added like any other. */
 export async function makeSound(kind: SoundKind, description: string, seconds: number) {
   if (useSounds.getState().making) return;
-  useSounds.setState({ making: { kind, description }, makeError: null });
+  useSounds.setState({ making: { kind, description, startedAt: Date.now() }, makeError: null });
   try {
     const sound = await api.soundMake(description, kind, seconds);
     useSounds.setState((s) => ({ downloaded: [sound, ...s.downloaded.filter((d) => d.id !== sound.id)] }));
