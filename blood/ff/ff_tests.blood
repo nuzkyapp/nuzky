@@ -461,6 +461,7 @@ test "what cannot be made is refused with its reason" {
         assert (try Frame.crop(mut f, 16, 0, 0, 0)) is .Err(_)
         assert try { Frame.close(Frame.from_hardware(f, false)?); false } catch { Error { .. } => true }
         assert encoder(["libnothing", "libx264"]) == .Some("libx264")
+        assert processors() >= 1
         assert encoder_of("mjpeg") == .Some("mjpeg") && encoder_of("nothing") == .None
         assert pixel("yuva444p10le") == .Some(Pixel { planes: 4, alpha: true, rgb: false, chroma_width: 0, chroma_height: 0 })
         assert pixel("pal8") == .Some(Pixel { planes: 1, alpha: true, rgb: true, chroma_width: 0, chroma_height: 0 }) && pixel("nothing") == .None

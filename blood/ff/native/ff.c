@@ -94,6 +94,13 @@ const char *nz_ff_demuxer(uint64_t *at) {
   *at = (uint64_t)(uintptr_t)opaque;
   return f ? f->name : NULL;
 }
+int32_t nz_ff_x86(void) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+  return 1;
+#else
+  return 0;
+#endif
+}
 AVFormatContext *nz_ff_open(const char *path, const uint8_t *options, size_t n, int32_t find_info, int32_t *code) {
   AVFormatContext *f = NULL;
   AVDictionary *o = dictionary(options, n);

@@ -76,6 +76,8 @@ pub shareable extern service Ff {
     priv fn no_encoder() -> i32 = "nz_ff_no_encoder"
     priv fn no_device() -> i32 = "nz_ff_no_device"
     priv fn error(code: i32, mut out: [u8]) -> u64 = "nz_ff_error"
+    priv fn processors() -> i32 = "av_cpu_count"
+    priv fn x86() -> i32 = "nz_ff_x86"
 
     priv fn demuxer(mut at: u64) -> Option<str> = "nz_ff_demuxer"
     priv fn open(path: std.ffi.CStr, options: [u8], find_info: i32, mut code: i32) -> Option<Input> = "nz_ff_open"
@@ -192,6 +194,12 @@ pub shareable extern service Ff {
 pub fn rescale(value: i64, from_: Rational, to: Rational, down: bool) -> i64 needs { Ff } {
     Ff.rescale(value, from_.num, from_.den, to.num, to.den, flag(down))
 }
+
+/// How many processors this program may use, at least 1.
+pub fn processors() -> u32 needs { Ff } { std.num.max(Ff.processors(), 1).to_u32() }
+
+/// Whether swscale runs its code for x86, which rounds some conversions another way.
+pub fn on_x86() -> bool needs { Ff } { Ff.x86() != 0 }
 
 priv fn flag(on: bool) -> i32 { if on { 1 } else { 0 } }
 
