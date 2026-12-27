@@ -77,7 +77,8 @@ const HOUSEKEEPING: &str = "welcome to|welcome back|good morning|good afternoon|
      dobrý den|dobré ráno|dobré odpoledne|dobrý večer|vítejte|vítám vás|ahoj všichni|děkuji za pozornost|\
      děkuju za pozornost|díky za pozornost|děkuji vám|děkuju vám|moc děkuji|moc děkuju|děkuju moc|děkuji moc|moc díky|díky moc|na shledanou|nashledanou|odběr|odebírejte|sponzor|\
      nějaké dotazy|nějaké otázky|nějaký dotaz|otázky prosím|máte někdo|další dotaz|titulky vytvořil|subtitles by";
-/// Recognition this unsure of the words of a moment often wrote others than were said.
+/// Recognition this unsure of the words of a moment often wrote others than were said, unless it is no surer of the rest
+/// of the recording, as in a language it knows less.
 const MIN_SURE: f32 = 0.75;
 
 /// What speaks for a moment, the strongest first.
@@ -167,6 +168,8 @@ fn pick(
         played[i + 1] = played[i] + (words[i].end_us - words[i].start_us).max(0) + gap.min(pause_us);
         silent[i + 1] = silent[i] + gap;
     }
+    let usual = median(sentences.iter().map(|s| f64::from(s.sure)).collect()).unwrap_or(0.0) as f32;
+    let least_sure = MIN_SURE.min(usual);
     let mut all = Vec::new();
     for (i, first) in sentences.iter().enumerate() {
         if first.out || first.opening < MIN_OPENING {
@@ -194,7 +197,7 @@ fn pick(
                 continue;
             }
             let sure = sure / (last.to - first.from + 1) as f32;
-            if sure < MIN_SURE {
+            if sure < least_sure {
                 continue;
             }
             let lively = (lively / raw as f32).clamp(-1.0, 1.0);
