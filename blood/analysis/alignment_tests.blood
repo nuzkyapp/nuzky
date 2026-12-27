@@ -1,0 +1,201 @@
+/// Word times on real Czech connected speech, against boundaries checked by hand.
+namespace nz.analysis.align
+
+/// How far past the hand-checked range a boundary may land. The ranges already hold the whole closure or transition where
+/// cutting clips neither word. Deleting a word in connected speech cuts at the boundary itself, because the cut margins
+/// shrink to half the gap between the words. 40 ms past the range is two model frames: it can clip the edge of one
+/// consonant, never a syllable. Whisper's estimates, even after `align_words`, miss by up to 270 ms here.
+priv const TOLERANCE_US: i64 = 40000
+/// Most boundaries must land in their range, not just near it.
+priv const MEAN_US: i64 = 15000
+/// Soft boundaries are vowel and glide transitions the eye cannot place exactly.
+priv const SOFT_TOLERANCE_US: i64 = 60000
+
+priv const MODELS: str = "tmp-test/xdg/data/nuzky/models"
+priv const TURBO: str = "ggml-large-v3-turbo-q5_0.bin"
+
+priv struct Boundary { kind: str, word: u64, from_us: i64, to_us: i64, sharp: bool }
+
+/// The words of the recording and the boundaries between them checked by hand.
+priv struct Reference { words: Vec<str> = [], boundaries: Vec<Boundary> = [], sharp: u64 = 0 }
+
+priv fn us(text: str) -> i64 fails { std.Malformed } { std.f64.round(std.num.parse_f64(text)? * 1e6).to_i64() }
+
+priv fn reference() -> Reference needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let out = Reference {}
+    for line in std.sys.Fs.read_text("crates/analysis/tests/data/krysar-cs-boundaries.tsv")?.lines() {
+        if line.starts_with("#") || std.text.trim(line).is_empty() { continue }
+        let f = std.text.split(line, "\t")
+        if f[0] == "word" {
+            out.words.push(f[2].clone())
+            continue
+        }
+        let sharp = f[4] == "sharp"
+        if sharp { out.sharp += 1 }
+        out.boundaries.push(Boundary {
+            kind: f[0].clone(), word: std.text.parse_u64(f[1])?, from_us: us(f[2])?, to_us: us(f[3])?, sharp,
+        })
+    }
+    out
+}
+
+@derive(Eq, Show) priv struct Score { scored: u64 = 0, mean: i64 = 0, worst: i64 = 0, soft_worst: i64 = 0 }
+
+/// How far each boundary of `words` lands past its range. A join is where the cut between the two words falls: the middle
+/// of the gap between them. Recognised words are matched to the reference by their spelling, so a misheard letter or two
+/// still matches.
+priv fn Reference.score(r: Reference, words: [nz.model.speech.Word]) -> Score {
+    let matched = match_words(r.words, words)
+    let score = Score {}
+    let total: i64 = 0
+    for b in r.boundaries {
+        let time: Option<i64> = .None
+        if b.kind == "onset" && matched[b.word] is .Some(w) { time = .Some(words[w].start_us) }
+        if b.kind == "offset" && matched[b.word] is .Some(w) { time = .Some(words[w].end_us) }
+        if b.kind == "join" && matched[b.word - 1] is .Some(l) && matched[b.word] == .Some(l + 1) {
+            time = .Some((words[l].end_us + words[l + 1].start_us) / 2)
+        }
+        let .Some(at) = time else { continue }
+        let past = std.num.max(std.num.max(b.from_us - at, at - b.to_us), 0)
+        if b.sharp {
+            score.scored += 1
+            total += past
+            score.worst = std.num.max(score.worst, past)
+        } else {
+            score.soft_worst = std.num.max(score.soft_worst, past)
+        }
+    }
+    score.mean = total / std.num.max(score.scored, 1).to_i64()
+    score
+}
+
+/// The first three letters, without case or diacritics.
+priv fn key(text: str) -> str {
+    let out = ""
+    let left: u64 = 3
+    for c in nz.unicode.nfd(text).chars() {
+        if !nz.unicode.char.is_alphanumeric(c) || left == 0 { continue }
+        nz.unicode.char.push_lowercase(mut out, c)
+        left -= 1
+    }
+    out
+}
+
+/// For each reference word, the recognised word that says it, in order: the longest common subsequence of words alike.
+priv fn match_words(reference: [str], words: [nz.model.speech.Word]) -> Vec<Option<u64>> {
+    let a = reference.to_vec().map { w => key(w) }
+    let b = words.to_vec().map { w => key(w.text) }
+    let row = b.len() + 1
+    let table: Vec<u64> = Vec.filled<u64>((a.len() + 1) * row, 0)
+    for back in 1..=a.len() {
+        let i = a.len() - back
+        for gone in 1..=b.len() {
+            let j = b.len() - gone
+            table[i * row + j] = if a[i] == b[j] {
+                table[(i + 1) * row + j + 1] + 1
+            } else {
+                std.num.max(table[(i + 1) * row + j], table[i * row + j + 1])
+            }
+        }
+    }
+    let matched: Vec<Option<u64>> = Vec.filled<Option<u64>>(a.len(), .None)
+    let (i, j) = (0u64, 0u64)
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            matched[i] = .Some(j)
+            i += 1
+            j += 1
+        } else if table[(i + 1) * row + j] >= table[i * row + j + 1] {
+            i += 1
+        } else {
+            j += 1
+        }
+    }
+    matched
+}
+
+@tag("models") @timeout(ms: 300000) test "connected_czech_speech_is_timed_to_its_word_boundaries" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-alignment")?
+        defer temp.close_quiet()
+        let cache = temp.path().clone()
+        let asset = nz.engine.media.probe("tmp-test/krysar-cs.wav", "krysar")?
+        let (recognised, regions) = nz.analysis.transcribe_by_region<nz.engine.Error>(
+            .Asset { asset, cache }, "$MODELS/$TURBO", "$MODELS/${nz.analysis.VAD_MODEL}", "cs", .None, { _ => () }, [],
+            { => false }, { _ => () }, { _, _ => () },
+        )?
+        let reference = reference()?
+        let file = (nz.analysis.align_model("cs") ?? nz.analysis.align_models()[0].clone()).file.clone()
+        let aligner = nz.analysis.Aligner.load("$MODELS/$file")?
+        let words = recognised.words.clone()
+        assert nz.analysis.align_to_sound(mut words, asset, cache, .Some(aligner), { => false }, { _ => () })?
+        let after = reference.score(words)
+        let checked = recognised.clone()
+        let _ = nz.analysis.align_transcript(
+            mut checked, regions, asset, cache, aligner, .None, "$MODELS/$TURBO", [], { => false }, { _ => () },
+        )?
+        // Ordinary speech does not change during restart detection.
+        assert checked.words == words
+        assert checked.segments == recognised.segments
+
+        // Heard region by region while recognition goes on, the words measure the same.
+        let heard = nz.analysis.Heard.new()
+        defer nz.analysis.Heard.close(move heard)
+        let transcripts = std.sync.Channel.unbounded<nz.analysis.Transcript>()
+        for (_, end) in regions {
+            let so_far = recognised.clone()
+            so_far.words.retain { w => (w.start_us + w.end_us) / 2 < nz.analysis.speech.sample_us(end) }
+            let _ = transcripts.send(so_far)
+        }
+        std.sync.Channel.close(transcripts)
+        let model = std.sync.Channel.with_receiver(transcripts) { r =>
+            nz.analysis.hear_while_recognising(
+                r, asset, cache, { m => (try nz.analysis.Aligner.load("$MODELS/${m.file}")).ok() }, heard, { => false },
+            )
+        }
+        std.sync.Channel.release(move transcripts)
+        assert model == nz.analysis.align_model("cs")
+        let early = recognised.clone()
+        let _ = nz.analysis.align_transcript(
+            mut early, regions, asset, cache, aligner, .Some(heard), "$MODELS/$TURBO", [], { => false }, { _ => () },
+        )?
+        assert early == checked
+
+        assert words.map { w => w.text.clone() } == recognised.words.map { w => w.text.clone() }
+        for i in 1..words.len() {
+            assert words[i - 1].start_us <= words[i - 1].end_us && words[i - 1].end_us <= words[i].start_us
+        }
+        assert after.scored * 10 >= reference.sharp * 9
+        assert after.worst <= TOLERANCE_US && after.mean <= MEAN_US && after.soft_worst <= SOFT_TOLERANCE_US
+    }
+}
+
+/// Stop during word timing ends it within a second or two, with nothing half done to keep.
+@tag("models") @timeout(ms: 300000) test "a_stop_ends_word_timing_within_seconds" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-stop")?
+        defer temp.close_quiet()
+        let aligner = nz.analysis.Aligner.load("$MODELS/${nz.analysis.align_models()[0].file}")?
+        let asset = nz.engine.media.probe("tmp-test/krysar-cs.wav", "krysar")?
+        // One long stretch of speech as words, so the model works on it for a long while.
+        let words: Vec<nz.model.speech.Word> = Vec.from_fn<nz.model.speech.Word>(60, { i =>
+            let start_us = i.to_i64() * 400000
+            nz.model.speech.Word { start_us, end_us: start_us + 350000, text: "slovo", probability: 0.9 }
+        })
+        // The sound is prepared first, so the stop falls into the timing.
+        let _ = nz.analysis.silences_cancellable(asset, temp.path(), nz.analysis.SilenceParams {}, { => false })?
+        let asked: Option<u64> = .None
+        let started = std.sys.Clock.now()
+        let result = try nz.analysis.align_to_sound(mut words, asset, temp.path(), .Some(aligner), { =>
+            let now = std.sys.Clock.now()
+            if now - started < 200_000_000 {
+                false
+            } else {
+                if asked.is_none() { asked = .Some(now) }
+                true
+            }
+        }, { _ => () })
+        assert result is .Err(e) && e.message.starts_with("CANCELLED")
+        assert asked is .Some(at) && std.sys.Clock.now() - at < 2_000_000_000
+    }
+}

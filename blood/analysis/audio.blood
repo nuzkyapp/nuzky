@@ -80,24 +80,43 @@ fn speech_rate<S: nz.engine.audio.Sound>(sound: S) -> Vec<f32> {
 fn open_pcm(
     asset: nz.model.Asset, cache: str, cancelled: () -> bool,
 ) -> nz.engine.audio.Pcm needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
-    let path = pcm_file(asset, cache, { => cancelled() })?
+    open_prepared(pcm_file(asset, cache, { => cancelled() })?)?
+}
+
+/// The cache at `path`, which is there.
+priv fn open_prepared(path: str) -> nz.engine.audio.Pcm needs { std.sys.Fs } fails { nz.engine.Error } {
     nz.engine.audio.Pcm.open(path) catch { e => fail e.within("Mapping PCM $path") }
+}
+
+/// The cache of the asset's sound once somebody prepared it.
+fn open_made(asset: nz.model.Asset, cache: str) -> nz.engine.audio.Pcm needs { std.sys.Fs } fails { nz.engine.Error } {
+    needs_audio(asset)?
+    let path = nz.engine.audio.pcm_path(cache, asset)
+    whole(path)?
+    open_prepared(path)?
+}
+
+priv fn needs_audio(asset: nz.model.Asset) fails { nz.engine.Error } {
+    if !nz.model.audio.has_audio(asset) { fail nz.engine.Error.new("Asset ${asset.name} has no audio") }
+}
+
+/// Fails unless the cache holds whole stereo frames.
+priv fn whole(path: str) needs { std.sys.Fs } fails { nz.engine.Error } {
+    let size = std.sys.Fs.stat(path) catch {
+        e => fail nz.engine.Error.new(nz.engine.files.system_text(e.kind)).within("Reading PCM metadata")
+    }
+    if size.len == 0 || size.len % 8 != 0 { fail nz.engine.Error.new("PCM must contain complete stereo f32 frames") }
 }
 
 /// The prepared cache of the asset's sound, made first when it is missing.
 fn pcm_file(
     asset: nz.model.Asset, cache: str, cancelled: () -> bool,
 ) -> str needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
-    if !nz.model.audio.has_audio(asset) { fail nz.engine.Error.new("Asset ${asset.name} has no audio") }
+    needs_audio(asset)?
     let path = nz.engine.audio.ensure_pcm(cache, asset, { _ => if cancelled() { fail cancelled_error() } }) catch {
         e => fail e.within("Preparing analysis PCM")
     }
-    let size = std.sys.Fs.stat(path) catch {
-        e => fail nz.engine.Error.new(nz.engine.files.system_text(e.kind)).within("Reading PCM metadata")
-    }
-    if size.len == 0 || size.len % 8 != 0 {
-        fail nz.engine.Error.new("PCM must contain complete stereo f32 frames")
-    }
+    whole(path)?
     path
 }
 

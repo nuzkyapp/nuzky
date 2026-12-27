@@ -216,6 +216,16 @@ fn energy_of<S: nz.engine.audio.Sound>(sound: S, from_us: i64, to_us: i64) -> nz
 priv const PREPARING_SHARE: f32 = 0.95
 priv const WORDS_BETWEEN_STOP_CHECKS: u64 = 256
 
+/// Makes the cache of a file's sound, which takes `share` of the work on top of what is `done`.
+priv fn prepare(
+    asset: nz.model.Asset, cache: str, done: f32, share: f32, cancelled: () -> bool, progress: (f32) -> (),
+) needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let _ = nz.engine.audio.ensure_pcm(cache, asset, { p =>
+        if cancelled() { fail nz.analysis.audio.cancelled_error() }
+        progress(done + share * p)
+    }) catch { e => fail e.within("Preparing the sound of ${asset.path}") }
+}
+
 /// The sound of every stretch, file by file.
 fn measure(
     project: nz.model.Project,
@@ -248,13 +258,10 @@ fn measure(
                 )
             }
             if !nz.engine.files.is_file(asset.path) { fail nz.engine.Error.new("MEDIA_MISSING: ${asset.path}") }
-            let _ = nz.engine.audio.ensure_pcm(cache, asset, { p =>
-                if cancelled() { fail nz.analysis.audio.cancelled_error() }
-                progress((before + count * p * PREPARING_SHARE) / total)
-            }) catch { e => fail e.within("Preparing the sound of ${asset.path}") }
+            prepare(asset, cache, before / total, count * PREPARING_SHARE / total, { => cancelled() }, { p => progress(p) })?
             measuring_from = PREPARING_SHARE
         }
-        let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+        let pcm = nz.analysis.audio.open_made(asset, cache)?
         defer nz.engine.audio.Pcm.close(move pcm)
         for k in 0..own.len() {
             if k % WORDS_BETWEEN_STOP_CHECKS == 0 {

@@ -1,0 +1,117 @@
+/// Regions of speech recognised from one pass of the encoder say what was said in each of them, and only there.
+namespace nz.analysis.windows
+
+priv const MODELS: str = "tmp-test/xdg/data/nuzky/models"
+priv const RATE: f64 = 16000.0
+
+/// Phrases of tmp-test/krysar-cs.wav between its pauses (tests/data/krysar-cs-boundaries.tsv), in seconds.
+priv const CZECH: [(f64, f64, str); 6] = [
+    (0.40, 1.95, "Slunce a světlo ji lekalo"),
+    (2.40, 4.55, "Prchala před ním jako noční pták"),
+    (5.40, 7.55, "Ale Agnes nezdálo se nic lekati"),
+    (7.80, 10.60, "Hleděla s důvěřivým úsměvem do příštích dnů"),
+    (11.30, 13.65, "A krysař stále pobýval v Hameln"),
+    (17.80, 20.50, "Děti a staří provázeli ho na jeho cestách"),
+]
+/// What tmp-test/speech.wav says (scripts/fixtures.sh), its sentences without a pause between them long enough to tell them
+/// apart, so it is one phrase here.
+priv const ENGLISH: str =
+    r#"Welcome back to the channel Today we cut a short video on the laptop First we import the clips then we remove the
+    pauses and add captions so everyone can follow along without sound"#
+
+priv struct Phrase { sound: Vec<f32>, said: str }
+
+priv fn samples(file: str, temp: str) -> Vec<f32> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let raw = std.path.join(temp, "samples.f32")
+    nz.engine.qa.ff(["-i", file.clone(), "-f", "f32le", "-ac", "1", "-ar", "16000"], raw)
+    let bytes = nz.engine.qa.read(raw)
+    Vec.from_fn<f32>(bytes.len() / 4, { i => std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) })
+}
+
+priv fn letters(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in nz.unicode.split_whitespace(text) {
+        let spelled = ""
+        for c in word.chars() { if nz.unicode.char.is_alphanumeric(c) { nz.unicode.char.push_lowercase(mut spelled, c) } }
+        if !spelled.is_empty() { out.push(spelled) }
+    }
+    out
+}
+
+priv fn inside(word: nz.model.speech.Word, place: (u64, u64)) -> bool {
+    let middle = (word.start_us + word.end_us).to_f64() / 2e6
+    middle >= place.0.to_f64() / RATE - 0.3 && middle < place.1.to_f64() / RATE + 0.3
+}
+
+/// Words wrong in `phrases` recognised with `pauses` after them over noise of level `noise`, once every word lies in a
+/// phrase, every phrase is there and what was shown while recognising stayed as it was.
+@overflow(wrap)
+priv fn hear(
+    language: str, phrases: [Phrase], pauses: [f64], noise: f32, temp: str,
+) -> u64 needs { nz.analysis.Host, std.sys.Process, std.test.Asserts } fails { nz.engine.Error, std.sys.IoError } {
+    let sound: Vec<f32> = Vec.filled<f32>(8000, 0.0)
+    let places: Vec<(u64, u64)> = []
+    for i in 0..phrases.len() {
+        places.push((sound.len(), sound.len() + phrases[i].sound.len()))
+        nz.analysis.speech.push_samples(mut sound, phrases[i].sound)
+        nz.analysis.speech.push_silence(mut sound, (pauses[i] * RATE).to_u64())
+    }
+    let random: u32 = 1
+    let bytes = std.bytes.Bytes.with_capacity(sound.len() * 4)
+    for s in sound {
+        random = random * 1664525 + 1013904223
+        let sample = s + (random.to_f32() / 4294967295.0 - 0.5) * 2.0 * noise
+        bytes.push_u32_le(sample.to_bits())
+    }
+    let raw = std.path.join(temp, "$language-$noise.f32")
+    std.sys.Fs.write(raw, std.bytes.Bytes.into_vec(move bytes))?
+    let file = std.path.join(temp, "$language-$noise.wav")
+    nz.engine.qa.ff(["-f", "f32le", "-ac", "1", "-ar", "16000", "-i", raw], file)
+    let asset = nz.engine.media.probe(file, "windows-$language-$noise")?
+    let shown: Vec<nz.model.speech.Word> = []
+    let changed = false
+    let (heard, _) = nz.analysis.transcribe_by_region<nz.engine.Error>(
+        .Asset { asset, cache: temp }, "$MODELS/ggml-large-v3-turbo-q5_0.bin", "$MODELS/${nz.analysis.VAD_MODEL}",
+        language, .None, { _ => () }, [], { => false }, { _ => () },
+        { so_far, _ =>
+            for i in 0..shown.len() { if i >= so_far.words.len() || so_far.words[i] != shown[i] { changed = true } }
+            shown = so_far.words.clone()
+        },
+    )?
+    assert !changed && shown == heard.words
+    for word in heard.words { assert places.find_index({ place => inside(word, place) }).is_some() }
+    let wrong: u64 = 0
+    for i in 0..phrases.len() {
+        let said = letters(phrases[i].said)
+        let text = ""
+        for word in heard.words { if inside(word, places[i]) { text.push(" ${word.text}") } }
+        let missed = nz.analysis.distance(said, letters(text))
+        std.test.assert_msg(missed * 2 <= said.len(), "“$text” instead of “${phrases[i].said}”")
+        wrong += missed
+    }
+    wrong
+}
+
+@tag("models") @timeout(ms: 300000) test "phrases_in_one_window_are_heard_each_in_its_place" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-windows")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let czech = samples("tmp-test/krysar-cs.wav", dir)
+        // Said again right away, as a retake, and after a long pause.
+        let takes: Vec<Phrase> = []
+        for k in [0u64, 1, 1, 2, 3, 3, 3, 4, 5, 0, 5, 2] {
+            let (from, to, said) = CZECH[k]
+            let sound = czech.view_of()[(from * RATE).to_u64()..(to * RATE).to_u64()].to_vec()
+            takes.push(Phrase { sound, said: said.clone() })
+        }
+        let pauses: Vec<f64> = [0.6, 0.8, 1.5, 0.5, 0.7, 0.9, 6.0, 0.6, 2.5, 0.5, 12.0, 3.0]
+        // Recognised one by one, 7 words of the quiet Czech are wrong, 13 of the noisy one and none of the English.
+        assert hear("cs", takes, pauses, 0.0005, dir)? <= 9
+        assert hear("cs", takes, pauses, 0.012, dir)? <= 16
+        let english = samples("tmp-test/speech.wav", dir)
+        let twice: Vec<Phrase> = []
+        for _ in 0..3u64 { twice.push(Phrase { sound: english.clone(), said: ENGLISH.clone() }) }
+        assert hear("en", twice, [1.2, 8.0, 0.5], 0.0005, dir)? <= 2
+    }
+}
