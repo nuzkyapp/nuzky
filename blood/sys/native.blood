@@ -41,9 +41,12 @@ pub shareable extern service Sys {
 
     fn machine_locale() -> Option<Held> = "nz_machine_locale"
     fn machine_memory() -> u64 = "nz_machine_memory"
+    fn machine_threads() -> i32 = "nz_machine_threads"
     fn machine_footprint(pid: i32) -> i64 = "nz_machine_footprint"
     fn machine_free_bytes(path: std.ffi.CStr) -> i64 = "nz_machine_free_bytes"
     fn machine_read_only(path: std.ffi.CStr) -> i32 = "nz_machine_read_only"
+    fn machine_real_path(path: std.ffi.CStr, mut error: i32) -> Option<Held> = "nz_machine_real_path"
+    fn machine_home() -> Option<Held> = "nz_machine_home"
     fn machine_group(pid: i32) -> i32 = "nz_machine_group"
     fn machine_parent() -> i32 = "nz_machine_parent"
     fn machine_kill(pid: i32, signal: i32) -> i32 = "nz_machine_kill"
