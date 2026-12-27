@@ -1,0 +1,26 @@
+namespace nz.sys
+
+test "variables are read as the system has them" {
+    provide { std.sys.SystemEnv, Sys, Vars.Live } {
+        check(Vars.var("PATH").is_some(), "PATH")
+        assert_same("same", Vars.var("PATH"), std.sys.Env.var("PATH"))
+        assert_same("none", (Vars.var("NUZKY_NO_SUCH_VARIABLE"), Vars.var(""), Vars.var("A\0B")), (.None, .None, .None))
+        check(Vars.all() == std.sys.Env.vars_bytes() && Vars.all().len() > 1, "all")
+    }
+}
+
+test "notices from any thread wait until they are taken" {
+    provide { std.sys.Threads.Live, Sys, Notices.Live } {
+        assert_same("nothing yet", (Notices.take(), Notices.shown()), ([], false))
+        Notices.push("První věta.\nDruhá.")
+        match move std.sys.Thread.spawn("from a thread", .{}, { move text => Notices.push(text) }) {
+            .Ok(t) => std.sys.Thread.join(move t),
+            .Err(_) => assert false,
+        }
+        Notices.push("")
+        assert_same("in order", Notices.take(), ["První věta.\nDruhá.", "from a thread", ""])
+        assert_same("taken", Notices.take(), [])
+        Notices.show()
+        check(Notices.shown(), "shown")
+    }
+}

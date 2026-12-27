@@ -1,0 +1,136 @@
+namespace nz.sys
+
+/// A SHA-256 in progress, for files of gigabytes.
+pub linear struct Digest { priv raw: DigestHandle }
+
+/// What is sent to the programs of a group.
+@derive(Copy, Eq, Show)
+pub enum GroupSignal { Interrupt, Kill }
+
+pub shareable service Machine {
+    /// The person's language, such as `cs-CZ`.
+    fn locale() -> Option<str>
+    /// The memory of this computer in bytes.
+    fn memory() -> Option<u64>
+    /// What a process takes of the memory, with what the system compressed.
+    fn footprint(pid: u32) -> Option<u64>
+    /// The space left on the disk of `path`, which has to exist.
+    fn free_bytes(path: str) -> Option<u64>
+    /// Whether nothing can be written on the disk of `path`, as on a disk image.
+    fn read_only(path: str) -> bool
+    /// The process group a process is in.
+    fn group_of(pid: u32) -> Option<u32>
+    /// The process that started this one.
+    fn parent() -> u32
+    /// Sends a signal to every process of a group. False when there is none.
+    fn signal_group(group: u32, signal: GroupSignal) -> bool
+    /// Has this process go on when it is interrupted.
+    fn ignore_interrupts()
+    fn digest() -> Digest from {}
+    fn update(mut d: Digest, bytes: [u8])
+    /// The checksum, also to let go of a digest nobody needs any more.
+    fn finish(move d: Digest) -> [u8; 32]
+    /// RSASSA-PKCS1-v1_5 with SHA-256, for a key of 2048 to 8192 bits.
+    fn verify_rs256(modulus: [u8], exponent: [u8], signed: [u8], signature: [u8]) -> bool
+}
+
+priv const SIGINT: i32 = 2
+priv const SIGKILL: i32 = 9
+
+pub layer Machine.Live: Machine needs { Sys } {
+    fn locale() -> Option<str> { text_of(Sys.machine_locale()) }
+    fn memory() -> Option<u64> {
+        let bytes = Sys.machine_memory()
+        if bytes == 0 { .None } else { .Some(bytes) }
+    }
+    fn footprint(pid: u32) -> Option<u64> {
+        let bytes = Sys.machine_footprint(pid.to_i32())
+        if bytes < 0 { .None } else { .Some(bytes.to_u64()) }
+    }
+    fn free_bytes(path: str) -> Option<u64> {
+        provide { std.mem.Arena } {
+            let c_path = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return .None }
+            let bytes = Sys.machine_free_bytes(c_path)
+            if bytes < 0 { .None } else { .Some(bytes.to_u64()) }
+        }
+    }
+    fn read_only(path: str) -> bool {
+        provide { std.mem.Arena } {
+            let c_path = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return false }
+            Sys.machine_read_only(c_path) == 1
+        }
+    }
+    fn group_of(pid: u32) -> Option<u32> {
+        let group = Sys.machine_group(pid.to_i32())
+        if group <= 0 { .None } else { .Some(group.to_u32()) }
+    }
+    fn parent() -> u32 { Sys.machine_parent().to_u32() }
+    fn signal_group(group: u32, signal: GroupSignal) -> bool {
+        let number = match signal { .Interrupt => SIGINT, .Kill => SIGKILL }
+        if group <= 1 || group > std.i32.MAX.to_u32() { return false }
+        Sys.machine_kill(-group.to_i32(), number) == 0
+    }
+    fn ignore_interrupts() { Sys.machine_ignore(SIGINT) }
+    fn digest() -> Digest { Digest { raw: Sys.digest_new() } }
+    fn update(mut d: Digest, bytes: [u8]) { Sys.digest_update(d.raw, bytes) }
+    fn finish(move d: Digest) -> [u8; 32] {
+        let Digest { raw } = move d
+        let out: [u8; 32] = [0; 32]
+        Sys.digest_finish(raw, mut out)
+        out
+    }
+    fn verify_rs256(modulus: [u8], exponent: [u8], signed: [u8], signature: [u8]) -> bool {
+        if !fit_for_rs256(modulus, exponent) || signature.len() != modulus.len() { return false }
+        let key = public_key(modulus, exponent)
+        Sys.machine_verify_rs256(key.view_of(), signed, signature) == 1
+    }
+}
+
+/// The checksum of `bytes` in lower case hexadecimal digits.
+pub fn sha256(bytes: [u8]) -> str needs { Machine } {
+    let d = Machine.digest()
+    Machine.update(mut d, bytes)
+    std.enc.hex_32(Machine.finish(move d))
+}
+
+/// No leading zeros, a modulus of 2048 to 8192 bits and an odd exponent from 3 up to 33 bits, as `ring` has it.
+fn fit_for_rs256(modulus: [u8], exponent: [u8]) -> bool {
+    if modulus.len() < 256 || modulus.len() > 1024 || modulus[0] == 0 { return false }
+    if exponent.len() == 0 || exponent.len() > 5 || exponent[0] == 0 { return false }
+    let value = 0u64
+    for byte in exponent { value = (value << 8) | byte.to_u64() }
+    value >= 3 && value < 1u64 << 33 && value & 1 == 1
+}
+
+/// `RSAPublicKey` of PKCS#1 in DER.
+fn public_key(modulus: [u8], exponent: [u8]) -> std.bytes.Bytes {
+    let numbers = std.bytes.Bytes.new()
+    push_der_integer(mut numbers, modulus)
+    push_der_integer(mut numbers, exponent)
+    let key = std.bytes.Bytes.new()
+    key.push_byte(0x30)
+    push_der_length(mut key, numbers.len())
+    key.push_bytes(numbers.view_of())
+    key
+}
+
+priv fn push_der_integer(mut out: std.bytes.Bytes, value: [u8]) {
+    let negative = value[0] >= 0x80
+    out.push_byte(0x02)
+    push_der_length(mut out, value.len() + if negative { 1u64 } else { 0u64 })
+    if negative { out.push_byte(0) }
+    out.push_bytes(value)
+}
+
+priv fn push_der_length(mut out: std.bytes.Bytes, len: u64) {
+    if len < 0x80 {
+        out.push_byte(len.to_u8())
+    } else if len < 0x100 {
+        out.push_byte(0x81)
+        out.push_byte(len.to_u8())
+    } else {
+        out.push_byte(0x82)
+        out.push_byte((len >> 8).to_u8())
+        out.push_byte((len & 0xff).to_u8())
+    }
+}
