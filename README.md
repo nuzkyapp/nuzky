@@ -9,10 +9,15 @@
   <a href="https://nuzky.app">nuzky.app</a> · <a href="#install">Download</a> · <a href="#build-and-run">Build it</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-<img src="assets/readme/retakes.webp" width="100%" alt="Nuzky 0.1.20 alpha: one click on Remove retakes and pauses cuts a repeated sentence and the long pauses out of a narrated snowboard video, the timeline splits into the kept parts and the video goes from 0:27 to 0:19">
-<p align="center"><sub>Remove retakes and pauses on a narrated video, in Nuzky 0.1.20.</sub></p>
+<p align="center"><img src="assets/readme/delete-words.webp" width="640" alt="Nuzky 0.1.22 alpha: someone selects the sentence 'They're not wondering if you have no friends.' in the transcript and presses Delete. The sentence is crossed out, the clip on the timeline gets 2.9 seconds shorter, and playback skips that part"></p>
+<p align="center"><sub>Deleting a sentence in Nuzky 0.1.22, at normal speed.<br>Talking clip: "Stop Performing and Unlock Confidence, Creativity &amp; Calm (Solo Table Theory)" by Dianne Glavaš, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, edited. <a href="https://www.youtube.com/watch?v=SfmKRW_bSHI">https://www.youtube.com/watch?v=SfmKRW_bSHI</a></sub></p>
 
-Cut a talking video by deleting words from its transcript, caption it with speech recognition that runs on your own machine, and let an AI agent do the tedious parts while you watch. Nuzky is licensed under GPLv3 and has a native Rust engine.
+Cut a talking video by deleting words from its transcript. Speech recognition and captions run on your own computer, and an AI agent can do the tedious parts while you watch. Nuzky is licensed under GPLv3 and has a native Rust engine.
+
+Paint over an object once and Nuzky cuts it out and follows it through the clip.
+
+<p align="center"><img src="assets/readme/cut-out.webp" width="640" alt="Nuzky 0.1.22 alpha: one brush stroke over a dog sitting in the sea, Nuzky outlines the dog, and then the dog sits and turns its head next to an astronaut on the Moon"></p>
+<p align="center"><sub>One brush stroke in Nuzky 0.1.22. Following the dog through the 9-second clip took 21 seconds, which this recording skips.<br>Dog: "A Happy Dog on a Papuan Beach" by Joaquim Baeta, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, edited. <a href="https://commons.wikimedia.org/wiki/File:A_Happy_Dog_on_a_Papuan_Beach.webm">Wikimedia Commons</a><br>Moon: NASA, <a href="https://images.nasa.gov/details/as17-140-21388">AS17-140-21388</a>, cropped.</sub></p>
 
 Tell an AI agent what you want in one sentence. Here Claude Code cuts and captions the project you have open while you watch, and one Undo takes it all back.
 
@@ -23,15 +28,15 @@ Tell an AI agent what you want in one sentence. Here Claude Code cuts and captio
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/readme/editor.webp" alt="The editor: four snowboard clips on the main track, an AIRTIME title above them and a built-in song below, with the title selected in the inspector"><br><sub><b>Edit</b> on a timeline with a main track, titles and music.</sub></td>
-    <td width="50%"><img src="assets/readme/captions.webp" alt="Captions: the caption settings on the left, a Karaoke caption with the spoken word lit up over the jump, and the caption's text and style on the right"><br><sub><b>Captions</b> written by Whisper on your computer, with the spoken word lit up.</sub></td>
+    <td width="50%"><img src="assets/readme/retakes.webp" alt="Retakes: the transcript shows three tries at the same sentence, two marked as cut short and the third as the best take, under the button Remove retakes and pauses"><br><sub><b>Retakes</b> found in the transcript, with the best one picked. One click cuts the rest.</sub></td>
+    <td width="50%"><img src="assets/readme/captions.webp" alt="Captions: a vertical short with a Karaoke caption and the spoken word lit up, next to the tab of the full video in the same project"><br><sub><b>Captions</b> written by Whisper on your computer, here on a short kept in the same project as the full video.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/readme/cover.webp" alt="Cover: a YouTube thumbnail of the jump with the AIRTIME title behind the snowboarder, and the text settings with Behind person on"><br><sub><b>Covers</b> and YouTube thumbnails from a frame of your video, with the title behind the person.</sub></td>
-    <td width="50%"><img src="assets/readme/export.webp" alt="Export: the export window with the YouTube 1080p preset, resolution, frame rate and quality"><br><sub><b>Export</b> from the same renderer as the preview, with a preset for each platform.</sub></td>
+    <td width="50%"><img src="assets/readme/cover.webp" alt="Cover: a YouTube thumbnail with the title SPOTLIGHT behind the speaker, and the text settings with Behind person on"><br><sub><b>Covers</b> and YouTube thumbnails from a frame of your video, with the title behind the person.</sub></td>
+    <td width="50%"><img src="assets/readme/export.webp" alt="Export: the export window with the full video and the short both ticked, resolution, frame rate and quality"><br><sub><b>Export</b> the full video and its short at once.</sub></td>
   </tr>
 </table>
-<p align="center"><sub>Screenshots of Nuzky 0.1.20. The snowboard shots are AI-generated and the narration is a synthetic voice.</sub></p>
+<p align="center"><sub>Screenshots of Nuzky 0.1.22 with the same talking clip as at the top. One line in it is repeated on purpose to show the retakes.</sub></p>
 
 ## What you can do
 
