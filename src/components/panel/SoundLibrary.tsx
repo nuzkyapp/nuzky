@@ -343,14 +343,14 @@ function MakeSound({ kind }: { kind: SoundKind }) {
             </span>
           </div>
           {here ? (
-            // The second click of a double click on Make lands here and must not stop what it started.
+            // Stop and Make take each other's place, so the second click of a double click on one lands on the other and must do nothing.
             <Button className="h-7 shrink-0 text-[12px]" aria-label={`Stop making ${here.description}`} onClick={(e) => e.detail <= 1 && api.soundCancel("make-sound")}>
               Stop
             </Button>
           ) : (
             <div className="flex shrink-0 items-center gap-1">
               <LengthMenu kind={kind} seconds={seconds} onChange={setSeconds} />
-              <Button className="h-7 px-2.5 text-[12px]" aria-label={`Make ${typed} with ChatGPT`} title="Uses some of your ChatGPT plan" onClick={() => makeSound(kind, typed, seconds)} {...lockedProps(busy)}>
+              <Button className="h-7 px-2.5 text-[12px]" aria-label={`Make ${typed} with ChatGPT`} title="Uses some of your ChatGPT plan" onClick={(e) => e.detail <= 1 && makeSound(kind, typed, seconds)} {...lockedProps(busy)}>
                 Make
               </Button>
             </div>
