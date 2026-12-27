@@ -9,6 +9,26 @@ pub fn syntax_error(bytes: [u8]) -> Option<str> {
     .None
 }
 
+/// What `serde_json::from_slice` says about `failure`, which reading the well formed JSON in `bytes` as a type gave:
+/// `message` with the line and the column serde had read up to.
+pub fn explained(failure: std.json.Bad, bytes: [u8]) -> str {
+    let why = message(failure, bytes)
+    let at = std.num.min(failure.at, bytes.len())
+    let key = why.starts_with("duplicate field ") || why.starts_with("unknown field ")
+    if key {
+        while at > 0 && bytes[at - 1] != ':' { at -= 1 }
+        while at > 0 && bytes[at - 1] != '"' { at -= 1 }
+    } else {
+        at = std.json.skip_ws(bytes, at)
+        let nested = at < bytes.len() && (bytes[at] == '[' || bytes[at] == '{')
+        if !nested || why.starts_with("missing field ") {
+            let read = try std.json.skip_value_at(bytes, mut at, 0)
+            if read is .Err(_) { return why }
+        }
+    }
+    place_of(bytes, at, why) ?? why
+}
+
 /// `why` at the place already read up to.
 priv fn place_of(bytes: [u8], at: u64, why: str) -> Option<str> {
     let (line, start) = (1u64, 0u64)
