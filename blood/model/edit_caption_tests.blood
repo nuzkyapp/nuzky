@@ -138,7 +138,6 @@ test "ripple slivers shift captions and overlay with main" {
     }
 }
 
-/// Five seconds of video with one karaoke caption over 1 s to 4 s.
 priv fn karaoke() -> (nz.model.Project, str) fails { nz.model.Error, std.json.Bad } {
     let p = test_project()?
     let _ = p.changed(test_add("a", .None))?
@@ -146,7 +145,6 @@ priv fn karaoke() -> (nz.model.Project, str) fails { nz.model.Error, std.json.Ba
     (p, id)
 }
 
-/// The word a karaoke caption marks at timeline time `t_us`.
 priv fn spoken_at(p: nz.model.Project, t_us: i64) -> Option<str> {
     for t in p.tracks {
         if !t.is_captions() { continue }

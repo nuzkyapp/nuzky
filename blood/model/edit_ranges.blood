@@ -13,7 +13,6 @@ priv fn apply_ranges(mut p: nz.model.Project, move cmd: EditCmd, mut out: EditOu
     }
 }
 
-/// Which tracks a ripple cut leaves alone: `ids`, or by default the tracks kept in place.
 priv fn kept_tracks(p: nz.model.Project, ids: Option<Vec<str>>) -> Vec<bool> fails { nz.model.Error } {
     if ids is .Some(named) {
         for id in named { if track_index(p, id) is .None { fail bad("Unknown track in keepTrackIds: $id") } }
@@ -26,8 +25,6 @@ priv fn kept_tracks(p: nz.model.Project, ids: Option<Vec<str>>) -> Vec<bool> fai
     out
 }
 
-/// The ranges a ripple cut takes out, merged, with the slivers of main-track clips it would leave, which packing
-/// removes too; moves thumbnails with the picture.
 @overflow(wrap)
 priv fn ripple_ranges(mut p: nz.model.Project, move ranges: Vec<TimeRange>, kept: [bool], min: i64) -> Vec<TimeRange> {
     let merged = merge_ranges(ranges)
@@ -98,8 +95,6 @@ priv fn zoom_ranges(mut p: nz.model.Project, move ranges: Vec<ZoomRange>, mut ou
     }
 }
 
-/// The part of clip `ci` a zoom from `start` to `end` scales, moved to the clip's edges where a cut would leave too
-/// little; none when the range only touches the clip.
 @overflow(wrap)
 priv fn zoomed_part(clips: [nz.model.Clip], ci: u64, start: i64, end: i64) -> Option<(i64, i64)> {
     let clip = clips[ci]
@@ -137,7 +132,6 @@ priv fn speed_up_ranges(mut p: nz.model.Project, move ranges: Vec<TimeRange>, sp
     for range in ranges { speed_up_range(mut p, range, speed.to_f64(), kept, min) }
 }
 
-/// A range that takes less time from now on: `from..to` takes `sped`.
 @derive(Copy)
 priv struct Hurry { from: i64, to: i64, sped: i64 }
 
@@ -188,7 +182,6 @@ priv fn speed_up_range(mut p: nz.model.Project, range: TimeRange, asked: f64, ke
     }
 }
 
-/// The highest speed a file plays at in the range, at least 1.
 priv fn fastest(p: nz.model.Project, range: TimeRange, kept: [bool]) -> f32 {
     let most: f32 = 1.0
     for ti in 0..p.tracks.len() {
@@ -241,7 +234,6 @@ priv fn hurry_media(mut m: nz.model.MediaClip, speed: f64) {
     m.speed = mean
 }
 
-/// The clips a motion moves: the one named, or every video and image on the main track under `range`.
 priv fn motion_targets(p: nz.model.Project, clip_id: Option<str>, range: Option<TimeRange>) -> Vec<(u64, u64)> fails { nz.model.Error } {
     if clip_id is .Some(id) {
         let (ti, ci) = place_of(p, id)?
@@ -271,7 +263,8 @@ priv fn apply_motion(
     mut out: EditOutcome,
 ) fails { nz.model.Error } {
     if !(strength.is_finite() && strength >= MIN_MOTION_STRENGTH && strength <= MAX_MOTION_STRENGTH) {
-        fail bad("Motion strength must be between ${nz.model.display_f64(MIN_MOTION_STRENGTH)} and ${nz.model.display_f64(MAX_MOTION_STRENGTH)}; 0.1 zooms 10 %")
+        let (least, most) = (nz.model.display_f64(MIN_MOTION_STRENGTH), nz.model.display_f64(MAX_MOTION_STRENGTH))
+        fail bad("Motion strength must be between $least and $most; 0.1 zooms 10 %")
     }
     let targets = motion_targets(p, clip_id, range)?
     let first = p.tracks[targets[0].0].clips[targets[0].1]

@@ -11,32 +11,45 @@ priv fn said(asset_id: str) -> Map<str, Vec<Word>> {
     out
 }
 
-priv fn after(text: str) -> nz.model.Project { nz.model.recorded_tests.project(text) }
+fn talk() -> nz.model.Project fails { nz.model.Error } {
+    let p = nz.model.Project.new("speech")
+    let song = nz.model.Asset { path: "/data/nuzky/sounds/youtube-song.m4a", ..nz.model.edit.test_asset("song", .Audio, 10) }
+    let _ = p.changed(nz.model.edit.EditCmd.AddAssets { assets: [nz.model.edit.test_asset("v", .Video, 10), song] })?
+    let _ = p.changed(nz.model.edit.test_add("v", .None))?
+    p
+}
 
 test "detached sound is heard once and moves its words" {
     let words = said("v")
-    let detached = after(nz.model.recorded_tests.talk_detached())
-    assert map_words(detached, words).len() == 10
-    let moved = after(nz.model.recorded_tests.talk_sound_moved())
-    let placed = map_words(moved, words)
+    let p = talk()?
+    let sound = p.added(nz.model.edit.EditCmd.DetachAudio { clip_id: p.tracks[0].clips[0].id.clone() })?
+    assert map_words(p, words).len() == 10
+    let before = speech_layout_key(p)
+    let _ = p.changed(nz.model.edit.EditCmd.MoveClip { clip_id: sound.clone(), track_id: .None, start_us: S, new_track: .None })?
+    let placed = map_words(p, words)
     assert placed[0].text == "w0" && placed[0].start_us == 1_200_000
-    assert speech_layout_key(moved) != speech_layout_key(detached)
-    let sound = moved.tracks[1].clips[0].id.clone()
+    assert speech_layout_key(p) != before
     for w in placed { assert w.clip_id == sound }
 }
 
 test "muted, silenced and music clips say nothing" {
-    let with_song = after(nz.model.recorded_tests.talk_with_song())
-    assert with_song.tracks[1].clips.len() == 1
-    assert map_words(with_song, said("song")).is_empty()
-    assert map_words(with_song, said("v")).len() == 10
-    assert map_words(after(nz.model.recorded_tests.talk_muted()), said("v")).is_empty()
+    let p = talk()?
+    let _ = p.changed(nz.model.edit.test_add("song", .Some(0)))?
+    assert p.tracks[1].clips.len() == 1
+    assert map_words(p, said("song")).is_empty()
+    assert map_words(p, said("v")).len() == 10
+    let _ = p.changed(nz.model.edit.EditCmd.UpdateTrack { track_id: "main", muted: .Some(true), hidden: .None, keep_in_place: .None, locked: .None })?
+    assert map_words(p, said("v")).is_empty()
 }
 
 test "the key changes only when speech moves" {
-    let key = speech_layout_key(after(nz.model.recorded_tests.talk()))
-    let titled = after(nz.model.recorded_tests.talk_titled())
-    assert titled.tracks[0].clips[0].content is .Media(m) && m.volume == 0.5 && m.transform.scale == 1.2
-    assert speech_layout_key(titled) == key
-    assert speech_layout_key(after(nz.model.recorded_tests.talk_cut())) != key
+    let p = talk()?
+    let key = speech_layout_key(p)
+    let _ = p.changed(nz.model.edit.title_at(0, "Title")?)?
+    let video = p.tracks[0].clips[0].id.clone()
+    let _ = p.changed(nz.model.edit.update(video, r#""volume":0.5,"transform":{"x":0.0,"y":0.0,"scale":1.2,"rotation":0.0,"opacity":1.0}"#)?)?
+    assert p.tracks[0].clips[0].content is .Media(m) && m.volume == 0.5 && m.transform.scale == 1.2
+    assert speech_layout_key(p) == key
+    let _ = p.changed(nz.model.edit.ripple([(0, S)], .Some([])))?
+    assert speech_layout_key(p) != key
 }

@@ -1,6 +1,5 @@
 namespace nz.model.edit
 
-/// A 10 s talking head with music kept in place, a picture in picture, a title and captions over it.
 priv fn talk() -> (nz.model.Project, str) fails { nz.model.Error, std.json.Bad } {
     let p = nz.model.Project.new("talk")
     let _ = p.changed(EditCmd.AddAssets { assets: [test_asset("v", .Video, 10), test_asset("b", .Video, 3), test_asset("m", .Audio, 20)] })?
@@ -57,7 +56,6 @@ test "a track locked since the cut stays put when the cut comes back" {
 @derive(Eq, Show)
 priv struct Plays { runs: Vec<(i64, i64)>, words: Vec<(i64, i64, str)>, length: i64 }
 
-/// The main track's file runs, every caption word where it is said, and the video's length.
 priv fn plays(p: nz.model.Project) -> Plays fails { nz.model.Error } {
     let out = Plays { runs: [], words: [], length: p.duration_us() }
     for c in p.tracks[0].clips {

@@ -53,7 +53,6 @@ priv fn apply_clip(mut p: nz.model.Project, move cmd: EditCmd) needs { Ids } fai
     }
 }
 
-/// Whether the clip shows a video or an image.
 priv fn shows_picture(p: nz.model.Project, ti: u64, ci: u64) -> bool {
     p.tracks[ti].kind is .Video && p.clip_asset(p.tracks[ti].clips[ci]) is .Some(asset) && !(asset.kind is .Audio)
 }
@@ -78,12 +77,14 @@ priv fn update_clip(mut p: nz.model.Project, cmd: EditCmd, min: i64) needs { Ids
                     retext_words(mut t.words, x)
                     t.text = x.clone()
                 }
-                if style is .Some(x) { t.style = nz.model.TextStyle { even_lines: t.style.even_lines || x.even_lines, ..x.clone() } }
+                if style is .Some(x) {
+                    t.style = nz.model.TextStyle { even_lines: t.style.even_lines || x.even_lines, ..x.clone() }
+                }
             } }
         }
         .Adjustment(_) => {
             let _ = clip.edit_adjustment { mut a => {
-                if adjust is .Some(x) { a.adjust = x.clone() }
+                if adjust is .Some(x) { a.adjust = x }
                 if lut is .Some(x) { a.lut = bounded_lut(x) }
             } }
         }
@@ -112,7 +113,6 @@ priv fn update_clip(mut p: nz.model.Project, cmd: EditCmd, min: i64) needs { Ids
 
 priv struct NewRamp { points: Vec<nz.model.SpeedPoint>, mean: Option<f32> }
 
-/// Refuses what the clip cannot take, and gives the ramp it is asked for.
 priv fn checked_update(p: nz.model.Project, ti: u64, ci: u64, cmd: EditCmd) -> Option<NewRamp> fails { nz.model.Error } {
     let clip = p.tracks[ti].clips[ci]
     let .UpdateClip { speed, reverse, ramp, shape, shape_style, .. } = cmd else { fail wrong_group() }
@@ -145,7 +145,6 @@ priv fn checked_update(p: nz.model.Project, ti: u64, ci: u64, cmd: EditCmd) -> O
     made
 }
 
-/// Whether the update sets nothing a freeze frame lacks.
 priv fn leaves_still(cmd: EditCmd) -> bool {
     let .UpdateClip { speed, ramp, reverse, keep_pitch, volume, fade_in_us, fade_out_us, duck_db, mono, .. } = cmd
         else { return true }
@@ -207,10 +206,11 @@ priv fn check_file(p: nz.model.Project, clip: nz.model.Clip, picture: bool, cmd:
     }
 }
 
-/// Everything of a media clip the update sets but its speed.
 priv fn set_media(mut clip: nz.model.Clip, cmd: EditCmd) {
-    let .UpdateClip { transform, flip_horizontal, flip_vertical, log, lut, chroma_key, cutout, shape, adjust, background, eye_contact, stabilize, enhance, .. } = cmd
-        else { return }
+    let .UpdateClip {
+        transform, flip_horizontal, flip_vertical, log, lut, chroma_key, cutout, shape, adjust, background, eye_contact,
+        stabilize, enhance, ..
+    } = cmd else { return }
     let _ = clip.edit_media { mut m => {
         if transform is .Some(x) { m.transform = x.clone() }
         if flip_horizontal is .Some(x) { m.flip_horizontal = x }
@@ -223,18 +223,25 @@ priv fn set_media(mut clip: nz.model.Clip, cmd: EditCmd) {
             let plain = nz.model.Shape { radius: 0.0, border_width: 0.0, border_color: "#ffffff", shadow: 0.0 }
             m.shape = if x == plain { .None } else { .Some(x.clone()) }
         }
-        if adjust is .Some(x) { m.adjust = x.clone() }
+        if adjust is .Some(x) { m.adjust = x }
         if background is .Some(x) { m.background = x.clone() }
         if eye_contact is .Some(x) { m.eye_contact = x }
-        if stabilize is .Some(x) { m.stabilize = match x { .Smooth { strength } => nz.model.Stabilize.Smooth { strength: share(strength) }, _ => x } }
+        if stabilize is .Some(x) {
+            m.stabilize = match x {
+                .Smooth { strength } => nz.model.Stabilize.Smooth { strength: share(strength) }
+                _ => x
+            }
+        }
         if enhance is .Some(x) { m.enhance = x }
     } }
     set_sound(mut clip, cmd)
 }
 
 priv fn set_sound(mut clip: nz.model.Clip, cmd: EditCmd) {
-    let .UpdateClip { volume, fade_in_us, fade_out_us, clean_voice, dereverb, normalize, leveler, voice_effect, equalizer, room, duck_db, mono, .. } = cmd
-        else { return }
+    let .UpdateClip {
+        volume, fade_in_us, fade_out_us, clean_voice, dereverb, normalize, leveler, voice_effect, equalizer, room, duck_db,
+        mono, ..
+    } = cmd else { return }
     let half = clip.duration_us / 2
     let _ = clip.edit_media { mut m => {
         if volume is .Some(x) { m.volume = x.clamp(0.0, 4.0) }
@@ -252,7 +259,6 @@ priv fn set_sound(mut clip: nz.model.Clip, cmd: EditCmd) {
     } }
 }
 
-/// The clip at its new speed or on its new ramp, over the same part of its file.
 priv fn set_speed(mut clip: nz.model.Clip, cmd: EditCmd, ramp: Option<NewRamp>, limit: Option<i64>, min: i64) fails { nz.model.Error } {
     let .UpdateClip { speed, keep_pitch, reverse, .. } = cmd else { return }
     let .Media(m) = clip.content else { return }

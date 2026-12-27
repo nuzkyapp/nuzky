@@ -40,18 +40,31 @@ priv fn reopened(project: nz.model.Project) -> Opened fails { nz.model.Error } {
     opened
 }
 
+priv fn with_video() -> nz.model.Project fails { nz.model.Error } {
+    let p = opened_from(OLD)?.project.clone()
+    let _ = p.changed(nz.model.edit.EditCmd.AddAssets { assets: [nz.model.edit.test_asset("v", .Video, 4)] })?
+    let _ = p.changed(nz.model.edit.test_add("v", .None))?
+    p
+}
+
 test "unlinked tracks save in format 2 which opens as this Nuzky's own and linked ones in format 1 again" {
-    let opened = reopened(nz.model.recorded_tests.project(nz.model.recorded_tests.old_unlinked()))?
+    let project = opened_from(OLD)?.project.clone()
+    let _ = project.changed(nz.model.edit.EditCmd.LinkTracks { linked: false })?
+    let opened = reopened(project)?
     assert opened.version == 2 && opened.project.unlinked
-    assert nz.serde.parse(write(nz.model.recorded_tests.project(nz.model.recorded_tests.old_linked())))? == today()?
+    let _ = project.changed(nz.model.edit.EditCmd.LinkTracks { linked: true })?
+    assert nz.serde.parse(write(project))? == today()?
 }
 
 test "transcript cuts save in format 4 and older files open without them" {
-    let opened = reopened(nz.model.recorded_tests.project(nz.model.recorded_tests.old_with_cut()))?
+    let project = with_video()?
+    let before = project.clone()
+    let _ = project.changed(nz.model.edit.read_cmd(r#"{"type":"cutSpeech","cuts":[{"startUs":1000000,"endUs":1500000,"kind":"filler"}],"keepTrackIds":[]}"#)?)?
+    let opened = reopened(project)?
     assert opened.version == 4 && opened.project.speech_cuts.len() == 1
-    let restored = nz.model.recorded_tests.project(nz.model.recorded_tests.old_restored())
-    assert restored.version == 1
-    assert restored == nz.model.recorded_tests.project(nz.model.recorded_tests.old_with_video())
+    let id = project.speech_cuts[0].id.clone()
+    let _ = project.changed(nz.model.edit.EditCmd.RestoreSpeechCuts { ids: [id] })?
+    assert project.version == 1 && project == before
     for version in 1u64..=3 {
         let file = today()?
         put(mut file, "version", "$version")?
@@ -61,7 +74,11 @@ test "transcript cuts save in format 4 and older files open without them" {
 }
 
 test "split sound and stabilization save in formats of their own and read back whole together" {
-    let opened = reopened(nz.model.recorded_tests.project(nz.model.recorded_tests.old_steady_split()))?
+    let project = with_video()?
+    let id = project.tracks[0].clips[0].id.clone()
+    let _ = project.changed(nz.model.edit.update(id, r#""stabilize":{"type":"smooth","strength":0.7}"#)?)?
+    let _ = project.changed(nz.model.edit.EditCmd.SplitSound { clip_id: id.clone() })?
+    let opened = reopened(project)?
     assert opened.version == 8
     let found: Vec<(nz.model.Stem, nz.model.Stabilize)> = []
     for t in opened.project.tracks { for c in t.clips { if c.content is .Media(m) { found.push((m.stem, m.stabilize)) } } }
@@ -69,25 +86,27 @@ test "split sound and stabilization save in formats of their own and read back w
     assert found.contains((nz.model.Stem.Full, nz.model.Stabilize.Smooth { strength: 0.7 }))
     assert found.contains((nz.model.Stem.Voice, nz.model.Stabilize.None))
     assert found.contains((nz.model.Stem.Background, nz.model.Stabilize.None))
-    assert reopened(nz.model.recorded_tests.project(nz.model.recorded_tests.old_enhanced()))?.version == 10
-    assert reopened(nz.model.recorded_tests.project(nz.model.recorded_tests.old_split()))?.version == 7
+    let _ = project.changed(nz.model.edit.update(id, "\"enhance\":true")?)?
+    assert project.version == 10 && reopened(project)?.version == 10
+    let _ = project.changed(nz.model.edit.update(id, "\"enhance\":false")?)?
+    assert project.version == 8
+    let _ = project.changed(nz.model.edit.update(id, r#""stabilize":{"type":"none"}"#)?)?
+    assert project.version == 7 && reopened(project)?.version == 7
 }
 
 test "a keyframe curve of its own saves in format 12 and the presets as before" {
-    let presets: Vec<(str, str)> = [
-        ("linear", nz.model.recorded_tests.old_eased_linear()),
-        ("smooth", nz.model.recorded_tests.old_eased_smooth()),
-        ("easeIn", nz.model.recorded_tests.old_eased_ease_in()),
-        ("easeOut", nz.model.recorded_tests.old_eased_ease_out()),
+    let project = opened_from(OLD)?.project.clone()
+    let place = r#""transform":{"x":0.0,"y":0.0,"scale":1.0,"rotation":0.0,"opacity":1.0}"#
+    let eases: Vec<(str, u64)> = [
+        ("\"linear\"", 1), ("\"smooth\"", 1), ("\"easeIn\"", 1), ("\"easeOut\"", 1), ("{\"curve\":[0.25,1.5,0.5,1.0]}", 12),
     ]
-    for preset in presets {
-        let opened = reopened(nz.model.recorded_tests.project(preset.1))?
-        assert opened.version == 1
-        assert std.json.encode(opened.project.tracks[1].clips[0].keyframes[0].ease) == "\"${preset.0}\""
+    for ease in eases {
+        let keyframes = "[{\"tUs\":0,$place,\"ease\":${ease.0}},{\"tUs\":500000,$place}]"
+        let _ = project.changed(nz.model.edit.read_cmd("{\"type\":\"setKeyframes\",\"clipId\":\"c\",\"keyframes\":$keyframes}")?)?
+        let opened = reopened(project)?
+        assert opened.version.to_u64() == ease.1
+        assert std.json.encode(opened.project.tracks[1].clips[0].keyframes[0].ease) == ease.0
     }
-    let opened = reopened(nz.model.recorded_tests.project(nz.model.recorded_tests.old_eased_curve()))?
-    assert opened.version == 12
-    assert std.json.encode(opened.project.tracks[1].clips[0].keyframes[0].ease) == "{\"curve\":[0.25,1.5,0.5,1.0]}"
 }
 
 test "one plain mask saves as before and new ones in format 15" {
@@ -129,13 +148,13 @@ test "graphics older Nuzky leaves out save in format 5" {
 }
 
 test "locked tracks save in format 17 and a file without the lock opens unlocked" {
-    for t in opened_from(OLD)?.project.tracks { assert !t.locked }
-    let opened = reopened(nz.model.recorded_tests.project(nz.model.recorded_tests.old_locked()))?
+    let project = opened_from(OLD)?.project.clone()
+    for t in project.tracks { assert !t.locked }
+    let _ = project.changed(nz.model.edit.lock("t", true))?
+    let opened = reopened(project)?
     assert opened.version == 17 && opened.project.tracks[1].locked
-    let unlocked = opened.project.clone()
-    unlocked.tracks[1].locked = false
-    unlocked.version = unlocked.format()
-    assert nz.serde.parse(write(unlocked))? == today()?
+    let _ = project.changed(nz.model.edit.lock("t", false))?
+    assert nz.serde.parse(write(project))? == today()?
 }
 
 test "what a newer Nuzky added is found wherever it is" {

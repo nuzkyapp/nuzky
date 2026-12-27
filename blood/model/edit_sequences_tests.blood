@@ -72,6 +72,7 @@ priv fn broken_rule(p: nz.model.Project) -> Option<str> fails { nz.model.Error, 
     .None
 }
 
+@derive(Copy)
 priv struct Rng { state: u64 }
 
 @overflow(wrap)

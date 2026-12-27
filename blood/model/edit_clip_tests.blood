@@ -10,7 +10,6 @@ fn title_at(start_us: i64, text: str) -> EditCmd fails { std.json.Bad } {
     read_cmd("{\"type\":\"addText\",\"startUs\":$start_us,\"text\":\"$text\",\"style\":{\"fontSize\":60.0,\"color\":\"#ffffff\"}}")?
 }
 
-/// The only clip the edit selects.
 fn nz.model.Project.added(mut p: nz.model.Project, move cmd: EditCmd) -> str fails { nz.model.Error } {
     let out = p.changed(cmd)?
     if out.select.is_empty() { fail bad("The edit selects nothing") }
@@ -62,7 +61,6 @@ priv fn words_of(clip: nz.model.Clip) -> Vec<i64> fails { nz.model.Error } {
 
 priv fn keys_of(clip: nz.model.Clip) -> Vec<i64> { [clip.start_us + k.t_us for k in clip.keyframes] }
 
-/// The file and the moment of it a main-track clip shows at timeline time `t`.
 priv fn picture(p: nz.model.Project, t: i64) -> (str, f64) fails { nz.model.Error } {
     for c in p.tracks[0].clips {
         if c.contains(t) { return (media_of(c)?.asset_id, source_at(c, (t - c.start_us).to_f64())?.round()) }
@@ -451,6 +449,7 @@ test "set canvas scales text and shape pixels with short side" {
     }
 }
 
+@derive(Copy)
 priv struct Lying { width: u32, height: u32, highest: f32, usual: f32 }
 
 test "captions low in the frame stay low in another shape and come back" {
