@@ -75,10 +75,10 @@ const HOUSEKEEPING: &str = "welcome to|welcome back|good morning|good afternoon|
      thank you very much|thank you so much|thanks for watching|thank you for coming|thanks for listening|\
      thank you for having|see you next|next question|any questions|one more question|last question|subscribe|sponsored|sponsor|patreon|newsletter|\
      dobrý den|dobré ráno|dobré odpoledne|dobrý večer|vítejte|vítám vás|ahoj všichni|děkuji za pozornost|\
-     děkuju za pozornost|díky za pozornost|děkuji vám|děkuju vám|na shledanou|nashledanou|odběr|odebírejte|sponzor|\
-     nějaké dotazy|další dotaz|titulky vytvořil|subtitles by";
+     děkuju za pozornost|díky za pozornost|děkuji vám|děkuju vám|moc děkuji|moc děkuju|děkuju moc|děkuji moc|moc díky|díky moc|na shledanou|nashledanou|odběr|odebírejte|sponzor|\
+     nějaké dotazy|nějaké otázky|nějaký dotaz|otázky prosím|máte někdo|další dotaz|titulky vytvořil|subtitles by";
 /// Recognition this unsure of the words of a moment often wrote others than were said.
-const MIN_SURE: f32 = 0.7;
+const MIN_SURE: f32 = 0.75;
 
 /// What speaks for a moment, the strongest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +175,7 @@ fn pick(
         let mut lively = 0.0;
         let mut turns = 0.0f32;
         let mut sure = 0.0;
+        let mut scraps = 0;
         for (n, last) in sentences[i..].iter().enumerate() {
             let length = played[last.to + 1] - played[first.from];
             if last.out || length > max_us || words[last.to].asset_id != words[first.from].asset_id {
@@ -182,6 +183,7 @@ fn pick(
             }
             let weight = (words[last.to].end_us - words[last.from].start_us).max(1) as f32;
             lively += last.lively * weight;
+            scraps += usize::from(last.to - last.from < 2);
             sure += last.sure * (last.to - last.from + 1) as f32;
             if n > 0 {
                 turns = turns.max(last.turn);
@@ -205,6 +207,8 @@ fn pick(
                 + 0.13 * (0.5 + 0.5 * lively)
                 + 0.10 * fits
                 - 0.10 * (turns - 0.5).max(0.0)
+                // Talk in scraps is people cutting in on each other, or recognition that lost its way.
+                - 0.25 * scraps as f32 / (n + 1) as f32
                 - 0.4 * (0.85 - sure).max(0.0);
             let mut reasons = Vec::new();
             let mut say = |is: bool, reason| is.then(|| reasons.push(reason));
@@ -369,7 +373,6 @@ fn judge(
             opening += if number { 0.15 } else { 0.0 };
             opening += if viewer { 0.12 } else { 0.0 };
             opening += if s == 0 || gap_after(words, from - 1) >= BREATH_US { 0.05 } else { 0.0 };
-            opening -= if continues(s) { 0.5 } else { 0.0 };
             opening -= if points_back(1) {
                 0.35
             } else if points_back(3) {
@@ -385,6 +388,11 @@ fn judge(
             opening -= if after_question { 0.25 } else { 0.0 };
             opening -= if length < 1_200_000 || heard.len() < 3 { 0.3 } else { 0.0 };
             opening -= if length > 14_000_000 { 0.15 } else { 0.0 };
+
+            // Whatever else speaks for it, a sentence that goes on from the one before opens nothing.
+            if continues(s) {
+                opening = 0.0;
+            }
 
             let gap = gap_after(words, to);
             let reaction = reacts(to);
