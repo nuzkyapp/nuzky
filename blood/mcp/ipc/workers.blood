@@ -1,0 +1,37 @@
+/// The requests of one connection: `MAX_IN_FLIGHT` run at once; those over wait and start in the order they came.
+namespace nz.mcp.ipc.workers
+
+const MAX_IN_FLIGHT: u64 = 4
+const MAX_WAITING: u64 = 32
+
+struct Queue<W> {
+    running: u64
+    waiting: std.VecDeque<W>
+}
+
+enum Place<W> {
+    /// The caller starts a worker with it, which goes on with `next`.
+    Start(W)
+    Waits
+}
+
+fn Queue.new<W>() -> Queue<W> { Queue { running: 0, waiting: std.VecDeque.new<W>() } }
+
+fn Queue.add<W>(mut q: Queue<W>, move work: W) -> Place<W> fails { nz.model.Error } {
+    if q.running < MAX_IN_FLIGHT {
+        q.running += 1
+        return .Start(work)
+    }
+    if q.waiting.len() >= MAX_WAITING {
+        fail nz.mcp.failed("REQUEST_LIMIT: at most ${MAX_IN_FLIGHT + MAX_WAITING} requests may be in flight")
+    }
+    q.waiting.push_back(work)
+    .Waits
+}
+
+/// What a worker does once it is done with its work; with none the worker ends.
+fn Queue.next<W>(mut q: Queue<W>) -> Option<W> {
+    let next = q.waiting.pop_front()
+    if next.is_none() { q.running -= 1 }
+    next
+}

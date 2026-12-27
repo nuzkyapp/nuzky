@@ -1,0 +1,49 @@
+/// Paths and files as Rust's `std::path` sees them.
+namespace nz.mcp
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .File, .Err(_) => false }
+}
+
+/// Whether anything stands there, also a link to nothing.
+fn stands(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)).is_ok() }
+
+fn file_name(path: str) -> Option<str> {
+    let name = std.path.file_name_view_in(std.path.host_flavor(), path)?
+    .Some(name.to_owned())
+}
+
+fn parent(path: str) -> Option<str> {
+    let folder = std.path.parent_view_in(std.path.host_flavor(), path)?
+    .Some(folder.to_owned())
+}
+
+fn join(folder: str, name: str) -> str from {} { std.path.join_in(std.path.host_flavor(), folder, name) }
+
+/// `path` with `extension` in place of its last one.
+fn with_extension(path: str, extension: str) -> str {
+    let name = file_name(path) ?? ""
+    let dot = name.rfind(".") ?? 0
+    let stem = if dot > 0 { name[0..dot].clone() } else { name.clone() }
+    "${path[0..path.len() - name.len()]}$stem.$extension"
+}
+
+/// What `std::io::Error` prints.
+fn io(e: std.sys.IoError) -> nz.model.Error {
+    let code: i32 = match e.kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .NotPermitted => std.os.EPERM
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .Other { code } => code
+        .UnexpectedEof => return nz.model.Error.new("failed to fill whole buffer")
+    }
+    nz.model.Error.new("${e.kind.message()} (os error $code)")
+}

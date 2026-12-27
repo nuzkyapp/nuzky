@@ -1,0 +1,57 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct GetGuide {
+    @nz.serde.Serde(default: true)
+    pub topics: Vec<str>
+    @nz.serde.Serde(default: true)
+    pub edits: Vec<str>
+}
+
+namespace nz.mcp.tools.get_guide
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "edits": {
+   "default": [],
+   "description": "Edits of apply_edits (such as \"updateClip\") or types they use (such as \"TextStyle\") to read in full: what\neach field means, its bounds and its default.",
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "topics": {
+   "default": [],
+   "description": "Topic ids from the tool's description; left out, the list of topics.",
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  }
+ },
+ "type": "object"
+}"##
+
+/// The guide needs no project, so the server answers it itself, also while no app has one open.
+fn run(args: nz.mcp.params.GetGuide) -> nz.mcp.ToolResult needs { nz.mcp.Native, nz.mcp.style.Creator } fails { nz.model.Error } {
+    let parts: Vec<str> = []
+    if !args.topics.is_empty() || args.edits.is_empty() {
+        parts.push(nz.mcp.guide.with_covers(args.topics, nz.mcp.guide.read(args.topics)?, nz.mcp.style.Creator.for_agent()))
+    }
+    if !args.edits.is_empty() { parts.push(nz.mcp.catalog.edit_types(args.edits)?) }
+    nz.mcp.ToolResult.success([.Text(std.text.join(parts, "\n\n"))])
+}
+
+/// What a client gets, a failure too.
+fn answer(arguments: nz.serde.Value) -> nz.mcp.ToolResult needs { nz.mcp.Native, nz.mcp.style.Creator } {
+    match try answered(arguments) {
+        .Ok(result) => result
+        .Err(why) => nz.mcp.ToolResult.error(nz.mcp.error_message(why.full()))
+    }
+}
+
+priv fn answered(arguments: nz.serde.Value) -> nz.mcp.ToolResult needs { nz.mcp.Native, nz.mcp.style.Creator } fails { nz.model.Error } {
+    run(nz.mcp.params.read<nz.mcp.params.GetGuide>(arguments)?)?
+}

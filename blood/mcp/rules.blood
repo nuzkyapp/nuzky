@@ -1,0 +1,149 @@
+/// Access rules of every tool, in one table.
+namespace nz.mcp.rules
+
+enum Reads {
+    Always
+    Never
+    /// Only with these arguments, such as job(get) or a dry run; the words say which in docs/MCP.md.
+    When { words: str, reads: fn(nz.serde.Value) -> bool }
+}
+
+struct Rules {
+    name: str
+    /// Reads take no run lock and are open to read-only clients.
+    reads: Reads
+    destructive: bool
+    idempotent: bool
+    /// The job joins the caller's open run, so stopping that run cancels it.
+    run_job: bool
+}
+
+priv fn rules(name: str, move reads: Reads, destructive: bool, idempotent: bool, run_job: bool) -> Rules {
+    Rules { name: name.clone(), reads, destructive, idempotent, run_job }
+}
+
+priv fn missing(args: nz.serde.Value, name: str) -> bool { !nz.mcp.json.has(args, name) }
+priv fn no_run(args: nz.serde.Value) -> bool { missing(args, "run_id") }
+priv fn no_path(args: nz.serde.Value) -> bool { missing(args, "path") }
+priv fn no_translations(args: nz.serde.Value) -> bool { missing(args, "translations") }
+priv fn no_link(args: nz.serde.Value) -> bool { missing(args, "link") }
+priv fn no_install(args: nz.serde.Value) -> bool { missing(args, "install") }
+priv fn compares(args: nz.serde.Value) -> bool { nz.mcp.json.has(args, "compare_at_us") }
+priv fn is_dry(args: nz.serde.Value) -> bool { nz.mcp.json.yes(args, "dry_run") }
+
+priv fn reads_analysis(args: nz.serde.Value) -> bool {
+    match args.text("kind") ?? "" {
+        "retakes" | "emphasis" | "thumbnail_frames" | "covered_faces" | "still" => true
+        "fillers" => missing(args, "asset_id")
+        _ => false
+    }
+}
+
+priv fn reads_job(args: nz.serde.Value) -> bool {
+    match args.text("action") ?? "" { "get" | "wait" | "cancel" => true, _ => false }
+}
+
+fn tools() -> Vec<Rules> { [
+    rules("get_guide", .Always, false, true, false),
+    rules("get_state", .Always, false, true, false),
+    rules("begin_run", .Never, false, false, false),
+    rules("resolve_recovery", .Never, true, false, false),
+    rules("apply_edits", .Never, true, true, false),
+    rules("end_run", .Never, true, false, false),
+    rules("undo_run", .Never, true, false, false),
+    rules("list_history", .Always, false, true, false),
+    rules("undo_to", .Never, true, true, false),
+    rules("import_media", .Never, false, false, false),
+    rules("relink_media", .Never, false, true, false),
+    rules("search_sounds", .Always, false, true, false),
+    rules("generate_sound", .Never, false, false, true),
+    rules("add_sound", .Never, false, false, false),
+    rules("mix_sound", .When { words: "without `run_id`", reads: no_run }, true, false, false),
+    rules("add_youtube_video", .Never, false, false, false),
+    rules("import_web_image", .Never, false, false, false),
+    rules("add_sticker", .Never, false, false, false),
+    rules("inspect_frames", .Always, false, true, true),
+    rules("activity", .Always, false, true, true),
+    rules("get_waveform", .Always, false, true, true),
+    rules("analyze", .When { words: "with `kind` retakes, emphasis, thumbnail_frames, covered_faces or still, or fillers without `asset_id`", reads: reads_analysis }, false, false, true),
+    rules("segment_subject", .Always, false, true, true),
+    rules("reframe", .Never, true, false, true),
+    rules("follow_object", .Never, true, false, true),
+    rules("split_voice", .Never, false, false, true),
+    rules("enhance_clip", .When { words: "with `compare_at_us`", reads: compares }, false, false, true),
+    rules("mark_object", .When { words: "with `dry_run: true`", reads: is_dry }, false, true, true),
+    rules("add_speech", .Never, true, false, true),
+    rules("list_speech_models", .Always, false, true, false),
+    rules("transcribe", .Never, false, false, true),
+    rules("get_transcript", .Always, false, true, false),
+    rules("get_cuts", .When { words: "without `path`", reads: no_path }, false, true, false),
+    rules("find_broll", .Always, false, true, false),
+    rules("edit_transcript", .When { words: "with `dry_run: true`", reads: is_dry }, true, false, false),
+    rules("choose_take", .Never, true, false, false),
+    rules("correct_words", .Never, false, false, false),
+    rules("job", .When { words: "with every `action`", reads: reads_job }, false, false, false),
+    rules("build_captions", .Never, true, false, false),
+    rules("rough_cut", .Never, true, false, false),
+    rules("translate_captions", .When { words: "without `translations`", reads: no_translations }, true, false, false),
+    rules("apply_zooms", .Never, true, false, false),
+    rules("cut_to_beats", .When { words: "with `dry_run: true`", reads: is_dry }, true, false, true),
+    rules("apply_motion", .Never, false, true, false),
+    rules("zoom_on_clicks", .When { words: "with `dry_run: true`", reads: is_dry }, true, true, false),
+    rules("get_chapters", .Always, false, true, false),
+    rules("propose_chapters", .Never, true, false, false),
+    rules("propose_reels", .Never, true, false, false),
+    rules("make_reels", .Never, false, false, false),
+    rules("export_video", .Never, false, false, true),
+    rules("inspect_thumbnail", .Always, false, true, true),
+    rules("inspect_image", .Always, false, true, false),
+    rules("clip_metadata", .Always, false, true, false),
+    rules("frame_sheet", .Always, false, true, false),
+    rules("quiet_point", .Always, false, true, true),
+    rules("describe_clip", .Always, false, true, true),
+    rules("track_object", .Always, false, true, true),
+    rules("export_thumbnail", .Never, false, false, true),
+    rules("export_timeline", .Never, false, false, false),
+    rules("suggest_options", .Always, false, true, false),
+    rules("get_style", .Always, false, true, false),
+    rules("text_styles", .Always, false, true, false),
+    rules("change_style", .Never, false, false, false),
+    rules("measure_template", .When { words: "without `link`", reads: no_link }, false, true, false),
+    rules("use_template", .Never, true, false, false),
+    rules("list_templates", .Always, false, true, false),
+    rules("save_template", .Never, true, false, false),
+    rules("set_cut_level", .Never, false, true, false),
+    rules("list_plugins", .Always, false, true, false),
+    rules("plugin_gallery", .When { words: "without `install`", reads: no_install }, false, true, false),
+    rules("save_plugin", .Never, false, false, false),
+    rules("run_plugin", .When { words: "with `dry_run: true`", reads: is_dry }, true, false, true),
+] }
+
+/// Tools that reach the internet.
+const ONLINE: [str; 8] = ["search_sounds", "generate_sound", "add_sound", "mix_sound", "add_youtube_video", "import_web_image", "measure_template", "plugin_gallery"]
+
+/// What an agent on a copy of the project may not do: what it would leave outside the copy, or with the project the user has
+/// open. The copies' work comes together in that project, and exporting it comes after.
+const NOT_ON_A_COPY: [str; 12] = ["rough_cut", "export_video", "export_timeline", "export_thumbnail", "make_reels", "change_style", "set_cut_level", "plugin_gallery", "save_plugin", "suggest_options", "save_template", "use_template"]
+
+/// Tools that render or decode themselves while the agent waits, which on copies take turns. Most jobs take theirs too, so
+/// a tool whose work is a job, such as activity, describe_clip or track_object, takes none beside it.
+const HEAVY: [str; 5] = ["inspect_frames", "inspect_thumbnail", "get_waveform", "frame_sheet", "zoom_on_clicks"]
+
+fn find(name: str) -> Option<Rules> {
+    for rules in move tools() { if rules.name == name { return .Some(rules) } }
+    .None
+}
+
+fn Rules.reads_with(r: Rules, arguments: nz.serde.Value) -> bool {
+    match r.reads { .Always => true, .Never => false, .When { reads, .. } => reads(arguments) }
+}
+
+/// Which calls of a tool only read: "always", "never" or the arguments that make one do so.
+fn Rules.words(r: Rules) -> str {
+    match r.reads { .Always => "always", .Never => "never", .When { words, .. } => words.clone() }
+}
+
+fn is_in(names: [str], name: str) -> bool {
+    for one in names { if one == name { return true } }
+    false
+}

@@ -1,0 +1,40 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct SegmentSubject {
+    pub time_us: Option<i64>
+    pub format: Option<nz.model.ThumbnailFormat>
+}
+
+namespace nz.mcp.tools.segment_subject
+
+const ABOUT: str = "Mask the subject of the timeline frame at time_us, or with format instead the picture of that cover (its image, or its frame), as a job (phases rendering, waiting_for_other_mask, loading_model, segmenting; masks are made one at a time): the person when there is one, otherwise the most prominent object, for placing text behind them on a cover. The frame is rendered as exported without text tracks. Result: mask_path (8-bit grayscale PNG in Nuzky's cache at canvas resolution, or the image's own for a cover made from an image; white = subject), width, height, subject_box [x,y,w,h] in those pixels (null when nothing stands out), subject_share (share of the canvas the subject covers, 0..1), person (a face is in the frame) and cached. The same frame, edit and model reuse the cached mask. Takes a few seconds on the CPU. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. VISION_UNAVAILABLE as for thumbnail_frames."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "format": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/ThumbnailFormat"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Instead of time_us: the picture of this cover, its image or its frame."
+  },
+  "time_us": {
+   "description": "Timeline time of the frame, integer microseconds.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.SegmentSubject, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("segment_subject") }

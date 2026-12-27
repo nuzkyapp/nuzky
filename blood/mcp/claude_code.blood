@@ -1,0 +1,105 @@
+/// What Claude Code in a terminal gets beside what every MCP client does, as each of its steps sends the whole conversation
+/// again. Its limits were measured with Claude Code 2.1.358. See docs/AI-ARCHITECTURE.md, What a request costs.
+namespace nz.mcp.claude_code
+
+/// It takes the tools it wants by name before it has read what any of them does, so it is told here which. First, as it cuts
+/// instructions at 4,096 characters.
+const START: str = "Load Nuzky's tools in one search, only those you need now: get_state, get_guide, get_transcript and inspect_frames, and\n- to cut a talking video, captions and export included: analyze, rough_cut, job\n- for captions on a video you do not cut: build_captions\n- to answer a question about the footage: frame_sheet\nLoad others once a topic of the guide or a step names them, in the same step as your other calls: rough_cut does what edit_transcript, reframe, build_captions and export_video do one by one, and get_state says whether anything needs transcribe. Export to a bare file name unless the user says where: it lands beside the project.\nWhen one call makes every change left, as the title and pictures after a rough_cut, send it without run_id, begin_run and end_run. Calls of one step run in the order you send them: put inspect_frames of what an edit changes after it in the same step, and end_run before export_video.\n\n"
+priv const JOB: str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: one wait then lasts until the job ends, so call it once. When it goes on in the background you get its answer once it is there; do not ask again meanwhile. It answers sooner when the open Nuzky app asks the user about a model (phase waiting_for_user): tell them, then wait again. Ending a wait leaves the job running; cancel it when the user wants it stopped. export_video and rough_cut wait for their export themselves; one the user interrupted goes on, and exporting of get_state has its job_id. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled."
+priv const RUN_ID: str = "Leave it out when this call makes all the changes a message asks for, or all that rough_cut left: Nuzky keeps it at once as one undo step and answers its run_id. Only if that change then needs another for the same message, pass that run_id, and both are one undo step; every change has a request_id of its own. For several changes use begin_run and end_run."
+
+/// A call it moved to the background after two minutes brings its pictures as files, which the model has not seen.
+priv const AS_FILES: str = "; if they came as saved files, Read those files now, before you answer"
+
+/// It ends a tool that takes longer when the user set this, in milliseconds; a server it starts sees it.
+priv const LIMIT_VAR: str = "MCP_TOOL_TIMEOUT"
+/// Without that it waits as long as the tool goes on, in the background after two minutes when it runs in a terminal, but ends
+/// one it heard nothing from for 30 minutes, and a job may not know how far it is.
+const LONGEST_WAIT_MS: u64 = 1_500_000
+/// The least a wait lasts while the job runs, as for any client.
+priv const LEAST_WAIT_MS: u64 = 25_000
+/// How long the app is asked to wait at a time, so little is left waiting there when the user interrupts.
+priv const ONE_WAIT_S: u64 = 10
+
+/// Whether a request comes from Claude Code that Nuzky's AI panel did not start.
+fn asks(client: Option<str>) -> bool needs { nz.sys.Vars } { client == .Some("claude-code") && !nz.mcp.bridge.is_of_the_panel() }
+
+fn instructions(instructions: str) -> str { "$START$instructions" }
+
+/// The tools with what differs for it.
+fn adapt(mut tools: Vec<nz.mcp.catalog.Tool>) {
+    for tool in mut tools {
+        if tool.name == "job" { tool.description = JOB }
+        if !nz.mcp.rules.is_in(nz.mcp.alone.TOOLS, tool.name) { continue }
+        nz.mcp.catalog.not_required(mut tool.schema, "run_id")
+        let _ = tool.schema.edit_at([.Key("properties"), .Key("run_id")], { mut run => nz.mcp.json.set(mut run, "description", nz.mcp.json.text(RUN_ID)) })
+    }
+}
+
+/// A change without a run gets one of its own; a call that only reads, such as a dry run, needs none.
+fn alone(tool: str, move arguments: nz.serde.Value) -> nz.serde.Value {
+    if !nz.mcp.rules.is_in(nz.mcp.alone.TOOLS, tool) || nz.mcp.json.has(arguments, "run_id") { return arguments }
+    if nz.mcp.rules.find(tool) is .Some(rules) && rules.reads_with(arguments) { return arguments }
+    nz.mcp.json.set(mut arguments, "run_id", nz.mcp.json.text(nz.mcp.alone.ALONE))
+    arguments
+}
+
+/// How long one wait may last, in milliseconds, when it asks for one without saying how long.
+fn wait(tool: str, arguments: nz.serde.Value) -> Option<u64> needs { nz.sys.Vars } {
+    let asked = tool == "job" && nz.mcp.json.says(arguments, "action", "wait") && !nz.mcp.json.has(arguments, "timeout_s")
+    if asked { longest(nz.sys.Vars.var(LIMIT_VAR)) } else { .None }
+}
+
+/// The longest wait under the limit the user set, in milliseconds; none when that leaves no more than any client gets.
+fn longest(limit_ms: Option<str>) -> Option<u64> {
+    let longest = LONGEST_WAIT_MS
+    if limit_ms is .Some(text) && nz.mcp.json.whole_number(text) is .Some(limit) && limit > 0 {
+        longest = std.num.min(if limit > 10_000 { limit - 10_000 } else { 0 }, LONGEST_WAIT_MS)
+    }
+    if longest > LEAST_WAIT_MS { .Some(longest) } else { .None }
+}
+
+priv fn ms_since(started: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - started) / 1_000_000 }
+
+/// The answer of a tool that ends with an export once that export is done, with its frames, so the agent spends no request on
+/// waiting or looking. `started` is when the call began, which the user's limit counts from.
+fn exported(server: nz.mcp.server.Server, asked: nz.mcp.server.Asked, tool: str, move result: nz.mcp.ToolResult, started: u64) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } {
+    if tool != "export_video" && tool != "rough_cut" { return result }
+    let answer = result.structured.clone() ?? return result
+    let whole = tool == "rough_cut"
+    let job = if whole { nz.mcp.json.copy(answer, "export") } else { answer.clone() }
+    if !nz.mcp.json.says(job, "status", "running") || job.text("job_id") is .None { return result }
+    let limit = longest(nz.sys.Vars.var(LIMIT_VAR)) ?? return result
+    let left = limit - std.num.min(limit, ms_since(started))
+    let wait = nz.mcp.json.object([("job_id", nz.mcp.json.copy(job, "job_id")), ("action", nz.mcp.json.text("wait"))])
+    let done = wait_for(server, asked, left, wait).structured ?? return result
+    if nz.mcp.json.copy(done, "job_id") != nz.mcp.json.copy(job, "job_id") { return result }
+    let pages: Vec<nz.mcp.ToolResult> = []
+    for look in nz.mcp.frames.looks(done, .None) {
+        let looked = server.target.call("inspect_frames", look)
+        if looked.is_error { break }
+        pages.push(looked)
+    }
+    if whole { nz.mcp.json.set(mut answer, "export", done) } else { answer = done }
+    nz.mcp.limits.tool_result(nz.mcp.frames.beside(answer, pages, AS_FILES))
+}
+
+/// Waits until the job ends, the user interrupts, or it needs them, saying how far it is meanwhile.
+fn wait_for(server: nz.mcp.server.Server, asked: nz.mcp.server.Asked, longest_ms: u64, arguments: nz.serde.Value) -> nz.mcp.ToolResult needs { nz.mcp.Host } {
+    let started = std.sys.Clock.now()
+    loop {
+        let left = std.num.min((longest_ms - std.num.min(longest_ms, ms_since(started))) / 1_000, ONE_WAIT_S)
+        let sent = arguments.clone()
+        nz.mcp.json.set(mut sent, "timeout_s", nz.mcp.json.count(left))
+        let result = server.target.call("job", sent)
+        let job = result.structured.clone() ?? nz.serde.Value.Null
+        let asks_the_user = nz.mcp.json.says(job, "phase", "waiting_for_user") && ms_since(started) >= LEAST_WAIT_MS
+        let goes_on = nz.mcp.json.says(job, "status", "running") && !nz.mcp.json.yes(job, "cancel_requested") && !asks_the_user
+        if !goes_on || left < ONE_WAIT_S || server.is_cancelled(asked) { break result }
+        if job.get("progress") is .Some(held) && held.as_f64() is .Some(progress) {
+            let phase = if job.text("phase") is .Some(phase) { phase.to_owned() } else { "" }
+            server.tell_progress(asked, progress, phase)
+        }
+    }
+}

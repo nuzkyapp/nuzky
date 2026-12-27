@@ -1,0 +1,71 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct SuggestOptions {
+    pub question: Option<str>
+    pub options: Vec<Choice>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Choice {
+    pub label: str
+    pub detail: Option<str>
+}
+
+namespace nz.mcp.tools.suggest_options
+
+const ABOUT: str = "Only when you run as Nuzky's AI panel (your instructions say so): offer the user 2-6 choices when a decision is theirs to make, e.g. which take to keep, cut tight or loose, which caption style. They show as buttons under your message, and the label picked arrives as the user's next message. Labels are short and distinct, at most 80 characters, in the user's language; detail is one optional line on what each choice does. Call it as the last thing in your turn, end the turn right after, and do not repeat the options in text. Anywhere else, such as a terminal, nobody sees the buttons: ask in plain text instead. Never offer choices for something you can decide from the guide or the user's style."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "description": "Choices offered to the user; the Nuzky AI panel shows them as buttons.",
+ "properties": {
+  "options": {
+   "description": "2 to 6 choices. The label the user picks comes back as their next message.",
+   "items": {
+    "$ref": "#/$defs/Choice"
+   },
+   "type": "array"
+  },
+  "question": {
+   "description": "The question, short, in the user's language.",
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "options"
+ ],
+ "type": "object"
+}"##
+
+priv const NEXT: str = "End your turn with a short message in the user's language: first say what you changed this turn, if anything, then that the choices are below. The label the user picks arrives as their next message."
+
+priv fn characters(text: str) -> u64 {
+    let n = 0u64
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn is_short(text: Option<str>) -> bool { if text is .Some(text) { characters(text) <= 300 } else { true } }
+
+fn run(_b: nz.mcp.Backend, args: nz.mcp.params.SuggestOptions, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let count = args.options.len()
+    if count < 2 || count > 6 { fail nz.mcp.failed("INVALID_ARGUMENTS: offer 2 to 6 options") }
+    if !is_short(args.question) { fail nz.mcp.failed("INVALID_ARGUMENTS: keep the question under 300 characters") }
+    for choice in args.options {
+        if !is_short(choice.detail) { fail nz.mcp.failed("INVALID_ARGUMENTS: keep each detail under 300 characters") }
+    }
+    let seen = Set.new<str>()
+    for choice in args.options {
+        let label = nz.unicode.trim(choice.label)
+        if label.is_empty() || characters(label) > 80 { fail nz.mcp.failed("INVALID_ARGUMENTS: each label needs 1 to 80 characters") }
+        if !seen.insert(nz.unicode.to_lowercase(label)) { fail nz.mcp.failed("INVALID_ARGUMENTS: labels must differ") }
+    }
+    nz.mcp.json.object([("shown", nz.mcp.json.count(count)), ("next", nz.mcp.json.text(NEXT))])
+}

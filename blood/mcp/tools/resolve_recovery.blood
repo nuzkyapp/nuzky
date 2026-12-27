@@ -1,0 +1,36 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Recovery {
+    pub action: RecoveryAction
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub enum RecoveryAction {
+    Keep
+    Restore
+}
+
+namespace nz.mcp.tools.resolve_recovery
+
+const ABOUT: str = "Resolve get_state.recovery_checkpoint after a crash. Ask the user before choosing: keep preserves the current project file; restore validates and saves the checkpoint project as an undoable edit. Both remove the checkpoint. Requires --allow-write and no open run. Revision changes only if the project changes."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "action": {
+   "$ref": "#/$defs/RecoveryAction"
+  }
+ },
+ "required": [
+  "action"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Recovery, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let action: nz.session.RecoveryAction = match args.action { .Keep => .Keep, .Restore => .Restore }
+    nz.mcp.json.of(b.host.session.resolve_recovery(action)?)
+}

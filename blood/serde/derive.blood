@@ -126,7 +126,10 @@ priv fn read_fields(
 
 priv fn names_of(mut b: std.meta.Builder, fields: Vec<std.meta.Field>, plain: bool) -> std.meta.Expr fails { std.meta.Refused } {
     let names: Vec<std.meta.Expr> = []
-    for f in fields { names.push(std.meta.str_lit(mut b, policy(f, plain)?.name)) }
+    for f in fields {
+        let p = policy(f, plain)?
+        if !p.ignore { names.push(std.meta.str_lit(mut b, p.name)) }
+    }
     quote { [..$names] }
 }
 

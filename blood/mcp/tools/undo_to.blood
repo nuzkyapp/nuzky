@@ -1,0 +1,44 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct UndoTo {
+    pub index: Option<u64>
+    pub hash: Option<str>
+}
+
+namespace nz.mcp.tools.undo_to
+
+const ABOUT: str = "Restore a kept version from list_history by index or hash prefix (4+ hex digits) as ONE new undo step, so Undo in the app or undo_to the version before takes it back; nothing is lost. Requires --allow-write and no open run (RUN_ACTIVE). The project then has that version's hash; one several agents made replaces its timeline alone. changed is false and revision stays when the project already is that version. UNKNOWN_VERSION when no kept version matches or a prefix matches several."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "hash": {
+   "description": "4 or more hex digits from the start of the version's hash.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "index": {
+   "description": "The version's index from list_history. Give index or hash.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.UndoTo, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let target: nz.session.Target = match (args.index, args.hash) {
+        (.Some(index), .None) => .Index(index)
+        (.None, .Some(hash)) => .Hash(hash.clone())
+        _ => fail nz.mcp.failed("INVALID_ARGUMENTS: give index or hash")
+    }
+    nz.mcp.json.of(b.host.session.undo_to(target)?)
+}

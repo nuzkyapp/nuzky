@@ -1,0 +1,39 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Relink {
+    pub run_id: str
+    pub asset_id: str
+    pub path: str
+}
+
+namespace nz.mcp.tools.relink_media
+
+const ABOUT: str = "Point media whose file was moved or renamed (missing in clip_metadata, MEDIA_MISSING from other tools) at the file in its new place, through the owning run; a relative path resolves beside the project. The media keeps its id, so its clips, cuts and settings stay. The project's other missing media whose files have the same names where this one moved, under a renamed folder, or beside the new file when no other media has that name, are relinked in the same step. Media whose file is still there, and a file of another kind, without the sound the old one had, or shorter than the clips need are refused with the reason. Returns asset_ids relinked. Use the file the user names, or one you found by the same name; never other media."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "The missing media, as get_state lists it.",
+   "type": "string"
+  },
+  "path": {
+   "description": "Where its file is now.",
+   "type": "string"
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "asset_id",
+  "path"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Relink, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("relink_media") }

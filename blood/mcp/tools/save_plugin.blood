@@ -1,0 +1,63 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct SavePlugin {
+    pub manifest: nz.serde.Value
+    pub script: Option<str>
+    @nz.serde.Serde(default: true)
+    pub effects: nz.serde.Sorted<str>
+    pub readme: Option<str>
+    @nz.serde.Serde(default: true)
+    pub files: nz.serde.Sorted<str>
+}
+
+namespace nz.mcp.tools.save_plugin
+
+const ABOUT: str = "Save a plugin the user asked for, or a fix of one, into Nuzky's plugins folder as plugins/<manifest.id>/ (plugin.json, plugin.js, README.md, effects/<id>.wgsl, and the pictures and sounds in files); the files it replaces stay as plugin.prev.json, plugin.prev.js and effects/<id>.prev.wgsl. script and each effect left out keep the plugin's own; a plugin that only adds effects needs no script, and then has no needs, inputs, sections, actions, files or tools. Requires --allow-write; no run, the project is not touched. Checks the manifest (PLUGIN_BROKEN: plugin.json: …) and the files (PLUGIN_BROKEN: files: <name>: …), runs the script's top level once to report a syntax error or a missing function run(ctx) as PLUGIN_BROKEN: plugin.js:<line>:<column>: …, and checks each effect's WGSL as the renderer does (PLUGIN_BROKEN: effects/<id>.wgsl:<line>:<column>: …). Follow nuzky://plugin-guide."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "effects": {
+   "additionalProperties": {
+    "type": "string"
+   },
+   "default": {},
+   "description": "WGSL of the manifest's effects by effect id, each defining fn effect(p: Pixel) -> vec4<f32> (or fn transition);\none left out keeps its file.",
+   "type": "object"
+  },
+  "files": {
+   "additionalProperties": {
+    "type": "string"
+   },
+   "default": {},
+   "description": "Pictures and sounds to copy into the plugin's folder: a name from the manifest's files, such as \"logo.png\",\nto the absolute path of a file you have. A file the folder already has can be left out.",
+   "type": "object"
+  },
+  "manifest": {
+   "description": "plugin.json: {nuzkyPlugin: 2, id, name, description, version, action? or actions?, needs?, inputs?, sections?,\nfiles?, effects?}; 4 with an effect's kind."
+  },
+  "readme": {
+   "description": "README.md; left out keeps the plugin's README.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "script": {
+   "description": "plugin.js, which defines function run(ctx); left out keeps the plugin's own, and a plugin that only adds\neffects needs none.",
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "manifest"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.SavePlugin, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("save_plugin") }

@@ -1,0 +1,62 @@
+/// What a person or an agent chooses for an exported file.
+namespace nz.engine.export
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Quality { High, Recommended, Small }
+
+/// Where the video goes, which sets its size, frame rate and loudness.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Delivery {
+    /// Instagram Reels and TikTok: 1080x1920 at 30 fps.
+    Reels
+    /// YouTube Shorts: 1080x1920 at the project frame rate.
+    Shorts
+    /// YouTube: 1920x1080 at the project frame rate.
+    @nz.serde.Serde(rename: "youtube_1080p")
+    Youtube1080p
+    /// YouTube: 3840x2160 at the project frame rate.
+    @nz.serde.Serde(rename: "youtube_4k")
+    Youtube4k
+    /// Instagram feed: 1080x1350 at 30 fps.
+    @nz.serde.Serde(rename: "instagram_feed")
+    InstagramFeed
+    /// 1080x1080 at 30 fps.
+    Square
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum AudioLoudness {
+    /// The levels of the project, as the preview plays them.
+    Project
+    /// Levelled to -16 LUFS, which podcast apps expect.
+    Podcast
+    /// Levelled to -14 LUFS, where YouTube, Instagram and TikTok play, as the delivery presets level a video.
+    Social
+}
+
+namespace nz.engine.encoder
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum VideoCodec {
+    /// MP4 that plays everywhere.
+    H264
+    /// MP4 for newer devices; its software encoder makes smaller files than H.264.
+    Hevc
+    /// MP4 for the newest devices; its software encoder makes smaller files than H.264.
+    Av1
+    /// MOV for another editor: ProRes 422 HQ, 422 or 422 LT by the quality, with 24-bit PCM sound.
+    @nz.serde.Serde(rename: "prores_422")
+    Prores422
+    /// MOV for another editor with a transparent background: the canvas background is left out.
+    @nz.serde.Serde(rename: "prores_4444")
+    Prores4444
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum EncoderChoice {
+    /// The hardware encoder where there is one, but software for H.264 and HDR, which keep the picture of a hardware encoder
+    /// in a much smaller file.
+    Auto
+    Hardware
+    Software
+}

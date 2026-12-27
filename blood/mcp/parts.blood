@@ -1,0 +1,170 @@
+/// Long answers in parts, for an agent whose client hands its model only short ones: Antigravity CLI keeps a longer one in a
+/// file the AI panel's agent cannot open (docs/research/2026-12-24-gemini-long-answers.md). Every other client gets each
+/// answer whole and is never offered `read_more`.
+namespace nz.mcp.parts
+
+/// Set by the AI panel for a client that hands on only answers up to this many bytes.
+pub const LIMIT_VAR: str = "NUZKY_ANSWER_BYTES"
+
+const READ_MORE: str = "read_more"
+
+/// Room for the line that says which part it is, and for the one agy puts before a slow answer.
+priv const NOTE_BYTES: u64 = 500
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct ReadMore { answer: u64, part: u64 }
+
+fn tool() -> nz.mcp.catalog.Tool {
+    nz.mcp.catalog.Tool {
+        name: READ_MORE,
+        description: "Read another part of an answer that came in parts. Read all of them, several calls in one step, before you act on the answer: until then Nuzky refuses edits.",
+        schema: nz.mcp.json.read(r##"{"properties": {
+            "answer": {"description": "The number the first part gave the answer.", "minimum": 0, "type": "integer"},
+            "part": {"description": "From 1.", "minimum": 0, "type": "integer"}
+        }, "required": ["answer", "part"], "type": "object"}"##),
+        annotations: .None,
+        meta: nz.serde.Value.Null,
+    }
+}
+
+/// The tools of a client that gets long answers in parts, as `tool_list` lists them.
+pub fn tool_list() -> nz.serde.Value needs { nz.mcp.Native, nz.mcp.Kept } {
+    let tools = nz.mcp.tool_list()
+    let _ = tools.edit_list({ mut tools => tools.push(nz.mcp.json.read(tool().to_json())) })
+    tools
+}
+
+priv struct Answer {
+    of: str
+    parts: Vec<str>
+    unread: Vec<u64>
+    /// Whether edits wait until all of it is read; what the agent opened as a resource holds none back.
+    holds_edits: bool
+}
+
+/// The answers one agent got in parts. `share` gives another handle, as for a thread; each is released.
+pub struct Parts {
+    priv limit: u64
+    priv answers: std.sync.Shared<std.sync.Mutex<Vec<Answer>>>
+}
+
+pub fn Parts.of(limit: u64) -> Option<Parts> {
+    if limit > 2 * NOTE_BYTES { .Some(Parts { limit, answers: std.sync.Shared.new_mutex<Vec<Answer>>([]) }) } else { .None }
+}
+
+pub fn Parts.from_env() -> Option<Parts> needs { nz.sys.Vars } {
+    let limit = nz.sys.Vars.var(LIMIT_VAR)?
+    Parts.of(nz.mcp.json.whole_number(limit)?)
+}
+
+pub fn Parts.share(p: Parts) -> Parts { Parts { limit: p.limit, answers: p.answers.share() } }
+
+pub fn Parts.release(move p: Parts) {
+    let Parts { answers, .. } = move p
+    std.sync.Shared.release_mutex(move answers)
+}
+
+/// `text` cut into pieces of at most `most` bytes, after a line or a comma where one is near the end of the piece.
+fn split(text: str, most: u64) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from = 0u64
+    while text.len() - from > most {
+        let end = std.num.max(text.floor_char_boundary(from + most), from)
+        let near = std.num.max(text.floor_char_boundary(end - (end - from) / 4), from)
+        let cut = end
+        let signs: [u8; 3] = ['\n', ',', ' ']
+        for sign in signs {
+            let at = end
+            while at > near && text.byte(at - 1) != sign { at -= 1 }
+            if at > near {
+                cut = at
+                break
+            }
+        }
+        parts.push(text[from..cut].clone())
+        from = cut
+    }
+    parts.push(text[from..text.len()].clone())
+    parts
+}
+
+priv fn list(parts: [u64]) -> str {
+    let all: Vec<str> = []
+    for part in parts { all.push("$part") }
+    std.text.join(all, ", ")
+}
+
+priv fn numbers(from: u64, to: u64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for n in from..=to { all.push(n) }
+    all
+}
+
+/// `result` as it is when it fits, else its first part and how to read the others.
+pub fn Parts.first(p: Parts, of: str, move result: nz.mcp.ToolResult) -> nz.mcp.ToolResult {
+    let texts: Vec<str> = []
+    let content: Vec<nz.mcp.Content> = []
+    for part in result.content { if part is .Text(words) { texts.push(words.clone()) } else { content.push(part.clone()) } }
+    let text = std.text.join(texts, "\n")
+    let most = p.limit - NOTE_BYTES
+    if text.len() <= most { return result }
+    let parts = split(text, most)
+    let count = parts.len()
+    let part = parts[0].clone()
+    let answer = p.answers.with_mutex({ mut answers =>
+        answers.push(Answer { of: of.clone(), parts, unread: numbers(2, count), holds_edits: true })
+        answers.len()
+    })
+    let first = "[Nuzky] Part 1 of $count of answer $answer, which is too long to come at once. Before you act on it, read parts 2 to $count with $READ_MORE, answer $answer, all in one step. Each goes on exactly where the one before it ends.\n\n$part"
+    content.insert(0, .Text(first)) ?? ()
+    nz.mcp.ToolResult { content, structured: .None, is_error: result.is_error }
+}
+
+/// What a resource says when it is too long: where its parts are. agy counts a resource's text with its JSON escapes, so no
+/// part comes along.
+pub fn Parts.resource(p: Parts, uri: str, move text: str) -> str {
+    let most = p.limit - NOTE_BYTES
+    if std.json.encode(text).len() <= most { return text }
+    let parts = split(text, most)
+    let count = parts.len()
+    let answer = p.answers.with_mutex({ mut answers =>
+        answers.push(Answer { of: uri.clone(), parts, unread: numbers(1, count), holds_edits: false })
+        answers.len()
+    })
+    "[Nuzky] $uri is too long to come at once. Read parts 1 to $count with $READ_MORE, answer $answer."
+}
+
+pub fn Parts.read(p: Parts, move arguments: nz.serde.Value) -> nz.mcp.ToolResult {
+    match nz.mcp.params.decoded<ReadMore>(arguments) {
+        .Ok(asked) => p.answers.with_mutex({ mut answers => part_of(mut answers, asked.answer, asked.part) })
+        .Err(why) => nz.mcp.ToolResult.error("INVALID_ARGUMENTS: $why")
+    }
+}
+
+priv fn part_of(mut answers: Vec<Answer>, answer: u64, part: u64) -> nz.mcp.ToolResult {
+    if answer == 0 || answer > answers.len() {
+        return nz.mcp.ToolResult.error("ANSWER_GONE: Nuzky keeps an answer's parts only while you answer one message, and there is no answer $answer in this one. Call the tool that gave it again.")
+    }
+    let count = answers[answer - 1].parts.len()
+    if part == 0 || part > count { return nz.mcp.ToolResult.error("INVALID_ARGUMENTS: answer $answer has parts 1 to $count") }
+    answers[answer - 1].unread.retain({ unread => unread != part })
+    let kept = answers[answer - 1]
+    nz.mcp.ToolResult.success([.Text("[Nuzky] Part $part of $count of answer $answer (${kept.of}).\n\n${kept.parts[part - 1]}")])
+}
+
+/// Why `tool` may not change anything yet: an answer the agent has read only a part of. Those that only close or take back
+/// what is already there go on, so an agent can always stop.
+pub fn Parts.refuse(p: Parts, tool: str, arguments: nz.serde.Value) -> Option<nz.mcp.ToolResult> {
+    if tool is "end_run" | "undo_run" | "undo_to" | "resolve_recovery" { return .None }
+    let rules = nz.mcp.rules.find(tool)?
+    if rules.reads_with(arguments) { return .None }
+    p.answers.with_mutex({ mut answers =>
+        let at = answers.find_index({ a => a.holds_edits && !a.unread.is_empty() })
+        if at is .Some(i) {
+            .Some(nz.mcp.ToolResult.error("ANSWER_UNREAD: you have read only a part of what ${answers[i].of} answered, so nothing was changed. Read answer ${i + 1}, part ${list(answers[i].unread)} with $READ_MORE, then call $tool again."))
+        } else {
+            .None
+        }
+    })
+}

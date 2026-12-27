@@ -1,0 +1,30 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Begin {
+    pub label: str
+    pub agent: Option<str>
+}
+
+namespace nz.mcp.tools.begin_run
+
+const ABOUT: str = "Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and, in a project with several timelines, timeline: the one it worked on. Revision changes only when the project changes; beginning a run leaves it unchanged."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "label": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "label"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Begin, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.json.of(b.begin_run(args.label, args.agent)?)
+}

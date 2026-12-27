@@ -1,0 +1,96 @@
+/// Private, project-scoped local socket. The app listens; `nuzky mcp` attaches to it.
+namespace nz.mcp.ipc
+
+const PROTOCOL: u32 = 1
+const HELLO_WITHIN_NS: u64 = 3_000_000_000
+const MAX_HELLO_BYTES: u64 = 4096
+
+pub const APP_CLOSED: str = "APP_CLOSED: Nuzky was closed; restart the agent's MCP server"
+pub const ACCESS_OFF: str = "AGENT_ACCESS_OFF: Agent access is off in Nuzky, so agents outside it cannot edit. Ask the user to turn it on (in Nuzky: AI, the agent menu, Connect an agent outside Nuzky), then call again"
+
+/// Names the project the app has open, next to its socket, so `mcp --current` needs no path: an agent configured once
+/// attaches to whatever project the user is editing.
+const CURRENT: str = "current"
+const MAX_CURRENT_BYTES: u64 = 4096
+
+/// What finding the app's endpoint needs.
+pub bundle Finding = { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.agent.Kept, std.os.Libc }
+
+/// Where the app's private endpoints live.
+priv fn endpoint_directory() -> str needs { nz.sys.Vars, std.sys.Fs, nz.agent.Kept } {
+    if nz.agent.runtime_dir() is .Some(dir) { return nz.mcp.join(dir, "nuzky") }
+    let temp = std.path.temp_base_of_in(std.path.host_flavor(), nz.sys.Vars.var("TMPDIR") ?? "")
+    nz.mcp.join(temp, "nuzky-${nz.mcp.ipc.security.uid()}")
+}
+
+pub fn socket_path(project: str) -> str needs { Finding } fails { nz.model.Error } {
+    let real = nz.sys.Machine.real_path(project) catch { e => fail nz.mcp.io(e).context("PROJECT_MISSING: resolving IPC path") }
+    let hash = nz.session.hash.FNV_OFFSET
+    nz.session.hash.hash_bytes(mut hash, real)
+    nz.mcp.join(endpoint_directory(), "${std.text.fmt_hex_u64(hash, 16)}.sock")
+}
+
+/// The project open in the app on this computer, or none when no app has one open.
+pub fn current_project() -> Option<str> needs { Finding } fails { nz.model.Error } {
+    let directory = endpoint_directory()
+    if !nz.mcp.stands(directory) { return .None }
+    nz.mcp.ipc.security.directory(directory)?
+    let .Some(project) = nz.mcp.ipc.security.read_private(nz.mcp.join(directory, CURRENT), MAX_CURRENT_BYTES)? else { return .None }
+    if nz.mcp.is_file(project) { .Some(project) } else { .None }
+}
+
+fn token_path(socket: str) -> str { nz.mcp.with_extension(socket, "token") }
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+struct Hello {
+    nuzky: u32
+    token: str
+    client: str
+    access: Allowed
+    /// Attached with `--current`, which the app's Agent access lets in or refuses.
+    current: bool = false
+    /// The AI panel's conversation, which owns the jobs this connection starts, so they outlive the turn.
+    conversation: Option<str>
+    /// How long the panel's agent lets a tool take, for its waits for a job.
+    wait_s: Option<u64>
+    /// Only says it reached this app, for the check that an agent's own command attaches; it edits nothing.
+    verify: Option<str>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+enum Allowed { Read, Write }
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+struct Request {
+    id: u64
+    tool: str
+    args: nz.serde.Value
+}
+
+fn Request.line(id: u64, tool: str, args: nz.serde.Value) -> str { "{\"id\":$id,\"tool\":${std.json.encode(tool)},\"args\":${nz.mcp.json.encode(args)}}" }
+
+/// The answer to the request `id`, or to one whose id could not be read. Its result says it is complete, as the protocol
+/// between the app and an agent of another version may ask.
+fn response_line(id: Option<u64>, result: nz.mcp.ToolResult) -> str {
+    let written = result.to_json()
+    let which = if id is .Some(id) { "$id" } else { "null" }
+    "{\"id\":$which,\"result\":{\"resultType\":\"complete\",${written[1..written.len()]}}"
+}
+
+/// Whether a server started with `nonce` (`bridge.VERIFY_VAR`) reached this app since the last ask.
+pub fn verified(nonce: str) -> bool needs { nz.mcp.Kept } {
+    nz.mcp.remembered({ mut m =>
+        let before = m.verified.len()
+        m.verified.retain({ seen => seen != nonce })
+        m.verified.len() < before
+    })
+}
+
+fn note_verified(nonce: str) needs { nz.mcp.Kept } {
+    nz.mcp.remembered({ mut m =>
+        if m.verified.len() >= 16 { let _ = m.verified.remove(0) ?? "" }
+        m.verified.push(nonce.clone())
+    })
+}

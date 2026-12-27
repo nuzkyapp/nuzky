@@ -1,0 +1,102 @@
+/// Who may listen and who may connect: only this user, by the owner and the mode of every file and by the peer of every
+/// socket.
+namespace nz.mcp.ipc.security
+
+const TOKEN_LEN: u64 = 64
+
+fn uid() -> u32 { std.os.current_euid() ?? std.u32.MAX }
+
+priv fn untrusted(what: str) -> nz.model.Error { nz.mcp.failed("IPC_UNTRUSTED: $what") }
+
+/// The owner of the file `path` stands for itself, not of what it links to.
+priv fn owner(path: str) -> Option<u32> needs { std.os.Libc } {
+    let about = try std.os.lstat(path)
+    match about { .Ok(about) => .Some(std.sys.stat_uid(about)), .Err(_) => .None }
+}
+
+fn directory(path: str) needs { std.sys.Fs, std.os.Libc } fails { nz.model.Error } {
+    let about = std.sys.Fs.lstat(path) catch { e => fail nz.mcp.io(e).context("IPC_UNTRUSTED: checking directory") }
+    if !(about.kind is .Dir) || owner(path) != .Some(uid()) || about.mode & 0o7777 != 0o700 {
+        fail untrusted("endpoint directory must be owned by this user with mode 0700")
+    }
+}
+
+fn socket(path: str) needs { std.sys.Fs, std.os.Libc } fails { nz.model.Error } {
+    let about = std.sys.Fs.lstat(path) catch { e => fail nz.mcp.io(e).context("IPC_UNTRUSTED: checking socket") }
+    if about.mode & 0o170000 != 0o140000 || owner(path) != .Some(uid()) { fail untrusted("socket must be owned by this user") }
+}
+
+/// Opens a file to read without following a link; none when it is missing.
+priv fn open(path: str, what: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { nz.model.Error } {
+    match move try std.sys.Fs.open(path, .ReadNonBlockNoFollow) {
+        .Ok(file) => .Some(move file)
+        .Err(e) => if e.kind is .NotFound { .None } else { fail nz.mcp.io(e).context("IPC_UNTRUSTED: $what") }
+    }
+}
+
+/// Whether the open file is a private regular file of this user, 0600, of at most `max` bytes.
+priv fn is_private(file: std.os.Fd, max: u64) -> bool needs { std.os.Libc } {
+    let about = try file.fstat()
+    match about {
+        .Ok(about) => {
+            let (mode, size) = (std.sys.stat_mode(about), std.sys.stat_size(about))
+            mode == 0o100600 && std.sys.stat_uid(about) == uid() && size >= 0 && size.to_u64() <= max
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn contents(file: std.os.Fd, max: u64) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < max {
+        let read = std.sys.Fs.read_some(file, mut bytes) catch { e => fail nz.mcp.io(e).context("IPC_UNTRUSTED: reading private file") }
+        if read == 0 { break }
+    }
+    std.text.from_utf8_slice(bytes.view_of()[0..std.num.min(bytes.len(), max)]) catch {
+        std.Malformed { .. } => fail nz.mcp.failed("stream did not contain valid UTF-8").context("IPC_UNTRUSTED: reading private file")
+    }
+}
+
+fn token(path: str) -> str needs { std.sys.Fs, std.os.Libc } fails { nz.model.Error } {
+    let .Some(file) = open(path, "opening token without following symlinks")? else {
+        fail nz.mcp.io(std.sys.io(std.sys.IoKind.NotFound, path)).context("IPC_UNTRUSTED: opening token without following symlinks")
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    let text = if is_private(file, TOKEN_LEN) { contents(file, TOKEN_LEN + 1)? } else { "" }
+    if text.len() != TOKEN_LEN { fail untrusted("token must be a private 0600 regular file of exactly 64 bytes") }
+    for i in 0..text.len() {
+        let c = std.text.ascii_lower(text.byte(i))
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { fail untrusted("token must contain 64 hex digits") }
+    }
+    text
+}
+
+/// A private 0600 regular file of this user, read without following symlinks; none when missing.
+fn read_private(path: str, max: u64) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { nz.model.Error } {
+    let .Some(file) = open(path, "opening private file without following symlinks")? else { return .None }
+    defer std.sys.Fs.close_quiet(move file)
+    if !is_private(file, max) { fail untrusted("$path must be a small private 0600 file of this user") }
+    .Some(contents(file, max)?)
+}
+
+/// Writes a new file only this user reads; one already there, also a link, is refused.
+fn create_private(path: str, text: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) catch { e => fail nz.mcp.io(e).context("IPC_UNTRUSTED: creating exclusive token file") }
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text) catch { e => fail nz.mcp.io(e) }
+}
+
+fn peer(socket: nz.mcp.ipc.Socket) needs { std.os.Libc } fails { nz.model.Error } {
+    let .Some(user) = socket.peer() else { fail untrusted("cannot verify peer credentials") }
+    verify_uid(user)?
+}
+
+fn verify_uid(peer: u32) fails { nz.model.Error } {
+    if peer != uid() { fail untrusted("peer belongs to a different user") }
+}
+
+/// Looks at every byte whatever the first ones say, so the time it takes tells nothing.
+fn equal_token(left: str, right: str) -> bool {
+    if left.len() != TOKEN_LEN || right.len() != TOKEN_LEN { return false }
+    std.crypto.ct_eq(left, right)
+}

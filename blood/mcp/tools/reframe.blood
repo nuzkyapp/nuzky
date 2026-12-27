@@ -1,0 +1,58 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Reframe {
+    pub run_id: str
+    pub format: str
+    pub clip_ids: Option<Vec<str>>
+    @nz.serde.Serde(default: true)
+    pub layout: ReframeLayout
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum ReframeLayout {
+    Fill
+    Fade
+    Stack
+}
+
+impl std.Default for ReframeLayout { fn default() -> Self { .Fill } }
+
+namespace nz.mcp.tools.reframe
+
+const ABOUT: str = "Reframe a wide talking head for Reels, TikTok or Shorts inside run_id as a job; wait with job action wait. format is \"9:16\", \"4:5\" or \"1:1\"; keeps the current short side (9:16 on 4K is 2160x3840). Optional clip_ids selects video/image clips; by default moves main-track clips and overlays that filled the canvas. Follows the speaker's face its crop leaves visible, centres clips without a face, sets the picture upright, keeps a punch-in zoom and replaces the moved clips' keyframes. One edit, undone with the run. Result: format, width, height, followed and centred clip ids, new revision. layout \"fill\" (default) is that; \"fade\" fits each main-track picture whole across the middle over a blurred copy, main track only; \"stack\" puts each clip over the top half and a silent copy of it, on a video track above, over the bottom half (topic reframe). If the project changed meanwhile, call reframe again. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "clip_ids": {
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "format": {
+   "description": "Target canvas: \"9:16\", \"4:5\" or \"1:1\".",
+   "type": "string"
+  },
+  "layout": {
+   "$ref": "#/$defs/ReframeLayout",
+   "description": "\"fill\" (default) crops each picture to the frame and follows the face; \"fade\" shows it whole across the\nmiddle over a blurred copy of itself; \"stack\" shows the clip twice, over the top and the bottom half."
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "format"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Reframe, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("reframe") }

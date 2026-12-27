@@ -1,0 +1,47 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct GetCuts {
+    pub clip_ids: Option<Vec<str>>
+    pub cursor: Option<str>
+    pub path: Option<str>
+}
+
+namespace nz.mcp.tools.get_cuts
+
+const ABOUT: str = "List the cuts for answering about many of them at once: every clip of the main track in timeline order with what is heard and shown over it. A cut is a row [index (its place on the main track), clip_id, start_us, end_us, source_in_us (where its file starts playing), words (INCLUSIVE [from,to] of get_transcript's word numbers, same transcript_key; null when nothing is said), text (those words), the rest]: asset_id if not shared_asset_id, source_out_us if not at normal speed, overlays, the ids of the clips of the shown picture and text tracks over it. The answer's overlays has each once: [clip_id, track_id, type, start_us, end_us, text or, for media, asset_id, source_in_us, source_out_us]. Captions are left out as they repeat the words; sound is in get_state. A word belongs to the cut it starts in. Optional clip_ids lists only those cuts. The answer is a page of about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same clip_ids, for the next page; CUTS_CHANGED means the timeline or its words changed since, so start again without cursor. count is the number of cuts on all pages; untranscribed lists heard files without words, so transcribe them for their text. When the user wants the cuts as JSON or as a list longer than your reply can be, pass path, a NEW .json file (relative paths resolve beside the project; OUTPUT_EXISTS when it is there; requires --allow-write): Nuzky writes every cut to it at once, by name, with transcript_key, count and untranscribed, and answers path, bytes and count without the cuts, so tell the user where the file is instead of repeating it. Only reads without path."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "clip_ids": {
+   "description": "Only these clips of the main track; every one when left out.",
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "cursor": {
+   "description": "next_cursor of the page before, with the same clip_ids.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "path": {
+   "description": "A NEW .json file to write every cut to at once instead of answering a page of them; relative paths resolve\nbeside the project. Requires --allow-write.",
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.GetCuts, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_cuts") }

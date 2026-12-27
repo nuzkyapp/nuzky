@@ -1,0 +1,6463 @@
+{
+ "Adjust": {
+  "description": "Colour adjustments, all 0 by default (no change). Ranges are -1..=1 except fade and vignette 0..=1.",
+  "properties": {
+   "brightness": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "contrast": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "exposure": {
+    "default": 0.0,
+    "description": "Linear-light exposure, -2 to +2 stops.",
+    "format": "float",
+    "type": "number"
+   },
+   "fade": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "highlights": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "saturation": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "shadows": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "temperature": {
+    "default": 0.0,
+    "description": "Negative cools (blue), positive warms (orange).",
+    "format": "float",
+    "type": "number"
+   },
+   "tint": {
+    "default": 0.0,
+    "description": "Negative shifts green, positive shifts magenta.",
+    "format": "float",
+    "type": "number"
+   },
+   "vignette": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "type": "object"
+ },
+ "AnalysisKind": {
+  "oneOf": [
+   {
+    "enum": [
+     "silences",
+     "loudness",
+     "scenes"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "fillers",
+    "description": "Filler words and hesitations: over the whole timeline at once, or of one asset as a job.",
+    "type": "string"
+   },
+   {
+    "const": "retakes",
+    "description": "Restarted sentences and filler words over the whole timeline, returned at once.",
+    "type": "string"
+   },
+   {
+    "const": "emphasis",
+    "description": "Sentences said with emphasis, for a punch-in, over the whole timeline, returned at once.",
+    "type": "string"
+   },
+   {
+    "const": "thumbnail_frames",
+    "description": "Frames of the whole timeline worth a cover or thumbnail, as a job.",
+    "type": "string"
+   },
+   {
+    "const": "covered_faces",
+    "description": "Text and stickers hiding faces over the whole timeline, with suggested edits, as a job.",
+    "type": "string"
+   },
+   {
+    "const": "beats",
+    "description": "Tempo, beats, bars, drops and sections of a song, as a job.",
+    "type": "string"
+   },
+   {
+    "const": "still",
+    "description": "Where the picture of the main track stays the same, in timeline time, as a job.",
+    "type": "string"
+   }
+  ]
+ },
+ "AnalysisParams": {
+  "additionalProperties": false,
+  "properties": {
+   "format": {
+    "description": "thumbnail_frames: \"9:16\" (Reels, TikTok) or \"16:9\" (YouTube) framing counts in the score;\nthe canvas's own shape by default.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "min_gap_us": {
+    "format": "int64",
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "min_silence_us": {
+    "format": "int64",
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "pad_us": {
+    "format": "int64",
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "range_us": {
+    "description": "loudness, beats: a part of the file.",
+    "items": {
+     "format": "int64",
+     "type": "integer"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": [
+     "array",
+     "null"
+    ]
+   },
+   "threshold": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "threshold_db": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "window_us": {
+    "format": "int64",
+    "type": [
+     "integer",
+     "null"
+    ]
+   }
+  },
+  "type": "object"
+ },
+ "Animation": {
+  "properties": {
+   "durationUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "kind": {
+    "$ref": "#/$defs/AnimationKind"
+   }
+  },
+  "required": [
+   "kind",
+   "durationUs"
+  ],
+  "type": "object"
+ },
+ "AnimationKind": {
+  "oneOf": [
+   {
+    "enum": [
+     "fade",
+     "zoomIn",
+     "zoomOut",
+     "slideUp",
+     "slideDown",
+     "slideLeft",
+     "slideRight",
+     "pop"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "typewriter",
+    "description": "Text only; media clips treat it as Fade.",
+    "type": "string"
+   },
+   {
+    "const": "blur",
+    "description": "Out of a blur, and back into one.",
+    "type": "string"
+   },
+   {
+    "const": "spin",
+    "description": "Half a turn while it grows from nothing.",
+    "type": "string"
+   },
+   {
+    "const": "swing",
+    "description": "Hangs from the middle of its top edge and swings to rest.",
+    "type": "string"
+   },
+   {
+    "const": "bounce",
+    "description": "Falls from above and bounces.",
+    "type": "string"
+   },
+   {
+    "const": "flip",
+    "description": "Turns over like a card, about its upright middle.",
+    "type": "string"
+   },
+   {
+    "const": "wipe",
+    "description": "Uncovered from the left edge to the right, and covered the same way.",
+    "type": "string"
+   },
+   {
+    "const": "rise",
+    "description": "Comes up from behind its own bottom edge, and leaves behind its top one.",
+    "type": "string"
+   }
+  ]
+ },
+ "AnimationSlot": {
+  "enum": [
+   "in",
+   "out"
+  ],
+  "type": "string"
+ },
+ "Asset": {
+  "properties": {
+   "credit": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Credit"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "Where a sound from the sound library came from, so the video can credit it. None for the\nuser's own files."
+   },
+   "durationUs": {
+    "description": "0 for still images.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "emptyShot": {
+    "description": "A place a template keeps for the user's own footage: a plain picture the size of the shot that was there, until\n`EditCmd::ReplaceClip` puts footage in its clip.",
+    "type": "boolean"
+   },
+   "fps": {
+    "format": "double",
+    "type": "number"
+   },
+   "hasAudio": {
+    "type": "boolean"
+   },
+   "height": {
+    "format": "uint32",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "id": {
+    "type": "string"
+   },
+   "kind": {
+    "$ref": "#/$defs/AssetKind"
+   },
+   "mirror": {
+    "description": "Mirrored left to right after the rotation, as front-camera photos can ask in EXIF.",
+    "type": "boolean"
+   },
+   "name": {
+    "type": "string"
+   },
+   "part": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Part"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The part of the file the user chose, as from a YouTube video. A new clip takes only this part;\nthe footage around it stays hidden until a clip's edge is dragged out over it."
+   },
+   "path": {
+    "type": "string"
+   },
+   "rotation": {
+    "default": 0,
+    "description": "Clockwise rotation from container metadata (0, 90, 180, 270).",
+    "format": "uint32",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "speech": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Speech"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "What a sound made from text says and who reads it, so the text can be changed and read again\n(`EditCmd::ReplaceSpeech`). None for every other file."
+   },
+   "width": {
+    "description": "Display size, after applying rotation metadata.",
+    "format": "uint32",
+    "minimum": 0,
+    "type": "integer"
+   }
+  },
+  "required": [
+   "id",
+   "name",
+   "path",
+   "kind",
+   "durationUs",
+   "width",
+   "height",
+   "fps",
+   "hasAudio"
+  ],
+  "type": "object"
+ },
+ "AssetKind": {
+  "enum": [
+   "video",
+   "audio",
+   "image"
+  ],
+  "type": "string"
+ },
+ "AudioLoudness": {
+  "description": "How loud the sound alone goes out.",
+  "oneOf": [
+   {
+    "const": "project",
+    "description": "The levels of the project, as the preview plays them.",
+    "type": "string"
+   },
+   {
+    "const": "podcast",
+    "description": "Levelled to -16 LUFS, which podcast apps expect.",
+    "type": "string"
+   },
+   {
+    "const": "social",
+    "description": "Levelled to -14 LUFS, where YouTube, Instagram and TikTok play, as the delivery presets level a video.",
+    "type": "string"
+   }
+  ]
+ },
+ "Background": {
+  "description": "What shows behind the person in a video or image clip. Anything but `None` cuts the person out of\nevery frame with an outline found once per file and fills the rest of the clip's picture.",
+  "oneOf": [
+   {
+    "description": "The picture as recorded.",
+    "properties": {
+     "type": {
+      "const": "none",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "The clip's own picture blurred behind the person, 0 (lightest) to 1 (strongest).",
+    "properties": {
+     "strength": {
+      "format": "float",
+      "type": "number"
+     },
+     "type": {
+      "const": "blur",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "strength"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "`#rrggbb` behind the person.",
+    "properties": {
+     "color": {
+      "type": "string"
+     },
+     "type": {
+      "const": "color",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "color"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "An image of the project behind the person, covering the clip's picture.",
+    "properties": {
+     "assetId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "image",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "assetId"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "Canvas": {
+  "properties": {
+   "background": {
+    "description": "`#rrggbb`",
+    "type": "string"
+   },
+   "backgroundBlur": {
+    "default": 0.0,
+    "description": "0 keeps the solid background. Above 0 a blurred, canvas-filling copy of the\nmain-track frame shows behind it (CapCut \"Canvas: Blur\"); 1 is the strongest blur.",
+    "format": "float",
+    "type": "number"
+   },
+   "fps": {
+    "format": "uint32",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "height": {
+    "format": "uint32",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "qualityChosen": {
+    "description": "Someone chose this resolution and frame rate as the video's quality, so the export dialog starts from them\ninstead of the resolution and preset of the last export. Set by `SetCanvas` with a frame rate. Left out while\nfalse, so a project that never chose one saves as before.",
+    "type": "boolean"
+   },
+   "width": {
+    "format": "uint32",
+    "minimum": 0,
+    "type": "integer"
+   }
+  },
+  "required": [
+   "width",
+   "height",
+   "fps",
+   "background"
+  ],
+  "type": "object"
+ },
+ "CaptionLook": {
+  "description": "The look, place and length of captions, without their words.",
+  "properties": {
+   "animIn": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Animation"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "animOut": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Animation"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "maxWords": {
+    "description": "The most words a caption holds, for captions kept short.",
+    "format": "uint",
+    "minimum": 0,
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "style": {
+    "$ref": "#/$defs/TextStyle"
+   },
+   "transform": {
+    "$ref": "#/$defs/Transform",
+    "default": {
+     "opacity": 1.0,
+     "rotation": 0.0,
+     "scale": 1.0,
+     "x": 0.0,
+     "y": 0.0
+    }
+   }
+  },
+  "required": [
+   "style"
+  ],
+  "type": "object"
+ },
+ "CaptionSegment": {
+  "properties": {
+   "endUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "startUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "text": {
+    "type": "string"
+   },
+   "words": {
+    "default": [],
+    "description": "The spoken words, with TIMELINE times, for karaoke styles; their texts joined by single spaces\nmust be `text`. The clip stores them relative to its start.",
+    "items": {
+     "$ref": "#/$defs/CaptionWord"
+    },
+    "type": "array"
+   }
+  },
+  "required": [
+   "startUs",
+   "endUs",
+   "text"
+  ],
+  "type": "object"
+ },
+ "CaptionWord": {
+  "description": "One spoken word of a caption. Times are relative to the clip start, like keyframes, so moving\nthe clip keeps them; a trim may leave some outside the clip, where they never show.",
+  "properties": {
+   "endUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "key": {
+    "description": "A key word of the speech, a number or a name, found when the caption was made.\n`style.keywords` with `KeywordPick::Emphasis` colours it.",
+    "type": "boolean"
+   },
+   "marked": {
+    "description": "Chosen by hand: `true` colours the word as a key word and `false` leaves it plain, whatever\n`style.keywords` picks, and also without a pick or without `keywords`; `None` follows the pick.",
+    "type": [
+     "boolean",
+     "null"
+    ]
+   },
+   "startUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "text": {
+    "type": "string"
+   }
+  },
+  "required": [
+   "text",
+   "startUs",
+   "endUs"
+  ],
+  "type": "object"
+ },
+ "Change": {
+  "additionalProperties": false,
+  "properties": {
+   "every": {
+    "$ref": "#/$defs/Every"
+   },
+   "from": {
+    "$ref": "#/$defs/ChangeAt"
+   }
+  },
+  "required": [
+   "from",
+   "every"
+  ],
+  "type": "object"
+ },
+ "ChangeAt": {
+  "anyOf": [
+   {
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   {
+    "$ref": "#/$defs/Named"
+   }
+  ],
+  "description": "Where a change of rhythm starts: \"drop\", the song's first drop, or a beat index of analyze(kind: \"beats\")."
+ },
+ "Chapter": {
+  "description": "A chapter of the video. It belongs to the word it opens with, as transcripts belong to their files, so it\nfollows every cut and speed change; the first chapter starts at 0:00 whatever its word.",
+  "properties": {
+   "assetId": {
+    "description": "The file the chapter's first word is said in.",
+    "type": "string"
+   },
+   "sourceUs": {
+    "description": "Where that word starts in the file.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "title": {
+    "type": "string"
+   }
+  },
+  "required": [
+   "title",
+   "assetId",
+   "sourceUs"
+  ],
+  "type": "object"
+ },
+ "ChapterProposal": {
+  "additionalProperties": false,
+  "description": "A chapter an agent proposes.",
+  "properties": {
+   "from": {
+    "description": "The word of get_transcript the chapter starts with; the first chapter starts at 0:00 whatever its word.",
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "title": {
+    "description": "Short, in the video's language, up to 100 characters on one line.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "from",
+   "title"
+  ],
+  "type": "object"
+ },
+ "Choice": {
+  "additionalProperties": false,
+  "properties": {
+   "detail": {
+    "description": "One short line on what happens with this choice.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "label": {
+    "description": "What the button says, at most 80 characters.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "label"
+  ],
+  "type": "object"
+ },
+ "ChromaKey": {
+  "description": "What a chroma key takes out of a video or image clip (`crate::key`).",
+  "oneOf": [
+   {
+    "description": "The picture as recorded.",
+    "properties": {
+     "type": {
+      "const": "none",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "The screen's colour as recorded, `#rrggbb`, with its lighter and darker shades.",
+    "properties": {
+     "color": {
+      "type": "string"
+     },
+     "softness": {
+      "default": 0.5,
+      "description": "How gradually the edge fades, 0 (hard) to 1.",
+      "format": "float",
+      "type": "number"
+     },
+     "spill": {
+      "default": 0.5,
+      "description": "How much of the screen's light on the subject goes, 0 (as recorded) to 1 (every trace of its hue).",
+      "format": "float",
+      "type": "number"
+     },
+     "strength": {
+      "default": 0.5,
+      "description": "How far from the colour still goes, 0 to 1: more clears shadows and folds of the screen, less keeps\nclothes and hair close to its colour.",
+      "format": "float",
+      "type": "number"
+     },
+     "type": {
+      "const": "color",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "color"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "Clip": {
+  "properties": {
+   "animIn": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Animation"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Entry animation over the first `duration_us` of the clip."
+   },
+   "animLoop": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/LoopAnimation"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "A movement that repeats for as long as the clip shows, under its entry and exit animations."
+   },
+   "animOut": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Animation"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Exit animation over the last `duration_us` of the clip."
+   },
+   "content": {
+    "$ref": "#/$defs/ClipContent"
+   },
+   "durationUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "effects": {
+    "description": "Looks from plugins drawn over a video or image clip's picture, in order, at most `MAX_CLIP_EFFECTS`. The\nproject only names them: the shader is the plugin's, so a clip whose plugin is missing draws without it.",
+    "items": {
+     "$ref": "#/$defs/Effect"
+    },
+    "type": "array"
+   },
+   "id": {
+    "type": "string"
+   },
+   "keyframes": {
+    "default": [],
+    "description": "Transform keyframes, `t_us` relative to the clip start. When present they replace\nthe content transform and are interpolated along each keyframe's `ease`; outside the\nrange the nearest keyframe holds.",
+    "items": {
+     "$ref": "#/$defs/Keyframe"
+    },
+    "type": "array"
+   },
+   "layer": {
+    "description": "A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.",
+    "type": "boolean"
+   },
+   "reading": {
+    "description": "Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made\nfrom it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of\nits own, as a reading says every word of its file at most once. Speech that names none is the first of its file (`Clip::reading_id`).",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "startUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "transitionIn": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Transition"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "Main track only: transition from the previous clip, centred on the cut."
+   }
+  },
+  "required": [
+   "id",
+   "startUs",
+   "durationUs",
+   "content"
+  ],
+  "type": "object"
+ },
+ "ClipContent": {
+  "oneOf": [
+   {
+    "properties": {
+     "adjust": {
+      "$ref": "#/$defs/Adjust",
+      "default": {
+       "brightness": 0.0,
+       "contrast": 0.0,
+       "exposure": 0.0,
+       "fade": 0.0,
+       "highlights": 0.0,
+       "saturation": 0.0,
+       "shadows": 0.0,
+       "temperature": 0.0,
+       "tint": 0.0,
+       "vignette": 0.0
+      }
+     },
+     "assetId": {
+      "type": "string"
+     },
+     "background": {
+      "$ref": "#/$defs/Background",
+      "description": "Blur or replace what is behind the person (video and image clips)."
+     },
+     "chromaKey": {
+      "$ref": "#/$defs/ChromaKey",
+      "description": "Chroma key: takes a green or blue screen out of the picture (video and image clips), so the tracks below\nshow through, or the colour or image of `background`, which then needs no person's outline."
+     },
+     "cleanVoice": {
+      "default": false,
+      "description": "Clean voice: a high-pass against rumble and hum, gentle noise reduction and a de-esser,\nfor speech recorded on a phone. Only clips with sound. Playback uses the original sound\nuntil the cleaned sound is prepared; export always has the cleaned sound.",
+      "type": "boolean"
+     },
+     "cutout": {
+      "$ref": "#/$defs/Cutout",
+      "description": "An object marked in the picture (video and image clips), kept without its surroundings or taken out of them\n(`crate::object`). `background` then fills what is gone; without one the tracks below show through."
+     },
+     "dereverb": {
+      "description": "Reduce echo: how much of the room's reverb comes out of the sound, 0 to 1; 0 turns it off.\nThe sound without reverb is made once per file in the background, as for Clean voice, and\nplayed mixed with the original by this share.",
+      "format": "float",
+      "type": "number"
+     },
+     "duckDb": {
+      "description": "Ducking, for music under speech: how many dB the clip goes down while someone speaks in\na video's own sound or a voice-over, coming back in the pauses. 0 turns it off.",
+      "format": "float",
+      "type": "number"
+     },
+     "enhance": {
+      "description": "Enhance (video and image clips): the picture plays from an enlarged, sharper copy a model made of what the\nclip shows (`crate::enhance`), once it is made.",
+      "type": "boolean"
+     },
+     "equalizer": {
+      "$ref": "#/$defs/Equalizer",
+      "description": "Equalizer: more or less of the low, middle and high frequencies, after the voice changer."
+     },
+     "eyeContact": {
+      "description": "Eye contact, experimental (video clips): a speaker reading a column of text centred just below the lens\nlooks into it (`crate::eyes`); the eyes slide sideways towards where they look most of the take. They are\nmeasured once per file in the background.",
+      "type": "boolean"
+     },
+     "fadeInUs": {
+      "default": 0,
+      "description": "Audio fades at the clip edges.",
+      "format": "int64",
+      "type": "integer"
+     },
+     "fadeOutUs": {
+      "default": 0,
+      "format": "int64",
+      "type": "integer"
+     },
+     "flipHorizontal": {
+      "description": "Mirrors the picture left to right (video and image clips), inside the clip's box before its rotation; the\ncrop and the mask stay on the same part of the picture. Keyframes leave it as it is.",
+      "type": "boolean"
+     },
+     "flipVertical": {
+      "description": "Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.",
+      "type": "boolean"
+     },
+     "keepPitch": {
+      "description": "Sound at another speed keeps its pitch; off, it gets higher when faster and lower\nwhen slower. Projects from before it have it off, so they sound as they did. Only a steady speed\nforwards keeps it: on a ramp or played backwards the pitch follows the speed.",
+      "type": "boolean"
+     },
+     "leveler": {
+      "description": "Even out volume: how far the quiet and loud passages of the file come together, 0 to 1; 0\nturns it off.",
+      "format": "float",
+      "type": "number"
+     },
+     "log": {
+      "$ref": "#/$defs/LogProfile",
+      "description": "The log profile the camera recorded the clip in (video and image clips), turned into normal colour\nbefore the LUT and the adjustments."
+     },
+     "lut": {
+      "$ref": "#/$defs/Lut",
+      "description": "A LUT from Nuzky's LUT library over the clip's colour (video and image clips), after `log` and before\nthe adjustments."
+     },
+     "mono": {
+      "$ref": "#/$defs/Mono",
+      "description": "Mono: the clip plays one sound in both ears, made from both sides of its file or only from\none, for a microphone recorded on one side."
+     },
+     "normalize": {
+      "description": "Match loudness: the clip plays at -16 LUFS (`level::MATCH_LUFS`), measured over its whole file as the\nclip's other voice settings make it sound, so every take of a video is as loud. Volume\nstill applies on top.",
+      "type": "boolean"
+     },
+     "ramp": {
+      "description": "A speed ramp: the speed moves evenly from point to point along the clip and holds before the first\nand after the last. Its average is `speed`, so the clip still covers `duration_us * speed` of source.\nEmpty plays at `speed` throughout (`crate::retime`).",
+      "items": {
+       "$ref": "#/$defs/SpeedPoint"
+      },
+      "type": "array"
+     },
+     "reverse": {
+      "description": "Plays the clip's part of its file from its end to its start, sound included (`crate::retime`).",
+      "type": "boolean"
+     },
+     "room": {
+      "$ref": "#/$defs/Room",
+      "description": "The echo or the room the clip sounds in, after its fades; it rings on past the clip's end."
+     },
+     "shape": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Shape"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Rounded corners, a border and a shadow around the picture, as for a picture in picture."
+     },
+     "sourceInUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "speed": {
+      "default": 1.0,
+      "description": "Playback speed; the clip covers `duration_us * speed` of source. Sound follows it. 0 is a freeze\nframe (`Clip::is_freeze`), always at volume 0. With a `ramp` it is the ramp's average speed.",
+      "format": "float",
+      "type": "number"
+     },
+     "stabilize": {
+      "$ref": "#/$defs/Stabilize",
+      "description": "Stabilization (video clips): the camera's shake out of the picture (`crate::stabilize`). The camera's motion\nis measured once per file in the background."
+     },
+     "stem": {
+      "$ref": "#/$defs/Stem",
+      "description": "The part of its file's sound the clip plays (clips on audio tracks): all of it, or after `SplitSound` the\nvoice or what is left without it (`crate::stems`). The two add up to the whole sound."
+     },
+     "transform": {
+      "$ref": "#/$defs/Transform",
+      "default": {
+       "opacity": 1.0,
+       "rotation": 0.0,
+       "scale": 1.0,
+       "x": 0.0,
+       "y": 0.0
+      }
+     },
+     "type": {
+      "const": "media",
+      "type": "string"
+     },
+     "voiceEffect": {
+      "$ref": "#/$defs/VoiceEffect",
+      "description": "Voice changer: the clip sounds higher, lower or like another voice or device (`crate::sound_effects`), as\nlong and as loud as before."
+     },
+     "volume": {
+      "default": 1.0,
+      "format": "float",
+      "type": "number"
+     }
+    },
+    "required": [
+     "type",
+     "assetId",
+     "sourceInUs"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "style": {
+      "$ref": "#/$defs/TextStyle"
+     },
+     "text": {
+      "type": "string"
+     },
+     "transform": {
+      "$ref": "#/$defs/Transform",
+      "default": {
+       "opacity": 1.0,
+       "rotation": 0.0,
+       "scale": 1.0,
+       "x": 0.0,
+       "y": 0.0
+      }
+     },
+     "type": {
+      "const": "text",
+      "type": "string"
+     },
+     "words": {
+      "description": "The spoken words of a generated caption, in order, so `style.highlight` can mark the one\nbeing said. They count only while `text` is exactly their texts joined by single spaces\nor line breaks; after a manual edit of the text nothing is highlighted.",
+      "items": {
+       "$ref": "#/$defs/CaptionWord"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "type",
+     "text",
+     "style"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "An adjustment layer: while it lasts, the clip's effects, its LUT and its adjustments apply, in that order as on a\nvideo clip, to the whole picture drawn below it. Only on a video track above the main track; it has no picture or sound.",
+    "properties": {
+     "adjust": {
+      "$ref": "#/$defs/Adjust",
+      "default": {
+       "brightness": 0.0,
+       "contrast": 0.0,
+       "exposure": 0.0,
+       "fade": 0.0,
+       "highlights": 0.0,
+       "saturation": 0.0,
+       "shadows": 0.0,
+       "temperature": 0.0,
+       "tint": 0.0,
+       "vignette": 0.0
+      }
+     },
+     "lut": {
+      "$ref": "#/$defs/Lut"
+     },
+     "type": {
+      "const": "adjustment",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "A shape the renderer draws at the output's own resolution, so its edge is sharp at any size and its outline\nstays as wide as set however the shape is scaled. Only on a video track above the main track.",
+    "properties": {
+     "kind": {
+      "$ref": "#/$defs/ShapeKind"
+     },
+     "style": {
+      "$ref": "#/$defs/ShapeStyle"
+     },
+     "transform": {
+      "$ref": "#/$defs/Transform",
+      "default": {
+       "opacity": 1.0,
+       "rotation": 0.0,
+       "scale": 1.0,
+       "x": 0.0,
+       "y": 0.0
+      }
+     },
+     "type": {
+      "const": "shape",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "kind",
+     "style"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "A motion graphic an agent wrote as a scene (`crate::graphics`, the guide's motion-graphics topic), drawn by the renderer\nat the output's resolution. The clip shows the scene from `offset_us` for its length; the scene is `scene_us`\nlong, so its entrance plays at its start and its exit before its end. Only on a video track above the main\ntrack. A scene this Nuzky cannot draw is kept as it was saved and draws nothing.",
+    "properties": {
+     "cues": {
+      "items": {
+       "$ref": "#/$defs/Cue"
+      },
+      "type": "array"
+     },
+     "offsetUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "scene": true,
+     "sceneUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "transform": {
+      "$ref": "#/$defs/Transform",
+      "default": {
+       "opacity": 1.0,
+       "rotation": 0.0,
+       "scale": 1.0,
+       "x": 0.0,
+       "y": 0.0
+      }
+     },
+     "type": {
+      "const": "graphic",
+      "type": "string"
+     },
+     "values": {
+      "additionalProperties": {
+       "$ref": "#/$defs/GraphicValue"
+      },
+      "description": "The user's values of the scene's inputs, by input name.",
+      "type": "object"
+     }
+    },
+    "required": [
+     "type",
+     "scene",
+     "sceneUs"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "Closed": {
+  "$ref": "#/$defs/TimelineContent",
+  "description": "The content of a timeline that is not open, shared by every copy of the project until it changes, so neither an\nedit nor an undo step costs more for the timelines it leaves alone."
+ },
+ "CopiedClip": {
+  "description": "A clip as it was copied, with the track it was on, which may be gone by the time it is pasted.",
+  "properties": {
+   "clip": {
+    "$ref": "#/$defs/Clip"
+   },
+   "keepInPlace": {
+    "default": false,
+    "type": "boolean"
+   },
+   "trackId": {
+    "type": "string"
+   },
+   "trackKind": {
+    "$ref": "#/$defs/TrackKind",
+    "description": "Sound detached from a video is a video asset on an audio track, so the kind comes from the track."
+   }
+  },
+  "required": [
+   "clip",
+   "trackId",
+   "trackKind"
+  ],
+  "type": "object"
+ },
+ "Credit": {
+  "description": "A sound from the library: its source, author and licence.",
+  "properties": {
+   "author": {
+    "type": "string"
+   },
+   "id": {
+    "description": "The sound's id at its source.",
+    "type": "string"
+   },
+   "license": {
+    "$ref": "#/$defs/License"
+   },
+   "licenseUrl": {
+    "description": "The licence's page at Creative Commons.",
+    "type": "string"
+   },
+   "licenseVersion": {
+    "description": "Such as \"4.0\" or \"1.0\".",
+    "type": "string"
+   },
+   "source": {
+    "description": "\"nuzky\" for the sounds built into Nuzky, \"openverse\" or \"freesound\".",
+    "type": "string"
+   },
+   "title": {
+    "type": "string"
+   },
+   "url": {
+    "default": "",
+    "description": "The sound's page at its source; empty for built-in sounds.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "source",
+   "id",
+   "title",
+   "author",
+   "license",
+   "licenseVersion",
+   "licenseUrl"
+  ],
+  "type": "object"
+ },
+ "Crop": {
+  "description": "How much of each edge is cut off, as a fraction of the layer's width (left, right) or height (top,\nbottom), on the picture as it shows after rotation and mirroring. The rest stays where it was.",
+  "properties": {
+   "bottom": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "left": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "right": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   },
+   "top": {
+    "default": 0.0,
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "type": "object"
+ },
+ "Cue": {
+  "description": "A named moment of a graphic's scene tied to a spoken word: the moment `source_us` of the media file `asset_id`. The\nrenderer finds where that moment plays on the timeline nearest the graphic, so the cue follows cuts, speed changes\nand a moved voice-over. While it plays nowhere, or without a file, the cue keeps `at_us`, its time in the scene.\nAn edit may give `time_us` instead, a time on the timeline such as a word's `start_us` from get_transcript: the cue\ntakes the moment of the speech heard there.",
+  "properties": {
+   "assetId": {
+    "default": "",
+    "type": "string"
+   },
+   "atUs": {
+    "default": 0,
+    "format": "int64",
+    "type": "integer"
+   },
+   "name": {
+    "type": "string"
+   },
+   "sourceUs": {
+    "default": 0,
+    "format": "int64",
+    "type": "integer"
+   },
+   "timeUs": {
+    "format": "int64",
+    "type": [
+     "integer",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "name"
+  ],
+  "type": "object"
+ },
+ "CutEdge": {
+  "description": "The moment of a media file that plays right next to a cut, which finds the cut again after later edits.",
+  "properties": {
+   "assetId": {
+    "type": "string"
+   },
+   "clipId": {
+    "description": "The clip that played it beside the cut, which tells copies of one take apart.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "sourceUs": {
+    "format": "int64",
+    "type": "integer"
+   }
+  },
+  "required": [
+   "assetId",
+   "sourceUs"
+  ],
+  "type": "object"
+ },
+ "CutKind": {
+  "description": "Why a transcript cut took its part out, so cuts of one kind can come back together.",
+  "oneOf": [
+   {
+    "const": "pause",
+    "description": "Silence between words, shortened.",
+    "type": "string"
+   },
+   {
+    "const": "hesitation",
+    "description": "A sound such as \"eee\" that recognition did not write.",
+    "type": "string"
+   },
+   {
+    "const": "filler",
+    "description": "Filler words such as \"ehm\" or \"jakoby\".",
+    "type": "string"
+   },
+   {
+    "const": "retake",
+    "description": "An earlier attempt at a sentence said again.",
+    "type": "string"
+   },
+   {
+    "const": "manual",
+    "description": "Words the user, or an agent, chose to delete.",
+    "type": "string"
+   }
+  ]
+ },
+ "CutTrack": {
+  "description": "What a transcript cut took out of one track.",
+  "properties": {
+   "index": {
+    "description": "The track's place in the stack, for a track the cut left empty.",
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "joins": {
+    "description": "For each clip, the piece of the same clip the cut left right after it, which it joins again.",
+    "items": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "type": "array"
+   },
+   "leadUs": {
+    "description": "How far before the cut's start its clips reach, from where their times count: a clip the cut took away whole,\nsuch as a caption whose words were all cut, is kept whole, with the silence around its words.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "track": {
+    "$ref": "#/$defs/Track",
+    "description": "The track as it was, holding what the cut took out of it as its clips, timed from the cut's start; each keeps\nthe id of the clip it was part of."
+   }
+  },
+  "required": [
+   "track",
+   "index",
+   "joins"
+  ],
+  "type": "object"
+ },
+ "Cutout": {
+  "description": "An object cut out of a video or image clip (`crate::object`): it is marked in one or more frames and followed through\nthe others.",
+  "oneOf": [
+   {
+    "description": "The picture as recorded.",
+    "properties": {
+     "type": {
+      "const": "none",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "marks": {
+      "description": "The frames it is marked in, by time; every other frame follows the nearest of them.",
+      "items": {
+       "$ref": "#/$defs/CutoutMark"
+      },
+      "type": "array"
+     },
+     "remove": {
+      "description": "False keeps the object and takes out everything else, true takes the object out and keeps the rest.",
+      "type": "boolean"
+     },
+     "type": {
+      "const": "object",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "marks"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "CutoutMark": {
+  "description": "What is the object in one frame of a clip's file. A mark without `add` says that it is not in the picture there.",
+  "properties": {
+   "add": {
+    "description": "Points on the object, `[x, y]` from the left and the top of the clip's whole upright picture, 0 to 1.",
+    "items": {
+     "items": {
+      "format": "float",
+      "type": "number"
+     },
+     "maxItems": 2,
+     "minItems": 2,
+     "type": "array"
+    },
+    "type": "array"
+   },
+   "atUs": {
+    "description": "The time in the file, not on the timeline; 0 in an image.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "remove": {
+    "description": "Points that are not the object.",
+    "items": {
+     "items": {
+      "format": "float",
+      "type": "number"
+     },
+     "maxItems": 2,
+     "minItems": 2,
+     "type": "array"
+    },
+    "type": "array"
+   }
+  },
+  "required": [
+   "atUs",
+   "add"
+  ],
+  "type": "object"
+ },
+ "CutoutMode": {
+  "enum": [
+   "keep",
+   "remove"
+  ],
+  "type": "string"
+ },
+ "Delivery": {
+  "description": "A platform's delivery format, shared by the export dialog, MCP and the CLI. Every preset writes\nH.264 High unless another codec is asked for, or 10-bit HEVC for HDR, and 48 kHz stereo with the sound levelled to\nits loudness.",
+  "oneOf": [
+   {
+    "const": "reels",
+    "description": "Instagram Reels and TikTok: 1080x1920 at 30 fps.",
+    "type": "string"
+   },
+   {
+    "const": "shorts",
+    "description": "YouTube Shorts: 1080x1920 at the project frame rate.",
+    "type": "string"
+   },
+   {
+    "const": "youtube_1080p",
+    "description": "YouTube: 1920x1080 at the project frame rate.",
+    "type": "string"
+   },
+   {
+    "const": "youtube_4k",
+    "description": "YouTube: 3840x2160 at the project frame rate.",
+    "type": "string"
+   },
+   {
+    "const": "instagram_feed",
+    "description": "Instagram feed: 1080x1350 at 30 fps.",
+    "type": "string"
+   },
+   {
+    "const": "square",
+    "description": "A square feed post: 1080x1080 at 30 fps.",
+    "type": "string"
+   }
+  ]
+ },
+ "Ease": {
+  "oneOf": [
+   {
+    "const": "linear",
+    "description": "At an even pace.",
+    "type": "string"
+   },
+   {
+    "const": "smooth",
+    "description": "Starts and ends gently, like a camera move (smoothstep).",
+    "type": "string"
+   },
+   {
+    "const": "easeIn",
+    "description": "Starts slowly and speeds up (cubic).",
+    "type": "string"
+   },
+   {
+    "const": "easeOut",
+    "description": "Starts fast and slows down to the next keyframe (cubic).",
+    "type": "string"
+   },
+   {
+    "additionalProperties": false,
+    "description": "A curve of its own, `[x1, y1, x2, y2]` as CSS `cubic-bezier`: x is the share of the time (0 to 1), y the share of\nthe way (-0.6 to 1.6). A y over 1 overshoots the next keyframe and comes back, one under 0 first moves away.",
+    "properties": {
+     "curve": {
+      "items": {
+       "format": "float",
+       "type": "number"
+      },
+      "maxItems": 4,
+      "minItems": 4,
+      "type": "array"
+     }
+    },
+    "required": [
+     "curve"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "EditCmd": {
+  "oneOf": [
+   {
+    "properties": {
+     "assets": {
+      "items": {
+       "$ref": "#/$defs/Asset"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "addAssets",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "assets"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "assetId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "removeAsset",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "assetId"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "assetId": {
+      "type": "string"
+     },
+     "startUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "trackId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "addClip",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "assetId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Puts a video or image in a small window with rounded corners and a soft shadow in the top right\ncorner, inside the Reels and TikTok safe area on vertical videos, on an overlay track above the\nmain track. `duration_us` defaults to the whole video, or 3 s of an image. `transform` puts it elsewhere or in\nanother size, still with the corners and shadow.",
+    "properties": {
+     "animIn": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "animOut": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "assetId": {
+      "type": "string"
+     },
+     "durationUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Transform"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "addPictureInPicture",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "assetId",
+     "startUs"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Puts a video or image over the whole picture, filling the canvas when it is at least as large as the\ncanvas both ways and fitted to it otherwise, on an overlay track above the main track. `duration_us` defaults to the whole video, or 3 s of an image.\n`transform` puts it elsewhere or in another size.",
+    "properties": {
+     "animIn": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "animOut": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "assetId": {
+      "type": "string"
+     },
+     "durationUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Transform"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "addOverlay",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "assetId",
+     "startUs"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "assetId": {
+      "type": "string"
+     },
+     "durationUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Transform"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "addSticker",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "assetId",
+     "startUs"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Adds a text from `start_us` for `duration_us` (3 s by default) on a text track free then, in the middle of the\npicture without `transform`.",
+    "properties": {
+     "animIn": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "animOut": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "durationUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "style": {
+      "$ref": "#/$defs/TextStyle"
+     },
+     "text": {
+      "type": "string"
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Transform"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "addText",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "startUs",
+     "text",
+     "style"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Adds a shape from `start_us` for `duration_us` (3 s by default) on the first video track above the main track\nthat is free then, else on a new one above the others. Without `style` it is a red outline 12 px wide on a\n1080p picture, without a fill, the size `ShapeStyle::new` gives; without `transform` it is centred. Change its\nlook later with updateClip `shapeStyle`, and its place, size, turn and opacity with `transform`, as for any clip.",
+    "properties": {
+     "durationUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "kind": {
+      "$ref": "#/$defs/ShapeKind"
+     },
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "style": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ShapeStyle"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Transform"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "addShape",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "startUs",
+     "kind"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Adds a motion graphic written as a scene (the guide's motion-graphics topic) from `start_us` for `duration_us` (4 s by\ndefault) on the first video track above the main track that is free then, else on a new one above the others.\n`values` sets its inputs by name, `cues` ties named times of the scene to moments of media files, where words\nare said. Without `transform` it sits where its scene's artboard anchors it; a transform moves it from there.\nIn a run the answer lists its findings in `graphics`.",
+    "properties": {
+     "cues": {
+      "items": {
+       "$ref": "#/$defs/Cue"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "durationUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "scene": true,
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Transform"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "addGraphic",
+      "type": "string"
+     },
+     "values": {
+      "additionalProperties": {
+       "$ref": "#/$defs/GraphicValue"
+      },
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "type",
+     "startUs",
+     "scene"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Changes a graphic: `set` changes parts of its scene, by path from the scene (`three.lights[1].haze`) or from the\nnode or object with an id (`#lamp.position`, or `#lamp` for all of it); null takes a part out, `[+]` adds to a\nlist. A new `scene` replaces it all. Both keep the user's values of the inputs it still has, `values` sets inputs\nby name (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.\nIn a run the answer lists its findings in `graphics`.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "cues": {
+      "items": {
+       "$ref": "#/$defs/Cue"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "scene": true,
+     "set": {
+      "additionalProperties": true,
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "updateGraphic",
+      "type": "string"
+     },
+     "values": {
+      "additionalProperties": {
+       "$ref": "#/$defs/GraphicValue"
+      },
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "type",
+     "clipId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Adds an adjustment layer from `start_us` for `duration_us` (3 s by default) on the highest video track, or on\na new one above it: while it lasts, its LUT, its `adjust` and its effects (`setEffects`) change the whole picture\nbelow it, every video, image and text there, but not text tracks above it such as captions. Change it later with\nupdateClip `adjust` and `lut`, and trim or move it like any clip; it never goes on the main track.",
+    "properties": {
+     "adjust": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Adjust"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "durationUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "effects": {
+      "description": "As `setEffects` takes them, for a hit on one moment in one edit.",
+      "items": {
+       "$ref": "#/$defs/Effect"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "type": {
+      "const": "addAdjustment",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "startUs"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Lays 2 to 4 video or image clips out side by side as a split screen: each fills its cell of `layout`, in the\norder given, scaled to cover it and cropped evenly to its shape, without rotation, mask or keyframes. Their clips\nusually play at the same time on tracks of their own; nothing about their time changes. `pictureInPicture` puts\nthe first clip where and as `addPictureInPicture` does, keeping its border, and moves it onto a video track right\nabove the second when it is lower; the second covers the canvas without rounded corners or shadow. A main-track\nclip shows under every other track, so it can only be the second. The window's corners and shadow go when it\ntakes a cell of another layout.",
+    "properties": {
+     "clipIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "layout": {
+      "$ref": "#/$defs/SplitLayout"
+     },
+     "type": {
+      "const": "splitScreen",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipIds",
+     "layout"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Changes the canvas to `width`×`height` and lays the video and image clips `clip_ids` out on it, by default\nevery one of the main track and any other that filled the canvas. `fade` fits each main-track picture whole in\nthe middle without rotation, crop, mask or keyframes and turns on the canvas's background blur when it is off,\nso a blurred copy of it fills the rest; it leaves other tracks, and naming one of their clips is an error.\n`stack` puts each clip over the top half and a silent copy of it over the bottom half, on a shown video track\nright above, each covering its half as `splitScreen` `topAndBottom` does; splitting the clip splits its copy.\nEither first removes the Stack copies of these clips, as `reframe` does.",
+    "properties": {
+     "clipIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "height": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "layout": {
+      "$ref": "#/$defs/Layout"
+     },
+     "type": {
+      "const": "setLayout",
+      "type": "string"
+     },
+     "width": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "type",
+     "width",
+     "height",
+     "layout"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "`track_id: None` moves the clip to a new track of the right kind. With `new_track` it always goes on a new\ntrack right above or below `track_id` as the timeline shows it, or its own track without one; on screen a\nhigher video or text track covers a lower one, and nothing goes below the main track.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "newTrack": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TrackSide"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "trackId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "moveClip",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "startUs"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Moves clips by the same time, each on its own track, with the earliest stopping at zero. When one of a\ntrack's clips would overlap a clip there, they all go on a new track right above it, as when pasting.\nMain-track clips sit back to back, so they move only onto another track. `track_id` takes all the clips onto\nthat track, or onto a new track right above it when one would overlap a clip there; with `new_track` onto a\nnew track right above or below it. All the clips of one track going onto a new track keep that track's name,\ncaption language and hidden or muted state. The main track closes up behind main-track clips that leave it.",
+    "properties": {
+     "clipIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "newTrack": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TrackSide"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "offsetUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "trackId": {
+      "default": null,
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "moveClips",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipIds",
+     "offsetUs"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "On the main track the other tracks, except audio kept in place, gain or lose the same time at the moved edge.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "durationUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "sourceInUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "startUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "type": {
+      "const": "trimClip",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "startUs",
+     "durationUs"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "atUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "clipId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "splitClip",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "atUs"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Holds the frame of a video clip shown at `at_us` for `duration_us` (3 s by default): the clip is split there\nand the still goes in between, on the same track, pushing what follows along; on the main track the other\ntracks, except audio kept in place, open the same time. Within a frame of the clip's start or end the still\ngoes before or after it. The still is the same video at speed 0, silent; trim it to change its length.",
+    "properties": {
+     "atUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "clipId": {
+      "type": "string"
+     },
+     "durationUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "freezeFrame",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "atUs"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "clipIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "deleteClips",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipIds"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "adjust": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Adjust"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "background": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Background"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Video and image clips: blur what is behind the person, or put a colour or an image of the\nproject there; `{\"type\": \"none\"}` shows the picture as recorded. The person's outline is made\nonce per file in the background."
+     },
+     "chromaKey": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ChromaKey"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Video and image clips: takes a green or blue screen out, `{\"type\": \"color\", \"color\": \"#rrggbb\"}`, or\n`\"color\": \"auto\"` to find the screen's colour in the footage; `{\"type\": \"none\"}` shows the picture as\nrecorded. Send the whole key to change one of its values."
+     },
+     "cleanVoice": {
+      "description": "Clean voice on clips with sound: less rumble, hum, background noise and harsh s sounds.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "clipId": {
+      "type": "string"
+     },
+     "cutout": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Cutout"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Video and image clips: cuts out an object marked in the picture. Mark it with `mark_object`, which finds the\ntimes and points; `{\"type\": \"none\"}` shows the picture as recorded. Sent whole, with every mark."
+     },
+     "dereverb": {
+      "description": "Reduce echo on clips with sound: how much of the room's reverb comes out, 0 to 1; 0 turns it\noff. 0.8 suits speech in a bare room. The sound is prepared once per file in the background.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "duckDb": {
+      "description": "Ducking: how many dB the clip goes down while speech is heard, in a video's own sound or a\nvoice-over, up to 40; 0 turns it off. 12 suits music under speech.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "enhance": {
+      "description": "Video and image clips: plays a sharper copy, `false` the original. Turn it on with `enhance_clip`.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "equalizer": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Equalizer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Clips with sound: more or less of the low, middle and high frequencies in dB from -12 to 12, `{\"bassDb\": -4,\n\"midDb\": 0, \"trebleDb\": 4}`; a band left out is 0, and `{}` turns it off."
+     },
+     "eyeContact": {
+      "description": "Video clips, experimental: eye contact for a speaker reading a column of text centred just below the lens;\nthe eyes slide sideways towards where they look most of the take, and glances further away, blinks and\nhead turns stay as recorded. The eyes are measured once per file in the background.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "fadeInUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "fadeOutUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "flipHorizontal": {
+      "description": "Video and image clips: mirror the picture left to right inside the clip's box, before its rotation, as for\na selfie whose text reads backwards; `false` shows it as recorded. The crop and the mask stay on the same\npart of the picture, and keyframes leave it alone.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "flipVertical": {
+      "description": "Video and image clips: mirror the picture top to bottom, as `flip_horizontal` does left to right.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "keepPitch": {
+      "description": "Sound at another speed keeps its pitch. Moving a clip off 1x turns it on unless the\nsame command sets it. Only a steady speed forwards keeps it.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "leveler": {
+      "description": "Even out volume on clips with sound: how far quiet and loud passages come together, 0 to 1;\n0 turns it off. 0.5 suits a speaker who moves away from the phone.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "log": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/LogProfile"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple\nLog, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded."
+     },
+     "lut": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Lut"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Video, image and adjustment clips: `{\"type\": \"file\", id, name, strength}` puts a LUT from the user's LUT\nlibrary over the clip at a strength from 0 to 1; `{\"type\": \"none\"}` removes it."
+     },
+     "mono": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Mono"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Clips with sound: play one sound in both ears, from both sides of the file (`both`) or from\none (`left`, `right`) when the microphone recorded on one side only; `off` plays it as recorded."
+     },
+     "normalize": {
+      "description": "Match loudness on clips with sound: the clip plays at -16 LUFS, measured over its whole file,\nso takes from different rooms and distances sound as loud. Volume still applies on top.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "ramp": {
+      "description": "Video and sound clips: a speed ramp, 2 to 18 points `{at, speed}` from `at` 0 (the clip's start) to 1 (its\nend), speeds 0.1 to 10; the speed moves evenly from point to point. The clip keeps its part of the file,\nso it gets longer or shorter as `speed` does, and `speed` becomes the ramp's average. An empty list\nplays the clip at that average throughout. Not together with `speed`; `speed` alone on a ramped clip\nscales the whole ramp.",
+      "items": {
+       "$ref": "#/$defs/SpeedPoint"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "reverse": {
+      "description": "Video and sound clips: play the clip's part of its file from its end to its start, sound included.\nThe clip keeps its length and its part of the file.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "room": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Room"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Clips with sound: the echo or room it sounds in, `{\"kind\": \"hall\", \"strength\": 0.5}`, or `echo`, `smallRoom`,\n`largeRoom`; `{\"kind\": \"none\"}` turns it off. It rings on over what follows the clip, up to the video's end."
+     },
+     "shape": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Shape"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Video and image clips: corners, border and shadow. The default shape removes them."
+     },
+     "shapeStyle": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ShapeStyle"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Shape clips: their size, fill, outline and corners, all at once."
+     },
+     "speed": {
+      "description": "Changing speed keeps the source range, so the clip gets shorter or longer.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "stabilize": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Stabilize"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Video clips: takes the camera's shake out. `{\"type\": \"smooth\", \"strength\": 0.5}` keeps the camera's own\nmoves, strength from 0 (only the jitter goes) to 1 (only slow moves stay, with the most cropped); `{\"type\":\n\"tripod\"}` holds the picture still; `{\"type\": \"none\"}` shows it as recorded."
+     },
+     "style": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TextStyle"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "text": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Transform"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "updateClip",
+      "type": "string"
+     },
+     "voiceEffect": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/VoiceEffect"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Clips with sound: a voice changer, `{\"kind\": \"robot\", \"strength\": 0.7}`, or `higher`, `lower`, `telephone`,\n`megaphone`, `radio`; `{\"kind\": \"none\"}` turns it off. The clip stays as long and as loud, and the words\nwhere they are."
+     },
+     "volume": {
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "type",
+     "clipId"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "animation": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "clipId": {
+      "type": "string"
+     },
+     "slot": {
+      "$ref": "#/$defs/AnimationSlot"
+     },
+     "type": {
+      "const": "setAnimation",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "slot"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "A movement that repeats for as long as a video, image, text or shape clip shows, under its entry and exit\nanimations; `loop: null` removes it. `durationUs` is how long one round takes, 200000 to 10000000.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "loop": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/LoopAnimation"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "setLoop",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Main-track clips only, and not the first one.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "transition": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Transition"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "setTransition",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "keyframes": {
+      "items": {
+       "$ref": "#/$defs/Keyframe"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "setKeyframes",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "keyframes"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Plugin effects drawn over a video or image clip, or over everything below an adjustment layer, in order, at most\nfour; an empty list removes them.\n`list_plugins` names each plugin's effects and their params.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "effects": {
+      "items": {
+       "$ref": "#/$defs/Effect"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "setEffects",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "effects"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Places a copy right after the clip.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "duplicateClip",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Copies clips of video tracks onto a new track right above each one's own, at the same time, as a layer over\nthe original to zoom, mask or change on its own. The copies of one track share their new track and are\nsilent, at volume 0, so nothing is heard twice. The copies are selected.",
+    "properties": {
+     "clipIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "duplicateAsLayer",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipIds"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Pastes copied clips with new ids, keeping their offsets to each other. The clips of each track go back on\nit when they all fit there, else on a new track right above it, as when dragging. Clips from the main track\ngo in back to back at its cut nearest `at_us`, where the other tracks except audio kept in place open the same\ntime, and every other clip keeps its offset to the main-track clip it\nstarts over; without them the earliest clip starts at `at_us`. The pasted clips are selected.",
+    "properties": {
+     "atUs": {
+      "format": "int64",
+      "type": "integer"
+     },
+     "clips": {
+      "items": {
+       "$ref": "#/$defs/CopiedClip"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "pasteClips",
+      "type": "string"
+     },
+     "unit": {
+      "description": "The size unit of the canvas they were copied from, its shorter side over 1080, so texts and outlines keep\ntheir size on the picture of a canvas of another resolution.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "type",
+     "clips",
+     "atUs"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Puts these video and picture clips on the main track in place of all its clips, back to back from 0 in the\norder given, with new ids. Nothing else moves: the other tracks, their keyframes and cover frames keep their\ntime, as when recutting the video to a song.",
+    "properties": {
+     "clips": {
+      "items": {
+       "$ref": "#/$defs/Clip"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "replaceMainClips",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clips"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Gives clips of the source's kind its look. Text: style, font, transform, keyframes and animations, never\nthe text; a caption keeps its wrap width. Video and images: log profile, LUT, Adjust, effects, background, crop and shape, mask, flip, motion\n(keyframes, moving each clip from its own framing) and animations. Sound: volume, fades, Voice and\nducking. Graphics: transform and keyframes, never the scene. Keyframes stretch to each clip's length, and what\nthe source lacks the clips lose. Clips of\nanother kind are left alone and listed in the outcome's `skipped`.",
+    "properties": {
+     "clipIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "source": {
+      "$ref": "#/$defs/CopiedClip"
+     },
+     "type": {
+      "const": "pasteAttributes",
+      "type": "string"
+     },
+     "unit": {
+      "description": "As in `PasteClips`.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "type",
+     "source",
+     "clipIds"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Moves a video clip's sound to an audio track and silences the video clip.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "detachAudio",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Puts other media in a clip. The clip keeps its id, place, length, speed, size, position, keyframes,\nanimations and effects, and reads the new media from its start, or from the part the user chose.\nA video track takes a video or an image, an audio track a file with sound. Media shorter than the\nclip at its speed is refused, except a sound that lasts until the video ends: the clip then ends with it.\nSound settings drop off when the new media has no sound.\nIn an empty shot of a template the media is the shot: the clip keeps its time, a longer video plays from\n`source_in_us` (its start when left out), a shorter one plays slower, down to half speed, and its picture covers\nwhat the empty one covered, whatever its shape. `source_in_us` also chooses where any other clip starts reading.",
+    "properties": {
+     "assetId": {
+      "type": "string"
+     },
+     "clipId": {
+      "type": "string"
+     },
+     "sourceInUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "replaceClip",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "assetId"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "hidden": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "keepInPlace": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "locked": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "muted": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "trackId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "updateTrack",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "trackId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Linked, as every project starts, the other tracks follow edits of main-track clips: trimming, deleting,\ninserting, freezing a frame and changing the speed open or cut the same time on them, except on audio tracks\nkept in place. Unlinked, those edits change only the main track, so captions and overlays can end up over\nother picture. `RippleDeleteRanges` cuts its ranges from the tracks it names either way.",
+    "properties": {
+     "linked": {
+      "type": "boolean"
+     },
+     "type": {
+      "const": "linkTracks",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "linked"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Changes every clip of a text track in place, such as all captions: the given style and transform fields\nreplace each clip's own, and its id, text, words, timing, animations and every field left out stay. Clips\nwith keyframes keep their transform, as their keyframes decide where they are, and are listed in the\noutcome's `skipped`; their style still changes.",
+    "properties": {
+     "style": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TextStylePatch"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "trackId": {
+      "type": "string"
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TransformPatch"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "restyleTrack",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "trackId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "`fps` sets the frame rate the preview plays and the export writes, and makes this resolution and frame rate\nthe video's chosen quality, which the export dialog starts from.",
+    "properties": {
+     "background": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "backgroundBlur": {
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "fps": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "height": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "type": {
+      "const": "setCanvas",
+      "type": "string"
+     },
+     "width": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "type",
+     "width",
+     "height"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Adds a new captions track; existing tracks are left alone. Every caption gets the animations, and the\ntransform fields given over its place a little below the middle. With `translation`, the track holds the\nspeech captions translated into that language (`Track::translation`).",
+    "properties": {
+     "animIn": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "animOut": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "segments": {
+      "items": {
+       "$ref": "#/$defs/CaptionSegment"
+      },
+      "type": "array"
+     },
+     "style": {
+      "$ref": "#/$defs/TextStyle"
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TransformPatch"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "translation": {
+      "default": null,
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "addCaptions",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "segments",
+     "style"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Replaces the clips of an existing captions track. With `ranges`, only the captions starting in them go, and\nevery new caption must start in them and leave the kept captions clear.",
+    "properties": {
+     "animIn": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "animOut": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Animation"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "ranges": {
+      "default": null,
+      "items": {
+       "$ref": "#/$defs/TimeRange"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "segments": {
+      "items": {
+       "$ref": "#/$defs/CaptionSegment"
+      },
+      "type": "array"
+     },
+     "style": {
+      "$ref": "#/$defs/TextStyle"
+     },
+     "trackId": {
+      "type": "string"
+     },
+     "transform": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TransformPatch"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "type": {
+      "const": "replaceCaptions",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "trackId",
+     "segments",
+     "style"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Cuts the timeline ranges out of every track except `keep_track_ids` (by default the\ntracks kept in place) and closes the gaps, so video, overlays, audio and captions stay in sync.",
+    "properties": {
+     "keepTrackIds": {
+      "default": null,
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "ranges": {
+      "items": {
+       "$ref": "#/$defs/TimeRange"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "rippleDeleteRanges",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "ranges"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Brings back cuts made from the transcript, by the ids get_transcript lists in `cuts`, as one step: each opens its\ntime again on the tracks it cut, puts back what it took and joins it to what was left beside it, so captions and\nclips read as before the cut. A cut whose surroundings were cut away or moved cannot come back and is refused.",
+    "properties": {
+     "ids": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "restoreSpeechCuts",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "ids"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Plays the timeline ranges `speed` times faster, more than 1 and up to 10, on every track except\n`keep_track_ids` (by default the tracks kept in place), as a pause sped up instead of cut: video and sound are\nsplit at the range edges and play faster there, the sound keeping its pitch, while text, pictures, keyframes and\ngraphics over a range get shorter by as much; what follows moves earlier by the time saved, so video, overlays,\naudio and captions stay in sync. No clip plays faster than 10x, so a range over a clip already fast is sped up\nless, and a range never gets shorter than a frame. Ranges must not overlap.",
+    "properties": {
+     "keepTrackIds": {
+      "default": null,
+      "items": {
+       "type": "string"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "ranges": {
+      "items": {
+       "$ref": "#/$defs/TimeRange"
+      },
+      "type": "array"
+     },
+     "speed": {
+      "format": "float",
+      "type": "number"
+     },
+     "type": {
+      "const": "speedUpRanges",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "ranges",
+     "speed"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "type": {
+      "const": "renameProject",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "name"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Replaces the voiceover script, the text the creator reads while recording a voiceover; empty removes it.",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "type": {
+      "const": "setScript",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "text"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Cuts this project like another finished video, or no longer with none: the rules an agent follows here\ninstead of the creator's style.",
+    "properties": {
+     "template": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ProjectTemplate"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "setTemplate",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Sets how recognised words read, each found by its media file, its start in the file and\nits recognised text. Setting a word back to its recognised text removes the correction.",
+    "properties": {
+     "corrections": {
+      "items": {
+       "$ref": "#/$defs/WordCorrection"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "correctWords",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "corrections"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Marks the word at index `word` of a caption's `words` by hand: `true` makes it a key word in the\nkey word colour, also without a pick or without `keywords` (#ffd400 then), `false` keeps it plain\nwhatever the caption's pick says, and `null` lets the pick decide again. The mark stays through restyling, splits, trims,\ncuts and generating the captions again over the same speech.",
+    "properties": {
+     "clipId": {
+      "type": "string"
+     },
+     "marked": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "markKeyWord",
+      "type": "string"
+     },
+     "word": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "type",
+     "clipId",
+     "word"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Punch-ins on the main track: the picture of each range is scaled by its `scale`, which\nmultiplies the clip's own scale and keeps its position and rotation. Clips are split at the\nrange edges. An edge that would leave a piece shorter than 0.3 s, or shorter than a\ntransition, animation or fade the piece carries, moves to the clip's edge. Clips with\nkeyframes are left alone and listed in the outcome's `skipped`. Ranges must not overlap.",
+    "properties": {
+     "ranges": {
+      "items": {
+       "$ref": "#/$defs/ZoomRange"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "zoomRanges",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "ranges"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "A slow camera move on video and image clips, written as two keyframes on a smooth curve\nfrom the clip's own transform, so they stay editable. The zoom centres on the middle of the\nReels and TikTok safe area on vertical canvases, else on the canvas centre, so what is\nframed there stays put. `clip_id` moves one clip on any track, over the part of it inside\n`range` or its whole length; without it every main-track video and image clip under\n`range` moves, as one continuous motion. Clips with keyframes are left alone and listed in\nthe outcome's `skipped`.",
+    "properties": {
+     "clipId": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "kind": {
+      "$ref": "#/$defs/MotionKind"
+     },
+     "range": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TimeRange"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "strength": {
+      "description": "How far it zooms, as a fraction: 0.06 is subtle, 0.15 strong.",
+      "format": "double",
+      "type": "number"
+     },
+     "type": {
+      "const": "applyMotion",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "kind",
+     "strength"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Sets the thumbnail of its format, replacing the one there.",
+    "properties": {
+     "thumbnail": {
+      "$ref": "#/$defs/Thumbnail"
+     },
+     "type": {
+      "const": "setThumbnail",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "thumbnail"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "format": {
+      "$ref": "#/$defs/ThumbnailFormat"
+     },
+     "type": {
+      "const": "removeThumbnail",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "format"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Replaces every reel candidate.",
+    "properties": {
+     "candidates": {
+      "items": {
+       "$ref": "#/$defs/ReelCandidate"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "setReelCandidates",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "candidates"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Replaces the reel candidate with the same id.",
+    "properties": {
+     "candidate": {
+      "$ref": "#/$defs/ReelCandidate"
+     },
+     "type": {
+      "const": "updateReelCandidate",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "candidate"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Replaces the video's chapters for YouTube; none removes them.",
+    "properties": {
+     "chapters": {
+      "items": {
+       "$ref": "#/$defs/Chapter"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "setChapters",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "chapters"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Adds an empty timeline after the others and opens it: another video cut from the project's media, with its own\ncanvas, tracks, covers, chapters and script. `name` defaults to the next \"Timeline 2\", the canvas to that of the\nopen timeline. Every edit after it, in the same batch too, works on the new timeline.",
+    "properties": {
+     "height": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "type": {
+      "const": "addTimeline",
+      "type": "string"
+     },
+     "width": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Copies a whole timeline right after it and opens the copy, whose clips have new ids. With `width` and `height`\nthe copy gets that canvas, as `setCanvas` would, such as a vertical version of a landscape video.",
+    "properties": {
+     "height": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "timelineId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "duplicateTimeline",
+      "type": "string"
+     },
+     "width": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "type",
+     "timelineId"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "timelineId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "renameTimeline",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "timelineId",
+     "name"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Moves a timeline to place `index` in the list, from 0. The order changes nothing in any video.",
+    "properties": {
+     "index": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "timelineId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "moveTimeline",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "timelineId",
+     "index"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Deletes a timeline with everything on it; the project's media stays. The open one gives way to the next. The\nonly timeline cannot be deleted.",
+    "properties": {
+     "timelineId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "deleteTimeline",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "timelineId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Opens a timeline, so every edit after it works there, in the same batch too, and the app shows it.",
+    "properties": {
+     "timelineId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "openTimeline",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "timelineId"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Copies clips of the open timeline to another one with new ids, as copying and pasting them there would, at\n`at_us` or after everything on it. The open timeline stays open and as it is.",
+    "properties": {
+     "atUs": {
+      "format": "int64",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "clipIds": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "timelineId": {
+      "type": "string"
+     },
+     "type": {
+      "const": "copyClipsToTimeline",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "clipIds",
+     "timelineId"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "Effect": {
+  "description": "A plugin's effect on a clip.",
+  "properties": {
+   "effect": {
+    "description": "The effect's id in the plugin's manifest.",
+    "type": "string"
+   },
+   "name": {
+    "description": "Its name when it was put on the clip, to say what is missing on a computer without the plugin.",
+    "type": "string"
+   },
+   "params": {
+    "additionalProperties": {
+     "$ref": "#/$defs/EffectValue"
+    },
+    "default": {},
+    "description": "Values by param id. The installed manifest bounds them when drawing; one left out takes its default.",
+    "type": "object"
+   },
+   "plugin": {
+    "description": "The plugin's id, its folder in Nuzky's plugins.",
+    "type": "string"
+   },
+   "version": {
+    "default": "",
+    "description": "The plugin's version when it was put on the clip.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "plugin",
+   "effect",
+   "name"
+  ],
+  "type": "object"
+ },
+ "EffectAt": {
+  "additionalProperties": false,
+  "properties": {
+   "at_us": {
+    "description": "When it happens in the picture, not when the file starts.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "sound": {
+    "description": "\"whoosh\", \"swish\", \"pop\", \"click\", \"hit\", \"boom\", \"glitch\" or \"ding\", or a sound id.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "at_us",
+   "sound"
+  ],
+  "type": "object"
+ },
+ "EffectValue": {
+  "anyOf": [
+   {
+    "type": "boolean"
+   },
+   {
+    "format": "double",
+    "type": "number"
+   },
+   {
+    "type": "string"
+   }
+  ],
+  "description": "A number, a toggle, or a colour written #RRGGBB."
+ },
+ "EmptyClip": {
+  "description": "A clip that becomes an empty shot.",
+  "properties": {
+   "clipId": {
+    "type": "string"
+   },
+   "name": {
+    "default": null,
+    "description": "What belongs there, such as \"You: the hook\"; \"Shot 1\" and so on without one.",
+    "type": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "clipId"
+  ],
+  "type": "object"
+ },
+ "EncoderChoice": {
+  "description": "What encodes the video.",
+  "oneOf": [
+   {
+    "enum": [
+     "hardware",
+     "software"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "auto",
+    "description": "The hardware encoder where there is one, but software for H.264 and HDR, which keep the picture of a hardware\nencoder in a much smaller file.",
+    "type": "string"
+   }
+  ]
+ },
+ "EndAction": {
+  "enum": [
+   "keep",
+   "discard"
+  ],
+  "type": "string"
+ },
+ "Equalizer": {
+  "description": "How much louder or quieter the low, middle and high frequencies of a clip play, in dB from -12 to 12.",
+  "properties": {
+   "bassDb": {
+    "default": 0.0,
+    "description": "Below about 200 Hz: the body of a voice, and its boom.",
+    "format": "float",
+    "type": "number"
+   },
+   "midDb": {
+    "default": 0.0,
+    "description": "Around 1 kHz.",
+    "format": "float",
+    "type": "number"
+   },
+   "trebleDb": {
+    "default": 0.0,
+    "description": "Above about 4 kHz: the clarity of words, and air.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "type": "object"
+ },
+ "Every": {
+  "description": "How often the picture changes.",
+  "oneOf": [
+   {
+    "enum": [
+     "beat",
+     "2_beats",
+     "bar",
+     "2_bars",
+     "4_bars"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "none",
+    "description": "One piece until the next change.",
+    "type": "string"
+   }
+  ]
+ },
+ "Finish": {
+  "additionalProperties": false,
+  "description": "What making a reel also does to it, as the app's Remove retakes and pauses, Generate captions and Suggest zooms do.",
+  "properties": {
+   "captions": {
+    "default": false,
+    "description": "Captions in the creator's style, else Reel, as build_captions makes them without arguments.",
+    "type": "boolean"
+   },
+   "clean": {
+    "default": false,
+    "description": "Cut retakes, fillers and hesitations.",
+    "type": "boolean"
+   },
+   "zooms": {
+    "default": false,
+    "description": "Punch-ins on the sentences said with emphasis.",
+    "type": "boolean"
+   }
+  },
+  "type": "object"
+ },
+ "Framing": {
+  "description": "How a reel fills its 9:16 frame from a wider video.",
+  "oneOf": [
+   {
+    "const": "crop",
+    "description": "The middle of the picture fills the frame and its sides are cut off.",
+    "type": "string"
+   },
+   {
+    "const": "blur",
+    "description": "The whole picture fits the frame, with a blurred copy of it behind.",
+    "type": "string"
+   }
+  ]
+ },
+ "GraphicValue": {
+  "anyOf": [
+   {
+    "format": "double",
+    "type": "number"
+   },
+   {
+    "type": "string"
+   }
+  ],
+  "description": "The value of a graphic's input: a text or a number."
+ },
+ "Imported": {
+  "description": "A timeline cut in another editor, such as a CapCut draft, as it was opened into this project.",
+  "properties": {
+   "editor": {
+    "description": "Such as \"CapCut\".",
+    "type": "string"
+   },
+   "leftOut": {
+    "description": "One line for each kind of thing in it that did not come over, in plain words.",
+    "items": {
+     "type": "string"
+    },
+    "type": "array"
+   },
+   "modifiedMs": {
+    "default": 0,
+    "description": "When the timeline was last saved before it was opened, in milliseconds since 1970; 0 when it does not say.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "path": {
+    "description": "The timeline's folder or file, as it was opened. Opening never changes it.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "editor",
+   "path",
+   "leftOut"
+  ],
+  "type": "object"
+ },
+ "JobAction": {
+  "enum": [
+   "get",
+   "wait",
+   "cancel"
+  ],
+  "type": "string"
+ },
+ "Jumps": {
+  "enum": [
+   "hide",
+   "keep"
+  ],
+  "type": "string"
+ },
+ "Keyframe": {
+  "properties": {
+   "ease": {
+    "$ref": "#/$defs/Ease",
+    "default": "linear",
+    "description": "How the values move on to the next keyframe."
+   },
+   "tUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "transform": {
+    "$ref": "#/$defs/Transform"
+   }
+  },
+  "required": [
+   "tUs",
+   "transform"
+  ],
+  "type": "object"
+ },
+ "KeywordPick": {
+  "description": "Which words of a caption are key.",
+  "oneOf": [
+   {
+    "const": "emphasis",
+    "description": "Numbers, and names where they are first said; some captions have none.",
+    "type": "string"
+   },
+   {
+    "const": "first",
+    "description": "The first word of every caption.",
+    "type": "string"
+   },
+   {
+    "const": "last",
+    "description": "The last word of every caption.",
+    "type": "string"
+   },
+   {
+    "const": "longest",
+    "description": "The longest word of every caption.",
+    "type": "string"
+   }
+  ]
+ },
+ "Keywords": {
+  "description": "How a caption marks its key words. Needs the clip's `words`, like `highlight`.",
+  "properties": {
+   "color": {
+    "description": "`#rrggbb` fill of the key words.",
+    "type": "string"
+   },
+   "pick": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/KeywordPick"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": "emphasis",
+    "description": "Which words are key besides those marked by hand; `null` only those (Manual). Left out, Emphasis, as\nprojects saved before there was a choice have it."
+   }
+  },
+  "required": [
+   "color"
+  ],
+  "type": "object"
+ },
+ "Kind": {
+  "enum": [
+   "music",
+   "effect"
+  ],
+  "type": "string"
+ },
+ "Layout": {
+  "description": "A layout that needs no face: Fill is `reframe`.",
+  "oneOf": [
+   {
+    "const": "fade",
+    "description": "The whole picture across the middle, a blurred copy of it filling the canvas behind.",
+    "type": "string"
+   },
+   {
+    "const": "stack",
+    "description": "The clip twice, over the top and the bottom half, each covering its half.",
+    "type": "string"
+   }
+  ]
+ },
+ "LetterCase": {
+  "description": "How the letters of a text are drawn, whatever case they were typed in.",
+  "oneOf": [
+   {
+    "const": "none",
+    "description": "As typed.",
+    "type": "string"
+   },
+   {
+    "const": "upper",
+    "description": "ALL CAPITALS.",
+    "type": "string"
+   },
+   {
+    "const": "lower",
+    "description": "all small letters.",
+    "type": "string"
+   },
+   {
+    "const": "title",
+    "description": "The First Letter Of Every Word In Capitals, the rest as typed.",
+    "type": "string"
+   }
+  ]
+ },
+ "License": {
+  "description": "The licences the sound library offers: both allow monetized videos.",
+  "oneOf": [
+   {
+    "const": "cc0",
+    "description": "Public domain dedication; no credit needed.",
+    "type": "string"
+   },
+   {
+    "const": "by",
+    "description": "Creative Commons Attribution: the video must credit the author.",
+    "type": "string"
+   }
+  ]
+ },
+ "LogProfile": {
+  "description": "The log profile a camera recorded in. Its picture looks grey and flat until it is turned into normal colour\n(`crate::color`), which is what the camera makers' Log to Rec.709 conversions do.",
+  "oneOf": [
+   {
+    "const": "none",
+    "description": "The picture as recorded.",
+    "type": "string"
+   },
+   {
+    "const": "appleLog",
+    "description": "Apple Log in BT.2020, iPhone 15 Pro and later.",
+    "type": "string"
+   },
+   {
+    "const": "appleLog2",
+    "description": "Apple Log 2: Apple Log in Apple Wide Gamut, iPhone 17 Pro.",
+    "type": "string"
+   },
+   {
+    "const": "xiaomiLog",
+    "description": "Xiaomi Log in BT.2020, Xiaomi 14 Ultra and later.",
+    "type": "string"
+   },
+   {
+    "const": "sLog3Cine",
+    "description": "Sony S-Log3 in S-Gamut3.Cine.",
+    "type": "string"
+   },
+   {
+    "const": "sLog3",
+    "description": "Sony S-Log3 in S-Gamut3.",
+    "type": "string"
+   },
+   {
+    "const": "sLog2",
+    "description": "Sony S-Log2 in S-Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "canonLog3",
+    "description": "Canon Log 3 in Cinema Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "canonLog2",
+    "description": "Canon Log 2 in Cinema Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "vLog",
+    "description": "Panasonic V-Log in V-Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "fLog",
+    "description": "Fujifilm F-Log in F-Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "fLog2",
+    "description": "Fujifilm F-Log2 in F-Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "nLog",
+    "description": "Nikon N-Log in N-Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "lLog",
+    "description": "Leica L-Log in BT.2020.",
+    "type": "string"
+   },
+   {
+    "const": "dLog",
+    "description": "DJI D-Log in D-Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "blackmagicFilm5",
+    "description": "Blackmagic Film Generation 5 in Blackmagic Wide Gamut.",
+    "type": "string"
+   },
+   {
+    "const": "logC3",
+    "description": "ARRI LogC3 at EI 800 in ARRI Wide Gamut 3.",
+    "type": "string"
+   },
+   {
+    "const": "logC4",
+    "description": "ARRI LogC4 in ARRI Wide Gamut 4.",
+    "type": "string"
+   }
+  ]
+ },
+ "LoopAnimation": {
+  "description": "A movement repeated through the whole clip. A video or picture that fills the frame is enlarged just enough that a\nloop never shows what is behind its edges, apart from `spin`.",
+  "properties": {
+   "durationUs": {
+    "description": "How long one round takes, 200000 to 10000000.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "kind": {
+    "$ref": "#/$defs/LoopKind"
+   },
+   "offsetUs": {
+    "description": "How far into a round the clip starts. Nuzky sets it on the second half of a split clip, so the movement goes on.",
+    "format": "int64",
+    "type": "integer"
+   }
+  },
+  "required": [
+   "kind",
+   "durationUs"
+  ],
+  "type": "object"
+ },
+ "LoopKind": {
+  "oneOf": [
+   {
+    "const": "pulse",
+    "description": "Grows a little and shrinks back.",
+    "type": "string"
+   },
+   {
+    "const": "bounce",
+    "description": "Hops up and lands.",
+    "type": "string"
+   },
+   {
+    "const": "float",
+    "description": "Drifts up and down.",
+    "type": "string"
+   },
+   {
+    "const": "sway",
+    "description": "Rocks from side to side about its middle.",
+    "type": "string"
+   },
+   {
+    "const": "shake",
+    "description": "Trembles.",
+    "type": "string"
+   },
+   {
+    "const": "spin",
+    "description": "Turns clockwise all the way round.",
+    "type": "string"
+   },
+   {
+    "const": "blink",
+    "description": "Goes off and comes back on.",
+    "type": "string"
+   },
+   {
+    "const": "jelly",
+    "description": "Squashes and stretches.",
+    "type": "string"
+   }
+  ]
+ },
+ "Lut": {
+  "description": "A 3D LUT over a video or image clip.",
+  "oneOf": [
+   {
+    "description": "No LUT.",
+    "properties": {
+     "type": {
+      "const": "none",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "A `.cube` file the user imported into Nuzky's LUT library (`crate::color::luts_dir`). `id` is the first 16\nhex digits of the file's SHA-256 and `name` the name it was imported under. `strength`, 0 to 1, mixes the\nLUT's colour over the colour it starts from.",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "strength": {
+      "format": "float",
+      "type": "number"
+     },
+     "type": {
+      "const": "file",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "id",
+     "name",
+     "strength"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "Mask": {
+  "description": "A shape over the picture as it shows after rotation and mirroring, before the crop: the layer shows inside it and\nfades out over `feather` at its edge. It moves, scales and turns with the layer.",
+  "properties": {
+   "feather": {
+    "default": 0.0,
+    "description": "How far the edge fades from shown to hidden, centred on it, as a fraction of the layer's shorter side; 0 is a\nsharp edge, 1 the softest.",
+    "format": "float",
+    "type": "number"
+   },
+   "height": {
+    "default": 0.5,
+    "description": "The shape's height as a fraction of the layer's height; how thick the band of a mirror mask is.",
+    "format": "float",
+    "type": "number"
+   },
+   "invert": {
+    "description": "Shows the layer outside the shape and hides it inside.",
+    "type": "boolean"
+   },
+   "kind": {
+    "$ref": "#/$defs/MaskKind",
+    "default": "circle"
+   },
+   "mode": {
+    "$ref": "#/$defs/MaskMode",
+    "description": "Whether what the shape shows joins what the masks before it show or is taken out of it."
+   },
+   "points": {
+    "description": "The corners of a path in order, 3 to 64 of them: [x, y] from [0, 0], the top left of `width` × `height`, to\n[1, 1]. Only a path has them.",
+    "items": {
+     "items": {
+      "format": "float",
+      "type": "number"
+     },
+     "maxItems": 2,
+     "minItems": 2,
+     "type": "array"
+    },
+    "type": "array"
+   },
+   "rotation": {
+    "default": 0.0,
+    "description": "Degrees, clockwise, about the shape's centre.",
+    "format": "float",
+    "type": "number"
+   },
+   "width": {
+    "default": 0.5,
+    "description": "The shape's width as a fraction of the layer's width; a circle with the same width and height in pixels is\nround. A linear or mirror mask has no width.",
+    "format": "float",
+    "type": "number"
+   },
+   "x": {
+    "default": 0.0,
+    "description": "Offset of the shape's centre from the layer's centre, as a fraction of the layer's width. Positive moves right.",
+    "format": "float",
+    "type": "number"
+   },
+   "y": {
+    "default": 0.0,
+    "description": "Offset of the shape's centre from the layer's centre, as a fraction of the layer's height. Positive moves down.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "type": "object"
+ },
+ "MaskKind": {
+  "oneOf": [
+   {
+    "const": "circle",
+    "description": "An ellipse filling `width` × `height`.",
+    "type": "string"
+   },
+   {
+    "const": "rectangle",
+    "description": "`width` × `height`.",
+    "type": "string"
+   },
+   {
+    "const": "linear",
+    "description": "Everything on one side of a line through the centre: above it at rotation 0, to its right at 90. With a\nfeather it is a linear gradient.",
+    "type": "string"
+   },
+   {
+    "const": "mirror",
+    "description": "A band `height` thick across the whole layer, level at rotation 0, upright at 90.",
+    "type": "string"
+   },
+   {
+    "const": "heart",
+    "description": "A heart filling `width` × `height`.",
+    "type": "string"
+   },
+   {
+    "const": "star",
+    "description": "A star with five points filling `width` × `height`.",
+    "type": "string"
+   },
+   {
+    "const": "path",
+    "description": "The shape through `points`, its sides straight.",
+    "type": "string"
+   }
+  ]
+ },
+ "MaskMode": {
+  "enum": [
+   "add",
+   "subtract"
+  ],
+  "type": "string"
+ },
+ "Mono": {
+  "description": "Which sound a clip plays in both ears.",
+  "oneOf": [
+   {
+    "const": "off",
+    "description": "Stereo, as recorded.",
+    "type": "string"
+   },
+   {
+    "const": "both",
+    "description": "Both sides mixed into one.",
+    "type": "string"
+   },
+   {
+    "const": "left",
+    "description": "Only the left side.",
+    "type": "string"
+   },
+   {
+    "const": "right",
+    "description": "Only the right side.",
+    "type": "string"
+   }
+  ]
+ },
+ "MotionKind": {
+  "oneOf": [
+   {
+    "const": "pushIn",
+    "description": "Zooms in.",
+    "type": "string"
+   },
+   {
+    "const": "pullOut",
+    "description": "Starts zoomed in and ends on the clip's own framing.",
+    "type": "string"
+   },
+   {
+    "const": "kenBurns",
+    "description": "Zooms in while drifting to the right.",
+    "type": "string"
+   }
+  ]
+ },
+ "Named": {
+  "enum": [
+   "drop"
+  ],
+  "type": "string"
+ },
+ "Pace": {
+  "description": "How pauses go, as the user asks: fast leaves no breath, natural keeps each by what it does, calm cuts only dead ones.",
+  "enum": [
+   "fast",
+   "natural",
+   "calm"
+  ],
+  "type": "string"
+ },
+ "Part": {
+  "description": "A span of a media file, in microseconds from its start.",
+  "properties": {
+   "endUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "startUs": {
+    "format": "int64",
+    "type": "integer"
+   }
+  },
+  "required": [
+   "startUs",
+   "endUs"
+  ],
+  "type": "object"
+ },
+ "ProjectTemplate": {
+  "description": "A finished video the user chose to cut this project like, as rules an agent follows: only how it is edited,\nmeasured as numbers, never its picture, sound or words.",
+  "properties": {
+   "name": {
+    "description": "The video's file name, without its folder.",
+    "type": "string"
+   },
+   "summaries": {
+    "default": [],
+    "description": "One line for each rule kept, as the app lists them.",
+    "items": {
+     "type": "string"
+    },
+    "type": "array"
+   },
+   "text": {
+    "description": "The rules as Markdown, with a Settings table whose rows stand in for tool arguments, as in EDIT.md.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "name",
+   "text"
+  ],
+  "type": "object"
+ },
+ "Quality": {
+  "enum": [
+   "high",
+   "recommended",
+   "small"
+  ],
+  "type": "string"
+ },
+ "RecoveryAction": {
+  "enum": [
+   "keep",
+   "restore"
+  ],
+  "type": "string"
+ },
+ "ReelCandidate": {
+  "description": "A moment proposed as a reel, by an agent or found by Nuzky. It is the transcript's words `from` to `to`, inclusive, which played\nfrom `start_us` to `end_us` when it was proposed; a reel is made of it only while they still do.",
+  "properties": {
+   "durationUs": {
+    "description": "How long the reel is once made: the words, the silence kept around them and pauses shortened as cuts do.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "endUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "from": {
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "hook": {
+    "description": "The sentence the reel opens with.",
+    "type": "string"
+   },
+   "id": {
+    "type": "string"
+   },
+   "projectPath": {
+    "description": "The reel's own project, once made.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "score": {
+    "description": "0 to 1, higher is better.",
+    "format": "float",
+    "type": "number"
+   },
+   "shortenPausesUs": {
+    "description": "The pause length `duration_us` was measured with, which trimming and making the reel keep. Candidates\nproposed before it was kept were all measured with 300 ms.",
+    "format": "int64",
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "startUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "status": {
+    "$ref": "#/$defs/ReelStatus"
+   },
+   "thumbnail": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Thumbnail"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The reel's cover; nothing makes it yet."
+   },
+   "title": {
+    "type": "string"
+   },
+   "to": {
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "why": {
+    "description": "Why it works on its own.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "id",
+   "from",
+   "to",
+   "startUs",
+   "endUs",
+   "title",
+   "hook",
+   "why",
+   "durationUs",
+   "score",
+   "status"
+  ],
+  "type": "object"
+ },
+ "ReelProposal": {
+  "additionalProperties": false,
+  "description": "A moment an agent proposes; the transcript gives the rest of its candidate.",
+  "properties": {
+   "from": {
+    "description": "INCLUSIVE word range: from is the first word of a sentence, to the last word of one.",
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "score": {
+    "description": "0 to 1, higher is better.",
+    "format": "float",
+    "type": "number"
+   },
+   "title": {
+    "description": "Short, in the video's language, up to 100 characters.",
+    "type": "string"
+   },
+   "to": {
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "why": {
+    "description": "Why it works on its own, up to 300 characters.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "from",
+   "to",
+   "title",
+   "why",
+   "score"
+  ],
+  "type": "object"
+ },
+ "ReelStatus": {
+  "oneOf": [
+   {
+    "enum": [
+     "proposed",
+     "picked",
+     "rejected"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "made",
+    "description": "Its project exists at `project_path`.",
+    "type": "string"
+   }
+  ]
+ },
+ "ReframeLayout": {
+  "enum": [
+   "fill",
+   "fade",
+   "stack"
+  ],
+  "type": "string"
+ },
+ "Room": {
+  "description": "The echo or the room a clip sounds in, and how much of it.",
+  "properties": {
+   "kind": {
+    "$ref": "#/$defs/RoomKind"
+   },
+   "strength": {
+    "default": 0.5,
+    "description": "0 to 1: how loud the room is beside the sound itself.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "required": [
+   "kind"
+  ],
+  "type": "object"
+ },
+ "RoomKind": {
+  "oneOf": [
+   {
+    "enum": [
+     "smallRoom",
+     "largeRoom",
+     "hall"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "none",
+    "description": "No room beside the one it was recorded in.",
+    "type": "string"
+   },
+   {
+    "const": "echo",
+    "description": "The sound repeats every third of a second, quieter each time.",
+    "type": "string"
+   }
+  ]
+ },
+ "Sample": {
+  "enum": [
+   "changes"
+  ],
+  "type": "string"
+ },
+ "Shape": {
+  "description": "The edge of a video or image layer.",
+  "properties": {
+   "borderColor": {
+    "default": "#ffffff",
+    "description": "`#rrggbb` or `#rrggbbaa`",
+    "type": "string"
+   },
+   "borderWidth": {
+    "default": 0.0,
+    "description": "Canvas pixels, drawn outside the edge; 0 draws no border. Multiply a 1080-short-side preset's\nwidth by min(width, height)/1080 (2 on 4K).",
+    "format": "float",
+    "type": "number"
+   },
+   "radius": {
+    "default": 0.0,
+    "description": "Corner radius as a share of half the shorter visible side, 0 to 1. 1 rounds the shorter sides\nfully: a circle when the crop leaves a square.",
+    "format": "float",
+    "type": "number"
+   },
+   "shadow": {
+    "default": 0.0,
+    "description": "A soft shadow under the layer, 0 (none) to 1.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "type": "object"
+ },
+ "ShapeKind": {
+  "oneOf": [
+   {
+    "enum": [
+     "rectangle"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "roundedRectangle",
+    "description": "A rectangle whose corners `style.radius` rounds.",
+    "type": "string"
+   },
+   {
+    "const": "ellipse",
+    "description": "An ellipse filling `width` × `height`; a circle when they are equal.",
+    "type": "string"
+   },
+   {
+    "const": "arrow",
+    "description": "A line `width` long, left to right before the rotation, ending in a head that grows with its thickness.",
+    "type": "string"
+   },
+   {
+    "const": "line",
+    "description": "A line `width` long with round ends, left to right before the rotation.",
+    "type": "string"
+   }
+  ]
+ },
+ "ShapeStyle": {
+  "description": "How a shape looks. Sizes are canvas pixels: `width` and `height` before the transform's scale, `stroke_width`\nafter it, so a shape scaled up keeps its outline. Multiply a 1080-short-side value by min(width, height)/1080.",
+  "properties": {
+   "fill": {
+    "default": null,
+    "description": "`#rrggbb` or `#rrggbbaa` inside a rectangle or an ellipse; `None` leaves it see-through.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "height": {
+    "default": 0.0,
+    "description": "Rectangles and ellipses; a line or an arrow is as high as its thickness and head.",
+    "format": "float",
+    "type": "number"
+   },
+   "radius": {
+    "description": "A rounded rectangle's corner radius as a share of half its shorter side, 0 to 1; 1 rounds the shorter sides\nfully.",
+    "format": "float",
+    "type": "number"
+   },
+   "strokeColor": {
+    "description": "`#rrggbb` or `#rrggbbaa` of the outline, or of the whole line or arrow.",
+    "type": "string"
+   },
+   "strokeWidth": {
+    "description": "The outline inside a rectangle's or an ellipse's edge, 0 for none, or a line's thickness.",
+    "format": "float",
+    "type": "number"
+   },
+   "width": {
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "required": [
+   "width",
+   "strokeColor",
+   "strokeWidth"
+  ],
+  "type": "object"
+ },
+ "Shot": {
+  "additionalProperties": false,
+  "description": "Footage to cut from: a span of a video, in source microseconds, or a picture.",
+  "properties": {
+   "asset_id": {
+    "type": "string"
+   },
+   "source_in_us": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "source_out_us": {
+    "description": "The end of the span; the end of the file, or of the part the user chose, when left out.",
+    "format": "int64",
+    "type": [
+     "integer",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "asset_id",
+   "source_in_us"
+  ],
+  "type": "object"
+ },
+ "ShotFill": {
+  "additionalProperties": false,
+  "properties": {
+   "asset_id": {
+    "description": "A video or picture of the project; import_media adds files first.",
+    "type": "string"
+   },
+   "shot": {
+    "description": "Which empty shot, from 1; the next one when left out.",
+    "format": "uint",
+    "minimum": 0,
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "source_in_us": {
+    "description": "Where in the video the shot starts; its start when left out.",
+    "format": "int64",
+    "type": [
+     "integer",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "asset_id"
+  ],
+  "type": "object"
+ },
+ "Speech": {
+  "description": "The text a voice read aloud into a file, and the voice.",
+  "properties": {
+   "text": {
+    "type": "string"
+   },
+   "voice": {
+    "description": "The id of the voice, such as \"en-heart\".",
+    "type": "string"
+   }
+  },
+  "required": [
+   "text",
+   "voice"
+  ],
+  "type": "object"
+ },
+ "SpeechCut": {
+  "description": "A part of the timeline a transcript cut took out (`EditCmd::CutSpeech`), kept until it is restored.",
+  "properties": {
+   "after": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/CutEdge"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "before": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/CutEdge"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "What played right before it and right after it; either finds where it lies now."
+   },
+   "durationUs": {
+    "description": "How long it was on the timeline.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "id": {
+    "type": "string"
+   },
+   "kept": {
+    "description": "The tracks it left in place, such as music, which stay so when it comes back; tracks made since open as\ntracks that follow the picture do.",
+    "items": {
+     "type": "string"
+    },
+    "type": "array"
+   },
+   "kind": {
+    "$ref": "#/$defs/CutKind"
+   },
+   "tracks": {
+    "description": "Every track it cut, also the ones it took nothing from, which open again when it comes back.",
+    "items": {
+     "$ref": "#/$defs/CutTrack"
+    },
+    "type": "array"
+   }
+  },
+  "required": [
+   "id",
+   "kind",
+   "durationUs",
+   "tracks"
+  ],
+  "type": "object"
+ },
+ "SpeedPoint": {
+  "description": "One point of a speed ramp.",
+  "properties": {
+   "at": {
+    "description": "Where along the clip, as a share of its length from 0 (its start) to 1 (its end).",
+    "format": "float",
+    "type": "number"
+   },
+   "speed": {
+    "description": "The speed there, 0.1 to 10.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "required": [
+   "at",
+   "speed"
+  ],
+  "type": "object"
+ },
+ "SplitLayout": {
+  "description": "How a split screen divides the picture.",
+  "oneOf": [
+   {
+    "const": "sideBySide",
+    "description": "Two halves, left and right.",
+    "type": "string"
+   },
+   {
+    "const": "topAndBottom",
+    "description": "Two halves, top and bottom.",
+    "type": "string"
+   },
+   {
+    "const": "threeColumns",
+    "description": "Three columns.",
+    "type": "string"
+   },
+   {
+    "const": "threeRows",
+    "description": "Three rows.",
+    "type": "string"
+   },
+   {
+    "const": "oneOverTwo",
+    "description": "The first clip over the top half, the other two side by side below it.",
+    "type": "string"
+   },
+   {
+    "const": "grid",
+    "description": "Four quarters: top left, top right, bottom left, bottom right.",
+    "type": "string"
+   },
+   {
+    "const": "pictureInPicture",
+    "description": "The first clip in the corner window `addPictureInPicture` puts a picture in, over the second, which covers the\nwhole picture with plain edges.",
+    "type": "string"
+   }
+  ]
+ },
+ "Stabilize": {
+  "description": "How a video clip's camera is steadied (`crate::stabilize`). The picture is enlarged as little as keeps its edges out\nof sight.",
+  "oneOf": [
+   {
+    "description": "The picture as recorded.",
+    "properties": {
+     "type": {
+      "const": "none",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "The camera moves as it did, without the shake.",
+    "properties": {
+     "strength": {
+      "default": 0.5,
+      "description": "0 takes only the jitter out, 1 leaves only slow moves and enlarges the picture the most, up to 1.25 times.",
+      "format": "float",
+      "type": "number"
+     },
+     "type": {
+      "const": "smooth",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "The camera stands still, as on a tripod; where it moved too far for that, it moves as smoothly as at strength 1.",
+    "properties": {
+     "type": {
+      "const": "tripod",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "Stem": {
+  "description": "A part of a file's sound.",
+  "oneOf": [
+   {
+    "enum": [
+     "full",
+     "voice"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "background",
+    "description": "Everything but the voice: music, the street, the room.",
+    "type": "string"
+   }
+  ]
+ },
+ "StyleAction": {
+  "description": "What the creator, or an agent they agreed with, does to the style.",
+  "oneOf": [
+   {
+    "description": "Puts suggested rules into the style. `seen` is each one's text as the caller showed it, in\nthe same order, so a suggestion learned anew meanwhile is not accepted unseen.",
+    "properties": {
+     "seen": {
+      "default": [],
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "titles": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "type": {
+      "const": "accept",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "titles"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Keeps a suggestion out of the style until the creator asks to learn it again.",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "type": {
+      "const": "reject",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "title"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "type": {
+      "const": "remove",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "title"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Puts back how the style had the rule before its last change.",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "type": {
+      "const": "revert",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "title"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "type": {
+      "const": "learnAgain",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "title"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Adds the creator's own rule, or with `index` changes it; empty text removes it. `was` is\nthe rule at `index` as the caller saw it, so a rule moved meanwhile is never changed instead.",
+    "properties": {
+     "beside": {
+      "default": null,
+      "description": "Both this rule and the one SIMILAR_RULE named hold.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "index": {
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "onlyFor": {
+      "default": null,
+      "description": "The client, series or kind of video it is only for, such as \"podcasts\"; left out, every video.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "text": {
+      "type": "string"
+     },
+     "topic": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Topic"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "What the rule is about; left out, editing in general."
+     },
+     "type": {
+      "const": "setOwn",
+      "type": "string"
+     },
+     "was": {
+      "default": null,
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "type",
+     "text"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "Sets a row of Settings, which Nuzky's tools apply by themselves; empty `value` removes it.",
+    "properties": {
+     "name": {
+      "description": "edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,\nbuild_captions max_words, build_captions max_chars or build_captions y.",
+      "type": "string"
+     },
+     "type": {
+      "const": "setValue",
+      "type": "string"
+     },
+     "value": {
+      "description": "Microseconds, a count, or y as a fraction of the height from the middle.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "name",
+     "value"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "The whole EDIT.md as the creator wrote it, over the version they started from.",
+    "properties": {
+     "baseVersion": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "text": {
+      "type": "string"
+     },
+     "type": {
+      "const": "setText",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "text",
+     "baseVersion"
+    ],
+    "type": "object"
+   },
+   {
+    "properties": {
+     "index": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "type": {
+      "const": "restore",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "index"
+    ],
+    "type": "object"
+   },
+   {
+    "description": "No style: the guide's defaults, and everything learned is forgotten.",
+    "properties": {
+     "type": {
+      "const": "reset",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   }
+  ]
+ },
+ "StyleKind": {
+  "enum": [
+   "titles",
+   "captions"
+  ],
+  "type": "string"
+ },
+ "TemplateTarget": {
+  "oneOf": [
+   {
+    "const": "project",
+    "description": "Only this project, as one edit of your run.",
+    "type": "string"
+   },
+   {
+    "const": "style",
+    "description": "The creator's style, for every video, once they agreed.",
+    "type": "string"
+   }
+  ]
+ },
+ "TextAlign": {
+  "description": "Where the lines of a text line up.",
+  "enum": [
+   "left",
+   "center",
+   "right"
+  ],
+  "type": "string"
+ },
+ "TextShadow": {
+  "description": "A drop shadow under text, in CapCut's numbers. Blur and distance follow the font size, so the shadow grows\nand shrinks with the text.",
+  "properties": {
+   "angle": {
+    "description": "The direction it falls, -180 to 180 degrees counterclockwise from the right as in CapCut: -45 falls\ndown and to the right, 90 straight up.",
+    "format": "float",
+    "type": "number"
+   },
+   "blur": {
+    "description": "CapCut's Blur, 0 to 100 %: 0 is a sharp copy, 100 softens its edge over half the font size.",
+    "format": "float",
+    "type": "number"
+   },
+   "color": {
+    "description": "`#rrggbb`",
+    "type": "string"
+   },
+   "distance": {
+    "description": "CapCut's Distance, 0 to 100: how far it falls from the text, 100 being the font size.",
+    "format": "float",
+    "type": "number"
+   },
+   "opacity": {
+    "description": "0 (invisible) to 1.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "required": [
+   "color",
+   "opacity",
+   "blur",
+   "distance",
+   "angle"
+  ],
+  "type": "object"
+ },
+ "TextStyle": {
+  "properties": {
+   "align": {
+    "$ref": "#/$defs/TextAlign",
+    "description": "Where the lines of a text with several lines line up; the layer stays where it is."
+   },
+   "background": {
+    "default": null,
+    "description": "`#rrggbbaa` box behind the text.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "bold": {
+    "default": false,
+    "type": "boolean"
+   },
+   "boxRadius": {
+    "description": "Corner radius of the background box, as a share of the font size; 1 rounds a box of one line fully.",
+    "format": "float",
+    "type": "number"
+   },
+   "color": {
+    "description": "`#rrggbb`",
+    "type": "string"
+   },
+   "fontFamily": {
+    "default": null,
+    "description": "Font family name; `None` uses the bundled default, Inter.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "fontSize": {
+    "description": "Canvas pixels before the transform's scale. Multiply a 1080-short-side preset's size by\nmin(width, height)/1080 (2 on 4K).",
+    "format": "float",
+    "type": "number"
+   },
+   "fontWeight": {
+    "description": "100 (thin) to 900 (black) in steps of 100; `None` draws 700 when `bold`, otherwise 400. A family without\nthat weight draws its nearest one.",
+    "format": "uint16",
+    "maximum": 65535,
+    "minimum": 0,
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "highlight": {
+    "description": "`#rrggbb` fill of the word being spoken (karaoke captions); `None` draws every word in `color`.\nNeeds the clip's `words`; outline, box, size and wrapping stay the same.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "keywords": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Keywords"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "Key words of a generated caption in their own colour; the word being spoken still takes `highlight`."
+   },
+   "letterCase": {
+    "$ref": "#/$defs/LetterCase",
+    "description": "Draws the text in capitals, small letters or with each word capitalised; the stored text and its\nwords stay as typed."
+   },
+   "letterSpacing": {
+    "description": "Extra space after every letter, as a share of the font size; negative pulls letters together.",
+    "format": "float",
+    "type": "number"
+   },
+   "lineSpacing": {
+    "description": "Extra space between lines, as a share of the font size, on top of the usual 1.2 line height.",
+    "format": "float",
+    "type": "number"
+   },
+   "maxLines": {
+    "description": "The most lines the text wraps into; one that needs more is drawn smaller until it fits, and captions made in the\nstyle hold as many words as fit at full size. 1 keeps everything on one line; `None` wraps freely.",
+    "format": "uint8",
+    "maximum": 255,
+    "minimum": 0,
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "maxWidth": {
+    "description": "Lines wrap at this width in canvas pixels before the transform's scale; `None` wraps at 90% of the\ncanvas width. Generated captions on vertical videos keep to the Reels and TikTok safe area.\nMultiply a 1080-short-side preset's width by min(width, height)/1080 (2 on 4K).",
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "shadow": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/TextShadow"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "A soft copy of the letters and their outline under them; `None` draws no shadow."
+   },
+   "strokeColor": {
+    "default": "#000000",
+    "type": "string"
+   },
+   "strokeWidth": {
+    "default": 0.0,
+    "description": "Outline width in canvas pixels before the transform's scale; 0 disables it. Multiply a\n1080-short-side preset's width by min(width, height)/1080 (2 on 4K).",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "required": [
+   "fontSize",
+   "color"
+  ],
+  "type": "object"
+ },
+ "TextStylePatch": {
+  "additionalProperties": false,
+  "description": "The `TextStyle` fields to change; null clears a field that may be empty.",
+  "properties": {
+   "align": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/TextAlign"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "background": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "bold": {
+    "description": "Without `fontWeight`, setting `bold` clears the weight, so the text turns bold or regular.",
+    "type": [
+     "boolean",
+     "null"
+    ]
+   },
+   "boxRadius": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "color": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "fontFamily": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "fontSize": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "fontWeight": {
+    "format": "uint16",
+    "maximum": 65535,
+    "minimum": 0,
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "highlight": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "keywords": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Keywords"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "letterCase": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/LetterCase"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "letterSpacing": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "lineSpacing": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "maxLines": {
+    "format": "uint8",
+    "maximum": 255,
+    "minimum": 0,
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "maxWidth": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "shadow": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/TextShadow"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "strokeColor": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "strokeWidth": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   }
+  },
+  "type": "object"
+ },
+ "Thumbnail": {
+  "description": "A still made from one frame of the video: a background, the person cut out of the frame, an\noutline around them and text, some of it behind them. Sizes are in thumbnail pixels.",
+  "properties": {
+   "background": {
+    "$ref": "#/$defs/ThumbnailBackground",
+    "default": {
+     "blur": 0.0,
+     "color": "#000000",
+     "dim": 0.0,
+     "picture": true
+    }
+   },
+   "format": {
+    "$ref": "#/$defs/ThumbnailFormat"
+   },
+   "frame": {
+    "$ref": "#/$defs/Transform",
+    "default": {
+     "opacity": 1.0,
+     "rotation": 0.0,
+     "scale": 1.0,
+     "x": 0.0,
+     "y": 0.0
+    },
+    "description": "Where the frame sits, as for clips: scale 1 fits the whole frame inside the thumbnail, x and y move its\ncentre by fractions of the thumbnail, crop cuts its edges without moving the rest."
+   },
+   "image": {
+    "description": "An image of the project drawn instead of the frame, such as one an agent generated; `time_us` is\nthen unused. `frame` places it as it places the frame.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "outline": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/ThumbnailOutline"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "overlays": {
+    "description": "Images of the project drawn over the cover, such as a logo, bottom to top: in front of the person and their\noutline, behind the texts in front.",
+    "items": {
+     "$ref": "#/$defs/ThumbnailOverlay"
+    },
+    "type": "array"
+   },
+   "texts": {
+    "default": [],
+    "description": "Bottom to top.",
+    "items": {
+     "$ref": "#/$defs/ThumbnailText"
+    },
+    "type": "array"
+   },
+   "timeUs": {
+    "description": "The frame, as the video shows it at this timeline time without its text tracks.",
+    "format": "int64",
+    "type": "integer"
+   }
+  },
+  "required": [
+   "format",
+   "timeUs"
+  ],
+  "type": "object"
+ },
+ "ThumbnailBackground": {
+  "properties": {
+   "blur": {
+    "default": 0.0,
+    "description": "Blur of that copy, 0 (sharp) to 1 (strongest).",
+    "format": "float",
+    "type": "number"
+   },
+   "color": {
+    "default": "#000000",
+    "description": "`#rrggbb` under everything.",
+    "type": "string"
+   },
+   "dim": {
+    "default": 0.0,
+    "description": "How much darker the background gets, 0 (unchanged) to 1 (black).",
+    "format": "float",
+    "type": "number"
+   },
+   "picture": {
+    "default": true,
+    "description": "A copy of the frame behind the person: the frame as placed, enlarged about its centre until it covers\nthe thumbnail. False shows only `color`.",
+    "type": "boolean"
+   }
+  },
+  "type": "object"
+ },
+ "ThumbnailFormat": {
+  "oneOf": [
+   {
+    "const": "cover_9x16",
+    "description": "Reels, TikTok and Shorts cover, 1080 × 1920.",
+    "type": "string"
+   },
+   {
+    "const": "youtube_16x9",
+    "description": "YouTube thumbnail, 1280 × 720.",
+    "type": "string"
+   }
+  ]
+ },
+ "ThumbnailOutline": {
+  "description": "A solid line around the person, like a sticker's edge.",
+  "properties": {
+   "color": {
+    "description": "`#rrggbb` or `#rrggbbaa`",
+    "type": "string"
+   },
+   "width": {
+    "description": "Thumbnail pixels, up to 100.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "required": [
+   "color",
+   "width"
+  ],
+  "type": "object"
+ },
+ "ThumbnailOverlay": {
+  "description": "An image on a thumbnail, its transparency kept.",
+  "properties": {
+   "assetId": {
+    "type": "string"
+   },
+   "transform": {
+    "$ref": "#/$defs/Transform",
+    "description": "As for the frame: scale 1 fits the whole image inside the thumbnail, x and y move its centre by fractions of\nthe thumbnail."
+   }
+  },
+  "required": [
+   "assetId",
+   "transform"
+  ],
+  "type": "object"
+ },
+ "ThumbnailText": {
+  "properties": {
+   "behind": {
+    "default": false,
+    "description": "Drawn behind the person, so their head can cover part of it.",
+    "type": "boolean"
+   },
+   "style": {
+    "$ref": "#/$defs/TextStyle",
+    "description": "Font size and outline in thumbnail pixels; lines wrap at 90% of the thumbnail width by default."
+   },
+   "text": {
+    "type": "string"
+   },
+   "transform": {
+    "$ref": "#/$defs/Transform",
+    "default": {
+     "opacity": 1.0,
+     "rotation": 0.0,
+     "scale": 1.0,
+     "x": 0.0,
+     "y": 0.0
+    }
+   }
+  },
+  "required": [
+   "text",
+   "style"
+  ],
+  "type": "object"
+ },
+ "TimeRange": {
+  "description": "Timeline range `[start_us, end_us)`.",
+  "properties": {
+   "endUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "startUs": {
+    "format": "int64",
+    "type": "integer"
+   }
+  },
+  "required": [
+   "startUs",
+   "endUs"
+  ],
+  "type": "object"
+ },
+ "Timeline": {
+  "description": "One of a project's timelines, in the order the user keeps them.",
+  "properties": {
+   "content": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Closed"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "What it holds while another timeline is open; the open one's is in the project's own fields."
+   },
+   "id": {
+    "type": "string"
+   },
+   "name": {
+    "type": "string"
+   }
+  },
+  "required": [
+   "id",
+   "name"
+  ],
+  "type": "object"
+ },
+ "TimelineContent": {
+  "description": "What a project keeps for each timeline, under the names of its own fields.",
+  "properties": {
+   "canvas": {
+    "$ref": "#/$defs/Canvas"
+   },
+   "captionLook": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/CaptionLook"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "chapters": {
+    "items": {
+     "$ref": "#/$defs/Chapter"
+    },
+    "type": "array"
+   },
+   "imported": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Imported"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "reelCandidates": {
+    "items": {
+     "$ref": "#/$defs/ReelCandidate"
+    },
+    "type": "array"
+   },
+   "script": {
+    "type": "string"
+   },
+   "speechCuts": {
+    "items": {
+     "$ref": "#/$defs/SpeechCut"
+    },
+    "type": "array"
+   },
+   "thumbnails": {
+    "items": {
+     "$ref": "#/$defs/Thumbnail"
+    },
+    "type": "array"
+   },
+   "tracks": {
+    "items": {
+     "$ref": "#/$defs/Track"
+    },
+    "type": "array"
+   },
+   "unlinked": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "canvas",
+   "tracks"
+  ],
+  "type": "object"
+ },
+ "Topic": {
+  "description": "What one of the creator's rules is about, in the order rules are written.",
+  "oneOf": [
+   {
+    "enum": [
+     "captions",
+     "export"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "general",
+    "description": "Several of the others, or none.",
+    "type": "string"
+   },
+   {
+    "const": "cuts",
+    "description": "What is cut and kept, pauses and pace.",
+    "type": "string"
+   },
+   {
+    "const": "picture",
+    "description": "Framing, zoom, titles, graphics, B-roll, transitions and colour.",
+    "type": "string"
+   },
+   {
+    "const": "sound",
+    "description": "Voice, music and sound effects.",
+    "type": "string"
+   },
+   {
+    "const": "covers",
+    "description": "Covers and thumbnails.",
+    "type": "string"
+   }
+  ]
+ },
+ "Track": {
+  "properties": {
+   "clips": {
+    "items": {
+     "$ref": "#/$defs/Clip"
+    },
+    "type": "array"
+   },
+   "hidden": {
+    "default": false,
+    "type": "boolean"
+   },
+   "id": {
+    "type": "string"
+   },
+   "keepInPlace": {
+    "default": false,
+    "description": "Ripple cuts leave this track alone, so music keeps playing across them. On for tracks\nmade for audio files, off for everything else, including sound detached from a video.",
+    "type": "boolean"
+   },
+   "kind": {
+    "$ref": "#/$defs/TrackKind"
+   },
+   "locked": {
+    "type": "boolean"
+   },
+   "muted": {
+    "default": false,
+    "type": "boolean"
+   },
+   "name": {
+    "default": "",
+    "type": "string"
+   },
+   "translation": {
+    "description": "A captions track holding the speech captions translated into this language, an ISO 639-1 code such as\n\"en\". Its captions have no spoken words, so nothing made from the transcript writes into it. `None` on the\ncaptions of the speech and on every other track.",
+    "type": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "id",
+   "kind",
+   "clips"
+  ],
+  "type": "object"
+ },
+ "TrackKind": {
+  "enum": [
+   "video",
+   "audio",
+   "text"
+  ],
+  "type": "string"
+ },
+ "TrackSide": {
+  "enum": [
+   "above",
+   "below"
+  ],
+  "type": "string"
+ },
+ "TranscriptDetail": {
+  "enum": [
+   "full",
+   "sentences"
+  ],
+  "type": "string"
+ },
+ "Transform": {
+  "description": "Masks as a transform keeps them: a single one as Nuzky did before it took several.",
+  "properties": {
+   "crop": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Crop"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "Edges cut off the layer. Part of the transform, so keyframes can animate it."
+   },
+   "mask": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Mask"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "A single mask; several go in `masks`."
+   },
+   "masks": {
+    "description": "Up to 8 masks in the order they apply: each adds to what the ones before it show or takes away from it. Give\neither `mask` or `masks`.",
+    "items": {
+     "$ref": "#/$defs/Mask"
+    },
+    "type": "array"
+   },
+   "opacity": {
+    "description": "0 is invisible, 1 opaque.",
+    "format": "float",
+    "type": "number"
+   },
+   "rotation": {
+    "description": "Degrees, clockwise.",
+    "format": "float",
+    "type": "number"
+   },
+   "scale": {
+    "description": "1.0 fits media inside the canvas and draws text at its style's sizes, which scale with it.",
+    "format": "float",
+    "type": "number"
+   },
+   "x": {
+    "description": "Offset of the layer centre from the canvas centre, as a fraction of canvas width.\nPositive moves right; 0.5 puts the centre on the right edge.",
+    "format": "float",
+    "type": "number"
+   },
+   "y": {
+    "description": "Offset of the layer centre from the canvas centre, as a fraction of canvas height.\nPositive moves down; 0.5 puts the centre on the bottom edge.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "required": [
+   "x",
+   "y",
+   "scale",
+   "rotation",
+   "opacity"
+  ],
+  "type": "object"
+ },
+ "TransformPatch": {
+  "additionalProperties": false,
+  "description": "The `Transform` fields to change.",
+  "properties": {
+   "opacity": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "rotation": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "scale": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "x": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "y": {
+    "format": "float",
+    "type": [
+     "number",
+     "null"
+    ]
+   }
+  },
+  "type": "object"
+ },
+ "Transition": {
+  "description": "Plays across [cut - d/2, cut + d/2]. The outgoing clip continues past its out point\n(holding its last frame when the source ends) and the incoming clip starts early\n(holding its first frame), so the timeline length does not change. Audio crossfades.",
+  "properties": {
+   "durationUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "kind": {
+    "$ref": "#/$defs/TransitionKind",
+    "description": "With `look`, what a computer without it shows, such as `dissolve`."
+   },
+   "look": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Effect"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "A plugin's transition, drawn in place of `kind`."
+   }
+  },
+  "required": [
+   "kind",
+   "durationUs"
+  ],
+  "type": "object"
+ },
+ "TransitionKind": {
+  "oneOf": [
+   {
+    "enum": [
+     "dissolve",
+     "fadeBlack",
+     "fadeWhite",
+     "slideLeft",
+     "slideUp",
+     "zoomIn",
+     "wipeLeft",
+     "blur",
+     "slideRight",
+     "slideDown",
+     "wipeRight",
+     "wipeUp",
+     "wipeDown",
+     "zoomOut",
+     "spin",
+     "whipLeft",
+     "whipRight",
+     "whipUp",
+     "whipDown"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "circle",
+    "description": "The incoming clip opens in a circle from the middle.",
+    "type": "string"
+   },
+   {
+    "const": "split",
+    "description": "The incoming clip opens from a line down the middle out to both sides.",
+    "type": "string"
+   },
+   {
+    "const": "crossZoom",
+    "description": "The outgoing clip zooms in and blurs, and the incoming one zooms back out of the blur.",
+    "type": "string"
+   },
+   {
+    "const": "glitch",
+    "description": "Bands of the picture jump and split into colours around a hard cut.",
+    "type": "string"
+   },
+   {
+    "const": "mosaic",
+    "description": "The picture breaks into blocks that grow until the cut and shrink after it.",
+    "type": "string"
+   },
+   {
+    "const": "filmBurn",
+    "description": "Warm light floods the outgoing clip as on burnt film and clears over the incoming one.",
+    "type": "string"
+   }
+  ]
+ },
+ "Translation": {
+  "additionalProperties": false,
+  "properties": {
+   "i": {
+    "description": "The sentence's i.",
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "text": {
+    "description": "What it says in the language, \"\" to show nothing for it.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "i",
+   "text"
+  ],
+  "type": "object"
+ },
+ "VideoCodec": {
+  "description": "The format of an exported video.",
+  "oneOf": [
+   {
+    "const": "h264",
+    "description": "MP4 that plays everywhere.",
+    "type": "string"
+   },
+   {
+    "const": "hevc",
+    "description": "MP4 for newer devices; its software encoder makes smaller files than H.264.",
+    "type": "string"
+   },
+   {
+    "const": "av1",
+    "description": "MP4 for the newest devices; its software encoder makes smaller files than H.264.",
+    "type": "string"
+   },
+   {
+    "const": "prores_422",
+    "description": "MOV for another editor: ProRes 422 HQ, 422 or 422 LT by the quality, with 24-bit PCM sound.",
+    "type": "string"
+   },
+   {
+    "const": "prores_4444",
+    "description": "MOV for another editor with a transparent background: the canvas background is left out.",
+    "type": "string"
+   }
+  ]
+ },
+ "VideoSound": {
+  "enum": [
+   "mute",
+   "keep"
+  ],
+  "type": "string"
+ },
+ "VoiceEffect": {
+  "description": "What the voice changer makes of a clip's sound, and how much of it.",
+  "properties": {
+   "kind": {
+    "$ref": "#/$defs/VoiceEffectKind"
+   },
+   "strength": {
+    "default": 0.699999988079071,
+    "description": "0 to 1. For `higher` and `lower` how far the pitch moves, up to 8 semitones up and 7 down; for the others 0.7 has\nall of the character and more drives it harder.",
+    "format": "float",
+    "type": "number"
+   }
+  },
+  "required": [
+   "kind"
+  ],
+  "type": "object"
+ },
+ "VoiceEffectKind": {
+  "oneOf": [
+   {
+    "enum": [
+     "higher",
+     "lower",
+     "telephone",
+     "megaphone"
+    ],
+    "type": "string"
+   },
+   {
+    "const": "none",
+    "description": "The sound as it is.",
+    "type": "string"
+   },
+   {
+    "const": "robot",
+    "description": "One pitch throughout, the words still clear.",
+    "type": "string"
+   },
+   {
+    "const": "radio",
+    "description": "An old radio, with a little hiss.",
+    "type": "string"
+   }
+  ]
+ },
+ "VoiceFix": {
+  "enum": [
+   "cleanVoice",
+   "dereverb",
+   "normalize",
+   "leveler",
+   "mono"
+  ],
+  "type": "string"
+ },
+ "WordCorrection": {
+  "description": "A word as the user corrected it. It applies only while the file's transcript has a word that\nstarts at `source_start_us` with the `original` text: recognised again differently, the\ncorrection does nothing, and it never moves to another word.",
+  "properties": {
+   "assetId": {
+    "type": "string"
+   },
+   "original": {
+    "description": "The word as recognised.",
+    "type": "string"
+   },
+   "sourceStartUs": {
+    "description": "Where the word starts in its media file.",
+    "format": "int64",
+    "type": "integer"
+   },
+   "text": {
+    "type": "string"
+   }
+  },
+  "required": [
+   "assetId",
+   "sourceStartUs",
+   "original",
+   "text"
+  ],
+  "type": "object"
+ },
+ "WordFix": {
+  "additionalProperties": false,
+  "properties": {
+   "expected": {
+    "description": "The word's text as get_transcript shows it now. If it reads otherwise, the whole call is\nrefused with WORD_MISMATCH and nothing changes.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "i": {
+    "description": "get_transcript word index, or its sentence's first when expected is said once in it.",
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "text": {
+    "description": "What the word should read, punctuation included: one line, at most 100 characters.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "i",
+   "text"
+  ],
+  "type": "object"
+ },
+ "WordZoom": {
+  "additionalProperties": false,
+  "description": "A punch-in on INCLUSIVE timeline word numbers, as get_transcript numbers them.",
+  "properties": {
+   "from": {
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   },
+   "scale": {
+    "description": "Multiplies the picture's scale, 1.15–1.3 for a subtle punch-in.",
+    "format": "double",
+    "type": "number"
+   },
+   "to": {
+    "format": "uint",
+    "minimum": 0,
+    "type": "integer"
+   }
+  },
+  "required": [
+   "from",
+   "to",
+   "scale"
+  ],
+  "type": "object"
+ },
+ "ZoomRange": {
+  "description": "A punch-in over the timeline range `[start_us, end_us)`.",
+  "properties": {
+   "endUs": {
+    "format": "int64",
+    "type": "integer"
+   },
+   "scale": {
+    "description": "Multiplies the clip's scale; 1.15–1.3 is a subtle punch-in.",
+    "format": "double",
+    "type": "number"
+   },
+   "startUs": {
+    "format": "int64",
+    "type": "integer"
+   }
+  },
+  "required": [
+   "startUs",
+   "endUs",
+   "scale"
+  ],
+  "type": "object"
+ }
+}

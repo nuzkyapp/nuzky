@@ -1,0 +1,306 @@
+/// The tools as each client is told of them: `nz.mcp.tools.<name>` holds what a tool is about and the schema of its
+/// arguments, whose shared types are in schemas/types.json.
+namespace nz.mcp.catalog
+
+/// Text results up to this many characters reach Claude Code's model; it keeps longer ones, and by default any over 50,000,
+/// in a file, which an agent with only Nuzky's tools cannot read.
+priv const MAX_RESULT_CHARS: u64 = 200_000
+
+/// The argument `look_at_timeline` takes before the tool reads its own.
+priv const TIMELINE_ARGUMENT: str = "Another timeline than the open one, by id or name."
+
+/// The tools the panel's own ChatGPT and Claude turns and its OpenCode offer from a conversation's first request: what
+/// every request may need. The turns add any other tool with the guide topic whose work uses it or once it is named
+/// (`nz.agent.needed_tools`), OpenCode once an answer or a message names it (`offered`).
+const ALWAYS: [str; 13] = ["get_guide", "get_state", "begin_run", "resolve_recovery", "end_run", "undo_run", "list_history", "undo_to", "import_media", "inspect_frames", "get_transcript", "job", "suggest_options"]
+
+/// The tools the AI panel's Claude Code has from a conversation's first request; it loads each other one when the model
+/// asks for it. In a terminal it loads all of them so, as other work there needs none.
+priv const LOADED_FIRST: [str; 9] = ["get_guide", "get_state", "inspect_frames", "frame_sheet", "get_transcript", "analyze", "job", "rough_cut", "suggest_options"]
+
+/// A tool of `tools/list`.
+@derive(Eq, Show)
+struct Tool {
+    name: str
+    description: str
+    schema: nz.serde.Value
+    annotations: Option<Annotations>
+    /// MCP's `_meta`, null when there is none.
+    meta: nz.serde.Value
+}
+
+@derive(Copy, Eq, Show)
+struct Annotations { read_only: bool, destructive: bool, idempotent: bool, open_world: bool }
+
+/// As `tools/list` answers it.
+fn Tool.to_json(t: Tool) -> str {
+    let out = "{\"name\":${std.json.encode(t.name)},\"description\":${std.json.encode(t.description)},\"inputSchema\":${std.json.encode(t.schema)}"
+    if t.annotations is .Some(a) {
+        out.push(",\"annotations\":{\"readOnlyHint\":${a.read_only},\"destructiveHint\":${a.destructive},\"idempotentHint\":${a.idempotent},\"openWorldHint\":${a.open_world}}")
+    }
+    if !t.meta.is_null() { out.push(",\"_meta\":${std.json.encode(t.meta)}") }
+    out.push("}")
+    out
+}
+
+fn list_json(tools: [Tool]) -> str {
+    let out = "["
+    for i in 0..tools.len() {
+        if i > 0 { out.push(",") }
+        out.push(tools[i].to_json())
+    }
+    out.push("]")
+    out
+}
+
+/// Leaves out what schemars writes for a validator and no model needs: the dialect, each type's Rust name, the width of a
+/// number and a default of nothing.
+fn slim(mut schema: nz.serde.Value) {
+    schema = match move schema {
+        .List(items) => {
+            for item in mut items { slim(mut item) }
+            nz.serde.Value.List(items)
+        }
+        .Object(m) => {
+            for key in ["$$schema", "title", "format"] {
+                if m.get(key) is .Some(.Text(_)) { let _ = m.remove(key) }
+            }
+            if m.get("default") is .Some(.Null) { let _ = m.remove("default") }
+            for held in mut m.values { slim(mut held) }
+            nz.serde.Value.Object(m)
+        }
+        other => other
+    }
+}
+
+/// The style by name that apply_edits writes out before the engine reads the edits (`caption_styles.write_out`).
+priv fn name_styles(mut schema: nz.serde.Value) {
+    let _ = schema.edit_at([.Key("$$defs"), .Key("EditCmd"), .Key("oneOf")], { mut variants =>
+        let _ = variants.edit_list({ mut variants =>
+            for variant in mut variants {
+                let tag = nz.mcp.schema_text.tag_of(variant) ?? ""
+                if tag != "addText" && tag != "updateClip" { continue }
+                let animations = if tag == "addText" { " The text also takes its animIn and animOut unless you give them." } else { "" }
+                let named = nz.mcp.json.object([
+                    ("type", nz.mcp.json.text("string")),
+                    ("description", nz.mcp.json.text("A style of text_styles by name; `style` then holds only what to change of it.$animations")),
+                ])
+                let _ = variant.edit("properties", { mut p => nz.mcp.json.set(mut p, "stylePreset", named.clone()) })
+                not_required(mut variant, "style")
+            }
+        })
+    })
+}
+
+/// Takes `name` out of what `schema` requires.
+fn not_required(mut schema: nz.serde.Value, name: str) {
+    let _ = schema.edit("required", { mut names =>
+        let _ = names.edit_list({ mut names => names.retain({ held => if held is .Text(held) { held != name } else { true } }) })
+    })
+}
+
+/// Every type the schemas share, as schemars wrote them.
+priv fn types() -> nz.serde.Value needs { nz.mcp.Native } { nz.mcp.json.read(nz.mcp.embedded.text("types")) }
+
+/// Gives `schema` the types it uses as `$defs`.
+priv fn with_types(mut schema: nz.serde.Value, types: nz.serde.Value) {
+    let defs = nz.serde.Sorted.new<nz.serde.Value>()
+    gather(schema, types, mut defs)
+    if defs.len() > 0 { nz.mcp.json.set(mut schema, "$$defs", nz.serde.Value.Object(defs)) }
+}
+
+priv fn gather(v: nz.serde.Value, types: nz.serde.Value, mut into: nz.serde.Sorted<nz.serde.Value>) {
+    match v {
+        .Object(m) => {
+            if m.get("$$ref") is .Some(.Text(reference)) {
+                let name = std.text.strip_prefix(reference, "#/$$defs/") ?? ""
+                if into.get(name) is .None && types.get(name) is .Some(held) {
+                    into.insert(name.clone(), held.to_owned())
+                    gather(held, types, mut into)
+                }
+            }
+            for held in m.values { gather(held, types, mut into) }
+        }
+        .List(items) => for item in items { gather(item, types, mut into) }
+        _ => {}
+    }
+}
+
+/// The JSON schema of a project, as nuzky://schema serves it.
+fn project_schema() -> str needs { nz.mcp.Native } {
+    let schema = nz.mcp.json.read(nz.mcp.embedded.text("project"))
+    with_types(mut schema, types())
+    std.json.encode(schema)
+}
+
+/// The full text of edits of apply_edits or the types they use, as `get_guide(edits)` gives them.
+fn edit_types(names: [str]) -> str needs { nz.mcp.Native } fails { nz.model.Error } {
+    let schema = nz.mcp.json.read(nz.mcp.tools.apply_edits.SCHEMA)
+    let types = types()
+    slim(mut types)
+    with_types(mut schema, types)
+    name_styles(mut schema)
+    match nz.mcp.schema_text.full(schema, "edits", names) {
+        .Ok(text) => text.clone()
+        .Err(why) => fail nz.model.Error.new("INVALID_ARGUMENTS: $why")
+    }
+}
+
+/// What the access rules say of a tool, in MCP's words.
+priv fn annotations_of(name: str) -> Option<Annotations> {
+    let rules = nz.mcp.rules.find(name)?
+    .Some(Annotations {
+        read_only: rules.reads is .Always,
+        destructive: rules.destructive,
+        idempotent: rules.idempotent,
+        open_world: nz.mcp.rules.is_in(nz.mcp.rules.ONLINE, name),
+    })
+}
+
+priv fn tool(types: nz.serde.Value, name: str, about: str, schema_json: str) -> Tool {
+    let schema = nz.mcp.json.read(schema_json)
+    with_types(mut schema, types)
+    if name == "apply_edits" {
+        name_styles(mut schema)
+        nz.mcp.schema_text.as_text(mut schema, "edits")
+    } else {
+        nz.mcp.schema_text.brief_defs(mut schema)
+    }
+    if nz.mcp.takes_timeline(name) {
+        if schema.get("properties") is .None { nz.mcp.json.set(mut schema, "properties", nz.serde.Value.new_object()) }
+        let argument = nz.mcp.json.object([
+            ("type", nz.mcp.json.texts(["string", "null"])),
+            ("description", nz.mcp.json.text(TIMELINE_ARGUMENT)),
+        ])
+        let _ = schema.edit("properties", { mut p => nz.mcp.json.set(mut p, "timeline", argument.clone()) })
+    }
+    let annotations = annotations_of(name)
+    assert annotations is .Some(_)
+    Tool {
+        name: name.clone(),
+        description: about.clone(),
+        schema,
+        annotations,
+        meta: nz.mcp.json.object([("anthropic/maxResultSizeChars", nz.mcp.json.count(MAX_RESULT_CHARS))]),
+    }
+}
+
+/// Every tool, in the order a client lists them.
+fn catalog() -> Vec<Tool> needs { nz.mcp.Native } {
+    let t = types()
+    slim(mut t)
+    [
+        tool(t, "get_guide", nz.mcp.guide.description(), nz.mcp.tools.get_guide.SCHEMA),
+        tool(t, "get_state", nz.mcp.tools.get_state.ABOUT, nz.mcp.tools.get_state.SCHEMA),
+        tool(t, "begin_run", nz.mcp.tools.begin_run.ABOUT, nz.mcp.tools.begin_run.SCHEMA),
+        tool(t, "resolve_recovery", nz.mcp.tools.resolve_recovery.ABOUT, nz.mcp.tools.resolve_recovery.SCHEMA),
+        tool(t, "apply_edits", nz.mcp.tools.apply_edits.ABOUT, nz.mcp.tools.apply_edits.SCHEMA),
+        tool(t, "end_run", nz.mcp.tools.end_run.ABOUT, nz.mcp.tools.end_run.SCHEMA),
+        tool(t, "undo_run", nz.mcp.tools.undo_run.ABOUT, nz.mcp.tools.undo_run.SCHEMA),
+        tool(t, "list_history", nz.mcp.tools.list_history.ABOUT, nz.mcp.tools.list_history.SCHEMA),
+        tool(t, "undo_to", nz.mcp.tools.undo_to.ABOUT, nz.mcp.tools.undo_to.SCHEMA),
+        tool(t, "import_media", nz.mcp.tools.import_media.ABOUT, nz.mcp.tools.import_media.SCHEMA),
+        tool(t, "relink_media", nz.mcp.tools.relink_media.ABOUT, nz.mcp.tools.relink_media.SCHEMA),
+        tool(t, "search_sounds", nz.mcp.tools.search_sounds.ABOUT, nz.mcp.tools.search_sounds.SCHEMA),
+        tool(t, "generate_sound", nz.mcp.tools.generate_sound.ABOUT, nz.mcp.tools.generate_sound.SCHEMA),
+        tool(t, "add_sound", nz.mcp.tools.add_sound.ABOUT, nz.mcp.tools.add_sound.SCHEMA),
+        tool(t, "mix_sound", nz.mcp.tools.mix_sound.ABOUT, nz.mcp.tools.mix_sound.SCHEMA),
+        tool(t, "add_youtube_video", nz.mcp.tools.add_youtube_video.ABOUT, nz.mcp.tools.add_youtube_video.SCHEMA),
+        tool(t, "import_web_image", nz.mcp.tools.import_web_image.ABOUT, nz.mcp.tools.import_web_image.SCHEMA),
+        tool(t, "add_sticker", nz.mcp.tools.add_sticker.ABOUT, nz.mcp.tools.add_sticker.SCHEMA),
+        tool(t, "inspect_frames", nz.mcp.tools.inspect_frames.ABOUT, nz.mcp.tools.inspect_frames.SCHEMA),
+        tool(t, "activity", nz.mcp.tools.activity.ABOUT, nz.mcp.tools.activity.SCHEMA),
+        tool(t, "get_waveform", nz.mcp.tools.get_waveform.ABOUT, nz.mcp.tools.get_waveform.SCHEMA),
+        tool(t, "analyze", nz.mcp.tools.analyze.ABOUT, nz.mcp.tools.analyze.SCHEMA),
+        tool(t, "segment_subject", nz.mcp.tools.segment_subject.ABOUT, nz.mcp.tools.segment_subject.SCHEMA),
+        tool(t, "reframe", nz.mcp.tools.reframe.ABOUT, nz.mcp.tools.reframe.SCHEMA),
+        tool(t, "follow_object", nz.mcp.tools.follow_object.ABOUT, nz.mcp.tools.follow_object.SCHEMA),
+        tool(t, "split_voice", nz.mcp.tools.split_voice.ABOUT, nz.mcp.tools.split_voice.SCHEMA),
+        tool(t, "enhance_clip", nz.mcp.tools.enhance_clip.ABOUT, nz.mcp.tools.enhance_clip.SCHEMA),
+        tool(t, "mark_object", nz.mcp.tools.mark_object.ABOUT, nz.mcp.tools.mark_object.SCHEMA),
+        tool(t, "add_speech", nz.mcp.tools.add_speech.ABOUT, nz.mcp.tools.add_speech.SCHEMA),
+        tool(t, "list_speech_models", nz.mcp.tools.list_speech_models.ABOUT, nz.mcp.tools.list_speech_models.SCHEMA),
+        tool(t, "transcribe", nz.mcp.tools.transcribe.ABOUT, nz.mcp.tools.transcribe.SCHEMA),
+        tool(t, "get_transcript", nz.mcp.tools.get_transcript.ABOUT, nz.mcp.tools.get_transcript.SCHEMA),
+        tool(t, "get_cuts", nz.mcp.tools.get_cuts.ABOUT, nz.mcp.tools.get_cuts.SCHEMA),
+        tool(t, "find_broll", nz.mcp.tools.find_broll.ABOUT, nz.mcp.tools.find_broll.SCHEMA),
+        tool(t, "edit_transcript", nz.mcp.tools.edit_transcript.ABOUT, nz.mcp.tools.edit_transcript.SCHEMA),
+        tool(t, "choose_take", nz.mcp.tools.choose_take.ABOUT, nz.mcp.tools.choose_take.SCHEMA),
+        tool(t, "correct_words", nz.mcp.tools.correct_words.ABOUT, nz.mcp.tools.correct_words.SCHEMA),
+        tool(t, "job", nz.mcp.tools.job.ABOUT, nz.mcp.tools.job.SCHEMA),
+        tool(t, "build_captions", nz.mcp.tools.build_captions.ABOUT, nz.mcp.tools.build_captions.SCHEMA),
+        tool(t, "rough_cut", nz.mcp.tools.rough_cut.ABOUT, nz.mcp.tools.rough_cut.SCHEMA),
+        tool(t, "translate_captions", nz.mcp.tools.translate_captions.ABOUT, nz.mcp.tools.translate_captions.SCHEMA),
+        tool(t, "apply_zooms", nz.mcp.tools.apply_zooms.ABOUT, nz.mcp.tools.apply_zooms.SCHEMA),
+        tool(t, "cut_to_beats", nz.mcp.tools.cut_to_beats.ABOUT, nz.mcp.tools.cut_to_beats.SCHEMA),
+        tool(t, "apply_motion", nz.mcp.tools.apply_motion.ABOUT, nz.mcp.tools.apply_motion.SCHEMA),
+        tool(t, "zoom_on_clicks", nz.mcp.tools.zoom_on_clicks.ABOUT, nz.mcp.tools.zoom_on_clicks.SCHEMA),
+        tool(t, "get_chapters", nz.mcp.tools.get_chapters.ABOUT, nz.mcp.tools.get_chapters.SCHEMA),
+        tool(t, "propose_chapters", nz.mcp.tools.propose_chapters.ABOUT, nz.mcp.tools.propose_chapters.SCHEMA),
+        tool(t, "propose_reels", nz.mcp.tools.propose_reels.ABOUT, nz.mcp.tools.propose_reels.SCHEMA),
+        tool(t, "make_reels", nz.mcp.tools.make_reels.ABOUT, nz.mcp.tools.make_reels.SCHEMA),
+        tool(t, "export_video", nz.mcp.tools.export_video.ABOUT, nz.mcp.tools.export_video.SCHEMA),
+        tool(t, "inspect_thumbnail", nz.mcp.tools.inspect_thumbnail.ABOUT, nz.mcp.tools.inspect_thumbnail.SCHEMA),
+        tool(t, "inspect_image", nz.mcp.tools.inspect_image.ABOUT, nz.mcp.tools.inspect_image.SCHEMA),
+        tool(t, "clip_metadata", nz.mcp.tools.clip_metadata.ABOUT, nz.mcp.tools.clip_metadata.SCHEMA),
+        tool(t, "frame_sheet", nz.mcp.tools.frame_sheet.ABOUT, nz.mcp.tools.frame_sheet.SCHEMA),
+        tool(t, "quiet_point", nz.mcp.tools.quiet_point.ABOUT, nz.mcp.tools.quiet_point.SCHEMA),
+        tool(t, "describe_clip", nz.mcp.tools.describe_clip.ABOUT, nz.mcp.tools.describe_clip.SCHEMA),
+        tool(t, "track_object", nz.mcp.tools.track_object.ABOUT, nz.mcp.tools.track_object.SCHEMA),
+        tool(t, "export_thumbnail", nz.mcp.tools.export_thumbnail.ABOUT, nz.mcp.tools.export_thumbnail.SCHEMA),
+        tool(t, "export_timeline", nz.mcp.tools.export_timeline.ABOUT, nz.mcp.tools.export_timeline.SCHEMA),
+        tool(t, "get_style", nz.mcp.tools.get_style.ABOUT, nz.mcp.tools.get_style.SCHEMA),
+        tool(t, "text_styles", nz.mcp.tools.text_styles.ABOUT, nz.mcp.tools.text_styles.SCHEMA),
+        tool(t, "change_style", nz.mcp.tools.change_style.ABOUT, nz.mcp.tools.change_style.SCHEMA),
+        tool(t, "measure_template", nz.mcp.tools.measure_template.ABOUT, nz.mcp.tools.measure_template.SCHEMA),
+        tool(t, "list_templates", nz.mcp.tools.list_templates.ABOUT, nz.mcp.tools.list_templates.SCHEMA),
+        tool(t, "save_template", nz.mcp.tools.save_template.ABOUT, nz.mcp.tools.save_template.SCHEMA),
+        tool(t, "use_template", nz.mcp.tools.use_template.ABOUT, nz.mcp.tools.use_template.SCHEMA),
+        tool(t, "set_cut_level", nz.mcp.tools.set_cut_level.ABOUT, nz.mcp.tools.set_cut_level.SCHEMA),
+        tool(t, "list_plugins", nz.mcp.tools.list_plugins.ABOUT, nz.mcp.tools.list_plugins.SCHEMA),
+        tool(t, "plugin_gallery", nz.mcp.tools.plugin_gallery.ABOUT, nz.mcp.tools.plugin_gallery.SCHEMA),
+        tool(t, "save_plugin", nz.mcp.tools.save_plugin.ABOUT, nz.mcp.tools.save_plugin.SCHEMA),
+        tool(t, "run_plugin", nz.mcp.tools.run_plugin.ABOUT, nz.mcp.tools.run_plugin.SCHEMA),
+        tool(t, "suggest_options", nz.mcp.tools.suggest_options.ABOUT, nz.mcp.tools.suggest_options.SCHEMA),
+    ]
+}
+
+/// The tools as the AI panel's own agents get them.
+fn panel_catalog() -> Vec<Tool> needs { nz.mcp.Native, nz.mcp.Kept } {
+    let tools = catalog()
+    nz.mcp.panel.adapt(mut tools)
+    for tool in mut tools {
+        let first = nz.mcp.rules.is_in(LOADED_FIRST, tool.name)
+        nz.mcp.json.set(mut tool.meta, "anthropic/alwaysLoad", nz.mcp.json.flag(first))
+    }
+    tools
+}
+
+namespace nz.mcp
+
+priv fn all_values(tools: [nz.mcp.catalog.Tool]) -> nz.serde.Value { nz.mcp.json.read(nz.mcp.catalog.list_json(tools)) }
+
+/// Every tool as `tools/list` gives it to an MCP client outside the AI panel, which docs/MCP.md describes.
+pub fn mcp_tool_list() -> nz.serde.Value needs { Native } { all_values(nz.mcp.catalog.catalog()) }
+
+/// Every tool as `tools/list` gives it to the AI panel's agents, for those that call them without an MCP client;
+/// `_meta["nuzky/always"]` marks the tools they offer from the start and `_meta["nuzky/topics"]` names the guide topics that
+/// bring each other one.
+pub fn tool_list() -> nz.serde.Value needs { Native, Kept } {
+    let tools = nz.mcp.catalog.panel_catalog()
+    for tool in mut tools {
+        if nz.mcp.rules.is_in(nz.mcp.catalog.ALWAYS, tool.name) {
+            nz.mcp.json.set(mut tool.meta, "nuzky/always", nz.mcp.json.flag(true))
+        } else {
+            nz.mcp.json.set(mut tool.meta, "nuzky/topics", nz.mcp.json.texts(nz.mcp.guide.topics_of(tool.name)))
+        }
+    }
+    all_values(tools)
+}
+
+/// Which calls of a tool only read, from the table that enforces it: "always", "never" or the arguments that make one do so.
+/// docs/MCP.md is written from it and from `mcp_tool_list`.
+pub fn tool_reads(name: str) -> Option<str> {
+    let rules = nz.mcp.rules.find(name)?
+    .Some(rules.words())
+}

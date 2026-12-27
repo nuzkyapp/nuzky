@@ -1,0 +1,33 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ListHistory {
+    pub limit: Option<u64>
+}
+
+namespace nz.mcp.tools.list_history
+
+const ABOUT: str = "List the kept versions of the project, newest first: index (stays with the version), hash (first 12 hex digits of the SHA-256 of the project's compact JSON), label, at_ms (Unix time in ms) and run_id for a version an agent's run made (none for the user's own steps). A version is the project after each kept run, each of the user's steps, each undo, redo and restore, and as it was opened, with all its timelines. The user's step still in progress (a drag) leads the list under the index it will keep. current_hash is the project now, so the version with that hash is the current one, and older counts versions kept but not listed. Versions outlive restarts, up to the newest 200. Read-only; works while a run is open, but an open run becomes a version only when it ends."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "limit": {
+   "description": "How many versions to list, newest first: 1 to 200, default 20.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ListHistory, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let limit = args.limit ?? 20
+    if limit < 1 || limit > nz.session.MAX_VERSIONS { fail nz.mcp.failed("INVALID_ARGUMENTS: limit is 1 to 200") }
+    nz.mcp.json.of(b.host.session.list_history(limit)?)
+}

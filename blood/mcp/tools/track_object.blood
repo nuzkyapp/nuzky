@@ -1,0 +1,65 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct TrackObject {
+    pub words: str
+    pub clip_id: Option<str>
+    pub asset_id: Option<str>
+    pub range_us: Option<Pair<i64>>
+    pub every_us: Option<i64>
+}
+
+namespace nz.mcp.tools.track_object
+
+const ABOUT: str = "Follow a thing named in words through one file's picture, such as \"dog\", \"red car\" or \"the man's face\" (English, a few words), with Nuzky's scene model on this computer. clip_id follows it through the part of the file the clip plays; asset_id a file of the project; range_us the file's own microseconds. It looks every every_us (default 500000, wider so there are at most 60 looks; 100000-10000000, at most 120 looks), finds the region the words name and asks the model what that region shows. Runs as a job (phases waiting_for_user, downloading_scene_model, looking; about a second a look): the result or the job to wait for with job action wait. Result: words, asset_id, clip_id, every_us, size [width, height] of the upright picture in pixels, found (share of looks where it matches), seen_as (what the model calls it where it matches) and track, a row [t_us, timeline_us, box, the rest] a look: box [x, y, w, h] is the region's left, top, width and height as fractions of the upright picture; the rest is there only for matches: false with seen, when the model names it as something else, as it finds a region even for what the picture lacks, and others, how many other regions the words named. Never trust matches: false; a synonym in seen (\"puppy\" for \"dog\") may still be it. Model errors as for describe_clip. Only reads."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "Instead of clip_id: a file of get_state assets.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "clip_id": {
+   "description": "A video or image clip of the timeline.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "every_us": {
+   "description": "Microseconds between looks, 100000 to 10000000; by default 500000, or wider so a range takes at most 60.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "Half-open range in the file's own microseconds; the part the clip shows by default.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "words": {
+   "description": "What to follow in a few English words, such as \"dog\", \"red car\" or \"the man's face\".",
+   "type": "string"
+  }
+ },
+ "required": [
+  "words"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.TrackObject, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("track_object") }

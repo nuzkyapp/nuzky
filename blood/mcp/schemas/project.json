@@ -1,0 +1,121 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "properties": {
+  "assets": {
+   "items": {
+    "$ref": "#/$defs/Asset"
+   },
+   "type": "array"
+  },
+  "canvas": {
+   "$ref": "#/$defs/Canvas"
+  },
+  "captionLook": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/CaptionLook"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "How captions look while the project has none, as the template it was made from had them."
+  },
+  "chapters": {
+   "description": "The video's chapters for YouTube, in the order they play (`chapters::place`).",
+   "items": {
+    "$ref": "#/$defs/Chapter"
+   },
+   "type": "array"
+  },
+  "imported": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Imported"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "The timeline of another editor the project was opened from."
+  },
+  "name": {
+   "type": "string"
+  },
+  "reelCandidates": {
+   "description": "Moments of a long video that could each be a reel of their own, in timeline order.",
+   "items": {
+    "$ref": "#/$defs/ReelCandidate"
+   },
+   "type": "array"
+  },
+  "script": {
+   "description": "What the creator reads while recording a voiceover, as they pasted or wrote it.",
+   "type": "string"
+  },
+  "speechCuts": {
+   "description": "What cuts made from the transcript took out, oldest first, so the transcript shows it struck through and it\ncan come back (`EditCmd::RestoreSpeechCuts`).",
+   "items": {
+    "$ref": "#/$defs/SpeechCut"
+   },
+   "type": "array"
+  },
+  "template": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/ProjectTemplate"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "How another finished video is cut, which the AI follows in this project instead of the creator's style."
+  },
+  "thumbnails": {
+   "description": "Covers and thumbnails of the video, at most one per format.",
+   "items": {
+    "$ref": "#/$defs/Thumbnail"
+   },
+   "type": "array"
+  },
+  "timelines": {
+   "description": "Every timeline of the project in the user's order, once it has had more than one. The open one names itself\nhere and keeps its content in the fields above; see `timelines`.",
+   "items": {
+    "$ref": "#/$defs/Timeline"
+   },
+   "type": "array"
+  },
+  "tracks": {
+   "description": "Compositing order: index 0 is the bottom layer (the main track).",
+   "items": {
+    "$ref": "#/$defs/Track"
+   },
+   "type": "array"
+  },
+  "unlinked": {
+   "description": "Edits of main-track clips leave every other track where it is, instead of cutting and moving them with the\npicture (`LinkTracks`). Left out while false, so a project that never unlinked saves as before.",
+   "type": "boolean"
+  },
+  "version": {
+   "format": "uint32",
+   "minimum": 0,
+   "type": "integer"
+  },
+  "wordCorrections": {
+   "description": "Recognised words the user corrected. Transcripts belong to the media files and are\nshared by every project, so the corrections live here.",
+   "items": {
+    "$ref": "#/$defs/WordCorrection"
+   },
+   "type": "array"
+  }
+ },
+ "required": [
+  "version",
+  "name",
+  "canvas",
+  "assets",
+  "tracks"
+ ],
+ "title": "Project",
+ "type": "object"
+}

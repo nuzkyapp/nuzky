@@ -1,0 +1,185 @@
+/// A line of the protocol, JSON-RPC 2.0, as the MCP library of the Rust program read it.
+namespace nz.mcp.message
+
+/// The longest line a client may send; a longer one is dropped unanswered.
+const MAX_LINE: u64 = 16_777_216
+
+enum Message {
+    /// Nothing to answer: no JSON, or something another protocol says.
+    Nothing
+    /// Well formed and no message of the protocol.
+    Invalid
+    Request(Request)
+    Notification { method: str, params: nz.serde.Value }
+    /// The client's answer to something the server never asked.
+    Answer
+}
+
+struct Request {
+    /// The id as JSON.
+    id: str
+    method: str
+    /// An object or null.
+    params: nz.serde.Value
+}
+
+/// `line` is without its end.
+fn read(line: [u8]) -> Message {
+    let from: u64 = if line.len() >= 3 && line[0] == 0xEF && line[1] == 0xBB && line[2] == 0xBF { 3 } else { 0 }
+    let bytes = line[from..line.len()]
+    if (try std.bytes.validate_utf8(bytes)).is_err() { return .Nothing }
+    let value = nz.serde.parse(bytes) catch { std.json.Bad { .. } => return .Nothing }
+    if !(value is .Object(_)) { return .Invalid }
+    let message = typed(value, bytes)
+    if !(message is .Invalid) { return message }
+    if value.text("method") is .Some(method) && is_foreign(value.get("id") is .None, method) { return .Nothing }
+    .Invalid
+}
+
+/// A notification of another protocol, such as an editor's, or one this version does not know.
+priv fn is_foreign(without_id: bool, method: str) -> bool {
+    if is_notification(method) { return false }
+    without_id && !is_request(method) || method.starts_with("notifications/")
+}
+
+priv fn typed(value: nz.serde.Value, bytes: [u8]) -> Message {
+    let (id, method) = (value.get("id") is .Some(_), value.get("method") is .Some(_))
+    let (result, error) = (value.get("result") is .Some(_), value.get("error") is .Some(_))
+    if !nz.mcp.json.says(value, "jsonrpc", "2.0") || is_repeated(bytes) { return .Invalid }
+    if !method {
+        if result == error { return .Invalid }
+        if id && id_of(value) is .None && !(error && !nz.mcp.json.has(value, "id")) { return .Invalid }
+        if result && !id { return .Invalid }
+        return if result || is_error(value) { .Answer } else { .Invalid }
+    }
+    if result || error { return .Invalid }
+    let .Some(name) = value.text("method") else { return .Invalid }
+    let params = nz.mcp.json.copy(value, "params")
+    if !is_map_or_null(params) || !is_map_or_null(nz.mcp.json.copy(params, "_meta")) { return .Invalid }
+    if !id { return .Notification { method: name.to_owned(), params } }
+    let .Some(id) = id_of(value) else { return .Invalid }
+    .Request(Request { id, method: name.to_owned(), params })
+}
+
+priv fn is_map_or_null(v: nz.serde.Value) -> bool { v is .Object(_) || v is .Null }
+
+priv fn is_error(value: nz.serde.Value) -> bool {
+    let error = nz.mcp.json.copy(value, "error")
+    let code = if error.get("code") is .Some(.Unsigned(n)) { n <= 2_147_483_647 } else if error.get("code") is .Some(.Signed(n)) { n >= -2_147_483_648 } else { false }
+    code && error.text("message") is .Some(_)
+}
+
+/// A text or a whole number, also one written as `1.0`.
+priv fn id_of(value: nz.serde.Value) -> Option<str> {
+    match nz.mcp.json.copy(value, "id") {
+        .Text(id) => .Some(std.json.encode(id))
+        .Unsigned(n) => if n <= 9_223_372_036_854_775_807 { .Some("$n") } else { .None }
+        .Signed(n) => .Some("$n")
+        .Float(f) => if std.f64.trunc(f) == f && std.f64.abs(f) < 9_223_372_036_854_775_808.0 { .Some("${f.to_i64()}") } else { .None }
+        _ => .None
+    }
+}
+
+/// Whether the message says one of its own fields twice.
+priv fn is_repeated(bytes: [u8]) -> bool {
+    let at = 0u64
+    let fields = nz.serde.scan(bytes, mut at, 0, "a map") catch { std.json.Bad { .. } => return true }
+    for name in ["jsonrpc", "id", "method", "params"] {
+        let n = 0u64
+        for held in fields.names { if held == name { n += 1 } }
+        if n > 1 { return true }
+    }
+    false
+}
+
+priv fn is_notification(method: str) -> bool {
+    match method {
+        "notifications/cancelled" | "notifications/initialized" | "notifications/message" | "notifications/progress" => true
+        "notifications/prompts/list_changed" | "notifications/resources/list_changed" | "notifications/resources/updated" => true
+        "notifications/roots/list_changed" | "notifications/subscriptions/acknowledged" | "notifications/tools/list_changed" => true
+        _ => false
+    }
+}
+
+priv fn is_request(method: str) -> bool {
+    match method {
+        "initialize" | "ping" | "server/discover" | "prompts/get" | "prompts/list" | "resources/list" | "resources/read" => true
+        "resources/subscribe" | "resources/unsubscribe" | "resources/templates/list" | "subscriptions/listen" | "tools/call" => true
+        "tools/list" | "completion/complete" | "elicitation/create" | "logging/setLevel" | "roots/list" | "sampling/createMessage" => true
+        _ => false
+    }
+}
+
+/// What a client says of itself with every request, or of the version it asks for.
+struct About {
+    version: Option<str>
+    client: Option<str>
+    can: bool
+}
+
+priv const VERSION: str = "io.modelcontextprotocol/protocolVersion"
+priv const CLIENT: str = "io.modelcontextprotocol/clientInfo"
+priv const CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
+
+fn Request.about(r: Request) -> About {
+    let meta = nz.mcp.json.copy(r.params, "_meta")
+    About {
+        version: if meta.text(VERSION) is .Some(version) { .Some(version.to_owned()) } else { .None },
+        client: name_of(nz.mcp.json.copy(meta, CLIENT)),
+        can: nz.mcp.json.copy(meta, CAPABILITIES) is .Object(_),
+    }
+}
+
+/// What a request without a session has to say and does not.
+fn About.missing(a: About) -> Vec<str> {
+    let missing: Vec<str> = []
+    if a.version is .None { missing.push(VERSION.clone()) }
+    if !a.can { missing.push(CAPABILITIES.clone()) }
+    missing
+}
+
+/// The name of a client that says who it is.
+priv fn name_of(client: nz.serde.Value) -> Option<str> {
+    let name = client.text("name")?
+    let _ = client.text("version")?
+    for field in ["title", "description", "websiteUrl"] { if !is_text_or_null(client, field) { return .None } }
+    .Some(name.to_owned())
+}
+
+priv fn is_text_or_null(v: nz.serde.Value, field: str) -> bool {
+    match nz.mcp.json.copy(v, field) { .Null => true, .Text(_) => true, _ => false }
+}
+
+/// The version and the client of an `initialize`; none when it does not say them.
+fn Request.greeting(r: Request) -> Option<(str, str)> {
+    if r.method != "initialize" { return .None }
+    let version = r.params.text("protocolVersion")?
+    if !(nz.mcp.json.copy(r.params, "capabilities") is .Object(_)) { return .None }
+    .Some((version.to_owned(), name_of(nz.mcp.json.copy(r.params, "clientInfo"))?))
+}
+
+/// Whether the parameters are those the method takes. A request with others is as one nobody knows.
+fn Request.is_whole(r: Request) -> bool {
+    let p = r.params
+    match r.method {
+        "initialize" => r.greeting() is .Some(_)
+        "server/discover" => p is .Object(_)
+        "tools/call" | "prompts/get" => p.text("name") is .Some(_) && is_map_or_null(nz.mcp.json.copy(p, "arguments")) && goes_on(p)
+        "resources/read" => p.text("uri") is .Some(_) && goes_on(p)
+        "completion/complete" => is_completion(p)
+        _ => true
+    }
+}
+
+priv fn goes_on(p: nz.serde.Value) -> bool { is_map_or_null(nz.mcp.json.copy(p, "inputResponses")) && is_text_or_null(p, "requestState") }
+
+priv fn is_completion(p: nz.serde.Value) -> bool {
+    let of = nz.mcp.json.copy(p, "ref")
+    let known = match of.text("type") ?? "" {
+        "ref/prompt" => of.text("name") is .Some(_) && is_text_or_null(of, "title")
+        "ref/resource" => of.text("uri") is .Some(_)
+        _ => false
+    }
+    let argument = nz.mcp.json.copy(p, "argument")
+    known && argument.text("name") is .Some(_) && argument.text("value") is .Some(_) && is_map_or_null(nz.mcp.json.copy(p, "context"))
+}

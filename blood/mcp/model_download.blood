@@ -1,0 +1,4 @@
+/// Placeholder until written below.
+namespace nz.mcp.model_download
+
+struct Whole { path: str, sha256: str, size: u64, modified: std.time.Timestamp }

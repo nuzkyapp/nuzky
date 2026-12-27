@@ -1,0 +1,28 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct GetStyle {
+    pub whole: Option<bool>
+}
+
+namespace nz.mcp.tools.get_style
+
+const ABOUT: str = "Read the creator's editing style: own the creator's own rules, whose place counted from 0 is change_style's index, each starting with what it is about and only for; own_text, when there is more to them than that list, all of it; learned what Nuzky learned from their videos as instructions, with the Settings its tools apply; suggestions what learning found that is not in it yet, which never count as the style; notLearned what learning leaves alone and why; and version. whole: true adds what only changing the style needs: text, EDIT.md itself, for setText; rules, the learned rules in a line each (state: backed, changeSuggested, kept or notSeen; byYou when changed by hand); the text and first moments of each suggestion; sources; and the newest versions. It is about all of their videos, not the open project. Read-only."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "whole": {
+   "description": "Also what only changing the style needs.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.GetStyle, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_style") }

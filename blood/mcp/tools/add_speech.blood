@@ -1,0 +1,61 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct AddSpeech {
+    pub run_id: str
+    pub text: str
+    pub voice: Option<str>
+    pub start_us: Option<i64>
+    pub clip_id: Option<str>
+    pub captions: bool = false
+}
+
+namespace nz.mcp.tools.add_speech
+
+const ABOUT: str = "Have a voice on this computer read English or Czech text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. LANGUAGE_NOT_SPOKEN: use the voice it names, or tell the user there is none; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "captions": {
+   "default": false,
+   "description": "Also make captions of its words.",
+   "type": "boolean"
+  },
+  "clip_id": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "start_us": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "text": {
+   "description": "In English or Czech, at most 60000 characters.",
+   "type": "string"
+  },
+  "voice": {
+   "description": "\"en-heart\", or \"own\", the user's; left out, the clip's, else the answer lists them.",
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "run_id",
+  "text"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.AddSpeech, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("add_speech") }

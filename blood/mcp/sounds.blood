@@ -1,0 +1,5 @@
+/// The library of sounds: so far only what an agent asks for.
+namespace nz.mcp.sounds
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Kind { Music, Effect }

@@ -1,0 +1,28 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ListPlugins {
+    pub guide: Option<bool>
+}
+
+namespace nz.mcp.tools.list_plugins
+
+const ABOUT: str = "List the user's plugins: small scripts that add an edit Nuzky lacks, or effects that add a look to clips, shown in the app's Plugins panel. Each has id, status (\"ok\", or \"broken\" with error saying why), manifest (name, description, action or actions (its buttons), version, needs, inputs with their types, bounds, defaults and when, sections, files, effects with their params, tools) and readme, runs (whether it has a script) and effects, each with status (\"ok\", or \"broken\" with error naming effects/<id>.wgsl and the line). api is the newest plugin API this Nuzky runs (manifest nuzkyPlugin). An effect of kind transition goes on a cut, as setTransition's look. fullAccess means its script may reach files, the internet and programs once the user allowed this version in the app (allowed); only the user runs it. needs is what a plugin reads beyond the project (words, silences, loudness, beats) and tools the Nuzky tools it may call after its edits. guide: true also returns the guide to writing one (nuzky://plugin-guide); read it before save_plugin."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "guide": {
+   "description": "Also return the guide to writing plugins (nuzky://plugin-guide).",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ListPlugins, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("list_plugins") }

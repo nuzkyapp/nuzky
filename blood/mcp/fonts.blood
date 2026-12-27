@@ -1,0 +1,83 @@
+/// Fonts of text that this computer lacks, so the renderer draws that text in Inter.
+namespace nz.mcp.fonts
+
+/// The fonts of this computer, as a text renderer found them. `share` gives another handle; each is released.
+pub struct Fonts { priv renderer: std.sync.Shared<std.sync.Mutex<nz.text.TextRenderer>> }
+
+/// `main` makes the renderer, since finding fonts reads the environment as no thread can.
+pub fn Fonts.of(move renderer: nz.text.TextRenderer) -> Fonts { Fonts { renderer: std.sync.Shared.new_mutex(move renderer) } }
+
+pub fn Fonts.share(f: Fonts) -> Fonts { Fonts { renderer: f.renderer.share() } }
+
+pub fn Fonts.release(move f: Fonts) needs { nz.text.Type } {
+    let Fonts { renderer } = move f
+    std.sync.Shared.release_mutex_with(move renderer, { move r => nz.text.TextRenderer.close(move r) })
+}
+
+/// How deep code reaches the fonts. A thread provides `Installed.Over` again, as `nz.mcp.Remembering` shows.
+pub shareable service Installed {
+    fn fonts() -> Fonts from {}
+}
+
+pub layer Installed.Over(move given: Fonts): Installed needs { nz.text.Type } {
+    let held: Fonts = move given
+    defer Fonts.release(move held)
+    fn fonts() -> Fonts { held.share() }
+}
+
+/// How wide `text` is on one line in `style`, in canvas pixels at scale 1.
+pub fn line_width(text: str, style: nz.model.TextStyle) -> f32 needs { Installed, nz.text.Type } {
+    let fonts = Installed.fonts()
+    defer Fonts.release(move fonts)
+    fonts.renderer.with_mutex({ mut r => r.line_width(text, style) })
+}
+
+priv fn push_family(mut all: Vec<str>, style: nz.model.TextStyle) { if style.font_family is .Some(family) { all.push(family.clone()) } }
+
+priv fn push_clip(mut all: Vec<str>, clip: nz.model.Clip) { if clip.content is .Text(t) { push_family(mut all, t.style) } }
+
+/// Font families of the project's text clips, cover texts and the look its new captions take.
+fn families(project: nz.model.Project) -> Vec<str> {
+    let all: Vec<str> = []
+    for track in project.tracks { for clip in track.clips { push_clip(mut all, clip) } }
+    for thumb in project.thumbnails { for text in thumb.texts { push_family(mut all, text.style) } }
+    if project.caption_look is .Some(look) { push_family(mut all, look.style) }
+    all
+}
+
+/// Font families the edit gives text, so a retry of the same edits names the same ones.
+fn edit_families(edit: nz.model.edit.EditCmd) -> Vec<str> {
+    let all: Vec<str> = []
+    match edit {
+        .RestyleTrack { style: .Some(patch), .. } => if patch.font_family is .Some(.Some(family)) { all.push(family.clone()) }
+        .AddText { style, .. } => push_family(mut all, style)
+        .AddCaptions { style, .. } => push_family(mut all, style)
+        .ReplaceCaptions { style, .. } => push_family(mut all, style)
+        .UpdateClip { style: .Some(style), .. } => push_family(mut all, style)
+        .PasteClips { clips, .. } => for copied in clips { push_clip(mut all, copied.clip) }
+        .PasteAttributes { source, .. } => push_clip(mut all, source.clip)
+        .SetThumbnail { thumbnail } => for text in thumbnail.texts { push_family(mut all, text.style) }
+        _ => {}
+    }
+    all
+}
+
+/// The families this computer does not have, each once, so their text is drawn in Inter.
+fn missing(move families: Vec<str>) -> Vec<str> needs { Installed, nz.text.Type } {
+    if families.is_empty() { return families }
+    families.sort()
+    families.dedup()
+    let fonts = Installed.fonts()
+    defer Fonts.release(move fonts)
+    fonts.renderer.with_mutex({ mut r => families.retain({ family => !r.has_family(family) }) })
+    families
+}
+
+/// One warning per family this computer does not have.
+fn warnings(move families: Vec<str>) -> Vec<str> needs { Installed, nz.text.Type } {
+    let all: Vec<str> = []
+    for family in missing(families) {
+        all.push("Font \"$family\" is not installed on this computer; its text is drawn in ${nz.text.DEFAULT_FAMILY}. Install it or pick an installed font.")
+    }
+    all
+}

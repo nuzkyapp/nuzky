@@ -1,0 +1,80 @@
+/// A connected local socket that several threads use: one reads, others write, and any of them hangs up.
+namespace nz.mcp.ipc
+
+/// `share` gives another handle; each is released, and the last one closes the socket.
+struct Socket { priv fd: std.sync.Shared<std.os.Fd> }
+
+/// `shutdown`'s `SHUT_RDWR`.
+priv const BOTH_WAYS: i32 = 2
+
+/// It never blocks from here on; `read` and `write` wait for it themselves.
+fn Socket.of(move fd: std.os.Fd) -> Socket needs { std.sys.Net } {
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    Socket { fd: std.sync.Shared.new(move fd) }
+}
+
+fn Socket.share(s: Socket) -> Socket { Socket { fd: s.fd.share() } }
+
+fn Socket.release(move s: Socket) needs { std.sys.Net } {
+    let Socket { fd } = move s
+    std.sync.Shared.release_with(move fd, { move fd => std.sys.Net.close_quiet(move fd) })
+}
+
+/// Its number, which stays this socket's while the handle is there.
+priv fn Socket.number(s: Socket) -> i32 { s.fd.with({ fd => fd.borrow().raw_fd() }) }
+
+/// Ends both directions, which also wakes whoever reads or writes on either side.
+fn Socket.hang_up(s: Socket) needs { std.os.Libc } { let _ = try std.os.Libc.shutdown(s.number(), BOTH_WAYS) }
+
+/// Waits until the socket is ready for `events`, at most until `deadline` on the clock of `std.sys.Clock.now`; false when it
+/// passed.
+priv fn Socket.ready(s: Socket, events: i16, deadline: Option<u64>) -> bool needs { std.sys.Clock, std.os.Libc } {
+    let raw = s.number()
+    loop {
+        let left: i32 = if deadline is .Some(end) {
+            let now = std.sys.Clock.now()
+            if now >= end { break false }
+            std.num.min((end - now) / 1_000_000 + 1, 60_000).to_i32()
+        } else { 60_000 }
+        let batch = std.os.poll_batch(raw, events)
+        match try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), left) {
+            .Ok(n) => if n > 0 { break true }
+            .Err(e) => if e.code != std.os.EINTR { break true }
+        }
+    }
+}
+
+/// What a socket needs to be read and written.
+bundle Talking = { std.sys.Net, std.sys.Clock, std.os.Libc }
+
+priv fn timed_out() -> std.sys.IoError { std.sys.io(std.sys.IoKind.WouldBlock, "") }
+
+/// Reads what is there onto the end of `into`, waiting until there is something; 0 once the peer hung up.
+fn Socket.read(s: Socket, mut into: std.bytes.Bytes, deadline: Option<u64>) -> u64 needs { Talking } fails { std.sys.IoError } {
+    loop {
+        match s.fd.with({ fd => try std.sys.Net.recv_upto(fd, mut into, 65_536) }) {
+            .Ok(n) => break n
+            .Err(e) => if !(e.kind is .WouldBlock) { fail e.clone() }
+        }
+        if !s.ready(std.os.POLLIN, deadline) { fail timed_out() }
+    }
+}
+
+/// Writes all of `bytes`; fails when the peer takes none of them for `within_ns`.
+fn Socket.write(s: Socket, bytes: [u8], within_ns: u64) needs { Talking } fails { std.sys.IoError } {
+    let at = 0u64
+    while at < bytes.len() {
+        match s.fd.with({ fd => try std.os.send(fd, bytes[at..bytes.len()]) }) {
+            .Ok(n) => { at += n }
+            .Err(e) => {
+                if e.code != std.os.EAGAIN { fail std.sys.io_of(e.code, "") }
+                if !s.ready(std.os.POLLOUT, .Some(std.sys.Clock.now() + within_ns)) { fail timed_out() }
+            }
+        }
+    }
+}
+
+/// The user at the other end; none when the system does not say.
+fn Socket.peer(s: Socket) -> Option<u32> needs { std.os.Libc } {
+    match s.fd.with({ fd => try std.os.unix_peer(fd) }) { .Ok(peer) => .Some(peer.uid()), .Err(_) => .None }
+}

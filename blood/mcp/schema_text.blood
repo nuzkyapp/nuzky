@@ -1,0 +1,363 @@
+/// A JSON schema written out as compact type text, each shared type once. OpenAI's models get function parameters with
+/// every `$ref` written out in place, so a type used in many places is paid for each time: apply_edits' edits cost 52,000
+/// tokens that way on every request, as text about a quarter of that. Every request carries the brief form, the fields
+/// alone; `get_guide(edits)` gives an edit's or a type's full text with what each field means.
+namespace nz.mcp.schema_text
+
+/// Replaces `property`, an array of one tagged union in `$defs`, with an array of objects whose description spells out the
+/// union and the types it shares as brief text, and drops `$defs`. The server still checks every edit in full.
+fn as_text(mut schema: nz.serde.Value, property: str) {
+    let .Some(union) = union_of(schema, property) else { return }
+    let .Some(defs) = nz.mcp.json.remove(mut schema, "$$defs") else { return }
+    let text = Text.new(defs, union, true)
+    let description = ""
+    if schema.at([.Key("properties"), .Key(property.clone()), .Key("description")]) is .Some(.Text(said)) { description = "$said\n" }
+    description.push("Each item is a $union, one of:")
+    let tags: Vec<nz.serde.Value> = []
+    if defs.at([.Key(union.clone()), .Key("oneOf")]) is .Some(.List(variants)) {
+        for variant in variants {
+            description.push("\n${text.of(defs, variant, "").0}")
+            if tag_of(variant) is .Some(tag) { tags.push(nz.mcp.json.text(tag)) }
+        }
+    }
+    description.push(text.declare_named(defs))
+    let kind = nz.mcp.json.object([("type", nz.mcp.json.text("string")), ("enum", nz.serde.Value.List(tags))])
+    let items = nz.mcp.json.object([
+        ("type", nz.mcp.json.text("object")),
+        ("properties", nz.mcp.json.object([("type", kind)])),
+        ("required", nz.mcp.json.texts(["type"])),
+    ])
+    let _ = schema.put(
+        [.Key("properties"), .Key(property.clone())],
+        nz.mcp.json.object([("type", nz.mcp.json.text("array")), ("description", nz.mcp.json.text(description)), ("items", items)]),
+    )
+}
+
+/// Writes each property of a tool's schema that uses `$defs` as brief type text in its description and drops `$defs`, as
+/// every `$ref` would otherwise be written out where it is used. The server still checks the arguments against the full
+/// types.
+fn brief_defs(mut schema: nz.serde.Value) {
+    let .Some(defs) = nz.mcp.json.remove(mut schema, "$$defs") else { return }
+    let _ = schema.edit("properties", { mut properties =>
+        let _ = properties.edit_object({ mut fields =>
+            for i in 0..fields.values.len() {
+                if refers(fields.values[i]) { fields.values[i] = brief(fields.values[i], defs) }
+            }
+        })
+    })
+}
+
+priv fn brief(field: nz.serde.Value, defs: nz.serde.Value) -> nz.serde.Value {
+    let out = nz.serde.Value.new_object()
+    let said: Option<str> = if field.text("description") is .Some(said) { .Some(said.to_owned()) } else { .None }
+    if choices(field, defs) is .Some(values) {
+        nz.mcp.json.set(mut out, "enum", nz.serde.Value.List(values.clone()))
+        if said is .Some(said) { nz.mcp.json.set(mut out, "description", nz.mcp.json.text(said)) }
+    } else {
+        let text = Text.new(defs, "", true)
+        let body = text.of(defs, field, "").0
+        let declared = text.declare_named(defs)
+        let before = if said is .Some(said) { "$said " } else { "" }
+        nz.mcp.json.set(mut out, "description", nz.mcp.json.text("${before}Type: $body$declared"))
+    }
+    if kinds_value(kinds(field, defs)) is .Some(kind) { nz.mcp.json.set(mut out, "type", kind.clone()) }
+    // OpenAI refuses a function whose array parameter has no `items`, so an array keeps the kind of its items.
+    if items_of(field, defs) is .Some(items) {
+        let held = nz.serde.Value.new_object()
+        if kinds_value(kinds(items, defs)) is .Some(kind) { nz.mcp.json.set(mut held, "type", kind.clone()) }
+        nz.mcp.json.set(mut out, "items", held)
+    }
+    out
+}
+
+/// Whether a `$ref` stands anywhere in it.
+priv fn refers(v: nz.serde.Value) -> bool {
+    match v {
+        .Object(m) => {
+            for i in 0..m.len() { if m.keys[i] == "$$ref" || refers(m.values[i]) { return true } }
+            false
+        }
+        .List(items) => {
+            for item in items { if refers(item) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn kinds_value(kinds: Vec<str>) -> Option<nz.serde.Value> {
+    if kinds.is_empty() { return .None }
+    if kinds.len() == 1 { return .Some(nz.mcp.json.text(kinds[0])) }
+    .Some(nz.mcp.json.texts(kinds))
+}
+
+/// The type a schema names with `$ref`.
+priv fn referred(schema: nz.serde.Value) -> Option<str> {
+    let reference = schema.text("$$ref")?
+    let rest = try std.text.strip_prefix(reference, "#/$$defs/")
+    rest.ok()
+}
+
+priv fn variants_of(schema: nz.serde.Value) -> Option<Vec<nz.serde.Value>> {
+    if schema.get("oneOf") is .Some(.List(held)) { return .Some(held.clone()) }
+    if schema.get("anyOf") is .Some(.List(held)) { return .Some(held.clone()) }
+    .None
+}
+
+/// The items of the array a schema allows, following `$ref`s and variants.
+priv fn items_of(schema: nz.serde.Value, defs: nz.serde.Value) -> Option<nz.serde.Value> {
+    if referred(schema) is .Some(name) {
+        let held = defs.get(name)?
+        return items_of(held, defs)
+    }
+    if schema.get("items") is .Some(items) { return .Some(items.to_owned()) }
+    let variants = variants_of(schema)?
+    for variant in variants { if items_of(variant, defs) is .Some(items) { return .Some(items.clone()) } }
+    .None
+}
+
+/// Every value a schema allows when it is a list of them, such as a preset's names, null included; none otherwise.
+priv fn choices(schema: nz.serde.Value, defs: nz.serde.Value) -> Option<Vec<nz.serde.Value>> {
+    if referred(schema) is .Some(name) {
+        let held = defs.get(name)?
+        return choices(held, defs)
+    }
+    if schema.get("const") is .Some(value) { return .Some([value.to_owned()]) }
+    if schema.get("enum") is .Some(.List(values)) { return .Some(values.clone()) }
+    if nz.mcp.json.says(schema, "type", "null") { return .Some([nz.serde.Value.Null]) }
+    let variants = variants_of(schema)?
+    let all: Vec<nz.serde.Value> = []
+    for variant in variants {
+        let some = choices(variant, defs)?
+        for value in some { all.push(value.clone()) }
+    }
+    .Some(all)
+}
+
+/// The JSON types a schema allows, following `$ref`s; none when one of its parts does not say.
+priv fn kinds(schema: nz.serde.Value, defs: nz.serde.Value) -> Vec<str> {
+    if referred(schema) is .Some(name) {
+        return if defs.get(name) is .Some(held) { kinds(held, defs) } else { [] }
+    }
+    if variants_of(schema) is .Some(variants) {
+        let all: Vec<str> = []
+        for variant in variants {
+            let some = kinds(variant, defs)
+            if some.is_empty() { return [] }
+            for kind in some { all.push(kind.clone()) }
+        }
+        all.sort()
+        all.dedup()
+        return all
+    }
+    match schema.get("type") ?? nz.serde.Value.Null {
+        .Text(kind) => return [kind.clone()]
+        .List(held) => {
+            let all: Vec<str> = []
+            for kind in held { if kind is .Text(kind) { all.push(kind.clone()) } }
+            return all
+        }
+        _ => {}
+    }
+    if schema.get("const") is .Some(.Text(_)) { return ["string"] }
+    if schema.get("enum") is .Some(.List(values)) {
+        let texts = true
+        for value in values { if !(value is .Text(_)) { texts = false } }
+        if texts { return ["string"] }
+    }
+    if schema.get("properties") is .Some(_) { ["object"] } else { [] }
+}
+
+/// The full text of each named edit of the union in `property`, or of a type it uses, with what every field means, in the
+/// order asked; an unknown name is an error naming the known ones.
+fn full(schema: nz.serde.Value, property: str, names: [str]) -> Result<str, str> {
+    let .Some(union) = union_of(schema, property) else { return .Err("no union") }
+    let .Some(defs) = schema.get("$$defs") else { return .Err("no $$defs") }
+    let no_variants: Vec<nz.serde.Value> = []
+    let variants = if defs.at([.Key(union.clone()), .Key("oneOf")]) is .Some(.List(held)) { held.clone() } else { no_variants }
+    let parts: Vec<str> = []
+    for name in names {
+        let text = Text.new(defs, union, false)
+        let at = variants.find_index({ variant => if tag_of(variant) is .Some(tag) { tag == name } else { false } })
+        if at is .Some(i) {
+            let (body, notes) = text.of(defs, variants[i], "")
+            let comment = ""
+            for note in notes { comment.push("// $note\n") }
+            parts.push("$comment$body")
+            continue
+        }
+        let held: Option<nz.serde.Value> = if name != union && defs.get(name) is .Some(held) { .Some(held.to_owned()) } else { .None }
+        if held is .Some(held) {
+            text.stack = [name.clone()]
+            let (body, notes) = text.of(defs, held, "")
+            parts.push("$name = $body${trailing(notes)}")
+            continue
+        }
+        let known: Vec<str> = []
+        for variant in variants { if tag_of(variant) is .Some(tag) { known.push(tag.clone()) } }
+        if defs is .Object(m) { for key in m.keys { if key != union { known.push(key.clone()) } } }
+        return .Err("no edit or type ${nz.mcp.json.quoted(name)}; they are ${std.text.join(known, ", ")}")
+    }
+    .Ok(std.text.join(parts, "\n"))
+}
+
+/// The `type` a variant of a tagged union stands for.
+fn tag_of(variant: nz.serde.Value) -> Option<str> {
+    if variant.at([.Key("properties"), .Key("type"), .Key("const")]) is .Some(.Text(tag)) { .Some(tag.clone()) } else { .None }
+}
+
+priv fn union_of(schema: nz.serde.Value, property: str) -> Option<str> {
+    let items = schema.at([.Key("properties"), .Key(property.clone()), .Key("items")])?
+    referred(items)
+}
+
+/// How many places refer to each definition, across all of them.
+priv fn count_uses(v: nz.serde.Value, mut counts: Map<str, u64>) {
+    match v {
+        .Object(m) => {
+            if referred(v) is .Some(name) { counts.insert(name.clone(), (counts.lookup(name) ?? 0) + 1) }
+            for held in m.values { count_uses(held, mut counts) }
+        }
+        .List(items) => for item in items { count_uses(item, mut counts) }
+        _ => {}
+    }
+}
+
+priv fn trailing(notes: Vec<str>) -> str { if notes.is_empty() { "" } else { " // ${std.text.join(notes, " ")}" } }
+
+priv struct Text {
+    uses: Map<str, u64>
+    /// Types written once under their name; the others are written where they are used.
+    named: Vec<str>
+    stack: Vec<str>
+    /// Fields alone, each object on one line, without what they mean.
+    brief: bool
+}
+
+priv fn Text.new(defs: nz.serde.Value, union: str, brief: bool) -> Text {
+    let uses = Map.new<str, u64>()
+    if defs is .Object(m) { for held in m.values { count_uses(held, mut uses) } }
+    Text { uses, named: [], stack: [union.clone()], brief }
+}
+
+/// Each type written under its name, once, after what used it.
+priv fn Text.declare_named(mut t: Text, defs: nz.serde.Value) -> str {
+    let (declared, text) = (Set.new<str>(), "")
+    let unknown: (str, Vec<str>) = ("any", [])
+    while true {
+        t.named.sort()
+        let next = t.named.find_index({ name => !declared.contains(name) })
+        let .Some(i) = next else { break }
+        let name = t.named[i].clone()
+        t.stack = [name.clone()]
+        let (body, notes) = if defs.get(name) is .Some(held) { t.of(defs, held, "") } else { unknown.clone() }
+        text.push("\n$name = $body${if t.brief { "" } else { trailing(notes) }}")
+        let _ = declared.insert(name)
+    }
+    text
+}
+
+/// One schema as a type starting on a line indented by `indent`, and what the comment of its field should say about it.
+priv fn Text.of(mut t: Text, defs: nz.serde.Value, schema: nz.serde.Value, indent: str) -> (str, Vec<str>) {
+    let notes: Vec<str> = []
+    if note(schema) is .Some(said) { notes.push(said.clone()) }
+    if referred(schema) is .Some(name) {
+        let shared = (t.uses.lookup(name) ?? 0) > 1
+        if shared || t.stack.contains(name) {
+            if !t.named.contains(name) { t.named.push(name.clone()) }
+            return (name.clone(), notes)
+        }
+        t.stack.push(name.clone())
+        let unknown: (str, Vec<str>) = ("any", [])
+        let (text, inner) = if defs.get(name) is .Some(held) { t.of(defs, held, indent) } else { unknown }
+        let _ = t.stack.pop() ?? ""
+        for said in inner { notes.push(said.clone()) }
+        return (text, notes)
+    }
+    if schema.get("const") is .Some(value) { return (std.json.encode(value), notes) }
+    if schema.get("enum") is .Some(.List(values)) {
+        let all: Vec<str> = []
+        for value in values { all.push(std.json.encode(value)) }
+        return (std.text.join(all, " | "), notes)
+    }
+    let parts: Vec<str> = []
+    if variants_of(schema) is .Some(variants) {
+        for variant in variants {
+            let (text, inner) = t.of(defs, variant, indent)
+            if variant.get("const") is .Some(_) && !inner.is_empty() {
+                notes.push("$text: ${without_dots(std.text.join(inner, " "))}.")
+            } else {
+                for said in inner { notes.push(said.clone()) }
+            }
+            parts.push(text)
+        }
+        return (std.text.join(parts, " | "), notes)
+    }
+    let kinds: Vec<str> = []
+    match schema.get("type") ?? nz.serde.Value.Null {
+        .List(held) => for kind in held { if kind is .Text(kind) { kinds.push(kind.clone()) } }
+        .Text(kind) => kinds.push(kind.clone())
+        _ => kinds.push("any")
+    }
+    for kind in kinds {
+        if kind == "array" && schema.get("items") is .Some(items) {
+            let (item, inner) = t.of(defs, items, indent)
+            for said in inner { notes.push(said.clone()) }
+            parts.push(if item.contains(" | ") { "($item)[]" } else { "$item[]" })
+        } else if kind == "object" {
+            parts.push(t.object(defs, schema, indent))
+        } else {
+            parts.push(kind.clone())
+        }
+    }
+    (std.text.join(parts, " | "), notes)
+}
+
+priv fn without_dots(text: str) -> str { nz.unicode.trim_end_matches(text, { c => c == 46 }).to_owned() }
+
+priv fn Text.object(mut t: Text, defs: nz.serde.Value, schema: nz.serde.Value, indent: str) -> str {
+    let .Some(.Object(properties)) = schema.get("properties") else {
+        if schema.get("additionalProperties") is .Some(value) && value is .Object(_) {
+            return "{[key: string]: ${t.of(defs, value, indent).0}}"
+        }
+        return "object"
+    }
+    let required = Set.new<str>()
+    if schema.get("required") is .Some(.List(names)) { for name in names { if name is .Text(name) { let _ = required.insert(name.clone()) } } }
+    let deeper = "$indent  "
+    let multiline = false
+    let fields: Vec<str> = []
+    let length = 0u64
+    for tag in [true, false] {
+        for i in 0..properties.len() {
+            let name = properties.keys[i].clone()
+            if (name == "type") != tag { continue }
+            let (kind, notes) = t.of(defs, properties.values[i], deeper)
+            let optional = if required.contains(name) { "" } else { "?" }
+            if t.brief {
+                let short = if optional.is_empty() { kind } else { std.text.strip_suffix(kind, " | null") ?? kind }
+                fields.push("$name$optional: $short")
+                continue
+            }
+            multiline = multiline || !notes.is_empty() || kind.contains("\n")
+            let field = "$name$optional: $kind${trailing(notes)}"
+            length += field.len()
+            fields.push(field)
+        }
+    }
+    if !t.brief && (multiline || length > 100) {
+        "{\n$deeper${std.text.join(fields, "\n$deeper")}\n$indent}"
+    } else {
+        "{${std.text.join(fields, ", ")}}"
+    }
+}
+
+/// A schema's description, default and bounds in one line.
+priv fn note(schema: nz.serde.Value) -> Option<str> {
+    let parts: Vec<str> = []
+    if schema.text("description") is .Some(text) { parts.push(nz.mcp.json.in_one_line(text)) }
+    if schema.get("default") is .Some(value) && !value.is_null() { parts.push("Default ${std.json.encode(value)}.") }
+    if schema.get("minimum") is .Some(bound) { parts.push("Min ${std.json.encode(bound)}.") }
+    if schema.get("maximum") is .Some(bound) { parts.push("Max ${std.json.encode(bound)}.") }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, " ")) }
+}

@@ -1,0 +1,120 @@
+/// The arguments of the tools; each tool's own stand in its file.
+namespace nz.mcp.params
+
+/// The names of the whole numbers Rust reads as `u64`; it reads the others as `usize` and says so in its errors.
+priv const WIDE: [str; 4] = ["index", "timeout_s", "expected_revision", "baseVersion"]
+
+/// `serde_json::from_value`, with serde's words for what is wrong.
+fn decoded<T: std.Json>(arguments: nz.serde.Value) -> Result<T, str> {
+    let text = std.json.encode(arguments)
+    match try std.json.decode<T>(text) {
+        .Ok(args) => .Ok(args)
+        .Err(bad) => {
+            let why = nz.serde.message(bad, text)
+            let wide = nz.mcp.rules.is_in(WIDE, name_before(text, bad.at))
+            .Err(if why.ends_with(", expected u64") && !wide { why.replace(", expected u64", ", expected usize") } else { why })
+        }
+    }
+}
+
+/// The name of the field whose value holds the byte at `at`.
+priv fn name_before(json: str, at: u64) -> str {
+    let end = std.num.min(at, json.len())
+    while end > 0 && !(json.byte(end - 1) == ':' && end > 1 && json.byte(end - 2) == '"') { end -= 1 }
+    if end < 2 { return "" }
+    let start = end - 2
+    while start > 0 && json.byte(start - 1) != '"' { start -= 1 }
+    json[start..end - 2].clone()
+}
+
+/// The arguments of a tool, or what is wrong with them.
+fn read<T: std.Json>(arguments: nz.serde.Value) -> T fails { nz.model.Error } {
+    match decoded<T>(arguments) {
+        .Ok(args) => args
+        .Err(why) => fail nz.model.Error.new(why).context("INVALID_ARGUMENTS")
+    }
+}
+
+/// Two numbers in a list, such as a range or a point.
+@derive(Copy, Eq, Show)
+pub struct Pair<T> { pub a: T, pub b: T }
+
+/// `[x, y, w, h]`.
+@derive(Copy, Eq, Show)
+pub struct Region { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// Reads a list of exactly `count` items.
+priv fn listed<T: std.Json>(bytes: [u8], mut at: u64, depth: u64, count: u64) -> Vec<T> fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start >= bytes.len() || bytes[start] != '[' { fail std.json.Bad { at: start, field: .None, expected: "an array of length $count", found: .Other } }
+    let all: Vec<T> = []
+    let p = std.json.skip_ws(bytes, start + 1)
+    while p < bytes.len() && bytes[p] != ']' {
+        if all.len() < count { all.push(std.Json.from_json_at<T>(bytes, mut p, depth + 1)?) } else {
+            std.json.skip_value_at(bytes, mut p, depth + 1)?
+            let more = std.json.skip_ws(bytes, p)
+            let n = count + 1
+            while more < bytes.len() && bytes[more] == ',' {
+                more = std.json.skip_ws(bytes, more + 1)
+                std.json.skip_value_at(bytes, mut more, depth + 1)?
+                more = std.json.skip_ws(bytes, more)
+                n += 1
+            }
+            fail std.json.Bad { at: start, field: .None, expected: "invalid length $n, expected fewer elements in array", found: .Other }
+        }
+        p = std.json.skip_ws(bytes, p)
+        if p < bytes.len() && bytes[p] == ',' { p = std.json.skip_ws(bytes, p + 1) }
+    }
+    if all.len() < count { fail std.json.Bad { at: start, field: .None, expected: "invalid length ${all.len()}, expected an array of length $count", found: .Other } }
+    at = p + 1
+    all
+}
+
+impl<T: std.Json + std.Clone> std.Json for Pair<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json<T>(x.a, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json<T>(x.b, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let all = listed<T>(bytes, mut at, depth, 2)?
+        let second = all.pop() ?? fail nz.serde.missing(0, "value")
+        let first = all.pop() ?? fail nz.serde.missing(0, "value")
+        Pair { a: first, b: second }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "value") }
+}
+
+impl std.Json for Region {
+    fn to_json(r: Self, mut out: [u8], mut at: u64) {
+        let all: Vec<f32> = [r.x, r.y, r.w, r.h]
+        std.Json.to_json(all, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let all = listed<f32>(bytes, mut at, depth, 4)?
+        Region { x: all[0], y: all[1], w: all[2], h: all[3] }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "value") }
+}
+
+/// Captions over these clips with everything else as the project and the creator's style have it.
+fn Captions.over(move clip_ids: Vec<str>) -> Captions { Captions { clip_ids: .Some(clip_ids), ..Captions.default() } }
+
+fn CutToBeats.options(c: CutToBeats) -> nz.mcp.beats.Options {
+    let changes: Vec<nz.mcp.beats.Change> = if c.changes is .Some(asked) { asked.clone() } else { [] }
+    nz.mcp.beats.Options {
+        music_clip_id: c.music_clip_id.clone(),
+        every: c.every,
+        changes,
+        shots: c.shots.clone(),
+        end_us: c.end_us,
+        keep_video_sound: c.video_sound is .Some(.Keep),
+    }
+}
+
+/// The look captions get when nobody chose one: the first built-in style.
+fn default_look() -> nz.model.edit.CaptionPreset { nz.model.edit.caption_presets()[0].clone() }

@@ -1,0 +1,50 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Waveform {
+    pub range_us: Option<Pair<i64>>
+    pub each_cut: Option<bool>
+    pub width: Option<u32>
+}
+
+namespace nz.mcp.tools.get_waveform
+
+const ABOUT: str = "Hear your cuts: draw range_us=[start,end) of the timeline (at most 60 s; a second or two around a cut reads best) as ONE PNG. The waveform is the speech as heard (the sound of the heard clips: videos and the user's own sound files such as a voice-over, sound library music left out), peaks from -60 dBFS so breaths and room noise show; under it the transcript's words at their times. At every cut an orange line with its time, and shaded beyond it up to 0.5 s of the source the cut threw away on each side: the rest of the clip that stops there, then the lead-in of the clip that starts there, the whole skipped part when it is under 1 s, a dashed line where more lies between or another file starts. Sound that runs on from a line into the shade was cut off, such as the end of a word; sound kept right beside a line with no word over it is usually a breath or noise the cut kept, though word times can miss a syllable. Words in the shade are cut out, red words are split by a cut. The text part lists cuts {t_us, split_words} and untranscribed asset_ids, whose words are missing. each_cut: true draws instead one picture of each cut in range_us (the whole timeline when left out), a second on each side of it, in the order of cuts, which then also give each picture's range_us; at most 16 a call, and next_from_us, when not null, is where to start range_us of the next call, just after the last cut shown. width: pixels, 400-2400, default 1200, or 600 with each_cut. AUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then call again. Missing media is an error."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "each_cut": {
+   "description": "One picture of each cut in the range, a second on each side of it, at most 16 a call.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "Half-open timeline range, at most 60 s; with each_cut the part whose cuts to draw, the whole timeline when\nleft out.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "width": {
+   "description": "Picture width in pixels, 400 to 2400, default 1200, or 600 for each cut.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Waveform, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_waveform") }

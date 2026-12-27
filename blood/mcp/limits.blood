@@ -1,0 +1,25 @@
+/// How large a message may be.
+namespace nz.mcp.limits
+
+const MAX_LINE_BYTES: u64 = 67_108_864
+const MAX_TOOL_BYTES: u64 = MAX_LINE_BYTES - 1024
+/// Eight wire bytes for each pixel: RGBA, what PNG adds, base64 and the JSON around it.
+const MAX_SHEET_PIXELS: u64 = MAX_TOOL_BYTES / 8
+
+fn tool_result(move result: nz.mcp.ToolResult) -> nz.mcp.ToolResult {
+    if is_small(result) || result.to_json().len() <= MAX_TOOL_BYTES { return result }
+    nz.mcp.ToolResult.error("RESULT_TOO_LARGE: use fewer frames, a smaller width or a narrower query")
+}
+
+/// Whether it fits however its texts are escaped, without writing it out: a byte takes at most six, and data beside its
+/// own text no more than that text.
+priv fn is_small(r: nz.mcp.ToolResult) -> bool {
+    let bytes = 0u64
+    for part in r.content {
+        bytes += match part {
+            .Text(words) => words.len()
+            .Image { data, mime } => data.len() + mime.len()
+        }
+    }
+    bytes * 12 + 1024 <= MAX_TOOL_BYTES
+}

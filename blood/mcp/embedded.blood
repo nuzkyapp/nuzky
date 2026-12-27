@@ -1,0 +1,11 @@
+/// The files the program carries: the guides, presets, the sample and the schemas' shared types.
+namespace nz.mcp.embedded
+
+/// The file `name` of `native/embedded.c`, which has to be one of them.
+fn text(name: str) -> str needs { nz.mcp.Native } {
+    let size = nz.mcp.Native.file_size(name)
+    assert size >= 0
+    let bytes = Vec.filled<u8>(size.to_u64(), 0)
+    nz.mcp.Native.file_read(name, mut bytes.slice_mut(0, size.to_u64()))
+    std.text.from_utf8(bytes) ?? ""
+}
