@@ -1,0 +1,262 @@
+namespace nz.model.edit
+
+priv fn plain_segment(start_us: i64, end_us: i64, text: str) -> CaptionSegment {
+    CaptionSegment { start_us, end_us, text: text.clone(), words: [], reading: .None }
+}
+
+priv fn plain_style(size: f32) -> nz.model.TextStyle fails { std.json.Bad } {
+    std.json.decode<nz.model.TextStyle>("{\"fontSize\":$size,\"color\":\"#fff\",\"strokeColor\":\"#000\"}")?
+}
+
+priv fn captions(move segments: Vec<CaptionSegment>, move style: nz.model.TextStyle) -> EditCmd {
+    EditCmd.AddCaptions { segments, style, anim_in: .None, anim_out: .None, transform: .None, translation: .None }
+}
+
+priv fn replacing(track: str, move segments: Vec<CaptionSegment>, move style: nz.model.TextStyle) -> EditCmd {
+    EditCmd.ReplaceCaptions { track_id: track.clone(), segments, style, anim_in: .None, anim_out: .None, transform: .None, ranges: .None }
+}
+
+priv fn caption_tracks(p: nz.model.Project) -> Vec<nz.model.Track> { [t.clone() for t in p.tracks if t.is_captions()] }
+
+test "captions replace previous caption track" {
+    let p = test_project()?
+    let style = std.json.decode<nz.model.TextStyle>(r##"{"fontSize":70.0,"color":"#fff","bold":true,"strokeWidth":5.0,"strokeColor":"#000"}"##)?
+    let _ = p.changed(captions([plain_segment(0, 1_200_000, "Ahoj"), plain_segment(1_000_000, 2_000_000, "světe")], style.clone()))?
+    let track = caption_tracks(p)[0].id.clone()
+    let _ = p.changed(replacing(track, [plain_segment(0, 1_000_000, "Znovu")], style.clone()))?
+    let made = caption_tracks(p)
+    assert made.len() == 1 && made[0].clips.len() == 1
+    let _ = p.changed(captions([plain_segment(0, 1_000_000, "Druhá")], style.clone()))?
+    assert caption_tracks(p).len() == 2
+    let title = p.added(title_at(5_000_000, "Title")?)?
+    let titles = track_of(p, title)?.id
+    assert (try p.changed(replacing(titles, [plain_segment(0, 1_000_000, "X")], style.clone()))) is .Err(_)
+    let first = caption_tracks(p)[0].id.clone()
+    let _ = p.changed(replacing(first, [plain_segment(0, 1_000_000, "Y")], style.clone()))?
+    assert text_of(clip_of(p, title)?)?.text == "Title"
+}
+
+@derive(Copy, Eq, Show)
+priv struct SpedPiece { from: i64, to: i64, source: i64, speed: f32, pitch: bool }
+
+test "speeding up a range keeps every track in sync" {
+    let p = nz.model.Project.new("t")
+    let _ = p.changed(EditCmd.AddAssets { assets: [test_asset("v", .Video, 10), test_asset("song", .Audio, 20)] })?
+    let _ = p.changed(test_add("v", .None))?
+    let _ = p.changed(test_add("song", .Some(0)))?
+    let _ = p.changed(read_cmd(r##"{"type":"addCaptions","segments":[{"startUs":1000000,"endUs":5000000,"text":"ahoj svete","words":[{"text":"ahoj","startUs":1000000,"endUs":1400000},{"text":"svete","startUs":4500000,"endUs":4900000}]}],"style":{"fontSize":60.0,"color":"#ffffff"}}"##)?)?
+    let music = music_track(p)?
+    let range = TimeRange { start_us: 2_000_000, end_us: 4_000_000 }
+    let _ = p.changed(EditCmd.SpeedUpRanges { ranges: [range], speed: 4.0, keep_track_ids: .None })?
+    let main: Vec<SpedPiece> = []
+    for c in p.tracks[0].clips {
+        let m = media_of(c)?
+        main.push(SpedPiece { from: c.start_us, to: c.end_us(), source: m.source_in_us, speed: m.speed, pitch: m.keep_pitch })
+    }
+    assert main == [
+        SpedPiece { from: 0, to: 2_000_000, source: 0, speed: 1.0, pitch: false },
+        SpedPiece { from: 2_000_000, to: 2_500_000, source: 2_000_000, speed: 4.0, pitch: true },
+        SpedPiece { from: 2_500_000, to: 8_500_000, source: 4_000_000, speed: 1.0, pitch: false },
+    ]
+    assert music_track(p)? == music
+    let caption = captions_of(p)[0].clone()
+    assert (caption.start_us, caption.end_us()) == (1_000_000, 3_500_000)
+    assert [caption.start_us + w.start_us for w in text_of(caption)?.words] == [1_000_000, 3_000_000]
+    let fast = p.tracks[0].clips[1].id.clone()
+    let _ = p.changed(update(fast, "\"speed\":5")?)?
+    let before = p.duration_us()
+    let piece = p.tracks[0].clips[1].clone()
+    let over = TimeRange { start_us: piece.start_us, end_us: piece.end_us() }
+    let _ = p.changed(EditCmd.SpeedUpRanges { ranges: [over], speed: 8.0, keep_track_ids: .None })?
+    assert media_of(p.tracks[0].clips[1])?.speed == 10.0
+    assert before - p.duration_us() == piece.duration_us / 2
+    let short = TimeRange { start_us: 1_000_000, end_us: 1_050_000 }
+    let _ = p.changed(EditCmd.SpeedUpRanges { ranges: [short], speed: 6.0, keep_track_ids: .None })?
+    let sped = p.tracks[0].clips[1].clone()
+    assert sped.duration_us == min_duration(p)
+    assert (sped.duration_us.to_f64() * media_of(sped)?.speed.to_f64() - 50_000.0).abs() < 1.0
+    for speed in [1.0f32, 0.5, 11.0, std.f32.NAN] {
+        assert (try p.changed(EditCmd.SpeedUpRanges { ranges: [over], speed, keep_track_ids: .None })) is .Err(_)
+    }
+}
+
+test "captions with equal starts merge instead of overlapping" {
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let segments: Vec<CaptionSegment> = [plain_segment(0, 1_000_000, "first"), plain_segment(0, 2_000_000, "second"), plain_segment(1_500_000, 3_000_000, "third")]
+        let clips = caption_clips(segments, plain_style(40.0)?, (.None, .None), .None, nz.model.Project.new("c").canvas, 33_334)?
+        assert [(c.start_us, c.end_us()) for c in clips] == [(0, 1_500_000), (1_500_000, 3_000_000)]
+        assert text_of(clips[0])?.text == "first second"
+    }
+}
+
+test "ripple delete keeps all tracks in sync" {
+    let p = test_project()?
+    let _ = p.changed(test_add("a", .None))?
+    let _ = p.changed(test_add("m", .Some(0)))?
+    let title = p.added(title_at(2_000_000, "hi")?)?
+    let music = music_track(p)?.id
+    let ranges: Vec<(i64, i64)> = [(3_000_000, 3_500_000), (1_000_000, 2_000_000), (1_500_000, 2_000_000)]
+    let _ = p.changed(ripple(ranges, .Some([music])))?
+    assert main_layout(p) == [(0, 1000), (1000, 1000), (2000, 1500)]
+    let sources: Vec<i64> = []
+    for c in p.tracks[0].clips { sources.push(media_of(c)?.source_in_us / 1000) }
+    assert sources == [0, 2000, 3500]
+    let texts: Vec<(i64, i64)> = []
+    for t in p.tracks { if t.kind is .Text { for c in t.clips { texts.push((c.start_us / 1000, c.end_us() / 1000)) } } }
+    assert texts == [(2000, 3500)] && clip_of(p, title)?.start_us == 2_000_000
+    let kept = music_track(p)?
+    assert (kept.clips[0].start_us, kept.clips[0].duration_us) == (0, 20_000_000)
+}
+
+test "ripple delete inside a caption keeps one copy of its text" {
+    let p = test_project()?
+    let _ = p.changed(test_add("a", .None))?
+    let clip_id = p.added(captions([plain_segment(1_000_000, 3_000_000, "jsem se")], plain_style(40.0)?))?
+    let keyframes: Vec<nz.model.Keyframe> = [nz.model.Keyframe { t_us: 1_500_000, transform: std.Default.default(), ease: .Linear }]
+    let _ = p.changed(EditCmd.SetKeyframes { clip_id, keyframes })?
+    let _ = p.changed(ripple([(1_500_000, 2_200_000)], .Some([])))?
+    let left = captions_of(p)
+    assert [(c.start_us, c.end_us()) for c in left] == [(1_500_000, 2_300_000)]
+    assert [k.t_us for k in left[0].keyframes] == [300_000]
+}
+
+test "ripple slivers shift captions and overlay with main" {
+    for i in 0u64..2 {
+        let ranges: Vec<(i64, i64)> = if i == 0 { [(10_000, 1_000_000)] } else { [(0, 500_000), (510_000, 1_000_000)] }
+        let p = test_project()?
+        let _ = p.changed(test_add("a", .None))?
+        let _ = p.changed(captions([plain_segment(2_000_000, 3_000_000, "aligned")], plain_style(40.0)?))?
+        let overlay = p.tracks[0].clone()
+        overlay.id = "overlay"
+        overlay.clips[0].id = "overlay-clip"
+        overlay.clips[0].start_us = 2_000_000
+        overlay.clips[0].duration_us = 1_000_000
+        p.tracks.push(overlay)
+        let _ = p.changed(ripple(ranges, .Some([])))?
+        assert main_layout(p) == [(0, 4000)] && media_of(p.tracks[0].clips[0])?.source_in_us == 1_000_000
+        for ti in 1..p.tracks.len() { assert p.tracks[ti].clips[0].start_us == 1_000_000 }
+    }
+}
+
+/// Five seconds of video with one karaoke caption over 1 s to 4 s.
+priv fn karaoke() -> (nz.model.Project, str) fails { nz.model.Error, std.json.Bad } {
+    let p = test_project()?
+    let _ = p.changed(test_add("a", .None))?
+    let id = p.added(read_cmd(r##"{"type":"addCaptions","segments":[{"startUs":1000000,"endUs":4000000,"text":"Dneska vám ukážu jak","words":[{"text":"Dneska","startUs":1000000,"endUs":1400000},{"text":"vám","startUs":1500000,"endUs":1900000},{"text":"ukážu","startUs":2400000,"endUs":2900000},{"text":"jak","startUs":3200000,"endUs":3800000}]}],"style":{"fontSize":95.0,"color":"#ffffff","strokeWidth":7.5,"highlight":"#ffe14d"}}"##)?)?
+    (p, id)
+}
+
+/// The word a karaoke caption marks at timeline time `t_us`.
+priv fn spoken_at(p: nz.model.Project, t_us: i64) -> Option<str> {
+    for t in p.tracks {
+        if !t.is_captions() { continue }
+        for c in t.clips {
+            if !c.contains(t_us) { continue }
+            let .Text(said) = c.content else { return .None }
+            let .Some(r) = nz.model.spoken_word(said.text, said.words, t_us - c.start_us) else { return .None }
+            return .Some(said.text[r.from..r.to].clone())
+        }
+    }
+    .None
+}
+
+priv fn spoken(p: nz.model.Project) -> Vec<Option<str>> { [spoken_at(p, i * 50_000) for i in 0i64..100] }
+
+test "karaoke words stay on their moments through split trim duplicate and cuts" {
+    let (p, id) = karaoke()?
+    let before = spoken(p)
+    assert before[20] == .Some("Dneska") && before[50] == .Some("ukážu") && before[42] == .None
+    let halves = p.clone()
+    let _ = halves.changed(split(id, 2_200_000))?
+    assert halves.tracks[1].clips.len() == 2
+    assert spoken(halves) == before
+    let shorter = p.clone()
+    let _ = shorter.changed(EditCmd.TrimClip { clip_id: id.clone(), start_us: 1_450_000, duration_us: 2_550_000, source_in_us: .None })?
+    for i in 0u64..100 { assert spoken_at(shorter, i.to_i64() * 50_000) == if i < 29 { .None } else { before[i].clone() } }
+    let twice = p.clone()
+    let copy = twice.added(EditCmd.DuplicateClip { clip_id: id.clone() })?
+    let start = clip_of(twice, copy)?.start_us
+    for i in 0i64..60 { assert spoken_at(twice, start + i * 50_000) == spoken_at(p, 1_000_000 + i * 50_000) }
+    for (from, to) in [(1_300_000i64, 2_000_000i64), (3_000_000, 3_500_000), (500_000, 1_600_000)] {
+        let cut = p.clone()
+        let _ = cut.changed(ripple([(from, to)], .None))?
+        for i in 0u64..100 {
+            let t = i.to_i64() * 50_000
+            if t >= from && t < to { continue }
+            let at = if t < from { t } else { t - (to - from) }
+            let there = false
+            for c in cut.tracks[1].clips { if c.contains(at) { there = true } }
+            if there { assert spoken_at(cut, at) == before[i] }
+        }
+    }
+}
+
+priv fn left_by(p: nz.model.Project, from_ms: i64, to_ms: i64) -> Vec<(i64, i64, str)> fails { nz.model.Error } {
+    let cut = p.clone()
+    let _ = cut.changed(ripple([(from_ms * 1000, to_ms * 1000)], .None))?
+    let out: Vec<(i64, i64, str)> = []
+    for c in captions_of(cut) { out.push((c.start_us / 1000, c.end_us() / 1000, text_of(c)?.text)) }
+    out
+}
+
+test "a cut takes its words out of the captions" {
+    let (p, id) = karaoke()?
+    assert left_by(p, 1300, 2000)? == [(1000, 1300, "Dneska"), (1300, 3300, "ukážu jak")]
+    assert left_by(p, 500, 1950)? == [(500, 2550, "ukážu jak")]
+    assert left_by(p, 900, 3900)?.is_empty()
+    let halves = p.clone()
+    let _ = halves.changed(split(id, 2_200_000))?
+    assert left_by(halves, 1950, 2150)? == [(1000, 1950, "Dneska vám"), (2000, 3800, "Dneska vám ukážu jak")]
+    let typed = p.clone()
+    let _ = typed.changed(update(id, "\"text\":\"Ahoj\"")?)?
+    assert left_by(typed, 1300, 2000)? == [(1300, 3300, "Ahoj")]
+}
+
+priv fn said(start_us: i64, text: str, words: Vec<(str, i64)>) -> CaptionSegment {
+    let timed = [nz.model.CaptionWord { text: w.0.clone(), start_us: w.1, end_us: w.1 + 200_000, marked: .None } for w in words]
+    CaptionSegment { start_us, end_us: start_us + 500_000, text: text.clone(), words: timed, reading: .None }
+}
+
+test "caption words must spell the caption and survive merging" {
+    let style = std.json.decode<nz.model.TextStyle>(r##"{"fontSize":95.0,"color":"#ffffff","highlight":"#ffe14d"}"##)?
+    let p = test_project()?
+    assert (try p.changed(captions([said(0, "Ahoj světe", [("Ahoj", 0), ("svete", 250_000)])], style.clone()))) is .Err(why)
+        && why.message.contains("Caption words must be the caption text")
+    let merged: Vec<CaptionSegment> = [
+        said(0, " Ahoj ", [("Ahoj", 0)]),
+        said(10_000, "světe", [("světe", 250_000)]),
+        said(1_000_000, "bez", [("bez", 1_000_000)]),
+        said(1_010_000, "slov", []),
+    ]
+    let _ = p.changed(captions(merged, style))?
+    let made = captions_of(p)
+    let first = text_of(made[0])?
+    assert first.text == "Ahoj světe" && [w.start_us for w in first.words] == [0, 250_000]
+    assert spoken_at(p, 300_000) == .Some("světe")
+    let second = text_of(made[1])?
+    assert second.text == "bez slov" && second.words.is_empty()
+}
+
+priv fn fix(start_us: i64, original: str, text: str) -> nz.model.WordCorrection {
+    nz.model.WordCorrection { asset_id: "a", source_start_us: start_us, original: original.clone(), text: text.clone() }
+}
+
+test "correct words sets replaces and removes and undoes in one step" {
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)), Drawing.None } {
+        let editor = Editor.new(test_project()?)
+        let before = editor.project.clone()
+        let _ = editor.apply(EditCmd.CorrectWords { corrections: [fix(500_000, "oka", " okna "), fix(900_000, "to", "tu")] }, .None)?
+        assert editor.project.word_corrections == [fix(500_000, "oka", "okna"), fix(900_000, "to", "tu")]
+        let _ = editor.apply(EditCmd.CorrectWords { corrections: [fix(500_000, "oka", "okno")] }, .None)?
+        let _ = editor.apply(EditCmd.CorrectWords { corrections: [fix(900_000, "to", "to")] }, .None)?
+        assert editor.project.word_corrections == [fix(500_000, "oka", "okno")]
+        let _ = editor.apply(EditCmd.CorrectWords { corrections: [fix(500_000, "okno", "okna")] }, .None)?
+        assert editor.project.word_corrections.len() == 2
+        let unknown = nz.model.WordCorrection { asset_id: "gone", ..fix(0, "a", "b") }
+        let kept = editor.project.clone()
+        assert (try editor.apply(EditCmd.CorrectWords { corrections: [unknown] }, .None)) is .Err(_)
+        assert editor.project == kept
+        for _ in 0u64..4 { let _ = editor.undo() }
+        assert editor.project == before
+    }
+}

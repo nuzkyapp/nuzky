@@ -1,11 +1,311 @@
 namespace nz.model.edit
 
-priv fn apply_ranges(mut _p: nz.model.Project, move cmd: EditCmd, mut _out: EditOutcome) fails { nz.model.Error } {
+priv fn apply_ranges(mut p: nz.model.Project, move cmd: EditCmd, mut out: EditOutcome) needs { Ids } fails { nz.model.Error } {
     match move cmd {
-        .RestoreSpeechCuts { .. } => fail not_ported("restoreSpeechCuts")
-        .SpeedUpRanges { .. } => fail not_ported("speedUpRanges")
-        .ZoomRanges { .. } => fail not_ported("zoomRanges")
-        .ApplyMotion { .. } => fail not_ported("applyMotion")
+        .RestoreSpeechCuts { ids } => restore_speech_cuts(mut p, ids, mut out)?
+        .SpeedUpRanges { ranges, speed, keep_track_ids } => {
+            let kept = kept_tracks(p, keep_track_ids)?
+            speed_up_ranges(mut p, ranges, speed, kept)?
+        }
+        .ZoomRanges { ranges } => zoom_ranges(mut p, ranges, mut out)?
+        .ApplyMotion { clip_id, range, kind, strength } => apply_motion(mut p, clip_id, range, kind, strength, mut out)?
         _ => fail wrong_group()
+    }
+}
+
+/// Which tracks a ripple cut leaves alone: `ids`, or by default the tracks kept in place.
+priv fn kept_tracks(p: nz.model.Project, ids: Option<Vec<str>>) -> Vec<bool> fails { nz.model.Error } {
+    if ids is .Some(named) {
+        for id in named { if track_index(p, id) is .None { fail bad("Unknown track in keepTrackIds: $id") } }
+    }
+    let out: Vec<bool> = []
+    for t in p.tracks {
+        let kept = match ids { .Some(named) => named.contains(t.id), .None => stays_in_place(t) }
+        out.push(kept || (t.locked && t.id != MAIN_TRACK))
+    }
+    out
+}
+
+/// The ranges a ripple cut takes out, merged, with the slivers of main-track clips it would leave, which packing
+/// removes too; moves thumbnails with the picture.
+@overflow(wrap)
+priv fn ripple_ranges(mut p: nz.model.Project, move ranges: Vec<TimeRange>, kept: [bool], min: i64) -> Vec<TimeRange> {
+    let merged = merge_ranges(ranges)
+    let .Some(main) = track_index(p, MAIN_TRACK) else { return merged }
+    if kept[main] { return merged }
+    let slivers: Vec<TimeRange> = []
+    for clip in p.tracks[main].clips {
+        let (start, end) = (clip.start_us, clip.end_us())
+        for range in merged {
+            let until = std.num.min(range.start_us, end)
+            if start < until && until - start < min { slivers.push(TimeRange { start_us: start, end_us: until }) }
+            start = std.num.max(start, range.end_us)
+            if start >= end { break }
+        }
+        if start < end && end - start < min { slivers.push(TimeRange { start_us: start, end_us: end }) }
+    }
+    merged.append_copy(slivers)
+    merged = merge_ranges(merged)
+    for thumbnail in mut p.thumbnails {
+        let t = thumbnail.time_us
+        for r in merged { thumbnail.time_us -= std.num.max(std.num.min(t, r.end_us) - r.start_us, 0) }
+    }
+    merged
+}
+
+priv fn ripple_delete_ranges(mut p: nz.model.Project, move ranges: Vec<TimeRange>, kept: [bool], min: i64) needs { Ids } {
+    let cut = ripple_ranges(mut p, ranges, kept, min)
+    cut.reverse()
+    for range in cut {
+        for ti in 0..p.tracks.len() { if !kept[ti] { ripple_delete_track(mut p, ti, range, min) } }
+    }
+}
+
+@overflow(wrap)
+priv fn zoom_ranges(mut p: nz.model.Project, move ranges: Vec<ZoomRange>, mut out: EditOutcome) needs { Ids } fails { nz.model.Error } {
+    if ranges.is_empty() { fail bad("Give at least one range to zoom") }
+    for r in ranges {
+        if !(r.start_us >= 0 && r.end_us > r.start_us) {
+            fail bad("A zoom range must start at 0 or later and end after it starts")
+        }
+        if !(r.scale.is_finite() && r.scale >= MIN_ZOOM_SCALE && r.scale <= MAX_ZOOM_SCALE) {
+            fail bad("Zoom must be between ${nz.model.display_f64(MIN_ZOOM_SCALE)}x and ${nz.model.display_f64(MAX_ZOOM_SCALE)}x")
+        }
+    }
+    ranges.sort_by_key { r => r.start_us }
+    for i in 1..ranges.len() { if ranges[i - 1].end_us > ranges[i].start_us { fail bad("Zoom ranges must not overlap") } }
+    let .Some(main) = track_index(p, MAIN_TRACK) else { return }
+    let zoomed_until: i64 = 0
+    for range in ranges {
+        let start = std.num.max(range.start_us, zoomed_until)
+        let ids = [c.id.clone() for c in p.tracks[main].clips if c.start_us < range.end_us && c.end_us() > start]
+        for id in ids {
+            let .Some(ci) = p.tracks[main].clips.find_index({ c => c.id == id }) else { continue }
+            if !(p.tracks[main].clips[ci].content is .Media(_)) { continue }
+            if !p.tracks[main].clips[ci].keyframes.is_empty() {
+                if !out.skipped.contains(id) { out.skipped.push(id.clone()) }
+                continue
+            }
+            let .Some((a, b)) = zoomed_part(p.tracks[main].clips, ci, start, range.end_us) else { continue }
+            let (c0, c1) = (p.tracks[main].clips[ci].start_us, p.tracks[main].clips[ci].end_us())
+            if b < c1 { let _ = split_clip(mut p, main, ci, b) }
+            let zi = if a > c0 { split_clip(mut p, main, ci, a) } else { ci }
+            let _ = p.tracks[main].clips[zi].edit_media { mut m => {
+                m.transform.scale = (m.transform.scale.to_f64() * range.scale).to_f32()
+            } }
+            zoomed_until = std.num.max(zoomed_until, b)
+        }
+    }
+}
+
+/// The part of clip `ci` a zoom from `start` to `end` scales, moved to the clip's edges where a cut would leave too
+/// little; none when the range only touches the clip.
+@overflow(wrap)
+priv fn zoomed_part(clips: [nz.model.Clip], ci: u64, start: i64, end: i64) -> Option<(i64, i64)> {
+    let clip = clips[ci]
+    let .Media(m) = clip.content else { return .None }
+    let (c0, c1) = (clip.start_us, clip.end_us())
+    let after = if ci + 1 < clips.len() { transition_length(clips[ci + 1]) } else { 0 }
+    let head = std.num.max(std.num.max(animation_length(clip.anim_in), transition_length(clip)), 2 * m.fade_in_us)
+    let tail = std.num.max(std.num.max(animation_length(clip.anim_out), after), 2 * m.fade_out_us)
+    let (a, b) = (std.num.max(start, c0), std.num.min(end, c1))
+    if a > c0 && a - c0 < std.num.max(MIN_ZOOM_PIECE_US, head) { a = c0 }
+    if b < c1 && c1 - b < std.num.max(MIN_ZOOM_PIECE_US, tail) { b = c1 }
+    let whole = a == c0 && b == c1
+    let needs = std.num.max(std.num.max(MIN_ZOOM_PIECE_US, if a == c0 { head } else { 0 }), if b == c1 { tail } else { 0 })
+    if !whole && b - a < needs { .None } else { .Some((a, b)) }
+}
+
+priv fn animation_length(animation: Option<nz.model.Animation>) -> i64 { if animation is .Some(a) { a.duration_us } else { 0 } }
+
+priv fn transition_length(clip: nz.model.Clip) -> i64 { if clip.transition_in is .Some(t) { t.duration_us } else { 0 } }
+
+priv fn speed_up_ranges(mut p: nz.model.Project, move ranges: Vec<TimeRange>, speed: f32, kept: [bool])
+    needs { Ids } fails { nz.model.Error } {
+    let most = nz.model.retime.MAX_SPEED
+    if ranges.is_empty() { fail bad("Give at least one range to speed up") }
+    if !(speed.is_finite() && speed > 1.0 && speed <= most) {
+        fail bad("Speed up to more than 1x and at most ${nz.model.display_f32(most)}x")
+    }
+    for r in ranges {
+        if !(r.start_us >= 0 && r.end_us > r.start_us) { fail bad("A range must start at 0 or later and end after it starts") }
+    }
+    ranges.sort_by_key { r => r.start_us }
+    for i in 1..ranges.len() { if ranges[i - 1].end_us > ranges[i].start_us { fail bad("Ranges to speed up must not overlap") } }
+    let min = min_duration(p)
+    ranges.reverse()
+    for range in ranges { speed_up_range(mut p, range, speed.to_f64(), kept, min) }
+}
+
+/// A range that takes less time from now on: `from..to` takes `sped`.
+@derive(Copy)
+priv struct Hurry { from: i64, to: i64, sped: i64 }
+
+@overflow(wrap)
+priv fn Hurry.at(h: Hurry, t: i64) -> i64 {
+    let length = h.to - h.from
+    if t <= h.from { return t }
+    if t >= h.to { return t - (length - h.sped) }
+    h.from + ((t - h.from).to_f64() * h.sped.to_f64() / length.to_f64()).round().to_i64()
+}
+
+@overflow(wrap)
+priv fn speed_up_range(mut p: nz.model.Project, range: TimeRange, asked: f64, kept: [bool], min: i64) needs { Ids } {
+    let (a, b) = (range.start_us, range.end_us)
+    let speed = std.f64.min(asked, (nz.model.retime.MAX_SPEED / fastest(p, range, kept)).to_f64())
+    let length = b - a
+    let sped = (length.to_f64() / speed).round().to_i64()
+    if sped < min {
+        sped = min
+        speed = length.to_f64() / min.to_f64()
+    }
+    if sped >= length { return }
+    for ti in 0..p.tracks.len() {
+        if kept[ti] { continue }
+        for at in [b, a] {
+            for ci in 0..p.tracks[ti].clips.len() {
+                let c = p.tracks[ti].clips[ci]
+                if c.start_us < at && at < c.end_us() && source_limit(p, c) is .Some(_) {
+                    let _ = split_keeping_cuts(mut p, ti, ci, at)
+                    break
+                }
+            }
+        }
+    }
+    let hurry = Hurry { from: a, to: b, sped }
+    for thumbnail in mut p.thumbnails { thumbnail.time_us = hurry.at(thumbnail.time_us) }
+    for ti in 0..p.tracks.len() {
+        if kept[ti] { continue }
+        for ci in 0..p.tracks[ti].clips.len() {
+            let timed = source_limit(p, p.tracks[ti].clips[ci]) is .Some(_)
+            if p.tracks[ti].clips[ci].end_us() <= a { continue }
+            if p.tracks[ti].clips[ci].start_us >= b {
+                p.tracks[ti].clips[ci].start_us -= length - sped
+                continue
+            }
+            hurry_clip(mut p.tracks[ti].clips[ci], hurry, speed, timed)
+        }
+    }
+}
+
+/// The highest speed a file plays at in the range, at least 1.
+priv fn fastest(p: nz.model.Project, range: TimeRange, kept: [bool]) -> f32 {
+    let most: f32 = 1.0
+    for ti in 0..p.tracks.len() {
+        if kept[ti] { continue }
+        for c in p.tracks[ti].clips {
+            if c.start_us >= range.end_us || range.start_us >= c.end_us() || source_limit(p, c) is .None { continue }
+            let .Media(m) = c.content else { continue }
+            most = std.f32.max(most, m.speed)
+            for point in m.ramp { most = std.f32.max(most, point.speed) }
+        }
+    }
+    most
+}
+
+@overflow(wrap)
+priv fn hurry_clip(mut clip: nz.model.Clip, hurry: Hurry, speed: f64, timed: bool) {
+    let (was_at, was_end) = (clip.start_us, clip.end_us())
+    let from = hurry.at(was_at)
+    let duration = std.num.max(hurry.at(was_end) - from, 1)
+    for k in mut clip.keyframes { k.t_us = hurry.at(was_at + k.t_us) - from }
+    one_keyframe_a_moment(mut clip)
+    let _ = clip.edit_text { mut t => {
+        for w in mut t.words {
+            w.start_us = hurry.at(was_at + w.start_us) - from
+            w.end_us = hurry.at(was_at + w.end_us) - from
+        }
+    } }
+    if timed { let _ = clip.edit_media { mut m => hurry_media(mut m, speed) } }
+    let _ = clip.edit_graphic { mut g => {
+        if was_at <= hurry.from && hurry.to <= was_end {
+            let saved = hurry.to - hurry.from - hurry.sped
+            nz.model.scene.shift_scene(mut g.scene, mut g.cues, g.offset_us + hurry.to - saved - was_at, -saved)
+            g.scene_us -= saved
+        } else {
+            nz.model.scene.retime_edges(mut g.scene_us, mut g.offset_us, (was_at, was_end), (from, from + duration))
+        }
+    } }
+    clip.start_us = from
+    clip.duration_us = duration
+}
+
+priv fn hurry_media(mut m: nz.model.MediaClip, speed: f64) {
+    if m.ramp.is_empty() {
+        if m.speed == 1.0 { m.keep_pitch = true }
+        m.speed = std.f32.min((m.speed.to_f64() * speed).to_f32(), nz.model.retime.MAX_SPEED)
+        return
+    }
+    let (scaled, mean) = nz.model.retime.scaled_ramp(m.ramp, speed.to_f32())
+    m.ramp = scaled
+    m.speed = mean
+}
+
+/// The clips a motion moves: the one named, or every video and image on the main track under `range`.
+priv fn motion_targets(p: nz.model.Project, clip_id: Option<str>, range: Option<TimeRange>) -> Vec<(u64, u64)> fails { nz.model.Error } {
+    if clip_id is .Some(id) {
+        let (ti, ci) = place_of(p, id)?
+        if !is_picture(p, p.tracks[ti].clips[ci]) { fail bad("Motion moves video and image clips only") }
+        return [(ti, ci)]
+    }
+    let .Some(r) = range else { fail bad("Give a clip or a range for the motion") }
+    let .Some(ti) = track_index(p, MAIN_TRACK) else { fail bad("No main track") }
+    let out: Vec<(u64, u64)> = []
+    for ci in 0..p.tracks[ti].clips.len() {
+        let c = p.tracks[ti].clips[ci]
+        if c.start_us < r.end_us && c.end_us() > r.start_us && is_picture(p, c) { out.push((ti, ci)) }
+    }
+    if out.is_empty() { fail bad("No video or image clip on the main track under the range") }
+    out
+}
+
+priv fn is_picture(p: nz.model.Project, clip: nz.model.Clip) -> bool { p.clip_asset(clip) is .Some(asset) && !(asset.kind is .Audio) }
+
+@overflow(wrap)
+priv fn apply_motion(
+    mut p: nz.model.Project,
+    clip_id: Option<str>,
+    range: Option<TimeRange>,
+    kind: MotionKind,
+    strength: f64,
+    mut out: EditOutcome,
+) fails { nz.model.Error } {
+    if !(strength.is_finite() && strength >= MIN_MOTION_STRENGTH && strength <= MAX_MOTION_STRENGTH) {
+        fail bad("Motion strength must be between ${nz.model.display_f64(MIN_MOTION_STRENGTH)} and ${nz.model.display_f64(MAX_MOTION_STRENGTH)}; 0.1 zooms 10 %")
+    }
+    let targets = motion_targets(p, clip_id, range)?
+    let first = p.tracks[targets[0].0].clips[targets[0].1]
+    let (start, end) = match range { .Some(r) => (r.start_us, r.end_us), .None => (first.start_us, first.end_us()) }
+    if !(end > start && (start >= 0 || clip_id is .Some(_))) {
+        fail bad("A motion range must start at 0 or later and end after it starts")
+    }
+    let min = min_duration(p)
+    let (fx, fy) = motion_centre(p.canvas, kind)
+    let zoom = 1.0 + strength.to_f32()
+    for target in targets {
+        let clip = p.tracks[target.0].clips[target.1]
+        let start_us = clip.start_us
+        if std.num.min(end, clip.end_us()) - std.num.max(start, start_us) < min {
+            if clip_id is .Some(_) { fail bad("The motion range lies outside the clip") }
+            continue
+        }
+        if !clip.keyframes.is_empty() {
+            out.skipped.push(clip.id.clone())
+            continue
+        }
+        let .Media(m) = clip.content else { continue }
+        let base = m.transform.clone()
+        let zoomed = nz.model.Transform {
+            x: base.x + (zoom - 1.0) * (base.x - fx),
+            y: base.y + (zoom - 1.0) * (base.y - fy),
+            scale: base.scale * zoom,
+            ..base.clone()
+        }
+        let pulls = kind is .PullOut
+        let (from, to) = if pulls { (zoomed, base) } else { (base, zoomed) }
+        p.tracks[target.0].clips[target.1].keyframes = [
+            nz.model.Keyframe { t_us: start - start_us, transform: from, ease: .Smooth },
+            nz.model.Keyframe { t_us: end - start_us, transform: to, ease: .Smooth },
+        ]
     }
 }
