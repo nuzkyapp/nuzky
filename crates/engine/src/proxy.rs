@@ -1,5 +1,5 @@
-//! Preview proxies: a light H.264 copy of video that is slow to decode, such as HEVC from phones, made once
-//! in the background. The preview and thumbnails decode it instead of the original once it is there; export
+//! Preview proxies: a light H.264 copy of video this computer does not preview smoothly from the original
+//! (`crate::plays`), such as 4K HEVC from phones, made in the background. The preview and thumbnails decode it instead of the original once it is there; export
 //! never reads it. A proxy keeps the original's frame times, colours and stored orientation, so the two
 //! swap without moving a cut, and differs from it only by compression. It is a pure cache, named after the
 //! file's path, size and time: a missing one only makes the preview slower.
@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use ff::software::scaling;
@@ -23,7 +24,7 @@ use crate::media::{
 
 /// Raised whenever proxies are made differently, so ones made before are made again.
 pub const PROXY_VERSION: &str = "v2";
-const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+pub(crate) const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 /// Proxies are at most 1080p: the preview is at most 1280 px on its longer side. A phone's are 720p, which is that
 /// size, as they take its space and battery.
 const SHORT_SIDE: u32 = if PHONE { 720 } else { 1080 };
@@ -31,6 +32,8 @@ const SHORT_SIDE: u32 = if PHONE { 720 } else { 1080 };
 const LIGHT_SIDE: u32 = 1080;
 /// A keyframe every 15 frames, so a jump decodes at most 14 frames before the one it shows.
 const GOP: u32 = 15;
+/// How often using a proxy is written down.
+const USED_AGAIN: Duration = Duration::from_secs(10 * 60);
 /// Frame times in microseconds, the unit `VideoDecoder` reports them in.
 const TIME_BASE: (i32, i32) = (1, 1_000_000);
 
@@ -43,15 +46,26 @@ pub fn ready(cache_dir: &Path, source: &Path) -> Option<PathBuf> {
     Some(proxy_path(cache_dir, source)).filter(|path| path.exists())
 }
 
+/// Whether the proxy at `path` is there, which counts as using it: one unused for long goes by itself
+/// (`nuzky_core::storage::trim_copies`), by the time of its last change.
+pub fn used(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else { return false };
+    if meta.modified().is_ok_and(|at| at.elapsed().is_ok_and(|unused| unused > USED_AGAIN)) {
+        let file = std::fs::File::options().write(true).open(path);
+        file.and_then(|file| file.set_modified(SystemTime::now())).ok();
+    }
+    true
+}
+
 /// The decoder the preview reads `source` with: its proxy once made, else the file itself.
 pub fn open_decoder(cache_dir: &Path, source: &Path) -> Result<VideoDecoder> {
-    match ready(cache_dir, source) {
+    match ready(cache_dir, source).filter(|proxy| used(proxy)) {
         Some(proxy) => VideoDecoder::open_proxy(&proxy),
         None => VideoDecoder::open_for_seeking(source),
     }
 }
 
-/// Whether the video at `path` should preview from a proxy: HEVC, AV1 and VP9, which phones record and which
+/// Whether the video at `path` may be too slow to preview from the original (`crate::plays` finds out): HEVC, AV1 and VP9, which phones record and which
 /// decode slowly, and anything larger than a proxy. Not stills, nor video with transparency, which a proxy
 /// would show opaque.
 pub fn wanted(path: &Path) -> Result<bool> {
@@ -250,7 +264,7 @@ fn decode_parts(
             if stop.load(Ordering::Relaxed) {
                 bail!("Stopped");
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
         let end = starts.get(part + 1).copied().unwrap_or(i64::MAX);
         if start != i64::MIN {
@@ -338,7 +352,7 @@ fn write_parts(
     let (mut part, mut waiting) = (0, std::collections::BTreeMap::<usize, Vec<Batch>>::new());
     let mut header: Option<Vec<u8>> = None;
     while part < parts {
-        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+        match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(batch) => {
                 let batch = batch?;
                 waiting.entry(batch.part).or_default().push(batch);

@@ -331,9 +331,13 @@ def long_project(r):
     bench['import_s'] = round(time.monotonic() - began, 2)
     r.add_clip(talk.name)
     began = time.monotonic()
-    copies = wait(lambda: (s := r.s.run(JOB, 'proxy')) and len(s) >= 3 and all(x != 'running' for x in s) and s, 900, 0.5)
+    # Each has its copy, or was found to play smoothly without one.
+    ready = lambda video, kind: any((r.work / 'cache/nuzky/proxy').glob(f'{video.stat().st_size}-*.{kind}'))
+    videos = (talk, street, hands)
+    prepared = wait(lambda: all(ready(v, 'mp4') or ready(v, 'plays.json') for v in videos), 900, 0.5)
     bench['preview_copies_s'] = round(time.monotonic() - began, 1)
-    r.check('the preview copies of the three phone videos are made', copies and all(x == 'done' for x in copies), copies)
+    bench['preview_copies'] = [v.name for v in videos if ready(v, 'mp4')]
+    r.check('the three phone videos have a preview copy or play smoothly without one', prepared, r.s.run(JOB, 'proxy'))
 
     r.s.run("window.__nuzky.speech.setState({model: arguments[0], language: 'en'})", MODEL)
     r.s.run("document.querySelector('[data-tab=transcript]').click()")

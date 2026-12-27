@@ -46,11 +46,22 @@ fn look(app: &AppHandle) -> CmdResult<Look> {
     Ok((cache, blocked, keep))
 }
 
-/// Removes what was prepared from media of deleted projects, beside the start of the app.
-pub(crate) fn sweep(cache: std::path::PathBuf) {
-    std::thread::spawn(move || match storage::sweep(&cache, nuzky_core::library::known_projects) {
-        Ok(0) => {}
-        Ok(bytes) => log::info!("freed {bytes} bytes of prepared media no project uses"),
-        Err(error) => log::warn!("Prepared media no project uses stays: {error:#}"),
+/// Removes what was prepared from media of deleted projects and preview copies unused for long, beside the start of the
+/// app.
+pub(crate) fn sweep(app: AppHandle) {
+    std::thread::spawn(move || {
+        match storage::sweep(&app.state::<AppState>().cache_dir, nuzky_core::library::known_projects) {
+            Ok(0) => {}
+            Ok(bytes) => log::info!("freed {bytes} bytes of prepared media no project uses"),
+            Err(error) => log::warn!("Prepared media no project uses stays: {error:#}"),
+        }
+        trim_copies(&app);
     });
+}
+
+/// Removes the preview copies unused for the longest (`nuzky_core::storage::trim_copies`), never the open project's.
+pub(crate) fn trim_copies(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let keep = || Some(storage::kept(&state.cache_dir, &state.project().ok()?.assets));
+    storage::trim_copies(&state.cache_dir, keep);
 }

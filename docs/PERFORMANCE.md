@@ -17,15 +17,15 @@ The first run makes the media in `tmp-test/long-project-<hash>/`, about a minute
 - `street.mov`, `hands.mov`: 15 s of HEVC b-roll without sound. B-roll with sound needs a transcript of its own before the transcript can cut words, so with it the flow could not time cutting.
 - `photo.png`.
 
-The flow imports them, waits for the preview copies, transcribes the talk with the most accurate model, removes retakes and pauses, makes captions, and puts 12 b-roll clips and pictures, 3 titles and a song with its beats on top: 8:56 long, 48 pieces of talk, 41 captions and 105 clips on 5 tracks. Then it measures:
+The flow imports them, waits until the preview copies are made or found not to be needed, transcribes the talk with the most accurate model, removes retakes and pauses, makes captions, and puts 12 b-roll clips and pictures, 3 titles and a song with its beats on top: 8:56 long, 48 pieces of talk, 41 captions and 105 clips on 5 tracks. Then it measures:
 
 | Key | What a person waits for |
 |---|---|
-| `preview_copies_s` | Import until the three phone videos have their lighter preview copies |
+| `preview_copies_s`, `preview_copies` | Import until each of the three phone videos has its lighter preview copy or was found to play smoothly without one, and which got one |
 | `transcribe_s`, `transcribe_phases` | Transcribe until the words show, and when each step of the job started |
 | `open_ms` | Opening the project from another one: `shown` until the timeline draws its clips, `first` until the preview paints, `strips` until every video has its filmstrip. 4 opens |
 | `seek_ms` | A jump to a random time until its frame is painted, and the longest display frame meanwhile. 24 seeks |
-| `scrub` | Dragging the playhead along the ruler for 3 s, 6 s of video a second, with the preview copies (H.264) ready: seeks the drag makes a second, frames of different times painted a second, how long each takes to show after the drag first asked for its time, and how long the last one takes after letting go. 3 drags |
+| `scrub` | Dragging the playhead along the ruler for 3 s, 6 s of video a second, with the preview copies (H.264) ready where there are any: seeks the drag makes a second, frames of different times painted a second, how long each takes to show after the drag first asked for its time, and how long the last one takes after letting go. 3 drags |
 | `play` | 20 s of playing where b-roll, pictures and captions come and go: frames painted, skipped, shown twice, and display frames the page missed. 2 runs |
 | `zoom` | Ctrl + wheel from 4 px a second to 600 and back, a notch a display frame: how long those frames took. 2 sweeps, 144 frames |
 | `transcript_cut_ms`, `transcript_undo_ms` | Delete on a word of the transcript, and Undo, until the project has changed (`applied`) and the next display frame (`drawn`). 5 each |

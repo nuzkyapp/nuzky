@@ -30,6 +30,13 @@ const PREPARED: &[&str] =
     &["pcm", "stems", "voice", "dereverb", "proxy", "strips", "matte", "held", "object", "eyes", "motion", "enhanced"];
 /// How long what was prepared for a deleted project stays, so one put back soon opens as it was.
 const UNUSED_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// How long a preview copy stays after the last project that shows its video was open (`nuzky_engine::proxy::used`).
+const COPY_UNUSED_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// All preview copies together take at most this, about three hours of video, and at most a tenth of the disk space
+/// there would be without them.
+const COPIES_AT_MOST: u64 = 20_000_000_000;
+/// A copy used this recently may be open in another Nuzky process, as one an agent runs.
+const COPY_IN_USE: Duration = Duration::from_secs(60 * 60);
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -196,6 +203,51 @@ pub fn sweep(cache: &Path, listed: impl FnOnce() -> Result<Vec<PathBuf>>) -> Res
         }
     }
     Ok(freed)
+}
+
+/// Removes the preview copies no project used for `COPY_UNUSED_AGE`, then the longest unused ones while all of them take
+/// more than their share of the disk; answers the bytes that came free. `keep` gives the names the open project uses
+/// (`kept`), asked again before each removal as another project may open meanwhile, and `None` when that is not known,
+/// which ends the removing. Copies being made or used within the last hour stay.
+pub fn trim_copies(cache: &Path, keep: impl Fn() -> Option<Vec<String>>) -> u64 {
+    let copies = cache.join("proxy");
+    let free = crate::speech::free_bytes(&copies).unwrap_or(u64::MAX / 2);
+    trim(&copies, |all| COPIES_AT_MOST.min((free + all) / 10), keep)
+}
+
+fn trim(copies: &Path, at_most: impl Fn(u64) -> u64, keep: impl Fn() -> Option<Vec<String>>) -> u64 {
+    let _walk = WALK.lock().unwrap();
+    let now = SystemTime::now();
+    let mut found = Vec::new();
+    walk(copies, &mut |path, meta| {
+        let (name, Ok(used)) = (name_of(path), meta.modified()) else { return };
+        if matches!(Prepared::of(&name), Some(Prepared::From(_))) {
+            found.push((used, path.to_owned(), meta.len()));
+        }
+    });
+    found.sort();
+    let all: u64 = found.iter().map(|(.., bytes)| bytes).sum();
+    let (at_most, mut freed) = (at_most(all), 0);
+    for (used, path, bytes) in found {
+        // A time ahead of the clock counts as just used.
+        let unused = now.duration_since(used).unwrap_or_default();
+        if unused < COPY_IN_USE || (unused < COPY_UNUSED_AGE && all - freed <= at_most) {
+            break;
+        }
+        let Some(keep) = keep() else { break };
+        let name = name_of(&path);
+        if protected(copies, &keep).iter().any(|kept| name.starts_with(kept.as_str())) {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => freed += bytes,
+            Err(error) => log::warn!("Kept {}: {error}", path.display()),
+        }
+    }
+    if freed > 0 {
+        log::info!("freed {freed} bytes of preview copies unused for the longest");
+    }
+    freed
 }
 
 /// All media the projects use, by its `path_key`.
@@ -592,6 +644,40 @@ mod tests {
         for path in stays {
             assert!(path.exists(), "{} went", path.display());
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A copy that goes while its project is open makes the preview stutter, and anything else in the folder may be the
+    /// user's.
+    #[test]
+    fn trimming_removes_the_longest_unused_preview_copies_but_none_in_use_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("trim-{}", nuzky_engine::edit::new_id()));
+        let copies = root.join("proxy");
+        let made = |name: String, days: u64| {
+            let path = copies.join(name);
+            write(&path, 10);
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+            path
+        };
+        let copy = |media: &str, days| made(format!("9-9-{}.v2.mp4", path_key(media)), days);
+        let (forgotten, open, older) = (copy("/forgotten.mov", 40), copy("/open.mov", 50), copy("/older.mov", 5));
+        let (newer, now) = (copy("/newer.mov", 2), copy("/now.mov", 0));
+        let foreign = [made("holiday.mp4".into(), 90), made(format!("9-9-{} copy.v2.mp4", path_key("/a.mov")), 90)];
+        let keep = || Some(vec![format!("9-9-{}.", path_key("/open.mov"))]);
+
+        assert_eq!(trim(&copies, |_| 1000, || None), 0, "nothing goes while the open project is not known");
+        assert_eq!(trim(&copies, |_| 1000, keep), 10, "with room for all, only what was long unused goes");
+        assert!(!forgotten.exists() && open.exists() && older.exists());
+        assert_eq!(trim(&copies, |_| 30, keep), 10, "over the limit, the longest unused goes first");
+        assert!(!older.exists() && newer.exists());
+        let making = std::fs::File::create(copies.join(format!("{}.lock", name_of(&newer)))).unwrap();
+        making.lock().unwrap();
+        assert_eq!(trim(&copies, |_| 0, keep), 0, "the open project's, one being made and one just used stay");
+        drop(making);
+        assert_eq!(trim(&copies, |_| 0, keep), 10);
+        assert!(open.exists() && now.exists() && !newer.exists());
+        assert!(foreign.iter().all(|path| path.exists()));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

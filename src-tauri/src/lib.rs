@@ -1715,7 +1715,7 @@ pub fn run() {
             diagnostics::APP.set(app.handle().clone()).ok();
             app.manage(agent_panel::AgentPanel::default());
             std::thread::spawn(nuzky_core::team::copies::sweep);
-            storage::sweep(store::cache_dir());
+            storage::sweep(app.handle().clone());
             app.manage(remote::Remote::default());
             app.state::<AppState>().session.lock().unwrap().start_pump(app.handle().clone(), events);
             jobs::prepare_media(&app.state::<AppState>(), &project);

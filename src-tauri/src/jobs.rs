@@ -294,14 +294,15 @@ fn ensure_sound(state: &AppState, project: &Project) {
     }
 }
 
-/// Makes the preview proxy of each video that decodes slowly (`nuzky_engine::proxy`), one file at a time; the
-/// preview switches to it once it is there. Jobs are per file. A file that leaves the project stops its proxy,
+/// Makes the preview proxy (`nuzky_engine::proxy`) of each video this computer does not play smoothly from the original
+/// (`nuzky_engine::plays`), one file at a time; the preview switches to it once it is there. Jobs are per file. A file that leaves the project stops its proxy,
 /// and starts it again when it comes back. One that failed, or that the user stopped (`cancel_job`), is not
 /// tried again until the app restarts.
 fn ensure_proxies(state: &AppState, project: &Project) {
     let app = state.app.clone();
     let skipped = state.proxy_skipped.lock().unwrap().clone();
-    for (asset, path) in nuzky_core::prepare::proxies_to_make(project, &state.cache_dir, &state.jobs, &skipped) {
+    for heavy in nuzky_core::prepare::proxies_to_make(project, &state.cache_dir, &state.jobs, &skipped) {
+        let nuzky_core::prepare::Heavy { asset, path, at_once } = heavy;
         let id = format!("proxy:{}", asset.path);
         let Some(flag) = register(&app, &id) else { continue };
         let (worker, job, cache) = (app.clone(), id.clone(), state.cache_dir.clone());
@@ -312,7 +313,7 @@ fn ensure_proxies(state: &AppState, project: &Project) {
             // Video that decodes fast enough needs none; a file that cannot be read shows its error in the preview.
             if !proxy::wanted(&source).unwrap_or(false) {
                 skip(path);
-            } else {
+            } else if !nuzky_engine::plays::smoothly(&cache, &source, at_once, &flag) {
                 let mut rep = Reporter::new(&app, &id, "proxy", format!("Preparing preview of {}", asset.name));
                 let result = catching(|| {
                     proxy::ensure_proxy(&cache, &source, |p| {
@@ -326,6 +327,7 @@ fn ensure_proxies(state: &AppState, project: &Project) {
                     skip(path);
                 }
                 rep.finish(result.map(|_| None), cancelled);
+                crate::storage::trim_copies(&app);
             }
             unregister(&app, &id);
             // The next file was waiting for this one, unless the app is quitting.
