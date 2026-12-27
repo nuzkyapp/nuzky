@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { AudioLines, Blend, Captions, Film, Image as ImageIcon, Layers, RotateCcw, Shapes, SlidersHorizontal, Type } from "lucide-react";
 import { useAgentCursor } from "../../lib/agentCursor";
 import { useCover } from "../../lib/cover";
+import { startCrop } from "../../lib/cropUi";
 import { useGallery } from "../../lib/gallery";
 import { usePlugins } from "../../lib/plugins";
 import { findClip, isCaptionTrack, isFreeze, mainCuts, stemName, transitionLabel, useAiLocked, useEditor } from "../../lib/store";
@@ -138,22 +139,13 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
   const locked = useAiLocked();
   const moreOpen = useMoreOpen((s) => !!s[kind]);
   const media = tab === "video" && c.type === "media";
-  const crop = () => {
-    openFold("shape");
-    openMore(kind);
-    requestAnimationFrame(() => {
-      const fold = [...document.querySelectorAll<HTMLElement>("aside[aria-label=Inspector] section h3")].find((h) => h.textContent === "Crop and shape")?.closest("button");
-      fold?.scrollIntoView({ block: "nearest" });
-      fold?.focus({ preventScroll: true });
-    });
-  };
   const moreSummary = ["Crop", "mask", "background", "motion", "animation", "cut out", "green screen", ...(asset?.kind === "video" ? ["stabilize", "enhance", "eye contact"] : ["enhance"])];
   const moves = kind !== "audio" && kind !== "adjustment";
   const keyed = clip.keyframes.length > 0;
   const body = (
     <AiLock>
       {(tab === "video" || tab === "transform") && (
-        <TransformSection clip={clip} asset={asset} caption={kind === "caption"} fold={tab === "video"} follow={asset?.kind === "video"} onCrop={media ? crop : undefined} />
+        <TransformSection clip={clip} asset={asset} caption={kind === "caption"} fold={tab === "video"} follow={asset?.kind === "video"} onCrop={media ? () => startCrop(clip.id) : undefined} />
       )}
       {media && (
         <MoreFold title="More" summary={moreSummary} open={moreOpen} onToggle={() => useMoreOpen.setState({ [kind]: !moreOpen })}>

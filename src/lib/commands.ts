@@ -13,6 +13,7 @@ import {
   ClipboardCopy,
   ClipboardPaste,
   Copy,
+  Crop,
   Download,
   Film,
   Folder,
@@ -80,6 +81,7 @@ import { startMarking } from "./object";
 import { RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_REELS, runAction } from "./actions";
 import { addDraftFolder } from "./capcut";
 import { openCover, useCover } from "./cover";
+import { croppable } from "./cropUi";
 import { ACTIONS, type ActionId } from "./keys";
 import { fold, newProject, openProjectFile, pickOneVideo, pickVideosForNewProject, showHome, useLibrary } from "./library";
 import { ANIMATIONS, DEFAULT_ANIMATION_US, FORMATS, TRANSITIONS } from "./presets";
@@ -178,7 +180,7 @@ export const TOOL_COMMANDS: Command[] = TOOLS.map((t) => ({
 const FULL = "Leave the full screen preview first.";
 const sentence = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}.`;
 /** Changes the project, so the AI's lock holds it back. */
-const EDITS = new Set<ActionId>(["split", "deleteLeft", "deleteRight", "freeze", "addTransition", "delete", "duplicate", "cut", "paste", "pasteAttributes", "undo", "redo", "import"]);
+const EDITS = new Set<ActionId>(["split", "deleteLeft", "deleteRight", "freeze", "crop", "addTransition", "delete", "duplicate", "cut", "paste", "pasteAttributes", "undo", "redo", "import"]);
 
 /** Why a key's action does nothing here and now, as what to do next; null when it would act. */
 function whyNot(action: ActionId): string | null {
@@ -202,6 +204,8 @@ function whyNot(action: ActionId): string | null {
       const blocker = freezeBlocker(project, s.selection, t);
       return blocker && sentence(blocker);
     }
+    case "crop":
+      return s.selection.length === 1 && croppable(s.selection[0]) ? null : "Select one video or picture first.";
     case "addTransition":
       return mainCuts(project).length ? null : "Put two clips on the main track first.";
     case "nextTimeline":
@@ -251,6 +255,7 @@ const KEYED: Partial<Record<ActionId, Keyed>> = {
   deleteLeft: { section: "Timeline", detail: "Timeline", icon: PanelLeftClose, terms: "trim start delete left smazat vlevo oříznout začátek ustřihnout" },
   deleteRight: { section: "Timeline", detail: "Timeline", icon: PanelRightClose, terms: "trim end delete right smazat vpravo oříznout konec ustřihnout" },
   freeze: { section: "Timeline", detail: "Timeline", icon: Snowflake, terms: "still hold zmrazit snímek zastavit obraz" },
+  crop: { section: "Selected clip", detail: "Preview", icon: Crop, terms: "aspect ratio cut picture vertical square oříznout ořez poměr stran výřez" },
   addTransition: { section: "Timeline", detail: "Timeline", icon: Blend, terms: "dissolve fade cut přechod prolínačka střih" },
   delete: { section: "Timeline", detail: "Timeline", icon: Trash2, terms: "remove clip smazat odstranit vymazat klip" },
   duplicate: { section: "Timeline", detail: "Timeline", icon: Copy, terms: "copy clip duplikovat zdvojit klip" },

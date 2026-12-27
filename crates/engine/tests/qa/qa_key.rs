@@ -157,7 +157,7 @@ fn a_key_works_with_everything_else_on_the_clip() {
     assert!(off(patch(&shown, 0, 3), BELOW) <= 3);
 
     // Picking the colour shows the clip with its screen.
-    renderer.set_unkeyed(Some(Whole { clip_id: "top".into(), steady: false }));
+    renderer.set_unkeyed(Some(Whole { clip_id: "top".into(), steady: false, turns: None }));
     let ClipContent::Media { adjust, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
     adjust.saturation = 0.0;
     assert!(off(patch(&draw(&mut renderer, &project), 0, 3), GREEN) <= 3);

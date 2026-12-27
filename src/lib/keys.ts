@@ -28,6 +28,7 @@ export const ACTIONS = [
   { id: "deleteLeft", group: "Edit", label: "Trim left of the playhead" },
   { id: "deleteRight", group: "Edit", label: "Trim right of the playhead" },
   { id: "freeze", group: "Edit", label: "Freeze frame" },
+  { id: "crop", group: "Edit", label: "Crop in the preview" },
   { id: "addTransition", group: "Edit", label: "Add a transition at the cut" },
   { id: "delete", group: "Edit", label: "Delete selection" },
   { id: "duplicate", group: "Edit", label: "Duplicate" },
@@ -76,6 +77,7 @@ const NUZKY: Keymap = {
   deleteLeft: ["Q"],
   deleteRight: ["W"],
   freeze: ["Shift+R"],
+  crop: ["C"],
   addTransition: ["T"],
   delete: ["Delete", "Backspace"],
   duplicate: ["Ctrl+D"],
@@ -138,19 +140,19 @@ export const PRESETS = {
   // CapCut's A, B and T switch its timeline tools; Nuzky's timeline always selects and trims, so they stay free.
   capcut: {
     name: "CapCut",
-    keys: { ...COMMON, fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Q"], deleteRight: ["W"], freeze: [], addTransition: [], duplicate: ["Ctrl+D"], pasteAttributes: [], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
+    keys: { ...COMMON, fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Q"], deleteRight: ["W"], freeze: [], crop: [], addTransition: [], duplicate: ["Ctrl+D"], pasteAttributes: [], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
   },
   finalCut: {
     name: "Final Cut Pro",
-    keys: { ...COMMON, cutPrev: ["↑", ";"], cutNext: ["↓", "'"], loop: ["Ctrl+L"], fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Alt+["], deleteRight: ["Alt+]"], freeze: ["Alt+F"], addTransition: ["Ctrl+T"], duplicate: ["Ctrl+D"], pasteAttributes: ["Ctrl+Shift+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
+    keys: { ...COMMON, cutPrev: ["↑", ";"], cutNext: ["↓", "'"], loop: ["Ctrl+L"], fullScreen: ["Ctrl+Shift+F"], split: ["Ctrl+B"], deleteLeft: ["Alt+["], deleteRight: ["Alt+]"], freeze: ["Alt+F"], crop: ["Shift+C"], addTransition: ["Ctrl+T"], duplicate: ["Ctrl+D"], pasteAttributes: ["Ctrl+Shift+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Ctrl+K"] },
   },
   resolve: {
     name: "DaVinci Resolve",
-    keys: { ...COMMON, loop: ["Ctrl+/"], fullScreen: ["Ctrl+F"], split: ["Ctrl+\\", "Ctrl+B"], deleteLeft: ["Ctrl+Shift+["], deleteRight: ["Ctrl+Shift+]"], freeze: ["Shift+R"], addTransition: ["Ctrl+T"], duplicate: [], pasteAttributes: ["Alt+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Shift+1"] },
+    keys: { ...COMMON, loop: ["Ctrl+/"], fullScreen: ["Ctrl+F"], split: ["Ctrl+\\", "Ctrl+B"], deleteLeft: ["Ctrl+Shift+["], deleteRight: ["Ctrl+Shift+]"], freeze: ["Shift+R"], crop: [], addTransition: ["Ctrl+T"], duplicate: [], pasteAttributes: ["Alt+V"], zoomIn: ["Ctrl+=", "Ctrl++"], zoomOut: ["Ctrl+-"], export: ["Ctrl+E"], projects: ["Shift+1"] },
   },
   premiere: {
     name: "Premiere Pro",
-    keys: { ...COMMON, fullScreen: ["Ctrl+`"], split: ["Ctrl+K"], deleteLeft: ["Q"], deleteRight: ["W"], freeze: [], addTransition: ["Ctrl+D"], duplicate: [], pasteAttributes: ["Ctrl+Alt+V"], zoomIn: ["=", "+"], zoomOut: ["-"], export: ["Ctrl+M"], projects: ["Ctrl+O"] },
+    keys: { ...COMMON, fullScreen: ["Ctrl+`"], split: ["Ctrl+K"], deleteLeft: ["Q"], deleteRight: ["W"], freeze: [], crop: [], addTransition: ["Ctrl+D"], duplicate: [], pasteAttributes: ["Ctrl+Alt+V"], zoomIn: ["=", "+"], zoomOut: ["-"], export: ["Ctrl+M"], projects: ["Ctrl+O"] },
   },
 } satisfies Record<string, { name: string; keys: Keymap }>;
 

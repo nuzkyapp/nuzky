@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Diamond } from "lucide-react";
 import { flipsOf } from "../../lib/flip";
 import { fillScale, framingOf } from "../../lib/framing";
 import { clipOffset, curveIndex, keyframeIndexAt, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "../../lib/keyframes";
+import { useKeyLabels } from "../../lib/keys";
 import { useSweep } from "../../lib/moveSweep";
 import { editClip, readoutTime, resetEdits, setClipTransform, useEditor } from "../../lib/store";
 import type { Asset, Clip, EditCmd, Transform } from "../../lib/types";
@@ -123,6 +124,7 @@ export function TransformSection({
   follow?: boolean;
   onCrop?: () => void;
 }) {
+  const { withKey } = useKeyLabels();
   const canvas = useEditor((s) => s.snap!.project.canvas);
   // Plain values, so playback re-renders the section only when a keyframed value moves or a keyframe is passed.
   const transform = useEditor(useShallow((s) => movesAt(clip, readoutTime(s))));
@@ -163,7 +165,7 @@ export function TransformSection({
                 options={[
                   { id: "fit", label: "Fit", title: "Show the whole picture inside the frame" },
                   { id: "fill", label: "Fill", title: "Fill the frame, cutting off what spills over" },
-                  ...(onCrop ? [{ id: "crop", label: "Crop…", title: "Crop the picture in Crop and shape" }] : []),
+                  ...(onCrop ? [{ id: "crop", label: "Crop…", title: withKey("Crop the picture in the preview", "crop") }] : []),
                 ]}
               />
             </div>

@@ -1,4 +1,5 @@
 import { exportCover, useCover } from "./cover";
+import { toggleCrop } from "./cropUi";
 import type { ActionId } from "./keys";
 import { SPEEDS, rememberSpeed, toggleFullPreview, toggleLoop, toggleMuted, usePreview } from "./preview";
 import { api } from "./api";
@@ -12,7 +13,7 @@ import { pickAndImport } from "../components/panel/assets";
 import { useVoiceover } from "./voiceover";
 
 /** What the cover editor holds back: nothing plays there, and the clips are not shown. */
-export const RESTS_IN_COVER = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "split", "deleteLeft", "deleteRight", "freeze", "addTransition", "duplicate", "copy", "cut", "paste", "pasteAttributes", "delete", "nextTimeline", "previousTimeline"]);
+export const RESTS_IN_COVER = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "split", "deleteLeft", "deleteRight", "freeze", "crop", "addTransition", "duplicate", "copy", "cut", "paste", "pasteAttributes", "delete", "nextTimeline", "previousTimeline"]);
 /** What choosing reels lets through to the editor. */
 export const WORKS_IN_REELS = new Set<ActionId>(["undo", "redo", "framePrev", "frameNext", "secondBack", "secondForward", "previewWindow"]);
 /** What comparing the AI's versions lets through to the preview. */
@@ -110,6 +111,8 @@ export function runAction(action: ActionId, repeat = false) {
       return splitAtPlayhead();
     case "freeze":
       return repeat ? undefined : void freezeAtPlayhead();
+    case "crop":
+      return repeat ? undefined : toggleCrop();
     case "addTransition":
       return repeat ? undefined : addTransitionHere();
     case "deleteLeft":

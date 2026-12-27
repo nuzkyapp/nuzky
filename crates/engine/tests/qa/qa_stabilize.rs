@@ -113,7 +113,7 @@ fn a_shaky_phone_video_stands_still_across_a_split_and_a_speed_change_in_the_pre
     assert!(shaken / times.len() as f64 > 15.0, "the recording shakes: {shaken}");
 
     // While a chroma key's colour is picked, a click takes the colour that shows under it.
-    let whole = |steady| Some(Whole { clip_id: "c".into(), steady });
+    let whole = |steady| Some(Whole { clip_id: "c".into(), steady, turns: None });
     preview.set_unkeyed(whole(false));
     let shown = frame(&mut preview, &project, 1_000_000);
     let spots: Vec<(u32, u32)> = (1..9).flat_map(|x| (1..9).map(move |y| (x * W / 9, y * H / 9))).collect();

@@ -972,11 +972,11 @@ fn set_preview_compare(state: State<'_, AppState>, split: Option<f32>) {
 }
 
 /// The clip shown whole, without its masks, while the user picks its screen's colour or an object, or draws a mask, for
-/// which a stabilized clip stays `steady`.
+/// which a stabilized clip stays `steady`. While the user crops it, it shows alone, turned by `turns` quarter turns.
 #[tauri::command]
-fn set_preview_unkeyed(state: State<'_, AppState>, clip_id: Option<String>, steady: Option<bool>) {
+fn set_preview_unkeyed(state: State<'_, AppState>, clip_id: Option<String>, steady: Option<bool>, turns: Option<u8>) {
     let steady = steady.unwrap_or(false);
-    state.engine.send(Msg::Unkeyed(clip_id.map(|clip_id| nuzky_engine::Whole { clip_id, steady })));
+    state.engine.send(Msg::Unkeyed(clip_id.map(|clip_id| nuzky_engine::Whole { clip_id, steady, turns })));
 }
 
 #[tauri::command]
