@@ -1,0 +1,157 @@
+namespace nz.skia
+
+/// x' = sx * x + kx * y + tx, y' = ky * x + sy * y + ty.
+@derive(Copy, Eq, Show) pub struct Transform {
+    pub sx: f32 = 1.0
+    pub kx: f32 = 0.0
+    pub ky: f32 = 0.0
+    pub sy: f32 = 1.0
+    pub tx: f32 = 0.0
+    pub ty: f32 = 0.0
+}
+
+pub fn Transform.identity() -> Transform { Transform {} }
+
+pub fn Transform.from_row(sx: f32, ky: f32, kx: f32, sy: f32, tx: f32, ty: f32) -> Transform {
+    Transform { sx, kx, ky, sy, tx, ty }
+}
+
+pub fn Transform.from_translate(tx: f32, ty: f32) -> Transform { Transform { tx, ty } }
+
+pub fn Transform.from_scale(sx: f32, sy: f32) -> Transform { Transform { sx, sy } }
+
+pub fn Transform.from_skew(kx: f32, ky: f32) -> Transform { Transform { kx, ky } }
+
+/// `angle` degrees, clockwise in a picture whose y goes down.
+pub fn Transform.from_rotate(angle: f32) -> Transform {
+    let v = angle * (std.f32.PI / 180.0)
+    Transform.from_sin_cos(nz.skia.scalar.sin(v), nz.skia.scalar.cos(v))
+}
+
+pub fn Transform.from_rotate_at(angle: f32, tx: f32, ty: f32) -> Transform {
+    Transform.from_translate(tx, ty).pre_concat(Transform.from_rotate(angle)).pre_translate(-tx, -ty)
+}
+
+fn Transform.from_sin_cos(sin: f32, cos: f32) -> Transform { Transform.from_row(cos, sin, -sin, cos, 0.0, 0.0) }
+
+pub fn Transform.is_finite(t: Transform) -> bool {
+    std.f32.is_finite(t.sx) && std.f32.is_finite(t.ky) && std.f32.is_finite(t.kx) &&
+        std.f32.is_finite(t.sy) && std.f32.is_finite(t.tx) && std.f32.is_finite(t.ty)
+}
+
+/// Whether it is finite and does not flatten what it transforms.
+pub fn Transform.is_valid(t: Transform) -> bool {
+    if !t.is_finite() { return false }
+    let (sx, sy) = t.get_scale()
+    sx > std.f32.EPSILON && sy > std.f32.EPSILON
+}
+
+pub fn Transform.is_identity(t: Transform) -> bool { t == Transform {} }
+
+pub fn Transform.is_scale(t: Transform) -> bool { t.has_scale() && !t.has_skew() && !t.has_translate() }
+
+pub fn Transform.is_skew(t: Transform) -> bool { !t.has_scale() && t.has_skew() && !t.has_translate() }
+
+pub fn Transform.is_translate(t: Transform) -> bool { !t.has_scale() && !t.has_skew() && t.has_translate() }
+
+pub fn Transform.is_scale_translate(t: Transform) -> bool { (t.has_scale() || t.has_translate()) && !t.has_skew() }
+
+pub fn Transform.has_scale(t: Transform) -> bool { t.sx != 1.0 || t.sy != 1.0 }
+
+pub fn Transform.has_skew(t: Transform) -> bool { t.kx != 0.0 || t.ky != 0.0 }
+
+pub fn Transform.has_translate(t: Transform) -> bool { t.tx != 0.0 || t.ty != 0.0 }
+
+pub fn Transform.get_scale(t: Transform) -> (f32, f32) {
+    (std.f32.sqrt(t.sx * t.sx + t.kx * t.kx), std.f32.sqrt(t.ky * t.ky + t.sy * t.sy))
+}
+
+pub fn Transform.pre_scale(t: Transform, sx: f32, sy: f32) -> Transform { t.pre_concat(Transform.from_scale(sx, sy)) }
+
+pub fn Transform.post_scale(t: Transform, sx: f32, sy: f32) -> Transform { t.post_concat(Transform.from_scale(sx, sy)) }
+
+pub fn Transform.pre_translate(t: Transform, tx: f32, ty: f32) -> Transform {
+    t.pre_concat(Transform.from_translate(tx, ty))
+}
+
+pub fn Transform.post_translate(t: Transform, tx: f32, ty: f32) -> Transform {
+    t.post_concat(Transform.from_translate(tx, ty))
+}
+
+pub fn Transform.pre_rotate(t: Transform, angle: f32) -> Transform { t.pre_concat(Transform.from_rotate(angle)) }
+
+pub fn Transform.post_rotate(t: Transform, angle: f32) -> Transform { t.post_concat(Transform.from_rotate(angle)) }
+
+pub fn Transform.pre_rotate_at(t: Transform, angle: f32, tx: f32, ty: f32) -> Transform {
+    t.pre_concat(Transform.from_rotate_at(angle, tx, ty))
+}
+
+pub fn Transform.post_rotate_at(t: Transform, angle: f32, tx: f32, ty: f32) -> Transform {
+    t.post_concat(Transform.from_rotate_at(angle, tx, ty))
+}
+
+/// `other` first, then `t`.
+pub fn Transform.pre_concat(t: Transform, other: Transform) -> Transform {
+    if t.is_identity() { return other }
+    if other.is_identity() { return t }
+    if !t.has_skew() && !other.has_skew() {
+        return Transform.from_row(
+            t.sx * other.sx, 0.0, 0.0, t.sy * other.sy, t.sx * other.tx + t.tx, t.sy * other.ty + t.ty,
+        )
+    }
+    Transform.from_row(
+        mul_add_mul(t.sx, other.sx, t.kx, other.ky),
+        mul_add_mul(t.ky, other.sx, t.sy, other.ky),
+        mul_add_mul(t.sx, other.kx, t.kx, other.sy),
+        mul_add_mul(t.ky, other.kx, t.sy, other.sy),
+        mul_add_mul(t.sx, other.tx, t.kx, other.ty) + t.tx,
+        mul_add_mul(t.ky, other.tx, t.sy, other.ty) + t.ty,
+    )
+}
+
+/// `t` first, then `other`.
+pub fn Transform.post_concat(t: Transform, other: Transform) -> Transform { other.pre_concat(t) }
+
+pub fn Transform.map_point(t: Transform, p: Point) -> Point {
+    if t.is_identity() {
+        p
+    } else if t.is_translate() {
+        Point { x: p.x + t.tx, y: p.y + t.ty }
+    } else if t.is_scale_translate() {
+        Point { x: p.x * t.sx + t.tx, y: p.y * t.sy + t.ty }
+    } else {
+        Point { x: p.x * t.sx + p.y * t.kx + t.tx, y: p.x * t.ky + p.y * t.sy + t.ty }
+    }
+}
+
+/// The transform that undoes this one; `None` when it flattens.
+pub fn Transform.invert(t: Transform) -> Option<Transform> {
+    if t.is_identity() { return .Some(t) }
+    if t.is_scale_translate() {
+        if !t.has_scale() { return .Some(Transform.from_translate(-t.tx, -t.ty)) }
+        let inv_x = 1.0 / t.sx
+        let inv_y = 1.0 / t.sy
+        return .Some(Transform.from_row(inv_x, 0.0, 0.0, inv_y, -t.tx * inv_x, -t.ty * inv_y))
+    }
+    let det = dcross(t.sx, t.sy, t.kx, t.ky)
+    let nearly_zero = nz.skia.scalar.SCALAR_NEARLY_ZERO
+    if nz.skia.scalar.is_nearly_zero_within_tolerance(det.to_f32(), nearly_zero * nearly_zero * nearly_zero) {
+        return .None
+    }
+    let inv_det = 1.0 / det
+    let inverse = Transform.from_row(
+        (t.sy.to_f64() * inv_det).to_f32(),
+        ((-t.ky).to_f64() * inv_det).to_f32(),
+        ((-t.kx).to_f64() * inv_det).to_f32(),
+        (t.sx.to_f64() * inv_det).to_f32(),
+        (dcross(t.kx, t.ty, t.sy, t.tx) * inv_det).to_f32(),
+        (dcross(t.ky, t.tx, t.sx, t.ty) * inv_det).to_f32(),
+    )
+    if inverse.is_finite() { .Some(inverse) } else { .None }
+}
+
+priv fn dcross(a: f32, b: f32, c: f32, d: f32) -> f64 { a.to_f64() * b.to_f64() - c.to_f64() * d.to_f64() }
+
+priv fn mul_add_mul(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    (a.to_f64() * b.to_f64() + c.to_f64() * d.to_f64()).to_f32()
+}

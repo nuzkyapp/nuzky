@@ -1,0 +1,62 @@
+/// Fills rectangles with antialiased edges, exact to 1/256 of a pixel.
+namespace nz.skia.scan.hairline_aa
+
+fn fill_rect<B: nz.skia.Blitter>(rect: nz.skia.Rect, clip: nz.skia.ScreenIntRect, from: nz.skia.BlitFrom, mut blitter: B) {
+    let .Some(r) = rect.intersect(clip.to_rect()) else { return }
+    fill_dot8(to_dot8(r.left()), to_dot8(r.top()), to_dot8(r.right()), to_dot8(r.bottom()), from, mut blitter)
+}
+
+priv fn to_dot8(x: f32) -> i32 { nz.skia.fdot8.from_fdot16(nz.skia.fdot16.from_f32(x)) }
+
+priv fn fill_dot8<B: nz.skia.Blitter>(l: i32, t: i32, r: i32, b: i32, from: nz.skia.BlitFrom, mut blitter: B) {
+    if l >= r || t >= b { return }
+    let top = t >> 8
+    if top == (b - 1) >> 8 {
+        do_scanline(l, top, r, b - t - 1, from, mut blitter)
+        return
+    }
+    if t & 0xFF != 0 {
+        do_scanline(l, top, r, 256 - (t & 0xFF), from, mut blitter)
+        top += 1
+    }
+    let bottom = b >> 8
+    if bottom > top {
+        let (y, height) = (top.to_u32(), (bottom - top).to_u32())
+        let left = l >> 8
+        if left == (r - 1) >> 8 {
+            blitter.blit_v(from, left.to_u32(), y, height, (r - l - 1).to_u8())
+        } else {
+            if l & 0xFF != 0 {
+                blitter.blit_v(from, left.to_u32(), y, height, (256 - (l & 0xFF)).to_u8())
+                left += 1
+            }
+            let right = r >> 8
+            if right > left {
+                let width = (right - left).to_u32()
+                blitter.blit_rect(from, nz.skia.ScreenIntRect { x: left.to_u32(), y, width, height })
+            }
+            if r & 0xFF != 0 { blitter.blit_v(from, right.to_u32(), y, height, (r & 0xFF).to_u8()) }
+        }
+    }
+    if b & 0xFF != 0 { do_scanline(l, bottom, r, b & 0xFF, from, mut blitter) }
+}
+
+priv fn do_scanline<B: nz.skia.Blitter>(
+    l: i32, top: i32, r: i32, alpha: i32, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let y = top.to_u32()
+    let left = l >> 8
+    if left == (r - 1) >> 8 {
+        blitter.blit_v(from, left.to_u32(), y, 1, alpha_mul(alpha, r - l))
+        return
+    }
+    if l & 0xFF != 0 {
+        blitter.blit_v(from, left.to_u32(), y, 1, alpha_mul(alpha, 256 - (l & 0xFF)))
+        left += 1
+    }
+    let right = r >> 8
+    for x in left..right { blitter.blit_v(from, x.to_u32(), y, 1, alpha.to_u8()) }
+    if r & 0xFF != 0 { blitter.blit_v(from, right.to_u32(), y, 1, alpha_mul(alpha, r & 0xFF)) }
+}
+
+priv fn alpha_mul(value: i32, alpha256: i32) -> u8 { ((value * alpha256) >> 8).to_u8() }

@@ -1,0 +1,7 @@
+/// The part of tiny-skia 0.12 Nuzky draws with, equal to it byte for byte. Pure code. Ported from the Rust crates
+/// `tiny-skia` and `tiny-skia-path`, whose license is in `LICENSE-tiny-skia`.
+Package {
+    name: "nz.skia"
+    version: "0.1.0"
+    caps: []
+}

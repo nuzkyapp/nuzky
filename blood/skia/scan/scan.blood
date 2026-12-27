@@ -1,0 +1,10 @@
+/// Turns shapes into spans for a blitter.
+namespace nz.skia.scan
+
+/// Fills a rectangle rounded to whole pixels.
+fn fill_rect<B: nz.skia.Blitter>(rect: nz.skia.Rect, clip: nz.skia.ScreenIntRect, from: nz.skia.BlitFrom, mut blitter: B) {
+    let .Some(whole) = rect.round() else { return }
+    let .Some(bounds) = clip.to_int_rect() else { return }
+    let .Some(inside) = whole.intersect(bounds) else { return }
+    if inside.to_screen_int_rect() is .Some(area) { blitter.blit_rect(from, area) }
+}

@@ -1,0 +1,299 @@
+/// Cuts a cubic curve where it crosses a horizontal or a vertical line, in `f64`.
+namespace nz.skia.path64
+
+priv const PI: f64 = 3.141592653589793
+priv const FLT_EPSILON: f64 = 0.00000011920928955078125
+
+@derive(Copy, Eq) enum SearchAxis { X, Y }
+
+@derive(Copy) struct Point64 { x: f64 = 0.0, y: f64 = 0.0 }
+
+fn Point64.axis_coord(p: Point64, axis: SearchAxis) -> f64 { if axis == .X { p.x } else { p.y } }
+
+fn Point64.approximately_equal_half(p: Point64, other: Point64) -> bool {
+    p.x - other.x < FLT_EPSILON / 2.0 && p.y - other.y < FLT_EPSILON / 2.0
+}
+
+@derive(Copy) struct Roots { t: [f64; 3] = [0.0; 3], count: u64 = 0 }
+
+fn Roots.push(mut r: Roots, t: f64) {
+    r.t[r.count] = t
+    r.count += 1
+}
+
+fn Roots.has(r: Roots, t: f64) -> bool {
+    for i in 0..r.count { if approximately_equal(r.t[i], t) { return true } }
+    false
+}
+
+fn Roots.has_ulps(r: Roots, t: f64) -> bool {
+    for i in 0..r.count { if almost_dequal_ulps(r.t[i], t) { return true } }
+    false
+}
+
+/// The curve cut in two at its first crossing; `None` when it does not cross.
+fn chop_at_intercept(src: [nz.skia.Point; 4], intercept: f64, axis: SearchAxis) -> Option<[nz.skia.Point; 7]> {
+    let cubic: [Point64; 4] = [Point64 {}; 4]
+    for i in 0..4u64 { cubic[i] = Point64 { x: src[i].x.to_f64(), y: src[i].y.to_f64() } }
+    let roots = intersect(cubic, intercept, axis)
+    if roots.count == 0 { return .None }
+    let t = roots.t[0]
+    let xs = chop_coords(cubic[0].x, cubic[1].x, cubic[2].x, cubic[3].x, t)
+    let ys = chop_coords(cubic[0].y, cubic[1].y, cubic[2].y, cubic[3].y, t)
+    let points: [nz.skia.Point; 7] = [nz.skia.Point {}; 7]
+    for i in 0..7u64 { points[i] = nz.skia.Point { x: xs[i].to_f32(), y: ys[i].to_f32() } }
+    .Some(points)
+}
+
+priv fn intersect(cubic: [Point64; 4], axis_intercept: f64, axis: SearchAxis) -> Roots {
+    let src: [f64; 4] = [0.0; 4]
+    for i in 0..4u64 { src[i] = cubic[i].axis_coord(axis) }
+    let a = src[3]
+    let b = src[2] * 3.0
+    let c = src[1] * 3.0
+    let d = src[0]
+    a = a - (d - c + b)
+    b = b + (3.0 * d - 2.0 * c)
+    c = c - 3.0 * d
+    let roots = cubic_roots_valid_t(a, b, c, d - axis_intercept)
+    for i in 0..roots.count {
+        if !approximately_equal(point_at_t(cubic, roots.t[i]).axis_coord(axis), axis_intercept) {
+            return search_roots(cubic, find_extrema(src), axis_intercept, axis)
+        }
+    }
+    roots
+}
+
+priv fn point_at_t(p: [Point64; 4], t: f64) -> Point64 {
+    if t == 0.0 { return p[0] }
+    if t == 1.0 { return p[3] }
+    let one_t = 1.0 - t
+    let one_t2 = one_t * one_t
+    let a = one_t2 * one_t
+    let b = 3.0 * one_t2 * t
+    let t2 = t * t
+    let c = 3.0 * one_t * t2
+    let d = t2 * t
+    Point64 {
+        x: a * p[0].x + b * p[1].x + c * p[2].x + d * p[3].x,
+        y: a * p[0].y + b * p[1].y + c * p[2].y + d * p[3].y,
+    }
+}
+
+priv fn search_roots(cubic: [Point64; 4], extrema: Roots, axis_intercept: f64, axis: SearchAxis) -> Roots {
+    let inflections = find_inflections(cubic)
+    let ts: Vec<f64> = [0.0]
+    for i in 0..extrema.count { ts.push(extrema.t[i]) }
+    for i in 0..inflections.count { ts.push(inflections.t[i]) }
+    ts.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    ts.push(1.0)
+    let roots = Roots {}
+    for i in 0..ts.len() - 1 {
+        if ts[i] == ts[i + 1] { continue }
+        let t = binary_search(cubic, ts[i], ts[i + 1], axis_intercept, axis)
+        if t >= 0.0 {
+            if roots.count >= 3 { return Roots {} }
+            roots.push(t)
+        }
+    }
+    roots
+}
+
+/// Below 0 when the curve does not cross the line between `min` and `max`.
+priv fn binary_search(cubic: [Point64; 4], min: f64, max: f64, axis_intercept: f64, axis: SearchAxis) -> f64 {
+    let t = (min + max) / 2.0
+    let step = (t - min) / 2.0
+    let cubic_at_t = point_at_t(cubic, t)
+    let calc_dist = cubic_at_t.axis_coord(axis) - axis_intercept
+    while true {
+        let prior_t = std.f64.max(min, t - step)
+        let less_pt = point_at_t(cubic, prior_t)
+        if less_pt.approximately_equal_half(cubic_at_t) { return -1.0 }
+        let less_dist = less_pt.axis_coord(axis) - axis_intercept
+        let last_step = step
+        step = step / 2.0
+        if if calc_dist > 0.0 { calc_dist > less_dist } else { calc_dist < less_dist } {
+            t = prior_t
+        } else {
+            let next_t = t + last_step
+            if next_t > max { return -1.0 }
+            let more_pt = point_at_t(cubic, next_t)
+            if more_pt.approximately_equal_half(cubic_at_t) { return -1.0 }
+            let more_dist = more_pt.axis_coord(axis) - axis_intercept
+            if if calc_dist > 0.0 { calc_dist <= more_dist } else { calc_dist >= more_dist } { continue }
+            t = next_t
+        }
+        cubic_at_t = point_at_t(cubic, t)
+        let calc_pos = cubic_at_t.axis_coord(axis)
+        calc_dist = calc_pos - axis_intercept
+        if approximately_equal(calc_pos, axis_intercept) { break }
+    }
+    t
+}
+
+priv fn chop_coords(s0: f64, s1: f64, s2: f64, s3: f64, t: f64) -> [f64; 7] {
+    if t == 0.5 {
+        return [
+            s0, (s0 + s1) / 2.0, (s0 + 2.0 * s1 + s2) / 4.0, (s0 + 3.0 * (s1 + s2) + s3) / 8.0,
+            (s1 + 2.0 * s2 + s3) / 4.0, (s2 + s3) / 2.0, s3,
+        ]
+    }
+    let ab = interp(s0, s1, t)
+    let bc = interp(s1, s2, t)
+    let cd = interp(s2, s3, t)
+    let abc = interp(ab, bc, t)
+    let bcd = interp(bc, cd, t)
+    [s0, ab, abc, interp(abc, bcd, t), bcd, cd, s3]
+}
+
+priv fn interp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+priv fn find_extrema(src: [f64; 4]) -> Roots {
+    quad_roots_valid_t(
+        src[3] - src[0] + 3.0 * (src[1] - src[2]), 2.0 * (src[0] - src[1] - src[1] + src[2]), src[1] - src[0],
+    )
+}
+
+priv fn find_inflections(p: [Point64; 4]) -> Roots {
+    let ax = p[1].x - p[0].x
+    let ay = p[1].y - p[0].y
+    let bx = p[2].x - 2.0 * p[1].x + p[0].x
+    let by = p[2].y - 2.0 * p[1].y + p[0].y
+    let cx = p[3].x + 3.0 * (p[1].x - p[2].x) - p[0].x
+    let cy = p[3].y + 3.0 * (p[1].y - p[2].y) - p[0].y
+    quad_roots_valid_t(bx * cy - by * cx, ax * cy - ay * cx, ax * by - ay * bx)
+}
+
+priv fn cubic_roots_valid_t(a: f64, b: f64, c: f64, d: f64) -> Roots {
+    let real = cubic_roots_real(a, b, c, d)
+    let found = valid_ts(real)
+    for i in 0..real.count {
+        let t = real.t[i]
+        if !approximately_one_or_less(t) && between(t, 1.0, 1.00005) {
+            if !found.has(1.0) { found.push(1.0) }
+        } else if !approximately_zero_or_more(t) && between(t, -0.00005, 0.0) {
+            if !found.has(0.0) { found.push(0.0) }
+        }
+    }
+    found
+}
+
+priv fn cubic_roots_real(a: f64, b: f64, c: f64, d: f64) -> Roots {
+    if approximately_zero(a) && approximately_zero_when_compared_to(a, b) &&
+        approximately_zero_when_compared_to(a, c) && approximately_zero_when_compared_to(a, d) {
+        return quad_roots_real(b, c, d)
+    }
+    if approximately_zero_when_compared_to(d, a) && approximately_zero_when_compared_to(d, b) &&
+        approximately_zero_when_compared_to(d, c) {
+        let roots = quad_roots_real(a, b, c)
+        for i in 0..roots.count { if approximately_zero(roots.t[i]) { return roots } }
+        roots.push(0.0)
+        return roots
+    }
+    if approximately_zero(a + b + c + d) {
+        let roots = quad_roots_real(a, a + b, -d)
+        if !roots.has_ulps(1.0) { roots.push(1.0) }
+        return roots
+    }
+    monic_roots_real(b * (1.0 / a), c * (1.0 / a), d * (1.0 / a))
+}
+
+/// The roots of t³ + a·t² + b·t + c.
+priv fn monic_roots_real(a: f64, b: f64, c: f64) -> Roots {
+    let a2 = a * a
+    let q = (a2 - b * 3.0) / 9.0
+    let r = (2.0 * a2 * a - 9.0 * a * b + 27.0 * c) / 54.0
+    let q3 = q * q * q
+    let r2_minus_q3 = r * r - q3
+    let adiv3 = a / 3.0
+    let roots = Roots {}
+    if r2_minus_q3 < 0.0 {
+        let theta = std.f64.acos(std.f64.max(std.f64.min(1.0, r / std.f64.sqrt(q3)), -1.0))
+        let neg2_root_q = -2.0 * std.f64.sqrt(q)
+        roots.push(neg2_root_q * std.f64.cos(theta / 3.0) - adiv3)
+        for turned in [theta + 2.0 * PI, theta - 2.0 * PI] {
+            let t = neg2_root_q * std.f64.cos(turned / 3.0) - adiv3
+            if !roots.has_ulps(t) { roots.push(t) }
+        }
+        return roots
+    }
+    let s = cube_root(std.f64.abs(r) + std.f64.sqrt(r2_minus_q3))
+    if r > 0.0 { s = -s }
+    if s != 0.0 { s = s + q / s }
+    let first = s - adiv3
+    roots.push(first)
+    if almost_dequal_ulps(first, q3) {
+        let second = -s / 2.0 - adiv3
+        if !roots.has_ulps(second) { roots.push(second) }
+    }
+    roots
+}
+
+/// The roots from 0 to 1, each once.
+priv fn valid_ts(real: Roots) -> Roots {
+    let found = Roots {}
+    for i in 0..real.count {
+        if approximately_zero_or_more(real.t[i]) && approximately_one_or_less(real.t[i]) {
+            let t = std.f64.max(std.f64.min(1.0, real.t[i]), 0.0)
+            if !found.has(t) { found.push(t) }
+        }
+    }
+    found
+}
+
+priv fn quad_roots_valid_t(a: f64, b: f64, c: f64) -> Roots { valid_ts(quad_roots_real(a, b, c)) }
+
+priv fn quad_roots_real(a: f64, b: f64, c: f64) -> Roots {
+    if a == 0.0 { return line_roots_real(b, c) }
+    let p = b / (2.0 * a)
+    let q = c / a
+    if approximately_zero(a) && (approximately_zero_inverse(p) || approximately_zero_inverse(q)) {
+        return line_roots_real(b, c)
+    }
+    let p2 = p * p
+    if !almost_dequal_ulps(p2, q) && p2 < q { return Roots {} }
+    let sqrt_d = if p2 > q { std.f64.sqrt(p2 - q) } else { 0.0 }
+    let (first, second) = (sqrt_d - p, -sqrt_d - p)
+    Roots { t: [first, second, 0.0], count: if almost_dequal_ulps(first, second) { 1 } else { 2 } }
+}
+
+priv fn line_roots_real(b: f64, c: f64) -> Roots {
+    if approximately_zero(b) { return Roots { count: if c == 0.0 { 1 } else { 0 } } }
+    Roots { t: [-c / b, 0.0, 0.0], count: 1 }
+}
+
+priv fn between(x: f64, a: f64, b: f64) -> bool { (a - x) * (b - x) <= 0.0 }
+
+priv fn approximately_zero_or_more(x: f64) -> bool { x > -std.f64.EPSILON }
+
+priv fn approximately_one_or_less(x: f64) -> bool { x < 1.0 + std.f64.EPSILON }
+
+priv fn approximately_zero(x: f64) -> bool { std.f64.abs(x) < std.f64.EPSILON }
+
+priv fn approximately_zero_inverse(x: f64) -> bool { std.f64.abs(x) > 1.0 / FLT_EPSILON }
+
+priv fn approximately_zero_when_compared_to(x: f64, other: f64) -> bool {
+    x == 0.0 || std.f64.abs(x) < std.f64.abs(other * FLT_EPSILON)
+}
+
+priv fn approximately_equal(x: f64, other: f64) -> bool { approximately_zero(x - other) }
+
+priv fn almost_dequal_ulps(x: f64, other: f64) -> bool {
+    let max = nz.skia.scalar.SCALAR_MAX.to_f64()
+    if std.f64.abs(x) < max && std.f64.abs(other) < max {
+        nz.skia.scalar.almost_dequal_ulps(x.to_f32(), other.to_f32())
+    } else {
+        std.f64.abs(x - other) / std.f64.max(std.f64.abs(x), std.f64.abs(other)) < FLT_EPSILON * 16.0
+    }
+}
+
+priv fn cube_root(x: f64) -> f64 {
+    if std.f64.abs(x) < FLT_EPSILON * FLT_EPSILON * FLT_EPSILON { return 0.0 }
+    let d = std.f64.abs(x)
+    let a = std.f64.from_bits((((d.to_bits() >> 32) / 3 + 715094163) & 0xFFFFFFFF) << 32)
+    for _ in 0..3u64 {
+        let a3 = a * a * a
+        a = a * (a3 + d + d) / (a3 + a3 + d)
+    }
+    if x < 0.0 { -a } else { a }
+}

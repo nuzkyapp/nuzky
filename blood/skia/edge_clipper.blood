@@ -1,0 +1,213 @@
+namespace nz.skia
+
+/// Adds the parts of an edge inside the clip, and vertical lines on its left and right for the parts beside it.
+fn clip_edge(edge: PathEdge, clip: Rect, mut edges: Vec<PathEdge>) {
+    match edge {
+        .LineTo(p0, p1) => clip_line(p0, p1, clip, mut edges),
+        .QuadTo(p0, p1, p2) => clip_quad([p0, p1, p2], clip, mut edges),
+        .CubicTo(p0, p1, p2, p3) => clip_cubic([p0, p1, p2, p3], clip, mut edges),
+    }
+}
+
+priv fn clip_line(p0: Point, p1: Point, clip: Rect, mut edges: Vec<PathEdge>) {
+    let points = nz.skia.line_clipper.clip([p0, p1], clip)
+    if points.is_empty() { return }
+    for i in 0..points.len() - 1 { edges.push(.LineTo(points[i], points[i + 1])) }
+}
+
+priv fn push_vline(mut edges: Vec<PathEdge>, x: f32, y0: f32, y1: f32, reverse: bool) {
+    let (start, end) = (Point { x, y: y0 }, Point { x, y: y1 })
+    edges.push(if reverse { .LineTo(end, start) } else { .LineTo(start, end) })
+}
+
+priv fn clip_quad(pts: [Point; 3], clip: Rect, mut edges: Vec<PathEdge>) {
+    let .Some(bounds) = Rect.from_points(pts) else { return }
+    if bounds.top >= clip.bottom || bounds.bottom <= clip.top { return }
+    let mono_y = nz.skia.path_geometry.chop_quad_at_y_extrema(pts)
+    for y in 0..=mono_y.cuts {
+        let mono_x = nz.skia.path_geometry.chop_quad_at_x_extrema(mono_y.quad(y))
+        for x in 0..=mono_x.cuts { clip_mono_quad(mono_x.quad(x), clip, mut edges) }
+    }
+}
+
+priv fn clip_mono_quad(src: [Point; 3], clip: Rect, mut edges: Vec<PathEdge>) {
+    let reverse = src[0].y > src[2].y
+    let pts = if reverse { [src[2], src[1], src[0]] } else { src }
+    if pts[2].y <= clip.top || pts[0].y >= clip.bottom { return }
+    chop_quad_in_y(clip, mut pts)
+    if pts[0].x > pts[2].x {
+        pts = [pts[2], pts[1], pts[0]]
+        reverse = !reverse
+    }
+    if pts[2].x <= clip.left {
+        push_vline(mut edges, clip.left, pts[0].y, pts[2].y, reverse)
+        return
+    }
+    if pts[0].x >= clip.right {
+        push_vline(mut edges, clip.right, pts[0].y, pts[2].y, reverse)
+        return
+    }
+    if pts[0].x < clip.left {
+        let .Some(t) = chop_mono_quad_at(pts[0].x, pts[1].x, pts[2].x, clip.left) else {
+            push_vline(mut edges, clip.left, pts[0].y, pts[2].y, reverse)
+            return
+        }
+        let tmp = nz.skia.path_geometry.chop_quad_at(pts, t)
+        push_vline(mut edges, clip.left, tmp[0].y, tmp[2].y, reverse)
+        pts[0] = Point { x: clip.left, y: tmp[2].y }
+        pts[1] = Point { x: std.f32.max(tmp[3].x, clip.left), y: tmp[3].y }
+    }
+    if pts[2].x <= clip.right {
+        push_quad(mut edges, pts, reverse)
+    } else if chop_mono_quad_at(pts[0].x, pts[1].x, pts[2].x, clip.right) is .Some(t) {
+        let tmp = nz.skia.path_geometry.chop_quad_at(pts, t)
+        tmp[1].x = std.f32.min(tmp[1].x, clip.right)
+        tmp[2].x = clip.right
+        push_quad(mut edges, [tmp[0], tmp[1], tmp[2]], reverse)
+        push_vline(mut edges, clip.right, tmp[2].y, tmp[4].y, reverse)
+    } else {
+        pts[1].x = std.f32.min(pts[1].x, clip.right)
+        pts[2].x = std.f32.min(pts[2].x, clip.right)
+        push_quad(mut edges, pts, reverse)
+    }
+}
+
+priv fn push_quad(mut edges: Vec<PathEdge>, pts: [Point; 3], reverse: bool) {
+    edges.push(if reverse { .QuadTo(pts[2], pts[1], pts[0]) } else { .QuadTo(pts[0], pts[1], pts[2]) })
+}
+
+priv fn chop_quad_in_y(clip: Rect, mut pts: [Point; 3]) {
+    if pts[0].y < clip.top {
+        if chop_mono_quad_at(pts[0].y, pts[1].y, pts[2].y, clip.top) is .Some(t) {
+            let tmp = nz.skia.path_geometry.chop_quad_at(pts, t)
+            pts[0] = Point { x: tmp[2].x, y: clip.top }
+            pts[1] = Point { x: tmp[3].x, y: std.f32.max(tmp[3].y, clip.top) }
+        } else {
+            for p in mut pts { if p.y < clip.top { p.y = clip.top } }
+        }
+    }
+    if pts[2].y > clip.bottom {
+        if chop_mono_quad_at(pts[0].y, pts[1].y, pts[2].y, clip.bottom) is .Some(t) {
+            let tmp = nz.skia.path_geometry.chop_quad_at(pts, t)
+            pts[1] = Point { x: tmp[1].x, y: std.f32.min(tmp[1].y, clip.bottom) }
+            pts[2] = Point { x: tmp[2].x, y: clip.bottom }
+        } else {
+            for p in mut pts { if p.y > clip.bottom { p.y = clip.bottom } }
+        }
+    }
+}
+
+priv fn chop_mono_quad_at(c0: f32, c1: f32, c2: f32, target: f32) -> Option<f32> {
+    let roots = nz.skia.path_geometry.find_unit_quad_roots(c0 - c1 - c1 + c2, 2.0 * (c1 - c0), c0 - target)
+    if roots.count > 0 { .Some(roots.t[0]) } else { .None }
+}
+
+priv fn clip_cubic(pts: [Point; 4], clip: Rect, mut edges: Vec<PathEdge>) {
+    let .Some(bounds) = Rect.from_points(pts) else { return }
+    if bounds.bottom <= clip.top || bounds.top >= clip.bottom { return }
+    if too_big_for_reliable_float_math(bounds) {
+        clip_line(pts[0], pts[3], clip, mut edges)
+        return
+    }
+    let mono_y = nz.skia.path_geometry.chop_cubic_at_y_extrema(pts)
+    for y in 0..=mono_y.cuts {
+        let mono_x = nz.skia.path_geometry.chop_cubic_at_x_extrema(mono_y.cubic(y))
+        for x in 0..=mono_x.cuts { clip_mono_cubic(mono_x.cubic(x), clip, mut edges) }
+    }
+}
+
+priv fn too_big_for_reliable_float_math(r: Rect) -> bool {
+    let limit: f32 = 4194304.0
+    r.left < -limit || r.top < -limit || r.right > limit || r.bottom > limit
+}
+
+priv fn clip_mono_cubic(src: [Point; 4], clip: Rect, mut edges: Vec<PathEdge>) {
+    let reverse = src[0].y > src[3].y
+    let pts = if reverse { [src[3], src[2], src[1], src[0]] } else { src }
+    if pts[3].y <= clip.top || pts[0].y >= clip.bottom { return }
+    chop_cubic_in_y(clip, mut pts)
+    if pts[0].x > pts[3].x {
+        pts = [pts[3], pts[2], pts[1], pts[0]]
+        reverse = !reverse
+    }
+    if pts[3].x <= clip.left {
+        push_vline(mut edges, clip.left, pts[0].y, pts[3].y, reverse)
+        return
+    }
+    if pts[0].x >= clip.right {
+        push_vline(mut edges, clip.right, pts[0].y, pts[3].y, reverse)
+        return
+    }
+    if pts[0].x < clip.left {
+        let tmp = chop_mono_cubic_at_x(pts, clip.left)
+        push_vline(mut edges, clip.left, tmp[0].y, tmp[3].y, reverse)
+        pts[0] = Point { x: clip.left, y: tmp[3].y }
+        pts[1] = Point { x: std.f32.max(tmp[4].x, clip.left), y: tmp[4].y }
+        pts[2] = tmp[5]
+    }
+    if pts[3].x > clip.right {
+        let tmp = chop_mono_cubic_at_x(pts, clip.right)
+        tmp[3].x = clip.right
+        tmp[2].x = std.f32.min(tmp[2].x, clip.right)
+        push_cubic(mut edges, [tmp[0], tmp[1], tmp[2], tmp[3]], reverse)
+        push_vline(mut edges, clip.right, tmp[3].y, tmp[6].y, reverse)
+    } else {
+        push_cubic(mut edges, pts, reverse)
+    }
+}
+
+priv fn push_cubic(mut edges: Vec<PathEdge>, p: [Point; 4], reverse: bool) {
+    edges.push(if reverse { .CubicTo(p[3], p[2], p[1], p[0]) } else { .CubicTo(p[0], p[1], p[2], p[3]) })
+}
+
+priv fn chop_cubic_in_y(clip: Rect, mut pts: [Point; 4]) {
+    if pts[0].y < clip.top {
+        let tmp = chop_mono_cubic_at_y(pts, clip.top)
+        if tmp[3].y < clip.top && tmp[4].y < clip.top && tmp[5].y < clip.top {
+            tmp = chop_mono_cubic_at_y([tmp[3], tmp[4], tmp[5], tmp[6]], clip.top)
+        }
+        pts[0] = Point { x: tmp[3].x, y: clip.top }
+        pts[1] = Point { x: tmp[4].x, y: std.f32.max(tmp[4].y, clip.top) }
+        pts[2] = tmp[5]
+    }
+    if pts[3].y > clip.bottom {
+        let tmp = chop_mono_cubic_at_y(pts, clip.bottom)
+        pts[1] = tmp[1]
+        pts[2] = Point { x: tmp[2].x, y: std.f32.min(tmp[2].y, clip.bottom) }
+        pts[3] = Point { x: tmp[3].x, y: clip.bottom }
+    }
+}
+
+priv fn chop_mono_cubic_at_x(src: [Point; 4], x: f32) -> [Point; 7] {
+    if nz.skia.path_geometry.chop_mono_cubic_at_x(src, x) is .Some(points) { return points }
+    nz.skia.path_geometry.chop_cubic_at2(src, mono_cubic_closest_t(src[0].x, src[1].x, src[2].x, src[3].x, x))
+}
+
+priv fn chop_mono_cubic_at_y(src: [Point; 4], y: f32) -> [Point; 7] {
+    if nz.skia.path_geometry.chop_mono_cubic_at_y(src, y) is .Some(points) { return points }
+    nz.skia.path_geometry.chop_cubic_at2(src, mono_cubic_closest_t(src[0].y, src[1].y, src[2].y, src[3].y, y))
+}
+
+priv fn mono_cubic_closest_t(s0: f32, s1: f32, s2: f32, s3: f32, target: f32) -> f32 {
+    let a = s3 + 3.0 * (s1 - s2) - s0
+    let b = 3.0 * (s2 - s1 - s1 + s0)
+    let c = 3.0 * (s1 - s0)
+    let x = target - s0
+    let t: f32 = 0.5
+    let best_t = t
+    let step: f32 = 0.25
+    let closest = nz.skia.scalar.SCALAR_MAX
+    while true {
+        let loc = ((a * t + b) * t + c) * t
+        let dist = std.f32.abs(loc - x)
+        if closest > dist {
+            closest = dist
+            best_t = t
+        }
+        let last_t = t
+        t = t + (if loc < x { step } else { -step })
+        step = step * 0.5
+        if !(closest > 0.25 && last_t != t) { break }
+    }
+    best_t
+}

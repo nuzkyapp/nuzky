@@ -1,0 +1,209 @@
+namespace nz.skia
+
+@derive(Copy, Eq) enum PathDirection { CW, CCW }
+
+/// Collects the segments of a `Path`.
+@derive(Eq) pub struct PathBuilder {
+    priv verbs: Vec<PathVerb> = []
+    priv points: Vec<Point> = []
+    priv last_move_to_index: u64 = 0
+    priv move_to_required: bool = true
+}
+
+pub fn PathBuilder.new() -> PathBuilder { PathBuilder {} }
+
+pub fn PathBuilder.with_capacity(verbs: u64, points: u64) -> PathBuilder {
+    PathBuilder { verbs: Vec.with_capacity<PathVerb>(verbs), points: Vec.with_capacity<Point>(points) }
+}
+
+pub fn PathBuilder.from_rect(rect: Rect) -> Path {
+    Path {
+        verbs: [.Move, .Line, .Line, .Line, .Close],
+        points: [
+            Point { x: rect.left, y: rect.top }, Point { x: rect.right, y: rect.top },
+            Point { x: rect.right, y: rect.bottom }, Point { x: rect.left, y: rect.bottom },
+        ],
+        bounds: rect,
+    }
+}
+
+pub fn PathBuilder.from_circle(cx: f32, cy: f32, radius: f32) -> Option<Path> {
+    let b = PathBuilder {}
+    b.push_circle(cx, cy, radius)
+    b.finish()
+}
+
+pub fn PathBuilder.from_oval(oval: Rect) -> Option<Path> {
+    let b = PathBuilder {}
+    b.push_oval(oval)
+    b.finish()
+}
+
+/// The number of segments.
+pub fn PathBuilder.len(b: PathBuilder) -> u64 { b.verbs.len() }
+
+pub fn PathBuilder.is_empty(b: PathBuilder) -> bool { b.verbs.is_empty() }
+
+/// Starts a contour; right after another `move_to` it replaces that one.
+pub fn PathBuilder.move_to(mut b: PathBuilder, x: f32, y: f32) {
+    let n = b.verbs.len()
+    if n > 0 && b.verbs[n - 1] == .Move {
+        b.set_last_point(Point { x, y })
+        return
+    }
+    b.last_move_to_index = b.points.len()
+    b.move_to_required = false
+    b.verbs.push(.Move)
+    b.points.push(Point { x, y })
+}
+
+priv fn PathBuilder.inject_move_to_if_needed(mut b: PathBuilder) {
+    if !b.move_to_required { return }
+    let start = if b.last_move_to_index < b.points.len() { b.points[b.last_move_to_index] } else { Point {} }
+    b.move_to(start.x, start.y)
+}
+
+/// Without a contour it starts one at the last start, or at (0, 0). So do the curves.
+pub fn PathBuilder.line_to(mut b: PathBuilder, x: f32, y: f32) {
+    b.inject_move_to_if_needed()
+    b.verbs.push(.Line)
+    b.points.push(Point { x, y })
+}
+
+pub fn PathBuilder.quad_to(mut b: PathBuilder, x1: f32, y1: f32, x: f32, y: f32) {
+    b.inject_move_to_if_needed()
+    b.verbs.push(.Quad)
+    b.points.push(Point { x: x1, y: y1 })
+    b.points.push(Point { x, y })
+}
+
+fn PathBuilder.quad_to_pt(mut b: PathBuilder, p1: Point, p: Point) { b.quad_to(p1.x, p1.y, p.x, p.y) }
+
+fn PathBuilder.conic_to(mut b: PathBuilder, p1: Point, p: Point, weight: f32) {
+    if !(weight > 0.0) {
+        b.line_to(p.x, p.y)
+    } else if !std.f32.is_finite(weight) {
+        b.line_to(p1.x, p1.y)
+        b.line_to(p.x, p.y)
+    } else if weight == 1.0 {
+        b.quad_to_pt(p1, p)
+    } else {
+        b.inject_move_to_if_needed()
+        let conic = nz.skia.path_geometry.Conic { points: [b.points[b.points.len() - 1], p1, p], weight }
+        if conic.to_quads(0.25) is .Some(quads) {
+            for i in 0..quads.count { b.quad_to_pt(quads.points[i * 2 + 1], quads.points[i * 2 + 2]) }
+        }
+    }
+}
+
+pub fn PathBuilder.cubic_to(mut b: PathBuilder, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+    b.inject_move_to_if_needed()
+    b.verbs.push(.Cubic)
+    b.points.push(Point { x: x1, y: y1 })
+    b.points.push(Point { x: x2, y: y2 })
+    b.points.push(Point { x, y })
+}
+
+fn PathBuilder.cubic_to_pt(mut b: PathBuilder, p1: Point, p2: Point, p: Point) {
+    b.cubic_to(p1.x, p1.y, p2.x, p2.y, p.x, p.y)
+}
+
+pub fn PathBuilder.close(mut b: PathBuilder) {
+    let n = b.verbs.len()
+    if n > 0 && b.verbs[n - 1] != .Close { b.verbs.push(.Close) }
+    b.move_to_required = true
+}
+
+pub fn PathBuilder.last_point(b: PathBuilder) -> Option<Point> {
+    let n = b.points.len()
+    if n > 0 { .Some(b.points[n - 1]) } else { .None }
+}
+
+fn PathBuilder.set_last_point(mut b: PathBuilder, p: Point) {
+    let n = b.points.len()
+    if n > 0 { b.points[n - 1] = p } else { b.move_to(p.x, p.y) }
+}
+
+fn PathBuilder.is_zero_length_since_point(b: PathBuilder, start: u64) -> bool {
+    for i in start..b.points.len() { if b.points[i] != b.points[start] { return false } }
+    true
+}
+
+pub fn PathBuilder.push_rect(mut b: PathBuilder, rect: Rect) {
+    b.move_to(rect.left, rect.top)
+    b.line_to(rect.right, rect.top)
+    b.line_to(rect.right, rect.bottom)
+    b.line_to(rect.left, rect.bottom)
+    b.close()
+}
+
+pub fn PathBuilder.push_oval(mut b: PathBuilder, oval: Rect) {
+    let cx = nz.skia.scalar.half(oval.left) + nz.skia.scalar.half(oval.right)
+    let cy = nz.skia.scalar.half(oval.top) + nz.skia.scalar.half(oval.bottom)
+    let weight = nz.skia.scalar.SCALAR_ROOT_2_OVER_2
+    b.move_to(oval.right, cy)
+    b.conic_to(Point { x: oval.right, y: oval.bottom }, Point { x: cx, y: oval.bottom }, weight)
+    b.conic_to(Point { x: oval.left, y: oval.bottom }, Point { x: oval.left, y: cy }, weight)
+    b.conic_to(Point { x: oval.left, y: oval.top }, Point { x: cx, y: oval.top }, weight)
+    b.conic_to(Point { x: oval.right, y: oval.top }, Point { x: oval.right, y: cy }, weight)
+    b.close()
+}
+
+/// Adds nothing when the circle has no finite bounds.
+pub fn PathBuilder.push_circle(mut b: PathBuilder, x: f32, y: f32, r: f32) {
+    if Rect.from_xywh(x - r, y - r, r + r, r + r) is .Some(bounds) { b.push_oval(bounds) }
+}
+
+pub fn PathBuilder.push_path(mut b: PathBuilder, other: Path) {
+    b.last_move_to_index = b.points.len()
+    b.verbs.append_copy(other.verbs)
+    b.points.append_copy(other.points)
+}
+
+fn PathBuilder.push_path_builder(mut b: PathBuilder, other: PathBuilder) {
+    if other.is_empty() { return }
+    if b.last_move_to_index != 0 { b.last_move_to_index = b.points.len() + other.last_move_to_index }
+    b.verbs.append_copy(other.verbs)
+    b.points.append_copy(other.points)
+}
+
+/// Adds the last contour of `other` from its end to its start.
+fn PathBuilder.reverse_path_to(mut b: PathBuilder, other: PathBuilder) {
+    if other.is_empty() { return }
+    let at = other.points.len() - 1
+    let i = other.verbs.len()
+    while i > 0 {
+        i -= 1
+        match other.verbs[i] {
+            .Move => { return }
+            .Line => {
+                b.line_to(other.points[at - 1].x, other.points[at - 1].y)
+                at -= 1
+            }
+            .Quad => {
+                b.quad_to_pt(other.points[at - 1], other.points[at - 2])
+                at -= 2
+            }
+            .Cubic => {
+                b.cubic_to_pt(other.points[at - 1], other.points[at - 2], other.points[at - 3])
+                at -= 3
+            }
+            .Close => {}
+        }
+    }
+}
+
+pub fn PathBuilder.clear(mut b: PathBuilder) {
+    b.verbs.clear()
+    b.points.clear()
+    b.last_move_to_index = 0
+    b.move_to_required = true
+}
+
+/// `None` for an outline without a second segment and for one whose bounds are not finite.
+pub fn PathBuilder.finish(move b: PathBuilder) -> Option<Path> {
+    if b.verbs.len() < 2 { return .None }
+    let bounds = Rect.from_points(b.points)?
+    let PathBuilder { verbs, points, .. } = move b
+    .Some(Path { verbs, points, bounds })
+}

@@ -1,0 +1,104 @@
+namespace nz.skia
+
+/// Which parts of a path that crosses itself are inside.
+@derive(Copy, Eq, Show) pub enum FillRule { Winding, EvenOdd }
+
+/// How to draw: a colour over what is there.
+@derive(Copy) pub struct Paint { pub color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, pub anti_alias: bool = true }
+
+/// The largest side drawn at once; the 16.16 numbers of the edges hold no more.
+priv const MAX_DIMENSIONS: u32 = 8191
+
+/// Fills a path. Paths without a width or a height draw nothing. `mask` lets the paint through; one of another size than
+/// the picture lets nothing through.
+pub fn Pixmap.fill_path(
+    mut p: Pixmap, path: Path, paint: Paint, fill_rule: FillRule, transform: Transform, mask: Option<view Mask>,
+) {
+    let .Some(blitter) = p.take_blitter(paint, mask) else { return }
+    let none: Vec<u8> = []
+    let from = BlitFrom { mask: if mask is .Some(m) { m.data } else { none } }
+    fill_tiles(path, fill_rule, paint.anti_alias, transform, p.width, p.height, from, mut blitter)
+    let ColorBlitter { data, .. } = move blitter
+    p.data = move data
+}
+
+/// Fills a rectangle. `mask` is as in `Pixmap.fill_path`.
+pub fn Pixmap.fill_rect(mut p: Pixmap, rect: Rect, paint: Paint, transform: Transform, mask: Option<view Mask>) {
+    if !transform.is_identity() || p.width > MAX_DIMENSIONS || p.height > MAX_DIMENSIONS {
+        p.fill_path(PathBuilder.from_rect(rect), paint, .Winding, transform, mask)
+        return
+    }
+    let .Some(blitter) = p.take_blitter(paint, mask) else { return }
+    let none: Vec<u8> = []
+    let from = BlitFrom { mask: if mask is .Some(m) { m.data } else { none } }
+    let whole = ScreenIntRect { x: 0, y: 0, width: p.width, height: p.height }
+    if paint.anti_alias {
+        nz.skia.scan.hairline_aa.fill_rect(rect, whole, from, mut blitter)
+    } else {
+        nz.skia.scan.fill_rect(rect, whole, from, mut blitter)
+    }
+    let ColorBlitter { data, .. } = move blitter
+    p.data = move data
+}
+
+/// Takes the pixels, which have to be put back.
+priv fn Pixmap.take_blitter(mut p: Pixmap, paint: Paint, mask: Option<view Mask>) -> Option<ColorBlitter> {
+    let masked = false
+    if mask is .Some(m) {
+        if m.width != p.width || m.height != p.height { return .None }
+        masked = true
+    }
+    .Some(ColorBlitter {
+        data: std.mem.take(mut p.data),
+        area: Area { stride: p.width.to_u64() },
+        masked,
+        color: paint.color.premultiplied(),
+        opaque: paint.color.is_opaque(),
+    })
+}
+
+/// Fills a path in a picture of any size.
+fn fill_tiles<B: SpanBlitter + Blitter>(
+    path: Path, fill_rule: FillRule, anti_alias: bool, transform: Transform, width: u32, height: u32, from: BlitFrom,
+    mut blitter: B,
+) {
+    let .Some(moved) = path.clone().transform(transform) else { return }
+    let bounds = moved.bounds
+    if nz.skia.scalar.is_nearly_zero(bounds.width()) || nz.skia.scalar.is_nearly_zero(bounds.height()) { return }
+    if is_too_big_for_math(bounds) { return }
+    for tile in draw_tiles(width, height) {
+        let (x, y) = (tile.x.to_f32(), tile.y.to_f32())
+        let .Some(inside) = moved.transform(Transform.from_translate(-x, -y)) else { return }
+        let clip = ScreenIntRect { x: 0, y: 0, width: tile.width, height: tile.height }
+        blitter.aim(tile)
+        if anti_alias {
+            nz.skia.scan.path_aa.fill_path(inside, fill_rule, clip, from, mut blitter)
+        } else {
+            nz.skia.scan.path.fill_path(inside, fill_rule, clip, from, mut blitter)
+        }
+        let .Some(back) = inside.transform(Transform.from_translate(x, y)) else { return }
+        moved = move back
+    }
+}
+
+priv fn is_too_big_for_math(b: Rect) -> bool {
+    let max = nz.skia.scalar.SCALAR_MAX * 0.25
+    b.left < -max || b.top < -max || b.right > max || b.bottom > max
+}
+
+/// The parts of a picture that are drawn one after another.
+fn draw_tiles(width: u32, height: u32) -> Vec<ScreenIntRect> {
+    let tiles: Vec<ScreenIntRect> = []
+    let y: u32 = 0
+    while y < height {
+        let x: u32 = 0
+        while x < width {
+            tiles.push(ScreenIntRect {
+                x, y, width: std.num.min(width - x, MAX_DIMENSIONS), height: std.num.min(height - y, MAX_DIMENSIONS),
+            })
+            x = std.u32.saturating_add(x, MAX_DIMENSIONS)
+        }
+        y = std.u32.saturating_add(y, MAX_DIMENSIONS)
+    }
+    tiles
+}

@@ -1,0 +1,139 @@
+namespace nz.skia
+
+priv const STAR: str = "M 50 7.5 L 75 87.5 10 37.5 90 37.5 25 87.5"
+priv const POLYGON: str = "M 75.160671 88.756136 L 24.797274 88.734053 9.255130 40.828792 50.012955 11.243795 90.744819 40.864522"
+
+test "horizontal_line" { assert filled("M 10 10 L 90 10", blue(false), .Winding)? == EMPTY }
+
+test "vertical_line" { assert filled("M 10 10 L 10 90", blue(false), .Winding)? == EMPTY }
+
+test "single_line" { assert filled("M 10 10 L 90 90", blue(false), .Winding)? == EMPTY }
+
+test "int_rect" { assert filled_rect(xywh(10.0, 15.0, 80.0, 70.0)?, false) == 0x599eb9a4328ac7a5 }
+
+test "float_rect" { assert filled_rect(xywh(10.3, 15.4, 80.5, 70.6)?, false) == 0x3ece427c4848ebe5 }
+
+test "int_rect_aa" { assert filled_rect(xywh(10.0, 15.0, 80.0, 70.0)?, true) == 0x599eb9a4328ac7a5 }
+
+test "float_rect_aa" { assert filled_rect(xywh(10.3, 15.4, 80.5, 70.6)?, true) == 0xc8fbd1f4e965794d }
+
+priv fn tiny(anti_alias: bool) -> Pixmap fails { std.NotFound } {
+    let pixmap = square(3)
+    pixmap.fill_rect(xywh(1.3, 1.4, 0.5, 0.6)?, blue(anti_alias), Transform.identity(), .None)
+    pixmap
+}
+
+/// A picture 3 pixels wide and high with only the middle one drawn.
+priv fn only_middle(r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
+    let data = Vec.filled<u8>(36, 0)
+    data[16] = premultiply_u8(r, a)
+    data[17] = premultiply_u8(g, a)
+    data[18] = premultiply_u8(b, a)
+    data[19] = a
+    data
+}
+
+test "tiny_float_rect" { assert tiny(false)?.data == only_middle(50, 127, 150, 200) }
+
+test "tiny_float_rect_aa" { assert tiny(true)?.data == only_middle(51, 128, 153, 60) }
+
+test "tiny_rect_aa" {
+    let pixmap = square(10)
+    pixmap.fill_rect(xywh(0.7, 0.0, 1.0, 2.0)?, Paint { color: Color.from_rgba8(0, 0, 0, 0) }, Transform.identity(), .None)
+    assert pixmap == square(10)
+}
+
+test "float_rect_clip_top_left_aa" { assert filled_rect(xywh(-10.3, -20.4, 100.5, 70.2)?, true) == 0x24a2bc4c463123d5 }
+
+test "float_rect_clip_top_right_aa" { assert filled_rect(xywh(60.3, -20.4, 100.5, 70.2)?, true) == 0x4dacaf1aa07d444e }
+
+test "float_rect_clip_bottom_right_aa" { assert filled_rect(xywh(60.3, 40.4, 100.5, 70.2)?, true) == 0x1c4b66124fcbef97 }
+
+test "int_rect_with_ts_clip_right" {
+    let pixmap = square(100)
+    pixmap.fill_rect(xywh(0.0, 0.0, 100.0, 100.0)?, blue(false), Transform.from_row(1.0, 0.0, 0.0, 1.0, 0.5, 0.5), .None)
+    assert digest(pixmap.data) == 0x054b0fd06e7419e8
+}
+
+test "open_polygon" { assert filled(POLYGON, blue(false), .Winding)? == 0xec825486e482f40d }
+
+test "closed_polygon" { assert filled("$POLYGON Z", blue(false), .Winding)? == 0xec825486e482f40d }
+
+test "winding_star" { assert filled(STAR, blue(false), .Winding)? == 0xdf0fc424ce58e4fd }
+
+test "even_odd_star" { assert filled(STAR, blue(false), .EvenOdd)? == 0xcdd1092988406d2d }
+
+test "quad_curve" { assert filled("M 10 15 Q 95 35 75 90", blue(false), .EvenOdd)? == 0x7928eec801ba3768 }
+
+test "cubic_curve" { assert filled("M 10 15 C 95 35 0 75 75 90", blue(false), .EvenOdd)? == 0x54833e4151e9d19d }
+
+test "memset2d" { assert filled("M 10 10 L 90 10 90 90 10 90 Z", opaque_blue(), .Winding)? == 0x6e194321c8eba825 }
+
+test "memset2d_out_of_bounds" {
+    assert filled("M 50 50 L 120 50 120 120 50 120 Z", opaque_blue(), .Winding)? == 0x29f03636434c12e5
+}
+
+test "fill_aa" { assert filled(STAR, blue(true), .EvenOdd)? == 0x3e252d4a6e1b67a1 }
+
+test "overflow_in_walk_edges_1" {
+    assert filled("M 10 20 C 39 163 117 61 130 70", blue(false), .Winding)? != EMPTY
+}
+
+test "clip_line_1" { assert filled("M 50 -15 L -15 50 50 115 115 50 Z", blue(false), .Winding)? == 0xb918b442f5be478d }
+
+test "clip_line_2" { assert filled("M 0 -1 L 50 0 0 50 Z", blue(false), .Winding)? == 0x8eb1920f42e9f940 }
+
+test "fill clip_quad" { assert filled("M 10 85 Q 150 150 85 15", blue(false), .Winding)? == 0xddb5ce205bbd8bbd }
+
+test "clip_cubic_1" { assert filled("M 10 50 C 0 175 195 70 75 20", blue(false), .Winding)? == 0xcab602c371032500 }
+
+test "clip_cubic_2" { assert filled("M 10 50 C 10 40 90 120 125 20", blue(false), .Winding)? == 0xd78be6098438285d }
+
+@timeout(ms: 5000)
+test "aa_endless_loop" {
+    assert filled("M 2.1537175 11.560721 Q 1.9999998 10.787931 2 10", Paint {}, .Winding)? != EMPTY
+}
+
+test "line_curve" {
+    let pixmap = square(200)
+    pixmap.fill_path(path("M 100 20 C 100 40 100 160 100 180")?, Paint {}, .Winding, Transform.identity(), .None)
+    assert pixmap == square(200)
+}
+
+test "vertical_lines_merging_bug" {
+    let p = path(
+        "M 765.56 158.56 L 754.4 168.28 C 754.4 168.28 754.4 168.24 754.4 168.17 C 754.4 168.09 754.4 168.02 754.4 167.95 L 754.4 168.06",
+    )?
+    let pixmap = square(100)
+    pixmap.fill_path(p, blue(true), .Winding, Transform.from_row(5.4, 0.0, 0.0, 5.4, -4050.0, -840.0), .None)
+    assert digest(pixmap.data) == 0x009113f259a93a30
+}
+
+test "fill_rect" {
+    let pixmap = square(100)
+    let ts = Transform.from_row(1.2, 0.3, -0.7, 0.8, 12.0, 15.3)
+    pixmap.fill_rect(xywh(20.3, 10.4, 50.5, 30.2)?, blue(true), ts, .None)
+    assert digest(pixmap.data) == 0xa277b5205310ccf9
+}
+
+priv const MAX_DIM: u32 = 8191
+
+priv fn tile(x: u32, y: u32, width: u32, height: u32) -> ScreenIntRect { ScreenIntRect { x, y, width, height } }
+
+test "skip" { assert draw_tiles(100, 500) == [tile(0, 0, 100, 500)] }
+
+test "horizontal" {
+    assert draw_tiles(10000, 500) == [tile(0, 0, MAX_DIM, 500), tile(MAX_DIM, 0, 10000 - MAX_DIM, 500)]
+}
+
+test "vertical" {
+    assert draw_tiles(500, 10000) == [tile(0, 0, 500, MAX_DIM), tile(0, MAX_DIM, 500, 10000 - MAX_DIM)]
+}
+
+test "rect" {
+    let rest = 10000 - MAX_DIM
+    assert draw_tiles(10000, 10000) == [
+        tile(0, 0, MAX_DIM, MAX_DIM), tile(MAX_DIM, 0, rest, MAX_DIM), tile(0, MAX_DIM, MAX_DIM, rest),
+        tile(MAX_DIM, MAX_DIM, rest, rest),
+    ]
+}

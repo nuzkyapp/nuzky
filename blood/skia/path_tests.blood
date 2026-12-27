@@ -1,0 +1,261 @@
+namespace nz.skia
+
+priv fn at(x: f32, y: f32) -> Point { Point { x, y } }
+
+priv fn ltrb(left: f32, top: f32, right: f32, bottom: f32) -> Rect fails { std.NotFound } {
+    Rect.from_ltrb(left, top, right, bottom).get()?
+}
+
+test "empty" { assert PathBuilder.new().finish().is_none() }
+
+test "line" {
+    let p = path("M 10 20 L 30 40")?
+    assert p.bounds() == ltrb(10.0, 20.0, 30.0, 40.0)?
+    assert p.segments() == [.MoveTo(at(10.0, 20.0)), .LineTo(at(30.0, 40.0))]
+    assert "$p" == "Path { segments: \"M 10 20 L 30 40\", bounds: Rect { left: 10.0, top: 20.0, right: 30.0, bottom: 40.0 } }"
+}
+
+test "no_move_before_line" {
+    let p = path("L 30 40")?
+    assert p.bounds() == ltrb(0.0, 0.0, 30.0, 40.0)?
+    assert p.segments() == [.MoveTo(at(0.0, 0.0)), .LineTo(at(30.0, 40.0))]
+}
+
+test "no_move_before_quad" {
+    let p = path("Q 40 30 60 75")?
+    assert p.bounds() == ltrb(0.0, 0.0, 60.0, 75.0)?
+    assert p.segments() == [.MoveTo(at(0.0, 0.0)), .QuadTo(at(40.0, 30.0), at(60.0, 75.0))]
+}
+
+test "no_move_before_cubic" {
+    let p = path("C 40 30 60 75 33 66")?
+    assert p.bounds() == ltrb(0.0, 0.0, 60.0, 75.0)?
+    assert p.segments() == [.MoveTo(at(0.0, 0.0)), .CubicTo(at(40.0, 30.0), at(60.0, 75.0), at(33.0, 66.0))]
+}
+
+test "no_move_before_close" {
+    let b = PathBuilder.new()
+    b.close()
+    assert b.finish().is_none()
+}
+
+test "double_close" {
+    let p = path("M 10 10 L 20 10 20 20 Z Z")?
+    assert p.bounds() == ltrb(10.0, 10.0, 20.0, 20.0)?
+    assert p.segments() == [.MoveTo(at(10.0, 10.0)), .LineTo(at(20.0, 10.0)), .LineTo(at(20.0, 20.0)), .Close]
+}
+
+test "double_move_to_1" {
+    let b = PathBuilder.new()
+    b.move_to(10.0, 20.0)
+    b.move_to(30.0, 40.0)
+    assert b.finish().is_none()
+}
+
+test "double_move_to_2" {
+    let p = path("M 10 20 M 20 10 L 30 40")?
+    assert p.bounds() == ltrb(20.0, 10.0, 30.0, 40.0)?
+    assert p.segments() == [.MoveTo(at(20.0, 10.0)), .LineTo(at(30.0, 40.0))]
+}
+
+test "two_contours" {
+    let p = path("M 10 20 L 30 40 M 100 200 L 300 400")?
+    assert p.bounds() == ltrb(10.0, 20.0, 300.0, 400.0)?
+    assert p.segments() == [
+        .MoveTo(at(10.0, 20.0)), .LineTo(at(30.0, 40.0)), .MoveTo(at(100.0, 200.0)), .LineTo(at(300.0, 400.0)),
+    ]
+}
+
+test "two_closed_contours" {
+    let p = path("M 10 20 L 30 40 Z M 100 200 L 300 400 Z")?
+    assert p.bounds() == ltrb(10.0, 20.0, 300.0, 400.0)?
+    assert p.segments() == [
+        .MoveTo(at(10.0, 20.0)), .LineTo(at(30.0, 40.0)), .Close,
+        .MoveTo(at(100.0, 200.0)), .LineTo(at(300.0, 400.0)), .Close,
+    ]
+}
+
+test "line_after_close" {
+    let p = path("M 10 20 L 30 40 Z L 20 20")?
+    assert p.bounds() == ltrb(10.0, 20.0, 30.0, 40.0)?
+    assert p.segments() == [
+        .MoveTo(at(10.0, 20.0)), .LineTo(at(30.0, 40.0)), .Close, .MoveTo(at(10.0, 20.0)), .LineTo(at(20.0, 20.0)),
+    ]
+}
+
+test "hor_line" {
+    let p = path("M 10 10 L 20 10")?
+    assert p.bounds() == ltrb(10.0, 10.0, 20.0, 10.0)?
+    assert p.segments() == [.MoveTo(at(10.0, 10.0)), .LineTo(at(20.0, 10.0))]
+}
+
+test "ver_line" {
+    let p = path("M 10 10 L 10 20")?
+    assert p.bounds() == ltrb(10.0, 10.0, 10.0, 20.0)?
+    assert p.segments() == [.MoveTo(at(10.0, 10.0)), .LineTo(at(10.0, 20.0))]
+}
+
+priv fn moved(ts: Transform) -> Vec<PathSegment> fails { std.NotFound, std.Malformed } {
+    path("M 10 20 L 30 40")?.transform(ts).get()?.segments()
+}
+
+test "translate" {
+    assert moved(Transform.from_translate(10.0, 20.0))? == [.MoveTo(at(20.0, 40.0)), .LineTo(at(40.0, 60.0))]
+}
+
+test "scale" { assert moved(Transform.from_scale(2.0, 0.5))? == [.MoveTo(at(20.0, 10.0)), .LineTo(at(60.0, 20.0))] }
+
+test "path transform" {
+    let ts = Transform.from_row(2.0, 0.7, -0.3, 0.5, 10.0, 20.0)
+    assert moved(ts)? == [.MoveTo(at(24.0, 37.0)), .LineTo(at(58.0, 61.0))]
+}
+
+test "invalid_transform" {
+    assert path("M 10 20 L 30 40")?.transform(Transform.from_scale(std.f32.MAX, std.f32.MAX)).is_none()
+}
+
+test "circle" { assert PathBuilder.from_circle(250.0, 250.0, 300.0).is_some() }
+
+test "large_circle" { assert PathBuilder.from_circle(250.0, 250.0, 2000.0).is_some() }
+
+test "tight_bounds_1" {
+    let p = path("M 50 85 L 65 135 150 135 85 135 Q 100 45 50 85")?
+    assert p.bounds() == xywh(50.0, 45.0, 100.0, 90.0)?
+    assert p.compute_tight_bounds().get()? == xywh(50.0, 72.692307, 100.0, 62.307693)?
+}
+
+test "tight_bounds_2" {
+    let p = path(
+        "M -19.309214 72.11173 C -24.832062 67.477516 -20.490944 62.16584 -9.61306 60.247776 C 1.2648277 58.329712 14.560249 60.53159 20.083096 65.16581 C 14.560249 60.53159 18.901363 55.219913 29.779247 53.30185 C 40.65713 51.383785 53.952557 53.585663 59.475407 58.21988 Q 74.4754 70.80637 50.083096 90.3388 Q -4.3092155 84.69823 -19.309214 72.11173 Z",
+    )?
+    assert p.compute_tight_bounds().get()? == xywh(-21.707121, 52.609154, 86.894302, 37.729645)?
+}
+
+test "eval_cubic_at_1" {
+    let src = [at(30.0, 40.0), at(30.0, 40.0), at(171.0, 45.0), at(180.0, 155.0)]
+    assert nz.skia.path_geometry.eval_cubic_pos_at(src, 0.0) == at(30.0, 40.0)
+    assert nz.skia.path_geometry.eval_cubic_tangent_at(src, 0.0) == at(141.0, 5.0)
+}
+
+test "find_cubic_max_curvature_1" {
+    let src = [at(20.0, 160.0), at(20.0001, 160.0), at(160.0, 20.0), at(160.0001, 20.0)]
+    let found = nz.skia.path_geometry.find_cubic_max_curvature(src)
+    assert found.count == 3
+    assert found.t == [0.0, 0.5, 1.0]
+}
+
+test "chop_cubic_at_y_extrema_1" {
+    let src = [at(10.0, 20.0), at(67.0, 437.0), at(298.0, 213.0), at(401.0, 214.0)]
+    let mono = nz.skia.path_geometry.chop_cubic_at_y_extrema(src)
+    assert mono.cuts == 2
+    assert mono.points[0..10] == [
+        at(10.0, 20.0), at(37.508274, 221.24475), at(105.541855, 273.19803), at(180.15599, 273.19803),
+        at(259.80502, 273.19803), at(346.9527, 213.99666), at(400.30844, 213.99666), at(400.53958, 213.99666),
+        at(400.7701, 213.99777), at(401.0, 214.0),
+    ]
+}
+
+test "bound" {
+    assert nz.skia.scalar.bound(std.f32.NAN, 0.0, 1.0) == 1.0
+    assert nz.skia.scalar.bound(std.f32.INFINITY, 0.0, 1.0) == 1.0
+    assert nz.skia.scalar.bound(std.f32.NEG_INFINITY, 0.0, 1.0) == 0.0
+    assert nz.skia.scalar.bound(std.f32.EPSILON, 0.0, 1.0) == std.f32.EPSILON
+    assert nz.skia.scalar.bound(0.5, 0.0, 1.0) == 0.5
+    assert nz.skia.scalar.bound(-1.0, 0.0, 1.0) == 0.0
+    assert nz.skia.scalar.bound(2.0, 0.0, 1.0) == 1.0
+}
+
+test "int_size_tests" {
+    assert IntSize.from_wh(0, 0).is_none()
+    assert IntSize.from_wh(1, 0).is_none()
+    assert IntSize.from_wh(0, 1).is_none()
+    assert IntSize.from_wh(3, 4).get()?.to_int_rect(1, 2) == IntRect.from_xywh(1, 2, 3, 4)
+}
+
+test "int_rect_tests" {
+    let max = std.u32.MAX
+    assert IntRect.from_xywh(0, 0, 0, 0).is_none()
+    assert IntRect.from_xywh(0, 0, 1, 0).is_none()
+    assert IntRect.from_xywh(0, 0, 0, 1).is_none()
+    assert IntRect.from_xywh(0, 0, max, max).is_none()
+    assert IntRect.from_xywh(0, 0, 1, max).is_none()
+    assert IntRect.from_xywh(0, 0, max, 1).is_none()
+    assert IntRect.from_xywh(std.i32.MAX, 0, 1, 1).is_none()
+    assert IntRect.from_xywh(0, std.i32.MAX, 1, 1).is_none()
+    let small = IntRect.from_xywh(1, 2, 3, 4).get()?
+    let large = IntRect.from_xywh(1, 2, 30, 40).get()?
+    let inside = IntRect.from_xywh(11, 12, 13, 14).get()?
+    assert small.intersect(inside).is_none()
+    assert large.intersect(inside) == .Some(inside)
+    assert large.intersect(IntRect.from_xywh(11, 12, 50, 60).get()?) == IntRect.from_xywh(11, 12, 20, 30)
+}
+
+test "rect_tests" {
+    let nan = std.f32.NAN
+    assert Rect.from_ltrb(10.0, 10.0, 5.0, 10.0).is_none()
+    assert Rect.from_ltrb(10.0, 10.0, 10.0, 5.0).is_none()
+    assert Rect.from_ltrb(nan, 10.0, 10.0, 10.0).is_none()
+    assert Rect.from_ltrb(10.0, nan, 10.0, 10.0).is_none()
+    assert Rect.from_ltrb(10.0, 10.0, nan, 10.0).is_none()
+    assert Rect.from_ltrb(10.0, 10.0, 10.0, nan).is_none()
+    assert Rect.from_ltrb(10.0, 10.0, 10.0, std.f32.INFINITY).is_none()
+    let rect = ltrb(10.0, 20.0, 30.0, 40.0)?
+    assert rect.left() == 10.0 && rect.top() == 20.0 && rect.right() == 30.0 && rect.bottom() == 40.0
+    assert rect.width() == 20.0 && rect.height() == 20.0
+    let left = ltrb(-30.0, 20.0, -10.0, 40.0)?
+    assert left.width() == 20.0 && left.height() == 20.0
+}
+
+test "rect transform" {
+    let rect = ltrb(1.0, 2.0, 3.0, 4.0)?
+    assert rect.transform(Transform.identity()).get()? == rect
+    assert rect.transform(Transform.from_scale(1.0, 2.0)).get()? == ltrb(1.0, 4.0, 3.0, 8.0)?
+    assert rect.transform(Transform.from_skew(1.0, 0.0)).get()? == ltrb(3.0, 2.0, 7.0, 4.0)?
+    assert rect.transform(Transform.from_skew(0.0, 2.0)).get()? == ltrb(1.0, 4.0, 3.0, 10.0)?
+}
+
+test "screen_int_rect_tests" {
+    let max = std.u32.MAX
+    assert ScreenIntRect.from_xywh(0, 0, 0, 0).is_none()
+    assert ScreenIntRect.from_xywh(0, 0, 1, 0).is_none()
+    assert ScreenIntRect.from_xywh(0, 0, 0, 1).is_none()
+    assert ScreenIntRect.from_xywh(0, 0, max, max).is_none()
+    assert ScreenIntRect.from_xywh(0, 0, 1, max).is_none()
+    assert ScreenIntRect.from_xywh(0, 0, max, 1).is_none()
+    assert ScreenIntRect.from_xywh(max, 0, 1, 1).is_none()
+    assert ScreenIntRect.from_xywh(0, max, 1, 1).is_none()
+    assert ScreenIntRect.from_xywh(max, max, max, max).is_none()
+    let r = ScreenIntRect.from_xywh(1, 2, 3, 4).get()?
+    assert r.x == 1 && r.y == 2 && r.width == 3 && r.height == 4 && r.right() == 4 && r.bottom() == 6
+}
+
+/// Which of the questions about a transform it answers with yes: identity, scale, skew, translate, scale and translate,
+/// has scale, has skew, has translate.
+priv fn answers(t: Transform) -> [bool; 8] {
+    [
+        t.is_identity(), t.is_scale(), t.is_skew(), t.is_translate(), t.is_scale_translate(), t.has_scale(), t.has_skew(),
+        t.has_translate(),
+    ]
+}
+
+test "transform" {
+    let (y, n) = (true, false)
+    assert Transform.identity() == Transform.from_row(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    assert Transform.from_scale(1.0, 2.0) == Transform.from_row(1.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+    assert Transform.from_skew(2.0, 3.0) == Transform.from_row(1.0, 3.0, 2.0, 1.0, 0.0, 0.0)
+    assert Transform.from_translate(5.0, 6.0) == Transform.from_row(1.0, 0.0, 0.0, 1.0, 5.0, 6.0)
+    assert answers(Transform.identity()) == [y, n, n, n, n, n, n, n]
+    assert answers(Transform.from_scale(2.0, 3.0)) == [n, y, n, n, y, y, n, n]
+    assert answers(Transform.from_skew(2.0, 3.0)) == [n, n, y, n, n, n, y, n]
+    assert answers(Transform.from_translate(2.0, 3.0)) == [n, n, n, y, y, n, n, y]
+    assert answers(Transform.from_row(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)) == [n, n, n, n, n, y, y, y]
+    assert !Transform.from_scale(1.0, 1.0).has_scale()
+    assert !Transform.from_skew(0.0, 0.0).has_skew()
+    assert !Transform.from_translate(0.0, 0.0).has_translate()
+}
+
+test "concat" {
+    let ts = Transform.from_row(1.2, 3.4, -5.6, -7.8, 1.2, 3.4)
+    assert ts.pre_scale(2.0, -4.0) == Transform.from_row(2.4, 6.8, 22.4, 31.2, 1.2, 3.4)
+    assert ts.post_scale(2.0, -4.0) == Transform.from_row(2.4, -13.6, -11.2, 31.2, 2.4, -13.6)
+}

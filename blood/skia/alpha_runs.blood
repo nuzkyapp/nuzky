@@ -1,0 +1,81 @@
+namespace nz.skia
+
+/// Coverage of one row in runs: `runs[i]` pixels from i have `alpha[i]`, and the run after them starts behind them. A run
+/// of 0 ends the row. Between the starts of runs both lists hold leftovers.
+struct AlphaRuns { runs: Vec<u16>, alpha: Vec<u8> }
+
+fn AlphaRuns.new(width: u32) -> AlphaRuns {
+    let n = width.to_u64() + 1
+    let r = AlphaRuns { runs: Vec.filled<u16>(n, 0), alpha: Vec.filled<u8>(n, 0) }
+    r.reset(width)
+    r
+}
+
+fn AlphaRuns.is_empty(r: AlphaRuns) -> bool { r.runs[0] == 0 || (r.alpha[0] == 0 && r.runs[r.runs[0].to_u64()] == 0) }
+
+fn AlphaRuns.reset(mut r: AlphaRuns, width: u32) {
+    r.runs[0] = width.to_u16()
+    r.runs[width.to_u64()] = 0
+    r.alpha[0] = 0
+}
+
+/// Adds a span: part of the pixel at `x`, `middle_count` pixels of `max_value` and part of the pixel after them. `offset_x`
+/// is where a run starts at or before `x`; it gives the one for the next span to the right.
+fn AlphaRuns.add(
+    mut r: AlphaRuns, x: u32, start_alpha: u32, middle_count: u64, stop_alpha: u32, max_value: u32, offset_x: u64,
+) -> u64 {
+    let at = offset_x
+    let ahead = x.to_u64() - offset_x
+    let last = offset_x
+    if start_alpha != 0 {
+        r.break_run(at, ahead, 1)
+        at += ahead
+        r.alpha[at] = catch_overflow(r.alpha[at].to_u32() + start_alpha)
+        at += 1
+        ahead = 0
+    }
+    if middle_count != 0 {
+        r.break_run(at, ahead, middle_count)
+        at += ahead
+        ahead = 0
+        let end = at + middle_count
+        while at < end {
+            r.alpha[at] = catch_overflow(r.alpha[at].to_u32() + max_value)
+            at += r.runs[at].to_u64()
+        }
+        last = at
+    }
+    if stop_alpha != 0 {
+        r.break_run(at, ahead, 1)
+        at += ahead
+        r.alpha[at] = (r.alpha[at].to_u32() + stop_alpha).to_u8()
+        last = at
+    }
+    last
+}
+
+/// 256 becomes 255.
+fn catch_overflow(alpha: u32) -> u8 { (alpha - (alpha >> 8)).to_u8() }
+
+/// Splits runs so that one starts `x` after `offset` and one `count` after that.
+priv fn AlphaRuns.break_run(mut r: AlphaRuns, offset: u64, x: u64, count: u64) {
+    r.break_at(offset, x)
+    r.break_at(offset + x, count)
+}
+
+/// Splits the run that reaches over the pixel `x` after `offset`, where a run starts.
+fn AlphaRuns.break_at(mut r: AlphaRuns, offset: u64, x: u64) {
+    let at = offset
+    let left = x
+    while left > 0 {
+        let n = r.runs[at].to_u64()
+        if left < n {
+            r.alpha[at + left] = r.alpha[at]
+            r.runs[at] = left.to_u16()
+            r.runs[at + left] = (n - left).to_u16()
+            return
+        }
+        at += n
+        left -= n
+    }
+}

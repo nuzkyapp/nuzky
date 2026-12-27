@@ -1,0 +1,51 @@
+namespace nz.skia
+
+/// Pixels as red, green, blue and alpha, multiplied by the alpha, row after row without gaps.
+@derive(Eq) pub struct Pixmap { pub width: u32, pub height: u32, pub data: Vec<u8> }
+
+/// A transparent picture; `None` when a side is 0 or the data would not fit.
+pub fn Pixmap.new(width: u32, height: u32) -> Option<Pixmap> {
+    let len = data_len(IntSize.from_wh(width, height)?)?
+    .Some(Pixmap { width, height, data: Vec.filled<u8>(len, 0) })
+}
+
+/// `None` when `data` has another length than the size asks for.
+pub fn Pixmap.from_vec(move data: Vec<u8>, size: IntSize) -> Option<Pixmap> {
+    if data.len() != data_len(size)? { return .None }
+    .Some(Pixmap { width: size.width, height: size.height, data: move data })
+}
+
+priv fn data_len(size: IntSize) -> Option<u64> {
+    let row = size.width.to_u64() * 4
+    if row > std.i32.MAX.to_u64() { return .None }
+    .Some(row * size.height.to_u64())
+}
+
+pub fn Pixmap.fill(mut p: Pixmap, color: Color) {
+    let c = color.premultiplied()
+    for i in 0..p.data.len() { p.data[i] = c[i & 3].to_u8() }
+}
+
+/// Red, green, blue and alpha of a pixel; `None` outside.
+pub fn Pixmap.pixel(p: Pixmap, x: u32, y: u32) -> Option<[u8; 4]> {
+    if x >= p.width || y >= p.height { return .None }
+    let at = (y.to_u64() * p.width.to_u64() + x.to_u64()) * 4
+    .Some([p.data[at], p.data[at + 1], p.data[at + 2], p.data[at + 3]])
+}
+
+/// A copy of the part inside `rect`; `None` when that lies outside.
+pub fn Pixmap.clone_rect(p: Pixmap, rect: IntRect) -> Option<Pixmap> {
+    let part = IntRect.from_xywh(0, 0, p.width, p.height)?.intersect(rect)?
+    let data = Vec.with_capacity<u8>(part.width.to_u64() * part.height.to_u64() * 4)
+    for y in 0..part.height.to_u64() {
+        let from = ((part.y.to_u64() + y) * p.width.to_u64() + part.x.to_u64()) * 4
+        data.push_bytes(p.data[from..from + part.width.to_u64() * 4])
+    }
+    .Some(Pixmap { width: part.width, height: part.height, data })
+}
+
+/// Multiplies the picture by the mask. A mask of another size changes nothing.
+pub fn Pixmap.apply_mask(mut p: Pixmap, mask: Mask) {
+    if p.width != mask.width || p.height != mask.height { return }
+    for i in 0..p.data.len() { p.data[i] = div255(p.data[i].to_u32() * mask.data[i >> 2].to_u32()).to_u8() }
+}

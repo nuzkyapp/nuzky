@@ -1,0 +1,28 @@
+namespace nz.skia
+
+/// A colour with each part from 0 to 1, not multiplied by its alpha.
+@derive(Copy, Eq, Show) pub struct Color { priv r: f32, priv g: f32, priv b: f32, priv a: f32 }
+
+/// `None` when a part does not lie from 0 to 1.
+pub fn Color.from_rgba(r: f32, g: f32, b: f32, a: f32) -> Option<Color> {
+    for part in [r, g, b, a] { if !(part >= 0.0 && part <= 1.0) { return .None } }
+    .Some(Color { r, g, b, a })
+}
+
+pub fn Color.from_rgba8(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color { r: r.to_f32() / 255.0, g: g.to_f32() / 255.0, b: b.to_f32() / 255.0, a: a.to_f32() / 255.0 }
+}
+
+pub fn Color.is_opaque(c: Color) -> bool { c.a == 1.0 }
+
+/// The parts multiplied by the alpha, from 0 to 255.
+fn Color.premultiplied(c: Color) -> [u32; 4] {
+    [level(c.r * c.a), level(c.g * c.a), level(c.b * c.a), level(c.a)]
+}
+
+priv fn level(part: f32) -> u32 { (part * 255.0 + 0.5).to_u32() }
+
+fn premultiply_u8(c: u8, a: u8) -> u8 {
+    let prod = c.to_u32() * a.to_u32() + 128
+    ((prod + (prod >> 8)) >> 8).to_u8()
+}

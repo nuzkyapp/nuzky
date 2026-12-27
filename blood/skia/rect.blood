@@ -1,0 +1,210 @@
+namespace nz.skia
+
+/// A rectangle of whole numbers with an area above 0 whose edges fit `i32`.
+@derive(Copy, Eq, Show) pub struct IntRect { priv x: i32, priv y: i32, priv width: u32, priv height: u32 }
+
+pub fn IntRect.from_xywh(x: i32, y: i32, width: u32, height: u32) -> Option<IntRect> {
+    let max = std.i32.MAX.to_i64()
+    if width == 0 || height == 0 || width.to_i64() > max || height.to_i64() > max { return .None }
+    if x.to_i64() + width.to_i64() > max || y.to_i64() + height.to_i64() > max { return .None }
+    .Some(IntRect { x, y, width, height })
+}
+
+pub fn IntRect.from_ltrb(left: i32, top: i32, right: i32, bottom: i32) -> Option<IntRect> {
+    let width = right.to_i64() - left.to_i64()
+    let height = bottom.to_i64() - top.to_i64()
+    let max = std.i32.MAX.to_i64()
+    if width < 0 || height < 0 || width > max || height > max { return .None }
+    IntRect.from_xywh(left, top, width.to_u32(), height.to_u32())
+}
+
+pub fn IntRect.x(r: IntRect) -> i32 { r.x }
+
+pub fn IntRect.y(r: IntRect) -> i32 { r.y }
+
+pub fn IntRect.width(r: IntRect) -> u32 { r.width }
+
+pub fn IntRect.height(r: IntRect) -> u32 { r.height }
+
+pub fn IntRect.left(r: IntRect) -> i32 { r.x }
+
+pub fn IntRect.top(r: IntRect) -> i32 { r.y }
+
+pub fn IntRect.right(r: IntRect) -> i32 { r.x + r.width.to_i32() }
+
+pub fn IntRect.bottom(r: IntRect) -> i32 { r.y + r.height.to_i32() }
+
+pub fn IntRect.size(r: IntRect) -> IntSize { IntSize { width: r.width, height: r.height } }
+
+pub fn IntRect.contains(r: IntRect, other: IntRect) -> bool {
+    r.x <= other.x && r.y <= other.y && r.right() >= other.right() && r.bottom() >= other.bottom()
+}
+
+pub fn IntRect.intersect(r: IntRect, other: IntRect) -> Option<IntRect> {
+    IntRect.from_ltrb(
+        std.num.max(r.x, other.x),
+        std.num.max(r.y, other.y),
+        std.num.min(r.right(), other.right()),
+        std.num.min(r.bottom(), other.bottom()),
+    )
+}
+
+pub fn IntRect.translate(r: IntRect, tx: i32, ty: i32) -> Option<IntRect> {
+    let x = std.i32.checked_add(r.x, tx) ?? return .None
+    let y = std.i32.checked_add(r.y, ty) ?? return .None
+    IntRect.from_xywh(x, y, r.width, r.height)
+}
+
+pub fn IntRect.translate_to(r: IntRect, x: i32, y: i32) -> Option<IntRect> { IntRect.from_xywh(x, y, r.width, r.height) }
+
+pub fn IntRect.to_rect(r: IntRect) -> Rect {
+    let (left, top) = (r.x.to_f32(), r.y.to_f32())
+    Rect { left, top, right: left + r.width.to_f32(), bottom: top + r.height.to_f32() }
+}
+
+fn IntRect.to_screen_int_rect(r: IntRect) -> Option<ScreenIntRect> {
+    if r.x < 0 || r.y < 0 { return .None }
+    ScreenIntRect.from_xywh(r.x.to_u32(), r.y.to_u32(), r.width, r.height)
+}
+
+/// A rectangle with finite edges, the left not after the right and the top not below the bottom. It may be empty.
+@derive(Copy, Eq, Show) pub struct Rect { priv left: f32, priv top: f32, priv right: f32, priv bottom: f32 }
+
+pub fn Rect.from_ltrb(left: f32, top: f32, right: f32, bottom: f32) -> Option<Rect> {
+    if !std.f32.is_finite(left) || !std.f32.is_finite(top) { return .None }
+    if !std.f32.is_finite(right) || !std.f32.is_finite(bottom) { return .None }
+    if left > right || top > bottom { return .None }
+    if !difference_fits(right, left) || !difference_fits(bottom, top) { return .None }
+    .Some(Rect { left, top, right, bottom })
+}
+
+priv fn difference_fits(a: f32, b: f32) -> bool {
+    let n = a.to_f64() - b.to_f64()
+    n > std.f32.MIN.to_f64() && n < std.f32.MAX.to_f64()
+}
+
+pub fn Rect.from_xywh(x: f32, y: f32, w: f32, h: f32) -> Option<Rect> { Rect.from_ltrb(x, y, w + x, h + y) }
+
+/// The bounds of the points; `None` without any and when one is not finite.
+pub fn Rect.from_points(points: [Point]) -> Option<Rect> {
+    if points.len() == 0 { return .None }
+    let min = points[0]
+    let max = min
+    if points.len() == 1 { return Rect.from_xywh(min.x, min.y, 0.0, 0.0) }
+    for p in points {
+        if !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+        min = Point { x: std.f32.min(min.x, p.x), y: std.f32.min(min.y, p.y) }
+        max = Point { x: std.f32.max(max.x, p.x), y: std.f32.max(max.y, p.y) }
+    }
+    Rect.from_ltrb(min.x, min.y, max.x, max.y)
+}
+
+pub fn Rect.left(r: Rect) -> f32 { r.left }
+
+pub fn Rect.top(r: Rect) -> f32 { r.top }
+
+pub fn Rect.right(r: Rect) -> f32 { r.right }
+
+pub fn Rect.bottom(r: Rect) -> f32 { r.bottom }
+
+pub fn Rect.x(r: Rect) -> f32 { r.left }
+
+pub fn Rect.y(r: Rect) -> f32 { r.top }
+
+pub fn Rect.width(r: Rect) -> f32 { r.right - r.left }
+
+pub fn Rect.height(r: Rect) -> f32 { r.bottom - r.top }
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.left == r.right || r.top == r.bottom }
+
+pub fn Rect.round(r: Rect) -> Option<IntRect> {
+    whole(
+        nz.skia.scalar.saturate_round(r.left),
+        nz.skia.scalar.saturate_round(r.top),
+        nz.skia.scalar.saturate_round(r.right),
+        nz.skia.scalar.saturate_round(r.bottom),
+    )
+}
+
+/// The smallest rectangle of whole numbers around this one.
+pub fn Rect.round_out(r: Rect) -> Option<IntRect> {
+    whole(
+        nz.skia.scalar.saturate_floor(r.left),
+        nz.skia.scalar.saturate_floor(r.top),
+        nz.skia.scalar.saturate_ceil(r.right),
+        nz.skia.scalar.saturate_ceil(r.bottom),
+    )
+}
+
+priv fn whole(left: i32, top: i32, right: i32, bottom: i32) -> Option<IntRect> {
+    IntRect.from_xywh(
+        left,
+        top,
+        std.num.max(1, std.i32.saturating_sub(right, left)).to_u32(),
+        std.num.max(1, std.i32.saturating_sub(bottom, top)).to_u32(),
+    )
+}
+
+pub fn Rect.intersect(r: Rect, other: Rect) -> Option<Rect> {
+    Rect.from_ltrb(
+        std.f32.max(r.left, other.left),
+        std.f32.max(r.top, other.top),
+        std.f32.min(r.right, other.right),
+        std.f32.min(r.bottom, other.bottom),
+    )
+}
+
+/// The bounds of both; an empty one does not count.
+pub fn Rect.join(r: Rect, other: Rect) -> Option<Rect> {
+    if other.is_empty() { return .Some(r) }
+    if r.is_empty() { return .Some(other) }
+    Rect.from_ltrb(
+        std.f32.min(r.left, other.left),
+        std.f32.min(r.top, other.top),
+        std.f32.max(r.right, other.right),
+        std.f32.max(r.bottom, other.bottom),
+    )
+}
+
+pub fn Rect.inset(r: Rect, dx: f32, dy: f32) -> Option<Rect> {
+    Rect.from_ltrb(r.left + dx, r.top + dy, r.right - dx, r.bottom - dy)
+}
+
+pub fn Rect.outset(r: Rect, dx: f32, dy: f32) -> Option<Rect> { r.inset(-dx, -dy) }
+
+/// The bounds of the transformed rectangle.
+pub fn Rect.transform(r: Rect, ts: Transform) -> Option<Rect> {
+    if ts.is_identity() { return .Some(r) }
+    let lt = ts.map_point(Point { x: r.left, y: r.top })
+    let rb = ts.map_point(Point { x: r.right, y: r.bottom })
+    if !ts.has_skew() { return Rect.from_points([lt, rb]) }
+    let rt = ts.map_point(Point { x: r.right, y: r.top })
+    let lb = ts.map_point(Point { x: r.left, y: r.bottom })
+    Rect.from_points([lt, rt, lb, rb])
+}
+
+/// A rectangle of pixels in a picture.
+@derive(Copy, Eq, Show) struct ScreenIntRect { x: u32, y: u32, width: u32, height: u32 }
+
+fn ScreenIntRect.from_xywh(x: u32, y: u32, width: u32, height: u32) -> Option<ScreenIntRect> {
+    let max = std.i32.MAX.to_u32()
+    if x > max || y > max || width > max || height > max || width == 0 || height == 0 { return .None }
+    .Some(ScreenIntRect { x, y, width, height })
+}
+
+fn ScreenIntRect.right(r: ScreenIntRect) -> u32 { r.x + r.width }
+
+fn ScreenIntRect.bottom(r: ScreenIntRect) -> u32 { r.y + r.height }
+
+fn ScreenIntRect.contains(r: ScreenIntRect, other: ScreenIntRect) -> bool {
+    r.x <= other.x && r.y <= other.y && r.right() >= other.right() && r.bottom() >= other.bottom()
+}
+
+fn ScreenIntRect.to_int_rect(r: ScreenIntRect) -> Option<IntRect> {
+    IntRect.from_xywh(r.x.to_i32(), r.y.to_i32(), r.width, r.height)
+}
+
+fn ScreenIntRect.to_rect(r: ScreenIntRect) -> Rect {
+    let (left, top) = (r.x.to_f32(), r.y.to_f32())
+    Rect { left, top, right: left + r.width.to_f32(), bottom: top + r.height.to_f32() }
+}
