@@ -25,6 +25,20 @@ fn peaks(samples: [f32]) -> Vec<u8> {
     out
 }
 
+/// The peaks of frames `from_..to` of a sound.
+fn peaks_within<S: Sound>(sound: S, from_: u64, to: u64) -> Vec<u8> {
+    let out = std.Vec.with_capacity<u8>((to - from_ + PEAK_FRAMES - 1) / PEAK_FRAMES)
+    let buffer: [f32; 1920] = [0.0; 1920]
+    let at = from_
+    while at < to {
+        let n = std.num.min(PEAK_FRAMES, to - at) * nz.model.CHANNELS
+        let _ = copy_out(sound, at * nz.model.CHANNELS, mut buffer[0..n])
+        out.push(peak(loudest(0.0, buffer[0..n])))
+        at += PEAK_FRAMES
+    }
+    out
+}
+
 /// Writes the waveform peaks of samples as they are extracted. They reach the file every second of sound, so a reader
 /// sees the decoded part grow.
 linear struct PeakWriter {

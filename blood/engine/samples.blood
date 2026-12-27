@@ -1,0 +1,49 @@
+namespace nz.engine.audio
+
+/// Interleaved 48 kHz stereo sound that is read where it lies, in a mapped file or in memory.
+pub trait Sound {
+    /// How many samples there are, of both channels together.
+    fn count(s: Self) -> u64
+    fn at(s: Self, i: u64) -> f32
+    /// Samples `i` to `i + 4`.
+    fn four(s: Self, i: u64) -> simd<f32, 4>
+}
+
+/// The samples of a mapped cache, for as long as it is open.
+@derive(Copy) pub struct Samples { priv bytes: [u8] }
+
+/// Samples in memory.
+@derive(Copy) pub struct Floats { pub samples: [f32] }
+
+impl Sound for Samples {
+    @inline(always) fn count(s: Samples) -> u64 { s.bytes.len() / 4 }
+    @inline(always) fn at(s: Samples, i: u64) -> f32 { std.simd.f32x2.lane(std.simd.f32x2.load(s.bytes, i / 2 * 8), i % 2) }
+    @inline(always) fn four(s: Samples, i: u64) -> simd<f32, 4> { std.simd.f32x4.load(s.bytes, i * 4) }
+}
+
+impl Sound for Floats {
+    @inline(always) fn count(s: Floats) -> u64 { s.samples.len() }
+    @inline(always) fn at(s: Floats, i: u64) -> f32 { s.samples[i] }
+    @inline(always) fn four(s: Floats, i: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(s.samples, i) }
+}
+
+/// Copies samples from `from_` on to `out`, as many as there are, and answers how many.
+pub fn copy_out<S: Sound>(sound: S, from_: u64, mut out: [f32]) -> u64 {
+    let n = std.num.min(out.len(), sound.count() - std.num.min(from_, sound.count()))
+    let i: u64 = 0
+    while i + 4 <= n {
+        std.simd.f32x4.store_slice(sound.four(from_ + i), mut out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] = sound.at(from_ + i)
+        i += 1
+    }
+    n
+}
+
+/// Whether both channels are the same, as phone video is often stored; such sound is worked on once.
+fn is_mono<S: Sound>(sound: S) -> bool {
+    for i in 0..sound.count() / 2 { if sound.at(2 * i) != sound.at(2 * i + 1) { return false } }
+    true
+}

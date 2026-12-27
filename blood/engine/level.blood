@@ -1,0 +1,213 @@
+/// Match loudness and Even out volume. Both are gains that follow a file's sound: they come from its loudness in 10 ms
+/// blocks, measured once in the background into a small file beside the cache it describes (`ensure_blocks`), and the mixer
+/// applies them by the position in the file, so every piece of a take, the preview and the export hear the same gain at the
+/// same sound.
+namespace nz.engine.level
+
+/// Raised whenever the measurement changes, so blocks measured before are measured again.
+pub const VERSION: str = "lvl1"
+/// Where Match loudness puts a file: speech at -16 LUFS leaves the export presets (-14 LUFS) a small step up through their
+/// limiter and room for music under it, and peaks of phone speech under 0 dBFS.
+pub const MATCH_LUFS: f64 = -16.0
+/// The most Match loudness raises or lowers a file, so near silence never turns into loud noise.
+priv const MATCH_MAX_DB: f64 = 20.0
+/// Frames in a block.
+pub const BLOCK: u64 = 480
+/// BS.1770 gating blocks of 400 ms every 100 ms, in blocks.
+priv const GATE_BLOCK: u64 = 40
+priv const GATE_STEP: u64 = 10
+/// Even out volume compares the loudness of the speech within 1 s either side of a block with the file's. A block is speech
+/// when the 400 ms around it are at most 20 dB under the file's loudness.
+priv const PASSAGE: u64 = 100
+priv const SPEECH_BELOW_FILE: f64 = 20.0
+/// How far Even out volume at full strength moves a passage, and the 0.4 s either side its gain is averaged over, so it
+/// follows passages and never single words.
+priv const LEVEL_MAX_DB: f64 = 12.0
+priv const SMOOTH: u64 = 40
+/// No gain here raises a block's peak over -1 dBFS. Where one would, the gain dips 3 dB per block before the peak and comes
+/// back 0.5 dB per block after it, as a limiter does.
+priv const CEILING_DB: f64 = -1.0
+priv const ATTACK_DB: f64 = 3.0
+priv const RELEASE_DB: f64 = 0.5
+
+/// What measuring a cache needs.
+pub bundle Measuring = { std.sys.Fs, std.sys.Clock, std.sys.Random }
+
+/// Where the blocks of the cache at `cache` are measured to.
+pub fn blocks_path(cache: str) -> str { nz.engine.files.with_extension(cache, "$VERSION.blocks") }
+
+/// Measures the blocks of the cache at `cache` unless that is done already. A failure of `progress` stops the work.
+pub fn ensure_blocks(cache: str, progress: (f32) -> () fails E) -> str needs { Measuring } fails { nz.engine.Error, E } {
+    let path = blocks_path(cache)
+    if nz.engine.files.exists(path) { return path }
+    let lock = nz.engine.audio.lock_cache(path, { p => progress(p)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    if !nz.engine.files.exists(path) {
+        let pcm = nz.engine.audio.Pcm.open(cache) catch { e => fail e.within("Reading $cache") }
+        defer nz.engine.audio.Pcm.close(move pcm)
+        let blocks = measure(pcm.samples(), { p => progress(p)? })?
+        let bytes = std.bytes.Bytes.with_capacity(blocks.len() * 8)
+        for block in blocks {
+            bytes.push_u32_le(block[0].to_bits())
+            bytes.push_u32_le(block[1].to_bits())
+        }
+        nz.engine.replace.write_whole(path, bytes.view_of())?
+    }
+    path
+}
+
+/// The measured blocks of the cache at `cache`, or none while they are not there.
+pub fn read_blocks(cache: str) -> Option<Vec<[f32; 2]>> needs { std.sys.Fs } {
+    let .Ok(bytes) = (try std.sys.Fs.read(blocks_path(cache))) else { return .None }
+    let out = std.Vec.with_capacity<[f32; 2]>(bytes.len() / 8)
+    for i in 0..bytes.len() / 8 { out.push(std.simd.f32x2.to_array(std.simd.f32x2.load(bytes, i * 8))) }
+    .Some(out)
+}
+
+/// The blocks of interleaved stereo `samples`: of each its K-weighted power summed over the channels (BS.1770 z) and its
+/// largest sample.
+pub fn blocks_of(samples: [f32]) -> Vec<[f32; 2]> { measure(nz.engine.audio.Floats { samples }, { _p => () }) }
+
+/// `blocks_of` a sound that is not in memory. `progress` gets the share done once per second of sound.
+pub fn measure<S: nz.engine.audio.Sound>(samples: S, progress: (f32) -> () fails E) -> Vec<[f32; 2]> fails E {
+    let (left_shelf, left_pass) = (nz.engine.loudness.SHELF, nz.engine.loudness.HIGH_PASS)
+    let (right_shelf, right_pass) = (nz.engine.loudness.SHELF, nz.engine.loudness.HIGH_PASS)
+    let frames = samples.count() / nz.model.CHANNELS
+    let all = (frames + BLOCK - 1) / BLOCK
+    let blocks = std.Vec.with_capacity<[f32; 2]>(all)
+    for index in 0..all {
+        let (power, peak) = (0.0f64, 0.0f32)
+        for frame in index * BLOCK..std.num.min((index + 1) * BLOCK, frames) {
+            let (l, r) = (sound_only(samples.at(2 * frame)), sound_only(samples.at(2 * frame + 1)))
+            let y = left_pass.run(left_shelf.run(l.to_f64()))
+            power += y * y
+            peak = std.f32.max(peak, l.abs())
+            y = right_pass.run(right_shelf.run(r.to_f64()))
+            power += y * y
+            peak = std.f32.max(peak, r.abs())
+        }
+        blocks.push([(power / BLOCK.to_f64()).to_f32(), peak])
+        if index % 100 == 99 { progress(index.to_f32() / all.to_f32())? }
+    }
+    blocks
+}
+
+@inline(always) priv fn sound_only(x: f32) -> f32 { if x.is_finite() { x } else { 0.0 } }
+
+/// The blocks of `share` of `wet` mixed into `dry`, two versions of one sound in step with each other, as Reduce echo plays
+/// them. The level adds as for the same sound, the peak is at most the mixed peaks.
+fn blend(dry: [[f32; 2]], wet: [[f32; 2]], share: f32) -> Vec<[f32; 2]> {
+    let share = std.f32.clamp(share, 0.0, 1.0)
+    let out: Vec<[f32; 2]> = []
+    for i in 0..std.num.min(dry.len(), wet.len()) {
+        let (d, w) = (dry[i], wet[i])
+        let amplitude = (1.0 - share) * d[0].sqrt() + share * w[0].sqrt()
+        out.push([amplitude * amplitude, (1.0 - share) * d[1] + share * w[1]])
+    }
+    out
+}
+
+/// What Match loudness and Even out volume do to a file.
+struct Levels {
+    /// The gain of Match loudness in dB; none without it, or for a file with nothing above -70 LUFS.
+    match_db: Option<f64>,
+    /// The gain of every block, linear.
+    gains: Vec<f32>,
+}
+
+/// Match loudness when `normalize` and Even out volume by `leveler` (0 to 1) for a file of `blocks`.
+fn levels(blocks: [[f32; 2]], normalize: bool, leveler: f32) -> Levels {
+    let n = blocks.len()
+    let power: Vec<f64> = [b[0].to_f64() for b in blocks]
+    let db = std.Vec.filled<f64>(n, 0.0)
+    if leveler > 0.0 && integrated(power) is .Some(file) { evened(mut db, power, file, std.f32.min(leveler, 1.0).to_f64()) }
+    let match_db: Option<f64> = .None
+    if normalize {
+        let played: Vec<f64> = [power[b] * std.f64.pow(10.0, db[b] / 10.0) for b in 0..n]
+        if integrated(played) is .Some(lufs) { match_db = .Some(std.f64.clamp(MATCH_LUFS - lufs, -MATCH_MAX_DB, MATCH_MAX_DB)) }
+    }
+    let room: Vec<f64> = [if b[1] > 0.0 { std.f64.max(CEILING_DB - 20.0 * std.f64.log10(b[1].to_f64()), 0.0) } else { std.f64.INFINITY } for b in blocks]
+    let capped = std.Vec.with_capacity<f64>(n)
+    for b in 0..n {
+        let near = std.f64.min(room[if b > 0 { b - 1 } else { 0 }], room[std.num.min(b + 1, n - 1)])
+        capped.push(std.f64.min(std.f64.min(db[b] + (match_db ?? 0.0), room[b]), near))
+    }
+    for b in 1..std.num.max(n, 1) { capped[b] = std.f64.min(capped[b], capped[b - 1] + RELEASE_DB) }
+    let b = n
+    while b > 1 {
+        b -= 1
+        capped[b - 1] = std.f64.min(capped[b - 1], capped[b] + ATTACK_DB)
+    }
+    Levels { match_db, gains: [nz.engine.loudness.db_to_gain(g) for g in capped] }
+}
+
+/// The gain of Even out volume in dB for each block of a file whose loudness is `file`.
+priv fn evened(mut db: Vec<f64>, power: [f64], file: f64, leveler: f64) {
+    let n = power.len()
+    let local = sums(power)
+    let speech = std.Vec.with_capacity<bool>(n)
+    for b in 0..n {
+        let (from_, to) = (b - std.num.min(GATE_BLOCK / 2, b), std.num.min(b + GATE_BLOCK / 2, n))
+        speech.push(nz.engine.loudness.lufs((local[to] - local[from_]) / (to - from_).to_f64()) > std.f64.max(file - SPEECH_BELOW_FILE, -70.0))
+    }
+    let spoken = sums([if speech[b] { power[b] } else { 0.0 } for b in 0..n])
+    let count = sums([if speech[b] { 1.0f64 } else { 0.0 } for b in 0..n])
+    let gap = std.Vec.with_capacity<Option<f64>>(n)
+    for b in 0..n {
+        let (from_, to) = (b - std.num.min(PASSAGE, b), std.num.min(b + PASSAGE + 1, n))
+        let heard = count[to] - count[from_]
+        let one: Option<f64> = if heard > 0.0 {
+            .Some(std.f64.clamp(file - nz.engine.loudness.lufs((spoken[to] - spoken[from_]) / heard), -LEVEL_MAX_DB, LEVEL_MAX_DB))
+        } else { .None }
+        gap.push(one)
+    }
+    for b in 1..n { if gap[b] is .None { gap[b] = gap[b - 1] } }
+    let b = n
+    while b > 1 {
+        b -= 1
+        if gap[b - 1] is .None { gap[b - 1] = gap[b] }
+    }
+    let gap = sums([gap[b] ?? 0.0 for b in 0..n])
+    for b in 0..n {
+        let (from_, to) = (b - std.num.min(SMOOTH, b), std.num.min(b + SMOOTH + 1, n))
+        db[b] = leveler * (gap[to] - gap[from_]) / (to - from_).to_f64()
+    }
+}
+
+/// The gain at `frame` of the file, from the gains of its blocks, linear between block middles.
+@inline
+fn gain_at(gains: [f32], frame: f64) -> f32 {
+    if gains.len() == 0 { return 1.0 }
+    let at = std.f64.clamp(frame / 480.0 - 0.5, 0.0, (gains.len() - 1).to_f64())
+    let index = at.to_u64()
+    let (a, b) = (gains[index], gains[std.num.min(index + 1, gains.len() - 1)])
+    a + (b - a) * (at - at.floor()).to_f32()
+}
+
+/// Integrated loudness (BS.1770) of `blocks`, or none with nothing above -70 LUFS.
+pub fn integrated_lufs(blocks: [[f32; 2]]) -> Option<f64> { integrated([b[0].to_f64() for b in blocks]) }
+
+/// Integrated loudness (BS.1770) of blocks of `power`, or none with nothing above -70 LUFS.
+priv fn integrated(power: [f64]) -> Option<f64> {
+    let gating: Vec<f64> = []
+    let at: u64 = 0
+    while at + GATE_BLOCK <= power.len() {
+        let sum = 0.0f64
+        for b in at..at + GATE_BLOCK { sum += power[b] }
+        gating.push(sum / GATE_BLOCK.to_f64())
+        at += GATE_STEP
+    }
+    nz.engine.loudness.gated(gating)
+}
+
+/// Running sums: element `b` is the sum of the values before `b`.
+priv fn sums(values: [f64]) -> Vec<f64> {
+    let out = std.Vec.with_capacity<f64>(values.len() + 1)
+    let sum = 0.0f64
+    out.push(sum)
+    for v in values {
+        sum += v
+        out.push(sum)
+    }
+    out
+}

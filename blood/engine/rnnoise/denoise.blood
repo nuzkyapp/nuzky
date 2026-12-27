@@ -1,0 +1,248 @@
+// Copyright (c) 2020, Joe Neeman; 2017, Mozilla; 2007-2017, Jean-Marc Valin; 2005-2017, Xiph.Org Foundation; 2003-2004, Mark
+// Borgerding. Under the BSD licence in COPYING.
+
+/// RNNoise, ported from nnnoiseless 0.5.2: lowers steady noise in speech and tells how likely a sound is a voice.
+namespace nz.engine.rnnoise
+
+/// Samples a frame has, 10 ms at 48 kHz.
+const FRAME: u64 = 480
+priv const WINDOW: u64 = 2 * FRAME
+priv const BINS: u64 = FRAME + 1
+priv const BANDS: u64 = 22
+/// Bands whose change over the last frames counts.
+priv const DELTAS: u64 = 6
+priv const REMEMBERED: u64 = 8
+/// Where each band starts, in bins.
+priv const EDGES: [u64; 22] = [
+    0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 136, 160, 192, 240, 312, 400,
+]
+
+/// One channel of a sound on its way through the network.
+struct Denoise {
+    network: Network,
+    pitch: Pitch,
+    fft: nz.engine.fft.Fft,
+    window: Vec<f32>,
+    /// 1 over the power of the window.
+    norm: f32,
+    cosines: [f32; 484],
+    /// The last sound that came in, past a high-pass, whose memory follows.
+    input: Vec<f32>,
+    passed: [f32; 2],
+    /// The cepstra of the frames before, in a ring that goes on at `next`.
+    cepstra: [[f32; 22]; 8],
+    next: u64,
+    /// The half of the last frame that the next one overlaps.
+    overlap: Vec<f32>,
+    buffer: Vec<f32>,
+    /// The transform of the sound, and of the sound one period of its pitch before.
+    x: nz.engine.fft.Spectrum,
+    p: nz.engine.fft.Spectrum,
+    levels: Vec<f32>,
+    last_gains: [f32; 22],
+}
+
+/// What a frame is told by: its features, and by band its power, the power a period before and how alike they are.
+@derive(Copy) priv struct Heard { features: [f32; 42], ex: [f32; 22], ep: [f32; 22], alike: [f32; 22], silent: bool }
+
+fn Denoise.new() -> Denoise {
+    let window = std.Vec.filled<f32>(WINDOW, 0.0)
+    for i in 0..FRAME {
+        let sin = std.f64.sin(0.5 * std.f64.PI * (i.to_f64() + 0.5) / FRAME.to_f64())
+        let level = std.f64.sin(0.5 * std.f64.PI * sin * sin).to_f32()
+        window[i] = level
+        window[WINDOW - i - 1] = level
+    }
+    let power: f32 = 0.0
+    for w in window { power += w * w }
+    let cosines: [f32; 484] = [0.0; 484]
+    for i in 0..BANDS {
+        for j in 0..BANDS {
+            let c = std.f64.cos((i.to_f64() + 0.5) * j.to_f64() * std.f64.PI / BANDS.to_f64()).to_f32()
+            cosines[i * BANDS + j] = if j == 0 { c * std.f32.sqrt(0.5) } else { c }
+        }
+    }
+    Denoise {
+        network: Network.new(), pitch: Pitch.new(), fft: nz.engine.fft.Fft.new(WINDOW), window, norm: 1.0 / power, cosines,
+        input: std.Vec.filled<f32>(PITCH_BUFFER, 0.0), passed: [0.0, 0.0], cepstra: [[0.0; 22]; 8], next: 0,
+        overlap: std.Vec.filled<f32>(FRAME, 0.0), buffer: std.Vec.filled<f32>(WINDOW, 0.0),
+        x: nz.engine.fft.Spectrum.new(BINS), p: nz.engine.fft.Spectrum.new(BINS), levels: std.Vec.filled<f32>(BINS, 0.0),
+        last_gains: [0.0; 22],
+    }
+}
+
+/// Takes `FRAME` samples of 16-bit levels, writes those of the frame before without their noise to `out`, and answers how
+/// likely they are a voice, 0 to 1.
+fn Denoise.frame(mut d: Denoise, input: [f32], mut out: [f32]) -> f32 {
+    d.take(input)
+    let heard = d.hear()
+    let likely: f32 = 0.0
+    if !heard.silent {
+        let gains: [f32; 22] = [0.0; 22]
+        likely = d.network.hear(heard.features, mut gains)
+        d.keep_pitch(heard, gains)
+        for i in 0..BANDS {
+            gains[i] = std.f32.max(gains[i], 0.6 * d.last_gains[i])
+            d.last_gains[i] = gains[i]
+        }
+        spread(gains, mut d.levels)
+        d.x.scale(d.levels)
+    }
+    d.fft.inverse(d.x, mut d.buffer.view_of_mut())
+    for i in 0..WINDOW { d.buffer[i] = d.buffer[i] / 2.0 * d.window[i] }
+    for i in 0..FRAME {
+        out[i] = d.buffer[i] + d.overlap[i]
+        d.overlap[i] = d.buffer[FRAME + i]
+    }
+    likely
+}
+
+priv fn Denoise.take(mut d: Denoise, input: [f32]) {
+    let kept = PITCH_BUFFER - FRAME
+    d.input.copy_within(0, FRAME, kept)
+    let (a0, a1) = ((-1.99599f32).to_f64(), 0.99600f32.to_f64())
+    for i in 0..FRAME {
+        let x = input[i].to_f64()
+        let y = x + d.passed[0].to_f64()
+        d.passed[0] = (d.passed[1].to_f64() + (-2.0 * x - a0 * y)).to_f32()
+        d.passed[1] = (x - a1 * y).to_f32()
+        d.input[kept + i] = y.to_f32()
+    }
+}
+
+/// The transform of the last window of the sound, `lag` samples back.
+priv fn transform(mut fft: nz.engine.fft.Fft, input: [f32], lag: u64, window: [f32], norm: f32, mut buffer: Vec<f32>, mut out: nz.engine.fft.Spectrum) {
+    let from_ = PITCH_BUFFER - WINDOW - lag
+    for i in 0..WINDOW { buffer[i] = input[from_ + i] * window[i] }
+    fft.forward(buffer, mut out)
+    for i in 0..BINS {
+        out.re[i] *= norm
+        out.im[i] *= norm
+    }
+}
+
+priv fn Denoise.hear(mut d: Denoise) -> Heard {
+    transform(mut d.fft, d.input, 0, d.window, d.norm, mut d.buffer, mut d.x)
+    let ex = by_band(d.x, d.x)
+    let period = d.pitch.find(d.input)
+    transform(mut d.fft, d.input, period, d.window, d.norm, mut d.buffer, mut d.p)
+    let ep = by_band(d.p, d.p)
+    let alike = by_band(d.x, d.p)
+    for i in 0..BANDS { alike[i] /= (0.001 + ex[i] * ep[i]).sqrt() }
+    let f: [f32; 42] = [0.0; 42]
+    let turned = cepstrum(d.cosines, alike)
+    for i in 0..DELTAS { f[BANDS + 2 * DELTAS + i] = turned[i] }
+    f[BANDS + 2 * DELTAS] -= 1.3
+    f[BANDS + 2 * DELTAS + 1] -= 0.9
+    f[BANDS + 3 * DELTAS] = 0.01 * (period.to_f32() - 300.0)
+    let level: [f32; 22] = [0.0; 22]
+    let (most, follow, power): (f32, f32, f32) = (-2.0, -2.0, 0.0)
+    for i in 0..BANDS {
+        level[i] = std.f32.max(std.f32.max(std.f32.log10(0.01 + ex[i]), most - 7.0), follow - 1.5)
+        most = std.f32.max(most, level[i])
+        follow = std.f32.max(follow - 1.5, level[i])
+        power += ex[i]
+    }
+    if power < 0.04 { return Heard { features: f, ex, ep, alike, silent: true } }
+    let now = cepstrum(d.cosines, level)
+    now[0] -= 12.0
+    now[1] -= 4.0
+    for i in 0..BANDS { f[i] = now[i] }
+    let (one, two) = ((d.next + REMEMBERED - 1) % REMEMBERED, (d.next + REMEMBERED - 2) % REMEMBERED)
+    d.cepstra[d.next] = now
+    d.next = (d.next + 1) % REMEMBERED
+    for i in 0..DELTAS {
+        let (a, b, c) = (now[i], d.cepstra[one][i], d.cepstra[two][i])
+        f[i] = a + b + c
+        f[BANDS + i] = a - c
+        f[BANDS + DELTAS + i] = a - 2.0 * b + c
+    }
+    f[BANDS + 3 * DELTAS + 1] = variability(d.cepstra) / REMEMBERED.to_f32() - 2.1
+    Heard { features: f, ex, ep, alike, silent: false }
+}
+
+/// How far each of the last cepstra is from the one most like it, in all.
+priv fn variability(cepstra: [[f32; 22]; 8]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..REMEMBERED {
+        let least: f32 = 1e15
+        for j in 0..REMEMBERED {
+            if i == j { continue }
+            let away: f32 = 0.0
+            for k in 0..BANDS {
+                let apart = cepstra[i][k] - cepstra[j][k]
+                away += apart * apart
+            }
+            least = std.f32.min(least, away)
+        }
+        sum += least
+    }
+    sum
+}
+
+/// Adds the sound a period before where a band has the pitch more than its gain keeps, and holds each band at its power.
+priv fn Denoise.keep_pitch(mut d: Denoise, heard: Heard, gains: [f32; 22]) {
+    let r: [f32; 22] = [0.0; 22]
+    for i in 0..BANDS {
+        let share: f32 = 1.0
+        if !(heard.alike[i] > gains[i]) {
+            let (e, g) = (heard.alike[i] * heard.alike[i], gains[i] * gains[i])
+            share = e * (1.0 - g) / (0.001 + g * (1.0 - e))
+        }
+        r[i] = std.f32.clamp(share, 0.0, 1.0).sqrt() * (heard.ex[i] / (1e-8 + heard.ep[i])).sqrt()
+    }
+    spread(r, mut d.levels)
+    for i in 0..BINS {
+        d.x.re[i] += d.p.re[i] * d.levels[i]
+        d.x.im[i] += d.p.im[i] * d.levels[i]
+    }
+    let power = by_band(d.x, d.x)
+    for i in 0..BANDS { r[i] = (heard.ex[i] / (1e-8 + power[i])).sqrt() }
+    spread(r, mut d.levels)
+    d.x.scale(d.levels)
+}
+
+/// How alike two transforms are in each band, whose edges fade into the next one; the power of a sound with itself.
+priv fn by_band(x: nz.engine.fft.Spectrum, p: nz.engine.fft.Spectrum) -> [f32; 22] {
+    let out: [f32; 22] = [0.0; 22]
+    let (xr, xi, pr, pi): ([f32], [f32], [f32], [f32]) = (x.re.view_of(), x.im.view_of(), p.re.view_of(), p.im.view_of())
+    for i in 0..BANDS - 1 {
+        let size = EDGES[i + 1] - EDGES[i]
+        let (here, there) = (out[i], out[i + 1])
+        for j in 0..size {
+            let share = j.to_f32() / size.to_f32()
+            let at = EDGES[i] + j
+            let alike = xr[at] * pr[at] + xi[at] * pi[at]
+            here += (1.0 - share) * alike
+            there += share * alike
+        }
+        out[i] = here
+        out[i + 1] = there
+    }
+    out[0] *= 2.0
+    out[BANDS - 1] *= 2.0
+    out
+}
+
+/// The levels of the bands for each bin, going evenly from one to the next.
+priv fn spread(bands: [f32; 22], mut out: Vec<f32>) {
+    for i in 0..BANDS - 1 {
+        let size = EDGES[i + 1] - EDGES[i]
+        for j in 0..size {
+            let share = j.to_f32() / size.to_f32()
+            out[EDGES[i] + j] = (1.0 - share) * bands[i] + share * bands[i + 1]
+        }
+    }
+    for i in EDGES[BANDS - 1]..BINS { out[i] = 0.0 }
+}
+
+priv fn cepstrum(cosines: [f32; 484], x: [f32; 22]) -> [f32; 22] {
+    let out: [f32; 22] = [0.0; 22]
+    let scale = std.f64.sqrt(2.0 / BANDS.to_f64())
+    for i in 0..BANDS {
+        let sum: f32 = 0.0
+        for j in 0..BANDS { sum += x[j] * cosines[j * BANDS + i] }
+        out[i] = (sum.to_f64() * scale).to_f32()
+    }
+    out
+}
