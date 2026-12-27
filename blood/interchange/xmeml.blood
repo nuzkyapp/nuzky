@@ -1,0 +1,382 @@
+/// Final Cut Pro 7 XML (.xml), the timeline Premiere Pro reads in every version, written as Premiere writes it.
+/// Picture and sound go on tracks of their own and are linked: a stereo file's sound is two tracks, its left on
+/// one and its right on the other, a mono file's one track. `in` and `out` count frames of the file after its
+/// speed change, the ticks before it. A frozen frame plays so slowly that it stays on its frame, silent. A clip
+/// fits its picture in the frame, as Nuzky does at scale 1. Transitions are not written.
+namespace nz.interchange.xmeml
+
+/// Premiere's unit of time.
+priv const TICKS_PER_SECOND: f64 = 254_016_000_000.0
+
+/// Premiere's loudest level, +12 dB.
+priv const LOUDEST: f32 = 3.98109
+
+@derive(Copy, Eq)
+priv enum Side { Picture, Mono, Left, Right }
+
+priv struct Item {
+    at: u64
+    id: str
+    group: u64
+}
+
+priv struct Link {
+    id: str
+    audio: bool
+    track: u64
+    clip: u64
+}
+
+priv struct Row {
+    items: Vec<Item>
+    side: Side
+    on: bool
+}
+
+priv struct Sheet {
+    rate: nz.interchange.rate.Rate
+    size: (u32, u32)
+    groups: Vec<Vec<Link>>
+    video: Vec<Row>
+    audio: Vec<Row>
+    ids: u64
+}
+
+priv fn flag(on: bool) -> str { if on { "TRUE" } else { "FALSE" } }
+
+pub fn write(timeline: nz.interchange.ImportedTimeline) -> nz.interchange.Written {
+    let unwritten = nz.interchange.Tally.new()
+    let sheet = Sheet {
+        rate: nz.interchange.rate.Rate.of(timeline.fps ?? 30.0),
+        size: timeline.size ?? (1920, 1080),
+        groups: [],
+        video: [],
+        audio: [],
+        ids: 0,
+    }
+    let clips = nz.interchange.placed(timeline, sheet.rate)
+    // A stereo track pair takes a file's first two channels.
+    let wide: Vec<str> = []
+    let total: i64 = 0
+    for p in clips {
+        total = std.num.max(total, p.end)
+        if p.clip.transition_in is .Some(_) { unwritten.add("Transitions") }
+        if p.sounds() && p.media is .Some(m) && m.channels > 2 && !wide.contains(m.name) { wide.push(m.name.clone()) }
+    }
+    for name in wide { unwritten.add("Sound channels after the first two: $name") }
+    sheet.lay_out(timeline, clips)
+
+    let rate = sheet.rate
+    let (width, height) = sheet.size
+    let files: Map<str, str> = Map.new()
+    let xml = nz.interchange.xml.Xml.new("xmeml")
+    xml.open("xmeml", [("version", "5")])
+    xml.open("sequence", [("id", "sequence-1"), ("explodedTracks", "true")])
+    xml.text("name", if nz.interchange.trimmed(timeline.name).is_empty() { "Nuzky" } else { timeline.name.clone() })
+    xml.text("duration", "$total")
+    rate_element(mut xml, rate)
+    timecode(mut xml, rate, 0)
+    xml.open("media", [])
+    xml.open("video", [])
+    xml.open("format", [])
+    xml.open("samplecharacteristics", [])
+    rate_element(mut xml, rate)
+    picture_facts(mut xml, width, height)
+    xml.close()
+    xml.close()
+    for row in sheet.video {
+        xml.open("track", [])
+        for item in row.items { clipitem(mut xml, sheet, clips, item, row.side, mut files) }
+        xml.text("enabled", flag(row.on))
+        xml.text("locked", "FALSE")
+        xml.close()
+    }
+    xml.close()
+    xml.open("audio", [])
+    xml.text("numOutputChannels", "2")
+    xml.open("format", [])
+    sound_facts(mut xml)
+    xml.close()
+    for row in sheet.audio {
+        let mono = row.side is .Mono
+        xml.open("track", [
+            ("currentExplodedTrackIndex", if row.side is .Right { "1" } else { "0" }),
+            ("totalExplodedTrackCount", if mono { "1" } else { "2" }),
+            ("premiereTrackType", if mono { "Mono" } else { "Stereo" }),
+        ])
+        for item in row.items { clipitem(mut xml, sheet, clips, item, row.side, mut files) }
+        xml.text("enabled", flag(row.on))
+        xml.text("locked", "FALSE")
+        if !mono { xml.text("outputchannelindex", if row.side is .Right { "2" } else { "1" }) }
+        xml.close()
+    }
+    for _ in 0..4 { xml.close() }
+    nz.interchange.Written { text: xml.finish(), unwritten: unwritten.lines() }
+}
+
+priv fn Sheet.next_id(mut s: Sheet) -> str {
+    s.ids += 1
+    "clipitem-${s.ids}"
+}
+
+priv fn Sheet.lay_out(mut s: Sheet, timeline: nz.interchange.ImportedTimeline, clips: Vec<nz.interchange.Placed>) {
+    let layers: Vec<Vec<(u64, Option<u64>)>> = []
+    for track in 0..timeline.tracks.len() {
+        if !(timeline.tracks[track].kind is .Video) { continue }
+        let items: Vec<Item> = []
+        let heard: Vec<(u64, Option<u64>)> = []
+        let number = s.video.len() + 1
+        for at in 0..clips.len() {
+            if clips[at].track != track { continue }
+            let id = s.next_id()
+            let group = s.groups.len()
+            s.groups.push([Link { id: id.clone(), audio: false, track: number, clip: items.len() + 1 }])
+            items.push(Item { at, id, group })
+            if clips[at].sounds() { heard.push((at, .Some(group))) }
+        }
+        if items.is_empty() { continue }
+        s.video.push(Row { items, side: .Picture, on: !timeline.tracks[track].hidden })
+        layers.push(heard)
+    }
+    for track in 0..timeline.tracks.len() {
+        if !(timeline.tracks[track].kind is .Audio) { continue }
+        let heard: Vec<(u64, Option<u64>)> = []
+        for at in 0..clips.len() { if clips[at].track == track && clips[at].sounds() { heard.push((at, .None)) } }
+        layers.push(heard)
+    }
+    for layer in layers {
+        for stereo in [true, false] {
+            let own: Vec<(u64, u64)> = []
+            for one in layer {
+                let channels: u16 = match clips[one.0].media { .Some(m) => m.channels, .None => 2 }
+                if (channels >= 2) != stereo { continue }
+                let group = match one.1 {
+                    .Some(group) => group
+                    .None => {
+                        s.groups.push([])
+                        s.groups.len() - 1
+                    }
+                }
+                own.push((one.0, group))
+            }
+            if own.is_empty() { continue }
+            let on = !timeline.tracks[clips[own[0].0].track].muted
+            let sides: Vec<Side> = if stereo { [Side.Left, Side.Right] } else { [Side.Mono] }
+            for side in sides {
+                let number = s.audio.len() + 1
+                let items: Vec<Item> = []
+                for i in 0..own.len() {
+                    let (at, group) = own[i]
+                    let id = s.next_id()
+                    s.groups[group].push(Link { id: id.clone(), audio: true, track: number, clip: i + 1 })
+                    items.push(Item { at, id, group })
+                }
+                s.audio.push(Row { items, side, on })
+            }
+        }
+    }
+}
+
+priv fn ticks(us: f64) -> str { "${(us / 1e6 * TICKS_PER_SECOND).round().to_i64()}" }
+
+@overflow(wrap)
+priv fn clipitem(
+    mut xml: nz.interchange.xml.Xml,
+    sheet: Sheet,
+    clips: Vec<nz.interchange.Placed>,
+    item: Item,
+    side: Side,
+    mut files: Map<str, str>,
+) {
+    let rate = sheet.rate
+    let p: view nz.interchange.Placed = clips[item.at]
+    let (source_us, s) = p.timing(rate)
+    // `in` counts frames of the file after its speed change, the nearest Premiere has; the ticks are exact.
+    let first = rate.frames((source_us / s).round().to_i64())
+    let last = first + p.duration()
+    let length_us = p.duration().to_f64() * 1e6 / rate.fps()
+    let attrs: Vec<(str, str)> = [("id", item.id.clone())]
+    let picture = side is .Picture
+    if !picture { attrs.push(("premiereChannelType", if side is .Mono { "mono" } else { "stereo" })) }
+    xml.open("clipitem", attrs)
+    xml.text("name", p.name())
+    xml.text("enabled", "TRUE")
+    rate_element(mut xml, rate)
+    xml.text("start", "${p.start}")
+    xml.text("end", "${p.end}")
+    xml.text("in", "$first")
+    xml.text("out", "$last")
+    xml.text("pproTicksIn", ticks(source_us))
+    xml.text("pproTicksOut", ticks(source_us + length_us * s))
+    let path = p.clip.path ?? ""
+    let key = nz.interchange.path.clean(path)
+    let known: Option<str> = files.lookup(key)
+    if known is .Some(id) {
+        xml.empty("file", [("id", id.clone())])
+    } else {
+        let id = "file-${files.len() + 1}"
+        file_element(mut xml, rate, p, path, id)
+        files.insert(key, id)
+    }
+    if !picture {
+        xml.open("sourcetrack", [])
+        xml.text("mediatype", "audio")
+        xml.text("trackindex", if side is .Right { "2" } else { "1" })
+        xml.close()
+    }
+    if picture && p.media is .Some(m) && m.size is .Some((w, h)) && w > 0 && h > 0 {
+        let fit = std.f64.min(sheet.size.0.to_f64() / w.to_f64(), sheet.size.1.to_f64() / h.to_f64())
+        if (fit - 1.0).abs() > 1e-4 {
+            open_filter(mut xml, "Basic Motion", "basic", false)
+            let scale = nz.model.display_f64((fit * 1e5).round() / 1e3)
+            parameter(mut xml, "scale", "Scale", .Some(("0", "1000")), scale)
+            xml.close()
+            xml.close()
+        }
+    }
+    if s != 1.0 && !p.still() {
+        xml.open("filter", [])
+        xml.open("effect", [])
+        xml.text("name", "Time Remap")
+        xml.text("effectid", "timeremap")
+        parameter(mut xml, "variablespeed", "variablespeed", .Some(("0", "1")), "0")
+        parameter(mut xml, "speed", "speed", .Some(("-100000", "100000")), nz.model.display_f64((s * 1e8).round() / 1e6))
+        parameter(mut xml, "reverse", "reverse", .None, "FALSE")
+        parameter(mut xml, "frameblending", "frameblending", .None, "FALSE")
+        xml.close()
+        xml.close()
+    }
+    if !picture { levels(mut xml, rate, p, first, last) }
+    if sheet.groups[item.group].len() > 1 {
+        for link in sheet.groups[item.group] {
+            xml.open("link", [])
+            xml.text("linkclipref", link.id)
+            xml.text("mediatype", if link.audio { "audio" } else { "video" })
+            xml.text("trackindex", "${link.track}")
+            xml.text("clipindex", "${link.clip}")
+            if link.audio { xml.text("groupindex", "1") }
+            xml.close()
+        }
+    }
+    xml.close()
+}
+
+@overflow(wrap)
+priv fn levels(mut xml: nz.interchange.xml.Xml, rate: nz.interchange.rate.Rate, p: nz.interchange.Placed, first: i64, last: i64) {
+    let gain = std.f32.min(p.clip.gain(), LOUDEST)
+    let half = p.duration() / 2
+    let fade_in = if gain > 0.0 { std.num.min(rate.frames(std.num.max(p.clip.fade_in_us, 0)), half) } else { 0 }
+    let fade_out = if gain > 0.0 { std.num.min(rate.frames(std.num.max(p.clip.fade_out_us, 0)), half) } else { 0 }
+    if gain == 1.0 && fade_in == 0 && fade_out == 0 { return }
+    let value = nz.model.display_f32((gain * 1e5).round() / 1e5)
+    open_filter(mut xml, "Audio Levels", "audiolevels", true)
+    xml.open("parameter", [("authoringApp", "PremierePro")])
+    xml.text("parameterid", "level")
+    xml.text("name", "Level")
+    xml.text("valuemin", "0")
+    xml.text("valuemax", nz.model.display_f32(LOUDEST))
+    if fade_in == 0 && fade_out == 0 {
+        xml.text("value", value)
+    } else {
+        let keys: Vec<(i64, str)> = [(first, if fade_in > 0 { "0" } else { value.clone() })]
+        if fade_in > 0 { keys.push((first + fade_in, value.clone())) }
+        if fade_out > 0 { keys.push((last - 1 - fade_out, value.clone())) }
+        keys.push((last - 1, if fade_out > 0 { "0" } else { value.clone() }))
+        for key in keys {
+            xml.open("keyframe", [])
+            xml.text("when", "${key.0}")
+            xml.text("value", key.1)
+            xml.close()
+        }
+    }
+    for _ in 0..3 { xml.close() }
+}
+
+priv fn open_filter(mut xml: nz.interchange.xml.Xml, name: str, id: str, sound: bool) {
+    let category: str = if sound { "audiolevels" } else { "motion" }
+    xml.open("filter", [])
+    xml.open("effect", [])
+    xml.text("name", name)
+    xml.text("effectid", id)
+    xml.text("effectcategory", category)
+    xml.text("effecttype", category)
+    xml.text("mediatype", if sound { "audio" } else { "video" })
+}
+
+priv fn parameter(mut xml: nz.interchange.xml.Xml, id: str, name: str, range: Option<(str, str)>, value: str) {
+    xml.open("parameter", [("authoringApp", "PremierePro")])
+    xml.text("parameterid", id)
+    xml.text("name", name)
+    if range is .Some((min, max)) {
+        xml.text("valuemin", min)
+        xml.text("valuemax", max)
+    }
+    xml.text("value", value)
+    xml.close()
+}
+
+priv fn rate_element(mut xml: nz.interchange.xml.Xml, rate: nz.interchange.rate.Rate) {
+    xml.open("rate", [])
+    xml.text("timebase", "${rate.num}")
+    xml.text("ntsc", "FALSE")
+    xml.close()
+}
+
+priv fn timecode(mut xml: nz.interchange.xml.Xml, rate: nz.interchange.rate.Rate, frames: i64) {
+    xml.open("timecode", [])
+    rate_element(mut xml, rate)
+    xml.text("string", rate.timecode(frames))
+    xml.text("frame", "$frames")
+    xml.text("displayformat", "NDF")
+    xml.close()
+}
+
+priv fn picture_facts(mut xml: nz.interchange.xml.Xml, width: u32, height: u32) {
+    xml.text("width", "$width")
+    xml.text("height", "$height")
+    xml.text("anamorphic", "FALSE")
+    xml.text("pixelaspectratio", "square")
+    xml.text("fielddominance", "none")
+}
+
+priv fn sound_facts(mut xml: nz.interchange.xml.Xml) {
+    xml.open("samplecharacteristics", [])
+    xml.text("depth", "16")
+    xml.text("samplerate", "48000")
+    xml.close()
+}
+
+/// Premiere names this computer in the address of a file on it; one on a network drive names the server.
+fn pathurl(path: str) -> str {
+    let url = nz.interchange.xml.file_url(path)
+    if url.starts_with("file:///") { "file://localhost${url[7..url.len()]}" } else { url }
+}
+
+priv fn file_element(mut xml: nz.interchange.xml.Xml, rate: nz.interchange.rate.Rate, p: nz.interchange.Placed, path: str, id: str) {
+    xml.open("file", [("id", id.clone())])
+    xml.text("name", match p.media { .Some(m) => m.name.clone(), .None => p.clip.name.clone() })
+    xml.text("pathurl", pathurl(path))
+    rate_element(mut xml, rate)
+    // Premiere holds a still for the length it is given.
+    xml.text("duration", "${if p.still() { p.duration() } else { p.media_frames }}")
+    timecode(mut xml, rate, p.timecode)
+    xml.open("media", [])
+    if p.media is .Some(m) {
+        if m.size is .Some((w, h)) {
+            xml.open("video", [])
+            xml.open("samplecharacteristics", [])
+            rate_element(mut xml, rate)
+            picture_facts(mut xml, w, h)
+            xml.close()
+            xml.close()
+        }
+        if m.channels > 0 && !p.still() {
+            xml.open("audio", [])
+            sound_facts(mut xml)
+            xml.text("channelcount", "${m.channels}")
+            xml.close()
+        }
+    }
+    xml.close()
+    xml.close()
+}

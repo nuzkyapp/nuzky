@@ -1,0 +1,88 @@
+namespace nz.interchange.xml
+
+struct Xml {
+    priv out: str
+    priv open: Vec<(str, u64)>
+}
+
+fn Xml.new(doctype: str) -> Xml { Xml { out: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE $doctype>\n", open: [] } }
+
+priv fn Xml.indent(mut x: Xml) { for _ in 0..x.open.len() { x.out.push("\t") } }
+
+priv fn Xml.start(mut x: Xml, tag: str, attrs: [(str, str)]) {
+    x.indent()
+    x.out.push("<$tag")
+    for attr in attrs { x.out.push(" ${attr.0}=\"${escape(attr.1)}\"") }
+}
+
+fn Xml.open(mut x: Xml, tag: str, attrs: [(str, str)]) {
+    x.start(tag, attrs)
+    x.out.push(">\n")
+    x.open.push((tag.clone(), x.out.len()))
+}
+
+fn Xml.close(mut x: Xml) {
+    let (tag, opened) = x.open.pop() ?? ("", 0)
+    if x.out.len() == opened {
+        x.out = x.out[0..opened - 2].clone()
+        x.out.push("/>\n")
+        return
+    }
+    x.indent()
+    x.out.push("</$tag>\n")
+}
+
+fn Xml.empty(mut x: Xml, tag: str, attrs: [(str, str)]) {
+    x.start(tag, attrs)
+    x.out.push("/>\n")
+}
+
+fn Xml.text(mut x: Xml, tag: str, text: str) {
+    x.start(tag, [])
+    x.out.push(">${escape(text)}</$tag>\n")
+}
+
+fn Xml.finish(move x: Xml) -> str requires x.open.is_empty() {
+    let Xml { out, .. } = move x
+    out
+}
+
+fn escape(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    for c in text.chars() {
+        if c == '&' {
+            out.push("&amp;")
+        } else if c == '<' {
+            out.push("&lt;")
+        } else if c == '>' {
+            out.push("&gt;")
+        } else if c == '"' {
+            out.push("&quot;")
+        } else if c == '\'' {
+            out.push("&apos;")
+        } else if c >= 0x20 && c != 0xFFFE && c != 0xFFFF || c == '\t' || c == '\n' || c == '\r' {
+            out.push_scalar(c)
+        }
+    }
+    out
+}
+
+fn file_url(path: str) -> str {
+    let shares: [str; 2] = ["\\\\?\\UNC\\", "\\\\"]
+    let start: u64 = 0
+    for share in shares { if start == 0 && path.starts_with(share) { start = share.len() } }
+    let text = path[start..path.len()].clone().replace("\\", "/")
+    let drive = text.len() > 1 && std.text.is_ascii_alpha(text.byte(0)) && text.byte(1) == ':'
+    let out: str = if start > 0 || text.starts_with("/") { "file://" } else if drive { "file:///" } else { "" }
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        let plain = std.text.is_ascii_alnum(byte) || byte == '/' || byte == '-' || byte == '_' || byte == '.' || byte == '~'
+        if plain || byte == ':' && drive && i == 1 {
+            out.push(text[i..i + 1])
+        } else {
+            out.push("%")
+            out.push_hex_u64_upper(byte.to_u64(), 2)
+        }
+    }
+    out
+}

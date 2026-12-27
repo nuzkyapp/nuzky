@@ -1,0 +1,143 @@
+namespace nz.interchange_tests
+
+priv fn media(path: str, duration_us: i64, fps: Option<f64>, size: Option<(u32, u32)>, channels: u16) -> nz.interchange.Media {
+    nz.interchange.Media {
+        path: path.clone(),
+        name: std.path.file_name(path) ?? "",
+        duration_us,
+        fps,
+        size,
+        still: duration_us == 0,
+        channels,
+        timecode_us: 0,
+    }
+}
+
+priv fn clip(path: str, start_us: i64, duration_us: i64, source_in_us: i64, speed: f64) -> nz.interchange.MediaClip {
+    nz.interchange.MediaClip {
+        name: std.path.file_name(path) ?? "",
+        path: .Some(path.clone()),
+        source_in_us,
+        source_out_us: source_in_us + (duration_us.to_f64() * speed).to_i64(),
+        start_us,
+        duration_us,
+        speed,
+        volume: .None,
+        transform: .None,
+        keyframes: [],
+        transition_in: .None,
+        still: false,
+        media_size: .None,
+        fade_in_us: 0,
+        fade_out_us: 0,
+    }
+}
+
+priv fn track(name: str, kind: nz.interchange.TrackKind, move clips: Vec<nz.interchange.MediaClip>) -> nz.interchange.Track {
+    nz.interchange.Track { name: name.clone(), kind, hidden: false, muted: false, clips, texts: [] }
+}
+
+/// A cut as Nuzky exports it, for the writers' tests: a talk on the main track at 30 frames per second with a
+/// quieter start that fades in, a sped up part a dissolve leads into and a frozen frame; B-roll and a photo
+/// above it, and music under it that fades out.
+pub fn sample() -> nz.interchange.ImportedTimeline {
+    let quiet = clip("/m/talk.mov", 0, 2_000_000, 10_000_000, 1.0)
+    quiet.volume = .Some(0.5)
+    quiet.fade_in_us = 500_000
+    let fast = clip("/m/talk.mov", 2_000_000, 1_000_000, 20_000_000, 2.0)
+    fast.transition_in = .Some(nz.interchange.Transition { name: "dissolve", kind: .Dissolve, before_us: 250_000, after_us: 250_000 })
+    let frozen = clip("/m/talk.mov", 3_000_000, 1_000_000, 30_000_000, 0.0)
+    let photo = clip("/m/photo.jpg", 2_500_000, 1_000_000, 0, 1.0)
+    photo.still = true
+    let song = clip("/m/song.mp3", 0, 4_000_000, 5_000_000, 1.0)
+    song.volume = .Some(0.25)
+    song.fade_out_us = 1_000_000
+    nz.interchange.ImportedTimeline {
+        name: "Talk & <music>",
+        fps: .Some(30.0),
+        size: .Some((1080, 1920)),
+        tracks: [
+            track("Main", .Video, [quiet, fast, frozen]),
+            track("Overlay", .Video, [clip("/m/broll.mov", 1_000_000, 1_000_000, 0, 1.0), photo]),
+            track("Music", .Audio, [song]),
+        ],
+        media: [
+            media("/m/talk.mov", 60_000_000, .Some(29.97), .Some((1920, 1080)), 2),
+            media("/m/broll.mov", 10_000_000, .Some(30.0), .Some((1080, 1920)), 0),
+            media("/m/photo.jpg", 0, .None, .Some((4032, 3024)), 0),
+            media("/m/song.mp3", 120_000_000, .None, .None, 2),
+        ],
+    }
+}
+
+test "only local files are media" {
+    provide { std.sys.Host } {
+        let folder = "/home/me/edits"
+        for (target, path) in [
+            ("file:///home/me/My%20Talk.mov", "/home/me/My Talk.mov"),
+            ("file://localhost/home/me/a.mov", "/home/me/a.mov"),
+            ("FILE:/home/me/a.mov", "/home/me/a.mov"),
+            ("media/a.mov", "/home/me/edits/media/a.mov"),
+            ("/abs/a.mov", "/abs/a.mov"),
+        ] { std.test.assert_eq(target, nz.interchange.local_path(target, folder), .Some(path.clone())) }
+        if std.path.host_flavor() is .Windows {
+            assert nz.interchange.local_path("file:///C:/Users/me/My%20Talk.mov", folder) == .Some("C:/Users/me/My Talk.mov")
+        }
+        for foreign in [
+            "http://example.com/a.mov",
+            "https://x/a.mov",
+            "smb://nas/a.mov",
+            "file://nas/a.mov",
+            "file:////nas/share/a.mov",
+            "file:///%2Fnas/share/a.mov",
+            "\\\\nas\\share\\a.mov",
+            "\\\\?\\UNC\\nas\\share\\a.mov",
+            "//nas/share/a.mov",
+            "ftp:a",
+            "",
+        ] { std.test.assert_eq(foreign, nz.interchange.local_path(foreign, folder), .None) }
+    }
+}
+
+test "a relative address names the file beside the timeline" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-relative")?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        std.sys.Fs.make_dir_all("$folder/Media")?
+        for name in ["My Talk.mov", "50%25.mov"] { std.sys.Fs.write("$folder/Media/$name", [])? }
+        for (target, name, why) in [
+            ("Media/My%20Talk.mov", "Media/My Talk.mov", "the file it stands for"),
+            ("Media/50%25.mov", "Media/50%25.mov", "a file of that very name"),
+            ("Media/gone%20.mov", "Media/gone%20.mov", "a file that is gone"),
+            ("%2F%2Fnas/share/a.mov", "%2F%2Fnas/share/a.mov", "never another computer"),
+        ] { std.test.assert_eq(why, nz.interchange.local_path(target, folder), .Some("$folder/$name")) }
+    }
+}
+
+test "a video gets its sound back from the track an editor split it onto" {
+    let written = nz.interchange.write(sample(), .Otio)?
+    let read = provide { std.sys.Host } { nz.interchange.otio.read(written.text, "/")? }.sound_joined()
+    let tracks: Vec<(str, nz.interchange.TrackKind, u64)> = [(t.name.clone(), t.kind, t.clips.len()) for t in read.timeline.tracks]
+    let expected: Vec<(str, nz.interchange.TrackKind, u64)> = [("Main", .Video, 3), ("Overlay", .Video, 2), ("Music", .Audio, 1)]
+    assert tracks == expected
+    assert read.timeline.name == "Talk & <music>" && read.timeline.size == .Some((1080, 1920))
+    let main: Vec<(Option<f32>, i64)> = [(c.volume, c.fade_in_us) for c in read.timeline.tracks[0].clips]
+    let sound: Vec<(Option<f32>, i64)> = [(.Some(0.5), 500_000), (.Some(1.0), 0), (.Some(0.0), 0)]
+    std.test.assert_msg(main == sound, "the frozen frame has no sound")
+    std.test.assert_msg(read.timeline.tracks[1].clips[0].volume == .Some(0.0), "the B-roll's sound was never on the timeline")
+}
+
+test "a frozen frame holds the frame nuzky shows and a clip keeps its start at its file's end" {
+    let timeline = sample()
+    timeline.media[0].fps = .Some(60.0)
+    timeline.tracks[0].clips[2].source_in_us = 266_666
+    timeline.tracks[0].clips[0].source_in_us = 58_010_000
+    timeline.tracks[0].clips[0].start_us = 10_000
+    timeline.tracks[0].clips[0].duration_us = 1_990_000
+    let rate = nz.interchange.rate.Rate.of(30.0)
+    let placed = nz.interchange.placed(timeline, rate)
+    let (held, speed) = placed[2].timing(rate)
+    assert (held / (1e6 / 60.0)).floor() == 15.0 && speed > 0.0
+    assert (placed[0].start, placed[0].end, placed[0].source_in_us) == (0, 60, 58_010_000)
+}

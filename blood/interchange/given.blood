@@ -1,0 +1,171 @@
+namespace nz.interchange.given
+
+struct Given {
+    priv kind: str
+    priv names: Vec<str>
+    priv values: Vec<Option<view nz.serde.Value>>
+    priv listed: bool
+}
+
+fn given(value: nz.serde.Value, kind: str, names: [str]) -> Given from { value } fails { nz.model.Error } {
+    let values: Vec<Option<view nz.serde.Value>> = []
+    match value {
+        .Object(m) => { for name in names { values.push(m.get(name)) } }
+        .List(items) => {
+            if items.len() > names.len() {
+                fail nz.model.Error.new("invalid length ${items.len()}, expected fewer elements in array")
+            }
+            for i in 0..names.len() { values.push(items.get_view(i)) }
+        }
+        other => fail wrong(other, "struct $kind")
+    }
+    Given { kind: kind.clone(), names: names.to_vec(), values, listed: value is .List(_) }
+}
+
+fn Given.at(g: Given, name: str) -> Option<view nz.serde.Value> {
+    let i = g.names.find_index { n => n == name }?
+    g.values[i]
+}
+
+fn Given.some(g: Given, name: str) -> Option<view nz.serde.Value> {
+    let value = g.at(name)?
+    if value.is_null() { .None } else { .Some(value) }
+}
+
+fn Given.missing(g: Given, name: str) -> nz.model.Error {
+    if !g.listed { return nz.model.Error.new("missing field `$name`") }
+    let n = g.names.find_index({ known => known == name }) ?? 0
+    nz.model.Error.new("invalid length $n, expected struct ${g.kind} with ${g.names.len()} element${if g.names.len() == 1 { "" } else { "s" }}")
+}
+
+priv fn quoted(text: str) -> str {
+    let out: str = "\""
+    for c in text.chars() {
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == 0 {
+            out.push("\\0")
+        } else if c < 0x20 || c >= 0x7F && c < 0xA0 || c != ' ' && std.text.is_whitespace(c) {
+            out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}")
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn found(value: nz.serde.Value) -> str {
+    match value {
+        .Null => "null"
+        .Bool(b) => "boolean `$b`"
+        .Unsigned(n) => "integer `$n`"
+        .Signed(n) => "integer `$n`"
+        .Float(f) => "floating point `${std.json.encode(f)}`"
+        .Text(s) => "string ${quoted(s)}"
+        .List(_) => "sequence"
+        .Object(_) => "map"
+    }
+}
+
+priv fn wrong(value: nz.serde.Value, expected: str) -> nz.model.Error {
+    nz.model.Error.new("invalid type: ${found(value)}, expected $expected")
+}
+
+priv fn out_of_range(value: nz.serde.Value, expected: str) -> nz.model.Error {
+    nz.model.Error.new("invalid value: ${found(value)}, expected $expected")
+}
+
+fn f64_of(value: Option<view nz.serde.Value>) -> Option<f64> fails { nz.model.Error } {
+    let .Some(v) = value else { return .None }
+    let .Some(n) = v.as_f64() else { fail wrong(v, "f64") }
+    .Some(n)
+}
+
+fn f32_of(value: Option<view nz.serde.Value>) -> Option<f32> fails { nz.model.Error } {
+    let .Some(v) = value else { return .None }
+    match v {
+        .Unsigned(n) => .Some(n.to_f32())
+        .Signed(n) => .Some(n.to_f32())
+        .Float(f) => .Some(f.to_f32())
+        other => fail wrong(other, "f32")
+    }
+}
+
+fn i64_of(value: Option<view nz.serde.Value>) -> Option<i64> fails { nz.model.Error } {
+    let .Some(v) = value else { return .None }
+    match v {
+        .Unsigned(n) => if n <= 9_223_372_036_854_775_807 { .Some(n.to_i64()) } else { fail out_of_range(v, "i64") }
+        .Signed(n) => .Some(n)
+        other => fail wrong(other, "i64")
+    }
+}
+
+fn u32_of(value: Option<view nz.serde.Value>) -> Option<u32> fails { nz.model.Error } {
+    let .Some(v) = value else { return .None }
+    match v {
+        .Unsigned(n) => if n <= 4_294_967_295 { .Some(n.to_u32()) } else { fail out_of_range(v, "u32") }
+        .Signed(_) => fail out_of_range(v, "u32")
+        other => fail wrong(other, "u32")
+    }
+}
+
+fn bool_of(value: Option<view nz.serde.Value>) -> Option<bool> fails { nz.model.Error } {
+    let .Some(v) = value else { return .None }
+    if v is .Bool(b) { .Some(b) } else { fail wrong(v, "a boolean") }
+}
+
+fn text_of(value: Option<view nz.serde.Value>) -> Option<str> fails { nz.model.Error } {
+    let .Some(v) = value else { return .None }
+    if v is .Text(s) { .Some(s.clone()) } else { fail wrong(v, "a string") }
+}
+
+fn list_of(value: Option<view nz.serde.Value>) -> Option<view Vec<nz.serde.Value>> fails { nz.model.Error } {
+    let .Some(v) = value else { return .None }
+    let .Some(items) = v.as_list() else { fail wrong(v, "a sequence") }
+    .Some(items)
+}
+
+fn map_of(value: Option<view nz.serde.Value>) -> Option<view nz.serde.Sorted<nz.serde.Value>> fails { nz.model.Error } {
+    let .Some(v) = value else { return .None }
+    let .Some(m) = v.as_object() else { fail wrong(v, "a map") }
+    .Some(m)
+}
+
+fn parsed(bytes: [u8], message: str) -> nz.serde.Value fails { nz.model.Error } {
+    try { nz.serde.parse(bytes)? } catch {
+        std.json.Bad { at, field, expected, found } => {
+            let why = nz.serde.syntax_error(bytes) ?? nz.serde.message(std.json.Bad { at, field, expected, found }, bytes)
+            fail nz.model.Error { message: message.clone(), causes: [why] }
+        }
+    }
+}
+
+fn fields_of(bytes: [u8], names: [str]) -> Option<nz.serde.Value> {
+    let at = std.json.skip_ws(bytes, 0)
+    if at < bytes.len() && bytes[at] == '[' {
+        let list: Option<nz.serde.Value> = try nz.serde.parse(bytes)
+        return list
+    }
+    try {
+        let fields = nz.serde.scan(bytes, mut at, 0, "a map")?
+        if std.json.skip_ws(bytes, at) < bytes.len() { return .None }
+        let out = nz.serde.Sorted.new<nz.serde.Value>()
+        for i in 0..fields.names.len() {
+            if !names.to_vec().contains(fields.names[i]) { continue }
+            if out.find(fields.names[i]) is .Some(_) { return .None }
+            let end = fields.starts[i]
+            std.json.skip_value_at(bytes, mut end, 1)?
+            out.insert(fields.names[i].clone(), nz.serde.parse(bytes[fields.starts[i]..end])?)
+        }
+        .Some(nz.serde.Value.Object(out))
+    } catch { std.json.Bad { .. } => .None }
+}

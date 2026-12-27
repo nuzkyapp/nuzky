@@ -1,0 +1,10 @@
+namespace nz.interchange.xmeml_tests
+
+test "only a file on this computer is on localhost" {
+    for (path, url) in [
+        ("/Users/me/a b.mov", "file://localhost/Users/me/a%20b.mov"),
+        ("C:\\Users\\me\\a.mov", "file://localhost/C:/Users/me/a.mov"),
+        ("\\\\nas\\footage\\a.mov", "file://nas/footage/a.mov"),
+        ("Media/a.mov", "Media/a.mov"),
+    ] { std.test.assert_eq(path, nz.interchange.xmeml.pathurl(path), url) }
+}
