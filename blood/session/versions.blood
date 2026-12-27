@@ -1,0 +1,200 @@
+namespace nz.session
+
+/// The newest `limit` versions, with the user's last step first; an agent's open run becomes a
+/// version only when it ends.
+pub fn ProjectSession.list_history(s: ProjectSession, limit: u64) -> HistoryList needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.list_history(limit)? })
+}
+
+/// The project as the newest kept AI run left it and as it was just before that run; none
+/// when no AI run was kept. A project Nuzky made from another one starts as an AI run would leave it, with
+/// nothing before. Telling them from the project now shows what the user changed.
+pub fn ProjectSession.run_versions(s: ProjectSession) -> Option<(nz.model.Project, Option<nz.model.Project>)>
+    needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.run_versions()? })
+}
+
+/// The word corrections AI runs made in the kept versions, which are no corrections of the creator's.
+pub fn ProjectSession.run_corrections(s: ProjectSession) -> Vec<nz.model.WordCorrection> needs { std.sys.Fs, std.sys.Stdio, nz.sys.Machine } {
+    s.inner.with_mutex({ mut inner => inner.run_corrections() })
+}
+
+/// The project just before an AI run and as the run left it, or the last run that joined it for the same message,
+/// from the kept versions, with a timeline it changed open.
+pub fn ProjectSession.run_pair(s: ProjectSession, run_id: str) -> (nz.model.Project, nz.model.Project) needs { Editing } fails { nz.model.Error } {
+    let (was, now) = s.inner.with_mutex({ mut inner => inner.run_pair(run_id)? })
+    let before = nz.session.history.read_kept(was) catch { e => fail e.context(PAIR_UNREADABLE) }
+    let after = nz.session.history.read_kept(now) catch { e => fail e.context(PAIR_UNREADABLE) }
+    let _ = after.show_change(before)
+    before.open(after.open_timeline().0) ?? ()
+    (before, after)
+}
+
+priv const PAIR_UNREADABLE: str = "RUN_UNAVAILABLE: the run's project cannot be read"
+
+/// The files the main track of the open timeline plays in any kept version, in the order they first appear and as the newest of
+/// those versions describes them, so a take dropped since the import, even from the library, is still known.
+pub fn ProjectSession.kept_main_assets(s: ProjectSession) -> Vec<nz.model.Asset> needs { Editing } fails { nz.model.Error } {
+    let (hashes, projects, open) = s.inner.with_mutex({ mut inner => inner.kept_projects() })
+    let played: Map<str, Vec<nz.model.Asset>> = Map.new()
+    let assets: Vec<nz.model.Asset> = []
+    for hash in hashes {
+        if !played.contains(hash) {
+            let project = nz.session.history.read_kept(projects.get_cloned(hash) ?? "") catch {
+                e => fail e.context("HISTORY_CORRUPT: a kept project cannot be read")
+            }
+            let _ = played.put(hash.clone(), main_assets(project, open))
+        }
+        for asset in played.get_cloned(hash) ?? [] {
+            match assets.find_index({ a => a.id == asset.id }) {
+                .Some(i) => { assets[i] = asset.clone() }
+                .None => assets.push(asset.clone())
+            }
+        }
+    }
+    assets
+}
+
+priv fn main_assets(project: nz.model.Project, timeline_id: str) -> Vec<nz.model.Asset> {
+    let shown = project.clone()
+    if (try shown.open(timeline_id)) is .Err(_) { return [] }
+    let out: Vec<nz.model.Asset> = []
+    for track in shown.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips { if shown.clip_asset(clip) is .Some(asset) { out.push(asset.to_owned()) } }
+    }
+    out
+}
+
+/// Keeps `project` as a version the project itself never was, such as a look an agent made on a copy, so it can be
+/// put in later with `begin_version_run` or `undo_to`. The project and its undo steps stay as they are.
+pub fn ProjectSession.keep_beside(s: ProjectSession, project: nz.model.Project, label: str) -> VersionInfo needs { Editing } fails { nz.model.Error } {
+    validate(project)?
+    s.inner.with_mutex({ mut inner => inner.keep_beside(project, label)? })
+}
+
+/// The project of a kept version, showing the timeline that restoring it would.
+pub fn ProjectSession.kept(s: ProjectSession, target: Target) -> nz.model.Project needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.kept(target)? })
+}
+
+/// Restores a kept version as a new undo step. The project as it was stays a version too.
+pub fn ProjectSession.undo_to(s: ProjectSession, target: Target) -> Restored needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.undo_to(target)? })
+}
+
+/// The versions in the file, which a session open only to read has none of its own of.
+priv fn Inner.on_disk(inner: Inner) -> nz.session.history.History needs { std.sys.Fs, std.sys.Stdio, nz.sys.Machine } {
+    nz.session.history.History.load(nz.session.store.sidecar(inner.path, HISTORY_SUFFIX))
+}
+
+priv fn Inner.list_history(mut inner: Inner, limit: u64) -> HistoryList needs { Editing } fails { nz.model.Error } {
+    if inner.mode is .ReadOnly {
+        inner.refresh()?
+        let disk = inner.on_disk()
+        defer nz.session.history.History.release(move disk)
+        return disk.list(inner.editor.project, limit, .None)
+    }
+    inner.history.list(inner.editor.project, limit, if inner.run is .None { inner.history.tip.clone() } else { .None })
+}
+
+priv fn Inner.run_versions(inner: Inner) -> Option<(nz.model.Project, Option<nz.model.Project>)> needs { Editing } fails { nz.model.Error } {
+    let open = inner.editor.project.open_timeline().0
+    if inner.mode is .ReadOnly {
+        let disk = inner.on_disk()
+        defer nz.session.history.History.release(move disk)
+        return disk.run_versions(open)?
+    }
+    inner.history.run_versions(open)?
+}
+
+priv fn Inner.run_corrections(inner: Inner) -> Vec<nz.model.WordCorrection> needs { std.sys.Fs, std.sys.Stdio, nz.sys.Machine } {
+    if inner.mode is .ReadOnly {
+        let disk = inner.on_disk()
+        defer nz.session.history.History.release(move disk)
+        return disk.run_corrections()
+    }
+    inner.history.run_corrections()
+}
+
+priv fn Inner.run_pair(inner: Inner, run_id: str) -> (str, str) needs { std.sys.Fs, std.sys.Stdio, nz.sys.Machine } fails { nz.model.Error } {
+    let found: Option<(str, str)> = .None
+    if inner.mode is .ReadOnly {
+        let disk = inner.on_disk()
+        found = disk.pair(run_id)
+        nz.session.history.History.release(move disk)
+    } else {
+        found = inner.history.pair(run_id)
+    }
+    match found {
+        .Some(pair) => pair
+        .None => fail nz.model.Error.new("RUN_UNAVAILABLE: the run or its before-project is no longer kept")
+    }
+}
+
+/// The hash of each kept version in order, the projects by hash and the open timeline.
+priv fn Inner.kept_projects(inner: Inner) -> (Vec<str>, Map<str, str>, str) needs { std.sys.Fs, std.sys.Stdio, nz.sys.Machine } {
+    let open = inner.editor.project.open_timeline().0
+    if inner.mode is .ReadOnly {
+        let disk = inner.on_disk()
+        let all = ([v.hash.clone() for v in disk.versions], disk.projects.clone(), open)
+        nz.session.history.History.release(move disk)
+        return all
+    }
+    ([v.hash.clone() for v in inner.history.versions], inner.history.projects.clone(), open)
+}
+
+priv fn Inner.keep_beside(mut inner: Inner, project: nz.model.Project, label: str) -> VersionInfo needs { Editing } fails { nz.model.Error } {
+    inner.writable()?
+    inner.record()
+    if inner.history.add(project, nz.session.history.Tip.user(label), true) is .Some(write) { inner.write_versions(write) }
+    let version = inner.history.versions[inner.history.versions.len() - 1].info()
+    let message: Option<nz.session.run.Message> = if inner.run is .Some(run) { run.message.clone() } else { .None }
+    if message is .Some(message) { let _ = inner.beside.put(version.index, message.clone()) }
+    version
+}
+
+priv fn Inner.kept(inner: Inner, target: Target) -> nz.model.Project needs { Editing } fails { nz.model.Error } {
+    let (version, project) = inner.version(target)?
+    if version.timeline is .None { let _ = project.show_change(inner.editor.project) }
+    project
+}
+
+priv fn Inner.undo_to(mut inner: Inner, target: Target) -> Restored needs { Editing } fails { nz.model.Error } {
+    inner.user_editable()?
+    inner.record()
+    let (version, project) = inner.version(target)?
+    let shown = project.show_change(inner.editor.project)
+    let revision = inner.editor.revision
+    inner.editor.replace_project_checked(project, .None) { made => try validate(made) }?
+    let changed = inner.editor.revision != revision
+    if changed {
+        inner.shown = .Some((inner.editor.revision, shown))
+        inner.changed(.Restore)
+        let label = "Restore: ${std.text.strip_prefix(version.label, "Restore: ") ?? version.label}"
+        inner.editor.name_step(label)
+        inner.history.tip = .Some(nz.session.history.Tip.user(label))
+        inner.record()
+    }
+    inner.flush()?
+    Restored { stamp: inner.stamp(), restored: version.info(), changed }
+}
+
+priv fn Inner.version(inner: Inner, target: Target) -> (nz.session.history.Version, nz.model.Project) needs { Editing } fails { nz.model.Error } {
+    let version = inner.history.find(target)?
+    let json = inner.history.json(version)
+    let opened = nz.model.format.read_with(json, Migrations.steps()) catch {
+        e => fail e.context("HISTORY_CORRUPT: version ${version.index} cannot be read")
+    }
+    if opened.newer() {
+        fail nz.model.Error.new("NEWER_PROJECT: version ${version.index} was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Update Nuzky to restore it.")
+    }
+    let project = nz.session.history.with_moved_media(json, opened.project)?
+    let now: view nz.model.Project = inner.editor.project
+    let .Some(id) = version.timeline else { return (version, project) }
+    if !project.has_timelines() && !now.has_timelines() && now.open_timeline().0 == id { return (version, project) }
+    let placed = now.with_timeline(id, project) catch {
+        _ => fail nz.model.Error.new("TIMELINE_GONE: The timeline this version was made for is no longer in the project. Undo its deletion, then use the version.")
+    }
+    (version, placed)
+}

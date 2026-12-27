@@ -1,0 +1,253 @@
+namespace nz.session
+
+fn saved_at(revision: u64) -> SessionEvent { .Saved { revision, error: .None } }
+
+fn failed_at(event: SessionEvent, at: u64) -> bool { event is .Saved { revision, error } && revision == at && error is .Some(_) }
+
+test "user autosave debounces and events follow commits with origins" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let events = std.sync.Channel.unbounded<SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let s = ProjectSession.open(f.path, .Write, .Some(events.sink()))?
+        defer ProjectSession.release(move s)
+        let _ = s.edit(rename("User first"), .Some("typing"), Expect {})?
+        let _ = s.edit(rename("User last"), .Some("typing"), Expect {})?
+        assert f.disk()?.name == "Original"
+        for revision in 1u64..=2 { assert told(events, 2_000)? == .Changed { revision, origin: .User } }
+        assert told(events, AFTER_SAVE_MS)? == saved_at(2)
+        assert f.disk()? == s.state()?.project
+        let run = s.begin_run("AI")?.run_id
+        assert told(events, 2_000)? == saved_at(2)
+        assert told(events, 2_000)? is .Run(.Some(info)) && info.run_id == run && info.label == "AI"
+        send(s, run, "AI")?
+        assert told(events, 2_000)? == .Changed { revision: 3, origin: .Run { run_id: run.clone(), label: "AI" } }
+        assert told(events, 2_000)? == saved_at(3)
+        assert f.disk()? == s.state()?.project
+        let _ = s.end_run(run, .Keep)?
+        assert told(events, 2_000)? == saved_at(3)
+        let summary = told(events, 2_000)?
+        assert summary is .RunSummary { run_id, changes, step, changed } && run_id == run && step == run && changed && !changes.is_empty()
+        assert told(events, 2_000)? == .Run(.None)
+        let _ = s.undo_run(run)?
+        assert told(events, 2_000)? == .Changed { revision: 4, origin: .Undo }
+        assert told(events, 2_000)? == saved_at(4)
+        let _ = s.redo()?
+        assert told(events, 2_000)? == .Changed { revision: 5, origin: .Redo }
+    }
+}
+
+test "autosave failure emits error and next change retries" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let events = std.sync.Channel.unbounded<SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let s = ProjectSession.open(f.path, .Write, .Some(events.sink()))?
+        defer ProjectSession.release(move s)
+        f.block()?
+        let _ = s.edit(rename("First"), .None, Expect {})?
+        assert told(events, 2_000)? is .Changed { .. }
+        assert failed_at(told(events, AFTER_SAVE_MS)?, 1)
+        f.unblock()?
+        let _ = s.edit(rename("Second"), .None, Expect {})?
+        assert told(events, 2_000)? is .Changed { .. }
+        assert told(events, AFTER_SAVE_MS)? == saved_at(2)
+        assert f.disk()? == s.state()?.project
+    }
+}
+
+test "a failed autosave is tried again without another edit" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let events = std.sync.Channel.unbounded<SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let s = ProjectSession.open(f.path, .Write, .Some(events.sink()))?
+        defer ProjectSession.release(move s)
+        f.block()?
+        let _ = s.edit(rename("First"), .None, Expect {})?
+        assert told(events, 2_000)? is .Changed { .. }
+        assert failed_at(told(events, AFTER_SAVE_MS)?, 1)
+        f.unblock()?
+        assert told(events, 7_000)? == saved_at(1)
+        assert f.disk()? == s.state()?.project
+    }
+}
+
+test "failed run flush retries created clip without duplicates" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let events = std.sync.Channel.unbounded<SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let s = ProjectSession.open(f.path, .Write, .Some(events.sink()))?
+        defer ProjectSession.release(move s)
+        let run = s.begin_run("retry")?.run_id
+        let edits: Vec<nz.model.edit.EditCmd> = [
+            .AddAssets { assets: [test_asset()] },
+            .AddClip { asset_id: "a", start_us: .None, track_id: .None },
+        ]
+        f.block()?
+        assert (try s.apply_edits(run, "clip", edits.clone(), Expect {})).is_err()
+        let committed = s.state()?
+        assert committed.project.tracks[0].clips.len() == 1
+        assert committed.stamp.revision == 1
+        assert all_told(events).any({ e => failed_at(e, 1) })
+        f.unblock()?
+        let result = s.apply_edits(run, "clip", edits, Expect {})?
+        assert result.outcome.created == [committed.project.tracks[0].clips[0].id.clone()]
+        assert result.stamp.revision == 1
+        assert f.disk()? == committed.project
+        assert s.state()?.project == committed.project
+    }
+}
+
+test "failed discard blocks more batches and retry cannot change its action" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let _ = s.edit(rename("User"), .None, Expect {})?
+        let run = s.begin_run("discard")?.run_id
+        send(s, run, "AI")?
+        f.block()?
+        assert (try s.end_run(run, .Discard)).is_err()
+        assert name_now(s)? == "User"
+        assert says(try s.apply_edits(run, "late", rename("Bad"), Expect {}), "RUN_ENDING")
+        f.unblock()?
+        let _ = s.end_run(run, .Keep)?
+        assert f.disk()?.name == "User"
+        let _ = s.redo()?
+        assert name_now(s)? == "User"
+        let _ = s.undo()?
+        assert name_now(s)? == "Original"
+    }
+}
+
+/// The checkpoint an app that ended during a run leaves.
+fn leave_checkpoint(f: Fixture, project: nz.model.Project) -> str needs { Editing } fails { nz.model.Error } {
+    let path = f.beside(".checkpoint.json")
+    let value = nz.serde.Value.new_object()
+    let held = as_value(project)?
+    let _ = value.edit_object({ mut map => map.insert("project", held.clone()) })
+    write_json_atomic(path, value)?
+    path
+}
+
+test "recovery keep preserves file and restore validates and saves" {
+    provide { TestHost } {
+        for action in [RecoveryAction.Keep, RecoveryAction.Restore] {
+            let f = Fixture.new()?
+            defer Fixture.close(move f)
+            let path = leave_checkpoint(f, nz.model.Project.new("Before"))?
+            let bytes = std.sys.Fs.read(f.path)?
+            let s = f.open()?
+            defer ProjectSession.release(move s)
+            assert (try s.begin_run("blocked")).is_err()
+            let stamp = s.resolve_recovery(action)?
+            if action is .Keep {
+                assert std.sys.Fs.read(f.path)? == bytes
+                assert stamp.revision == 0
+            } else {
+                assert f.disk()?.name == "Before"
+                assert stamp.revision == 1
+            }
+            assert s.state()?.project == f.disk()?
+            assert s.state()?.recovery_checkpoint is .None
+            assert !std.sys.Fs.exists(path)?
+            let _ = s.begin_run("unblocked")?
+        }
+    }
+}
+
+test "recovery refuses readonly open run missing and invalid checkpoint" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let invalid = nz.model.Project.new("Invalid")
+        invalid.canvas.fps = 0
+        let path = leave_checkpoint(f, invalid)?
+        let both: [RecoveryAction; 2] = [.Keep, .Restore]
+        let reader = ProjectSession.open(f.path, .ReadOnly, .None)?
+        defer ProjectSession.release(move reader)
+        for action in both { assert says(try reader.resolve_recovery(action), "READ_ONLY") }
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert says(try s.resolve_recovery(.Restore), "INVALID_PROJECT")
+        std.sys.write_text(path, "broken json")?
+        assert (try s.resolve_recovery(.Restore)).is_err()
+        assert f.disk()?.name == "Original"
+        assert s.state()?.stamp.revision == 0
+        assert std.sys.Fs.exists(path)?
+        let _ = s.resolve_recovery(.Keep)?
+        for action in both { assert says(try s.resolve_recovery(action), "NO_RECOVERY") }
+        let _ = s.begin_run("open")?
+        for action in both { assert says(try s.resolve_recovery(action), "RUN_BUSY") }
+    }
+}
+
+test "recovery restore is undoable and emits recovery before saved" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let _ = leave_checkpoint(f, nz.model.Project.new("Before run"))?
+        let original = f.disk()?
+        let events = std.sync.Channel.unbounded<SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let s = ProjectSession.open(f.path, .Write, .Some(events.sink()))?
+        defer ProjectSession.release(move s)
+        assert says(try s.edit(rename("Bad"), .None, Expect {}), "RECOVERY_PENDING")
+        let _ = s.resolve_recovery(.Restore)?
+        assert told(events, 2_000)? == .Changed { revision: 1, origin: .Recovery }
+        assert told(events, 2_000)? == saved_at(1)
+        assert f.disk()? == s.state()?.project
+        assert f.disk()?.name == "Before run"
+        let _ = s.undo()?
+        assert s.state()?.project == original
+        let _ = s.redo()?
+        assert name_now(s)? == "Before run"
+    }
+}
+
+test "recovery save retry preserves one undo step and checkpoint" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let original = f.disk()?
+        let restored = nz.model.Project.new("Before run")
+        restored.assets.push(test_asset())
+        restored.tracks[0].clips.push(test_clip()?)
+        let path = leave_checkpoint(f, restored)?
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        f.block()?
+        assert says(try s.resolve_recovery(.Restore), "SAVE_FAILED")
+        assert s.state()?.project == restored
+        assert s.state()?.stamp.revision == 1
+        assert std.sys.Fs.exists(path)?
+        assert says(try s.undo(), "RECOVERY_PENDING")
+        f.unblock()?
+        assert s.resolve_recovery(.Restore)?.revision == 1
+        assert !std.sys.Fs.exists(path)?
+        assert f.disk()? == restored
+        assert s.undo()?.revision == 2
+        assert s.state()?.project == original
+        assert s.undo()?.revision == 2
+        assert s.redo()?.revision == 3
+        assert s.state()?.project == restored
+    }
+}
+
+test "a run that changed nothing before a crash asks nothing" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let path = leave_checkpoint(f, f.disk()?)?
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert s.state()?.recovery_checkpoint is .None && !std.sys.Fs.exists(path)?
+    }
+}

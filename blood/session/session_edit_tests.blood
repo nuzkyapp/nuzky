@@ -1,0 +1,556 @@
+namespace nz.session
+
+bundle TestHost = { Live, std.sys.SystemEnv, std.Log.Null, nz.model.edit.Drawing.None }
+
+/// A project of its own folder.
+linear struct Fixture { temp: std.r#test.TempDir, path: str }
+
+fn Fixture.new() -> Fixture needs { Editing, std.sys.Env } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("nuzky-session")?
+    let folder: str = nz.sys.Machine.real_path(temp.path()) ?? ""
+    let path = "$folder/project.nuzky"
+    write_json_atomic(path, nz.model.Project.new("Original")) ?? ()
+    Fixture { temp: move temp, path }
+}
+
+fn Fixture.close(move f: Fixture) needs { std.sys.Fs } {
+    let Fixture { temp, .. } = move f
+    temp.close_quiet()
+}
+
+fn Fixture.open(f: Fixture) -> ProjectSession needs { Editing, std.sys.Threads } fails { nz.model.Error } {
+    ProjectSession.open(f.path, .Write, .None)?
+}
+
+fn Fixture.disk(f: Fixture) -> nz.model.Project needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(f.path)?
+    match decoded<nz.model.Project>(bytes) {
+        .Ok(project) => project.clone()
+        .Err(why) => nz.model.Project.new("unreadable: $why")
+    }
+}
+
+fn Fixture.beside(f: Fixture, suffix: str) -> str { nz.session.store.sidecar(f.path, suffix) }
+
+/// A folder in place of the project, so it cannot be saved.
+fn Fixture.block(f: Fixture) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove(f.path)?
+    std.sys.Fs.create_dir(f.path)?
+}
+
+fn Fixture.unblock(f: Fixture) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.remove_tree(f.path)? }
+
+fn rename(name: str) -> Vec<nz.model.edit.EditCmd> { [.RenameProject { name: name.clone() }] }
+
+fn send(s: ProjectSession, run: str, name: str) needs { Editing } fails { nz.model.Error } {
+    let _ = s.apply_edits(run, nz.model.edit.Ids.new_id(), rename(name), Expect {})?
+}
+
+fn says<T>(result: Result<T, nz.model.Error>, what: str) -> bool { result is .Err(e) && e.message.contains(what) }
+
+fn name_now(s: ProjectSession) -> str needs { Editing } fails { nz.model.Error } { s.state()?.project.name.clone() }
+
+test "lock excludes writers and releases on drop" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        match move try ProjectSession.open(f.path, .Write, .None) {
+            .Ok(other) => { other.release(); std.test.fail_msg("two writers") }
+            .Err(why) => assert why.message.contains("PROJECT_BUSY")
+        }
+        s.release()
+        f.open()?.release()
+    }
+}
+
+test "run checkpoints saves each batch and keeps one undo entry" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let run = s.begin_run("AI edit")?
+        let checkpoint = nz.serde.parse(std.sys.Fs.read(f.beside(".checkpoint.json"))?)?
+        assert checkpoint.get("project") is .Some(project) && project.text("name") == .Some("Original")
+        assert (try s.begin_run("other")).is_err()
+        send(s, run.run_id, "First")?
+        assert f.disk()?.name == "First"
+        send(s, run.run_id, "Second")?
+        assert f.disk()?.name == "Second"
+        assert (try s.undo_run(run.run_id)).is_err()
+        let _ = s.end_run(run.run_id, .Keep)?
+        assert !std.sys.Fs.exists(f.beside(".checkpoint.json"))?
+        let _ = s.undo_run(run.run_id)?
+        assert f.disk()?.name == "Original"
+        assert (try s.undo_run(run.run_id)).is_err()
+        assert s.state()?.stamp.revision > run.stamp.revision
+    }
+}
+
+fn starts<T>(result: Result<T, nz.model.Error>, what: str) -> bool { result is .Err(e) && e.message.starts_with(what) }
+
+/// What the session told within `ms`.
+fn told(events: std.sync.Channel<SessionEvent>, ms: u64) -> SessionEvent fails { nz.model.Error } {
+    match events.recv_timeout(ms * 1_000_000) {
+        .Ok(event) => event.clone()
+        .Err(_) => fail nz.model.Error.new("the session told nothing within $ms ms")
+    }
+}
+
+/// All that was told and not read yet.
+fn all_told(events: std.sync.Channel<SessionEvent>) -> Vec<SessionEvent> {
+    let out: Vec<SessionEvent> = []
+    while events.try_recv() is .Ok(event) { out.push(event.clone()) }
+    out
+}
+
+fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+priv const AFTER_SAVE_MS: u64 = 2_800
+
+test "readonly refuses all mutations" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = ProjectSession.open(f.path, .ReadOnly, .None)?
+        defer ProjectSession.release(move s)
+        assert says(try s.begin_run("test"), "READ_ONLY")
+        assert (try s.apply_edits("a", "b", rename("changed"), Expect {})).is_err()
+        assert (try s.end_run("a", .Keep)).is_err()
+        assert (try s.undo_run("a")).is_err()
+        assert says(try s.edit(rename("Bad"), .None, Expect {}), "READ_ONLY")
+        assert says(try s.undo(), "READ_ONLY")
+        assert says(try s.redo(), "READ_ONLY")
+        assert says(try s.stop_run(), "READ_ONLY")
+        assert f.disk()?.name == "Original"
+    }
+}
+
+test "retries are idempotent and conflicting content is rejected" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let run = s.begin_run("a")?
+        let expect = Expect { revision: .Some(run.stamp.revision) }
+        let first = s.apply_edits(run.run_id, "req", rename("First"), expect)?
+        send(s, run.run_id, "Second")?
+        assert s.apply_edits(run.run_id, "req", rename("First"), expect)? == first
+        assert f.disk()?.name == "Second"
+        assert says(try s.apply_edits(run.run_id, "req", rename("Other"), expect), "REQUEST_CONFLICT")
+        let _ = s.end_run(run.run_id, .Keep)?
+        assert says(try s.apply_edits(run.run_id, "req", rename("First"), expect), "INVALID_RUN")
+    }
+}
+
+test "stale revision and wrong or expired run do not mutate" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let r = s.begin_run("a")?
+        let stale = Expect { revision: .Some(r.stamp.revision + 1) }
+        assert says(try s.apply_edits(r.run_id, "a", rename("Bad"), stale), "STALE_REVISION")
+        assert (try s.apply_edits("wrong", "a", rename("Bad"), Expect {})).is_err()
+        let _ = s.end_run(r.run_id, .Keep)?
+        assert (try s.apply_edits(r.run_id, "a", rename("Bad"), Expect {})).is_err()
+        assert f.disk()?.name == "Original"
+    }
+}
+
+fn negative() -> nz.model.edit.EditCmd { .AddAssets { assets: [nz.model.Asset { duration_us: -1, ..test_asset() }] } }
+
+test "batch and post validation errors roll back memory disk and revision" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let r = s.begin_run("a")?
+        let edits = rename("Bad")
+        edits.push(.SplitClip { clip_id: "missing", at_us: 1 })
+        assert (try s.apply_edits(r.run_id, "fail", edits, Expect {})).is_err()
+        assert (try s.apply_edits(r.run_id, "fail", [negative()], Expect {})).is_err()
+        assert s.state()?.project == f.disk()?
+        assert s.state()?.stamp.revision == r.stamp.revision
+        assert f.disk()?.name == "Original"
+        let _ = s.apply_edits(r.run_id, "fail", rename("retry"), Expect {})?
+    }
+}
+
+test "continuous editing still saves within the maximum wait" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let events = std.sync.Channel.unbounded<SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let s = ProjectSession.open(f.path, .Write, .Some(events.sink()))?
+        defer ProjectSession.release(move s)
+        let began = std.sys.Clock.now()
+        let saved = false
+        let i: u64 = 0
+        while !saved {
+            let _ = s.edit(rename("Edit $i"), .Some("typing"), Expect {})?
+            i += 1
+            for event in all_told(events) { if event is .Saved { error, .. } && error is .None { saved = true } }
+            let over = (std.sys.Clock.now() - began).to_i64()
+            std.test.assert_msg(saved || over < SAVE_MAX_WAIT.ns + 1_000_000_000, "edits faster than the debounce never saved")
+            if !saved { std.sys.Clock.sleep(std.time.Duration { ns: SAVE_DEBOUNCE.ns / 4 }) }
+        }
+        let took = (std.sys.Clock.now() - began).to_i64()
+        std.test.assert_msg(took >= std.num.min(SAVE_MAX_WAIT.ns, SAVE_DEBOUNCE.ns * 2), "saved before the debounce could apply")
+        assert f.disk()?.name != "Original"
+    }
+}
+
+test "begin run saves pending user edits before its checkpoint" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let _ = s.edit(rename("User typing"), .Some("typing"), Expect {})?
+        assert f.disk()?.name == "Original"
+        let _ = s.begin_run("AI")?
+        std.test.assert_eq("what a crash now would leave", f.disk()?.name, "User typing")
+    }
+}
+
+test "only the run owner postpones idle auto keep" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let timeout: i64 = 300_000_000
+        let s = ProjectSession.open_with_idle_timeout(f.path, .Write, std.time.Duration { ns: timeout }, .None)?
+        defer ProjectSession.release(move s)
+        let abandoned = s.begin_run("abandoned")?.run_id
+        send(s, abandoned, "Agent")?
+        let began = std.sys.Clock.now()
+        while s.state()?.open_run is .Some(_) {
+            std.test.assert_msg((std.sys.Clock.now() - began).to_i64() < timeout * 5, "UI activity kept the abandoned run open")
+            let _ = s.view()?
+            let _ = s.stamp()
+            let _ = try s.edit(rename("User"), .None, Expect {})
+            let _ = try s.apply_edits("someone-else", nz.model.edit.Ids.new_id(), rename("Other"), Expect {})
+            s.touch_run(.None, { _ => false })?
+            pause(20)
+        }
+        let run = s.begin_run("active")?.run_id
+        let began = std.sys.Clock.now()
+        while (std.sys.Clock.now() - began).to_i64() < timeout * 3 {
+            s.touch_run(.None, { id => id == run })?
+            pause(20)
+        }
+        assert s.state()?.open_run is .Some(open) && open.run_id == run
+        send(s, run, "Still open")?
+    }
+}
+
+test "idle timeout and disconnect keep edits" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = ProjectSession.open_with_idle_timeout(f.path, .Write, std.time.Duration { ns: 30_000_000 }, .None)?
+        defer ProjectSession.release(move s)
+        let r = s.begin_run("a")?.run_id
+        send(s, r, "Changed")?
+        for _ in 0u64..200 {
+            if !std.sys.Fs.exists(f.beside(".checkpoint.json"))? { break }
+            pause(10)
+        }
+        assert s.state()?.open_run is .None
+        let _ = s.undo_run(r)?
+        let r = s.begin_run("b")?.run_id
+        send(s, r, "Disconnected")?
+        s.disconnect()?
+        let _ = s.undo_run(r)?
+        assert f.disk()?.name == "Original"
+    }
+}
+
+test "leftover checkpoint is reported and not overwritten and epoch changes" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let first = f.open()?
+        let epoch = first.stamp().session_epoch
+        first.release()
+        let path = f.beside(".checkpoint.json")
+        std.sys.write_text(path, "crash checkpoint")?
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert s.state()?.stamp.session_epoch != epoch
+        assert s.state()?.recovery_checkpoint == .Some(path.clone())
+        assert (try s.begin_run("a")).is_err()
+        assert std.sys.Fs.read_text(path)? == "crash checkpoint"
+    }
+}
+
+test "checkpoint cleanup failure leaves discard consistent and retryable" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let run = s.begin_run("test")?.run_id
+        send(s, run, "Changed")?
+        let checkpoint = f.beside(".checkpoint.json")
+        let saved = std.sys.Fs.read(checkpoint)?
+        std.sys.Fs.remove(checkpoint)?
+        std.sys.Fs.create_dir(checkpoint)?
+        assert (try s.end_run(run, .Discard)).is_err()
+        assert s.state()?.project == f.disk()?
+        assert f.disk()?.name == "Original"
+        std.sys.Fs.remove_tree(checkpoint)?
+        std.sys.Fs.write(checkpoint, saved)?
+        let _ = s.end_run(run, .Discard)?
+        assert f.disk()?.name == "Original"
+    }
+}
+
+test "extreme times cannot poison session or partially commit" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let run = s.begin_run("overflow")?
+        let edits: Vec<nz.model.edit.EditCmd> = [
+            .AddAssets { assets: [nz.model.Asset { duration_us: std.i64.MAX, ..test_asset() }] },
+            .AddClip { asset_id: "a", start_us: .None, track_id: .None },
+            .AddClip { asset_id: "a", start_us: .None, track_id: .None },
+        ]
+        assert (try s.apply_edits(run.run_id, "overflow", edits, Expect {})).is_err()
+        assert s.state()?.project == f.disk()?
+        assert s.state()?.stamp.revision == run.stamp.revision
+        send(s, run.run_id, "Still usable")?
+        assert f.disk()?.name == "Still usable"
+    }
+}
+
+test "readonly sessions take no lock and reload writer changes" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let reader = ProjectSession.open(f.path, .ReadOnly, .None)?
+        defer ProjectSession.release(move reader)
+        let writer = f.open()?
+        defer ProjectSession.release(move writer)
+        let second = ProjectSession.open(f.path, .ReadOnly, .None)?
+        defer ProjectSession.release(move second)
+        let run = writer.begin_run("writer")?.run_id
+        send(writer, run, "Written")?
+        assert reader.state()?.project == writer.state()?.project
+        assert second.state()?.project == f.disk()?
+        assert reader.state()?.stamp.revision == 1
+        assert reader.state()?.stamp.revision == 1
+    }
+}
+
+test "user run user share history and redo restores whole run" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let _ = s.edit(rename("User before"), .Some("typing"), Expect {})?
+        let run = s.begin_run("AI")?.run_id
+        send(s, run, "AI first")?
+        send(s, run, "AI last")?
+        let _ = s.end_run(run, .Keep)?
+        let _ = s.edit(rename("User after"), .Some("typing"), Expect {})?
+        assert (try s.undo_run(run)).is_err()
+        for expected in ["AI last", "User before", "Original"] {
+            let _ = s.undo()?
+            assert name_now(s)? == expected
+        }
+        let _ = s.redo()?
+        let _ = s.redo()?
+        assert name_now(s)? == "AI last"
+        assert s.state()?.undo_run_id == .Some(run.clone())
+        let _ = s.undo_run(run)?
+        assert f.disk()?.name == "User before"
+        let _ = s.redo()?
+        assert name_now(s)? == "AI last"
+        let _ = s.redo()?
+        assert name_now(s)? == "User after"
+    }
+}
+
+test "discard preserves user history and has no redo" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let _ = s.edit(rename("User"), .None, Expect {})?
+        let run = s.begin_run("AI")?.run_id
+        send(s, run, "AI")?
+        let _ = s.end_run(run, .Discard)?
+        assert f.disk()? == s.state()?.project
+        let revision = s.state()?.stamp.revision
+        assert s.redo()?.revision == revision
+        assert name_now(s)? == "User"
+        let _ = s.undo()?
+        assert name_now(s)? == "Original"
+    }
+}
+
+test "active run blocks user edits undo redo and stop revokes late calls" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let run = s.begin_run("AI")?.run_id
+        assert says(try s.edit(rename("Bad"), .None, Expect {}), "RUN_ACTIVE")
+        assert says(try s.undo(), "RUN_ACTIVE")
+        assert says(try s.redo(), "RUN_ACTIVE")
+        send(s, run, "AI")?
+        let _ = s.stop_run()?
+        assert f.disk()? == s.state()?.project
+        let next = s.begin_run("Next")?.run_id
+        assert says(try s.apply_edits(run, "late", rename("Bad"), Expect {}), "RUN_STOPPED")
+        let _ = s.end_run(next, .Keep)?
+        let _ = s.undo()?
+        assert name_now(s)? == "Original"
+    }
+}
+
+test "speech expectation allows caption restyle but rejects moved speech" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let project = f.disk()?
+        project.assets.push(test_asset())
+        project.tracks[0].clips.push(test_clip()?)
+        write_json_atomic(f.path, project)?
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let expect = Expect { speech_layout_key: .Some(s.state()?.speech_layout_key.clone()) }
+        let caption = std.json.decode<nz.model.edit.EditCmd>(
+            "{\"type\":\"addText\",\"startUs\":0,\"text\":\"Caption\",\"style\":{\"fontSize\":64,\"color\":\"#ffffff\",\"bold\":false,\"strokeWidth\":0,\"strokeColor\":\"#000000\"}}"
+        )?
+        let id = s.edit([caption], .None, Expect {})?.outcome.created[0].clone()
+        let restyle = std.json.decode<nz.model.edit.EditCmd>(
+            "{\"type\":\"updateClip\",\"clipId\":\"$id\",\"style\":{\"fontSize\":80,\"color\":\"#ffffff\",\"bold\":true,\"strokeWidth\":0,\"strokeColor\":\"#000000\"}}"
+        )?
+        let _ = s.edit([restyle], .None, expect)?
+        let run = s.begin_run("speech")?.run_id
+        let _ = s.apply_edits(run, "caption", rename("Unrelated"), expect)?
+        let speed = std.json.decode<nz.model.edit.EditCmd>("{\"type\":\"updateClip\",\"clipId\":\"c\",\"speed\":2}")?
+        let _ = s.apply_edits(run, "speed", [speed], expect)?
+        assert says(try s.apply_edits(run, "stale", rename("Bad"), expect), "SPEECH_CHANGED")
+        let _ = s.end_run(run, .Keep)?
+        assert says(try s.edit(rename("Bad"), .None, expect), "SPEECH_CHANGED")
+    }
+}
+
+test "user validation failure preserves history redo revision and coalescing" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let _ = s.edit(rename("First"), .Some("typing"), Expect {})?
+        let before = s.state()?
+        assert (try s.edit([negative()], .None, Expect {})).is_err()
+        assert s.state()?.project == before.project
+        assert s.state()?.stamp.revision == before.stamp.revision
+        let _ = s.edit(rename("Second"), .Some("typing"), Expect {})?
+        let _ = s.undo()?
+        assert name_now(s)? == "Original"
+        assert (try s.edit([negative()], .None, Expect {})).is_err()
+        let _ = s.redo()?
+        assert name_now(s)? == "Second"
+    }
+}
+
+test "stale user revision and reserved run key do not commit" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert says(try s.edit(rename("Bad"), .None, Expect { revision: .Some(1) }), "STALE_REVISION")
+        assert says(try s.edit(rename("Bad"), .Some("run:spoof"), Expect {}), "INVALID_REQUEST")
+        assert s.state()?.stamp.revision == 0
+        assert s.state()?.project == f.disk()?
+    }
+}
+
+test "flush saves edits without ending the open run" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let _ = s.edit(rename("Pending"), .None, Expect {})?
+        let run = s.begin_run("test")?.run_id
+        s.flush()?
+        assert f.disk()?.name == "Pending"
+        assert s.state()?.open_run is .Some(open) && open.run_id == run
+        send(s, run, "Still open")?
+        s.flush()?
+        assert f.disk()?.name == "Still open"
+        assert s.state()?.open_run is .Some(open) && open.run_id == run
+    }
+}
+
+test "a replaced project must be valid and the run must own it" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let run = s.begin_run("AI")?.run_id
+        let invalid = f.disk()?
+        invalid.canvas.fps = 0
+        assert says(try s.replace_in_run(run, invalid), "EDIT_REJECTED")
+        assert starts(try s.replace_in_run("other", f.disk()?), "INVALID_RUN")
+        let _ = s.replace_in_run(run, nz.model.Project { name: "New", ..f.disk()? })?
+        assert f.disk()?.name == "New"
+        let _ = s.stop_run()?
+        assert starts(try s.replace_in_run(run, f.disk()?), "RUN_STOPPED")
+    }
+}
+
+test "replace newest is one step and refuses as a whole" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let original = s.state()?.project.clone()
+        let _ = s.edit(rename("Cut"), .None, Expect {})?
+
+        let expect = Expect { revision: .Some(s.stamp().revision) }
+        let run = s.begin_run("AI")?.run_id
+        assert says(try s.replace_newest(original, rename("Recut"), expect), "RUN_ACTIVE")
+        assert name_now(s)? == "Cut"
+        assert s.peek(false) is .Some(step) && step.project == original
+        send(s, run, "AI")?
+        let _ = s.end_run(run, .Keep)?
+
+        assert says(try s.replace_newest(original, rename("Recut"), expect), "STALE_REVISION")
+        let _ = s.undo()?
+        let _ = s.undo()?
+        let _ = s.redo()?
+        let cut = s.state()?
+        assert cut.project.name == "Cut"
+        let now = Expect { revision: .Some(cut.stamp.revision) }
+        assert says(try s.replace_newest(cut.project, rename("Recut"), now), "STALE_REVISION")
+        assert (try s.replace_newest(original, [negative()], now)).is_err()
+        assert s.state()?.project == cut.project
+        assert s.state()?.stamp.revision == cut.stamp.revision
+        assert s.peek(false) is .Some(step) && step.project == original
+
+        let _ = s.replace_newest(original, rename("Recut"), now)?
+        assert name_now(s)? == "Recut"
+        let _ = s.undo()?
+        assert s.state()?.project == original
+    }
+}

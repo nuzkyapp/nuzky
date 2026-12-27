@@ -1,0 +1,68 @@
+namespace nz.session.summary
+
+priv fn edit(mut e: nz.model.edit.Editor, cmd: str) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error, std.json.Bad } {
+    let _ = e.apply(std.json.decode<nz.model.edit.EditCmd>(cmd)?, .None)?
+}
+
+priv fn media(id: str, name: str, kind: str, secs: i64) -> str {
+    "{\"id\":\"$id\",\"name\":\"$name\",\"path\":\"/m/$name\",\"kind\":\"$kind\",\"durationUs\":${secs * 1_000_000},\"width\":1080,\"height\":1920,\"fps\":30.0,\"hasAudio\":true,\"rotation\":0,\"mirror\":false}"
+}
+
+priv fn take() -> nz.model.edit.Editor needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error, std.json.Bad } {
+    let e = nz.model.edit.Editor.new(nz.model.Project.new("t"))
+    edit(mut e, "{\"type\":\"addAssets\",\"assets\":[${media("t1", "take-1.mp4", "video", 20)},${media("m", "lofi.mp3", "audio", 60)}]}")?
+    edit(mut e, "{\"type\":\"addClip\",\"assetId\":\"t1\",\"startUs\":0,\"trackId\":\"main\"}")?
+    e
+}
+
+priv const ADD_MUSIC: str = "{\"type\":\"addClip\",\"assetId\":\"m\",\"startUs\":0,\"trackId\":null}"
+
+priv fn music(p: nz.model.Project) -> Vec<str> { [c.id.clone() for c in clips_of(p, { t => t.kind is .Audio })] }
+
+priv fn segment(a: i64, b: i64, text: str) -> str { "{\"startUs\":$a,\"endUs\":$b,\"text\":\"$text\"}" }
+
+test "a rough cut says what was cut captioned and zoomed" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let e = take()?
+        edit(mut e, ADD_MUSIC)?
+        let before = e.project.clone()
+        edit(mut e, "{\"type\":\"deleteClips\",\"clipIds\":[\"${music(before)[0]}\"]}")?
+        edit(mut e, "{\"type\":\"rippleDeleteRanges\",\"ranges\":[{\"startUs\":2000000,\"endUs\":4000000},{\"startUs\":10000000,\"endUs\":12500000}]}")?
+        let segments = "${segment(0, 1_000_000, "dneska vám")},${segment(1_000_000, 2_000_000, "ukážu jak")},${segment(2_000_000, 3_000_000, "natočit video")}"
+        edit(mut e, "{\"type\":\"addCaptions\",\"style\":{\"fontSize\":95.0,\"color\":\"#ffffff\",\"strokeWidth\":7.5},\"segments\":[$segments]}")?
+        edit(mut e, "{\"type\":\"zoomRanges\",\"ranges\":[{\"startUs\":5000000,\"endUs\":8000000,\"scale\":1.2}]}")?
+        let first = e.project.tracks[0].clips[0].id.clone()
+        edit(mut e, "{\"type\":\"updateClip\",\"clipId\":\"$first\",\"eyeContact\":true}")?
+        edit(mut e, "{\"type\":\"setEffects\",\"clipId\":\"$first\",\"effects\":[{\"plugin\":\"glitch\",\"effect\":\"glitch\",\"name\":\"Glitch\"}]}")?
+
+        let changes = summarize(before, e.project)
+        std.test.assert_eq("a rough cut", [c.text.clone() for c in changes], [
+            "Shortened the video from 20.0 s to 15.5 s",
+            "Cut out 2 passages, 4.5 s in total",
+            "Removed lofi.mp3 from an audio track",
+            "Added 3 captions",
+            "Zoomed in on 1 place (1.20×)",
+            "Turned on Eye contact for 1 clip",
+            "Added an effect to 1 clip",
+        ])
+        assert changes[3].clip_ids.len() == 3
+        assert changes[3].at_us == .Some(0)
+        let .Some(zoomed) = e.project.clip(changes[4].clip_ids[0]) else { return std.test.fail_msg("the zoomed clip") }
+        assert changes[4].at_us == .Some(zoomed.start_us)
+        assert scale(zoomed) > 1.1
+
+        let e = take()?
+        edit(mut e, "{\"type\":\"addAdjustment\",\"startUs\":0,\"durationUs\":8000000,\"adjust\":null,\"effects\":null}")?
+        edit(mut e, ADD_MUSIC)?
+        edit(mut e, "{\"type\":\"splitClip\",\"clipId\":\"${music(e.project)[0]}\",\"atUs\":5000000}")?
+        let before = e.project.clone()
+        edit(mut e, "{\"type\":\"rippleDeleteRanges\",\"ranges\":[{\"startUs\":0,\"endUs\":1000000}]}")?
+        let left = music(e.project)
+        edit(mut e, "{\"type\":\"deleteClips\",\"clipIds\":[\"${left[left.len() - 1]}\"]}")?
+        std.test.assert_eq("what a cut leaves", [c.text.clone() for c in summarize(before, e.project)], [
+            "Shortened the video from 20.0 s to 19.0 s",
+            "Cut out 1 passage, 1.0 s in total",
+            "Removed 1 clip of lofi.mp3 from an audio track",
+        ])
+    }
+}

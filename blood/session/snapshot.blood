@@ -1,0 +1,87 @@
+namespace nz.session
+
+/// What the app shows of a session.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Snapshot {
+    pub project: nz.model.Project
+    /// Every timeline of the project, in the user's order; the project's own tracks are the open one's.
+    pub timelines: Vec<nz.model.timelines.TimelineInfo>
+    /// What the undo, redo or restore that made this revision did to timelines other than the open one.
+    pub shown: Option<nz.model.timelines.Shown>
+    pub revision: u64
+    pub session_epoch: str
+    /// Label of the AI run editing the project.
+    pub open_run_label: Option<str>
+    /// The MCP client name of the agent editing the project, when it gave one.
+    pub open_run_agent: Option<str>
+    pub recovery: bool
+    pub can_undo: bool
+    pub can_redo: bool
+    /// The first AI run of the step Undo would take back, when a run made it.
+    pub undo_run: Option<str>
+    /// The first AI run of the step Redo would make again, when a run made it.
+    pub redo_run: Option<str>
+    pub path: str
+    pub select: Vec<str>
+    /// Set when agents cannot attach to this project live; editing works without them.
+    pub agent_bridge_error: Option<str>
+    /// Opened to look at only, because a newer Nuzky saved it with what this one does not know.
+    pub read_only: bool
+    /// The media whose file is gone, by id, for the user to relink.
+    pub missing: Vec<str>
+}
+
+/// The JSON the app reads, with `project` as `snapshot_project` has it.
+pub fn Snapshot.json(s: Snapshot) -> nz.serde.Value {
+    let value = as_value(Snapshot { project: without_the_rest(s.project), ..s.clone() }) ?? nz.serde.Value.Null
+    let _ = value.edit("project") { mut project => add_safe_area(mut project, s.project.canvas) }
+    value
+}
+
+/// As `Snapshot.json`.
+pub fn HistoryPeek.json(p: HistoryPeek) -> nz.serde.Value {
+    let value = as_value(HistoryPeek { project: without_the_rest(p.project), ..p.clone() }) ?? nz.serde.Value.Null
+    let _ = value.edit("project") { mut project => add_safe_area(mut project, p.project.canvas) }
+    value
+}
+
+/// The project for the app: with the safe area of its canvas, and without the clips transcript cuts keep and those of
+/// closed timelines, which would grow every snapshot. The Transcript reads the cuts from its view and
+/// `Snapshot.timelines` lists the timelines.
+pub fn snapshot_project(project: nz.model.Project) -> nz.serde.Value {
+    let value = as_value(without_the_rest(project)) ?? nz.serde.Value.Null
+    add_safe_area(mut value, project.canvas)
+    value
+}
+
+priv fn without_the_rest(project: nz.model.Project) -> nz.model.Project {
+    nz.model.Project { speech_cuts: [], timelines: [], ..project.clone() }
+}
+
+priv fn add_safe_area(mut project: nz.serde.Value, canvas: nz.model.Canvas) {
+    let safe_area = as_value(canvas.safe_area()) ?? nz.serde.Value.Null
+    let _ = project.edit("canvas") { mut canvas =>
+        let _ = canvas.edit_object({ mut map => map.insert("safeArea", safe_area.clone()) })
+    }
+}
+
+pub fn ProjectSession.snapshot(s: ProjectSession, move select: Vec<str>, agent_bridge_error: Option<str>) -> Snapshot
+    needs { std.sys.Fs, std.Log, Migrations } fails { nz.model.Error } {
+    let (state, can_undo, can_redo) = s.view()?
+    let there: Set<str> = Set.new()
+    for t in state.project.tracks { for c in t.clips { let _ = there.insert(c.id.clone()) } }
+    select.retain({ id => there.contains(id) })
+    let (label, agent): (Option<str>, Option<str>) = match state.open_run {
+        .Some(run) => (.Some(run.label.clone()), run.agent.clone())
+        .None => (.None, .None)
+    }
+    let missing = missing(state.project)
+    let timelines = state.project.list_timelines()
+    let SessionState { project, stamp, recovery_checkpoint, shown, read_only, .. } = state
+    Snapshot {
+        project, timelines, shown, revision: stamp.revision, session_epoch: stamp.session_epoch,
+        open_run_label: label, open_run_agent: agent, recovery: recovery_checkpoint is .Some(_) && !read_only, can_undo, can_redo,
+        undo_run: s.next_run(false), redo_run: s.next_run(true), path: s.path(), select, agent_bridge_error: agent_bridge_error.clone(),
+        read_only, missing,
+    }
+}

@@ -1,0 +1,668 @@
+/// Versions of the project, kept in `<project>.history.jsonl` beside it so they outlive the session.
+/// A version is the project after one step: an agent's run, one of the user's edits (a whole drag or
+/// typing burst), an undo, a redo or a restore. Its hash is the SHA-256 of the project's compact JSON.
+/// The file holds one version per line and grows by appending; a line leaves out a project an earlier
+/// line holds. Once it holds twice what is kept, it is written again with only the kept versions.
+namespace nz.session.history
+
+/// Project JSON kept over all versions, each distinct project counted once.
+const MAX_BYTES: u64 = 33_554_432
+/// A longer file is not ours to read; it is started anew.
+priv const READ_LIMIT: u64 = 4 * MAX_BYTES
+/// Hex digits of a hash shown; `undo_to` takes any prefix of four or more.
+priv const SHORT: u64 = 12
+priv const LABEL_CHARS: u64 = 200
+
+/// What reading the project of a version needs.
+bundle Rereading = { nz.session.network.Reading, nz.session.Migrations }
+
+/// A line of the file, up to the project.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+struct Version {
+    index: u64
+    hash: str
+    label: str
+    at_ms: u64
+    @nz.serde.Serde(skip: true)
+    run_id: Option<str>
+    /// The first run of the undo step its run joined, when that is another one.
+    @nz.serde.Serde(skip: true)
+    since: Option<str>
+    /// The project as Nuzky made it from another one (`keep_made`).
+    @nz.serde.Serde(skip: true)
+    made: bool = false
+    /// Kept beside the project, which never was it (`keep_beside`).
+    @nz.serde.Serde(skip: true)
+    beside: bool = false
+    /// The timeline a version kept beside the project is of; putting it in leaves the others as they are.
+    @nz.serde.Serde(skip: true)
+    timeline: Option<str>
+}
+
+fn Version.info(v: Version) -> nz.session.VersionInfo {
+    nz.session.VersionInfo { index: v.index, hash: short(v.hash), label: v.label.clone(), at_ms: v.at_ms, run_id: v.run_id.clone() }
+}
+
+fn Version.of_run(v: Version, run_id: str) -> bool { v.run_id is .Some(id) && id == run_id }
+
+priv fn short(hash: str) -> str { hash[0..std.num.min(SHORT, hash.len())].clone() }
+
+/// How the project as it is now came about, until it is kept as a version.
+@derive(Eq, Show)
+struct Tip {
+    label: str
+    run_id: Option<str>
+    /// The first run of the undo step its run joined, when that is another one.
+    since: Option<str>
+    /// When it last changed the project.
+    at_ms: u64
+}
+
+fn Tip.new(label: str, run_id: Option<str>) -> Tip needs { std.sys.Clock } {
+    Tip { label: label.clone(), run_id: run_id.clone(), since: .None, at_ms: now_ms() }
+}
+
+fn Tip.user(label: str) -> Tip needs { std.sys.Clock } { Tip.new(label, .None) }
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000 }
+
+struct History {
+    versions: Vec<Version>
+    /// The project of each version by its hash, as its JSON.
+    projects: Map<str, str>
+    tip: Option<Tip>
+    next: u64
+    /// Hashes whose project the file holds, so a later line may leave it out.
+    stored: Set<str>
+    lines: u64
+    bytes: u64
+    /// Set when the file is torn or a write failed: the next write replaces it whole.
+    broken: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+fn History.new() -> History {
+    History {
+        versions: [], projects: Map.new(), tip: .None, next: 0, stored: Set.new(), lines: 0, bytes: 0,
+        broken: std.sync.Shared.new_atomic<bool>(false),
+    }
+}
+
+fn History.release(move h: History) {
+    let History { broken, .. } = move h
+    std.sync.Shared.release_atomic(move broken)
+}
+
+priv fn History.break_file(h: History) { h.broken.with({ b => b.store(true, .SeqCst) }) }
+
+fn History.is_broken(h: History) -> bool { h.broken.with({ b => b.load(.SeqCst) }) }
+
+/// The JSON of the version `v`, as its hash has it.
+fn History.json(h: History, v: Version) -> str { h.projects.get_cloned(v.hash) ?? "" }
+
+/// The project as a version keeps it, the same whichever of its timelines is open.
+fn kept_json(project: nz.model.Project) -> str { std.json.encode(project.settled()) }
+
+fn line(version: Version, project: Option<view str>) -> str {
+    let about = std.json.encode(version)
+    let .Some(json) = project else { return "$about\n" }
+    "${about[0..about.len() - 1]},\"project\":$json}\n"
+}
+
+/// The text of a value as the file has it.
+priv struct Raw { text: str }
+
+impl std.Json for Raw {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_raw_or_null(mut out, mut at, x.text) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        Raw { text: std.json.raw_value_at(bytes, mut at, depth)? }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "project") }
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Whole {
+    @nz.serde.Serde(flatten: true)
+    version: Version
+    project: Option<Raw>
+}
+
+/// The version in a line as `line` writes it, with its project last and unchanged. The hash alone vouches for the
+/// project, whose text makes up nearly all of a long file and takes most of the time to parse; `None` for any other line.
+priv fn as_written(text: str) -> Option<(Version, str)> needs { nz.sys.Machine } {
+    let mark = ",\"project\":"
+    let found: Option<u64> = try text.find(mark)
+    let at = found?
+    if text.byte(text.len() - 1) != '}' { return .None }
+    let start = at + mark.len()
+    if start > text.len() - 1 { return .None }
+    let .Ok(version) = nz.session.decoded<Version>("${text[0..at]}}") else { return .None }
+    let project: view str = text[start..text.len() - 1]
+    if nz.sys.sha256(project) != version.hash { return .None }
+    .Some((version.clone(), project.to_owned()))
+}
+
+priv fn is_hash(hash: str) -> bool {
+    if hash.len() != 64 { return false }
+    for i in 0..64u64 {
+        let b = hash.byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return false }
+    }
+    true
+}
+
+/// What the file holds. Lines that cannot be read are left out, and the next write replaces them.
+fn History.load(path: str) -> History needs { std.sys.Fs, std.sys.Stdio, nz.sys.Machine } {
+    let history = History.new()
+    match try text_of(path) {
+        .Ok(text) => if text is .Some(text) { history.read(text) }
+        .Err(why) => {
+            std.sys.Stdio.eprintln("Cannot read the versions in $path, keeping new ones only: ${why.full()}")
+            history.break_file()
+        }
+    }
+    history
+}
+
+/// A link could point at another project's versions or outside the project; the first write replaces it.
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } fails { nz.model.Error } {
+    match try std.sys.Fs.lstat(path) {
+        .Err(e) => if e.kind is .NotFound { return .None }
+        .Ok(about) => {
+            if !(about.kind is .File) { fail nz.model.Error.new("not a plain file") }
+            if about.len > READ_LIMIT { fail nz.model.Error.new("${about.len} bytes") }
+        }
+    }
+    let bytes = std.sys.Fs.read(path) catch { e => fail nz.session.files.io(e).context("Reading") }
+    let text = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => fail nz.model.Error.new("stream did not contain valid UTF-8").context("Reading")
+    }
+    .Some(text.clone())
+}
+
+priv fn History.read(mut h: History, text: str) needs { nz.sys.Machine } {
+    let clean = text.is_empty() || text.byte(text.len() - 1) == '\n'
+    for one in std.text.lines_views(text) {
+        h.lines += 1
+        if as_written(one) is .Some(found) {
+            h.stored.insert(found.0.hash.clone())
+            h.projects.insert(found.0.hash.clone(), found.1.clone())
+            h.keep(found.0.clone())
+        } else if h.other_line(one) is .Some(version) {
+            h.keep(version.clone())
+        } else {
+            clean = false
+        }
+    }
+    h.bytes = text.len()
+    h.evict()
+    if !clean { h.break_file() }
+}
+
+/// The index after `index`, which a damaged file may put at the last there is.
+@overflow(wrap)
+priv fn after(index: u64) -> u64 { index + 1 }
+
+priv fn History.keep(mut h: History, move version: Version) {
+    h.next = std.num.max(h.next, std.num.max(version.index, after(version.index)))
+    h.versions.push(version)
+}
+
+/// The version in a line that names an earlier project or is not laid out as `line` writes it.
+priv fn History.other_line(mut h: History, text: str) -> Option<Version> needs { nz.sys.Machine } {
+    let .Ok(whole) = nz.session.decoded<Whole>(text) else { return .None }
+    let version = whole.version.clone()
+    if !is_hash(version.hash) { return .None }
+    if whole.project is .Some(raw) {
+        if nz.sys.sha256(raw.text) != version.hash { return .None }
+        h.stored.insert(version.hash.clone())
+        h.projects.insert(version.hash.clone(), raw.text.clone())
+        return .Some(version)
+    }
+    if h.projects.contains(version.hash) { .Some(version) } else { .None }
+}
+
+/// The run is a step of its own again, no longer part of the one it joined; the next write replaces the file.
+fn History.split(mut h: History, run_id: str) {
+    let i = h.versions.len()
+    while i > 0 {
+        i -= 1
+        if h.versions[i].of_run(run_id) {
+            h.versions[i].since = .None
+            h.break_file()
+            return
+        }
+    }
+}
+
+/// Keeps `project` as the newest version unless it already is; returns what the file needs.
+fn History.push(mut h: History, project: nz.model.Project, move tip: Tip) -> Option<nz.session.writer.Write> needs { nz.sys.Machine } {
+    h.add(project, tip, false)
+}
+
+/// Where the project as it was after its newest step is.
+priv fn History.newest(h: History, before: u64) -> Option<u64> {
+    let i = before
+    while i > 0 {
+        i -= 1
+        if !h.versions[i].beside { return .Some(i) }
+    }
+    .None
+}
+
+fn History.add(mut h: History, project: nz.model.Project, move tip: Tip, beside: bool) -> Option<nz.session.writer.Write> needs { nz.sys.Machine } {
+    let json = kept_json(project)
+    let hash = nz.sys.sha256(json)
+    if !beside && h.newest(h.versions.len()) is .Some(i) && h.versions[i].hash == hash { return .None }
+    let Tip { label, run_id, since, at_ms } = tip
+    let version = Version {
+        index: h.next, hash: hash.clone(), label: nz.model.first_chars(label, LABEL_CHARS), at_ms, run_id, since,
+        beside, timeline: if beside { .Some(project.open_timeline().0) } else { .None },
+    }
+    let size = json.len()
+    if !h.projects.contains(hash) { h.projects.insert(hash.clone(), json) }
+    h.versions.push(version.clone())
+    h.next = after(h.next)
+    h.evict()
+    let broken = h.broken.with({ b => b.swap(false, .SeqCst) })
+    if broken || h.lines >= 2 * nz.session.MAX_VERSIONS || h.bytes + size > 2 * MAX_BYTES {
+        h.stored.clear()
+        let text: str = ""
+        for one in h.versions {
+            let with_project = h.stored.insert(one.hash.clone())
+            text.push(line(one, if with_project { h.projects.get_view(one.hash) } else { .None }))
+        }
+        h.lines = h.versions.len()
+        h.bytes = text.len()
+        return .Some(.Replace(text))
+    }
+    let with_project = h.stored.insert(hash.clone())
+    let text = line(version, if with_project { h.projects.get_view(hash) } else { .None })
+    h.lines += 1
+    h.bytes += text.len()
+    .Some(.Append(text))
+}
+
+priv fn History.evict(mut h: History) {
+    let uses: Map<str, u64> = Map.new()
+    let kept: u64 = 0
+    for v in h.versions {
+        let seen = uses.get_cloned(v.hash) ?? 0
+        if seen == 0 && h.projects.get_view(v.hash) is .Some(json) { kept += json.len() }
+        let _ = uses.put(v.hash.clone(), seen + 1)
+    }
+    let gone: u64 = 0
+    while h.versions.len() - gone > 1 && (h.versions.len() - gone > nz.session.MAX_VERSIONS || kept > MAX_BYTES) {
+        let hash = h.versions[gone].hash.clone()
+        let left = (uses.get_cloned(hash) ?? 1) - 1
+        let _ = uses.put(hash.clone(), left)
+        if left == 0 {
+            if h.projects.get_view(hash) is .Some(json) { kept -= json.len() }
+            let _ = h.projects.take_or_default(hash)
+        }
+        gone += 1
+    }
+    if gone > 0 {
+        let at: u64 = 0
+        h.versions.retain({ _ =>
+            at += 1
+            at > gone
+        })
+    }
+}
+
+/// With `tip`, the user's step that is not a version yet (a drag may still go on) leads the list
+/// under the index it will get, so reading never splits one step into several versions.
+fn History.list(h: History, project: nz.model.Project, limit: u64, tip: Option<Tip>) -> nz.session.HistoryList needs { nz.sys.Machine } {
+    let current = short(nz.sys.sha256(kept_json(project)))
+    let versions: Vec<nz.session.VersionInfo> = []
+    let kept = h.newest(h.versions.len()) is .Some(i) && h.versions[i].hash.starts_with(current)
+    if !kept && tip is .Some(step) {
+        versions.push(nz.session.VersionInfo {
+            index: h.next, hash: current.clone(), label: step.label.clone(), at_ms: step.at_ms, run_id: step.run_id.clone(),
+        })
+    }
+    let i = h.versions.len()
+    while i > 0 {
+        i -= 1
+        versions.push(h.versions[i].info())
+    }
+    let older = versions.len() - std.num.min(limit, versions.len())
+    versions.truncate(limit)
+    nz.session.HistoryList { current_hash: current, versions, older }
+}
+
+fn History.find(h: History, target: nz.session.Target) -> Version fails { nz.model.Error } {
+    let i = h.versions.len()
+    match target {
+        .Index(index) => {
+            while i > 0 {
+                i -= 1
+                if h.versions[i].index == index { return h.versions[i].clone() }
+            }
+            fail nz.model.Error.new("UNKNOWN_VERSION: version $index is not kept; list_history shows those that are")
+        }
+        .Hash(given) => {
+            let prefix = std.text.ascii_lower_str(nz.unicode.trim(given).to_owned())
+            let digits = prefix.len() >= 4
+            for k in 0..prefix.len() { if !std.text.is_ascii_hexdigit(prefix.byte(k)) { digits = false } }
+            if !digits { fail nz.model.Error.new("INVALID_ARGUMENTS: give 4 or more hex digits of the hash") }
+            let first: Option<Version> = .None
+            while i > 0 {
+                i -= 1
+                if !h.versions[i].hash.starts_with(prefix) { continue }
+                if first is .Some(found) {
+                    if found.hash != h.versions[i].hash {
+                        fail nz.model.Error.new("UNKNOWN_VERSION: $prefix starts several versions' hashes; give more of it")
+                    }
+                } else {
+                    first = .Some(h.versions[i].clone())
+                }
+            }
+            match first {
+                .Some(found) => found
+                .None => fail nz.model.Error.new("UNKNOWN_VERSION: no kept version has hash $prefix")
+            }
+        }
+    }
+}
+
+/// The project after the newest kept AI run, and the version before that run, with the timeline `timeline_id` open;
+/// none of a timeline that was not there yet.
+fn History.run_versions(h: History, timeline_id: str)
+    -> Option<(nz.model.Project, Option<nz.model.Project>)> needs { Rereading } fails { nz.model.Error } {
+    let at = h.versions.len()
+    while at > 0 && h.versions[at - 1].run_id is .None && !h.versions[at - 1].made { at -= 1 }
+    if at == 0 { return .None }
+    let before: Option<nz.model.Project> = .None
+    if h.newest(at - 1) is .Some(i) { before = .Some(h.project_of(h.versions[i])?) }
+    let after = h.project_of(h.versions[at - 1])?
+    if (try after.open(timeline_id)) is .Err(_) { return .None }
+    let .Some(project) = before else { return .Some((after, .None)) }
+    let there = (try project.open(timeline_id)).is_ok()
+    .Some((after, if there { .Some(project) } else { .None }))
+}
+
+priv fn History.project_of(h: History, v: Version) -> nz.model.Project
+    needs { Rereading } fails { nz.model.Error } {
+    read_kept(h.json(v)) catch { e => fail e.context("HISTORY_CORRUPT: version ${v.index} cannot be read") }
+}
+
+/// The project a kept version's `json` holds, with its media where Nuzky's folder is now.
+fn read_kept(json: str) -> nz.model.Project
+    needs { Rereading } fails { nz.model.Error } {
+    with_moved_media(json, nz.model.format.read_with(json, nz.session.Migrations.steps())?.project)?
+}
+
+/// `project`, read from the kept version `json`, with its media where Nuzky's folder is now: iOS may have moved it since.
+fn with_moved_media(json: str, project: nz.model.Project) -> nz.model.Project
+    needs { Rereading } fails { nz.model.Error } {
+    nz.session.network.check(project)?
+    match nz.session.store.moved_media(project) {
+        .Some(moved) => nz.model.format.read_with(json.replace(moved.0, moved.1), nz.session.Migrations.steps())?.project
+        .None => project.clone()
+    }
+}
+
+@derive(nz.serde.Serde)
+priv struct Corrected {
+    @nz.serde.Serde(default: true)
+    word_corrections: Vec<nz.model.WordCorrection>
+}
+
+/// The word corrections the kept AI runs made, each as the run left it. Only the corrections of each version are
+/// read, so a long history stays cheap.
+fn History.run_corrections(h: History) -> Vec<nz.model.WordCorrection> {
+    let made: Vec<nz.model.WordCorrection> = []
+    for at in 0..h.versions.len() {
+        if h.versions[at].run_id is .None { continue }
+        let before: Vec<nz.model.WordCorrection> = if h.newest(at) is .Some(i) { h.corrections(h.versions[i]) } else { [] }
+        for correction in h.corrections(h.versions[at]) { if !before.contains(correction) { made.push(correction.clone()) } }
+    }
+    made
+}
+
+priv fn History.corrections(h: History, v: Version) -> Vec<nz.model.WordCorrection> {
+    match nz.session.decoded<Corrected>(h.json(v)) { .Ok(found) => found.word_corrections.clone(), .Err(_) => [] }
+}
+
+/// The label of the newest version a run made.
+fn History.run_label(h: History, run_id: str) -> Option<str> {
+    let i = h.versions.len()
+    while i > 0 {
+        i -= 1
+        if h.versions[i].of_run(run_id) { return .Some(h.versions[i].label.clone()) }
+    }
+    .None
+}
+
+/// The JSON of the project just before the run `run_id` and of the last run that is part of its step.
+fn History.pair(h: History, run_id: str) -> Option<(str, str)> {
+    let first: Option<u64> = h.versions.find_index({ v => v.of_run(run_id) })
+    let before = h.newest(first?)?
+    let last = h.versions.len()
+    while last > 0 {
+        last -= 1
+        let v = h.versions[last]
+        if v.of_run(run_id) || v.since is .Some(since) && since == run_id { return .Some((h.json(h.versions[before]), h.json(v))) }
+    }
+    .None
+}
+
+/// What a batch of edits did, for the log: each command's type with its number and yes-or-no fields, never text.
+fn action(cmds: [nz.model.edit.EditCmd]) -> str {
+    let commands: Vec<str> = []
+    for i in 0..std.num.min(cmds.len(), 5) {
+        let value = nz.serde.parse(std.json.encode(cmds[i])) ?? nz.serde.Value.Null
+        let line = (value.text("type") ?? "edit").to_owned()
+        let shown: u64 = 0
+        if value.as_object() is .Some(fields) {
+            for k in 0..fields.keys.len() {
+                if shown < 6 && fields.values[k] is .Bool(_) | .Unsigned(_) | .Signed(_) | .Float(_) {
+                    line.push(" ${fields.keys[k]}=${fields.values[k]}")
+                    shown += 1
+                }
+            }
+        }
+        commands.push(line)
+    }
+    if cmds.len() > 5 { commands.push("+${cmds.len() - 5} more") }
+    std.text.join(commands, ", ")
+}
+
+priv fn any(cmds: [nz.model.edit.EditCmd], is: nz.model.edit.EditCmd -> bool) -> bool {
+    for cmd in cmds { if is(cmd) { return true } }
+    false
+}
+
+/// What a batch of the user's edits did, named by its first command.
+fn label(cmds: [nz.model.edit.EditCmd]) -> str {
+    let first: u64 = 0
+    while first < cmds.len() && cmds[first] is .OpenTimeline { .. } { first += 1 }
+    if first == cmds.len() { return "Edit" }
+    if whole_label(cmds, first) is .Some(name) { return name.clone() }
+    single_label(cmds[first])
+}
+
+/// The name of commands that go in together, which the first of them does not tell.
+priv fn whole_label(cmds: [nz.model.edit.EditCmd], first: u64) -> Option<str> {
+    if any(cmds, { c => c is .ApplyMotion { .. } }) { return .Some("Motion") }
+    if any(cmds, { c => c is .AddSticker { .. } }) { return .Some("Sticker") }
+    if any(cmds, { c => c is .UseTemplate { .. } }) { return .Some("Use a template") }
+    if any(cmds, { c => c is .ReplaceClip { .. } }) { return .Some("Replace clip") }
+    if any(cmds, { c => c is .ReplaceMainClips { .. } }) { return .Some("Cut to beat") }
+    if any(cmds, { c => c is .AddAssets { assets } && assets.any({ a => a.speech is .Some(_) }) }) { return .Some("Read aloud") }
+    if cmds.len() == 2 && cmds[0] is .AddAssets { assets } && cmds[1] is .AddClip { .. } && assets.len() == 1
+        && nz.session.is_voiceover(assets[0].path) {
+        return .Some("Voiceover")
+    }
+    if cmds[first] is .RestoreSpeechCuts { .. } && any(cmds, { c => c is .CutSpeech { .. } }) { return .Some("Choose take") }
+    if cmds.len() > 1 && cmds[first] is .MoveClip { .. } { return .Some("Move clips") }
+    .None
+}
+
+priv fn single_label(cmd: nz.model.edit.EditCmd) -> str {
+    match cmd {
+        .AddSticker { .. } => "Sticker"
+        .AddAssets { .. } => "Import media"
+        .RemoveAsset { .. } => "Remove media"
+        .AddClip { .. } => "Add clip"
+        .ReplaceClip { .. } => "Replace clip"
+        .RelinkAssets { .. } => "Relink media"
+        .AddText { .. } => "Add text"
+        .AddPictureInPicture { .. } => "Picture in picture"
+        .AddOverlay { .. } => "Overlay"
+        .AddAdjustment { .. } => "Adjustment layer"
+        .AddShape { kind, .. } => kind.name()
+        .AddGraphic { .. } => "Graphic"
+        .UpdateGraphic { .. } => "Change graphic"
+        .SplitScreen { layout, .. } => if layout is .PictureInPicture { "Picture in picture" } else { "Split screen" }
+        .SetLayout { .. } => "Layout"
+        .MoveClip { .. } => "Move clip"
+        .MoveClips { .. } => "Move clips"
+        .TrimClip { .. } => "Trim clip"
+        .SplitClip { .. } => "Split"
+        .FreezeFrame { .. } => "Freeze frame"
+        .DeleteClips { .. } => "Delete"
+        .UpdateClip { speed, keep_pitch, reverse, ramp, volume, .. } => {
+            if speed is .Some(_) || keep_pitch is .Some(_) || reverse is .Some(_) || ramp is .Some(_) { "Speed" }
+            else if volume is .Some(_) { "Volume" }
+            else { "Change clip" }
+        }
+        .SetAnimation { .. } => "Animation"
+        .SetLoop { .. } => "Animation"
+        .SetTransition { .. } => "Transition"
+        .SetKeyframes { .. } => "Keyframes"
+        .SetEffects { .. } => "Effects"
+        .DuplicateClip { .. } => "Duplicate"
+        .DuplicateAsLayer { .. } => "Duplicate as layer"
+        .PasteClips { .. } => "Paste"
+        .ReplaceMainClips { .. } => "Cut to beat"
+        .PasteAttributes { .. } => "Paste attributes"
+        .DetachAudio { .. } => "Detach audio"
+        .SplitSound { .. } => "Split voice and background"
+        .ReplaceSpeech { .. } => "Change speech"
+        .UpdateTrack { locked, .. } => match locked {
+            .Some(on) => if on { "Lock track" } else { "Unlock track" }
+            .None => "Change track"
+        }
+        .RestyleTrack { style, .. } => if style is .None { "Move text" } else { "Restyle text" }
+        .SetCanvas { fps, .. } => if fps is .Some(_) { "Change quality" } else { "Change format" }
+        .AddCaptions { translation, .. } => if translation is .Some(_) { "Translate captions" } else { "Add captions" }
+        .ReplaceCaptions { .. } => "Replace captions"
+        .RippleDeleteRanges { .. } => "Cut"
+        .CutSpeech { .. } => "Cut"
+        .RestoreSpeechCuts { ids } => if ids.len() == 1 { "Restore cut" } else { "Restore cuts" }
+        .SpeedUpRanges { .. } => "Speed up"
+        .RenameProject { .. } => "Rename project"
+        .SetScript { .. } => "Voiceover script"
+        .SetTemplate { template } => if template is .Some(_) { "Cut like a template" } else { "Stop using the template" }
+        .UseTemplate { .. } => "Use a template"
+        .LinkTracks { linked } => if linked { "Link tracks" } else { "Unlink tracks" }
+        .CorrectWords { .. } => "Correct words"
+        .MarkKeyWord { .. } => "Key word"
+        .ZoomRanges { .. } => "Zoom"
+        .ApplyMotion { .. } => "Motion"
+        .SetThumbnail { .. } => "Thumbnail"
+        .RemoveThumbnail { .. } => "Remove thumbnail"
+        .SetReelCandidates { .. } => "Propose reels"
+        .UpdateReelCandidate { candidate } => if candidate.status is .Made { "Make reels" } else { "Change reel" }
+        .SetChapters { .. } => "Chapters"
+        .AddTimeline { .. } => "New timeline"
+        .DuplicateTimeline { .. } => "Duplicate timeline"
+        .RenameTimeline { .. } => "Rename timeline"
+        .MoveTimeline { .. } => "Move timeline"
+        .DeleteTimeline { .. } => "Delete timeline"
+        .OpenTimeline { .. } => "Open timeline"
+        .CopyClipsToTimeline { .. } => "Copy to timeline"
+    }
+}
+
+namespace nz.session
+
+/// The newest versions kept.
+pub const MAX_VERSIONS: u64 = 200
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct VersionInfo {
+    /// Stays with the version across restarts and as older versions go.
+    pub index: u64
+    pub hash: str
+    pub label: str
+    /// Unix time in milliseconds.
+    pub at_ms: u64
+    /// The agent's run that made it; none for the user's own steps.
+    pub run_id: Option<str>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct HistoryList {
+    /// The hash of the project as it is now; a version with it is the current one.
+    pub current_hash: str
+    /// Newest first.
+    pub versions: Vec<VersionInfo>
+    /// Older versions kept but not listed.
+    pub older: u64
+}
+
+@derive(Eq, Show)
+pub enum Target {
+    Index(u64)
+    /// A prefix of the hash.
+    Hash(str)
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Restored {
+    @nz.serde.Serde(flatten: true)
+    pub stamp: Stamp
+    pub restored: VersionInfo
+    /// False when the project already was that version.
+    pub changed: bool
+}
+
+/// Whether the file is a voiceover Nuzky recorded, as `nz.app.voiceover` names it.
+pub fn is_voiceover(path: str) -> bool {
+    let .Some(folder) = nz.session.files.parent(path) else { return false }
+    nz.session.files.file_name(folder) == .Some("recordings")
+        && nz.session.files.file_name(path) is .Some(name) && name.starts_with("voiceover-")
+}
+
+/// Keeps `project`, which Nuzky just wrote to `path` from the words of another one, as its first version, called
+/// `label`: like an AI run, it is no cut of the user's, which `run_versions` tells from what they change later.
+pub fn keep_made(path: str, project: nz.model.Project, label: str)
+    needs { std.sys.Fs, std.sys.Clock, nz.sys.Machine } fails { nz.model.Error } {
+    let json = std.json.encode(project)
+    let version = nz.session.history.Version {
+        index: 0, hash: nz.sys.sha256(json), label: label.clone(), at_ms: nz.session.history.now_ms(),
+        run_id: .None, since: .None, made: true, timeline: .None,
+    }
+    let text = nz.session.history.line(version, .Some(json))
+    let file = std.sys.Fs.open(nz.session.store.sidecar(path, HISTORY_SUFFIX), std.sys.OpenHow.Truncate) catch {
+        e => fail nz.session.files.io(e).context("Keeping the first version")
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text) catch { e => fail nz.session.files.io(e).context("Keeping the first version") }
+}
+
+/// Whether the versions beside `path` hold anything but `project`, or cannot all be read: then
+/// deleting them could lose work, even when the project itself is empty now.
+pub fn other_versions(path: str, project: nz.model.Project) -> bool needs { std.sys.Fs, std.sys.Stdio, std.Log, nz.sys.Machine } {
+    let history = nz.session.history.History.load(nz.session.store.sidecar(path, HISTORY_SUFFIX))
+    defer nz.session.history.History.release(move history)
+    if history.is_broken() { return true }
+    let current = nz.sys.sha256(nz.session.history.kept_json(project))
+    for v in history.versions {
+        if v.hash == current { continue }
+        match try nz.model.format.read(history.json(v)) {
+            .Ok(opened) => if opened.newer() || !opened.project.same_as(project) { return true }
+            .Err(_) => return true
+        }
+    }
+    false
+}

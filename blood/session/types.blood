@@ -74,9 +74,19 @@ pub struct EditResult {
     pub changed: Vec<str>
     /// Actual positions after magnetic packing, for created and changed clips.
     pub clips: Vec<ClipChange>
+    /// What an agent's batch left wrong in each graphic it added or changed; empty outside a run.
+    @nz.serde.Serde(skip: true)
+    pub graphics: Vec<GraphicFindings>
     /// What `apply_prepared` was asked to tell of the batch.
     @nz.serde.Serde(ignore: true)
     pub told: Option<nz.serde.Value>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct GraphicFindings {
+    pub clip_id: str
+    pub findings: Vec<nz.model.edit.Finding>
 }
 
 @derive(nz.serde.Serde, Eq, Show)

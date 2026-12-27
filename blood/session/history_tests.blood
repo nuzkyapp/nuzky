@@ -1,0 +1,19 @@
+namespace nz.session.history
+
+priv fn command(json: str) -> nz.model.edit.EditCmd fails { std.json.Bad } { std.json.decode<nz.model.edit.EditCmd>(json)? }
+
+test "action summary omits private text and limits fields and commands" {
+    let split = command("{\"type\":\"splitClip\",\"clipId\":\"private\",\"atUs\":12400000}")?
+    let track = command("{\"type\":\"updateTrack\",\"trackId\":\"private\",\"muted\":true}")?
+    let text = command("{\"type\":\"renameProject\",\"name\":\"private title\"}")?
+    let assets = command("{\"type\":\"addAssets\",\"assets\":[]}")?
+    std.test.assert_eq("four", action([split, track, text, assets]), "splitClip atUs=12400000, updateTrack muted=true, renameProject, addAssets")
+    let many = command("{\"type\":\"updateClip\",\"clipId\":\"private\",\"text\":\"secret caption\",\"background\":{\"type\":\"none\"},\"volume\":0.5,\"speed\":2.0,\"keepPitch\":true,\"fadeInUs\":100,\"fadeOutUs\":200,\"cleanVoice\":false,\"dereverb\":0.5,\"normalize\":true}")?
+    let line = action([many.clone() for _ in 0u64..7])
+    let said = line.split(", ")
+    std.test.assert_eq("commands", said.len(), 6)
+    assert said[5] == "+2 more"
+    for i in 0u64..5 { assert said[i].starts_with("updateClip ") && said[i].split("=").len() == 7 }
+    assert !line.contains("private") && !line.contains("secret")
+    std.test.assert_eq("none", action([]), "")
+}

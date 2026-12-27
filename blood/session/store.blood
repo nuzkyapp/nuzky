@@ -98,6 +98,15 @@ priv fn read(path: str) -> nz.model.format.Opened needs { std.sys.Fs, std.Log } 
     nz.model.format.read(bytes) catch { e => fail if needs_newer(e) { e } else { e.context("$path is not a Nuzky project") } }
 }
 
+/// The project at `path`, to edit; one that is open elsewhere fails with `BUSY`.
+pub fn open(path: str, move events: Option<std.sync.Sink<nz.session.SessionEvent>>) -> nz.session.ProjectSession
+    needs { nz.session.Editing, std.sys.Threads } fails { nz.model.Error } {
+    match move try nz.session.ProjectSession.open(path, .Write, move events) {
+        .Ok(session) => move session
+        .Err(why) => fail if why.message.starts_with("PROJECT_BUSY:") { nz.model.Error.new(BUSY) } else { why }
+    }
+}
+
 pub fn create(path: str, project: nz.model.Project)
     needs { std.sys.Fs, std.sys.Clock, nz.sys.Machine, nz.model.edit.Ids } fails { nz.model.Error } {
     nz.session.files.make_folder_of(path)?

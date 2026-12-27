@@ -1,0 +1,131 @@
+namespace nz.session
+
+priv const LONG: str = nz.model.timelines.FIRST_TIMELINE
+
+/// A long video and its vertical copy, with the copy open.
+priv fn two_timelines(s: ProjectSession) -> str needs { Editing } fails { nz.model.Error } {
+    let _ = s.edit([.DuplicateTimeline { timeline_id: LONG, name: .Some("Short"), width: .Some(1920), height: .Some(1080) }], .None, Expect {})?
+    s.timeline().0
+}
+
+priv fn script(text: str) -> Vec<nz.model.edit.EditCmd> { [.SetScript { text: text.clone() }] }
+
+priv fn script_of(p: nz.model.Project, id: str) -> str fails { nz.model.Error } { p.viewing(id)?.script }
+
+/// Agents made a version of the short video; the long one was worked on before the user put it in.
+test "a version agents made of one timeline leaves the others as they are" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let (short, look) = version_of_the_short_one(f)?
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let kept = s.kept(.Index(look))?
+        assert kept.open_timeline().0 == short
+        assert script_of(kept, short)? == "neon" && script_of(kept, LONG)? == "worked on since"
+        let run = s.begin_version_run("Version 1", "user", look)?.run_id
+        let _ = s.replace_in_run(run, kept)?
+        let _ = s.end_run(run, .Keep)?
+        let now = s.state()?.project.clone()
+        assert script_of(now, short)? == "neon" && script_of(now, LONG)? == "worked on since"
+        let _ = s.undo()?
+        let back = s.state()?.project.clone()
+        assert script_of(back, short)? == "" && script_of(back, LONG)? == "worked on since"
+
+        let _ = s.edit([.DeleteTimeline { timeline_id: short.clone() }], .None, Expect {})?
+        assert starts(try s.kept(.Index(look)), "TIMELINE_GONE")
+    }
+}
+
+priv fn version_of_the_short_one(f: Fixture) -> (str, u64) needs { Editing, std.sys.Threads } fails { nz.model.Error } {
+    let s = f.open()?
+    defer ProjectSession.release(move s)
+    let short = two_timelines(s)?
+    let look = s.keep_beside(nz.model.Project { script: "neon", ..s.state()?.project.clone() }, "Version 1")?.index
+    let _ = s.open_timeline(LONG)?
+    let _ = s.edit(script("worked on since"), .None, Expect {})?
+    (short, look)
+}
+
+/// The project had one timeline when the version was made; its copy is the only one now.
+test "a version of a timeline since deleted leaves the copy made of it alone" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let look = s.keep_beside(s.state()?.project, "Version 1")?.index
+        let _ = two_timelines(s)?
+        let _ = s.edit([.DeleteTimeline { timeline_id: LONG }], .None, Expect {})?
+        assert starts(try s.kept(.Index(look)), "TIMELINE_GONE")
+    }
+}
+
+/// Work that began on one timeline ends there after the user went to another, and going there is no undo step, no
+/// version and no reason to refuse the work.
+test "looking at another timeline changes nothing and work ends on the one it began on" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let short = two_timelines(s)?
+        let began = s.state()?.unchanged()
+        let versions = s.list_history(50)?
+        let _ = s.open_timeline(LONG)?
+        s.flush()?
+        assert f.disk()?.open_timeline().0 == LONG
+        let now = s.list_history(50)?
+        assert now.versions.len() == versions.versions.len() && now.current_hash == versions.current_hash
+        assert (try s.edit(script("late"), .None, Expect { revision: began.revision })).is_err()
+
+        let _ = s.edit(script("late"), .None, began)?
+        let state = s.state()?
+        assert state.project.open_timeline().0 == LONG && state.project.script == ""
+        assert script_of(state.project, short)? == "late"
+        assert (try s.edit(script("later"), .None, began)).is_err()
+
+        let _ = s.undo()?
+        let state = s.state()?
+        assert state.project.open_timeline().0 == short && state.project.script == ""
+        assert state.shown is .Some(shown) && shown.opened == .Some("Short")
+        let _ = s.open_timeline(LONG)?
+        assert s.state()?.shown is .None
+        let _ = s.undo()?
+        assert s.state()?.shown is .Some(shown) && shown.gone == ["Short"]
+    }
+}
+
+test "an ai run across timelines is one step and a discarded one leaves the user where they were" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        let short = two_timelines(s)?
+        let _ = s.open_timeline(LONG)?
+        let before = s.state()?.project.clone()
+        for end in [EndAction.Discard, EndAction.Keep] {
+            let run = s.begin_run("AI edit")?.run_id
+            assert says(try s.open_timeline(short), "RUN_ACTIVE")
+            let _ = s.apply_edits(run, "a", script("long"), Expect {})?
+            let _ = s.apply_edits(run, "b", [.OpenTimeline { timeline_id: short.clone() }], Expect {})?
+            let _ = s.apply_edits(run, "c", script("short"), Expect {})?
+            let _ = s.end_run(run, end)?
+            if end is .Discard {
+                assert s.state()?.project == before
+            } else {
+                assert s.timeline().0 == short
+                let (was, now) = s.run_pair(run)?
+                assert was.script == "" && now.script == "long"
+                let _ = s.undo()?
+                assert s.state()?.project.same_as(before)
+            }
+        }
+        let run = s.begin_run("Look")?.run_id
+        let other: str = if s.timeline().0 == LONG { short.clone() } else { LONG }
+        let _ = s.apply_edits(run, "look", [.OpenTimeline { timeline_id: other }], Expect {})?
+        let _ = s.end_run(run, .Keep)?
+        assert s.peek(false) is .Some(step) && step.label == "Duplicate timeline"
+    }
+}
