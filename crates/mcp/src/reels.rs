@@ -1,5 +1,5 @@
-//! Reels from a long video: an agent proposes moments of the transcript, the user picks some, and each
-//! picked one becomes a project of its own beside the source, playing the same media files.
+//! Reels from a long video: an agent proposes moments of the transcript, or Nuzky finds some without one, the user
+//! picks some, and each picked one becomes a project of its own beside the source, playing the same media files.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -246,16 +246,17 @@ fn hook_and_duration(
     Ok((opening(&derived.words, from..=to), duration_us))
 }
 
+/// The words `kept` as a hook.
+fn said(words: &[TimelineWord], kept: impl IntoIterator<Item = usize>) -> String {
+    let said: Vec<_> = kept.into_iter().map(|i| words[i].text.trim()).collect();
+    said.join(" ").chars().take(MAX_REEL_HOOK_CHARS).collect()
+}
+
 /// The first sentence the words `kept` say.
 fn opening(words: &[TimelineWord], kept: impl IntoIterator<Item = usize>) -> String {
-    let mut said = Vec::new();
-    for i in kept {
-        said.push(words[i].text.trim());
-        if ends_sentence(words, i) {
-            break;
-        }
-    }
-    said.join(" ").chars().take(MAX_REEL_HOOK_CHARS).collect()
+    let mut ended = false;
+    let first = kept.into_iter().take_while(|&i| !std::mem::replace(&mut ended, ends_sentence(words, i)));
+    said(words, first)
 }
 
 /// Candidates for `proposals`, each inside the transcript, from the start of a sentence to the end of one, apart
@@ -291,22 +292,7 @@ pub fn plan(
             duration_us as f64 / 1e6,
             max_duration_us as f64 / 1e6
         );
-        candidates.push(ReelCandidate {
-            id: new_id(),
-            from,
-            to,
-            start_us: words[from].start_us,
-            end_us: words[to].end_us,
-            title: p.title.trim().to_owned(),
-            hook,
-            why: p.why.trim().to_owned(),
-            duration_us,
-            score: p.score,
-            status: ReelStatus::Proposed,
-            project_path: None,
-            thumbnail: None,
-            shorten_pauses_us: Some(pause_us),
-        });
+        candidates.push(candidate(words, (from, to), p, (hook, duration_us), pause_us));
     }
     let mut all: Vec<&ReelCandidate> = candidates.iter().collect();
     all.sort_by_key(|c| c.from);
@@ -321,6 +307,105 @@ pub fn plan(
         );
     }
     Ok(candidates)
+}
+
+fn candidate(
+    words: &[TimelineWord],
+    (from, to): (usize, usize),
+    proposal: &ReelProposal,
+    (hook, duration_us): (String, i64),
+    pause_us: i64,
+) -> ReelCandidate {
+    ReelCandidate {
+        id: new_id(),
+        from,
+        to,
+        start_us: words[from].start_us,
+        end_us: words[to].end_us,
+        title: proposal.title.trim().to_owned(),
+        hook,
+        why: proposal.why.trim().to_owned(),
+        duration_us,
+        score: proposal.score,
+        status: ReelStatus::Proposed,
+        project_path: None,
+        thumbnail: None,
+        shorten_pauses_us: Some(pause_us),
+    }
+}
+
+/// A title cut from the sentence a moment opens with is at most this long.
+const SAID_TITLE_CHARS: usize = 70;
+
+/// Reels found without an AI, from the words and their sound, best first (`nuzky_analysis::moments`): whole sentences
+/// without an attempt Remove retakes would cut, titled with the words they open with. `cancelled` stops it and
+/// `progress` hears how far it is, 0 to 1.
+pub fn find(
+    project: &Project,
+    derived: &Derived,
+    cache: &Path,
+    pause_us: i64,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Vec<ReelCandidate>> {
+    ensure!(derived.untranscribed.is_empty(), "TRANSCRIPT_MISSING: transcribe all heard assets before finding reels");
+    let words = &derived.words;
+    let energy =
+        nuzky_analysis::speech_energy(project, words, &derived.sources, cache, cancelled, &mut |p| progress(p * 0.9))?;
+    let longest = (DEFAULT_MAX_DURATION_US, pause_us);
+    let moments = nuzky_analysis::moments(words, &energy, &derived.languages, derived.retakes(), longest);
+    let mut found = Vec::new();
+    for (i, moment) in moments.iter().enumerate() {
+        ensure!(!cancelled(), "CANCELLED: job cancelled");
+        progress(0.9 + 0.1 * i as f32 / moments.len() as f32);
+        let (from, to) = (moment.from, moment.to);
+        let (_, duration_us) = hook_and_duration(project, derived, from, to, pause_us)?;
+        // The cut keeps a little silence around the words that the search did not count.
+        if duration_us > DEFAULT_MAX_DURATION_US {
+            continue;
+        }
+        // The whole sentence, also where a pause in it would end the hook of a reel an agent proposes.
+        let hook = said(words, from..=moment.opens_to);
+        let title = said_title(&hook);
+        let proposal = ReelProposal { from, to, title, why: why(&moment.reasons), score: moment.score };
+        found.push(candidate(words, (from, to), &proposal, (hook, duration_us), pause_us));
+    }
+    Ok(found)
+}
+
+/// The opening sentence as a title: whole when short, else its first words and "…".
+fn said_title(hook: &str) -> String {
+    if hook.chars().count() <= SAID_TITLE_CHARS {
+        return hook.to_owned();
+    }
+    let start: String = hook.chars().take(SAID_TITLE_CHARS).collect();
+    let whole = start.rsplit_once(' ').map_or(start.as_str(), |(whole, _)| whole);
+    format!("{}…", whole.trim_end_matches(|c: char| !c.is_alphanumeric()))
+}
+
+/// What speaks for a moment, the three strongest in a sentence: "Opens with a question, starts a new topic and ends on
+/// a pause."
+fn why(reasons: &[nuzky_analysis::Reason]) -> String {
+    use nuzky_analysis::Reason;
+    let said: Vec<&str> = reasons
+        .iter()
+        .take(3)
+        .map(|reason| match reason {
+            Reason::Question => "opens with a question",
+            Reason::Viewer => "speaks to the viewer",
+            Reason::Number => "has a number in its first sentence",
+            Reason::NewTopic => "starts a new topic",
+            Reason::Lively => "is said livelier than what is around it",
+            Reason::Reaction => "is followed by a reaction, such as laughter or a reply",
+            Reason::Pause => "ends on a pause",
+        })
+        .collect();
+    let text = match said.as_slice() {
+        [] => return "Whole sentences that start and end a thought.".into(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    format!("{}{}.", text[..1].to_uppercase(), &text[1..])
 }
 
 /// Writes a project beside `source` for each candidate in `ids`: only its words, cut as edit_transcript keep

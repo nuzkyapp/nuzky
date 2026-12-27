@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { AlertCircle, AlertTriangle, Check, ChevronDown, Film, GalleryVerticalEnd, Loader2, Plug, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { AlertCircle, AlertTriangle, AudioLines, Check, ChevronDown, Film, GalleryVerticalEnd, Loader2, Plug, RefreshCw, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
 import { anyAgent, loadAgents, useAgent } from "../../lib/agent";
 import { plural } from "../../lib/beatText";
@@ -8,12 +8,12 @@ import { useModels } from "../../lib/models";
 import { useDock } from "../../lib/dock";
 import { useLibrary } from "../../lib/library";
 import { useTranscriptView } from "../../lib/speech";
-import { REEL_LIMIT_US, candidates, choose, findBlocked, findReels, makeReels, moved, openReel, pickAll, setFinish, setFraming, setPicked, setRejected, toggleReelPlay, useReels } from "../../lib/reels";
+import { REEL_LIMIT_US, candidates, choose, findBlocked, findHere, findHereBlocked, findReels, makeReels, moved, openReel, pickAll, setFinish, setFraming, setPicked, setRejected, stopFindingHere, toggleReelPlay, useReels } from "../../lib/reels";
 import { openSettings } from "../../lib/settings";
 import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import type { ReelCandidate, ReelFinish } from "../../lib/types";
-import { AiLock, Bars, Button, Checkbox, LockReason, Menu, ProgressBar, Segmented } from "../ui";
+import { AiLock, Bars, Button, Checkbox, LockReason, Menu, ProgressBar, Segmented, type MenuEntry } from "../ui";
 
 function Empty({ icon, title, children, actions }: { icon: React.ReactNode; title: string; children: React.ReactNode; actions?: React.ReactNode }) {
   return (
@@ -41,6 +41,8 @@ function Card({ c, current, tabbable, stale }: { c: ReelCandidate; current: bool
   const long = c.durationUs > REEL_LIMIT_US;
   const score = Math.round(c.score * 100);
   const inner = current ? 0 : -1;
+  // Found without an AI, a reel is named by the words it opens with, so they stand there once.
+  const named = c.hook.startsWith(c.title.replace(/…$/, ""));
   return (
     <div
       role="option"
@@ -56,7 +58,7 @@ function Card({ c, current, tabbable, stale }: { c: ReelCandidate; current: bool
     >
       <Thumb />
       <div className={`flex min-w-0 flex-1 flex-col gap-1 ${rejected ? "opacity-45" : ""}`}>
-        <div className="flex items-center gap-2">
+        <div className={`flex gap-2 ${named ? "items-start" : "items-center"}`}>
           {made ? (
             <Check size={16} className="shrink-0 text-ok" aria-label="Made" />
           ) : (
@@ -74,15 +76,19 @@ function Card({ c, current, tabbable, stale }: { c: ReelCandidate; current: bool
               </span>
             )
           )}
-          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-fg" title={c.title}>
-            {c.title}
-          </span>
+          {named ? (
+            <span className="line-clamp-3 min-w-0 flex-1 text-[13px] leading-[18px] font-semibold text-fg">“{c.hook}”</span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-fg" title={c.title}>
+              {c.title}
+            </span>
+          )}
           <span className={`tabular flex shrink-0 items-center gap-1 text-[12px] ${long ? "text-warn" : "text-muted"}`} title={long ? "Longer than 60 s once cut. Trim it, or make it anyway." : "How long the reel is once cut"}>
             {long && <AlertTriangle size={12} />}
             {formatDuration(c.durationUs)}
           </span>
         </div>
-        <p className="line-clamp-2 text-[13px] leading-[18px] text-fg/90">“{c.hook}”</p>
+        {!named && <p className="line-clamp-2 text-[13px] leading-[18px] text-fg/90">“{c.hook}”</p>}
         {stale ? (
           <p className="flex items-start gap-1.5 text-[12px] leading-4 text-fg">
             <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warn" />
@@ -97,7 +103,7 @@ function Card({ c, current, tabbable, stale }: { c: ReelCandidate; current: bool
               Made
             </span>
           ) : (
-            <span className="flex flex-1 items-center gap-1.5 text-[12px] text-muted" title={`Score ${score} of 100: how well your AI thinks it works on its own`}>
+            <span className="flex flex-1 items-center gap-1.5 text-[12px] text-muted" title={`Score ${score} of 100: how well it should work on its own`}>
               <Bars lit={c.score >= 0.75 ? 3 : c.score >= 0.5 ? 2 : 1} />
               <span className="tabular">{score}</span>
               {rejected && <span>· Rejected</span>}
@@ -181,16 +187,97 @@ function Cards({ list, current }: { list: ReelCandidate[]; current: string | nul
   );
 }
 
-/** What to do while there are no reels: find them, wait for the agent, or why it cannot look. */
-function NoReels() {
-  const finding = useReels((s) => s.finding);
-  const searched = useReels((s) => s.searched);
-  const agents = useAgent((s) => s.agents);
-  // Read again whenever the ChatGPT sign-in or its models change.
+/** A button that opens `items` under itself, or over itself where the window ends. */
+function MenuButton({ items, label, children, ...button }: { items: MenuEntry[]; label: string; children: ReactNode } & Omit<Parameters<typeof Button>[0], "onClick">) {
+  const [menu, setMenu] = useState<{ at: { x: number; y: number; align: "end"; above: boolean }; keyboard: boolean; back: HTMLElement } | null>(null);
+  return (
+    <>
+      <Button
+        {...button}
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          const above = r.bottom + items.length * 32 > window.innerHeight;
+          setMenu({ at: { x: r.right, y: above ? r.top - 6 : r.bottom + 6, align: "end", above }, keyboard: e.detail === 0, back: e.currentTarget });
+        }}
+      >
+        {children}
+      </Button>
+      {menu && (
+        <Menu
+          label={label}
+          minWidth={260}
+          at={menu.at}
+          keyboard={menu.keyboard}
+          items={items}
+          onClose={(chose) => {
+            const back = menu.back;
+            setMenu(null);
+            if (!chose) back.focus();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** The ways to have an AI find reels, for who has none here yet. */
+const AI_WAYS: MenuEntry[] = [
+  { label: "ChatGPT account…", icon: <Sparkles size={15} />, run: openChatGpt },
+  { label: "Connect an agent in a terminal…", icon: <Plug size={15} />, run: () => openSettings("ai", "agents") },
+  { label: "Look for Claude Code and Codex again", icon: <RefreshCw size={15} />, run: () => void loadAgents() },
+];
+
+/** Whether one of the AI panel's agents can be asked; true until they are read. Read again whenever the ChatGPT sign-in or its models change. */
+function useHasAi() {
   useChatGpt((s) => s.status);
   useModels((s) => s.lists.chatgpt);
+  return useAgent((s) => !s.agents || anyAgent());
+}
+
+/** Why Nuzky cannot look by itself now, or null, following the jobs and the transcript it depends on. */
+function useHereBlocked() {
+  useReels((s) => s.here ?? s.finding);
+  useReels((s) => s.transcript);
+  return useEditor(() => findHereBlocked());
+}
+
+/** How far finding reels without an AI is, with Stop, which works while an AI edits too. */
+function HereProgress({ className = "" }: { className?: string }) {
+  const here = useReels((s) => s.here);
+  const job = useEditor((s) => (here?.job ? s.jobs[here.job] : undefined));
+  const what = here?.step === "transcript" ? "Transcribing the video first" : "Finding reels";
+  const progress = job?.progress ?? 0;
+  return (
+    <div className={`flex items-center gap-2 ${className}`} role="status">
+      <div className="flex min-w-0 flex-1 flex-col gap-1 text-left">
+        <span className="tabular truncate text-[12px] text-fg">
+          {here?.step === "transcript" && job?.phase ? job.phase : what}
+          {progress > 0 && ` · ${Math.round(progress * 100)}%`}
+        </span>
+        <ProgressBar value={progress} label={what} />
+      </div>
+      <LockReason.Provider value={null}>
+        <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" title="Stop looking. The reels stay as they are." onClick={stopFindingHere}>
+          Stop
+        </Button>
+      </LockReason.Provider>
+    </div>
+  );
+}
+
+/** What to do while there are no reels: find them, wait for whoever looks, or why nothing was found. */
+function NoReels() {
+  const finding = useReels((s) => s.finding);
+  const here = useReels((s) => s.here);
+  const searched = useReels((s) => s.searched);
+  const untranscribed = useReels((s) => s.transcript.untranscribed);
+  const agents = useAgent((s) => s.agents);
+  const ai = useHasAi();
   const failed = useAgent((s) => s.items[s.items.length - 1]?.kind === "error");
   const blocked = useAgent(() => findBlocked());
+  const hereBlocked = useHereBlocked();
   useEffect(() => {
     if (agents === null) void loadAgents();
   }, [agents]);
@@ -201,57 +288,129 @@ function NoReels() {
         Your AI is reading the transcript. Reels show up here as soon as it proposes them.
       </Empty>
     );
-  if (agents && !anyAgent())
+  if (here)
     return (
-      <Empty
-        icon={<Sparkles size={20} />}
-        title="Sign in to find reels"
-        actions={
-          <>
-            <Button variant="primary" pill className="h-7 px-3 text-[12px]" onClick={openChatGpt}>
-              ChatGPT account…
-            </Button>
-            <Button pill className="h-7 px-3 text-[12px]" onClick={() => void loadAgents()}>
-              Check again
-            </Button>
-            <Button variant="ghost" className="h-7 px-2 text-[12px] text-accent! hover:text-accent!" onClick={() => openSettings("ai", "agents")}>
-              <Plug size={14} /> Connect an agent in a terminal…
-            </Button>
-          </>
-        }
-      >
-        Finding reels needs an AI. Sign in with ChatGPT, or install Claude Code or Codex and sign in. You can also connect the agent you use in a terminal and ask it to find reels.
+      <Empty icon={<Loader2 size={20} className="animate-spin text-accent" />} title={here.step === "transcript" ? "Transcribing the video" : "Finding reels"} actions={<HereProgress className="w-[300px]" />}>
+        {here.step === "transcript" ? "Nuzky needs the words first, then it looks for reels in them. You can go on editing meanwhile." : "Nuzky is going through the words and the sound of the video."}
       </Empty>
     );
-  const find = (
+  const withAi = (
     <Button variant="primary" pill disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={findReels} data-find-reels>
       <Sparkles size={15} /> Find reels
     </Button>
   );
-  if (searched && failed)
+  const without = (primary: boolean) => (
+    <Button
+      variant={primary ? "primary" : "secondary"}
+      pill
+      disabled={!!hereBlocked}
+      disabledReason={hereBlocked ?? undefined}
+      title={untranscribed ? "Transcribes the video first" : undefined}
+      onClick={() => void findHere()}
+      data-find-here
+      data-find-reels={primary || undefined}
+    >
+      <AudioLines size={15} /> {primary ? "Find reels" : "Find without AI"}
+    </Button>
+  );
+  const useAi = (
+    <MenuButton pill items={AI_WAYS} label="Use an AI">
+      Use an AI <ChevronDown size={14} className="text-muted" />
+    </MenuButton>
+  );
+  const both = (
+    <>
+      {withAi}
+      {without(false)}
+    </>
+  );
+  if (searched === "ai" && failed && ai)
     return (
-      <Empty icon={<AlertCircle size={20} className="text-danger" />} title="The AI stopped before finding reels" actions={find}>
-        The AI panel says why and what to do next.
+      <Empty icon={<AlertCircle size={20} className="text-danger" />} title="The AI stopped before finding reels" actions={both}>
+        The AI panel says why and what to do next. Nuzky can also look without it.
       </Empty>
     );
-  if (searched)
+  if (searched === "ai" && ai)
     return (
       <Empty
         icon={<GalleryVerticalEnd size={20} />}
         title="No reels found"
         actions={
-          <Button pill className="h-7 px-3 text-[12px]" onClick={() => useDock.setState({ open: true })}>
-            Open the AI panel
-          </Button>
+          <>
+            <Button pill onClick={() => useDock.setState({ open: true })}>
+              Open the AI panel
+            </Button>
+            {without(false)}
+          </>
         }
       >
         Your AI found no moment that works on its own. Tell it in the AI panel what to look for, such as “3 tips, 30 s each”.
       </Empty>
     );
+  if (searched === "here")
+    return (
+      <Empty icon={<GalleryVerticalEnd size={20} />} title="No reels found" actions={ai ? withAi : useAi}>
+        Nuzky found no stretch of 15 to 60 seconds that starts and ends cleanly. An AI understands what is said, so it may still find some.
+      </Empty>
+    );
+  if (!ai)
+    return (
+      <Empty
+        icon={<GalleryVerticalEnd size={20} />}
+        title="No reels yet"
+        actions={
+          <>
+            {without(true)}
+            {useAi}
+          </>
+        }
+      >
+        Nuzky picks moments on this computer by how they start, end and sound, and you choose which to make. An AI picks better: it understands what is said and names each reel.
+      </Empty>
+    );
   return (
-    <Empty icon={<GalleryVerticalEnd size={20} />} title="No reels yet" actions={find}>
-      Your AI picks the moments of this video that work on their own, up to a minute each, and you choose which to make.
+    <Empty
+      icon={<GalleryVerticalEnd size={20} />}
+      title="No reels yet"
+      actions={both}
+    >
+      Your AI understands what is said, picks the moments that work on their own and names them. Without it, Nuzky goes only by how they start, end and sound.
     </Empty>
+  );
+}
+
+/** Find again, by the AI when there is one, and a menu with the other way. */
+function FindAgain() {
+  const ai = useHasAi();
+  const blocked = useAgent(() => findBlocked());
+  const hereBlocked = useHereBlocked();
+  const why = ai ? blocked : hereBlocked;
+  return (
+    <span className="flex items-center">
+      <Button
+        variant="ghost"
+        className="h-7 px-2 text-[12px] text-accent! hover:text-accent!"
+        disabled={!!why}
+        disabledReason={why ?? undefined}
+        title={`${ai ? "Ask your AI again" : "Look again on this computer"}. Reels not made yet are replaced.`}
+        onClick={ai ? findReels : () => void findHere()}
+      >
+        {ai ? <Sparkles size={14} /> : <AudioLines size={14} />} Find again
+      </Button>
+      <MenuButton
+        variant="ghost"
+        className="h-7 w-6 px-0"
+        aria-label="Other ways to find reels"
+        title="Other ways to find reels"
+        label="Find reels again"
+        items={ai ? [
+          { label: "With your AI", icon: <Sparkles size={15} />, disabled: blocked, run: findReels },
+          { label: "Without AI, on this computer", icon: <AudioLines size={15} />, disabled: hereBlocked, run: () => void findHere() },
+        ] : AI_WAYS}
+      >
+        <ChevronDown size={14} />
+      </MenuButton>
+    </span>
   );
 }
 
@@ -264,39 +423,18 @@ const FINISH_STEPS: [keyof ReelFinish, string][] = [
 /** What each reel gets once made, as a menu of steps to turn on and off. */
 function FinishMenu() {
   const finish = useReels((s) => s.finish);
-  const [menu, setMenu] = useState<{ at: { x: number; y: number; align: "end" }; keyboard: boolean; back: HTMLElement } | null>(null);
   const on = FINISH_STEPS.filter(([key]) => finish[key]).length;
   return (
-    <>
-      <Button
-        pill
-        className="h-7 px-3 text-[12px]"
-        aria-haspopup="menu"
-        aria-expanded={!!menu}
-        title="What each reel gets once made"
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          setMenu({ at: { x: r.right, y: r.bottom + 6, align: "end" }, keyboard: e.detail === 0, back: e.currentTarget });
-        }}
-      >
-        Each reel gets <span className="tabular text-muted">{on === FINISH_STEPS.length ? "all" : `${on} of ${FINISH_STEPS.length}`}</span>
-        <ChevronDown size={14} className="text-muted" />
-      </Button>
-      {menu && (
-        <Menu
-          label="Each reel gets"
-          minWidth={260}
-          at={menu.at}
-          keyboard={menu.keyboard}
-          items={FINISH_STEPS.map(([key, label]) => ({ label, checked: finish[key], run: () => setFinish({ ...finish, [key]: !finish[key] }) }))}
-          onClose={(chose) => {
-            const back = menu.back;
-            setMenu(null);
-            if (!chose) back.focus();
-          }}
-        />
-      )}
-    </>
+    <MenuButton
+      pill
+      className="h-7 px-3 text-[12px]"
+      title="What each reel gets once made"
+      label="Each reel gets"
+      items={FINISH_STEPS.map(([key, label]) => ({ label, checked: finish[key], run: () => setFinish({ ...finish, [key]: !finish[key] }) }))}
+    >
+      Each reel gets <span className="tabular text-muted">{on === FINISH_STEPS.length ? "all" : `${on} of ${FINISH_STEPS.length}`}</span>
+      <ChevronDown size={14} className="text-muted" />
+    </MenuButton>
   );
 }
 
@@ -326,20 +464,20 @@ function MakeButton({ picked, blocker }: { picked: number; blocker: string | nul
   );
 }
 
-/** Reels from a long video, in the timeline's place: the moments an agent found, to check, reject and make. */
+/** Reels from a long video, in the timeline's place: the moments found in it, to check, reject and make. */
 export function ReelList({ height }: { height: number }) {
   const project = useEditor((s) => s.snap?.project);
   const path = useEditor((s) => s.snap?.path);
   const current = useReels((s) => s.current);
   const framing = useReels((s) => s.framing);
   const finding = useReels((s) => s.finding);
-  const failed = useReels((s) => s.failed);
-  const blocked = useAgent(() => findBlocked());
+  const here = useReels((s) => s.here);
+  const failed = useReels((s) => s.failed ?? s.hereFailed);
   const missing = useLibrary((s) => s.projects?.find((p) => p.path === path)?.missing ?? 0);
   const list = candidates(project);
   const { view, error } = useTranscriptView();
   // Read once here for the cards and the trim pane.
-  useEffect(() => useReels.setState({ transcript: { words: view?.words ?? null, error } }), [view, error]);
+  useEffect(() => useReels.setState({ transcript: { words: view?.words ?? null, untranscribed: !!view?.untranscribed.length, error } }), [view, error]);
   const picked = list.filter((c) => c.status === "picked" && !moved(c, view?.words ?? null)).length;
   const missingText = missing > 0 ? `${plural(missing, "media file")} ${missing === 1 ? "is" : "are"} missing. Put ${missing === 1 ? "it" : "them"} back where ${missing === 1 ? "it was" : "they were"} to play and make reels.` : null;
 
@@ -355,14 +493,14 @@ export function ReelList({ height }: { height: number }) {
             </span>
           )}
           {list.length > 0 &&
-            (finding ? (
+            (here ? (
+              <HereProgress className="w-[260px]" />
+            ) : finding ? (
               <span className="flex items-center gap-1.5 text-[12px] text-muted" role="status">
                 <Loader2 size={14} className="animate-spin text-accent" /> Finding reels…
               </span>
             ) : (
-              <Button variant="ghost" className="h-7 px-2 text-[12px] text-accent! hover:text-accent!" disabled={!!blocked} disabledReason={blocked ?? undefined} title="Ask your AI again. Reels not made yet are replaced." onClick={findReels}>
-                <Sparkles size={14} /> Find again
-              </Button>
+              <FindAgain />
             ))}
           {list.length > 0 && (
             // In a narrow pane these wrap together onto a second row instead of running past its edge.

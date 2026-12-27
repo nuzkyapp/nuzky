@@ -107,7 +107,7 @@ function newProjectItems(): MenuEntry[] {
     { label: "From videos…", shortcut: "First video's format", icon: <Film size={15} />, run: () => void pickVideosForNewProject() },
     { label: "From a template…", shortcut: "Your shots in a ready cut", icon: <LayoutTemplate size={15} />, run: showTemplates },
     { label: "From a CapCut draft…", shortcut: "Its cut, captions and zooms", icon: <FolderInput size={15} />, run: () => void addDraftFolder() },
-    { label: "Reels from a long video…", shortcut: "AI finds the moments", icon: <GalleryVerticalEnd size={15} />, run: () => void pickOneVideo(openReelsToFind) },
+    { label: "Reels from a long video…", shortcut: "The moments, found for you", icon: <GalleryVerticalEnd size={15} />, run: () => void pickOneVideo(openReelsToFind) },
   ];
 }
 

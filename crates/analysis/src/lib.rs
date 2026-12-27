@@ -11,6 +11,7 @@ mod emphasis;
 mod false_starts;
 mod fillers;
 mod ggml;
+mod moments;
 mod phrasing;
 mod restarts;
 mod retakes;
@@ -34,10 +35,12 @@ pub use captions::{CaptionGrouping, Wrap, group_words};
 pub use card::{card_failed, small_card, tell_card_failed, use_card_again};
 pub use clarity::{BandLevels, clarity};
 pub use emphasis::{
-    Energy, Punch, Zoom, emphasis, emphasis_cancellable, emphasis_paced, key_words, prepared_word_energy, word_energy,
+    Energy, Punch, Zoom, emphasis, emphasis_cancellable, emphasis_paced, key_words, prepared_word_energy,
+    speech_energy, word_energy,
 };
 pub use fillers::{HESITATION_US, filler_words, hesitations};
 pub use ggml::{check_language, on_abort};
+pub use moments::{Moment, Reason, SpeechEnergy, moments};
 pub use phrasing::Language;
 pub use restarts::{align_transcript, hear_while_recognising};
 pub use retakes::{Attempt, Filler, RetakeGroup, Retakes, Review, retakes, token as word_token};

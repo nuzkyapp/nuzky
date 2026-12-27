@@ -117,7 +117,7 @@ pub fn emphasis_cancellable(
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(f32),
 ) -> Result<Vec<Zoom>> {
-    let energy = measure(project, words, sources, cache, Unprepared::Prepare(&cancelled), &mut progress)?;
+    let energy = measure(project, &word_spans(words, sources), cache, Unprepared::Prepare(&cancelled), &mut progress)?;
     Ok(select_paced(words, &energy, project.duration_us(), None))
 }
 
@@ -128,7 +128,7 @@ pub fn word_energy(
     sources: &HashMap<String, Vec<Word>>,
     cache: &Path,
 ) -> Result<Vec<Energy>> {
-    measure(project, words, sources, cache, Unprepared::Refuse, &mut |_| {})
+    measure(project, &word_spans(words, sources), cache, Unprepared::Refuse, &mut |_| {})
 }
 
 /// Like `word_energy`, for caption key words: the words of a file whose sound is not prepared (missing
@@ -139,7 +139,7 @@ pub fn prepared_word_energy(
     sources: &HashMap<String, Vec<Word>>,
     cache: &Path,
 ) -> Result<Vec<Energy>> {
-    measure(project, words, sources, cache, Unprepared::Skip, &mut |_| {})
+    measure(project, &word_spans(words, sources), cache, Unprepared::Skip, &mut |_| {})
 }
 
 #[derive(Clone, Copy)]
@@ -152,16 +152,63 @@ enum Unprepared<'a> {
 const PREPARING_SHARE: f32 = 0.95;
 const WORDS_BETWEEN_STOP_CHECKS: usize = 256;
 
-fn measure(
+/// A stretch of a file's sound.
+struct Span<'a> {
+    asset_id: &'a str,
+    from_us: i64,
+    to_us: i64,
+}
+
+/// The sound of every word over its own source time; a word its file no longer has is left unmeasured.
+fn word_spans<'a>(words: &'a [TimelineWord], sources: &HashMap<String, Vec<Word>>) -> Vec<Span<'a>> {
+    let ends: HashMap<(&str, i64, &str), i64> = sources
+        .iter()
+        .flat_map(|(asset, said)| said.iter().map(move |w| ((asset.as_str(), w.start_us, w.text.as_str()), w.end_us)))
+        .collect();
+    let end = |w: &TimelineWord| ends.get(&(w.asset_id.as_str(), w.source_start_us, w.text.as_str())).copied();
+    words
+        .iter()
+        .map(|w| Span { asset_id: &w.asset_id, from_us: w.source_start_us, to_us: end(w).unwrap_or(w.source_start_us) })
+        .collect()
+}
+
+/// The sound of every word and of what follows it until the next one of the same clip, for `moments`. Prepares a missing
+/// sound, tells how far it is, 0 to 1, and stops when `cancelled` says so.
+pub fn speech_energy(
     project: &Project,
     words: &[TimelineWord],
     sources: &HashMap<String, Vec<Word>>,
     cache: &Path,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<crate::moments::SpeechEnergy> {
+    let mut spans = word_spans(words, sources);
+    let gaps: Vec<Span> = (0..words.len())
+        .map(|i| {
+            let from_us = spans[i].to_us;
+            let next = words.get(i + 1).filter(|next| next.clip_id == words[i].clip_id);
+            Span {
+                asset_id: &words[i].asset_id,
+                from_us,
+                to_us: next.map_or(from_us, |w| w.source_start_us.max(from_us)),
+            }
+        })
+        .collect();
+    spans.extend(gaps);
+    let mut energy = measure(project, &spans, cache, Unprepared::Prepare(cancelled), progress)?;
+    let gaps = energy.split_off(words.len());
+    Ok(crate::moments::SpeechEnergy { words: energy, gaps })
+}
+
+fn measure(
+    project: &Project,
+    spans: &[Span],
+    cache: &Path,
     unprepared: Unprepared,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Energy>> {
-    let mut out = vec![Energy::default(); words.len()];
-    let mut assets: Vec<&str> = words.iter().map(|w| w.asset_id.as_str()).collect();
+    let mut out = vec![Energy::default(); spans.len()];
+    let mut assets: Vec<&str> = spans.iter().map(|s| s.asset_id).collect();
     assets.sort_unstable();
     assets.dedup();
     let never = || false;
@@ -169,16 +216,14 @@ fn measure(
         Unprepared::Prepare(cancelled) => cancelled,
         Unprepared::Refuse | Unprepared::Skip => &never,
     };
-    let total = words.len().max(1) as f32;
+    let total = spans.len().max(1) as f32;
     let mut measured = 0;
     for asset_id in assets {
-        let count = words.iter().filter(|w| w.asset_id == asset_id).count();
+        let count = spans.iter().filter(|s| s.asset_id == asset_id).count();
         let before = measured as f32;
         measured += count;
         let mut reached = |share: f32| progress((before + count as f32 * share) / total);
         let Some(asset) = project.asset(asset_id) else { continue };
-        let ends: HashMap<(i64, &str), i64> =
-            sources.get(asset_id).into_iter().flatten().map(|w| ((w.start_us, w.text.as_str()), w.end_us)).collect();
         let mut measuring_from = 0.0;
         if !nuzky_engine::audio::pcm_path(cache, asset).exists() {
             match unprepared {
@@ -201,17 +246,16 @@ fn measure(
         let pcm = crate::audio::open_pcm(asset, cache, cancelled)?;
         let samples = pcm.samples();
         let frames = samples.len() / CHANNELS;
-        for (i, (word, energy)) in words.iter().zip(&mut out).filter(|(w, _)| w.asset_id == asset_id).enumerate() {
+        for (i, (span, energy)) in spans.iter().zip(&mut out).filter(|(s, _)| s.asset_id == asset_id).enumerate() {
             if i % WORDS_BETWEEN_STOP_CHECKS == 0 {
                 ensure!(!cancelled(), "CANCELLED: analysis cancelled");
                 reached(measuring_from + (1.0 - measuring_from) * i as f32 / count as f32);
             }
-            let Some(&end) = ends.get(&(word.source_start_us, word.text.as_str())) else { continue };
-            let from = (us_to_samples(word.source_start_us).max(0) as usize).min(frames);
-            let to = (us_to_samples(end).max(0) as usize).clamp(from, frames);
-            let span = &samples[from * CHANNELS..to * CHANNELS];
+            let from = (us_to_samples(span.from_us).max(0) as usize).min(frames);
+            let to = (us_to_samples(span.to_us).max(0) as usize).clamp(from, frames);
+            let heard = &samples[from * CHANNELS..to * CHANNELS];
             *energy =
-                Energy { sum: span.iter().map(|&s| f64::from(s) * f64::from(s)).sum(), samples: span.len() as u64 };
+                Energy { sum: heard.iter().map(|&s| f64::from(s) * f64::from(s)).sum(), samples: heard.len() as u64 };
         }
         reached(1.0);
     }

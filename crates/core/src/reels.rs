@@ -1,18 +1,60 @@
-//! Making the reels the user picked from a long video, the same way agents do with make_reels: each moment becomes its
-//! own project beside it, and the long video marks them made as one undo step.
+//! Finding reels in a long video without an AI, and making the ones the user picked, the same way agents do with
+//! make_reels: each moment becomes its own project beside it, and the long video marks them made as one undo step.
+
+use std::path::Path;
 
 use anyhow::Result;
 use nuzky_engine::edit::EditCmd;
-use nuzky_engine::model::ReelCandidate;
+use nuzky_engine::model::{ReelCandidate, ReelStatus};
 use nuzky_mcp::reels::{self, Finish, Framing, MadeReel};
 use nuzky_mcp::transcript;
-use nuzky_session::{Expect, SessionState, host::Host};
+use nuzky_session::{Expect, SessionState, host::Host, transcripts::TranscriptStore};
+
+use crate::jobs::{Open, Report};
 
 /// The reel candidate `id` moved to start at word `from` and end at word `to` of the open project.
 pub fn bounds(host: &Host, id: &str, from: usize, to: usize) -> Result<ReelCandidate> {
     let state = host.session.state()?;
     let derived = transcript::derive(&state.project, &host.transcripts)?;
     reels::bounds(&state.project, &derived, id, from, to)
+}
+
+const SWITCHED: &str = "Another project was opened, so the reels found are not shown.";
+
+/// Finds reels on this computer in the words and sound of the project `open` as `state` read it, and puts them in the
+/// place of those not made yet, as one undo step. Finding none changes nothing. Answers how many there are.
+pub fn find(
+    open: &impl Open,
+    state: &SessionState,
+    (transcripts, cache): (&TranscriptStore, &Path),
+    cancelled: &dyn Fn() -> bool,
+    report: Report,
+) -> Result<usize> {
+    const LOOKING: Option<&str> = Some("Finding reels");
+    report(0.0, LOOKING);
+    let derived = transcript::derive(&state.project, transcripts)?;
+    let heard = transcript::word_key(&state.project, &derived.words);
+    let mut style = nuzky_mcp::style::Defaults::read(state.project.template.as_ref());
+    let pause = style.pause_us().unwrap_or(transcript::DEFAULT_PAUSE_US);
+    let found = reels::find(&state.project, &derived, cache, pause, cancelled, &mut |p| report(p, LOOKING))?;
+    anyhow::ensure!(!cancelled(), "CANCELLED: job cancelled");
+    if found.is_empty() {
+        return Ok(0);
+    }
+    open.edit(SWITCHED, &mut |host| {
+        let now = host.session.state_on(open.timeline())?;
+        anyhow::ensure!(now.open_run.is_none(), "RUN_ACTIVE: stop the open run before editing");
+        let words = transcript::derive(&now.project, &host.transcripts)?.words;
+        anyhow::ensure!(
+            transcript::word_key(&now.project, &words) == heard,
+            "SPEECH_CHANGED: the video changed while reels were being found; find them again"
+        );
+        let made = now.project.reel_candidates.iter().filter(|c| c.status == ReelStatus::Made).cloned();
+        let candidates = made.chain(found.iter().cloned()).collect();
+        host.session.edit(vec![EditCmd::SetReelCandidates { candidates }], None, now.unchanged())?;
+        Ok(())
+    })?;
+    Ok(found.len())
 }
 
 /// Writes the reels, calling `step` before each, then hands the edit that marks them made to `apply`, under the
@@ -43,7 +85,6 @@ pub fn make(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuzky_engine::model::ReelStatus;
     use nuzky_mcp::reels::ReelProposal;
     use nuzky_session::EndAction;
 

@@ -324,11 +324,12 @@ export const maxCaptionWords = (words: number) => words || null;
 
 /**
  * Starts recognition for the transcript, of every heard file with `refresh`, or for captions in `captions`, only over
- * `clipIds` when given. `anyModel` goes on with a model that writes nonsense in the language heard.
+ * `clipIds` when given. `anyModel` goes on with a model that writes nonsense in the language heard. Resolves to the job,
+ * or null when it did not start, which a toast explains.
  */
-export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null, anyModel = false) {
+export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null, anyModel = false): Promise<string | null> {
   // Captions change the project; a transcript only reads it.
-  if (captions && aiLocked()) return;
+  if (captions && aiLocked()) return null;
   // Taken before waiting, so a project opened meanwhile refuses the request instead of running it.
   const epoch = currentEpoch();
   await followModel();
@@ -341,8 +342,10 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
       ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, anyModel, epoch)
       : await api.startTranscript(model, language, refresh, anyModel, epoch);
     asked.set(job, { captions, refresh, clipIds, anyModel, epoch });
+    return job;
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: errorText(e) });
+    return null;
   }
 }
 

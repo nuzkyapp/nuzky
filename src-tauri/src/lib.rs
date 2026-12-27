@@ -1986,6 +1986,7 @@ pub fn run() {
             attachments::agent_attach_pasted,
             transcripts::correct_words,
             reels::reel_bounds,
+            reels::start_find_reels,
             reels::start_make_reels,
             plugins::list_plugins,
             luts::list_luts,

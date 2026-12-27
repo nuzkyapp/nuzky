@@ -21,9 +21,9 @@ pub fn kind(id: &str) -> &str {
 const RECOGNITION: [&str; 4] = ["captions", "transcript", "transcribe", "style"];
 
 /// Work on the open project whose result only that project can take: recognition (files recognised by then keep their
-/// transcript), Reframe, following, the face check, picking the cover and finding its person, making reels, splitting
-/// sound, reading text aloud and finding moments to zoom on.
-const PROJECT_WORK: [&str; 12] = [
+/// transcript), Reframe, following, the face check, picking the cover and finding its person, finding and making
+/// reels, splitting sound, reading text aloud and finding moments to zoom on.
+const PROJECT_WORK: [&str; 13] = [
     "captions",
     "transcript",
     "transcribe",
@@ -31,6 +31,7 @@ const PROJECT_WORK: [&str; 12] = [
     "follow",
     "faces",
     "reels",
+    "reels-find",
     "cover-pick",
     "cover-mask",
     "split-sound",
@@ -126,7 +127,7 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             "export" => running == "export",
             _ if RECOGNITION.contains(&kind) => RECOGNITION.contains(&running) && !stopping,
             "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model"
-            | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow" | "faces" | "reels"
+            | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow" | "faces" | "reels" | "reels-find"
             | "split-sound" | "speech" | "own-voice" | "zooms"
             // The phone shows one sign-in page at a time, whoever's it is.
             | "signIn"

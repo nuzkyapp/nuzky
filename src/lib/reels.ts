@@ -5,7 +5,9 @@ import { useDock } from "./dock";
 import { openProject, refreshLibrary } from "./library";
 import { ENDING_US, FIND_REELS, candidateOf, leftOut, moved, whyNoReels } from "./reelRules";
 import { aiLocked, currentEpoch, useEditor, whenIdle, ifEnded } from "./store";
+import { startSpeech } from "./speech";
 import { stored } from "./stored";
+import { speechBlocker } from "./transcript";
 import type { JobEvent, MadeReel, Project, ReelCandidate, ReelFinish, ReelFraming, TranscriptWord } from "./types";
 import { sameTimeline } from "./timelineViews";
 
@@ -29,14 +31,18 @@ interface ReelsState {
   trim: { id: string; from: number; to: number } | null;
   /** Find reels sent its message and the agent is answering it. */
   finding: boolean;
-  /** Find reels has finished at least once in this session, so an empty list means nothing was found. */
-  searched: boolean;
+  /** Nuzky is finding reels without an AI: the job it is in, first the transcript's when the video has none. */
+  here: { step: "transcript" | "reels"; job: string | null } | null;
+  /** Why finding them without an AI failed, until another search starts. */
+  hereFailed: string | null;
+  /** What looked last in this session, so an empty list means it found nothing. */
+  searched: "ai" | "here" | null;
   /** The make job this mode started. */
   job: string | null;
   /** Why the last make failed, until another starts. */
   failed: string | null;
-  /** The video's words as they play now, read once for the list and the trim pane. */
-  transcript: { words: TranscriptWord[] | null; error: string | null };
+  /** The video's words as they play now, read once for the list and the trim pane, and whether some heard file has none yet. */
+  transcript: { words: TranscriptWord[] | null; untranscribed: boolean; error: string | null };
 }
 
 export const useReels = create<ReelsState>(() => ({
@@ -47,10 +53,12 @@ export const useReels = create<ReelsState>(() => ({
   before: null,
   trim: null,
   finding: false,
-  searched: false,
+  here: null,
+  hereFailed: null,
+  searched: null,
   job: null,
   failed: null,
-  transcript: { words: null, error: null },
+  transcript: { words: null, untranscribed: false, error: null },
 }));
 
 /** Best first, the rest in the order they are said. */
@@ -139,7 +147,7 @@ useEditor.subscribe((s, prev) => {
   if (!prev.snap || !s.snap || s.snap.sessionEpoch === prev.snap.sessionEpoch) return;
   const { job } = useReels.getState();
   if (job) void api.cancelJob(job);
-  useReels.setState({ open: false, before: null, trim: null, current: null, searched: false, failed: null, job: null });
+  useReels.setState({ open: false, before: null, trim: null, current: null, here: null, hereFailed: null, searched: null, failed: null, job: null });
 });
 
 /** Changes one candidate as one undo step, built on the latest project; a made one stays as it is. */
@@ -195,7 +203,79 @@ async function measure(id: string, from: number, to: number, epoch: string | und
 /** Why Find reels cannot ask the AI panel's agent now, or null. */
 export function findBlocked(): string | null {
   if (useAgent.getState().agents && !anyAgent()) return "Sign in with ChatGPT first, or install Claude Code or Codex";
+  if (useReels.getState().here) return "Wait until Nuzky finishes looking, or stop it";
   return sendBlocked(false);
+}
+
+/** Why Nuzky cannot look for reels without an AI now, or null. */
+export function findHereBlocked(): string | null {
+  const { finding, here, transcript } = useReels.getState();
+  const { snap, jobs } = useEditor.getState();
+  if (here) return "Nuzky is already looking";
+  if (finding) return "Wait until your AI finishes looking";
+  const silent = snap && speechBlocker(snap.project);
+  if (silent) return silent;
+  if (!transcript.words) return transcript.error ?? "Wait until the transcript is read";
+  if (Object.values(jobs).some((j) => (j.kind === "transcript" || j.kind === "captions") && j.status === "running")) return "Wait for speech recognition to finish";
+  return null;
+}
+
+/** Finds reels on this computer from the words and sound, transcribing the video first when it has no transcript. */
+export async function findHere() {
+  if (aiLocked() || findHereBlocked()) return;
+  const step = useReels.getState().transcript.untranscribed ? "transcript" : "reels";
+  await runHere(step);
+}
+
+async function runHere(step: "transcript" | "reels") {
+  const mine = { step, job: null };
+  useReels.setState({ here: mine, hereFailed: null, failed: null });
+  const epoch = currentEpoch();
+  await whenIdle();
+  if (useReels.getState().here !== mine) return;
+  let job: string | null;
+  try {
+    job = step === "transcript" ? await startSpeech(null) : await api.startFindReels(epoch);
+  } catch (e) {
+    if (useReels.getState().here === mine) useReels.setState({ here: null, hereFailed: hereError(errorText(e)) });
+    return;
+  }
+  // Stopped, or another project opened, before the job had its id.
+  if (useReels.getState().here !== mine) return void (job && api.cancelJob(job));
+  useReels.setState({ here: job ? { step, job } : null });
+  if (job) ifEnded(job, onFindHereJob);
+}
+
+export function stopFindingHere() {
+  const { here } = useReels.getState();
+  useReels.setState({ here: null });
+  if (here?.job) void api.cancelJob(here.job);
+}
+
+export function onFindHereJob(job: JobEvent) {
+  const { here } = useReels.getState();
+  if (!here || job.id !== here.job || job.status === "running") return;
+  if (here.step === "transcript") {
+    if (job.status === "done") return void runHere("reels");
+    // A model that is poor in the language has a toast of its own, which offers a better one.
+    const why = job.status === "failed" && !job.message?.includes("MODEL_WEAK") ? `Couldn't look for reels, as the video has no transcript: ${plainError(job.message ?? "")}` : null;
+    useReels.setState({ here: null, hereFailed: why });
+    return;
+  }
+  useReels.setState({ here: null });
+  if (job.status === "failed") useReels.setState({ hereFailed: hereError(job.message ?? "") });
+  if (job.status !== "done") return;
+  useReels.setState({ searched: "here" });
+  if (job.output === "0" && candidates(useEditor.getState().snap?.project).length > 0)
+    useEditor.getState().toast({ kind: "info", text: "Nuzky found no moment that stands on its own, so the reels stay as they were." });
+}
+
+function hereError(text: string): string {
+  if (text.includes("SPEECH_CHANGED")) return "The video changed while Nuzky was looking for reels. Find them again.";
+  if (text.includes("RUN_ACTIVE")) return "The AI started editing, so the reels found were not kept. Try again when it's done.";
+  if (text.includes("MEDIA_MISSING")) return "A media file of this video is missing. Put it back, then find reels again.";
+  if (text.includes("TRANSCRIPT_MISSING")) return "Part of this video has no transcript. The Transcript tab says why.";
+  return `Couldn't find reels: ${plainError(text)}`;
 }
 
 /** Asks the AI panel's agent for reels; they show up in the list as it proposes them. */
@@ -205,13 +285,13 @@ export function findReels() {
   useAgent.setState({ thumbnail: false });
   if (findBlocked()) return;
   useDock.setState({ open: true });
-  useReels.setState({ finding: true });
+  useReels.setState({ finding: true, hereFailed: null });
   void send(FIND_REELS, "project", undefined, { type: "reels" });
 }
 
 // Finding ends with the agent's answer; an empty list from then on means nothing was found.
 useAgent.subscribe((s, prev) => {
-  if (prev.status !== "idle" && s.status === "idle" && useReels.getState().finding) useReels.setState({ finding: false, searched: true });
+  if (prev.status !== "idle" && s.status === "idle" && useReels.getState().finding) useReels.setState({ finding: false, searched: "ai" });
 });
 
 export function setFraming(framing: ReelFraming) {

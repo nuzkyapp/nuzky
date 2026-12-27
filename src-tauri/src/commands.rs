@@ -220,6 +220,7 @@ pub const COMMANDS: &[&str] = &[
     "start_cover_pick",
     "start_exports",
     "start_face_check",
+    "start_find_reels",
     "start_follow",
     "start_make_reels",
     "start_recap",

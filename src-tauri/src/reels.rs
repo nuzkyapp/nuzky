@@ -1,11 +1,12 @@
-//! Making the reels the user picked from a long video, the same way agents do with make_reels.
+//! Finding reels in a long video without an AI, and making the ones the user picked, the same way agents do with
+//! make_reels.
 
 use nuzky_engine::{edit::new_id, model::ReelCandidate};
 use nuzky_mcp::reels::{Finish, Framing};
 use std::sync::{Arc, atomic::Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::jobs::{Reporter, check_cancelled, crashed, register, unregister};
+use crate::jobs::{Opened, Reporter, check_cancelled, crashed, register, start_job, unregister};
 use crate::{AppState, CmdResult};
 
 #[tauri::command]
@@ -16,6 +17,25 @@ pub async fn reel_bounds(app: AppHandle, id: String, from: usize, to: usize) -> 
     })
     .await
     .map_err(crate::err)?
+}
+
+/// Puts the reels found in the words and sound of the open project in the place of those not made yet; the job's output
+/// says how many.
+#[tauri::command]
+pub fn start_find_reels(app: AppHandle, expected_epoch: Option<String>) -> CmdResult<String> {
+    let state = app.state::<AppState>();
+    let (open, view, transcripts, cache) = {
+        let current = crate::lock_session(&state.session, expected_epoch.as_deref())?;
+        let host = &current.host;
+        let view = host.session.state().map_err(crate::err)?;
+        (Opened::of(&app, host), view, host.transcripts.clone(), host.cache_dir.clone())
+    };
+    let busy = ("Reels are already being found", "Starting to find reels");
+    start_job(&app, "reels-find", "Finding reels".into(), busy, move |cancel, report| {
+        let stop = || cancel.load(Ordering::Relaxed);
+        let found = nuzky_core::reels::find(&open, &view, (&transcripts, &cache), &stop, report)?;
+        Ok(Some(found.to_string()))
+    })
 }
 
 #[tauri::command]
