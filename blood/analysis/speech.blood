@@ -1,4 +1,53 @@
 /// Local transcription over whisper.cpp, greedy decoding without random temperature fallback.
+namespace nz.analysis
+
+/// The sound to recognise: mono samples at 16 kHz, or a file's, whose cache is made first when it is missing.
+@derive(Copy)
+pub enum AudioSource {
+    Samples { samples: [f32] }
+    Asset { asset: view nz.model.Asset, cache: view str }
+}
+
+/// Transcribes speech. `language` is an ISO code, or "auto" for the one Whisper hears; `likely` is what "auto" takes the
+/// speech for when Whisper is not sure of what it hears, as the computer's own language, and `accept` can refuse the language
+/// "auto" clearly heard, before a word is recognised in it.
+///
+/// Silero VAD compaction is explicitly mapped back to source time. Token times are Whisper estimates, not forced alignment;
+/// inspect before destructive editing. Also returns the original VAD regions, retained only while measuring a new
+/// transcript. `names` are the user's spellings of names, oldest first, which Whisper reads as text heard just before each
+/// region: it then tends to write a name it hears that way. A hint, not a rule: it never adds a name nobody said.
+/// `recognised` gets the transcript so far after each region, and whether Whisper recognises more of them, beside which the
+/// word timing model can hear these words (`Aligner.hear_closed`).
+pub fn transcribe_by_region<E>(
+    source: AudioSource,
+    model_path: str,
+    vad_model_path: str,
+    language: str,
+    likely: Option<str>,
+    accept: (str) -> () fails E,
+    names: [str],
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+    recognised: (Transcript, bool) -> (),
+) -> (Transcript, Vec<(u64, u64)>) needs { Host } fails { nz.engine.Error, E } {
+    if cancelled() { fail nz.analysis.speech.cancelled_error() }
+    check_language(language)?
+    if !nz.engine.files.is_file(model_path) { fail nz.engine.Error.new("Speech model not found: $model_path") }
+    match source {
+        .Samples { samples } => nz.analysis.speech.transcribe<E>(
+            samples, true, model_path, vad_model_path, language, likely, { heard => accept(heard)? }, names,
+            { => cancelled() }, { p => progress(p) }, { t, more => recognised(t, more) },
+        )?,
+        .Asset { asset, cache } => {
+            let audio = nz.analysis.restarts.sound(asset, cache.to_owned(), { => cancelled() })?
+            nz.analysis.speech.transcribe<E>(
+                audio, false, model_path, vad_model_path, language, likely, { heard => accept(heard)? }, names,
+                { => cancelled() }, { p => progress(p) }, { t, more => recognised(t, more) },
+            )?
+        }
+    }
+}
+
 namespace nz.analysis.speech
 
 const RATE: u64 = 16000

@@ -1,0 +1,307 @@
+/// Word boundaries found in the sound. Whisper's word times are estimates: next to a pause it often stretches a word over
+/// the silence and into the next one, which in Czech moved a sentence's first syllable by 100–300 ms in our recordings. A
+/// cut placed from such times clips that syllable. Each boundary between two words moves into the quiet stretch of the
+/// recording nearest to it, so cuts and their margins land where nothing is said.
+namespace nz.analysis
+
+/// Moves word boundaries of one recording into its quiet stretches. `sound` is its 48 kHz interleaved stereo sound, `words`
+/// its words in order, in the recording's own time. Words keep their order and text; a boundary with no quiet stretch near
+/// it stays where Whisper put it at the edges of speech, and moves to the quietest nearby moment between two words.
+pub fn align_words<S: nz.engine.audio.Sound>(mut words: Vec<nz.model.speech.Word>, sound: S) {
+    let measured: Vec<bool> = Vec.filled<bool>(words.len(), false)
+    nz.analysis.boundaries.refine_words(mut words, sound, measured)
+}
+
+/// Measures `words` in the sound of `asset`, from its PCM cache, which recognition has just used: with the word timing model
+/// when there is one, then `align_words`. True when the model measured at least one word.
+pub fn align_to_sound(
+    mut words: Vec<nz.model.speech.Word>,
+    asset: nz.model.Asset,
+    cache: str,
+    aligner: Option<view Aligner>,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> bool needs { Host } fails { nz.engine.Error } {
+    let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    // The model hears the sound as recognition does.
+    let placed: Vec<bool> = if aligner is .Some(a) {
+        let audio = nz.analysis.audio.speech_rate(pcm.samples())
+        a.align(mut words, audio, { => cancelled() }, { p => progress(p) })?
+    } else {
+        Vec.filled<bool>(words.len(), false)
+    }
+    if cancelled() { fail nz.analysis.speech.cancelled_error() }
+    nz.analysis.boundaries.refine_words(mut words, pcm.samples(), placed)
+    progress(1.0)
+    placed.contains(true)
+}
+
+namespace nz.analysis.boundaries
+
+/// Level windows of 10 ms every 5 ms.
+priv const WINDOW: u64 = 480
+priv const HOP: u64 = 240
+/// How far from Whisper's estimate a boundary may move, never past the middle of either word.
+priv const REACH_US: i64 = 400000
+/// A measured word's sound goes on while it stays within this of the word's own level. Its edges follow the sound only that
+/// far: the word timing model hears a held vowel end early and a soft onset late, but the room's echo after a word is not
+/// the word.
+priv const WORD_DROP_DB: f32 = 20.0
+/// A quiet run this long is a pause between words; shorter ones may be the closure of a consonant inside a word, so a pause
+/// nearby wins over them.
+priv const PAUSE_US: i64 = 100000
+priv const QUIET_RUN_US: i64 = 20000
+/// Without any quiet run, the boundary moves to the quietest moment this close to the estimate.
+const NUDGE_US: i64 = 60000
+/// Speech must stand this far above the room for its pauses to be found.
+priv const MIN_RANGE_DB: f32 = 12.0
+/// Digital silence, such as padding before late-starting sound, says nothing about the room.
+priv const SILENT_DB: f32 = -100.0
+
+priv fn us_at(samples: u64) -> i64 { nz.engine.audio.samples_to_us(samples.to_i64()) }
+
+priv fn middle(w: nz.model.speech.Word) -> i64 { (w.start_us + w.end_us) / 2 }
+
+/// `align_words` after the word timing model measured the words marked in `measured`. Their edges stay where the model heard
+/// them and only grow into the gap while their sound goes on; between two measured words with no quiet moment, the boundary
+/// is the middle of the gap the model left. Boundaries between unmeasured words move as `align_words` moves them.
+fn refine_words<S: nz.engine.audio.Sound>(mut words: Vec<nz.model.speech.Word>, sound: S, measured: [bool]) {
+    let levels = Levels.new(sound)
+    let .Some(threshold) = levels.threshold() else { return }
+    let count = words.len()
+    if count == 0 { return }
+    for i in 0..=count {
+        let (left, right) = (i > 0, i < count)
+        if left && measured[i - 1] || right && measured[i] {
+            levels.follow_sound(mut words, measured, i, threshold)
+            continue
+        }
+        let end = if left { words[i - 1].end_us } else { words[i].start_us }
+        let start = if right { words[i].start_us } else { end }
+        let (from, to) = (std.num.min(end, start), std.num.max(end, start))
+        let lo = std.num.max(std.num.max(if left { middle(words[i - 1]) } else { from - REACH_US }, from - REACH_US), 0)
+        let hi = std.num.min(
+            std.num.min(if right { middle(words[i]) } else { to + REACH_US }, to + REACH_US), levels.duration_us(),
+        )
+        if lo >= hi { continue }
+        // A quiet run counts when it reaches into the window and is measured whole, as far as the two words allow, so a
+        // pause that starts before the window still ends the word on time.
+        let first = if left { std.num.min(words[i - 1].start_us, lo) } else { lo }
+        let last = if right { std.num.max(words[i].end_us, hi) } else { hi }
+        let runs = levels.quiet_runs(first, last, threshold)
+        runs.retain { r => r.1 > lo && r.0 < hi }
+        let gap = choose(runs, from, to)
+        if gap is .None {
+            // At the edges of speech there is nothing to share; keep the estimate.
+            if !left || !right { continue }
+            let at = levels.quietest(std.num.max(lo, from - NUDGE_US), std.num.min(hi, to + NUDGE_US), (from + to) / 2)
+            gap = .Some((at, at))
+        }
+        let .Some((end_us, start_us)) = gap else { continue }
+        if left { words[i - 1].end_us = end_us }
+        if right { words[i].start_us = start_us }
+    }
+}
+
+/// The quiet run a boundary estimated from `from` to `to` moves into. A pause wins; a shorter run may be a consonant's
+/// closure, so only one right at the estimate counts.
+priv fn choose(runs: [(i64, i64)], from: i64, to: i64) -> Option<(i64, i64)> {
+    let pause: Option<(i64, i64, i64)> = .None
+    let near: Option<(i64, i64)> = .None
+    let found: Option<(i64, i64)> = .None
+    let nearest: Option<(i64, i64)> = .None
+    for (a, b) in runs {
+        let distance = std.num.max(std.num.max(from - b, a - to), 0)
+        if b - a >= PAUSE_US {
+            let key = (b - a, 0 - distance, 0 - a)
+            let better = if pause is .Some(best) { key >= best } else { true }
+            if better {
+                pause = .Some(key)
+                found = .Some((a, b))
+            }
+        } else if b - a >= QUIET_RUN_US && distance <= NUDGE_US {
+            let key = (distance, a)
+            let better = if near is .Some(best) { key < best } else { true }
+            if better {
+                near = .Some(key)
+                nearest = .Some((a, b))
+            }
+        }
+    }
+    if found.is_some() { found } else { nearest }
+}
+
+struct Levels {
+    /// dBFS of each 10 ms window, starting every 5 ms.
+    priv db: Vec<f32>
+    priv frames: u64
+}
+
+fn Levels.new<S: nz.engine.audio.Sound>(sound: S) -> Levels {
+    let frames = sound.count() / nz.model.CHANNELS
+    let hops = (frames + HOP - 1) / HOP
+    let db: Vec<f32> = Vec.with_capacity<f32>(hops)
+    for k in 0..hops {
+        let (from, to) = (k * HOP * nz.model.CHANNELS, std.num.min(k * HOP + WINDOW, frames) * nz.model.CHANNELS)
+        let power = 0.0
+        for i in from..to {
+            let s = sound.at(i).to_f64()
+            power += s * s
+        }
+        db.push((10.0 * std.f64.log10(std.f64.max(power / std.num.max(to - from, 1).to_f64(), 1e-12))).to_f32())
+    }
+    Levels { db, frames }
+}
+
+priv fn Levels.duration_us(l: Levels) -> i64 { us_at(l.frames) }
+
+priv fn sorted(values: [f32]) -> Vec<f32> {
+    let out = values.to_vec()
+    nz.analysis.audio.sort_floats(mut out)
+    out
+}
+
+/// A quarter of the way, at least 6 dB, from the room's level (10th percentile) to speech (90th percentile). None for a
+/// recording without sound, and for one whose quiet moments are not clearly quieter than its speech: there silence cannot be
+/// told from words.
+priv fn Levels.threshold(l: Levels) -> Option<f32> {
+    let heard: Vec<f32> = []
+    for db in l.db { if db > SILENT_DB { heard.push(db) } }
+    if heard.is_empty() { return .None }
+    nz.analysis.audio.sort_floats(mut heard)
+    let (room, speech) = (heard[(heard.len() - 1) / 10], heard[(heard.len() - 1) * 9 / 10])
+    if !(speech - room >= MIN_RANGE_DB) { return .None }
+    .Some(room + std.f32.max(0.25 * (speech - room), 6.0))
+}
+
+priv fn hop(us: i64) -> u64 { std.num.max(nz.engine.audio.us_to_samples(us), 0).to_u64() / HOP }
+
+priv fn Levels.time(l: Levels, hop: u64) -> i64 { us_at(std.num.min(hop * HOP, l.frames)) }
+
+/// Stretches inside `lo..hi` where every window is below `threshold`, as time ranges.
+priv fn Levels.quiet_runs(l: Levels, lo: i64, hi: i64, threshold: f32) -> Vec<(i64, i64)> {
+    let last = std.num.min(hop(hi), l.db.len())
+    let runs: Vec<(i64, i64)> = []
+    let start: Option<u64> = .None
+    for k in hop(lo)..=last {
+        if k < last && l.db[k] < threshold {
+            if start.is_none() { start = .Some(k) }
+        } else if start is .Some(s) {
+            // The last quiet window ends 10 ms after it starts.
+            runs.push((std.num.max(l.time(s), lo), std.num.min(l.time(k - 1) + us_at(WINDOW), hi)))
+            start = .None
+        }
+    }
+    runs
+}
+
+/// The boundary between words `i - 1` and `i`, one of them measured by the word timing model. A measured edge grows into the
+/// gap while its word's sound goes on: up to the other word's edge when that one is measured too, up to the middle of an
+/// unmeasured one, which then gives way. An unmeasured word only holds a share of the gap, not a measured time.
+priv fn Levels.follow_sound(l: Levels, mut words: Vec<nz.model.speech.Word>, measured: [bool], i: u64, room: f32) {
+    let (left, right) = (i > 0, i < words.len())
+    let (left_measured, right_measured) = (left && measured[i - 1], right && measured[i])
+    let end = if left { words[i - 1].end_us } else { 0 }
+    let start = if right { words[i].start_us } else { 0 }
+    let quiet = true
+    if left_measured && l.floor(words[i - 1], room) is .Some(floor) {
+        let from = end
+        let limit = std.num.max(from, if right_measured {
+            start
+        } else if right {
+            middle(words[i])
+        } else {
+            std.num.min(from + REACH_US, l.duration_us())
+        })
+        let (k, last) = (hop(from), std.num.min(hop(limit), l.db.len()))
+        if k < last { k += sound_reach(l.db.view_of()[k..last], floor, !right || right_measured) }
+        quiet = k < last
+        end = std.num.clamp(l.time(k), from, limit)
+    }
+    if right_measured && l.floor(words[i], room) is .Some(floor) {
+        let from = start
+        let limit = std.num.min(from, if left_measured {
+            end
+        } else if left {
+            middle(words[i - 1])
+        } else {
+            std.num.max(from - REACH_US, 0)
+        })
+        let (first, k) = (hop(limit), std.num.min(hop(from), l.db.len()))
+        if first < k {
+            let before = l.db.view_of()[first..k].to_vec()
+            before.reverse()
+            k -= sound_reach(before, floor, !left || left_measured)
+        }
+        start = std.num.clamp(l.time(k), limit, from)
+    }
+    if left_measured && right_measured && !quiet {
+        // Connected speech: the model's gap is the boundary.
+        end = (words[i - 1].end_us + words[i].start_us) / 2
+        start = end
+    }
+    if left {
+        let edge = if left_measured { end } else { std.num.min(start, words[i - 1].end_us) }
+        words[i - 1].end_us = std.num.max(edge, words[i - 1].start_us)
+    }
+    if right {
+        let edge = if right_measured { start } else { std.num.max(end, words[i].start_us) }
+        words[i].start_us = std.num.min(edge, words[i].end_us)
+    }
+}
+
+/// The level a measured word's sound goes on above.
+priv fn Levels.floor(l: Levels, word: nz.model.speech.Word, room: f32) -> Option<f32> {
+    .Some(std.f32.max(l.loudness(word.start_us, word.end_us)? - WORD_DROP_DB, room))
+}
+
+/// How many of `levels`, windows in the order a measured edge grows through them, the word's sound goes on above `floor`. The
+/// first dip ends it, unless `past_dips` and every dip before a pause is shorter than a quiet run: recognition can mishear a
+/// word's last syllable, so the model ends the word at the dip before it, and only a pause after it tells that it is not the
+/// next word's first. An unmeasured neighbour holds the whole gap the model left, so its sound is never crossed into.
+priv fn sound_reach(levels: [f32], floor: f32, past_dips: bool) -> u64 {
+    let first: u64 = 0
+    while first < levels.len() && !(levels[first] < floor) { first += 1 }
+    if !past_dips { return first }
+    let k = first
+    while k < levels.len() {
+        let end = k
+        while end < levels.len() && levels[end] < floor { end += 1 }
+        if end == k { break }
+        // A run that reaches the limit counts only up to it, not to the end of its last window.
+        let lasts = us_at(if end == levels.len() { (end - k) * HOP } else { (end - k - 1) * HOP + WINDOW })
+        if lasts >= QUIET_RUN_US { return if lasts >= PAUSE_US { k } else { first } }
+        k = end
+        while k < levels.len() && levels[k] >= floor { k += 1 }
+    }
+    first
+}
+
+/// The level a word is spoken at: the 90th percentile of its windows.
+priv fn Levels.loudness(l: Levels, start: i64, end: i64) -> Option<f32> {
+    let first = hop(start)
+    let last = std.num.min(std.num.max(hop(end), first + 1), l.db.len())
+    if first >= last { return .None }
+    let heard = sorted(l.db.view_of()[first..last])
+    .Some(heard[(heard.len() - 1) * 9 / 10])
+}
+
+/// The middle of the quietest window from `lo` to `hi`, the one nearest `near` on a tie.
+priv fn Levels.quietest(l: Levels, lo: i64, hi: i64, near: i64) -> i64 {
+    let half = us_at(WINDOW / 2)
+    let best: Option<(f32, i64)> = .None
+    let at = near
+    if l.db.is_empty() { return near }
+    for k in hop(std.num.max(lo - half, 0))..=std.num.min(hop(std.num.max(hi - half, 0)), l.db.len() - 1) {
+        let t = us_at(k * HOP) + half
+        if t < lo || t > hi { continue }
+        let away = if t > near { t - near } else { near - t }
+        let better = if best is .Some((db, other)) { l.db[k] < db || l.db[k] == db && away < other } else { true }
+        if better {
+            best = .Some((l.db[k], away))
+            at = t
+        }
+    }
+    at
+}

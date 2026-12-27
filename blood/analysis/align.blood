@@ -1,0 +1,539 @@
+/// Word times measured in the sound. Whisper's word times are estimates, often 100–300 ms off in connected Czech speech,
+/// where `align_words` finds no pause to correct them. A wav2vec2 CTC model of the transcript's language hears which letter
+/// is spoken in every 20 ms frame; the Viterbi path that spells Whisper's words in order through those frames gives each
+/// word where its letters are heard. Words the model cannot spell (numbers, abbreviations, letters outside its alphabet)
+/// take the stretch between their measured neighbours. Without a model for the language, or where the model and the text
+/// disagree, the words keep Whisper's times.
+namespace nz.analysis
+
+/// A word timing model for one language, downloaded on first use.
+@derive(Eq, Show)
+pub struct AlignModel {
+    pub language: str
+    /// What transcripts record as their alignment.
+    pub id: str
+    pub file: str
+    pub url: str
+    pub size: u64
+    pub sha256: str
+}
+
+/// GGUF conversions of Apache-2.0 wav2vec2 CTC models: comodoro/wav2vec2-xls-r-300m-cs-250 (the Czech model WhisperX aligns
+/// with), quantised to 8 bits, and facebook/wav2vec2-base-960h.
+pub fn align_models() -> Vec<AlignModel> {
+    [
+        AlignModel {
+            language: "cs",
+            id: "wav2vec2-xls-r-300m-cs-250-q8_0",
+            file: "wav2vec2-xls-r-300m-cs-250-q8_0.gguf",
+            url: "https://huggingface.co/cstr/wav2vec2-xls-r-300m-cs-250-GGUF/resolve/a264af811793d1f32a6ff3ce7de7ad9b2dcfdd40/wav2vec2-xls-r-300m-cs-250-q8_0.gguf",
+            size: 373328224,
+            sha256: "bde0e0d90ae14c60ffea627ccdd7ba263ea6d4a3d27882476fce32a257914eb8",
+        },
+        AlignModel {
+            language: "en",
+            id: "wav2vec2-base-960h-f16",
+            file: "wav2vec2-base-960h.gguf",
+            url: "https://huggingface.co/cstr/wav2vec2-base-960h-GGUF/resolve/7c025ea07cffc65b211b360e5865dfe59df7e8af/wav2vec2-base-960h.gguf",
+            size: 206939264,
+            sha256: "298d900e715936118c1476a5b246ceda08c1942411d350f38ccb02da1eac3cf7",
+        },
+    ]
+}
+
+/// The word timing model for `language`, if there is one.
+pub fn align_model(language: str) -> Option<AlignModel> {
+    for m in align_models() { if m.language == language { return .Some(m.clone()) } }
+    .None
+}
+
+/// A loaded word timing model. Plain data, so the threads of a scope share it.
+pub struct Aligner { priv model: nz.analysis.wav2vec2.Wav2Vec2, priv alphabet: nz.analysis.align.Alphabet }
+
+/// What a word timing model heard of a transcript's spans while recognition went on, by the samples each span was heard in.
+/// Measuring the transcript takes a span from here when its sound is still the same. Another thread gets a `share` of it.
+pub linear struct Heard {
+    priv at: std.sync.Shared<std.sync.Mutex<Map<(u64, u64), nz.analysis.align.Emissions>>>
+}
+
+pub fn Heard.new() -> Heard {
+    Heard { at: std.sync.Shared.new_mutex(Map.new<(u64, u64), nz.analysis.align.Emissions>()) }
+}
+
+pub fn Heard.share(h: Heard) -> Heard { Heard { at: h.at.share() } }
+
+pub fn Heard.close(move h: Heard) {
+    let Heard { at } = move h
+    std.sync.Shared.release_mutex(move at)
+}
+
+fn Heard.take(h: Heard, sound: (u64, u64)) -> Option<nz.analysis.align.Emissions> {
+    std.sync.Shared.with_mutex(h.at) { mut spans => spans.remove(sound) }
+}
+
+fn Heard.has(h: Heard, sound: (u64, u64)) -> bool {
+    std.sync.Shared.with_mutex(h.at) { mut spans => spans.contains(sound) }
+}
+
+fn Heard.keep(h: Heard, sound: (u64, u64), move emissions: nz.analysis.align.Emissions) {
+    let own: Option<nz.analysis.align.Emissions> = .Some(move emissions)
+    std.sync.Shared.with_mutex(h.at) { mut spans =>
+        if move std.mem.take(mut own) is .Some(e) { spans.insert(sound, move e) }
+    }
+}
+
+/// Where a word was heard by `Aligner.follow`.
+@derive(Copy, Eq, Show)
+pub enum Followed {
+    At { start_us: i64, end_us: i64 }
+    /// Not said, or not clearly.
+    Lost
+    Unspelled
+}
+
+/// What measuring word times needs.
+pub bundle Timing = { std.tasks.Tasks, nz.analysis.native.Speech }
+
+pub fn Aligner.load(path: str) -> Aligner needs { std.sys.Fs, std.tasks.Tasks } fails { nz.engine.Error } {
+    let model = nz.analysis.wav2vec2.Wav2Vec2.load(path)?
+    let alphabet = nz.analysis.align.Alphabet.new(model.tokens, model.blank)?
+    Aligner { model, alphabet }
+}
+
+/// Moves `words` of 16 kHz mono `audio` to where the model hears them. Returns, for each word, whether its times were
+/// measured; the others keep Whisper's estimate between measured neighbours. Text and order never change.
+pub fn Aligner.align(
+    a: Aligner,
+    mut words: Vec<nz.model.speech.Word>,
+    audio: [f32],
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> Vec<bool> needs { Timing } fails { nz.engine.Error } {
+    let (placed, _) = a.align_heard(mut words, audio, .None, false, { => cancelled() }, { p => progress(p) })?
+    placed
+}
+
+/// Where 16 kHz mono `audio` says each of `words`, which are all it should say, in microseconds. Unlike `align` it takes no
+/// estimates, and tells a word that was not said from one the model cannot spell.
+pub fn Aligner.follow(
+    a: Aligner, words: [str], audio: [f32], cancelled: () -> bool,
+) -> Vec<Followed> needs { Timing } fails { nz.engine.Error } {
+    if audio.len() <= nz.analysis.wav2vec2.RECEPTIVE { return Vec.filled<Followed>(words.len(), .Lost) }
+    let emissions = a.emissions(audio, { => cancelled() })?
+    let texts: Vec<nz.model.speech.Word> = []
+    for word in words {
+        texts.push(nz.model.speech.Word { start_us: 0, end_us: 0, text: word.clone(), probability: 1.0 })
+    }
+    let placed = a.place(texts, emissions, 0, nz.analysis.align.MIN_FOLLOWED_PROBABILITY)
+    let out: Vec<Followed> = []
+    for i in 0..words.len() {
+        out.push(if placed[i] is .Some((start_us, end_us)) {
+            Followed.At { start_us, end_us }
+        } else if a.alphabet.spell(words[i]) is .Letters(_) {
+            Followed.Lost
+        } else {
+            Followed.Unspelled
+        })
+    }
+    out
+}
+
+/// Hears the spans of `words`, the transcript so far, that later words have closed, in the sound `align` will hear them in,
+/// so measuring the finished transcript finds them heard. Recognition waits for the GPU meanwhile, which leaves the cores
+/// to this. Returns early once `stop` says so.
+pub fn Aligner.hear_closed(
+    a: Aligner, words: [nz.model.speech.Word], audio: [f32], heard: Heard, stop: () -> bool,
+) needs { Timing } {
+    let duration = nz.analysis.speech.sample_us(audio.len())
+    let spans = nz.analysis.align.spans(words)
+    for k in 1..std.num.max(spans.len(), 1) {
+        let span = spans[k - 1]
+        if !nz.analysis.align.after_pause(words, span.0) { continue }
+        let (first, last) = nz.analysis.align.sound_of(words, span, duration, audio.len())
+        if last <= first + nz.analysis.wav2vec2.RECEPTIVE || heard.has((first, last)) { continue }
+        if stop() { return }
+        if (try a.emissions(audio[first..last], { => stop() })) is .Ok(emissions) {
+            heard.keep((first, last), emissions.clone())
+        }
+    }
+}
+
+namespace nz.analysis.align
+
+priv const RATE: u64 = 16000
+priv const FRAME_US: i64 = 20000
+/// Words this far apart in Whisper's times are aligned separately.
+priv const SPAN_GAP_US: i64 = 1000000
+/// Sound around a span's words, for Whisper's estimates that start late or end early.
+priv const SPAN_PAD_US: i64 = 500000
+/// A span this long is split at its widest gap; the path's memory grows with frames x letters.
+priv const MAX_SPAN_US: i64 = 120000000
+/// The model hears at most this much at once, with context on both sides of what it keeps.
+priv const WINDOW: u64 = 320000
+priv const CONTEXT: u64 = 32000
+/// The forced path may cost this much more per frame than the model's own best guess before the text and the sound are taken
+/// to disagree (a hallucinated sentence, music, another language).
+const MAX_DISAGREEMENT: f32 = 1.0
+/// A word whose letters the model hears less surely than this keeps Whisper's estimate.
+priv const MIN_WORD_PROBABILITY: f32 = 0.1
+/// The same for a word somebody should have said: at 0.1 "spolu" passed for "doma". Of 319 words said right, none was under
+/// this.
+const MIN_FOLLOWED_PROBABILITY: f32 = 0.25
+/// The least share of a gap an unmeasured word gets, whatever Whisper's estimate of its length.
+priv const MIN_SHARE_US: i64 = 100000
+/// Further than this from Whisper's estimate, the path found some other sound.
+priv const MAX_SHIFT_US: i64 = 1500000
+/// Spans the model hears at once, each on all cores: one alone left most cores waiting between its matrix products.
+priv const HEARD_AT_ONCE: u64 = 4
+priv const ASK_EVERY_NS: u64 = 100_000_000
+
+/// Log-probabilities, frames x tokens.
+struct Emissions { frames: u64, tokens: u64, data: Vec<f32> }
+
+fn Emissions.row(e: Emissions, t: u64) -> [f32] from { e } { e.data.view_of()[t * e.tokens..(t + 1) * e.tokens] }
+
+/// `Aligner.align`, which takes from `early` what was heard already and answers also with the words the model itself would
+/// write when they are `wanted`.
+fn nz.analysis.Aligner.align_heard(
+    a: nz.analysis.Aligner,
+    mut words: Vec<nz.model.speech.Word>,
+    audio: [f32],
+    early: Option<view nz.analysis.Heard>,
+    wanted: bool,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> (Vec<bool>, Vec<nz.model.speech.Word>) needs { nz.analysis.Timing } fails { nz.engine.Error } {
+    let placed: Vec<bool> = Vec.filled<bool>(words.len(), false)
+    let greedy: Vec<nz.model.speech.Word> = []
+    let duration = nz.analysis.speech.sample_us(audio.len())
+    let spans = spans(words)
+    // Each span counts by its length in Whisper's times, which the work follows.
+    let lengths: Vec<i64> = []
+    let total: i64 = 0
+    // The model hears the spans ahead, several at once, in the sound Whisper's times give them. Placing a span can move where
+    // the next one's sound starts; that span is heard again. One that follows the one before without a pause starts where that
+    // one's placing ends: it is heard once that is placed.
+    let sounds: Vec<(u64, u64)> = []
+    let ahead_of_time: Vec<bool> = []
+    let ahead: Vec<Option<Emissions>> = []
+    for span in spans {
+        let length = std.num.max(words[span.1 - 1].end_us - words[span.0].start_us, 1)
+        lengths.push(length)
+        total += length
+        let sound = sound_of(words, span, duration, audio.len())
+        sounds.push(sound)
+        ahead_of_time.push(after_pause(words, span.0))
+        ahead.push(if early is .Some(heard) { heard.take(sound) } else { .None })
+    }
+    let whole = total.to_f32()
+    let done = a.hear_ahead(
+        audio, sounds, ahead_of_time, mut ahead, lengths, { => cancelled() }, { d => progress(d.to_f32() / whole) },
+    )?
+    for k in 0..spans.len() {
+        if cancelled() { fail nz.analysis.speech.cancelled_error() }
+        let span = spans[k]
+        let (first, last) = sound_of(words, span, duration, audio.len())
+        if last <= first + nz.analysis.wav2vec2.RECEPTIVE { continue }
+        let known: Option<Emissions> = std.mem.take(mut ahead[k])
+        let emissions = match move known {
+            .Some(e) if sounds[k] == (first, last) => e,
+            _ => a.emissions(audio[first..last], { => cancelled() })?,
+        }
+        if !ahead_of_time[k] {
+            done += lengths[k]
+            progress(done.to_f32() / whole)
+        }
+        let origin = nz.analysis.speech.sample_us(first)
+        if wanted { a.push_greedy(emissions, origin, mut greedy) }
+        let times = a.place(words.view_of()[span.0..span.1], emissions, origin, MIN_WORD_PROBABILITY)
+        for i in 0..times.len() {
+            let .Some((start, end)) = times[i] else { continue }
+            let at = span.0 + i
+            if std.i64.abs(start - words[at].start_us) > MAX_SHIFT_US { continue }
+            words[at].start_us = start
+            words[at].end_us = end
+            placed[at] = true
+        }
+        fill_between(mut words, placed, span.0, span.1)
+    }
+    keep_order(mut words, duration)
+    (placed, greedy)
+}
+
+/// Hears each span's sound `wanted` and not in `heard` yet, `HEARD_AT_ONCE` spans at a time, each on all cores, with
+/// `progress` as they finish. A span too short to hear stays without. Returns the length of the spans heard so far, as
+/// `progress` counts.
+priv fn nz.analysis.Aligner.hear_ahead(
+    a: nz.analysis.Aligner,
+    audio: [f32],
+    sounds: [(u64, u64)],
+    wanted: [bool],
+    mut heard: Vec<Option<Emissions>>,
+    lengths: [i64],
+    cancelled: () -> bool,
+    progress: (i64) -> (),
+) -> i64 needs { nz.analysis.Timing } fails { nz.engine.Error } {
+    let missing: Vec<u64> = []
+    let done: i64 = 0
+    for k in 0..sounds.len() {
+        if !wanted[k] { continue }
+        if heard[k].is_some() { done += lengths[k] } else { missing.push(k) }
+    }
+    progress(done)
+    if missing.is_empty() {
+        if cancelled() { fail nz.analysis.speech.cancelled_error() }
+        return done
+    }
+    let next = std.sync.Atomic.new<u64>(0)
+    let stop = std.sync.Atomic.new<bool>(false)
+    let results = std.sync.Channel.unbounded<(u64, Result<Emissions, nz.engine.Error>)>()
+    let stopped = false
+    let failed: Option<nz.engine.Error> = .None
+    scope {
+        let work = fork {
+            std.tasks.parallel_for(HEARD_AT_ONCE, { _ => a.hear_next(audio, sounds, missing, next, stop, results) })
+            std.sync.Channel.close(results)
+        }
+        while true {
+            match move results.recv_timeout(ASK_EVERY_NS) {
+                .Ok((k, .Ok(emissions))) => {
+                    done += lengths[k]
+                    progress(done)
+                    if emissions.frames > 0 { heard[k] = .Some(move emissions) }
+                }
+                .Ok((_, .Err(why))) => {
+                    if failed.is_none() { failed = .Some(why) }
+                    stop.store(true, .Relaxed)
+                }
+                .Err(.Timeout) => {}
+                .Err(.Closed) => break
+            }
+            if !stopped && cancelled() {
+                stopped = true
+                stop.store(true, .Relaxed)
+            }
+        }
+        work.join_ok()
+    }
+    std.sync.Channel.release(move results)
+    if stopped { fail nz.analysis.speech.cancelled_error() }
+    if failed is .Some(why) { fail why.clone() }
+    done
+}
+
+/// Hears one missing span after another. One too short to hear answers with no frames.
+priv fn nz.analysis.Aligner.hear_next(
+    a: nz.analysis.Aligner,
+    audio: [f32],
+    sounds: [(u64, u64)],
+    missing: [u64],
+    next: std.sync.Atomic<u64>,
+    stop: std.sync.Atomic<bool>,
+    results: std.sync.Channel<(u64, Result<Emissions, nz.engine.Error>)>,
+) needs { nz.analysis.Timing } {
+    while !stop.load(.Relaxed) {
+        let i = next.fetch_add(1, .Relaxed)
+        if i >= missing.len() { return }
+        let (first, last) = sounds[missing[i]]
+        let emissions: Result<Emissions, nz.engine.Error> = if last > first + nz.analysis.wav2vec2.RECEPTIVE {
+            try a.emissions(audio[first..last], { => stop.load(.Relaxed) })
+        } else {
+            .Ok(Emissions { frames: 0, tokens: 0, data: [] })
+        }
+        if results.send((missing[i], move emissions)).is_err() { return }
+    }
+}
+
+/// The words the model hears by itself, from what it holds most likely in every frame.
+priv fn nz.analysis.Aligner.push_greedy(
+    a: nz.analysis.Aligner, emissions: Emissions, origin: i64, mut words: Vec<nz.model.speech.Word>,
+) {
+    let (blank, separator) = (a.alphabet.blank, a.alphabet.separator)
+    let previous = blank
+    let (text, start_us, end_us) = ("", origin, origin)
+    for frame in 0..=emissions.frames {
+        // One separator more ends the last word.
+        let best = separator
+        if frame < emissions.frames {
+            let row = emissions.row(frame)
+            best = 0
+            for i in 1..row.len() { if row[i] >= row[best] { best = i } }
+        }
+        if best != blank && best != separator {
+            if text.is_empty() { start_us = origin + frame.to_i64() * FRAME_US }
+            if best != previous { text.push(a.model.tokens[best]) }
+            end_us = origin + (frame.to_i64() + 1) * FRAME_US
+        } else if best == separator && !text.is_empty() {
+            words.push(nz.model.speech.Word { start_us, end_us, text: text.clone(), probability: 1.0 })
+            text = ""
+        }
+        previous = best
+    }
+}
+
+/// Log-probabilities, frames x tokens, of `audio`, computed in windows with context so a long stretch costs no more memory
+/// than one window.
+fn nz.analysis.Aligner.emissions(
+    a: nz.analysis.Aligner, audio: [f32], cancelled: () -> bool,
+) -> Emissions needs { nz.analysis.Timing } fails { nz.engine.Error } {
+    let tokens = a.model.tokens.len()
+    if audio.len() <= WINDOW {
+        let data = a.model.log_probs(audio, { => cancelled() })?
+        return Emissions { frames: data.len() / tokens, tokens, data }
+    }
+    let stride = nz.analysis.wav2vec2.STRIDE
+    let total = a.model.frames(audio.len())
+    let keep = (WINDOW - 2 * CONTEXT) / stride
+    let data: Vec<f32> = Vec.with_capacity<f32>(total * tokens)
+    let frame: u64 = 0
+    while frame < total {
+        // Window starts stay on the frame grid, so its frames continue the ones before.
+        let at = frame * stride
+        let start = if at > CONTEXT { (at - CONTEXT) / stride * stride } else { 0u64 }
+        let end = std.num.min((frame + keep) * stride + CONTEXT + nz.analysis.wav2vec2.RECEPTIVE, audio.len())
+        let window = a.model.log_probs(audio[start..end], { => cancelled() })?
+        let offset = frame - start / stride
+        let have = window.len() / tokens
+        let take = std.num.min(std.num.min(keep, total - frame), if have > offset { have - offset } else { 0u64 })
+        if take == 0 { fail nz.engine.Error.new("Word timing window ended early") }
+        for v in window.view_of()[offset * tokens..(offset + take) * tokens] { data.push(v) }
+        frame += take
+    }
+    Emissions { frames: data.len() / tokens, tokens, data }
+}
+
+/// Start and end of each word in the stretch whose frames begin at `origin_us`, where the path measured it. None for words it
+/// could not spell or heard less surely than `least`, and for all words when the text and the sound disagree.
+fn nz.analysis.Aligner.place(
+    a: nz.analysis.Aligner, words: [nz.model.speech.Word], emissions: Emissions, origin_us: i64, least: f32,
+) -> Vec<Option<(i64, i64)>> {
+    let labels: Vec<Label> = []
+    // The labels of each word, none for one the model cannot spell.
+    let own: Vec<(u64, u64)> = []
+    for word in words {
+        let spelling = a.alphabet.spell(word.text)
+        if spelling is .Silent {
+            own.push((0, 0))
+            continue
+        }
+        if !labels.is_empty() { labels.push(.Token(a.alphabet.separator)) }
+        let from = labels.len()
+        match spelling {
+            .Letters(ids) => {
+                for id in ids { labels.push(.Token(id)) }
+                own.push((from, labels.len()))
+            }
+            .Unknown(count) => {
+                for _ in 0..count { labels.push(.Any) }
+                own.push((0, 0))
+            }
+            .Silent => {}
+        }
+    }
+    let times: Vec<Option<(i64, i64)>> = Vec.filled<Option<(i64, i64)>>(words.len(), .None)
+    let .Some(path) = viterbi(emissions, labels, a.alphabet.blank) else { return times }
+    if path.disagreement > MAX_DISAGREEMENT { return times }
+    for i in 0..words.len() {
+        let (from, to) = own[i]
+        if from == to { continue }
+        let sum: f32 = 0.0
+        for k in from..to { sum += path.probability[k] }
+        if sum / (to - from).to_f32() < least { continue }
+        let start = origin_us + path.spans[from].0.to_i64() * FRAME_US
+        times[i] = .Some((start, origin_us + (path.spans[to - 1].1.to_i64() + 1) * FRAME_US))
+    }
+    times
+}
+
+/// Whether the span from word `first` on starts after a pause, not where a long span was split: then where it is heard does
+/// not depend on placing the span before.
+fn after_pause(words: [nz.model.speech.Word], first: u64) -> bool {
+    first == 0 || words[first].start_us - words[first - 1].end_us >= SPAN_GAP_US
+}
+
+/// The samples a span is heard in: its words with `SPAN_PAD_US` around them, but not past halfway to the words beside it.
+fn sound_of(words: [nz.model.speech.Word], span: (u64, u64), duration: i64, samples: u64) -> (u64, u64) {
+    let (first, end) = span
+    let from = if first == 0 { 0 } else { (words[first - 1].end_us + words[first].start_us) / 2 }
+    let to = if end < words.len() { (words[end - 1].end_us + words[end].start_us) / 2 } else { duration }
+    let lo = std.num.max(std.num.max(words[first].start_us - SPAN_PAD_US, from), 0)
+    let hi = std.num.min(std.num.min(words[end - 1].end_us + SPAN_PAD_US, to), duration)
+    (us_sample(lo), std.num.min(us_sample(hi), samples))
+}
+
+priv fn us_sample(us: i64) -> u64 { std.num.max(us, 0).to_u64() * RATE / 1000000 }
+
+/// Runs of words close together in Whisper's times, from the first word up to the one after the last.
+fn spans(words: [nz.model.speech.Word]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..words.len() {
+        let n = out.len()
+        if n > 0 && words[i].start_us - words[i - 1].end_us < SPAN_GAP_US &&
+            words[i].end_us - words[out[n - 1].0].start_us < MAX_SPAN_US
+        {
+            out[n - 1].1 = i + 1
+        } else {
+            out.push((i, i + 1))
+        }
+    }
+    out
+}
+
+/// Words from `first` up to `end`, one span, without a measured time share the stretch between their measured neighbours in
+/// proportion to Whisper's durations, so cutting them removes exactly what lies between. At the span's edges they keep
+/// Whisper's time, kept off their measured neighbour.
+fn fill_between(mut words: Vec<nz.model.speech.Word>, placed: [bool], first: u64, end: u64) {
+    let i = first
+    while i < end {
+        if placed[i] {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < end && !placed[i] { i += 1 }
+        let (left, right) = (from > first, i < end)
+        if left && right {
+            let start = words[from - 1].end_us
+            let gap = std.num.max(words[i].start_us, start) - start
+            // Whisper's durations, at least a short syllable each: it gives some words none.
+            let lengths: Vec<i64> = []
+            let total: i64 = 0
+            for j in from..i {
+                let length = std.num.max(words[j].end_us - words[j].start_us, MIN_SHARE_US)
+                lengths.push(length)
+                total += length
+            }
+            let at = start
+            let sum: i64 = 0
+            for j in from..i {
+                sum += lengths[j - from]
+                let stop = start + gap * sum / total
+                words[j].start_us = at
+                words[j].end_us = stop
+                at = stop
+            }
+        } else if left {
+            let start = words[from - 1].end_us
+            for j in from..i {
+                words[j].start_us = std.num.max(words[j].start_us, start)
+                words[j].end_us = std.num.max(words[j].end_us, words[j].start_us)
+            }
+        } else if right {
+            let stop = words[i].start_us
+            for j in from..i {
+                words[j].end_us = std.num.min(words[j].end_us, stop)
+                words[j].start_us = std.num.min(words[j].start_us, words[j].end_us)
+            }
+        }
+    }
+}
+
+/// In order, without overlap, inside the recording.
+priv fn keep_order(mut words: Vec<nz.model.speech.Word>, duration: i64) {
+    let floor: i64 = 0
+    for i in 0..words.len() {
+        words[i].start_us = std.num.clamp(words[i].start_us, floor, std.num.max(duration, floor))
+        words[i].end_us = std.num.clamp(words[i].end_us, words[i].start_us, std.num.max(duration, words[i].start_us))
+        floor = words[i].end_us
+    }
+}

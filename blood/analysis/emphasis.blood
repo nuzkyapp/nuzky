@@ -39,6 +39,85 @@ pub fn key_words(words: [nz.model.speech.TimelineWord], energy: [Energy]) -> Vec
     nz.analysis.emphasis.key_words(words, energy)
 }
 
+/// Punch-ins from the words of a timeline, as often and as far as proposed when nothing is asked for. Fails with
+/// `AUDIO_NOT_READY` when the sound of a file they are said in is not prepared yet.
+pub fn emphasis(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+) -> Vec<Zoom> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    emphasis_paced(project, words, sources, cache, .None)?
+}
+
+/// `emphasis` as often and as far as a style or template punches in.
+pub fn emphasis_paced(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+    punch: Option<Punch>,
+) -> Vec<Zoom> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    if punch is .Some(p) && p.per_minute <= 0.0 { return [] }
+    let energy = word_energy(project, words, sources, cache)?
+    nz.analysis.emphasis.select_paced(words, energy, project.duration_us(), punch)
+}
+
+/// `emphasis` as a job: it prepares the sound first where it is missing, says how far it is and can be stopped.
+pub fn emphasis_cancellable(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> Vec<Zoom> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let spans = nz.analysis.emphasis.word_spans(words, sources)
+    let energy = nz.analysis.emphasis.measure(project, spans, cache, .Prepare, { => cancelled() }, { p => progress(p) })?
+    nz.analysis.emphasis.select_paced(words, energy, project.duration_us(), .None)
+}
+
+/// The sound of every word. Fails with `AUDIO_NOT_READY` when the sound of a file is not prepared yet.
+pub fn word_energy(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+) -> Vec<Energy> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let spans = nz.analysis.emphasis.word_spans(words, sources)
+    nz.analysis.emphasis.measure(project, spans, cache, .Refuse, { => false }, { _ => () })?
+}
+
+/// The same without the words of files whose sound is not prepared yet, which stay unmeasured.
+pub fn prepared_word_energy(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+) -> Vec<Energy> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let spans = nz.analysis.emphasis.word_spans(words, sources)
+    nz.analysis.emphasis.measure(project, spans, cache, .Skip, { => false }, { _ => () })?
+}
+
+/// The sound of every word and of what follows it until the next one of the same clip, preparing it first where it is
+/// missing.
+pub fn speech_energy(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> SpeechEnergy needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let spans = nz.analysis.emphasis.word_spans(words, sources)
+    spans.append_move(nz.analysis.emphasis.gap_spans(words, spans))
+    let energy = nz.analysis.emphasis.measure(project, spans, cache, .Prepare, { => cancelled() }, { p => progress(p) })?
+    SpeechEnergy {
+        words: energy.view_of()[0..words.len()].to_vec(),
+        gaps: energy.view_of()[words.len()..energy.len()].to_vec(),
+    }
+}
+
 namespace nz.analysis.emphasis
 
 /// A pause this long ends a sentence, as in get_transcript and the retake analysis.
@@ -71,9 +150,8 @@ priv const MIN_NUMBER_SPACING_US: i64 = 1200000
 /// A capital after a pause this long may start a sentence rather than a name.
 priv const MAX_NAME_GAP_US: i64 = 300000
 
-/// Samples a second and channels of the sound caches.
+/// Samples a second of the sound caches.
 priv const SAMPLE_RATE: i64 = 48000
-priv const CHANNELS: u64 = 2
 
 /// A stretch of a file's sound.
 @derive(Eq, Show) struct Span { asset_id: str, from_us: i64, to_us: i64 }
@@ -118,15 +196,76 @@ priv fn frame_at(us: i64, frames: u64) -> u64 {
     std.num.min(whole + ((us % 1000000) * SAMPLE_RATE / 1000000).to_u64(), frames)
 }
 
-/// The sound of a stretch in `samples`, the two channels of its whole file.
-fn energy_of(samples: [f32], from_us: i64, to_us: i64) -> nz.analysis.Energy {
-    let frames = samples.len / CHANNELS
+/// The sound of a stretch in the samples of its whole file.
+fn energy_of<S: nz.engine.audio.Sound>(sound: S, from_us: i64, to_us: i64) -> nz.analysis.Energy {
+    let frames = sound.count() / nz.model.CHANNELS
     let from = frame_at(from_us, frames)
     let to = std.num.max(frame_at(to_us, frames), from)
-    let heard = samples[from * CHANNELS..to * CHANNELS]
     let sum = 0.0
-    for s in heard { sum += s.to_f64() * s.to_f64() }
-    nz.analysis.Energy { sum, samples: heard.len }
+    for i in from * nz.model.CHANNELS..to * nz.model.CHANNELS {
+        let s = sound.at(i).to_f64()
+        sum += s * s
+    }
+    nz.analysis.Energy { sum, samples: (to - from) * nz.model.CHANNELS }
+}
+
+/// What to do for a file whose sound is not prepared.
+@derive(Copy, Eq) enum Unprepared { Refuse, Skip, Prepare }
+
+/// The share of the progress preparing a file's sound takes; measuring it takes the rest.
+priv const PREPARING_SHARE: f32 = 0.95
+priv const WORDS_BETWEEN_STOP_CHECKS: u64 = 256
+
+/// The sound of every stretch, file by file.
+fn measure(
+    project: nz.model.Project,
+    spans: [Span],
+    cache: str,
+    unprepared: Unprepared,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> Vec<nz.analysis.Energy> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let out: Vec<nz.analysis.Energy> = Vec.filled<nz.analysis.Energy>(spans.len(), nz.analysis.Energy {})
+    let of_asset: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new<str, Vec<u64>>()
+    for i in 0..spans.len() {
+        let list = of_asset.remove(spans[i].asset_id) ?? []
+        list.push(i)
+        of_asset.insert(spans[i].asset_id.clone(), list)
+    }
+    let total = std.num.max(spans.len(), 1).to_f32()
+    let measured: u64 = 0
+    for (asset_id, own) in of_asset.entries_cloned() {
+        let count = own.len().to_f32()
+        let before = measured.to_f32()
+        measured += own.len()
+        let .Some(asset) = project.asset(asset_id) else { continue }
+        let measuring_from: f32 = 0.0
+        if !nz.engine.files.exists(nz.engine.audio.pcm_path(cache, asset)) {
+            if unprepared == .Skip { continue }
+            if unprepared == .Refuse {
+                fail nz.engine.Error.new(
+                    "AUDIO_NOT_READY: the sound of ${asset.name} is still being prepared; try again in a moment",
+                )
+            }
+            if !nz.engine.files.is_file(asset.path) { fail nz.engine.Error.new("MEDIA_MISSING: ${asset.path}") }
+            let _ = nz.engine.audio.ensure_pcm(cache, asset, { p =>
+                if cancelled() { fail nz.analysis.audio.cancelled_error() }
+                progress((before + count * p * PREPARING_SHARE) / total)
+            }) catch { e => fail e.within("Preparing the sound of ${asset.path}") }
+            measuring_from = PREPARING_SHARE
+        }
+        let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+        defer nz.engine.audio.Pcm.close(move pcm)
+        for k in 0..own.len() {
+            if k % WORDS_BETWEEN_STOP_CHECKS == 0 {
+                if cancelled() { fail nz.analysis.audio.cancelled_error() }
+                progress((before + count * (measuring_from + (1.0 - measuring_from) * k.to_f32() / count)) / total)
+            }
+            out[own[k]] = energy_of(pcm.samples(), spans[own[k]].from_us, spans[own[k]].to_us)
+        }
+        progress((before + count) / total)
+    }
+    out
 }
 
 priv fn exclaims(word: nz.model.speech.TimelineWord) -> bool { nz.unicode.trim_end(word.text).ends_with("!") }
