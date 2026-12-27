@@ -1,0 +1,299 @@
+namespace nz.skia
+
+@derive(Copy) struct Rng { state: u64 }
+
+@overflow(wrap)
+priv fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state + 0x9E3779B97F4A7C15
+    let z = (r.state ^ (r.state >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+priv fn Rng.pick(mut r: Rng, n: u64) -> u64 { r.next() % n }
+
+priv fn Rng.byte(mut r: Rng) -> u8 { r.pick(256).to_u8() }
+
+priv fn Rng.num(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * (r.pick(1000001).to_f32() / 1000000.0) }
+
+@derive(Copy) struct Digest { hash: u64 = 0xcbf29ce484222325 }
+
+@overflow(wrap)
+priv fn Digest.byte(mut d: Digest, b: u8) { d.hash = (d.hash ^ b.to_u64()) * 0x100000001b3 }
+
+priv fn Digest.bytes(mut d: Digest, bytes: [u8]) { for b in bytes { d.byte(b) } }
+
+priv fn Digest.float(mut d: Digest, x: f32) {
+    let bits = (x + 0.0).to_bits()
+    for i in 0..4u32 { d.byte((bits >> (i * 8)).to_u8()) }
+}
+
+priv fn Digest.rect(mut d: Digest, r: Rect) { for x in [r.left, r.top, r.right, r.bottom] { d.float(x) } }
+
+priv fn Digest.path(mut d: Digest, p: Path) {
+    for v in p.verbs {
+        d.byte(match v { .Move => 0, .Line => 1, .Quad => 2, .Cubic => 3, .Close => 4 })
+    }
+    for q in p.points {
+        d.float(q.x)
+        d.float(q.y)
+    }
+    d.rect(p.bounds)
+}
+
+priv fn coord(mut r: Rng, mode: u64) -> f32 {
+    if mode == 0 { return r.num(5.0, 95.0) }
+    if mode == 1 { return r.num(-60.0, 160.0) }
+    if mode == 2 { return r.num(-3000.0, 3000.0) }
+    if mode == 3 { return r.pick(50).to_f32() * 2.5 - 10.0 }
+    if mode == 4 { return r.num(49.0, 51.0) }
+    if mode == 5 { return r.num(-9000000.0, 9000000.0) }
+    if mode == 7 {
+        let x = r.num(-1.0, 1.0)
+        for _ in 0..r.pick(39) { x = x * 10.0 }
+        return if r.pick(4) == 0 { 1.0 / x } else { x }
+    }
+    r.num(-100.0, 9000.0)
+}
+
+priv fn point(mut r: Rng, mode: u64, mut seen: Vec<Point>) -> Point {
+    let k = r.pick(12)
+    let n = seen.len()
+    let p = if k == 0 && n > 0 {
+        seen[r.pick(n)]
+    } else if k == 1 && n > 1 {
+        let (a, b, t) = (seen[n - 1], seen[n - 2], r.num(-1.0, 2.0))
+        Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+    } else if k == 2 && n > 0 {
+        Point { x: seen[n - 1].x, y: coord(mut r, mode) }
+    } else {
+        let x = coord(mut r, mode)
+        let y = coord(mut r, mode)
+        Point { x, y }
+    }
+    seen.push(p)
+    p
+}
+
+priv fn some_shape(mut r: Rng, extreme: bool) -> Option<Path> {
+    let mode = r.pick(if extreme { 8 } else { 7 })
+    let pb = PathBuilder.new()
+    let seen: Vec<Point> = []
+    if r.pick(20) == 0 {
+        let a = point(mut r, mode, mut seen)
+        let b = point(mut r, mode, mut seen)
+        let k = r.pick(3)
+        if k == 0 { return PathBuilder.from_circle(a.x, a.y, b.x) }
+        let rect = Rect.from_ltrb(
+            std.f32.min(a.x, b.x), std.f32.min(a.y, b.y), std.f32.max(a.x, b.x), std.f32.max(a.y, b.y),
+        )?
+        return if k == 1 { PathBuilder.from_oval(rect) } else { .Some(PathBuilder.from_rect(rect)) }
+    }
+    let only = r.pick(8)
+    let start = point(mut r, mode, mut seen)
+    pb.move_to(start.x, start.y)
+    for _ in 0..1 + r.pick(9) {
+        let k = if only < 3 { only } else { r.pick(11) }
+        if k == 9 {
+            pb.close()
+            continue
+        }
+        let a = point(mut r, mode, mut seen)
+        if k == 0 || k == 3 || k == 4 {
+            pb.line_to(a.x, a.y)
+        } else if k == 10 {
+            pb.move_to(a.x, a.y)
+        } else {
+            let b = point(mut r, mode, mut seen)
+            if k == 1 || k == 5 || k == 6 {
+                pb.quad_to(a.x, a.y, b.x, b.y)
+            } else {
+                let c = point(mut r, mode, mut seen)
+                pb.cubic_to(a.x, a.y, b.x, b.y, c.x, c.y)
+            }
+        }
+    }
+    if r.pick(2) == 0 { pb.close() }
+    pb.finish()
+}
+
+priv fn some_transform(mut r: Rng) -> Transform {
+    let k = r.pick(10)
+    if k > 4 { return Transform.identity() }
+    if k == 2 { return Transform.from_rotate_at(r.num(-360.0, 360.0), 50.0, 50.0) }
+    if k == 0 {
+        let x = r.num(-30.0, 30.0)
+        return Transform.from_translate(x, r.num(-30.0, 30.0))
+    }
+    if k == 1 {
+        let x = r.num(0.1, 3.0)
+        return Transform.from_scale(x, r.num(-3.0, 3.0))
+    }
+    if k == 3 {
+        let a = r.num(-2.0, 2.0)
+        let b = r.num(-2.0, 2.0)
+        let c = r.num(-2.0, 2.0)
+        let d = r.num(-2.0, 2.0)
+        let e = r.num(-50.0, 50.0)
+        return Transform.from_row(a, b, c, d, e, r.num(-50.0, 50.0))
+    }
+    let t = Transform.from_translate(r.num(0.0, 50.0), 7.0)
+    let x = r.num(0.5, 2.0)
+    t = t.pre_scale(x, r.num(0.5, 2.0))
+    t = t.pre_rotate(r.num(0.0, 90.0))
+    t.post_translate(r.num(-9.0, 9.0), 3.0)
+}
+
+priv fn some_color(mut r: Rng) -> Color {
+    let a = r.byte()
+    let b = r.byte()
+    let c = r.byte()
+    Color.from_rgba8(a, b, c, if r.pick(3) == 0 { 255 } else { r.byte() })
+}
+
+priv fn some_rule(mut r: Rng) -> FillRule { if r.pick(2) == 0 { .Winding } else { .EvenOdd } }
+
+priv fn some_mask(mut r: Rng, w: u32, h: u32, extreme: bool) -> Mask {
+    let m = Mask { width: w, height: h, data: Vec.filled<u8>(w.to_u64() * h.to_u64(), 0) }
+    for _ in 0..1 + r.pick(2) {
+        let p = some_shape(mut r, extreme)
+        let f = some_rule(mut r)
+        let aa = r.pick(2) == 0
+        let t = some_transform(mut r)
+        if p is .Some(path) { m.fill_path(path, f, aa, t) }
+    }
+    let k = r.pick(6)
+    if k == 0 { m.invert() }
+    if k == 1 {
+        let p = some_shape(mut r, extreme)
+        let f = some_rule(mut r)
+        let t = some_transform(mut r)
+        if p is .Some(path) { m.intersect_path(path, f, true, t) }
+    }
+    m
+}
+
+priv fn some_rect(mut r: Rng) -> Option<Rect> {
+    let x = coord(mut r, 1)
+    let y = coord(mut r, 1)
+    let a = r.num(0.0, 150.0)
+    let b = r.num(0.0, 150.0)
+    let k = r.pick(3)
+    if k == 0 { return Rect.from_xywh(std.f32.floor(x), std.f32.floor(y), std.f32.floor(a), std.f32.floor(b)) }
+    Rect.from_xywh(x, y, if k == 1 { a * 0.01 } else { a }, b)
+}
+
+/// The outline drawn by a random dash or stroke; `None` when nothing is left. `lines` learns why.
+priv fn some_outline(mut r: Rng, move shape: Option<Path>, kind: u64, scale: f32, mut lines: Digest) -> Option<Path> {
+    let width = if r.pick(3) == 0 { r.num(0.0, 1.0) } else { r.num(0.0, 40.0) }
+    let miter_limit = r.num(0.5, 10.0)
+    let cap = r.pick(3)
+    let join = r.pick(4)
+    let dash: Vec<f32> = []
+    for _ in 0..2 * (1 + r.pick(2)) { dash.push(if r.pick(8) == 0 { 0.0 } else { r.num(0.0, 30.0) }) }
+    let offset = r.num(-60.0, 60.0)
+    let .Some(p) = move shape else {
+        lines.byte(9)
+        return .None
+    }
+    lines.path(p)
+    if p.compute_tight_bounds() is .Some(b) { lines.rect(b) } else { lines.byte(8) }
+    if kind >= 4 {
+        let .Some(d) = StrokeDash.new(move dash, offset) else {
+            lines.byte(7)
+            return .None
+        }
+        if p.bounds.width() + p.bounds.height() > 40000.0 { return .None }
+        let .Some(dashed) = p.dash(d, scale) else {
+            lines.byte(6)
+            return .None
+        }
+        lines.path(dashed)
+        p = move dashed
+    }
+    if kind < 3 { return .Some(move p) }
+    let stroke = Stroke {
+        width,
+        miter_limit,
+        line_cap: if cap == 0 { .Butt } else if cap == 1 { .Round } else { .Square },
+        line_join: if join == 0 { .Miter } else if join == 1 { .MiterClip } else if join == 2 { .Round } else { .Bevel },
+    }
+    let .Some(stroked) = p.stroke(stroke, scale) else {
+        lines.byte(5)
+        return .None
+    }
+    lines.path(stroked)
+    .Some(move stroked)
+}
+
+/// Digests of the outlines and of the pixels of a random drawing, `extreme` with coordinates of any size.
+@overflow(wrap)
+priv fn drawing(seed: u64, extreme: bool) -> (u64, u64) {
+    let r = Rng { state: seed * 0xD1342543DE82EF95 }
+    let lines = Digest {}
+    let pixels = Digest {}
+    let w = 1 + r.pick(130).to_u32()
+    let h = 1 + r.pick(130).to_u32()
+    let wide = r.pick(400)
+    if wide == 0 { w += 8150 }
+    if wide == 1 { h += 8150 }
+    let pix = Pixmap { width: w, height: h, data: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0) }
+    if r.pick(3) != 0 { pix.fill(some_color(mut r)) }
+    let mask: Option<Mask> = if r.pick(3) == 0 { .Some(some_mask(mut r, w, h, extreme)) } else { .None }
+    if mask is .Some(m) { pixels.bytes(m.data) }
+    for _ in 0..1 + r.pick(3) {
+        let kind = r.pick(6)
+        let t = some_transform(mut r)
+        let shade = some_color(mut r)
+        let paint = Paint { color: shade, anti_alias: r.pick(3) != 0 }
+        let f = some_rule(mut r)
+        if kind == 0 {
+            if some_rect(mut r) is .Some(rect) {
+                if mask is .Some(m) { pix.fill_rect(rect, paint, t, .Some(m)) } else { pix.fill_rect(rect, paint, t, .None) }
+            }
+            continue
+        }
+        let p = some_shape(mut r, extreme)
+        let .Some(outline) = some_outline(mut r, move p, kind, compute_resolution_scale(t), mut lines) else { continue }
+        let used = if kind >= 3 { FillRule.Winding } else { f }
+        if mask is .Some(m) {
+            pix.fill_path(outline, paint, used, t, .Some(m))
+        } else {
+            pix.fill_path(outline, paint, used, t, .None)
+        }
+    }
+    if r.pick(8) == 0 { if mask is .Some(m) { pix.apply_mask(m) } }
+    if r.pick(8) == 0 {
+        pixels.bytes(Mask.from_pixmap(pix, .Alpha).data)
+        pixels.bytes(Mask.from_pixmap(pix, .Luminance).data)
+    }
+    pixels.bytes(pix.data)
+    if some_transform(mut r).invert() is .Some(i) { for x in [i.sx, i.kx, i.ky, i.sy, i.tx, i.ty] { lines.float(x) } }
+    (lines.hash, pixels.hash)
+}
+
+/// Where 250 drawings begin and their digest, from `reference/shapes.rs`, which draws them with tiny-skia itself.
+const REFERENCE: [(u64, u64); 8] = [
+    (0, 0x85b685008dbd4a25), (250, 0x9e5f2983caf708e7), (500, 0xd986d8c3e1eec547), (750, 0x59aa549aae50e1e0),
+    (1000, 0xf5e7c968ea2c1cf8), (1250, 0x6015c44115cb112c), (2000, 0xff20a718074561ef), (2250, 0xd04c0abdb259bf59),
+]
+
+test "random drawings are those of tiny-skia" {
+    for (start, expected) in REFERENCE {
+        let all = Digest {}
+        for seed in start..start + 250 {
+            let (lines, pixels) = drawing(seed, false)
+            for hash in [lines, pixels] { for i in 0..8u32 { all.byte((hash >> (56 - i * 8)).to_u8()) } }
+        }
+        assert all.hash == expected
+    }
+}
+
+test "coordinates of any size draw without a trap" {
+    let drawn: u64 = 0
+    for seed in 0..1000u64 {
+        let _ = drawing(seed, true)
+        drawn += 1
+    }
+    assert drawn == 1000
+}

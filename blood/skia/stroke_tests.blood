@@ -1,0 +1,158 @@
+namespace nz.skia
+
+priv const COMPLEX: str =
+    "M 28.7 23.9 L 177.4 35.2 177.4 68 129.7 68 C 81.6 59.3 41.8 63.3 33.4 115.2 C 56.8 128.7 77.3 143.8 53.3 183.8 C 113.8 185.7 91 109.7 167.3 111.8 C -56.2 90.3 177.3 68 110.2 95.5"
+
+/// The digest of a stroked path.
+priv fn stroked(side: u32, d: str, paint: Paint, stroke: Stroke) -> u64 fails { std.NotFound, std.Malformed } {
+    let pixmap = square(side)
+    stroke_path(mut pixmap, path(d)?, paint, stroke, Transform.identity(), .None)?
+    digest(pixmap.data)
+}
+
+priv fn dashed(on: f32, off: f32, offset: f32) -> Stroke { Stroke { width: 2.0, dash: StrokeDash.new([on, off], offset) } }
+
+test "auto_close" {
+    let p = path("M 10 10 L 20 50 30 10 Z")?.stroke(Stroke {}, 1.0).get()?
+    let iter = PathSegmentsIter { is_auto_close: true }
+    let expected: [Option<PathSegment>; 19] = [
+        .Some(.MoveTo(Point { x: 10.485071, y: 9.878732 })), .Some(.LineTo(Point { x: 20.485071, y: 49.878731 })),
+        .Some(.LineTo(Point { x: 20.0, y: 50.0 })), .Some(.LineTo(Point { x: 19.514929, y: 49.878731 })),
+        .Some(.LineTo(Point { x: 29.514929, y: 9.878732 })), .Some(.LineTo(Point { x: 30.0, y: 10.0 })),
+        .Some(.LineTo(Point { x: 30.0, y: 10.5 })), .Some(.LineTo(Point { x: 10.0, y: 10.5 })),
+        .Some(.LineTo(Point { x: 10.0, y: 10.0 })), .Some(.LineTo(Point { x: 10.485071, y: 9.878732 })), .Some(.Close),
+        .Some(.MoveTo(Point { x: 9.3596115, y: 9.5 })), .Some(.LineTo(Point { x: 30.640388, y: 9.5 })),
+        .Some(.LineTo(Point { x: 20.485071, y: 50.121269 })), .Some(.LineTo(Point { x: 19.514929, y: 50.121269 })),
+        .Some(.LineTo(Point { x: 9.514929, y: 10.121268 })), .Some(.LineTo(Point { x: 9.3596115, y: 9.5 })),
+        .Some(.Close), .None,
+    ]
+    for segment in expected { assert iter.next(p) == segment }
+}
+
+test "cubic_1" {
+    let p = path("M 51.0161362 1511.52478 C 51.0161362 1511.52478 51.0161362 1511.52478 51.0161362 1511.52478")?
+    assert p.stroke(Stroke { width: 0.394537568 }, 1.0).is_none()
+}
+
+/// A path from the bits of its numbers: two of the start, then those of one curve or of lines.
+priv fn from_bits(bits: [u32]) -> Path fails { std.NotFound } {
+    let n: Vec<f32> = []
+    for b in bits { n.push(std.f32.from_bits(b)) }
+    let b = PathBuilder.new()
+    b.move_to(n[0], n[1])
+    if n.len() == 6 { b.quad_to(n[2], n[3], n[4], n[5]) }
+    if n.len() == 8 { b.cubic_to(n[2], n[3], n[4], n[5], n[6], n[7]) }
+    if n.len() > 8 {
+        for i in 1..n.len() / 2 { b.line_to(n[i * 2], n[i * 2 + 1]) }
+        b.close()
+    }
+    b.finish().get()?
+}
+
+test "cubic_2" {
+    let p = from_bits([
+        0x424c1086, 0x44bcf0cb, 0x424c107c, 0x44bcf0cb, 0x424c10c2, 0x44bcf0cb, 0x424c1119, 0x44bcf0ca,
+    ])?
+    assert p.stroke(Stroke { width: 0.394537568 }, 1.0).is_some()
+}
+
+test "big" {
+    let p = from_bits([
+        0x46380000, 0xc6380000, 0x46a00000, 0xc6a00000, 0x468c0000, 0xc68c0000, 0x46100000, 0xc6100000, 0x46380000,
+        0xc6380000,
+    ])?
+    assert p.stroke(Stroke { width: 1.49679073e+10 }, 1.0).is_some()
+}
+
+test "quad_stroker_one_off" {
+    let p = from_bits([0x43c99223, 0x42b7417e, 0x4285d839, 0x43ed6645, 0x43c941c8, 0x42b3ace3])?
+    assert p.stroke(Stroke { width: 164.683548 }, 1.0).is_some()
+}
+
+test "cubic_stroker_one_off" {
+    let p = from_bits([
+        0x433f5370, 0x43d1f4b3, 0x4331cb76, 0x43ea3340, 0x4388f498, 0x42f7f08d, 0x43f1cd32, 0x42802ec1,
+    ])?
+    assert p.stroke(Stroke { width: 42.835968 }, 1.0).is_some()
+}
+
+test "round_caps_and_large_scale" {
+    let pixmap = square(200)
+    let p = path("M 3.75 6.25 L 8.75 6.25")?
+    let stroke = Stroke { width: 6.0, line_cap: .Round }
+    stroke_path(mut pixmap, p, blue(true), stroke, Transform.from_scale(16.0, 16.0), .None)?
+    assert digest(pixmap.data) == 0xa31a593f83823d09
+}
+
+test "stroked circle" {
+    let pixmap = square(200)
+    let p = PathBuilder.from_circle(100.0, 100.0, 50.0).get()?
+    stroke_path(mut pixmap, p, blue(true), Stroke { width: 2.0 }, Transform.identity(), .None)?
+    assert digest(pixmap.data) == 0x3d724503be76df37
+}
+
+test "zero_len_subpath_butt_cap" {
+    assert stroked(100, "M 50 50 L 50 50", blue(true), Stroke { width: 20.0, line_cap: .Butt })? == EMPTY
+}
+
+test "zero_len_subpath_round_cap" {
+    assert stroked(100, "M 50 50 L 50 50", blue(true), Stroke { width: 20.0, line_cap: .Round })? == 0x940654df4f6f104e
+}
+
+test "zero_len_subpath_square_cap" {
+    assert stroked(100, "M 50 50 L 50 50", blue(true), Stroke { width: 20.0, line_cap: .Square })? == 0x95e9d2b4283cca65
+}
+
+test "round_cap_join" {
+    let d = "M 170 30 L 30.553378 99.048418 C 30.563658 99.066835 30.546308 99.280724 30.557592 99.305282"
+    let stroke = Stroke { width: 30.0, line_cap: .Round, line_join: .Round }
+    assert stroked(200, d, blue(true), stroke)? == 0x28f93f91d876ffa9
+}
+
+test "dash" {
+    let endless = std.f32.INFINITY
+    let none: Vec<f32> = []
+    assert StrokeDash.new(move none, 0.0).is_none()
+    assert StrokeDash.new([1.0], 0.0).is_none()
+    assert StrokeDash.new([1.0, 2.0, 3.0], 0.0).is_none()
+    assert StrokeDash.new([1.0, -2.0], 0.0).is_none()
+    assert StrokeDash.new([0.0, 0.0], 0.0).is_none()
+    assert StrokeDash.new([1.0, -1.0], 0.0).is_none()
+    assert StrokeDash.new([1.0, 1.0], endless).is_none()
+    assert StrokeDash.new([1.0, endless], 0.0).is_none()
+}
+
+test "bug_26" {
+    let p = path("M 665.54 287.3 L 675.67 273.04 675.52 271.32 674.79 269.61 674.05 268.04 672.88 266.47 671.27 264.9")?
+    assert p.dash(StrokeDash.new([6.0, 4.5], 0.0).get()?, 1.0).is_some()
+}
+
+test "crbug_140642" { assert StrokeDash.new([27734.0, 35660.0, 2157846850.0, 247.0], -248.135982067).is_some() }
+
+test "crbug_124652" { assert StrokeDash.new([837099584.0, 33450.0], -10.0).is_some() }
+
+@timeout(ms: 5000)
+test "infinite_dash" {
+    let p = path("M 0 5 L 5000000 5")?
+    assert p.dash(StrokeDash.new([0.2, 0.2], 0.0).get()?, 1.0).is_none()
+}
+
+test "dash line" { assert stroked(100, "M 10 20 L 90 80", blue(false), dashed(5.0, 10.0, 0.0))? == 0x0c7b8da6ead6af9d }
+
+test "dash quad" { assert stroked(100, "M 10 20 Q 35 75 90 80", blue(false), dashed(5.0, 10.0, 0.0))? == 0x7790226d1302b658 }
+
+test "dash cubic" {
+    assert stroked(100, "M 10 20 C 95 35 0 75 75 90", blue(false), dashed(5.0, 10.0, 0.0))? == 0xfc42c6f07329fafd
+}
+
+test "dash complex" { assert stroked(200, COMPLEX, blue(true), dashed(10.0, 5.0, 2.0))? == 0xac9843bfd986c231 }
+
+test "dash multi_subpaths" {
+    let d = "M 49 76 C 22 150 11 213 186 151 C 194 106 195 64 169 26 M 124 41 L 162 105 C 135 175 97 166 53 128 L 93 71 M 24 52 L 108 20"
+    assert stroked(200, d, blue(true), dashed(10.0, 5.0, 2.0))? == 0xe73e9338696484b2
+}
+
+test "dash closed" {
+    let d = "M 22 22 C 63 16 82 24 84 46 C 86 73 15 58 16 89 Z"
+    assert stroked(100, d, blue(true), dashed(10.0, 5.0, 2.0))? == 0xee20f67c4cdf7ea3
+}

@@ -1,0 +1,63 @@
+namespace nz.skia
+
+@derive(Copy, Eq, Show) pub struct Point { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+pub fn Point.from_xy(x: f32, y: f32) -> Point { Point { x, y } }
+
+pub fn Point.zero() -> Point { Point {} }
+
+fn Point.plus(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
+
+fn Point.minus(a: Point, b: Point) -> Point { Point { x: a.x - b.x, y: a.y - b.y } }
+
+fn Point.negated(p: Point) -> Point { Point { x: -p.x, y: -p.y } }
+
+fn Point.scaled(p: Point, scale: f32) -> Point { Point { x: p.x * scale, y: p.y * scale } }
+
+fn Point.is_zero(p: Point) -> bool { p.x == 0.0 && p.y == 0.0 }
+
+fn Point.is_finite(p: Point) -> bool { std.f32.is_finite(p.x * p.y) }
+
+fn Point.can_normalize(p: Point) -> bool {
+    std.f32.is_finite(p.x) && std.f32.is_finite(p.y) && (p.x != 0.0 || p.y != 0.0)
+}
+
+fn Point.almost_equal(p: Point, other: Point) -> bool { !p.minus(other).can_normalize() }
+
+fn Point.equals_within_tolerance(p: Point, other: Point, tolerance: f32) -> bool {
+    nz.skia.scalar.is_nearly_zero_within_tolerance(p.x - other.x, tolerance) &&
+        nz.skia.scalar.is_nearly_zero_within_tolerance(p.y - other.y, tolerance)
+}
+
+pub fn Point.dot(p: Point, other: Point) -> f32 { p.x * other.x + p.y * other.y }
+
+pub fn Point.cross(p: Point, other: Point) -> f32 { p.x * other.y - p.y * other.x }
+
+pub fn Point.length(p: Point) -> f32 {
+    let mag2 = p.x * p.x + p.y * p.y
+    if std.f32.is_finite(mag2) { return std.f32.sqrt(mag2) }
+    let (xx, yy) = (p.x.to_f64(), p.y.to_f64())
+    std.f64.sqrt(xx * xx + yy * yy).to_f32()
+}
+
+pub fn Point.distance(p: Point, other: Point) -> f32 { p.minus(other).length() }
+
+fn Point.length_sqd(p: Point) -> f32 { p.dot(p) }
+
+fn Point.distance_to_sqd(p: Point, other: Point) -> f32 {
+    let dx = p.x - other.x
+    let dy = p.y - other.y
+    dx * dx + dy * dy
+}
+
+/// The vector (x, y) with its length changed; `None` when it has no direction.
+fn Point.with_length(x: f32, y: f32, length: f32) -> Option<Point> {
+    let (xx, yy) = (x.to_f64(), y.to_f64())
+    let scale = (length.to_f64() / std.f64.sqrt(xx * xx + yy * yy)).to_f32()
+    let p = Point { x: x * scale, y: y * scale }
+    if p.can_normalize() { .Some(p) } else { .None }
+}
+
+fn Point.rotated_cw(p: Point) -> Point { Point { x: -p.y, y: p.x } }
+
+fn Point.rotated_ccw(p: Point) -> Point { Point { x: p.y, y: -p.x } }

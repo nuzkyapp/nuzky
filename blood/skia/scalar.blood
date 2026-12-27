@@ -1,0 +1,62 @@
+namespace nz.skia.scalar
+
+const SCALAR_MAX: f32 = 3.402823466e+38
+const SCALAR_NEARLY_ZERO: f32 = 0.000244140625
+const SCALAR_ROOT_2_OVER_2: f32 = 0.707106781
+const FLOAT_PI: f32 = 3.14159265
+const MAX_I32_FITS_IN_F32: f32 = 2147483520.0
+
+fn half(x: f32) -> f32 { x * 0.5 }
+
+fn ave(a: f32, b: f32) -> f32 { (a + b) * 0.5 }
+
+fn bound(x: f32, min: f32, max: f32) -> f32 { std.f32.max(std.f32.min(max, x), min) }
+
+fn is_nearly_zero(x: f32) -> bool { std.f32.abs(x) <= SCALAR_NEARLY_ZERO }
+
+fn is_nearly_zero_within_tolerance(x: f32, tolerance: f32) -> bool { std.f32.abs(x) <= tolerance }
+
+@overflow(wrap)
+fn almost_dequal_ulps(a: f32, b: f32) -> bool {
+    let a_bits = f32_as_2s_compliment(a)
+    let b_bits = f32_as_2s_compliment(b)
+    a_bits < b_bits + 16 && b_bits < a_bits + 16
+}
+
+@overflow(wrap)
+fn f32_as_2s_compliment(x: f32) -> i32 {
+    let bits = x.to_bits().to_i32()
+    if bits < 0 { -(bits & 0x7FFFFFFF) } else { bits }
+}
+
+fn saturate_from(x: f32) -> i32 {
+    let below = if x < MAX_I32_FITS_IN_F32 { x } else { MAX_I32_FITS_IN_F32 }
+    (if below > -MAX_I32_FITS_IN_F32 { below } else { -MAX_I32_FITS_IN_F32 }).to_i32()
+}
+
+fn saturate_from_f64(x: f64) -> i32 {
+    let below = if x < 2147483647.0 { x } else { 2147483647.0 }
+    (if below > -2147483648.0 { below } else { -2147483648.0 }).to_i32()
+}
+
+fn saturate_floor(x: f32) -> i32 { saturate_from(std.f32.floor(x)) }
+
+fn saturate_ceil(x: f32) -> i32 { saturate_from(std.f32.ceil(x)) }
+
+fn saturate_round(x: f32) -> i32 { saturate_from(std.f32.floor(x) + 0.5) }
+
+/// The number held between 0 and 1; 0 for one that is not finite.
+fn normalized(n: f32) -> f32 { if std.f32.is_finite(n) { bound(n, 0.0, 1.0) } else { 0.0 } }
+
+fn normalized_exclusive(n: f32) -> Option<f32> { if n > 0.0 && n < 1.0 { .Some(n) } else { .None } }
+
+fn bounded_exclusive(n: f32) -> f32 { bound(n, std.f32.EPSILON, 1.0 - std.f32.EPSILON) }
+
+/// Through `f64`, which gives the correctly rounded `f32` that the C libraries give.
+fn cos(x: f32) -> f32 { std.f64.cos(x.to_f64()).to_f32() }
+
+fn sin(x: f32) -> f32 { std.f64.sin(x.to_f64()).to_f32() }
+
+fn acos(x: f32) -> f32 { std.f64.acos(x.to_f64()).to_f32() }
+
+fn pow(x: f32, y: f32) -> f32 { std.f64.pow(x.to_f64(), y.to_f64()).to_f32() }

@@ -1,0 +1,18 @@
+namespace nz.skia
+
+/// A width and a height above 0.
+@derive(Copy, Eq, Show) pub struct IntSize { priv width: u32, priv height: u32 }
+
+pub fn IntSize.from_wh(width: u32, height: u32) -> Option<IntSize> {
+    if width == 0 || height == 0 { .None } else { .Some(IntSize { width, height }) }
+}
+
+pub fn IntSize.width(s: IntSize) -> u32 { s.width }
+
+pub fn IntSize.height(s: IntSize) -> u32 { s.height }
+
+pub fn IntSize.to_int_rect(s: IntSize, x: i32, y: i32) -> Option<IntRect> { IntRect.from_xywh(x, y, s.width, s.height) }
+
+fn IntSize.to_screen_int_rect(s: IntSize, x: u32, y: u32) -> Option<ScreenIntRect> {
+    ScreenIntRect.from_xywh(x, y, s.width, s.height)
+}

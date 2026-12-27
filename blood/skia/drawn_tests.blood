@@ -1,0 +1,67 @@
+namespace nz.skia
+
+@overflow(wrap)
+fn digest(bytes: [u8]) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    for b in bytes { hash = (hash ^ b.to_u64()) * 0x100000001b3 }
+    hash
+}
+
+const EMPTY: u64 = 0x600f98ab98233825
+
+fn blue(anti_alias: bool) -> Paint { Paint { color: Color.from_rgba8(50, 127, 150, 200), anti_alias } }
+
+fn opaque_blue() -> Paint { Paint { color: Color.from_rgba8(50, 127, 150, 255), anti_alias: false } }
+
+fn square(side: u32) -> Pixmap { Pixmap { width: side, height: side, data: Vec.filled<u8>(side.to_u64() * side.to_u64() * 4, 0) } }
+
+fn xywh(x: f32, y: f32, w: f32, h: f32) -> Rect fails { std.NotFound } { Rect.from_xywh(x, y, w, h).get()? }
+
+/// A path from `M`, `L`, `Q`, `C` and `Z` with their numbers.
+fn path(d: str) -> Path fails { std.NotFound, std.Malformed } {
+    let b = PathBuilder.new()
+    let n: Vec<f32> = []
+    let verb = ""
+    for word in "$d .".split(" ") {
+        if word.is_empty() { continue }
+        if "MLQCZ.".contains(word) {
+            if verb == "M" { b.move_to(n[0], n[1]) }
+            if verb == "L" { for i in 0..n.len() / 2 { b.line_to(n[i * 2], n[i * 2 + 1]) } }
+            if verb == "Q" { b.quad_to(n[0], n[1], n[2], n[3]) }
+            if verb == "C" { b.cubic_to(n[0], n[1], n[2], n[3], n[4], n[5]) }
+            if verb == "Z" { b.close() }
+            n.clear()
+            verb = word.clone()
+        } else {
+            n.push(std.num.parse_f32(word)?)
+        }
+    }
+    b.finish().get()?
+}
+
+/// The digest of a path filled in a picture 100 pixels wide and high.
+fn filled(d: str, paint: Paint, fill_rule: FillRule) -> u64 fails { std.NotFound, std.Malformed } {
+    let pixmap = square(100)
+    pixmap.fill_path(path(d)?, paint, fill_rule, Transform.identity(), .None)
+    digest(pixmap.data)
+}
+
+/// The digest of a rectangle filled in a picture 100 pixels wide and high.
+fn filled_rect(rect: Rect, anti_alias: bool) -> u64 {
+    let pixmap = square(100)
+    pixmap.fill_rect(rect, blue(anti_alias), Transform.identity(), .None)
+    digest(pixmap.data)
+}
+
+/// Draws a stroke as wide as at least a pixel.
+fn stroke_path(
+    mut pixmap: Pixmap, path: Path, paint: Paint, stroke: Stroke, transform: Transform, mask: Option<view Mask>,
+) fails { std.NotFound } {
+    let scale = compute_resolution_scale(transform)
+    let outline = if stroke.dash is .Some(dash) {
+        path.dash(dash, scale).get()?.stroke(stroke, scale)
+    } else {
+        path.stroke(stroke, scale)
+    }
+    if outline is .Some(p) { pixmap.fill_path(p, paint, .Winding, transform, mask) }
+}

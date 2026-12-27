@@ -1,0 +1,783 @@
+namespace nz.skia
+
+pub struct Stroke {
+    pub width: f32 = 1.0
+    pub miter_limit: f32 = 4.0
+    pub line_cap: LineCap = .Butt
+    pub line_join: LineJoin = .Miter
+    pub dash: Option<StrokeDash> = .None
+}
+
+@derive(Copy, Eq, Show) pub enum LineCap { Butt, Round, Square }
+
+/// Past the miter limit `Miter` becomes a bevel and `MiterClip` is cut off.
+@derive(Copy, Eq, Show) pub enum LineJoin { Miter, MiterClip, Round, Bevel }
+
+priv const QUAD_RECURSIVE_LIMIT: i32 = 33
+priv const CUBIC_RECURSIVE_LIMIT: i32 = 15
+priv const CUBIC_TANGENTS_RECURSIVE_LIMIT: i32 = 78
+
+@derive(Copy, Eq) enum ReductionType { Point, Line, Quad, Degenerate, Degenerate2, Degenerate3 }
+
+@derive(Copy, Eq) enum StrokeType { Outer, Inner }
+
+@derive(Copy, Eq) enum ResultType { Split, Degenerate, Quad }
+
+/// How much a transform enlarges, for `Path.dash` and `Path.stroke`.
+pub fn compute_resolution_scale(ts: Transform) -> f32 {
+    let sx = Point { x: ts.sx, y: ts.kx }.length()
+    let sy = Point { x: ts.ky, y: ts.sy }.length()
+    if std.f32.is_finite(sx) && std.f32.is_finite(sy) {
+        let scale = std.f32.max(sx, sy)
+        if scale > 0.0 { return scale }
+    }
+    1.0
+}
+
+/// The outline of the stroked path, to be filled by the winding rule. It leaves the dash to `Path.dash`. `None` when the
+/// width is not above 0 or nothing is left to draw. `resolution_scale` says how much larger it will be drawn.
+pub fn Path.stroke(p: Path, stroke: Stroke, resolution_scale: f32) -> Option<Path> {
+    if !std.f32.is_finite(stroke.width) || stroke.width <= 0.0 { return .None }
+    let line_join = stroke.line_join
+    if line_join == .Miter && stroke.miter_limit <= 1.0 { line_join = .Bevel }
+    let inv_res_scale = 1.0 / (resolution_scale * 4.0)
+    let s = PathStroker {
+        radius: nz.skia.scalar.half(stroke.width),
+        inv_miter_limit: if line_join == .Miter || line_join == .MiterClip { 1.0 / stroke.miter_limit } else { 0.0 },
+        res_scale: resolution_scale,
+        inv_res_scale,
+        inv_res_scale_squared: inv_res_scale * inv_res_scale,
+        capper: stroke.line_cap,
+        joiner: line_join,
+        inner: PathBuilder.with_capacity(p.verbs.len(), p.points.len()),
+        outer: PathBuilder.with_capacity(p.verbs.len() * 3, p.points.len() * 3),
+    }
+    let last_segment_is_line = false
+    let iter = PathSegmentsIter { is_auto_close: true }
+    while true {
+        let .Some(segment) = iter.next(p) else { break }
+        match segment {
+            .MoveTo(a) => s.move_to(a),
+            .LineTo(a) => {
+                s.line_to(a, s.is_teeny(a) && iter.has_valid_tangent(p))
+                last_segment_is_line = true
+            }
+            .QuadTo(a, b) => {
+                s.quad_to(a, b)
+                last_segment_is_line = false
+            }
+            .CubicTo(a, b, c) => {
+                s.cubic_to(a, b, c)
+                last_segment_is_line = false
+            }
+            .Close => {
+                if stroke.line_cap != .Butt {
+                    if s.segment_count == 0 {
+                        s.line_to(s.first_pt, false)
+                        last_segment_is_line = true
+                        continue
+                    }
+                    if s.is_current_contour_empty() {
+                        last_segment_is_line = true
+                        continue
+                    }
+                }
+                s.finish_contour(true, last_segment_is_line)
+            }
+        }
+    }
+    s.finish_contour(false, last_segment_is_line)
+    let PathStroker { outer, .. } = move s
+    outer.finish()
+}
+
+struct PathStroker {
+    radius: f32
+    inv_miter_limit: f32
+    res_scale: f32
+    inv_res_scale: f32
+    inv_res_scale_squared: f32
+    first_normal: Point = Point {}
+    prev_normal: Point = Point {}
+    first_unit_normal: Point = Point {}
+    prev_unit_normal: Point = Point {}
+    first_pt: Point = Point {}
+    prev_pt: Point = Point {}
+    first_outer_pt: Point = Point {}
+    first_outer_pt_index_in_contour: u64 = 0
+    segment_count: i32 = -1
+    prev_is_line: bool = false
+    capper: LineCap
+    joiner: LineJoin
+    inner: PathBuilder
+    outer: PathBuilder
+    cusper: PathBuilder = PathBuilder {}
+    stroke_type: StrokeType = .Outer
+    recursion_depth: i32 = 0
+    found_tangents: bool = false
+    join_completed: bool = false
+}
+
+priv fn PathStroker.move_to(mut s: PathStroker, p: Point) {
+    if s.segment_count > 0 { s.finish_contour(false, false) }
+    s.segment_count = 0
+    s.first_pt = p
+    s.prev_pt = p
+    s.join_completed = false
+}
+
+/// `more_follows` says that a later segment of the contour has a direction.
+priv fn PathStroker.line_to(mut s: PathStroker, p: Point, more_follows: bool) {
+    if s.is_teeny(p) && (s.capper == .Butt || s.join_completed || more_follows) { return }
+    let .Some((normal, unit_normal)) = s.pre_join_to(p, true) else { return }
+    s.outer.line_to(p.x + normal.x, p.y + normal.y)
+    s.inner.line_to(p.x - normal.x, p.y - normal.y)
+    s.post_join_to(p, normal, unit_normal)
+}
+
+priv fn PathStroker.is_teeny(s: PathStroker, p: Point) -> bool {
+    s.prev_pt.equals_within_tolerance(p, nz.skia.scalar.SCALAR_NEARLY_ZERO * s.inv_res_scale)
+}
+
+priv fn PathStroker.round_line_to(mut s: PathStroker, p: Point) {
+    let joiner = s.joiner
+    s.joiner = .Round
+    s.line_to(p, false)
+    s.joiner = joiner
+}
+
+priv fn PathStroker.quad_to(mut s: PathStroker, p1: Point, p2: Point) {
+    let quad = [s.prev_pt, p1, p2]
+    let (reduction, reduction_type) = check_quad_linear(quad)
+    if reduction_type == .Degenerate {
+        s.line_to(reduction, false)
+        s.round_line_to(p2)
+        return
+    }
+    if reduction_type != .Quad {
+        s.line_to(p2, false)
+        return
+    }
+    let .Some((normal_ab, unit_ab)) = s.pre_join_to(p1, false) else {
+        s.line_to(p2, false)
+        return
+    }
+    for side in [StrokeType.Outer, StrokeType.Inner] {
+        let quad_points = s.init_quad(side, 0.0, 1.0)
+        let _ = s.quad_stroke(quad, mut quad_points)
+    }
+    let (normal_bc, unit_bc) = set_normal_unit_normal(p1, p2, s.res_scale, s.radius) ?? (normal_ab, unit_ab)
+    s.post_join_to(p2, normal_bc, unit_bc)
+}
+
+priv fn PathStroker.cubic_to(mut s: PathStroker, pt1: Point, pt2: Point, pt3: Point) {
+    let cubic = [s.prev_pt, pt1, pt2, pt3]
+    let (reduction, reduction_type, tangent_pt) = check_cubic_linear(cubic)
+    if reduction_type == .Point || reduction_type == .Line {
+        s.line_to(pt3, false)
+        return
+    }
+    if reduction_type != .Quad {
+        s.line_to(reduction[0], false)
+        if reduction_type != .Degenerate { s.round_line_to(reduction[1]) }
+        if reduction_type == .Degenerate3 { s.round_line_to(reduction[2]) }
+        s.round_line_to(pt3)
+        return
+    }
+    let .Some((normal_ab, unit_ab)) = s.pre_join_to(tangent_pt, false) else {
+        s.line_to(pt3, false)
+        return
+    }
+    let inflections = nz.skia.path_geometry.find_cubic_inflections(cubic)
+    let last_t: f32 = 0.0
+    for index in 0..=inflections.count {
+        let next_t = if index < inflections.count { inflections.t[index] } else { 1.0 }
+        for side in [StrokeType.Outer, StrokeType.Inner] {
+            let quad_points = s.init_quad(side, last_t, next_t)
+            let _ = s.cubic_stroke(cubic, mut quad_points)
+        }
+        last_t = next_t
+    }
+    if nz.skia.path_geometry.find_cubic_cusp(cubic) is .Some(cusp) {
+        let at = nz.skia.path_geometry.eval_cubic_pos_at(cubic, cusp)
+        s.cusper.push_circle(at.x, at.y, s.radius)
+    }
+    let (normal_cd, unit_cd) = cubic_end_normal(cubic, s.radius) ?? (normal_ab, unit_ab)
+    s.post_join_to(pt3, normal_cd, unit_cd)
+}
+
+priv fn PathStroker.cubic_stroke(mut s: PathStroker, cubic: [Point; 4], mut quad_points: QuadConstruct) -> bool {
+    if !s.found_tangents {
+        s.cubic_quad_ends(cubic, mut quad_points)
+        let result_type = quad_points.intersect_ray(s.inv_res_scale_squared, false)
+        if result_type == .Quad {
+            s.found_tangents = true
+        } else if (result_type == .Degenerate ||
+            points_within_dist(quad_points.quad[0], quad_points.quad[2], s.inv_res_scale)) &&
+            s.cubic_mid_on_line(cubic, quad_points) {
+            s.add_degenerate_line(quad_points)
+            return true
+        }
+    }
+    if s.found_tangents {
+        let result_type = s.compare_quad_cubic(cubic, mut quad_points)
+        if result_type == .Quad {
+            s.add_quad(quad_points)
+            return true
+        }
+        if result_type == .Degenerate && !quad_points.opposite_tangents {
+            s.add_degenerate_line(quad_points)
+            return true
+        }
+    }
+    if !std.f32.is_finite(quad_points.quad[2].x) { return false }
+    s.recursion_depth += 1
+    let limit = if s.found_tangents { CUBIC_TANGENTS_RECURSIVE_LIMIT } else { CUBIC_RECURSIVE_LIMIT }
+    if s.recursion_depth > limit { return false }
+    let half = QuadConstruct {}
+    if !half.init_with_start(quad_points) {
+        s.add_degenerate_line(quad_points)
+        s.recursion_depth -= 1
+        return true
+    }
+    if !s.cubic_stroke(cubic, mut half) { return false }
+    if !half.init_with_end(quad_points) {
+        s.add_degenerate_line(quad_points)
+        s.recursion_depth -= 1
+        return true
+    }
+    if !s.cubic_stroke(cubic, mut half) { return false }
+    s.recursion_depth -= 1
+    true
+}
+
+priv fn PathStroker.cubic_mid_on_line(s: PathStroker, cubic: [Point; 4], quad_points: QuadConstruct) -> bool {
+    let mid = s.cubic_perp_ray(cubic, quad_points.mid_t).on
+    pt_to_line(mid, quad_points.quad[0], quad_points.quad[2]) < s.inv_res_scale_squared
+}
+
+/// A point of the curve, the point of the stroke's edge beside it and one more on the edge's tangent.
+@derive(Copy) struct Ray { at: Point, on: Point, tangent: Point }
+
+priv fn PathStroker.cubic_perp_ray(s: PathStroker, cubic: [Point; 4], t: f32) -> Ray {
+    let dxy = nz.skia.path_geometry.eval_cubic_tangent_at(cubic, t)
+    if dxy.is_zero() {
+        let (start, end) = (cubic[0], cubic[3])
+        if nz.skia.scalar.is_nearly_zero(t) {
+            dxy = cubic[2].minus(cubic[0])
+        } else if nz.skia.scalar.is_nearly_zero(1.0 - t) {
+            dxy = cubic[3].minus(cubic[1])
+        } else {
+            let chopped = nz.skia.path_geometry.chop_cubic_at2(cubic, t)
+            dxy = chopped[3].minus(chopped[2])
+            if dxy.is_zero() {
+                dxy = chopped[3].minus(chopped[1])
+                start = chopped[0]
+                end = chopped[3]
+            }
+        }
+        if dxy.is_zero() { dxy = end.minus(start) }
+    }
+    s.ray(nz.skia.path_geometry.eval_cubic_pos_at(cubic, t), dxy)
+}
+
+priv fn PathStroker.quad_perp_ray(s: PathStroker, quad: [Point; 3], t: f32) -> Ray {
+    let dxy = nz.skia.path_geometry.eval_quad_tangent_at(quad, t)
+    if dxy.is_zero() { dxy = quad[2].minus(quad[0]) }
+    s.ray(nz.skia.path_geometry.eval_quad_at(quad, t), dxy)
+}
+
+priv fn PathStroker.ray(s: PathStroker, at: Point, direction: Point) -> Ray {
+    let dxy = Point.with_length(direction.x, direction.y, s.radius) ?? Point { x: s.radius, y: 0.0 }
+    let axis_flip: f32 = if s.stroke_type == .Outer { 1.0 } else { -1.0 }
+    let on = Point { x: at.x + axis_flip * dxy.y, y: at.y - axis_flip * dxy.x }
+    Ray { at, on, tangent: on.plus(dxy) }
+}
+
+priv fn PathStroker.compare_quad_cubic(
+    s: PathStroker, cubic: [Point; 4], mut quad_points: QuadConstruct,
+) -> ResultType {
+    s.cubic_quad_ends(cubic, mut quad_points)
+    let result_type = quad_points.intersect_ray(s.inv_res_scale_squared, true)
+    if result_type != .Quad { return result_type }
+    s.stroke_close_enough(s.cubic_perp_ray(cubic, quad_points.mid_t), quad_points.quad)
+}
+
+priv fn PathStroker.cubic_quad_ends(s: PathStroker, cubic: [Point; 4], mut quad_points: QuadConstruct) {
+    if !quad_points.start_set { quad_points.set_start(s.cubic_perp_ray(cubic, quad_points.start_t)) }
+    if !quad_points.end_set { quad_points.set_end(s.cubic_perp_ray(cubic, quad_points.end_t)) }
+}
+
+priv fn PathStroker.quad_stroke(mut s: PathStroker, quad: [Point; 3], mut quad_points: QuadConstruct) -> bool {
+    let result_type = s.compare_quad_quad(quad, mut quad_points)
+    if result_type == .Quad {
+        s.add_quad(quad_points)
+        return true
+    }
+    if result_type == .Degenerate {
+        s.add_degenerate_line(quad_points)
+        return true
+    }
+    s.recursion_depth += 1
+    if s.recursion_depth > QUAD_RECURSIVE_LIMIT { return false }
+    let half = QuadConstruct {}
+    let _ = half.init_with_start(quad_points)
+    if !s.quad_stroke(quad, mut half) { return false }
+    let _ = half.init_with_end(quad_points)
+    if !s.quad_stroke(quad, mut half) { return false }
+    s.recursion_depth -= 1
+    true
+}
+
+priv fn PathStroker.compare_quad_quad(s: PathStroker, quad: [Point; 3], mut quad_points: QuadConstruct) -> ResultType {
+    if !quad_points.start_set { quad_points.set_start(s.quad_perp_ray(quad, quad_points.start_t)) }
+    if !quad_points.end_set { quad_points.set_end(s.quad_perp_ray(quad, quad_points.end_t)) }
+    let result_type = quad_points.intersect_ray(s.inv_res_scale_squared, true)
+    if result_type != .Quad { return result_type }
+    s.stroke_close_enough(s.quad_perp_ray(quad, quad_points.mid_t), quad_points.quad)
+}
+
+priv fn PathStroker.stroke_close_enough(s: PathStroker, ray: Ray, stroke: [Point; 3]) -> ResultType {
+    if points_within_dist(ray.on, nz.skia.path_geometry.eval_quad_at(stroke, 0.5), s.inv_res_scale) {
+        return if sharp_angle(stroke) { .Split } else { .Quad }
+    }
+    if !pt_in_quad_bounds(stroke, ray.on, s.inv_res_scale) { return .Split }
+    let roots = intersect_quad_ray(ray, stroke)
+    if roots.count != 1 { return .Split }
+    let quad_pt = nz.skia.path_geometry.eval_quad_at(stroke, roots.t[0])
+    let error = s.inv_res_scale * (1.0 - std.f32.abs(roots.t[0] - 0.5) * 2.0)
+    if points_within_dist(ray.on, quad_pt, error) && !sharp_angle(stroke) { .Quad } else { .Split }
+}
+
+priv fn PathStroker.add_quad(mut s: PathStroker, quad_points: QuadConstruct) {
+    if s.stroke_type == .Outer {
+        s.outer.quad_to_pt(quad_points.quad[1], quad_points.quad[2])
+    } else {
+        s.inner.quad_to_pt(quad_points.quad[1], quad_points.quad[2])
+    }
+}
+
+priv fn PathStroker.add_degenerate_line(mut s: PathStroker, quad_points: QuadConstruct) {
+    let p = quad_points.quad[2]
+    if s.stroke_type == .Outer { s.outer.line_to(p.x, p.y) } else { s.inner.line_to(p.x, p.y) }
+}
+
+priv fn PathStroker.finish_contour(mut s: PathStroker, close: bool, curr_is_line: bool) {
+    if s.segment_count > 0 {
+        if close {
+            s.join(s.first_unit_normal, curr_is_line)
+            s.outer.close()
+            let start = s.inner.last_point() ?? Point {}
+            s.outer.move_to(start.x, start.y)
+            s.outer.reverse_path_to(s.inner)
+        } else {
+            let stop = s.inner.last_point() ?? Point {}
+            cap(s.capper, s.prev_pt, s.prev_normal, stop, curr_is_line, mut s.outer)
+            s.outer.reverse_path_to(s.inner)
+            cap(s.capper, s.first_pt, s.first_normal.negated(), s.first_outer_pt, s.prev_is_line, mut s.outer)
+        }
+        s.outer.close()
+        if !s.cusper.is_empty() {
+            s.outer.push_path_builder(s.cusper)
+            s.cusper.clear()
+        }
+    }
+    s.inner.clear()
+    s.segment_count = -1
+    s.first_outer_pt_index_in_contour = s.outer.points.len()
+}
+
+/// Joins the segment to `p` to the one before it; gives the normals of the new one, `None` when it has no direction.
+priv fn PathStroker.pre_join_to(mut s: PathStroker, p: Point, curr_is_line: bool) -> Option<(Point, Point)> {
+    let normals = set_normal_unit_normal(s.prev_pt, p, s.res_scale, s.radius)
+    if normals.is_none() && s.capper == .Butt { return .None }
+    let (normal, unit_normal) = normals ?? (Point { x: s.radius, y: 0.0 }, Point { x: 1.0, y: 0.0 })
+    if s.segment_count == 0 {
+        s.first_normal = normal
+        s.first_unit_normal = unit_normal
+        s.first_outer_pt = s.prev_pt.plus(normal)
+        s.outer.move_to(s.first_outer_pt.x, s.first_outer_pt.y)
+        s.inner.move_to(s.prev_pt.x - normal.x, s.prev_pt.y - normal.y)
+    } else {
+        s.join(unit_normal, curr_is_line)
+    }
+    s.prev_is_line = curr_is_line
+    .Some((normal, unit_normal))
+}
+
+priv fn PathStroker.post_join_to(mut s: PathStroker, p: Point, normal: Point, unit_normal: Point) {
+    s.join_completed = true
+    s.prev_pt = p
+    s.prev_unit_normal = unit_normal
+    s.prev_normal = normal
+    s.segment_count += 1
+}
+
+priv fn PathStroker.init_quad(mut s: PathStroker, stroke_type: StrokeType, start: f32, end: f32) -> QuadConstruct {
+    s.stroke_type = stroke_type
+    s.found_tangents = false
+    let quad_points = QuadConstruct {}
+    let _ = quad_points.init(start, end)
+    quad_points
+}
+
+priv fn PathStroker.is_current_contour_empty(s: PathStroker) -> bool {
+    s.inner.is_zero_length_since_point(0) && s.outer.is_zero_length_since_point(s.first_outer_pt_index_in_contour)
+}
+
+priv fn cap(kind: LineCap, pivot: Point, normal: Point, stop: Point, extends_line: bool, mut path: PathBuilder) {
+    let parallel = normal.rotated_cw()
+    match kind {
+        .Butt => path.line_to(stop.x, stop.y),
+        .Round => {
+            let projected_center = pivot.plus(parallel)
+            let weight = nz.skia.scalar.SCALAR_ROOT_2_OVER_2
+            path.conic_to(projected_center.plus(normal), projected_center, weight)
+            path.conic_to(projected_center.minus(normal), stop, weight)
+        }
+        .Square => {
+            let near = Point { x: pivot.x + normal.x + parallel.x, y: pivot.y + normal.y + parallel.y }
+            let far = Point { x: pivot.x - normal.x + parallel.x, y: pivot.y - normal.y + parallel.y }
+            if extends_line { path.set_last_point(near) } else { path.line_to(near.x, near.y) }
+            path.line_to(far.x, far.y)
+            if !extends_line { path.line_to(stop.x, stop.y) }
+        }
+    }
+}
+
+/// A corner between two segments, its normals turned so that the outer side is the convex one.
+@derive(Copy) struct Corner {
+    pivot: Point
+    before: Point
+    after: Point
+    radius: f32
+    inv_miter_limit: f32
+    prev_is_line: bool
+    curr_is_line: bool
+}
+
+priv fn PathStroker.join(mut s: PathStroker, after_unit_normal: Point, curr_is_line: bool) {
+    let (before, after) = (s.prev_unit_normal, after_unit_normal)
+    let corner = Corner {
+        pivot: s.prev_pt, before, after, radius: s.radius, inv_miter_limit: s.inv_miter_limit,
+        prev_is_line: s.prev_is_line, curr_is_line,
+    }
+    let dot_prod = before.dot(after)
+    let nearly_line = dot_prod >= 0.0 && nz.skia.scalar.is_nearly_zero(1.0 - dot_prod)
+    if nearly_line && s.joiner != .Bevel { return }
+    let miter = s.joiner == .Miter || s.joiner == .MiterClip
+    if miter && dot_prod < 0.0 && nz.skia.scalar.is_nearly_zero(1.0 + dot_prod) {
+        corner.curr_is_line = false
+        let mid = after.minus(before).scaled(s.radius / 2.0)
+        corner.blunt_or_clipped(mid, s.joiner == .MiterClip, mut s.inner, mut s.outer)
+        return
+    }
+    let ccw = !(before.x * after.y > before.y * after.x)
+    if ccw {
+        corner.before = before.negated()
+        corner.after = after.negated()
+        std.mem.swap(mut s.inner, mut s.outer)
+    }
+    match s.joiner {
+        .Bevel => {
+            let edge = corner.pivot.plus(corner.after.scaled(s.radius))
+            s.outer.line_to(edge.x, edge.y)
+            corner.inner_join(mut s.inner)
+        }
+        .Round => corner.round_join(ccw, mut s.inner, mut s.outer),
+        .Miter | .MiterClip => corner.miter_join(ccw, dot_prod, s.joiner == .MiterClip, mut s.inner, mut s.outer),
+    }
+    if ccw { std.mem.swap(mut s.inner, mut s.outer) }
+}
+
+priv fn Corner.inner_join(c: Corner, mut inner: PathBuilder) {
+    let after = c.after.scaled(c.radius)
+    inner.line_to(c.pivot.x, c.pivot.y)
+    inner.line_to(c.pivot.x - after.x, c.pivot.y - after.y)
+}
+
+priv fn Corner.round_join(c: Corner, ccw: bool, mut inner: PathBuilder, mut outer: PathBuilder) {
+    let ts = Transform.from_row(c.radius, 0.0, 0.0, c.radius, c.pivot.x, c.pivot.y)
+    let conics = nz.skia.path_geometry.build_unit_arc(c.before, c.after, if ccw { .CCW } else { .CW }, ts)
+    if conics.is_empty() { return }
+    for conic in conics { outer.conic_to(conic.points[1], conic.points[2], conic.weight) }
+    c.inner_join(mut inner)
+}
+
+priv fn Corner.miter_join(
+    c: Corner, ccw: bool, dot_prod: f32, miter_clip: bool, mut inner: PathBuilder, mut outer: PathBuilder,
+) {
+    if dot_prod == 0.0 && c.inv_miter_limit <= nz.skia.scalar.SCALAR_ROOT_2_OVER_2 {
+        c.miter(c.before.plus(c.after).scaled(c.radius), mut inner, mut outer)
+        return
+    }
+    let mid = if dot_prod >= 0.0 {
+        c.before.plus(c.after)
+    } else {
+        let across = Point { x: c.after.y - c.before.y, y: c.before.x - c.after.x }
+        if ccw { across.negated() } else { across }
+    }
+    let sin_half_angle = std.f32.sqrt(nz.skia.scalar.half(1.0 + dot_prod))
+    if sin_half_angle < c.inv_miter_limit {
+        let blunt = c
+        blunt.curr_is_line = false
+        blunt.blunt_or_clipped(mid, miter_clip, mut inner, mut outer)
+        return
+    }
+    c.miter(Point.with_length(mid.x, mid.y, c.radius / sin_half_angle) ?? Point {}, mut inner, mut outer)
+}
+
+priv fn Corner.miter(c: Corner, mid: Point, mut inner: PathBuilder, mut outer: PathBuilder) {
+    let tip = c.pivot.plus(mid)
+    if c.prev_is_line { outer.set_last_point(tip) } else { outer.line_to(tip.x, tip.y) }
+    if !c.curr_is_line {
+        let edge = c.pivot.plus(c.after.scaled(c.radius))
+        outer.line_to(edge.x, edge.y)
+    }
+    c.inner_join(mut inner)
+}
+
+priv fn Corner.blunt_or_clipped(
+    c: Corner, mid: Point, miter_clip: bool, mut inner: PathBuilder, mut outer: PathBuilder,
+) {
+    let after = c.after.scaled(c.radius)
+    if miter_clip {
+        let middle = Point.with_length(mid.x, mid.y, 1.0) ?? Point {}
+        let cos_beta = c.before.dot(middle)
+        let sin_beta = c.before.cross(middle)
+        let x = if std.f32.abs(sin_beta) <= nz.skia.scalar.SCALAR_NEARLY_ZERO {
+            1.0 / c.inv_miter_limit
+        } else {
+            ((1.0 / c.inv_miter_limit) - cos_beta) / sin_beta
+        }
+        let before = c.before.scaled(c.radius)
+        let c1 = c.pivot.plus(before).plus(before.rotated_cw().scaled(x))
+        let c2 = c.pivot.plus(after).plus(after.rotated_ccw().scaled(x))
+        if c.prev_is_line { outer.set_last_point(c1) } else { outer.line_to(c1.x, c1.y) }
+        outer.line_to(c2.x, c2.y)
+    }
+    if !c.curr_is_line { outer.line_to(c.pivot.x + after.x, c.pivot.y + after.y) }
+    c.inner_join(mut inner)
+}
+
+/// The normal of a segment as long as the radius, and the unit one; `None` when it has no direction.
+priv fn set_normal_unit_normal(before: Point, after: Point, scale: f32, radius: f32) -> Option<(Point, Point)> {
+    let direction = Point.with_length((after.x - before.x) * scale, (after.y - before.y) * scale, 1.0)?
+    let unit_normal = direction.rotated_ccw()
+    .Some((unit_normal.scaled(radius), unit_normal))
+}
+
+priv fn cubic_end_normal(cubic: [Point; 4], radius: f32) -> Option<(Point, Point)> {
+    let ab = cubic[1].minus(cubic[0])
+    let cd = cubic[3].minus(cubic[2])
+    if !ab.can_normalize() && !cd.can_normalize() { return .None }
+    if !ab.can_normalize() { ab = cubic[2].minus(cubic[0]) }
+    if !cd.can_normalize() { cd = cubic[3].minus(cubic[1]) }
+    if !ab.can_normalize() || !cd.can_normalize() { return .None }
+    let unit_normal = (Point.with_length(cd.x, cd.y, 1.0) ?? Point {}).rotated_ccw()
+    .Some((unit_normal.scaled(radius), unit_normal))
+}
+
+/// A quadratic curve beside part of the original one, with its tangents.
+@derive(Copy) struct QuadConstruct {
+    quad: [Point; 3] = [Point {}; 3]
+    tangent_start: Point = Point {}
+    tangent_end: Point = Point {}
+    start_t: f32 = 0.0
+    mid_t: f32 = 0.0
+    end_t: f32 = 0.0
+    start_set: bool = false
+    end_set: bool = false
+    opposite_tangents: bool = false
+}
+
+priv fn QuadConstruct.set_start(mut q: QuadConstruct, ray: Ray) {
+    q.quad[0] = ray.on
+    q.tangent_start = ray.tangent
+    q.start_set = true
+}
+
+priv fn QuadConstruct.set_end(mut q: QuadConstruct, ray: Ray) {
+    q.quad[2] = ray.on
+    q.tangent_end = ray.tangent
+    q.end_set = true
+}
+
+priv fn QuadConstruct.init(mut q: QuadConstruct, start: f32, end: f32) -> bool {
+    q.start_t = start
+    q.mid_t = nz.skia.scalar.normalized(nz.skia.scalar.half(start + end))
+    q.end_t = end
+    q.start_set = false
+    q.end_set = false
+    q.start_t < q.mid_t && q.mid_t < q.end_t
+}
+
+priv fn QuadConstruct.init_with_start(mut q: QuadConstruct, parent: QuadConstruct) -> bool {
+    if !q.init(parent.start_t, parent.mid_t) { return false }
+    q.quad[0] = parent.quad[0]
+    q.tangent_start = parent.tangent_start
+    q.start_set = true
+    true
+}
+
+priv fn QuadConstruct.init_with_end(mut q: QuadConstruct, parent: QuadConstruct) -> bool {
+    if !q.init(parent.mid_t, parent.end_t) { return false }
+    q.quad[2] = parent.quad[2]
+    q.tangent_end = parent.tangent_end
+    q.end_set = true
+    true
+}
+
+/// Finds where the two tangents meet, and with `ctrl_pt` puts the control point there.
+priv fn QuadConstruct.intersect_ray(mut q: QuadConstruct, inv_res_scale_squared: f32, ctrl_pt: bool) -> ResultType {
+    let start = q.quad[0]
+    let end = q.quad[2]
+    let a_len = q.tangent_start.minus(start)
+    let b_len = q.tangent_end.minus(end)
+    let denom = a_len.cross(b_len)
+    if denom == 0.0 || !std.f32.is_finite(denom) {
+        q.opposite_tangents = a_len.dot(b_len) < 0.0
+        return .Degenerate
+    }
+    q.opposite_tangents = false
+    let ab0 = start.minus(end)
+    let numer_a = b_len.cross(ab0)
+    let numer_b = a_len.cross(ab0)
+    if (numer_a >= 0.0) == (numer_b >= 0.0) {
+        let dist1 = pt_to_line(start, end, q.tangent_end)
+        let dist2 = pt_to_line(end, start, q.tangent_start)
+        return if std.f32.max(dist1, dist2) <= inv_res_scale_squared { .Degenerate } else { .Split }
+    }
+    numer_a = numer_a / denom
+    if numer_a > numer_a - 1.0 {
+        if ctrl_pt {
+            q.quad[1] = Point {
+                x: start.x * (1.0 - numer_a) + q.tangent_start.x * numer_a,
+                y: start.y * (1.0 - numer_a) + q.tangent_start.y * numer_a,
+            }
+        }
+        return .Quad
+    }
+    q.opposite_tangents = a_len.dot(b_len) < 0.0
+    .Degenerate
+}
+
+priv fn check_quad_linear(quad: [Point; 3]) -> (Point, ReductionType) {
+    let degenerate_ab = !quad[1].minus(quad[0]).can_normalize()
+    let degenerate_bc = !quad[2].minus(quad[1]).can_normalize()
+    if degenerate_ab && degenerate_bc { return (Point {}, .Point) }
+    if degenerate_ab || degenerate_bc { return (Point {}, .Line) }
+    if !quad_in_line(quad) { return (Point {}, .Quad) }
+    let t = nz.skia.path_geometry.find_quad_max_curvature(quad)
+    if t == 0.0 || t == 1.0 { return (Point {}, .Line) }
+    (nz.skia.path_geometry.eval_quad_at(quad, t), .Degenerate)
+}
+
+/// The two points furthest from each other in x or y, and how far that is.
+priv fn outermost(points: [Point]) -> (u64, u64, f32) {
+    let (outer1, outer2, pt_max) = (0u64, 0u64, -1.0f32)
+    for index in 0..points.len() - 1 {
+        for inner in index + 1..points.len() {
+            let diff = points[inner].minus(points[index])
+            let test_max = std.f32.max(std.f32.abs(diff.x), std.f32.abs(diff.y))
+            if pt_max < test_max {
+                outer1 = index
+                outer2 = inner
+                pt_max = test_max
+            }
+        }
+    }
+    (outer1, outer2, pt_max)
+}
+
+priv fn quad_in_line(quad: [Point; 3]) -> bool {
+    let (outer1, outer2, pt_max) = outermost(quad)
+    let mid = outer1 ^ outer2 ^ 3
+    pt_to_line(quad[mid], quad[outer1], quad[outer2]) <= pt_max * pt_max * 0.000005
+}
+
+priv fn cubic_in_line(cubic: [Point; 4]) -> bool {
+    let (outer1, outer2, pt_max) = outermost(cubic)
+    let mid1 = (1 + (2u64 >> outer2.to_u32())) >> outer1.to_u32()
+    let mid2 = outer1 ^ outer2 ^ mid1
+    let line_slop = pt_max * pt_max * 0.00001
+    pt_to_line(cubic[mid1], cubic[outer1], cubic[outer2]) <= line_slop &&
+        pt_to_line(cubic[mid2], cubic[outer1], cubic[outer2]) <= line_slop
+}
+
+/// The square of the distance to a line, or to its start when the point is beside it.
+priv fn pt_to_line(p: Point, line_start: Point, line_end: Point) -> f32 {
+    let dxy = line_end.minus(line_start)
+    let t = dxy.dot(p.minus(line_start)) / dxy.dot(dxy)
+    if !(t >= 0.0 && t <= 1.0) { return p.distance_to_sqd(line_start) }
+    let hit = Point {
+        x: line_start.x * (1.0 - t) + line_end.x * t,
+        y: line_start.y * (1.0 - t) + line_end.y * t,
+    }
+    hit.distance_to_sqd(p)
+}
+
+priv fn intersect_quad_ray(ray: Ray, quad: [Point; 3]) -> nz.skia.path_geometry.Roots {
+    let start = ray.on
+    let vec = ray.at.minus(start)
+    let r: [f32; 3] = [0.0; 3]
+    for n in 0..3u64 { r[n] = (quad[n].y - start.y) * vec.x - (quad[n].x - start.x) * vec.y }
+    let c = r[0]
+    nz.skia.path_geometry.find_unit_quad_roots(r[2] + (c - 2.0 * r[1]), 2.0 * (r[1] - c), c)
+}
+
+priv fn points_within_dist(near_pt: Point, far_pt: Point, limit: f32) -> bool {
+    near_pt.distance_to_sqd(far_pt) <= limit * limit
+}
+
+priv fn sharp_angle(quad: [Point; 3]) -> bool {
+    let smaller = quad[1].minus(quad[0])
+    let larger = quad[1].minus(quad[2])
+    let smaller_len = smaller.length_sqd()
+    let larger_len = larger.length_sqd()
+    if smaller_len > larger_len {
+        std.mem.swap(mut smaller, mut larger)
+        larger_len = smaller_len
+    }
+    let .Some(turned) = Point.with_length(smaller.x, smaller.y, larger_len) else { return false }
+    turned.dot(larger) > 0.0
+}
+
+priv fn pt_in_quad_bounds(quad: [Point; 3], p: Point, inv_res_scale: f32) -> bool {
+    !(p.x + inv_res_scale < std.f32.min(std.f32.min(quad[0].x, quad[1].x), quad[2].x)) &&
+        !(p.x - inv_res_scale > std.f32.max(std.f32.max(quad[0].x, quad[1].x), quad[2].x)) &&
+        !(p.y + inv_res_scale < std.f32.min(std.f32.min(quad[0].y, quad[1].y), quad[2].y)) &&
+        !(p.y - inv_res_scale > std.f32.max(std.f32.max(quad[0].y, quad[1].y), quad[2].y))
+}
+
+/// What a cubic curve comes down to, the points where it turns back and one its start heads for.
+priv fn check_cubic_linear(cubic: [Point; 4]) -> ([Point; 3], ReductionType, Point) {
+    let reduction: [Point; 3] = [Point {}; 3]
+    let degenerate_ab = !cubic[1].minus(cubic[0]).can_normalize()
+    let degenerate_bc = !cubic[2].minus(cubic[1]).can_normalize()
+    let degenerate_cd = !cubic[3].minus(cubic[2]).can_normalize()
+    if degenerate_ab && degenerate_bc && degenerate_cd { return (reduction, .Point, Point {}) }
+    if (degenerate_ab && degenerate_bc) || (degenerate_ab && degenerate_cd) || (degenerate_bc && degenerate_cd) {
+        return (reduction, .Line, Point {})
+    }
+    if !cubic_in_line(cubic) { return (reduction, .Quad, if degenerate_ab { cubic[2] } else { cubic[1] }) }
+    let curvature = nz.skia.path_geometry.find_cubic_max_curvature(cubic)
+    let r_count: u64 = 0
+    for i in 0..curvature.count {
+        let t = curvature.t[i]
+        if t <= 0.0 || t >= 1.0 { continue }
+        let at = nz.skia.path_geometry.eval_cubic_pos_at(cubic, t)
+        reduction[r_count] = at
+        if at != cubic[0] && at != cubic[3] { r_count += 1 }
+    }
+    let kind: ReductionType = if r_count == 0 {
+        .Line
+    } else if r_count == 1 {
+        .Degenerate
+    } else if r_count == 2 {
+        .Degenerate2
+    } else {
+        .Degenerate3
+    }
+    (reduction, kind, Point {})
+}
