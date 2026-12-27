@@ -226,8 +226,18 @@ priv fn edit_and_analyse(h: Host, gate: nz.session.jobs.Gate)
     nz.session.jobs.start(h.jobs, move ticket, gate, true, nz.session.jobs.nothing())
 }
 
+/// Draws with something only the thread that provides it can reach, as `nz.graphics.Draws` does.
+priv layer Held(move asked: std.sync.Mutex<Vec<str>>): nz.model.edit.Drawing {
+    fn text_height(text: str, style: nz.model.TextStyle, _max_width: f32) -> f32 {
+        asked.with({ mut all => all.push(text.clone()) })
+        style.font_size
+    }
+    fn check_graphic(_project: nz.model.Project, _clip: nz.model.Clip) -> Option<str> { .None }
+    fn findings(_project: nz.model.Project, _clip: nz.model.Clip) -> Vec<nz.model.edit.Finding> { [] }
+}
+
 test "a retired host saves what is open and lets go of the project" {
-    provide { Around, nz.session.Kept.Over(nz.session.Memory.new()) } {
+    provide { Around, nz.session.Kept.Over(nz.session.Memory.new()) } { provide { Held(std.sync.Mutex.new<Vec<str>>([])) } {
         let temp = std.r#test.TempDir.with_prefix("host-retire")?
         defer temp.close_quiet()
         let folder = temp.path().clone()
@@ -242,5 +252,5 @@ test "a retired host saves what is open and lets go of the project" {
         let session = nz.session.store.open("$folder/p.nuzky", .None)?
         defer nz.session.ProjectSession.release(move session)
         assert session.state()?.project.name == "Edited"
-    }
+    } }
 }
