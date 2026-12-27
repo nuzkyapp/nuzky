@@ -1,0 +1,162 @@
+namespace nz.graphics.depth
+
+/// A shadow drawn once to be laid on frames: its picture at full opacity and where its top left pixel goes, in
+/// whole pixels from the whole part of its node's translation.
+struct Shade { pix: nz.skia.Pixmap, at: (i32, i32) }
+
+/// How finely a shadow follows its node between pixels, so a node that moves reuses a few of its shadow's pictures.
+priv const SHADE_STEPS: f32 = 4.0
+
+/// The whole and the part of a node's translation its shadow is drawn at, in pixels and in `SHADE_STEPS`.
+fn shade_place(world: nz.skia.Transform) -> ((i32, i32), (i32, i32)) {
+    let (x, fx) = split(world.tx)
+    let (y, fy) = split(world.ty)
+    ((x, y), (fx, fy))
+}
+
+priv fn split(v: f32) -> (i32, i32) {
+    let whole = std.f32.floor(v)
+    (whole.to_i32(), std.f32.round((v - whole) * SHADE_STEPS).to_i32())
+}
+
+/// The shadow of `path` filled with transform `at`, drawn at the part `fraction` of a pixel its translation has.
+fn shade(path: nz.skia.Path, at: nz.skia.Transform, fraction: (i32, i32), d: Drop) -> Option<Shade> {
+    let world = nz.skia.Transform { tx: fraction.0.to_f32() / SHADE_STEPS, ty: fraction.1.to_f32() / SHADE_STEPS, ..at }
+    let k = scale_of(world)
+    let sigma = d.blur * k / 2.0
+    let (dx, dy) = (d.x * k, d.y * k)
+    let b = path.bounds()
+    let box = nz.graphics.draw.map_rect([b.left(), b.top(), b.right(), b.bottom()], world)
+    let r = sigma * 3.0 + 1.0
+    let (x0, y0) = (std.f32.floor(box[0] + dx - r), std.f32.floor(box[1] + dy - r))
+    let (x1, y1) = (std.f32.ceil(box[2] + dx + r), std.f32.ceil(box[3] + dy + r))
+    if x1 <= x0 || y1 <= y0 || std.f32.max(x1 - x0, y1 - y0) > MAX_LAYER_SIDE { return .None }
+    let step = step_for(sigma)
+    let small = nz.skia.Pixmap.new(std.f32.ceil((x1 - x0) / step).to_u32(), std.f32.ceil((y1 - y0) / step).to_u32())?
+    let color = nz.skia.Color.from_rgba(d.color[0], d.color[1], d.color[2], std.f32.min(d.color[3], 1.0)) ?? nz.skia.Color.from_rgba8(0, 0, 0, 255)
+    let into = nz.skia.Transform.from_scale(1.0 / step, 1.0 / step).pre_translate(dx - x0, dy - y0).pre_concat(world)
+    small.fill_path(path, nz.skia.Paint { color }, .Winding, into, .None)
+    blur_in_place(mut small, sigma / step)
+    let pix = nz.skia.Pixmap.new((x1 - x0).to_u32(), (y1 - y0).to_u32())?
+    pix.draw_pixmap(0, 0, small, nz.skia.PixmapPaint { quality: .Bilinear }, nz.skia.Transform.from_scale(step, step), .None)
+    .Some(Shade { pix, at: (x0.to_i32(), y0.to_i32()) })
+}
+
+/// Lays the shadow on `target` at `op` for a node whose translation has the whole part `whole`.
+@overflow(wrap)
+fn Shade.lay(s: Shade, mut target: nz.skia.Pixmap, whole: (i32, i32), op: f32) {
+    let paint = nz.skia.PixmapPaint { opacity: std.f32.clamp(op, 0.0, 1.0) }
+    target.draw_pixmap(whole.0 + s.at.0, whole.1 + s.at.1, s.pix, paint, nz.skia.Transform.identity(), .None)
+}
+
+/// The outline of what the node fills at `t`, which its shadow follows.
+fn outline(n: nz.graphics.layout.LNode, t: f64) -> Option<nz.skia.Path> {
+    match n.content {
+        .Shape(s) => if filled(s) { s.path.to_path() } else { .None }
+        .Image(image) => nz.graphics.layout.rounded_rect(n.w, n.h, image.radius).to_path()
+        .Container { bg, .. } => {
+            let shape = bg?
+            if !filled(shape) { return .None }
+            if n.grow is .Some(g) { nz.graphics.grow.background(n, g, shape, t).path.to_path() } else { shape.path.to_path() }
+        }
+        _ => .None
+    }
+}
+
+priv fn filled(s: nz.graphics.layout.ShapeData) -> bool { s.fill is .Some(f) && f[3] > 0.0 }
+
+/// How much smaller a picture is blurred at: a power of two that leaves the blur at least a pixel there.
+priv fn step_for(sigma: f32) -> f32 {
+    let step: f32 = 1.0
+    while step < 16.0 && sigma / (step * 2.0) >= 1.0 { step *= 2.0 }
+    step
+}
+
+/// The picture blurred by `sigma` of its pixels, drawn smaller by the step it returns when the blur is large.
+priv fn blurred(pix: nz.skia.Pixmap, sigma: f32) -> (nz.skia.Pixmap, f32) {
+    let step = step_for(sigma)
+    let small = if step > 1.0 { shrink(pix, step.to_u64()) } else { pix.clone() }
+    blur_in_place(mut small, sigma / step)
+    (small, step)
+}
+
+/// The picture `n` times smaller on each side, each pixel the mean of the ones it covers.
+priv fn shrink(pix: nz.skia.Pixmap, n: u64) -> nz.skia.Pixmap {
+    let (w, h) = (pix.width.to_u64(), pix.height.to_u64())
+    let (sw, sh) = ((w + n - 1) / n, (h + n - 1) / n)
+    let out = Vec.filled<u8>(sw * sh * 4, 0)
+    let acc = Vec.filled<u32>(sw * 4, 0)
+    let count = (n * n).to_u32()
+    for sy in 0..sh {
+        for a in mut acc { a = 0 }
+        for y in sy * n..std.num.min((sy + 1) * n, h) { gather(mut acc, pix.data.view_of()[y * w * 4..(y + 1) * w * 4], n) }
+        for i in 0..sw * 4 { out[sy * sw * 4 + i] = ((acc[i] + count / 2) / count).to_u8() }
+    }
+    nz.skia.Pixmap { width: sw.to_u32(), height: sh.to_u32(), data: out }
+}
+
+priv fn gather(mut acc: [u32], row: [u8], n: u64) {
+    let (at, left) = (0u64, n)
+    for x in 0..row.len / 4 {
+        if left == 0 {
+            at += 4
+            left = n
+        }
+        left -= 1
+        acc[at] = acc[at] + row[x * 4].to_u32()
+        acc[at + 1] = acc[at + 1] + row[x * 4 + 1].to_u32()
+        acc[at + 2] = acc[at + 2] + row[x * 4 + 2].to_u32()
+        acc[at + 3] = acc[at + 3] + row[x * 4 + 3].to_u32()
+    }
+}
+
+/// A pixel, or a clear one past the ends.
+@inline
+priv fn texel(row: [f32], at: i64, n: i64) -> simd<f32, 4> {
+    if at < 0 || at >= n { return std.simd.f32x4.splat(0.0) }
+    std.simd.f32x4.load_slice(row, at.to_u64() * 4)
+}
+
+/// Blurs a premultiplied picture by `sigma` pixels in place, close to a Gaussian: three box blurs each way whose
+/// width follows `sigma` smoothly, so an animated blur does not step.
+priv fn blur_in_place(mut pix: nz.skia.Pixmap, sigma: f32) {
+    if sigma < MIN_BLUR_PX { return }
+    let (w, h) = (pix.width.to_u64(), pix.height.to_u64())
+    let r = (std.f32.sqrt(4.0 * sigma * sigma + 1.0) - 1.0) / 2.0
+    let (whole, part) = (std.f32.floor(r).to_i64(), std.f32.fract(r))
+    let buf = Vec.from_fn<f32>(pix.data.len(), { i => pix.data[i].to_f32() })
+    let line = Vec.filled<f32>(std.num.max(w, h) * 4, 0.0)
+    let out = Vec.filled<f32>(std.num.max(w, h) * 4, 0.0)
+    for _ in 0..3u64 {
+        for y in 0..h {
+            box_line(buf.view_of()[y * w * 4..(y + 1) * w * 4], mut out, w.to_i64(), whole, part)
+            for i in 0..w * 4 { buf[y * w * 4 + i] = out[i] }
+        }
+        for x in 0..w {
+            for y in 0..h { for k in 0..4u64 { line[y * 4 + k] = buf[(y * w + x) * 4 + k] } }
+            box_line(line.view_of()[0..h * 4], mut out, h.to_i64(), whole, part)
+            for y in 0..h { for k in 0..4u64 { buf[(y * w + x) * 4 + k] = out[y * 4 + k] } }
+        }
+    }
+    for i in 0..w * h {
+        let a = level(buf[i * 4 + 3])
+        for k in 0..3u64 { pix.data[i * 4 + k] = std.num.min(level(buf[i * 4 + k]), a) }
+        pix.data[i * 4 + 3] = a
+    }
+}
+
+@inline
+priv fn level(v: f32) -> u8 { std.f32.clamp(std.f32.round(v), 0.0, 255.0).to_u8() }
+
+/// One box blur of `n` pixels of `src`: radius `whole` and `part` of a pixel more on each side, clear past its ends.
+priv fn box_line(src: [f32], mut out: [f32], n: i64, whole: i64, part: f32) {
+    let norm = std.simd.f32x4.splat(1.0 / (2.0 * whole.to_f32() + 1.0 + 2.0 * part))
+    let edge = std.simd.f32x4.splat(part)
+    let acc = std.simd.f32x4.splat(0.0)
+    for i in -whole..=whole { acc = acc + texel(src, i, n) }
+    for x in 0..n {
+        let (before, after, leaving) = (texel(src, x - whole - 1, n), texel(src, x + whole + 1, n), texel(src, x - whole, n))
+        std.simd.f32x4.store_slice((acc + edge * (before + after)) * norm, mut out, x.to_u64() * 4)
+        acc = acc + (after - leaving)
+    }
+}

@@ -1,0 +1,446 @@
+namespace nz.graphics.draw
+
+/// The scene a frame is drawn of: `key` names its layout in the caches, `px` is how many picture pixels a u has, and
+/// `images` are the pictures of the image nodes that can be drawn.
+@derive(Copy) struct Painter {
+    laid: view nz.graphics.layout.Laid, key: u64, px: f32, images: view Vec<nz.graphics.image.Loaded>
+}
+
+/// When and how a node is drawn: its scene time, its transform to the picture and its opacity.
+@derive(Copy) priv struct Pose { t: f64, world: nz.skia.Transform, op: f32 }
+
+priv const MAX_TEXT_CACHE_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_LAYER_CACHE_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_SHADE_CACHE_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_NUMBER_LAYOUTS: u64 = 4096
+
+/// Things drawn so far, all let go of once they would take more bytes than there is room for.
+struct Store<K: Discard, T: Discard> { held: Map<K, T> = Map.new(), bytes: u64 = 0 }
+
+priv fn Store.keep<K: std.Eq + std.Hash, T>(mut s: Store<K, T>, move key: K, move thing: T, bytes: u64, most: u64) -> u64 {
+    if s.bytes + bytes > most {
+        s.held.clear()
+        s.bytes = 0
+    }
+    s.bytes += bytes
+    s.held.put(move key, move thing)
+}
+
+/// The text pictures and number layouts drawn so far, by layout, node, scale and content, and the pictures of tilted and
+/// blurred nodes and of shadows, by layout, node and what they show, so a flip only maps its card again and a moving card
+/// reuses its shadow.
+struct TextCache {
+    rasters: Store<(u64, u64, u32, str), nz.graphics.text.TextRaster> = Store {}
+    numbers: Map<(u64, u64, str), nz.graphics.text.TextLayout> = Map.new()
+    layers: Store<(u64, u64, u64), nz.graphics.depth.Layer> = Store {}
+    shades: Store<(u64, u64, u64), nz.graphics.depth.Shade> = Store {}
+}
+
+priv fn stroke_room(s: Option<nz.graphics.layout.Outline>) -> f32 { if s is .Some(line) { line.width / 2.0 } else { 0.0 } }
+
+priv fn shadow_room(s: Option<nz.graphics.text.Shadow>) -> f32 { if s is .Some(d) { d.dy + d.blur * 1.5 } else { 0.0 } }
+
+/// How far past its box the node draws, in its u.
+priv fn margin(n: nz.graphics.layout.LNode) -> f32 {
+    match n.content {
+        .Text { tl, shadow, .. } => tl.size * 0.6 + shadow_room(shadow)
+        .Number(num) => num.style.size * 0.6 + shadow_room(num.shadow)
+        .Shape(s) => stroke_room(s.stroke) + 2.0
+        .Container { bg, .. } => (if bg is .Some(b) { stroke_room(b.stroke) } else { 0.0 }) + 2.0
+        .Pending(_) => 0.0
+        .Image(img) => stroke_room(img.stroke) + 2.0
+    }
+}
+
+priv fn blend_mode(blend: nz.graphics.layout.Blend) -> nz.skia.BlendMode {
+    match blend { .Normal => .SourceOver, .Multiply => .Multiply, .Screen => .Screen }
+}
+
+/// The node's own box at `t`, the size a growing container has then.
+priv fn box_at(n: nz.graphics.layout.LNode, t: f64) -> [f32; 4] {
+    if n.grow.is_none() { return own_box(n) }
+    let (w, h) = nz.graphics.grow.size_at(n, t)
+    [0.0, 0.0, w, h]
+}
+
+/// Whether the node draws more than one thing, so its opacity has to reach them together.
+priv fn draws_several(n: nz.graphics.layout.LNode) -> bool { leaf_count(n) > 1 }
+
+priv fn leaf_count(n: nz.graphics.layout.LNode) -> u64 {
+    let out: u64 = if n.shadow.is_some() { 1 } else { 0 }
+    let empty = n.content is .Container { bg, .. } && bg.is_none()
+    if !empty { out += 1 }
+    for c in n.children { out += leaf_count(c) }
+    out
+}
+
+/// The part of a shape's outline from `ts` to `te` of its length.
+priv fn trimmed(sd: nz.graphics.layout.ShapeData, ts: f32, te: f32) -> Option<nz.skia.Path> {
+    let (s, e) = (ts * sd.total, te * sd.total)
+    if e - s < 0.05 { return .None }
+    let pb = nz.skia.PathBuilder.new()
+    let off: f32 = 0.0
+    for pl in sd.polys {
+        let len = pl.cum[pl.cum.len() - 1]
+        let (a, b) = (std.f32.max(s - off, 0.0), std.f32.min(e - off, len))
+        if b > a {
+            let from = point_at(pl, a)
+            pb.move_to(from.0, from.1)
+            for i in 0..pl.cum.len() { if pl.cum[i] > a && pl.cum[i] < b { pb.line_to(pl.pts[i].0, pl.pts[i].1) } }
+            let to = point_at(pl, b)
+            pb.line_to(to.0, to.1)
+            if pl.closed && a <= 0.0 && b >= len { pb.close() }
+        }
+        off += len
+    }
+    nz.skia.PathBuilder.finish(move pb)
+}
+
+/// The point `d` u along the outline.
+priv fn point_at(pl: nz.graphics.layout.Poly, d: f32) -> (f32, f32) {
+    let (low, high) = (0u64, pl.cum.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if pl.cum[mid] < d { low = mid + 1 } else { high = mid }
+    }
+    let i = std.num.clamp(low, 1, pl.pts.len() - 1)
+    let (c0, c1) = (pl.cum[i - 1], pl.cum[i])
+    let f = if c1 > c0 { (d - c0) / (c1 - c0) } else { 0.0 }
+    let (p0, p1) = (pl.pts[i - 1], pl.pts[i])
+    (p0.0 + (p1.0 - p0.0) * f, p0.1 + (p1.1 - p0.1) * f)
+}
+
+priv fn color(c: [f32; 4], op: f32) -> nz.skia.Color {
+    nz.skia.Color.from_rgba(c[0], c[1], c[2], std.f32.clamp(c[3] * op, 0.0, 1.0)) ?? nz.skia.Color.from_rgba8(0, 0, 0, 0)
+}
+
+priv fn draw_shape(sd: nz.graphics.layout.ShapeData, trim: (f32, f32), at: Pose, mut target: nz.skia.Pixmap) {
+    let blend_mode = blend_mode(sd.blend)
+    if sd.fill is .Some(fill) && sd.path.to_path() is .Some(p) {
+        target.fill_path(p, nz.skia.Paint { color: color(fill, at.op), blend_mode }, .Winding, at.world, .None)
+    }
+    let .Some(s) = sd.stroke else { return }
+    let whole = trim.0 <= 0.0001 && trim.1 >= 0.9999
+    let .Some(p) = (if whole { sd.path.to_path() } else { trimmed(sd, trim.0, trim.1) }) else { return }
+    let dash: Option<nz.skia.StrokeDash> = if sd.dash is .Some(d) { nz.skia.StrokeDash.new([std.f32.max(d[0], 0.01), d[1]], 0.0) } else { .None }
+    let stroke = nz.skia.Stroke { width: s.width, line_cap: if sd.round_cap { .Round } else { .Butt }, line_join: .Round, dash }
+    target.stroke_path(p, nz.skia.Paint { color: color(s.color, at.op), blend_mode }, stroke, at.world, .None)
+}
+
+/// The picture's part `src` in a box of `size` u with corners of `radius`, from the halved copy nearest the size it is
+/// drawn at, so a picture zoomed in reads at the file's full resolution.
+priv fn draw_image(src: [f32; 4], radius: f32, pic: nz.graphics.image.Picture, size: (f32, f32), at: Pose, mut target: nz.skia.Pixmap) {
+    let (w, h) = size
+    let (fw, fh) = (pic.levels[0].width.to_f32(), pic.levels[0].height.to_f32())
+    let (sw, sh) = ((src[2] - src[0]) * fw, (src[3] - src[1]) * fh)
+    let per_source = nz.graphics.depth.scale_of(at.world) * w / std.f32.max(sw, 1e-3)
+    let level: u64 = if per_source >= 1.0 { 0 } else { std.num.min(std.f32.floor(std.f32.log2(1.0 / per_source)).to_u64(), pic.levels.len() - 1) }
+    let lv = pic.levels[level]
+    let (kx, ky) = (lv.width.to_f32() / fw, lv.height.to_f32() / fh)
+    let from = nz.skia.Transform.from_scale(w / sw / kx, h / sh / ky).pre_translate(-src[0] * fw * kx, -src[1] * fh * ky)
+    let quality: nz.skia.FilterQuality = if per_source > 1.0 { .Bicubic } else { .Bilinear }
+    let .Some(p) = nz.graphics.layout.rounded_rect(w, h, radius).to_path() else { return }
+    let pattern = nz.skia.Pattern.new(lv, .Pad, quality, std.f32.clamp(at.op, 0.0, 1.0), from)
+    target.fill_path(p, nz.skia.Paint { pattern: .Some(pattern) }, .Winding, at.world, .None)
+}
+
+/// A marker as wide as it has run by the pose's time, multiplied over the words so they stay readable.
+priv fn draw_marker(mark: nz.graphics.layout.Marker, at: Pose, mut target: nz.skia.Pixmap) {
+    let left: f32 = 0.0
+    for r in mark.over { left += r[2] - r[0] }
+    left = left * std.f64.clamp((at.t - mark.from) / mark.dur, 0.0, 1.0).to_f32()
+    let paint = nz.skia.Paint { color: color(mark.color, at.op), blend_mode: .Multiply }
+    for r in mark.over {
+        let run = std.f32.min(left, r[2] - r[0])
+        if run <= 0.0 { return }
+        if nz.skia.Rect.from_ltrb(r[0], r[1], r[0] + run, r[3]) is .Some(rect) {
+            target.fill_path(nz.skia.PathBuilder.from_rect(rect), paint, .Winding, at.world, .None)
+        }
+        left -= run
+    }
+}
+
+priv fn blit(mut target: nz.skia.Pixmap, pix: nz.skia.Pixmap, world: nz.skia.Transform, op: f32) {
+    let tf = world
+    let quality: nz.skia.FilterQuality = .Bilinear
+    if (tf.sx - 1.0).abs() < 1e-4 && (tf.sy - 1.0).abs() < 1e-4 && tf.kx.abs() < 1e-6 && tf.ky.abs() < 1e-6 {
+        tf.tx = std.f32.round(tf.tx)
+        tf.ty = std.f32.round(tf.ty)
+        quality = .Nearest
+    }
+    target.draw_pixmap(0, 0, pix, nz.skia.PixmapPaint { opacity: std.f32.clamp(op, 0.0, 1.0), quality }, tf, .None)
+}
+
+/// The artboard with its margin at scene time `t`; `.None` when it is too large for a picture.
+fn draw(p: Painter, mut fonts: nz.text.Fonts, mut cache: TextCache, t: f64) -> Option<nz.skia.Pixmap> needs { nz.text.Type, std.tasks.Tasks } {
+    let (a, margin) = (p.laid.artboard, p.laid.margin)
+    let w = std.f32.max(std.f32.ceil((a[2] - a[0] + 2.0 * margin) * p.px), 1.0).to_u32()
+    let h = std.f32.max(std.f32.ceil((a[3] - a[1] + 2.0 * margin) * p.px), 1.0).to_u32()
+    let target = nz.skia.Pixmap.new(w, h)?
+    if t >= 0.0 && t < p.laid.duration {
+        let world = fitted(nz.skia.Transform.from_scale(p.px, p.px).pre_translate(margin, margin), p.laid)
+        draw_node(p, mut fonts, mut cache, p.laid.root, Pose { t, world, op: 1.0 }, nz.graphics.grow.root_shift(p.laid.root, t), mut target)
+    }
+    .Some(target)
+}
+
+/// The box of everything the node and what it holds draw at `t`; `.None` when that is nothing.
+priv fn bounds(n: nz.graphics.layout.LNode, t: f64, world: nz.skia.Transform) -> Option<[f32; 4]> {
+    let out: Option<[f32; 4]> = .None
+    let empty = n.content is .Container { bg, .. } && bg.is_none()
+    if !empty {
+        let m = margin(n) + (if n.shadow is .Some(s) { s.reach() } else { 0.0 })
+        let b = box_at(n, t)
+        out = .Some(map_rect([b[0] - m, b[1] - m, b[2] + m, b[3] + m], world))
+    }
+    let shifts = nz.graphics.grow.shifts(n, t)
+    for i in 0..n.children.len() {
+        let c = n.children[i]
+        let .Some(placed) = local(c, t, nz.graphics.grow.nth(shifts, i)) else { continue }
+        let inner = world.pre_concat(placed.0)
+        let .Some(held) = bounds(c, t, inner) else { continue }
+        let own = nz.graphics.depth.spread(c, t, inner, held)
+        out = .Some(if out is .Some(a) { hull(a, own) } else { own })
+    }
+    out
+}
+
+priv fn draw_node(
+    p: Painter, mut fonts: nz.text.Fonts, mut cache: TextCache, n: nz.graphics.layout.LNode, parent: Pose, shift: nz.graphics.grow.Shift, mut target: nz.skia.Pixmap
+) needs { nz.text.Type, std.tasks.Tasks } {
+    let .Some(placed) = local(n, parent.t, shift) else { return }
+    let at = Pose { t: parent.t, world: parent.world.pre_concat(placed.0), op: parent.op * placed.1 }
+    if at.op < 0.002 { return }
+    if nz.graphics.depth.deep(n, at.t, at.world) {
+        draw_deep(p, mut fonts, mut cache, n, at, mut target)
+    } else {
+        draw_flat(p, mut fonts, mut cache, n, at, mut target)
+    }
+}
+
+/// Draws a tilted or blurred node flat into a picture of its own, then blurs and tilts that onto `target`.
+priv fn draw_deep(
+    p: Painter, mut fonts: nz.text.Fonts, mut cache: TextCache, n: nz.graphics.layout.LNode, at: Pose, mut target: nz.skia.Pixmap
+) needs { nz.text.Type, std.tasks.Tasks } {
+    let .Some(b) = bounds(n, at.t, at.world) else { return }
+    let blur = nz.graphics.depth.blur_px(n, at.t, at.world) ?? 0.0
+    let warp = nz.graphics.depth.warp_of(n, at.t, at.world)
+    let soft: [f32; 4] = [b[0] - 3.0 * blur, b[1] - 3.0 * blur, b[2] + 3.0 * blur, b[3] + 3.0 * blur]
+    let .Some(place) = nz.graphics.depth.Place.new(soft, warp, blur, (target.width.to_f32(), target.height.to_f32())) else { return }
+    let into = place.draw_into(at.world)
+    let h = Digest {}
+    h.transform(into)
+    h.add((place.size.0.to_u64() << 32) | place.size.1.to_u64())
+    shown(n, at.t, mut h)
+    let key = (p.key, n.index, h.state)
+    let known = cache.layers.held.index_of_opt(key)
+    if known.is_none() {
+        let .Some(layer) = nz.graphics.depth.Layer.new(place) else { return }
+        draw_flat(p, mut fonts, mut cache, n, Pose { t: at.t, world: into, op: 1.0 }, mut layer.pix)
+        let bytes = layer.bytes()
+        known = .Some(cache.layers.keep(key, layer, bytes, MAX_LAYER_CACHE_BYTES))
+    }
+    let .Some(i) = known else { return }
+    cache.layers.held.with_value_mut(i) { mut layer => layer.finish(place, mut target, warp, blur, at.op) }
+}
+
+/// Draws the node's shadow under what it fills.
+priv fn draw_shadow(p: Painter, mut cache: TextCache, n: nz.graphics.layout.LNode, at: Pose, mut target: nz.skia.Pixmap) {
+    let .Some(d) = n.shadow else { return }
+    if d.color[3] * at.op < 0.002 { return }
+    let (whole, fraction) = nz.graphics.depth.shade_place(at.world)
+    let h = Digest {}
+    h.number(at.world.sx)
+    h.number(at.world.kx)
+    h.number(at.world.ky)
+    h.number(at.world.sy)
+    h.whole(fraction.0)
+    h.whole(fraction.1)
+    if n.grow.is_some() { h.size(nz.graphics.grow.size_at(n, at.t)) }
+    let key = (p.key, n.index, h.state)
+    let known = cache.shades.held.index_of_opt(key)
+    if known.is_none() {
+        let .Some(path) = nz.graphics.depth.outline(n, at.t) else { return }
+        let .Some(shade) = nz.graphics.depth.shade(path, at.world, fraction, d) else { return }
+        let bytes = shade.pix.data.len()
+        known = .Some(cache.shades.keep(key, shade, bytes, MAX_SHADE_CACHE_BYTES))
+    }
+    if known is .Some(i) { cache.shades.held.values_view()[i].lay(mut target, whole, at.op) }
+}
+
+/// The whole pixels of a picture of `target`'s size that hold `b`: where they start and how many; `.None` for none.
+priv fn pixels_of(b: [f32; 4], target: nz.skia.Pixmap) -> Option<(i32, i32, u32, u32)> {
+    let c = intersect(b, [0.0, 0.0, target.width.to_f32(), target.height.to_f32()])
+    let (x, y) = (std.f32.floor(c[0]).to_i32(), std.f32.floor(c[1]).to_i32())
+    let (w, h) = (std.f32.ceil(c[2]).to_i32().to_i64() - x.to_i64(), std.f32.ceil(c[3]).to_i32().to_i64() - y.to_i64())
+    if w <= 0 || h <= 0 { return .None }
+    .Some((x, y, w.to_u32(), h.to_u32()))
+}
+
+priv fn draw_flat(
+    p: Painter, mut fonts: nz.text.Fonts, mut cache: TextCache, n: nz.graphics.layout.LNode, at: Pose, mut target: nz.skia.Pixmap
+) needs { nz.text.Type, std.tasks.Tasks } {
+    let wipe = n.motion.wipe(at.t)
+    let clipped = n.content is .Container { clip, .. } && clip
+    let .Some(shadow) = n.shadow else { return draw_flat_with(p, mut fonts, mut cache, n, at, mut target, true) }
+    let .Some(cut) = wipe else { return draw_flat_with(p, mut fonts, mut cache, n, at, mut target, true) }
+    if clipped { return draw_flat_with(p, mut fonts, mut cache, n, at, mut target, true) }
+    let .Some(b) = bounds(n, at.t, at.world) else { return }
+    let r = shadow.reach() * nz.graphics.depth.scale_of(at.world)
+    let .Some(part) = pixels_of([b[0] - r, b[1] - r, b[2] + r, b[3] + r], target) else { return }
+    let .Some(whole) = nz.skia.Pixmap.new(part.2, part.3) else { return }
+    let world = nz.skia.Transform.from_translate(-part.0.to_f32(), -part.1.to_f32()).pre_concat(at.world)
+    draw_shadow(p, mut cache, n, Pose { t: at.t, world, op: cut.0 }, mut whole)
+    draw_flat_with(p, mut fonts, mut cache, n, Pose { t: at.t, world, op: 1.0 }, mut whole, false)
+    target.draw_pixmap(part.0, part.1, whole, nz.skia.PixmapPaint { opacity: at.op }, nz.skia.Transform.identity(), .None)
+}
+
+/// Keeps only what lies inside `path`.
+priv fn keep_inside(mut layer: nz.skia.Pixmap, path: Option<nz.skia.Path>, world: nz.skia.Transform) {
+    let .Some(mask) = nz.skia.Mask.new(layer.width, layer.height) else { return }
+    if path is .Some(p) { mask.fill_path(p, .Winding, true, world) }
+    layer.apply_mask(mask)
+}
+
+priv fn rect_path(left: f32, top: f32, right: f32, bottom: f32) -> Option<nz.skia.Path> {
+    .Some(nz.skia.PathBuilder.from_rect(nz.skia.Rect.from_ltrb(left, top, right, bottom)?))
+}
+
+/// What a clipping container of `size` shows its children through.
+priv fn clip_path(n: nz.graphics.layout.LNode, t: f64, size: (f32, f32)) -> Option<nz.skia.Path> {
+    if n.content is .Container { bg, .. } && bg is .Some(shape) {
+        let own = if n.grow is .Some(g) { nz.graphics.grow.background(n, g, shape, t).path.to_path() } else { shape.path.to_path() }
+        if own.is_some() { return own }
+    }
+    rect_path(0.0, 0.0, std.f32.max(size.0, 0.01), std.f32.max(size.1, 0.01))
+}
+
+/// Draws the node flat; `shadow` is false when its shadow is already under it.
+priv fn draw_flat_with(
+    p: Painter, mut fonts: nz.text.Fonts, mut cache: TextCache, n: nz.graphics.layout.LNode, at: Pose, mut target: nz.skia.Pixmap, shadow: bool
+) needs { nz.text.Type, std.tasks.Tasks } {
+    let wipe = n.motion.wipe(at.t)
+    let clip = n.content is .Container { clip, .. } && clip
+    if wipe.is_none() && !clip && !(at.op < 0.999 && draws_several(n)) {
+        if shadow { draw_shadow(p, mut cache, n, at, mut target) }
+        draw_content(p, mut fonts, mut cache, n, at, mut target)
+        return
+    }
+    let size = nz.graphics.grow.size_at(n, at.t)
+    let seen: Option<[f32; 4]> = .None
+    if clip {
+        let under = Pose { op: at.op * (if wipe is .Some(w) { w.0 } else { 1.0 }), ..at }
+        if shadow { draw_shadow(p, mut cache, n, under, mut target) }
+        seen = .Some(map_rect([0.0, 0.0, size.0, size.1], at.world))
+    }
+    if wipe is .Some(w) {
+        let r = map_rect(wipe_rect(size, w.0, w.1), at.world)
+        seen = .Some(if seen is .Some(a) { intersect(a, r) } else { r })
+    }
+    let held = bounds(n, at.t, at.world)
+    let b = match (seen, held) {
+        (.Some(r), .Some(s)) => intersect(r, s)
+        (.Some(r), .None) => r
+        (.None, .Some(s)) => s
+        _ => return
+    }
+    let .Some(part) = pixels_of(b, target) else { return }
+    let .Some(layer) = nz.skia.Pixmap.new(part.2, part.3) else { return }
+    let world = nz.skia.Transform.from_translate(-part.0.to_f32(), -part.1.to_f32()).pre_concat(at.world)
+    let inside = Pose { t: at.t, world, op: 1.0 }
+    if !clip && shadow { draw_shadow(p, mut cache, n, inside, mut layer) }
+    draw_content(p, mut fonts, mut cache, n, inside, mut layer)
+    if clip { keep_inside(mut layer, clip_path(n, at.t, size), world) }
+    if wipe is .Some(w) {
+        let r = wipe_rect(size, w.0, w.1)
+        keep_inside(mut layer, rect_path(r[0], r[1], std.f32.max(r[2], r[0] + 0.001), r[3]), world)
+    }
+    let blend: nz.skia.BlendMode = if n.content is .Shape(sd) { blend_mode(sd.blend) } else { .SourceOver }
+    target.draw_pixmap(part.0, part.1, layer, nz.skia.PixmapPaint { opacity: at.op, blend_mode: blend }, nz.skia.Transform.identity(), .None)
+}
+
+priv fn draw_content(
+    p: Painter, mut fonts: nz.text.Fonts, mut cache: TextCache, n: nz.graphics.layout.LNode, at: Pose, mut target: nz.skia.Pixmap
+) needs { nz.text.Type, std.tasks.Tasks } {
+    match n.content {
+        .Container { bg, .. } => {
+            if bg is .Some(shape) {
+                if n.grow is .Some(g) {
+                    draw_shape(nz.graphics.grow.background(n, g, shape, at.t), (0.0, 1.0), at, mut target)
+                } else {
+                    draw_shape(shape, (0.0, 1.0), at, mut target)
+                }
+            }
+            let shifts = nz.graphics.grow.shifts(n, at.t)
+            for i in 0..n.children.len() { draw_node(p, mut fonts, mut cache, n.children[i], at, nz.graphics.grow.nth(shifts, i), mut target) }
+        }
+        .Text { tl, shadow, .. } => draw_text(p, mut fonts, mut cache.rasters, n, tl, shadow, at, mut target, "")
+        .Number(num) => {
+            let s = num.fmt.format(n.motion.value(at.t, num.base))
+            let key = (p.key, n.index, s.clone())
+            let known = cache.numbers.index_of_opt(key)
+            if known.is_none() {
+                if cache.numbers.len() >= MAX_NUMBER_LAYOUTS { cache.numbers.clear() }
+                let run = nz.graphics.text.Run { text: s.clone(), color: num.color, weight: num.weight }
+                known = .Some(cache.numbers.put(key, nz.graphics.text.lay_out(mut fonts, [run], num.style, 1e6, .None)))
+            }
+            let .Some(i) = known else { return }
+            let tl = cache.numbers.values_view()[i]
+            let world = at.world.pre_translate((num.reserved - tl.w) * num.align, 0.0)
+            draw_text(p, mut fonts, mut cache.rasters, n, tl, num.shadow, Pose { world, ..at }, mut target, s)
+        }
+        .Shape(sd) => draw_shape(sd, n.motion.trim(at.t), at, mut target)
+        .Pending(_) => {}
+        .Image(img) => draw_picture(p, n, img, at, mut target)
+    }
+}
+
+priv fn draw_picture(p: Painter, n: nz.graphics.layout.LNode, img: nz.graphics.layout.ImageContent, at: Pose, mut target: nz.skia.Pixmap) {
+    if p.images.find_index({ l => l.id == img.asset_id }) is .Some(i) {
+        p.images.view_linear()[i].picture.with({ pic =>
+            if img.pieces.is_empty() { draw_image(img.src, img.radius, pic, (n.w, n.h), at, mut target) }
+            for piece in img.pieces {
+                let there = Pose { world: at.world.pre_translate(piece.at[0], piece.at[1]), ..at }
+                draw_image(piece.src, 0.0, pic, (piece.at[2] - piece.at[0], piece.at[3] - piece.at[1]), there, mut target)
+            }
+        })
+    }
+    if img.mark is .Some(mark) { draw_marker(mark, at, mut target) }
+    if img.stroke is .Some(s) && nz.graphics.layout.rounded_rect(n.w, n.h, img.radius).to_path() is .Some(path) {
+        let stroke = nz.skia.Stroke { width: s.width, line_join: .Round }
+        target.stroke_path(path, nz.skia.Paint { color: color(s.color, at.op) }, stroke, at.world, .None)
+    }
+}
+
+/// How much larger than the frame's pixels a text is drawn, a power of two, so a text scaled up stays sharp.
+priv fn sharper(ratio: f32) -> f32 {
+    if ratio <= 1.0001 { 1.0 } else { std.f32.min(std.f32.exp2(std.f32.ceil(std.f32.log2(ratio))), 8.0) }
+}
+
+priv fn draw_text(
+    p: Painter, mut fonts: nz.text.Fonts, mut rasters: Store<(u64, u64, u32, str), nz.graphics.text.TextRaster>, n: nz.graphics.layout.LNode
+    tl: nz.graphics.text.TextLayout, shadow: Option<nz.graphics.text.Shadow>, at: Pose, mut target: nz.skia.Pixmap, content: str
+) needs { nz.text.Type } {
+    let rs = p.px * sharper(nz.graphics.depth.scale_of(at.world) / p.px)
+    let key = (p.key, n.index, rs.to_bits(), content.clone())
+    let known = rasters.held.index_of_opt(key)
+    if known.is_none() {
+        let drawn = nz.graphics.text.raster(mut fonts, tl, rs, shadow, n.motion.words.is_some())
+        let bytes = drawn.bytes()
+        known = .Some(rasters.keep(key, drawn, bytes, MAX_TEXT_CACHE_BYTES))
+    }
+    let .Some(i) = known else { return }
+    let r = rasters.held.values_view()[i]
+    let inv = 1.0 / rs
+    if n.motion.words is .Some(words) && at.t < words.end(tl.words.len()) {
+        for k in 0..r.tiles.len() {
+            let (dy, op) = words.word(k, at.t)
+            if op < 0.003 { continue }
+            let tile = r.tiles[k]
+            let world = at.world.pre_translate(0.0, dy).pre_scale(inv, inv).pre_translate(tile.x.to_f32() - r.ox, tile.y.to_f32() - r.oy)
+            blit(mut target, tile.pix, world, at.op * op)
+        }
+        return
+    }
+    blit(mut target, r.pix, at.world.pre_scale(inv, inv).pre_translate(-r.ox, -r.oy), at.op)
+}

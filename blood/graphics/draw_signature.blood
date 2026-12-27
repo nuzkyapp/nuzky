@@ -1,0 +1,63 @@
+namespace nz.graphics.draw
+
+/// What something shows, mixed into one number that only names it in memory.
+@derive(Copy) struct Digest { state: u64 = 0x9e37_79b9_7f4a_7c15 }
+
+@inline
+fn Digest.add(mut d: Digest, x: u64) { d.state = std.hash.wymix(d.state ^ x, 0xe703_7ed1_a0b4_28db) ^ x.rotate_left(32) }
+
+fn Digest.whole(mut d: Digest, x: i32) { d.add(x.to_i64().to_u64()) }
+
+/// A length, a share or an angle, to 1/1024.
+fn Digest.number(mut d: Digest, x: f32) { d.whole(std.f32.round(x * 1024.0).to_i32()) }
+
+fn Digest.size(mut d: Digest, s: (f32, f32)) {
+    d.number(s.0)
+    d.number(s.1)
+}
+
+fn Digest.transform(mut d: Digest, tf: nz.skia.Transform) {
+    d.number(tf.sx)
+    d.number(tf.kx)
+    d.number(tf.ky)
+    d.number(tf.sy)
+    d.number(tf.tx)
+    d.number(tf.ty)
+}
+
+/// What a frame of the scene shows at `t`, as a hash: frames where nothing moves hash the same, so their picture is
+/// drawn once.
+fn signature(laid: nz.graphics.layout.Laid, t: f64) -> u64 {
+    let h = Digest {}
+    if t >= 0.0 && t < laid.duration {
+        h.add(1)
+        state(laid.root, t, nz.graphics.grow.root_shift(laid.root, t), mut h)
+    }
+    h.state
+}
+
+priv fn state(n: nz.graphics.layout.LNode, t: f64, shift: nz.graphics.grow.Shift, mut h: Digest) {
+    let .Some(placed) = local(n, t, shift) else { return h.add(0) }
+    h.transform(placed.0)
+    h.number(placed.1)
+    h.number(n.motion.tilt_x(t))
+    h.number(n.motion.tilt_y(t))
+    h.number(n.motion.blur(t))
+    if placed.1 >= 0.002 { shown(n, t, mut h) }
+}
+
+/// What the node shows at `t` besides its own place, opacity, tilt and blur.
+priv fn shown(n: nz.graphics.layout.LNode, t: f64, mut h: Digest) {
+    if n.motion.wipe(t) is .Some(w) {
+        h.number(w.0)
+        h.add(match w.1 { .Left => 1, .Right => 2, .Top => 3, .Bottom => 4 })
+    }
+    h.size(n.motion.trim(t))
+    if n.content is .Number(num) { h.add(std.hash.wyhash(std.bytes.of_str(num.fmt.format(n.motion.value(t, num.base))), 0)) }
+    if n.motion.words is .Some(words) && n.content is .Text { tl, .. } {
+        for i in 0..tl.words.len() { h.size(words.word(i, t)) }
+    }
+    if n.grow.is_some() { h.size(nz.graphics.grow.size_at(n, t)) }
+    let shifts = nz.graphics.grow.shifts(n, t)
+    for i in 0..n.children.len() { state(n.children[i], t, nz.graphics.grow.nth(shifts, i), mut h) }
+}

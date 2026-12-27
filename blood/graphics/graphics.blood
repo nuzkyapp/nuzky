@@ -1,0 +1,353 @@
+namespace nz.graphics
+
+/// A drawn picture, straight RGBA. `id` never names another one, so a texture can be kept by it. Holds of the same picture
+/// share its pixels.
+pub linear struct Drawn { pub id: u64, pub width: u32, pub height: u32, priv image: std.sync.Shared<nz.gpu.Image> }
+
+priv fn Drawn.new(move image: nz.gpu.Image) -> Drawn {
+    Drawn { id: std.sync.next_unique_id(), width: image.width, height: image.height, image: std.sync.Shared.new(move image) }
+}
+
+/// Another hold on the same picture.
+pub fn Drawn.share(d: Drawn) -> Drawn { Drawn { id: d.id, width: d.width, height: d.height, image: d.image.share() } }
+
+pub fn Drawn.with<R: ?Discard>(d: Drawn, use: (nz.gpu.Image) -> R from { use }) -> R { d.image.with(use) }
+
+/// The pixels without the id, for whoever keeps pictures of its own.
+pub fn Drawn.into_image(move d: Drawn) -> std.sync.Shared<nz.gpu.Image> {
+    let Drawn { image, .. } = move d
+    image
+}
+
+pub fn Drawn.close(move d: Drawn) { std.sync.Shared.release(Drawn.into_image(move d)) }
+
+/// The graphic's picture on the canvas, without its clip's transform: its centre and size in canvas pixels, and the
+/// room around the artboard it leaves for moves and shadows.
+@derive(Copy, Eq) pub struct Frame { pub centre: [f32; 2], pub size: (f32, f32), pub margin: f32 }
+
+/// Seconds into the scene at timeline time `t_us`.
+@overflow(wrap)
+priv fn scene_time(clip: nz.model.Clip, offset_us: i64, t_us: i64) -> f64 { (offset_us + t_us - clip.start_us).to_f64() / 1e6 }
+
+priv fn seconds(us: i64) -> f64 { us.to_f64() / 1e6 }
+
+/// The scene with the user's values in it.
+priv fn spec_of(parts: nz.model.scene.Parts, vertical: bool) -> (nz.graphics.scene.SceneSpec, nz.graphics.scene.SpanMoves) fails { nz.model.Error } {
+    let spec = nz.graphics.scene.SceneSpec.parse(parts.scene) catch { nz.model.Error { message, .. } => fail nz.model.Error.new("scene: $message") }
+    let latest = nz.model.scene.API
+    if (spec.api ?? latest) > latest { fail nz.model.Error.new("the graphic needs a newer Nuzky (scene format ${spec.api ?? latest})") }
+    if spec.root.is_null() {
+        if spec.three.is_none() && spec.fields.is_none() { fail nz.model.Error.new("scene: missing field `root`") }
+        spec.root = nz.serde.Value.new_object()
+        let _ = spec.root.edit_object { mut o => o.insert("type", nz.serde.Value.Text("group")) }
+    }
+    if vertical && spec.portrait is .Some(p) && p.three is .Some(own) && spec.three is .Some(there) {
+        let three = there.clone()
+        let _ = three.edit_object { mut o => { for i in 0..own.len() { o.insert(own.keys[i].clone(), own.values[i].clone()) } } }
+        spec.three = .Some(three)
+    }
+    let moves = nz.graphics.scene.SpanMoves {}
+    if spec.fields is .Some(given) {
+        let fields = given.clone()
+        nz.model.fields.apply_values(mut fields, parts.values)?
+        spec.fields = .Some(fields)
+        return (spec, moves)
+    }
+    let values = parts.values.to_owned()
+    if spec.three is .Some(given) {
+        let three = given.clone()
+        values = nz.graphics.scene.apply_to_three(mut three, spec.inputs, parts.values)?
+        spec.three = .Some(three)
+    }
+    moves.extend(nz.graphics.scene.apply_values(mut spec.root, spec.inputs, values, true)?)
+    if spec.portrait is .Some(given) && given.root is .Some(_) {
+        let portrait = given.clone()
+        if portrait.root is .Some(held) {
+            let root = held.clone()
+            moves.extend(nz.graphics.scene.apply_values(mut root, spec.inputs, values, false)?)
+            portrait.root = .Some(root)
+        }
+        spec.portrait = .Some(portrait)
+    }
+    (spec, moves)
+}
+
+/// What a scene is laid out for: its parts, the canvas, the scene seconds of its cues and the sizes of its pictures.
+priv struct Asked {
+    parts: nz.model.scene.Parts, project: view nz.model.Project, cues: view nz.serde.Sorted<f64>
+    images: view nz.serde.Sorted<nz.graphics.layout.ImageSize>
+}
+
+priv fn Asked.key(a: Asked) -> u64 {
+    let text: str = "${a.parts.scene}\n"
+    for i in 0..a.images.len() { text.push("${a.images.keys[i]} ${a.images.values[i]}\n") }
+    for i in 0..a.parts.values.len() {
+        let value = match a.parts.values.values[i] { .Number(n) => "n${n.to_bits()}", .Text(t) => "t${t.len()} $t" }
+        text.push("${a.parts.values.keys[i].len()} ${a.parts.values.keys[i]} $value\n")
+    }
+    for i in 0..a.cues.len() { text.push("${a.cues.keys[i].len()} ${a.cues.keys[i]} ${a.cues.values[i].to_bits()}\n") }
+    text.push("${a.parts.scene_us} ${a.project.canvas.width} ${a.project.canvas.height}")
+    std.hash.wyhash(std.bytes.of_str(text), 0)
+}
+
+/// Lays the scene out, and refuses the parts of one this program cannot draw yet.
+priv fn made(mut fonts: nz.text.Fonts, a: Asked) -> nz.graphics.layout.Laid needs { nz.text.Type } fails { nz.model.Error } {
+    let canvas = a.project.canvas
+    let (spec, moves) = spec_of(a.parts, canvas.height > canvas.width)?
+    let laid = nz.graphics.layout.lay_out_scene(mut fonts, spec, moves, canvas, a.cues, seconds(a.parts.scene_us), a.images)?
+    if spec.three.is_some() { fail nz.model.Error.new("NOT_PORTED: the 3D part of a graphic does not work in this Nuzky yet") }
+    if spec.fields.is_some() { fail nz.model.Error.new("NOT_PORTED: colour fields do not work in this Nuzky yet") }
+    laid
+}
+
+/// The key of the scene's layout, which `s.layouts` holds afterwards.
+priv fn Studio.laid_in(mut s: Studio, a: Asked) -> u64 needs { nz.text.Type } {
+    let key = a.key()
+    if s.layouts.contains(key) { return key }
+    let outcome = match try made(mut s.fonts, a) { .Ok(laid) => Outcome.Laid(laid), .Err(e) => Outcome.Broken(e.message.clone()) }
+    if s.layouts.len() >= MAX_LAYOUTS { s.layouts.clear() }
+    s.layouts.insert(key, outcome)
+    key
+}
+
+priv fn Studio.laid(s: Studio, key: u64) -> Option<view nz.graphics.layout.Laid> from { s } {
+    let kept = s.layouts.get_view(key)?
+    if kept is .Laid(laid) { .Some(laid) } else { .None }
+}
+
+/// Where the graphic goes; `.None` when it cannot be drawn. One with a 3D part takes the whole canvas.
+pub fn frame(project: nz.model.Project, clip: nz.model.Clip) -> Option<Frame> needs { Kept, nz.text.Type } {
+    let board = board(project, clip)?
+    if !nz.model.scene.has_three(clip) && !nz.model.scene.has_fields(clip) { return .Some(board) }
+    let (w, h) = (project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    .Some(Frame { centre: [w / 2.0, h / 2.0], size: (w, h), margin: 0.0 })
+}
+
+/// Where the graphic's flat picture goes, artboard and margin; `.None` when it cannot be drawn.
+pub fn board(project: nz.model.Project, clip: nz.model.Clip) -> Option<Frame> needs { Kept, nz.text.Type } {
+    let parts = nz.model.scene.Parts.of(clip)?
+    let cues = nz.model.scene.cue_times(project, clip)
+    let images = nz.graphics.image.sizes(project, parts.scene)
+    let h = Kept.share()
+    defer Handle.release(move h)
+    h.studio.with_mutex() { mut s => s.board(Asked { parts, project, cues, images }) }
+}
+
+priv fn Studio.board(mut s: Studio, a: Asked) -> Option<Frame> needs { nz.text.Type } {
+    let key = s.laid_in(a)
+    let laid = s.laid(key)?
+    let (b, u) = (laid.artboard, laid.u_px)
+    .Some(Frame {
+        centre: [(b[0] + b[2]) / 2.0 * u, (b[1] + b[3]) / 2.0 * u]
+        size: ((b[2] - b[0] + 2.0 * laid.margin) * u, (b[3] - b[1] + 2.0 * laid.margin) * u), margin: laid.margin * u
+    })
+}
+
+/// A frame of a graphic: its scene, its scene time, what its pictures' files are, and picture pixels per canvas pixel.
+@derive(Copy) priv struct Shot { asked: view Asked, t: f64, files: u64, scale: f32 }
+
+priv fn Studio.shot_key(s: Studio, key: u64, shot: Shot) -> Option<(u64, u64, u32)> {
+    let laid = s.laid(key)?
+    .Some((key ^ shot.files, nz.graphics.draw.signature(laid, shot.t), shot.scale.to_bits()))
+}
+
+/// A frame drawn before, or whether it can be drawn at all.
+priv enum Look { Drawn(Drawn), New, Never }
+
+priv fn Studio.look(mut s: Studio, shot: Shot) -> Look needs { nz.text.Type } {
+    let layout = s.laid_in(shot.asked)
+    let .Some(key) = s.shot_key(layout, shot) else { return .Never }
+    let .Some(at) = s.drawn.lookup(key) else { return .New }
+    .Drawn(s.pictures.view_linear()[at].share())
+}
+
+priv fn Studio.draw(mut s: Studio, shot: Shot, images: Vec<nz.graphics.image.Loaded>) -> Option<Drawn> needs { nz.text.Type, std.tasks.Tasks } {
+    let layout = s.laid_in(shot.asked)
+    let key = s.shot_key(layout, shot)?
+    if s.drawn.lookup(key) is .Some(at) { return .Some(s.pictures.view_linear()[at].share()) }
+    let .Some(kept) = s.layouts.get_view(layout) else { return .None }
+    let .Laid(laid) = kept else { return .None }
+    let painter = nz.graphics.draw.Painter { laid, key: layout, px: laid.u_px * shot.scale, images }
+    let nz.skia.Pixmap { width, height, data } = nz.graphics.draw.draw(painter, mut s.fonts, mut s.texts, shot.t)?
+    straight_alpha(mut data)
+    let bytes = data.len()
+    if s.picture_bytes + bytes > MAX_PICTURE_BYTES { s.forget_pictures() }
+    s.picture_bytes += bytes
+    let drawn = Drawn.new(nz.gpu.Image { width, height, data })
+    s.drawn.insert(key, s.pictures.len_linear())
+    s.pictures.push_linear(drawn.share())
+    .Some(move drawn)
+}
+
+/// The graphic's picture at timeline time `t_us`, `scale` picture pixels per canvas pixel; frames where nothing moves share
+/// one picture. `.None` when it cannot be drawn. The caller closes it.
+pub fn picture(project: nz.model.Project, clip: nz.model.Clip, t_us: i64, scale: f32) -> Option<Drawn>
+    needs { Kept, nz.text.Type, Pictures, std.tasks.Tasks } {
+    let parts = nz.model.scene.Parts.of(clip)?
+    let cues = nz.model.scene.cue_times(project, clip)
+    let images = nz.graphics.image.sizes(project, parts.scene)
+    let versions = nz.graphics.image.versions(project, parts.scene)
+    let files: u64 = 0
+    for i in 0..versions.len() {
+        files = std.hash.wyhash(std.bytes.of_str(versions.keys[i]), files)
+        files = std.hash.wyhash(std.bytes.of_str(versions.values[i]), files)
+    }
+    let asked = Asked { parts, project, cues, images }
+    let shot = Shot { asked, t: scene_time(clip, parts.offset_us, t_us), files, scale }
+    let h = Kept.share()
+    defer Handle.release(move h)
+    let before = h.studio.with_mutex() { mut s => s.look(shot) }
+    match move before {
+        .Drawn(d) => return .Some(move d)
+        .Never => return .None
+        .New => {}
+    }
+    let loaded = nz.graphics.image.load_all(h.photos, project, versions)
+    defer close_all(move loaded)
+    h.studio.with_mutex() { mut s => s.draw(shot, loaded) }
+}
+
+priv fn close_all(move loaded: Vec<nz.graphics.image.Loaded>) { std.Vec.drain_with(move loaded) { move l => nz.graphics.image.Loaded.close(move l) } }
+
+/// Turns premultiplied pixels into the straight alpha layers and ProRes files hold, in place; most are clear or opaque.
+pub fn straight_alpha(mut rgba: [u8]) {
+    for i in 0..rgba.len / 4 {
+        let a = rgba[i * 4 + 3].to_u32()
+        if a == 0 || a == 255 { continue }
+        for c in 0..3u64 { rgba[i * 4 + c] = std.num.min((rgba[i * 4 + c].to_u32() * 255 + a / 2) / a, 255).to_u8() }
+    }
+}
+
+/// What is wrong with each graphic of the project, by clip id: why it draws nothing, a text cut short because it does
+/// not fit, a cue whose word plays nowhere.
+pub fn issues(project: nz.model.Project) -> Vec<(str, str)> needs { Kept, nz.text.Type, Pictures } {
+    let out: Vec<(str, str)> = []
+    let h = Kept.share()
+    defer Handle.release(move h)
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Some(parts) = nz.model.scene.Parts.of(clip) else { continue }
+            let cues = nz.model.scene.cue_times(project, clip)
+            let images = nz.graphics.image.sizes(project, parts.scene)
+            let told = h.studio.with_mutex() { mut s => s.troubles(Asked { parts, project, cues, images }) }
+            for why in told { out.push((clip.id.clone(), why.clone())) }
+            for id in nz.model.scene.images(parts.scene) {
+                let .Some(asset) = project.asset(id) else { continue }
+                let why = if !Pictures.is_file(asset.path) {
+                    "is missing"
+                } else {
+                    let version = Pictures.file_key(asset.path)
+                    if !(h.photos.with_mutex() { mut c => c.unreadable(version) }) { continue }
+                    "cannot be read as a picture"
+                }
+                out.push((clip.id.clone(), "the file of picture \"${asset.name}\" $why, so the graphic draws without it"))
+            }
+            for cue in parts.cues {
+                if nz.model.scene.cue_heard(project, clip, cue) { continue }
+                out.push((clip.id.clone(), "the word of cue \"${cue.name}\" plays nowhere, so it keeps its old time"))
+            }
+        }
+    }
+    out
+}
+
+priv fn Studio.troubles(mut s: Studio, a: Asked) -> Vec<str> needs { nz.text.Type } {
+    let key = s.laid_in(a)
+    let out: Vec<str> = []
+    if s.layouts.get_view(key) is .Some(kept) {
+        match kept {
+            .Broken(why) => out.push("draws nothing: $why")
+            .Laid(laid) => {
+                for n in nz.graphics.check.cut_texts(laid.root) {
+                    let which: str = if n.id is .Some(id) { "text \"$id\"" } else { "a text" }
+                    out.push("$which does not fit its lines and ends in an ellipsis")
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The ids, or else the paths, of the graphic's texts that end in an ellipsis.
+fn cut_labels(project: nz.model.Project, clip: nz.model.Clip) -> Vec<str> needs { Kept, nz.text.Type } {
+    let .Some(parts) = nz.model.scene.Parts.of(clip) else { return [] }
+    let cues = nz.model.scene.cue_times(project, clip)
+    let images = nz.graphics.image.sizes(project, parts.scene)
+    let h = Kept.share()
+    defer Handle.release(move h)
+    h.studio.with_mutex() { mut s => s.cut_labels(Asked { parts, project, cues, images }) }
+}
+
+priv fn Studio.cut_labels(mut s: Studio, a: Asked) -> Vec<str> needs { nz.text.Type } {
+    let key = s.laid_in(a)
+    let .Some(laid) = s.laid(key) else { return [] }
+    [if n.id is .Some(id) { id.clone() } else { n.path.clone() } for n in nz.graphics.check.cut_texts(laid.root)]
+}
+
+/// Checks a graphic an edit adds or changes: the scene, its values and cues within bounds, laid out on `project`'s
+/// canvas without an error. Opening a project does not run this; a graphic that fails it there draws nothing. A clip that
+/// is no graphic passes.
+@overflow(wrap)
+pub fn check(project: nz.model.Project, clip: nz.model.Clip) needs { Kept, nz.text.Type } fails { nz.model.Error } {
+    let .Some(parts) = nz.model.scene.Parts.of(clip) else { return }
+    let most = nz.model.scene.MAX_SCENE_BYTES
+    if "${parts.scene}".len() > most { fail nz.model.Error.new("a scene is at most ${most >> 10} KB of JSON") }
+    if parts.cues.len() > nz.model.scene.MAX_CUES { fail nz.model.Error.new("a graphic has at most ${nz.model.scene.MAX_CUES} cues") }
+    let cues = nz.serde.Sorted.new<f64>()
+    for cue in parts.cues {
+        if cue.name.is_empty() || cues.get(cue.name).is_some() { fail nz.model.Error.new("cue names are unique and not empty: \"${cue.name}\"") }
+        if !cue.asset_id.is_empty() && project.asset(cue.asset_id).is_none() {
+            fail nz.model.Error.new("cue \"${cue.name}\" names no media ${cue.asset_id}")
+        }
+        cues.insert(cue.name.clone(), seconds(cue.at_us))
+    }
+    if clip.duration_us <= 0 || parts.offset_us < 0 || parts.offset_us + clip.duration_us > parts.scene_us {
+        fail nz.model.Error.new("the clip shows a part of its scene")
+    }
+    let images = nz.graphics.image.sizes(project, parts.scene)
+    let h = Kept.share()
+    defer Handle.release(move h)
+    h.studio.with_mutex() { mut s => { let _ = made(mut s.fonts, Asked { parts, project, cues, images })? } }
+    if images.len() > nz.graphics.image.MAX_PICTURES { fail nz.model.Error.new("a scene shows at most ${nz.graphics.image.MAX_PICTURES} pictures") }
+    for size in images.values {
+        if size is .Fault(why) { fail nz.model.Error.new("in the layout for the other orientation, $why") }
+    }
+}
+
+/// Whether the person in the main footage stands in front of the graphic's fields or 3D part.
+pub fn behind_person(clip: nz.model.Clip) -> bool {
+    if nz.model.scene.has_fields(clip) { return true }
+    let .Some(parts) = nz.model.scene.Parts.of(clip) else { return false }
+    let .Some(three) = parts.scene.get("three") else { return false }
+    three.text("front") is .Some(who) && who == "person"
+}
+
+/// Takes the person out of the objects of a 3D part, for a look at it that waits for no outline.
+pub fn without_person(mut objects: nz.serde.Value) {
+    let _ = objects.edit_list { mut list => { for object in mut list { without_person_in(mut object) } } }
+}
+
+priv fn without_person_in(mut object: nz.serde.Value) {
+    if is_person(object) {
+        object = nz.serde.Value.new_object()
+        let _ = object.edit_object { mut o => o.insert("type", nz.serde.Value.Text("group")) }
+        return
+    }
+    let _ = object.edit("children") { mut children => without_person(mut children) }
+}
+
+priv fn is_person(object: nz.serde.Value) -> bool { object.text("type") is .Some(kind) && kind == "person" }
+
+/// Whether the graphic's 3D part has the person in the main footage standing in it.
+pub fn holds_person(clip: nz.model.Clip) -> bool {
+    let .Some(parts) = nz.model.scene.Parts.of(clip) else { return false }
+    let .Some(three) = parts.scene.get("three") else { return false }
+    any_person(three.get("objects"))
+}
+
+priv fn any_person(objects: Option<view nz.serde.Value>) -> bool {
+    let .Some(held) = objects else { return false }
+    let .Some(list) = held.as_list() else { return false }
+    for o in list { if is_person(o) || any_person(o.get("children")) { return true } }
+    false
+}

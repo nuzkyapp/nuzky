@@ -1,0 +1,103 @@
+namespace nz.graphics
+
+priv const MAX_PICTURE_BYTES: u64 = 128 * 1024 * 1024
+priv const MAX_LAYOUTS: u64 = 64
+
+/// A scene laid out, or why it cannot be.
+enum Outcome { Laid(nz.graphics.layout.Laid), Broken(str) }
+
+/// The fonts, layouts and pictures every graphic is drawn from, used by one thread at a time.
+linear struct Studio {
+    fonts: nz.text.Fonts
+    layouts: Map<u64, Outcome> = Map.new()
+    texts: nz.graphics.draw.TextCache = nz.graphics.draw.TextCache {}
+    /// Where each drawn frame is in `pictures`, by its layout and files, what it shows and its scale.
+    drawn: Map<(u64, u64, u32), u64> = Map.new()
+    pictures: Vec<Drawn> = std.Vec.new_linear<Drawn>()
+    picture_bytes: u64 = 0
+}
+
+fn Studio.forget_pictures(mut s: Studio) {
+    s.drawn.clear()
+    s.picture_bytes = 0
+    let gone = std.mem.replace(mut s.pictures, std.Vec.new_linear<Drawn>())
+    std.Vec.drain_with(move gone) { move d => Drawn.close(move d) }
+}
+
+priv fn Studio.close(move s: Studio) needs { nz.text.Type } {
+    let Studio { fonts, pictures, .. } = move s
+    fonts.close()
+    std.Vec.drain_with(move pictures) { move d => Drawn.close(move d) }
+}
+
+/// The renderer that measures texts for edits, once one was asked: opening it reads every installed font.
+priv linear struct Measure { renderer: Vec<nz.text.TextRenderer> }
+
+priv fn Measure.close(move m: Measure) needs { nz.text.Type } {
+    let Measure { renderer } = move m
+    std.Vec.drain_with(move renderer) { move r => r.close() }
+}
+
+/// A hold on what graphics keep, for a thread that provides `Kept.Over` with it.
+pub struct Handle {
+    priv studio: std.sync.Shared<std.sync.Mutex<Studio>>
+    priv photos: std.sync.Shared<std.sync.Mutex<nz.graphics.image.Cache>>
+    priv measure: std.sync.Shared<std.sync.Mutex<Measure>>
+}
+
+pub fn Handle.release(move h: Handle) needs { nz.text.Type } {
+    let Handle { studio, photos, measure } = move h
+    std.sync.Shared.release_mutex_with(move studio) { move last => Studio.close(move last) }
+    std.sync.Shared.release_mutex_with(move photos) { move last => nz.graphics.image.Cache.close(move last) }
+    std.sync.Shared.release_mutex_with(move measure) { move last => Measure.close(move last) }
+}
+
+/// What graphics keep for as long as the process runs: the bundled fonts, layouts, drawn pictures, decoded photos and the
+/// fonts texts are measured with. `main` and each test provide one `Kept.Live`; a thread provides `Kept.Over` with a
+/// handle. Whoever draws or measures at the same time waits for the other; photos are decoded without holding anyone up.
+pub shareable service Kept {
+    fn share() -> Handle from {}
+}
+
+pub layer Kept.Live: Kept needs { nz.text.Type } {
+    let held: Handle = started()
+    defer Handle.release(move held)
+    fn share() -> Handle { held.again() }
+}
+
+pub layer Kept.Over(move handle: Handle): Kept needs { nz.text.Type } {
+    let held: Handle = move handle
+    defer Handle.release(move held)
+    fn share() -> Handle { held.again() }
+}
+
+priv fn Handle.again(h: Handle) -> Handle { Handle { studio: h.studio.share(), photos: h.photos.share(), measure: h.measure.share() } }
+
+priv fn started() -> Handle needs { nz.text.Type } {
+    Handle {
+        studio: std.sync.Shared.new_mutex(move Studio { fonts: nz.text.Fonts.bundled() })
+        photos: std.sync.Shared.new_mutex(move nz.graphics.image.Cache.new())
+        measure: std.sync.Shared.new_mutex(move Measure { renderer: std.Vec.new_linear<nz.text.TextRenderer>() })
+    }
+}
+
+/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1. The first call reads the
+/// installed fonts.
+pub fn text_height(text: str, style: nz.model.TextStyle, max_width: f32) -> f32 needs { Kept, nz.text.Type, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let h = Kept.share()
+    defer Handle.release(move h)
+    h.measure.with_mutex() { mut m =>
+        if m.renderer.is_empty_linear() { m.renderer.push_linear(nz.text.TextRenderer.new(.None, nz.sys.Machine.locale() ?? "en-US")) }
+        m.renderer[0].text_height(text, style, max_width)
+    }
+}
+
+/// How wide `text` is on one line in `style`, as `nz.text.TextRenderer.line_width` measures it.
+pub fn line_width(text: str, style: nz.model.TextStyle) -> f32 needs { Kept, nz.text.Type, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let h = Kept.share()
+    defer Handle.release(move h)
+    h.measure.with_mutex() { mut m =>
+        if m.renderer.is_empty_linear() { m.renderer.push_linear(nz.text.TextRenderer.new(.None, nz.sys.Machine.locale() ?? "en-US")) }
+        m.renderer[0].line_width(text, style)
+    }
+}
