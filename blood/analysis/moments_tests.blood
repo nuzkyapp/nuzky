@@ -1,0 +1,104 @@
+namespace nz.analysis.moments
+
+/// Words of `sentences`, 300 ms each, a second of silence after a sentence, as one file.
+priv fn say(sentences: [str]) -> Vec<nz.model.speech.TimelineWord> {
+    let words: Vec<nz.model.speech.TimelineWord> = []
+    let at: i64 = 0
+    for sentence in sentences {
+        for text in nz.unicode.split_whitespace(sentence) {
+            words.push(nz.model.speech.TimelineWord {
+                start_us: at,
+                end_us: at + 300000,
+                text: "$text",
+                probability: 0.9,
+                clip_id: "clip",
+                asset_id: "talk",
+                source_start_us: at,
+            })
+            at += 320000
+        }
+        at += 1000000
+    }
+    words
+}
+
+priv fn in_language(code: str) -> Map<str, str> {
+    let languages: Map<str, str> = Map.new<str, str>()
+    languages.insert("talk", "$code")
+    languages
+}
+
+priv fn picked(
+    words: [nz.model.speech.TimelineWord], languages: Map<str, str>, found: nz.analysis.Retakes,
+) -> Vec<nz.analysis.Moment> {
+    nz.analysis.moments(words, nz.analysis.SpeechEnergy {}, languages, found, 60000000, 300000)
+}
+
+/// A reel without an AI never opens halfway through a thought, stops halfway through a sentence or says a sentence twice,
+/// and a language without word rules gets reels too.
+test "moments_are_whole_sentences_that_need_nothing_before_them_and_say_nothing_twice" {
+    let english: Vec<str> = [
+        "And that was the reason for all of it back in those days.",
+        "Do you know why most people quit running after three weeks?",
+        "They start far too fast and their knees hurt within days of the first run.",
+        "A coach in Boston timed beginners for a year and found the slow ones stayed.",
+        "Run so slowly that talking feels easy, and the habit holds.",
+        "But nobody wants to hear it when the new shoes arrive.",
+        "The kitchen needs a sharp knife before it needs anything else in it.",
+        "The kitchen needs a sharp knife before it needs any other tool in it.",
+        "Cheap steel cuts onions badly and slips on every tomato you buy.",
+    ]
+    let german: Vec<str> = [
+        "Wissen Sie, warum die meisten Menschen nach drei Wochen aufhören zu laufen?",
+        "Sie beginnen viel zu schnell und dann schmerzen die Knie schon nach wenigen Tagen.",
+        "Ein Trainer in Hamburg hat Anfänger ein Jahr lang gemessen und die Langsamen blieben dabei.",
+        "Laufen Sie so langsam, dass Reden leicht fällt, dann hält die Gewohnheit lange an.",
+    ]
+    for code in ["en", "de"] {
+        let words = say(if code == "en" { english } else { german })
+        let languages = in_language(code)
+        let moments = picked(words, languages, nz.analysis.retakes(words, languages))
+        assert !moments.is_empty()
+        for moment in moments {
+            if moment.from > 0 {
+                let before: view str = words[moment.from - 1].text
+                assert before.ends_with(".") || before.ends_with("?")
+            }
+            assert words[moment.to].text.ends_with(".")
+            for open in ["And", "But", "They"] { assert words[moment.from].text != open }
+            let knives: u64 = 0
+            for i in moment.from..=moment.to { if words[i].text == "knife" { knives += 1 } }
+            assert knives < 2
+        }
+        assert words[moments[0].from].text == (if code == "en" { "Do" } else { "Wissen" })
+    }
+    // "I" and "A" continue a sentence in Czech and open one in English.
+    let words = say([
+        "I quit my job three years ago and opened a bakery.",
+        "A neighbour lent me the first oven for nothing at all.",
+        "I baked forty loaves a night and sold every single one before noon.",
+        "A second shop followed within the year and paid for the van.",
+        "I still wake up at three and would not trade it for an office.",
+    ])
+    let languages = in_language("en")
+    assert !picked(words, languages, nz.analysis.Retakes {}).is_empty()
+    // A second speaker, in a file of their own, cuts into the last word of the first: the project takes no reels that share
+    // time.
+    let both = words.clone()
+    let late = words[words.len() - 1].end_us - 150000
+    for w in words {
+        both.push(nz.model.speech.TimelineWord {
+            start_us: w.start_us + late,
+            end_us: w.end_us + late,
+            text: w.text.clone(),
+            probability: w.probability,
+            clip_id: "second",
+            asset_id: "second",
+            source_start_us: w.source_start_us,
+        })
+    }
+    let moments = picked(both, languages, nz.analysis.Retakes {})
+    moments.sort_by_key { m => m.from }
+    assert !moments.is_empty()
+    for i in 1..moments.len() { assert both[moments[i - 1].to].end_us <= both[moments[i].from].start_us }
+}

@@ -1,0 +1,18 @@
+namespace nz.analysis
+
+/// Levenshtein distance: the fewest items to replace, add or leave out to turn `a` into `b`.
+pub fn distance<T: std.Eq>(a: [T], b: [T]) -> u64 {
+    let row: Vec<u64> = Vec.with_capacity<u64>(b.len + 1)
+    for j in 0..=b.len { row.push(j) }
+    for i in 0..a.len {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..b.len {
+            let above = row[j + 1]
+            let step: u64 = if a[i] == b[j] { 0 } else { 1 }
+            row[j + 1] = std.num.min(std.num.min(above, row[j]) + 1, diagonal + step)
+            diagonal = above
+        }
+    }
+    row[b.len]
+}
