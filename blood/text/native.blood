@@ -1,0 +1,67 @@
+namespace nz.text
+
+/// HarfBuzz and FreeType.
+pub shareable extern service Type {
+    priv fn blob_bundled(font: u32) -> Blob = "nzt_blob_bundled"
+    priv fn blob_open(path: std.ffi.CStr) -> Option<Blob> = "nzt_blob_open"
+    priv fn blob_len(blob: Blob) -> u32 = "hb_blob_get_length"
+    priv fn blob_read(blob: Blob, at: u32, mut out: [u8]) = "nzt_blob_read"
+    priv fn blob_close(blob: Blob) = "hb_blob_destroy"
+
+    priv fn shaper_open(blob: Blob, index: u32) -> Option<Shaper> = "nzt_shaper_open"
+    priv fn shaper_vary(shaper: Shaper, tag: u32, value: f32) = "nzt_shaper_vary"
+    priv fn shaper_coords(shaper: Shaper, mut out: [i32]) -> u32 = "nzt_shaper_coords"
+    priv fn shaper_metric_delta(shaper: Shaper, tag: u32) -> f32 = "hb_ot_metrics_get_variation"
+    priv fn shape(shaper: Shaper, text: [u8], rtl: i32, features: [u32], mut out: [i32]) -> u32 = "nzt_shape"
+    priv fn shaper_close(shaper: Shaper) = "hb_font_destroy"
+
+    priv fn library_open() -> Library = "nzt_library_open"
+    priv fn library_close(library: Library) -> i32 = "FT_Done_FreeType"
+    priv fn scaler_open(library: Library, blob: Blob, index: u32) -> Option<Scaler> = "nzt_scaler_open"
+    priv fn scaler_vary(scaler: Scaler, coords: [i32]) -> i32 = "nzt_scaler_vary"
+    priv fn scaler_size(scaler: Scaler, size: i32) -> i32 = "nzt_scaler_size"
+    priv fn scaler_load(scaler: Scaler, glyph: u32, flags: i32) -> i32 = "FT_Load_Glyph"
+    priv fn scaler_instruct_control(scaler: Scaler) -> u32 = "nzt_scaler_instruct_control"
+    priv fn scaler_outline(scaler: Scaler, mut out: [i32]) -> i64 = "nzt_scaler_outline"
+    priv fn scaler_close(scaler: Scaler) -> i32 = "FT_Done_Face"
+}
+
+@repr(transparent) @derive(Copy) struct Blob { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Shaper { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Library { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Scaler { priv raw: u64 }
+
+fn Blob.open(path: str) -> Option<Blob> needs { Type } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return .None }
+        Type.blob_open(name)
+    }
+}
+
+fn Blob.bytes(blob: Blob, at: u64, len: u64) -> Option<Vec<u8>> needs { Type } {
+    let size = Type.blob_len(blob).to_u64()
+    if at > size || len > size - at { return .None }
+    let out = Vec.filled<u8>(len, 0)
+    if len > 0 { Type.blob_read(blob, at.to_u32(), mut out.slice_mut(0, len)) }
+    .Some(out)
+}
+
+fn Blob.u8(blob: Blob, at: u64) -> Option<u32> needs { Type } {
+    if at >= Type.blob_len(blob).to_u64() { return .None }
+    let b: [u8; 1] = [0; 1]
+    Type.blob_read(blob, at.to_u32(), mut b)
+    .Some(b[0].to_u32())
+}
+
+fn Blob.i8(blob: Blob, at: u64) -> Option<i32> needs { Type } { .Some(blob.u8(at)?.to_i8().to_i32()) }
+
+fn Blob.u16(blob: Blob, at: u64) -> Option<u32> needs { Type } {
+    if at + 2 > Type.blob_len(blob).to_u64() { return .None }
+    let b: [u8; 2] = [0; 2]
+    Type.blob_read(blob, at.to_u32(), mut b)
+    .Some(b[0].to_u32() << 8 | b[1].to_u32())
+}
+
+fn Blob.i16(blob: Blob, at: u64) -> Option<i32> needs { Type } { .Some(blob.u16(at)?.to_i16().to_i32()) }
+
+fn Blob.u32(blob: Blob, at: u64) -> Option<u32> needs { Type } { .Some(blob.u16(at)? << 16 | blob.u16(at + 2)?) }

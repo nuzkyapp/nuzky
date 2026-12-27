@@ -1,0 +1,160 @@
+namespace nz.text
+
+priv const EMOJI_FAMILY: str = "Noto Color Emoji"
+
+priv fn common_fallback(os: std.os.Os) -> Vec<str> {
+    match os {
+        .MacOs => [EMOJI_FAMILY, ".SF NS", "Menlo", "Apple Color Emoji", "Geneva", "Arial Unicode MS"]
+        .Linux => [
+            EMOJI_FAMILY, "Noto Sans", "DejaVu Sans", "FreeSans", "Noto Sans Mono", "DejaVu Sans Mono", "FreeMono"
+            "Noto Sans Symbols", "Noto Sans Symbols2", "Noto Color Emoji"
+        ]
+        .Windows => [EMOJI_FAMILY, "Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol", "Segoe UI Historic"]
+        .Wasm => [EMOJI_FAMILY]
+    }
+}
+
+priv fn forbidden_fallback(os: std.os.Os) -> Option<str> { if os == .MacOs { .Some(".LastResort") } else { .None } }
+
+priv fn script_fallback(os: std.os.Os, script: view str, locale: str) -> Vec<str> {
+    match os {
+        .MacOs => macos_script(script, locale)
+        .Linux => linux_script(script, locale)
+        .Windows => windows_script(script, locale)
+        .Wasm => []
+    }
+}
+
+priv fn han(locale: str, families: [str; 5]) -> Vec<str> {
+    let at: u64 = match locale { "ja" => 0, "ko" => 1, "zh-HK" => 2, "zh-TW" => 3, _ => 4 }
+    [families[at].clone()]
+}
+
+priv fn macos_script(script: view str, locale: str) -> Vec<str> {
+    match script {
+        "Adlam" => ["Noto Sans Adlam"]
+        "Arabic" => ["Geeza Pro"]
+        "Armenian" => ["Noto Sans Armenian"]
+        "Bengali" => ["Bangla Sangam MN"]
+        "Buhid" => ["Noto Sans Buhid"]
+        "Canadian_Aboriginal" => ["Euphemia UCAS"]
+        "Chakma" => ["Noto Sans Chakma"]
+        "Devanagari" => ["Devanagari Sangam MN"]
+        "Ethiopic" => ["Kefa"]
+        "Gothic" => ["Noto Sans Gothic"]
+        "Grantha" => ["Grantha Sangam MN"]
+        "Gujarati" => ["Gujarati Sangam MN"]
+        "Gurmukhi" => ["Gurmukhi Sangam MN"]
+        "Han" => macos_han(locale)
+        "Hangul" => macos_han("ko")
+        "Hanunoo" => ["Noto Sans Hanunoo"]
+        "Hebrew" => ["Arial"]
+        "Hiragana" | "Katakana" => macos_han("ja")
+        "Javanese" => ["Noto Sans Javanese"]
+        "Kannada" => ["Noto Sans Kannada"]
+        "Khmer" => ["Khmer Sangam MN"]
+        "Lao" => ["Lao Sangam MN"]
+        "Malayalam" => ["Malayalam Sangam MN"]
+        "Mongolian" => ["Noto Sans Mongolian"]
+        "Myanmar" => ["Noto Sans Myanmar"]
+        "Oriya" => ["Noto Sans Oriya"]
+        "Sinhala" => ["Sinhala Sangam MN"]
+        "Syriac" => ["Noto Sans Syriac"]
+        "Tagalog" => ["Noto Sans Tagalog"]
+        "Tagbanwa" => ["Noto Sans Tagbanwa"]
+        "Tai_Le" => ["Noto Sans Tai Le"]
+        "Tai_Tham" => ["Noto Sans Tai Tham"]
+        "Tai_Viet" => ["Noto Sans Tai Viet"]
+        "Tamil" => ["InaiMathi"]
+        "Telugu" => ["Telugu Sangam MN"]
+        "Thaana" => ["Noto Sans Thaana"]
+        "Thai" => ["Ayuthaya"]
+        "Tibetan" => ["Kailasa"]
+        "Tifinagh" => ["Noto Sans Tifinagh"]
+        "Vai" => ["Noto Sans Vai"]
+        "Yi" => ["Noto Sans Yi", "PingFang SC"]
+        _ => []
+    }
+}
+
+priv fn macos_han(locale: str) -> Vec<str> {
+    han(locale, ["Hiragino Sans", "Apple SD Gothic Neo", "PingFang HK", "PingFang TC", "PingFang SC"])
+}
+
+priv fn linux_script(script: view str, locale: str) -> Vec<str> {
+    match script {
+        "Adlam" => ["Noto Sans Adlam", "Noto Sans Adlam Unjoined"]
+        "Arabic" => ["Noto Sans Arabic"]
+        "Armenian" => ["Noto Sans Armenian"]
+        "Bengali" => ["Noto Sans Bengali"]
+        "Bopomofo" | "Han" => linux_han(locale)
+        "Braille" => ["FreeMono"]
+        "Buhid" => ["Noto Sans Buhid"]
+        "Chakma" => ["Noto Sans Chakma"]
+        "Cherokee" => ["Noto Sans Cherokee"]
+        "Deseret" => ["Noto Sans Deseret"]
+        "Devanagari" => ["Noto Sans Devanagari"]
+        "Ethiopic" => ["Noto Sans Ethiopic"]
+        "Georgian" => ["Noto Sans Georgian"]
+        "Gothic" => ["Noto Sans Gothic"]
+        "Grantha" => ["Noto Sans Grantha"]
+        "Gujarati" => ["Noto Sans Gujarati"]
+        "Gurmukhi" => ["Noto Sans Gurmukhi"]
+        "Hangul" => linux_han("ko")
+        "Hanunoo" => ["Noto Sans Hanunoo"]
+        "Hebrew" => ["Noto Sans Hebrew"]
+        "Hiragana" | "Katakana" => linux_han("ja")
+        "Javanese" => ["Noto Sans Javanese"]
+        "Kannada" => ["Noto Sans Kannada"]
+        "Khmer" => ["Noto Sans Khmer"]
+        "Lao" => ["Noto Sans Lao"]
+        "Malayalam" => ["Noto Sans Malayalam"]
+        "Mongolian" => ["Noto Sans Mongolian"]
+        "Myanmar" => ["Noto Sans Myanmar"]
+        "Oriya" => ["Noto Sans Oriya"]
+        "Runic" => ["Noto Sans Runic"]
+        "Sinhala" => ["Noto Sans Sinhala"]
+        "Syriac" => ["Noto Sans Syriac"]
+        "Tagalog" => ["Noto Sans Tagalog"]
+        "Tagbanwa" => ["Noto Sans Tagbanwa"]
+        "Tai_Le" => ["Noto Sans Tai Le"]
+        "Tai_Tham" => ["Noto Sans Tai Tham"]
+        "Tai_Viet" => ["Noto Sans Tai Viet"]
+        "Tamil" => ["Noto Sans Tamil"]
+        "Telugu" => ["Noto Sans Telugu"]
+        "Thaana" => ["Noto Sans Thaana"]
+        "Thai" => ["Noto Sans Thai"]
+        "Tibetan" => ["Noto Serif Tibetan"]
+        "Tifinagh" => ["Noto Sans Tifinagh"]
+        "Vai" => ["Noto Sans Vai"]
+        "Yi" => ["Noto Sans Yi", "Noto Sans CJK SC"]
+        _ => []
+    }
+}
+
+priv fn linux_han(locale: str) -> Vec<str> {
+    han(locale, ["Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK HK", "Noto Sans CJK TC", "Noto Sans CJK SC"])
+}
+
+priv fn windows_script(script: view str, locale: str) -> Vec<str> {
+    match script {
+        "Adlam" | "Ethiopic" | "Tifinagh" | "Vai" => ["Ebrima"]
+        "Bengali" | "Chakma" | "Devanagari" | "Gujarati" | "Gurmukhi" | "Kannada" | "Malayalam" | "Oriya" | "Sinhala" | "Tamil" | "Telugu" => ["Nirmala UI"]
+        "Canadian_Aboriginal" | "Cherokee" => ["Gadugi"]
+        "Han" => windows_han(locale)
+        "Hangul" => windows_han("ko")
+        "Hiragana" | "Katakana" => windows_han("ja")
+        "Javanese" => ["Javanese Text"]
+        "Khmer" | "Lao" | "Thai" => ["Leelawadee UI"]
+        "Mongolian" => ["Mongolian Baiti"]
+        "Myanmar" => ["Myanmar Text"]
+        "Thaana" => ["MV Boli"]
+        "Tibetan" => ["Microsoft Himalaya"]
+        "Yi" => ["Microsoft Yi Baiti"]
+        _ => []
+    }
+}
+
+priv fn windows_han(locale: str) -> Vec<str> {
+    han(locale, ["Yu Gothic", "Malgun Gothic", "MingLiU_HKSCS", "Microsoft JhengHei UI", "Microsoft YaHei UI"])
+}

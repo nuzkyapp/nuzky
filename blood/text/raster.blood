@@ -1,0 +1,342 @@
+namespace nz.text
+
+/// A piece of an outline in pixels with y up. `verb`: 0 move, 1 line, 2 quad, 3 cubic, 4 close; the last point given is
+/// where it ends.
+@derive(Copy, Eq, Show) pub struct Seg { pub verb: u8, pub a: (f32, f32), pub b: (f32, f32), pub c: (f32, f32) }
+
+/// A glyph's coverage, or its straight RGBA when `colour`. `left` and `top` are where its first pixel is, from the pen
+/// and up from the baseline.
+@derive(Eq) pub struct GlyphImage {
+    pub left: i32, pub top: i32, pub width: u32, pub height: u32, pub colour: bool, pub data: Vec<u8>
+}
+
+priv const ONE: i32 = 256
+priv const MAX_MASK_PIXELS: u64 = 1 << 28
+
+@derive(Copy) priv struct Cell { x: i32, cover: i32, area: i32, next: i32 }
+
+priv struct Ras {
+    xmax: i32
+    ymax: i32
+    x: i32 = 0
+    y: i32 = 0
+    px: i32 = 0
+    py: i32 = 0
+    cover: i32 = 0
+    area: i32 = 0
+    invalid: bool = true
+    cells: Vec<Cell> = []
+    rows: Vec<i32>
+}
+
+priv fn whole(x: i32) -> i32 { x >> 8 }
+priv fn part(x: i32) -> i32 { x & 255 }
+priv fn fixed(v: f32) -> i32 { (v * 256.0).to_i32() }
+
+@overflow(wrap) priv fn Ras.store(mut r: Ras) {
+    let yi = r.y.to_u64()
+    let at = r.rows[yi]
+    let last: i32 = -1
+    while at != -1 {
+        let c = r.cells[at.to_u64()]
+        if c.x > r.x { break }
+        if c.x == r.x {
+            r.cells[at.to_u64()] = Cell { area: c.area + r.area, cover: c.cover + r.cover, ..c }
+            return
+        }
+        last = at
+        at = c.next
+    }
+    let new = r.cells.len().to_i32()
+    if last != -1 { r.cells[last.to_u64()].next = new } else { r.rows[yi] = new }
+    r.cells.push(Cell { x: r.x, cover: r.cover, area: r.area, next: at })
+}
+
+priv fn Ras.set_cell(mut r: Ras, x: i32, y: i32) {
+    if !r.invalid && (r.area != 0 || r.cover != 0) { r.store() }
+    r.area = 0
+    r.cover = 0
+    r.x = if x > -1 { x } else { -1 }
+    r.y = y
+    r.invalid = y >= r.ymax || y < 0 || x >= r.xmax
+}
+
+priv fn Ras.move_to(mut r: Ras, x: i32, y: i32) {
+    r.set_cell(whole(x), whole(y))
+    r.px = x
+    r.py = y
+}
+
+@overflow(wrap) priv fn udiv(a: i32, b: i32) -> i32 { ((a.to_u64() * b.to_u64()) >> 24).to_i32() }
+
+@overflow(wrap) priv fn Ras.line_to(mut r: Ras, to_x: i32, to_y: i32) {
+    let ey1 = whole(r.py)
+    let ey2 = whole(to_y)
+    if (ey1 >= r.ymax && ey2 >= r.ymax) || (ey1 < 0 && ey2 < 0) {
+        r.px = to_x
+        r.py = to_y
+        return
+    }
+    let ex1 = whole(r.px)
+    let ex2 = whole(to_x)
+    let fx1 = part(r.px)
+    let fy1 = part(r.py)
+    let dx = to_x - r.px
+    let dy = to_y - r.py
+    if ex1 == ex2 && ey1 == ey2 {
+    } else if dy == 0 {
+        r.set_cell(ex2, ey2)
+        r.px = to_x
+        r.py = to_y
+        return
+    } else if dx == 0 {
+        let (end, start, step) = if dy > 0 { (ONE, 0i32, 1i32) } else { (0i32, ONE, -1i32) }
+        while true {
+            r.cover = r.cover + (end - fy1)
+            r.area = r.area + (end - fy1) * fx1 * 2
+            fy1 = start
+            ey1 = ey1 + step
+            r.set_cell(ex1, ey1)
+            if ey1 == ey2 { break }
+        }
+    } else {
+        let prod = dx * fy1 - dy * fx1
+        let dx_r: i32 = if ex1 != ex2 { 0x00FFFFFF / dx } else { 0 }
+        let dy_r: i32 = if ey1 != ey2 { 0x00FFFFFF / dy } else { 0 }
+        while true {
+            let fx2: i32 = 0
+            let fy2: i32 = 0
+            let nfx: i32 = 0
+            let nfy: i32 = 0
+            if prod <= 0 && prod - dx * ONE > 0 {
+                fx2 = 0
+                fy2 = udiv(-prod, -dx_r)
+                prod = prod - dy * ONE
+                nfx = ONE
+                nfy = fy2
+                ex1 = ex1 - 1
+            } else if prod - dx * ONE <= 0 && prod - dx * ONE + dy * ONE > 0 {
+                prod = prod - dx * ONE
+                fx2 = udiv(-prod, dy_r)
+                fy2 = ONE
+                nfx = fx2
+                nfy = 0
+                ey1 = ey1 + 1
+            } else if prod - dx * ONE + dy * ONE <= 0 && prod + dy * ONE >= 0 {
+                prod = prod + dy * ONE
+                fx2 = ONE
+                fy2 = udiv(prod, dx_r)
+                nfx = 0
+                nfy = fy2
+                ex1 = ex1 + 1
+            } else {
+                fx2 = udiv(prod, -dy_r)
+                fy2 = 0
+                prod = prod + dx * ONE
+                nfx = fx2
+                nfy = ONE
+                ey1 = ey1 - 1
+            }
+            r.cover = r.cover + (fy2 - fy1)
+            r.area = r.area + (fy2 - fy1) * (fx1 + fx2)
+            fx1 = nfx
+            fy1 = nfy
+            r.set_cell(ex1, ey1)
+            if ex1 == ex2 && ey1 == ey2 { break }
+        }
+    }
+    let fx2 = part(to_x)
+    let fy2 = part(to_y)
+    r.cover = r.cover + (fy2 - fy1)
+    r.area = r.area + (fy2 - fy1) * (fx1 + fx2)
+    r.px = to_x
+    r.py = to_y
+}
+
+@overflow(wrap) priv fn abs(x: i32) -> i32 { if x < 0 { -x } else { x } }
+
+@overflow(wrap) priv fn Ras.quad_to(mut r: Ras, cx: i32, cy: i32, tx: i32, ty: i32) {
+    let xs: [i32; 33] = [0; 33]
+    let ys: [i32; 33] = [0; 33]
+    xs[0] = tx
+    ys[0] = ty
+    xs[1] = cx
+    ys[1] = cy
+    xs[2] = r.px
+    ys[2] = r.py
+    let (a0, a1, a2) = (whole(ty), whole(cy), whole(r.py))
+    if (a0 >= r.ymax && a1 >= r.ymax && a2 >= r.ymax) || (a0 < 0 && a1 < 0 && a2 < 0) {
+        r.px = tx
+        r.py = ty
+        return
+    }
+    let dx = abs(xs[2] + xs[0] - 2 * xs[1])
+    let dy = abs(ys[2] + ys[0] - 2 * ys[1])
+    if dx < dy { dx = dy }
+    let draw: i32 = 1
+    while dx > ONE / 4 {
+        dx = dx >> 2
+        draw = draw << 1
+    }
+    let a: u64 = 0
+    while true {
+        let split = draw & (-draw)
+        while true {
+            split = split >> 1
+            if split == 0 { break }
+            split_quad(mut xs, a)
+            split_quad(mut ys, a)
+            a = a + 2
+        }
+        r.line_to(xs[a], ys[a])
+        draw = draw - 1
+        if draw == 0 { break }
+        a = a - 2
+    }
+}
+
+@overflow(wrap) priv fn Ras.cubic_to(mut r: Ras, x1: i32, y1: i32, x2: i32, y2: i32, tx: i32, ty: i32) {
+    let xs: [i32; 129] = [0; 129]
+    let ys: [i32; 129] = [0; 129]
+    xs[0] = tx
+    ys[0] = ty
+    xs[1] = x2
+    ys[1] = y2
+    xs[2] = x1
+    ys[2] = y1
+    xs[3] = r.px
+    ys[3] = r.py
+    let (a0, a1, a2, a3) = (whole(ty), whole(y2), whole(y1), whole(r.py))
+    if (a0 >= r.ymax && a1 >= r.ymax && a2 >= r.ymax && a3 >= r.ymax) || (a0 < 0 && a1 < 0 && a2 < 0 && a3 < 0) {
+        r.px = tx
+        r.py = ty
+        return
+    }
+    let a: u64 = 0
+    while true {
+        if bent(xs, a) || bent(ys, a) {
+            if a + 7 <= 129 {
+                split_cubic(mut xs, a)
+                split_cubic(mut ys, a)
+                a = a + 3
+                continue
+            }
+            r.line_to(tx, ty)
+            return
+        }
+        r.line_to(xs[a], ys[a])
+        if a == 0 { return }
+        a = a - 3
+    }
+}
+
+@overflow(wrap) priv fn bent(p: [i32; 129], a: u64) -> bool {
+    abs(2 * p[a] - 3 * p[a + 1] + p[a + 3]) > ONE / 2 || abs(p[a] - 3 * p[a + 2] + 2 * p[a + 3]) > ONE / 2
+}
+
+@overflow(wrap) priv fn split_cubic(mut p: [i32; 129], at: u64) {
+    p[at + 6] = p[at + 3]
+    let a = p[at] + p[at + 1]
+    let b = p[at + 1] + p[at + 2]
+    let c = p[at + 2] + p[at + 3]
+    p[at + 5] = c >> 1
+    c = c + b
+    p[at + 4] = c >> 2
+    p[at + 1] = a >> 1
+    a = a + b
+    p[at + 2] = a >> 2
+    p[at + 3] = (a + c) >> 3
+}
+
+@overflow(wrap) priv fn split_quad(mut p: [i32; 33], at: u64) {
+    p[at + 4] = p[at + 2]
+    let a = p[at] + p[at + 1]
+    let b = p[at + 1] + p[at + 2]
+    p[at + 3] = b >> 1
+    p[at + 2] = (a + b) >> 2
+    p[at + 1] = a >> 1
+}
+
+priv fn coverage(c: i32) -> u8 {
+    let v = c >> 9
+    if v < 0 { v = -v - 1 }
+    if v >= 256 { 255u8 } else { v.to_u8() }
+}
+
+priv fn bounds(path: [Seg]) -> (f32, f32, f32, f32) {
+    let (x0, y0, x1, y1) = (std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN)
+    let any = false
+    for s in path {
+        let points: u64 = if s.verb == 4 { 0 } else if s.verb < 2 { 1 } else { s.verb.to_u64() }
+        for i in 0..points {
+            let p = if i == 0 { s.a } else if i == 1 { s.b } else { s.c }
+            any = true
+            x0 = std.f32.min(x0, p.0)
+            y0 = std.f32.min(y0, p.1)
+            x1 = std.f32.max(x1, p.0)
+            y1 = std.f32.max(y1, p.1)
+        }
+    }
+    if any { (x0, y0, x1, y1) } else { (0.0, 0.0, 0.0, 0.0) }
+}
+
+@overflow(wrap) priv fn fill(path: [Seg], x_offset: f32) -> Option<GlyphImage> {
+    let (x0, y0, x1, y1) = bounds(path)
+    let (min_x, min_y) = (std.f32.floor(x0 + x_offset), std.f32.floor(y0))
+    let (max_x, max_y) = (std.f32.ceil(x1 + x_offset), std.f32.ceil(y1))
+    let (width, height) = ((max_x - min_x).to_u32(), (max_y - min_y).to_u32())
+    let (w, h) = (width.to_u64(), height.to_u64())
+    if w > MAX_MASK_PIXELS || h > MAX_MASK_PIXELS || w * h > MAX_MASK_PIXELS { return .None }
+    let (dx, dy) = (-min_x + x_offset, -min_y)
+    let r = Ras { xmax: width.to_i32(), ymax: height.to_i32(), rows: Vec.filled<i32>(h, -1) }
+    let start = (0i32, 0i32)
+    let closed = true
+    for s in path {
+        if s.verb == 4 {
+            r.line_to(start.0, start.1)
+            closed = true
+            continue
+        }
+        let a = (fixed(s.a.0 + dx), fixed(s.a.1 + dy))
+        let b = (fixed(s.b.0 + dx), fixed(s.b.1 + dy))
+        let c = (fixed(s.c.0 + dx), fixed(s.c.1 + dy))
+        if s.verb == 0 {
+            if !closed { r.line_to(start.0, start.1) }
+            r.move_to(a.0, a.1)
+            start = a
+        } else if s.verb == 1 {
+            r.line_to(a.0, a.1)
+        } else if s.verb == 2 {
+            r.quad_to(a.0, a.1, b.0, b.1)
+        } else {
+            r.cubic_to(a.0, a.1, b.0, b.1, c.0, c.1)
+        }
+        closed = false
+    }
+    if !closed { r.line_to(start.0, start.1) }
+    if !r.invalid { r.store() }
+    let data = Vec.filled<u8>(w * h, 0)
+    for y in 0..h {
+        let at = r.rows[y]
+        let row = (h - 1 - y) * w
+        let x: i32 = 0
+        let cover: i32 = 0
+        while at != -1 {
+            let cell = r.cells[at.to_u64()]
+            if cover != 0 && cell.x > x {
+                let v = coverage(cover)
+                for i in x.to_u64()..cell.x.to_u64() { data[row + i] = v }
+            }
+            cover = cover + cell.cover * 512
+            let area = cover - cell.area
+            if area != 0 && cell.x >= 0 { data[row + cell.x.to_u64()] = coverage(area) }
+            x = cell.x + 1
+            at = cell.next
+        }
+        if cover != 0 {
+            let v = coverage(cover)
+            for i in x.to_u64()..w { data[row + i] = v }
+        }
+    }
+    .Some(GlyphImage { left: min_x.to_i32(), top: (std.f32.floor(min_y) + height.to_f32()).to_i32(), width, height, colour: false, data })
+}

@@ -1,0 +1,75 @@
+namespace nz.text
+
+priv fn u16_at(d: [u8], at: u64) -> Option<u32> {
+    if at + 2 > d.len { return .None }
+    .Some(d[at].to_u32() << 8 | d[at + 1].to_u32())
+}
+
+priv fn i16_at(d: [u8], at: u64) -> Option<i32> { .Some(u16_at(d, at)?.to_i16().to_i32()) }
+
+priv fn u32_at(d: [u8], at: u64) -> Option<u32> { .Some(u16_at(d, at)? << 16 | u16_at(d, at + 2)?) }
+
+priv fn fixed_at(d: [u8], at: u64) -> Option<f32> { .Some((u32_at(d, at)?.to_i32().to_f64() / 65536.0).to_f32()) }
+
+priv fn tag(name: str) -> u32 {
+    name.byte(0).to_u32() << 24 | name.byte(1).to_u32() << 16 | name.byte(2).to_u32() << 8 | name.byte(3).to_u32()
+}
+
+priv const TTC: u32 = 0x74746366
+
+@derive(Copy) struct Record { tag: u32, offset: u32, len: u32 }
+
+priv fn face_count(read: (u64, u64) -> Option<Vec<u8>> from { read }) -> u32 {
+    let head = read(0, 12) ?? return 1
+    if u32_at(head, 0) == .Some(TTC) { u32_at(head, 8) ?? 1 } else { 1 }
+}
+
+priv fn records(read: (u64, u64) -> Option<Vec<u8>> from { read }, index: u32) -> Option<Vec<Record>> {
+    let at: u64 = 0
+    let magic = u32_at(read(0, 4)?, 0)?
+    if magic == TTC {
+        if index >= u32_at(read(8, 4)?, 0)? { return .None }
+        at = u32_at(read(12 + index.to_u64() * 4, 4)?, 0)?.to_u64()
+        magic = u32_at(read(at, 4)?, 0)?
+    } else if index != 0 {
+        return .None
+    }
+    if magic != 0x00010000 && magic != 0x74727565 && magic != 0x4F54544F { return .None }
+    let count = u16_at(read(at + 4, 2)?, 0)?.to_u64()
+    let raw = read(at + 12, count * 16)?
+    let out: Vec<Record> = []
+    for i in 0..count {
+        out.push(Record { tag: u32_at(raw, i * 16)?, offset: u32_at(raw, i * 16 + 8)?, len: u32_at(raw, i * 16 + 12)? })
+    }
+    .Some(out)
+}
+
+priv fn record(records: [Record], tag: u32) -> Option<Record> {
+    let size = records.len
+    if size == 0 { return .None }
+    let base: u64 = 0
+    while size > 1 {
+        let half = size / 2
+        if records[base + half].tag <= tag { base = base + half }
+        size = size - half
+    }
+    if records[base].tag == tag { .Some(records[base]) } else { .None }
+}
+
+struct Tables { blob: Blob, records: Vec<Record> }
+
+fn Tables.of(blob: Blob, index: u32) -> Option<Tables> needs { Type } {
+    .Some(Tables { blob, records: records({ (at: u64, len: u64) -> Option<Vec<u8>> => blob.bytes(at, len) }, index)? })
+}
+
+fn Tables.get(t: Tables, name: str) -> Option<Vec<u8>> needs { Type } {
+    let r = record(t.records, tag(name))?
+    t.blob.bytes(r.offset.to_u64(), r.len.to_u64())
+}
+
+fn Tables.head(t: Tables, name: str, len: u64) -> Option<Vec<u8>> needs { Type } {
+    let r = record(t.records, tag(name))?
+    t.blob.bytes(r.offset.to_u64(), std.num.min(len, r.len.to_u64()))
+}
+
+fn Tables.len(t: Tables, name: str) -> u64 { if record(t.records, tag(name)) is .Some(r) { r.len.to_u64() } else { 0 } }

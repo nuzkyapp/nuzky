@@ -1,0 +1,86 @@
+Makes FreeType draw outlines as skrifa does, which drew every project so far.
+
+ftoption.h, sfobjs.c: skrifa looks at outlines alone. FreeType would take the size of a picture the font has near the
+size asked for, and leaves out the outlines of a font with coloured pictures.
+afadjust.c: skrifa's hinter for fonts without instructions has no spacing between a letter and its accent.
+ttload.c: skrifa takes the number of functions a font states; one with more is drawn without hints.
+ttgload.c: skrifa never lets a font leave the backward compatibility of ClearType.
+ttobjs.c: skrifa scales the control values with the precision of an older FreeType, and has less room for the stack.
+
+--- a/include/freetype/config/ftoption.h
++++ b/include/freetype/config/ftoption.h
+@@ -594,7 +594,6 @@
+    * embedded bitmaps in all formats using the 'sfnt' module (namely
+    * TrueType~& OpenType).
+    */
+-#define TT_CONFIG_OPTION_EMBEDDED_BITMAPS
+ 
+ 
+   /**************************************************************************
+--- a/src/autofit/afadjust.c
++++ b/src/autofit/afadjust.c
+@@ -1148,6 +1148,7 @@
+   FT_LOCAL_DEF( FT_UInt32 )
+   af_adjustment_database_lookup( FT_UInt32  codepoint )
+   {
++    return 0;
+     /* Binary search for database entry */
+     FT_Offset  low  = 0;
+     FT_Offset  high = AF_ADJUSTMENT_DATABASE_LENGTH - 1;
+--- a/src/sfnt/sfobjs.c
++++ b/src/sfnt/sfobjs.c
+@@ -901,10 +901,6 @@
+         goto Exit;
+     }
+ 
+-    /* Ignore outlines for CBLC/CBDT fonts. */
+-    if ( has_CBLC || has_CBDT )
+-      has_outline = FALSE;
+-
+     /* OpenType 1.8.2 introduced limits to this value;    */
+     /* however, they make sense for older SFNT fonts also */
+     if ( face->header.Units_Per_EM <    16 ||
+--- a/src/sfnt/ttload.c
++++ b/src/sfnt/ttload.c
+@@ -814,9 +814,6 @@
+       /*   We allocate 64 function entries by default when    */
+       /*   the maxFunctionDefs value is smaller.              */
+ 
+-      if ( maxProfile->maxFunctionDefs < 64 )
+-        maxProfile->maxFunctionDefs = 64;
+-
+       /* we add 4 phantom points later */
+       if ( maxProfile->maxTwilightPoints > ( 0xFFFFU - 4 ) )
+       {
+--- a/src/truetype/ttgload.c
++++ b/src/truetype/ttgload.c
+@@ -2290,7 +2290,7 @@
+       if ( driver->interpreter_version == TT_INTERPRETER_VERSION_40 &&
+            mode != FT_RENDER_MODE_MONO                              &&
+            !FT_IS_TRICKY( glyph->face )                             )
+-        exec->backward_compatibility = ( size->GS.instruct_control & 4 ) ^ 4;
++        exec->backward_compatibility = 4;
+ 
+ #endif /* TT_SUPPORT_SUBPIXEL_HINTING_MINIMAL */
+ 
+--- a/src/truetype/ttobjs.c
++++ b/src/truetype/ttobjs.c
+@@ -967,7 +967,7 @@
+       /* Unscaled CVT values are already stored in 26.6 format.            */
+       /* Note that this scaling operation is very sensitive to rounding;   */
+       /* the integer division by 64 must be applied to the first argument. */
+-      exec->cvt[i] = FT_MulFix( face->cvt[i] / 64, size->ttmetrics.scale );
++      exec->cvt[i] = FT_MulFix( face->cvt[i], size->ttmetrics.scale >> 6 );
+       FT_TRACE6(( "  %3u: %f (%f)\n",
+                   i, (double)face->cvt[i] / 64, (double)exec->cvt[i] / 64 ));
+     }
+@@ -1075,8 +1075,7 @@
+     /* small overhead for correctly authored fonts.                      */
+ 
+     /* Use 50% more than declared, with minimum safety margin of 128. */
+-    exec->stackSize = maxp->maxStackElements +
+-                      FT_MAX( maxp->maxStackElements / 2, 128 );
++    exec->stackSize = maxp->maxStackElements + 32;
+ 
+     exec->storeSize = maxp->maxStorage;
+     exec->cvtSize   = face->cvt_size;
