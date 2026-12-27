@@ -40,6 +40,14 @@ uint64_t nz_machine_memory(void) {
   return sysctlbyname("hw.memsize", &bytes, &size, NULL, 0) ? 0 : bytes;
 }
 
+/* The file a path leads to, each name written as it is on the disk. */
+nz_bytes *nz_machine_real_path(const char *path) {
+  char *real = realpath(path, NULL);
+  nz_bytes *held = real ? nz_bytes_of(real, strlen(real)) : NULL;
+  free(real);
+  return held;
+}
+
 int64_t nz_machine_free_bytes(const char *path) {
   struct statvfs about;
   return statvfs(path, &about) ? -1 : (int64_t)((uint64_t)about.f_bavail * about.f_frsize);

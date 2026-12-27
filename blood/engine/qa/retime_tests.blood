@@ -1,0 +1,52 @@
+namespace nz.engine.qa
+
+/// Played backwards, the decoder serves frames from pieces it decoded forwards; a playhead that jumps back on the timeline
+/// (later in the file) or pauses there still gets the exact frame, never the last one it had. Nor does a clip that goes on
+/// forwards from where a fast one played backwards ended, whose decoder an export gives it.
+test "backwards playback that jumps or pauses shows the frame there" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-retime")?
+        defer dir.close_quiet()
+        let source = dir.join("counter.mp4")?
+        counter(source, "30", 4.0, 60)
+        let times = pts(source)
+        let faults: Vec<str> = []
+        let asked: Vec<Ask> = [Ask { t: 3_000_000 - 1 - i * 33_333, playing: true, backward: true } for i in 0..40i64]
+        for (t, playing) in [(2_200_000i64, true), (2_150_000i64, true), (2_600_000i64, false), (3_500_000i64, false)] { asked.push(Ask { t, playing, backward: true }) }
+        play(source, times, asked, (96, 64), true, 0, mut faults)?
+        for ahead in [1u64, 15] {
+            play(source, times, [Ask { t: times[60], playing: true, backward: true }, Ask { t: times[60 + ahead], playing: true, backward: true }], (96, 64), false, 0, mut faults)?
+        }
+        for speed in [5i64, 7, 10] {
+            let back = 60 / speed
+            let asked: Vec<Ask> = [Ask { t: 3_500_000 - i * speed * 33_333, playing: true, backward: true } for i in 0..back]
+            let last = 3_500_000 - (back - 1) * speed * 33_333
+            for i in 1..40i64 { asked.push(Ask { t: last + i * 33_333, playing: true, backward: false }) }
+            play(source, times, asked, (1920, 1080), false, 5, mut faults)?
+        }
+        std.test.assert_msg(faults.is_empty(), std.text.join(faults, "\n"))
+    }
+}
+
+@derive(Copy) priv struct Ask { t: i64, playing: bool, backward: bool }
+
+/// Asks one worker for each frame in turn, `pause_ms` apart, and notes those that are not the file's frame at that time.
+priv fn play(source: str, times: [i64], asked: [Ask], size: (u32, u32), exact: bool, pause_ms: i64, mut faults: Vec<str>) needs { Decoding } fails { nz.engine.Error } {
+    let worker = nz.engine.worker.VideoWorker.spawn(source)?
+    defer nz.engine.worker.VideoWorker.close(move worker)
+    let never = std.sync.Atomic.new(false)
+    for one in asked {
+        let want = times[place_at(times, one.t)]
+        let got: i64 = match move worker.get(one.t, size, .{ playing: one.playing, backward: one.backward }, .Some(.{ stop: never, within_ns: .None })) {
+            .Ok(.Some(frame)) => {
+                let t = frame.t_us
+                nz.engine.worker.Frame.close(move frame)
+                t
+            }
+            .Ok(.None) => -1
+            .Err(_) => -2
+        }
+        if got != want || (exact && !worker.exact) { faults.push("at ${one.t} us playing ${one.playing} backward ${one.backward}: frame $got exact ${worker.exact}, not $want") }
+        if pause_ms > 0 { std.sys.Clock.sleep(std.time.millis(pause_ms)) }
+    }
+}

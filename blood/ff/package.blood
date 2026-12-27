@@ -8,7 +8,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "nz_ff_*",
-            "av_frame_alloc", "av_frame_copy_props", "av_frame_is_writable", "av_frame_ref", "av_get_pix_fmt", "av_get_pix_fmt_name",
+            "av_cpu_count", "av_frame_alloc", "av_frame_copy_props", "av_frame_is_writable", "av_frame_ref", "av_get_pix_fmt", "av_get_pix_fmt_name",
             "av_get_sample_fmt", "av_get_sample_fmt_name", "av_hwframe_transfer_data", "av_image_get_linesize", "av_packet_alloc", "av_packet_unref", "av_read_frame",
             "av_write_trailer", "avcodec_flush_buffers", "avcodec_get_name", "avcodec_profile_name", "avcodec_receive_frame",
             "avcodec_receive_packet", "avcodec_send_frame", "avcodec_send_packet", "avformat_seek_file", "swr_get_delay",

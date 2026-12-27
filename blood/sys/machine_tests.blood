@@ -46,6 +46,8 @@ test "the computer says what it has" {
         assert_same("no process", Machine.footprint(99_999_999), .None)
         let (free, df) = (Machine.free_bytes("/tmp") ?? 0, std.num.parse_u64(asked("df -k /tmp | awk 'END { print $4 }'"))? * 1024)
         check(std.num.max(free, df) - std.num.min(free, df) < 1 << 30, "$free, df $df")
+        assert_same("a link", Machine.real_path("/tmp/."), .Some("/private/tmp"))
+        assert_same("nowhere", Machine.real_path("/no/such"), .None)
         assert_same("no path", (Machine.free_bytes("/no/such"), Machine.read_only("/no/such")), (.None, false))
         assert_same("disks", (Machine.read_only("/"), Machine.read_only("/tmp")), (true, false))
     }

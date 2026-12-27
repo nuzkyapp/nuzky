@@ -1,0 +1,221 @@
+/// Whether this computer previews a video smoothly from its original, so it needs no preview proxy. What a file costs to
+/// decode depends on its codec, size, bit rate and distance between keyframes and on the processor, so a second or two of
+/// the preview's own decoding is timed instead of guessing from the format.
+namespace nz.engine.plays
+
+/// The longest a jump to the last frame before a keyframe, which decodes everything since the keyframe before, may take.
+/// A jump elsewhere takes about half of it on average, so dragging the playhead still shows over ten frames a second.
+priv const JUMP_NS: u64 = 150_000_000
+/// The most of the time shown that decoding may take while playing, which leaves room for drawing, for the next clip
+/// opening and for other work on the computer. Played backwards, frames are decoded in pieces ahead of their time.
+priv const FORWARDS: f64 = 0.5
+priv const BACKWARDS: f64 = 0.75
+/// A try while other work holds the processor says too little about the video, so a failed one is repeated.
+priv const TRIES: u64 = 2
+/// With more videos at once than this a copy is made without trying.
+const MOST_AT_ONCE: u64 = 4
+/// Places in the video tried.
+priv const SPOTS: i64 = 4
+priv const PLAYED_US: i64 = 1_000_000
+/// Keyframes further apart than this make jumps slow anywhere.
+priv const KEYFRAMES_US: i64 = 10_000_000
+/// The preview is at most this long on its longer side.
+priv const PREVIEW_SIDE: f64 = 1280.0
+priv const OPENING_NS: u64 = 1_500_000_000
+
+/// What was found out about a file, kept beside the proxies and gone like them once unused for long. Another Nuzky or
+/// processor may decode at another speed.
+@derive(nz.serde.Serde) priv struct Found { at_once: u64, nuzky: str, processors: u64 }
+
+priv fn found_path(cache_dir: str, source: str) -> str needs { std.sys.Fs } {
+    nz.engine.files.with_extension(nz.engine.proxy.proxy_path(cache_dir, source), "plays.json")
+}
+
+/// Whether `source` was found to play smoothly with `at_once` videos decoded at once.
+pub fn known(cache_dir: str, source: str, at_once: u64) -> bool needs { std.sys.Fs, std.sys.Clock, nz.ff.Ff } {
+    let path = found_path(cache_dir, source)
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return false }
+    let found = std.json.decode<Found>(std.text.from_utf8_lossy(bytes)) catch { std.json.Bad { .. } => return false }
+    found.at_once >= at_once && found.nuzky == nz.model.format.NUZKY_VERSION && found.processors == nz.ff.processors().to_u64() && nz.engine.proxy.used(path)
+}
+
+/// Tries whether the preview plays `source` smoothly, forwards, backwards and in jumps, while `at_once` videos like it are
+/// decoded at once, and keeps a yes for `known`. No when it cannot tell.
+pub fn smoothly(cache_dir: str, source: str, at_once: u64, stop: std.sync.Atomic<bool>) -> bool needs { nz.engine.proxy.Making } {
+    if at_once > MOST_AT_ONCE { return false }
+    let smooth = for _ in 0..TRIES {
+        match try try_out(source, at_once, stop) {
+            .Ok(_) => break true
+            .Err(why) => std.Log.info("$source needs a preview copy with $at_once at once: ${why.full()}")
+        }
+    } else {
+        false
+    }
+    if !smooth { return false }
+    if (try keep(cache_dir, source, at_once)) is .Err(e) {
+        std.Log.warn("Cannot keep how it plays: ${nz.engine.files.system_text(e.kind)}")
+        return false
+    }
+    true
+}
+
+priv fn keep(cache_dir: str, source: str, at_once: u64) needs { std.sys.Fs, nz.ff.Ff } fails { std.sys.IoError } {
+    let path = found_path(cache_dir, source)
+    std.sys.Fs.make_dir_all(nz.engine.files.parent(path))?
+    let found = Found { at_once, nuzky: nz.model.format.NUZKY_VERSION, processors: nz.ff.processors().to_u64() }
+    nz.engine.files.write(path, std.json.encode(found))?
+}
+
+/// What every thread of a try decodes.
+@derive(Copy) priv struct Plan { size: (u32, u32), duration: i64, frame: i64, spots: [i64; 4] }
+
+/// `ended` says that another thread was too slow, `stop` that the caller gave up.
+priv linear struct Trial {
+    source: str,
+    plan: Plan,
+    shift: u64,
+    ended: std.sync.Shared<std.sync.Atomic<bool>>,
+    stop: std.sync.Shared<std.sync.Atomic<bool>>,
+    failed: std.sync.Sink<nz.engine.Error>,
+    kept: nz.engine.Handle,
+}
+
+/// Fails with what was too slow.
+priv fn try_out(source: str, at_once: u64, stop: std.sync.Atomic<bool>) needs { nz.engine.proxy.Making } fails { nz.engine.Error } {
+    let plan = planned(source)?
+    let (ended, gave_up) = (std.sync.Shared.new_atomic(false), std.sync.Shared.new_atomic(false))
+    defer std.sync.Shared.release_atomic(move ended)
+    defer std.sync.Shared.release_atomic(move gave_up)
+    let failures = std.sync.Channel.unbounded<nz.engine.Error>()
+    defer std.sync.Channel.release(move failures)
+    let threads = std.Vec.new_linear<std.sys.Thread<()>>()
+    for shift in 0..std.num.max(at_once, 1) {
+        let trial = Trial { source: source.clone(), plan, shift, ended: ended.share(), stop: gave_up.share(), failed: failures.sink(), kept: nz.engine.Kept.share() }
+        match move std.sys.Thread.spawn(move trial, .{ name: .Some("plays") }, { move t => tried(move t) }) {
+            .Ok(t) => threads.push_linear(move t)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                let _ = failures.try_send(nz.engine.Error.from_io(error))
+                ended.with { on => on.store(true, .Relaxed) }
+                Trial.close(move arg)
+            }
+        }
+    }
+    while threads.find_index({ t => !std.sys.Thread.is_finished(t) }) is .Some(_) {
+        if stop.load(.Relaxed) { gave_up.with { on => on.store(true, .Relaxed) } }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    std.Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+    if failures.try_recv() is .Ok(e) { fail e.clone() }
+}
+
+priv fn Trial.close(move t: Trial) {
+    let Trial { ended, stop, failed, kept, .. } = move t
+    std.sync.Shared.release_atomic(move ended)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Sink.release(move failed)
+    nz.engine.Handle.release(move kept)
+}
+
+priv fn planned(source: str) -> Plan needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let file = nz.engine.media.VideoDecoder.open(source)?
+    defer nz.engine.media.VideoDecoder.close(move file)
+    let (w, h) = file.source_size()
+    let scale = std.f64.min(PREVIEW_SIDE / std.num.max(std.num.max(w, h), 1).to_f64(), 1.0)
+    let (duration, frame) = (file.duration_us(), std.num.max(file.frame_duration_us, 1))
+    let spots: [i64; 4] = [0, 0, 0, 0]
+    for i in 0..4u64 { spots[i] = last_before_keyframe(mut file, duration * (i.to_i64() * 2 + 1) / (SPOTS * 2), duration)? }
+    Plan { size: ((w.to_f64() * scale).to_u32(), (h.to_f64() * scale).to_u32()), duration, frame, spots }
+}
+
+priv fn tried(move given: Trial) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, std.Log, nz.ff.Ff } {
+    let Trial { source, plan, shift, ended, stop, failed, kept } = move given
+    let played = provide { nz.engine.Kept.Over(move kept) } { try play_all(source, plan, shift, ended, stop) }
+    if played is .Err(e) {
+        ended.with { on => on.store(true, .Relaxed) }
+        let _ = failed.try_send(e.clone())
+    }
+    std.sync.Shared.release_atomic(move ended)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Sink.release(move failed)
+}
+
+priv fn play_all(source: str, plan: Plan, shift: u64, ended: std.sync.Shared<std.sync.Atomic<bool>>, stop: std.sync.Shared<std.sync.Atomic<bool>>) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, std.Log, nz.ff.Ff, nz.engine.Kept } fails { nz.engine.Error } {
+    let worker = nz.engine.worker.VideoWorker.spawn_for_seeking(source)?
+    defer nz.engine.worker.VideoWorker.close(move worker)
+    shown(mut worker, plan, 0, .Still, OPENING_NS, ended, stop)?
+    for i in 0..4u64 { shown(mut worker, plan, plan.spots[(i + shift) % 4], .Still, JUMP_NS, ended, stop)? }
+    let played = std.num.min(PLAYED_US, plan.duration)
+    let from_ = std.num.min(plan.spots[shift % 4], plan.duration - played)
+    for (way, share) in [(Way.Forwards, FORWARDS), (Way.Backwards, BACKWARDS)] {
+        let limit = std.num.max((played.to_f64() * 1000.0 * share).to_u64(), JUMP_NS)
+        let started = std.sys.Clock.now()
+        for i in 0..played / plan.frame {
+            let t = if way is .Backwards { from_ + played - 1 - i * plan.frame } else { from_ + i * plan.frame }
+            let spent = std.sys.Clock.now() - started
+            shown(mut worker, plan, t, way, if spent < limit { limit - spent } else { 0 }, ended, stop)?
+        }
+    }
+}
+
+@derive(Copy, Eq) priv enum Way { Still, Forwards, Backwards }
+
+/// Waits for the frame at `t` no longer than `within_ns`.
+priv fn shown(mut worker: nz.engine.worker.VideoWorker, plan: Plan, t: i64, way: Way, within_ns: u64, ended: std.sync.Shared<std.sync.Atomic<bool>>, stop: std.sync.Shared<std.sync.Atomic<bool>>) needs { std.sys.Clock, std.Log } fails { nz.engine.Error } {
+    if stop.with({ on => on.load(.Relaxed) }) { fail nz.engine.Error.new("Stopped") }
+    let got = ended.with { on => worker.get(t, plan.size, .{ playing: !(way is .Still), backward: way is .Backwards }, .Some(.{ stop: on, within_ns: .Some(within_ns) })) }
+    let there = got is .Ok(.Some(_))
+    match move got {
+        .Ok(.Some(frame)) => nz.engine.worker.Frame.close(move frame)
+        .Ok(.None) => {}
+        .Err(_) => {}
+    }
+    if worker.error() is .Some(error) { fail nz.engine.Error.new(error) }
+    if !there { fail nz.engine.Error.new("the frame at $t us took over ${within_ns / 1_000_000} ms") }
+}
+
+/// The time just before the keyframe after the one at or before `t_us`.
+priv fn last_before_keyframe(mut file: nz.engine.media.VideoDecoder, t_us: i64, duration: i64) -> i64 needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let unknown = nz.engine.Error.new("The file does not say where its keyframes are")
+    let .Some(keyframe) = file.keyframe_at(t_us) else { fail unknown }
+    let at = t_us
+    while at < duration {
+        at += 250_000
+        let .Some(next) = file.keyframe_at(std.num.min(at, duration)) else { fail unknown }
+        if next > keyframe { return next - 1 }
+        if at - keyframe > KEYFRAMES_US { fail nz.engine.Error.new("its keyframes are over ${KEYFRAMES_US / 1_000_000} s apart") }
+    }
+    std.num.max(duration - 1, 0)
+}
+
+/// How many videos the preview decodes at once at most where each asset shows, by its id: those over each other or in a
+/// transition, and more than are tried where one plays faster than recorded.
+pub fn at_once(project: nz.model.Project) -> Map<str, u64> {
+    let shown: Vec<(i64, i64, u64, str)> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) || track.hidden { continue }
+        let main = track.id == nz.model.edit.MAIN_TRACK
+        for i in 0..track.clips.len() {
+            let clip = track.clips[i]
+            let .Media(media) = clip.content else { continue }
+            let video = project.asset(media.asset_id) is .Some(asset) && asset.kind is .Video
+            if !video { continue }
+            let from_ = if main { if nz.model.effects.transition_window(clip) is .Some(w) { w.0 } else { clip.start_us } } else { clip.start_us }
+            let to = clip.end_us()
+            if main && i + 1 < track.clips.len() {
+                if nz.model.effects.transition_window(track.clips[i + 1]) is .Some(w) { to = std.num.max(w.1, to) }
+            }
+            let decoders = if media.speed > 1.0 || !media.ramp.is_empty() { MOST_AT_ONCE + 1 } else { 1 }
+            shown.push((from_, to, decoders, media.asset_id.clone()))
+        }
+    }
+    let most = Map.new<str, u64>()
+    for (at, _, _, _) in shown {
+        let sum: u64 = 0
+        for one in shown { if one.0 <= at && at < one.1 { sum += one.2 } }
+        for one in shown {
+            if one.0 <= at && at < one.1 { most.insert(one.3.clone(), std.num.max(std.num.max(most.get(one.3) ?? 1, 1), sum)) }
+        }
+    }
+    most
+}

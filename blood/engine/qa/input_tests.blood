@@ -1,0 +1,60 @@
+namespace nz.engine.qa
+
+/// Opens `path` in every way the engine opens media and answers whether each refused it.
+priv fn refused(path: str, out: str) -> bool needs { nz.engine.media.Extracting, nz.sys.Machine } {
+    let probed = try nz.engine.media.probe(path, "remote")
+    let sounded = try nz.engine.media.extract_pcm(path, out, "$out.peaks", { _ => () })
+    let decoded = match move (try nz.engine.media.VideoDecoder.open(path)) {
+        .Ok(d) => {
+            nz.engine.media.VideoDecoder.close(move d)
+            true
+        }
+        .Err(_) => false
+    }
+    probed is .Err(_) && sounded is .Err(_) && !decoded
+}
+
+/// Whether nobody connected to the listener.
+priv fn untouched(listener: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Fs } {
+    match move (try std.sys.Net.accept(listener)) {
+        .Ok(fd) => {
+            std.sys.Fs.close_quiet(move fd)
+            false
+        }
+        .Err(e) => e.kind is .WouldBlock
+    }
+}
+
+/// A network open can wait forever for an answer, so the test has a deadline.
+@timeout(ms: 60000)
+test "media opens never reach the network or follow playlists" {
+    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-no-network")?
+        defer dir.close_quiet()
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.parse("127.0.0.1:0")?, .{})?
+        defer std.sys.Fs.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let port = std.sys.Net.local_port(listener)?
+        let out = dir.join("out.f32")?
+        assert refused("http://127.0.0.1:$port/x.mp4", out)
+        assert untouched(listener)
+
+        let local = dir.join("local.ts")?
+        ff(["-f", "lavfi", "-i", "testsrc2=s=64x64:r=25:d=0.4", "-c:v", "libx264"], local)
+        let start = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n"
+        for (name, text) in [
+            ("remote.m3u8", "${start}http://127.0.0.1:$port/seg.ts\n#EXT-X-ENDLIST\n"),
+            ("local.m3u8", "$start$local\n#EXT-X-ENDLIST\n"),
+            ("list.ffconcat", "ffconcat version 1.0\nfile '$local'\n"),
+        ] {
+            let path = dir.join(name)?
+            std.sys.write_text(path, text)?
+            std.test.assert_msg(refused(path, out), name)
+        }
+        assert untouched(listener)
+        assert !std.sys.Fs.exists(out)?
+
+        let _ = nz.engine.media.probe(local, "local")?
+        nz.engine.media.VideoDecoder.close(nz.engine.media.VideoDecoder.open(local)?)
+    }
+}

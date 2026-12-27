@@ -1,0 +1,616 @@
+/// Background decoding: one thread per clip keeps a short queue of converted frames around the requested time, so the
+/// thread that draws never waits on a seek it can skip.
+namespace nz.engine.worker
+
+priv const LOOKAHEAD_PLAYING: u64 = 4
+/// Jumping further ahead than this seeks instead of decoding through.
+priv const FORWARD_SEEK_US: i64 = 1_000_000
+/// A decoder that reads no packet and gives no picture for this long while a frame is awaited is stuck. A slow one,
+/// seeking through a long keyframe interval of 4K on a busy computer, reads and decodes several frames a second.
+pub const STALL_NS: u64 = 30_000_000_000
+/// How often a wait looks at the decoder's progress and its caller's stop. Time it slept longer, while the computer or the
+/// app was suspended, counts as one tick: Windows' clock goes on through sleep.
+priv const TICK_NS: u64 = 100_000_000
+/// A wait longer than this is worth a line in the log.
+priv const SLOW_WAIT_NS: u64 = 8_000_000_000
+/// A decoder thread that has not ended this long after it was told to is stuck reading, as on a drive that stopped
+/// answering, and is left to end by itself so the caller can say so.
+priv const LET_GO_NS: u64 = 2_000_000_000
+/// A clip played backwards decodes its file forwards in pieces of about this many bytes of converted frames, at least 4
+/// frames, and keeps about two pieces, so playback neither seeks for every frame nor holds a whole file's frames.
+priv const BACKWARD_BYTES: u64 = 50_331_648
+priv const FEWEST_BACKWARD: u64 = 4
+priv const MOST_BACKWARD: u64 = 32
+
+/// A converted frame and when it starts.
+pub linear struct Frame { pub t_us: i64, pub held: nz.engine.pictures.Held }
+
+fn Frame.share(f: Frame) -> Frame { Frame { t_us: f.t_us, held: f.held.share() } }
+
+pub fn Frame.close(move f: Frame) {
+    let Frame { held, .. } = move f
+    nz.engine.pictures.Held.close(move held)
+}
+
+fn drop_frames(move frames: Vec<Frame>) { std.Vec.drain_with(move frames) { move f => Frame.close(move f) } }
+
+/// Runs `use` with the frame's straight RGBA.
+pub fn Frame.with<R: ?Discard>(f: Frame, use: (nz.gpu.Image) -> R from { use }) -> R { f.held.with(use) }
+
+/// What a worker's owner wants and what its decoder has.
+linear struct State {
+    want_us: i64 = 0,
+    size: (u32, u32),
+    playing: bool = false,
+    /// The clip plays its file backwards, so frames before the wanted one are decoded ahead.
+    backward: bool = false,
+    /// Every frame is waited for, as in an export, so decoding many ahead delays none that would show in time.
+    unhurried: bool = false,
+    /// Ascending by time; each is shown until the next one starts.
+    frames: Vec<Frame>,
+    /// Where what can be read starts: later than 0 in a copy made of a part of a video.
+    start_us: i64 = 0,
+    /// Time the queue was seeked to; the first frame also covers what lies between it and its own start.
+    base_us: i64 = 0,
+    /// The decoder has no frames after the last queued one.
+    eof: bool = false,
+    /// The decoder's next frame does not follow the last queued one: it decoded a piece before the queue, or frames after
+    /// the shown one were dropped while playing backwards. Frames after the queue then need a seek.
+    detached: bool = false,
+    /// HDR frames come in 16-bit floats, twice the bytes of 8-bit ones.
+    deep: bool = false,
+    /// Bumped when the queue is invalidated, so in-flight work is discarded.
+    epoch: u64 = 0,
+    error: Option<str> = .None,
+    shutdown: bool = false,
+}
+
+priv fn at(s: State, i: u64) -> i64 { s.frames.view_linear()[i].t_us }
+
+/// How many queued frames start at or before `t`.
+priv fn before(s: State, t: i64) -> u64 {
+    let n: u64 = 0
+    for f in s.frames.view_linear() { if f.t_us <= t { n += 1 } }
+    n
+}
+
+/// The place of the frame to show at `t`, and whether it is known to be the right one.
+priv fn covering(s: State, t: i64) -> Option<(u64, bool)> {
+    let queued = s.frames.len_linear()
+    if queued == 0 || t < s.base_us { return .None }
+    let started = before(s, t)
+    if started == 0 { return .Some((0, true)) }
+    .Some((started - 1, started < queued || s.eof))
+}
+
+priv fn needs_seek(s: State) -> bool {
+    let queued = s.frames.len_linear()
+    if queued == 0 { return true }
+    let last = at(s, queued - 1)
+    s.want_us < s.base_us
+        || (!s.eof && s.want_us > nz.engine.media.saturating_add(last, FORWARD_SEEK_US))
+        || (s.detached && (s.want_us > last || (!reads_backward(s) && needs_ahead(s))))
+        || (reads_backward(s) && !s.eof && s.want_us >= last)
+}
+
+/// Converted frames in one piece of backward decoding.
+priv fn backward_frames(s: State) -> u64 {
+    let texel: u64 = if s.deep { 8 } else { 4 }
+    let bytes = std.num.max(s.size.0.to_u64() * s.size.1.to_u64() * texel, 1)
+    std.num.clamp(BACKWARD_BYTES / bytes, FEWEST_BACKWARD, MOST_BACKWARD)
+}
+
+priv fn reads_backward(s: State) -> bool { s.backward && s.playing }
+
+priv fn needs_more(s: State) -> bool {
+    if reads_backward(s) { s.base_us > s.start_us && before(s, s.want_us) <= backward_frames(s) / 2 } else { needs_ahead(s) }
+}
+
+/// Frames after the wanted one, as playing forwards decodes them.
+priv fn needs_ahead(s: State) -> bool {
+    if s.eof { return false }
+    let ahead = s.frames.len_linear() - before(s, s.want_us)
+    ahead == 0 || (s.playing && ahead < LOOKAHEAD_PLAYING)
+}
+
+priv fn has_work(s: State) -> bool { s.size.0 > 0 && s.error is .None && (needs_seek(s) || needs_more(s)) }
+
+/// What the decoder does next.
+@derive(Copy) priv struct Task {
+    want: i64, size: (u32, u32), seek: bool, epoch: u64, backward: bool, unhurried: bool, first: Option<i64>, span: i64, start: i64,
+    /// Converts every frame on the way.
+    each: bool,
+}
+
+priv fn task(s: State, frame_us: i64) -> Option<Task> {
+    if !has_work(s) { return .None }
+    let queued = s.frames.len_linear()
+    .Some(Task {
+        want: s.want_us,
+        size: s.size,
+        seek: needs_seek(s),
+        epoch: s.epoch,
+        backward: reads_backward(s),
+        unhurried: s.unhurried,
+        first: if queued > 0 { .Some(at(s, 0)) } else { .None },
+        span: backward_frames(s).to_i64() * std.num.max(frame_us, 1),
+        start: s.start_us,
+        each: (queued > 0 && at(s, queued - 1) >= s.want_us) || (s.playing && !s.unhurried),
+    })
+}
+
+/// How the clip a frame is for goes on. `backward` when it plays its file backwards.
+@derive(Copy, Eq, Show) pub struct Way { pub playing: bool = false, pub backward: bool = false }
+
+/// How `VideoWorker.get` waits for the exact frame.
+@derive(Copy) pub struct Patience {
+    /// Waiting ends at once when it is set, as an export's Cancel does.
+    pub stop: view std.sync.Atomic<bool>,
+    /// Waiting ends after this long while decoding goes on, for a caller that asks again.
+    pub within_ns: Option<u64>,
+}
+
+/// Why a waiting `VideoWorker.get` returned without the exact frame.
+@derive(Copy, Eq, Show) pub enum Missed {
+    Stopped,
+    /// `Patience.within_ns` passed while the decoder was still working on it.
+    Pending,
+    /// The decoder did nothing for `STALL_NS`.
+    Stalled,
+}
+
+/// What a worker's thread opens.
+priv enum Source { File { path: str }, Seeking { path: str }, Proxy { path: str }, Pieces { pieces: nz.engine.media.Pieces, at: i64 } }
+
+priv linear struct Job {
+    source: Source,
+    name: str,
+    deep: bool,
+    state: std.sync.Shared<std.sync.Mutex<State>>,
+    activity: nz.engine.media.Activity,
+    work: std.sync.Channel<()>,
+    done: std.sync.Sink<()>,
+}
+
+/// A decoder on a thread of its own. It belongs to one thread, which closes it.
+pub linear struct VideoWorker {
+    state: std.sync.Shared<std.sync.Mutex<State>>,
+    /// Wakes the decoder.
+    work: std.sync.Sink<()>,
+    /// Wakes a wait for a frame; closes when the decoder's thread ends.
+    done: std.sync.Channel<()>,
+    priv thread: std.sys.Thread<()>,
+    activity: nz.engine.media.Activity,
+    /// The decoder's steps when a wait last looked, and how long waits have seen them unchanged since.
+    priv seen_steps: u64,
+    priv idle_ns: u64,
+    /// By `std.sys.Clock.now`.
+    pub last_used_ns: u64,
+    pub exact: bool,
+    /// The preview proxy it decodes instead of the original file, if any.
+    pub proxy: Option<str>,
+}
+
+pub fn VideoWorker.spawn(path: str) -> VideoWorker needs { std.sys.Threads, std.sys.Clock, nz.engine.media.Reading } fails { nz.engine.Error } {
+    start(.File { path: path.clone() }, path, .None, false, 0)?
+}
+
+/// For an HDR export, whose HDR frames it gives in 16-bit floats.
+pub fn VideoWorker.spawn_deep(path: str) -> VideoWorker needs { std.sys.Threads, std.sys.Clock, nz.engine.media.Reading } fails { nz.engine.Error } {
+    start(.File { path: path.clone() }, path, .None, true, 0)?
+}
+
+/// For the preview, which jumps around the file.
+pub fn VideoWorker.spawn_for_seeking(path: str) -> VideoWorker needs { std.sys.Threads, std.sys.Clock, nz.engine.media.Reading } fails { nz.engine.Error } {
+    start(.Seeking { path: path.clone() }, path, .None, false, 0)?
+}
+
+/// Decodes a preview proxy, which gives the frames of its original at the same times.
+pub fn VideoWorker.spawn_proxy(proxy: str) -> VideoWorker needs { std.sys.Threads, std.sys.Clock, nz.engine.media.Reading } fails { nz.engine.Error } {
+    start(.Proxy { path: proxy.clone() }, proxy, .Some(proxy.clone()), false, 0)?
+}
+
+/// Decodes a copy kept in pieces, as an enhanced one is, from its piece `at` on; there is nothing before it.
+fn VideoWorker.spawn_pieces(name: str, move pieces: nz.engine.media.Pieces, at: i64) -> VideoWorker needs { std.sys.Threads, std.sys.Clock, nz.engine.media.Reading } fails { nz.engine.Error } {
+    let start_us = pieces.span_us * at
+    start(.Pieces { pieces, at }, name, .None, false, start_us)?
+}
+
+priv fn start(move source: Source, name: str, move proxy: Option<str>, deep: bool, start_us: i64) -> VideoWorker needs { std.sys.Threads, std.sys.Clock, nz.engine.media.Reading } fails { nz.engine.Error } {
+    let state = std.sync.Shared.new_mutex(State { size: (0, 0), frames: std.Vec.new_linear<Frame>(), deep, start_us })
+    let activity = nz.engine.media.Activity.new()
+    let (work, done) = (std.sync.Channel.new<()>(1), std.sync.Channel.new<()>(1))
+    let wake = work.sink()
+    let job = Job { source, name: name.clone(), deep, state: state.share(), activity: activity.share(), work: move work, done: done.sink() }
+    match move std.sys.Thread.spawn(move job, .{ name: .Some("video-decode") }, { move job => run(move job) }) {
+        .Ok(thread) => VideoWorker {
+            state: move state, work: move wake, done: move done, thread: move thread, activity: move activity, seen_steps: 0, idle_ns: 0,
+            last_used_ns: std.sys.Clock.now(), exact: false, proxy,
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            Job.close(move arg)
+            release(move state)
+            nz.engine.media.Activity.close(move activity)
+            std.sync.Sink.release(move wake)
+            std.sync.Channel.release(move done)
+            fail nz.engine.Error.from_io(error).within("Cannot start a decoder")
+        }
+    }
+}
+
+priv fn release(move state: std.sync.Shared<std.sync.Mutex<State>>) {
+    std.sync.Shared.release_mutex_with(move state) { move s =>
+        let State { frames, .. } = move s
+        drop_frames(move frames)
+    }
+}
+
+priv fn Job.close(move j: Job) {
+    let Job { state, activity, work, done, .. } = move j
+    release(move state)
+    nz.engine.media.Activity.close(move activity)
+    std.sync.Channel.release(move work)
+    std.sync.Sink.release(move done)
+}
+
+/// Why it decodes no more.
+pub fn VideoWorker.error(w: VideoWorker) -> Option<str> { std.sync.Shared.with_mutex(w.state) { mut s => s.error.clone() } }
+
+/// What a look at the queue found.
+@derive(Copy, Eq) priv enum Found { Exact, Nearest, Nothing }
+
+/// Hands out the frame to show at `t_us`, or the nearest one when `any` will do.
+priv fn look(mut s: State, t_us: i64, way: Way, any: bool) -> (Option<Frame>, Found) {
+    let will_do = any
+    if covering(s, t_us) is .Some(place) {
+        let (shown, exact) = place
+        if way.backward {
+            if s.frames.len_linear() > shown + 2 {
+                while s.frames.len_linear() > shown + 2 { if move std.Vec.try_pop(mut s.frames) is .Some(f) { Frame.close(move f) } }
+                s.eof = false
+                s.detached = true
+            }
+        } else if shown > 0 {
+            for _ in 0..shown { if move std.Vec.try_remove(mut s.frames, 0) is .Some(f) { Frame.close(move f) } }
+            s.base_us = at(s, 0)
+            shown = 0
+        }
+        if exact || any { return (.Some(s.frames.view_linear()[shown].share()), if exact { .Exact } else { .Nearest }) }
+    }
+    if s.error is .Some(_) { will_do = true }
+    if !will_do { return (.None, .Nothing) }
+    let queued = s.frames.len_linear()
+    if queued == 0 { return (.None, .Nearest) }
+    (.Some(s.frames.view_linear()[if way.backward { queued - 1 } else { 0 }].share()), .Nearest)
+}
+
+/// The frame to show at `t_us`. With `wait`, waits for the exact frame as long as the decoder works on it; otherwise
+/// gives the nearest ready frame or none and lets decoding catch up. After a decoding error it gives the nearest frame
+/// and `VideoWorker.error` tells why.
+pub fn VideoWorker.get(mut w: VideoWorker, t_us: i64, size: (u32, u32), way: Way, wait: Option<Patience>) -> Result<Option<Frame>, Missed> needs { std.sys.Clock, std.Log } {
+    let got = wait_for(mut w, t_us, size, way, wait)
+    w.last_used_ns = std.sys.Clock.now()
+    got
+}
+
+priv fn wait_for(mut w: VideoWorker, t_us: i64, size: (u32, u32), way: Way, wait: Option<Patience>) -> Result<Option<Frame>, Missed> needs { std.sys.Clock, std.Log } {
+    w.exact = false
+    let started = std.sys.Clock.now()
+    let unhurried = if wait is .Some(patience) { patience.within_ns is .None } else { false }
+    std.sync.Shared.with_mutex(w.state) { mut s =>
+        if s.size != size {
+            s.size = size
+            drop_frames(std.mem.replace(mut s.frames, std.Vec.new_linear<Frame>()))
+            s.epoch += 1
+        }
+        s.want_us = t_us
+        s.playing = way.playing
+        s.backward = way.backward
+        s.unhurried = unhurried
+    }
+    while true {
+        let any = wait is .None
+        let (frame, found) = std.sync.Shared.with_mutex(w.state) { mut s => look(mut s, t_us, way, any) }
+        let _ = w.work.try_send(())
+        if found != .Nothing {
+            w.exact = found == .Exact
+            if wait is .Some(_) && w.exact {
+                w.idle_ns = 0
+                let waited = std.sys.Clock.now() - started
+                if waited > SLOW_WAIT_NS { std.Log.info("Decoding took ${waited / 1_000_000} ms to give the frame at $t_us us") }
+            }
+            return .Ok(move frame)
+        }
+        if move frame is .Some(f) { Frame.close(move f) }
+        let .Some(patience) = wait else { return .Ok(.None) }
+        if is_set(patience.stop) { return .Err(.Stopped) }
+        let tick = TICK_NS
+        if patience.within_ns is .Some(within) {
+            let waited = std.sys.Clock.now() - started
+            if waited >= within { return .Err(.Pending) }
+            tick = std.num.min(within - waited, TICK_NS)
+        }
+        let steps = w.activity.steps()
+        if steps != w.seen_steps {
+            w.seen_steps = steps
+            w.idle_ns = 0
+        }
+        if w.idle_ns >= STALL_NS {
+            std.Log.warn("The decoder gave nothing for ${STALL_NS / 1_000_000_000} s while the frame at $t_us us was awaited")
+            return .Err(.Stalled)
+        }
+        let asleep = std.sys.Clock.now()
+        if w.done.recv_timeout(tick) is .Err(.Closed) { std.sys.Clock.sleep(std.time.millis(1)) }
+        w.idle_ns += std.num.min(std.sys.Clock.now() - asleep, tick)
+    }
+    .Err(.Stopped)
+}
+
+priv fn is_set(flag: std.sync.Atomic<bool>) -> bool { flag.load(.Relaxed) }
+
+/// Tells the decoder to stop. In the middle of a long seek it stops at its next packet, so a cancelled export ends soon.
+priv fn tell(w: VideoWorker) {
+    std.sync.Shared.with_mutex(w.state) { mut s => s.shutdown = true }
+    w.activity.abandon()
+    let _ = w.work.try_send(())
+}
+
+/// Ends the decoder and waits for its thread, 2 seconds at most; one that is stuck is left to end by itself.
+pub fn VideoWorker.close(move w: VideoWorker) needs { nz.engine.Kept, std.sys.Clock, std.Log } {
+    tell(w)
+    let until = std.sys.Clock.now() + LET_GO_NS
+    let ended = false
+    while !ended && std.sys.Clock.now() < until { ended = w.done.recv_timeout(TICK_NS) is .Err(.Closed) }
+    if !ended { std.Log.warn("A video decoder did not stop; it ends by itself") }
+    let thread = parts(move w)
+    if ended { std.sys.Thread.join(move thread) } else { nz.engine.leave(move thread) }
+}
+
+/// Ends the decoder without waiting for it, as while frames are being drawn.
+pub fn VideoWorker.leave(move w: VideoWorker) needs { nz.engine.Kept } {
+    tell(w)
+    nz.engine.leave(parts(move w))
+}
+
+priv fn parts(move w: VideoWorker) -> std.sys.Thread<()> {
+    let VideoWorker { state, work, done, thread, activity, .. } = move w
+    release(move state)
+    std.sync.Sink.release(move work)
+    std.sync.Channel.release(move done)
+    nz.engine.media.Activity.close(move activity)
+    thread
+}
+
+priv fn open(source: Source) -> nz.engine.media.VideoDecoder needs { nz.ff.Ff } fails { nz.engine.Error } {
+    match source {
+        .File { path } => nz.engine.media.VideoDecoder.open(path)?
+        .Seeking { path } => nz.engine.media.VideoDecoder.open_for_seeking(path)?
+        .Proxy { path } => nz.engine.media.VideoDecoder.open_proxy(path)?
+        .Pieces { pieces, at } => nz.engine.media.VideoDecoder.open_pieces(pieces.clone(), at)?
+    }
+}
+
+priv fn run(move job: Job) needs { nz.engine.media.Reading } {
+    match move (try open(job.source)) {
+        .Ok(opened) => {
+            let decoder = move opened
+            decoder.deep = job.deep
+            nz.engine.media.Activity.close(std.mem.replace(mut decoder.activity, job.activity.share()))
+            decode(job, mut decoder)
+            nz.engine.media.VideoDecoder.close(move decoder)
+        }
+        .Err(e) => broke(job, e)
+    }
+    Job.close(move job)
+}
+
+priv fn broke(job: Job, e: nz.engine.Error) {
+    std.sync.Shared.with_mutex(job.state) { mut s => s.error = .Some(e.full()) }
+    let _ = job.done.try_send(())
+}
+
+priv fn decode(job: Job, mut decoder: nz.engine.media.VideoDecoder) needs { nz.engine.media.Reading } {
+    let passed = nz.engine.worker.Passed.new((0, 0))
+    let frame_us = decoder.frame_duration_us
+    while true {
+        let (shutdown, next) = std.sync.Shared.with_mutex(job.state) { mut s => (s.shutdown, task(s, frame_us)) }
+        if shutdown { break }
+        let .Some(t) = next else {
+            if (try job.work.recv()) is .Err(_) { break }
+            continue
+        }
+        if !t.backward || !t.unhurried { nz.engine.worker.Passed.close(std.mem.replace(mut passed, nz.engine.worker.Passed.new((0, 0)))) }
+        let given: Option<Step> = .None
+        match move (try work(mut decoder, mut passed, t)) {
+            .Ok(step) => { if move std.mem.replace(mut given, .Some(move step)) is .Some(none) { Step.close(move none) } }
+            .Err(e) => {
+                let gone = std.sync.Shared.with_mutex(job.state) { mut s => s.shutdown }
+                if !gone {
+                    std.Log.error("Decoding ${job.name} failed: ${e.full()}")
+                    let stale = std.sync.Shared.with_mutex(job.state) { mut s => s.epoch != t.epoch }
+                    if !stale { broke(job, e) }
+                }
+            }
+        }
+        std.sync.Shared.with_mutex(job.state) { mut s =>
+            if move std.mem.take(mut given) is .Some(step) {
+                if s.shutdown || s.epoch != t.epoch { Step.close(move step) } else { take(mut s, move step) }
+            }
+        }
+        if move given is .Some(step) { Step.close(move step) }
+        let _ = job.done.try_send(())
+    }
+    nz.engine.worker.Passed.close(move passed)
+}
+
+@derive(Copy) enum Kind {
+    /// The frames from the one covering `base` on: after a seek, or for playing backwards.
+    Piece,
+    /// Frames before the queue's first frame.
+    Before { first: i64 },
+    /// The next frame, or none at the end.
+    Next,
+}
+
+/// Converted frames for the queue.
+linear struct Step {
+    kind: Kind,
+    frames: Vec<Frame>,
+    base: i64 = 0,
+    eof: bool = false,
+    /// They were kept from an earlier pass, so the decoder's next frame does not follow them.
+    detached: bool = false,
+}
+
+fn Step.close(move s: Step) {
+    let Step { frames, .. } = move s
+    drop_frames(move frames)
+}
+
+/// Puts what was decoded into the queue.
+priv fn take(mut s: State, move step: Step) {
+    let Step { kind, frames, base, eof, detached } = move step
+    let new = move frames
+    match kind {
+        .Piece => {
+            if new.len_linear() == 0 {
+                s.error = .Some("No picture in the video decodes")
+            } else {
+                std.mem.swap(mut s.frames, mut new)
+                s.base_us = base
+                s.eof = eof
+                s.detached = detached
+            }
+        }
+        .Before { first } => {
+            if s.frames.len_linear() > 0 && at(s, 0) == first {
+                let old = std.mem.replace(mut s.frames, move new)
+                new = std.Vec.new_linear<Frame>()
+                std.Vec.drain_with(move old) { move f => s.frames.push_linear(move f) }
+                s.base_us = std.num.min(base, at(s, 0))
+                s.detached = true
+            }
+        }
+        .Next => {
+            if new.len_linear() == 0 { s.eof = true }
+            while move std.Vec.try_pop(mut new) is .Some(f) { s.frames.push_linear(move f) }
+        }
+    }
+    drop_frames(move new)
+}
+
+priv fn work(mut decoder: nz.engine.media.VideoDecoder, mut passed: nz.engine.worker.Passed, t: Task) -> Step needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if t.seek && t.backward { return piece(mut decoder, mut passed, std.num.max(t.want - t.span, t.start), t.want, t)? }
+    if t.seek {
+        if decoder.leads_to(t.want) {
+            let on = decode_on(mut decoder, t.want, t.size)?
+            if !(on.kind is .Next) { return on }
+            Step.close(move on)
+        }
+        return seek_to(mut decoder, t.want, t.size)?
+    }
+    if t.backward {
+        if t.first is .Some(first) {
+            let Step { frames, base, .. } = piece(mut decoder, mut passed, std.num.max(first - t.span, t.start), first - 1, t)?
+            let kept = std.Vec.new_linear<Frame>()
+            std.Vec.drain_with(move frames) { move f => if f.t_us < first { kept.push_linear(move f) } else { Frame.close(move f) } }
+            return Step { kind: .Before { first }, frames: move kept, base }
+        }
+    }
+    if t.each { decode_next(mut decoder, t.size)? } else { decode_on(mut decoder, t.want, t.size)? }
+}
+
+priv fn piece(mut decoder: nz.engine.media.VideoDecoder, mut passed: nz.engine.worker.Passed, from_: i64, until: i64, t: Task) -> Step needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if t.unhurried { passed.piece(mut decoder, from_, until, t.size)? } else { decode_piece(mut decoder, from_, until, t.size)? }
+}
+
+fn converted(mut decoder: nz.engine.media.VideoDecoder, p: nz.engine.media.Picture, size: (u32, u32)) -> Frame needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let nz.engine.media.RgbaFrame { t_us, image, transfer } = decoder.convert(p, size.0, size.1)?
+    Frame { t_us, held: nz.engine.pictures.Held.new(move image, transfer) }
+}
+
+/// Converts `pictures`, closing them.
+priv fn all_converted(mut decoder: nz.engine.media.VideoDecoder, move pictures: Vec<nz.engine.media.Picture>, size: (u32, u32)) -> Vec<Frame> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let frames = std.Vec.new_linear<Frame>()
+    let failed: Option<nz.engine.Error> = .None
+    for i in 0..pictures.len_linear() {
+        match move (try converted(mut decoder, pictures.view_linear()[i], size)) {
+            .Ok(frame) => frames.push_linear(move frame)
+            .Err(e) => {
+                failed = .Some(e)
+                break
+            }
+        }
+    }
+    drop_pictures(move pictures)
+    if failed is .Some(e) {
+        drop_frames(move frames)
+        fail e.clone()
+    }
+    frames
+}
+
+fn drop_pictures(move pictures: Vec<nz.engine.media.Picture>) needs { nz.ff.Ff } {
+    std.Vec.drain_with(move pictures) { move p => nz.engine.media.Picture.close(move p) }
+}
+
+priv fn both(move covering: Option<nz.engine.media.Picture>, move next: Option<nz.engine.media.Picture>) -> Vec<nz.engine.media.Picture> {
+    let out = std.Vec.new_linear<nz.engine.media.Picture>()
+    if move covering is .Some(p) { out.push_linear(move p) }
+    if move next is .Some(p) { out.push_linear(move p) }
+    out
+}
+
+/// Decodes from the frame covering `from_` up to the frame after `until`, or to the end of the file, and converts them. A
+/// file whose frame rate says less than it has keeps only the last frames, so memory stays bounded.
+priv fn decode_piece(mut decoder: nz.engine.media.VideoDecoder, from_: i64, until: i64, size: (u32, u32)) -> Step needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    decoder.seek(from_)?
+    let (covering, next) = decoder.frame_covering(from_, .None, .None)?
+    let decoded = both(move covering, move next)
+    let failed: Option<nz.engine.Error> = .None
+    while decoded.len_linear() > 0 && decoded.view_linear()[decoded.len_linear() - 1].t_us <= until {
+        match move (try decoder.next_frame()) {
+            .Ok(.Some(p)) => decoded.push_linear(move p)
+            .Ok(.None) => break
+            .Err(e) => {
+                failed = .Some(e)
+                break
+            }
+        }
+        if decoded.len_linear() > MOST_BACKWARD * 2 { nz.engine.media.drop_picture(std.Vec.try_remove(mut decoded, 0)) }
+    }
+    if failed is .Some(e) {
+        drop_pictures(move decoded)
+        fail e.clone()
+    }
+    let base = if decoded.len_linear() == 0 { from_ } else { std.num.min(decoded.view_linear()[0].t_us, from_) }
+    Step { kind: .Piece, frames: all_converted(mut decoder, move decoded, size)?, base, eof: decoder.is_eof() }
+}
+
+/// Seeks to the frame covering `want`, keeping any decoded successor. Only those frames get converted, so seeking through
+/// a long GOP stays cheap.
+priv fn seek_to(mut decoder: nz.engine.media.VideoDecoder, want: i64, size: (u32, u32)) -> Step needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    decoder.seek(want)?
+    let (covering, next) = decoder.frame_covering(want, .None, .None)?
+    let eof = decoder.is_eof()
+    Step { kind: .Piece, frames: all_converted(mut decoder, both(move covering, move next), size)?, base: want, eof }
+}
+
+/// Decodes on from where the decoder is up to the frame after `want`, converting only the frames that show: a piece from
+/// the frame covering `want` on, or the next frame alone where the one decoded last covers it.
+priv fn decode_on(mut decoder: nz.engine.media.VideoDecoder, want: i64, size: (u32, u32)) -> Step needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let (covering, next) = decoder.frame_covering(want, .None, .None)?
+    let base: Option<i64> = if covering is .Some(p) { .Some(p.t_us) } else { .None }
+    let ended = next is .None && decoder.is_eof()
+    let frames = all_converted(mut decoder, both(move covering, move next), size)?
+    match base {
+        .Some(base) => Step { kind: .Piece, frames: move frames, base, eof: ended }
+        .None => Step { kind: .Next, frames: move frames }
+    }
+}
+
+priv fn decode_next(mut decoder: nz.engine.media.VideoDecoder, size: (u32, u32)) -> Step needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let next = decoder.next_frame()?
+    Step { kind: .Next, frames: all_converted(mut decoder, both(move next, .None), size)? }
+}

@@ -1,0 +1,82 @@
+namespace nz.engine.export
+
+test "an export removes parts left long ago and nothing else" {
+    provide { std.sys.Host, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-parts")?
+        defer dir.close_quiet()
+        let old = std.time.Timestamp { ns: std.sys.Clock.wall().ns - PART_ABANDONED_NS - 60_000_000_000 }
+        for (name, aged) in [(".nuzky-part-a.mp4", true), (".nuzky-part-b.mp4", false), ("holiday.mp4", true)] {
+            let path = dir.join(name)?
+            std.sys.write_text(path, "")?
+            if aged { std.sys.Fs.set_times(path, .Omit, .At { value: old })? }
+        }
+        remove_abandoned_parts(dir.join("new.mp4")?)
+        check_writable(dir.join("new.mp4")?, false)?
+        assert [e.name.clone() for e in std.sys.Fs.list(dir.path())?] == [".nuzky-part-b.mp4", "holiday.mp4"]
+    }
+}
+
+test "publish refuses late collision unless replace was confirmed" {
+    provide { std.sys.Host, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-publish")?
+        defer dir.close_quiet()
+        let (part, out) = (dir.join("rendered.mp4")?, dir.join("out.mp4")?)
+        let cancel = std.sync.Atomic.new(false)
+        std.sys.write_text(part, "rendered")?
+        std.sys.write_text(out, "appeared during rendering")?
+        assert (try publish(part, out, false, cancel)) is .Err(e) && e.message.contains("OUTPUT_EXISTS")
+        assert std.sys.Fs.read_text(out)? == "appeared during rendering"
+        assert std.sys.Fs.exists(part)?
+        publish(part, out, true, cancel)?
+        assert std.sys.Fs.read_text(out)? == "rendered"
+        assert !std.sys.Fs.exists(part)?
+        std.sys.Fs.remove(out)?
+        std.sys.write_text(part, "new render")?
+        publish(part, out, false, cancel)?
+        assert std.sys.Fs.read_text(out)? == "new render"
+        assert !std.sys.Fs.exists(part)?
+    }
+}
+
+/// EPERM, what Linux returns for a hard link on FAT32 and exFAT.
+priv fn no_links(_from: str, to: str) -> Result<(), std.sys.IoError> { .Err(std.sys.io(.NotPermitted, to)) }
+
+test "publish without hard links claims the name and never replaces" {
+    provide { std.sys.Host, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-publish-fat")?
+        defer dir.close_quiet()
+        let (part, out) = (dir.join("rendered.mp4")?, dir.join("out.mp4")?)
+        let cancel = std.sync.Atomic.new(false)
+        std.sys.write_text(part, "rendered")?
+        std.sys.write_text(out, "appeared during rendering")?
+        assert (try publish_with(part, out, false, cancel, no_links)) is .Err(e) && e.message.contains("OUTPUT_EXISTS")
+        assert std.sys.Fs.read_text(out)? == "appeared during rendering"
+        assert std.sys.Fs.exists(part)?
+        std.sys.Fs.remove(out)?
+        publish_with(part, out, false, cancel, no_links)?
+        assert std.sys.Fs.read_text(out)? == "rendered"
+        assert !std.sys.Fs.exists(part)?
+        let other = dir.join("other.mp4")?
+        assert (try publish_with(part, other, false, cancel, no_links)) is .Err(_)
+        assert !std.sys.Fs.exists(other)?
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
+
+test "publish honors cancel after rendering in both modes" {
+    provide { std.sys.Host, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-cancel")?
+        defer dir.close_quiet()
+        let (part, out) = (dir.join("rendered.mp4")?, dir.join("out.mp4")?)
+        std.sys.write_text(part, "finished render")?
+        let cancel = std.sync.Atomic.new(true)
+        for replace in [false, true] {
+            assert (try publish(part, out, replace, cancel)) is .Err(e) && e.message.contains("cancelled")
+            assert !std.sys.Fs.exists(out)?
+            std.sys.write_text(out, "original")?
+            assert (try publish(part, out, replace, cancel)) is .Err(_)
+            assert std.sys.Fs.read_text(out)? == "original"
+            std.sys.Fs.remove(out)?
+        }
+    }
+}

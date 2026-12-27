@@ -1,0 +1,144 @@
+namespace nz.engine.media
+
+/// How to show the stored picture: rotated clockwise by 0, 90, 180 or 270 degrees, then mirrored left to right.
+@derive(Copy, Eq, Show) struct Orientation { rotation: u32, mirror: bool }
+
+const UPRIGHT: Orientation = Orientation { rotation: 0, mirror: false }
+
+/// The orientation a display matrix asks for, snapped to quarter turns. FFmpeg maps (p, q) to (a p + c q, b p + d q), with a,
+/// b, c, d at 0, 1, 3, 4. A negative determinant mirrors; mirroring the output back leaves the rotation.
+fn matrix_orientation(m: [i32; 9]) -> Orientation {
+    let (a, b, c, d) = (m[0].to_f64(), m[1].to_f64(), m[3].to_f64(), m[4].to_f64())
+    let mirror = m[0].to_i64() * m[4].to_i64() - m[1].to_i64() * m[3].to_i64() < 0
+    let side: f64 = if mirror { -1.0 } else { 1.0 }
+    let (across, down) = (std.f64.hypot(a, c), std.f64.hypot(b, d))
+    if across == 0.0 || down == 0.0 { return UPRIGHT }
+    let clockwise = std.f64.rem_euclid(std.f64.atan2(b / down, side * a / across) * 180.0 / std.f64.PI, 360.0)
+    Orientation { rotation: std.f64.round(clockwise / 90.0).to_u32() % 4 * 90, mirror }
+}
+
+fn display_orientation(stream: nz.ff.Stream) -> Orientation {
+    if stream.display_matrix is .Some(m) { matrix_orientation(m) } else { UPRIGHT }
+}
+
+/// Still images carry EXIF orientation only on the decoded frame.
+priv fn frame_orientation(f: nz.ff.Frame) -> Orientation needs { nz.ff.Ff } {
+    if f.facts().display_matrix is .Some(m) { matrix_orientation(m) } else { UPRIGHT }
+}
+
+/// Decodes the first frame of a still image to read its EXIF orientation.
+fn image_orientation(mut input: nz.ff.Input, index: u32, mut decoder: nz.ff.Decoder) -> Orientation needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let f = nz.ff.Frame.new()?
+    defer nz.ff.Frame.close(move f)
+    let packet = nz.ff.Packet.new()?
+    defer nz.ff.Packet.close(move packet)
+    while nz.ff.Input.next(mut input, mut packet) {
+        if packet.stream() != index || (try nz.ff.Decoder.send(mut decoder, .Some(packet))) != .Ok(.Done) { continue }
+        if (try nz.ff.Decoder.receive(mut decoder, mut f)) == .Ok(.Done) { return frame_orientation(f) }
+    }
+    let _ = nz.ff.Decoder.send(mut decoder, .None) ?? .Done
+    if (try nz.ff.Decoder.receive(mut decoder, mut f)) == .Ok(.Done) { frame_orientation(f) } else { UPRIGHT }
+}
+
+/// A picture stored as tiles, as iPhones keep HEIC photos. FFmpeg demuxes each tile as a stream of its own; only its
+/// command-line tool joins them.
+struct Grid {
+    /// The stream of each tile and where its top left corner goes on the canvas.
+    tiles: Vec<(u32, i32, i32)>,
+    canvas: (u32, u32),
+    /// The part of the canvas that is the picture: left, top, width, height.
+    picture: [u32; 4],
+    orientation: Orientation,
+}
+
+/// An iPhone photo also keeps its HDR gain map as tiles, and the picture of a file can be a single image beside grids of
+/// other items: the picture is the primary item.
+fn tile_grid(input: nz.ff.Input) -> Option<Grid> needs { nz.ff.Ff } {
+    let grids = input.grids()
+    if grids.is_empty() { return .None }
+    let primary = grids.find_index({ g => g.primary })
+    if primary is .None && input.streams().any({ s => s.is_default }) { return .None }
+    let grid = grids[primary ?? 0]
+    let (canvas, p) = (grid.canvas, grid.picture)
+    if canvas.0 < 0 || canvas.1 < 0 || p[0] < 0 || p[1] < 0 || p[2] <= 0 || p[3] <= 0 { return .None }
+    if p[0].to_i64() + p[2].to_i64() > canvas.0.to_i64() || p[1].to_i64() + p[3].to_i64() > canvas.1.to_i64() { return .None }
+    .Some(Grid {
+        tiles: grid.tiles.clone(),
+        canvas: (canvas.0.to_u32(), canvas.1.to_u32()),
+        picture: [p[0].to_u32(), p[1].to_u32(), p[2].to_u32(), p[3].to_u32()],
+        orientation: if grid.display_matrix is .Some(m) { matrix_orientation(m) } else { UPRIGHT },
+    })
+}
+
+/// The whole picture of a photo stored in tiles.
+fn join_tiles(mut input: nz.ff.Input, mut decoder: nz.ff.Decoder, grid: Grid) -> nz.ff.Frame needs { nz.ff.Ff, std.Log } fails { nz.engine.Error, nz.ff.Error } {
+    let packet = nz.ff.Packet.new()?
+    defer nz.ff.Packet.close(move packet)
+    let tile = nz.ff.Frame.new()?
+    defer nz.ff.Frame.close(move tile)
+    let canvas: Option<nz.ff.Frame> = .None
+    if (try joined(mut input, mut decoder, grid, mut packet, mut tile, mut canvas)) is .Err(e) {
+        if move canvas is .Some(f) { nz.ff.Frame.close(move f) }
+        fail e
+    }
+    let .Some(picture) = move canvas else { fail nz.engine.Error.new("No tile of the picture decodes") }
+    errdefer nz.ff.Frame.close(move picture)
+    let (left, top, width, height) = (grid.picture[0], grid.picture[1], grid.picture[2], grid.picture[3])
+    nz.ff.Frame.crop(mut picture, left, top, grid.canvas.0 - left - width, grid.canvas.1 - top - height) catch {
+        _ => fail nz.engine.Error.new("Cannot cut the picture out of its tiles")
+    }
+    picture
+}
+
+priv fn joined(
+    mut input: nz.ff.Input, mut decoder: nz.ff.Decoder, grid: Grid, mut packet: nz.ff.Packet, mut tile: nz.ff.Frame, mut canvas: Option<nz.ff.Frame>,
+) needs { nz.ff.Ff, std.Log } fails { nz.engine.Error } {
+    let (more, failed) = (true, 0u64)
+    while more {
+        more = nz.ff.Input.next(mut input, mut packet)
+        if more {
+            let index = packet.stream()
+            if grid.tiles.find_index({ t => t.0 == index }) is .None { continue }
+            let (_, dts, duration) = packet.times()
+            nz.ff.Packet.set_times(mut packet, .Some(index.to_i64()), dts, duration)
+            if (try nz.ff.Decoder.send(mut decoder, .Some(packet))) is .Err(e) { std.Log.warn("Skipping a corrupt tile: ${e.text}") }
+        } else {
+            let _ = nz.ff.Decoder.send(mut decoder, .None) ?? .Done
+        }
+        while true {
+            match try nz.ff.Decoder.receive(mut decoder, mut tile) {
+                .Ok(.Done) => {}
+                .Ok(_) => break
+                .Err(e) => {
+                    if failed >= grid.tiles.len() { fail nz.engine.Error.from_ff(e) }
+                    failed += 1
+                    std.Log.warn("Skipping a corrupt tile: ${e.text}")
+                    continue
+                }
+            }
+            let picture = if move std.mem.take(mut canvas) is .Some(started) { started } else { blank(tile, grid.canvas)? }
+            let index = tile.facts().pts
+            for (stream, x, y) in grid.tiles {
+                if index != .Some(stream.to_i64()) || x < 0 || y < 0 { continue }
+                if !nz.ff.Frame.paste(mut picture, tile, x.to_u32(), y.to_u32()) { std.Log.warn("Skipping a tile that does not fit its picture") }
+            }
+            if move std.mem.replace(mut canvas, .Some(move picture)) is .Some(other) { nz.ff.Frame.close(move other) }
+        }
+    }
+}
+
+/// Black, so a tile that does not decode never shows what the memory held. HEIF without a colour matrix is BT.601, as FFmpeg
+/// and libheif read it; by its height the joined picture would pass for HD video.
+priv fn blank(like: nz.ff.Frame, size: (u32, u32)) -> nz.ff.Frame needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let facts = like.facts()
+    let canvas = nz.ff.Frame.video(facts.format, size.0, size.1) catch {
+        _ => fail nz.engine.Error.new("A picture of ${size.0}×${size.1} does not fit in memory")
+    }
+    errdefer nz.ff.Frame.close(move canvas)
+    nz.ff.Frame.copy_props(mut canvas, like) catch { e => fail nz.engine.Error.from_ff(e) }
+    nz.ff.Frame.fill_black(mut canvas) catch { e => fail nz.engine.Error.from_ff(e) }
+    if facts.colors.matrix == nz.ff.color.UNSPECIFIED {
+        nz.ff.Frame.set_colors(mut canvas, .{ matrix: nz.ff.color.SMPTE170M, ..facts.colors })
+    }
+    canvas
+}

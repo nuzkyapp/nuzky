@@ -1,0 +1,128 @@
+namespace nz.engine.media
+
+/// One decoded frame converted to tightly packed RGBA, in source orientation. HDR frames are BT.2020 and get tone mapped
+/// when drawn; `transfer` says how their values encode light.
+pub struct RgbaFrame { pub t_us: i64, pub image: nz.gpu.Image, pub transfer: nz.gpu.Transfer }
+
+fn transfer(c: nz.ff.Colors) -> nz.gpu.Transfer {
+    if c.transfer == nz.ff.color.PQ { .Pq } else if c.transfer == nz.ff.color.HLG { .Hlg } else { .Sdr }
+}
+
+/// One thread per core, at most eight, for frames of Full HD and larger, as export converts them. On a 12-core Apple
+/// M-series eight converted faster than twelve, whose bands on the efficiency cores finished last, and every video layer
+/// of a project has a converter of its own. The preview's frames, at most 1280 px, stay on one thread: on eight they took
+/// the cores the preview renders on, and a frame took twice as long to render while playing. A frame kept at its size
+/// goes through swscale's special converters, already fast, and on several threads the NV12 one garbled rows (FFmpeg 8.1);
+/// of those only the encoder's from RGBA, which the tests compare, gets threads.
+fn scaler_threads(src: str, src_size: (u32, u32), dst_size: (u32, u32)) -> u32 needs { nz.ff.Ff } {
+    let small = dst_size.0.to_u64() * dst_size.1.to_u64() < 1920 * 1080
+    if small || (src_size == dst_size && src != "rgba") { 1 } else { std.num.min(nz.ff.processors(), 8) }
+}
+
+/// The YUV matrix a frame is shown with: its own, or by its height when the file does not name one.
+fn matrix(f: nz.ff.FrameFacts) -> i32 {
+    match f.colors.matrix {
+        nz.ff.color.BT709 | nz.ff.color.BT2020_NCL | nz.ff.color.BT2020_CL | nz.ff.color.SMPTE240M | nz.ff.color.FCC | nz.ff.color.BT470BG | nz.ff.color.SMPTE170M => f.colors.matrix,
+        _ => if f.height >= 720 { nz.ff.color.BT709 } else { nz.ff.color.SMPTE170M },
+    }
+}
+
+/// The number swscale has for a matrix.
+fn sws_colorspace(matrix: i32) -> i32 {
+    match matrix {
+        nz.ff.color.BT709 => nz.ff.space.ITU709,
+        nz.ff.color.BT2020_NCL | nz.ff.color.BT2020_CL => nz.ff.space.BT2020,
+        nz.ff.color.SMPTE240M => nz.ff.space.SMPTE240M,
+        nz.ff.color.FCC => nz.ff.space.FCC,
+        _ => nz.ff.space.ITU601,
+    }
+}
+
+fn is_full_range(f: nz.ff.FrameFacts) -> bool { f.colors.range == nz.ff.color.FULL || f.format.starts_with("yuvj") }
+
+/// Scaling 8-bit video, or converting 10-bit at any size, swscale's default RGB output drew limited range about 1.6 to 2
+/// levels of 255 darker than BT.709 and BT.2020 (FFmpeg 8.1); with chroma converted at full width it is exact. 8-bit YUV
+/// kept at its size goes through a special converter instead, which ignores that flag and repeats each chroma sample. On
+/// Apple Silicon it is within 0.14 levels of BT.709 and ten times as fast as the usual path. On x86 it drew 0.7 levels
+/// darker (FFmpeg 6.1 and 8.1), so there accurate rounding turns it off and the nearest chroma sample draws its picture
+/// without the error.
+///
+/// 16-bit RGB comes out exact without it, and with it at the frame's own size swscale drew the chroma of 10-bit video up
+/// to a third of the range off (FFmpeg 9.0.2 on Apple Silicon: HLG skin at 0.62 0.55 0.50 came out 0.62 0.18 0.78).
+priv fn rgba_flags(same_size: bool, deep: bool) -> i32 needs { nz.ff.Ff } {
+    if deep {
+        nz.ff.scale.BILINEAR
+    } else if same_size && nz.ff.on_x86() {
+        nz.ff.scale.POINT | nz.ff.scale.FULL_CHR_H_INT | nz.ff.scale.ACCURATE_RND
+    } else {
+        nz.ff.scale.BILINEAR | nz.ff.scale.FULL_CHR_H_INT
+    }
+}
+
+/// What a converter was made for: the format and size of its frames, the size it makes and whether in 16 bits.
+@derive(Eq) struct ScalerKey { format: str, from_size: (u32, u32), to_size: (u32, u32), deep: bool }
+
+linear struct Converter { key: ScalerKey, scaler: nz.ff.Scaler }
+
+fn Converter.new(f: nz.ff.FrameFacts, key: ScalerKey) -> Converter needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let rgb = nz.ff.pixel(f.format) is .Some(pixel) && pixel.rgb
+    let to_format: str = if key.deep { "rgba64le" } else { "rgba" }
+    let scaler = nz.ff.Scaler.new(.{
+        from_format: f.format.clone(),
+        from_size: key.from_size,
+        to_format: to_format.clone(),
+        to_size: key.to_size,
+        flags: rgba_flags(key.from_size == key.to_size, key.deep),
+        threads: scaler_threads(f.format, key.from_size, key.to_size),
+        from_space: (if rgb { nz.ff.space.DEFAULT } else { sws_colorspace(matrix(f)) }, is_full_range(f)),
+        to_space: (nz.ff.space.DEFAULT, true),
+    }) catch {
+        _ => fail nz.engine.Error.new("Cannot convert ${f.width}x${f.height} ${f.format} to ${key.to_size.0}x${key.to_size.1} $to_format")
+    }
+    Converter { key: key.clone(), scaler: move scaler }
+}
+
+fn Converter.close(move c: Converter) needs { nz.ff.Ff } {
+    let Converter { scaler, .. } = move c
+    nz.ff.Scaler.close(move scaler)
+}
+
+/// `deep` converts an HDR frame to 16-bit floats, as an HDR export draws it; any other frame becomes 8-bit RGBA.
+fn to_rgba(mut converter: Option<Converter>, f: nz.ff.Frame, t_us: i64, size: (u32, u32), deep: bool) -> RgbaFrame needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let facts = f.facts()
+    let transfer = transfer(facts.colors)
+    let key = ScalerKey { format: facts.format.clone(), from_size: (facts.width, facts.height), to_size: size, deep: deep && !(transfer is .Sdr) }
+    let same = converter is .Some(known) && known.key == key
+    if !same {
+        let made = Converter.new(facts, key)?
+        if move std.mem.replace(mut converter, .Some(move made)) is .Some(old) { Converter.close(move old) }
+    }
+    let .Some(ready) = std.mem.take(mut converter) else { fail nz.engine.Error.new("No converter") }
+    let converted = try converted(mut ready.scaler, f, key)
+    let _none = std.mem.replace(mut converter, .Some(move ready))
+    if move _none is .Some(old) { Converter.close(move old) }
+    let data = match move converted { .Ok(data) => data, .Err(e) => fail nz.engine.Error.from_ff(e) }
+    let texels: nz.gpu.Texels = if key.deep { .Rgba16Float } else { .Rgba8 }
+    if key.deep { u16_to_half(mut data) }
+    RgbaFrame { t_us, image: .{ width: size.0, height: size.1, data, texels }, transfer }
+}
+
+priv fn converted(mut scaler: nz.ff.Scaler, f: nz.ff.Frame, key: ScalerKey) -> Vec<u8> needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let out = nz.ff.Frame.video(if key.deep { "rgba64le" } else { "rgba" }, key.to_size.0, key.to_size.1)?
+    defer nz.ff.Frame.close(move out)
+    nz.ff.Scaler.run(mut scaler, f, mut out)?
+    let (row, rows) = out.plane(0)
+    let data = std.Vec.zeroed_u8(row * rows)
+    out.read_plane(0, mut data.slice_mut(0, row * rows))
+    data
+}
+
+/// 16-bit unsigned integers to 16-bit floats in 0 to 1 in place, both little-endian.
+fn u16_to_half(mut bytes: [u8]) {
+    let halves = [std.f16.to_bits(std.f32.to_f16(n.to_f32() / 65535.0)) for n in 0..65536u32]
+    for i in 0..bytes.len() / 2 {
+        let half = halves[bytes[i * 2].to_u64() | bytes[i * 2 + 1].to_u64() << 8]
+        bytes[i * 2] = (half & 255).to_u8()
+        bytes[i * 2 + 1] = (half >> 8).to_u8()
+    }
+}

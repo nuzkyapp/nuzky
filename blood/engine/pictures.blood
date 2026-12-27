@@ -1,0 +1,64 @@
+/// Converted pictures that several owners hold at once, such as a decoder's queue and the frame being drawn, without a
+/// copy of their pixels.
+namespace nz.engine.pictures
+
+/// Names a converted picture. Layers carry it, and textures, blurred copies and mattes are kept under its `id`, which no other
+/// picture of the process ever has.
+@derive(Copy, Eq, Show) pub struct Shown { pub id: u64, pub width: u32, pub height: u32, pub texels: nz.gpu.Texels, pub transfer: nz.gpu.Transfer }
+
+/// One owner's hold on a picture.
+pub linear struct Held { pub shown: Shown, priv image: std.sync.Shared<nz.gpu.Image> }
+
+pub fn Held.new(move image: nz.gpu.Image, transfer: nz.gpu.Transfer) -> Held {
+    let shown = Shown { id: std.sync.next_unique_id(), width: image.width, height: image.height, texels: image.texels, transfer }
+    Held { shown, image: std.sync.Shared.new(move image) }
+}
+
+/// Another hold on the same picture.
+pub fn Held.share(h: Held) -> Held { Held { shown: h.shown, image: h.image.share() } }
+
+pub fn Held.with<R: ?Discard>(h: Held, use: (nz.gpu.Image) -> R from { use }) -> R { h.image.with(use) }
+
+pub fn Held.close(move h: Held) {
+    let Held { image, .. } = move h
+    std.sync.Shared.release(move image)
+}
+
+/// The pictures a renderer draws from, by their id. Those a frame no longer uses go with `Pictures.retain`.
+pub linear struct Pictures { priv held: Vec<Held> }
+
+pub fn Pictures.new() -> Pictures { Pictures { held: std.Vec.new_linear<Held>() } }
+
+pub fn Pictures.len(p: Pictures) -> u64 { p.held.len_linear() }
+
+priv fn place(p: Pictures, id: u64) -> Option<u64> { p.held.find_index({ h => h.shown.id == id }) }
+
+/// Keeps `h`; one more hold on a picture that is there changes nothing.
+pub fn Pictures.keep(mut p: Pictures, move h: Held) -> Shown {
+    let shown = h.shown
+    if place(p, shown.id) is .Some(_) { Held.close(move h) } else { p.held.push_linear(move h) }
+    shown
+}
+
+/// Runs `use` on the pixels of `shown`; `.None` when they were let go.
+pub fn Pictures.with<R: ?Discard>(p: Pictures, shown: Shown, use: (nz.gpu.Image) -> R from { use }) -> Option<R> {
+    let at = place(p, shown.id)?
+    .Some(p.held.view_linear()[at].with(use))
+}
+
+/// Lets go of the pictures `keep` does not want, by their ids.
+pub fn Pictures.retain(mut p: Pictures, keep: (u64) -> bool) {
+    let i: u64 = 0
+    while i < p.held.len_linear() {
+        if keep(p.held.view_linear()[i].shown.id) {
+            i += 1
+            continue
+        }
+        if move std.Vec.try_remove(mut p.held, i) is .Some(gone) { Held.close(move gone) }
+    }
+}
+
+pub fn Pictures.close(move p: Pictures) {
+    let Pictures { held } = move p
+    std.Vec.drain_with(move held) { move h => Held.close(move h) }
+}

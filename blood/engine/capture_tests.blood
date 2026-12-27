@@ -1,0 +1,12 @@
+namespace nz.engine.capture
+
+test "broken exif reads nothing and never panics" {
+    let cases: Vec<Vec<u8>> = [
+        [],
+        ['M', 'M', 0, '*'],
+        ['M', 'M', 0, '*', 0xff, 0xff, 0xff, 0xff],
+        ['I', 'I', '*', 0, 8, 0, 0, 0, 0xff, 0xff],
+        ['I', 'I', '*', 0, 8, 0, 0, 0, 1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0x7f],
+    ]
+    for bytes in cases { assert nz.engine.capture.exif.read(bytes) == Capture.default() }
+}

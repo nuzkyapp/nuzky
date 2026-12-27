@@ -1,0 +1,147 @@
+/// The pictures of a Windows graphics card's video decoder.
+namespace nz.engine.card
+
+/// Reads the pictures a Windows graphics card decoded, and compares some with the software decoder's: the first few of
+/// the file, and a few from a keyframe every `CHECK_EVERY_US` on. Windows computers have cards and drivers of many makers
+/// and ages, and one that decodes wrongly reports no error, while the copy made from its pictures stays.
+linear struct Card {
+    priv path: str,
+    /// Laid out as the software decoder's, and used again once nobody holds them. New memory for every picture of 4K
+    /// took longer than filling it.
+    priv pictures: Vec<nz.ff.Frame>,
+    /// The software decoder while pictures are compared with it, none or one, and how many more are.
+    priv software: Vec<nz.engine.media.VideoDecoder>,
+    priv left: u64,
+    priv next_us: i64,
+}
+
+/// Enough for the frames between the first two a phone's encoder predicts from.
+const CHECKED_FRAMES: u64 = 5
+priv const CHECK_EVERY_US: i64 = 10_000_000
+
+fn Card.new(path: str) -> Card {
+    Card { path: path.clone(), pictures: std.Vec.new_linear<nz.ff.Frame>(), software: std.Vec.new_linear<nz.engine.media.VideoDecoder>(), left: 0, next_us: std.i64.MIN }
+}
+
+fn Card.close(move c: Card) needs { nz.ff.Ff } {
+    let Card { pictures, software, .. } = move c
+    std.Vec.drain_with(move pictures) { move f => nz.ff.Frame.close(move f) }
+    std.Vec.drain_with(move software) { move d => nz.engine.media.VideoDecoder.close(move d) }
+}
+
+/// The picture of `f`, which is in the card's memory, with its time and colours.
+fn Card.picture(mut c: Card, f: nz.ff.Frame) -> nz.ff.Frame needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let copied = nz.ff.Frame.from_hardware(f, true) catch { _ => fail nz.engine.Error.new("Cannot read the picture of the graphics card") }
+    defer nz.ff.Frame.close(move copied)
+    let facts = copied.facts()
+    let format = match facts.format {
+        "nv12" => "yuv420p",
+        "p010le" => "yuv420p10le",
+        other => fail nz.engine.Error.new("The graphics card gave a picture in $other"),
+    }
+    let free = c.pictures.find_index({ p =>
+        let known = p.facts()
+        known.format == format && (known.width, known.height) == (facts.width, facts.height) && p.is_writable()
+    })
+    if free is .None {
+        c.pictures.push_linear(nz.ff.Frame.video(format, facts.width, facts.height) catch { e => fail nz.engine.Error.from_ff(e) })
+        free = .Some(c.pictures.len_linear() - 1)
+    }
+    let .Some(kept) = std.Vec.try_remove(mut c.pictures, free ?? 0) else { fail nz.engine.Error.new("Cannot keep the picture of the graphics card") }
+    lay_out(copied, mut kept)
+    let shared = try given(kept, f)
+    c.pictures.push_linear(move kept)
+    match move shared { .Ok(picture) => picture, .Err(_) => fail nz.engine.Error.new("Cannot keep the picture of the graphics card") }
+}
+
+priv fn given(kept: nz.ff.Frame, like: nz.ff.Frame) -> nz.ff.Frame needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let picture = kept.share()?
+    errdefer nz.ff.Frame.close(move picture)
+    nz.ff.Frame.copy_props(mut picture, like)?
+    picture
+}
+
+/// Fails when the card's picture at `t` is not the software decoder's.
+fn Card.compare(mut c: Card, t: i64, card: nz.ff.Frame) needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if c.next_us == std.i64.MIN || (t >= c.next_us && card.facts().is_key) {
+        rest(mut c)
+        let software = nz.engine.media.VideoDecoder.open(c.path)?
+        let sought = try software.seek(t)
+        c.software.push_linear(move software)
+        if sought is .Err(e) { fail e.clone() }
+        c.left = CHECKED_FRAMES
+        c.next_us = nz.engine.media.saturating_add(t, CHECK_EVERY_US)
+    }
+    let .Some(software) = std.Vec.try_pop(mut c.software) else { return }
+    let same = try matches(mut software, t, card)
+    c.software.push_linear(move software)
+    if !(same?) { fail nz.engine.Error.new("The graphics card's picture at $t µs is not the software decoder's") }
+    c.left -= 1
+    if c.left == 0 { rest(mut c) }
+}
+
+priv fn rest(mut c: Card) needs { nz.ff.Ff } {
+    while move std.Vec.try_pop(mut c.software) is .Some(d) { nz.engine.media.VideoDecoder.close(move d) }
+}
+
+priv fn matches(mut software: nz.engine.media.VideoDecoder, t: i64, card: nz.ff.Frame) -> bool needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    while move software.next_frame()? is .Some(picture) {
+        let at = picture.t_us
+        let same = at == t && same_picture(card, picture.frame)
+        nz.engine.media.Picture.close(move picture)
+        if at >= t { return same }
+    }
+    false
+}
+
+fn plane(f: nz.ff.Frame, at: u32) -> Vec<u8> needs { nz.ff.Ff } {
+    let (row, rows) = f.plane(at)
+    let bytes = std.Vec.zeroed_u8(row * rows)
+    f.read_plane(at, mut bytes.slice_mut(0, row * rows))
+    bytes
+}
+
+/// Lays a graphics card's picture out as the software decoder's, which swscale then converts to the same bytes: a card
+/// interleaves the two chroma planes and keeps 10 bits in the upper ones of 16.
+fn lay_out(card: nz.ff.Frame, mut picture: nz.ff.Frame) needs { nz.ff.Ff } {
+    let ten_bits = picture.facts().format == "yuv420p10le"
+    let size: u64 = if ten_bits { 2 } else { 1 }
+    let both = plane(card, 1)
+    let luma = plane(card, 0)
+    if ten_bits { lowered(mut luma) }
+    nz.ff.Frame.write_plane(mut picture, 0, luma)
+    for at in 1..3u32 {
+        let (row, rows) = picture.plane(at)
+        let across = card.plane(1).0
+        let one = std.Vec.zeroed_u8(row * rows)
+        let first = (at - 1).to_u64() * size
+        for y in 0..rows {
+            for x in 0..row / size {
+                for b in 0..size { one[y * row + x * size + b] = both[y * across + x * size * 2 + first + b] }
+            }
+        }
+        if ten_bits { lowered(mut one) }
+        nz.ff.Frame.write_plane(mut picture, at, one)
+    }
+}
+
+priv fn lowered(mut bytes: [u8]) {
+    for i in 0..bytes.len() / 2 {
+        let sample = (bytes[i * 2].to_u32() | bytes[i * 2 + 1].to_u32() << 8) >> 6
+        bytes[i * 2] = (sample & 255).to_u8()
+        bytes[i * 2 + 1] = (sample >> 8).to_u8()
+    }
+}
+
+/// Whether two pictures have the same samples.
+priv fn same_picture(card: nz.ff.Frame, software: nz.ff.Frame) -> bool needs { nz.ff.Ff } {
+    let (a, b) = (card.facts(), software.facts())
+    let alike = match a.format {
+        "yuv420p" => b.format == "yuv420p" || b.format == "yuvj420p",
+        "yuv420p10le" => b.format == "yuv420p10le",
+        _ => false,
+    }
+    if !alike || (a.width, a.height) != (b.width, b.height) { return false }
+    for at in 0..3u32 { if plane(card, at) != plane(software, at) { return false } }
+    true
+}

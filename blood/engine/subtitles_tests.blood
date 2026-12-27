@@ -1,0 +1,25 @@
+namespace nz.engine.subtitles
+
+priv fn caption(start_us: i64, duration_us: i64, text: str) -> nz.model.Clip {
+    let style = nz.model.TextStyle {
+        font_family: .None, font_size: 95.0, color: "#ffffff", font_weight: .None, stroke_width: 7.5, background: .None, max_width: .None, highlight: .None,
+        keywords: .None, shadow: .None, letter_case: std.Default.default(), align: .Center, max_lines: .None,
+    }
+    let content = nz.model.TextClip { text: text.clone(), style, transform: std.Default.default(), words: [] }
+    nz.model.Clip.new("c$start_us", start_us, duration_us, .Text(content))
+}
+
+priv fn track(translation: Option<str>, clips: Vec<nz.model.Clip>) -> nz.model.Track {
+    nz.model.Track { id: "t-${translation ?? "speech"}", kind: .Text, name: nz.model.CAPTIONS_TRACK, clips: clips.clone(), translation: translation.clone() }
+}
+
+test "srt numbers captions in time order and cuts them at the end" {
+    let captions = track(.None, [
+        caption(2_000_000, 1_500_000, "druhý"),
+        caption(0, 1_000_400, " první \n\n  řádek "),
+        caption(3_600_000_000, 1_000_000, "after the end"),
+        caption(1_200_000, 500_000, "  "),
+    ])
+    std.test.assert_eq_str("srt", srt(captions, 3_000_000), "1\n00:00:00,000 --> 00:00:01,000\nprvní\nřádek\n\n2\n00:00:02,000 --> 00:00:03,000\ndruhý\n\n")
+    assert stamp(3_723_045) == "01:02:03,045"
+}

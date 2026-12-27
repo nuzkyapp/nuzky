@@ -16,6 +16,9 @@ pub shareable service Machine {
     fn threads() -> u64
     /// What a process takes of the memory, with what the system compressed.
     fn footprint(pid: u32) -> Option<u64>
+    /// The file `path` leads to, without links and with each name written as it is on the disk, which on a Mac can differ
+    /// from the one given in letter case. None when it does not exist.
+    fn real_path(path: str) -> Option<str>
     /// The space left on the disk of `path`, which has to exist.
     fn free_bytes(path: str) -> Option<u64>
     /// Whether nothing can be written on the disk of `path`, as on a disk image.
@@ -54,6 +57,12 @@ pub layer Machine.Live: Machine needs { Sys } {
     fn footprint(pid: u32) -> Option<u64> {
         let bytes = Sys.machine_footprint(pid.to_i32())
         if bytes < 0 { .None } else { .Some(bytes.to_u64()) }
+    }
+    fn real_path(path: str) -> Option<str> {
+        provide { std.mem.Arena } {
+            let c_path = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return .None }
+            text_of(Sys.machine_real_path(c_path))
+        }
     }
     fn free_bytes(path: str) -> Option<u64> {
         provide { std.mem.Arena } {

@@ -1,0 +1,113 @@
+/// Waveform peaks, and the lock that keeps two programs from making the same cache.
+namespace nz.engine.audio
+
+/// Waveform peaks per second of sound: each is the loudest sample of either channel over 20 ms.
+pub const PEAKS_PER_SECOND: u32 = 50
+const PEAK_FRAMES: u64 = 960
+
+priv fn loudest(from_: f32, samples: [f32]) -> f32 {
+    let most = from_
+    for s in samples { if s.abs() > most { most = s.abs() } }
+    most
+}
+
+priv fn peak(loudest: f32) -> u8 { (std.f32.min(loudest, 1.0) * 255.0).to_u8() }
+
+/// The waveform peaks of interleaved stereo `samples`, `PEAKS_PER_SECOND` of 0 to 255.
+fn peaks(samples: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let step = PEAK_FRAMES * nz.model.CHANNELS
+    let at: u64 = 0
+    while at < samples.len() {
+        out.push(peak(loudest(0.0, samples[at..std.num.min(at + step, samples.len())])))
+        at += step
+    }
+    out
+}
+
+/// Writes the waveform peaks of samples as they are extracted. They reach the file every second of sound, so a reader
+/// sees the decoded part grow.
+linear struct PeakWriter {
+    priv file: std.os.Fd,
+    /// The loudest sample of the peak being filled, and how many frames it has.
+    priv loudest: f32,
+    priv frames: u64,
+    priv pending: Vec<u8>,
+}
+
+fn PeakWriter.create(path: str) -> PeakWriter needs { std.sys.Fs } fails { std.sys.IoError } {
+    PeakWriter { file: std.sys.Fs.open(path, .Truncate)?, loudest: 0.0, frames: 0, pending: [] }
+}
+
+/// Interleaved samples of `channels` channels.
+fn PeakWriter.push(mut w: PeakWriter, samples: [f32], channels: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while at < samples.len() {
+        let end = std.num.min(at + (PEAK_FRAMES - w.frames) * channels, samples.len())
+        w.loudest = loudest(w.loudest, samples[at..end])
+        add(mut w, (end - at) / channels)
+        at = end
+    }
+    flush(mut w, false)?
+}
+
+fn PeakWriter.silence(mut w: PeakWriter, frames: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let left = frames
+    while left > 0 {
+        let part = std.num.min(PEAK_FRAMES - w.frames, left)
+        add(mut w, part)
+        left -= part
+    }
+    flush(mut w, false)?
+}
+
+priv fn add(mut w: PeakWriter, frames: u64) {
+    w.frames += frames
+    if w.frames == PEAK_FRAMES {
+        w.pending.push(peak(w.loudest))
+        w.loudest = 0.0
+        w.frames = 0
+    }
+}
+
+priv fn flush(mut w: PeakWriter, all: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if w.pending.len() < PEAKS_PER_SECOND.to_u64() && !all { return }
+    std.sys.Fs.write_all(w.file, w.pending)?
+    w.pending.clear()
+}
+
+/// Writes the last peak, which the end of the sound may leave short.
+fn PeakWriter.finish(mut w: PeakWriter) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if w.frames > 0 { w.pending.push(peak(w.loudest)) }
+    w.frames = 0
+    flush(mut w, true)?
+}
+
+fn PeakWriter.close(move w: PeakWriter) needs { std.sys.Fs } {
+    let PeakWriter { file, .. } = move w
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// Locks `<path>.lock`, so only one process makes the cache at `path`; released when the file is closed. Waiting for
+/// another caller still asks `progress`, so a cancelled job stops at once.
+fn lock_cache(path: str, progress: (f32) -> () fails E) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { nz.engine.Error, E } {
+    let lock = open_lock(path)?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    while !locked(lock)? {
+        progress(0.0)?
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    lock
+}
+
+priv fn open_lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { nz.engine.Error } {
+    std.sys.Fs.make_dir_all(nz.engine.files.parent(path)) catch { e => fail nz.engine.Error.from_io(e) }
+    std.sys.Fs.open("$path.lock", .ReadWriteCreate) catch { e => fail nz.engine.Error.from_io(e) }
+}
+
+priv fn locked(lock: std.os.Fd) -> bool needs { std.sys.Fs } fails { nz.engine.Error } {
+    match try std.sys.Fs.lock(lock, .ExclusiveNonBlocking) {
+        .Ok(_) => true
+        .Err(e) => if e.kind is .WouldBlock { false } else { fail nz.engine.Error.from_io(e) }
+    }
+}

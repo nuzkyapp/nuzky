@@ -1,0 +1,35 @@
+namespace nz.engine.qa
+
+test "describe phone headers without private metadata" {
+    provide { std.sys.Host, nz.ff.Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-describe")?
+        defer dir.close_quiet()
+        let (source, phone) = (dir.join("source.mov")?, dir.join("phone.mov")?)
+        ff([
+            "-f", "lavfi", "-i", "testsrc2=s=192x108:r=25:d=0.2", "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-preset", "ultrafast",
+            "-x265-params", "pools=1:frame-threads=1:transfer=16:colorprim=9:colormatrix=9:log-level=error",
+            "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_primaries", "bt2020",
+        ], source)
+        ff([
+            "-display_rotation", "270", "-i", source.clone(), "-c", "copy", "-movflags", "use_metadata_tags",
+            "-metadata", "com.apple.quicktime.model=  iPhone 15 Pro  ",
+            "-metadata", "location=+50.1234+014.5678/",
+            "-metadata", "title=Private family holiday",
+            "-metadata", "com.apple.quicktime.software=  Camera\nApp\tVersion0123456789012345678901234567890123456789  ",
+        ], phone)
+        let reference = info(phone)
+        assert text_at(reference, ["format", "tags", "location"]) == "+50.1234+014.5678/"
+        assert text_at(reference, ["format", "tags", "title"]) == "Private family holiday"
+        assert text_at(reference, ["streams", "0", "codec_name"]) == "hevc"
+        assert text_at(reference, ["streams", "0", "color_transfer"]) == "smpte2084"
+        assert at(reference, ["streams", "0", "side_data_list", "0", "rotation"]).as_f64() == .Some(-90.0)
+        let line = nz.engine.media.describe(phone)?
+        let parts = line.split(" · ")
+        for part in ["mov", "hevc Main 10", "192×108", "yuv420p10le", "25.00 fps", "rotated 90°", "PQ HDR", "0.2 s", "iPhone 15 Pro", "CameraAppVersion012345678901234567890123"] {
+            std.test.assert_msg(parts.contains(part), "missing $part: $line")
+        }
+        std.test.assert_msg(!line.contains("VFR"), "constant timing marked VFR: $line")
+        std.test.assert_msg(!line.contains("+50.1234+014.5678/"), "private location leaked: $line")
+        std.test.assert_msg(!line.contains("Private family holiday"), "private title leaked: $line")
+    }
+}

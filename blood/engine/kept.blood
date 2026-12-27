@@ -1,0 +1,131 @@
+namespace nz.engine
+
+/// What the parts of the engine keep for as long as the process runs. A part that needs more adds a field with a default.
+pub linear struct State {
+    /// Windows decodes on the processor until Nuzky quits.
+    card_avoided: bool = false,
+    gate: nz.engine.hold.Gate = nz.engine.hold.Gate {},
+    log_conversions: Vec<(nz.model.LogProfile, nz.engine.color.LogConversion)> = [],
+    /// Threads told to end that nobody waits for.
+    ending: Vec<std.sys.Thread<()>> = std.Vec.new_linear<std.sys.Thread<()>>(),
+}
+
+/// A hold on the state, which goes to a thread that provides `Kept.Over` with it.
+pub linear struct Handle { priv at: std.sync.Shared<std.sync.Mutex<State>> }
+
+pub fn Handle.release(move h: Handle) {
+    let Handle { at } = move h
+    let_go(move at)
+}
+
+/// The state of the process that Rust kept in statics. `main` and each test provide one `Kept.Live`; a thread cannot
+/// reach it and provides it again over a handle, in a function its entry calls:
+///
+/// ```blood
+/// std.sys.Thread.spawn(Kept.share(), .{}, { move kept => job(move kept) })
+///
+/// priv fn job(move kept: nz.engine.Handle) needs { std.sys.Fs } { provide { Kept.Over(move kept) } { work() } }
+/// ```
+pub shareable service Kept default Kept.Live {
+    fn share() -> Handle from {}
+}
+
+pub layer Kept.Live: Kept needs { std.sys.Threads, std.sys.Clock } {
+    let at: std.sync.Shared<std.sync.Mutex<State>> = started()
+    defer ended(move at)
+    fn share() -> Handle { Handle { at: at.share() } }
+}
+
+pub layer Kept.Over(move handle: Handle): Kept {
+    let at: std.sync.Shared<std.sync.Mutex<State>> = held(move handle)
+    defer let_go(move at)
+    fn share() -> Handle { Handle { at: at.share() } }
+}
+
+/// Runs `use` on the state while no other thread can. It has to be short: no file, no media and no other `kept` in it.
+fn kept<R: ?Discard>(use: (mut State) -> R from { use } fails E) -> R needs { Kept } fails E {
+    let h = Kept.share()
+    defer Handle.release(move h)
+    std.sync.Shared.with_mutex(h.at, use)?
+}
+
+priv fn started() -> std.sync.Shared<std.sync.Mutex<State>> { std.sync.Shared.new_mutex(State {}) }
+
+priv fn held(move h: Handle) -> std.sync.Shared<std.sync.Mutex<State>> {
+    let Handle { at } = move h
+    at
+}
+
+priv fn let_go(move at: std.sync.Shared<std.sync.Mutex<State>>) {
+    std.sync.Shared.release_mutex_with(move at) { move state =>
+        let State { ending, .. } = move state
+        std.Vec.drain_with(move ending) { move t => std.sys.Thread.join(move t) }
+    }
+}
+
+/// How long the process waits at its end for threads that were told to stop.
+priv const LAST_WAIT_NS: u64 = 2_000_000_000
+
+priv fn ended(move at: std.sync.Shared<std.sync.Mutex<State>>) needs { std.sys.Threads, std.sys.Clock } {
+    let left = std.sync.Shared.with_mutex(at) { mut s => std.mem.replace(mut s.ending, std.Vec.new_linear<std.sys.Thread<()>>()) }
+    let_go(move at)
+    let until = std.sys.Clock.now() + LAST_WAIT_NS
+    while move (try std.Vec.pop_linear(mut left)) is .Ok(t) {
+        while !std.sys.Thread.is_finished(t) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(1)) }
+        if std.sys.Thread.is_finished(t) { std.sys.Thread.join(move t) } else { abandon(move t) }
+    }
+    std.Vec.drain_with(move left) { move t => std.sys.Thread.join(move t) }
+}
+
+/// Lets a thread that was told to end do so by itself, however long it takes, as one that waits for a drive that stopped
+/// answering.
+fn leave(move t: std.sys.Thread<()>) needs { Kept } {
+    let waiting: Option<std.sys.Thread<()>> = .Some(move t)
+    kept { mut s =>
+        let i: u64 = 0
+        while i < s.ending.len_linear() {
+            if !std.sys.Thread.is_finished(s.ending.view_linear()[i]) {
+                i += 1
+                continue
+            }
+            if move std.Vec.try_remove(mut s.ending, i) is .Some(done) { std.sys.Thread.join(move done) }
+        }
+        if move std.mem.take(mut waiting) is .Some(left) { s.ending.push_linear(move left) }
+    }
+    if move waiting is .Some(left) { std.sys.Thread.join(move left) }
+}
+
+/// Hands a thread that may never end to one that never does, so the process can quit without waiting for it.
+priv fn abandon(move t: std.sys.Thread<()>) needs { std.sys.Threads } {
+    let threads = std.sync.Channel.unbounded<std.sys.Thread<()>>()
+    let sink = threads.sink()
+    match std.sys.Thread.spawn(move threads, .{ name: .Some("abandoned") }, { move threads => hold_on(move threads) }) {
+        .Ok(keeper) => {
+            hand(sink, move t)
+            hand(sink, move keeper)
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            std.sync.Channel.close_drain(move arg) { move t => std.sys.Thread.join(move t) }
+            std.sys.Thread.join(move t)
+        }
+    }
+    std.sync.Sink.release(move sink)
+}
+
+priv fn hand(sink: std.sync.Sink<std.sys.Thread<()>>, move t: std.sys.Thread<()>) {
+    match sink.send(move t) {
+        .Ok(_) => {}
+        .Err(.Closed { item }) => std.sys.Thread.join(move item)
+        .Err(.Full { item }) => std.sys.Thread.join(move item)
+    }
+}
+
+priv fn hold_on(move threads: std.sync.Channel<std.sys.Thread<()>>) {
+    let held = std.Vec.new_linear<std.sys.Thread<()>>()
+    while held.len_linear() < std.u64.MAX {
+        if move (try threads.recv()) is .Ok(t) { held.push_linear(move t) }
+    }
+    std.sync.Channel.close_drain(move threads) { move t => std.sys.Thread.join(move t) }
+    std.Vec.drain_with(move held) { move t => std.sys.Thread.join(move t) }
+}

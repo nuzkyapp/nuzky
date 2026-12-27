@@ -1,0 +1,49 @@
+namespace nz.engine
+
+priv fn avoid(move handle: Handle) { provide { Kept.Over(move handle) } { nz.engine.media.avoid_graphics_card() } }
+
+/// Sleeps without looking whether anyone wants it, as a read from a drive that stopped answering.
+priv fn sleep(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+test "a thread changes the state of the process that others see" {
+    provide { Kept.Live, std.sys.Threads.Live, std.sys.Clock.Live } {
+        assert !kept({ mut s => s.card_avoided })
+        match move std.sys.Thread.spawn(Kept.share(), .{}, { move handle => avoid(move handle) }) {
+            .Ok(t) => std.sys.Thread.join(move t)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                Handle.release(move arg)
+                fail error
+            }
+        }
+        assert kept({ mut s => s.card_avoided })
+    }
+}
+
+test "the process ends without waiting for a thread that never does" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live } {
+        let started = std.sys.Clock.now()
+        provide { Kept.Live } {
+            for ms in [1i64, 30_000] {
+                match move std.sys.Thread.spawn(ms, .{}, { move ms => sleep(ms) }) {
+                    .Ok(t) => leave(move t)
+                    .Err(e) => {
+                        let std.sys.Thread.SpawnError { error, .. } = move e
+                        fail error
+                    }
+                }
+            }
+        }
+        let took = (std.sys.Clock.now() - started) / 1_000_000
+        std.test.assert_msg(took < 10_000, "ended after $took ms")
+    }
+}
+
+test "a data folder is where NUZKY_DATA_DIR says or in the user's own" {
+    provide { std.sys.Host, nz.sys.Sys, nz.sys.Vars.Live } {
+        let set = nz.sys.Vars.var("NUZKY_DATA_DIR") ?? ""
+        let dir = data_dir() ?? ""
+        assert if set.is_empty() { dir.ends_with("/nuzky") } else { dir == set }
+        assert new_id()?.len() == 12 && new_id()? != new_id()?
+    }
+}
