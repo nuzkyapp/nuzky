@@ -1,0 +1,186 @@
+namespace nz.agent
+
+/// A running program and what is still to be written to it. Only the thread that started it touches it.
+linear struct Piped {
+    child: std.sys.IoChild
+    pid: u32
+    unsent: std.bytes.Bytes
+    sent: u64
+    /// Its input closes once all is written.
+    ends: bool
+    input: bool
+    output: bool
+    errors: bool
+}
+
+priv const MS: u64 = 1_000_000
+
+/// Starts `command` as its own process group. Without `input` it reads nothing.
+fn Piped.start(command: Command, input: bool) -> Piped needs { nz.sys.Vars, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    if !input { options.stdin = .Null }
+    let child = std.sys.spawn_io(command.system(), options)?
+    let pid = child.pid()
+    Piped { child: move child, pid, unsent: std.bytes.Bytes.new(), sent: 0, ends: false, input, output: true, errors: true }
+}
+
+fn Piped.send(mut p: Piped, text: [u8]) { if p.input { p.unsent.push_bytes(text) } }
+
+fn Piped.end_input(mut p: Piped) { p.ends = true }
+
+/// Closes its input, whatever is still to be written.
+fn Piped.drop_input(mut p: Piped) needs { std.sys.Process } {
+    p.unsent.clear()
+    p.sent = 0
+    p.input = false
+    p.child.close_stdin()
+}
+
+/// Writes as much as it takes now.
+fn Piped.write(mut p: Piped) needs { std.sys.Process } {
+    while p.input && p.sent < p.unsent.len() {
+        match try p.child.write_some(p.unsent.view_of()[p.sent..p.unsent.len()]) {
+            .Ok(n) => p.sent += n
+            .Err(e) => {
+                if e.kind is .WouldBlock { return }
+                // One that exits without reading closes the pipe; its output says what went wrong.
+                p.drop_input()
+            }
+        }
+    }
+    if !p.input { return }
+    p.unsent.clear()
+    p.sent = 0
+    if p.ends { p.drop_input() }
+}
+
+/// Adds what it printed, waiting at most `wait_ms` for something to come.
+fn Piped.read(mut p: Piped, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes, wait_ms: u64) needs { std.sys.Process, std.sys.Clock } {
+    p.write()
+    let wait = if p.unsent.is_empty() { wait_ms * MS } else { MS }
+    if p.output {
+        match try p.child.read_stdout_within(mut out, wait) {
+            .Ok(n) => if n == 0 { p.output = false }
+            .Err(e) => if !(e.kind is .TimedOut) { p.output = false }
+        }
+    }
+    if p.errors {
+        match try p.child.read_stderr_within(mut err, if p.output { 0 } else { wait }) {
+            .Ok(n) => if n == 0 { p.errors = false }
+            .Err(e) => if !(e.kind is .TimedOut) { p.errors = false }
+        }
+    }
+    if !p.output && !p.errors { std.sys.Clock.sleep(std.time.nanos(wait)) }
+}
+
+fn Piped.exit(mut p: Piped) -> Option<std.sys.Exit> {
+    match try p.child.try_wait() { .Ok(exit) => exit, .Err(_) => .Some(.Unknown) }
+}
+
+/// Lets go of a program that has ended, and leaves alone what it left behind.
+fn Piped.close(move p: Piped) needs { std.sys.Process } {
+    let Piped { child, .. } = move p
+    match move child.detach() {
+        .Ok(_) => {}
+        .Err(e) => {
+            let std.sys.IoDetachError { child, .. } = move e
+            child.abort()
+        }
+    }
+}
+
+/// Ends the program and its group.
+fn Piped.kill(move p: Piped) needs { std.sys.Process } {
+    let Piped { child, .. } = move p
+    child.abort()
+}
+
+/// The bytes of a stream that are not lines yet.
+struct Lines { bytes: std.bytes.Bytes, scanned: u64 }
+
+fn Lines.new() -> Lines { Lines { bytes: std.bytes.Bytes.new(), scanned: 0 } }
+
+/// The lines that came whole, without their ends; at the end also a last one without an end.
+fn Lines.take(mut l: Lines, ended: bool) -> Vec<str> {
+    let found: Vec<str> = []
+    let from = 0u64
+    let bytes = l.bytes.view_of()
+    for i in l.scanned..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        let end = if i > from && bytes[i - 1] == '\r' { i - 1 } else { i }
+        found.push(std.text.from_utf8_lossy(bytes[from..end]))
+        from = i + 1
+    }
+    if ended && from < bytes.len() {
+        found.push(std.text.from_utf8_lossy(bytes[from..bytes.len()]))
+        from = bytes.len()
+    }
+    let rest = std.bytes.Bytes.new()
+    if from > 0 {
+        rest.push_bytes(bytes[from..bytes.len()])
+        l.bytes = rest
+    }
+    l.scanned = l.bytes.len()
+    found
+}
+
+/// How long the output of a program that has ended is waited for when something it started still holds it.
+priv const LEFTOVER_MS: u64 = 1000
+
+/// Runs `command` to its end like `run`.
+fn finish(move command: Command, input: Option<str>, timeout: std.time.Duration) -> Option<std.sys.BytesOutput> needs { nz.sys.Host, Kept } fails { std.sys.IoError } {
+    finish_unless(command, input, timeout, { => false })?
+}
+
+/// `finish` that also ends the command once `stopped` says so; none then too.
+fn finish_unless(move command: Command, input: Option<str>, timeout: std.time.Duration, stopped: () -> bool) -> Option<std.sys.BytesOutput> needs { nz.sys.Host, Kept } fails { std.sys.IoError } {
+    let command = on_host(command)
+    let p = Piped.start(command, input.is_some())?
+    if input is .Some(text) { p.send(text) }
+    p.end_input()
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let until = std.sys.Clock.now().saturating_add(timeout.ns.to_u64())
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        exit = p.exit()
+        if exit.is_some() || std.sys.Clock.now() >= until || stopped() { break }
+        p.read(mut out, mut err, 10)
+        continue()
+    }
+    // A CLI's server can still hold its pipes open after the CLI exits.
+    signal(p.pid, true)
+    let last = std.sys.Clock.now() + LEFTOVER_MS * MS
+    while exit.is_some() && (p.output || p.errors) && std.sys.Clock.now() < last { p.read(mut out, mut err, 10) }
+    p.kill()
+    match exit {
+        .Some(status) => .Some(std.sys.BytesOutput { status, stdout: out.into_vec(), stderr: err.into_vec() })
+        .None => .None
+    }
+}
+
+fn succeeded(exit: std.sys.Exit) -> bool { exit is .Code { code } && code == 0 }
+
+/// SIGINT lets the agent record the interrupted turn so the next one can resume; SIGKILL is the fallback. The whole
+/// process group gets it, so the MCP bridge the agent started goes too. Windows has no SIGINT for a child without a
+/// console window, so there the agent and everything it started end at once.
+fn signal(pid: u32, kill: bool) needs { nz.sys.Machine, std.sys.Process } {
+    if std.os.target() is .Windows { return kill_tree(pid) }
+    let _ = nz.sys.Machine.signal_group(pid, if kill { .Kill } else { .Interrupt })
+}
+
+/// Ends a process with everything it started.
+pub fn kill_tree(pid: u32) needs { nz.sys.Machine, std.sys.Process } {
+    if !(std.os.target() is .Windows) {
+        let _ = nz.sys.Machine.signal_group(pid, .Kill)
+        return
+    }
+    let kill = std.sys.command("taskkill")
+    kill.args = ["/T", "/F", "/PID", "$pid"]
+    let _ = answer_of(kill)
+}
+
+/// What a program of the system says, none when it fails.
+fn answer_of(command: std.sys.Command) -> Option<str> needs { std.sys.Process } {
+    let output: Option<std.sys.Output> = try std.sys.Process.run(command)
+    match output { .Some(output) => .Some(output.stdout.clone()), .None => .None }
+}

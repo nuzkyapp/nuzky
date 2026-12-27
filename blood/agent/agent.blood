@@ -1,0 +1,112 @@
+/// Runs the agent for one turn of Nuzky's AI panel. Claude Code runs as `claude -p`, Codex as `codex exec --json`, each
+/// with its built-in tools off but its provider's web search, and Nuzky's MCP server for everything else, and OpenCode as
+/// `opencode run --format json`, with Nuzky's tools as its only tools, and Gemini as Antigravity CLI's `agy` in print
+/// mode, as a custom agent with Nuzky's tools and Google's web search as its only tools; one process serves one message
+/// and the next continues the conversation with the agent's own resume. ChatGPT runs in Nuzky on the user's ChatGPT
+/// sign-in, with Nuzky's tools and OpenAI's web search as its only tools, and so does Claude on the user's Anthropic API
+/// key. Every search shows as a step. See docs/AI-ARCHITECTURE.md, "AI panel".
+namespace nz.agent
+
+/// What the package knows for as long as the process runs: the user's `PATH`, the Flatpak it runs in, and what each
+/// conversation was given. One for the process, made in `main` and in each test.
+pub struct Memory {
+    priv path: Looked
+    priv sandbox: Option<Option<Sandbox>>
+    priv systemd: Option<bool>
+    priv scopes: u64
+    priv lists: Map<str, str>
+    priv told: Map<str, str>
+    priv known: Set<str>
+}
+
+/// A value that takes a while to find, which only the first to ask looks for.
+priv enum Looked { Unknown, Looking, Found(str) }
+
+pub fn Memory.new() -> Memory {
+    Memory {
+        path: .Unknown,
+        sandbox: .None,
+        systemd: .None,
+        scopes: 0,
+        lists: Map.new<str, str>(),
+        told: Map.new<str, str>(),
+        known: Set.new<str>(),
+    }
+}
+
+/// How deep code reaches `Memory`. A thread gets it from `Kept.memory()`, moved in with what it is started with, and
+/// provides `Kept.Over(move memory)` for itself.
+pub shareable service Kept {
+    fn memory() -> std.sync.Shared<std.sync.Mutex<Memory>> from {}
+}
+
+pub layer Kept.Over(move given: std.sync.Shared<std.sync.Mutex<Memory>>): Kept {
+    let held: std.sync.Shared<std.sync.Mutex<Memory>> = move given
+    defer let_go(move held)
+    fn memory() -> std.sync.Shared<std.sync.Mutex<Memory>> { held.share() }
+}
+
+fn let_go(move held: std.sync.Shared<std.sync.Mutex<Memory>>) { std.sync.Shared.release_mutex(move held) }
+
+/// Which list of offered tools a conversation has, by the agent's own id of it, for as long as Nuzky runs.
+fn remember_list(conversation: str, list: str) needs { Kept } {
+    let held = Kept.memory()
+    defer let_go(move held)
+    held.with_mutex { mut m => m.lists.insert(conversation.clone(), list.clone()) }
+}
+
+/// Which instructions a conversation of Codex last got.
+fn remember_told(conversation: str, instructions: str) needs { Kept } {
+    let held = Kept.memory()
+    defer let_go(move held)
+    held.with_mutex { mut m => m.told.insert(conversation.clone(), instructions.clone()) }
+}
+
+/// A conversation of OpenCode 2 that Nuzky named.
+fn remember_known(conversation: str) needs { Kept } {
+    let held = Kept.memory()
+    defer let_go(move held)
+    held.with_mutex { mut m => { let _ = m.known.insert(conversation.clone()) } }
+}
+
+/// A yes or no that several threads see.
+linear struct Flag { at: std.sync.Shared<std.sync.Atomic<bool>> }
+
+fn Flag.new() -> Flag { Flag { at: std.sync.Shared.new_atomic(false) } }
+fn Flag.share(f: Flag) -> Flag { Flag { at: f.at.share() } }
+fn Flag.up(f: Flag) -> bool { f.at.with({ at => at.load(.Acquire) }) }
+/// Whether it was up already.
+fn Flag.raise(f: Flag) -> bool { f.at.with({ at => at.swap(true, .AcqRel) }) }
+fn Flag.release(move f: Flag) {
+    let Flag { at } = move f
+    std.sync.Shared.release_atomic(move at)
+}
+
+/// What starting and finding agents needs. The layer of `std.Log` must not hold state, since turns log from threads of
+/// their own.
+pub bundle Host = { nz.sys.Host, std.Log, Kept }
+
+fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// An error of the system under `message`, as `anyhow`'s `context` over `std::io::Error`.
+fn system_error(e: std.sys.IoError, message: str) -> nz.model.Error { failed(system_text(e.kind)).context(message) }
+
+/// What `std::io::Error` prints.
+fn system_text(kind: std.sys.IoKind) -> str {
+    let code: i32 = match kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .NotPermitted => std.os.EPERM
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .Other { code } => code
+        .UnexpectedEof => return "failed to fill whole buffer"
+    }
+    "${kind.message()} (os error $code)"
+}

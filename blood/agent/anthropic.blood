@@ -1,0 +1,529 @@
+namespace nz.agent
+
+pub linear struct ClaudeRequest {
+    /// `https://api.anthropic.com/v1`, or a test server.
+    pub api: str
+    pub key: str
+    pub model: str
+    pub effort: Option<str>
+    pub guide: str
+    /// Nuzky's tools as MCP's `tools/list` lists them; null for a question without any.
+    pub tools: nz.serde.Value
+    pub prompt: Message
+    /// The conversation as the Messages API takes it. The turn adds what it keeps once it ends.
+    pub history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>>
+    pub run: std.sync.Sink<ToolAsk>
+}
+
+fn ClaudeRequest.release(move r: ClaudeRequest) {
+    let ClaudeRequest { history, run, .. } = move r
+    std.sync.Shared.release_mutex(move history)
+    std.sync.Sink.release(move run)
+}
+
+/// Starts a Claude turn. It sends its events to `events` from a thread of its own, ending with `Done` or `Error`.
+pub fn Turn.claude_api(move req: ClaudeRequest, move events: std.sync.Sink<AgentEvent>) -> Turn needs { nz.sys.Host, std.Log } fails { nz.model.Error } {
+    Turn.talk(.Claude(move req), .Claude, move events)?
+}
+
+pub const ANTHROPIC_API: str = "https://api.anthropic.com/v1"
+
+/// Checks a key with the free model list; the error says why it does not work.
+pub fn check_claude_key(api: str, key: str) needs { nz.sys.Http } fails { nz.model.Error } {
+    let request = nz.sys.Request {
+        url: "$api/models?limit=1",
+        headers: [("x-api-key", key.clone()), ("anthropic-version", nz.agent.anthropic.VERSION)],
+    }
+    let answer = nz.sys.open(nz.agent.stream.options(120_000), request) catch {
+        e => fail failed("Couldn't reach Anthropic. Check the internet connection.\n$e")
+    }
+    let status = nz.sys.Http.head(answer).status
+    nz.sys.Http.close(move answer)
+    match status {
+        200 => {}
+        401 | 403 => fail failed("Anthropic didn't accept this key. Copy it again from the Claude Console.")
+        _ => fail failed("Anthropic couldn't check the key just now (HTTP $status). Try again in a minute.")
+    }
+}
+
+/// Takes Claude's reasoning out of a conversation. Anthropic signs each block for the system prompt and the messages it
+/// followed and can refuse a conversation where any of them changed since, as when a picture is left out of the saved
+/// copy or the guide carries another style; the words and the tool calls stay.
+pub fn forget_thinking(mut history: Vec<nz.serde.Value>) {
+    for i in 0..history.len() {
+        if !says(history[i], "role", "assistant") { continue }
+        let _ = history[i].edit("content") { mut content => {
+            let _ = content.edit_list { mut blocks => {
+                blocks.retain { block => !says(block, "type", "thinking") && !says(block, "type", "redacted_thinking") }
+                // A message needs some content, and one gone from between two others would leave them out of order.
+                if blocks.is_empty() { blocks.push(literal("{\"type\":\"text\",\"text\":\"(no words)\"}")) }
+            } }
+        } }
+    }
+}
+
+/// Claude with the user's own Anthropic API key, without an installed agent: the turn talks to Anthropic's Messages API
+/// itself (https://platform.claude.com/docs/en/api/messages) and runs Nuzky's tools in the app, as the ChatGPT turn does.
+namespace nz.agent.anthropic
+
+const VERSION: str = "2023-06-01"
+/// Server-side fallback on a safety refusal, routed by the refusal's category, and tools added in the middle of a
+/// conversation by a system message, Anthropic's web search too (Claude Opus 5.5 and Sonnet 5.5, the models the panel
+/// offers).
+priv const BETAS: str = "server-side-fallback-2026-07-01,inline-tools-2026-09-15"
+priv const MAX_TOKENS: u64 = 32_000
+/// Anthropic asks to retry an overloaded (529) or briefly failing (500) request after a pause.
+priv const BACKOFF_MS: [u64; 3] = [2000, 5000, 10_000]
+priv const HERE: str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says, and no topic of work the user did not ask for. Get any other tool a topic, a message or an answer names, and your web search, with use_tools."
+priv const KEY_REFUSED: str = "Anthropic didn't accept the API key. Check it in Settings, AI for editing."
+priv const TOO_LONG: str = "This chat is longer than Claude can read. Start a new chat with your message; your edits stay in the project."
+
+fn run(req: nz.agent.ClaudeRequest, stopping: nz.agent.Flag, inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>, events: std.sync.Sink<nz.agent.AgentEvent>) -> nz.agent.AgentEvent needs { nz.sys.Host, std.Log } {
+    let before = req.history.with_mutex { mut h => h.clone() }
+    let messages = before.clone()
+    let (end, answered) = match try user(req.prompt) {
+        .Ok(first) => {
+            messages.push(from_user(first))
+            converse(req, mut messages, stopping, inbox, events)
+        }
+        .Err(error) => (nz.agent.failure(.AgentFailed, error.full()), false)
+    }
+    if (try nz.agent.stream.end_run(req.run)) is .Err(error) && !(end is .Error { .. }) {
+        end = nz.agent.failure(.AgentFailed, "Nuzky couldn't finish Claude's edits. Press Stop to edit yourself.\n${error.full()}")
+    }
+    if answered { answer_missing(mut messages) }
+    let kept = if answered || end is .Done { .. } { messages } else { before }
+    req.history.with_mutex { mut h => h = kept.clone() }
+    end
+}
+
+/// What a message says, as the blocks of its content.
+priv fn user(message: nz.agent.Message) -> Vec<nz.serde.Value> needs { std.sys.Fs } fails { nz.model.Error } {
+    let content: Vec<nz.serde.Value> = []
+    for data in message.base64_images()? { content.push(nz.agent.claude.picture(data)) }
+    content.push(text_block(nz.agent.words(message.text)))
+    content
+}
+
+priv fn text_block(move text: nz.serde.Value) -> nz.serde.Value { nz.agent.object([("type", nz.agent.words("text")), ("text", text)]) }
+
+priv fn says_all(role: str, move content: Vec<nz.serde.Value>) -> nz.serde.Value {
+    nz.agent.object([("role", nz.agent.words(role)), ("content", nz.serde.Value.List(content))])
+}
+
+priv fn from_user(move content: Vec<nz.serde.Value>) -> nz.serde.Value { says_all("user", content) }
+
+priv fn cached() -> nz.serde.Value { nz.agent.literal("{\"type\":\"ephemeral\"}") }
+
+priv fn converse(
+    req: nz.agent.ClaudeRequest,
+    mut messages: Vec<nz.serde.Value>,
+    stopping: nz.agent.Flag,
+    inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>,
+    events: std.sync.Sink<nz.agent.AgentEvent>,
+) -> (nz.agent.AgentEvent, bool) needs { nz.sys.Host, std.Log } {
+    // Without tools it is a question outside the panel, whose guide is all the model is told.
+    let question = req.tools.is_null()
+    let system = nz.agent.words(req.guide)
+    if !question {
+        // The mark after the tools and the instructions lets a new chat read them from the cache of the one before.
+        let text = text_block(nz.agent.words("${nz.agent.SYSTEM}\n\n$HERE ${nz.agent.IN_ORDER}\n\n${req.guide}"))
+        nz.agent.set(mut text, "cache_control", cached())
+        system = nz.serde.Value.List([text])
+    }
+    let tools: Vec<nz.serde.Value> = if question { [] } else { deferred(req.tools) }
+    let answered = false
+    for _ in 0..nz.agent.stream.MAX_ROUNDS {
+        let addition = addition(req.tools, messages)
+        let sent = messages.clone()
+        // Marked here only: the mark on the whole request ends before a system message, so the added tools would be read in
+        // full once more.
+        if addition is .Some(added) { sent.push(marked(added.clone())) }
+        let body = nz.agent.object([
+            ("model", nz.agent.words(req.model)),
+            ("max_tokens", nz.serde.Value.Unsigned(MAX_TOKENS)),
+            ("system", system.clone()),
+            ("tools", nz.serde.Value.List(tools.clone())),
+            ("messages", nz.serde.Value.List(sent)),
+            ("stream", nz.agent.yes(true)),
+            ("fallbacks", nz.agent.words("default")),
+        ])
+        // Nothing reads a question's request again, and writing to the cache costs more than plain input.
+        if !question { nz.agent.set(mut body, "cache_control", cached()) }
+        if req.effort is .Some(effort) {
+            nz.agent.set(mut body, "output_config", nz.agent.object([("effort", nz.agent.words(effort.clone()))]))
+        }
+        let (content, reason) = match respond(req, nz.agent.json_text(body), stopping, events) {
+            .Ok(answer) => answer.clone()
+            .Err(end) => return (end.clone(), answered)
+        }
+        answered = true
+        let calls: Vec<nz.serde.Value> = []
+        for block in content { if nz.agent.says(block, "type", "tool_use") { calls.push(block.clone()) } }
+        if reason == "refusal" { return (nz.agent.failure(.AgentFailed, "Claude declined this request. Try putting it another way."), true) }
+        if reason == "max_tokens" {
+            return (nz.agent.failure(.AgentFailed, "Claude's answer grew too long and was cut off. Send \"go on\"."), true)
+        }
+        if addition is .Some(added) { messages.push(added.clone()) }
+        messages.push(says_all("assistant", echoed(content)))
+        if reason == "pause_turn" { continue }
+        if calls.is_empty() && nz.agent.stream.close_if_empty(inbox) { return (.Done { stopped: false }, true) }
+        let results: Vec<nz.serde.Value> = []
+        for call in calls {
+            let .Some(result) = run_call(req, call, stopping, events) else { return (.Done { stopped: true }, true) }
+            results.push(result)
+        }
+        for message in nz.agent.stream.waiting(inbox) {
+            match try user(message) {
+                .Ok(content) => results.append_cloned(content)
+                .Err(error) => return (nz.agent.failure(.AgentFailed, error.full()), answered)
+            }
+        }
+        messages.push(from_user(results))
+    }
+    let rounds = nz.agent.stream.MAX_ROUNDS
+    (nz.agent.failure(.AgentFailed, "Claude stopped after $rounds rounds of tools in one message, so a model going in circles can't use up your credit. Send \"go on\" to let it continue."), answered)
+}
+
+/// `addition` with the mark up to which the cache reads.
+priv fn marked(move addition: nz.serde.Value) -> nz.serde.Value {
+    let _ = addition.edit("content") { mut content => {
+        let _ = content.edit_list { mut blocks => {
+            if (try blocks.pop()) is .Ok(last) {
+                nz.agent.set(mut last, "cache_control", cached())
+                blocks.push(last)
+            }
+        } }
+    } }
+    addition
+}
+
+/// An answer as the next request sends it back. After a server-side fallback mid-answer, the blocks before the last
+/// `fallback` block that only the declining model could read stay out; the `fallback` block itself stays in place.
+priv fn echoed(content: [nz.serde.Value]) -> Vec<nz.serde.Value> {
+    let boundary = 0u64
+    let results: Vec<str> = []
+    for i in 0..content.len() {
+        if nz.agent.says(content[i], "type", "fallback") { boundary = i }
+        if nz.agent.text_at(content[i], "tool_use_id") is .Some(id) { results.push(id.to_owned()) }
+    }
+    let kept: Vec<nz.serde.Value> = []
+    for i in 0..content.len() {
+        let block = content[i].clone()
+        let stays = i >= boundary || match nz.agent.str_at(block, "type") {
+            "text" | "fallback" => true
+            "server_tool_use" => results.contains(nz.agent.str_at(block, "id"))
+            kind => kind.ends_with("_tool_result")
+        }
+        if stays { kept.push(block) }
+    }
+    kept
+}
+
+/// One answer of Claude's, streamed: its words go to the panel as they come, its content blocks and why it stopped come
+/// back once the message is complete.
+priv fn respond(req: nz.agent.ClaudeRequest, body: str, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Result<(Vec<nz.serde.Value>, str), nz.agent.AgentEvent> needs { nz.sys.Host, std.Log } {
+    let request = nz.sys.Request {
+        method: .Post,
+        url: "${req.api}/messages",
+        headers: [("x-api-key", req.key.clone()), ("anthropic-version", VERSION), ("anthropic-beta", BETAS), ("content-type", "application/json")],
+        body: std.bytes.of_str(body),
+    }
+    let pauses = 0u64
+    while true {
+        match move nz.agent.stream.open(nz.agent.stream.options(120_000), request, stopping) {
+            .Ok(came) => {
+                let answer = read(mut came, stopping, events)
+                came.close()
+                return answer
+            }
+            .Err(.Stopped) => return .Err(.Done { stopped: true })
+            .Err(.Broken { message }) => {
+                return .Err(nz.agent.failure(.AgentFailed, "Couldn't reach Claude. Check the internet connection.\n$message"))
+            }
+            .Err(.Refused { status, body, retry_after, .. }) => {
+                let brief = status == 429 || status == 500 || status == 529
+                if !brief || pauses >= BACKOFF_MS.len() { return .Err(refused(status, body)) }
+                let ms = match retry_after { .Some(seconds) => std.num.min(seconds, 30) * 1000, .None => BACKOFF_MS[pauses] }
+                if !nz.agent.stream.pause(ms, stopping) { return .Err(.Done { stopped: true }) }
+                pauses += 1
+            }
+        }
+    }
+    .Err(.Done { stopped: true })
+}
+
+/// Blocks one answer may have, so a broken index cannot fill the memory.
+priv const MAX_BLOCKS: u64 = 10_000
+
+priv fn read(mut came: nz.agent.stream.Events, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Result<(Vec<nz.serde.Value>, str), nz.agent.AgentEvent> needs { nz.sys.Host, std.Log } {
+    let (blocks, texts, inputs): (Vec<nz.serde.Value>, Vec<str>, Vec<str>) = ([], [], [])
+    let reason = ""
+    // The searches the panel shows; the code the web search runs to filter its results on Anthropic's side is not one.
+    let searches: Vec<str> = []
+    while true {
+        let event = match came.next("Claude", stopping) {
+            .Event(event) => event.clone()
+            .Stopped => return .Err(.Done { stopped: true })
+            .Stalled => return .Err(interrupted("Claude sent nothing for 5 minutes"))
+            .Broken { message } => return .Err(interrupted(message))
+            .End => return .Err(interrupted("The stream ended before message_stop"))
+        }
+        let index = match event.get("index") { .Some(held) => held.as_u64() ?? 0, .None => 0 }
+        if index >= MAX_BLOCKS { return .Err(interrupted("Claude's answer has too many parts")) }
+        match nz.agent.str_at(event, "type") {
+            "content_block_start" => {
+                let block = nz.agent.copy_at(event, "content_block")
+                let id = nz.agent.str_at(block, "tool_use_id")
+                if nz.agent.says(block, "type", "server_tool_use") {
+                    std.Log.info("Claude used its server tool ${nz.agent.json_text(nz.agent.copy_at(block, "name"))}")
+                    if shown(block) {
+                        nz.agent.emit(events, search(block))
+                        searches.push(nz.agent.str_at(block, "id"))
+                    }
+                } else if nz.agent.text_at(block, "tool_use_id").is_some() && searches.contains(id) {
+                    let failed = nz.agent.str_at(block, "content.type").ends_with("_error")
+                    nz.agent.emit(events, nz.agent.tool_event(id, "web_search", if failed { .Failed } else { .Done }, .None))
+                }
+                blocks.truncate(std.num.min(index, blocks.len()))
+                inputs.truncate(std.num.min(index, inputs.len()))
+                while blocks.len() < index { blocks.push(nz.serde.Value.Null) }
+                while inputs.len() < index { inputs.push("") }
+                blocks.push(block)
+                inputs.push("")
+            }
+            "content_block_delta" => if index < blocks.len() {
+                match nz.agent.str_at(event, "delta.type") {
+                    "text_delta" => {
+                        let text = nz.agent.str_at(event, "delta.text")
+                        if !text.is_empty() { nz.agent.emit(events, nz.agent.says_text(text)) }
+                        append(mut blocks[index], "text", text)
+                    }
+                    "thinking_delta" => append(mut blocks[index], "thinking", nz.agent.str_at(event, "delta.thinking"))
+                    "signature_delta" => nz.agent.set(mut blocks[index], "signature", nz.agent.copy_at(event, "delta.signature"))
+                    "input_json_delta" => inputs[index].push(nz.agent.str_at(event, "delta.partial_json"))
+                    "citations_delta" => {
+                        let citation = nz.agent.copy_at(event, "delta.citation")
+                        if blocks[index].as_object().is_some() && blocks[index].get("citations").is_none() {
+                            nz.agent.set(mut blocks[index], "citations", nz.serde.Value.List([]))
+                        }
+                        let _ = blocks[index].edit("citations") { mut list => {
+                            let _ = list.edit_list { mut list => list.push(citation.clone()) }
+                        } }
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_stop" => if index < blocks.len() {
+                let kind = nz.agent.str_at(blocks[index], "type")
+                if (kind == "tool_use" || kind == "server_tool_use") && !inputs[index].is_empty() {
+                    nz.agent.set(mut blocks[index], "input", nz.serde.parse(inputs[index]) ?? nz.serde.Value.Null)
+                }
+                if kind == "server_tool_use" && shown(blocks[index]) { nz.agent.emit(events, search(blocks[index])) }
+            }
+            "message_start" => {
+                let model = nz.agent.json_text(nz.agent.copy_at(event, "message.model"))
+                std.Log.info("Claude $model usage at start: ${nz.agent.json_text(nz.agent.copy_at(event, "message.usage"))}")
+            }
+            "message_delta" => {
+                std.Log.info("Claude usage at end: ${nz.agent.json_text(nz.agent.copy_at(event, "usage"))}")
+                if nz.agent.text_at(event, "delta.stop_reason") is .Some(why) { reason = why.to_owned() }
+            }
+            "message_stop" => {
+                blocks.retain { block => !block.is_null() }
+                return .Ok((blocks, reason))
+            }
+            "error" => return .Err(problem(.None, nz.agent.copy_at(event, "error")))
+            _ => {}
+        }
+    }
+    .Err(interrupted("The stream ended before message_stop"))
+}
+
+priv fn append(mut block: nz.serde.Value, field: str, text: str) {
+    let now = nz.agent.str_at(block, field)
+    now.push(text)
+    nz.agent.set(mut block, field, nz.serde.Value.Text(now))
+}
+
+priv fn shown(block: nz.serde.Value) -> bool { nz.agent.says(block, "name", "web_search") || nz.agent.says(block, "name", "web_fetch") }
+
+priv fn search(block: nz.serde.Value) -> nz.agent.AgentEvent {
+    let input: Option<nz.serde.Value> = .None
+    if nz.agent.text_at(block, "input.query") is .Some(query) { input = .Some(nz.agent.object([("query", nz.agent.words(query.to_owned()))])) }
+    nz.agent.tool_event(nz.agent.str_at(block, "id"), "web_search", .Running, input)
+}
+
+priv fn result_block(id: str, move content: nz.serde.Value) -> nz.serde.Value {
+    nz.agent.object([("type", nz.agent.words("tool_result")), ("tool_use_id", nz.agent.words(id)), ("content", content)])
+}
+
+/// Runs one tool Claude called and gives back its `tool_result` block; none when the turn was stopped meanwhile.
+priv fn run_call(req: nz.agent.ClaudeRequest, call: nz.serde.Value, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Option<nz.serde.Value> {
+    let (id, name) = (nz.agent.str_at(call, "id"), nz.agent.str_at(call, "name"))
+    let input = nz.agent.copy_at(call, "input")
+    // Getting tools is no step the panel shows; using them is.
+    if name == nz.agent.offer.MORE {
+        return .Some(result_block(id, nz.serde.Value.List([text_block(nz.agent.words(nz.agent.offer.given(req.tools, input)))])))
+    }
+    nz.agent.emit(events, nz.agent.tool_event(id, name, .Running, .Some(input.clone())))
+    let result = if input.as_object().is_some() {
+        nz.agent.stream.call_tool(req.run, name, input, stopping)?
+    } else {
+        nz.agent.stream.tool_error("INVALID_ARGUMENTS: the arguments are not a JSON object")
+    }
+    let failed = nz.agent.is_true(result, "isError")
+    nz.agent.emit(events, nz.agent.tool_event(id, name, if failed { .Failed } else { .Done }, .None))
+    let block = result_block(id, content(result))
+    nz.agent.set(mut block, "is_error", nz.agent.yes(failed))
+    .Some(block)
+}
+
+/// An MCP tool result as a `tool_result`'s content: its text and its images.
+priv fn content(result: nz.serde.Value) -> nz.serde.Value {
+    let parts: Vec<nz.serde.Value> = []
+    for part in nz.agent.each(result, "content") {
+        match nz.agent.str_at(part, "type") {
+            "text" => parts.push(text_block(nz.agent.copy_at(part, "text")))
+            "image" => {
+                let source = nz.agent.object([
+                    ("type", nz.agent.words("base64")),
+                    ("media_type", nz.agent.copy_at(part, "mimeType")),
+                    ("data", nz.agent.copy_at(part, "data")),
+                ])
+                parts.push(nz.agent.object([("type", nz.agent.words("image")), ("source", source)]))
+            }
+            _ => {}
+        }
+    }
+    if parts.is_empty() { parts.push(text_block(nz.agent.words(nz.agent.json_text(nz.agent.copy_at(result, "structuredContent"))))) }
+    nz.serde.Value.List(parts)
+}
+
+/// Every tool goes in every request, the same from the first, so the prompt cache and preserved thinking's check of the
+/// history hold; the ones not offered from the start wait with `defer_loading` until `addition` adds them.
+priv fn deferred(tools: nz.serde.Value) -> Vec<nz.serde.Value> {
+    let functions: Vec<nz.serde.Value> = []
+    for tool in nz.agent.items(tools) {
+        let function = function_of(tool)
+        if !nz.agent.offer.always(tool) { nz.agent.set(mut function, "defer_loading", nz.agent.yes(true)) }
+        functions.push(function)
+    }
+    functions.push(function_of(nz.agent.offer.more("Anthropic")))
+    functions
+}
+
+/// A system message whose `tool_addition` blocks add the tools the conversation has come to need since the last one, the
+/// web search among them, or none. It follows only a user message, never an answer paused in a web search, and goes into
+/// the history only with the answer to its request, as a system message must come last or before an answer.
+priv fn addition(tools: nz.serde.Value, messages: [nz.serde.Value]) -> Option<nz.serde.Value> {
+    if messages.len() == 0 || !nz.agent.says(messages[messages.len() - 1], "role", "user") { return .None }
+    let added: Vec<str> = []
+    let searching = false
+    for message in messages {
+        if !nz.agent.says(message, "role", "system") { continue }
+        for block in nz.agent.each(message, "content") {
+            if !nz.agent.says(block, "type", "tool_addition") { continue }
+            if nz.agent.text_at(block, "tool.name") is .Some(name) { added.push(name.to_owned()) }
+            if nz.agent.says(block, "tool.definition.name", nz.agent.offer.WEB) { searching = true }
+        }
+    }
+    let blocks: Vec<nz.serde.Value> = []
+    for name in nz.agent.needed_tools(tools, messages) {
+        if added.contains(name) { continue }
+        blocks.push(tool_addition(nz.agent.object([("type", nz.agent.words("tool_reference")), ("name", nz.agent.words(name))])))
+    }
+    if nz.agent.offer.searches(messages) && !searching {
+        // The basic search: the one that filters pages with code execution takes about 5,900 tokens, this one 2,700.
+        // Anthropic refuses its own tools with `defer_loading`, so it comes whole when it is asked for.
+        let search = nz.agent.literal("{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":5}")
+        blocks.push(tool_addition(nz.agent.object([("type", nz.agent.words("tool_definition")), ("definition", search)])))
+    }
+    if blocks.is_empty() { .None } else { .Some(says_all("system", blocks)) }
+}
+
+priv fn tool_addition(move tool: nz.serde.Value) -> nz.serde.Value {
+    nz.agent.object([("type", nz.agent.words("tool_addition")), ("tool", tool)])
+}
+
+/// One of Nuzky's MCP tools as Claude's tool.
+priv fn function_of(tool: nz.serde.Value) -> nz.serde.Value {
+    let schema = nz.agent.stream.schema_of(tool)
+    if schema.as_object().is_none() { schema = nz.serde.Value.new_object() }
+    nz.agent.set(mut schema, "type", nz.agent.words("object"))
+    nz.agent.object([("name", nz.agent.copy_at(tool, "name")), ("description", nz.agent.copy_at(tool, "description")), ("input_schema", schema)])
+}
+
+/// Every tool_use needs a tool_result in the next message; the calls a stop or a failure left get one.
+priv fn answer_missing(mut messages: Vec<nz.serde.Value>) {
+    if messages.is_empty() || !nz.agent.says(messages[messages.len() - 1], "role", "assistant") { return }
+    let calls: Vec<nz.serde.Value> = []
+    for block in nz.agent.each(messages[messages.len() - 1], "content") {
+        if !nz.agent.says(block, "type", "tool_use") { continue }
+        calls.push(nz.agent.object([
+            ("type", nz.agent.words("tool_result")),
+            ("tool_use_id", nz.agent.copy_at(block, "id")),
+            ("content", nz.agent.words(nz.agent.stream.STOPPED)),
+            ("is_error", nz.agent.yes(true)),
+        ]))
+    }
+    if !calls.is_empty() { messages.push(from_user(calls)) }
+}
+
+priv fn interrupted(detail: str) -> nz.agent.AgentEvent {
+    nz.agent.failure(.AgentFailed, "The connection to Claude broke off before the answer was complete.\n$detail")
+}
+
+priv fn refused(status: u32, body: str) -> nz.agent.AgentEvent needs { std.Log } {
+    problem(.Some(status), nz.agent.copy_at(nz.serde.parse(body) ?? nz.serde.Value.Null, "error"))
+}
+
+/// What an error means for the user, by Anthropic's documented error types
+/// (https://platform.claude.com/docs/en/api/errors).
+priv fn problem(status: Option<u32>, error: nz.serde.Value) -> nz.agent.AgentEvent needs { std.Log } {
+    let (kind, message) = (nz.agent.str_at(error, "type"), nz.agent.str_at(error, "message"))
+    let number = match status { .Some(status) => "Some($status)", .None => "None" }
+    std.Log.warn("Claude refused a request: status $number, type $kind")
+    let http = status ?? 0
+    if kind == "authentication_error" || kind == "permission_error" || http == 401 || http == 403 {
+        return nz.agent.failure(.NotSignedIn, KEY_REFUSED)
+    }
+    if kind == "rate_limit_error" || http == 429 {
+        return nz.agent.failure(.UsageLimit, "Your Anthropic account reached its rate limit. Try again in a minute.")
+    }
+    if kind == "overloaded_error" || kind == "api_error" || http >= 500 {
+        return nz.agent.failure(.AgentFailed, "Claude isn't available just now. Try again in a few minutes.")
+    }
+    if message.contains("prompt is too long") { return nz.agent.failure(.SessionGone, TOO_LONG) }
+    if message.contains("credit balance") {
+        return nz.agent.failure(.UsageLimit, "Your Anthropic credit has run out. Add credit in the Claude Console, then try again.")
+    }
+    if message.is_empty() { return nz.agent.failure(.AgentFailed, "Claude refused the request without saying why.") }
+    nz.agent.failure(.AgentFailed, "$message\nHTTP $http")
+}
+
+test "a fallback mid answer leaves out what only the declining model reads" {
+    let content = nz.agent.literal(r#"[
+        {"type": "thinking", "thinking": "", "signature": "a"},
+        {"type": "text", "text": "Cutting"},
+        {"type": "tool_use", "id": "t1", "name": "get_state", "input": {}},
+        {"type": "fallback", "from": {"model": "x"}, "to": {"model": "y"}},
+        {"type": "thinking", "thinking": "", "signature": "b"},
+        {"type": "tool_use", "id": "t2", "name": "get_state", "input": {}}
+    ]"#)
+    let blocks: Vec<nz.serde.Value> = []
+    for block in nz.agent.items(content) { blocks.push(block.to_owned()) }
+    let kept: Vec<str> = []
+    for block in echoed(blocks) { kept.push(nz.agent.str_at(block, "type")) }
+    assert kept == ["text", "fallback", "thinking", "tool_use"]
+}
+
+test "a stopped turn answers every call it left" {
+    let messages = [
+        nz.agent.literal("{\"role\":\"user\",\"content\":\"cut\"}"),
+        nz.agent.literal("{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"get_state\",\"input\":{}}]}"),
+    ].to_vec()
+    answer_missing(mut messages)
+    let results = nz.agent.each(messages[2], "content")
+    assert nz.agent.says(results[0], "tool_use_id", "t1") && nz.agent.is_true(results[0], "is_error")
+}

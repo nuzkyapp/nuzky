@@ -1,0 +1,474 @@
+/// OpenCode as `opencode run --format json`: the command, the config it runs on, and a parser of its events, for OpenCode 1
+/// and 2, which take other flags and another config. The event shapes come from OpenCode 1.18.34 and 2.6.6 run against a
+/// scripted provider, as its docs name the events but not their fields.
+namespace nz.agent.opencode
+
+priv const AGENT: str = "nuzky-panel"
+
+@derive(Copy, Eq, Show)
+priv enum Major { One, Two }
+
+/// Which OpenCode `--version` names. A version that could not be read runs as OpenCode 1, whose flags OpenCode 2 refuses
+/// before it does anything.
+priv fn major(version: Option<str>) -> Major fails { nz.model.Error } {
+    let .Some(version) = version else { return .One }
+    let newer = nz.agent.whole_number(version[0..version.find(".") ?? version.len()]) ?? 1
+    if newer < 2 { return .One }
+    if newer == 2 { return .Two }
+    fail nz.agent.failed("Nuzky doesn't work with OpenCode $newer yet. Install OpenCode 2 with npm install -g @opencode/cli@2, or choose another agent.")
+}
+
+priv fn is_two(version: Option<str>) -> bool { (try major(version)) is .Ok(.Two) }
+
+/// What the model is told when it starts with only the tools every request needs.
+priv const MORE_TOOLS: str = "You start with the tools every request needs; any other Nuzky tool is yours from the step after a topic of the guide or an answer names it, so read the guide's topic before you work on it."
+
+/// Whether it is an OpenCode checked to take tools a server adds in the middle of a message: 1.18.34 or 2.6.6 and those
+/// after them.
+priv fn takes_more_tools(version: Option<str>) -> bool {
+    let .Some(version) = version else { return false }
+    let numbers: Vec<Option<u32>> = []
+    for part in version.split(".") { numbers.push(nz.agent.whole_number(part)) }
+    if numbers.len() < 3 { return false }
+    match (numbers[0], numbers[1], numbers[2]) {
+        (.Some(major), .Some(minor), .Some(patch)) => (major == 1 && (minor > 18 || (minor == 18 && patch >= 34)))
+            || (major == 2 && (minor > 6 || (minor == 6 && patch >= 6)))
+        _ => false
+    }
+}
+
+/// The conversation's list of tools, for an OpenCode that takes more of them as it works.
+priv fn offered(req: nz.agent.TurnRequest) -> Option<str> needs { std.sys.Fs, nz.agent.Kept } {
+    if takes_more_tools(req.version) { nz.agent.offer.list(req) } else { .None }
+}
+
+priv fn system(offered: Option<str>) -> str {
+    if offered.is_some() { "${nz.agent.SYSTEM} $MORE_TOOLS" } else { nz.agent.SYSTEM.clone() }
+}
+
+/// The command and the variables of Nuzky's bridge.
+priv fn bridge(req: nz.agent.TurnRequest, offered: Option<str>) -> (nz.serde.Value, nz.serde.Value) {
+    let command: Vec<str> = [req.mcp.command.clone()]
+    command.append_cloned(req.mcp.args)
+    let env = nz.serde.Value.new_object()
+    for (name, value) in req.mcp.env { nz.agent.set(mut env, name, nz.agent.words(value)) }
+    if offered is .Some(file) { nz.agent.set(mut env, nz.agent.OFFERED_VAR, nz.agent.words(file)) }
+    (nz.agent.all_words(command), env)
+}
+
+/// Everything Nuzky grants for the turn. It goes in `OPENCODE_CONFIG_CONTENT`, not in a file, so two windows' turns cannot
+/// swap projects, and stands in for the global config, so the user's own `mcp` servers, plugins and rules do not load;
+/// their provider sign-in stays in the data folder, which Nuzky does not touch.
+priv fn config(req: nz.agent.TurnRequest, offered: Option<str>) -> nz.serde.Value {
+    let (command, environment) = bridge(req, offered)
+    // The last matching rule wins, so every tool but Nuzky's is denied, also built-ins a newer OpenCode adds; a denied tool
+    // is not offered to the model at all. OpenCode has no web search of the provider's own: its websearch goes to a search
+    // service of its own choosing.
+    let permission = nz.agent.literal("{\"*\":\"deny\",\"nuzky_*\":\"allow\"}")
+    let server = nz.agent.object([
+        ("type", nz.agent.words("local")),
+        ("command", command),
+        ("enabled", nz.agent.yes(true)),
+        ("environment", environment),
+    ])
+    let agent = nz.agent.object([
+        ("mode", nz.agent.words("primary")),
+        ("prompt", nz.agent.words(system(offered))),
+        ("permission", permission.clone()),
+    ])
+    nz.agent.object([
+        ("autoupdate", nz.agent.yes(false)),
+        ("share", nz.agent.words("disabled")),
+        ("mcp", nz.agent.object([("nuzky", server)])),
+        // In place of OpenCode's own agents, whose prompts are about coding with its shell and files. An agent's rules are
+        // read after every config's, ~/.opencode/opencode.json's included, which OpenCode always loads.
+        ("agent", nz.agent.object([(AGENT, agent)])),
+        ("permission", permission),
+    ])
+}
+
+/// The same for OpenCode 2.
+priv fn config_2(req: nz.agent.TurnRequest, offered: Option<str>) -> nz.serde.Value {
+    let (command, environment) = bridge(req, offered)
+    // OpenCode 2 lets a tool take hours; how long OpenCode 1 does is not documented.
+    for (name, value) in req.mcp.patient_env() { nz.agent.set(mut environment, name, nz.agent.words(value)) }
+    // Without `codemode: false` the tools would be reachable only from Code Mode's `execute`, which is denied. Nuzky's
+    // bridge starts with `initialize`; probing it for a newer protocol first takes from the 2 s OpenCode waits for it
+    // (`Bridge`).
+    let server = nz.agent.object([
+        ("type", nz.agent.words("local")),
+        ("command", command),
+        ("environment", environment),
+        ("codemode", nz.agent.yes(false)),
+        ("protocol", nz.agent.words("legacy")),
+    ])
+    let config = own_config_2()
+    nz.agent.set(mut config, "mcp", nz.agent.object([("servers", nz.agent.object([("nuzky", server)]))]))
+    // The last matching rule wins, and a wholly denied tool is not offered to the model. Only Nuzky's own agent may call
+    // Nuzky's tools, and it is not the default one, which a conversation of the user's own would run as.
+    let permissions = nz.agent.literal("[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"nuzky_*\",\"resource\":\"*\",\"effect\":\"allow\"}]")
+    nz.agent.set(mut config, "agents", agent_2(system(offered), permissions))
+    config
+}
+
+priv fn agent_2(system: str, move permissions: nz.serde.Value) -> nz.serde.Value {
+    let agent = nz.agent.object([
+        ("mode", nz.agent.words("primary")),
+        ("system", nz.agent.words(system)),
+        ("permissions", permissions),
+    ])
+    nz.agent.object([(AGENT, agent)])
+}
+
+/// What OpenCode 2 runs on besides the turn's own agent and tools, also when it only lists its models. Every server of
+/// OpenCode 2, the private one of a turn too, runs the prompts and shell commands the user scheduled in any project once
+/// they are due, unless `automations` is false. `plugins` names OpenCode's own parts that read instruction files and
+/// skills, a second line behind the folders `isolate` sets.
+priv const OWN_CONFIG_2: str = r#"{
+    "update": "disable",
+    "share": "disabled",
+    "snapshots": false,
+    "automations": false,
+    "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+    "policies": [
+        {"action": "mcp.use", "resource": "*", "effect": "deny"},
+        {"action": "mcp.use", "resource": "nuzky", "effect": "allow"},
+        {"action": "skill.use", "resource": "*", "effect": "deny"},
+        {"action": "plugin.use", "resource": "*", "effect": "deny"},
+        {"action": "websearch.use", "resource": "*", "effect": "deny"}
+    ],
+    "plugins": [
+        "-opencode.config.instruction",
+        "-opencode.config.skill",
+        "-opencode.config.compatibility",
+        "-opencode.skill",
+        "-opencode.mcp.skill",
+        "-opencode.home-memory"
+    ]
+}"#
+
+priv fn own_config_2() -> nz.serde.Value { nz.agent.literal(OWN_CONFIG_2) }
+
+/// Where the panel's folder is inside the user's home, as on Windows, OpenCode 1 looks for `.opencode` in every folder
+/// above it and runs the plugins of the one in the home, whatever its settings say. It looks no further than a
+/// repository, so there the folder becomes an empty one.
+priv fn stop_at(cwd: str) needs { nz.sys.Vars, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(home) = nz.agent.home_dir() else { return }
+    // Windows may name the temp folder by its short form, `C:\Users\RUNNER~1\…`.
+    let home = std.sys.Fs.resolve(home) catch { _ => return }
+    let real = std.sys.Fs.resolve(cwd) catch { _ => return }
+    if !std.path.is_under_in(std.path.host_flavor(), real, home) { return }
+    let git = nz.agent.join(cwd, ".git")
+    std.sys.Fs.make_dir_all(nz.agent.join(git, "objects"))?
+    std.sys.Fs.make_dir_all(nz.agent.join(git, "refs"))?
+    std.sys.write_text(nz.agent.join(git, "HEAD"), "ref: refs/heads/main\n")?
+}
+
+/// Keeps the user's own config, instruction files, skills, agents and plugins out, for a turn and for the list of models
+/// alike. Their sign-in stays.
+priv fn isolate(mut c: nz.agent.Command, cwd: str, major: Major) {
+    // OPENCODE_FLAGS turns experiments on over any config.
+    for own in ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "OPENCODE_PERMISSION", "OPENCODE_FLAGS"] {
+        c.unset(own)
+    }
+    // The global config, its AGENTS.md and its plugins stay behind this private folder.
+    c.set("XDG_CONFIG_HOME", cwd)
+    // OpenCode 1 takes its project from PWD, not from its working folder, so Nuzky started from a terminal in a project
+    // would load that project's AGENTS.md and opencode.json.
+    c.set("PWD", cwd)
+    c.set("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
+    // OpenCode always loads ~/.opencode/opencode.json, whose instructions it reads into the prompt and whose MCP servers it
+    // starts. This moves only OpenCode's own home: its data folder with the sign-in, and the home other programs such as
+    // the AWS SDK read their credentials from, stay. A test hook of OpenCode's, so the agent's own permission still holds
+    // should a newer one drop it.
+    c.set("OPENCODE_TEST_HOME", cwd)
+    c.set("OPENCODE_DISABLE_AUTOUPDATE", "true")
+    c.set("OPENCODE_DISABLE_CLAUDE_CODE", "true")
+    // Skills in ~/.agents/skills, which the global config folder does not cover.
+    c.set("OPENCODE_DISABLE_EXTERNAL_SKILLS", "true")
+    if major is .Two { c.set("OPENCODE_CONFIG_CONTENT", nz.agent.json_text(own_config_2())) }
+}
+
+/// The conversation to name to OpenCode. OpenCode 2 also starts a new one under the id it is given, so a turn stopped
+/// before OpenCode said anything goes on with it; OpenCode 1 picks its own.
+priv fn session(req: nz.agent.TurnRequest) -> Option<str> {
+    if req.resume { return .Some(req.session.clone()) }
+    if !is_two(req.version) { return .None }
+    let own = "ses_"
+    for byte in std.bytes.of_str(req.session) { if std.text.is_ascii_alnum(byte) { own.push_byte(byte) } }
+    .Some(own)
+}
+
+/// Whether OpenCode 2 lost the conversation, for which it would start an empty one under the same id without a word. The
+/// ones since Nuzky started are known: those it named, which OpenCode may not have begun when the user stopped them, and
+/// those OpenCode was asked about.
+priv fn gone(req: nz.agent.TurnRequest) -> bool needs { nz.sys.Host, nz.agent.Kept } {
+    let held = nz.agent.Kept.memory()
+    defer nz.agent.let_go(move held)
+    if held.with_mutex({ mut m => m.known.contains(req.session) }) { return false }
+    let c = nz.agent.user_command(req.exe)
+    isolate(mut c, req.cwd, .Two)
+    c.in_dir(req.cwd)
+    c.set("PATH", nz.agent.agent_path())
+    c.add(["session", "export", req.session.clone(), "--standalone"])
+    let .Some(output) = nz.agent.finish(c, .None, std.time.seconds(15)) ?? .None else { return false }
+    !nz.agent.succeeded(output.status) && std.text.from_utf8_lossy(output.stderr.view_of()).contains("Session not found")
+}
+
+/// The message goes on stdin, which `run` reads to its end: as an argument it would be read twice, once from each, and one
+/// starting with `-` would be taken for a flag.
+fn command(req: nz.agent.TurnRequest) -> nz.agent.Command needs { nz.sys.Host, nz.agent.Kept } fails { nz.model.Error } {
+    let major = major(req.version)?
+    if major is .Two && req.resume && gone(req) { fail nz.agent.failed("SESSION_GONE: OpenCode no longer has this chat.") }
+    let offered = offered(req)
+    nz.agent.offer.start(req, offered) catch { e => fail nz.agent.system_error(e, "Preparing the AI panel's folder") }
+    let c = nz.agent.user_command(req.exe)
+    isolate(mut c, req.cwd, major)
+    c.set("PATH", nz.agent.agent_path())
+    c.add(["run", "--format", "json"])
+    if major is .One {
+        stop_at(req.cwd) catch { e => fail nz.agent.system_error(e, "Preparing the AI panel's folder") }
+        c.set("OPENCODE_CONFIG_CONTENT", nz.agent.json_text(config(req, offered)))
+        // Its errors on stderr are the only sign of a request it goes on repeating (`wants_sign_in`).
+        c.add(["--pure", "--print-logs", "--log-level", "ERROR"])
+    } else {
+        c.set("OPENCODE_CONFIG_CONTENT", nz.agent.json_text(config_2(req, offered)))
+        // Its private server's log is the only sign of whether Nuzky's tools were ready (`Bridge`).
+        c.set("OPENCODE_PRINT_LOGS", "1")
+        c.set("OPENCODE_LOG_LEVEL", "INFO")
+        // Otherwise it talks to the user's shared background server, which runs on their own config.
+        c.arg("--standalone")
+    }
+    c.add(["--agent", AGENT])
+    if session(req) is .Some(session) {
+        c.add(["--session", session.clone()])
+        if major is .Two { nz.agent.remember_known(session) }
+    }
+    if req.model is .Some(model) { c.add(["--model", model.clone()]) }
+    // One flag each: `--file a b` would take what follows as more files too.
+    for image in req.prompt.images { c.arg("--file=$image") }
+    c
+}
+
+/// The command that answers one question on stdin without a tool, for the OpenCode `--version` names.
+fn question(exe: str, version: Option<str>, cwd: str, model: Option<str>, system: str) -> nz.agent.Command needs { nz.sys.Host, nz.agent.Kept } fails { nz.model.Error } {
+    let major = major(version)?
+    let c = nz.agent.user_command(exe)
+    isolate(mut c, cwd, major)
+    c.set("PATH", nz.agent.agent_path())
+    c.add(["run", "--format", "json"])
+    let config = own_config_2()
+    if major is .One {
+        stop_at(cwd) catch { e => fail nz.agent.system_error(e, "Preparing the AI's folder") }
+        c.arg("--pure")
+        let permission = nz.agent.literal("{\"*\":\"deny\"}")
+        let agent = nz.agent.object([
+            ("mode", nz.agent.words("primary")),
+            ("prompt", nz.agent.words(system)),
+            ("permission", permission.clone()),
+        ])
+        config = nz.agent.object([
+            ("autoupdate", nz.agent.yes(false)),
+            ("share", nz.agent.words("disabled")),
+            ("agent", nz.agent.object([(AGENT, agent)])),
+            ("permission", permission),
+        ])
+    } else {
+        c.arg("--standalone")
+        let deny = nz.agent.literal("[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"deny\"}]")
+        nz.agent.set(mut config, "agents", agent_2(system, deny))
+    }
+    c.set("OPENCODE_CONFIG_CONTENT", nz.agent.json_text(config))
+    c.add(["--agent", AGENT])
+    if model is .Some(model) { c.add(["--model", model.clone()]) }
+    c
+}
+
+/// What the log of OpenCode 2's private server says of Nuzky's bridge. A server that has not connected 2 s after OpenCode
+/// started it is left out: the model is asked without Nuzky's tools and answers that it has none.
+struct Bridge { booted: Option<u32>, connected: Option<u32> }
+
+fn Bridge.new() -> Bridge { Bridge { booted: .None, connected: .None } }
+
+fn Bridge.line(mut b: Bridge, line: str) {
+    let .Some(at) = log_time(line) else { return }
+    if line.contains("message=\"location services booted\"") && b.booted.is_none() {
+        b.booted = .Some(at)
+    } else if line.contains("message=\"mcp connected\" server=nuzky") && b.connected.is_none() {
+        b.connected = .Some(at)
+    }
+}
+
+priv const DAY_MS: u32 = 86_400_000
+
+priv fn Bridge.in_time(b: Bridge) -> bool {
+    let .Some(at) = b.connected else { return false }
+    match b.booted { .Some(from) => (at + DAY_MS - std.num.min(from, DAY_MS)) % DAY_MS < 2000, .None => true }
+}
+
+/// The time of day a line of OpenCode's log was written, in milliseconds, from `timestamp=2026-12-22T09:01:19.379Z`.
+priv fn log_time(line: str) -> Option<u32> {
+    if !line.starts_with("timestamp=") { return .None }
+    let from = (try line.find("T")).ok()? + 1
+    let rest: view str = line[from..line.len()]
+    let time: view str = rest[0..(try rest.find("Z")).ok()?]
+    let dot = (try time.find(".")).ok()?
+    let seconds = 0u64
+    for part in time[0..dot].clone().split(":") {
+        seconds = seconds * 60 + nz.agent.whole_number(part)?.to_u64()
+        if seconds > 86_400 { return .None }
+    }
+    let millis = nz.agent.whole_number(time[dot + 1..time.len()])?.to_u64()
+    if millis > 86_400_000 { return .None }
+    .Some((seconds * 1000 + millis).to_u32())
+}
+
+const NO_TOOLS: str = "OpenCode answered before Nuzky's tools were ready, so it could not see or edit the project. Try again."
+
+struct Parser {
+    /// The conversation a later turn resumes, from the lines' `sessionID`.
+    session: Option<str>
+    /// Whether OpenCode has kept the conversation: a turn that failed before anything happened cannot be resumed.
+    kept: bool
+    /// Whether OpenCode 2 has yet to show that the model got Nuzky's tools.
+    unproven: bool
+    /// The conversation's list of tools, which later turns find by the conversation OpenCode names.
+    list: Option<str>
+}
+
+const SIGNED_OUT: str = "OpenCode isn't signed in to a provider."
+
+/// OpenCode's free models, which it picks while no provider is signed in, answer only its own app, so in the panel they
+/// need a provider sign-in too.
+priv fn free_model_refused(message: str) -> bool { message.contains("free tier") || message.contains("Free usage limit reached") }
+
+/// OpenCode 1.19 repeats a refused free model for as long as its service asks and prints only a log line.
+fn wants_sign_in(line: str) -> bool { log_line(line) && line.contains("message=\"stream error\"") && free_model_refused(line) }
+
+/// A line of OpenCode's own log, which says nothing to the user.
+fn log_line(line: str) -> bool { line.starts_with("timestamp=") }
+
+priv fn whole(value: nz.serde.Value, path: str) -> Option<i64> {
+    match nz.agent.at(value, path) {
+        .Some(held) => match held {
+            .Unsigned(n) => if n <= std.i64.MAX.to_u64() { .Some(n.to_i64()) } else { .None }
+            .Signed(n) => .Some(n)
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+/// OpenCode 1 names an error with its details in `data`, OpenCode 2 gives it a `type` such as `provider.auth`.
+priv fn code(error: nz.serde.Value, message: str) -> nz.agent.ErrorCode {
+    let status = whole(error, "data.statusCode") ?? whole(error, "status") ?? 0
+    let kind = match nz.agent.text_at(error, "type") { .Some(kind) => kind.to_owned(), .None => nz.agent.str_at(error, "name") }
+    // Without a model of its own choice OpenCode 2 has no provider to ask.
+    let no_provider = kind == "provider.no-route" && message.starts_with("No model is available")
+    // OpenCode 2 calls a refused model `provider.auth` too, where signing in again changes nothing.
+    let refused = kind == "provider.auth" && status == 403
+    let signed_out = (kind == "ProviderAuthError" || kind == "provider.auth" || kind == "provider.free-limit") && !refused
+    if signed_out || status == 401 || no_provider || free_model_refused(message) { return .NotSignedIn }
+    if status == 429 || kind == "provider.quota" || kind == "provider.rate-limit" { return .UsageLimit }
+    if kind.starts_with("provider.") && kind.ends_with("-limit") { return .UsageLimit }
+    .AgentFailed
+}
+
+fn Parser.new(req: nz.agent.TurnRequest) -> Parser needs { std.sys.Fs, nz.agent.Kept } {
+    let parser = Parser { session: session(req), kept: false, unproven: is_two(req.version), list: offered(req) }
+    parser.remember_list()
+    parser
+}
+
+fn Parser.for_question() -> Parser { Parser { session: .None, kept: false, unproven: false, list: .None } }
+
+priv fn Parser.remember_list(p: Parser) needs { nz.agent.Kept } {
+    if p.session is .Some(session) && p.list is .Some(list) { nz.agent.remember_list(session, list) }
+}
+
+/// The conversation the next message resumes, once OpenCode has kept it.
+fn Parser.session(p: Parser) -> Option<str> { if p.kept { p.session.clone() } else { .None } }
+
+/// Whether the turn ended without the model ever having had Nuzky's tools.
+fn Parser.without_tools(p: Parser, bridge: Bridge) -> bool { p.unproven && !bridge.in_time() }
+
+/// The conversation once the turn is over. One the user stopped is there under the id Nuzky named, if any.
+fn Parser.session_after(p: Parser, end: nz.agent.AgentEvent) -> Option<str> {
+    if p.kept || end is .Done { .. } { p.session.clone() } else { .None }
+}
+
+fn Parser.line(mut p: Parser, line: str) -> Vec<nz.agent.Step> needs { nz.agent.Kept } {
+    let v = nz.serde.parse(line) ?? nz.serde.Value.Null
+    let session = nz.agent.str_at(v, "sessionID")
+    if !session.is_empty() && p.session != .Some(session.clone()) {
+        p.session = .Some(session)
+        p.remember_list()
+    }
+    match nz.agent.str_at(v, "type") {
+        "text" => [.Event(nz.agent.says_text(nz.agent.str_at(v, "part.text")))]
+        // `run --format json` reports a tool only once finished, so a completed call arrives running and done in one event
+        // with its input. Another server's tool would mean its config reached into the turn, so Nuzky stops it.
+        "tool_use" => match p.tool(nz.agent.copy_at(v, "part")) { .Some(step) => [step], .None => [] }
+        // OpenCode has saved the message by the time a step starts, so a turn stopped while the model thinks still resumes
+        // with it.
+        "step_start" => {
+            p.kept = true
+            []
+        }
+        "error" => {
+            let what = ""
+            for path in ["error.name", "error.message", "error.data.message"] {
+                if nz.agent.text_at(v, path) is .Some(said) { what = said.to_owned() }
+            }
+            let unnamed = nz.agent.text_at(v, "error.name").is_none() && nz.agent.text_at(v, "error.message").is_none()
+            if unnamed && nz.agent.text_at(v, "error.data.message").is_none() { what = "OpenCode failed." }
+            let message = what.clone()
+            if message.starts_with("Model unavailable") {
+                message.push(". Choose another model, or sign in to its provider with opencode auth login.")
+            }
+            [nz.agent.Step.Fail { code: code(nz.agent.copy_at(v, "error"), what), message }]
+        }
+        _ => []
+    }
+}
+
+fn Parser.tool(mut p: Parser, part: nz.serde.Value) -> Option<nz.agent.Step> {
+    if !nz.agent.says(part, "type", "tool") { return .None }
+    let raw = nz.agent.str_at(part, "tool")
+    if !raw.starts_with("nuzky_") {
+        return .Some(nz.agent.foreign("OpenCode used a tool Nuzky did not give it ($raw), so Nuzky stopped it. Update OpenCode and Nuzky."))
+    }
+    p.unproven = false
+    let done = nz.agent.says(part, "state.status", "completed")
+    let input: Option<nz.serde.Value> = if done { .Some(nz.agent.copy_at(part, "state.input")) } else { .None }
+    let id = match nz.agent.text_at(part, "callID") { .Some(id) => id.to_owned(), .None => nz.agent.str_at(part, "id") }
+    .Some(.Event(nz.agent.tool_event(id, "nuzky.${raw[6..raw.len()]}", if done { .Done } else { .Failed }, input)))
+}
+
+namespace nz.agent
+
+/// Every model of the providers the user is signed in to, as `provider/model`, on the panel's own config as a turn is, so
+/// providers only the user's config adds are not offered.
+pub fn opencode_models(exe: str, version: Option<str>, cwd: str) -> Option<Vec<str>> needs { nz.sys.Host, Kept } {
+    let models: Option<Option<Vec<str>>> = try nz.agent.opencode.models(exe, version, cwd)
+    models ?? .None
+}
+
+namespace nz.agent.opencode
+
+fn models(exe: str, version: Option<str>, cwd: str) -> Option<Vec<str>> needs { nz.sys.Host, nz.agent.Kept } fails { nz.model.Error, std.sys.IoError } {
+    let major = major(version)?
+    std.sys.Fs.make_dir_all(cwd)?
+    if major is .One { stop_at(cwd)? }
+    let c = nz.agent.user_command(exe)
+    isolate(mut c, cwd, major)
+    c.in_dir(cwd)
+    c.set("PATH", nz.agent.agent_path())
+    c.add(["models", if major is .One { "--pure" } else { "--standalone" }])
+    let .Some(output) = nz.agent.finish(c, .None, std.time.seconds(15))? else { return .None }
+    let models: Vec<str> = []
+    for line in std.text.from_utf8_lossy(output.stdout.view_of()).lines() {
+        if line.contains("/") { models.push(nz.unicode.trim(line).to_owned()) }
+    }
+    if nz.agent.succeeded(output.status) && !models.is_empty() { .Some(models) } else { .None }
+}

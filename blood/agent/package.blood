@@ -1,0 +1,13 @@
+/// Runs the agent for one turn of Nuzky's AI panel: the user's own Claude Code, Codex, OpenCode or Antigravity CLI as a
+/// program, or ChatGPT and Claude spoken to from Nuzky itself.
+Package {
+    name: "nz.agent"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+    ]
+    test_deps: [Dep { name: "toml", source: .Blood }]
+}

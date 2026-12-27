@@ -1,0 +1,302 @@
+namespace nz.agent
+
+/// Set for `nuzky mcp` when the agent has Nuzky's instructions from the panel. Codex repeats those of the server with
+/// every tool its model looks up.
+pub const INSTRUCTED_VAR: str = "NUZKY_INSTRUCTED"
+
+/// Codex as `codex exec --json`: the command and a parser of its events.
+namespace nz.agent.codex
+
+/// Everything that would give Codex a tool besides Nuzky's, its image generation and its web search. `-c` rather than
+/// `--disable`, since Codex refuses to start on a feature name it no longer knows but only warns about a setting.
+priv const OFF: [str; 15] = [
+    "approval_policy=\"never\"",
+    // Searches OpenAI's index on OpenAI's servers; "live" would fetch pages as the search goes.
+    "web_search=\"cached\"",
+    "agents.enabled=false",
+    "skills.include_instructions=false",
+    "features.shell_tool=false",
+    "features.apps=false",
+    "features.plugins=false",
+    "features.hooks=false",
+    "features.multi_agent=false",
+    "features.view_image=false",
+    "features.tool_suggest=false",
+    "features.sleep_tool=false",
+    "features.goals=false",
+    "features.browser_use=false",
+    "features.computer_use=false",
+]
+
+/// Every Nuzky tool in every request, for a Codex that does not report the calls its models make from JavaScript in
+/// `exec`, so they show in the panel.
+priv const DIRECT: [str; 1] = ["features.code_mode.direct_only_tool_namespaces=[\"mcp__nuzky\"]"]
+
+/// For a Codex that reports those calls: its models find Nuzky's tools from `exec` when they need them. An answer or a
+/// tool's parameters come whole, where Codex cuts the middle out of a long transcript and the fields out of apply_edits,
+/// and a script waits for a job as long as Nuzky's tools do.
+priv const DEFERRED: [str; 3] = [
+    "tool_output_token_limit=50000",
+    "mcp_servers.nuzky.tool_input_schema_max_bytes=60000",
+    // Over the longest wait for a job, which would else come back as a request a minute.
+    "features.code_mode.default_exec_yield_time_ms=270000",
+]
+
+/// The first Codex that reports the calls made from `exec`, checked with a real model, is 0.178.
+fn defers(version: Option<str>) -> bool {
+    let .Some(version) = version else { return false }
+    let parts = version.split(".")
+    if parts.len() < 2 { return false }
+    match (nz.agent.whole_number(parts[0]), nz.agent.whole_number(parts[1])) {
+        (.Some(major), .Some(minor)) => major > 0 || minor >= 178
+        _ => false
+    }
+}
+
+priv const FROM_EXEC: str = "When you have exec, Nuzky's tools are in it: the guide's get_state is tools.mcp__nuzky__get_state(arguments). Begin every script with the line // @exec: {\"max_output_tokens\": 50000}, and give wait max_tokens 50000, or a long answer loses its middle. Print each answer with for (const part of answer.content) part.type === \"image\" ? image(part) : text(part.text), as a picture printed as text shows nothing. get_state({}), get_transcript({}) and get_guide({topics: [\"cut\"]}) you can call as they are. Before you first call any other tool, read its parameters, of all the tools you are about to use at once: text(ALL_TOOLS.filter(tool => [\"build_captions\", \"inspect_frames\"].includes(tool.name.replace(\"mcp__nuzky__\", \"\")))). The guide's topics name the tools for each kind of work, so never print the whole list. Make calls that do not wait for each other's answers in one script."
+
+/// Reads only what Codex itself needs and writes nothing, so image generation cannot take a user's file as a reference
+/// and send it to OpenAI. The generation is offered only with a paid ChatGPT login. It saves the image under Codex's home
+/// without the sandbox and reports at most a step without the image in --json, so the panel shows only the import that
+/// follows.
+priv const MINIMAL_READS: [str; 3] = [
+    "default_permissions=\"nuzky\"",
+    "permissions.nuzky.filesystem={\":minimal\"=\"read\"}",
+    "features.image_generation=true",
+]
+
+/// Codex's Windows sandbox cannot limit what is read and refuses to start with `MINIMAL_READS`. A read-only sandbox reads
+/// every file, so image generation, the one tool that could send a file away, stays off.
+priv const READ_ONLY: [str; 2] = ["sandbox_mode=\"read-only\"", "features.image_generation=false"]
+
+priv fn limits_reads() -> bool { !(std.os.target() is .Windows) }
+
+priv fn sandbox() -> Vec<str> { if limits_reads() { MINIMAL_READS.to_vec() } else { READ_ONLY.to_vec() } }
+
+priv const IMAGES: str = "When the user asks for a picture that is not in the project, such as a background, a sticker or a cover, you may make it with image_gen.imagegen. Then import the PNG at the path it gives with import_media and place it."
+
+/// More than this does not fit a command line on Windows with the rest, so it goes with the message.
+priv const LONGEST_INSTRUCTIONS: u64 = 18_000
+
+/// What a conversation has to know besides `SYSTEM` when the tools do not come with every request.
+priv fn guidance(req: nz.agent.TurnRequest) -> str { "$FROM_EXEC\n\n${req.mcp.instructions}" }
+
+/// Whether the guidance goes in the developer instructions, where Codex finds it again when it compacts the conversation.
+priv fn in_settings(req: nz.agent.TurnRequest) -> bool {
+    req.mcp.instructions.len() <= LONGEST_INSTRUCTIONS && !nz.agent.claude.by_cmd(req.exe)
+}
+
+/// Nuzky's instructions as the conversation last got them. Codex takes a later process's developer instructions only once
+/// it compacts the conversation, so ones that changed since, as when the creator's style did, go with the next message.
+priv fn told(conversation: str) -> Option<str> needs { nz.agent.Kept } {
+    let held = nz.agent.Kept.memory()
+    defer nz.agent.let_go(move held)
+    held.with_mutex { mut m => m.told.lookup(conversation) }
+}
+
+/// The message as Codex reads it on stdin, after Nuzky's instructions when the conversation does not have them as they
+/// are now. Called directly, the tools bring the instructions of their server with every request.
+fn message(req: nz.agent.TurnRequest) -> str needs { nz.agent.Kept } {
+    let knows = if req.resume { told(req.session) == .Some(req.mcp.instructions.clone()) } else { in_settings(req) }
+    if !defers(req.version) || knows { return req.prompt.text.clone() }
+    "<nuzky_instructions>\nNuzky's instructions as they are now, in place of any earlier ones.\n\n${guidance(req)}\n</nuzky_instructions>\n\n${req.prompt.text}"
+}
+
+/// A TOML string, which a JSON string also is.
+priv fn string(text: str) -> str { nz.agent.json_text(nz.agent.words(text)) }
+
+/// Codex starts itself again in its sandbox to read AGENTS.md, by the path it was started by, and lets the sandbox read
+/// only the file that path leads to. Through a link, such as ~/.local/bin/codex of Codex's own installer, macOS then
+/// refuses to start it. So the real file starts, under the link's name, by which version managers' shims pick the tool. A
+/// script keeps the link, since the system would give it the real file's name instead; Node's codex.js starts Codex by
+/// its real path anyway.
+priv fn start(exe: str) -> nz.agent.Command needs { nz.sys.Host } {
+    if std.os.target() is .Windows { return nz.agent.user_command(exe) }
+    let real = std.sys.Fs.resolve(exe) catch { _ => return nz.agent.user_command(exe) }
+    if real == exe || !nz.agent.executable(real) || script(real) { return nz.agent.user_command(exe) }
+    let c = nz.agent.user_command(real)
+    c.arg0 = .Some(exe.clone())
+    c
+}
+
+priv fn script(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return false }
+    defer std.sys.close_quiet(move fd)
+    let head = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 2, mut head) ?? 0
+    std.bytes.eq(head.view_of(), "#!")
+}
+
+fn command(req: nz.agent.TurnRequest) -> nz.agent.Command needs { nz.sys.Host, nz.agent.Kept } {
+    let c = start(req.exe)
+    c.set("PATH", nz.agent.agent_path())
+    c.arg("exec")
+    if req.resume { c.arg("resume") }
+    // The login and panel-selected model stay; config.toml, with its MCP servers, plugins and rules, does not. Codex still
+    // loads global AGENTS.md: neither ignore flag nor project_doc_max_bytes disables it.
+    c.add(["--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"])
+    let deferred = defers(req.version)
+    let settings = OFF.to_vec()
+    if deferred { settings.append_cloned(DEFERRED.to_vec()) } else { settings.append_cloned(DIRECT.to_vec()) }
+    settings.append_cloned(sandbox())
+    settings.push("mcp_servers.nuzky.command=${string(req.mcp.command)}")
+    settings.push("mcp_servers.nuzky.args=${nz.agent.json_text(nz.agent.all_words(req.mcp.args))}")
+    for (name, value) in req.mcp.patient_env() { settings.push("mcp_servers.nuzky.env.$name=${string(value)}") }
+    if deferred { settings.push("mcp_servers.nuzky.env.${nz.agent.INSTRUCTED_VAR}=\"1\"") }
+    // Codex gives a tool 60 s otherwise.
+    settings.push("mcp_servers.nuzky.tool_timeout_sec=${nz.agent.TOOL_LIMIT_S}")
+    settings.push("mcp_servers.nuzky.required=true")
+    settings.push("mcp_servers.nuzky.default_tools_approval_mode=\"approve\"")
+    let instructions = if limits_reads() { "${nz.agent.SYSTEM} $IMAGES" } else { nz.agent.SYSTEM.clone() }
+    if deferred && in_settings(req) { instructions.push(" ${guidance(req)}") }
+    settings.push("developer_instructions=${string(instructions)}")
+    for setting in settings { c.add(["-c", setting.clone()]) }
+    if req.model is .Some(model) { c.add(["-m", model.clone()]) }
+    if req.effort is .Some(effort) { c.add(["-c", "model_reasoning_effort=${string(effort)}"]) }
+    // One flag each: `--image a b` would take what follows as pictures too.
+    for image in req.prompt.images { c.arg("--image=$image") }
+    if req.resume { c.arg(req.session) }
+    // The message comes on stdin.
+    c.arg("-")
+    c
+}
+
+/// The command that answers one question on stdin without tools, the user's settings or a kept session.
+fn question(exe: str, model: Option<str>, system: str) -> nz.agent.Command needs { nz.sys.Host, nz.agent.Kept } {
+    once(exe, model, system, [])
+}
+
+/// OpenAI's Sound among the apps of the user's ChatGPT account.
+priv const SOUND_APP: str = "apps.connector_openai_audiogen"
+
+/// The command that makes the sound the JSON on stdin describes. Of the apps the user connected to ChatGPT, such as their
+/// mail, it reaches none but Sound, and of Sound's tools none but the two that make a sound.
+fn sound(exe: str, system: str) -> nz.agent.Command needs { nz.sys.Host, nz.agent.Kept } {
+    once(exe, .None, system, [
+        "features.apps=true",
+        "apps._default.enabled=false",
+        "$SOUND_APP.enabled=true",
+        "$SOUND_APP.default_tools_enabled=false",
+        "$SOUND_APP.tools.generate_audio.enabled=true",
+        "$SOUND_APP.tools.get_audio_result.enabled=true",
+        "model_reasoning_effort=\"low\"",
+    ])
+}
+
+priv fn key(setting: str) -> str { setting[0..setting.find("=") ?? setting.len()].clone() }
+
+priv fn once(exe: str, model: Option<str>, system: str, more: [str]) -> nz.agent.Command needs { nz.sys.Host, nz.agent.Kept } {
+    let c = start(exe)
+    c.set("PATH", nz.agent.agent_path())
+    c.add(["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"])
+    let changed: Vec<str> = ["web_search=\"disabled\"", "features.image_generation=false"]
+    changed.append_cloned(more.to_vec())
+    let keys: Vec<str> = []
+    for setting in changed { keys.push(key(setting)) }
+    let usual = OFF.to_vec()
+    usual.append_cloned(sandbox())
+    let settings: Vec<str> = []
+    for setting in usual { if !keys.contains(key(setting)) { settings.push(setting.clone()) } }
+    settings.append_cloned(changed)
+    settings.push("developer_instructions=${string(system)}")
+    for setting in settings { c.add(["-c", setting.clone()]) }
+    if model is .Some(model) { c.add(["-m", model.clone()]) }
+    c.arg("-")
+    c
+}
+
+struct Parser {
+    /// Codex numbers items from item_0 in every process; this keeps a later message's ids apart.
+    turn: u32
+    thread: Option<str>
+    /// Whether Codex has kept the conversation: a turn that failed before anything happened cannot be resumed.
+    kept: bool
+    /// Nuzky's instructions the turn started with, until the conversation has them.
+    told: Option<str>
+}
+
+priv fn code(message: str) -> nz.agent.ErrorCode {
+    if message.contains("401 Unauthorized") || message.contains("sign in again") { return .NotSignedIn }
+    if message.contains("usage limit") || message.contains("spend cap") { return .UsageLimit }
+    .AgentFailed
+}
+
+fn Parser.new(turn: u32) -> Parser { Parser { turn, thread: .None, kept: false, told: .None } }
+
+/// One that remembers the instructions a conversation that needs them from Nuzky got, once Codex has kept the turn.
+fn Parser.telling(turn: u32, req: nz.agent.TurnRequest) -> Parser {
+    Parser { told: if defers(req.version) { .Some(req.mcp.instructions.clone()) } else { .None }, ..Parser.new(turn) }
+}
+
+/// The conversation the next message resumes, once Codex has kept it.
+fn Parser.session(p: Parser) -> Option<str> { if p.kept { p.thread.clone() } else { .None } }
+
+fn Parser.line(mut p: Parser, line: str) -> Vec<nz.agent.Step> needs { nz.agent.Kept } {
+    let steps = p.read(line)
+    if p.kept && p.thread is .Some(thread) && p.told is .Some(told) { nz.agent.remember_told(thread, told) }
+    if p.kept && p.thread.is_some() { p.told = .None }
+    steps
+}
+
+fn Parser.read(mut p: Parser, line: str) -> Vec<nz.agent.Step> {
+    let v = nz.serde.parse(line) ?? nz.serde.Value.Null
+    let kind = nz.agent.str_at(v, "type")
+    match kind {
+        "thread.started" => p.thread = nz.agent.text_at(v, "thread_id").map({ move id => id.to_owned() })
+        "item.started" | "item.updated" | "item.completed" => {
+            if p.item(nz.agent.copy_at(v, "item"), kind == "item.completed") is .Some(step) { return [step] }
+        }
+        "turn.completed" => p.kept = true
+        // Codex retries other errors a few times before it gives up with turn.failed. Without any login it would retry for
+        // half a minute.
+        "error" => {
+            let message = nz.agent.str_at(v, "message")
+            if message.contains("Missing bearer") { return [nz.agent.Step.Fail { code: .NotSignedIn, message }] }
+        }
+        "turn.failed" => {
+            let message = nz.agent.str_at(v, "error.message")
+            let code = code(message)
+            if !(code is .AgentFailed) { return [nz.agent.Step.Fail { code, message }] }
+            return [nz.agent.Step.ResultError { message: if message.is_empty() { "Codex stopped with an error." } else { message } }]
+        }
+        _ => {}
+    }
+    []
+}
+
+fn Parser.item(mut p: Parser, item: nz.serde.Value, completed: bool) -> Option<nz.agent.Step> {
+    let .Some(kind) = nz.agent.text_at(item, "type") else { return .None }
+    let id = "${nz.agent.str_at(item, "id")}@${p.turn}"
+    let tool = nz.agent.str_at(item, "tool")
+    if kind == "agent_message" && completed {
+        p.kept = true
+        return .Some(.Event(nz.agent.says_text(nz.agent.str_at(item, "text"))))
+    }
+    if kind == "reasoning" {
+        p.kept = p.kept || completed
+        return .None
+    }
+    if kind == "mcp_tool_call" && nz.agent.says(item, "server", "nuzky") {
+        p.kept = p.kept || completed
+        let status: nz.agent.ToolStatus = match nz.agent.str_at(item, "status") { "completed" => .Done, "failed" => .Failed, _ => .Running }
+        let input: Option<nz.serde.Value> = if status is .Running { .Some(nz.agent.copy_at(item, "arguments")) } else { .None }
+        return .Some(.Event(nz.agent.tool_event(id, "nuzky.$tool", status, input)))
+    }
+    if kind == "web_search" {
+        p.kept = p.kept || completed
+        let input = nz.agent.web_search_input(nz.agent.copy_at(item, "action"))
+        let query = nz.agent.str_at(item, "query")
+        if input.is_none() && !query.is_empty() { input = .Some(nz.agent.object([("query", nz.agent.words(query))])) }
+        return .Some(.Event(nz.agent.tool_event(id, "web_search", if completed { .Done } else { .Running }, input)))
+    }
+    // codex-cli 0.178.0 reports its own steps too: exec, the JavaScript Code Mode it searches the web and generates images
+    // in, wait for a long exec, and the generation. A search in exec comes as its own web_search.
+    if kind == "tool_call" && (tool == "exec" || tool == "wait" || tool == "image_generation") {
+        p.kept = p.kept || completed
+        return .None
+    }
+    if kind == "agent_message" || kind == "todo_list" || kind == "error" { return .None }
+    // A shell command, a file change, another agent or another server's tool.
+    let what = match nz.agent.text_at(item, "server") { .Some(server) => "$server.$tool", .None => kind.to_owned() }
+    .Some(nz.agent.foreign("Codex used a tool Nuzky did not give it ($what), so Nuzky stopped it. Update Codex and Nuzky."))
+}

@@ -1,0 +1,142 @@
+namespace nz.agent.codex
+
+priv fn run(lines: [str]) -> (Vec<str>, Option<str>) needs { nz.agent.Kept } {
+    let p = Parser.new(7)
+    let out: Vec<str> = []
+    for line in lines { out.append_move(nz.agent.step_lines(p.line(line))) }
+    (out, p.session())
+}
+
+/// Lines from real `codex exec --json` turns of codex-cli 0.162.1, with Nuzky's settings and a stand-in MCP server.
+test "a turn names nuzky calls and keeps the conversation" {
+    provide { nz.agent.Kept.Over(nz.agent.memory()) } {
+        let (events, session) = run([
+        r#"{"type":"thread.started","thread_id":"01a12779-e1a0-7391-8130-1242bc8fb459"}"#,
+        r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  session-flags: `features.goals` is ignored."}}"#,
+        r#"{"type":"turn.started"}"#,
+        r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Zavolám postupně oba nástroje.\n"}}"#,
+        r#"{"type":"item.started","item":{"id":"item_3","type":"mcp_tool_call","server":"nuzky","tool":"get_state","arguments":{},"result":null,"error":null,"status":"in_progress"}}"#,
+        r#"{"type":"item.completed","item":{"id":"item_3","type":"mcp_tool_call","server":"nuzky","tool":"get_state","arguments":{},"result":{"content":[{"type":"text","text":"{\"duration_us\": 12000000, \"tracks\": 1}"}],"structured_content":{"duration_us":12000000,"tracks":1}},"error":null,"status":"completed"}}"#,
+        r#"{"type":"item.started","item":{"id":"item_4","type":"mcp_tool_call","server":"nuzky","tool":"fail","arguments":{},"result":null,"error":null,"status":"in_progress"}}"#,
+        r#"{"type":"item.completed","item":{"id":"item_4","type":"mcp_tool_call","server":"nuzky","tool":"fail","arguments":{},"result":{"content":[{"type":"text","text":"INVALID_RUN: no such run"}],"structured_content":null},"error":null,"status":"failed"}}"#,
+        r#"{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"Hotovo."}}"#,
+        r#"{"type":"turn.completed","usage":{"input_tokens":40990,"cached_input_tokens":29312,"cache_write_input_tokens":0,"output_tokens":60,"reasoning_output_tokens":0}}"#,
+        ])
+        nz.agent.same("events", events, [
+            nz.agent.text_line("Zavolám postupně oba nástroje.\n"),
+            nz.agent.asked_line("item_3@7", "nuzky.get_state", "running", "{}"),
+            nz.agent.tool_line("item_3@7", "nuzky.get_state", "done"),
+            nz.agent.asked_line("item_4@7", "nuzky.fail", "running", "{}"),
+            nz.agent.tool_line("item_4@7", "nuzky.fail", "failed"),
+            nz.agent.text_line("Hotovo."),
+        ])
+        assert session == .Some("01a12779-e1a0-7391-8130-1242bc8fb459")
+    }
+}
+
+test "any tool but nuzkys fails the turn" {
+    provide { nz.agent.Kept.Over(nz.agent.memory()) } {
+        for item in [
+            r#"{"id":"item_1","type":"command_execution","command":"bash -lc ls","aggregated_output":"","exit_code":null,"status":"in_progress"}"#,
+            r#"{"id":"item_1","type":"file_change","changes":[{"path":"x.txt","kind":"add"}],"status":"completed"}"#,
+            r#"{"id":"item_1","type":"mcp_tool_call","server":"ploi","tool":"deploy_site","arguments":{},"result":null,"error":null,"status":"in_progress"}"#,
+            r#"{"id":"item_1","type":"tool_call","tool":"local_shell"}"#,
+        ] {
+            let (events, _) = run(["{\"type\":\"item.started\",\"item\":$item}"])
+            assert events[0].starts_with("AgentFailed: ")
+        }
+    }
+}
+
+priv const CONVERSATION: str = "01a12779-e1a0-7391-8130-1242bc8fb459"
+
+priv fn request(version: Option<str>) -> nz.agent.TurnRequest {
+    let req = nz.agent.a_request(.Codex, "codex", version, CONVERSATION)
+    req.resume = true
+    req.prompt = nz.agent.Message { text: "Cut it", images: ["/tmp/a b.jpg"] }
+    req.mcp = nz.agent.McpServer {
+        command: "/opt/Nuzky \"app\"",
+        args: ["mcp", "--project", "/home/u/a b.nuzky"],
+        env: [("XDG_RUNTIME_DIR", "/run/user/1000")],
+        tools: nz.serde.Value.Null,
+        instructions: "Read the guide.",
+    }
+    req
+}
+
+/// The setting as Codex parses it: TOML that reads back as what Nuzky meant.
+priv fn setting(args: [str], key: str) -> Option<nz.serde.Value> {
+    for arg in args {
+        if !arg.starts_with("$key=") { continue }
+        let table = toml.parse("v = ${arg[key.len() + 1..arg.len()]}") catch { toml.Error { .. } => return .None }
+        return .Some(nz.agent.copy_at(nz.agent.literal(toml.encode_json(table, false)), "v"))
+    }
+    .None
+}
+
+priv fn is_windows() -> bool { std.os.target() is .Windows }
+
+test "the command gives codex only nuzkys tools and resumes by its id" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let args = command(request(.Some("0.177.0"))).args
+        nz.agent.same("start", args.view_of()[0..3], ["exec", "resume", "--json"])
+        nz.agent.same("end", args.view_of()[args.len() - 3..args.len()], ["--image=/tmp/a b.jpg", CONVERSATION, "-"])
+        assert args.contains("--ignore-user-config") && args.contains("features.shell_tool=false")
+        assert setting(args, "sandbox_mode").is_some() == is_windows()
+        let want: Vec<(str, str)> = [
+            ("mcp_servers.nuzky.command", "\"/opt/Nuzky \\\"app\\\"\""),
+            ("mcp_servers.nuzky.args", "[\"mcp\",\"--project\",\"/home/u/a b.nuzky\"]"),
+            ("mcp_servers.nuzky.env.XDG_RUNTIME_DIR", "\"/run/user/1000\""),
+            ("features.image_generation", if is_windows() { "false" } else { "true" }),
+            ("web_search", "\"cached\""),
+        ]
+        if is_windows() {
+            want.push(("developer_instructions", nz.agent.json_text(nz.agent.words(nz.agent.SYSTEM))))
+            want.push(("sandbox_mode", "\"read-only\""))
+        } else {
+            want.push(("developer_instructions", nz.agent.json_text(nz.agent.words("${nz.agent.SYSTEM} $IMAGES"))))
+            want.push(("default_permissions", "\"nuzky\""))
+            want.push(("permissions.nuzky.filesystem", "{\":minimal\":\"read\"}"))
+        }
+        for (key, json) in want { std.test.assert_eq(key, nz.agent.json_text(setting(args, key) ?? nz.serde.Value.Null), json) }
+    }
+}
+
+/// Whether Codex gets the guidance in its settings and with the message.
+priv fn told_where(req: nz.agent.TurnRequest) -> (bool, bool) needs { nz.sys.Host, nz.agent.Kept } {
+    let settings = setting(command(req).args, "developer_instructions") ?? nz.serde.Value.Null
+    let guidance = guidance(req)
+    ((settings.as_str() ?? "").ends_with(guidance), message(req).contains(guidance))
+}
+
+test "a codex that reports calls from exec finds the tools there and always has the instructions of now" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let direct = "features.code_mode.direct_only_tool_namespaces"
+        let olds: Vec<Option<str>> = [.Some("0.177.4"), .Some("nightly"), .None]
+        for old in olds {
+            let req = request(old)
+            assert setting(command(req).args, direct).is_some()
+            std.test.assert_eq("message", message(req), "Cut it")
+        }
+        let resumed = request(.Some("0.178.0"))
+        let new = request(.Some("0.178.0"))
+        new.resume = false
+        assert setting(command(new).args, direct).is_none()
+        assert told_where(new) == (true, false)
+        // One begun before Nuzky started or on an older Codex.
+        assert told_where(resumed) == (true, true)
+        let p = Parser.telling(7, resumed)
+        let _ = p.line("{\"type\":\"thread.started\",\"thread_id\":\"$CONVERSATION\"}")
+        assert told_where(resumed) == (true, true)
+        let _ = p.line("{\"type\":\"turn.completed\"}")
+        assert told_where(resumed) == (true, false)
+        resumed.mcp.instructions = "Read the guide. No captions."
+        assert message(resumed).contains("No captions.") && message(resumed).ends_with("\n\nCut it")
+        // What does not fit a command line goes with the first message.
+        let long = new.clone()
+        long.mcp.instructions = "é".repeat(LONGEST_INSTRUCTIONS)
+        assert told_where(long) == (false, true)
+        new.exe = "codex.cmd"
+        assert told_where(new) == (false, true)
+    }
+}

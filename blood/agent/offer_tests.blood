@@ -1,0 +1,44 @@
+namespace nz.agent.offer
+
+priv const CATALOG: str = r#"[
+    {"name": "get_guide", "_meta": {"nuzky/always": true}},
+    {"name": "analyze", "_meta": {"nuzky/topics": ["cut", "zoom"]}},
+    {"name": "rough_cut", "_meta": {"nuzky/topics": ["cut"]}},
+    {"name": "get_waveform", "_meta": {"nuzky/topics": ["cut-steps"]}},
+    {"name": "apply_edits", "_meta": {"nuzky/topics": ["edits"]}},
+    {"name": "relink_media", "_meta": {"nuzky/topics": []}}
+]"#
+
+priv fn spoken(json: str) -> Vec<nz.serde.Value> {
+    let out: Vec<nz.serde.Value> = []
+    for item in nz.agent.items(nz.agent.literal(json)) { out.push(item.to_owned()) }
+    out
+}
+
+/// The same steps as ChatGPT's and as Claude's conversations keep them.
+priv fn conversations(name: str, arguments: str, answer: str) -> Vec<Vec<nz.serde.Value>> {
+    let written = nz.agent.json_text(nz.agent.words(arguments))
+    [
+        spoken("[{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"Prefer rough_cut to apply_edits.\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Cut it\"}]},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"$name\",\"arguments\":$written},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"$answer\"}]"),
+        spoken("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Cut it\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"$name\",\"input\":$arguments}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":[{\"type\":\"text\",\"text\":\"$answer\"}]}]}]"),
+    ]
+}
+
+test "a topic gives the tools of its work and an answer or use tools any other" {
+    let catalog = nz.agent.literal(CATALOG)
+    for (name, arguments, answer, tools) in [
+        ("get_guide", "{\"topics\":[\"cut\"]}", "Only when a file is missing, relink_media.", "analyze rough_cut"),
+        ("get_guide", "{\"topics\":[\"cut-steps\"]}", "", "get_waveform"),
+        ("get_guide", "{\"edits\":[\"trimClip\"]}", "", "apply_edits"),
+        ("get_state", "{}", "Fix it with relink_media.", "relink_media"),
+        (MORE, "{\"names\":[\"relink_media\",\"get_waveform\"]}", "", "get_waveform relink_media"),
+    ] {
+        for conversation in conversations(name, arguments, answer) {
+            std.test.assert_eq(name, std.text.join(nz.agent.needed_tools(catalog, conversation), " "), tools)
+            assert !searches(conversation)
+        }
+    }
+    for conversation in conversations(MORE, "{\"names\":[\"$WEB\"]}", "") {
+        assert searches(conversation) && nz.agent.needed_tools(catalog, conversation).is_empty()
+    }
+}

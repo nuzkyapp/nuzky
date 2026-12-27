@@ -1,0 +1,340 @@
+/// Gemini as Google's Antigravity CLI, `agy` in print mode with stream-json in and out: the custom agent it runs as, the
+/// command and a parser of its events. Google's Antigravity terms allow running the unmodified CLI headless and
+/// configuring it through its own custom agents and MCP servers. Shapes come from agy 1.5.21 against a scripted Gemini API
+/// (docs/research/2026-12-01-antigravity-panel.md).
+namespace nz.agent.antigravity
+
+priv const AGENT: str = "nuzky-panel"
+
+/// Nuzky's MCP server as the agent names it. Not `nuzky`, which Connect gives the one in agy's own settings for a terminal:
+/// a server there under the same name would take the agent's calls, on whichever project it attaches to.
+priv const SERVER: str = "nuzky-panel"
+
+/// The prefix agy gives the tools of the agent's MCP server when it offers them directly.
+priv const PREFIX: str = "mcp_nuzky-panel_"
+
+/// agy's own web search, which asks Gemini with Google Search on Google's servers and sends only the query.
+priv const SEARCH: str = "search_web"
+
+/// How agy calls an MCP server's tools that it does not offer directly.
+priv const CALL: str = "call_mcp_tool"
+
+priv const CALLS: str = "Call Nuzky's tools with call_mcp_tool: ServerName \"nuzky-panel\", ToolName one of the tools under \"Nuzky's tools\" below, and Arguments as its Arguments schema says. A long answer comes in parts: read all of them with read_more, in one step, before you act on it."
+
+/// The custom agent the turn runs as, in its own workspace folder. `excludeDefaultComponents` drops agy's built-in tools
+/// and prompt, `inheritCustomizations: false` the user's rules, skills, plugins, hooks and MCP servers. agy offers the
+/// model up front only as many MCP tools as fit a budget of its own, and drops the rest, apply_edits always among them;
+/// left to load lazily, every tool stays reachable through call_mcp_tool, with its schema here in the prompt, since the
+/// model has no file tools to read the schemas agy keeps. agy still starts the user's own MCP servers, but refuses a call
+/// to any of them.
+priv fn agent(req: nz.agent.TurnRequest) -> str {
+    let env = nz.serde.Value.new_object()
+    for (name, value) in req.mcp.env { nz.agent.set(mut env, name, nz.agent.words(value)) }
+    let server = nz.agent.object([
+        ("name", nz.agent.words(SERVER)),
+        ("command", nz.agent.words(req.mcp.command)),
+        ("args", nz.agent.all_words(req.mcp.args)),
+        ("env", env),
+    ])
+    let tools: Vec<str> = []
+    for t in nz.agent.items(req.mcp.tools) {
+        let arguments = nz.agent.json_text(nz.agent.copy_at(t, "inputSchema"))
+        tools.push("## ${nz.agent.str_at(t, "name")}\n${nz.agent.str_at(t, "description")}\nArguments: $arguments")
+    }
+    // JSON values are YAML too, so paths and names need no escaping of their own.
+    let servers = nz.agent.json_text(nz.serde.Value.List([server]))
+    "---\nname: $AGENT\ndescription: \"Nuzky's AI panel\"\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\ninheritCustomizations: false\ntools: [\"$SEARCH\"]\nmcpServers: $servers\n---\n${nz.agent.SYSTEM} $CALLS\n\n${req.mcp.instructions}\n\n# Nuzky's tools\n\n${std.text.join(tools, "\n\n")}\n"
+}
+
+priv fn plain_id(id: str) -> bool {
+    for byte in std.bytes.of_str(id) { if !std.text.is_ascii_alnum(byte) && byte != '-' { return false } }
+    !id.is_empty()
+}
+
+priv fn write_agent(dir: str, text: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let agents = nz.agent.join(nz.agent.join(dir, ".agents/agents"), AGENT)
+    std.sys.Fs.make_dir_all(agents) catch { e => fail nz.agent.system_error(e, "Creating Gemini's folder") }
+    std.sys.write_text(nz.agent.join(agents, "agent.md"), text) catch { e => fail nz.agent.system_error(e, "Writing Gemini's instructions") }
+}
+
+/// The turn's own workspace in the panel's folder, with the agent in it: a folder per conversation, so two windows' turns
+/// never read each other's project.
+fn workspace(req: nz.agent.TurnRequest) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    if !plain_id(req.session) { fail nz.agent.failed("Antigravity CLI named its conversation in a way Nuzky can't use. Start a new chat.") }
+    let dir = nz.agent.join(nz.agent.join(req.cwd, "antigravity"), req.session)
+    write_agent(dir, agent(req))?
+    dir
+}
+
+priv const ANSWERS_AS: [str; 6] = ["--input-format", "stream-json", "--output-format", "stream-json", "--agent", AGENT]
+
+fn command(req: nz.agent.TurnRequest) -> nz.agent.Command needs { nz.sys.Vars, std.sys.Fs } {
+    let c = nz.agent.user_command(req.exe)
+    // Signed out, agy opens the browser at Google's sign-in and waits for a code it can't read here. It finds the browser
+    // by its PATH, and reads the macOS Keychain by its full path, so without one it only says so on stderr.
+    c.unset("PATH")
+    c.add(ANSWERS_AS)
+    // For this run only, never saved: Nuzky's tools without asking before each.
+    c.add(["--settings", "{\"permissions\":{\"allow\":[\"mcp($SERVER/*)\"]}}"])
+    if req.resume { c.add(["--conversation", req.session.clone()]) }
+    if req.model is .Some(model) { c.add(["--model", model.clone()]) }
+    if req.effort is .Some(effort) { c.add(["--effort", effort.clone()]) }
+    c
+}
+
+/// The folder of a `question`, with the agent that answers it, without any tool.
+fn question_workspace(cwd: str, system: str) -> str needs { std.sys.Fs, std.sys.Process } fails { nz.model.Error } {
+    let dir = nz.agent.join(nz.agent.join(cwd, "antigravity"), "question-${std.sys.Process.pid()}")
+    write_agent(dir, "---\nname: $AGENT\ndescription: \"Nuzky's questions\"\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\ninheritCustomizations: false\ntools: []\n---\n$system\n")?
+    dir
+}
+
+/// The command that answers one question on stdin.
+fn question(exe: str, model: Option<str>) -> nz.agent.Command needs { nz.sys.Vars, std.sys.Fs } {
+    let c = nz.agent.user_command(exe)
+    c.unset("PATH")
+    c.add(ANSWERS_AS)
+    if model is .Some(model) { c.add(["--model", model.clone()]) }
+    c
+}
+
+/// The message as agy's stream-json takes it, one line; it takes text only.
+fn message(text: str) -> str {
+    let part = nz.agent.object([("type", nz.agent.words("text")), ("text", nz.agent.words(text))])
+    let said = nz.agent.object([("role", nz.agent.words("user")), ("content", nz.serde.Value.List([part]))])
+    "${nz.agent.json_text(nz.agent.object([("event", nz.agent.words("user")), ("message", said)]))}\n"
+}
+
+/// What agy prints on stderr when it has no Google sign-in and would wait for one.
+fn wants_sign_in(line: str) -> bool { line.starts_with("Authentication required") }
+
+const SIGNED_OUT: str = "Antigravity CLI isn't signed in to Google."
+
+struct Parser {
+    /// agy numbers steps within the conversation; the pid keeps a later process's ids apart anyway.
+    pid: u32
+    /// Nuzky's tools by their own names, which the guide uses and the model now and then calls.
+    nuzky: Vec<str>
+    conversation: Option<str>
+    /// Whether agy has kept the message: a turn that failed before it did cannot be resumed.
+    kept: bool
+    log: Option<Log>
+}
+
+/// agy's own record of the conversation, the only place that says what its model got for a call: its output names the call
+/// without the answer.
+struct Log {
+    path: str
+    read: u64
+    /// The steps it holds so far, each with whether the model got less than the whole answer. Calls made at once can be in
+    /// it before the output says that they finished.
+    steps: Map<u64, bool>
+    /// Finished calls the record has not told about yet, by step.
+    waiting: Vec<(u64, str)>
+}
+
+/// Whether agy gave its model a file's path in place of an answer, or only the start of one.
+priv fn kept_back(content: str) -> bool {
+    let answer = content.clone()
+    if (try content.find("\nCompleted At: ")) is .Ok(from) {
+        let rest = content[from + 15..content.len()].clone()
+        if (try rest.find("\n")) is .Ok(end) { answer = rest[end + 1..rest.len()].clone() }
+    }
+    // agy says first how long a slow call took.
+    if answer.starts_with("Duration: ") {
+        if (try answer.find("\n")) is .Ok(end) { answer = answer[end + 1..answer.len()].clone() }
+    }
+    answer.starts_with("The output was large and was saved to: ")
+        || answer.starts_with("The tool's output was truncated ")
+        || (answer.starts_with("[{\"uri\":") && answer.contains("[Resource offloaded to file:"))
+}
+
+fn Log.at(path: str) -> Log { Log { path: path.clone(), read: 0, steps: Map.new<u64, bool>(), waiting: [] } }
+
+priv fn Log.new(conversation: str) -> Option<Log> needs { nz.sys.Vars } {
+    if !plain_id(conversation) { return .None }
+    let kept = nz.agent.join(nz.agent.home_dir()?, ".gemini/antigravity-cli/brain/$conversation")
+    .Some(Log.at("$kept/.system_generated/logs/transcript.jsonl"))
+}
+
+/// The first finished call whose answer did not reach the model whole.
+priv fn Log.kept_back(mut l: Log) -> Option<str> needs { std.sys.Fs } {
+    if l.waiting.is_empty() { return .None }
+    // Without a record there is nothing to tell by.
+    let _ = try l.read_on()
+    let found: Option<str> = .None
+    let left: Vec<(u64, str)> = []
+    for (step, tool) in l.waiting {
+        match l.steps.lookup(step) {
+            .Some(back) => if back && found.is_none() { found = .Some(tool.clone()) }
+            .None => left.push((step, tool.clone()))
+        }
+    }
+    l.waiting = left
+    found
+}
+
+priv fn Log.read_on(mut l: Log) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(l.path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    let new = std.bytes.Bytes.new()
+    while std.sys.Fs.read_at(fd, l.read + new.len(), 1 << 20, mut new)? > 0 { }
+    // The last line may be half written.
+    let bytes = new.view_of()
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != '\n' { end -= 1 }
+    l.read += end
+    let from = 0u64
+    for i in 0..end {
+        if bytes[i] != '\n' { continue }
+        let step = nz.serde.parse(bytes[from..i]) ?? nz.serde.Value.Null
+        from = i + 1
+        // A step can be there before it is done.
+        if !nz.agent.says(step, "status", "DONE") && !nz.agent.says(step, "status", "ERROR") { continue }
+        if whole(step, "step_index") is .Some(index) { l.steps.insert(index, kept_back(nz.agent.str_at(step, "content"))) }
+    }
+}
+
+priv fn whole(value: nz.serde.Value, path: str) -> Option<u64> {
+    let held = nz.agent.at(value, path)?
+    held.as_u64()
+}
+
+priv fn usage_limit(error: str) -> bool {
+    error.contains("RESOURCE_EXHAUSTED") || error.contains("Error 429") || std.text.ascii_lower_str(error).contains("quota")
+}
+
+fn Parser.new(pid: u32, req: nz.agent.TurnRequest) -> Parser {
+    let nuzky: Vec<str> = []
+    for tool in nz.agent.items(req.mcp.tools) { if tool.text("name") is .Some(name) { nuzky.push(name.to_owned()) } }
+    Parser { pid, nuzky, ..Parser.for_question() }
+}
+
+fn Parser.for_question() -> Parser { Parser { pid: 0, nuzky: [], conversation: .None, kept: false, log: .None } }
+
+/// The conversation the next message resumes, once agy has kept it.
+fn Parser.session(p: Parser) -> Option<str> { if p.kept { p.conversation.clone() } else { .None } }
+
+fn Parser.line(mut p: Parser, line: str) -> Vec<nz.agent.Step> needs { nz.sys.Vars, std.sys.Fs } {
+    let steps = p.event(line)
+    let .Some(log) = std.mem.replace(mut p.log, .None) else { return steps }
+    let back = log.kept_back()
+    p.log = .Some(log)
+    let .Some(tool) = back else { return steps }
+    let what = match tool {
+        "get_transcript" => "transcript"
+        "get_guide" => "guide it works by"
+        "get_state" => "project state"
+        _ => "answer it asked Nuzky for"
+    }
+    let out: Vec<nz.agent.Step> = [nz.agent.foreign("Gemini didn't get the whole $what, so Nuzky stopped it.\nAntigravity CLI kept Nuzky's answer to $tool in a file instead of giving it to the model, which would have gone on by a part of it. What it changed before that can be undone. Update Nuzky, or choose another agent.")]
+    out.append_move(move steps)
+    out
+}
+
+fn Parser.event(mut p: Parser, line: str) -> Vec<nz.agent.Step> needs { nz.sys.Vars } {
+    let v = nz.serde.parse(line) ?? nz.serde.Value.Null
+    match nz.agent.str_at(v, "event") {
+        "init" => {
+            let id = nz.agent.str_at(v, "conversation_id")
+            p.conversation = if id.is_empty() { .None } else { .Some(id.clone()) }
+            p.log = Log.new(id)
+            // Its tool list there is every built-in agy has, not what the agent offers, so only the agent tells.
+            if !nz.agent.says(v, "init.agent", AGENT) {
+                return [nz.agent.foreign("Antigravity CLI didn't run as Nuzky's agent, so Nuzky stopped it. Update Antigravity CLI and Nuzky.")]
+            }
+        }
+        "step_update" => {
+            let s = nz.agent.copy_at(v, "step_update")
+            match nz.agent.str_at(s, "step_type") {
+                "user_input" => if nz.agent.says(s, "state", "DONE") { p.kept = true }
+                "agent_response" => {
+                    let text = nz.agent.str_at(s, "text_delta")
+                    if !text.is_empty() { return [.Event(nz.agent.says_text(text))] }
+                }
+                "tool" => {
+                    p.note_call(s)
+                    if p.tool(s) is .Some(step) { return [step] }
+                }
+                _ => {}
+            }
+        }
+        "result" => if !nz.agent.says(v, "result.status", "SUCCESS") {
+            let error = nz.agent.str_at(v, "result.error")
+            if error.contains("authentication") { return [nz.agent.Step.Fail { code: .NotSignedIn, message: SIGNED_OUT }] }
+            if usage_limit(error) { return [nz.agent.Step.Fail { code: .UsageLimit, message: error }] }
+            return [nz.agent.Step.ResultError { message: if error.is_empty() { "Antigravity CLI stopped with an error." } else { error } }]
+        }
+        _ => {}
+    }
+    []
+}
+
+/// Keeps a finished call of Nuzky's tools until the record tells what the model got for it.
+priv fn Parser.note_call(mut p: Parser, s: nz.serde.Value) {
+    let finished = nz.agent.says(s, "state", "DONE") || nz.agent.says(s, "state", "ERROR")
+    if !finished || !nz.agent.says(s, "tool_info.parameters.ServerName", SERVER) { return }
+    let .Some(step) = whole(s, "step_index") else { return }
+    let what = match nz.agent.text_at(s, "tool_info.parameters.ToolName") {
+        .Some(tool) => tool.to_owned()
+        .None => match nz.agent.text_at(s, "tool_info.parameters.Uri") { .Some(uri) => uri.to_owned(), .None => "tool" }
+    }
+    let .Some(log) = std.mem.replace(mut p.log, .None) else { return }
+    log.waiting.push((step, what))
+    p.log = .Some(log)
+}
+
+priv fn Parser.tool(p: Parser, s: nz.serde.Value) -> Option<nz.agent.Step> {
+    let raw = nz.agent.text_at(s, "tool_name")?.to_owned()
+    let status: nz.agent.ToolStatus = match nz.agent.str_at(s, "state") {
+        "ACTIVE" => .Running
+        "DONE" => .Done
+        "ERROR" => .Failed
+        _ => return .None
+    }
+    let params = nz.agent.copy_at(s, "tool_info.parameters")
+    let nuzky = nz.agent.says(params, "ServerName", SERVER)
+    let id = "${p.pid}-${nz.agent.json_text(nz.agent.copy_at(s, "step_index"))}"
+    let running = status is .Running
+    if raw == CALL && nuzky {
+        if nz.agent.text_at(params, "ToolName") is .Some(tool) {
+            // The rest of an answer whose step the panel shows already.
+            if tool == "read_more" { return .None }
+            let input = if nz.agent.has(params, "Arguments") { nz.agent.copy_at(params, "Arguments") } else { nz.serde.Value.new_object() }
+            return .Some(.Event(nz.agent.tool_event(id, "nuzky.$tool", status, if running { .Some(input) } else { .None })))
+        }
+    }
+    if raw == SEARCH {
+        let input = nz.agent.object([("query", nz.agent.copy_at(params, "query"))])
+        return .Some(.Event(nz.agent.tool_event(id, "web_search", status, if running { .Some(input) } else { .None })))
+    }
+    // manage_task, which agy keeps for every agent, lists and ends background tasks, and none of the agent's tools starts
+    // one; Nuzky's resources are its guide and the creator's style. A Nuzky tool called directly fails as unknown, and the
+    // model calls it again through call_mcp_tool.
+    if raw == "manage_task" || (nuzky && (raw == "list_resources" || raw == "read_resource")) { return .None }
+    for tool in p.nuzky { if raw == tool || raw == "$PREFIX$tool" { return .None } }
+    let what = match nz.agent.text_at(params, "ServerName") { .Some(server) => "$raw on $server", .None => raw }
+    .Some(nz.agent.foreign("Gemini used a tool Nuzky did not give it ($what), so Nuzky stopped it. Update Antigravity CLI and Nuzky."))
+}
+
+/// Removes the turn's workspace once agy has ended; its conversation lives in agy's own folder.
+fn clean(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(dir) }
+
+namespace nz.agent
+
+/// The longest answer agy 1.6.3 hands its model. It keeps a longer one in a file and gives the model only its path, which
+/// the agent has no tool to open, so Nuzky's bridge splits answers to fit
+/// (docs/research/2026-12-24-gemini-long-answers.md).
+pub const ANTIGRAVITY_ANSWER_BYTES: u64 = 10_240
+
+/// The models agy lists for the account, one `id<TAB>name` per line; each names its effort, so none is chosen apart.
+pub fn antigravity_models(stdout: [u8]) -> Vec<(str, str)> {
+    let models: Vec<(str, str)> = []
+    for line in std.text.from_utf8_lossy(stdout).lines() {
+        let at = line.find("\t") catch { _ => continue }
+        let id: view str = nz.unicode.trim(line[0..at])
+        let name: view str = nz.unicode.trim(line[at + 1..line.len()])
+        if !id.is_empty() && !name.is_empty() { models.push((id.to_owned(), name.to_owned())) }
+    }
+    models
+}

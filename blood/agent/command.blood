@@ -1,0 +1,79 @@
+namespace nz.agent
+
+/// A program to start and what it gets that differs from this process. `on_host` and `run` take it; `Command.system`
+/// makes the one that `std.sys` starts.
+@derive(Eq, Show)
+pub struct Command {
+    pub program: str
+    pub args: Vec<str> = []
+    /// Variables to set, or with `.None` to go without.
+    pub env: nz.serde.Sorted<Option<str>>
+    pub cwd: Option<str> = .None
+    /// The name the program finds itself started by, when it is not `program`.
+    pub arg0: Option<str> = .None
+}
+
+pub fn Command.new(program: str) -> Command {
+    Command { program: program.clone(), env: nz.serde.Sorted.new<Option<str>>() }
+}
+
+pub fn Command.arg(mut c: Command, arg: str) { c.args.push(arg.clone()) }
+
+pub fn Command.add(mut c: Command, args: [str]) { for arg in args { c.args.push(arg.clone()) } }
+
+pub fn Command.set(mut c: Command, name: str, value: str) { c.env.insert(name.clone(), .Some(value.clone())) }
+
+pub fn Command.unset(mut c: Command, name: str) { c.env.insert(name.clone(), .None) }
+
+pub fn Command.in_dir(mut c: Command, dir: str) { c.cwd = .Some(dir.clone()) }
+
+/// The command as `std.sys` starts it, with every variable it gets written out.
+pub fn Command.system(c: Command) -> std.sys.Command needs { nz.sys.Vars, std.sys.Fs } {
+    let program = found_by_path(c)
+    let args = c.args.clone()
+    if c.arg0 is .Some(name) {
+        // `exec -a` is the only way to another name without a call of its own, and leaves the process as it is.
+        args = ["-p", "-c", "exec -a \"$$0\" \"$$@\"", name.clone(), program]
+        for arg in c.args { args.push(arg.clone()) }
+        program = "/bin/bash"
+    }
+    let out = std.sys.command(program)
+    out.args = args
+    if c.cwd is .Some(dir) { out.cwd = dir.clone() }
+    if c.env.len() > 0 { out.env = .Some(whole_env(c.env)) }
+    out
+}
+
+/// A bare name is looked up in the `PATH` the program gets, not in this process's.
+priv fn found_by_path(c: Command) -> str needs { std.sys.Fs } {
+    if c.program.contains("/") || std.os.target() is .Windows { return c.program.clone() }
+    let .Some(set) = c.env.get("PATH") else { return c.program.clone() }
+    if set is .Some(path) {
+        for dir in split_path(path.clone()) {
+            let place = join(dir, c.program)
+            if executable(place) { return place }
+        }
+    }
+    c.program.clone()
+}
+
+priv fn whole_env(changes: nz.serde.Sorted<Option<str>>) -> Vec<str> needs { nz.sys.Vars } {
+    let out: Vec<str> = []
+    for entry in nz.sys.Vars.all() {
+        let name = std.text.from_utf8_lossy(entry.key.view_of())
+        if changes.find(name).is_none() { out.push("$name=${std.text.from_utf8_lossy(entry.value.view_of())}") }
+    }
+    for i in 0..changes.len() {
+        if changes.values[i] is .Some(value) { out.push("${changes.keys[i]}=$value") }
+    }
+    out
+}
+
+/// The folders of a `PATH`, as `std::env::split_paths`.
+fn split_path(path: str) -> Vec<str> { path.split(if std.os.target() is .Windows { ";" } else { ":" }) }
+
+/// `Path::join`.
+fn join(dir: str, name: str) -> str {
+    if name.starts_with("/") || dir.is_empty() { return name.clone() }
+    if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+}

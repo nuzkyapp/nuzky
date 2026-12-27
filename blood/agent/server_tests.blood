@@ -1,0 +1,275 @@
+/// A server on this computer that answers each request with the next of the answers it was given, and remembers what it
+/// was asked. It ends when its input does, so also with a test that failed.
+namespace nz.agent
+
+priv const SCRIPT: str = r#"
+import http.server, json, os, sys, threading, time
+
+replies = json.loads(sys.stdin.readline())
+seen = []
+
+class Answers(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        body = json.dumps(seen).encode()
+        if self.path != "/seen":
+            seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}})
+            body = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
+        self.close_connection = True
+        if not replies:
+            self.send_response(599)
+            self.end_headers()
+            return
+        reply = replies.pop(0)
+        self.send_response(reply["status"])
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("x-request-id", "req-test")
+        for name, value in reply.get("headers", {}).items():
+            self.send_header(name, value)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for piece in reply["pieces"]:
+            self.wfile.write(piece.encode())
+            self.wfile.flush()
+            time.sleep(reply.get("between", 0))
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, *_):
+        pass
+
+server = Server(("127.0.0.1", 0), Answers)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print(server.server_port, flush=True)
+sys.stdin.read()
+os._exit(0)
+"#
+
+linear struct Server { api: str, child: std.sys.IoChild }
+
+/// `replies`: `{"status", "pieces", "headers", "between"}` for each request, in order.
+fn Server.new(replies: [str]) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("/usr/bin/env")
+    command.args = ["python3", "-I", "-c", SCRIPT]
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    errdefer child.abort()
+    child.write_all("[${std.text.join(replies.to_vec(), ",")}]\n")?
+    let said = std.bytes.Bytes.new()
+    while !(said.to_str() ?? "").contains("\n") {
+        if child.read_stdout_some(mut said)? == 0 { fail std.sys.io(.UnexpectedEof, "the server") }
+    }
+    Server { api: "http://127.0.0.1:${(said.to_str() ?? "").trim()}", child: move child }
+}
+
+/// The requests so far.
+fn Server.seen(s: Server) -> nz.serde.Value needs { nz.sys.Http } {
+    let answer = nz.sys.send(nz.sys.HttpOptions { https_only: false }, nz.sys.Request { url: "${s.api}/seen" }, 16 << 20) ?? {
+        return nz.serde.Value.Null
+    }
+    literal(std.text.from_utf8_lossy(answer.body.view_of()))
+}
+
+/// The bodies of the requests so far.
+fn Server.bodies(s: Server) -> Vec<nz.serde.Value> needs { nz.sys.Http } {
+    let out: Vec<nz.serde.Value> = []
+    for request in items(s.seen()) { out.push(copy_at(request, "body")) }
+    out
+}
+
+fn Server.close(move s: Server) needs { std.sys.Process } {
+    let Server { child, .. } = move s
+    child.close_stdin()
+    let _ = try child.close_exit()
+}
+
+/// An answer with server-sent events.
+fn sse(events: [str]) -> str {
+    let body = ""
+    for event in events { body.push("event: ${str_at(literal(event), "type")}\ndata: $event\n\n") }
+    reply(200, body)
+}
+
+fn reply(status: u32, body: str) -> str { "{\"status\":$status,\"pieces\":[${json_text(words(body))}]}" }
+
+/// A turn in Nuzky with the tools and the sign-in the test plays.
+linear struct Played {
+    turn: Turn
+    events: std.sync.Channel<AgentEvent>
+    run: std.sync.Channel<ToolAsk>
+    token: std.sync.Channel<TokenAsk>
+    history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>>
+    /// What a call answers.
+    result: nz.serde.Value
+    /// Why there is no token.
+    refused: Option<str>
+    unsaved: bool
+    renews: Vec<bool>
+    calls: Vec<str>
+    ended: bool
+    said: Vec<str>
+}
+
+enum Speaking { ChatGpt, Claude }
+
+priv const TOOLS: str = r#"[
+    {"name": "cut", "description": "Cut a clip", "_meta": {"nuzky/always": true}, "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
+        "properties": {"at": {"type": "number"}}, "required": ["at"]
+    }},
+    {"name": "reframe", "description": "Reframe", "_meta": {"nuzky/topics": ["reels"]}, "inputSchema": {"type": "object"}}
+]"#
+
+const EDITED: str = r#"{"content":[{"type":"text","text":"Edited"}],"isError":false}"#
+
+fn Played.start(with: Speaking, api: str, guide: str, move prior: Vec<nz.serde.Value>, result: str = EDITED) -> Played needs { nz.sys.Host, std.Log } fails { nz.model.Error } {
+    let (events, run, token) = (std.sync.Channel.new<AgentEvent>(0), std.sync.Channel.new<ToolAsk>(0), std.sync.Channel.new<TokenAsk>(0))
+    let history = std.sync.Shared.new_mutex<Vec<nz.serde.Value>>(prior)
+    let begun: Result<Turn, nz.model.Error> = match with {
+        .ChatGpt => try Turn.chatgpt(ChatGptRequest {
+            api: api.clone(),
+            model: "test-model",
+            effort: .None,
+            guide: guide.clone(),
+            tools: literal(TOOLS),
+            prompt: Message.new("Cut it"),
+            history: history.share(),
+            token: token.sink(),
+            run: run.sink(),
+        }, events.sink())
+        .Claude => try Turn.claude_api(ClaudeRequest {
+            api: api.clone(),
+            key: "test-key",
+            model: "test-model",
+            effort: .Some("low"),
+            guide: guide.clone(),
+            tools: literal(TOOLS),
+            prompt: Message.new("Cut it"),
+            history: history.share(),
+            run: run.sink(),
+        }, events.sink())
+    }
+    match move begun {
+        .Ok(turn) => Played {
+            turn: move turn,
+            events: move events,
+            run: move run,
+            token: move token,
+            history: move history,
+            result: literal(result),
+            refused: .None,
+            unsaved: false,
+            renews: [],
+            calls: [],
+            ended: false,
+            said: [],
+        }
+        .Err(e) => {
+            std.sync.Channel.release(move events)
+            std.sync.Channel.close_drain(move run, { move ask => ask.release() })
+            std.sync.Channel.close_drain(move token, { move ask => ask.release() })
+            std.sync.Shared.release_mutex(move history)
+            fail e
+        }
+    }
+}
+
+/// Answers what the turn asks now, but keeps a call to give back.
+fn Played.answer(mut p: Played, hold: bool) -> Option<ToolAsk> {
+    if move p.token.try_recv() is .Ok(ask) {
+        p.renews.push(ask.renew)
+        let token: Result<str, nz.model.Error> = match p.refused {
+            .Some(why) => .Err(failed(why))
+            .None => .Ok(if ask.renew { "renewed-token" } else { "test-token" })
+        }
+        ask.answer(token)
+    }
+    match move p.run.try_recv() {
+        .Ok(ask) => {
+            if ask.call_of() is .Some(call) {
+                p.calls.push("${call.0} ${json_text(call.1)}")
+                if hold { return .Some(move ask) }
+                ask.answer(p.result.clone())
+            } else {
+                p.ended = true
+                ask.ended(if p.unsaved { .Err(failed("SAVE_FAILED: the disk is full")) } else { .Ok(()) })
+            }
+        }
+        .Err(_) => {}
+    }
+    .None
+}
+
+/// The next event, or none when they ended; "nothing" when it takes too long.
+fn Played.next(mut p: Played, within_ms: u64) -> Option<str> needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + within_ms * MS
+    while std.sys.Clock.now() < until {
+        if move p.answer(false) is .Some(ask) { ask.release() }
+        match p.events.recv_timeout(2 * MS) {
+            .Ok(event) => {
+                let line = std.json.encode(event)
+                p.said.push(line.clone())
+                return .Some(line)
+            }
+            .Err(.Timeout) => {}
+            .Err(.Closed) => return .None
+        }
+    }
+    .Some("nothing")
+}
+
+/// The call the turn waits for.
+fn Played.held(mut p: Played) -> Option<ToolAsk> needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + 3000 * MS
+    while std.sys.Clock.now() < until {
+        if move p.answer(true) is .Some(ask) { return .Some(move ask) }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    .None
+}
+
+/// Every event to the end.
+fn Played.finish(mut p: Played) -> Vec<str> needs { std.sys.Clock, std.test.Asserts } {
+    while p.next(3000) is .Some(line) {
+        if line == "nothing" { std.test.fail_msg("the turn did not finish"); break }
+    }
+    if p.turn.running() || !p.ended { std.test.fail_msg("the turn did not end its run") }
+    p.said.clone()
+}
+
+fn Played.kept(p: Played) -> str { json_text(nz.serde.Value.List(p.history.with_mutex { mut h => h.clone() })) }
+
+fn Played.close(move p: Played) needs { std.sys.Clock } {
+    p.turn.stop()
+    let until = std.sys.Clock.now() + 3000 * MS
+    while p.turn.running() && std.sys.Clock.now() < until {
+        if move p.answer(false) is .Some(ask) { ask.release() }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    let Played { turn, events, run, token, history, .. } = move p
+    turn.close()
+    std.sync.Channel.release(move events)
+    std.sync.Channel.close_drain(move run, { move ask => ask.release() })
+    std.sync.Channel.close_drain(move token, { move ask => ask.release() })
+    std.sync.Shared.release_mutex(move history)
+}
+
+fn done_line(stopped: bool) -> str { "{\"type\":\"done\",\"stopped\":$stopped}" }
+
+/// The message of the error with `code`, empty for anything else.
+fn error_of(line: str, code: str) -> str {
+    let event = literal(line)
+    if says(event, "type", "error") && says(event, "code", code) { str_at(event, "message") } else { "" }
+}

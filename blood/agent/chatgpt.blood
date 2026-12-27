@@ -1,0 +1,556 @@
+namespace nz.agent
+
+pub linear struct ChatGptRequest {
+    /// `https://api.openai.com/v1`, or a test server.
+    pub api: str
+    /// The slug from the account's model list.
+    pub model: str
+    pub effort: Option<str>
+    /// The guide's rules with the creator's style, which an MCP client gets as the server's instructions.
+    pub guide: str
+    /// Nuzky's tools as MCP's `tools/list` lists them; null for a question without any.
+    pub tools: nz.serde.Value
+    pub prompt: Message
+    /// The conversation as the Responses API takes it, as `input`. Nuzky keeps it: nothing is stored on OpenAI's side. The
+    /// turn adds what it keeps once it ends.
+    pub history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>>
+    pub token: std.sync.Sink<TokenAsk>
+    pub run: std.sync.Sink<ToolAsk>
+}
+
+fn ChatGptRequest.release(move r: ChatGptRequest) {
+    let ChatGptRequest { history, token, run, .. } = move r
+    std.sync.Shared.release_mutex(move history)
+    std.sync.Sink.release(move token)
+    std.sync.Sink.release(move run)
+}
+
+/// Starts a ChatGPT turn. It sends its events to `events` from a thread of its own, ending with `Done` or `Error`.
+pub fn Turn.chatgpt(move req: ChatGptRequest, move events: std.sync.Sink<AgentEvent>) -> Turn needs { nz.sys.Host, std.Log } fails { nz.model.Error } {
+    Turn.talk(.ChatGpt(move req), .ChatGpt, move events)?
+}
+
+/// `.Some(.None)` when nobody answers.
+fn ask_token(token: std.sync.Sink<TokenAsk>, renew: bool, stopping: Flag) -> Option<Option<Result<str, nz.model.Error>>> {
+    let answers = std.sync.Channel.new<Result<str, nz.model.Error>>(1)
+    let given: Option<Option<Result<str, nz.model.Error>>> = .Some(.None)
+    match move token.send(TokenAsk { renew, reply: answers.sink() }) {
+        .Ok(_) => loop {
+            if stopping.up() { given = .None; break }
+            match answers.recv_timeout(50_000_000) {
+                .Ok(answer) => { given = .Some(.Some(answer.clone())); break }
+                .Err(.Timeout) => continue
+                .Err(.Closed) => break
+            }
+        }
+        .Err(.Full { item }) => item.release()
+        .Err(.Closed { item }) => item.release()
+    }
+    std.sync.Channel.release(move answers)
+    given
+}
+
+/// ChatGPT on the user's own plan, without an installed agent: the turn talks to OpenAI's Responses API itself
+/// (https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) and runs Nuzky's tools in the app,
+/// as the MCP bridge's clients run them. See docs/AI-ARCHITECTURE.md, "AI panel".
+namespace nz.agent.chatgpt
+
+/// Pauses before asking again when ChatGPT is briefly unavailable (503), as OpenAI asks.
+priv const BACKOFF_MS: [u64; 2] = [1000, 3000]
+priv const NAMESPACE: str = "nuzky"
+/// The input item that adds tools in the middle of a conversation.
+priv const ADDITION: str = "additional_tools"
+/// What an MCP client has that this turn does not.
+const HERE: str = "Nuzky's tools are the functions in the nuzky namespace. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says, and no topic of work the user did not ask for. Get any other tool a topic, a message or an answer names, and your web search, with use_tools."
+/// What comes before instructions that differ from the ones the conversation began with.
+const CHANGED: str = "Your instructions changed, for example the creator's style. From here on these replace the earlier ones whole:"
+priv const LIMIT: str = "You've reached a usage limit of your ChatGPT plan, or one set for Nuzky in ChatGPT's settings."
+priv const NO_PLAN: str = "ChatGPT hasn't allowed Nuzky to use your plan yet. Open ChatGPT account… and allow it."
+priv const TOO_LONG: str = "ChatGPT can read only so much of one chat, and this one is past it. Start a new chat with your message; this one stays here to read, and your edits stay in the project."
+/// How much of a problem in an unknown shape the panel and the log show.
+priv const MAX_SENT_CHARS: u64 = 500
+
+fn run(req: nz.agent.ChatGptRequest, stopping: nz.agent.Flag, inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>, events: std.sync.Sink<nz.agent.AgentEvent>) -> nz.agent.AgentEvent needs { nz.sys.Host, std.Log } {
+    let before = req.history.with_mutex { mut h => h.clone() }
+    let items = before.clone()
+    // Without tools it is a question outside the panel, whose guide is all the model is told.
+    if !req.tools.is_null() { instruct(mut items, instructions(req.guide)) }
+    let (end, answered) = match try user(req.prompt) {
+        .Ok(first) => {
+            items.push(first)
+            converse(req, mut items, stopping, inbox, events)
+        }
+        .Err(error) => (nz.agent.failure(.AgentFailed, error.full()), false)
+    }
+    // A run ChatGPT left open that could not be kept leaves the editor locked, so the panel says so.
+    if (try nz.agent.stream.end_run(req.run)) is .Err(error) && !(end is .Error { .. }) {
+        end = nz.agent.failure(.AgentFailed, "Nuzky couldn't finish ChatGPT's edits. Use Stop and edit in the top bar.\n${error.full()}")
+    }
+    // A message ChatGPT never answered leaves the conversation when it failed, as the panel gives it back to the field; a
+    // stopped one stays, as the panel still shows it.
+    if answered { answer_missing(mut items) }
+    let kept = if answered || end is .Done { .. } { items } else { before }
+    req.history.with_mutex { mut h => h = kept.clone() }
+    end
+}
+
+/// The instructions a conversation starts with, for `guide`.
+fn instructions(guide: str) -> str { "${nz.agent.SYSTEM}\n\n$HERE ${nz.agent.IN_ORDER}\n\n$guide" }
+
+fn user(message: nz.agent.Message) -> nz.serde.Value needs { std.sys.Fs } fails { nz.model.Error } {
+    let content: Vec<nz.serde.Value> = [input_text(message.text)]
+    for data in message.base64_images()? { content.push(input_image("data:image/jpeg;base64,$data")) }
+    said("user", content)
+}
+
+priv fn input_text(text: str) -> nz.serde.Value {
+    nz.agent.object([("type", nz.agent.words("input_text")), ("text", nz.agent.words(text))])
+}
+
+priv fn input_image(url: str) -> nz.serde.Value {
+    nz.agent.object([("type", nz.agent.words("input_image")), ("image_url", nz.agent.words(url))])
+}
+
+fn said(role: str, move content: Vec<nz.serde.Value>) -> nz.serde.Value {
+    nz.agent.object([("type", nz.agent.words("message")), ("role", nz.agent.words(role)), ("content", nz.serde.Value.List(content))])
+}
+
+/// Puts the instructions into the conversation, where OpenAI caches them: a request's own `instructions` cost their full
+/// price every time. They come first and stay as they were; ones that changed since follow what was said, so that all
+/// before them still comes from the cache.
+priv fn instruct(mut items: Vec<nz.serde.Value>, instructions: str) {
+    let last: Option<str> = .None
+    for item in items {
+        if !nz.agent.says(item, "type", "message") || !nz.agent.says(item, "role", "developer") { continue }
+        let text = ""
+        let content = nz.agent.each(item, "content")
+        if content.len() > 0 { text = nz.agent.str_at(content[0], "text") }
+        last = .Some(text)
+    }
+    match last {
+        .None => items.insert(0, said("developer", [input_text(instructions)])) ?? ()
+        .Some(last) => if !last.ends_with(instructions) {
+            items.push(said("developer", [input_text("$CHANGED\n\n$instructions")]))
+        }
+    }
+}
+
+/// Asks ChatGPT and runs the tools it calls until it answers without calling one. Also says whether ChatGPT completed any
+/// answer, which decides what the conversation keeps of this turn.
+priv fn converse(
+    req: nz.agent.ChatGptRequest,
+    mut items: Vec<nz.serde.Value>,
+    stopping: nz.agent.Flag,
+    inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>,
+    events: std.sync.Sink<nz.agent.AgentEvent>,
+) -> (nz.agent.AgentEvent, bool) needs { nz.sys.Host, std.Log } {
+    let question = req.tools.is_null()
+    let answered = false
+    for _ in 0..nz.agent.stream.MAX_ROUNDS {
+        let tools: Vec<nz.serde.Value> = []
+        if !question {
+            if addition(req.tools, items) is .Some(addition) { items.insert(unsent(items), addition.clone()) ?? () }
+            let first: Vec<nz.serde.Value> = []
+            for tool in nz.agent.items(req.tools) { if nz.agent.offer.always(tool) { first.push(tool.to_owned()) } }
+            first.push(nz.agent.offer.more("OpenAI"))
+            tools.push(namespace_of(first))
+        }
+        // It works only from `tools`, which start the request, so turning it on costs one read of the whole conversation
+        // without the cache. It stays on, as turning it off again would cost another. It searches OpenAI's own index, as
+        // Codex sends it: no live page fetch.
+        if nz.agent.offer.searches(items) { tools.push(nz.agent.literal("{\"type\":\"web_search\",\"external_web_access\":false}")) }
+        let body = nz.agent.object([
+            ("model", nz.agent.words(req.model)),
+            ("input", nz.serde.Value.List(sent(req.tools, items))),
+            ("tools", nz.serde.Value.List(tools)),
+            ("store", nz.agent.yes(false)),
+            ("stream", nz.agent.yes(true)),
+            // Nothing is stored, so the model's reasoning goes back to it with the history.
+            ("include", nz.agent.literal("[\"reasoning.encrypted_content\"]")),
+        ])
+        if question { nz.agent.set(mut body, "instructions", nz.agent.words(req.guide)) }
+        if req.effort is .Some(effort) {
+            nz.agent.set(mut body, "reasoning", nz.agent.object([("effort", nz.agent.words(effort.clone()))]))
+        }
+        let output = match respond(req, nz.agent.json_text(body), stopping, events) {
+            .Ok(output) => output.clone()
+            .Err(end) => return (end.clone(), answered)
+        }
+        answered = true
+        for item in output {
+            match nz.agent.str_at(item, "type") {
+                "message" | "reasoning" | "function_call" | "web_search_call" => {}
+                other => {
+                    let what = if other.is_empty() { "unknown" } else { other }
+                    return (nz.agent.failure(.AgentFailed, "ChatGPT tried to use a tool Nuzky did not give it ($what), so Nuzky stopped it."), true)
+                }
+            }
+        }
+        let calls: Vec<nz.serde.Value> = []
+        for item in output {
+            if nz.agent.says(item, "type", "function_call") { calls.push(item.clone()) }
+            if as_input(item) is .Some(kept) { items.push(kept.clone()) }
+        }
+        // A message that came with the answer is asked about at once rather than ending the turn.
+        if calls.is_empty() && nz.agent.stream.close_if_empty(inbox) { return (.Done { stopped: false }, true) }
+        for call in calls {
+            let .Some(output) = run_call(req, call, stopping, events) else { return (.Done { stopped: true }, true) }
+            items.push(call_output(nz.agent.copy_at(call, "call_id"), output))
+        }
+        for message in nz.agent.stream.waiting(inbox) {
+            match try user(message) {
+                .Ok(said) => items.push(said)
+                .Err(error) => return (nz.agent.failure(.AgentFailed, error.full()), answered)
+            }
+        }
+    }
+    let rounds = nz.agent.stream.MAX_ROUNDS
+    (nz.agent.failure(.AgentFailed, "ChatGPT stopped after $rounds rounds of tools in one message, so a model going in circles can't use up your plan. Send \"go on\" to let it continue."), answered)
+}
+
+priv fn call_output(move call: nz.serde.Value, move output: nz.serde.Value) -> nz.serde.Value {
+    nz.agent.object([("type", nz.agent.words("function_call_output")), ("call_id", call), ("output", output)])
+}
+
+/// One answer of ChatGPT's, streamed: its words go to the panel as they come, and its output items come back once it
+/// completed. Anything else ends the turn with the event that ends it.
+priv fn respond(req: nz.agent.ChatGptRequest, body: str, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Result<Vec<nz.serde.Value>, nz.agent.AgentEvent> needs { nz.sys.Host, std.Log } {
+    let (renewed, pauses) = (false, 0u64)
+    while true {
+        let token = match nz.agent.ask_token(req.token, renewed, stopping) {
+            .None => return .Err(.Done { stopped: true })
+            .Some(.None) => return .Err(interrupted("ChatGPT answered without a stream"))
+            .Some(.Some(.Err(error))) => return .Err(token_failure(error))
+            .Some(.Some(.Ok(token))) => token.clone()
+        }
+        let request = nz.sys.Request {
+            method: .Post,
+            url: "${req.api}/responses",
+            headers: [("Authorization", "Bearer $token"), ("Content-Type", "application/json"), ("Accept", "text/event-stream")],
+            body: std.bytes.of_str(body),
+        }
+        match move nz.agent.stream.open(nz.agent.stream.options(60_000), request, stopping) {
+            .Ok(came) => {
+                let request = came.request.clone()
+                let answer = read(mut came, request, stopping, events)
+                came.close()
+                return answer
+            }
+            .Err(.Stopped) => return .Err(.Done { stopped: true })
+            .Err(.Broken { message }) => {
+                return .Err(nz.agent.failure(.AgentFailed, "Couldn't reach ChatGPT. Check the internet connection.\n$message"))
+            }
+            .Err(.Refused { status, body, request, .. }) => {
+                // An access token can stop working before it expires, e.g. once another window renewed it.
+                if status == 401 && !renewed {
+                    renewed = true
+                } else if status == 503 && pauses < BACKOFF_MS.len() {
+                    if !nz.agent.stream.pause(BACKOFF_MS[pauses], stopping) { return .Err(.Done { stopped: true }) }
+                    pauses += 1
+                } else {
+                    return .Err(refused(status, body, request))
+                }
+            }
+        }
+    }
+    .Err(.Done { stopped: true })
+}
+
+priv fn read(mut came: nz.agent.stream.Events, request: Option<str>, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Result<Vec<nz.serde.Value>, nz.agent.AgentEvent> needs { nz.sys.Host, std.Log } {
+    let output: Vec<nz.serde.Value> = []
+    while true {
+        let event = match came.next("ChatGPT", stopping) {
+            .Event(event) => event.clone()
+            .Stopped => return .Err(.Done { stopped: true })
+            .Stalled => return .Err(interrupted("ChatGPT sent nothing for 5 minutes"))
+            .Broken { message } => return .Err(interrupted(message))
+            .End => return .Err(interrupted("The stream ended without response.completed"))
+        }
+        let id: Option<str> = if request.is_some() { request.clone() } else { nz.agent.text_at(event, "response.id").map({ move id => id.to_owned() }) }
+        match nz.agent.str_at(event, "type") {
+            "response.output_text.delta" => {
+                let text = nz.agent.str_at(event, "delta")
+                if !text.is_empty() { nz.agent.emit(events, nz.agent.says_text(text)) }
+            }
+            // ChatGPT searches the web on OpenAI's servers within the answer; the panel shows each search.
+            "response.output_item.added" => if nz.agent.says(event, "item.type", "web_search_call") {
+                nz.agent.emit(events, search(nz.agent.copy_at(event, "item"), .Running))
+            }
+            "response.output_item.done" => {
+                let item = nz.agent.copy_at(event, "item")
+                if nz.agent.says(item, "type", "web_search_call") {
+                    nz.agent.emit(events, search(item, if nz.agent.says(item, "status", "failed") { .Failed } else { .Done }))
+                }
+                output.push(item)
+            }
+            "response.completed" => {
+                std.Log.info("ChatGPT usage: ${nz.agent.json_text(nz.agent.copy_at(event, "response.usage"))}")
+                return .Ok(output)
+            }
+            // A usage limit can come this way after the answer began.
+            "response.failed" => return .Err(problem(.None, nz.agent.copy_at(event, "response.error"), id))
+            // OpenAI's own clients read the problem from a nested `error`; the API reference puts it on the event.
+            "error" => {
+                let nested = nz.agent.text_at(event, "error.code").is_some() || nz.agent.text_at(event, "error.message").is_some()
+                return .Err(problem(.None, if nested { nz.agent.copy_at(event, "error") } else { event }, id))
+            }
+            "response.incomplete" => {
+                let reason = match nz.agent.text_at(event, "response.incomplete_details.reason") { .Some(reason) => reason.to_owned(), .None => "unknown" }
+                return .Err(nz.agent.failure(.AgentFailed, "ChatGPT stopped before its answer was complete.\nReason: $reason"))
+            }
+            _ => {}
+        }
+    }
+    .Ok(output)
+}
+
+priv fn search(item: nz.serde.Value, status: nz.agent.ToolStatus) -> nz.agent.AgentEvent {
+    nz.agent.tool_event(nz.agent.str_at(item, "id"), "web_search", status, nz.agent.web_search_input(nz.agent.copy_at(item, "action")))
+}
+
+/// Runs one call ChatGPT made and gives back its output for ChatGPT; none when the turn was stopped meanwhile. Stop ends
+/// the turn at once even while it runs; the session refuses its late edits with RUN_STOPPED.
+priv fn run_call(req: nz.agent.ChatGptRequest, call: nz.serde.Value, stopping: nz.agent.Flag, events: std.sync.Sink<nz.agent.AgentEvent>) -> Option<nz.serde.Value> {
+    let (id, name) = (nz.agent.str_at(call, "call_id"), nz.agent.str_at(call, "name"))
+    let json = match nz.agent.text_at(call, "arguments") { .Some(json) => json.to_owned(), .None => "{}" }
+    let arguments = nz.agent.read_json(json)
+    let ours = match nz.agent.text_at(call, "namespace") { .Some(held) => held == NAMESPACE, .None => true }
+    // Getting tools is no step the panel shows; using them is.
+    if name == nz.agent.offer.MORE && ours {
+        let asked = match arguments { .Ok(asked) => asked.clone(), .Err(_) => nz.serde.Value.Null }
+        return .Some(nz.agent.words(nz.agent.offer.given(req.tools, asked)))
+    }
+    let input: Option<nz.serde.Value> = match arguments { .Ok(input) => .Some(input.clone()), .Err(_) => .None }
+    nz.agent.emit(events, nz.agent.tool_event(id, name, .Running, input))
+    let result = match arguments {
+        .Err(why) => nz.agent.stream.tool_error("INVALID_ARGUMENTS: the arguments are not JSON: $why")
+        .Ok(arguments) => if ours {
+            nz.agent.stream.call_tool(req.run, name, arguments, stopping)?
+        } else {
+            nz.agent.stream.tool_error("UNKNOWN_TOOL: only the tools in the nuzky namespace exist")
+        }
+    }
+    nz.agent.emit(events, nz.agent.tool_event(id, name, if nz.agent.is_true(result, "isError") { .Failed } else { .Done }, .None))
+    .Some(output(result))
+}
+
+/// An MCP tool result as a function call's output: its text, with its images as images.
+priv fn output(result: nz.serde.Value) -> nz.serde.Value {
+    let (parts, texts, pictures): (Vec<nz.serde.Value>, Vec<str>, bool) = ([], [], false)
+    for part in nz.agent.each(result, "content") {
+        match nz.agent.str_at(part, "type") {
+            "text" => {
+                parts.push(nz.agent.object([("type", nz.agent.words("input_text")), ("text", nz.agent.copy_at(part, "text"))]))
+                if nz.agent.text_at(part, "text") is .Some(text) { texts.push(text.to_owned()) }
+            }
+            "image" => if nz.agent.text_at(part, "mimeType") is .Some(kind) && nz.agent.text_at(part, "data") is .Some(data) {
+                parts.push(input_image("data:$kind;base64,$data"))
+                pictures = true
+            }
+            _ => {}
+        }
+    }
+    if pictures { return nz.serde.Value.List(parts) }
+    if texts.is_empty() { return nz.agent.words(nz.agent.json_text(nz.agent.copy_at(result, "structuredContent"))) }
+    nz.agent.words(std.text.join(texts, "\n"))
+}
+
+/// The item that gives ChatGPT the tools the conversation has come to need since the last one, or none. The conversation
+/// keeps their names and each request writes them out (`sent`), so a saved chat goes on with the tools as they are now.
+priv fn addition(tools: nz.serde.Value, items: [nz.serde.Value]) -> Option<nz.serde.Value> {
+    let added: Vec<str> = []
+    for item in items {
+        if !nz.agent.says(item, "type", ADDITION) { continue }
+        for name in nz.agent.each(item, "tools") { if name.as_str() is .Some(name) { added.push(name.to_owned()) } }
+    }
+    let names: Vec<str> = []
+    for name in nz.agent.needed_tools(tools, items) { if !added.contains(name) { names.push(name.clone()) } }
+    if names.is_empty() { return .None }
+    .Some(nz.agent.object([("type", nz.agent.words(ADDITION)), ("role", nz.agent.words("developer")), ("tools", nz.agent.all_words(names))]))
+}
+
+/// Where the answers and messages begin that the next request sends for the first time. An addition goes before them, as
+/// OpenAI's cache reaches up to the last of them: after it, the tools would be read in full once more.
+priv fn unsent(items: [nz.serde.Value]) -> u64 {
+    let at = items.len()
+    while at > 0 && (nz.agent.says(items[at - 1], "type", "function_call_output") || nz.agent.says(items[at - 1], "role", "user")) { at -= 1 }
+    at
+}
+
+/// The conversation as a request carries it: each addition of tools with their definitions, where it happened. What comes
+/// before it stays the same, so OpenAI's prompt cache still has it; a longer `tools` would start it over.
+priv fn sent(tools: nz.serde.Value, items: [nz.serde.Value]) -> Vec<nz.serde.Value> {
+    let out: Vec<nz.serde.Value> = []
+    for item in items {
+        if !nz.agent.says(item, "type", ADDITION) {
+            out.push(item.clone())
+            continue
+        }
+        let names: Vec<str> = []
+        for name in nz.agent.each(item, "tools") { if name.as_str() is .Some(name) { names.push(name.to_owned()) } }
+        let added: Vec<nz.serde.Value> = []
+        for tool in nz.agent.items(tools) {
+            if !nz.agent.offer.always(tool) && names.contains(nz.agent.str_at(tool, "name")) { added.push(tool.to_owned()) }
+        }
+        if added.is_empty() { continue }
+        let offered = nz.serde.Value.List([namespace_of(added)])
+        out.push(nz.agent.object([("type", nz.agent.words(ADDITION)), ("role", nz.agent.words("developer")), ("tools", offered)]))
+    }
+    out
+}
+
+/// Nuzky's MCP tools as function tools in one namespace, the form ChatGPT plan usage takes them in.
+priv fn namespace_of(tools: [nz.serde.Value]) -> nz.serde.Value {
+    let functions: Vec<nz.serde.Value> = []
+    for tool in tools {
+        // Strict mode would make every optional argument required.
+        functions.push(nz.agent.object([
+            ("type", nz.agent.words("function")),
+            ("name", nz.agent.copy_at(tool, "name")),
+            ("description", nz.agent.copy_at(tool, "description")),
+            ("parameters", nz.agent.stream.schema_of(tool)),
+            ("strict", nz.agent.yes(false)),
+        ]))
+    }
+    nz.agent.object([
+        ("type", nz.agent.words("namespace")),
+        ("name", nz.agent.words(NAMESPACE)),
+        ("description", nz.agent.words("Nuzky's tools for editing the project open in the app.")),
+        ("tools", nz.serde.Value.List(functions)),
+    ])
+}
+
+/// An output item as the next request's input. Without its id, as nothing is stored on OpenAI's side to refer to, except a
+/// web search call, whose input schema requires it; reasoning only with its encrypted content, the only form that can go
+/// back.
+priv fn as_input(item: nz.serde.Value) -> Option<nz.serde.Value> {
+    if nz.agent.says(item, "type", "reasoning") && nz.agent.text_at(item, "encrypted_content").is_none() { return .None }
+    let kept = item.clone()
+    if !nz.agent.says(item, "type", "web_search_call") { let _ = kept.edit_object { mut m => { let _ = m.remove("id") } } }
+    .Some(kept)
+}
+
+/// Every call needs an output before the next request; the calls a stop or a failure left get one.
+priv fn answer_missing(mut items: Vec<nz.serde.Value>) {
+    let answered: Vec<str> = []
+    for item in items { if nz.agent.says(item, "type", "function_call_output") { answered.push(nz.agent.str_at(item, "call_id")) } }
+    let missing: Vec<nz.serde.Value> = []
+    for item in items {
+        if !nz.agent.says(item, "type", "function_call") { continue }
+        if nz.agent.text_at(item, "call_id") is .Some(id) && answered.contains(id) { continue }
+        missing.push(call_output(nz.agent.copy_at(item, "call_id"), nz.agent.words(nz.agent.stream.STOPPED)))
+    }
+    items.append_move(move missing)
+}
+
+priv fn interrupted(detail: str) -> nz.agent.AgentEvent {
+    nz.agent.failure(.AgentFailed, "The connection to ChatGPT broke off before the answer was complete.\n$detail")
+}
+
+/// The sign-in's own errors carry a code as their prefix.
+priv fn token_failure(error: nz.model.Error) -> nz.agent.AgentEvent {
+    let text = error.full()
+    let at = text.find(": ") catch { _ => return nz.agent.failure(.AgentFailed, text) }
+    let (prefix, message) = (text[0..at].clone(), text[at + 2..text.len()].clone())
+    if prefix == "NOT_SIGNED_IN" { return nz.agent.failure(.NotSignedIn, message) }
+    if prefix == "PLAN_UNAVAILABLE" { return nz.agent.failure(.PlanUnavailable, message) }
+    for byte in std.bytes.of_str(prefix) {
+        if !std.text.is_ascii_upper(byte) && byte != '_' { return nz.agent.failure(.AgentFailed, text) }
+    }
+    nz.agent.failure(.AgentFailed, message)
+}
+
+/// A request ChatGPT refused before answering: OpenAI's error object, or `{"detail": …}` from the check in front of it.
+priv fn refused(status: u32, body: str, request: Option<str>) -> nz.agent.AgentEvent needs { std.Log } {
+    let body = nz.serde.parse(body) ?? nz.serde.Value.Null
+    let error = nz.agent.copy_at(body, "error")
+    if error.as_object().is_none() { error = nz.agent.object([("message", nz.agent.words(nz.agent.str_at(body, "detail")))]) }
+    problem(.Some(status), error, request)
+}
+
+/// What a refusal means for the user, by OpenAI's documented codes
+/// (https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery) and those Codex reads on the same
+/// plan.
+priv fn problem(status: Option<u32>, error: nz.serde.Value, request: Option<str>) -> nz.agent.AgentEvent needs { std.Log } {
+    let code = nz.agent.str_at(error, "code")
+    let words: Vec<str> = []
+    for word in nz.unicode.split_whitespace(nz.agent.str_at(error, "message")) { words.push(word.to_owned()) }
+    let message = std.text.join(words, " ")
+    // A problem in a shape Nuzky doesn't know still says what ChatGPT sent.
+    let (sent, fields): (Option<str>, str) = (.None, "")
+    if error.as_object() is .Some(object) && code.is_empty() && message.is_empty() && object.len() > 0 {
+        sent = .Some(first_chars(nz.agent.json_text(error), MAX_SENT_CHARS))
+        let names: Vec<str> = []
+        for key in object.keys { names.push(logged(key.clone())) }
+        fields = ", fields ${std.text.join(names, " ")}"
+    }
+    let number = match status { .Some(status) => "$status", .None => "none" }
+    std.Log.warn("ChatGPT refused a request: status $number, code ${logged(code)}, param ${logged(nz.agent.str_at(error, "param"))}$fields")
+    let http = status ?? 0
+    let (kind, text): (nz.agent.ErrorCode, str) = if code == "subscription_sharing_usage_limit_exceeded" || code == "usage_limit_reached" || http == 429 {
+        (.UsageLimit, LIMIT)
+    } else if code == "subscription_sharing_usage_unavailable" {
+        (.UsageLimit, "ChatGPT couldn't check your plan's usage just now. Try again in a few minutes.")
+    } else if code == "subscription_sharing_user_not_eligible" || code == "usage_not_included" {
+        (.PlanUnavailable, "This ChatGPT account can't use its plan in Nuzky. It takes a plan such as Plus or Pro, in a workspace that allows it.")
+    } else if code == "chatpass_v2_scope_not_authorized" || code == "chatpass_v2_invalid_authorization_context" {
+        (.PlanUnavailable, NO_PLAN)
+    } else if code == "subscription_sharing_invalid_user" || http == 401 {
+        (.NotSignedIn, "ChatGPT didn't accept the sign-in. Sign in again.")
+    } else if code == "context_length_exceeded" {
+        // Every message sends the whole chat, so once it is too long, no later one gets through either.
+        (.SessionGone, TOO_LONG)
+    } else if code == "model_not_found" {
+        (.AgentFailed, "ChatGPT doesn't offer this model on your plan. Choose another model.")
+    } else if code == "server_is_overloaded" || code == "policy_capacity_unavailable" || http >= 500 {
+        (.AgentFailed, "ChatGPT isn't available just now. Try again in a few minutes.")
+    } else if message.is_empty() {
+        (.AgentFailed, "ChatGPT refused the request without saying why.")
+    } else {
+        // The panel's title already says ChatGPT stopped, so its own reason comes first.
+        (.AgentFailed, "")
+    }
+    if !(kind is .AgentFailed) { return nz.agent.failure(kind, text) }
+    let details: Vec<str> = []
+    if !text.is_empty() && !message.is_empty() { details.push(message.clone()) }
+    if !code.is_empty() { details.push("Code: $code") }
+    if nz.agent.text_at(error, "param") is .Some(param) { details.push("Parameter: $param") }
+    if sent is .Some(sent) { details.push("ChatGPT sent: $sent") }
+    if status is .Some(status) { details.push("HTTP $status") }
+    if request is .Some(request) { details.push("Request: $request") }
+    let first = if text.is_empty() { message } else { text }
+    nz.agent.failure(kind, "$first\n${std.text.join(details, "\n")}")
+}
+
+priv fn first_chars(text: str, most: u64) -> str {
+    let (at, count) = (0u64, 0u64)
+    while at < text.len() && count < most {
+        at += std.text.decode_char(text, at).len
+        count += 1
+    }
+    text[0..at].clone()
+}
+
+/// An identifier of OpenAI's as the log, which a bug report sends, takes it: bare, as the log hides quoted text, and only
+/// when it is one, so no text, path or secret gets there this way.
+priv fn logged(value: str) -> str {
+    if value.is_empty() { return "none" }
+    if value.len() > 64 { return "other" }
+    for byte in std.bytes.of_str(value) {
+        if !std.text.is_ascii_alnum(byte) && byte != '_' && byte != '.' && byte != '[' && byte != ']' && byte != '-' { return "other" }
+    }
+    value.clone()
+}
+
+test "the log takes only openais identifiers" {
+    for (value, kept) in [
+        ("context_length_exceeded", "context_length_exceeded"),
+        ("input[3].content", "input[3].content"),
+        ("", "none"),
+        ("Cut where Jana says hello", "other"),
+        ("/Users/jana/Movies/wedding.mov", "other"),
+        ("\"input\"", "other"),
+    ] {
+        std.test.assert_eq(value, logged(value), kept)
+    }
+}

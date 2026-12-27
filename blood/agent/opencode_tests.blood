@@ -1,0 +1,230 @@
+namespace nz.agent.opencode
+
+priv const CWD: str = "/run/user/1000/nuzky-agent"
+
+priv fn request(version: str, cwd: str) -> nz.agent.TurnRequest {
+    let req = nz.agent.a_request(.Opencode, "opencode", .Some(version.clone()), "6f1b1f0e-51ab")
+    req.model = .Some("openai/gpt")
+    req.prompt = nz.agent.Message { text: "- cut the pauses", images: ["/tmp/a b.jpg"] }
+    req.cwd = cwd.clone()
+    req.mcp.command = "/opt/Nuzky app"
+    req.mcp.args = ["mcp", "--project", "/home/u/a b.nuzky"]
+    req.mcp.env = [("XDG_RUNTIME_DIR", "/run/user/1000")]
+    req
+}
+
+priv fn parse(lines: [str]) -> (Vec<str>, Option<str>) needs { nz.sys.Host, nz.agent.Kept } {
+    let p = Parser.new(request("1.19.6", CWD))
+    let out: Vec<str> = []
+    for line in lines { out.append_move(nz.agent.step_lines(p.line(line))) }
+    (out, p.session())
+}
+
+/// What the command sets a variable to: `none` when it goes without, empty when it leaves it alone.
+priv fn var_of(c: nz.agent.Command, name: str) -> str {
+    match c.env.get(name) { .Some(set) => match set { .Some(value) => value.clone(), .None => "none" }, .None => "" }
+}
+
+priv fn check_json(label: str, config: nz.serde.Value, path: str, want: str) needs { std.test.Asserts } {
+    std.test.assert_eq(label, nz.agent.json_text(nz.agent.copy_at(config, path)), nz.agent.json_text(nz.agent.literal(want)))
+}
+
+/// Lines of `opencode run --format json` 1.18.34 with Nuzky's settings, a scripted provider and a stand-in MCP server
+/// named nuzky.
+test "a turn names nuzky calls and keeps the session" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let started = r#"{"type":"step_start","timestamp":1792834971749,"sessionID":"ses_e92b","part":{"id":"prt_1","messageID":"msg_1","sessionID":"ses_e92b","type":"step-start"}}"#
+        let (out, session) = parse([
+            r#"{"type":"step_start","timestamp":1792834971749,"sessionID":"ses_e92b","part":{"id":"prt_1","messageID":"msg_1","sessionID":"ses_e92b","type":"step-start"}}"#,
+            r#"{"type":"tool_use","timestamp":1792834971768,"sessionID":"ses_e92b","part":{"type":"tool","tool":"nuzky_get_state","callID":"call-1","state":{"status":"completed","input":{},"output":"{\"tracks\":1}","metadata":{"truncated":false},"title":"","time":{"start":1792834971747,"end":1792834971751}},"id":"prt_2","sessionID":"ses_e92b","messageID":"msg_1"}}"#,
+            r#"{"type":"tool_use","timestamp":1792834971801,"sessionID":"ses_e92b","part":{"type":"tool","tool":"nuzky_begin_run","callID":"call-2","state":{"status":"error","input":{},"error":"INVALID_RUN: no such run","time":{"start":1792834971784,"end":1792834971787}},"id":"prt_3","sessionID":"ses_e92b","messageID":"msg_2"}}"#,
+            "not json",
+            r#"{"type":"text","timestamp":1792834975824,"sessionID":"ses_e92b","part":{"id":"prt_4","messageID":"msg_3","sessionID":"ses_e92b","type":"text","text":"It returned one track.","time":{"start":1792834975812,"end":1792834975814}}}"#,
+        ])
+        nz.agent.same("events", out, [
+            nz.agent.asked_line("call-1", "nuzky.get_state", "done", "{}"),
+            nz.agent.tool_line("call-2", "nuzky.begin_run", "failed"),
+            nz.agent.text_line("It returned one track."),
+        ])
+        assert session == .Some("ses_e92b")
+        // Stopped while the model still thinks, the next message resumes the conversation with this one.
+        let (_, session) = parse([started])
+        assert session == .Some("ses_e92b")
+    }
+}
+
+test "a tool nuzky did not give fails the turn" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let (out, _) = parse([r#"{"type":"tool_use","sessionID":"ses_a","part":{"type":"tool","tool":"websearch","callID":"c","state":{"status":"completed","input":{}}}}"#])
+        assert out[0].starts_with("AgentFailed: ")
+    }
+}
+
+test "the command gives opencode only nuzkys tools and resumes by its session" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let req = request("1.19.6", CWD)
+        req.session = "ses_a"
+        req.resume = true
+        let c = command(req)?
+        let config = nz.agent.literal(var_of(c, "OPENCODE_CONFIG_CONTENT"))
+        check_json("mcp", config, "mcp.nuzky", r#"{"type":"local","command":["/opt/Nuzky app","mcp","--project","/home/u/a b.nuzky"],"enabled":true,"environment":{"XDG_RUNTIME_DIR":"/run/user/1000"}}"#)
+        check_json("permission", config, "permission", r#"{"*": "deny", "nuzky_*": "allow"}"#)
+        let prompt = nz.agent.json_text(nz.agent.words(nz.agent.SYSTEM))
+        check_json("agent", config, "agent.nuzky-panel", "{\"mode\":\"primary\",\"prompt\":$prompt,\"permission\":{\"*\":\"deny\",\"nuzky_*\":\"allow\"}}")
+        for (name, value) in [
+            ("XDG_CONFIG_HOME", CWD),
+            ("PWD", CWD),
+            ("OPENCODE_DISABLE_PROJECT_CONFIG", "true"),
+            ("OPENCODE_TEST_HOME", CWD),
+            ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "true"),
+            ("OPENCODE_CONFIG", "none"),
+        ] {
+            std.test.assert_eq(name, var_of(c, name), value)
+        }
+        nz.agent.same("args", c.args, ["run", "--format", "json", "--pure", "--print-logs", "--log-level", "ERROR", "--agent", "nuzky-panel", "--session", "ses_a", "--model", "openai/gpt", "--file=/tmp/a b.jpg"])
+    }
+}
+
+test "opencode 2 gets only nuzkys tools a private server and an id of nuzkys" {
+    provide { nz.agent.Around, std.sys.SystemEnv, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let c = command(request("2.6.6", folder))?
+        nz.agent.same("args", c.args, ["run", "--format", "json", "--standalone", "--agent", "nuzky-panel", "--session", "ses_6f1b1f0e51ab", "--model", "openai/gpt", "--file=/tmp/a b.jpg"])
+        let config = nz.agent.literal(var_of(c, "OPENCODE_CONFIG_CONTENT"))
+        let env = "{\"XDG_RUNTIME_DIR\":\"/run/user/1000\",\"NUZKY_WAIT_S\":\"240\",\"NUZKY_OFFERED_TOOLS\":\"$folder/offered-tools/6f1b1f0e-51ab\"}"
+        check_json("mcp", config, "mcp", "{\"servers\":{\"nuzky\":{\"type\":\"local\",\"command\":[\"/opt/Nuzky app\",\"mcp\",\"--project\",\"/home/u/a b.nuzky\"],\"environment\":$env,\"codemode\":false,\"protocol\":\"legacy\"}}}")
+        let deny = r#"{"action":"*","resource":"*","effect":"deny"}"#
+        let prompt = nz.agent.json_text(nz.agent.words("${nz.agent.SYSTEM} $MORE_TOOLS"))
+        check_json("agents", config, "agents", "{\"nuzky-panel\":{\"mode\":\"primary\",\"system\":$prompt,\"permissions\":[$deny,{\"action\":\"nuzky_*\",\"resource\":\"*\",\"effect\":\"allow\"}]}}")
+        // A conversation of the user's own, which a scheduled prompt could wake, must not get Nuzky's tools.
+        check_json("permissions", config, "permissions", "[$deny]")
+        check_json("default agent", config, "default_agent", "null")
+        check_json("automations", config, "automations", "false")
+        let policies = nz.agent.json_text(nz.agent.copy_at(config, "policies"))
+        for action in ["mcp.use", "skill.use", "plugin.use", "websearch.use"] {
+            assert policies.contains("{\"action\":\"$action\",\"effect\":\"deny\",\"resource\":\"*\"}")
+        }
+        for name in ["XDG_CONFIG_HOME", "OPENCODE_TEST_HOME", "PWD"] { std.test.assert_eq(name, var_of(c, name), folder) }
+        std.test.assert_eq("flags", var_of(c, "OPENCODE_FLAGS"), "none")
+    }
+}
+
+/// Starts a turn's list and gives its parser and where the list is.
+priv fn of(folder: str, version: str, session: str, resume: bool, text: str) -> (Parser, Option<str>) needs { nz.sys.Host, nz.agent.Kept, std.test.Asserts } {
+    let req = request(version, folder)
+    req.session = session.clone()
+    req.resume = resume
+    req.prompt.text = text.clone()
+    req.mcp.tools = nz.agent.literal(r#"[{"name": "analyze"}, {"name": "export_video"}, {"name": "zoom_on_clicks"}]"#)
+    let list = offered(req)
+    if (try nz.agent.offer.start(req, list)) is .Err(e) { std.test.fail_msg("$version: $e") }
+    let config = if version.starts_with("2") { config_2(req, list) } else { config(req, list) }
+    if nz.agent.json_text(config).contains(MORE_TOOLS) != list.is_some() { std.test.fail_msg("$version: told of more tools") }
+    (Parser.new(req), list)
+}
+
+priv fn lines_of(list: Option<str>) -> str needs { std.sys.Fs } {
+    match list { .Some(list) => std.sys.Fs.read_text(list) ?? "unreadable", .None => "no list" }
+}
+
+test "a conversation keeps its own tools and one nuzky lost track of gets all" {
+    provide { nz.agent.Around, std.sys.SystemEnv, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        for version in ["1.18.34", "1.20.0", "2.6.6"] {
+            let one = "ses_1${version.replace(".", "")}"
+            let two = "ses_2${version.replace(".", "")}"
+            let (parser, first) = of(folder, version, "first", false, "Cut it")
+            std.test.assert_eq(version, lines_of(first), "")
+            let _ = parser.line("{\"type\":\"step_start\",\"sessionID\":\"$one\"}")
+            std.sys.write_text(first ?? "", "analyze\n")?
+            // Another chat of the same window has a list of its own, with what its message names.
+            let (parser, second) = of(folder, version, "second", false, "Call export_video")
+            let _ = parser.line("{\"type\":\"step_start\",\"sessionID\":\"$two\"}")
+            std.test.assert_eq(version, lines_of(second), "export_video\n")
+            let (_, again) = of(folder, version, one, true, "Now analyze, then zoom_on_clicks")
+            std.test.assert_eq(version, lines_of(again), "analyze\nzoom_on_clicks\n")
+            assert again == first
+            assert of(folder, version, "ses_before_nuzky_started", true, "Go on").1.is_none()
+        }
+        for version in ["1.18.33", "2.6.5", "2.6", "dev"] { assert of(folder, version, "old", false, "Cut it").1.is_none() }
+    }
+}
+
+test "a version nuzky does not know is refused" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        assert major(.None)? is .One
+        assert major(.Some("1.18.34"))? is .One
+        assert major(.Some("2.6.6"))? is .Two
+        let refused = (try command(request("3.0.0", CWD))).err()
+        assert refused is .Some(why) && why.message.starts_with("Nuzky doesn't work with OpenCode 3 yet.")
+    }
+}
+
+priv fn error_line(error: str) -> str needs { nz.sys.Host, nz.agent.Kept } {
+    let (out, _) = parse(["{\"type\":\"error\",\"sessionID\":\"ses_d6\",\"error\":$error}"])
+    out[0].clone()
+}
+
+/// Lines of `opencode run --format json --standalone` 2.6.6 against a scripted provider.
+test "opencode 2 names its calls and errors its own way" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let (out, _) = parse([r#"{"type":"tool_use","timestamp":1797929358965,"sessionID":"ses_d6","part":{"partID":"prt_2","sessionID":"ses_d6","messageID":"msg_2","type":"tool","id":"call_1","tool":"nuzky_get_state","state":{"status":"completed","input":{},"output":"{}","title":"nuzky_get_state"}}}"#])
+        nz.agent.same("call", out, [nz.agent.asked_line("call_1", "nuzky.get_state", "done", "{}")])
+        std.test.assert_eq("auth", error_line(r#"{"type":"provider.auth","message":"Incorrect API key provided","status":401}"#), "NotSignedIn: Incorrect API key provided")
+        std.test.assert_eq("refused", error_line(r#"{"type":"provider.auth","message":"Model not allowed","status":403}"#), "AgentFailed: Model not allowed")
+        for signed_out in [
+            r#"{"type":"provider.no-route","message":"No model is available for session ses_d6"}"#,
+            r#"{"type":"provider.free-limit","message":"Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.","status":429}"#,
+        ] {
+            assert error_line(signed_out).starts_with("NotSignedIn: ")
+        }
+        for limit in [
+            r#"{"type":"provider.quota","message":"You have hit your usage limit."}"#,
+            r#"{"type":"provider.chatgpt-limit","message":"ChatGPT usage limit reached."}"#,
+        ] {
+            assert error_line(limit).starts_with("UsageLimit: ")
+        }
+        let unavailable = error_line(r#"{"type":"provider.no-route","message":"Model unavailable: openai/gpt"}"#)
+        assert unavailable.starts_with("AgentFailed: ") && unavailable.ends_with("sign in to its provider with opencode auth login.")
+    }
+}
+
+test "a stopped opencode 2 turn goes on under the id nuzky gave" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let stopped = nz.agent.AgentEvent.Done { stopped: true }
+        let two = Parser.new(request("2.6.6", CWD))
+        assert two.session_after(stopped) == .Some("ses_6f1b1f0e51ab")
+        assert two.session_after(nz.agent.failure(.AgentFailed, "")).is_none()
+        assert Parser.new(request("1.19.6", CWD)).session_after(stopped).is_none()
+    }
+}
+
+priv fn bridge_that(connected: str) -> Bridge {
+    let bridge = Bridge.new()
+    bridge.line(r#"timestamp=2026-12-22T23:59:59.627Z level=INFO run=1 message="location services booted" directory=/run"#)
+    bridge.line("timestamp=2026-12-23T${connected}Z level=INFO run=1 message=\"mcp connected\" server=nuzky tools=3")
+    bridge
+}
+
+test "an answer without nuzkys tools shows in the servers log" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let p = Parser.new(request("2.6.6", CWD))
+        assert !p.without_tools(bridge_that("00:00:00.400"))
+        assert p.without_tools(bridge_that("00:00:02.100"))
+        assert p.without_tools(Bridge.new())
+        assert !Parser.new(request("1.19.6", CWD)).without_tools(Bridge.new())
+        let _ = p.line(r#"{"type":"tool_use","part":{"type":"tool","id":"c","tool":"nuzky_get_state","state":{"status":"completed","input":{}}}}"#)
+        assert !p.without_tools(bridge_that("00:00:02.100"))
+    }
+}
+
+test "a free model opencode 1 goes on repeating asks for a sign in" {
+    // OpenCode 1.19.6 with no provider signed in; its JSON lines say nothing of it.
+    let line = r#"timestamp=2026-12-22T08:49:55.485Z level=ERROR run=6e03b85f message="stream error" providerID=opencode modelID=big-pickle session.id=ses_d6 small=false agent=nuzky-panel mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go""#
+    assert wants_sign_in(line)
+    assert !wants_sign_in(line.replace("Free usage limit reached. Free models work in OpenCode", "Rate limit reached"))
+}
