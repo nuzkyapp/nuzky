@@ -63,7 +63,7 @@ export const faq: Faq[] = [
   },
   {
     q: "Is it ready for TikTok, Reels, Shorts and YouTube?",
-    a: "Yes. Set Ratio to 9:16 and pick Reels & TikTok for 1080 × 1920 video with the volume levelled for social apps. For widescreen YouTube videos, set Ratio to 16:9 and export up to 4K.",
+    a: "Yes. Set the aspect ratio to 9:16 and pick the Reels & TikTok preset in Export for 1080 × 1920 video with the volume levelled for social apps. For widescreen YouTube videos, set it to 16:9 and export up to 4K.",
   },
   {
     q: "Who makes Nuzky?",

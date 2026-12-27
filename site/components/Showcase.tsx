@@ -22,9 +22,9 @@ const tabs: Tab[] = [
     icon: Scissors,
     summary: "A timeline, a live preview and an inspector, laid out the way you know from CapCut.",
     spots: [
-      { x: 68, y: 575, tip: [16, 440], title: "Magnetic timeline", text: "Clips snap together and every cut lands on the exact frame, even in phone video.", view: { x: 525, y: 660, w: 380 } },
-      { x: 285, y: 420, tip: [16, 520], title: "Your media, and YouTube", text: "Drop in video, sound and images, or paste a YouTube link to something that's yours to use.", view: { x: 128, y: 230, w: 300 } },
-      { x: 908, y: 433, tip: [614, 470], title: "Inspector", text: "Video, Adjust, Speed, Animation and Audio, with a value you can type beside every slider.", view: { x: 1063, y: 280, w: 300 } },
+      { x: 417, y: 588, tip: [180, 442], title: "Magnetic timeline", text: "Clips snap together and every cut lands on the exact frame, even in phone video.", view: { x: 560, y: 640, w: 380 } },
+      { x: 332, y: 400, tip: [30, 505], title: "Your media, and YouTube", text: "Drop in video, sound and images, or paste a YouTube link to something that's yours to use.", view: { x: 168, y: 215, w: 330 } },
+      { x: 914, y: 440, tip: [625, 505], title: "Inspector", text: "Video, Audio, Speed and Color, with a value you can type beside every slider. What you need less often waits under More.", view: { x: 1058, y: 230, w: 300 } },
     ],
   },
   {
@@ -33,9 +33,9 @@ const tabs: Tab[] = [
     icon: Captions,
     summary: "AI on your computer writes the captions and puts each line on the timeline as a clip.",
     spots: [
-      { x: 285, y: 358, tip: [16, 520], title: `${captionStyleCount} styles, or your own`, text: "Pick a style, save your own look, and colour the key words.", view: { x: 128, y: 300, w: 300 } },
-      { x: 822, y: 602, tip: [870, 470], title: "A clip per line", text: "Fix a word or move a line right on the timeline.", view: { x: 525, y: 610, w: 380 } },
-      { x: 750, y: 329, tip: [780, 305], title: "The spoken word lights up", text: "Each word lights up as you say it, in the preview and in the export.", view: { x: 593, y: 320, w: 300 } },
+      { x: 914, y: 300, tip: [625, 505], title: `${captionStyleCount} styles, or your own`, text: "Pick a style, save your own look, and colour the key words.", view: { x: 1058, y: 270, w: 300 } },
+      { x: 417, y: 588, tip: [180, 442], title: "A clip per line", text: "Fix a word or move a line right on the timeline.", view: { x: 560, y: 590, w: 380 } },
+      { x: 752, y: 288, tip: [780, 265], title: "The spoken word lights up", text: "Each word lights up as you say it, in the preview and in the export.", view: { x: 626, y: 285, w: 300 } },
     ],
   },
   {
@@ -44,9 +44,9 @@ const tabs: Tab[] = [
     icon: Film,
     summary: "One long video becomes several reels. AI finds the moments, and you trim them by words.",
     spots: [
-      { x: 467, y: 545, tip: [300, 400], title: "AI finds the moments", text: "Each reel opens on a hook and says why it works. Check the ones you want.", view: { x: 230, y: 660, w: 460 } },
-      { x: 283, y: 250, tip: [300, 222], title: "Trim by words", text: "Click a word to play from it, and move the start or the end a word at a time.", view: { x: 128, y: 260, w: 300 } },
-      { x: 1108, y: 492, tip: [880, 350], title: "Each one its own project", text: "Make 2 reels writes two 9:16 projects. The long video stays as it was.", view: { x: 1035, y: 600, w: 330 } },
+      { x: 180, y: 688, tip: [212, 640], title: "AI finds the moments", text: "Each reel opens on a hook and says why it works. Check the ones you want.", view: { x: 215, y: 585, w: 420 } },
+      { x: 332, y: 250, tip: [354, 215], title: "Trim by words", text: "Click a word to play from it, and move the start or the end a word at a time.", view: { x: 168, y: 215, w: 330 } },
+      { x: 1135, y: 468, tip: [880, 325], title: "Each one its own project", text: "Make 2 reels writes two 9:16 projects. The long video stays as it was.", view: { x: 1035, y: 570, w: 330 } },
     ],
   },
   {
@@ -55,9 +55,9 @@ const tabs: Tab[] = [
     icon: ImagePlus,
     summary: "A 9:16 cover and a 16:9 YouTube thumbnail, made from a frame of your video.",
     spots: [
-      { x: 71, y: 628, tip: [100, 470], title: "Cover first", text: "The cover sits before your first clip, as in CapCut. Click it to make one.", view: { x: 200, y: 640, w: 380 } },
-      { x: 283, y: 433, tip: [300, 478], title: "Pick for me", text: "Nuzky looks through the video for sharp, well framed frames of you, best first. Or let AI make the whole cover.", view: { x: 128, y: 300, w: 300 } },
-      { x: 904, y: 392, tip: [612, 478], title: "Text behind you", text: "Put the title behind the person, draw a line around them, or blur what's behind. Export it as PNG or JPEG.", view: { x: 1063, y: 230, w: 300 } },
+      { x: 118, y: 634, tip: [142, 480], title: "Cover first", text: "The cover sits before your first clip, as in CapCut. Click it to make one.", view: { x: 200, y: 600, w: 380 } },
+      { x: 332, y: 420, tip: [354, 480], title: "Pick for me", text: "Nuzky looks through the video for sharp, well lit frames of you, best first. Or let AI make the whole cover.", view: { x: 168, y: 230, w: 330 } },
+      { x: 914, y: 392, tip: [612, 480], title: "Text behind you", text: "Put the title behind the person, draw a line around them, or blur what's behind. Export it as PNG or JPEG.", view: { x: 1058, y: 230, w: 300 } },
     ],
   },
   {
@@ -66,9 +66,9 @@ const tabs: Tab[] = [
     icon: Upload,
     summary: "Export all or part of the timeline as MP4 video or just the sound as WAV, FLAC, M4A or MP3.",
     spots: [
-      { x: 833, y: 392, tip: [860, 410], title: "Made for Reels and TikTok", text: "1080 × 1920 at 30 fps, with the sound as loud as the rest of the feed.", view: { x: 600, y: 380, w: 420 } },
-      { x: 367, y: 417, tip: [16, 470], title: "Same renderer", text: "The same renderer draws the preview and the export.", view: { x: 600, y: 380, w: 420 } },
-      { x: 833, y: 283, tip: [860, 160], title: "Cover and recap too", text: "Export the cover as a picture, or a short video of everything that was cut.", view: { x: 600, y: 380, w: 420 } },
+      { x: 850, y: 401, tip: [880, 370], title: "Made for Reels and TikTok", text: "1080 × 1920 at 30 fps, with the sound as loud as the rest of the feed.", view: { x: 600, y: 450, w: 500 } },
+      { x: 338, y: 455, tip: [36, 480], title: "Same renderer", text: "The same renderer draws the preview and the export.", view: { x: 600, y: 450, w: 500 } },
+      { x: 850, y: 228, tip: [880, 120], title: "More than the video", text: "Export the sound alone, the timeline for another editor, the cover as a picture, or a short video of everything that was cut.", view: { x: 600, y: 230, w: 500 } },
     ],
   },
 ];

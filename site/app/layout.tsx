@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Anton, Inter, JetBrains_Mono } from "next/font/google";
+import { Anton, Geist_Mono, Inter, JetBrains_Mono } from "next/font/google";
 import localFont from "next/font/local";
 import { Analytics } from "@vercel/analytics/next";
 import { description, url } from "@/lib/site";
@@ -19,6 +19,8 @@ const interCzech = localFont({
   declarations: [{ prop: "unicode-range", value: "U+010C, U+0161, U+016F, U+017E" }],
 });
 const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono-face", display: "swap", preload: false });
+// The times in the editor mock, in the face the app sets them in.
+const timecode = Geist_Mono({ subsets: ["latin"], variable: "--font-timecode-face", display: "swap", preload: false });
 // The cover's hook in the editor mock, in the face the app's Outlined text uses.
 const anton = Anton({ subsets: ["latin"], weight: "400", variable: "--font-anton-face", display: "swap", preload: false });
 
@@ -40,7 +42,7 @@ export const viewport: Viewport = { themeColor: "#08080a", colorScheme: "dark" }
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     // The download block's script names the visitor's system on <html> before React hydrates (components/GetNuzky.tsx).
-    <html lang="en" className={`${inter.variable} ${interCzech.variable} ${mono.variable} ${anton.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`${inter.variable} ${interCzech.variable} ${mono.variable} ${timecode.variable} ${anton.variable}`} suppressHydrationWarning>
       <body className="min-h-dvh overflow-x-hidden bg-site">
         {children}
         {/* Vercel Web Analytics counts visits without cookies or stored identifiers. */}

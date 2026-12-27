@@ -1,14 +1,14 @@
 import Image from "next/image";
-import { ChevronRight, CircleMinus, FolderOpen, LayoutGrid, ListChecks, Plus, Scissors, WandSparkles } from "lucide-react";
+import { ChevronRight, CircleMinus, Film, FolderPlus, LayoutGrid, LayoutTemplate, Scissors, Sparkles } from "lucide-react";
 import { SectionHeading } from "./SectionHeading";
 import { capcutDraftParts } from "@/lib/content";
 
-// The home screen's CapCut drafts row and the dialog the app shows after opening one (docs/INTERACTION.md,
+// The home screen's CapCut drafts page and the dialog the app shows after opening one (docs/INTERACTION.md,
 // CapCut drafts). Both are pictures of the app, so they are hidden from screen readers; the steps under them say it.
 const drafts = [
-  { src: "/media/ugc.jpg", name: "Talking reel", when: "Yesterday", length: "0:41" },
-  { src: "/media/selfie.jpg", name: "Selfie Q&A", when: "Saturday", length: "0:28" },
-  { src: "/media/reel-hike.jpg", name: "Ridge sunrise", when: "Oct 12", length: "0:30" },
+  { src: "/media/ugc.jpg", name: "Talking reel", when: "Yesterday", length: "00:41" },
+  { src: "/media/selfie.jpg", name: "Selfie Q&A", when: "Saturday", length: "00:28" },
+  { src: "/media/reel-hike.jpg", name: "Ridge sunrise", when: "Oct 12", length: "00:30" },
 ];
 
 const notCarried = ["Color adjustments", "Effects", "Transition: Woosh"];
@@ -27,48 +27,48 @@ function Step({ n, text, children }: { n: number; text: string; children: React.
   );
 }
 
+const pages = [
+  [LayoutGrid, "All projects"],
+  [LayoutTemplate, "Templates"],
+  [Scissors, "Your style"],
+  [Film, "CapCut drafts"],
+] as const;
+
 function Home() {
   return (
-    <div aria-hidden className="flex w-full max-w-[470px] overflow-hidden rounded-[16px] bg-bg text-left ring-1 ring-white/10">
-      <div className="hidden w-[128px] shrink-0 flex-col gap-0.5 border-r border-white/[0.06] p-2 text-[11px] sm:flex">
-        <span className="flex h-7 items-center gap-2 rounded-[7px] bg-white/[0.07] px-2">
-          <LayoutGrid className="size-3 text-accent" />
-          All projects
-        </span>
-        <span className="flex h-7 items-center gap-2 px-2 text-fg/80">
-          <Scissors className="size-3 text-muted" />
-          Your style
-        </span>
-        <span className="flex h-7 items-center gap-2 px-2 text-fg/80">
-          <ListChecks className="size-3 text-muted" />
-          Get set up
-        </span>
+    <div aria-hidden className="flex w-full max-w-[470px] gap-3.5 overflow-hidden rounded-[16px] bg-window p-1.5 text-left ring-1 ring-white/10">
+      <div className="app-pane hidden w-[136px] shrink-0 flex-col gap-0.5 p-1.5 text-[11px] font-medium sm:flex">
+        {pages.map(([I, name]) => {
+          const on = name === "CapCut drafts";
+          return (
+            <span key={name} className={`flex h-7 items-center gap-2 rounded-[7px] px-2 ${on ? "bg-white/[0.1]" : "text-fg/80"}`}>
+              <I className={`size-3 ${on ? "" : "text-muted"}`} />
+              <span className="flex-1 whitespace-nowrap">{name}</span>
+              {on && <span className="font-normal tabular-nums text-muted">{drafts.length}</span>}
+            </span>
+          );
+        })}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col p-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[13px] font-semibold">All projects</span>
-          <span className="flex h-6 items-center gap-1 rounded-[7px] bg-accent-strong px-2 text-[10.5px] font-medium text-white">
-            <Plus className="size-3" />
-            New project
+      <div className="flex min-w-0 flex-1 flex-col p-2">
+        <div className="flex items-start justify-between gap-2">
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-[15px] font-semibold leading-[1.2] tracking-[-0.02em]">CapCut drafts</span>
+            <span className="truncate text-[10px] text-muted">3 drafts on this computer</span>
+          </span>
+          <span className="flex h-[26px] shrink-0 items-center gap-1.5 rounded-full bg-white/[0.045] px-2.5 text-[10px] font-medium ring-1 ring-inset ring-white/[0.08]">
+            <FolderPlus className="size-3 text-muted" />
+            Add a draft folder…
           </span>
         </div>
-        <div className="mt-4 flex items-baseline justify-between">
-          <span className="text-[11.5px] font-semibold">
-            CapCut drafts <span className="font-normal text-muted">3</span>
-          </span>
-          <FolderOpen className="size-3 text-muted" />
-        </div>
-        <div className="mt-2 grid grid-cols-3 gap-2.5">
+        <div className="mt-4 grid grid-cols-3 gap-2.5">
           {drafts.map((d, i) => (
-            <div key={d.name} className="flex flex-col gap-1.5">
-              <div className={`relative h-[148px] overflow-hidden rounded-[10px] bg-raised ${i === 0 ? "ring-2 ring-accent" : "ring-1 ring-inset ring-white/[0.06]"}`}>
-                <Image src={d.src} alt="" fill sizes="120px" className="object-cover" />
-                <span className="absolute bottom-1.5 right-1.5 rounded-[5px] bg-black/65 px-[5px] py-px text-[9.5px] font-medium tabular-nums">{d.length}</span>
+            <div key={d.name} className="flex min-w-0 flex-col">
+              <div className={`relative aspect-square overflow-hidden rounded-[8px] bg-stage ${i === 0 ? "outline-2 outline-offset-1 outline-accent" : "outline-1 -outline-offset-1 outline-white/[0.07]"}`}>
+                <Image src={d.src} alt="" fill sizes="120px" className="object-cover object-[50%_20%]" />
+                <span className="absolute bottom-1.5 right-1.5 rounded-[5px] bg-black/65 px-[5px] py-px font-timecode text-[9px] font-semibold">{d.length}</span>
               </div>
-              <span className="flex flex-col text-[10.5px] leading-[1.35]">
-                <span className="truncate">{d.name}</span>
-                <span className="text-muted">{d.when}</span>
-              </span>
+              <span className="mt-2 truncate text-[11px] font-semibold leading-[1.3]">{d.name}</span>
+              <span className="text-[10px] leading-[1.4] text-muted">{d.when}</span>
             </div>
           ))}
         </div>
@@ -79,7 +79,7 @@ function Home() {
 
 function Opened() {
   return (
-    <div aria-hidden className="w-full max-w-[470px] rounded-[18px] bg-[#232327] p-5 text-left shadow-[0_24px_60px_rgb(0_0_0/0.55)] ring-1 ring-white/10 sm:p-6">
+    <div aria-hidden className="w-full max-w-[470px] rounded-[18px] bg-[#1c1c1f] p-5 text-left shadow-[0_24px_60px_rgb(0_0_0/0.55)] ring-1 ring-white/10 sm:p-6">
       <p className="text-[16px] font-semibold tracking-[-0.01em] sm:text-[17px]">Opened “Talking reel” from CapCut</p>
       <p className="mt-1.5 text-[13px] leading-[1.5] text-fg/75">7 clips, 1 sound, 3 captions, 1 title and 1 zoom came over. These did not:</p>
       <ul className="mt-3 rounded-[12px] bg-white/[0.035] px-3 ring-1 ring-inset ring-white/[0.07]">
@@ -93,7 +93,7 @@ function Opened() {
       <div className="mt-5 flex flex-wrap items-center gap-x-2 gap-y-3">
         <span className="mr-auto text-[12px] text-muted">The draft in CapCut stays as it was.</span>
         <span className="capsule flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium">
-          <WandSparkles className="size-3.5 text-accent" />
+          <Sparkles className="size-3.5" />
           Finish with AI
         </span>
         <span className="flex h-8 items-center rounded-full bg-accent-strong px-4 text-[12.5px] font-medium text-white">Done</span>
