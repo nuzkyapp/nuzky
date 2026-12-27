@@ -1,0 +1,179 @@
+namespace nz.skia.bez
+
+priv fn at(x: f64, y: f64) -> Point { Point { x, y } }
+
+priv fn quad(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> QuadBez {
+    QuadBez { p0: at(x0, y0), p1: at(x1, y1), p2: at(x2, y2) }
+}
+
+priv fn near(a: f64, b: f64, epsilon: f64) -> bool { std.f64.abs(a - b) < epsilon }
+
+priv fn near_point(a: Point, b: Point) -> bool { b.minus(a).hypot() < 1e-9 }
+
+/// The signed area, as kurbo's `signed_area` of a line, a quadratic and a cubic curve adds it up.
+priv fn area(path: BezPath) -> f64 {
+    let sum = 0.0
+    for seg in path.segments() {
+        sum += match seg {
+            .Line(a, b) => a.cross(b) * 0.5,
+            .Quad(q) => {
+                (q.p0.x * (2.0 * q.p1.y + q.p2.y) + 2.0 * q.p1.x * (q.p2.y - q.p0.y) - q.p2.x * (q.p0.y + 2.0 * q.p1.y)) *
+                    (1.0 / 6.0)
+            }
+            .Cubic(c) => {
+                (c.p0.x * (6.0 * c.p1.y + 3.0 * c.p2.y + c.p3.y) +
+                    3.0 * (c.p1.x * (-2.0 * c.p0.y + c.p2.y + c.p3.y) - c.p2.x * (c.p0.y + c.p1.y - 2.0 * c.p3.y)) -
+                    c.p3.x * (c.p0.y + 3.0 * c.p1.y + 6.0 * c.p2.y)) *
+                    (1.0 / 20.0)
+            }
+        }
+    }
+    sum
+}
+
+test "test_parse_svg" { assert BezPath.from_svg("m10 10 100 0 0 100 -100 0z")?.segments().len() == 4 }
+
+test "test_parse_svg2" {
+    assert BezPath.from_svg("M3.5 8a.5.5 0 01.5-.5h8a.5.5 0 010 1H4a.5.5 0 01-.5-.5z")?.segments().len() == 6
+}
+
+test "test_parse_svg_arc" { assert BezPath.from_svg("M 100 100 A 25 25 0 1 0 -25 25 z")?.segments().len() == 3 }
+
+test "test_parse_svg_arc_pie" {
+    let path = BezPath.from_svg("M 100 100 h 25 a 25 25 0 1 0 -25 25 z")?
+    assert std.f64.round(area(path)) == -1473.0
+    assert std.f64.round(path.perimeter(1e-6)) == 168.0
+}
+
+test "test_parse_svg_uninitialized" {
+    assert (try BezPath.from_svg("L10 10 100 0 0 100")) is .Err(_)
+}
+
+test "test_parse_scientific_notation" {
+    let path = BezPath.from_svg("M 0 0 L 1e-123 -4E+5")?
+    assert path.into_elements() == [.MoveTo(at(0.0, 0.0)), .LineTo(at(1e-123, -4E+5))]
+}
+
+test "what cannot be read says why, in kurbo's words" {
+    for (d, why) in [
+        ("L10 10", "Uninitialized path (missing moveto command)"),
+        ("M10", "Unexpected EOF"),
+        ("M10,x", "Unable to parse a number"),
+        ("M10 10 L 5e", "Unable to parse a number"),
+        ("M0 0 A 5 5 0 2 1 9 9", "Unable to parse a number"),
+        ("M0 0 B 5 5", "Unknown command, \"B\""),
+    ] {
+        assert (try BezPath.from_svg(d)) == Result.Err(Error { message: why.clone() })
+    }
+}
+
+test "test_elements_to_segments_closepath_refers_to_last_moveto" {
+    let path = BezPath.new()
+    path.move_to(at(5.0, 5.0))
+    path.line_to(at(15.0, 15.0))
+    path.move_to(at(10.0, 10.0))
+    path.line_to(at(15.0, 15.0))
+    path.close_path()
+    let segments = path.segments()
+    assert segments[segments.len() - 1] == .Line(at(15.0, 15.0), at(10.0, 10.0))
+}
+
+test "test_solve_quadratic" {
+    let root = std.f64.sqrt(5.0)
+    let found = solve_quadratic(-5.0, 0.0, 1.0)
+    assert found.len() == 2 && near(found[0], -root, 1e-12) && near(found[1], root, 1e-12)
+    assert solve_quadratic(5.0, 0.0, 1.0).is_empty()
+    assert solve_quadratic(5.0, 1.0, 0.0) == [-5.0]
+    assert solve_quadratic(1.0, 2.0, 1.0) == [-1.0]
+}
+
+test "quadbez_arclen" {
+    let q = quad(0.0, 0.0, 0.0, 0.5, 1.0, 1.0)
+    let root = std.f64.sqrt(5.0)
+    assert near(q.arclen(), 0.5 * root + 0.25 * std.f64.ln(2.0 + root), 1e-11)
+}
+
+test "quadbez_arclen_pathological" {
+    assert near(quad(-1.0, 0.0, 1.03, 0.0, 1.0, 0.0).arclen(), 2.0008737864167325, 1e-11)
+}
+
+test "perimeter_not_nan" {
+    assert std.f64.is_finite(quad(2685.0, -1251.0, 2253.0, -1303.0, 2253.0, -1303.0).arclen())
+}
+
+test "quadbez_extrema" {
+    let one = quad(-1.0, 1.0, 0.0, -1.0, 1.0, 1.0).extrema()
+    assert one.len() == 1 && near(one[0], 0.5, 1e-6)
+    for q in [quad(0.0, 0.5, 1.0, 1.0, 0.5, 0.0), quad(0.5, 0.0, 1.0, 1.0, 0.0, 0.5)] {
+        let two = q.extrema()
+        assert two.len() == 2 && near(two[0], 1.0 / 3.0, 1e-6) && near(two[1], 2.0 / 3.0, 1e-6)
+    }
+}
+
+test "cubicbez_arclen" {
+    let c = CubicBez { p0: at(0.0, 0.0), p1: at(1.0 / 3.0, 0.0), p2: at(2.0 / 3.0, 1.0 / 3.0), p3: at(1.0, 1.0) }
+    let root = std.f64.sqrt(5.0)
+    let accuracy = 1.0
+    for _ in 0..12 {
+        assert near(c.arclen(accuracy), 0.5 * root + 0.25 * std.f64.ln(2.0 + root), accuracy)
+        accuracy = accuracy * 0.1
+    }
+}
+
+test "degenerate_to_quads" {
+    let c = CubicBez { p0: at(0.0, 9.0), p1: at(6.0, 6.0), p2: at(12.0, 3.0), p3: at(18.0, 0.0) }
+    assert c.quads(1e-6) == 1
+}
+
+test "cubicbez_extrema" {
+    let c = CubicBez { p0: at(0.0, 0.0), p1: at(0.0, 1.0), p2: at(1.0, 1.0), p3: at(1.0, 0.0) }
+    assert c.extrema().len() == 1 && near(c.extrema()[0], 0.5, 1e-6)
+    let d = CubicBez { p0: at(0.4, 0.5), p1: at(0.0, 1.0), p2: at(1.0, 0.0), p3: at(0.5, 0.4) }
+    assert d.extrema().len() == 4
+}
+
+test "cubicbez_toquads" {
+    let c = CubicBez { p0: at(0.0, 0.0), p1: at(1.0 / 3.0, 0.0), p2: at(2.0 / 3.0, 0.0), p3: at(1.0, 1.0) }
+    let accuracy = 1.0
+    for _ in 0..10 {
+        let n = c.quads(accuracy)
+        for i in 0..n {
+            let q = c.quad(i, n)
+            assert near(q.p0.minus(c.eval(i.to_f64() / n.to_f64())).hypot(), 0.0, 1e-12)
+            assert near(q.p2.minus(c.eval((i + 1).to_f64() / n.to_f64())).hypot(), 0.0, 1e-12)
+            for j in 0..5u64 {
+                let p = q.eval(j.to_f64() * 0.25)
+                assert near(p.y, p.x * p.x * p.x, accuracy)
+            }
+        }
+        accuracy = accuracy * 0.1
+    }
+}
+
+test "affine_basic" {
+    let p = at(3.0, 4.0)
+    assert near_point(Affine.scale(2.0).map_point(p), at(6.0, 8.0))
+    assert near_point(Affine.translate(5.0, 6.0).map_point(p), at(8.0, 10.0))
+}
+
+test "affine_mul" {
+    let a1 = Affine.new([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let a2 = Affine.new([0.1, 1.2, 2.3, 3.4, 4.5, 5.6])
+    for p in [at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)] {
+        assert near_point(a1.map_point(a2.map_point(p)), a1.mul(a2).map_point(p))
+    }
+}
+
+test "an outline for drawing has its curves and none is made of nothing" {
+    let path = BezPath.from_svg("M10 20 Q 30 40 50 20 C 60 10 70 10 80 20 z")?
+    let drawn = path.to_path().get()?
+    assert drawn.segments().len() == 4
+    assert drawn.bounds().right() == 80.0
+    assert BezPath.new().to_path().is_none()
+}
+
+test "curves of any size end in a list that fits in memory" {
+    let huge = BezPath.from_svg("M0 0 C 1e300 0 0 1e300 9 9 Q 1e200 -1e200 5 5 A 1e80 1e80 0 1 1 1e80 7 A 1e99 1e9 3 0 1 9 9")?
+    assert huge.elements().len <= 2 * MOST_PIECES
+    assert flatten(huge.elements(), 0.1).len() <= 3 * MOST_PIECES
+}

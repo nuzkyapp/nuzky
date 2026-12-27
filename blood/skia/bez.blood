@@ -1,0 +1,217 @@
+/// The part of kurbo 0.13 Nuzky lays out with, in f64: outlines of lines and Bézier curves, SVG path data, bounds,
+/// lengths and flattening. Ported from the Rust crate `kurbo`, whose license is in `LICENSE-kurbo`.
+namespace nz.skia.bez
+
+@derive(Copy, Eq, Show) pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+pub fn Point.new(x: f64, y: f64) -> Point { Point { x, y } }
+
+fn Point.plus(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
+
+fn Point.minus(a: Point, b: Point) -> Point { Point { x: a.x - b.x, y: a.y - b.y } }
+
+fn Point.times(p: Point, k: f64) -> Point { Point { x: p.x * k, y: p.y * k } }
+
+fn Point.dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y }
+
+fn Point.cross(a: Point, b: Point) -> f64 { a.x * b.y - a.y * b.x }
+
+fn Point.hypot2(p: Point) -> f64 { p.dot(p) }
+
+fn Point.hypot(p: Point) -> f64 { std.f64.sqrt(p.hypot2()) }
+
+fn Point.midpoint(a: Point, b: Point) -> Point { Point { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y) } }
+
+@derive(Copy, Eq, Show) pub struct Rect { pub x0: f64 = 0.0, pub y0: f64 = 0.0, pub x1: f64 = 0.0, pub y1: f64 = 0.0 }
+
+/// The rectangle between two corners, whichever they are.
+pub fn Rect.from_points(a: Point, b: Point) -> Rect {
+    Rect {
+        x0: std.f64.min(a.x, b.x), y0: std.f64.min(a.y, b.y), x1: std.f64.max(a.x, b.x), y1: std.f64.max(a.y, b.y),
+    }
+}
+
+pub fn Rect.width(r: Rect) -> f64 { r.x1 - r.x0 }
+
+pub fn Rect.height(r: Rect) -> f64 { r.y1 - r.y0 }
+
+pub fn Rect.center(r: Rect) -> Point { Point { x: 0.5 * (r.x0 + r.x1), y: 0.5 * (r.y0 + r.y1) } }
+
+/// The smallest rectangle round both.
+pub fn Rect.union(r: Rect, other: Rect) -> Rect {
+    Rect {
+        x0: std.f64.min(r.x0, other.x0),
+        y0: std.f64.min(r.y0, other.y0),
+        x1: std.f64.max(r.x1, other.x1),
+        y1: std.f64.max(r.y1, other.y1),
+    }
+}
+
+pub fn Rect.union_pt(r: Rect, p: Point) -> Rect { r.union(Rect { x0: p.x, y0: p.y, x1: p.x, y1: p.y }) }
+
+/// `x' = a·x + c·y + e`, `y' = b·x + d·y + f` for the coefficients `[a, b, c, d, e, f]`.
+@derive(Copy, Eq, Show) pub struct Affine { pub coeffs: [f64; 6] }
+
+pub fn Affine.new(coeffs: [f64; 6]) -> Affine { Affine { coeffs } }
+
+pub fn Affine.scale(s: f64) -> Affine { Affine { coeffs: [s, 0.0, 0.0, s, 0.0, 0.0] } }
+
+pub fn Affine.translate(x: f64, y: f64) -> Affine { Affine { coeffs: [1.0, 0.0, 0.0, 1.0, x, y] } }
+
+/// `inner` first, then `t`: `t * inner` in kurbo.
+pub fn Affine.mul(t: Affine, inner: Affine) -> Affine {
+    let (a, b) = (t.coeffs, inner.coeffs)
+    Affine {
+        coeffs: [
+            a[0] * b[0] + a[2] * b[1],
+            a[1] * b[0] + a[3] * b[1],
+            a[0] * b[2] + a[2] * b[3],
+            a[1] * b[2] + a[3] * b[3],
+            a[0] * b[4] + a[2] * b[5] + a[4],
+            a[1] * b[4] + a[3] * b[5] + a[5],
+        ],
+    }
+}
+
+/// `t * p` in kurbo.
+pub fn Affine.map_point(t: Affine, p: Point) -> Point {
+    Point {
+        x: t.coeffs[0] * p.x + t.coeffs[2] * p.y + t.coeffs[4],
+        y: t.coeffs[1] * p.x + t.coeffs[3] * p.y + t.coeffs[5],
+    }
+}
+
+@derive(Copy, Eq, Show) pub enum PathEl {
+    MoveTo(Point)
+    LineTo(Point)
+    QuadTo(Point, Point)
+    CurveTo(Point, Point, Point)
+    ClosePath
+}
+
+pub fn PathEl.transform(el: PathEl, t: Affine) -> PathEl {
+    match el {
+        .MoveTo(p) => .MoveTo(t.map_point(p)),
+        .LineTo(p) => .LineTo(t.map_point(p)),
+        .QuadTo(a, b) => .QuadTo(t.map_point(a), t.map_point(b)),
+        .CurveTo(a, b, c) => .CurveTo(t.map_point(a), t.map_point(b), t.map_point(c)),
+        .ClosePath => .ClosePath,
+    }
+}
+
+/// An outline. It starts with a `MoveTo`.
+@derive(Eq, Show) pub struct BezPath { priv elements: Vec<PathEl> = [] }
+
+pub fn BezPath.new() -> BezPath { BezPath {} }
+
+pub fn BezPath.from_vec(move elements: Vec<PathEl>) -> BezPath { BezPath { elements } }
+
+pub fn BezPath.elements(p: BezPath) -> [PathEl] { p.elements.view_of() }
+
+pub fn BezPath.into_elements(move p: BezPath) -> Vec<PathEl> {
+    let BezPath { elements } = move p
+    elements
+}
+
+pub fn BezPath.push(mut p: BezPath, el: PathEl) { p.elements.push(el) }
+
+pub fn BezPath.move_to(mut p: BezPath, to: Point) { p.elements.push(.MoveTo(to)) }
+
+pub fn BezPath.line_to(mut p: BezPath, to: Point) { p.elements.push(.LineTo(to)) }
+
+pub fn BezPath.quad_to(mut p: BezPath, a: Point, to: Point) { p.elements.push(.QuadTo(a, to)) }
+
+pub fn BezPath.curve_to(mut p: BezPath, a: Point, b: Point, to: Point) { p.elements.push(.CurveTo(a, b, to)) }
+
+pub fn BezPath.close_path(mut p: BezPath) { p.elements.push(.ClosePath) }
+
+pub fn BezPath.apply_affine(mut p: BezPath, t: Affine) {
+    for i in 0..p.elements.len() { p.elements[i] = p.elements[i].transform(t) }
+}
+
+@derive(Copy, Eq, Show) enum PathSeg { Line(Point, Point), Quad(QuadBez), Cubic(CubicBez) }
+
+fn PathSeg.bounding_box(seg: PathSeg) -> Rect {
+    match seg {
+        .Line(a, b) => Rect.from_points(a, b),
+        .Quad(q) => q.bounding_box(),
+        .Cubic(c) => c.bounding_box(),
+    }
+}
+
+fn PathSeg.arclen(seg: PathSeg, accuracy: f64) -> f64 {
+    match seg {
+        .Line(a, b) => b.minus(a).hypot(),
+        .Quad(q) => q.arclen(),
+        .Cubic(c) => c.arclen(accuracy),
+    }
+}
+
+fn BezPath.segments(p: BezPath) -> Vec<PathSeg> {
+    let out: Vec<PathSeg> = Vec.with_capacity<PathSeg>(p.elements.len())
+    let (start, last) = match p.elements.get_cloned(0) {
+        .Some(.MoveTo(a)) | .Some(.LineTo(a)) | .Some(.QuadTo(_, a)) | .Some(.CurveTo(_, _, a)) => (a, a),
+        _ => (Point {}, Point {}),
+    }
+    for el in p.elements {
+        match el {
+            .MoveTo(to) => {
+                start = to
+                last = to
+            }
+            .LineTo(to) => {
+                out.push(.Line(last, to))
+                last = to
+            }
+            .QuadTo(a, to) => {
+                out.push(.Quad(QuadBez { p0: last, p1: a, p2: to }))
+                last = to
+            }
+            .CurveTo(a, b, to) => {
+                out.push(.Cubic(CubicBez { p0: last, p1: a, p2: b, p3: to }))
+                last = to
+            }
+            .ClosePath => {
+                if last != start {
+                    out.push(.Line(last, start))
+                    last = start
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The smallest rectangle round the curves themselves, not their control points; all 0 without a segment.
+pub fn BezPath.bounding_box(p: BezPath) -> Rect {
+    let bounds: Option<Rect> = .None
+    for seg in p.segments() {
+        let box = seg.bounding_box()
+        bounds = .Some(match bounds { .Some(b) => b.union(box), .None => box })
+    }
+    bounds ?? Rect {}
+}
+
+/// The length of the outline; `accuracy` is how far off each cubic curve may be.
+pub fn BezPath.perimeter(p: BezPath, accuracy: f64) -> f64 {
+    let sum = 0.0
+    for seg in p.segments() { sum += seg.arclen(accuracy) }
+    sum
+}
+
+/// The outline for drawing; `None` for an empty one and for one whose bounds are not finite.
+pub fn BezPath.to_path(p: BezPath) -> Option<nz.skia.Path> {
+    let b = nz.skia.PathBuilder.new()
+    for el in p.elements {
+        match el {
+            .MoveTo(a) => b.move_to(a.x.to_f32(), a.y.to_f32()),
+            .LineTo(a) => b.line_to(a.x.to_f32(), a.y.to_f32()),
+            .QuadTo(a, to) => b.quad_to(a.x.to_f32(), a.y.to_f32(), to.x.to_f32(), to.y.to_f32()),
+            .CurveTo(a, c, to) => {
+                b.cubic_to(a.x.to_f32(), a.y.to_f32(), c.x.to_f32(), c.y.to_f32(), to.x.to_f32(), to.y.to_f32())
+            }
+            .ClosePath => b.close(),
+        }
+    }
+    b.finish()
+}

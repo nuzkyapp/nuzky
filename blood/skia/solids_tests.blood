@@ -1,0 +1,301 @@
+namespace nz.skia.solids
+
+@derive(Copy) struct Rng { state: u64 }
+
+@overflow(wrap)
+priv fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state + 0x9E3779B97F4A7C15
+    let z = (r.state ^ (r.state >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+priv fn Rng.pick(mut r: Rng, n: u64) -> u64 { r.next() % n }
+
+/// From 0 to 1.
+priv fn Rng.unit(mut r: Rng) -> f64 { r.pick(1000001).to_f64() / 1000000.0 }
+
+@derive(Copy) struct Digest { hash: u64 = 0xcbf29ce484222325 }
+
+@overflow(wrap)
+priv fn Digest.add(mut d: Digest, x: u64) { d.hash = (d.hash ^ x) * 0x100000001b3 ^ (d.hash >> 29) }
+
+priv fn Digest.float(mut d: Digest, x: f64) { d.add(if std.f64.is_nan(x) { 1 } else { (x + 0.0).to_bits() }) }
+
+priv fn Digest.point(mut d: Digest, p: nz.skia.bez.Point) {
+    d.float(p.x)
+    d.float(p.y)
+}
+
+priv fn Digest.elements(mut d: Digest, path: [nz.skia.bez.PathEl]) {
+    for el in path {
+        match el {
+            .MoveTo(a) => {
+                d.add(1)
+                d.point(a)
+            }
+            .LineTo(a) => {
+                d.add(2)
+                d.point(a)
+            }
+            .QuadTo(a, b) => {
+                d.add(3)
+                d.point(a)
+                d.point(b)
+            }
+            .CurveTo(a, b, c) => {
+                d.add(4)
+                d.point(a)
+                d.point(b)
+                d.point(c)
+            }
+            .ClosePath => d.add(5),
+        }
+    }
+}
+
+priv fn push_num(mut r: Rng, mut out: str) {
+    let sign = r.pick(24)
+    if sign < 8 { out.push("-") }
+    if sign == 8 { out.push("+") }
+    let form = r.pick(12)
+    if form < 4 { out.push("${r.pick(100)}") }
+    if form >= 4 && form < 7 { out.push("${r.pick(300)}.${r.pick(1000)}") }
+    if form == 7 { out.push(".${r.pick(1000)}") }
+    if form == 8 { out.push("${r.pick(10)}.") }
+    if form == 9 { out.push("${r.pick(100)}.${r.pick(100)}e${r.pick(4)} ") }
+    if form == 10 { out.push("${r.pick(10000)}E-${r.pick(6)}") }
+    if form == 11 { out.push("${r.pick(100)}.${r.next()}${r.next()}") }
+}
+
+priv fn push_sep(mut r: Rng, mut out: str) {
+    let k = r.pick(60)
+    out.push(if k < 30 { " " } else if k < 50 { "," } else if k < 55 { " , " } else if k < 59 { "\n\t" } else { "" })
+}
+
+priv fn push_nums(mut r: Rng, mut out: str, n: u64) {
+    for _ in 0..n {
+        push_num(mut r, mut out)
+        push_sep(mut r, mut out)
+    }
+}
+
+/// Path data with all commands, some of it broken.
+priv fn svg(mut r: Rng) -> str {
+    let out = ""
+    if r.pick(40) != 0 {
+        out.push(if r.pick(2) == 0 { "M" } else { "m" })
+        push_nums(mut r, mut out, 2)
+    }
+    for _ in 0..r.pick(9) {
+        let k = r.pick(20)
+        let command = "MmLlHhVvQqTtCcSsAaZz"[k..k + 1].clone()
+        out.push(command)
+        let args: [u64; 10] = [2, 2, 1, 1, 4, 2, 6, 4, 0, 0]
+        for _ in 0..r.pick(3) + 1 {
+            push_nums(mut r, mut out, args[k / 2])
+            if k / 2 == 8 {
+                push_nums(mut r, mut out, 3)
+                for _ in 0..2u64 {
+                    out.push(if r.pick(100) == 0 { "2" } else if r.pick(2) == 0 { "0" } else { "1" })
+                    if r.pick(4) != 0 { push_sep(mut r, mut out) }
+                }
+                push_nums(mut r, mut out, 2)
+            }
+        }
+        if r.pick(80) == 0 { out.push(["B", "#", "é", "x", "-", "0"][r.pick(6)]) }
+    }
+    out
+}
+
+priv fn random_point(mut r: Rng, mode: u64, mut seen: Vec<nz.skia.bez.Point>) -> nz.skia.bez.Point {
+    if !seen.is_empty() && r.pick(9) == 0 { return seen[r.pick(seen.len())] }
+    let p = nz.skia.bez.Point { x: coord(mut r, mode), y: coord(mut r, mode) }
+    seen.push(p)
+    p
+}
+
+priv fn coord(mut r: Rng, mode: u64) -> f64 {
+    let u = r.unit() * 2.0 - 1.0
+    if mode == 0 { return u * 100.0 }
+    if mode == 1 { return u * 20000.0 }
+    if mode == 2 { return r.pick(20).to_f64() * 0.5 - 3.0 }
+    if mode == 3 { return u * 0.004 }
+    if mode == 4 { return (u * 700.0).to_f32().to_f64() }
+    if mode == 5 { return 50.0 + u * 1e-7 }
+    let x = u
+    for _ in 0..r.pick(7) { x = x * 10.0 }
+    if r.pick(2) == 0 { 1.0 / x } else { x }
+}
+
+priv fn outline(mut r: Rng) -> nz.skia.bez.BezPath {
+    let mode = r.pick(7)
+    let seen: Vec<nz.skia.bez.Point> = []
+    let path = nz.skia.bez.BezPath.new()
+    path.move_to(random_point(mut r, mode, mut seen))
+    for _ in 0..r.pick(8) + 1 {
+        let k = r.pick(10)
+        let (a, b, c) = (
+            random_point(mut r, mode, mut seen), random_point(mut r, mode, mut seen), random_point(mut r, mode, mut seen),
+        )
+        if k == 0 { path.move_to(a) }
+        if k == 1 { path.close_path() }
+        if k == 2 || k == 3 { path.line_to(a) }
+        if k > 3 && k < 7 { path.quad_to(a, b) }
+        if k > 6 { path.curve_to(a, b, c) }
+    }
+    path
+}
+
+/// Digests of the outline itself, its bounds, its lines and its length.
+priv fn measure(mut r: Rng, path: nz.skia.bez.BezPath) -> [u64; 4] {
+    let elements = Digest {}
+    elements.elements(path.elements())
+    let bounds = Digest {}
+    let b = path.bounding_box()
+    for x in [b.x0, b.y0, b.x1, b.y1, b.width(), b.height(), b.center().x, b.center().y] { bounds.float(x) }
+    let lines = Digest {}
+    let tolerances: [f64; 5] = [0.1, 0.05, 0.25, 1.0, 0.0006]
+    lines.elements(nz.skia.bez.flatten(path.elements(), tolerances[r.pick(5)]))
+    let length = Digest {}
+    length.float(path.perimeter(0.1))
+    [elements.hash, bounds.hash, lines.hash, length.hash]
+}
+
+priv fn read(mut r: Rng) -> [u64; 4] {
+    match try nz.skia.bez.BezPath.from_svg(svg(mut r)) {
+        .Ok(path) => measure(mut r, path),
+        .Err(why) => {
+            let d = Digest {}
+            for b in std.bytes.of_str(why.message) { d.add(b.to_u64()) }
+            [d.hash, 0, 0, 0]
+        }
+    }
+}
+
+priv fn moved(mut r: Rng) -> [u64; 4] {
+    let path = outline(mut r)
+    if r.pick(2) == 0 {
+        let (k, x, y) = (r.unit() * 3.0, r.unit() * 90.0 - 45.0, r.unit() * 90.0 - 45.0)
+        path.apply_affine(nz.skia.bez.Affine.scale(k).mul(nz.skia.bez.Affine.translate(x, y)))
+    }
+    measure(mut r, path)
+}
+
+/// `n` points round (x, y), in order round it, `wild` from none to all of the way to the middle.
+priv fn ring(mut r: Rng, n: u64, x: f32, y: f32, radius: f32, wild: f32, back: bool) -> Vec<[f32; 2]> {
+    let out: Vec<[f32; 2]> = []
+    for k in 0..n {
+        let i = if back { n - 1 - k } else { k }
+        let u = i.to_f32() * 4.0 / n.to_f32()
+        let side = u.to_u64()
+        let v = u - side.to_f32()
+        let (dx, dy) = if side == 0 {
+            (1.0 - v, v)
+        } else if side == 1 {
+            (-v, 1.0 - v)
+        } else if side == 2 {
+            (v - 1.0, -v)
+        } else {
+            (v, v - 1.0)
+        }
+        let far = radius * (1.0 - wild * r.unit().to_f32())
+        out.push([x + dx * far, y + dy * far])
+    }
+    out
+}
+
+/// Outlines with holes, crossing themselves, on a grid, and long enough for each way of searching.
+priv fn body(mut r: Rng) -> Vec<Vec<[f32; 2]>> {
+    let mode = r.pick(8)
+    let out: Vec<Vec<[f32; 2]>> = []
+    if mode < 3 {
+        for _ in 0..r.pick(3) + 1 {
+            let points: Vec<[f32; 2]> = []
+            for _ in 0..r.pick(if mode == 2 { 160 } else { 20 }) {
+                if mode == 1 {
+                    points.push([r.pick(8).to_f32(), r.pick(8).to_f32()])
+                } else {
+                    points.push([(r.unit() * 100.0).to_f32(), (r.unit() * 100.0).to_f32()])
+                }
+            }
+            out.push(move points)
+        }
+        return out
+    }
+    let most: u64 = if mode == 7 { 1500 } else if mode == 6 { 300 } else { 40 }
+    let wild: f32 = if r.pick(4) == 0 { 0.0 } else { 0.3 }
+    out.push(ring(mut r, r.pick(most) + 3, 50.0, 50.0, 100.0, wild, r.pick(2) == 0))
+    let across: u64 = if mode < 5 { 2 } else { 6 }
+    let cell = 56.0 / across.to_f32()
+    for i in 0..across {
+        for j in 0..across {
+            if r.pick(3) == 0 { continue }
+            let (x, y) = (22.0 + cell * (i.to_f32() + 0.5), 22.0 + cell * (j.to_f32() + 0.5))
+            let n = if r.pick(12) == 0 { 1 } else { r.pick(24) + 3 }
+            let radius = cell * (if r.pick(8) == 0 { 0.75 } else { 0.45 })
+            out.push(ring(mut r, n, x, y, radius, if r.pick(2) == 0 { 0.0 } else { 0.6 }, r.pick(2) == 0))
+        }
+    }
+    out
+}
+
+priv fn cut(mut r: Rng) -> u64 {
+    let d = Digest {}
+    for i in nz.skia.solid.triangulate(body(mut r)) { d.add(i.to_u64()) }
+    d.hash
+}
+
+/// The digests of one seed: path data, an outline of its own, and a solid.
+fn digests(seed: u64) -> Vec<u64> {
+    let r = Rng { state: seed }
+    let out: Vec<u64> = []
+    for x in read(mut r) { out.push(x) }
+    for x in moved(mut r) { out.push(x) }
+    out.push(cut(mut r))
+    out
+}
+
+/// `solids 0 3000 250` of `reference/solids.rs`, linked with Blood's maths.
+const EXPECTED: [u64; 12] = [
+    0x12c43dc56737ae17,
+    0x2a1f557f745792f9,
+    0xce316f49874fd0e8,
+    0x9b931fc6c0029bc7,
+    0xe7a73e1d09154358,
+    0xe68fc1637d1de7cb,
+    0xdb619acf8bd130ab,
+    0x6e082b8da740194f,
+    0xe0a4d636243b76ca,
+    0x09b29a949670ff28,
+    0xfc821ace864dc04a,
+    0x30dcdfaba70efb48,
+]
+
+test "random outlines and solids come out as kurbo and earcut have them" {
+    for batch in 0..EXPECTED.len {
+        let all = Digest {}
+        for seed in batch * 250..(batch + 1) * 250 { for d in digests(seed) { all.add(d) } }
+        assert all.hash == EXPECTED[batch]
+    }
+}
+
+test "points that are no numbers end in some triangles" {
+    let odd: [f32; 6] = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.MAX, -0.0, 1.0]
+    let r = Rng { state: 7 }
+    for _ in 0..300u64 {
+        let rings = body(mut r)
+        for ring in mut rings {
+            for p in mut ring { if r.pick(12) == 0 { p[r.pick(2)] = odd[r.pick(6)] } }
+        }
+        assert nz.skia.solid.triangulate(rings).len() % 3 == 0
+    }
+}
+
+test "a square with a square hole is eight triangles" {
+    let outer: Vec<[f32; 2]> = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+    let hole: Vec<[f32; 2]> = [[3.0, 3.0], [3.0, 7.0], [7.0, 7.0], [7.0, 3.0]]
+    assert nz.skia.solid.triangulate([outer.clone()]).len() == 6
+    assert nz.skia.solid.triangulate([outer, hole]).len() == 24
+    assert nz.skia.solid.triangulate([]).is_empty()
+}

@@ -1,0 +1,371 @@
+namespace nz.skia.bez
+
+/// Pieces one call makes of curves at most. kurbo ends the program when a drawing asks for more memory than there is,
+/// which takes coordinates or radii beyond any canvas.
+const MOST_PIECES: u64 = 1048576
+
+const TO_QUAD_TOL: f64 = 0.1
+
+/// The roots of `c0 + c1·x + c2·x²`, the lower first.
+fn solve_quadratic(c0: f64, c1: f64, c2: f64) -> Vec<f64> {
+    let sc0 = c0 * (1.0 / c2)
+    let sc1 = c1 * (1.0 / c2)
+    if !std.f64.is_finite(sc0) || !std.f64.is_finite(sc1) {
+        let root = -c0 / c1
+        if std.f64.is_finite(root) { return [root] }
+        return if c0 == 0.0 && c1 == 0.0 { [0.0] } else { [] }
+    }
+    let arg = sc1 * sc1 - 4.0 * sc0
+    let root1 = -sc1
+    if std.f64.is_finite(arg) {
+        if arg < 0.0 { return [] }
+        if arg == 0.0 { return [-0.5 * sc1] }
+        root1 = -0.5 * (sc1 + std.f64.copysign(std.f64.sqrt(arg), sc1))
+    }
+    let root2 = sc0 / root1
+    if !std.f64.is_finite(root2) { return [root1] }
+    if root2 > root1 { [root1, root2] } else { [root2, root1] }
+}
+
+@derive(Copy, Eq, Show) struct QuadBez { p0: Point, p1: Point, p2: Point }
+
+/// How a quadratic curve is cut so that all lines are as far off it; `val` is the number of cuts times twice the root of
+/// the tolerance.
+@derive(Copy) struct FlattenParams { a0: f64, a2: f64, u0: f64, uscale: f64, val: f64 }
+
+/// `0.67^4` as a release build of kurbo has it, one unit in the last place under the product.
+const D_POW_4: f64 = 0.20151121000000005
+
+/// Close to the integral of `(1 + 4x²)^-0.25`.
+priv fn approx_parabola_integral(x: f64) -> f64 {
+    x / (1.0 - 0.67 + std.f64.sqrt(std.f64.sqrt(D_POW_4 + 0.25 * x * x)))
+}
+
+priv fn approx_parabola_inv_integral(x: f64) -> f64 {
+    let b = 0.39
+    x * (1.0 - b + std.f64.sqrt(b * b + 0.25 * x * x))
+}
+
+fn QuadBez.eval(q: QuadBez, t: f64) -> Point {
+    let mt = 1.0 - t
+    q.p0.times(mt * mt).plus(q.p1.times(mt * 2.0).plus(q.p2.times(t)).times(t))
+}
+
+fn QuadBez.estimate_subdiv(q: QuadBez, sqrt_tol: f64) -> FlattenParams {
+    let d01 = q.p1.minus(q.p0)
+    let d12 = q.p2.minus(q.p1)
+    let dd = d01.minus(d12)
+    let cross = q.p2.minus(q.p0).cross(dd)
+    let x0 = d01.dot(dd) * (1.0 / cross)
+    let x2 = d12.dot(dd) * (1.0 / cross)
+    let scale = std.f64.abs(cross / (dd.hypot() * (x2 - x0)))
+    let a0 = approx_parabola_integral(x0)
+    let a2 = approx_parabola_integral(x2)
+    let val = 0.0
+    if std.f64.is_finite(scale) {
+        let da = std.f64.abs(a2 - a0)
+        let sqrt_scale = std.f64.sqrt(scale)
+        val = if std.f64.signum(x0) == std.f64.signum(x2) {
+            da * sqrt_scale
+        } else {
+            sqrt_tol * da / approx_parabola_integral(sqrt_tol / sqrt_scale)
+        }
+    }
+    let u0 = approx_parabola_inv_integral(a0)
+    let u2 = approx_parabola_inv_integral(a2)
+    FlattenParams { a0, a2, u0, uscale: 1.0 / (u2 - u0), val }
+}
+
+fn FlattenParams.t_at(params: FlattenParams, x: f64) -> f64 {
+    let a = params.a0 + (params.a2 - params.a0) * x
+    (approx_parabola_inv_integral(a) - params.u0) * params.uscale
+}
+
+/// Where the curve turns in x or y, in order.
+fn QuadBez.extrema(q: QuadBez) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let d0 = q.p1.minus(q.p0)
+    let dd = q.p2.minus(q.p1).minus(d0)
+    if dd.x != 0.0 {
+        let t = -d0.x / dd.x
+        if t > 0.0 && t < 1.0 { out.push(t) }
+    }
+    if dd.y != 0.0 {
+        let t = -d0.y / dd.y
+        if t > 0.0 && t < 1.0 {
+            out.push(t)
+            if out.len() == 2 && out[0] > t { out.swap(0, 1) }
+        }
+    }
+    out
+}
+
+fn QuadBez.bounding_box(q: QuadBez) -> Rect {
+    let bounds = Rect.from_points(q.p0, q.p2)
+    for t in q.extrema() { bounds = bounds.union_pt(q.eval(t)) }
+    bounds
+}
+
+fn QuadBez.arclen(q: QuadBez) -> f64 {
+    let d2 = q.p0.minus(q.p1.times(2.0)).plus(q.p2)
+    let a = d2.hypot2()
+    let d1 = q.p1.minus(q.p0)
+    let c = d1.hypot2()
+    if a < 5e-4 * c {
+        let v0 = q.p0.times(-0.492943519233745).plus(q.p1.times(0.430331482911935)).plus(q.p2.times(0.0626120363218102))
+        let v1 = q.p2.minus(q.p0).times(0.4444444444444444)
+        let v2 = q.p0.times(-0.0626120363218102).minus(q.p1.times(0.430331482911935)).plus(q.p2.times(0.492943519233745))
+        return v0.hypot() + v1.hypot() + v2.hypot()
+    }
+    let b = 2.0 * d2.dot(d1)
+    let sabc = std.f64.sqrt(a + b + c)
+    let a2 = std.f64.pow(a, -0.5)
+    let a32 = a2 * (a2 * a2)
+    let c2 = 2.0 * std.f64.sqrt(c)
+    let ba_c2 = b * a2 + c2
+    let v0 = 0.25 * a2 * a2 * b * (2.0 * sabc - c2) + sabc
+    if ba_c2 * a2 < 1e-13 { return v0 }
+    v0 + 0.25 * a32 * (4.0 * c * a - b * b) * std.f64.ln(((2.0 * a + b) * a2 + 2.0 * sabc) / ba_c2)
+}
+
+@derive(Copy, Eq, Show) struct CubicBez { p0: Point, p1: Point, p2: Point, p3: Point }
+
+fn CubicBez.eval(c: CubicBez, t: f64) -> Point {
+    let mt = 1.0 - t
+    let end = c.p2.times(mt * 3.0).plus(c.p3.times(t)).times(t)
+    c.p0.times(mt * mt * mt).plus(c.p1.times(mt * mt * 3.0).plus(end).times(t))
+}
+
+fn CubicBez.deriv(c: CubicBez) -> QuadBez {
+    QuadBez {
+        p0: c.p1.minus(c.p0).times(3.0),
+        p1: c.p2.minus(c.p1).times(3.0),
+        p2: c.p3.minus(c.p2).times(3.0),
+    }
+}
+
+fn CubicBez.subsegment(c: CubicBez, t0: f64, t1: f64) -> CubicBez {
+    let p0 = c.eval(t0)
+    let p3 = c.eval(t1)
+    let d = c.deriv()
+    let scale = (t1 - t0) * (1.0 / 3.0)
+    CubicBez { p0, p1: p0.plus(d.eval(t0).times(scale)), p2: p3.minus(d.eval(t1).times(scale)), p3 }
+}
+
+fn CubicBez.subdivide(c: CubicBez) -> (CubicBez, CubicBez) {
+    let pm = c.eval(0.5)
+    let before = c.p0.plus(c.p1.times(2.0)).plus(c.p2).times(0.25)
+    let after = c.p1.plus(c.p2.times(2.0)).plus(c.p3).times(0.25)
+    (
+        CubicBez { p0: c.p0, p1: c.p0.midpoint(c.p1), p2: before, p3: pm },
+        CubicBez { p0: pm, p1: after, p2: c.p2.midpoint(c.p3), p3: c.p3 },
+    )
+}
+
+/// How many quadratic curves stay within `accuracy` of this one.
+fn CubicBez.quads(c: CubicBez, accuracy: f64) -> u64 {
+    let max_hypot2 = 432.0 * accuracy * accuracy
+    let p1x2 = c.p1.times(3.0).minus(c.p0)
+    let p2x2 = c.p2.times(3.0).minus(c.p3)
+    let err = p2x2.minus(p1x2).hypot2()
+    std.num.max(std.f64.ceil(std.f64.pow(err / max_hypot2, 1.0 / 6.0)).to_u64(), 1)
+}
+
+/// The quadratic curve near the part `i` of `n` equal ones.
+fn CubicBez.quad(c: CubicBez, i: u64, n: u64) -> QuadBez {
+    let seg = c.subsegment(i.to_f64() / n.to_f64(), (i + 1).to_f64() / n.to_f64())
+    let p1x2 = seg.p1.times(3.0).minus(seg.p0)
+    let p2x2 = seg.p2.times(3.0).minus(seg.p3)
+    QuadBez { p0: seg.p0, p1: p1x2.plus(p2x2).times(1.0 / 4.0), p2: seg.p3 }
+}
+
+priv fn push_turns(mut out: Vec<f64>, d0: f64, d1: f64, d2: f64) {
+    for t in solve_quadratic(d0, 2.0 * (d1 - d0), d0 - 2.0 * d1 + d2) { if t > 0.0 && t < 1.0 { out.push(t) } }
+}
+
+/// Where the curve turns in x or y, in order.
+fn CubicBez.extrema(c: CubicBez) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let d0 = c.p1.minus(c.p0)
+    let d1 = c.p2.minus(c.p1)
+    let d2 = c.p3.minus(c.p2)
+    push_turns(mut out, d0.x, d1.x, d2.x)
+    push_turns(mut out, d0.y, d1.y, d2.y)
+    out.sort_by { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    out
+}
+
+fn CubicBez.bounding_box(c: CubicBez) -> Rect {
+    let bounds = Rect.from_points(c.p0, c.p3)
+    for t in c.extrema() { bounds = bounds.union_pt(c.eval(t)) }
+    bounds
+}
+
+const GAUSS_LEGENDRE_COEFFS_8: [(f64, f64); 8] = [
+    (0.3626837833783620, -0.1834346424956498),
+    (0.3626837833783620, 0.1834346424956498),
+    (0.3137066458778873, -0.5255324099163290),
+    (0.3137066458778873, 0.5255324099163290),
+    (0.2223810344533745, -0.7966664774136267),
+    (0.2223810344533745, 0.7966664774136267),
+    (0.1012285362903763, -0.9602898564975363),
+    (0.1012285362903763, 0.9602898564975363),
+]
+
+const GAUSS_LEGENDRE_COEFFS_8_HALF: [(f64, f64); 4] = [
+    (0.3626837833783620, 0.1834346424956498),
+    (0.3137066458778873, 0.5255324099163290),
+    (0.2223810344533745, 0.7966664774136267),
+    (0.1012285362903763, 0.9602898564975363),
+]
+
+const GAUSS_LEGENDRE_COEFFS_16_HALF: [(f64, f64); 8] = [
+    (0.1894506104550685, 0.0950125098376374),
+    (0.1826034150449236, 0.2816035507792589),
+    (0.1691565193950025, 0.4580167776572274),
+    (0.1495959888165767, 0.6178762444026438),
+    (0.1246289712555339, 0.7554044083550030),
+    (0.0951585116824928, 0.8656312023878318),
+    (0.0622535239386479, 0.9445750230732326),
+    (0.0271524594117541, 0.9894009349916499),
+]
+
+const GAUSS_LEGENDRE_COEFFS_24_HALF: [(f64, f64); 12] = [
+    (0.1279381953467522, 0.0640568928626056),
+    (0.1258374563468283, 0.1911188674736163),
+    (0.1216704729278034, 0.3150426796961634),
+    (0.1155056680537256, 0.4337935076260451),
+    (0.1074442701159656, 0.5454214713888396),
+    (0.0976186521041139, 0.6480936519369755),
+    (0.0861901615319533, 0.7401241915785544),
+    (0.0733464814110803, 0.8200019859739029),
+    (0.0592985849154368, 0.8864155270044011),
+    (0.0442774388174198, 0.9382745520027328),
+    (0.0285313886289337, 0.9747285559713095),
+    (0.0123412297999872, 0.9951872199970213),
+]
+
+priv fn arclen_quadrature_core(coeffs: [(f64, f64)], dm: Point, dm1: Point, dm2: Point) -> f64 {
+    let sum = 0.0
+    for (wi, xi) in coeffs {
+        let d = dm.plus(dm2.times(xi * xi))
+        let dpx = d.plus(dm1.times(xi)).hypot()
+        let dmx = d.minus(dm1.times(xi)).hypot()
+        sum += (1.5 * wi) * (dpx + dmx)
+    }
+    sum
+}
+
+priv fn arclen_rec(c: CubicBez, accuracy: f64, depth: u64) -> f64 {
+    let d03 = c.p3.minus(c.p0)
+    let d01 = c.p1.minus(c.p0)
+    let d12 = c.p2.minus(c.p1)
+    let d23 = c.p3.minus(c.p2)
+    let lp_lc = d01.hypot() + d12.hypot() + d23.hypot() - d03.hypot()
+    let dd1 = d12.minus(d01)
+    let dd2 = d23.minus(d12)
+    let dm = d01.plus(d23).times(0.25).plus(d12.times(0.5))
+    let dm1 = dd2.plus(dd1).times(0.5)
+    let dm2 = dd2.minus(dd1).times(0.25)
+    let est = 0.0
+    for (wi, xi) in GAUSS_LEGENDRE_COEFFS_8 {
+        let d_norm2 = dm.plus(dm1.times(xi)).plus(dm2.times(xi * xi)).hypot2()
+        let dd_norm2 = dm1.plus(dm2.times(2.0 * xi)).hypot2()
+        est += wi * (dd_norm2 / d_norm2)
+    }
+    let est2 = est * est
+    let est4 = est2 * est2
+    if std.f64.min(est * est2 * 2.5e-6, 3e-2) * lp_lc < accuracy {
+        return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_8_HALF, dm, dm1, dm2)
+    }
+    if std.f64.min(est2 * est4 * 1.5e-11, 9e-3) * lp_lc < accuracy {
+        return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_16_HALF, dm, dm1, dm2)
+    }
+    if std.f64.min(est * (est4 * est4) * 3.5e-16, 3.5e-3) * lp_lc < accuracy || depth >= 20 {
+        return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_24_HALF, dm, dm1, dm2)
+    }
+    let (a, b) = c.subdivide()
+    arclen_rec(a, accuracy * 0.5, depth + 1) + arclen_rec(b, accuracy * 0.5, depth + 1)
+}
+
+fn CubicBez.arclen(c: CubicBez, accuracy: f64) -> f64 { arclen_rec(c, accuracy, 0) }
+
+/// The outline with lines in place of its curves, at most about `tolerance` off them: only `MoveTo`, `LineTo` and
+/// `ClosePath`.
+pub fn flatten(path: [PathEl], tolerance: f64) -> Vec<PathEl> {
+    let sqrt_tol = std.f64.sqrt(tolerance)
+    let out: Vec<PathEl> = Vec.with_capacity<PathEl>(path.len)
+    let last: Option<Point> = .None
+    let room = MOST_PIECES
+    for el in path {
+        match el {
+            .MoveTo(p) => {
+                last = .Some(p)
+                out.push(.MoveTo(p))
+            }
+            .LineTo(p) => {
+                last = .Some(p)
+                out.push(.LineTo(p))
+            }
+            .QuadTo(p1, p2) => {
+                if last is .Some(p0) { flatten_quad(QuadBez { p0, p1, p2 }, sqrt_tol, mut out, mut room) }
+                last = .Some(p2)
+            }
+            .CurveTo(p1, p2, p3) => {
+                if last is .Some(p0) {
+                    flatten_cubic(CubicBez { p0, p1, p2, p3 }, tolerance, sqrt_tol, mut out, mut room)
+                }
+                last = .Some(p3)
+            }
+            .ClosePath => {
+                last = .None
+                out.push(.ClosePath)
+            }
+        }
+    }
+    out
+}
+
+/// As many of the wanted `pieces` as `room` has left, at least one.
+fn taken(mut room: u64, pieces: u64) -> u64 {
+    let n = std.num.min(pieces, room)
+    room -= n
+    std.num.max(n, 1)
+}
+
+priv fn flatten_quad(q: QuadBez, sqrt_tol: f64, mut out: Vec<PathEl>, mut room: u64) {
+    let params = q.estimate_subdiv(sqrt_tol)
+    let n = taken(mut room, std.f64.ceil(0.5 * params.val / sqrt_tol).to_u64())
+    let step = 1.0 / n.to_f64()
+    for i in 1..n { out.push(.LineTo(q.eval(params.t_at(i.to_f64() * step)))) }
+    out.push(.LineTo(q.p2))
+}
+
+priv fn flatten_cubic(c: CubicBez, tolerance: f64, sqrt_tol: f64, mut out: Vec<PathEl>, mut room: u64) {
+    let sqrt_remain_tol = sqrt_tol * std.f64.sqrt(1.0 - TO_QUAD_TOL)
+    let quads = taken(mut room, c.quads(tolerance * TO_QUAD_TOL))
+    let parts: Vec<(QuadBez, FlattenParams)> = Vec.with_capacity<(QuadBez, FlattenParams)>(quads)
+    let sum = 0.0
+    for i in 0..quads {
+        let q = c.quad(i, quads)
+        let params = q.estimate_subdiv(sqrt_remain_tol)
+        sum += params.val
+        parts.push((q, params))
+    }
+    let n = taken(mut room, std.f64.ceil(0.5 * sum / sqrt_remain_tol).to_u64())
+    let step = sum / n.to_f64()
+    let i: u64 = 1
+    let val_sum = 0.0
+    for (q, params) in parts {
+        let target = i.to_f64() * step
+        let recip_val = 1.0 / params.val
+        while target < val_sum + params.val {
+            out.push(.LineTo(q.eval(params.t_at((target - val_sum) * recip_val))))
+            i += 1
+            if i == n + 1 { break }
+            target = i.to_f64() * step
+        }
+        val_sum += params.val
+    }
+    out.push(.LineTo(c.p3))
+}
