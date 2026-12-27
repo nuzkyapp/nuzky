@@ -12,12 +12,19 @@ pub shareable service Machine {
     fn locale() -> Option<str>
     /// The memory of this computer in bytes.
     fn memory() -> Option<u64>
+    /// How many threads its processors run at once; 1 when the system does not say.
+    fn threads() -> u64
     /// What a process takes of the memory, with what the system compressed.
     fn footprint(pid: u32) -> Option<u64>
     /// The space left on the disk of `path`, which has to exist.
     fn free_bytes(path: str) -> Option<u64>
     /// Whether nothing can be written on the disk of `path`, as on a disk image.
     fn read_only(path: str) -> bool
+    /// The path of an existing file or folder as the disk writes it: absolute, without links and in the case it was
+    /// made with, so every program names the file alike.
+    fn real_path(path: str) -> str from {} fails { std.sys.IoError }
+    /// The home folder the system has for the person, for when `HOME` does not say.
+    fn home() -> Option<str>
     /// The process group a process is in.
     fn group_of(pid: u32) -> Option<u32>
     /// The process that started this one.
@@ -43,6 +50,7 @@ pub layer Machine.Live: Machine needs { Sys } {
         let bytes = Sys.machine_memory()
         if bytes == 0 { .None } else { .Some(bytes) }
     }
+    fn threads() -> u64 { std.num.max(Sys.machine_threads(), 1).to_u64() }
     fn footprint(pid: u32) -> Option<u64> {
         let bytes = Sys.machine_footprint(pid.to_i32())
         if bytes < 0 { .None } else { .Some(bytes.to_u64()) }
@@ -59,6 +67,18 @@ pub layer Machine.Live: Machine needs { Sys } {
             let c_path = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return false }
             Sys.machine_read_only(c_path) == 1
         }
+    }
+    fn real_path(path: str) -> str fails { std.sys.IoError } {
+        provide { std.mem.Arena } {
+            let c_path = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail std.sys.io_of(std.os.EINVAL, path) }
+            let error: i32 = 0
+            let .Some(real) = bytes_of(Sys.machine_real_path(c_path, mut error)) else { fail std.sys.io_of(error, path) }
+            std.text.from_utf8_slice(real.view_of()) catch { std.Malformed { .. } => fail std.sys.io_of(std.os.EINVAL, path) }
+        }
+    }
+    fn home() -> Option<str> {
+        let home = text_of(Sys.machine_home()) ?? ""
+        if home.is_empty() { .None } else { .Some(home) }
     }
     fn group_of(pid: u32) -> Option<u32> {
         let group = Sys.machine_group(pid.to_i32())

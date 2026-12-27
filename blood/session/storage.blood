@@ -1,0 +1,190 @@
+namespace nz.session
+
+priv const HELD_PATIENCE: std.time.Duration = std.time.Duration { ns: 1_000_000_000 }
+priv const MAX_BACKUPS: u64 = 100
+
+/// Temporary JSON writes live beside their destination, inside its sidecar namespace.
+pub fn json_temp_path(path: str) -> str needs { nz.model.edit.Ids } {
+    nz.session.store.sidecar(path, ".${nz.model.edit.Ids.new_id()}.tmp")
+}
+
+priv fn pretty<T: std.Json>(value: T) -> str {
+    std.json.encode_pretty_with(value, std.json.PrettyOptions { max_output: std.u64.MAX })
+}
+
+/// Writes `value` to `path` as serde_json's `to_vec_pretty` has it, through a temporary file, so nobody ever reads half
+/// of it.
+pub fn write_json_atomic<T: std.Json>(path: str, value: T)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    save_bytes(path, pretty(value), false)?
+}
+
+fn save_waiting<T: std.Json>(path: str, value: T)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    save_bytes(path, pretty(value), true)?
+}
+
+fn save_bytes(path: str, bytes: [u8], wait: bool)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    let tmp = json_temp_path(path)
+    errdefer remove_quietly(tmp)
+    write_temporary(tmp, bytes)?
+    let patience = if wait { HELD_PATIENCE } else { std.time.Duration { ns: 0 } }
+    replace(tmp, path, patience) catch { e => fail nz.session.files.io(e).context("Saving $path") }
+}
+
+priv fn write_temporary(tmp: str, bytes: [u8]) needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = std.sys.Fs.open(tmp, std.sys.OpenHow.CreateNew) catch { e => fail nz.session.files.io(e).context("Creating $tmp") }
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes) catch { e => fail nz.session.files.io(e).context("Writing project state") }
+    std.sys.Fs.sync(file, std.os.SyncMode.Stable) catch { e => fail nz.session.files.io(e).context("Syncing project state") }
+}
+
+priv fn remove_quietly(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+/// Renames `from` over `to`, waiting up to `patience` for a program that holds one of them, as a virus scan or a backup
+/// does on Windows for a moment.
+priv fn replace(from: str, to: str, patience: std.time.Duration) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + patience.ns.to_u64()
+    while true {
+        match try std.sys.Fs.rename(from, to) {
+            .Ok(_) => return
+            .Err(e) => {
+                let held = std.os.target() is .Windows && e.kind is .Denied
+                if !held || std.sys.Clock.now() >= deadline { fail e.clone() }
+            }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+    }
+}
+
+/// Writes a new project file without ever replacing one, also one created since the caller looked.
+pub fn publish_new(path: str, project: nz.model.Project) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    publish_new_bytes(path, nz.model.format.write(project))?
+}
+
+/// Saves the project at `path` as `write_json_atomic` does, with the Nuzky that saved it.
+pub fn save_project(path: str, project: nz.model.Project)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    save_bytes(path, nz.model.format.write(project), false)?
+}
+
+priv fn publish_new_bytes(path: str, bytes: [u8]) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let tmp = json_temp_path(path)
+    let file = std.sys.Fs.open(tmp, std.sys.OpenHow.CreateNew) catch { e => fail nz.session.files.io(e) }
+    defer remove_quietly(tmp)
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes) catch { e => fail nz.session.files.io(e) }
+    std.sys.Fs.sync(file, std.os.SyncMode.Stable) catch { e => fail nz.session.files.io(e) }
+    publish(tmp, path) catch { e => fail nz.session.files.io(e).context("Publishing new project") }
+}
+
+/// Unlike a rename, a hard link refuses a destination created since the caller looked. FAT32 and exFAT have no hard
+/// links: there the name is claimed first, so nothing is replaced.
+priv fn publish(tmp: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match try std.sys.Fs.link_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(path)) {
+        .Ok(_) => ()
+        .Err(e) => {
+            if e.kind is .Exists { fail e.clone() }
+            std.sys.Fs.close_quiet(std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)?)
+            errdefer remove_quietly(path)
+            std.sys.Fs.rename(tmp, path)?
+        }
+    }
+}
+
+/// This process shows the person what `take_set_aside` returns, so a settings file that is not valid may be kept
+/// aside here. Elsewhere, as in an agent or the CLI started on their own, nobody would hear of it: it is an error.
+pub fn show_set_aside() needs { nz.sys.Notices } { nz.sys.Notices.show() }
+
+/// What was said about the settings files kept aside since the last call.
+pub fn take_set_aside() -> Vec<str> needs { nz.sys.Notices } { nz.sys.Notices.take() }
+
+/// The settings `path` holds, or their default when there is no file. In the app (`show_set_aside`), a file that is not
+/// valid is kept aside as `<file>.unreadable-<id>`, so nothing writes over it, and the default comes back; the app says
+/// so, naming the settings as `what` ("Your caption styles"). A file that cannot be read, or is not valid elsewhere, is
+/// an error, so nothing writes over it either.
+pub fn read_settings<T: std.Json + std.Default>(path: str, what: str) -> T
+    needs { std.sys.Fs, std.Log, nz.sys.Notices, nz.model.edit.Ids } fails { nz.model.Error } {
+    let unreadable = "SETTINGS_UNREADABLE: $what could not be read"
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(bytes) => bytes
+        .Err(e) => {
+            if e.kind is .NotFound { return std.Default.default<T>() }
+            fail nz.session.files.io(e).context(unreadable)
+        }
+    }
+    let why = match decoded<T>(bytes) { .Ok(value) => return value, .Err(why) => why }
+    if !nz.sys.Notices.shown() { fail nz.model.Error.new(why).context(unreadable) }
+    let aside = nz.session.store.sidecar(path, ".unreadable-${nz.model.edit.Ids.new_id()}")
+    if (try std.sys.Fs.rename(path, aside)) is .Err(e) {
+        if e.kind is .NotFound { return std.Default.default<T>() }
+        fail nz.session.files.io(e).context(unreadable)
+    }
+    std.Log.error("$path is not valid ($why); keeping it as $aside")
+    let name = nz.session.files.file_name(aside) ?? ""
+    nz.sys.Notices.push("$what could not be read. Nuzky kept the file as $name and started anew.")
+    std.Default.default<T>()
+}
+
+fn decoded<T: std.Json>(bytes: [u8]) -> Result<T, str> {
+    if nz.serde.syntax_error(bytes) is .Some(why) { return .Err(why.clone()) }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .Err("invalid unicode code point") }
+    match try std.json.decode<T>(text) {
+        .Ok(value) => .Ok(value)
+        .Err(e) => .Err(nz.serde.explained(e, bytes))
+    }
+}
+
+fn back_up(path: str, bytes: [u8], saved_by: Option<str>) -> str needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let by: str = match saved_by { .None => "0.1.15-or-older", .Some(by) => if names_a_version(by) { by.clone() } else { "unknown" } }
+    for n in 1..=MAX_BACKUPS {
+        let backup = nz.session.store.sidecar(path, if n == 1 { ".v$by.bak" } else { ".v$by-$n.bak" })
+        let .Err(why) = (try publish_new_bytes(backup, bytes)) else { return backup }
+        if (try std.sys.Fs.read(backup)) is .Ok(kept) && kept.view_of() == bytes { return backup }
+        if !nz.session.files.stands(backup) {
+            fail why.clone().context("BACKUP_FAILED: keeping the project as it was before this Nuzky's format")
+        }
+    }
+    fail nz.model.Error.new("BACKUP_FAILED: a hundred backups of this project are already kept beside it")
+}
+
+priv fn names_a_version(by: str) -> bool {
+    if by.is_empty() || by.len() > 40 { return false }
+    for i in 0..by.len() {
+        let c = by.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' { return false }
+    }
+    true
+}
+
+/// No project at `path`, and no history or checkpoint left from one, which a new project there would inherit.
+pub fn vacant(path: str) -> bool needs { std.sys.Fs } {
+    !nz.session.files.stands(path)
+        && !nz.session.files.stands(nz.session.store.sidecar(path, HISTORY_SUFFIX))
+        && !nz.session.files.stands(nz.session.store.sidecar(path, ".checkpoint.json"))
+}
+
+/// The returned file owns the OS lock; keep it open through any pending writes.
+pub fn lock_project(path: str, exclusive: bool) -> std.os.Fd needs { std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    let real = if nz.session.files.exists(path) {
+        nz.sys.Machine.real_path(path) catch { e => fail nz.session.files.io(e).context("Resolving project path") }
+    } else {
+        let parent = (nz.session.files.folder(path) ?? ".").to_owned()
+        let folder = nz.sys.Machine.real_path(parent) catch { e => fail nz.session.files.io(e).context("Resolving project directory") }
+        let .Some(name) = nz.session.files.file_name(path) else { fail nz.model.Error.new("Project needs a filename") }
+        nz.session.files.join(folder, name.to_owned())
+    }
+    let lock = std.sys.Fs.open(nz.session.store.sidecar(real, ".lock"), std.sys.OpenHow.ReadWriteCreate) catch {
+        e => fail nz.session.files.io(e).context("Opening project lock")
+    }
+    let how = if exclusive { std.os.FlockMode.ExclusiveNonBlocking } else { std.os.FlockMode.SharedNonBlocking }
+    match try std.sys.Fs.lock(lock, how) {
+        .Ok(_) => lock
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move lock)
+            if e.kind is .WouldBlock { fail nz.model.Error.new("PROJECT_BUSY: ${nz.session.store.BUSY}") }
+            fail nz.session.files.io(e).context("Acquiring project lock")
+        }
+    }
+}

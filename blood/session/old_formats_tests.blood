@@ -1,0 +1,131 @@
+namespace nz.session
+
+/// A project in format 0, which keeps its name as `title`, as the Nuzky `by` saved it.
+priv fn format_0(name: str, by: Option<str>) -> str {
+    let saved: str = if by is .Some(known) { ",\"savedBy\":\"$known\"" } else { "" }
+    "{\"version\":0,\"title\":\"$name\",\"canvas\":{\"width\":1080,\"height\":1920,\"fps\":30,\"background\":\"#000000\"},\"assets\":[],\"tracks\":[{\"id\":\"main\",\"kind\":\"video\",\"name\":\"Main\",\"muted\":false,\"hidden\":false,\"clips\":[]}]$saved}"
+}
+
+priv fn title_to_name(mut file: nz.serde.Sorted<nz.serde.Value>) -> Result<(), nz.model.Error> {
+    let .Some(title) = file.remove("title") else { return .Err(nz.model.Error.new("no title")) }
+    file.insert("name", title)
+    .Ok(())
+}
+
+/// The step from format 0, which no Nuzky wrote: format 1 is the first. It stands in for the first real step.
+layer Migrations.FromTitle: Migrations {
+    fn steps() -> Vec<nz.model.format.Migration> { [nz.model.format.Migration { from: 0, run: title_to_name }] }
+}
+
+bundle OldHost = { nz.sys.Live, RandomIds, Migrations.FromTitle, std.sys.SystemEnv, std.Log.Null, nz.model.edit.Drawing.None }
+
+priv fn backups(f: Fixture) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let folder = f.path.replace("/project.nuzky", "")
+    for entry in std.sys.Fs.list(folder) ?? [] { if entry.name.ends_with(".bak") { names.push(entry.name.clone()) } }
+    names.sort()
+    names
+}
+
+test "an older format is kept beside the project before this nuzky saves it in its own" {
+    provide { OldHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let old = format_0("Trip", .Some("0.1.16"))
+        std.sys.write_text(f.path, old)?
+        let before = format_0("Before", .None)
+        let line = "{\"index\":0,\"hash\":\"${nz.sys.sha256(before)}\",\"label\":\"Rename project\",\"at_ms\":1,\"project\":$before}\n"
+        std.sys.write_text(f.beside(HISTORY_SUFFIX), line)?
+        std.sys.write_text(f.beside(".checkpoint.json"), "{\"project\":${format_0("Checkpoint", .None)}}")?
+        ProjectSession.open(f.path, .ReadOnly, .None)?.release()
+        assert backups(f).is_empty()
+
+        restored_from_older(f, old)?
+
+        f.open()?.release()
+        assert backups(f).len() == 1
+        std.sys.write_text(f.path, format_0("Edited", .Some("0.1.16")))?
+        f.open()?.release()
+        std.sys.write_text(f.path, format_0("Edited again", .None))?
+        f.open()?.release()
+        assert backups(f) == ["project.nuzky.v0.1.15-or-older.bak", "project.nuzky.v0.1.16-2.bak", "project.nuzky.v0.1.16.bak"]
+        assert std.sys.Fs.read_text(f.beside(".v0.1.16.bak"))? == old
+        assert std.sys.Fs.read_text(f.beside(".v0.1.16-2.bak"))? == format_0("Edited", .Some("0.1.16"))
+    }
+}
+
+priv fn restored_from_older(f: Fixture, old: str)
+    needs { Editing, std.sys.Threads, std.test.Asserts } fails { nz.model.Error, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = f.open()?
+    defer ProjectSession.release(move s)
+    assert backups(f) == ["project.nuzky.v0.1.16.bak"]
+    assert std.sys.Fs.read_text(f.beside(".v0.1.16.bak"))? == old
+    assert std.sys.Fs.read_text(f.path)? == old
+    assert name_now(s)? == "Trip"
+
+    let _ = s.resolve_recovery(.Restore)?
+    assert f.disk()?.name == "Checkpoint"
+    let saved = nz.serde.parse(std.sys.Fs.read(f.path)?)?
+    assert saved.get("version") is .Some(.Unsigned(1)) && saved.text("savedBy") == .Some(nz.model.format.NUZKY_VERSION)
+    assert s.list_history(10)?.versions.any({ v => v.index == 0 })
+    assert s.undo_to(.Index(0))?.changed
+    assert f.disk()?.name == "Before"
+}
+
+priv fn future(by: str, change: (mut nz.serde.Sorted<nz.serde.Value>) -> ()) -> str fails { nz.model.Error } {
+    let value = as_value(nz.model.format.Saved { project: nz.model.Project.new("From the future"), saved_by: by.clone() })?
+    let _ = value.edit_object({ mut file => change(mut file) })
+    std.json.encode(value)
+}
+
+priv fn refusal(f: Fixture) -> str needs { Editing, std.sys.Threads } {
+    match move try ProjectSession.open(f.path, .Write, .None) {
+        .Ok(s) => {
+            s.release()
+            "it opened"
+        }
+        .Err(why) => why.message
+    }
+}
+
+test "a project a newer nuzky saved opens only to read and stays as it was" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let glows = future("9.0.0", { mut file =>
+            let _ = file.edit("tracks") { mut tracks =>
+                let _ = tracks.edit_list({ mut list =>
+                    let _ = list[0].edit_object({ mut track => track.insert("glow", nz.serde.Value.Float(0.5)) })
+                })
+            }
+        })?
+        std.sys.write_text(f.path, glows)?
+        assert refusal(f).starts_with("NEWER_PROJECT: “From the future” was saved by Nuzky 9.0.0 with things")
+        only_to_look_at(f)?
+        assert std.sys.Fs.read_text(f.path)? == glows
+
+        std.sys.write_text(f.path, future("9.0.0", { mut file =>
+            file.insert("version", nz.serde.Value.Unsigned(nz.model.PROJECT_VERSION.to_u64() + 1))
+        })?)?
+        assert refusal(f).starts_with("NEWER_PROJECT:")
+        let cases: Vec<(str, str)> = [("9.0.0", "NEWER_FORMAT: “From the future”"), ("0.1.0", "INVALID_PROJECT:")]
+        for (by, what) in cases {
+            std.sys.write_text(f.path, future(by, { mut file =>
+                let _ = file.edit("canvas") { mut canvas =>
+                    let _ = canvas.edit_object({ mut map => map.insert("fps", nz.serde.Value.Unsigned(100_000)) })
+                }
+            })?)?
+            assert refusal(f).starts_with(what)
+            assert starts(try nz.session.store.read_valid(f.path), what)
+        }
+        assert backups(f).is_empty()
+    }
+}
+
+priv fn only_to_look_at(f: Fixture) needs { Editing, std.sys.Threads, std.test.Asserts } fails { nz.model.Error } {
+    let s = ProjectSession.open(f.path, .ReadOnly, .None)?
+    defer ProjectSession.release(move s)
+    let state = s.state()?
+    assert state.read_only && state.project.name == "From the future"
+    assert starts(try s.edit(rename("Changed"), .None, Expect {}), "READ_ONLY")
+}

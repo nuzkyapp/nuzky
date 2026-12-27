@@ -1,0 +1,43 @@
+namespace nz.session
+
+@derive(nz.serde.Serde, Default, Eq, Show)
+priv struct Names { names: Vec<str> }
+
+test "settings that are not valid are kept aside only where the person hears of it" {
+    provide { nz.sys.Live, std.sys.SystemEnv, std.Log.Null, RandomIds } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-settings")?
+        defer temp.close_quiet()
+        let file = "${temp.path()}/names.json"
+        assert read_settings<Names>(file, "Your saved names")? == Names { names: [] }
+        write_json_atomic(file, Names { names: ["Žižkov"] })?
+        assert read_settings<Names>(file, "Your saved names")? == Names { names: ["Žižkov"] }
+        std.sys.write_text(file, "{\"names\":\n[1]}")?
+        let failed = try read_settings<Names>(file, "Your saved names")
+        std.test.assert_eq(
+            "nobody hears"
+            if failed is .Err(e) { e.full() } else { "" }
+            "SETTINGS_UNREADABLE: Your saved names could not be read: invalid type: integer `1`, expected a string at line 2 column 2"
+        )
+        show_set_aside()
+        assert read_settings<Names>(file, "Your saved names")? == Names { names: [] }
+        let left = std.sys.Fs.list(temp.path())?
+        assert left.len() == 1 && left[0].name.starts_with("names.json.unreadable-")
+        std.test.assert_eq("said once", take_set_aside(), ["Your saved names could not be read. Nuzky kept the file as ${left[0].name} and started anew."])
+        assert take_set_aside().is_empty()
+    }
+}
+
+test "a backup never replaces another one" {
+    provide { nz.sys.Live, std.sys.SystemEnv, RandomIds } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-backup")?
+        defer temp.close_quiet()
+        let path = "${temp.path()}/trip.nuzky"
+        std.test.assert_eq("first", back_up(path, "old", .Some("0.1.19"))?, "$path.v0.1.19.bak")
+        std.test.assert_eq("the same again", back_up(path, "old", .Some("0.1.19"))?, "$path.v0.1.19.bak")
+        std.test.assert_eq("something else", back_up(path, "other", .Some("0.1.19"))?, "$path.v0.1.19-2.bak")
+        std.test.assert_eq("no version", back_up(path, "old", .None)?, "$path.v0.1.15-or-older.bak")
+        std.test.assert_eq("no name for a file", back_up(path, "old", .Some("../x"))?, "$path.vunknown.bak")
+        assert std.sys.Fs.read_text("$path.v0.1.19.bak")? == "old"
+        assert std.sys.Fs.list(temp.path())?.len() == 4
+    }
+}

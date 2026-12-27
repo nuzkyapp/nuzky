@@ -1,0 +1,12 @@
+/// Stable FNV-1a for local cache keys and project endpoint names, not authentication.
+namespace nz.session.hash
+
+pub const FNV_OFFSET: u64 = 0xcbf29ce484222325
+priv const FNV_PRIME: u64 = 0x100000001b3
+
+@overflow(wrap)
+pub fn hash_bytes(mut hash: u64, bytes: [u8]) {
+    let h = hash
+    for byte in bytes { h = (h ^ byte.to_u64()) * FNV_PRIME }
+    hash = h
+}

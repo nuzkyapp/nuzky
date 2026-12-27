@@ -1,0 +1,147 @@
+namespace nz.session.turns
+
+priv struct Counted {
+    running: std.sync.Shared<std.sync.Atomic<u64>>
+    most: std.sync.Shared<std.sync.Atomic<u64>>
+    turns: Turns
+}
+
+priv fn never() -> bool { false }
+
+priv fn Counted.release(move c: Counted) {
+    let Counted { running, most, turns } = move c
+    Turns.release(move turns)
+    std.sync.Shared.release_atomic(move running)
+    std.sync.Shared.release_atomic(move most)
+}
+
+priv fn work(move c: Counted) needs { std.sys.Clock } {
+    if c.turns.take(never) is .Some(turn) {
+        let now = c.running.with({ n => n.fetch_add(1, std.sync.Ordering.SeqCst) }) + 1
+        let seen = c.most.with({ n => n.load(std.sync.Ordering.SeqCst) })
+        while seen < now {
+            let (was, done) = c.most.with({ n => n.compare_exchange(seen, now, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst) })
+            if done { break }
+            seen = was
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 30_000_000 })
+        let _ = c.running.with({ n => n.fetch_sub(1, std.sync.Ordering.SeqCst) })
+        Turn.release(move turn)
+    }
+    Counted.release(move c)
+}
+
+test "work of five copies takes turns" {
+    provide { std.sys.Clock.Live, std.sys.Threads.Live } {
+        let queue = Queue.new(2)
+        let running = std.sync.Shared.new_atomic<u64>(0)
+        let most = std.sync.Shared.new_atomic<u64>(0)
+        let workers = Vec.new_linear<std.sys.Thread<()>>()
+        for _ in 0u64..5 {
+            let c = Counted { running: running.share(), most: most.share(), turns: Turns.new(queue.share(), .None) }
+            match move std.sys.Thread.spawn(move c, .{}, { move c => work(move c) }) {
+                .Ok(t) => workers.push_linear(move t)
+                .Err(e) => {
+                    let std.sys.Thread.SpawnError { arg, .. } = move e
+                    Counted.release(move arg)
+                    std.test.fail_msg("no thread")
+                }
+            }
+        }
+        workers.drain_with({ move t => std.sys.Thread.join(move t) })
+        std.test.assert_eq("most at once", most.with({ n => n.load(std.sync.Ordering.SeqCst) }), 2)
+        Queue.release(move queue)
+        std.sync.Shared.release_atomic(move running)
+        std.sync.Shared.release_atomic(move most)
+    }
+}
+
+priv struct Waiter { turns: Turns, stop: std.sync.Shared<std.sync.Atomic<bool>> }
+
+priv fn Waiter.release(move w: Waiter) {
+    let Waiter { turns, stop } = move w
+    Turns.release(move turns)
+    std.sync.Shared.release_atomic(move stop)
+}
+
+priv fn wait_in_line(move w: Waiter) -> bool needs { std.sys.Clock } {
+    let turn = w.turns.take({ => w.stop.with({ s => s.load(std.sync.Ordering.SeqCst) }) })
+    let stopped = turn is .None
+    if move turn is .Some(t) { Turn.release(move t) }
+    Waiter.release(move w)
+    stopped
+}
+
+test "work that is stopped leaves the line and says when it waited" {
+    provide { std.sys.Clock.Live, std.sys.Threads.Live } {
+        let queue = Queue.new(1)
+        let first = Turns.new(queue.share(), .None)
+        let heard = std.sync.Channel.new<bool>(0)
+        let second = Turns.new(move queue, .Some(heard.sink()))
+        let stop = std.sync.Shared.new_atomic<bool>(false)
+        let held = first.take(never)
+        assert held is .Some(_)
+        match move std.sys.Thread.spawn(Waiter { turns: second.share(), stop: stop.share() }, .{}, { move w => wait_in_line(move w) }) {
+            .Ok(waiting) => {
+                assert heard.recv() ?? false
+                stop.with({ s => s.store(true, std.sync.Ordering.SeqCst) })
+                assert std.sys.Thread.join(move waiting)
+                assert !(heard.recv() ?? true)
+            }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                Waiter.release(move arg)
+                std.test.fail_msg("no thread")
+            }
+        }
+        if move held is .Some(turn) { Turn.release(move turn) }
+        let next = second.take(never)
+        std.test.assert_msg(next is .Some(_), "the one that left does not hold up the line")
+        if move next is .Some(turn) { Turn.release(move turn) }
+        Turns.release(move first)
+        Turns.release(move second)
+        std.sync.Shared.release_atomic(move stop)
+        std.sync.Channel.release(move heard)
+    }
+}
+
+priv fn busy(t: Turns) -> u64 { t.queue.line.with_mutex({ mut line => line.busy }) }
+
+priv fn job(move t: Turns) -> bool needs { std.sys.Clock } {
+    let turn = t.take(never)
+    let had = turn is .Some(_)
+    if move turn is .Some(own) { Turn.release(move own) }
+    Turns.release(move t)
+    had
+}
+
+priv fn run_job(t: Turns) -> bool needs { std.sys.Threads, std.sys.Clock } {
+    match move std.sys.Thread.spawn(t.share(), .{}, { move t => job(move t) }) {
+        .Ok(thread) => std.sys.Thread.join(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            Turns.release(move arg)
+            false
+        }
+    }
+}
+
+test "work that waits for a job of its own lets the job have its turn" {
+    provide { std.sys.Clock.Live, std.sys.Threads.Live } {
+        let turns = Turns.new(Queue.new(1), .None)
+        let held = turns.take(never)
+        assert let_go(mut held, never, { => run_job(turns) }, { done => done })
+        std.test.assert_eq("it has its turn again", busy(turns), 1)
+        let long = std.sync.Mutex.new(Option<Turn>.None)
+        let_go(mut held, never, { => long.with { mut slot =>
+            let before = std.mem.replace(mut slot, turns.take(never))
+            if move before is .Some(turn) { Turn.release(move turn) }
+        } }, { _ => false })
+        std.test.assert_eq("a wait that ran out does not stand in line behind the job", busy(turns), 1)
+        assert held is .None
+        if move held is .Some(turn) { Turn.release(move turn) }
+        if move std.sync.Mutex.into_inner(move long) is .Some(turn) { Turn.release(move turn) }
+        std.test.assert_eq("nobody", busy(turns), 0)
+        Turns.release(move turns)
+    }
+}

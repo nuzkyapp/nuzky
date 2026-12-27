@@ -1,0 +1,141 @@
+namespace nz.session
+
+@derive(Copy, Eq, Show)
+pub enum Mode { ReadOnly, Write }
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum EndAction { Keep, Discard }
+
+@derive(Copy, Eq, Show)
+pub enum RecoveryAction { Keep, Restore }
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Stamp {
+    pub revision: u64
+    pub session_epoch: str
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct RunInfo {
+    pub run_id: str
+    pub label: str
+    /// The name the agent's MCP client gave when it connected, such as `claude-code`.
+    @nz.serde.Serde(skip: true)
+    pub agent: Option<str>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct SessionState {
+    pub project: nz.model.Project
+    pub speech_layout_key: str
+    @nz.serde.Serde(flatten: true)
+    pub stamp: Stamp
+    pub open_run: Option<RunInfo>
+    pub recovery_checkpoint: Option<str>
+    pub selection: Vec<str>
+    pub playhead_us: i64
+    /// What the undo, redo or restore that made this revision did to timelines other than the open one.
+    @nz.serde.Serde(ignore: true)
+    pub shown: Option<nz.model.timelines.Shown>
+    pub undo_run_id: Option<str>
+    pub read_only: bool
+}
+
+/// For edits worked out from this state, on the timeline it had open: they apply while nothing changed since, also
+/// after the user went to look at another timeline.
+pub fn SessionState.unchanged(s: SessionState) -> Expect { Expect { revision: .Some(s.stamp.revision), ..s.same_timeline() } }
+
+/// For edits timed by the speech of this state's open timeline: they apply while it plays the same.
+pub fn SessionState.same_speech(s: SessionState) -> Expect {
+    Expect { speech_layout_key: .Some(s.speech_layout_key.clone()), ..s.same_timeline() }
+}
+
+/// For edits meant for this state's open timeline, wherever the user is by then.
+pub fn SessionState.same_timeline(s: SessionState) -> Expect { Expect { timeline: .Some(s.project.open_timeline().0), ..Expect {} } }
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct ClipChange {
+    pub track_id: str
+    @nz.serde.Serde(flatten: true)
+    pub clip: nz.model.Clip
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct EditResult {
+    @nz.serde.Serde(flatten: true)
+    pub stamp: Stamp
+    @nz.serde.Serde(flatten: true)
+    pub outcome: nz.model.edit.EditOutcome
+    pub changed: Vec<str>
+    /// Actual positions after magnetic packing, for created and changed clips.
+    pub clips: Vec<ClipChange>
+    /// What an agent's batch left wrong in each graphic it added or changed; empty outside a run.
+    @nz.serde.Serde(skip: true)
+    pub graphics: Vec<GraphicFindings>
+    /// What `apply_prepared` was asked to tell of the batch.
+    @nz.serde.Serde(ignore: true)
+    pub told: Option<nz.serde.Value>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct GraphicFindings {
+    pub clip_id: str
+    pub findings: Vec<nz.model.edit.Finding>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct RunResult {
+    @nz.serde.Serde(flatten: true)
+    pub stamp: Stamp
+    pub run_id: str
+}
+
+@derive(Eq, Show, Default)
+pub struct Expect {
+    pub revision: Option<u64> = .None
+    pub speech_layout_key: Option<str> = .None
+    /// The timeline the edits are for, by id, when it may not be the open one; that one stays open.
+    pub timeline: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub enum Origin {
+    User
+    /// The user went to another timeline; nothing on any of them changed.
+    Opened
+    Run { run_id: str, label: str }
+    Undo
+    Redo
+    Recovery
+    /// A version from the history, through `undo_to`.
+    Restore
+}
+
+@derive(Eq, Show)
+pub enum SessionEvent {
+    Job { id: str, kind: str, status: str, progress: f32, error: Option<str> }
+    TranscriptsChanged
+    Changed { revision: u64, origin: Origin }
+    Run(Option<RunInfo>)
+    /// The agent that owns the open run called this tool, so the editor's pointer goes where that work happens.
+    Tool { name: str }
+    /// What the run that is ending changed, sent just before `Run(.None)`, and again for the runs left in a step once
+    /// the agent took back the last of them.
+    RunSummary {
+        run_id: str
+        changes: Vec<nz.session.summary.RunChange>
+        /// The first run of the undo step it is part of, itself unless it joined an earlier run for the same message:
+        /// `changes` count from there.
+        step: str
+        /// The project differs from what it was before that step, so there is something to undo.
+        changed: bool
+    }
+    Saved { revision: u64, error: Option<str> }
+}

@@ -1,0 +1,14 @@
+/// How a recap and the lists of changes say lengths and numbers.
+namespace nz.model.recap
+
+/// "15.5 s", or "2:05" from a minute on.
+pub fn duration_text(us: i64) -> str {
+    let tenths = (std.num.max(us, 0) + 50_000) / 100_000
+    if tenths < 600 { return "${tenths / 10}.${tenths % 10} s" }
+    let secs = (us + 500_000) / 1_000_000
+    let rest = secs % 60
+    "${secs / 60}:${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// "1 clip" or "3 clips".
+pub fn count(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }

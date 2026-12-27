@@ -1,0 +1,321 @@
+/// The thread that owns every write of one open project, so an edit never waits for the disk.
+namespace nz.session.writer
+
+pub bundle Writing = { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.Log, nz.sys.Machine, nz.model.edit.Ids }
+
+priv const ANSWER_LOOK_NS: u64 = 100_000_000
+priv const FOREVER_NS: u64 = 3_600_000_000_000
+
+/// What the file of the versions needs written.
+@derive(Eq, Show)
+enum Write {
+    Append(str)
+    Replace(str)
+}
+
+priv struct Edition { project: nz.model.Project, revision: u64 }
+
+priv linear enum Message {
+    Schedule(Edition)
+    Flush { edition: Edition, reply: std.sync.Sink<Result<(), nz.model.Error>> }
+    Checkpoint { value: nz.serde.Value, reply: std.sync.Sink<Result<(), nz.model.Error>> }
+    History(Write)
+    MarkOpened(std.sync.Sink<Result<(), nz.model.Error>>)
+    /// Records the project's media in this cache from now on (`used`).
+    RecordMedia { cache: str, project: nz.model.Project }
+    Stop
+}
+
+struct Writer {
+    priv tx: std.sync.Channel<Message>
+    priv worker: std.sys.Thread<()>
+}
+
+priv struct Loop {
+    path: str
+    saved: Option<OnDisk>
+    events: Option<std.sync.Sink<nz.session.SessionEvent>>
+    broken: std.sync.Shared<std.sync.Atomic<bool>>
+    rx: std.sync.Receiver<Message>
+}
+
+/// The revision a file holds, with the file's size and time.
+@derive(Copy, Eq)
+priv struct OnDisk { revision: u64, file: File }
+
+@derive(Copy, Eq)
+priv struct File { size: u64, modified: std.time.Timestamp }
+
+/// A failed write of the versions sets `broken`, so the next one replaces the file whole.
+/// The file on disk holds the project at `revision`, as it was opened.
+fn Writer.start(
+    path: str,
+    revision: u64,
+    move events: Option<std.sync.Sink<nz.session.SessionEvent>>,
+    move broken: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> Writer needs { Writing, std.sys.Threads } fails { nz.model.Error } {
+    let tx = std.sync.Channel.unbounded<Message>()
+    let rx = tx.with_receiver({ r => std.sync.Receiver.share(r) })
+    let arg = Loop { path: path.clone(), saved: held(path, revision), events: move events, broken: move broken, rx: move rx }
+    match move std.sys.Thread.spawn(move arg, .{ name: .Some("nuzky-session-writer") }, { move a => write_loop(move a) }) {
+        .Ok(worker) => Writer { tx: move tx, worker: move worker }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            release_loop(move arg)
+            release_messages(move tx)
+            fail nz.session.files.io(error).context("Starting project writer")
+        }
+    }
+}
+
+/// Writes what still waits and ends the thread.
+fn Writer.close(move w: Writer) {
+    let Writer { tx, worker } = move w
+    let _ = tell(tx, .Stop)
+    std.sys.Thread.join(move worker)
+    release_messages(move tx)
+}
+
+fn Writer.checkpoint(w: Writer, move value: nz.serde.Value) fails { nz.model.Error } {
+    let answer = std.sync.Channel.new<Result<(), nz.model.Error>>(1)
+    defer std.sync.Channel.release(move answer)
+    if !tell(w.tx, .Checkpoint { value, reply: answer.sink() }) { fail stopped() }
+    w.answered(answer)?
+}
+
+/// Versions are written in order with the saves, without waiting for them.
+fn Writer.history(w: Writer, move write: Write) { let _ = tell(w.tx, .History(write)) }
+
+fn Writer.schedule(w: Writer, project: nz.model.Project, revision: u64) fails { nz.model.Error } {
+    if !tell(w.tx, .Schedule(Edition { project: project.clone(), revision })) { fail stopped() }
+}
+
+fn Writer.record_media(w: Writer, cache: str, project: nz.model.Project) {
+    let _ = tell(w.tx, .RecordMedia { cache: cache.clone(), project: project.clone() })
+}
+
+fn Writer.mark_opened(w: Writer) fails { nz.model.Error } {
+    let answer = std.sync.Channel.new<Result<(), nz.model.Error>>(1)
+    defer std.sync.Channel.release(move answer)
+    if !tell(w.tx, .MarkOpened(answer.sink())) { fail nz.model.Error.new("project writer stopped") }
+    w.answered(answer)?
+}
+
+fn Writer.flush(w: Writer, project: nz.model.Project, revision: u64) fails { nz.model.Error } {
+    let answer = std.sync.Channel.new<Result<(), nz.model.Error>>(1)
+    defer std.sync.Channel.release(move answer)
+    if !tell(w.tx, .Flush { edition: Edition { project: project.clone(), revision }, reply: answer.sink() }) { fail stopped() }
+    w.answered(answer)?
+}
+
+priv fn stopped() -> nz.model.Error { nz.model.Error.new("SAVE_FAILED: project writer stopped") }
+
+priv fn Writer.answered(w: Writer, answer: std.sync.Channel<Result<(), nz.model.Error>>) fails { nz.model.Error } {
+    while true {
+        match answer.recv_timeout(ANSWER_LOOK_NS) {
+            .Ok(result) => match result {
+                .Ok(_) => return
+                .Err(why) => fail why.clone()
+            }
+            .Err(why) => if why is .Closed || std.sys.Thread.is_finished(w.worker) { fail stopped() }
+        }
+    }
+}
+
+priv fn tell(tx: std.sync.Channel<Message>, move message: Message) -> bool {
+    match move tx.try_send(move message) {
+        .Ok(_) => true
+        .Err(e) => {
+            match move e {
+                .Full { item } => forget(move item)
+                .Closed { item } => forget(move item)
+            }
+            false
+        }
+    }
+}
+
+priv fn forget(move message: Message) {
+    match move message {
+        .Flush { reply, .. } => std.sync.Sink.release(move reply)
+        .Checkpoint { reply, .. } => std.sync.Sink.release(move reply)
+        .MarkOpened(reply) => std.sync.Sink.release(move reply)
+        .Schedule(_) => ()
+        .History(_) => ()
+        .RecordMedia { .. } => ()
+        .Stop => ()
+    }
+}
+
+priv fn release_messages(move tx: std.sync.Channel<Message>) {
+    std.sync.Channel.close_drain(move tx, { move message => forget(move message) })
+}
+
+priv fn release_loop(move a: Loop) {
+    let Loop { events, broken, rx, .. } = move a
+    if move events is .Some(sink) { std.sync.Sink.release(move sink) }
+    std.sync.Shared.release_atomic(move broken)
+    std.sync.Receiver.release(move rx)
+}
+
+priv fn reply_with(move reply: std.sync.Sink<Result<(), nz.model.Error>>, move result: Result<(), nz.model.Error>) {
+    let _ = reply.try_send(result)
+    std.sync.Sink.release(move reply)
+}
+
+/// `saved`: the revision on disk, with the file it is in. Flushing it again while the file is unchanged would only move
+/// its modification time, which the home screen reads as when the project was last opened: the project Nuzky reopens on
+/// start would jump to Today every time it is closed.
+priv fn write_loop(move a: Loop) needs { Writing } {
+    let saved = a.saved
+    let pending: Option<Edition> = .None
+    let oldest = std.sys.Clock.now()
+    let failed = false
+    let versions_error: Option<str> = .None
+    let latest: u64 = 0
+    let recorder: Option<nz.session.used.Recorder> = .None
+    while true {
+        let wait = if pending is .None {
+            FOREVER_NS
+        } else if failed {
+            nz.session.SAVE_RETRY.ns.to_u64()
+        } else {
+            let left = nz.session.SAVE_MAX_WAIT.ns - (std.sys.Clock.now() - oldest).to_i64()
+            std.num.clamp(left, 0, nz.session.SAVE_DEBOUNCE.ns).to_u64()
+        }
+        match move a.rx.recv_timeout(wait) {
+            .Err(why) => {
+                if why is .Closed { break }
+                if pending.take() is .Some(edition) {
+                    failed = (try save(a.path, a.events, edition, versions_error)).is_err()
+                    if failed {
+                        pending = .Some(edition)
+                    } else {
+                        saved = held(a.path, edition.revision)
+                        see(mut recorder, edition.project)
+                    }
+                }
+            }
+            .Ok(message) => match move message {
+                .Schedule(edition) => {
+                    latest = edition.revision
+                    if pending is .None || failed { oldest = std.sys.Clock.now() }
+                    failed = false
+                    pending = .Some(edition)
+                }
+                .Flush { edition, reply } => {
+                    pending = .None
+                    latest = edition.revision
+                    if saved is .Some(at) && at.revision == latest && saved == held(a.path, latest) {
+                        notify(a.events, latest, versions_error)
+                        reply_with(move reply, .Ok(()))
+                    } else {
+                        let result = try save(a.path, a.events, edition, versions_error)
+                        see(mut recorder, edition.project)
+                        failed = result.is_err()
+                        if failed { pending = .Some(edition) } else { saved = held(a.path, latest) }
+                        reply_with(move reply, result)
+                    }
+                }
+                .RecordMedia { cache, project } => {
+                    let started = nz.session.used.Recorder.new(cache, a.path)
+                    started.see(project)
+                    recorder = .Some(started)
+                }
+                .MarkOpened(reply) => {
+                    let unchanged = saved is .Some(at) && saved == held(a.path, at.revision)
+                    let result = try mark_opened(a.path)
+                    if result.is_ok() && unchanged && saved is .Some(at) { saved = held(a.path, at.revision) }
+                    reply_with(move reply, result)
+                }
+                .Checkpoint { value, reply } => {
+                    let file = nz.session.store.sidecar(a.path, ".checkpoint.json")
+                    let result: Result<(), nz.model.Error> = match try nz.session.save_waiting(file, value) {
+                        .Ok(_) => .Ok(())
+                        .Err(why) => .Err(why.clone().context("SAVE_FAILED: saving checkpoint"))
+                    }
+                    reply_with(move reply, result)
+                }
+                .History(write) => {
+                    if recorder.take() is .Some(known) {
+                        match write { .Append(versions) => known.see_versions(versions), .Replace(versions) => known.see_versions(versions) }
+                        recorder = .Some(known)
+                    }
+                    versions_error = match try write_versions(nz.session.store.sidecar(a.path, nz.session.HISTORY_SUFFIX), write) {
+                        .Ok(_) => .None
+                        .Err(why) => .Some("SAVE_FAILED: saving versions: ${why.full()}")
+                    }
+                    if versions_error is .Some(why) {
+                        std.sys.Stdio.eprintln(why)
+                        a.broken.with({ b => b.store(true, .SeqCst) })
+                        notify(a.events, latest, versions_error)
+                    }
+                }
+                .Stop => break
+            }
+        }
+    }
+    if pending is .Some(edition) {
+        save(a.path, a.events, edition, versions_error) ?? ()
+        see(mut recorder, edition.project)
+    }
+    release_loop(move a)
+}
+
+priv fn see(mut recorder: Option<nz.session.used.Recorder>, project: nz.model.Project)
+    needs { std.sys.Fs, std.sys.Clock, std.Log, nz.model.edit.Ids } {
+    if recorder.take() is .Some(known) {
+        known.see(project)
+        recorder = .Some(known)
+    }
+}
+
+/// The save state it reports also says when the versions could not be written.
+priv fn save(path: str, events: Option<std.sync.Sink<nz.session.SessionEvent>>, edition: Edition, versions_error: Option<str>)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    match try nz.session.save_bytes(path, nz.model.format.write(edition.project), true) {
+        .Ok(_) => notify(events, edition.revision, versions_error)
+        .Err(why) => {
+            let error = why.clone().context("SAVE_FAILED: saving project")
+            notify(events, edition.revision, .Some(error.full()))
+            fail error
+        }
+    }
+}
+
+priv fn notify(events: Option<std.sync.Sink<nz.session.SessionEvent>>, revision: u64, error: Option<str>) {
+    if events is .Some(sink) { let _ = sink.try_send(nz.session.SessionEvent.Saved { revision, error: error.clone() }) }
+}
+
+priv fn write_versions(file: str, write: Write) needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    match write {
+        .Append(line) => append(file, line)?
+        .Replace(text) => nz.session.save_bytes(file, text, true)?
+    }
+}
+
+/// Never through a link: it could lead to another project's versions or out of the project's folder.
+priv fn append(path: str, text: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(about) => if !(about.kind is .File) { fail nz.model.Error.new("$path is not a plain file") }
+        .Err(e) => if !(e.kind is .NotFound) { fail nz.session.files.io(e).context("Checking versions") }
+    }
+    let file = std.sys.Fs.open(path, std.sys.OpenHow.Append) catch { e => fail nz.session.files.io(e).context("Opening versions") }
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text) catch { e => fail nz.session.files.io(e).context("Writing versions") }
+}
+
+/// Moves the file's modification time to now without writing it.
+priv fn mark_opened(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = std.sys.Fs.open(path, std.sys.OpenHow.WriteOnly) catch { e => fail nz.session.files.io(e) }
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.set_times_fd(file, std.sys.FileTime.Omit, std.sys.FileTime.Now) catch { e => fail nz.session.files.io(e) }
+}
+
+/// The revision with the file's size and modification time now, to notice when it changed or went away since.
+priv fn held(path: str, revision: u64) -> Option<OnDisk> needs { std.sys.Fs } {
+    match try nz.session.files.metadata(path) {
+        .Ok(about) => .Some(OnDisk { revision, file: File { size: about.len, modified: about.modified } })
+        .Err(_) => .None
+    }
+}

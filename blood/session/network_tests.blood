@@ -1,0 +1,33 @@
+namespace nz.session.network
+
+test "a project waits for each server until the user allows it" {
+    provide { nz.sys.Live, std.sys.SystemEnv, std.Log.Null, nz.session.RandomIds, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let cases: Vec<(str, Option<str>)> = [
+            (r"C:\Videos\a.mp4", .None),
+            (r"\\?\c:\Videos\a.mp4", .None),
+            ("d:/Videos/a.mp4", .None),
+            (r"\\NAS\share\a.mp4", .Some(r"\\nas")),
+            ("//nas/share/a.mp4", .Some(r"\\nas")),
+            (r"\\?\UNC\nas\share\a.mp4", .Some(r"\\nas")),
+            ("//?/UNC/nas/share/a.mp4", .Some(r"\\?\unc\nas\share\a.mp4")),
+            ("//?/C:/../UNC/evil/a.mp4", .Some(r"\\?\c:\..\unc\evil\a.mp4")),
+            (r"\\?\UNC\nas\..\evil\a.mp4", .Some(r"\\?\unc\nas\..\evil\a.mp4")),
+            (r"\\evil.example@SSL@8443\share\a.mp4", .Some(r"\\evil.example@ssl@8443")),
+            (r"\\?\GLOBALROOT\Device\Mup\nas\a.mp4", .Some(r"\\?\globalroot\device\mup\nas\a.mp4")),
+        ]
+        for (path, on) in cases { std.test.assert_eq(path, server(path), on) }
+
+        let temp = std.r#test.TempDir.with_prefix("nuzky-network")?
+        defer temp.close_quiet()
+        let file = "${temp.path()}/new/network-servers.json"
+        let project = nz.model.Project.new("From somebody else")
+        for (id, path) in [("a", r"\\nas\share\a.mp4"), ("b", r"\\NAS\share\b.mp4"), ("c", r"\\other\c.mp4")] {
+            project.assets.push(nz.model.Asset { id: id.clone(), path: path.clone(), ..std.Default.default<nz.model.Asset>() })
+        }
+        std.test.assert_eq("none allowed", waiting_in(project.assets, file), [r"\\nas", r"\\other"])
+        allow_in([r"\\nas"], file)?
+        std.test.assert_eq("one allowed", waiting_in(project.assets, file), [r"\\other"])
+        allow_in([r"\\other"], file)?
+        std.test.assert_msg(waiting_in(project.assets, file).is_empty(), "the first server stays allowed")
+    }
+}

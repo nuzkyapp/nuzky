@@ -1,0 +1,60 @@
+/// An AI run the app ended in the middle of leaves its checkpoint behind, which the person keeps the project without or
+/// goes back to.
+namespace nz.session.recovery
+
+/// Whether the leftover checkpoint at `path` holds `project` as it is, so either answer to it would change nothing.
+fn is_unchanged(path: str, project: nz.model.Project) -> bool needs { std.sys.Fs, std.Log, nz.session.Migrations } {
+    let .Ok(bytes) = (try std.sys.Fs.read(path)) else { return false }
+    let .Ok(checkpoint) = (try nz.serde.parse(bytes)) else { return false }
+    match try nz.model.format.read_value_with(held(checkpoint), nz.session.Migrations.steps()) {
+        .Ok(opened) => !opened.newer() && opened.project.same_as(project)
+        .Err(_) => false
+    }
+}
+
+/// The project a checkpoint holds.
+fn held(checkpoint: nz.serde.Value) -> nz.serde.Value {
+    if checkpoint.get("project") is .Some(project) { project.to_owned() } else { nz.serde.Value.Null }
+}
+
+namespace nz.session
+
+pub fn ProjectSession.resolve_recovery(s: ProjectSession, action: RecoveryAction) -> Stamp needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.resolve_recovery(action)? })
+}
+
+priv fn Inner.resolve_recovery(mut inner: Inner, action: RecoveryAction) -> Stamp needs { Editing } fails { nz.model.Error } {
+    inner.writable()?
+    if inner.run is .Some(_) { fail nz.model.Error.new("RUN_BUSY: end the open run before recovery") }
+    let path: str = match inner.recovery {
+        .Some(path) => path.clone()
+        .None => fail nz.model.Error.new("NO_RECOVERY: no leftover checkpoint")
+    }
+    if action is .Restore { inner.restore_checkpoint(path)? }
+    inner.flush()?
+    nz.session.files.remove_file(path) catch { e => fail nz.session.files.io(e).context("Removing recovery checkpoint") }
+    inner.recovery = .None
+    inner.stamp()
+}
+
+priv fn Inner.restore_checkpoint(mut inner: Inner, path: str) needs { Editing } fails { nz.model.Error } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail nz.session.files.io(e).context("Reading recovery checkpoint") }
+    let checkpoint = nz.serde.parse(bytes) catch {
+        bad => fail nz.model.Error.new(nz.serde.syntax_error(bytes) ?? nz.serde.message(bad, bytes)).context("Parsing recovery checkpoint")
+    }
+    let opened = nz.model.format.read_value_with(nz.session.recovery.held(checkpoint), Migrations.steps()) catch {
+        e => fail e.context("Parsing recovery checkpoint")
+    }
+    if opened.newer() {
+        fail nz.model.Error.new("NEWER_PROJECT: the unfinished AI edit was saved by a newer Nuzky with what this one doesn't know, which restoring it here would lose. Keep the project as it is, or update Nuzky to restore it.")
+    }
+    nz.session.network.check(opened.project)?
+    inner.record()
+    let revision = inner.editor.revision
+    inner.editor.replace_project_checked(opened.project, .None) { made => try validate(made) }?
+    if inner.editor.revision == revision { return }
+    inner.changed(.Recovery)
+    inner.editor.name_step("Restore previous version")
+    inner.history.tip = .Some(nz.session.history.Tip.user("Restore previous version"))
+    inner.record()
+}

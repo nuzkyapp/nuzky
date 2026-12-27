@@ -1,0 +1,122 @@
+/// Agents that work on copies of one project at the same time take turns with what loads the computer: rendering
+/// frames, recognising speech, looking for faces and exporting.
+namespace nz.session.turns
+
+priv const LOOK_NS: i64 = 5_000_000
+
+priv struct Line {
+    next: u64
+    waiting: Vec<u64>
+    busy: u64
+}
+
+/// How many of the copies' heavy pieces of work run at once, first come first served.
+pub struct Queue {
+    priv line: std.sync.Shared<std.sync.Mutex<Line>>
+    priv slots: u64
+}
+
+pub fn Queue.new(slots: u64) -> Queue {
+    Queue { line: std.sync.Shared.new_mutex(Line { next: 0, waiting: [], busy: 0 }), slots: std.num.max(slots, 1) }
+}
+
+/// Two at a time on a computer with 16 threads or more, else one, so the editor stays smooth.
+pub fn Queue.for_this_computer() -> Queue needs { nz.sys.Machine } { Queue.new(if nz.sys.Machine.threads() >= 16 { 2 } else { 1 }) }
+
+/// Another handle on the same queue.
+pub fn Queue.share(q: Queue) -> Queue { Queue { line: q.line.share(), slots: q.slots } }
+
+pub fn Queue.release(move q: Queue) {
+    let Queue { line, .. } = move q
+    std.sync.Shared.release_mutex(move line)
+}
+
+/// One copy's place in the queue; `on_wait` hears `true` when its work starts to wait for a turn and `false` when it
+/// stops.
+pub struct Turns {
+    priv queue: Queue
+    priv on_wait: Option<std.sync.Sink<bool>>
+}
+
+pub fn Turns.new(move queue: Queue, move on_wait: Option<std.sync.Sink<bool>>) -> Turns { Turns { queue: move queue, on_wait: move on_wait } }
+
+/// Another handle on the same place, as for a thread.
+pub fn Turns.share(t: Turns) -> Turns {
+    let on_wait: Option<std.sync.Sink<bool>> = if t.on_wait is .Some(sink) { .Some(sink.share()) } else { .None }
+    Turns { queue: t.queue.share(), on_wait: move on_wait }
+}
+
+pub fn Turns.release(move t: Turns) {
+    let Turns { queue, on_wait } = move t
+    if move on_wait is .Some(sink) { std.sync.Sink.release(move sink) }
+    Queue.release(move queue)
+}
+
+/// Work that has its turn, until `release`. Rust also keeps it in a thread local for `let_go`; here it is passed on.
+pub struct Turn { priv turns: Turns }
+
+pub fn Turn.release(move t: Turn) {
+    let Turn { turns } = move t
+    turns.queue.line.with_mutex({ mut line => { line.busy -= 1 } })
+    Turns.release(move turns)
+}
+
+/// Waits for a turn; none once `stopped` says the work is no longer wanted.
+pub fn Turns.take(t: Turns, stopped: () -> bool) -> Option<Turn> needs { std.sys.Clock } { t.stand(false, stopped) }
+
+@derive(Copy)
+priv enum Place { Mine, Behind, Left }
+
+priv fn Turns.stand(t: Turns, first: bool, stopped: () -> bool) -> Option<Turn> needs { std.sys.Clock } {
+    let slots = t.queue.slots
+    let ticket = t.queue.line.with_mutex({ mut line =>
+        let ticket = line.next
+        line.next += 1
+        if first { line.waiting.insert(0, ticket) ?? () } else { line.waiting.push(ticket) }
+        ticket
+    })
+    let told = false
+    let mine = false
+    while true {
+        let stop = stopped()
+        let place = t.queue.line.with_mutex({ mut line =>
+            if stop {
+                line.waiting.retain({ one => one != ticket })
+                Place.Left
+            } else if line.busy < slots && line.waiting[0] == ticket {
+                let _ = line.waiting.remove(0) ?? 0
+                line.busy += 1
+                Place.Mine
+            } else {
+                Place.Behind
+            }
+        })
+        if place is .Mine { mine = true }
+        if !(place is .Behind) { break }
+        if !told {
+            told = true
+            t.tell(true)
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: LOOK_NS })
+    }
+    if told { t.tell(false) }
+    if mine { .Some(Turn { turns: t.share() }) } else { .None }
+}
+
+priv fn Turns.tell(t: Turns, waits: bool) { if t.on_wait is .Some(sink) { let _ = sink.try_send(waits) } }
+
+/// Runs `wait`, which waits for work that may need a turn itself, without the turn `held`. Work that held its turn
+/// meanwhile would wait for what stands in line behind it. When `goes_on` says there is work to do after it, it gets
+/// the next free turn; else, as when the wait ran out, it ends at once rather than stand in line to say so.
+pub fn let_go<T>(mut held: Option<Turn>, stopped: () -> bool, wait: () -> T, goes_on: T -> bool) -> T needs { std.sys.Clock } {
+    let .Some(turn) = std.mem.replace(mut held, .None) else { return wait() }
+    let turns = turn.turns.share()
+    defer Turns.release(move turns)
+    Turn.release(move turn)
+    let waited = wait()
+    if goes_on(waited) {
+        let before = std.mem.replace(mut held, turns.stand(true, stopped))
+        if move before is .Some(other) { Turn.release(move other) }
+    }
+    waited
+}

@@ -1,0 +1,565 @@
+/// Long work of one project, each piece on a thread of its own: `Jobs.reserve` gives a ticket, which the caller moves into
+/// the thread it starts and which the thread's last act finishes, and `Jobs.adopt` keeps the thread.
+namespace nz.session.jobs
+
+priv const MAX_ACTIVE: u64 = 4
+/// Looking at the files for the agent, which starts by itself beside the jobs an agent asks for.
+pub const MAP: str = "map"
+/// Finds the person in every frame the project shows.
+pub const MATTE: str = "matte"
+/// Finds the person in the few frames a picture shows, while a `MATTE` job gives way to it.
+pub const GLANCE: str = "glance"
+/// Results of the most recent finished jobs stay readable; older ones are forgotten.
+const MAX_FINISHED: u64 = 32
+/// The waits an agent asks for in one step start within this of each other, and its next step comes later.
+priv const ONE_STEP_NS: u64 = 1_000_000_000
+priv const LOOK_NS: u64 = 100_000_000
+priv const TELL_NS: u64 = 250_000_000
+priv const ENDING_LOOK_NS: i64 = 5_000_000
+
+/// The kinds that change nothing in the run they are started in, which they name only to stop with it.
+priv fn only_reads(kind: str) -> bool {
+    match kind {
+        "activity" => true
+        "analysis" => true
+        "describe" => true
+        "export" => true
+        "glance" => true
+        "matte" => true
+        "segment" => true
+        "sound" => true
+        "track" => true
+        "transcription" => true
+        _ => false
+    }
+}
+
+/// Times are nanoseconds of the clock.
+struct Job {
+    id: str
+    owner: str
+    run_id: Option<str>
+    kind: str
+    stamp: nz.session.Stamp
+    /// The timeline it was started on, in a project with several.
+    timeline: Option<nz.serde.Value>
+    status: str
+    progress: Option<f32>
+    phase: str
+    result: Option<nz.serde.Value>
+    error: Option<str>
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    started: u64
+    ended: Option<u64>
+    estimate_from: Option<(u64, f32)>
+    last_event: u64
+}
+
+/// The jobs in the order they started, and who they are for.
+struct Board {
+    jobs: Vec<Job>
+    workers: Vec<std.sys.Thread<()>>
+    stopped_runs: Set<str>
+    disconnected_clients: Set<str>
+    /// Owners whose jobs outlive their connections: the AI panel's conversation, which connects anew every turn.
+    conversations: Set<str>
+    /// The user wrote to the agent while it works, and when a wait first ended for it.
+    message: Option<Option<u64>>
+    closing: bool
+    /// Every job ended and its thread with it.
+    over: bool
+    events: Option<std.sync.Sink<nz.session.SessionEvent>>
+}
+
+/// The jobs of one project. `share` gives another handle, as for a thread; each is released, and the last one stops
+/// the jobs and waits for them, so a job must not hold it.
+pub struct Jobs {
+    priv board: std.sync.Shared<std.sync.Mutex<Board>>
+    priv turns: Option<nz.session.turns.Turns>
+    priv last: std.sync.Shared<u64>
+}
+
+/// `events` must be unbounded, or what does not fit is lost.
+pub fn Jobs.new(move events: Option<std.sync.Sink<nz.session.SessionEvent>>, move turns: Option<nz.session.turns.Turns>) -> Jobs {
+    let board = Board {
+        jobs: Vec.new_linear(), workers: Vec.new_linear(), stopped_runs: Set.new(), disconnected_clients: Set.new(),
+        conversations: Set.new(), message: .None, closing: false, over: false, events: move events,
+    }
+    Jobs { board: std.sync.Shared.new_mutex(move board), turns: move turns, last: std.sync.Shared.new(0u64) }
+}
+
+pub fn Jobs.share(s: Jobs) -> Jobs { Jobs { board: s.board.share(), turns: s.turns(), last: s.last.share() } }
+
+pub fn Jobs.release(move s: Jobs) needs { std.sys.Clock } {
+    let Jobs { board, turns, last } = move s
+    std.sync.Shared.release_with(move last, { move _ => shut_down(board) })
+    if move turns is .Some(turns) { nz.session.turns.Turns.release(move turns) }
+    release_board(move board)
+}
+
+priv fn release_board(move board: std.sync.Shared<std.sync.Mutex<Board>>) {
+    std.sync.Shared.release_mutex_with(move board, { move b =>
+        let Board { jobs, workers, events, .. } = move b
+        jobs.drain_with({ move job => release_job(move job) })
+        workers.drain_with({ move worker => std.sys.Thread.join(move worker) })
+        if move events is .Some(sink) { std.sync.Sink.release(move sink) }
+    })
+}
+
+priv fn release_job(move job: Job) {
+    let Job { cancel, .. } = move job
+    std.sync.Shared.release_atomic(move cancel)
+}
+
+/// The line this copy's heavy work waits in; none for a project that is not such a copy.
+pub fn Jobs.turns(s: Jobs) -> Option<nz.session.turns.Turns> { if s.turns is .Some(turns) { .Some(turns.share()) } else { .None } }
+
+/// A job that has its place and its id.
+pub struct Ticket {
+    priv id: str
+    priv kind: str
+    priv board: std.sync.Shared<std.sync.Mutex<Board>>
+    priv cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    priv turns: Option<nz.session.turns.Turns>
+    /// The turn it works in, to give back while it waits for another job (`Jobs.wait_for`).
+    pub turn: Option<nz.session.turns.Turn>
+    priv awake: Option<nz.session.host.Awake>
+}
+
+/// Reports from inside a job. It is released like the ticket it comes from.
+pub struct Progress {
+    priv id: str
+    priv board: std.sync.Shared<std.sync.Mutex<Board>>
+}
+
+/// Gives a job its place, or says why it cannot have one. The answer is the job as JSON.
+pub fn Jobs.reserve(s: Jobs, owner: str, run_id: Option<str>, kind: str, stamp: nz.session.Stamp) -> (Ticket, nz.serde.Value)
+    needs { std.sys.Clock, nz.model.edit.Ids, nz.session.Kept } fails { nz.model.Error } {
+    let id = nz.model.edit.Ids.new_id()
+    let cancel = std.sync.Shared.new_atomic<bool>(false)
+    let told = s.board.with_mutex({ mut board => try board.start(id, owner, run_id, kind, stamp, cancel) })
+    match told {
+        .Ok(job) => {
+            let ticket = Ticket {
+                id, kind: kind.clone(), board: s.board.share(), cancel: move cancel, turns: s.line_of(kind), turn: .None, awake: .None,
+            }
+            (move ticket, job.clone())
+        }
+        .Err(why) => {
+            std.sync.Shared.release_atomic(move cancel)
+            fail why.clone()
+        }
+    }
+}
+
+/// What a job of `kind` waits in. One project at a time looks at its files: the copies several agents work on have the
+/// same ones, so the next finds done what the one before it saw, and none holds a place their frames wait for. A
+/// picture takes its own turn back once the glance is done; a long search for the person would hold it. Making a sound
+/// only waits for ChatGPT.
+priv fn Jobs.line_of(s: Jobs, kind: str) -> Option<nz.session.turns.Turns> needs { nz.session.Kept } {
+    if kind == MAP {
+        let memory = nz.session.Kept.memory()
+        defer nz.session.Memory.release(move memory)
+        return .Some(nz.session.turns.Turns.new(memory.looking.share(), .None))
+    }
+    if kind == GLANCE || kind == MATTE || kind == "sound" { .None } else { s.turns() }
+}
+
+/// The pictures an agent asks for at once each take a glance, beside the jobs it asks for.
+priv fn Board.start(
+    mut b: Board,
+    id: str,
+    owner: str,
+    run_id: Option<str>,
+    kind: str,
+    stamp: nz.session.Stamp,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> nz.serde.Value needs { std.sys.Clock } fails { nz.model.Error } {
+    if b.closing { fail nz.model.Error.new("APP_CLOSED: host is closing") }
+    if b.disconnected_clients.contains(owner) { fail nz.model.Error.new("CLIENT_CLOSED: client disconnected") }
+    if run_id is .Some(run) && b.stopped_runs.contains(run) { fail nz.model.Error.new("RUN_STOPPED: run was stopped by the user") }
+    let active: u64 = 0
+    let finished: u64 = 0
+    for job in b.jobs {
+        if job.is_running() { if job.kind != MAP && (job.kind == GLANCE) == (kind == GLANCE) { active += 1 } } else { finished += 1 }
+    }
+    if kind != MAP && active >= MAX_ACTIVE { fail nz.model.Error.new("JOB_LIMIT: wait for or cancel an active job") }
+    let i: u64 = 0
+    while finished > MAX_FINISHED && i < b.jobs.len() {
+        if b.jobs[i].is_running() { i += 1 } else {
+            if move b.jobs.try_remove(i) is .Some(old) { release_job(move old) }
+            finished -= 1
+        }
+    }
+    let now = std.sys.Clock.now()
+    let job = Job {
+        id: id.clone(), owner: owner.clone(), run_id: run_id.clone(), kind: kind.clone(), stamp: stamp.clone(), timeline: .None,
+        status: "running", progress: .None, phase: "starting", result: .None, error: .None, cancel: cancel.share(), started: now,
+        ended: .None, estimate_from: .None, last_event: now,
+    }
+    b.jobs.push_linear(move job)
+    let at = b.jobs.len() - 1
+    b.emit(at)
+    b.jobs[at].json(now)
+}
+
+priv fn Board.find(b: Board, id: str) -> Option<u64> { b.jobs.find_index({ j => j.id == id }) }
+
+priv fn Board.emit(mut b: Board, at: u64) needs { std.sys.Clock } {
+    b.jobs[at].last_event = std.sys.Clock.now()
+    let job = b.jobs[at]
+    let event = nz.session.SessionEvent.Job {
+        id: job.id.clone(), kind: job.kind.clone(), status: job.status.clone(), progress: job.progress ?? 0.0, error: job.error.clone(),
+    }
+    if b.events is .Some(sink) { let _ = sink.try_send(event) }
+}
+
+priv fn Job.is_running(j: Job) -> bool { j.status == "running" }
+
+priv fn is_set(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ f => f.load(.SeqCst) }) }
+
+priv fn set(flag: std.sync.Shared<std.sync.Atomic<bool>>) { flag.with({ f => f.store(true, .SeqCst) }) }
+
+priv fn text_or_null(text: Option<str>) -> nz.serde.Value { if text is .Some(known) { .Text(known.clone()) } else { .Null } }
+
+priv fn seconds(from: u64, to: u64) -> u64 { (to - std.num.min(from, to)) / 1_000_000_000 }
+
+/// The time left from how fast it went since `estimate_from`.
+priv fn Job.remaining(j: Job, now: u64) -> Option<u64> {
+    let (at, initial) = j.estimate_from?
+    let progress = j.progress?
+    let elapsed = (now - std.num.min(at, now)).to_f64() / 1e9
+    if elapsed < 5.0 || progress - initial < 0.03 { return .None }
+    .Some((elapsed * (1.0 - progress).to_f64() / (progress - initial).to_f64()).to_u64())
+}
+
+/// A finished analysis's result can be large, and polling progress does not need it.
+priv fn Job.summary(j: Job, now: u64) -> nz.serde.Value {
+    let at = j.ended ?? now
+    let map: nz.serde.Sorted<nz.serde.Value> = nz.serde.Sorted.new()
+    map.insert("job_id", .Text(j.id.clone()))
+    map.insert("kind", .Text(j.kind.clone()))
+    map.insert("revision", .Unsigned(j.stamp.revision))
+    map.insert("session_epoch", .Text(j.stamp.session_epoch.clone()))
+    map.insert("status", .Text(j.status.clone()))
+    map.insert("progress", if j.progress is .Some(p) { nz.serde.Value.from_f64(p.to_f64()) } else { .Null })
+    map.insert("phase", .Text(j.phase.clone()))
+    map.insert("cancel_requested", .Bool(is_set(j.cancel)))
+    map.insert("elapsed_s", .Unsigned(seconds(j.started, at)))
+    map.insert("remaining_s", if j.remaining(at) is .Some(left) { .Unsigned(left) } else { .Null })
+    map.insert("owner", .Text(j.owner.clone()))
+    map.insert("run_id", text_or_null(j.run_id))
+    map.insert("error", text_or_null(j.error))
+    if j.timeline is .Some(timeline) { map.insert("timeline", timeline.clone()) }
+    .Object(map)
+}
+
+priv fn Job.json(j: Job, now: u64) -> nz.serde.Value {
+    let job = j.summary(now)
+    let result = j.result.clone() ?? nz.serde.Value.Null
+    let _ = job.edit_object({ mut map => map.insert("result", result.clone()) })
+    job
+}
+
+/// Waits for the job's turn; fails `CANCELLED: job cancelled` once it is cancelled.
+pub fn Ticket.begin(mut t: Ticket) needs { std.sys.Clock } fails { nz.model.Error } {
+    if t.turns is .Some(turns) {
+        if t.kind != MAP { t.board.with_mutex({ mut board => board.set(t.id, "waiting_for_other_agents", .None) }) }
+        let before = std.mem.replace(mut t.turn, turns.take({ => is_set(t.cancel) }))
+        if move before is .Some(old) { nz.session.turns.Turn.release(move old) }
+        if t.turn is .None { fail cancelled() }
+    }
+    if is_set(t.cancel) { fail cancelled() }
+}
+
+priv fn cancelled() -> nz.model.Error { nz.model.Error.new("CANCELLED: job cancelled") }
+
+/// Another handle on what says that the job is to stop.
+pub fn Ticket.cancel(t: Ticket) -> std.sync.Shared<std.sync.Atomic<bool>> { t.cancel.share() }
+
+pub fn Ticket.progress(t: Ticket) -> Progress { Progress { id: t.id.clone(), board: t.board.share() } }
+
+/// Keeps the computer awake until the job ends.
+fn Ticket.hold(mut t: Ticket, move awake: Option<nz.session.host.Awake>) {
+    let before = std.mem.replace(mut t.awake, move awake)
+    if move before is .Some(old) { nz.session.host.Awake.release(move old) }
+}
+
+/// Ends the job. A cancelled one is cancelled even when its work succeeded, except an export, whose file is there.
+pub fn Ticket.finish(move t: Ticket, move result: Result<nz.serde.Value, nz.model.Error>) needs { std.sys.Clock, std.Log } {
+    let Ticket { id, kind, board, cancel, turns, turn, awake } = move t
+    if move turn is .Some(turn) { nz.session.turns.Turn.release(move turn) }
+    if move turns is .Some(turns) { nz.session.turns.Turns.release(move turns) }
+    let stopped = is_set(cancel) && !(kind == "export" && result.is_ok())
+    if !stopped && result is .Err(why) { std.Log.error("Agent $kind job failed: ${why.full()}") }
+    if move awake is .Some(awake) { nz.session.host.Awake.release(move awake) }
+    board.with_mutex({ mut board => board.finish(id, stopped, result) })
+    std.sync.Shared.release_atomic(move cancel)
+    release_board(move board)
+}
+
+priv fn Board.finish(mut b: Board, id: str, stopped: bool, result: Result<nz.serde.Value, nz.model.Error>) needs { std.sys.Clock } {
+    let .Some(at) = b.find(id) else { return }
+    let status = if stopped { "cancelled" } else if result is .Ok(_) { "done" } else { "failed" }
+    b.jobs[at].status = status.clone()
+    b.jobs[at].phase = status
+    b.jobs[at].ended = .Some(std.sys.Clock.now())
+    if !stopped {
+        match result {
+            .Ok(output) => {
+                b.jobs[at].progress = .Some(1.0)
+                b.jobs[at].result = .Some(output.clone())
+            }
+            .Err(why) => { b.jobs[at].error = .Some(why.full()) }
+        }
+    }
+    b.emit(at)
+}
+
+/// Keeps the thread until it ended. One the system refused passes its ticket to `Ticket.finish` instead.
+pub fn Jobs.adopt(s: Jobs, move worker: std.sys.Thread<()>) {
+    let done = s.board.with_mutex({ mut board => board.keep(move worker) })
+    done.drain_with({ move worker => std.sys.Thread.join(move worker) })
+}
+
+/// The threads that ended, to join.
+priv fn Board.keep(mut b: Board, move worker: std.sys.Thread<()>) -> Vec<std.sys.Thread<()>> {
+    let done = Vec.new_linear<std.sys.Thread<()>>()
+    let i: u64 = 0
+    while i < b.workers.len_linear() {
+        let ended = std.sys.Thread.is_finished(b.workers[i])
+        if !ended { i += 1 } else if move b.workers.try_remove(i) is .Some(old) { done.push_linear(move old) }
+    }
+    if b.over { done.push_linear(move worker) } else { b.workers.push_linear(move worker) }
+    move done
+}
+
+pub fn Progress.share(p: Progress) -> Progress { Progress { id: p.id.clone(), board: p.board.share() } }
+
+pub fn Progress.release(move p: Progress) {
+    let Progress { board, .. } = move p
+    release_board(move board)
+}
+
+pub fn Progress.set(p: Progress, phase: str, fraction: Option<f32>) needs { std.sys.Clock } {
+    p.board.with_mutex({ mut board => board.set(p.id, phase, fraction) })
+}
+
+/// A job whose next phase counts from 0 again, such as an export after finding the person, estimates the time left of
+/// that phase.
+priv fn Board.set(mut b: Board, id: str, phase: str, fraction: Option<f32>) needs { std.sys.Clock } {
+    let .Some(at) = b.find(id) else { return }
+    let now = std.sys.Clock.now()
+    let before = b.jobs[at].progress
+    let phase_changed = b.jobs[at].phase != phase
+    if (fraction ?? 0.0) < (before ?? 0.0) { b.jobs[at].estimate_from = .None }
+    if fraction is .Some(f) && f > 0.0 && b.jobs[at].estimate_from is .None { b.jobs[at].estimate_from = .Some((now, f)) }
+    b.jobs[at].phase = phase.clone()
+    b.jobs[at].progress = fraction
+    let last = b.jobs[at].last_event
+    if phase_changed || fraction != before && now - std.num.min(last, now) >= TELL_NS { b.emit(at) }
+}
+
+/// Says which timeline the job `id` was started on, for every answer about it.
+pub fn Jobs.started_on(s: Jobs, id: str, timeline: Option<nz.serde.Value>) {
+    s.board.with_mutex({ mut board => if board.find(id) is .Some(at) { board.jobs[at].timeline = timeline.clone() } })
+}
+
+pub fn Jobs.get(s: Jobs, id: str, cancel: bool) -> nz.serde.Value needs { std.sys.Clock } fails { nz.model.Error } { s.get_for(.None, id, cancel)? }
+
+pub fn Jobs.get_for(s: Jobs, client: Option<str>, id: str, cancel: bool) -> nz.serde.Value needs { std.sys.Clock } fails { nz.model.Error } {
+    s.board.with_mutex({ mut board =>
+        let .Some(at) = board.find(id) else { fail nz.model.Error.new("UNKNOWN_JOB: no such job in this session") }
+        if cancel {
+            if client is .Some(one) && board.jobs[at].owner != one { fail nz.model.Error.new("UNAUTHORIZED: job belongs to another client") }
+            if board.jobs[at].is_running() { set(board.jobs[at].cancel) }
+        }
+        board.jobs[at].json(std.sys.Clock.now())
+    })
+}
+
+/// Waits until the job ended or is cancelled, for `timeout` at most. `closed`: the waiting connection ended. A
+/// conversation's jobs outlive it, but its open run must not wait. `held`: the turn the caller works in, if any, which
+/// it gives back meanwhile (`nz.session.turns.let_go`).
+pub fn Jobs.wait_for(
+    s: Jobs,
+    mut held: Option<nz.session.turns.Turn>,
+    client: str,
+    id: str,
+    timeout: std.time.Duration,
+    closed: std.sync.Atomic<bool>,
+) -> nz.serde.Value needs { std.sys.Clock } fails { nz.model.Error } {
+    s.wait_until(mut held, client, id, timeout, closed, false)?
+}
+
+/// `wait_for` that a message of the user to the conversation's agent ends too, which reads it only between calls.
+pub fn Jobs.wait_or_message(
+    s: Jobs,
+    mut held: Option<nz.session.turns.Turn>,
+    client: str,
+    id: str,
+    timeout: std.time.Duration,
+    closed: std.sync.Atomic<bool>,
+) -> nz.serde.Value needs { std.sys.Clock } fails { nz.model.Error } {
+    s.wait_until(mut held, client, id, timeout, closed, true)?
+}
+
+priv fn Jobs.wait_until(
+    s: Jobs,
+    mut held: Option<nz.session.turns.Turn>,
+    client: str,
+    id: str,
+    timeout: std.time.Duration,
+    closed: std.sync.Atomic<bool>,
+    or_message: bool,
+) -> nz.serde.Value needs { std.sys.Clock } fails { nz.model.Error } {
+    let waited = nz.session.turns.let_go(
+        mut held,
+        { => closed.load(.SeqCst) },
+        { => try s.wait(client, id, timeout, closed, or_message) },
+        { state => state is .Ok(job) && job.text("status") != .Some("running") },
+    )
+    match waited {
+        .Ok(job) => job.clone()
+        .Err(why) => fail why.clone()
+    }
+}
+
+priv fn Jobs.wait(s: Jobs, client: str, id: str, timeout: std.time.Duration, closed: std.sync.Atomic<bool>, or_message: bool) -> nz.serde.Value
+    needs { std.sys.Clock } fails { nz.model.Error } {
+    let deadline = std.sys.Clock.now() + std.num.max(timeout.ns, 0).to_u64()
+    while true {
+        let closing = s.board.with_mutex({ mut board => board.closing })
+        let ended = closing || closed.load(.SeqCst) || or_message && s.message_waits(client)
+        let job = s.get_for(.Some(client.clone()), id, false)?
+        let now = std.sys.Clock.now()
+        if ended || now >= deadline || job.text("status") != .Some("running") || job.get("cancel_requested") is .Some(.Bool(true)) { return job }
+        std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(LOOK_NS, deadline - now).to_i64() })
+    }
+    nz.serde.Value.Null
+}
+
+/// The user wrote to the agent of this project's conversation while it works.
+pub fn Jobs.message(s: Jobs) { s.board.with_mutex({ mut board => { board.message = .Some(.None) } }) }
+
+/// Whether the agent has yet to read a message: every wait of the step it is on ends, not those after.
+priv fn Jobs.message_waits(s: Jobs, client: str) -> bool needs { std.sys.Clock } {
+    s.board.with_mutex({ mut board =>
+        let waits = false
+        if board.conversations.contains(client) && board.message is .Some(ended) {
+            let now = std.sys.Clock.now()
+            let first = ended ?? now
+            waits = now - std.num.min(first, now) < ONE_STEP_NS
+            board.message = if waits { .Some(.Some(first)) } else { .None }
+        }
+        waits
+    })
+}
+
+/// A running job of `kind`, to name again instead of starting the same work twice.
+pub fn Jobs.running_id(s: Jobs, kind: str) -> Option<str> {
+    s.board.with_mutex({ mut board =>
+        match board.jobs.find_index({ j => j.is_running() && j.kind == kind }) {
+            .Some(at) => .Some(board.jobs[at].id.clone())
+            .None => .None
+        }
+    })
+}
+
+/// The running jobs of `kind` that `owner` started.
+pub fn Jobs.running_of(s: Jobs, owner: str, kind: str) -> Vec<str> {
+    s.board.with_mutex({ mut board => [j.id.clone() for j in board.jobs if j.is_running() && j.kind == kind && j.owner == owner] })
+}
+
+/// Whether a job of the run still works, which may have yet to write what it made into it.
+pub fn Jobs.works_in(s: Jobs, run_id: str) -> bool {
+    s.board.with_mutex({ mut board => board.jobs.any({ j => j.is_running() && !only_reads(j.kind) && j.run_id is .Some(run) && run == run_id }) })
+}
+
+/// Stops the running jobs of `kind`, whoever started them.
+pub fn Jobs.cancel_kind(s: Jobs, kind: str) {
+    s.board.with_mutex({ mut board => for j in board.jobs { if j.is_running() && j.kind == kind { set(j.cancel) } } })
+}
+
+/// Kinds of the jobs that are still running.
+pub fn Jobs.running(s: Jobs) -> Vec<str> { s.board.with_mutex({ mut board => [j.kind.clone() for j in board.jobs if j.is_running()] }) }
+
+/// The jobs of `owner` without their results, oldest first: those running and those finished lately.
+pub fn Jobs.owned_by(s: Jobs, owner: str) -> Vec<nz.serde.Value> needs { std.sys.Clock } {
+    s.board.with_mutex({ mut board => [j.summary(std.sys.Clock.now()) for j in board.jobs if j.owner == owner] })
+}
+
+/// A client disconnected: its jobs stop, unless it is part of a conversation. A reframe stops also then, since it
+/// writes into the turn's run, which ends with the connection.
+pub fn Jobs.cancel_owner(s: Jobs, owner: str) { s.board.with_mutex({ mut board => board.cancel_owner(owner) }) }
+
+priv fn Board.cancel_owner(mut b: Board, owner: str) {
+    let conversation = b.conversations.contains(owner)
+    if !conversation { let _ = b.disconnected_clients.insert(owner.clone()) }
+    for j in b.jobs { if j.owner == owner && j.is_running() && (!conversation || j.kind == "reframe") { set(j.cancel) } }
+}
+
+/// Lets the jobs of `owner` run on after it disconnects, until the conversation ends.
+pub fn Jobs.begin_conversation(s: Jobs, owner: str) {
+    s.board.with_mutex({ mut board => { let _ = board.conversations.insert(owner.clone()) } })
+}
+
+/// The user ended the conversation, as Stop does, or its client went away.
+pub fn Jobs.gone(s: Jobs, owner: str) -> bool { s.board.with_mutex({ mut board => board.disconnected_clients.contains(owner) }) }
+
+pub fn Jobs.in_conversation(s: Jobs, owner: str) -> bool { s.board.with_mutex({ mut board => board.conversations.contains(owner) }) }
+
+/// Stops the conversation's jobs, and it starts no more.
+pub fn Jobs.end_conversation(s: Jobs, owner: str) {
+    s.board.with_mutex({ mut board =>
+        let _ = board.conversations.remove(owner)
+        board.cancel_owner(owner)
+    })
+}
+
+pub fn Jobs.cancel_run(s: Jobs, run_id: str) {
+    s.board.with_mutex({ mut board =>
+        let _ = board.stopped_runs.insert(run_id.clone())
+        for j in board.jobs { if j.run_id is .Some(run) && run == run_id { set(j.cancel) } }
+    })
+}
+
+pub fn Jobs.begin_shutdown(s: Jobs) { begin_end(s.board) }
+
+/// Stops every job and waits until each ended.
+pub fn Jobs.shutdown(s: Jobs) needs { std.sys.Clock } { shut_down(s.board) }
+
+priv fn begin_end(board: std.sync.Shared<std.sync.Mutex<Board>>) {
+    board.with_mutex({ mut board =>
+        board.closing = true
+        for j in board.jobs { set(j.cancel) }
+    })
+}
+
+priv fn shut_down(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys.Clock } {
+    begin_end(board)
+    let over = false
+    while !over {
+        let (ended, workers) = board.with_mutex({ mut board =>
+            if !board.jobs.any({ j => j.is_running() }) { board.over = true }
+            (board.over, std.mem.replace(mut board.workers, Vec.new_linear()))
+        })
+        workers.drain_with({ move worker => std.sys.Thread.join(move worker) })
+        over = ended
+        if !over { std.sys.Clock.sleep(std.time.Duration { ns: ENDING_LOOK_NS }) }
+    }
+}
+
+/// Waits for `queue`, a line of one place for work only one job does at a time, until `cancel` is set. The turn is
+/// released after that work.
+pub fn wait_turn(queue: nz.session.turns.Queue, cancel: std.sync.Atomic<bool>) -> nz.session.turns.Turn needs { std.sys.Clock } fails { nz.model.Error } {
+    let line = nz.session.turns.Turns.new(queue.share(), .None)
+    let turn = line.take({ => cancel.load(.SeqCst) })
+    nz.session.turns.Turns.release(move line)
+    match move turn {
+        .Some(turn) => move turn
+        .None => fail cancelled()
+    }
+}
+
+pub fn check_cancel(cancel: std.sync.Atomic<bool>) fails { nz.model.Error } { if cancel.load(.SeqCst) { fail cancelled() } }

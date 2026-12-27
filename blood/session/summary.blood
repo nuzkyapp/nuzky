@@ -1,0 +1,752 @@
+/// What an agent's run changed, in the words the app shows.
+namespace nz.session.summary
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct RunChange {
+    pub text: str
+    /// Clips of the project after the run that the line is about, to select them.
+    pub clip_ids: Vec<str>
+    /// Where on the timeline to look.
+    pub at_us: Option<i64>
+    /// The timeline the line is about, once the project has more than one, to open it first.
+    @nz.serde.Serde(skip: true)
+    pub timeline_id: Option<str>
+}
+
+priv fn line(text: str, clips: Vec<view nz.model.Clip>) -> RunChange {
+    let at_us: Option<i64> = .None
+    for clip in clips { if !(at_us is .Some(at) && at <= clip.start_us) { at_us = .Some(clip.start_us) } }
+    RunChange { text: text.clone(), clip_ids: [c.id.clone() for c in clips], at_us, timeline_id: .None }
+}
+
+priv fn say(mut out: Vec<RunChange>, text: str) { out.push(RunChange { text: text.clone(), clip_ids: [], at_us: .None, timeline_id: .None }) }
+
+priv fn secs(us: i64) -> str { "${std.text.fmt_f64_fixed_ties_even(us.to_f64() / 1e6, 1)} s" }
+
+priv fn quote(text: str) -> str {
+    let flat: str = ""
+    for word in nz.unicode.split_whitespace(text) {
+        if !flat.is_empty() { flat.push(" ") }
+        flat.push(word)
+    }
+    let short = nz.model.first_chars(flat, 40)
+    if short.len() < flat.len() { "“$short…”" } else { "“$short”" }
+}
+
+priv fn style_of(clip: nz.model.Clip) -> Option<nz.model.TextStyle> { if clip.content is .Text(t) { .Some(t.style.clone()) } else { .None } }
+
+priv fn with_id(clips: Vec<view nz.model.Clip>, id: str) -> Option<u64> { clips.find_index({ c => c.id == id }) }
+
+/// Lines for captions added, removed, made again or restyled: the speech's, or with `language` their translation.
+priv fn caption_lines(mut out: Vec<RunChange>, before: Vec<view nz.model.Clip>, after: Vec<view nz.model.Clip>, language: Option<str>) {
+    let (one, many): (str, str) = match language {
+        .Some(name) => ("$name caption", "$name captions")
+        .None => ("caption", "captions")
+    }
+    let made: Vec<view nz.model.Clip> = []
+    let restyled: Vec<view nz.model.Clip> = []
+    for i in 0..after.len() {
+        let clip: view nz.model.Clip = after[i]
+        match with_id(before, clip.id) {
+            .None => made.push(clip)
+            .Some(at) => if style_of(before[at]) != style_of(clip) { restyled.push(clip) }
+        }
+    }
+    if before.is_empty() && !after.is_empty() {
+        out.push(line("Added ${nz.model.recap.count(after.len(), one, many)}", after))
+    } else if !before.is_empty() && after.is_empty() {
+        say(mut out, "Removed the $many")
+    } else if !made.is_empty() && made.len() == after.len() {
+        let again: str = match language {
+            .Some(name) => "Translated the captions into $name again"
+            .None => "Made the captions again"
+        }
+        out.push(line("$again: ${after.len()} instead of ${before.len()}", made))
+    } else if !restyled.is_empty() {
+        out.push(line("Restyled ${nz.model.recap.count(restyled.len(), one, many)}", restyled))
+    }
+}
+
+/// Source time a media clip plays: from `start` up to `end`.
+@derive(Copy)
+priv struct Source { asset_id: view str, start: i64, end: i64 }
+
+priv fn source(clip: nz.model.Clip) -> Option<Source> from { clip } {
+    let .Media(m) = clip.content else { return .None }
+    let length = (clip.duration_us.to_f64() * m.speed.to_f64()).round().to_i64()
+    .Some(Source { asset_id: m.asset_id, start: m.source_in_us, end: m.source_in_us + length })
+}
+
+/// Merged source ranges each asset plays on the main track.
+priv fn coverage(project: nz.model.Project) -> Map<str, Vec<(i64, i64)>> {
+    let played: Map<str, Vec<(i64, i64)>> = Map.new()
+    for track in project.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips { if source(clip) is .Some(s) { played.push_entry(s.asset_id.to_owned(), (s.start, s.end)) } }
+    }
+    let out: Map<str, Vec<(i64, i64)>> = Map.new()
+    for entry in played.entries() { let _ = out.put(entry.0.clone(), merged(entry.1.clone())) }
+    out
+}
+
+priv fn merged(move ranges: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    ranges.sort()
+    let out: Vec<(i64, i64)> = []
+    for range in ranges {
+        let n = out.len()
+        if n > 0 && range.0 <= out[n - 1].1 { out[n - 1] = (out[n - 1].0, std.num.max(out[n - 1].1, range.1)) } else { out.push(range) }
+    }
+    out
+}
+
+/// Parts of `before` not in `after`, ignoring slivers under a frame that rounding leaves.
+priv fn removed(before: Vec<(i64, i64)>, after: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for (a, b) in before {
+        let at = a
+        for (c, d) in after {
+            if d <= a || c >= b { continue }
+            if c > at { out.push((at, c)) }
+            at = std.num.max(at, d)
+        }
+        if at < b { out.push((at, b)) }
+    }
+    out.retain({ r => r.1 - r.0 >= 20_000 })
+    out
+}
+
+/// What a cut took out of the main track: the lengths, the source passages it removed from each file, and the
+/// files it dropped altogether.
+@derive(Eq, Show)
+pub struct Cut {
+    pub before_us: i64
+    pub after_us: i64
+    pub passages: Map<str, Vec<(i64, i64)>>
+    pub gone_assets: Vec<str>
+}
+
+pub fn cut(before: nz.model.Project, after: nz.model.Project) -> Cut {
+    let now = coverage(after)
+    let cut = Cut { before_us: before.duration_us(), after_us: after.duration_us(), passages: Map.new(), gone_assets: [] }
+    for (asset, ranges) in coverage(before).entries() {
+        match now.get_view(asset) {
+            .None => cut.gone_assets.push(asset.clone())
+            .Some(left) => {
+                let gone = removed(ranges, left)
+                if !gone.is_empty() { let _ = cut.passages.put(asset.clone(), gone) }
+            }
+        }
+    }
+    cut.gone_assets.sort()
+    cut
+}
+
+/// Whether `new` can be what a cut left of `old`: what stays of a clip whose start goes gets a new id.
+priv fn rest_of(old: nz.model.Clip, new: nz.model.Clip) -> bool {
+    if old.content is .Graphic(a) && new.content is .Graphic(b) { return a.scene == b.scene }
+    if source(old) is .Some(was) && source(new) is .Some(now) {
+        return was.asset_id == now.asset_id && was.start < now.end && now.start < was.end
+    }
+    old.content == new.content
+}
+
+/// A clip of the later project and the one of the earlier it comes from: the same clip, or the one playing most of the
+/// same source (a split piece gets a new id).
+@derive(Copy)
+priv struct Pair { clip: view nz.model.Clip, origin: Option<view nz.model.Clip> }
+
+priv fn clips_of(p: nz.model.Project, keep: nz.model.Track -> bool) -> Vec<view nz.model.Clip> from { p } {
+    let out: Vec<view nz.model.Clip> = []
+    for ti in 0..p.tracks.len() {
+        if !keep(p.tracks[ti]) { continue }
+        for ci in 0..p.tracks[ti].clips.len() {
+            let clip: view nz.model.Clip = p.tracks[ti].clips[ci]
+            out.push(clip)
+        }
+    }
+    out
+}
+
+priv fn every(_track: nz.model.Track) -> bool { true }
+
+priv fn ids_of(p: nz.model.Project) -> Set<str> {
+    let ids: Set<str> = Set.new()
+    for t in p.tracks { for c in t.clips { let _ = ids.insert(c.id.clone()) } }
+    ids
+}
+
+priv fn origins(before: nz.model.Project, after: nz.model.Project) -> Vec<Pair> from { before, after } {
+    let old = clips_of(before, every)
+    let places: Map<str, u64> = Map.new()
+    for i in 0..old.len() { let _ = places.put(old[i].id.clone(), i) }
+    let kept = ids_of(after)
+    let out: Vec<Pair> = []
+    for ti in 0..after.tracks.len() {
+        for ci in 0..after.tracks[ti].clips.len() {
+            let clip: view nz.model.Clip = after.tracks[ti].clips[ci]
+            let origin: Option<view nz.model.Clip> = .None
+            let at = places.get_cloned(clip.id) ?? origin_of(before, old, kept, after.tracks[ti].id, clip) ?? old.len()
+            if at < old.len() {
+                let from: view nz.model.Clip = old[at]
+                origin = .Some(from)
+            }
+            out.push(Pair { clip, origin })
+        }
+    }
+    out
+}
+
+/// Where in `old`, the clips of `before`, the one is that `clip`, a clip with a new id, was a part of.
+priv fn origin_of(before: nz.model.Project, old: Vec<view nz.model.Clip>, kept: Set<str>, track_id: str, clip: nz.model.Clip) -> Option<u64> {
+    let .Some(s) = source(clip) else {
+        let at: u64 = 0
+        for track in before.tracks {
+            for c in track.clips {
+                if track.id == track_id && !kept.contains(c.id) && rest_of(c, clip) { return .Some(at) }
+                at += 1
+            }
+        }
+        return .None
+    }
+    let best: Option<(i64, u64)> = .None
+    for i in 0..old.len() {
+        let .Some(from) = source(old[i]) else { continue }
+        let overlap = std.num.min(s.end, from.end) - std.num.max(s.start, from.start)
+        if from.asset_id != s.asset_id || overlap <= 0 { continue }
+        if !(best is .Some(known) && known.0 > overlap) { best = .Some((overlap, i)) }
+    }
+    if best is .Some(found) { .Some(found.1) } else { .None }
+}
+
+priv fn scale(clip: nz.model.Clip) -> f32 { if clip.own_transform() is .Some(t) { t.scale } else { 1.0 } }
+
+priv fn position(clip: nz.model.Clip) -> (f32, f32) { if clip.own_transform() is .Some(t) { (t.x, t.y) } else { (0.0, 0.0) } }
+
+priv fn crop(clip: nz.model.Clip) -> Option<nz.model.Crop> { if clip.own_transform() is .Some(t) { t.crop } else { .None } }
+
+priv fn masks(clip: nz.model.Clip) -> Vec<nz.model.Mask> { if clip.own_transform() is .Some(t) { t.masks.list.clone() } else { [] } }
+
+/// The file and the time in it the main track shows at `t_us`.
+priv fn shown_source(project: nz.model.Project, t_us: i64) -> Option<(str, f64)> {
+    for track in project.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips {
+            if !clip.contains(t_us) { continue }
+            let .Some(s) = source(clip) else { return .None }
+            let at = match nz.model.retime.Retime.of(clip) {
+                .Some(map) => map.source_at((t_us - clip.start_us).to_f64())
+                .None => s.start.to_f64()
+            }
+            return .Some((s.asset_id.to_owned(), at))
+        }
+        return .None
+    }
+    .None
+}
+
+/// Whether the main track shows the same picture in both, or none in both. A cut moves a ramped clip's times by less
+/// than a frame.
+priv fn same_picture(a: Option<(str, f64)>, b: Option<(str, f64)>) -> bool {
+    match (a, b) {
+        (.Some(was), .Some(now)) => was.0 == now.0 && (was.1 - now.1).abs() < 5_000.0
+        (.None, .None) => true
+        _ => false
+    }
+}
+
+/// The changes on every timeline, each line naming its timeline once the project has more than one.
+pub fn summarize(before: nz.model.Project, after: nz.model.Project) -> Vec<RunChange> {
+    if !before.has_timelines() && !after.has_timelines() { return summarize_timeline(before, after) }
+    let was = before.list_timelines()
+    let now = after.list_timelines()
+    let out: Vec<RunChange> = []
+    for timeline in now {
+        let id = timeline.id.clone()
+        let .Some(at) = was.find_index({ t => t.id == id }) else {
+            out.push(about(id, "Made the timeline ${quote(timeline.name)}, ${nz.model.recap.duration_text(timeline.duration_us)} long"))
+            continue
+        }
+        if was[at].name != timeline.name {
+            out.push(about(id, "Renamed the timeline ${quote(was[at].name)} to ${quote(timeline.name)}"))
+        }
+        let (.Ok(old), .Ok(new)) = (try before.viewing(id), try after.viewing(id)) else { continue }
+        if old.same_timeline(new, id) { continue }
+        for change in summarize_timeline(old, new) {
+            out.push(RunChange { text: "${timeline.name}: ${change.text}", timeline_id: .Some(id.clone()), ..change.clone() })
+        }
+    }
+    for gone in was { if !now.any({ n => n.id == gone.id }) { say(mut out, "Deleted the timeline ${quote(gone.name)}") } }
+    out
+}
+
+priv fn about(timeline_id: str, text: str) -> RunChange {
+    RunChange { text: text.clone(), clip_ids: [], at_us: .None, timeline_id: .Some(timeline_id.clone()) }
+}
+
+priv fn asset_name(before: nz.model.Project, after: nz.model.Project, id: str) -> str {
+    if after.asset(id) is .Some(a) { return a.name.clone() }
+    if before.asset(id) is .Some(a) { return a.name.clone() }
+    "a file"
+}
+
+priv fn summarize_timeline(before: nz.model.Project, after: nz.model.Project) -> Vec<RunChange> {
+    let out: Vec<RunChange> = []
+    let cut = cut(before, after)
+    let (was, now) = (cut.before_us, cut.after_us)
+    if (was - now).abs() >= 50_000 {
+        let verb = if now < was { "Shortened" } else { "Lengthened" }
+        say(mut out, "$verb the video from ${nz.model.recap.duration_text(was)} to ${nz.model.recap.duration_text(now)}")
+    }
+    let passages: u64 = 0
+    let total: i64 = 0
+    for ranges in cut.passages.values_view() {
+        for (a, b) in ranges {
+            passages += 1
+            total += b - a
+        }
+    }
+    if passages > 0 { say(mut out, "Cut out ${nz.model.recap.count(passages, "passage", "passages")}, ${secs(total)} in total") }
+    let gone: Vec<str> = [asset_name(before, after, id) for id in cut.gone_assets]
+    gone.sort()
+    for name in gone { say(mut out, "Removed $name from the main track") }
+
+    let pairs = origins(before, after)
+    added_media(mut out, before, after, pairs)
+    removed_clips(mut out, before, after)
+    added_drawings(mut out, pairs)
+    captions(mut out, before, after)
+    titles(mut out, before, after)
+    changed_clips(mut out, before, after, pairs, passages == 0)
+    settings(mut out, before, after)
+    if out.is_empty() && before != after { say(mut out, "Changed the project") }
+    out
+}
+
+priv struct Added { name: str, freeze: bool, place: view str, clips: Vec<view nz.model.Clip> }
+
+/// Media placed on the timeline that was not there before (split pieces are not new).
+priv fn added_media(mut out: Vec<RunChange>, before: nz.model.Project, after: nz.model.Project, pairs: Vec<Pair>) {
+    let names: Vec<(str, bool)> = []
+    for i in 0..pairs.len() {
+        if pairs[i].origin is .Some(_) { continue }
+        let .Some(s) = source(pairs[i].clip) else { continue }
+        let one = (asset_name(before, after, s.asset_id), pairs[i].clip.is_freeze())
+        if !names.contains(one) { names.push(one) }
+    }
+    for (name, freeze) in names {
+        let clips: Vec<view nz.model.Clip> = []
+        for i in 0..pairs.len() {
+            let clip: view nz.model.Clip = pairs[i].clip
+            if pairs[i].origin is .Some(_) || clip.is_freeze() != freeze { continue }
+            if source(clip) is .Some(s) && asset_name(before, after, s.asset_id) == name { clips.push(clip) }
+        }
+        let what = if freeze { "Froze a frame of" } else { "Added" }
+        out.push(line("$what $name${place_of(after, clips[0].id)}", clips))
+    }
+}
+
+priv fn place_of(p: nz.model.Project, clip_id: str) -> str {
+    for track in p.tracks {
+        if !track.clips.any({ c => c.id == clip_id }) { continue }
+        if track.kind is .Audio { return " on an audio track" }
+        return if track.id == nz.model.edit.MAIN_TRACK { "" } else { " as an overlay" }
+    }
+    " as an overlay"
+}
+
+priv struct Gone { what: str, plays_on: bool, clips: u64 }
+
+priv fn removed_clips(mut out: Vec<RunChange>, before: nz.model.Project, after: nz.model.Project) {
+    let old = ids_of(before)
+    let kept = ids_of(after)
+    let gone: Vec<Gone> = []
+    for track in before.tracks {
+        if track.id == nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips {
+            if kept.contains(clip.id) || has_rest(after, track.id, old, clip) { continue }
+            let what: str = match clip.content {
+                .Media(m) => {
+                    let name = asset_name(before, after, m.asset_id)
+                    if track.kind is .Audio { "$name from an audio track" } else { "the overlay $name" }
+                }
+                .Shape(s) => "the ${nz.unicode.to_lowercase(s.kind.name())}"
+                .Graphic(g) => "the graphic ${quote(nz.model.scene.name(g.scene))}"
+                .Adjustment(_) => "an adjustment layer"
+                .Text(_) => continue
+            }
+            if gone.find_index({ g => g.what == what }) is .Some(at) { gone[at].clips += 1 } else {
+                gone.push(Gone { what, plays_on: plays_on(after, track.kind, clip), clips: 1 })
+            }
+        }
+    }
+    for g in gone {
+        let of = if g.plays_on { "${nz.model.recap.count(g.clips, "clip", "clips")} of " } else { "" }
+        say(mut out, "Removed $of${g.what}")
+    }
+}
+
+/// Whether the track still has what a cut left of `clip`.
+priv fn has_rest(after: nz.model.Project, track_id: str, old: Set<str>, clip: nz.model.Clip) -> bool {
+    for track in after.tracks {
+        if track.id != track_id { continue }
+        for c in track.clips { if !old.contains(c.id) && rest_of(clip, c) { return true } }
+    }
+    false
+}
+
+/// Whether the file of `clip` still plays on a track of its kind other than the main one.
+priv fn plays_on(after: nz.model.Project, kind: nz.model.TrackKind, clip: nz.model.Clip) -> bool {
+    let .Some(s) = source(clip) else { return false }
+    for track in after.tracks {
+        if track.kind != kind || track.id == nz.model.edit.MAIN_TRACK { continue }
+        for c in track.clips { if source(c) is .Some(other) && other.asset_id == s.asset_id { return true } }
+    }
+    false
+}
+
+priv fn added_drawings(mut out: Vec<RunChange>, pairs: Vec<Pair>) {
+    let layers: Vec<view nz.model.Clip> = []
+    let kinds: Vec<nz.model.ShapeKind> = []
+    for i in 0..pairs.len() {
+        let clip: view nz.model.Clip = pairs[i].clip
+        if pairs[i].origin is .Some(_) { continue }
+        if clip.content is .Adjustment(_) { layers.push(clip) }
+        if clip.content is .Shape(s) && !kinds.contains(s.kind) { kinds.push(s.kind) }
+    }
+    if !layers.is_empty() { out.push(line("Added ${nz.model.recap.count(layers.len(), "adjustment layer", "adjustment layers")}", layers)) }
+    for kind in kinds {
+        let clips: Vec<view nz.model.Clip> = []
+        for i in 0..pairs.len() {
+            let clip: view nz.model.Clip = pairs[i].clip
+            if pairs[i].origin is .None && clip.content is .Shape(s) && s.kind == kind { clips.push(clip) }
+        }
+        let name = nz.unicode.to_lowercase(kind.name())
+        out.push(line("Added ${nz.model.recap.count(clips.len(), name, "${name}s")}", clips))
+    }
+    for i in 0..pairs.len() {
+        let clip: view nz.model.Clip = pairs[i].clip
+        if pairs[i].origin is .None && clip.content is .Graphic(g) {
+            let one: Vec<view nz.model.Clip> = [clip]
+            out.push(line("Added the graphic ${quote(nz.model.scene.name(g.scene))}", one))
+        }
+    }
+}
+
+/// Captions of the speech and their translations.
+priv fn captions(mut out: Vec<RunChange>, before: nz.model.Project, after: nz.model.Project) {
+    caption_lines(mut out, clips_of(before, { t => t.is_speech_captions() }), clips_of(after, { t => t.is_speech_captions() }), .None)
+    let languages: Vec<str> = []
+    for t in before.tracks { if t.translation is .Some(language) { languages.push(language.clone()) } }
+    for t in after.tracks { if t.translation is .Some(language) { languages.push(language.clone()) } }
+    languages.sort()
+    languages.dedup()
+    for language in languages {
+        let was = clips_of(before, { t => t.is_captions() && t.translation is .Some(l) && l == language })
+        let now = clips_of(after, { t => t.is_captions() && t.translation is .Some(l) && l == language })
+        caption_lines(mut out, was, now, .Some(nz.model.language_name(language) ?? language.clone()))
+    }
+}
+
+priv fn text_of(clip: nz.model.Clip) -> str { if clip.content is .Text(t) { t.text.clone() } else { "" } }
+
+priv fn titles(mut out: Vec<RunChange>, before: nz.model.Project, after: nz.model.Project) {
+    let was = clips_of(before, { t => t.kind is .Text && !t.is_captions() })
+    let now = clips_of(after, { t => t.kind is .Text && !t.is_captions() })
+    for i in 0..now.len() {
+        let clip: view nz.model.Clip = now[i]
+        let text = text_of(clip)
+        let one: Vec<view nz.model.Clip> = [clip]
+        match with_id(was, clip.id) {
+            .None => out.push(line("Added the text ${quote(text)}", one))
+            .Some(at) => if text_of(was[at]) != text { out.push(line("Changed a text to ${quote(text)}", one)) }
+        }
+    }
+    for i in 0..was.len() { if with_id(now, was[i].id) is .None { say(mut out, "Removed the text ${quote(text_of(was[i]))}") } }
+}
+
+/// The changes to clips that were already there, grouped by what changed.
+priv fn changed_clips(mut out: Vec<RunChange>, before: nz.model.Project, after: nz.model.Project, pairs: Vec<Pair>, nothing_cut: bool) {
+    let zoomed: Vec<view nz.model.Clip> = []
+    let factors: Vec<f32> = []
+    let whats: Vec<str> = []
+    let said: Vec<(u64, u64)> = []
+    for i in 0..pairs.len() {
+        let .Some(o) = pairs[i].origin else { continue }
+        let clip: view nz.model.Clip = pairs[i].clip
+        if zoom_factor(o, clip) is .Some(factor) {
+            zoomed.push(clip)
+            factors.push(factor)
+        }
+        for what in differences(o, clip) {
+            let at = whats.find_index({ w => w == what }) ?? whats.len()
+            if at == whats.len() { whats.push(what.clone()) }
+            said.push((at, i))
+        }
+    }
+    if !zoomed.is_empty() {
+        let (lo, hi) = (std.f32.MAX, 0.0f32)
+        for f in factors {
+            lo = std.f32.min(lo, f)
+            hi = std.f32.max(hi, f)
+        }
+        let low = std.text.fmt_f32_fixed_ties_even(lo, 2)
+        let factor: str = if hi - lo < 0.01 { "$low×" } else { "$low–${std.text.fmt_f32_fixed_ties_even(hi, 2)}×" }
+        out.push(line("Zoomed in on ${nz.model.recap.count(zoomed.len(), "place", "places")} ($factor)", zoomed))
+    }
+    if nothing_cut && zoomed.is_empty() { split_clips(mut out, before, after, pairs) }
+    for w in 0..whats.len() {
+        let clips: Vec<view nz.model.Clip> = []
+        let ids: Set<str> = Set.new()
+        for (at, i) in said {
+            if at != w { continue }
+            let clip: view nz.model.Clip = pairs[i].clip
+            let _ = ids.insert(clip.id.clone())
+            clips.push(clip)
+        }
+        let what = whats[w].clone()
+        let noun = if what.contains("transition") { nz.model.recap.count(ids.len(), "cut", "cuts") } else { nz.model.recap.count(ids.len(), "clip", "clips") }
+        out.push(line("$what $noun", clips))
+    }
+}
+
+/// Clips split in two where nothing was cut or zoomed: a new piece of a clip, playing its own part of it.
+priv fn split_clips(mut out: Vec<RunChange>, before: nz.model.Project, after: nz.model.Project, pairs: Vec<Pair>) {
+    let pieces: Vec<view nz.model.Clip> = []
+    for i in 0..pairs.len() {
+        let clip: view nz.model.Clip = pairs[i].clip
+        if !(pairs[i].origin is .Some(o) && o.id != clip.id) { continue }
+        let .Some(s) = source(clip) else { continue }
+        let alone = true
+        for k in 0..pairs.len() {
+            if pairs[k].clip.id == clip.id { continue }
+            if source(pairs[k].clip) is .Some(d) && d.asset_id == s.asset_id && d.end > s.start && d.start < s.end { alone = false }
+        }
+        if alone { pieces.push(clip) }
+    }
+    for i in 0..std.num.min(pieces.len(), 3) {
+        let piece: view nz.model.Clip = pieces[i]
+        let one: Vec<view nz.model.Clip> = [piece]
+        let name: str = if source(piece) is .Some(s) { asset_name(before, after, s.asset_id) } else { "" }
+        out.push(line("Split $name", one))
+    }
+    if pieces.len() > 3 {
+        let rest: Vec<view nz.model.Clip> = []
+        for i in 3..pieces.len() {
+            let piece: view nz.model.Clip = pieces[i]
+            rest.push(piece)
+        }
+        out.push(line("Split clips in ${rest.len()} more places", rest))
+    }
+}
+
+/// A new place and crop together, as a split screen gives, which is one change rather than a zoom.
+priv fn framed(o: nz.model.Clip, clip: nz.model.Clip) -> bool {
+    clip.keyframes == o.keyframes && crop(clip) != crop(o) && position(clip) != position(o)
+}
+
+priv fn rescaled(o: nz.model.Clip, clip: nz.model.Clip) -> bool {
+    o.content is .Media(_) && clip.content is .Media(_) && !framed(o, clip) && (scale(clip) - scale(o)).abs() > 0.005 && clip.keyframes == o.keyframes
+}
+
+priv fn zoom_factor(o: nz.model.Clip, clip: nz.model.Clip) -> Option<f32> {
+    if rescaled(o, clip) && scale(clip) > scale(o) { .Some(scale(clip) / std.f32.max(scale(o), 0.01)) } else { .None }
+}
+
+/// What turning something on, off or to another strength is called.
+priv fn turned(was: bool, now: bool, on: str, off: str, other: str) -> str {
+    match (was, now) {
+        (false, true) => on.clone()
+        (true, false) => off.clone()
+        _ => other.clone()
+    }
+}
+
+priv fn differences(o: nz.model.Clip, clip: nz.model.Clip) -> Vec<str> {
+    let out: Vec<str> = []
+    if o.content is .Media(a) && clip.content is .Media(b) {
+        framing_differences(mut out, o, clip, a, b)
+        media_differences(mut out, a, b)
+    }
+    if o.content is .Adjustment(a) && clip.content is .Adjustment(b) && (a.adjust != b.adjust || a.lut != b.lut) {
+        out.push("Changed the colour of")
+    }
+    if o.content is .Shape(a) && clip.content is .Shape(b) && a.style != b.style { out.push("Changed the look of") }
+    if clip.effects != o.effects {
+        out.push(fewer(o.effects.len(), clip.effects.len(), ["Added an effect to", "Removed the effect of", "Removed the effects of", "Removed an effect of", "Changed the effect of", "Changed the effects of"]))
+    }
+    if clip.keyframes != o.keyframes {
+        out.push(if clip.keyframes.is_empty() { "Removed the motion of" } else if only_eased(o, clip) { "Changed the keyframe curves of" } else { "Added motion to" })
+    }
+    if clip.anim_in != o.anim_in || clip.anim_out != o.anim_out || round(clip) != round(o) { out.push("Changed the animations of") }
+    if clip.transition_in != o.transition_in && clip.id == o.id {
+        out.push(if clip.transition_in is .Some(_) { "Added transitions to" } else { "Removed transitions from" })
+    }
+    out
+}
+
+priv fn round(clip: nz.model.Clip) -> Option<(nz.model.LoopKind, i64)> {
+    if clip.anim_loop is .Some(looped) { .Some((looped.kind, looped.duration_us)) } else { .None }
+}
+
+priv fn only_eased(o: nz.model.Clip, clip: nz.model.Clip) -> bool {
+    if clip.keyframes.len() != o.keyframes.len() { return false }
+    for i in 0..clip.keyframes.len() {
+        if clip.keyframes[i].t_us != o.keyframes[i].t_us || clip.keyframes[i].transform != o.keyframes[i].transform { return false }
+    }
+    true
+}
+
+/// `words` for a list that grew, lost its only item, lost all, lost some, and changed its only item or one of several.
+priv fn fewer(was: u64, now: u64, words: [view str; 6]) -> str {
+    let i: u64 = if now > was { 0 } else if now == 0 { if was == 1 { 1 } else { 2 } } else if now < was { 3 } else if was == 1 { 4 } else { 5 }
+    words[i].to_owned()
+}
+
+priv fn framing_differences(mut out: Vec<str>, o: nz.model.Clip, clip: nz.model.Clip, a: nz.model.MediaClip, b: nz.model.MediaClip) {
+    let framed = framed(o, clip)
+    if framed { out.push("Moved and cropped") } else if rescaled(o, clip) && scale(clip) <= scale(o) { out.push("Zoomed out on") }
+    if a.volume != b.volume { out.push("Changed the volume of") }
+    if a.ramp != b.ramp {
+        out.push(if b.ramp.is_empty() { "Removed the speed ramp of" } else { "Ramped the speed of" })
+    } else if a.speed != b.speed {
+        out.push("Changed the speed of")
+    } else if a.keep_pitch != b.keep_pitch {
+        out.push(if b.keep_pitch { "Turned on Keep pitch for" } else { "Turned off Keep pitch for" })
+    }
+    if a.reverse != b.reverse { out.push(if b.reverse { "Reversed" } else { "Turned off Reverse for" }) }
+    if a.flip_horizontal != b.flip_horizontal || a.flip_vertical != b.flip_vertical {
+        out.push(if b.flip_horizontal || b.flip_vertical { "Flipped" } else { "Removed the flip of" })
+    }
+    if a.adjust != b.adjust || a.log != b.log || a.lut != b.lut { out.push("Changed the colour of") }
+    if a.shape != b.shape || crop(clip) != crop(o) && clip.keyframes == o.keyframes && !framed { out.push("Changed the crop or shape of") }
+    let (were, are) = (masks(o), masks(clip))
+    if are != were && clip.keyframes == o.keyframes {
+        out.push(fewer(were.len(), are.len(), ["Added a mask to", "Removed the mask of", "Removed the masks of", "Removed a mask of", "Changed the mask of", "Changed the masks of"]))
+    }
+}
+
+priv fn media_differences(mut out: Vec<str>, a: nz.model.MediaClip, b: nz.model.MediaClip) {
+    if a.cutout != b.cutout {
+        out.push(match b.cutout {
+            .None => "Brought back what was cut out of"
+            .Object { remove, .. } => if !(a.cutout is .None) { "Changed the object cut out of" } else if remove { "Took an object out of" } else { "Cut an object out of" }
+        })
+    }
+    if a.stem != b.stem { out.push("Split the voice and the background of") }
+    if a.fade_in_us != b.fade_in_us || a.fade_out_us != b.fade_out_us { out.push("Changed the sound fades of") }
+    if a.clean_voice != b.clean_voice { out.push(if b.clean_voice { "Turned on Clean voice for" } else { "Turned off Clean voice for" }) }
+    if a.dereverb != b.dereverb {
+        out.push(turned(a.dereverb > 0.0, b.dereverb > 0.0, "Turned on Reduce echo for", "Turned off Reduce echo for", "Changed how much echo is reduced in"))
+    }
+    if a.normalize != b.normalize { out.push(if b.normalize { "Turned on Match loudness for" } else { "Turned off Match loudness for" }) }
+    if a.leveler != b.leveler {
+        out.push(turned(a.leveler > 0.0, b.leveler > 0.0, "Turned on Even out volume for", "Turned off Even out volume for", "Changed how much the volume is evened out in"))
+    }
+    if a.voice_effect != b.voice_effect {
+        out.push(turned(!(a.voice_effect.kind is .None), !(b.voice_effect.kind is .None), "Changed the voice of", "Turned off the voice changer for", "Changed the voice of"))
+    }
+    if a.equalizer != b.equalizer {
+        out.push(if b.equalizer == std.Default.default<nz.model.Equalizer>() { "Turned off the equalizer for" } else { "Equalized the sound of" })
+    }
+    if a.room != b.room {
+        out.push(turned(!(a.room.kind is .None), !(b.room.kind is .None), "Added echo to", "Removed the echo of", "Changed the echo of"))
+    }
+    if a.duck_db != b.duck_db {
+        out.push(turned(a.duck_db > 0.0, b.duck_db > 0.0, "Turned on Lower under speech for", "Turned off Lower under speech for", "Changed how much speech lowers"))
+    }
+    if a.mono != b.mono {
+        out.push(turned(!(a.mono is .Off), !(b.mono is .Off), "Turned on Mono for", "Turned off Mono for", "Changed which side Mono plays in"))
+    }
+    if a.background != b.background {
+        out.push(match b.background {
+            .None => "Removed the background of"
+            .Blur { .. } => "Blurred the background of"
+            .Color { .. } => "Replaced the background of"
+            .Image { .. } => "Replaced the background of"
+        })
+    }
+    if a.stabilize != b.stabilize {
+        out.push(turned(!(a.stabilize is .None), !(b.stabilize is .None), "Stabilized", "Turned off Stabilization for", "Changed the stabilization of"))
+    }
+    if a.enhance != b.enhance { out.push(if b.enhance { "Enhanced" } else { "Turned off Enhance for" }) }
+    if a.eye_contact != b.eye_contact { out.push(if b.eye_contact { "Turned on Eye contact for" } else { "Turned off Eye contact for" }) }
+    if a.chroma_key != b.chroma_key {
+        out.push(turned(!(a.chroma_key is .None), !(b.chroma_key is .None), "Removed the green or blue screen of", "Brought back the green or blue screen of", "Changed how the green or blue screen is removed from"))
+    }
+}
+
+/// Tracks, canvas and the rest of the project.
+priv fn settings(mut out: Vec<RunChange>, before: nz.model.Project, after: nz.model.Project) {
+    for t in after.tracks {
+        let .Some(at) = before.tracks.find_index({ b => b.id == t.id }) else { continue }
+        let name: str = if t.name.is_empty() { "a track" } else { "the ${t.name} track" }
+        if before.tracks[at].muted != t.muted { say(mut out, "${if t.muted { "Muted" } else { "Unmuted" }} $name") }
+        if before.tracks[at].hidden != t.hidden { say(mut out, "${if t.hidden { "Hid" } else { "Showed" }} $name") }
+    }
+    let (c1, c2) = (before.canvas.clone(), after.canvas.clone())
+    if c1.width != c2.width || c1.height != c2.height { say(mut out, "Changed the format to ${c2.width} × ${c2.height}") }
+    if c1.fps != c2.fps { say(mut out, "Changed the frame rate to ${c2.fps} fps") }
+    if c1.background != c2.background || c1.background_blur != c2.background_blur { say(mut out, "Changed the background") }
+    if after.word_corrections.len() > before.word_corrections.len() {
+        let corrected = after.word_corrections.len() - before.word_corrections.len()
+        say(mut out, "Corrected ${nz.model.recap.count(corrected, "word", "words")}")
+    } else if after.word_corrections != before.word_corrections {
+        say(mut out, "Changed word corrections")
+    }
+    let on_timeline: Set<str> = Set.new()
+    for t in after.tracks { for c in t.clips { if source(c) is .Some(s) { let _ = on_timeline.insert(s.asset_id.to_owned()) } } }
+    for a in after.assets {
+        if before.asset(a.id) is .None && !on_timeline.contains(a.id) { say(mut out, "Imported ${a.name} into the library") }
+    }
+    covers(mut out, before, after)
+    reels(mut out, before.reel_candidates, after.reel_candidates)
+    if before.chapters != after.chapters {
+        let n = after.chapters.len()
+        say(mut out, if n == 0 { "Removed the chapters" } else if before.chapters.is_empty() { "Suggested ${nz.model.recap.count(n, "chapter", "chapters")}" } else { "Changed the chapters" })
+    }
+    if before.name != after.name { say(mut out, "Renamed the project to ${quote(after.name)}") }
+}
+
+priv fn covers(mut out: Vec<RunChange>, before: nz.model.Project, after: nz.model.Project) {
+    let formats: Vec<(nz.model.ThumbnailFormat, str)> = [(.Cover9x16, "the 9:16 cover"), (.Youtube16x9, "the YouTube thumbnail")]
+    for (format, name) in formats {
+        let was = before.thumbnail(format)
+        let now = after.thumbnail(format)
+        let verb: str = match (was, now) {
+            (.None, .None) => { continue }
+            (.None, .Some(_)) => "Made"
+            (.Some(_), .None) => "Removed"
+            (.Some(old), .Some(new)) => {
+                if same_cover(before, after, old, new) { continue }
+                "Changed"
+            }
+        }
+        say(mut out, "$verb $name")
+    }
+}
+
+/// Cuts before its frame move the frame's time with the picture; showing the same moment, or none as before once
+/// the frame was cut out of the video, it is the same cover. A cut that starts at its frame leaves the time and
+/// changes the picture.
+priv fn same_cover(before: nz.model.Project, after: nz.model.Project, old: nz.model.Thumbnail, new: nz.model.Thumbnail) -> bool {
+    nz.model.Thumbnail { time_us: new.time_us, ..old.clone() } == new
+        && (new.image is .Some(_) || same_picture(shown_source(before, old.time_us), shown_source(after, new.time_us)))
+}
+
+priv fn reels(mut out: Vec<RunChange>, was: Vec<nz.model.ReelCandidate>, now: Vec<nz.model.ReelCandidate>) {
+    let (proposed, made, changed, removed) = (0u64, 0u64, 0u64, 0u64)
+    for c in now {
+        let old = was.find_index({ o => o.id == c.id })
+        if c.status is .Made {
+            if !(old is .Some(at) && was[at].status is .Made) { made += 1 }
+        } else {
+            match old {
+                .None => { proposed += 1 }
+                .Some(at) => if was[at] != c { changed += 1 }
+            }
+        }
+    }
+    for o in was { if !now.any({ c => c.id == o.id }) { removed += 1 } }
+    let counts: Vec<(u64, str)> = [(proposed, "Proposed"), (made, "Made"), (changed, "Changed"), (removed, "Removed")]
+    for (n, what) in counts { if n > 0 { say(mut out, "$what ${nz.model.recap.count(n, "reel", "reels")}") } }
+}

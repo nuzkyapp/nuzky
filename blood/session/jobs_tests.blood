@@ -1,0 +1,298 @@
+namespace nz.session.jobs
+
+priv fn stamp(revision: u64) -> nz.session.Stamp { nz.session.Stamp { revision, session_epoch: "e" } }
+
+priv fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+/// Holds jobs back until it lets one go, whichever comes first.
+struct Gate { priv open: std.sync.Shared<std.sync.Atomic<i64>> }
+
+fn Gate.new() -> Gate { Gate { open: std.sync.Shared.new_atomic<i64>(0) } }
+
+fn Gate.release(move g: Gate) {
+    let Gate { open } = move g
+    std.sync.Shared.release_atomic(move open)
+}
+
+fn Gate.let_one(g: Gate) { let _ = g.open.with({ n => n.fetch_add(1, .SeqCst) }) }
+
+priv fn Gate.pass(g: Gate) needs { std.sys.Clock } {
+    for _ in 0u64..20_000 {
+        let now = g.open.with({ n => n.load(.SeqCst) })
+        if now > 0 && g.open.with({ n => n.compare_exchange(now, now - 1, .SeqCst, .SeqCst) }).1 { return }
+        pause(1)
+    }
+}
+
+/// Work that ends once `gate` lets it, or, with `until_cancelled`, once it is cancelled.
+struct Held { ticket: Ticket, gate: Gate, until_cancelled: bool, answer: Result<nz.serde.Value, nz.model.Error> }
+
+priv fn work(move h: Held) needs { std.sys.Clock, std.Log } {
+    let Held { ticket, gate, until_cancelled, answer } = move h
+    let result = answer
+    if (try ticket.begin()) is .Err(why) { result = .Err(why.clone()) }
+    else if until_cancelled { while !is_set(ticket.cancel) { pause(1) } }
+    else { gate.pass() }
+    Gate.release(move gate)
+    ticket.finish(result)
+}
+
+/// Starts `ticket` on a thread that `gate` holds.
+fn start(jobs: Jobs, move ticket: Ticket, gate: Gate, until_cancelled: bool, answer: Result<nz.serde.Value, nz.model.Error>)
+    needs { std.sys.Clock, std.sys.Threads, std.Log } {
+    let held = Held { ticket: move ticket, gate: Gate { open: gate.open.share() }, until_cancelled, answer: answer.clone() }
+    match move std.sys.Thread.spawn(move held, .{ name: .Some("nuzky-test") }, { move h => work(move h) }) {
+        .Ok(worker) => jobs.adopt(move worker)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Held { ticket: back, gate: held, .. } = move arg
+            Gate.release(move held)
+            back.finish(.Err(nz.model.Error.new("JOB_FAILED: starting thread")))
+        }
+    }
+}
+
+fn nothing() -> Result<nz.serde.Value, nz.model.Error> { .Ok(nz.serde.Value.new_object()) }
+
+fn id_of(job: nz.serde.Value) -> str { (job.text("job_id") ?? "").to_owned() }
+
+fn wants(jobs: Jobs, id: str) -> bool needs { std.sys.Clock } { (jobs.get(id, false) ?? nz.serde.Value.Null).get("cancel_requested") is .Some(.Bool(true)) }
+
+priv struct Waiting { jobs: Jobs, id: str, closed: std.sync.Shared<std.sync.Atomic<bool>> }
+
+priv fn wait(w: Waiting) -> str needs { std.sys.Clock } {
+    let held: Option<nz.session.turns.Turn> = .None
+    let job = w.closed.with({ c => try w.jobs.wait_or_message(mut held, "client", w.id, std.time.Duration { ns: 30_000_000_000 }, c) })
+    if move held is .Some(turn) { nz.session.turns.Turn.release(move turn) }
+    match job { .Ok(job) => (job.text("status") ?? "").to_owned(), .Err(why) => why.message.clone() }
+}
+
+priv fn wait_and_release(move w: Waiting) -> str needs { std.sys.Clock } {
+    let status = wait(w)
+    let Waiting { jobs, closed, .. } = move w
+    Jobs.release(move jobs)
+    std.sync.Shared.release_atomic(move closed)
+    status
+}
+
+/// Stops `jobs` in the way `stop` says while a thread waits for the job, and gives how long that thread went on.
+priv fn stop_while_waiting(jobs: Jobs, id: str, stop: str, closed: std.sync.Shared<std.sync.Atomic<bool>>) -> i64
+    needs { std.sys.Clock, std.sys.Threads, std.test.Asserts } fails { nz.model.Error } {
+    let other = Waiting { jobs: jobs.share(), id: id.clone(), closed: closed.share() }
+    match move std.sys.Thread.spawn(move other, .{}, { move w => wait_and_release(move w) }) {
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let _ = wait_and_release(move arg)
+            fail nz.model.Error.new("no thread")
+        }
+        .Ok(waiting) => {
+            pause(50)
+            let at = std.sys.Clock.now()
+            match stop {
+                "cancel" => { let _ = try jobs.get(id, true) }
+                "disconnect" => {
+                    jobs.cancel_owner("client")
+                    set(closed)
+                }
+                "shutdown" => jobs.begin_shutdown()
+                "message" => {
+                    jobs.message()
+                    let held: Option<nz.session.turns.Turn> = .None
+                    let next = closed.with({ c => try jobs.wait_or_message(mut held, "client", id, std.time.Duration { ns: 30_000_000_000 }, c) })
+                    if move held is .Some(turn) { nz.session.turns.Turn.release(move turn) }
+                    assert next is .Ok(job) && job.text("status") == .Some("running")
+                }
+                _ => jobs.cancel_run("run")
+            }
+            let _ = std.sys.Thread.join(move waiting)
+            (std.sys.Clock.now() - at).to_i64()
+        }
+    }
+}
+
+priv fn wait_for(jobs: Jobs, id: str, seconds: i64, closed: std.sync.Shared<std.sync.Atomic<bool>>) -> str needs { std.sys.Clock } {
+    let held: Option<nz.session.turns.Turn> = .None
+    let job = closed.with({ c => try jobs.wait_for(mut held, "client", id, std.time.Duration { ns: seconds * 1_000_000_000 }, c) })
+    if move held is .Some(turn) { nz.session.turns.Turn.release(move turn) }
+    match job { .Ok(job) => (job.text("status") ?? "").to_owned(), .Err(why) => why.message.clone() }
+}
+
+bundle JobHost = { std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Random.Live, nz.session.RandomIds, std.Log.Null }
+
+priv const TEN_SECONDS: i64 = 10_000_000_000
+
+test "job wait timeout completion and stop" {
+    provide { JobHost, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        for stop in ["cancel", "disconnect", "shutdown", "message", "run"] {
+            let jobs = Jobs.new(.None, .None)
+            defer Jobs.release(move jobs)
+            jobs.begin_conversation("client")
+            let closed = std.sync.Shared.new_atomic<bool>(false)
+            defer std.sync.Shared.release_atomic(move closed)
+            let gate = Gate.new()
+            defer Gate.release(move gate)
+            let (ticket, job) = jobs.reserve("client", .Some("run"), "test", stamp(1))?
+            start(jobs, move ticket, gate, false, nothing())
+            let id = id_of(job)
+            let at = std.sys.Clock.now()
+            assert wait_for(jobs, id, 1, closed) == "running"
+            let took = (std.sys.Clock.now() - at).to_i64()
+            assert took >= 1_000_000_000 && took < TEN_SECONDS
+            assert stop_while_waiting(jobs, id, stop, closed)? < TEN_SECONDS
+            let _ = jobs.get(id, true)?
+            gate.let_one()
+            jobs.shutdown()
+            let at = std.sys.Clock.now()
+            assert wait_for(jobs, id, 30, closed) == "cancelled"
+            assert (std.sys.Clock.now() - at).to_i64() < TEN_SECONDS
+        }
+    }
+}
+
+priv fn job_told(events: std.sync.Channel<nz.session.SessionEvent>) -> (str, f32) {
+    match events.recv_timeout(5_000_000_000) {
+        .Ok(.Job { status, progress, .. }) => (status.clone(), progress)
+        _ => ("nothing", -1.0)
+    }
+}
+
+test "job progress estimate and events" {
+    provide { JobHost, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let events = std.sync.Channel.unbounded<nz.session.SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let jobs = Jobs.new(.Some(events.sink()), .None)
+        defer Jobs.release(move jobs)
+        let gate = Gate.new()
+        defer Gate.release(move gate)
+        let (ticket, job) = jobs.reserve("client", .None, "test", stamp(1))?
+        let progress = ticket.progress()
+        defer Progress.release(move progress)
+        start(jobs, move ticket, gate, false, nothing())
+        let id = id_of(job)
+        assert job_told(events) == ("running", 0.0)
+        progress.set("recognising", .Some(0.1))
+        assert job_told(events) == ("running", 0.1)
+        assert jobs.get(id, false)?.get("remaining_s") == .Some(nz.serde.Value.Null)
+        jobs.board.with_mutex({ mut board =>
+            let now = std.sys.Clock.now()
+            board.jobs[0].started = now - 10_000_000_000
+            board.jobs[0].estimate_from = .Some((now - 5_000_000_000, 0.1))
+        })
+        progress.set("recognising", .Some(0.12))
+        assert jobs.get(id, false)?.get("remaining_s") == .Some(nz.serde.Value.Null)
+        progress.set("aligning", .Some(0.5))
+        let state = jobs.get(id, false)?
+        assert state.get("elapsed_s") == .Some(nz.serde.Value.Unsigned(10))
+        assert state.get("remaining_s") == .Some(nz.serde.Value.Unsigned(6))
+        assert job_told(events) == ("running", 0.5)
+        progress.set("aligning", .Some(0.55))
+        std.test.assert_msg(events.try_recv() is .Err(_), "progress alone is sent at most every 250 ms")
+        progress.set("rendering", .Some(0.25))
+        let state = jobs.get(id, false)?
+        assert state.get("progress") == .Some(nz.serde.Value.Float(0.25))
+        std.test.assert_msg(state.get("remaining_s") == .Some(nz.serde.Value.Null), "a phase from 0 again estimates anew")
+        assert job_told(events) == ("running", 0.25)
+        pause(250)
+        progress.set("rendering", .Some(0.75))
+        assert job_told(events) == ("running", 0.75)
+        gate.let_one()
+        let closed = std.sync.Shared.new_atomic<bool>(false)
+        let _ = wait_for(jobs, id, 1, closed)
+        std.sync.Shared.release_atomic(move closed)
+        jobs.shutdown()
+        assert job_told(events) == ("done", 1.0)
+    }
+}
+
+test "finished jobs and their threads are pruned" {
+    provide { JobHost, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let jobs = Jobs.new(.None, .None)
+        defer Jobs.release(move jobs)
+        let gate = Gate.new()
+        defer Gate.release(move gate)
+        let ids: Vec<str> = []
+        for _ in 0..MAX_FINISHED + 8 {
+            let (ticket, job) = jobs.reserve("client", .None, "test", stamp(1))?
+            let id = id_of(job)
+            gate.let_one()
+            start(jobs, move ticket, gate, false, nothing())
+            while jobs.get(id, false)?.text("status") == .Some("running") { pause(1) }
+            ids.push(id)
+        }
+        let (kept, workers) = jobs.board.with_mutex({ mut board => (board.jobs.len_linear(), board.workers.len_linear()) })
+        assert kept <= MAX_FINISHED + 1
+        assert workers < 8
+        assert (try jobs.get(ids[0], false)) is .Err(why) && why.message.starts_with("UNKNOWN_JOB")
+        assert jobs.get(ids[ids.len() - 1], false)?.text("status") == .Some("done")
+        assert jobs.get(ids[ids.len() - MAX_FINISHED], false)?.text("status") == .Some("done")
+    }
+}
+
+test "cancel does not publish late results" {
+    provide { JobHost, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let jobs = Jobs.new(.None, .None)
+        defer Jobs.release(move jobs)
+        let gate = Gate.new()
+        defer Gate.release(move gate)
+        let late = nz.serde.parse("{\"late\":true}")?
+        let (ticket, job) = jobs.reserve("client", .None, "test", stamp(7))?
+        start(jobs, move ticket, gate, false, .Ok(late))
+        let id = id_of(job)
+        pause(20)
+        let cancel = jobs.get(id, true)?
+        assert cancel.get("cancel_requested") == .Some(nz.serde.Value.Bool(true))
+        assert cancel.text("status") == .Some("running")
+        gate.let_one()
+        jobs.shutdown()
+        let result = jobs.get(id, false)?
+        assert result.text("status") == .Some("cancelled")
+        assert result.get("result") == .Some(nz.serde.Value.Null)
+        assert result.get("revision") == .Some(nz.serde.Value.Unsigned(7))
+    }
+}
+
+test "a conversation keeps its jobs after a turn except a reframe" {
+    provide { JobHost, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let jobs = Jobs.new(.None, .None)
+        defer Jobs.release(move jobs)
+        let gate = Gate.new()
+        defer Gate.release(move gate)
+        jobs.begin_conversation("chat")
+        let ids: Vec<str> = []
+        for kind in ["export", "reframe"] {
+            let (ticket, job) = jobs.reserve("chat", .None, kind, stamp(1))?
+            start(jobs, move ticket, gate, true, nothing())
+            ids.push(id_of(job))
+        }
+        jobs.cancel_owner("chat")
+        assert !wants(jobs, ids[0])
+        assert wants(jobs, ids[1])
+        let owned = jobs.owned_by("chat")
+        assert owned.len() == 2 && owned.all({ job => job.get("result") is .None })
+        jobs.end_conversation("chat")
+        assert wants(jobs, ids[0])
+        jobs.shutdown()
+    }
+}
+
+test "work that waits for a job gives its turn to it and gets one back" {
+    provide { JobHost, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let queue = nz.session.turns.Queue.new(1)
+        let turns = nz.session.turns.Turns.new(move queue, .None)
+        let jobs = Jobs.new(.None, .Some(turns.share()))
+        defer Jobs.release(move jobs)
+        let gate = Gate.new()
+        defer Gate.release(move gate)
+        let closed = std.sync.Atomic.new(false)
+        defer nz.session.turns.Turns.release(move turns)
+        let (ticket, job) = jobs.reserve("client", .None, "analysis", stamp(1))?
+        let held = turns.take({ => false })
+        start(jobs, move ticket, gate, false, nothing())
+        gate.let_one()
+        let ended = try jobs.wait_for(mut held, "client", id_of(job), std.time.Duration { ns: TEN_SECONDS }, closed)
+        let has_turn = held is .Some(_)
+        if move held is .Some(turn) { nz.session.turns.Turn.release(move turn) }
+        assert ended is .Ok(done) && done.text("status") == .Some("done")
+        assert has_turn
+    }
+}

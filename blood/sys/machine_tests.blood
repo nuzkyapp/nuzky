@@ -39,6 +39,7 @@ test "a checksum of pieces is that of the whole" {
 test "the computer says what it has" {
     provide { std.sys.SystemProcess, Sys, Machine.Live } {
         assert_same("memory", "${Machine.memory() ?? 0}", asked("sysctl -n hw.memsize"))
+        assert_same("threads", "${Machine.threads()}", asked("sysctl -n hw.logicalcpu"))
         check((Machine.locale() ?? "").len() >= 2, "locale")
         let mine = Machine.footprint(std.sys.Process.pid()) ?? 0
         check(mine > 1 << 20 && mine < 1 << 32, "$mine")
@@ -47,6 +48,26 @@ test "the computer says what it has" {
         check(std.num.max(free, df) - std.num.min(free, df) < 1 << 30, "$free, df $df")
         assert_same("no path", (Machine.free_bytes("/no/such"), Machine.read_only("/no/such")), (.None, false))
         assert_same("disks", (Machine.read_only("/"), Machine.read_only("/tmp")), (true, false))
+    }
+}
+
+test "a file has one path however it is written" {
+    provide { std.sys.Host, Sys, Machine.Live } {
+        let temp = std.r#test.TempDir.with_prefix("nz-path")?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all(temp.join("Příliš/Sub"))?
+        std.sys.write_text(temp.join("Příliš/Sub/File.nuzky"), "x")?
+        std.sys.Fs.symlink(temp.join("Příliš"), temp.join("link"))?
+        let real = Machine.real_path(temp.join("Příliš/Sub/File.nuzky")?)?
+        check(real.starts_with("/private/") && real.ends_with("/Příliš/Sub/File.nuzky"), real)
+        for path in ["link/Sub/File.nuzky", "příliš/sub/../SUB/file.nuzky", "Pr\u{30c}i\u{301}lis\u{30c}/Sub/File.nuzky"] {
+            assert_same(path, Machine.real_path("${temp.path()}/$path")?, real)
+        }
+        for path in ["Příliš/none", "Příliš/Sub/File.nuzky/x"] {
+            let kind = if (try Machine.real_path("${temp.path()}/$path")) is .Err(e) { e.kind } else { std.sys.IoKind.Invalid }
+            assert_same(path, kind, if path.ends_with("x") { std.sys.IoKind.NotDir } else { std.sys.IoKind.NotFound })
+        }
+        assert_same("home", Machine.home(), std.sys.Env.var("HOME"))
     }
 }
 

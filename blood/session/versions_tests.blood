@@ -1,0 +1,279 @@
+namespace nz.session
+
+fn labels(s: ProjectSession, limit: u64) -> Vec<str> needs { Editing } fails { nz.model.Error } { [v.label.clone() for v in s.list_history(limit)?.versions] }
+
+test "versions follow steps and runs and survive a torn file" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        steps_and_runs(f)?
+        let file = f.beside(HISTORY_SUFFIX)
+        std.sys.write_text(file, "${std.sys.Fs.read_text(file)?}{\"index\":9,\"hash\":\"ab")?
+        after_a_torn_line(f)?
+        for line in std.text.lines(std.sys.Fs.read_text(file)?) {
+            std.test.assert_msg((try nz.serde.parse(line)).is_ok(), "the torn line was replaced")
+        }
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert labels(s, 2)? == ["Rename project", "Undo"]
+    }
+}
+
+priv fn as_kept(labels: Vec<str>) -> bool {
+    labels == ["Undo", "Tighten", "Rename project", "Rename project", "Rename project", "Opened"]
+}
+
+priv fn steps_and_runs(f: Fixture) needs { Editing, std.sys.Threads, std.test.Asserts } fails { nz.model.Error } {
+    let s = f.open()?
+    defer ProjectSession.release(move s)
+    let _ = s.edit(rename("Typed"), .None, Expect {})?
+    for name in ["B", "Bu", "Burst"] { let _ = s.edit(rename(name), .Some("typing"), Expect {})? }
+    for name in ["Dragged", "Dragged on"] {
+        let _ = s.edit(rename(name), .Some("drag"), Expect {})?
+        let list = s.list_history(10)?
+        assert list.versions[0].label == "Rename project" && list.versions.len() == 4
+        assert list.versions[0].hash == list.current_hash
+    }
+    let run = s.begin_run("Tighten")?.run_id
+    send(s, run, "Run 1")?
+    send(s, run, "Run 2")?
+    assert s.list_history(10)?.versions.len() == 4
+    let _ = s.end_run(run, .Keep)?
+    let discarded = s.begin_run("Thrown away")?.run_id
+    send(s, discarded, "Never kept")?
+    let _ = s.end_run(discarded, .Discard)?
+    let _ = s.undo()?
+    assert as_kept(labels(s, MAX_VERSIONS)?)
+    let list = s.list_history(10)?
+    assert list.versions[1].run_id == .Some(run)
+    assert list.current_hash == list.versions[0].hash
+    assert list.versions[0].hash == list.versions[2].hash
+}
+
+priv fn after_a_torn_line(f: Fixture) needs { Editing, std.sys.Threads, std.test.Asserts } fails { nz.model.Error } {
+    let s = f.open()?
+    defer ProjectSession.release(move s)
+    assert as_kept(labels(s, MAX_VERSIONS)?)
+    let _ = s.edit(rename("After"), .None, Expect {})?
+}
+
+test "versions stay bounded and a tampered one is refused" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        many_versions(f)?
+        let file = f.beside(HISTORY_SUFFIX)
+        let text = std.sys.Fs.read_text(file)?
+        std.test.assert_msg(std.text.lines(text).len() <= 2 * MAX_VERSIONS, "the file is written again once it holds twice what is kept")
+        let kept = f.open()?
+        let count = (try kept.list_history(MAX_VERSIONS)).ok()
+        kept.release()
+        assert count is .Some(list) && list.versions.len() == MAX_VERSIONS
+
+        std.sys.write_text(file, text.replace("\"name\":\"Name 100\"", "\"name\":\"Forged\""))?
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert starts(try s.undo_to(.Index(101)), "UNKNOWN_VERSION")
+        assert name_now(s)? == "Name ${MAX_VERSIONS + 29}"
+        let _ = s.edit(rename("Name 100"), .None, Expect {})?
+        let _ = s.undo_to(.Index(102))?
+        assert name_now(s)? == "Name 101"
+        let _ = s.undo_to(.Index(MAX_VERSIONS + 31))?
+        assert name_now(s)? == "Name 100"
+    }
+}
+
+priv fn many_versions(f: Fixture) needs { Editing, std.sys.Threads, std.test.Asserts } fails { nz.model.Error } {
+    let s = f.open()?
+    defer ProjectSession.release(move s)
+    for i in 0..MAX_VERSIONS + 30 { let _ = s.edit(rename("Name $i"), .None, Expect {})? }
+    let list = s.list_history(MAX_VERSIONS)?
+    assert list.versions.len() == MAX_VERSIONS && list.older == 0
+    assert list.versions[0].index == MAX_VERSIONS + 30
+    let oldest = list.versions[MAX_VERSIONS - 1].index
+    assert starts(try s.undo_to(.Index(oldest - 1)), "UNKNOWN_VERSION")
+}
+
+/// The error of the first save told at `revision`, or of any.
+priv fn save_error(events: std.sync.Channel<SessionEvent>, at: Option<u64>) -> Option<str> fails { nz.model.Error } {
+    while true {
+        if told(events, AFTER_SAVE_MS)? is .Saved { revision, error } && (at is .None || at == .Some(revision)) { return error.clone() }
+    }
+    .None
+}
+
+test "versions that cannot be written show as not saved until they are" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let file = f.beside(HISTORY_SUFFIX)
+        std.sys.Fs.create_dir(file)?
+        let events = std.sync.Channel.unbounded<SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        unwritten_versions(f, events, file)?
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert labels(s, MAX_VERSIONS)? == ["Rename project", "Rename project", "Opened"]
+    }
+}
+
+priv fn unwritten_versions(f: Fixture, events: std.sync.Channel<SessionEvent>, file: str)
+    needs { Editing, std.sys.Threads, std.test.Asserts } fails { nz.model.Error, std.sys.IoError } {
+    let s = ProjectSession.open(f.path, .Write, .Some(events.sink()))?
+    defer ProjectSession.release(move s)
+    assert save_error(events, .None)? is .Some(why) && why.contains("saving versions")
+    let _ = s.edit(rename("First"), .None, Expect {})?
+    assert save_error(events, .Some(1))? is .Some(_)
+    std.sys.Fs.remove_tree(file)?
+    let _ = s.edit(rename("Second"), .None, Expect {})?
+    assert save_error(events, .Some(2))? is .None
+}
+
+test "a linked versions file is replaced not followed" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let file = f.beside(HISTORY_SUFFIX)
+        f.open()?.release()
+        let other = f.path.replace("project.nuzky", "other.nuzky.history.jsonl")
+        std.sys.Fs.rename(file, other)?
+        std.sys.Fs.symlink(other, file)?
+        let before = std.sys.Fs.read(other)?
+        one_edit(f, "Mine")?
+        assert std.sys.Fs.read(other)? == before
+        assert std.sys.Fs.lstat(file)?.kind is .File
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert labels(s, MAX_VERSIONS)? == ["Rename project", "Opened"]
+    }
+}
+
+priv fn one_edit(f: Fixture, name: str) needs { Editing, std.sys.Threads } fails { nz.model.Error } {
+    let s = f.open()?
+    defer ProjectSession.release(move s)
+    let _ = s.edit(rename(name), .None, Expect {})?
+}
+
+priv fn panel_run(s: ProjectSession, label: str, names: Vec<str>) -> str needs { Editing } fails { nz.model.Error } {
+    let run = s.begin_panel_run(label, .None, "chat")?.run_id
+    for name in names { send(s, run, name)? }
+    let _ = s.end_run(run, .Keep)?
+    run
+}
+
+priv fn pair_names(s: ProjectSession, run: str) -> (str, str) needs { Editing } fails { nz.model.Error } {
+    let (before, after) = s.run_pair(run)?
+    (before.name, after.name)
+}
+
+priv fn last_summary(events: std.sync.Channel<SessionEvent>) -> Option<(str, bool)> {
+    let last: Option<(str, bool)> = .None
+    for event in all_told(events) { if event is .RunSummary { step, changed, .. } { last = .Some((step.clone(), changed)) } }
+    last
+}
+
+test "all the runs for one message are one undo step" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let events = std.sync.Channel.unbounded<SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let s = ProjectSession.open(f.path, .Write, .Some(events.sink()))?
+        defer ProjectSession.release(move s)
+        let _ = s.edit(rename("User"), .None, Expect {})?
+        s.new_message()
+        let cut = panel_run(s, "Rough cut", ["Cut", "Captioned"])?
+        let looked = panel_run(s, "Look", [])?
+        let fixed = panel_run(s, "Capitalise caption", ["Fixed"])?
+        let steps: Vec<(str, str)> = []
+        for event in all_told(events) { if event is .RunSummary { run_id, step, .. } { steps.push((run_id.clone(), step.clone())) } }
+        assert steps == [(cut.clone(), cut.clone()), (looked.clone(), looked.clone()), (fixed.clone(), cut.clone())]
+        assert pair_names(s, cut)? == ("User", "Fixed")
+        assert pair_names(s, fixed)? == ("Captioned", "Fixed")
+        let _ = s.undo()?
+        assert name_now(s)? == "User"
+        let _ = s.redo()?
+        assert name_now(s)? == "Fixed"
+
+        assert s.state()?.undo_run_id == .Some(fixed.clone())
+        assert says(try s.undo_run(cut), "UNDO_UNAVAILABLE")
+        let _ = s.undo_run(fixed)?
+        assert name_now(s)? == "Captioned"
+        assert last_summary(events) == .Some((cut.clone(), true))
+        assert pair_names(s, cut)? == ("User", "Captioned")
+        let discarded = s.begin_panel_run("Try", .None, "chat")?.run_id
+        send(s, discarded, "Tried")?
+        let _ = s.end_run(discarded, .Discard)?
+        assert name_now(s)? == "Captioned"
+        assert last_summary(events) == .Some((discarded.clone(), false))
+        assert s.next_run(false) == .Some(cut.clone())
+        let _ = panel_run(s, "Fix again", ["Fixed again"])?
+        assert pair_names(s, cut)? == ("User", "Fixed again")
+        let _ = s.undo_answer(cut)?
+        assert name_now(s)? == "User"
+        let _ = s.redo()?
+
+        s.new_message()
+        let _ = panel_run(s, "Zoom", ["Zoomed"])?
+        let _ = s.edit(rename("User between"), .None, Expect {})?
+        let _ = panel_run(s, "Music", ["Music added"])?
+        for expected in ["User between", "Zoomed", "Fixed again", "User", "Original"] {
+            let _ = s.undo()?
+            assert name_now(s)? == expected
+        }
+    }
+}
+
+priv fn use_look(s: ProjectSession, index: u64) needs { Editing } fails { nz.model.Error } {
+    let run = s.begin_version_run("Version", "after Stop all", index)?.run_id
+    let _ = s.replace_in_run(run, s.kept(.Index(index))?)?
+    let _ = s.end_run(run, .Keep)?
+}
+
+test "a version kept beside the project goes in later and one undo takes the message back" {
+    provide { TestHost } {
+        let f = Fixture.new()?
+        defer Fixture.close(move f)
+        let paper = versions_beside(f)?
+        let s = f.open()?
+        defer ProjectSession.release(move s)
+        assert s.kept(.Index(paper))?.name == "Paper"
+        let .Some(last) = s.run_versions()? else { return std.test.fail_msg("no run") }
+        assert last.0.name == "Paper" && last.1 is .Some(before) && before.name == "Later"
+    }
+}
+
+priv fn versions_beside(f: Fixture) -> u64 needs { Editing, std.sys.Threads, std.test.Asserts } fails { nz.model.Error, std.sys.IoError } {
+    let s = f.open()?
+    defer ProjectSession.release(move s)
+    let first = panel_run(s, "Cut", ["Cut"])?
+    let lock = s.begin_panel_run("Making 2 versions", .None, "chat")?.run_id
+    let neon = s.keep_beside(nz.model.Project { name: "Neon", ..f.disk()? }, "Version Neon")?.index
+    let paper = s.keep_beside(nz.model.Project { name: "Paper", ..f.disk()? }, "Version Paper")?.index
+    let _ = s.end_run(lock, .Keep)?
+    assert f.disk()?.name == "Cut"
+    assert s.run_versions()? is .Some(last) && last.1 is .Some(before) && before.name == "Original"
+
+    use_look(s, paper)?
+    assert f.disk()?.name == "Paper"
+    assert pair_names(s, first)? == ("Original", "Paper")
+    let _ = s.undo()?
+    s.flush()?
+    assert f.disk()?.name == "Original"
+    let _ = s.redo()?
+    use_look(s, neon)?
+    assert f.disk()?.name == "Neon"
+
+    s.new_message()
+    let _ = panel_run(s, "Later", ["Later"])?
+    s.undo_message()?
+    assert f.disk()?.name == "Neon"
+    s.undo_message()?
+    assert f.disk()?.name == "Neon"
+    let _ = s.redo()?
+    use_look(s, paper)?
+    let _ = s.undo()?
+    s.flush()?
+    assert f.disk()?.name == "Later"
+    paper
+}

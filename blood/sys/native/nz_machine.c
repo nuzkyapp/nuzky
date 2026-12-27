@@ -1,9 +1,12 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
+#include <errno.h>
 #include <libproc.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/statvfs.h>
@@ -29,6 +32,8 @@ int64_t nz_machine_footprint(int32_t pid) {
   return proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&info) ? -1 : (int64_t)info.ri_phys_footprint;
 }
 
+int32_t nz_machine_threads(void) { return (int32_t)sysconf(_SC_NPROCESSORS_ONLN); }
+
 uint64_t nz_machine_memory(void) {
   uint64_t bytes = 0;
   size_t size = sizeof bytes;
@@ -43,6 +48,24 @@ int64_t nz_machine_free_bytes(const char *path) {
 int32_t nz_machine_read_only(const char *path) {
   struct statfs about;
   return statfs(path, &about) ? -1 : (about.f_flags & MNT_RDONLY) != 0;
+}
+
+/* The path of an existing file as the disk writes it, without links. NULL with the reason in `error`. */
+nz_bytes *nz_machine_real_path(const char *path, int32_t *error) {
+  char *real = realpath(path, NULL);
+  *error = real ? 0 : errno;
+  if (!real) return NULL;
+  nz_bytes *out = nz_bytes_of(real, strlen(real));
+  free(real);
+  return out;
+}
+
+/* The home folder the system has for the person. */
+nz_bytes *nz_machine_home(void) {
+  char text[4096];
+  struct passwd entry, *found = NULL;
+  if (getpwuid_r(getuid(), &entry, text, sizeof text, &found) || !found || !found->pw_dir) return NULL;
+  return nz_bytes_of(found->pw_dir, strlen(found->pw_dir));
 }
 
 int32_t nz_machine_group(int32_t pid) { return getpgid(pid); }
