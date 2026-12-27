@@ -18,10 +18,15 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 
 | Package | From |
 |---|---|
-| `nz.model` | The pure part of `crates/engine`: `model`, `edit`, `timelines`, `format`, `chapters`, `retime`. `caps: []`, no FFI |
+| `nz.serde` | New: `serde` and `serde_json` as Nuzky uses them, a deriver over `std.Json`. Pure |
+| `nz.unicode` | New: normalisation, full case mapping, line breaking, bidi, scripts and language detection. Pure |
+| `nz.sys` | New: HTTPS, keychain, variables, notices and what else several packages ask of the system |
+| `nz.model` | The pure part of `crates/engine`: `model`, `edit`, `timelines`, `format`, `chapters`, `retime`, and the pure functions of `effects`, `speech`, `layout`, `render` and `graphics` that edits need. `caps: []`, no FFI |
 | `nz.ff` | FFmpeg behind a small C layer in `native/` |
 | `nz.gpu` | `wgpu-native`, which takes the same WGSL as the Rust engine |
-| `nz.text` | Fonts, shaping and glyphs |
+| `nz.foreign` | C interfaces of the Rust libraries that stay: naga, usvg and resvg, zyphra-textnorm, i_overlay |
+| `nz.skia` | New: the parts of tiny-skia, kurbo and earcut that Nuzky draws with. Pure |
+| `nz.text` | Fonts, shaping and glyphs, over HarfBuzz and FreeType |
 | `nz.graphics` | `crates/engine/src/graphics` |
 | `nz.engine` | The rest of `crates/engine` |
 | `nz.session`, `nz.interchange`, `nz.preview` | The crates of the same name |
@@ -38,16 +43,27 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 
 - **Toolchain:** Blood 0.0.25, pinned in `workspace.blood`. Read `blood guide language`, `ownership`, `effects`, `ffi`, `testing` and `traps`, and look a function up with `blood map --sig` before you use it.
 - **Names** stay the same as in Rust: `split_clip` is `split_clip`, a method `Project::format` is `Project.format`. Someone who knows the Rust file finds their way in the Blood file.
-- **JSON** goes through `@derive(std.Json)`. Field names, their order, omitted fields, defaults, tags and unknown fields behave as serde does today. Check it against real files written by the Rust build, not only by a round trip.
+- **JSON** of anything serde writes today goes through the deriver of `nz.serde`; `@derive(std.Json)` alone cannot skip a default or tell `null` from a missing field. Field names, their order, omitted fields, defaults, tags and unknown fields behave as serde does today. Check it against real files written by the Rust build, not only by a round trip.
 - **Numbers:** arithmetic traps on overflow in Blood, also in release. Where Rust uses `wrapping_*`, `saturating_*` or a cast that truncates, write the same behaviour out. Integer conversions wrap silently, so clamp first where Rust would.
 - **Failures:** every package has one public error type that carries the message a person reads. Messages keep their exact text, since tools and tests match on codes such as `PROJECT_BUSY`. Rust's `unwrap` on something a user can cause becomes a failure, never a trap.
+- **Errors:** `nz.model.Error { message, causes }` is the error of every package above `nz.model`, unless callers tell kinds apart. `message` is what `{}` printed in Rust and `Error.full` what `{:#}` printed.
+- **State:** Blood has no mutable globals, and no closure that captures can be stored. A Rust `static` with a value lives in the package's `Kept` service over a shared handle, which a thread provides again for itself (`Kept.Over`). A stored callback becomes a `std.sync.Sink` of events. Every service that a job needs is `shareable`.
+- **Threads:** a job runs on a thread of its own from `std.sys.Thread.spawn`, not in the task pool, which has only as many places as the computer has processors.
 - **Host access** goes through `needs`. Pure code declares none. `main` and tests `provide`.
+- **Libraries** that Nuzky does not write stay libraries: FFmpeg, wgpu-native, whisper.cpp, ONNX Runtime, eSpeak NG, HarfBuzz, FreeType and those of `nz.foreign`. All of them are fetched or built by `scripts/blood-deps.sh` into a folder outside git.
 - **C code** only calls a library that has no Blood counterpart and keeps no logic of its own. It never decides, retries or formats text. Pointers do not leave the binding package.
 - **TLS and cryptography:** Blood's own are unaudited. Network traffic uses the system's TLS through a binding, and secrets stay in the system's keychain.
 - **Comments:** doc comments of a public API, and nothing else beyond what `AGENTS.md` allows. Carry over a Rust comment only if it is one of these.
 - **Never** run a program of either version against the user's real data. Use `scripts/isolated.sh` or `NUZKY_DATA_DIR` with a folder of your own.
 
+## The app
+
+The interface is drawn by Blood's `ui`, without a web view. The program is a small C `main` that loads Nuzky as a library, because a trap in an executable ends the process, while in a library it ends only the call: a job that hits a bug must fail with its message, as it does today, and leave the open project alone. Whatever a file, a model, an agent or a person can cause still has to be a failure and not a trap.
+
 ## Known limits of Blood 0.0.25
+
+- `blood check` accepts code that `blood build` and `blood test` refuse. Build what you finish.
+- An enum's payload cannot be changed in place: `match` and `is` only look. The variants of `ClipContent` hold structs, and a clip changes through `clip.edit_media { mut m => .. }`.
 
 - `@loader_path` in an `-rpath` is refused under `ffi.common`; put it under `ffi.macos`.
 - Every `@export` name must be listed in `ffi.symbols`, although `blood check` passes without it and only `blood build` refuses.
