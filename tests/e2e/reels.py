@@ -88,8 +88,7 @@ def reels(r):
 
 
 def find_and_pick(r, bridge):
-    r.s.run("window.__nuzky.store.setState({panelTab: 'transcript'})")
-    r.check('a project over three minutes offers Reels in its Transcript tab', wait(lambda: r.s.run(CLICK, 'Reels…', 'aside') == 'false', 10))
+    r.check('a project over three minutes offers Reels in the top bar', wait(lambda: r.s.run(CLICK, 'Reels', 'header [aria-label=Deliver]') == 'false', 10))
     r.check('the mode opens in place of the timeline, without the inspector',
             wait(lambda: r.s.run(f"return !!document.querySelector('{LIST}') && !document.querySelector('aside[aria-label=Inspector]')"), 5))
     r.check('before any reels it says what Find reels does', wait(lambda: 'No reels yet' in (text(r, LIST) or ''), 10), text(r, LIST))
@@ -287,8 +286,7 @@ def move_while_away(r, video, moved):
         return False
     r.s.run('window.__nuzky.openProject({path: arguments[0], name: "long-talk"})', source)
     r.check('the talk opens again', wait(lambda: r.s.run('return window.__nuzky.store.getState().snap.path') == source, 20))
-    r.s.run("window.__nuzky.store.setState({panelTab: 'transcript'})")
-    wait(lambda: r.s.run(CLICK, 'Reels…', 'aside') == 'false', 10)
+    wait(lambda: r.s.run(CLICK, 'Reels', 'header [aria-label=Deliver]') == 'false', 10)
     r.check('with its reels', wait(lambda: r.s.run('return window.__nuzky.reels.getState().open'), 10))
     return True
 

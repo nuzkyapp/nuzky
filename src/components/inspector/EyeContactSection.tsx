@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "../../lib/api";
 import { setEyeContact, useEditor, useJobs } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { Button, ProgressBar, Section, Switch } from "../ui";
-import { AGENT_VISION_MODELS } from "../ModelQuestionDialog";
+import { useVisionModels } from "../../lib/visionModels";
 import { useFold } from "./folds";
 import { JobRow } from "./MediaSections";
 
@@ -27,7 +27,7 @@ export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold
     return project.assets.filter((a) => a.id === assetId).map((a) => a.path);
   });
   const job = useJobs("eyes", paths);
-  const models = useFaceModels();
+  const models = useVisionModels("eyes");
   const waiting = useWaiting(paths, some && !!models?.downloaded && !job);
   const unavailable = models?.unavailable ? plainError(models.unavailable) : null;
   const download = () => api.startVisionModels(false, "eyes").catch((e) => toast({ kind: "error", text: errorText(e) }));
@@ -107,30 +107,4 @@ function useWaiting(paths: string[], wanted: boolean) {
     };
   }, [wanted, key, finished]);
   return wanted && paths.some((p) => missing.includes(p));
-}
-
-/** The downloads that bring the face models, by label: their own and those with the same files. */
-const DOWNLOADS = ["Face models", "Cover models", AGENT_VISION_MODELS];
-
-/** Whether the face models can run and are installed, and how far their download is; checked again after any download and after an export. */
-function useFaceModels() {
-  const [status, setStatus] = useState<{ sizeMb: number; downloaded: boolean; unavailable: string | null } | null>(null);
-  const downloading = useEditor((s) => {
-    const job = Object.values(s.jobs).find((j) => j.kind === "vision-models" && j.status === "running" && DOWNLOADS.includes(j.label));
-    return job ? job.progress : null;
-  });
-  const busy = downloading !== null;
-  const ended = useEditor((s) => Object.values(s.jobs).filter((j) => (j.kind === "export" || j.kind === "vision-models") && j.status !== "running").length);
-  useEffect(() => {
-    if (busy) return;
-    let current = true;
-    api
-      .visionModels("eyes")
-      .then((s) => current && setStatus(s))
-      .catch(() => current && setStatus(null));
-    return () => {
-      current = false;
-    };
-  }, [busy, ended]);
-  return status && { ...status, downloading };
 }

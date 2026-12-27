@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
+import { NO_FLIPS, flipCrop, flipMask, flipsOf, type Flips } from "../../lib/flip";
 import { NO_CROP } from "../../lib/presets";
 import { onLayer, shapeHit, type Pt, type ShapeHit } from "../../lib/hit";
 import { EDGE_CORNERS, centreOf, cropDrag, guidesOf, rotateAbout, snapBy, stretchDrag, type Edge, type Guides, type ShapeSize } from "../../lib/layerBox";
@@ -8,15 +9,15 @@ import { masksOf } from "../../lib/keyframes";
 import { maskOutline } from "../../lib/mask";
 import { useHeldMask } from "../../lib/maskUi";
 import { isLine } from "../../lib/shapes";
-import { editClip, findClip, isCaptionTrack, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
+import { editClip, findClip, isCaptionTrack, lockedClips, placeCaptions, setClipTransform, transformAtPlayhead, transformEdit, useAiLocked, useEditor } from "../../lib/store";
 import type { LayerBounds, Project, Transform } from "../../lib/types";
 import { useStyleUi } from "../inspector/TextSection";
 
 type Mode = "move" | "scale" | "rotate" | Edge;
 
-const HANDLE = 10;
+const HANDLE = 9;
 const CROP_BAR = 18;
-const ROTATE_GAP = 26;
+const ROTATE_GAP = 24;
 const SNAP_SCREEN_PX = 6;
 /** A line or an arrow thinner than this on screen still catches a click this wide. */
 const MIN_HIT = 20;
@@ -35,6 +36,8 @@ interface Gesture {
   shape: ShapeSize | null;
   clipId: string;
   base: Transform;
+  /** How the layer's picture is mirrored in its box, which its crop follows. */
+  flips: Flips;
   corners: Pt[];
   /** The whole layer before its crop. */
   frame: Pt[];
@@ -62,6 +65,8 @@ export interface LayerSource {
   select: (id: string | null) => void;
   /** The layer's transform as the edit will change it, at the playhead for clips. */
   transform: (id: string) => Transform | null;
+  /** A video or image mirrored in its box: its crop and mask stay on the same part of the picture. */
+  flips?: (id: string) => Flips;
   change: (id: string, patch: Partial<Transform>, key: string) => Promise<unknown>;
   /** Videos and images crop; text does not. */
   croppable: (id: string) => boolean;
@@ -101,6 +106,11 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
   // The box hides while playing, so the playhead only matters once paused.
   const timeUs = useEditor((s) => (s.playing ? null : s.timeUs));
   const [bounds, setBounds] = useState<LayerBounds[]>([]);
+  const project = () => useEditor.getState().snap!.project;
+  const free = (all: LayerBounds[]) => {
+    const fixed = lockedClips(project());
+    return fixed.size ? all.filter((b) => !fixed.has(b.clipId)) : all;
+  };
   // Re-rendered with the clip's content, so only the boolean is watched.
   const media = useEditor((s) => (selection.length === 1 ? findClip(s.snap!.project, selection[0])?.clip.content.type === "media" : false));
 
@@ -109,7 +119,7 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
     let alive = true;
     api
       .layerBounds(timeUs)
-      .then((b) => alive && setBounds(b))
+      .then((b) => alive && setBounds(free(b)))
       .catch(() => alive && setBounds([]));
     return () => {
       alive = false;
@@ -119,13 +129,12 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
   const only = useEditor((s) => (s.selection.length === 1 ? findClip(s.snap!.project, s.selection[0])?.clip : undefined));
   const heldMask = useHeldMask(only?.id ?? null, only ? masksOf(transformAtPlayhead(only, timeUs ?? 0)).length : 0);
 
-  const project = () => useEditor.getState().snap!.project;
   const source: LayerSource = {
     heldMask,
     canvas,
     bounds,
-    current: () => api.layerBounds(useEditor.getState().timeUs),
-    settled: (last) => last.then(() => api.layerBounds(useEditor.getState().timeUs)),
+    current: () => api.layerBounds(useEditor.getState().timeUs).then(free),
+    settled: (last) => last.then(() => api.layerBounds(useEditor.getState().timeUs)).then(free),
     onBounds: setBounds,
     selected: selection.length === 1 ? selection[0] : null,
     isOnlySelected: (id) => {
@@ -136,6 +145,10 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
     transform: (id) => {
       const found = findClip(project(), id);
       return found ? transformAtPlayhead(found.clip, useEditor.getState().timeUs) : null;
+    },
+    flips: (id) => {
+      const found = findClip(project(), id);
+      return found ? flipsOf(found.clip) : NO_FLIPS;
     },
     // The store builds the edit from the latest confirmed clip, so a keyframe written earlier
     // in this gesture is updated, not duplicated, and other fields are never reverted.
@@ -164,6 +177,12 @@ export function LayerOverlay({ width, height, bleed }: { width: number; height: 
     hidden: playing,
   };
   return <LayerBox width={width} height={height} bleed={bleed} source={source} />;
+}
+
+/** The layer's masks where its box shows them, after the picture's flip. */
+function shownMasks(source: LayerSource, id: string) {
+  const flips = source.flips?.(id) ?? NO_FLIPS;
+  return masksOf(source.transform(id)).map((mask) => flipMask(mask, flips));
 }
 
 /** The selection box and its gestures over any picture of layers; see `LayerOverlay`. */
@@ -222,10 +241,11 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       t.rotation = Math.round(rot * 10) / 10;
       corners = g.corners.map((q) => rotateAbout(q, pivot, t.rotation - g.base.rotation));
     } else {
-      const drag = { edge: g.mode, corners: g.corners, frame: g.frame, base: g.base, from: g.start };
+      const base = { ...g.base, crop: flipCrop(g.base.crop ?? NO_CROP, g.flips) };
+      const drag = { edge: g.mode, corners: g.corners, frame: g.frame, base, from: g.start };
       if (g.shape) return stretchDrag(drag, g.shape, p, size, tol);
       const { crop, corners, guides } = cropDrag(drag, p, size, tol);
-      return { patch: { crop }, corners, guides };
+      return { patch: { crop: flipCrop(crop, g.flips) }, corners, guides };
     }
     const patch = g.mode === "move" ? { x: t.x, y: t.y } : g.mode === "scale" ? { scale: t.scale } : { rotation: t.rotation };
     return { patch, corners, guides: guidesOf(corners, vel, size, g.mode === "move") };
@@ -286,7 +306,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     const base = src.current.transform(b.clipId);
     if (!base) return null;
     const shape = mode in NO_CROP ? (src.current.shape?.(b.clipId) ?? null) : null;
-    return { mode, shape, clipId: b.clipId, corners: b.corners as Pt[], frame: b.frame as Pt[], base, start: toCanvas(e.clientX, e.clientY), key: `preview:${b.clipId}:${Date.now()}` };
+    const flips = src.current.flips?.(b.clipId) ?? NO_FLIPS;
+    return { mode, shape, clipId: b.clipId, corners: b.corners as Pt[], frame: b.frame as Pt[], base, flips, start: toCanvas(e.clientX, e.clientY), key: `preview:${b.clipId}:${Date.now()}` };
   };
 
   // Moves that arrive while the bounds request is in flight are replayed once it resolves.
@@ -321,7 +342,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       .reverse()
       .find((b) => {
         const id = b.clipId;
-        return onLayer(p, b, { radius: at.radius(id), masks: masksOf(at.transform(id)), shape: at.shapeHit?.(id) }, MIN_HIT / k);
+        return onLayer(p, b, { radius: at.radius(id), masks: shownMasks(at, id), shape: at.shapeHit?.(id) }, MIN_HIT / k);
       });
     if (!hit) {
       at.select(null);
@@ -347,7 +368,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   const croppable = !!selected && source.croppable(selected.clipId);
   const shape = selected && selected.clipId === source.selected ? (source.shape?.(selected.clipId) ?? null) : null;
   const held = source.heldMask ?? -1;
-  const edges = (selected && !live ? masksOf(source.transform(selected.clipId)) : []).flatMap((mask, i) => {
+  const edges = (selected && !live ? shownMasks(source, selected.clipId) : []).flatMap((mask, i) => {
     if (i === held) return [];
     const { closed, lines } = maskOutline(selected!.frame as Pt[], mask);
     return lines.map((line) => ({ kind: mask.kind, closed, points: line.map(([x, y]) => `${x * k},${y * k}`).join(" ") }));
@@ -361,9 +382,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     Math.max(-bleed.x + pad, Math.min(width + bleed.x - pad, p[0])),
     Math.max(-bleed.y + pad, Math.min(height + bleed.y - pad, p[1])),
   ];
-  // Rotation handle sits above the middle of the top edge, along the box's own "up". When that
-  // would leave the visible area (a layer filling the canvas), it moves just inside the edge
-  // instead, and as a last resort it is pinned to the edge like the corner handles.
+  // Rotation handle sits above the middle of the top edge, along the box's own "up", only where the
+  // preview area has room for it there; a layer filling the canvas turns in the inspector.
   const top = screen && ([(screen[0][0] + screen[1][0]) / 2, (screen[0][1] + screen[1][1]) / 2] as Pt);
   const c = screen && centreOf(screen);
   const up =
@@ -371,19 +391,14 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     c &&
     (() => {
       const len = Math.hypot(top[0] - c[0], top[1] - c[1]) || 1;
-      const dir: Pt = [(top[0] - c[0]) / len, (top[1] - c[1]) / len];
-      const out: Pt = [top[0] + dir[0] * ROTATE_GAP, top[1] + dir[1] * ROTATE_GAP];
-      if (visible(out)) return out;
-      // Inside a small box the handle would cover the picture and catch the press meant to move it.
-      if (2 * len < 3 * ROTATE_GAP) return pin(out);
-      const inside: Pt = [top[0] - dir[0] * ROTATE_GAP, top[1] - dir[1] * ROTATE_GAP];
-      return visible(inside) ? inside : pin(inside);
+      const out: Pt = [top[0] + ((top[0] - c[0]) / len) * ROTATE_GAP, top[1] + ((top[1] - c[1]) / len) * ROTATE_GAP];
+      return visible(out) ? out : null;
     })();
   const guide = "pointer-events-none absolute bg-warn shadow-[0_0_0_1px_rgba(0,0,0,0.55)]";
 
   return (
     <div ref={ref} className="absolute inset-0" style={{ cursor: selected && !locked ? "move" : "default" }} onPointerDown={onPointerDown} data-testid="layer-overlay">
-      {screen && selected && !source.hidden && top && up && (
+      {screen && selected && !source.hidden && top && (
         <>
           <svg className="pointer-events-none absolute inset-0 overflow-visible" width={width} height={height}>
             {live?.frame && (
@@ -398,8 +413,8 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
               const look = { "data-mask-edge": kind, points, fill: "none", stroke: "var(--color-fg)", strokeOpacity: 0.8, strokeWidth: 1, strokeDasharray: "5 4" };
               return closed ? <polygon key={i} {...look} /> : <polyline key={i} clipPath={`url(#layer-frame-${selected.clipId})`} {...look} />;
             })}
-            <polygon points={screen.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--color-fg)" strokeOpacity={held < 0 ? 1 : 0.45} strokeWidth={held < 0 ? 1.5 : 1} />
-            {held < 0 && <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeWidth={1.5} />}
+            <polygon points={screen.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--color-fg)" strokeOpacity={held < 0 ? 0.9 : 0.45} strokeWidth={1} />
+            {held < 0 && up && <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeOpacity={0.72} strokeWidth={1} />}
           </svg>
           {/* Over the box's outline, which would hide a guide on the frame's edge. */}
           {live?.guides.x.map((x) => <div key={`x${x}`} data-guide="x" className={`${guide} inset-y-0 w-px`} style={{ left: Math.min(width - 1, Math.max(0, x * k - 0.5)) }} />)}
@@ -410,7 +425,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
               role="presentation"
               data-handle="scale"
               onPointerDown={onHandle("scale", selected)}
-              className="absolute rounded-[2px] border border-black/60 bg-fg"
+              className="absolute rounded-[2px] border border-black/[.67] bg-fg"
               style={{ left: x - HANDLE / 2, top: y - HANDLE / 2, width: HANDLE, height: HANDLE, cursor: i % 2 === 0 ? "nwse-resize" : "nesw-resize" }}
             />
           ))}
@@ -440,13 +455,13 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
                 />
               );
             })}
-          {handles && <div
+          {handles && up && <div
             role="presentation"
             title="Rotate (Shift snaps to 15°)"
             data-handle="rotate"
             onPointerDown={onHandle("rotate", selected)}
             className="absolute rounded-full border border-black/60 bg-fg"
-            style={{ left: up[0] - 6, top: up[1] - 6, width: 12, height: 12, cursor: "grab" }}
+            style={{ left: up[0] - 5.5, top: up[1] - 5.5, width: 11, height: 11, cursor: "grab" }}
           />}
         </>
       )}

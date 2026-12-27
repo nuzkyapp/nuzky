@@ -33,7 +33,9 @@ pub use boundaries::{align_to_sound, align_words};
 pub use captions::{CaptionGrouping, Wrap, group_words};
 pub use card::{card_failed, small_card, tell_card_failed, use_card_again};
 pub use clarity::{BandLevels, clarity};
-pub use emphasis::{Energy, Punch, Zoom, emphasis, emphasis_paced, key_words, prepared_word_energy, word_energy};
+pub use emphasis::{
+    Energy, Punch, Zoom, emphasis, emphasis_cancellable, emphasis_paced, key_words, prepared_word_energy, word_energy,
+};
 pub use fillers::{HESITATION_US, filler_words, hesitations};
 pub use ggml::{check_language, on_abort};
 pub use phrasing::Language;

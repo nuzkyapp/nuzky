@@ -3,10 +3,10 @@ import { Copy, Layers, Repeat2, RotateCcw, Trash2 } from "lucide-react";
 import { cropAndMasks, transformEdits } from "../../lib/keyframes";
 import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, sameAdjust } from "../../lib/presets";
 import { UNDER_ALL, corner, cornerUnder, isPip, placedIn, rotated, splitsFor, topDown, type Cell, type Split } from "../../lib/splitScreen";
-import { captionPlace, clipFacts, deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
+import { captionPlace, clipFacts, deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useAiLocked, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Adjust, Canvas, Clip, EditCmd, Track, Transform } from "../../lib/types";
 import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
-import { InspectorHeader, QUIET } from "./Header";
+import { BODY, InspectorHeader, QUIET } from "./Header";
 import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
 import { EnhanceSection } from "./EnhanceSection";
@@ -15,6 +15,7 @@ import { SoundEffectSections } from "./SoundEffectSections";
 import { StabilizeSection } from "./StabilizeSection";
 import { DuckingRow, MonoRow, VoiceSection, speedSlider } from "./MediaSections";
 import { StyleSection } from "./TextSection";
+import { PositionRow, RotateRow } from "./TransformSection";
 import { useKeyLabels } from "../../lib/keys";
 import { byPart, overlapping, placeIn, savedLayouts } from "../../lib/savedLayouts";
 import { MyLayouts } from "./MyLayouts";
@@ -67,21 +68,24 @@ function TransformRows({ found, coalesce }: { found: Found[]; coalesce: string }
   const rotation = field("rotation");
   const opacity = field("opacity");
   return (
-    <Section
-      title="Transform"
-      actions={
-        <IconButton label="Reset transform of all selected clips" className={QUIET} onClick={reset}>
-          <RotateCcw size={14} />
-        </IconButton>
-      }
-    >
-      {keyed > 0 && <p className="-mt-1 text-[12px] text-muted">{plural(keyed, "clip")} with keyframes: changes apply to every keyframe.</p>}
-      <Slider label="Scale" mixed={scale.mixed} value={scale.value * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
-      <Slider label="Position X" mixed={x.mixed} value={x.value * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ x: v / 100 }, "x")} />
-      <Slider label="Position Y" mixed={y.mixed} value={y.value * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set({ y: v / 100 }, "y")} />
-      <Slider label="Rotation" mixed={rotation.mixed} value={rotation.value} min={-180} max={180} step={1} unit="°" format={(v) => String(Math.round(v))} onChange={(v) => set({ rotation: v }, "rot")} />
-      <Slider label="Opacity" mixed={opacity.mixed} value={opacity.value * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
-    </Section>
+    <>
+      <Section
+        title="Transform"
+        actions={
+          <IconButton label="Reset transform of all selected clips" className={QUIET} onClick={reset}>
+            <RotateCcw size={14} />
+          </IconButton>
+        }
+      >
+        {keyed > 0 && <p className="-mt-1 text-[12px] text-muted">{plural(keyed, "clip")} with keyframes: changes apply to every keyframe.</p>}
+        <Slider label="Scale" mixed={scale.mixed} value={scale.value * 100} min={10} max={400} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ scale: v / 100 }, "scale")} />
+        <PositionRow x={x.value} y={y.value} mixed={{ x: x.mixed, y: y.mixed }} onChange={(axis, v) => set({ [axis]: v }, axis)} />
+        <RotateRow value={rotation.value} mixed={rotation.mixed} onChange={(v) => set({ rotation: v }, "rot")} />
+      </Section>
+      <Section>
+        <Slider label="Opacity" mixed={opacity.mixed} value={opacity.value * 100} min={0} max={100} step={1} unit="%" format={(v) => String(Math.round(v))} onChange={(v) => set({ opacity: v / 100 }, "opacity")} />
+      </Section>
+    </>
   );
 }
 
@@ -234,7 +238,7 @@ function SpeedRows({ found, coalesce }: { found: Found[]; coalesce: string }) {
         label="Speed presets"
         value={s.mixed ? null : (SPEED_PRESETS.find((p) => Math.abs(p - s.value) < 0.005) ?? null)}
         onChange={(p) => set(p, `speed-preset:${Date.now()}`)}
-        options={SPEED_PRESETS.map((p) => ({ id: p, label: `${p}x` }))}
+        options={SPEED_PRESETS.map((p) => ({ id: p, label: `${p}×` }))}
       />
       <Slider label="Speed" mixed={s.mixed} value={Math.log10(s.value)} {...speedSlider} onChange={(v) => set(10 ** v, "speed")} />
     </Section>
@@ -288,11 +292,12 @@ export function MultiInspector({ ids }: { ids: string[] }) {
   const detail = [...counts].map(([kind, n]) => plural(n, KIND_NOUNS[kind] ?? kind)).join(" · ");
   // Scoped to this selection, so a drag is one undo step and never merges with another selection's.
   const coalesce = `multi:${ids.join(",")}`;
+  const locked = useAiLocked();
   return (
     <>
       <InspectorHeader icon={Layers} title={`${found.length} clips selected`} detail={detail} />
-      <div className="scroll-shown min-h-0 flex-1 overflow-y-auto">
-        <div className="grid grid-cols-2 gap-2 border-b border-white/[.07] px-4 pb-4 pt-1">
+      <div data-ai-dim={locked || undefined} className={BODY}>
+        <div className="grid shrink-0 grid-cols-2 gap-2">
           <Button onClick={duplicateSelection} title={withKey("Duplicate", "duplicate")}>
             <Copy size={14} /> Duplicate
           </Button>

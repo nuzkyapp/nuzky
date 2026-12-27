@@ -1,3 +1,4 @@
+import { AGENT_VISION_MODELS } from "../lib/visionModels";
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../lib/api";
 import { usePreview } from "../lib/preview";
@@ -25,7 +26,7 @@ function questionText(kind: ModelKind, asked: ModelQuestion & { spoken?: string 
 }
 
 /** The label of the download of the face and person models an agent asked for (src-tauri/src/model_question.rs). */
-export const AGENT_VISION_MODELS = "Face and person models";
+export { AGENT_VISION_MODELS };
 
 const QUESTION = { speech: "speechModelQuestion", vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion", object: "objectModelQuestion", voice: "voiceModelQuestion" } as const;
 const question = (kind: ModelKind) => QUESTION[kind];

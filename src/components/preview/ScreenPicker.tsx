@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { pickScreen, stopPickingScreen, useKey } from "../../lib/chromaKey";
+import { flipsOf, NO_FLIPS, recordedFrame } from "../../lib/flip";
+import { findClip } from "../../lib/project";
 import { useEditor } from "../../lib/store";
 import { alongQuad } from "../../lib/hit";
 import { CHIP, ChipButton, useChoosing } from "./ReframeStatus";
@@ -38,8 +40,10 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
   // Fractions of the frame, so the ring keeps its place when the window changes; a corner is a likelier screen than the middle.
   const [ring, setRing] = useState<Pt>([0.1, 0.1]);
   const [color, setColor] = useState<string | null>(null);
-  // The corners of the clip's whole picture on the canvas; null while they are asked for.
-  const [frame, setFrame] = useState<Pt[] | null>(null);
+  // The corners of the clip's whole recorded picture on the canvas; null while they are asked for.
+  const [box, setBox] = useState<Pt[] | null>(null);
+  const clip = useEditor((s) => findClip(s.snap!.project, clipId)?.clip);
+  const frame = box && recordedFrame(box, clip ? flipsOf(clip) : NO_FLIPS);
 
   // The colour follows the picture too: the clip's screen comes back a moment after the picker opens.
   useEffect(() => {
@@ -67,10 +71,10 @@ export function ScreenPicker({ width, height }: { width: number; height: number 
       .then((all) => {
         if (!alive) return;
         const mine = all.find((b) => b.clipId === clipId);
-        setFrame((mine?.frame as Pt[] | undefined) ?? null);
+        setBox((mine?.frame as Pt[] | undefined) ?? null);
         useKey.setState((s) => (s.picking ? { picking: { ...s.picking, hidden: !mine } } : s));
       })
-      .catch(() => alive && setFrame(null));
+      .catch(() => alive && setBox(null));
     return () => {
       alive = false;
     };

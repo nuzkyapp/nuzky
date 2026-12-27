@@ -37,9 +37,9 @@ export function OverlayButton({ locked }: { locked: boolean }) {
           setMenu({ x: r.left, y: r.bottom + 4, keyboard: e.detail === 0 });
         }}
         {...lockedProps(lock)}
-        className="flex h-5 items-center gap-1.5 rounded-md px-1.5 text-[12px] font-medium text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg aria-expanded:bg-white/[.08] aria-expanded:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted"
+        className="flex h-5 items-center gap-1.5 rounded-[5px] px-1 text-[13px] font-medium text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg aria-expanded:bg-white/[.08] aria-expanded:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted"
       >
-        <Layers2 size={13} className="shrink-0" />
+        <Layers2 size={16} className="shrink-0" />
         Overlay
       </button>
       {menu && (

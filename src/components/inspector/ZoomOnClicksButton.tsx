@@ -12,7 +12,9 @@ export function ZoomOnClicksButton({ clip, asset }: { clip: Clip; asset: Asset }
   if (clicks === 0 || clip.content.type !== "media") return null;
   const t = clip.content.transform;
   const why =
-    ((t.rotation % 360) + 360) % 360 !== 0 || t.scale < 0.999 ? "Set the picture upright and fit or fill the frame first" : undefined;
+    ((t.rotation % 360) + 360) % 360 !== 0 || t.scale < 0.999 || clip.content.flipHorizontal || clip.content.flipVertical
+      ? "Set the picture upright, unflip it and fit or fill the frame first"
+      : undefined;
   return (
     <Button
       data-zoom-clicks

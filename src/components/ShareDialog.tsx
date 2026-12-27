@@ -3,6 +3,7 @@ import { AlertCircle, QrCode, X } from "lucide-react";
 import { copyText } from "../lib/clipboard";
 import { errorText } from "../lib/api";
 import { openSharing, stopSharing, useRemote } from "../lib/remote";
+import { TOP_ICON } from "../lib/layout";
 import { useEditor } from "../lib/store";
 import { Button, IconButton, trapTab } from "./ui";
 
@@ -19,15 +20,14 @@ export function ShareButton() {
   const sharing = useRemote((s) => !!s.sharing);
   const pages = useRemote((s) => s.pages);
   const label = "Edit from your phone or another computer";
-  // It sits in the top bar's capsule beside Send feedback.
   if (!sharing)
     return (
-      <IconButton round label={label} aria-haspopup="dialog" onClick={() => void openSharing()}>
+      <IconButton round label={label} aria-haspopup="dialog" onClick={() => void openSharing()} className={TOP_ICON}>
         <QrCode size={16} />
       </IconButton>
     );
   return (
-    <Button variant="ghost" pill aria-haspopup="dialog" title={label} onClick={() => void openSharing()} className="max-w-[220px] text-fg">
+    <Button variant="ghost" pill aria-haspopup="dialog" title={label} onClick={() => void openSharing()} className="h-[34px] max-w-[220px] text-fg!">
       <QrCode size={15} className="shrink-0 text-accent" />
       <span className="truncate text-[12px]">{pagesText(pages) ?? "Sharing"}</span>
     </Button>

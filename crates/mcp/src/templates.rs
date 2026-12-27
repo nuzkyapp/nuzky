@@ -843,8 +843,13 @@ fn on_beat(project: &Project, beats: &Beats) -> Result<Vec<EditCmd>> {
     let mut out = Vec::new();
     let mut now = project.clone();
     if !track.keep_in_place {
-        let keep =
-            EditCmd::UpdateTrack { track_id: track.id.clone(), muted: None, hidden: None, keep_in_place: Some(true) };
+        let keep = EditCmd::UpdateTrack {
+            track_id: track.id.clone(),
+            muted: None,
+            hidden: None,
+            keep_in_place: Some(true),
+            locked: None,
+        };
         now.apply(keep.clone())?;
         out.push(keep);
     }
@@ -960,6 +965,7 @@ mod tests {
             muted: false,
             hidden: false,
             keep_in_place,
+            locked: false,
             clips,
             translation: None,
         };

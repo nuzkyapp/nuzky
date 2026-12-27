@@ -3,13 +3,14 @@ import { AlertTriangle, Check, ExternalLink } from "lucide-react";
 import { api, errorText, plainError } from "../../../lib/api";
 import { pickOneVideo } from "../../../lib/library";
 import { useSetup } from "../../../lib/setup";
-import { useEditor } from "../../../lib/store";
+import { openLibrary, useEditor } from "../../../lib/store";
 import { BrowserFailed, openWebPage } from "../../WebPage";
 import type { AgentKind, AgentStatus } from "../../../lib/types";
 import { Button } from "../../ui";
 import { StepActions } from "../StepActions";
 import { AskGemini, Command, ConnectRows, GUIDE, INSTALL, PASTE, RETURN, TERMINAL, connectAgent, type Run } from "../agentConnect";
 import { MAC } from "../../../lib/system";
+import { AgentMark, KIND_AGENT } from "../../ai/AgentMark";
 
 const AGENTS: AgentKind[] = ["claudeCode", "codex", "antigravity"];
 /** Gemini runs in Google's Antigravity CLI, `agy`, which is what gets installed and connected. */
@@ -221,6 +222,7 @@ function AgentCard({
   return (
     <div role="group" aria-label={name} className="rounded-xl bg-white/[.055] px-3.5 py-3 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
       <div className="flex min-h-8 items-center gap-3">
+        <AgentMark agent={KIND_AGENT[agent]} size={20} />
         <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
           <span className="text-[13px] font-medium leading-4 text-fg">
             {name}
@@ -299,7 +301,7 @@ function WithoutAi({ onAgents }: { onAgents: () => void }) {
   }, []);
   const openVideo = () =>
     void pickOneVideo(() => {
-      useEditor.setState({ panelTab: "transcript" });
+      openLibrary("transcript");
       useSetup.getState().closeSetup();
     });
   return (

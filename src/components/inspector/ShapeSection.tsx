@@ -1,4 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
+import { flipCrop, flipsOf } from "../../lib/flip";
 import { RotateCcw } from "lucide-react";
 import { NO_CROP, NO_SHAPE } from "../../lib/presets";
 import { EDGES, cornerEdits, cornersOf, isCropped, uncropEdits, withEdge, type Corners } from "../../lib/crop";
@@ -14,12 +15,13 @@ const pct = (v: number) => String(Math.round(v));
 /** Crop edges move in steps of 0.5 %, so the field shows the half. */
 const half = (v: number) => String(Math.round(v * 2) / 2);
 
-/** Left, Right, Top and Bottom, two to a row, at the playhead. */
+/** Left, Right, Top and Bottom, two to a row, at the playhead, each the side the clip's box shows there after a flip. */
 export function CropFields({ clip }: { clip: Clip }) {
+  const flips = flipsOf(clip);
   // Plain values, so playback re-renders the fields only when a keyframed crop moves.
-  const crop = useEditor(useShallow((s) => transformAtPlayhead(clip, readoutTime(s)).crop ?? NO_CROP));
+  const crop = useEditor(useShallow((s) => flipCrop(transformAtPlayhead(clip, readoutTime(s)).crop ?? NO_CROP, flips)));
   const setEdge = (edge: keyof Crop, v: number) =>
-    setClipTransform(clip.id, (t) => ({ crop: withEdge(t.crop ?? NO_CROP, edge, v / 100) }), `${clip.id}:crop:${edge}`);
+    setClipTransform(clip.id, (t) => ({ crop: flipCrop(withEdge(flipCrop(t.crop ?? NO_CROP, flips), edge, v / 100), flips) }), `${clip.id}:crop:${edge}`);
   return (
     <div className="grid grid-cols-2 gap-2" role="group" aria-label="Crop">
       {EDGES.map((e) => (

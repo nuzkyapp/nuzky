@@ -1,3 +1,4 @@
+import { CAPSULE, PageHeader } from "../home/PageHeader";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AlertCircle, Check, ChevronDown, ChevronRight, FileText, History, MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { systemKey } from "../../lib/keys";
@@ -455,7 +456,7 @@ function TextEditor({ view, onDone }: { view: StyleView; onDone: () => void }) {
     if (await changeStyle({ type: "setText", text, baseVersion: opened.version }, "Saved your style")) onDone();
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 px-6 pb-6">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 pr-10 pb-6 pl-8">
       <textarea
         ref={area}
         value={text}
@@ -515,22 +516,19 @@ export function StylePage() {
   const ruleCount = view ? view.rules.length + view.own.length : 0;
   return (
     <>
-      <div className="flex h-16 shrink-0 items-center gap-2 pl-6 pr-4">
-        <h1 className="shrink-0 text-[17px] font-semibold text-fg">Your style</h1>
-        {ruleCount > 0 && <span className="tabular shrink-0 text-[13px] text-muted">{plural(ruleCount, "rule")}</span>}
-        <div className="flex-1" />
+      <PageHeader title="Your style" detail={ruleCount > 0 && plural(ruleCount, "rule")}>
         {view && !editing && (
           <>
             <VersionsButton view={view} onReset={() => setResetting(true)} />
-            <Button variant="ghost" onClick={() => setEditing(true)} title="Read and change EDIT.md, the file the AI follows">
-              <FileText size={14} /> Edit as text
-            </Button>
-            <Button variant={empty ? "primary" : "secondary"} onClick={() => useStyle.setState({ learnOpen: true })}>
+            <button type="button" onClick={() => setEditing(true)} title="Read and change EDIT.md, the file the AI follows" className={`${CAPSULE} shrink-0 px-3.5`}>
+              <FileText size={15} className="text-muted" /> Edit as text
+            </button>
+            <Button variant={empty ? "primary" : "secondary"} pill className="h-[34px] shrink-0" onClick={() => useStyle.setState({ learnOpen: true })}>
               Learn my style…
             </Button>
           </>
         )}
-      </div>
+      </PageHeader>
       {error && !view ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center text-[13px] text-muted">
           <AlertCircle size={28} className="text-danger" />
@@ -542,7 +540,7 @@ export function StylePage() {
       ) : !view ? null : editing ? (
         <TextEditor view={view} onDone={() => setEditing(false)} />
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-24">
+        <div className="min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
           <div className="flex max-w-[920px] flex-col gap-8">
             <RewrittenCard view={view} />
             {empty ? <Empty /> : <SignInCard />}

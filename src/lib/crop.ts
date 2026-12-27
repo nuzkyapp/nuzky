@@ -1,3 +1,4 @@
+import { flipTransform, flipsOf } from "./flip";
 import { ownTransform, transformAtPlayhead, transformEdits } from "./keyframes";
 import { NO_CROP, NO_SHAPE } from "./presets";
 import type { Asset, Canvas, Clip, Crop, EditCmd, Project, Shape, Transform } from "./types";
@@ -59,8 +60,8 @@ export function cornerEdits(clip: Clip, project: Project, timeUs: number, corner
   const shape = { ...NO_SHAPE, ...c.shape, radius };
   const asset = project.assets.find((a) => a.id === c.assetId);
   if (corners !== "circle" || !asset) return [{ type: "updateClip", clipId: clip.id, shape }];
-  const at = transformAtPlayhead(clip, timeUs);
-  return transformEdits(clip, (t) => circleCrop(t, at, asset, project.canvas), shape);
+  const [at, flips] = [transformAtPlayhead(clip, timeUs), flipsOf(clip)];
+  return transformEdits(clip, (t) => flipTransform(circleCrop(flipTransform(t, flips), at, asset, project.canvas), flips), shape);
 }
 
 /** Sets one edge, keeping a strip of the picture between it and the opposite edge. */

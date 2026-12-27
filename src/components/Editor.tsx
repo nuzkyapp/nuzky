@@ -1,9 +1,10 @@
 import { useDockLayout } from "../lib/dock";
-import { PANE_MIN, paneLayout, setPane } from "../lib/layout";
+import { GAP, MARGIN, PANE_MIN, paneLayout, setPane } from "../lib/layout";
 import { usePreview } from "../lib/preview";
 import { useReels } from "../lib/reels";
 import { useEditor } from "../lib/store";
 import { DockDragLayer, DockedAiPanel, FloatingAiPanel } from "./ai/AiDock";
+import { SharedColumn } from "./ai/SharedColumn";
 import { AgentCursor } from "./AgentCursor";
 import { Inspector } from "./inspector/Inspector";
 import { LeftPanel } from "./panel/LeftPanel";
@@ -34,6 +35,10 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
   const reels = useReels((s) => s.open);
   const looks = useEditor((s) => s.comparing !== null);
   const full = usePreview((s) => s.full);
+  const sides = {
+    paddingLeft: dock.open && dock.mode === "left" ? GAP : MARGIN,
+    paddingRight: dock.open && (dock.mode === "right" || dock.mode === "inspector") ? GAP : MARGIN,
+  };
   return (
     <div className="flex h-full flex-col" inert={recovery || home || launcherOpen} aria-hidden={home || undefined}>
       <TopBar />
@@ -41,19 +46,27 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
         {dock.open && dock.mode === "left" && <DockedAiPanel side="left" width={dock.width} />}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* The 6 px gaps between the panes are their resize handles. */}
-          <div className="flex min-h-0 flex-1 px-1.5">
-            <LeftPanel width={panes.library} />
-            <Splitter
-              what="library"
-              axis="x"
-              grow={1}
-              size={panes.library}
-              min={PANE_MIN.library}
+          <div className="flex min-h-0 flex-1" style={sides}>
+            <LeftPanel
+              width={panes.library}
               max={panes.max.library}
+              folded={dock.folded}
               onResize={(w) => setPane("library", w)}
               onReset={() => setPane("library", null)}
-              className="relative -mx-0.5"
             />
+            {!dock.folded && (
+              <Splitter
+                what="library"
+                axis="x"
+                grow={1}
+                size={panes.library}
+                min={PANE_MIN.library}
+                max={panes.max.library}
+                onResize={(w) => setPane("library", w)}
+                onReset={() => setPane("library", null)}
+                className="relative -mx-0.5"
+              />
+            )}
             <Preview />
             {!reels && !(dock.open && dock.mode === "inspector") && (
               <>
@@ -83,12 +96,12 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
             onReset={() => setPane("timeline", null)}
             className="relative -my-0.5"
           />
-          <div className="shrink-0 px-1.5 pb-1.5">
+          <div className="shrink-0 pb-2" style={sides}>
             {reels ? <ReelList height={panes.timeline} /> : looks ? <LookList height={panes.timeline} /> : <Timeline height={panes.timeline} />}
           </div>
         </div>
         {dock.open && dock.mode === "right" && <DockedAiPanel side="right" width={dock.width} />}
-        {dock.open && dock.mode === "inspector" && <DockedAiPanel side="right" width={panes.inspector} inspectorMax={panes.max.inspector} />}
+        {dock.open && dock.mode === "inspector" && <SharedColumn width={panes.inspector} max={panes.max.inspector} />}
       </div>
       {/* Floating above the editor, it would float above the home screen and the full screen preview too; hidden there, it keeps what was typed. */}
       {dock.open && dock.mode === "float" && (

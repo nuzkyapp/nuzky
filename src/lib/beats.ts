@@ -16,7 +16,7 @@ type Beats = {
   made: Record<string, MadeCut>;
   keepSound: boolean;
   cutting: boolean;
-  /** The clip whose section Cut to beat in Project status asked to show. */
+  /** The clip whose section Cut to beat in Tools asked to show. */
   reveal: string | null;
 };
 

@@ -36,6 +36,8 @@ interface CoverState {
   modelsJob: string | null;
   /** The cover export the Export dialog started; with the dialog closed its end is a toast. */
   exportJob: string | null;
+  /** The format that export writes, so Retry after a failure writes the same cover. */
+  exportFormat: ThumbnailFormat | null;
   /** Why the last pick or mask failed, until another one starts. */
   failed: string | null;
   /** The last failure was a cover model that could not be loaded: downloading them again repairs it. */
@@ -62,6 +64,7 @@ export const useCover = create<CoverState>(() => ({
   maskJob: null,
   modelsJob: null,
   exportJob: null,
+  exportFormat: null,
   failed: null,
   damaged: false,
   pickFrom: null,
@@ -427,10 +430,12 @@ const NONE: CoverCandidate[] = [];
 
 /** Closes the Export dialog, whose Cover side exports the cover too. */
 export function closeExport() {
-  const { jobs, exportJobId } = useEditor.getState();
-  // A finished job is shown once; a running one keeps reporting in the top bar.
-  if (exportJobId && jobs[exportJobId]?.status !== "running") useEditor.setState({ exportJobId: null });
+  const { jobs, exportJobId, exportStarted } = useEditor.getState();
   const cover = useCover.getState().exportJob;
-  if (cover && jobs[cover]?.status !== "running") useCover.setState({ exportJob: null });
-  useEditor.setState({ exportOpen: false });
+  // A finished job is shown once; a running one, also one whose first report has not arrived, goes on in the top bar.
+  const ended = [exportJobId, cover].filter((id): id is string => !!id && !!jobs[id] && jobs[id].status !== "running");
+  if (exportJobId && ended.includes(exportJobId)) useEditor.setState({ exportJobId: null });
+  if (cover && ended.includes(cover)) useCover.setState({ exportJob: null });
+  const kept = Object.fromEntries(Object.entries(exportStarted).filter(([id]) => !ended.includes(id)));
+  useEditor.setState({ exportOpen: false, exportStarted: kept });
 }

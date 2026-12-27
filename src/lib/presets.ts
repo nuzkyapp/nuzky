@@ -177,6 +177,7 @@ export const ANIMATIONS: { kind: AnimationKind; label: string; textOnly?: boolea
   { kind: "flip", label: "Flip" },
 ];
 
+export const DEFAULT_ANIMATION_US = 500_000;
 /** The looping animations, with how long a round of each takes until someone changes it. */
 export const LOOPS: { kind: LoopKind; label: string; durationUs: number }[] = [
   { kind: "pulse", label: "Pulse", durationUs: 1_200_000 },

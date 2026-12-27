@@ -6,7 +6,7 @@ export function StepSection({ title, id, children }: { title: string; id: string
   const [actions, setActions] = useState<HTMLElement | null>(null);
   return (
     <section data-setting={id} aria-label={title} className="flex flex-col rounded-[14px]">
-      <h3 className="text-[13px] font-semibold text-fg">{title}</h3>
+      <h3 className="text-[12px] font-semibold text-muted">{title}</h3>
       <InSettings.Provider value={true}>
         <StepActionsSlot.Provider value={actions}>{children}</StepActionsSlot.Provider>
       </InSettings.Provider>

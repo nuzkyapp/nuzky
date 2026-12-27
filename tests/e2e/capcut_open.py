@@ -189,7 +189,7 @@ def capcut_open(r):
     names = [c['name'] for c in found]
     r.check('newest first, by name, without the empty one', names == ['Talking reel', 'From JianYing', 'Older reel'], names)
     first = found[0]['text'].split('\n') if found else []
-    r.check('a card shows its length, name and when it changed', '0:07' in first and 'Talking reel' in first and '1 h ago' in first, first)
+    r.check('a card shows its length, name and when it changed', '00:07' in first and 'Talking reel' in first and '1 h ago' in first, first)
     cover = "return document.querySelector('section[aria-label=\"CapCut drafts\"] button[data-draft] img')?.naturalWidth ?? 0"
     r.check('and the picture CapCut keeps of the draft', wait(lambda: r.s.run(cover) > 0, 10), r.s.run(cover))
     r.shot('drafts-first-start')
@@ -236,21 +236,22 @@ def capcut_open(r):
     r.shot('ai-starter')
     r.s.run("window.__nuzky.agent.setState({draft: ''}); window.__nuzky.dock.setState({open: false})")
 
-    # Back home: the projects come first now, the drafts below them, and the one opened says so.
+    # Back home: All projects lists the projects only; the drafts have a page of their own, counted in the sidebar.
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
-    r.check('once there are projects, the drafts are titled CapCut drafts', wait(lambda: r.s.run(SECTION) == 'CapCut drafts', 10), r.s.run(SECTION))
-    below = r.s.run("""const grid = document.querySelector('[role=listbox][aria-label=Projects]')?.getBoundingClientRect();
-        const s = document.querySelector('section[aria-label="CapCut drafts"]').getBoundingClientRect();
-        return !!grid && grid.height > 0 && s.top >= grid.bottom""")
-    r.check('and sit below the projects', below)
-    opened = wait(lambda: next((c for c in r.s.run(DRAFT_CARDS) if c['name'] == 'Talking reel' and 'In Nuzky' in c['text']), None), 10)
-    r.check('the draft opened before says In Nuzky', opened, r.s.run(DRAFT_CARDS))
     clear = wait(lambda: r.s.run("""const card = [...document.querySelectorAll('[role=option][data-path]')].find((c) => c.innerText.includes('missing'));
         const chips = card && [...card.querySelectorAll('span')].filter((x) => /missing|^\\d+:\\d\\d$/.test(x.textContent.trim()) && x.children.length <= 1);
         if (!chips || chips.length < 2) return null;
         const [a, b] = chips.map((c) => c.getBoundingClientRect());
         return a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top"""), 10)
     r.check('the project\'s missing file chip and its length do not cover each other', clear)
+    r.check('once there are projects, All projects shows no drafts', not r.s.run(SECTION), r.s.run(SECTION))
+    row = "return [...document.querySelectorAll('nav[aria-label=Collections] [data-row]')].find((b) => b.textContent.startsWith('CapCut drafts'))?.textContent ?? null"
+    r.check('the sidebar counts the drafts', wait(lambda: r.s.run(row) == 'CapCut drafts3', 10), r.s.run(row))
+    r.s.run("[...document.querySelectorAll('nav[aria-label=Collections] [data-row]')].find((b) => b.textContent.startsWith('CapCut drafts')).click()")
+    r.check('CapCut drafts opens their page', wait(lambda: r.s.run("return document.querySelector('main h1')?.textContent") == 'CapCut drafts'
+                                                    and r.s.run(DRAFT_CARDS), 10), r.s.run(DRAFT_CARDS))
+    opened = wait(lambda: next((c for c in r.s.run(DRAFT_CARDS) if c['name'] == 'Talking reel' and 'In Nuzky' in c['text']), None), 10)
+    r.check('the draft opened before says In Nuzky', opened, r.s.run(DRAFT_CARDS))
     r.shot('drafts-home')
     count = len(list(projects_dir(r).glob('*.nuzky')))
     path = view(r)['path']

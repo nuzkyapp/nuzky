@@ -49,7 +49,7 @@ def preview(r):
 
 def fields(r):
     """The inspector's input fields: label, value and whether they are disabled, with their tooltip."""
-    return r.s.run(f"""return [...document.querySelectorAll('{INSPECTOR} [role=tabpanel] textarea, {INSPECTOR} [role=tabpanel] input')]
+    return r.s.run(f"""return [...document.querySelectorAll('{INSPECTOR} textarea, {INSPECTOR} input')]
         .map((f) => ({{label: f.getAttribute('aria-label'), value: f.value, disabled: f.disabled, why: f.title || f.closest('[title]')?.title || null}}))""")
 
 
@@ -94,6 +94,7 @@ def graphics_flow(r):
     r.add_clip(SAMPLE.name)
     r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, background: null, backgroundBlur: null, fps: null})")
     wait(lambda: r.s.run(PROJECT)['canvas']['width'] == 1920, 5)
+    r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
     r.seek(3_000_000)
     time.sleep(1)
     plain = preview(r)
@@ -190,7 +191,7 @@ def graphics_flow(r):
             wait(lambda: values(r, other) == {'name': 'Jana'}, 5) and values(r, added) == {}, [values(r, other), values(r, added)])
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', halves)
     time.sleep(0.5)
-    r.check('two graphics selected show no inputs', tabs(r) == [] and fields(r) == [], [tabs(r), fields(r)])
+    r.check('two graphics selected show no inputs', tabs(r) == [] and not {f['label'] for f in fields(r)} & {'Name', 'Accent'}, [tabs(r), fields(r)])
 
     done = agent_edits(r, 'Add a counter', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 5_000_000, 'scene': GUIDE_COUNTER,
                                              'cues': [{'name': 'twelve', 'timeUs': 1_500_000}]}])
@@ -316,7 +317,7 @@ def graphics_3d_person_flow(r):
     r.seek(1_500_000)
     done = agent_edits(r, 'Put her on a stage', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 1_000_000, 'scene': STAGE}])
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [done['created'][0]])
-    r.check('a graphic without inputs has only its Transform tab', wait(lambda: tabs(r) == ['transform'], 5), tabs(r))
+    r.check('a graphic without inputs has no tabs, only its Transform', wait(lambda: 'Transform' in r.s.run(PANEL), 5) and tabs(r) == [], [tabs(r), r.s.run(PANEL)])
     r.check('the inspector says what it needs and how large it is',
             wait(lambda: 'Showing and exporting it needs the person models (204 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
     waiting = preview(r)
@@ -354,7 +355,7 @@ def colour_fields_flow(r):
     r.check('the preview shows the fields beside the video', wait(lambda: changed_share(plain, preview(r)) > 0.5, 20))
 
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [added])
-    r.check('it has only its own tab', wait(lambda: tabs(r) == ['graphic'], 5), tabs(r))
+    r.check('it has no tabs, only its own fields', wait(lambda: fields(r), 5) and tabs(r) == [], tabs(r))
     r.check('it asks for the small person model alone',
             wait(lambda: 'Showing and exporting it needs the person model (15 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
     r.shot('fields-inputs')

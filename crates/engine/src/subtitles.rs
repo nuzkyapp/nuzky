@@ -111,6 +111,7 @@ mod tests {
             muted: false,
             hidden: false,
             keep_in_place: false,
+            locked: false,
             clips,
             translation: translation.map(str::to_owned),
         }

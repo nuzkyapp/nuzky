@@ -11,7 +11,7 @@ BUTTON = 'button[aria-label="Edit from your phone or another computer"], button[
 def setup(r):
     # The fake stands in for Claude Code; exports the page asks for go to this run's Videos folder, not the person's.
     r.env.update(NUZKY_AGENT_CLAUDE=str(FAKE), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'), XDG_CONFIG_HOME=str(r.work / 'config'))
-    (r.work / 'config').mkdir()
+    (r.work / 'config').mkdir(exist_ok=True)
     (r.work / 'config/user-dirs.dirs').write_text(f'XDG_VIDEOS_DIR="{r.work / "videos"}"\n')
 
 

@@ -1,3 +1,4 @@
+import { flipCrop, flipsOf, type Flips } from "./flip";
 import { ownTransform, transformAtPlayhead } from "./keyframes";
 import { NO_SHAPE } from "./presets";
 import type { Asset, Canvas, Clip, EditCmd, Project, Shape, Transform } from "./types";
@@ -45,11 +46,11 @@ function fitted(canvas: Canvas, asset: Asset): [number, number] {
   return [w * fit, h * fit];
 }
 
-/** Where a picture placed by `t` shows on the frame, cut to it; rotation left out, as a layout has none. */
-function shownRect(canvas: Canvas, asset: Asset, t: Transform): Rect {
+/** Where a picture placed by `t` and mirrored by `flips` shows on the frame, cut to it; rotation left out, as a layout has none. */
+function shownRect(canvas: Canvas, asset: Asset, t: Transform, flips: Flips): Rect {
   const [w, h] = fitted(canvas, asset).map((v) => v * t.scale);
   const [cx, cy] = [(0.5 + t.x) * canvas.width, (0.5 + t.y) * canvas.height];
-  const c = t.crop ?? { left: 0, top: 0, right: 0, bottom: 0 };
+  const c = flipCrop(t.crop ?? { left: 0, top: 0, right: 0, bottom: 0 }, flips);
   const within = (v: number) => Math.min(1, Math.max(0, v));
   return [
     within((cx - w / 2 + c.left * w) / canvas.width),
@@ -94,7 +95,7 @@ export function partsOf(project: Project, clips: Clip[], timeUs: number): Layout
   const parts = clips.map((clip): LayoutPart | null => {
     const asset = assetOf(project, clip);
     if (!asset) return null;
-    const rect = shownRect(project.canvas, asset, transformAtPlayhead(clip, Math.min(Math.max(timeUs, clip.startUs), clip.startUs + clip.durationUs - 1)));
+    const rect = shownRect(project.canvas, asset, transformAtPlayhead(clip, Math.min(Math.max(timeUs, clip.startUs), clip.startUs + clip.durationUs - 1)), flipsOf(clip));
     if (rect[2] - rect[0] < 1e-3 || rect[3] - rect[1] < 1e-3) return null;
     const shape = shapeOf(clip);
     return { rect, shape: { ...shape, borderWidth: shape.borderWidth / shorter(project.canvas) } };
@@ -123,7 +124,7 @@ function fits(project: Project, clip: Clip, part: LayoutPart): boolean {
   const asset = assetOf(project, clip);
   const t = ownTransform(clip);
   if (!asset || clip.keyframes.length > 0 || !near(t.rotation % 360, 0)) return false;
-  const rect = shownRect(project.canvas, asset, t);
+  const rect = shownRect(project.canvas, asset, t, flipsOf(clip));
   const shape = shapeOf(clip);
   return (
     rect.every((v, k) => near(v, part.rect[k])) &&

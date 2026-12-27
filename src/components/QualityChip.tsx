@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { TOP_CAPSULE } from "../lib/layout";
 import { FRAME_RATES, RESOLUTIONS, bitrateFor, estimateBytes, outputSize, resolutionName } from "../lib/exportOptions";
 import { canvasSize } from "../lib/presets";
 import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../lib/store";
@@ -76,12 +77,12 @@ export function QualityChip() {
         aria-haspopup="dialog"
         aria-expanded={!!open}
         aria-label={`Quality: ${name}, ${options.fps} fps`}
-        title={`Exports at ${size.w}×${size.h}, ${options.fps} fps`}
+        title={`Exports at ${size.w} × ${size.h}, ${options.fps} fps`}
         disabled={locked}
         disabledReason={AI_EDITING}
         // A click has a pointer position; Enter and Space have none.
         onClick={(e) => setOpen(open ? null : { keyboard: e.detail === 0 })}
-        className={`tabular ${open ? "bg-white/[.13]" : ""}`}
+        className={`tabular ${TOP_CAPSULE} ${open ? "bg-white/[.13]" : ""}`}
       >
         {name} {options.fps}
         <ChevronDown size={13} className="text-muted" />
@@ -94,13 +95,13 @@ export function QualityChip() {
           aria-label="Quality"
           // Keys stay here: Space or an arrow would otherwise play or move the playhead.
           onKeyDown={(e) => e.stopPropagation()}
-          className="overlay overlay-solid menu-in absolute right-0 top-10 z-50 flex w-[18rem] origin-top-right flex-col gap-2 rounded-xl p-3"
+          className="overlay overlay-solid menu-in absolute right-0 top-[42px] z-50 flex w-[18rem] origin-top-right flex-col gap-2 rounded-xl p-3"
         >
           <AiLock>
             <div className="flex items-baseline justify-between text-[12px] text-muted">
               <span>Resolution</span>
               <span className="tabular">
-                {size.w}×{size.h}
+                {size.w} × {size.h}
               </span>
             </div>
             <Segmented
@@ -109,7 +110,7 @@ export function QualityChip() {
               onChange={(resolution) => choose(resolution, options.fps)}
               options={RESOLUTIONS.map((r) => {
                 const { w, h } = outputSize(canvas, r.id);
-                return { id: r.id, label: resolutionName(r.id), title: `${r.label}: ${w}×${h}${would(r.id, options.fps)}` };
+                return { id: r.id, label: resolutionName(r.id), title: `${r.label}: ${w} × ${h}${would(r.id, options.fps)}` };
               })}
             />
             <span className="mt-1 text-[12px] text-muted">Frame rate</span>

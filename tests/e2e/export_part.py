@@ -3,11 +3,10 @@ import subprocess
 import time
 from pathlib import Path
 
-from e2e.export import sound_of
+from e2e.export import EXPORT, export_now, save_as, sound_of
 from e2e.harness import CLI, FIXTURES, LINUX, changed_share, flow, wait
 
 DIALOG = "return document.querySelector('[role=dialog]')?.textContent ?? ''"
-EXPORT = "[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Export…')"
 PRESSED = "return document.querySelector(`[role=dialog] [aria-label='${arguments[0]}'] [aria-pressed=true]`)?.textContent"
 PART = "document.querySelector('[role=dialog] [aria-label=Range] [data-seg=part]').click()"
 CHECKBOX = """const box = [...document.querySelectorAll('[role=dialog] input[type=checkbox]')]
@@ -36,11 +35,10 @@ def open_dialog(r, audio=False):
 
 
 def export_to(r, target):
-    count = r.s.run('window.__nuzky.answerNextSave(arguments[0]); return window.__nuzky.savesAsked.length', str(target))
-    r.s.run(f'{EXPORT}.click()')
-    offered = wait(lambda: r.s.run('return window.__nuzky.savesAsked[arguments[0]] ?? null', count), 5)
-    job = wait(lambda: (j := r.s.run('const s = window.__nuzky.store.getState(); return s.exportJobId && s.jobs[s.exportJobId] || null'))
-               and j['status'] != 'running' and j, 300)
+    """Exports to `target`; returns the file name the dialog offered, without its extension, and the finished job."""
+    offered = r.s.run("return document.getElementById('export-file-name')?.value ?? null")
+    save_as(r, target)
+    job = export_now(r, 300)
     return offered, job
 
 
@@ -51,7 +49,8 @@ def close_dialog(r):
 
 def without_videos_folder(r):
     """On Linux, a system such as a minimal Arch, which names no Videos folder."""
-    r.env['XDG_CONFIG_HOME'] = str(r.work / 'config')
+    if LINUX:
+        (r.work / 'config' / 'user-dirs.dirs').unlink()
 
 
 @flow('export_part', 'Range › Part in the export dialog saves only a part of the timeline, starting from the playhead or the '
@@ -59,6 +58,9 @@ def without_videos_folder(r):
       'music included, and as the sound alone of those very samples; .srt and chapters stay with the whole video and '
       'Esc puts a typed time back', before=without_videos_folder)
 def export_part(r):
+    if LINUX:
+        # What Nuzky 0.1.22 remembers from an AppImage's failed export.
+        r.s.run("""localStorage.setItem('nuzky.exportFolders', JSON.stringify({'': '/tmp/.mount_Nuzky_fCMAaf/usr'}))""")
     r.import_media(FIXTURES / 'talk.mp4', FIXTURES / 'portrait.mp4', FIXTURES / 'music.mp3')
     r.add_clip('talk.mp4')
     r.add_clip('portrait.mp4')
@@ -86,9 +88,9 @@ def export_part(r):
     r.s.run(PART)
     shown = wait(lambda: value(r, 'Start of the part'), 5)
     dialog = r.s.run(DIALOG)
-    r.check('the dialog opens on Whole video; Part starts at the playhead and lasts 10 s, which the line under the title says',
+    r.check('the dialog opens on Whole video; Part starts at the playhead and lasts 10 s, which the size line in the footer says',
             whole == 'Whole video' and shown == '0:04.00' and value(r, 'End of the part') == '0:14.00'
-            and '10.0 s' in dialog and '00:10.00' in dialog, [whole, shown, value(r, 'End of the part'), dialog[:200]])
+            and '10.0 s video' in dialog, [whole, shown, value(r, 'End of the part'), dialog[:200]])
     srt, chapters = r.s.run(CHECKBOX, '.srt'), r.s.run(CHECKBOX, '.chapters.txt')
     r.check('with Part the .srt and chapters files are disabled with the reason',
             srt and chapters and srt['disabled'] and chapters['disabled'] and srt['title'] == chapters['title'] == WHOLE_ONLY,
@@ -105,19 +107,17 @@ def export_part(r):
     type_time(r, 'Start of the part', '11.5')
     type_time(r, 'End of the part', '0:15')
     typed = wait(lambda: '3.5 s' in (d := r.s.run(DIALOG)) and d, 5)
-    r.check('typed times set the part, its length and the line under the title',
-            typed and value(r, 'Start of the part') == '0:11.50' and value(r, 'End of the part') == '0:15.00' and '00:03.50' in typed,
+    r.check('typed times set the part, its length and the size line in the footer',
+            typed and value(r, 'Start of the part') == '0:11.50' and value(r, 'End of the part') == '0:15.00' and '3.5 s video' in typed,
             [value(r, 'Start of the part'), value(r, 'End of the part'), (typed or '')[:200]])
     r.shot('export-part-typed')
 
     target = r.work / 'part.mp4'
-    if LINUX:
-        # What Nuzky 0.1.22 remembers from an AppImage's failed export.
-        r.s.run("""localStorage.setItem('nuzky.exportFolders', JSON.stringify({'': '/tmp/.mount_Nuzky_fCMAaf/usr'}))""")
     offered, job = export_to(r, target)
-    r.check('Export… names the file after the project and the part', offered and offered.endswith('0m11s-0m15s.mp4'), offered)
+    r.check('File name names the file after the project and the part', offered and offered.endswith('0m11s-0m15s'), offered)
     if LINUX:
-        r.check('without a Videos folder Export… starts in the home folder, not in the AppImage it once failed in', offered and Path(offered).parent == Path.home(), offered)
+        started = r.s.run('return window.__nuzky.foldersAsked[0] ?? null')
+        r.check('without a Videos folder Save to starts in the home folder, not in the AppImage it once failed in', started and Path(started) == Path.home(), started)
     r.check('the part exports', job and job['status'] == 'done' and target.exists(), job)
     r.shot('export-part-done')
     probe = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames,duration,r_frame_rate',
@@ -164,7 +164,7 @@ def export_part(r):
     worst = max((abs(a - b) for a, b in zip(part_sound, expected)), default=1)
     loud = max((abs(v) for v in part_sound), default=0)
     r.check('the sound alone of the part holds 3.5 s of the timeline\'s own samples from 4.1 s, talk and music',
-            ok and offered and offered.endswith('0m04s-0m07s.wav') and len(part_sound) == 168_000 * 2 and worst < 1e-4 and loud > 0.05,
+            ok and offered and offered.endswith('0m04s-0m07s') and len(part_sound) == 168_000 * 2 and worst < 1e-4 and loud > 0.05,
             [whole_job, part_job, offered, len(part_sound), worst, loud])
 
     # A selected clip: Part starts as the time it takes on the timeline.

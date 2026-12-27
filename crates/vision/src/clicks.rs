@@ -103,9 +103,9 @@ pub fn plan(project: &Project, clip_id: &str, scale: Option<f32>, only: Option<&
     })?;
     let base = framing(clip);
     ensure!(
-        base.rotation.rem_euclid(360.0) == 0.0 && base.scale >= 0.999,
-        "NOT_FRAMED: the picture is turned or smaller than the frame. Zoom on clicks needs it upright, fitting or \
-         filling the frame"
+        base.rotation.rem_euclid(360.0) == 0.0 && base.scale >= 0.999 && clip.flips() == [false; 2],
+        "NOT_FRAMED: the picture is turned, flipped or smaller than the frame. Zoom on clicks needs it upright, \
+         unflipped, fitting or filling the frame"
     );
     plan_for(&project.canvas, clip, asset, &pointer, &base, scale, only)
 }

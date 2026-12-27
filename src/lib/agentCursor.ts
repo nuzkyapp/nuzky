@@ -51,6 +51,8 @@ interface AgentCursorState {
   label: { left: boolean; dy: number };
   /** The clip the pointer clicked, which the inspector shows while the agent works; the user's selection stays theirs. */
   inspected: string | null;
+  /** The clips the agent's last change added or changed, outlined dashed in its colour until the run ends. */
+  recent: { ids: Set<string>; color: string } | null;
 }
 
 /** The label's place under the tip, and its height. */
@@ -73,6 +75,7 @@ export const useAgentCursor = create<AgentCursorState>(() => ({
   glyph: "arrow",
   label: { left: false, dy: LABEL_DY },
   inspected: null,
+  recent: null,
 }));
 
 export function setAgentPointer(on: boolean) {
@@ -82,7 +85,7 @@ export function setAgentPointer(on: boolean) {
 }
 
 /** The agent's name from its MCP client's, or the AI panel's agent, which runs in Nuzky. */
-function who(client: string | null): { name: string; color: string } {
+export function who(client: string | null): { name: string; color: string } {
   const c = (client ?? "").toLowerCase();
   const panel = useAgent.getState();
   const name = c.includes("claude")
@@ -336,7 +339,8 @@ async function click(el: HTMLElement | null, place: string) {
   const ok = el.isConnected && !dialogOpen();
   if (ok) {
     went(place);
-    if (el.getAttribute("aria-selected") === "false") el.click();
+    // The library folded into its rail would open over the preview, so the pointer only points at its tab there.
+    if (el.getAttribute("aria-selected") === "false" && !el.closest("[data-folded]")) el.click();
   }
   await up();
   return ok;
@@ -573,11 +577,11 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 function settingsTab(a: Clip, b: Clip) {
   const [ca, cb] = [a.content as Record<string, unknown>, b.content as Record<string, unknown>];
   const differs = (keys: string[]) => keys.some((k) => !same(ca[k], cb[k]));
-  if (!same([a.animIn, a.animOut, a.animLoop], [b.animIn, b.animOut, b.animLoop])) return "animation";
+  if (!same([a.animIn, a.animOut, a.animLoop], [b.animIn, b.animOut, b.animLoop])) return cb.type === "media" ? "video" : "animation";
   if (differs(["text", "style"])) return cb.type === "shape" ? "shape" : "text";
   if (differs(AUDIO)) return "audio";
   if (differs(SPEED)) return "speed";
-  if (differs(["adjust", "lut", "log"]) || !same(a.effects, b.effects)) return "adjust";
+  if (differs(["adjust", "lut", "log"]) || !same(a.effects, b.effects)) return "color";
   return cb.type === "text" || cb.type === "shape" || cb.type === "graphic" ? "transform" : "video";
 }
 
@@ -959,6 +963,30 @@ useEditor.subscribe((s, prev) => {
   }
   queue.push({ before: prev.snap.project, after: s.snap.project });
   void pump();
+});
+
+function changedClips(before: Project, after: Project): Set<string> {
+  const was = new Map(before.tracks.flatMap((t) => t.clips.map((c) => [c.id, { clip: c, track: t.id }] as const)));
+  const ids = new Set<string>();
+  const onlySlid: string[] = [];
+  for (const t of after.tracks)
+    for (const c of t.clips) {
+      const a = was.get(c.id);
+      if (!a || a.track !== t.id || JSON.stringify({ ...a.clip, startUs: 0 }) !== JSON.stringify({ ...c, startUs: 0 })) ids.add(c.id);
+      else if (a.clip.startUs !== c.startUs) onlySlid.push(c.id);
+    }
+  if (ids.size === 0) for (const id of onlySlid) ids.add(id);
+  return ids;
+}
+
+useEditor.subscribe((s, prev) => {
+  if (!agentRun(s.aiRun) || s.snap?.sessionEpoch !== prev.snap?.sessionEpoch) {
+    if (useAgentCursor.getState().recent) useAgentCursor.setState({ recent: null });
+    return;
+  }
+  if (!s.snap || !prev.snap || s.snap.revision <= prev.snap.revision) return;
+  const ids = changedClips(prev.snap.project, s.snap.project);
+  if (ids.size) useAgentCursor.setState({ recent: { ids, color: who(s.snap.openRunAgent).color } });
 });
 
 // A resized window moves the timeline under a resting pointer, so it goes back over the lanes.

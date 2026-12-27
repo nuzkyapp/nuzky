@@ -34,6 +34,8 @@ function holeOf(el: Element | null): Hole | null {
 const rounded = ({ x, y, w, h, r }: Hole) =>
   `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
 
+const overlaps = (a: Hole, b: Hole) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
 const last = (selector: string | undefined) => (selector ? ([...document.querySelectorAll(selector)].pop() ?? null) : null);
 
 /**
@@ -122,7 +124,8 @@ function Spotlight({ step }: { step: TourStep }) {
       const key = `${JSON.stringify([holes, video])} ${window.innerWidth} ${window.innerHeight} ${box.offsetWidth} ${box.offsetHeight}`;
       if (key === drawn) return;
       drawn = key;
-      dim.current.setAttribute("d", `M0 0H${window.innerWidth}V${window.innerHeight}H0Z${holes.map((h) => (h ? rounded(h) : "")).join("")}`);
+      const separate = holes.filter((h, i): h is Hole => !!h && !holes.slice(0, i).some((o) => o && overlaps(h, o)));
+      dim.current.setAttribute("d", `M0 0H${window.innerWidth}V${window.innerHeight}H0Z${separate.map(rounded).join("")}`);
       holes.forEach((h, i) => {
         const ring = rings.current[i];
         if (!ring) return;
@@ -165,7 +168,7 @@ function Spotlight({ step }: { step: TourStep }) {
         e.stopPropagation();
         endTour();
       } else if (e.key === "Tab") {
-        const items = [...focusables(card.current), ...focusables(last(def.target)), ...focusables(last(def.extra))];
+        const items = [...new Set([...focusables(card.current), ...focusables(last(def.target)), ...focusables(last(def.extra))])];
         if (!items.length) return;
         e.preventDefault();
         const i = items.indexOf(document.activeElement as HTMLElement);

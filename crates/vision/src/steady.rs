@@ -35,6 +35,8 @@ impl<'a> Steadied<'a> {
 
     /// How the picture of `clip` is steadied `u` into it; `None` when it shows as recorded.
     pub(crate) fn warp(&mut self, clip: &Clip, u: i64) -> Option<Warp> {
-        self.cameras.warp(self.project, clip, source_time(clip, clip.start_us + u))
+        self.cameras
+            .warp(self.project, clip, source_time(clip, clip.start_us + u))
+            .map(|warp| warp.flipped(clip.flips()))
     }
 }

@@ -68,8 +68,8 @@ def connect(r):
     theirs = clipboard() if not LINUX else None
     agent = None
     try:
-        # Connect agent lives in the AI panel's agent menu: AI in the top bar, the agent's name, then the item.
-        r.check('AI in the top bar opens the panel', click(r, 'AI', "document.querySelector('header')")
+        # Connect agent lives in the AI panel's agent menu: Ask AI in the top bar, the agent's name, then the item.
+        r.check('Ask AI in the top bar opens the panel', click(r, 'Ask AI', "document.querySelector('header')")
                 and wait(lambda: r.s.run("return !!document.querySelector('aside[aria-label=AI]')"), 5))
         r.check('its agent menu offers to connect an agent outside Nuzky',
                 r.s.run("document.querySelector('aside[aria-label=AI] button[title=\"Choose the agent\"]').click(); return true")

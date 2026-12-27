@@ -5,7 +5,7 @@ import { send, sendBlocked, useAgent } from "./agent";
 import { api, errorText, plainError } from "./api";
 import { listed as names } from "./beatText";
 import { useDock } from "./dock";
-import { PLUGIN_RUN, aiLocked, editClips, editedAt, enqueue, stopAiRun, undoAction, useEditor, type Toast } from "./store";
+import { PLUGIN_RUN, aiLocked, editClips, editedAt, enqueue, openLibrary, stopAiRun, undoAction, useEditor, type Toast } from "./store";
 import { openTimeline } from "./timelines";
 import { openTimelineOf } from "./timelineViews";
 import { BUILT_IN_EFFECTS, type EffectKind, type EffectParam, type PluginEffect } from "./effects";
@@ -458,7 +458,10 @@ useEditor.subscribe((s, prev) => {
 /** Shows the plugin in the inspector, from the Plugins tab or the launcher. */
 export function openPlugin(id: string | null) {
   usePlugins.setState({ open: id, preview: null });
-  if (id) useEditor.setState({ panelTab: "plugins", cut: null });
+  if (id) {
+    useEditor.setState({ cut: null });
+    openLibrary("plugins");
+  }
 }
 
 /** Where a plugin's effects are added. */

@@ -78,7 +78,8 @@ pub fn reframe(
     let every = LOOK_EVERY_US.max(total / MAX_LOOKS as i64);
     let solos: Vec<_> = clips.iter().map(|(clip, asset)| solo(project, clip, asset, LOOK_SIDE)).collect();
     // A screen recording follows the pointer it kept, not a face.
-    let pointers: Vec<Option<Pointer>> = clips.iter().map(|(_, asset)| Pointer::of(asset)).collect();
+    let pointers: Vec<Option<Pointer>> =
+        clips.iter().map(|(clip, asset)| Pointer::of(asset).filter(|_| clip.flips() == [false; 2])).collect();
     // Each look also draws the frames its decoder reads on the way from the look before, from the clip's start for
     // the first and on to its end for the last, so a cut anywhere is found without seeking again.
     let steps: Vec<i64> = clips.iter().map(|(_, asset)| frame_step(asset, every)).collect();
@@ -229,8 +230,11 @@ pub fn reframe(
             // tell its bars from its picture takes the narrowest of the clip's.
             let bars: Vec<Crop> = shot_looks.iter().filter_map(|(_, l)| l.bars).collect();
             let bars = if bars.is_empty() { mine.iter().filter_map(|(_, l)| l.bars).collect() } else { bars };
-            let crop = without_bars(own.crop, bars.into_iter());
-            let placement = Placement::cropped(&project.canvas, &canvas, asset, &own, crop);
+            // The looks are at the picture as its flips show it, the crop is kept on the picture as recorded.
+            let own = own.flipped(clip.flips());
+            let shown = without_bars(own.crop, bars.into_iter());
+            let placement = Placement::cropped(&project.canvas, &canvas, asset, &own, shown);
+            let crop = shown.map(|crop| crop.flipped(clip.flips()));
             // Only the faces the crop leaves can be followed.
             let [left, top, right, bottom] = placement.visible;
             let shown = |f: &&Face| (left..=right).contains(&f.at[0]) && (top..=bottom).contains(&f.at[1]);
@@ -678,6 +682,8 @@ pub(crate) fn update(clip_id: &str, transform: Transform) -> EditCmd {
         log: None,
         lut: None,
         shape_style: None,
+        flip_horizontal: None,
+        flip_vertical: None,
     }
 }
 

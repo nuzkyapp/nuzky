@@ -16,13 +16,13 @@ async function start(dialog: "files" | "folder" | "save"): Promise<string | null
   }
 }
 
-/** Asks for files or a folder, starting where the last ones were picked, on Windows at first in Videos. Null when cancelled. */
+/** Asks for files or a folder, starting in `defaultPath`, else where the last ones were picked, on Windows at first in Videos. Null when cancelled. */
 export async function pickFiles<T extends OpenDialogOptions>(options: T): Promise<OpenDialogReturn<T> | null> {
   const folder = await start(options.directory ? "folder" : "files");
   if (folder === false) return null;
-  const picked = await open<T>({ ...options, defaultPath: folder ?? undefined });
+  const picked = await open<T>({ ...options, defaultPath: options.defaultPath ?? folder ?? undefined });
   const [first] = [picked].flat();
-  if (WINDOWS && first) localStorage.setItem(KEY, options.directory ? first : first.replace(/[^\\/]*$/, ""));
+  if (WINDOWS && first && !options.defaultPath) localStorage.setItem(KEY, options.directory ? first : first.replace(/[^\\/]*$/, ""));
   return picked;
 }
 

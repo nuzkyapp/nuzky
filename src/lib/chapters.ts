@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "./api";
 import { anyAgent, send, sendBlocked, useAgent } from "./agent";
 import { useDock } from "./dock";
 import { useSpeech } from "./speech";
-import { aiLocked, projectDuration, useEditor } from "./store";
+import { aiLocked, openLibrary, projectDuration, useEditor } from "./store";
 import { closeVoiceover, useVoiceover } from "./voiceover";
 import { FIND_CHAPTERS, MIN_CHAPTERS_VIDEO_US, renamed } from "./transcript";
 import type { ChapterList } from "./types";
@@ -31,7 +31,7 @@ export function chaptersBlocked(): string | null {
 export function openChapters(focus: number | null = null) {
   if (chaptersBlocked()) return;
   if (useVoiceover.getState().phase !== "closed") void closeVoiceover();
-  useEditor.setState({ panelTab: "transcript" });
+  openLibrary("transcript");
   useChapters.setState({ open: true, focus });
 }
 

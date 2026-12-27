@@ -2,6 +2,7 @@ import { Feather, Plus, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as Press, type ReactNode } from "react";
 import { api } from "../../lib/api";
 import { followPointer } from "../../lib/drag";
+import { flipTransform, flipsOf } from "../../lib/flip";
 import { alongMask, maskHalf, sidesOf, type Pt } from "../../lib/hit";
 import { masksOf } from "../../lib/keyframes";
 import { LIMITS } from "../../lib/limits";
@@ -12,6 +13,8 @@ import { editClip, findClip, setClipTransform, transformAtPlayhead, useAiLocked,
 import type { Clip, Mask } from "../../lib/types";
 
 const HANDLE = 10;
+/** The round handles that turn and soften a mask. */
+const DISC = 18;
 const BAR = 18;
 const GAP = 26;
 const POINT = 12;
@@ -32,7 +35,7 @@ export function MaskOverlay({ width, height, bleed }: { width: number; height: n
   const clip = useEditor((s) => (s.selection.length === 1 && s.snap ? findClip(s.snap.project, s.selection[0])?.clip : undefined));
   const timeUs = useEditor((s) => (s.playing ? null : s.timeUs));
   const locked = useAiLocked();
-  const masks = clip && timeUs !== null ? masksOf(transformAtPlayhead(clip, timeUs)) : [];
+  const masks = clip && timeUs !== null ? masksOf(flipTransform(transformAtPlayhead(clip, timeUs), flipsOf(clip))) : [];
   const index = useHeldMask(clip?.id ?? null, masks.length);
   if (!clip || timeUs === null || locked || index < 0) return null;
   return <Handles key={`${clip.id}:${index}`} clip={clip} index={index} mask={masks[index]} timeUs={timeUs} width={width} height={height} bleed={bleed} />;
@@ -113,7 +116,7 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
       const next = dragMask(frame, base, grip, from, to, tol, latest.shiftKey);
       setLive({ mask: next, grip });
       const { x, y, width, height, rotation, feather } = next;
-      last = typeof grip === "object" ? reshape(before, base, pathPoints(frame, base, grip.point, from, to), key) : setClipTransform(clip.id, (t) => maskValues(t, index, { x, y, width, height, rotation, feather }), key);
+      last = typeof grip === "object" ? reshape(before, base, pathPoints(frame, base, grip.point, from, to), key) : setClipTransform(clip.id, (t) => maskValues(t, index, { x, y, width, height, rotation, feather }, flipsOf(before)), key);
     };
     const end = () => {
       cancelAnimationFrame(raf);
@@ -167,12 +170,12 @@ function Handles({ clip, index, mask: saved, timeUs, width, height, bleed }: { c
   };
 
   const pad = HANDLE / 2 + 1;
-  const pin = ([x, y]: Pt): Pt => [Math.max(pad - bleed.x, Math.min(width + bleed.x - pad, x)), Math.max(pad - bleed.y, Math.min(height + bleed.y - pad, y))];
+  const pin = ([x, y]: Pt, room = pad): Pt => [Math.max(room - bleed.x, Math.min(width + bleed.x - room, x)), Math.max(room - bleed.y, Math.min(height + bleed.y - room, y))];
   const [hw, hh] = maskHalf(screen, mask);
   const [bx, by] = [hw + (path ? PATH_PAD : 0), (hasHeight(mask.kind) ? hh : 0) + (path ? PATH_PAD : 0)];
   const on = (p: Pt) => maskPoint(screen, mask, p);
   const { closed, lines } = maskOutline(screen, mask);
-  const [turn, soft] = [pin(on([0, -by - GAP])), pin(on([0, by + GAP + (mask.feather * Math.min(...sidesOf(screen))) / 2]))];
+  const [turn, soft] = [pin(on([0, -by - GAP]), DISC / 2 + 1), pin(on([0, by + GAP + (mask.feather * Math.min(...sidesOf(screen))) / 2]), DISC / 2 + 1)];
   const angle = angleOf(screen[0], screen[1]) + mask.rotation;
   const clipId = `mask-frame-${clip.id}`;
   const bars = [
@@ -276,7 +279,7 @@ const angleOf = (a: Pt, b: Pt) => (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) /
 function Knob({ at: [x, y], title, grip, says, onPointerDown, children }: { at: Pt; title: string; grip: string; says: string | null; onPointerDown: (e: Press) => void; children: ReactNode }) {
   return (
     <>
-      <div role="presentation" title={title} data-mask-handle={grip} onPointerDown={onPointerDown} className={`pointer-events-auto absolute flex size-[18px] items-center justify-center rounded-full border border-black/60 bg-fg text-black ${grip === "rotate" ? "cursor-grab" : "cursor-ns-resize"}`} style={{ left: x - 9, top: y - 9 }}>
+      <div role="presentation" title={title} data-mask-handle={grip} onPointerDown={onPointerDown} className={`pointer-events-auto absolute flex size-[18px] items-center justify-center rounded-full border border-black/60 bg-fg text-black ${grip === "rotate" ? "cursor-grab" : "cursor-ns-resize"}`} style={{ left: x - DISC / 2, top: y - DISC / 2 }}>
         {children}
       </div>
       {says && (

@@ -6,7 +6,7 @@ import json, shutil, subprocess, time, urllib.error, urllib.parse, urllib.reques
 from pathlib import Path
 
 from e2e.harness import ROOT, Session, close_window, flow, leave_editor, wait
-from e2e.home import resize
+from e2e.home import TYPE, resize
 
 SERVER = ROOT / 'account/.next/standalone/server.js'
 EMAIL, PASSWORD = 'creator@example.test', 'cutting-reels-42'
@@ -145,17 +145,15 @@ def account(r):
                 and not stored(r), view(r))
         shot(r, 'signed-out')
         close_settings(r)
-        r.s.run("document.querySelector('header button[aria-label^=\"Settings\"]').click()")
-        wait(lambda: r.s.run("return !!document.querySelector('[data-settings] input[type=search]')"), 5)
-        r.s.run("document.querySelector('[data-settings] input[type=search]').focus()")
-        r.s.run("""const field = document.querySelector('[data-settings] input[type=search]');
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'sign in');
-            field.dispatchEvent(new Event('input', {bubbles: true}));""")
-        r.check('searching "sign in" finds the Nuzky account',
-                wait(lambda: r.s.run("return [...document.querySelectorAll('[data-settings] [data-results] button')].map((b) => b.innerText.split('\\n')[0])")[:1] == ['Nuzky account'], 5),
-                r.s.run("return [...document.querySelectorAll('[data-settings] [data-results] button')].map((b) => b.innerText)"))
-        r.key('Enter')
-        r.check('Enter on it shows Settings › Account with Continue with Google on the keyboard',
+        r.s.run('document.activeElement?.blur()')
+        r.key('k', ctrlKey=True)
+        wait(lambda: r.s.run("return !!document.querySelector('[role=combobox]')"), 5)
+        r.s.run(TYPE, '[role=combobox]', 'sign in')
+        found = "return [...document.querySelectorAll('#launcher-list [role=group][aria-label=Settings] [role=option]')].map((o) => o.textContent)"
+        r.check('the palette finds the Nuzky account by "sign in"',
+                wait(lambda: (r.s.run(found) or [''])[0].startswith('Nuzky account'), 5), r.s.run(found))
+        r.s.run("document.querySelector('#launcher-list [role=group][aria-label=Settings] [role=option]').click()")
+        r.check('choosing it shows Settings › Account with Continue with Google on the keyboard',
                 wait(lambda: view(r).get('focused') == 'Continue with Google', 5), view(r))
         time.sleep(2.6)  # The light on the row search found fades before the next picture.
 
@@ -173,7 +171,7 @@ def account(r):
         r.check('signing up with the mailed code signs Nuzky in as that email',
                 wait(lambda: EMAIL in view(r).get('text', '') and 'Sign out' in view(r)['text'], 20), view(r))
         authorize = urllib.parse.parse_qs(urllib.parse.urlsplit(visits(r)[0]['url']).query)
-        r.check('after signing in the keyboard is on Open, so Enter cannot sign out', view(r)['focused'] == 'Open', view(r))
+        r.check('after signing in the keyboard is on Open in browser, so Enter cannot sign out', view(r)['focused'] == 'Open in browser', view(r))
         r.check('Nuzky asks for a code with PKCE S256 for its own client and a loopback callback, without Google or prompt',
                 authorize.get('client_id') == ['nuzky-desktop'] and authorize.get('code_challenge_method') == ['S256']
                 and authorize.get('scope') == ['openid email profile offline_access nuzky']

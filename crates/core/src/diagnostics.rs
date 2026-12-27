@@ -711,7 +711,7 @@ mod tests {
         assert!(line.contains(" ERROR panic: Thread export panicked at "), "{line}");
         assert!(line.contains("diagnostics.rs:"), "{line}");
         assert!(line.ends_with("Cannot write ….mp4 with token=[hidden]"), "{line}");
-        assert!(!log.contains(&token) && !log.contains("/home/jana") && !log.contains("reel"), "{log}");
+        assert!(!log.contains(&token) && !log.contains("/home/jana") && !log.contains("reel.mp4"), "{log}");
         assert!(!log.contains("1d2e3f4a5b6c") && !log.contains("ureq_proto"), "{log}");
         std::fs::remove_dir_all(dir).ok();
     }

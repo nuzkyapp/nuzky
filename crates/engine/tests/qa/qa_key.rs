@@ -58,6 +58,7 @@ fn over(dir: &Path, path: &Path, key: ChromaKey) -> Project {
         muted: false,
         hidden: false,
         keep_in_place: false,
+        locked: false,
         clips: vec![clip("top", "top", 0, 2_000_000)],
         translation: None,
     };

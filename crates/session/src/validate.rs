@@ -599,6 +599,8 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             enhance,
             log,
             lut,
+            flip_horizontal,
+            flip_vertical,
             chroma_key,
             cutout,
             stem,
@@ -708,6 +710,11 @@ fn validate_clip(project: &Project, clip: &Clip, kind: TrackKind) -> Result<()> 
             ensure!(
                 picture || (log.is_none() && lut.is_none()),
                 "INVALID_PROJECT: clip {} converts the colour of media without a picture",
+                clip.id
+            );
+            ensure!(
+                picture || !(*flip_horizontal || *flip_vertical),
+                "INVALID_PROJECT: clip {} flips media without a picture",
                 clip.id
             );
             lut_of(clip, lut)?;

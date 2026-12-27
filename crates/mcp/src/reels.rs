@@ -99,7 +99,8 @@ fn ends_sentence(words: &[TimelineWord], i: usize) -> bool {
 }
 
 /// The cut that keeps only the words of `keep` as edit_transcript keep does, with pauses shortened to `pause_us` and
-/// `hesitations` cut. That cut leaves clips without speech alone, so those before and after the clips that play the kept
+/// `hesitations` cut. The reel is a project of its own, so the locks of the source hold no track back in it.
+/// That cut leaves clips without speech alone, so those before and after the clips that play the kept
 /// words go too. With `shots`, which says when to stop, it also looks at the picture where the reel starts and
 /// ends and keeps no silent sliver of a shot before or after an original cut there. The pauses it shortens are
 /// not looked at: reading the picture around each of them decoded about the whole reel, 25 s for a minute of 4K
@@ -112,6 +113,9 @@ fn cut(
     hesitations: &[transcript::Hesitation],
     shots: Option<&dyn Fn() -> bool>,
 ) -> Result<transcript::Cut> {
+    let mut unlocked = project.clone();
+    unlocked.tracks.iter_mut().for_each(|track| track.locked = false);
+    let project = &unlocked;
     let (ranges, _) =
         transcript::speech_cut(project, derived, None, Some(keep), Some(pauses), hesitations, [None, None])?;
     let cut = transcript::plan_cut(project, derived, ranges)?;
@@ -687,6 +691,15 @@ mod tests {
         assert!(assets.iter().all(|a| *a == "talk"), "{assets:?}");
         // The words, 80 ms before and 120 ms after them, and two 600 ms pauses down to 300 ms.
         assert_eq!(reel.duration_us(), 2_400_000 + 80_000 + 120_000 - 2 * 300_000);
+
+        // Locks hold the source, not the reel: a locked title after the words would stay there and make the reel longer.
+        let mut locked = project.clone();
+        let title = serde_json::json!({"type": "addText", "startUs": 18_000_000, "text": "Bye", "style": {"fontSize": 60.0, "color": "#ffffff"}});
+        locked.apply(serde_json::from_value(title).unwrap()).unwrap();
+        locked.tracks.iter_mut().for_each(|t| t.locked = true);
+        let same = cut(&locked, &derived, &[[3, 5]], PauseCut::worth_a_cut(PAUSE), &[], None).unwrap().preview;
+        assert_eq!(same.duration_us(), reel.duration_us());
+        assert!(same.tracks.iter().all(|t| !t.locked));
 
         let mut wide = project.clone();
         wide.tracks[0].clips[0].keyframes =

@@ -7,7 +7,8 @@ import subprocess
 import time
 
 from e2e.harness import AI_EDITING, FIXTURES, Bridge, Session, flow, wait
-from e2e.export_part import DIALOG, EXPORT, close_dialog, open_dialog
+from e2e.export import export_now, save_as
+from e2e.export_part import DIALOG, close_dialog, open_dialog
 
 SNAP = """const s = window.__nuzky.store.getState(); return {
   timelines: s.snap.timelines, revision: s.snap.revision, timeUs: s.timeUs, zoom: s.zoom, playing: s.playing,
@@ -134,10 +135,8 @@ input.dispatchEvent(new Event('input', {bubbles: true})); return true;"""), 5)
     r.s.run(CHECK, 'Timeline 1')
     r.shot('export-both')
     target = r.work / 'Trip.mp4'
-    r.s.run('window.__nuzky.answerNextSave(arguments[0])', str(target))
-    r.s.run(f'{EXPORT}.click()')
-    job = wait(lambda: (j := r.s.run('const s = window.__nuzky.store.getState(); return s.exportJobId && s.jobs[s.exportJobId] || null'))
-               and j['status'] != 'running' and j, 300)
+    save_as(r, target)
+    job = export_now(r)
     files = {name: r.work / f'Trip - {name}.mp4' for name in ('Timeline 1', 'Short')}
     size = lambda path: subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', str(path)],
                                        capture_output=True, text=True).stdout.strip()

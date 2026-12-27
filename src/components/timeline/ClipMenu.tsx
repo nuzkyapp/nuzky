@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Puzzle, Replace, Rows3, Scissors, ScissorsLineDashed, Snowflake, Speech, Trash2, Unlink } from "lucide-react";
+import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, FolderSearch, Layers2, LayoutGrid, ListChecks, Paintbrush, Puzzle, Replace, RotateCwSquare, Rows3, Scissors, ScissorsLineDashed, Snowflake, Speech, Trash2, TrianglesCenterlineDashedHorizontal, TrianglesCenterlineDashedVertical, Unlink } from "lucide-react";
 import { chose } from "../../lib/exit";
 import { shotOf } from "../../lib/shots";
 import { pickAndFill, pickAndRelink, pickAndReplace } from "../panel/assets";
-import { AI_EDITING, MAIN_TRACK, addTransition, transitionsInUse, mainCuts, openCut, sameTransition, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, freezeAtPlayhead, freezeBlocker, isFreeze, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, selectTrack, splitAtPlayhead, splitSoundBlocker, useAiLocked, useEditor } from "../../lib/store";
+import { AI_EDITING, MAIN_TRACK, addTransition, transitionsInUse, mainCuts, openCut, sameTransition, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, flipBlocker, flipSelection, freezeAtPlayhead, freezeBlocker, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, replaceBlocker, rotateBlocker, rotateSelection, selectTrack, splitAtPlayhead, splitSoundBlocker, useAiLocked, useEditor } from "../../lib/store";
 import { editSpeech, speechOf } from "../../lib/readAloud";
 import { SPLITTING, splitSound, useSplitSound } from "../../lib/splitSound";
 import type { Clip } from "../../lib/types";
 import { useKeyLabels } from "../../lib/keys";
-import { Menu, type MenuEntry } from "../ui";
+import { KeyCaps, Menu, type MenuEntry } from "../ui";
 import { TRANSITION_ICONS } from "../panel/TransitionsTab";
 import { copyToTimeline } from "../../lib/timelines";
 import { formatTime } from "../../lib/time";
@@ -39,8 +39,8 @@ function Item({ icon, label, shortcut, disabled, reason, onSelect }: { icon: Rea
       className="group flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg hover:bg-white/[.08] focus-visible:bg-white/[.08] aria-disabled:cursor-not-allowed aria-disabled:text-subtle aria-disabled:hover:bg-transparent aria-disabled:focus-visible:bg-white/[.08]"
     >
       <span className="text-muted group-aria-disabled:text-subtle">{icon}</span>
-      <span className="flex-1">{label}</span>
-      {shortcut && <span className="text-[12px] text-muted group-aria-disabled:text-subtle">{shortcut}</span>}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <KeyCaps chord={shortcut} className="group-aria-disabled:opacity-60" />
     </button>
   );
 }
@@ -123,14 +123,9 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   const detachable = picked.filter((c) => !detachBlocker(project, c));
   const detachReason = n === 1 ? detachBlocker(project, picked[0]) : "None of the selected clips has sound to detach";
   const splitSounds = picked.filter((c) => !splitSoundBlocker(project, c));
-  const replaceReason =
-    n > 1
-      ? "Select one clip to replace its media"
-      : clip.content.type !== "media"
-        ? "Only video, image and sound clips take other media"
-        : isFreeze(clip)
-          ? "A freeze frame holds a frame of its video; freeze a frame of the other media instead"
-          : null;
+  const replaceReason = replaceBlocker(project, selection);
+  const rotateReason = rotateBlocker(project, selection);
+  const flipReason = flipBlocker(project, selection);
   const gone = clip.content.type === "media" && missing.includes(clip.content.assetId) ? project.assets.find((a) => clip.content.type === "media" && a.id === clip.content.assetId) : undefined;
   const copies = clipboard?.length ?? 0;
   const looks = attributeTargets(project, selection, clipboard).reduce((sum, g) => sum + g.clipIds.length, 0);
@@ -160,7 +155,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
     ...offered.map(({ kind, look }) => {
       const Icon = look ? Puzzle : TRANSITION_ICONS[kind];
       const plain = kind === "dissolve" && !look;
-      return { label: look?.name ?? transitionName(kind), icon: <Icon size={14} />, shortcut: plain ? key("addTransition") : undefined, checked: sameTransition(cut?.transition ?? null, { kind, look }), run: () => void addTransition(clip.id, kind, look) };
+      return { label: look?.name ?? transitionName(kind), icon: <Icon size={14} />, keys: plain ? key("addTransition") : undefined, checked: sameTransition(cut?.transition ?? null, { kind, look }), run: () => void addTransition(clip.id, kind, look) };
     }),
     "separator",
     { label: "All transitions…", icon: <LayoutGrid size={14} />, run: () => openCut(clip.id) },
@@ -202,7 +197,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         if ((transitions && item !== transitionItem.current) || (timelineMenu && item !== timelineItem.current)) item.focus({ preventScroll: true });
       }}
       onContextMenu={(e) => e.preventDefault()}
-      className="overlay menu-in fixed z-[110] w-56 rounded-xl p-1"
+      className="overlay menu-in fixed z-[110] w-60 rounded-xl p-1"
       style={{ left: pos.x, top: pos.y, transformOrigin: `${at.x - pos.x}px ${at.y - pos.y}px` }}
     >
       {/* Split takes the selected clips under the playhead, like S. */}
@@ -277,6 +272,9 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         reason={locked ? AI_EDITING : detachReason}
         onSelect={run(() => detachAudio(detachable.map((c) => c.id)))}
       />
+      <Item icon={<RotateCwSquare size={14} />} label="Rotate 90°" disabled={locked || !!rotateReason} reason={locked ? AI_EDITING : rotateReason} onSelect={run(rotateSelection)} />
+      <Item icon={<TrianglesCenterlineDashedVertical size={14} />} label="Flip horizontally" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("horizontal"))} />
+      <Item icon={<TrianglesCenterlineDashedHorizontal size={14} />} label="Flip vertically" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("vertical"))} />
       {n === 1 && speechOf(project, clip) && <Item icon={<Speech size={14} />} label="Change what it says…" disabled={locked} reason={AI_EDITING} onSelect={run(() => editSpeech(clip.id))} />}
       <Item
         icon={<AudioWaveform size={14} />}

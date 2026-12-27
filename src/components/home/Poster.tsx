@@ -1,29 +1,19 @@
 import { useEffect } from "react";
 import { CircleAlert, CircleArrowDown, Film, Lock, Sparkles, TriangleAlert } from "lucide-react";
 import { loadPoster, unreadable, useLibrary } from "../../lib/library";
-import { formatLength } from "../../lib/time";
-import type { LibraryProject, ThumbnailFormat } from "../../lib/types";
+import { formatLabel } from "../../lib/presets";
+import { formatTime } from "../../lib/time";
+import type { LibraryProject } from "../../lib/types";
 import { FadeImg } from "../ui";
 
-const COVER_RATIO: Record<ThumbnailFormat, number> = { cover_9x16: 9 / 16, youtube_16x9: 16 / 9 };
-
-/**
- * The picture's size inside a box of `box` width over height, in the `shown` shape of the poster it shows, or until one
- * arrives, of its cover or else its canvas.
- */
-function frameStyle(p: LibraryProject, box: number, shown: number | null | undefined) {
-  const canvas = p.width > 0 && p.height > 0 ? p.width / p.height : 9 / 16;
-  const ratio = shown ?? (p.cover ? COVER_RATIO[p.cover] : canvas);
+function frameStyle(p: LibraryProject, box: number) {
+  const ratio = p.width > 0 && p.height > 0 ? p.width / p.height : 9 / 16;
   return ratio < box ? { height: "100%", aspectRatio: `${ratio}` } : { width: "100%", aspectRatio: `${ratio}` };
 }
 
-const chip = "flex items-center gap-1 rounded-[5px] bg-black/60 px-1.5 py-[3px] text-[11px] font-medium leading-none text-fg";
+export const POSTER_CHIP = "flex h-[22px] items-center gap-1 rounded-[6px] bg-black/65 px-[7px] text-[11px] font-semibold whitespace-nowrap text-white";
 
-/**
- * The project's picture, its cover or else a frame, in its own shape, centred in a dark box like the preview
- * stage: rendered by the same renderer as the export. While it loads, the frame is an empty shape of the right size.
- */
-export function Poster({ p, box, ai = false, compact = false }: { p: LibraryProject; /** Width over height of the box. */ box: number; ai?: boolean; compact?: boolean }) {
+export function Poster({ p, box, ai = false, compact = false, exporting = false }: { p: LibraryProject; box: number; ai?: boolean; compact?: boolean; exporting?: boolean }) {
   const poster = useLibrary((s) => s.posters[p.path]);
   useEffect(() => loadPoster(p), [p]);
 
@@ -34,19 +24,18 @@ export function Poster({ p, box, ai = false, compact = false }: { p: LibraryProj
         {!compact && <span className="text-[12px]">{p.state === "newer" ? "Update Nuzky to open" : "Can't open"}</span>}
       </div>
     );
-  const frame = frameStyle(p, box, poster?.ratio);
   if (p.state === "empty")
     return (
-      <div className="flex h-full w-full items-center justify-center">
-        <div className="flex flex-col items-center justify-center gap-1.5 rounded-[3px] border border-dashed border-white/15 text-muted" style={frame}>
+      <div className="flex h-full w-full items-center justify-center p-[12%]">
+        <div className="flex max-h-full max-w-full flex-col items-center justify-center gap-1.5 rounded-[3px] border border-dashed border-white/15 text-muted" style={frameStyle(p, box)}>
           <Film size={compact ? 13 : 17} />
           {!compact && <span className="text-[11px]">Empty project</span>}
         </div>
       </div>
     );
   return (
-    <div className="flex h-full w-full items-center justify-center">
-      <div className={`relative overflow-hidden bg-white/[.04] ${p.state === "busy" ? "opacity-35" : ""}`} style={frame}>
+    <>
+      <div className={`absolute inset-0 bg-white/[.04] ${p.state === "busy" ? "opacity-35" : ""}`}>
         {poster?.url ? (
           <FadeImg src={poster.url} alt="" draggable={false} className="h-full w-full object-cover" />
         ) : (
@@ -58,22 +47,24 @@ export function Poster({ p, box, ai = false, compact = false }: { p: LibraryProj
         )}
       </div>
       {!compact && (
-        // The chips keep the card's corners, whatever the picture's shape, so a row of cards lines its lengths up.
-        <div className="absolute inset-x-2 bottom-2 flex flex-row-reverse flex-wrap-reverse justify-between gap-1">
-          {p.state !== "busy" && <span className={`tabular ${chip}`}>{p.timelines > 1 ? `${p.timelines} timelines` : formatLength(p.durationUs)}</span>}
-          {(ai || p.state === "missing") && (
-            <span className={`whitespace-nowrap ${chip}`}>
-              {ai ? <Sparkles size={11} className="text-accent" /> : <TriangleAlert size={11} className="text-warn" />}
-              {ai ? "AI" : `${p.missing} missing`}
-            </span>
-          )}
+        <div className="absolute inset-x-2.5 bottom-2.5 z-[1] flex flex-wrap-reverse items-end justify-between gap-1">
+          <span className="flex flex-wrap gap-1">
+            {!exporting && p.width > 0 && p.height > 0 && <span className={`tabular ${POSTER_CHIP}`}>{formatLabel(p.width, p.height)}</span>}
+            {!exporting && (ai || p.state === "missing") && (
+              <span className={POSTER_CHIP}>
+                {ai ? <Sparkles size={11} className="text-accent" /> : <TriangleAlert size={11} className="text-warn" />}
+                {ai ? "AI" : `${p.missing} missing`}
+              </span>
+            )}
+          </span>
+          {p.state !== "busy" && <span className={`timecode ${POSTER_CHIP} min-w-[50px] justify-center`}>{p.timelines > 1 ? `${p.timelines} timelines` : formatTime(p.durationUs, false)}</span>}
         </div>
       )}
       {!compact && p.state === "busy" && (
-        <span className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap ${chip}`}>
+        <span className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 ${POSTER_CHIP}`}>
           <Lock size={11} /> In use
         </span>
       )}
-    </div>
+    </>
   );
 }

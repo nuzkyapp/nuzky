@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Link2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { closeSource, openSource, useSource } from "../../lib/source";
 import { usedAssets, useEditor } from "../../lib/store";
@@ -13,6 +13,7 @@ import { FadeImg, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
 import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
 import { EmptyShots, useEmptyShots } from "./EmptyShots";
 import { ariaKeys, useKeyLabels } from "../../lib/keys";
+import { BrandIcon, brandColor } from "../BrandIcons";
 import { MAC, WINDOWS } from "../../lib/system";
 
 /** Round action on a media tile; no blur, so a grid of them stays cheap to paint. */
@@ -104,16 +105,18 @@ function MediaItem({ asset }: { asset: Asset }) {
               <Check size={10} strokeWidth={3} />
             </span>
           )}
-          <button
-            type="button"
-            aria-label={`Remove ${asset.name}`}
-            title="Remove from project, with its clips"
-            onClick={() => removeAsset(asset)}
-            {...lockedProps(lock)}
-            className={`absolute top-1.5 right-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-danger aria-disabled:hover:text-white ${QUIET_ACTION}`}
-          >
-            <Trash2 size={14} />
-          </button>
+          <span className="absolute top-1.5 right-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+            <button
+              type="button"
+              aria-label={`Remove ${asset.name}`}
+              title="Remove from project, with its clips"
+              onClick={() => removeAsset(asset)}
+              {...lockedProps(lock)}
+              className={`hover:text-danger aria-disabled:hover:text-white ${QUIET_ACTION}`}
+            >
+              <Trash2 size={14} />
+            </button>
+          </span>
           {missing ? (
             <div className="absolute inset-x-0 bottom-0 p-1.5">
               <button
@@ -197,7 +200,7 @@ function YoutubeTile({ compact = false, className = "" }: { compact?: boolean; c
       {...lockedProps(lock)}
       className={`flex h-9 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-white/[.055] px-4 text-[13px] font-semibold text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] transition-colors duration-[120ms] ease-out hover:bg-white/[.09] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-white/[.055] ${compact ? "@max-[380px]:w-9 @max-[380px]:px-0" : ""} ${className}`}
     >
-      <Link2 size={16} className="shrink-0 text-muted" />
+      <BrandIcon brand="youtube" size={16} color={brandColor("youtube")} />
       <span className={compact ? "@max-[380px]:hidden" : ""}>From YouTube</span>
     </button>
   );
