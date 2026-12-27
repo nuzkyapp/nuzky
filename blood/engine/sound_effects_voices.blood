@@ -40,10 +40,10 @@ priv fn shape_hz(bin: u64) -> f64 { bin.to_f64() * RATE / SHAPE_FFT.to_f64() }
 
 /// 0 below `from_`, 1 above `to`, on the scale of octaves.
 priv fn rise(hz: f64, from_: f64, to: f64) -> f64 {
-    let hz = std.f64.max(hz, 1.0)
-    if hz <= from_ { return 0.0 }
-    if hz >= to { return 1.0 }
-    0.5 - 0.5 * std.f64.cos(std.f64.PI * std.f64.clamp(std.f64.log2(hz / from_) / std.f64.log2(to / from_), 0.0, 1.0))
+    let at = std.f64.max(hz, 1.0)
+    if at <= from_ { return 0.0 }
+    if at >= to { return 1.0 }
+    0.5 - 0.5 * std.f64.cos(std.f64.PI * std.f64.clamp(std.f64.log2(at / from_) / std.f64.log2(to / from_), 0.0, 1.0))
 }
 
 /// A hill of `db` at `at` Hz, about `octaves` wide.

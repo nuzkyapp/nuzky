@@ -353,7 +353,7 @@ priv fn Mixer.run_around(mut m: Mixer, project: nz.model.Project, track: nz.mode
 }
 
 /// The gain of ducking, which stays the same for long.
-struct Duck { db: f32, share: f32, gain: f32 }
+@derive(Copy) struct Duck { db: f32, share: f32, gain: f32 }
 
 fn Duck.new(db: f32) -> Duck { Duck { db, share: 0.0, gain: 1.0 } }
 

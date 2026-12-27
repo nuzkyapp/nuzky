@@ -81,10 +81,10 @@ pub fn measure<S: nz.engine.audio.Sound>(samples: S, progress: (f32) -> () fails
             let (l, r) = (sound_only(samples.at(2 * frame)), sound_only(samples.at(2 * frame + 1)))
             let y = left_pass.run(left_shelf.run(l.to_f64()))
             power += y * y
-            peak = std.f32.max(peak, l.abs())
+            if l.abs() > peak { peak = l.abs() }
             y = right_pass.run(right_shelf.run(r.to_f64()))
             power += y * y
-            peak = std.f32.max(peak, r.abs())
+            if r.abs() > peak { peak = r.abs() }
         }
         blocks.push([(power / BLOCK.to_f64()).to_f32(), peak])
         if index % 100 == 99 { progress(index.to_f32() / all.to_f32())? }
@@ -97,12 +97,12 @@ pub fn measure<S: nz.engine.audio.Sound>(samples: S, progress: (f32) -> () fails
 /// The blocks of `share` of `wet` mixed into `dry`, two versions of one sound in step with each other, as Reduce echo plays
 /// them. The level adds as for the same sound, the peak is at most the mixed peaks.
 fn blend(dry: [[f32; 2]], wet: [[f32; 2]], share: f32) -> Vec<[f32; 2]> {
-    let share = std.f32.clamp(share, 0.0, 1.0)
+    let part = std.f32.clamp(share, 0.0, 1.0)
     let out: Vec<[f32; 2]> = []
     for i in 0..std.num.min(dry.len(), wet.len()) {
         let (d, w) = (dry[i], wet[i])
-        let amplitude = (1.0 - share) * d[0].sqrt() + share * w[0].sqrt()
-        out.push([amplitude * amplitude, (1.0 - share) * d[1] + share * w[1]])
+        let amplitude = (1.0 - part) * d[0].sqrt() + part * w[0].sqrt()
+        out.push([amplitude * amplitude, (1.0 - part) * d[1] + part * w[1]])
     }
     out
 }

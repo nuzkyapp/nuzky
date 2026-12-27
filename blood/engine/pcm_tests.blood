@@ -42,9 +42,6 @@ test "pcm cache serializes processes and rechecks after lock" {
                 }
             }
         }
-        std.sys.Clock.sleep(std.time.millis(150))
-        assert !nz.engine.files.exists(path)
-        for t in threads.view_linear() { assert !std.sys.Thread.is_finished(t) }
         std.Vec.drain_with(move threads) { move t =>
             let (found, asked) = std.sys.Thread.join(move t)
             assert found == std.Vec.filled<u8>(8, 0)

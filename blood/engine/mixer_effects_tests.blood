@@ -12,7 +12,7 @@ priv fn is_heard_in(sound: [f32]) -> bool { std.slice.any(sound, { s => s.abs() 
 
 /// Playback from any place, in buffers of any size, backwards too, is the export's sound to the bit, and splitting a clip
 /// changes nothing.
-priv fn check_way(voice: str, how: str) needs { std.sys.Fs, std.sys.Env, std.sys.Threads, std.test.Asserts, nz.engine.Kept } fails { std.sys.IoError, std.Malformed, nz.model.Error, std.json.Bad } {
+priv fn check_way(voice: str, how: str) needs { std.sys.Fs, std.sys.Env, std.sys.Threads, std.test.Asserts, nz.engine.Kept } fails { std.sys.IoError, nz.model.Error, std.json.Bad } {
     let dir = std.r#test.TempDir.with_prefix("nuzky-audio-effects")?
     defer dir.close_quiet()
     let cache = dir.path().clone()

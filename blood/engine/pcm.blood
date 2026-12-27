@@ -305,12 +305,12 @@ pub fn waveform_peaks(cache_dir: str, asset: nz.model.Asset, stem: nz.model.Stem
     let stored = peaks_for(cache)
     let .Ok(stat) = (try nz.engine.files.metadata(cache)) else { return (read_bytes(stored, from_, to) ?? [], false) }
     let total = peak_count(stat.len)
-    let to = std.num.min(to, total)
-    if from_ >= to { return ([], true) }
-    if (try nz.engine.files.metadata(stored)) is .Ok(known) && known.len == total { return (read_bytes(stored, from_, to)?, true) }
+    let last = std.num.min(to, total)
+    if from_ >= last { return ([], true) }
+    if (try nz.engine.files.metadata(stored)) is .Ok(known) && known.len == total { return (read_bytes(stored, from_, last)?, true) }
     let pcm = Pcm.open(cache)?
     defer Pcm.close(move pcm)
-    let end = std.num.min(to * PEAK_FRAMES, pcm.frames())
+    let end = std.num.min(last * PEAK_FRAMES, pcm.frames())
     (peaks_within(pcm.samples(), from_ * PEAK_FRAMES, std.num.max(end, from_ * PEAK_FRAMES)), true)
 }
 
