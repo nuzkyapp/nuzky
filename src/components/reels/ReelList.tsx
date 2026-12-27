@@ -239,6 +239,7 @@ function useHasAi() {
 /** Why Nuzky cannot look by itself now, or null, following the jobs and the transcript it depends on. */
 function useHereBlocked() {
   useReels((s) => s.here ?? s.finding);
+  useReels((s) => s.job);
   useReels((s) => s.transcript);
   return useEditor(() => findHereBlocked());
 }
@@ -518,7 +519,7 @@ export function ReelList({ height }: { height: number }) {
                   ]}
                 />
               </div>
-              <MakeButton picked={picked} blocker={missingText && "Put the missing media back first"} />
+              <MakeButton picked={picked} blocker={missingText ? "Put the missing media back first" : here ? "Wait until Nuzky finishes looking for reels, or stop it" : null} />
             </div>
           )}
         </div>

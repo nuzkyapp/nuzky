@@ -209,10 +209,12 @@ export function findBlocked(): string | null {
 
 /** Why Nuzky cannot look for reels without an AI now, or null. */
 export function findHereBlocked(): string | null {
-  const { finding, here, transcript } = useReels.getState();
+  const { finding, here, job, transcript } = useReels.getState();
   const { snap, jobs } = useEditor.getState();
   if (here) return "Nuzky is already looking";
   if (finding) return "Wait until your AI finishes looking";
+  // Reels found meanwhile would change the project under the ones being made.
+  if (job) return "Wait until the reels are made";
   const silent = snap && speechBlocker(snap.project);
   if (silent) return silent;
   if (!transcript.words) return transcript.error ?? "Wait until the transcript is read";
@@ -309,7 +311,7 @@ export async function makeReels() {
   const { snap } = useEditor.getState();
   const { words } = useReels.getState().transcript;
   const ids = (snap?.project.reelCandidates ?? []).filter((c) => c.status === "picked" && !moved(c, words)).map((c) => c.id);
-  if (ids.length === 0 || aiLocked() || useReels.getState().job) return;
+  if (ids.length === 0 || aiLocked() || useReels.getState().job || useReels.getState().here) return;
   const epoch = currentEpoch();
   // Picks and trims made just before are part of what is made, also one made while waiting.
   let waited: Promise<void>;
