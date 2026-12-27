@@ -1,0 +1,33 @@
+# The Rust libraries Nuzky keeps, behind a C interface, in one static library with wgpu-native: two Rust libraries in a
+# program would each bring a standard library. scripts/blood-deps.sh puts wgpu-native's source beside a copy of this
+# folder and builds it there.
+[workspace]
+
+[package]
+name = "nuzky-foreign"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+i_overlay = "=9.4.0"
+naga = { version = "=30.0.1", features = ["wgsl-in"] }
+resvg = { version = "=0.48.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu-native = { path = "../wgpu-native" }
+xmlparser = "=0.13.6"
+zyphra-textnorm = { version = "=0.3.2", default-features = false, features = ["lang-cs", "lang-en", "prepass"] }
+
+# The commit the Rust app builds its naga from (docs/BUILDING.md, Patched wgpu).
+[patch.crates-io]
+naga = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+naga-types = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+
+[profile.release]
+debug = false
+strip = "debuginfo"

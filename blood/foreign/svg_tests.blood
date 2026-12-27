@@ -1,0 +1,61 @@
+namespace nz.foreign.svg
+
+priv const RED: str = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'><rect width='4' height='2' fill='#f00'/></svg>"
+
+priv fn drawn(svg: str) -> Vec<u8> needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    let picture = Svg.open(svg)?
+    defer picture.close()
+    picture.draw(1.0, 4, 2)?
+}
+
+test "a picture keeps its size, its clip and how see-through it is" {
+    provide { nz.foreign.Native } {
+        let half = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 1'><clipPath id='c'><rect width='1' height='1'/></clipPath><rect width='2' height='1' fill='#00f' fill-opacity='.5' clip-path='url(#c)'/></svg>"
+        let picture = Svg.open(half)?
+        defer picture.close()
+        assert picture.size() == (2.0, 1.0)
+        let rgba = picture.draw(2.0, 4, 2)?
+        assert rgba.len() == 32
+        assert rgba[0..4].to_vec() == [0, 0, 255, 128]
+        assert rgba[12..16].to_vec() == [0, 0, 0, 0]
+    }
+}
+
+test "a picture reads none of the files it names" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let file = dir.join("red.svg")?
+        std.sys.write_text(file, RED)?
+        let names = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'><image href='$file' width='4' height='2'/></svg>"
+        let all = drawn(names)?
+        assert drawn(RED)?[3] == 255
+        assert !all.any({ v => v != 0 })
+    }
+}
+
+test "what is no picture and what cannot be drawn fail" {
+    provide { nz.foreign.Native } {
+        for text in ["", "no picture", "<svg xmlns='http://www.w3.org/2000/svg'><g>", "<html/>"] {
+            assert (try drawn(text)) is .Err(_)
+        }
+        let picture = Svg.open(RED)?
+        defer picture.close()
+        assert (try picture.draw(1.0, 0, 2)) is .Err(e) && e.message == "a picture cannot be 0×2 px"
+    }
+}
+
+priv fn times(n: u64, text: str) -> str {
+    let out = ""
+    for _ in 0..n { out.push(text) }
+    out
+}
+
+test "a picture nested without end fails instead of ending the program" {
+    provide { nz.foreign.Native } {
+        let nested = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'>${times(50000, "<g>")}${times(50000, "</g>")}</svg>"
+        assert (try drawn(nested)) is .Err(e) && e.message.contains("maximum number of SVG elements")
+        let flat = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'>${times(5000, "<g><rect width='4' height='2' fill='#f00'/></g>")}</svg>"
+        assert drawn(flat)? == drawn(RED)?
+    }
+}

@@ -1,0 +1,10 @@
+/// The Rust libraries Nuzky keeps, behind the C interface of `native/`. `scripts/blood-deps.sh foreign` builds them.
+Package {
+    name: "nz.foreign"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["nzf_*"]
+        common: Link { libs: ["nuzky_foreign"], lib_dirs: ["vendor/lib"] }
+        macos: Link { libs: ["objc", "c++"], frameworks: ["Metal", "QuartzCore", "CoreGraphics", "Foundation", "CoreFoundation", "AppKit"] }
+    }
+}

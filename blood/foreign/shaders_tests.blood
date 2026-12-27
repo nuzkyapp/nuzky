@@ -1,0 +1,181 @@
+namespace nz.foreign.shaders
+
+priv const OK: str = "fn effect(p: Pixel) -> vec4<f32> {\n    return vec4<f32>(1.0 - p.color.rgb, p.color.a);\n}\n"
+
+priv fn constant(file: str, name: str) -> str fails { NotFound } {
+    let head = "const $name: &str = r#\""
+    let from = file.find(head)? + head.len()
+    let to = file.find_from("\"#;", from)?
+    file[from..to].clone()
+}
+
+priv fn wrapper(kind: EffectKind) -> Host needs { nz.foreign.Native, std.sys.Fs } fails { nz.foreign.Error, NotFound, std.sys.IoError, std.Malformed } {
+    let file = std.sys.Fs.read_text("crates/engine/src/plugin_effects.rs")?
+    let hdr = constant(std.sys.Fs.read_text("crates/engine/src/gpu.rs")?, "HDR_WGSL")?
+    let own = if kind == .Transition {
+        constant(file, "TRANSITION")?
+    } else {
+        "${constant(file, "EFFECT")?}${constant(file, "READ")?}${constant(file, "EFFECT_PIXEL")?}${constant(file, "SHOWN")?}"
+    }
+    let shared = constant(file, "SHARED")?.replace("nuzky_function", kind.function())
+    Host.new("${constant(file, "COMMON")?}$own$shared$hdr", "fn ${kind.function()}(p: Pixel) -> vec4<f32> { return vec4<f32>(p.uv, 0.0, 1.0); }")?
+}
+
+priv fn why(kind: EffectKind, source: str) -> str needs { nz.foreign.Native, std.sys.Fs } fails { NotFound, std.sys.IoError, std.Malformed, nz.foreign.Error } {
+    let host = wrapper(kind)?
+    try {
+        check(kind, source, host)?
+        "it passes"
+    } catch { nz.foreign.Error { message } => message }
+}
+
+priv fn error(source: str) -> str needs { nz.foreign.Native, std.sys.Fs } fails { NotFound, std.sys.IoError, std.Malformed, nz.foreign.Error } { why(.Effect, source)? }
+
+priv fn many(n: u64, between: str, one: u64 -> str) -> str {
+    let parts: Vec<str> = []
+    for i in 0..n { parts.push(one(i)) }
+    std.text.join(parts, between)
+}
+
+test "the_built_in_effects_pass_the_checks_of_plugin_effects" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let passed: u64 = 0
+        for name in ["pixelate", "grain", "flash", "punch", "light-leak", "vhs", "old-film", "glow", "fisheye", "mirror", "halftone", "mosaic", "film-burn", "whip",
+            "fade soft blur", "fade zoom-blur", "fade shake", "fade glitch", "fade rgb-split", "soft focus"] {
+            let source = ""
+            for part in name.split(" ") { source.push(std.sys.Fs.read_text("assets/effects/$part.wgsl")?) }
+            assert error(source)? == "it passes"
+            passed += 1
+        }
+        assert passed == 20
+    }
+}
+
+test "loops_are_refused" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let e = error("fn effect(p: Pixel) -> vec4<f32> {\n    var c = p.color;\n    for (var i = 0; i < 4; i++) { c *= 0.9; }\n    return c;\n}\n")?
+        assert e.starts_with("3:") && e.contains("loops")
+        assert error("fn effect(p: Pixel) -> vec4<f32> {\n  loop { break; }\n  return p.color;\n}")?.contains("loops")
+        assert error("fn effect(p: Pixel) -> vec4<f32> {\n  var i = 0;\n  while i < 3 { i++; }\n  return p.color;\n}")?.contains("loops")
+    }
+}
+
+test "globals_other_than_private_and_resources_are_refused" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        for global in [
+            "@group(0) @binding(2) var<uniform> mine: vec4<f32>;",
+            "@group(1) @binding(0) var<storage, read> data: array<f32>;",
+            "var<workgroup> shared_data: array<f32, 4>;",
+            "@group(0) @binding(3) var other: texture_2d<f32>;",
+        ] {
+            let e = error("$global\n$OK")?
+            assert e.contains("only var<private>") || e.contains("Capabilit") || e.contains("workgroup")
+        }
+        let e = error("@group(0) @binding(2) var<uniform> mine: vec4<f32>;\nfn effect(p: Pixel) -> vec4<f32> { return mine; }")?
+        assert e.starts_with("1:")
+    }
+}
+
+test "overrides_and_entry_points_are_refused" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        assert error("override strength: f32 = 1.0;\n$OK")?.contains("override")
+        assert error("@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n$OK")?.contains("entry points")
+    }
+}
+
+test "textures_barriers_atomics_and_derivatives_are_refused" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let texture = error("fn effect(p: Pixel) -> vec4<f32> {\n    return textureLoad(nuzky_tex, vec2<i32>(0), 0);\n}\n")?
+        assert texture.starts_with("2:") && texture.contains("nuzky_source(uv)")
+        let uniform = error("fn effect(p: Pixel) -> vec4<f32> {\n    return nuzky_effect.info;\n}\n")?
+        assert uniform.starts_with("2:") && uniform.contains("Nuzky's texture or settings")
+        assert error("fn effect(p: Pixel) -> vec4<f32> {\n    return p.color * dpdx(p.uv.x);\n}\n")?.contains("derivatives")
+        assert error("fn effect(p: Pixel) -> vec4<f32> {\n    workgroupBarrier();\n    return p.color;\n}\n")? != "it passes"
+        assert error("fn effect(p: Pixel) -> vec4<f32> {\n    if p.uv.x > 0.5 { discard; }\n    return p.color;\n}\n")?.contains("discard")
+    }
+}
+
+priv fn reads(n: u64) -> str {
+    let taps = many(n, " + ") { i => "nuzky_source(p.uv + vec2<f32>($i.0 * 0.001, 0.0))" }
+    "fn effect(p: Pixel) -> vec4<f32> {\n    return ($taps) / $n.0;\n}\n"
+}
+
+test "cost_bounds_cover_what_the_effect_calls" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        assert error(reads(16))? == "it passes"
+        assert error(reads(17))?.contains("17 times")
+        let helper = "fn tap(uv: vec2<f32>) -> vec4<f32> { return nuzky_source(uv) + nuzky_source(uv.yx); }\nfn effect(p: Pixel) -> vec4<f32> {\n    return tap(p.uv) + tap(p.uv * 0.5) + tap(p.uv * 0.25) + tap(p.uv * 0.1) + tap(p.uv * 0.2) + tap(p.uv * 0.3) + tap(p.uv * 0.4) + tap(p.uv * 0.6) + tap(p.uv * 0.7);\n}\n"
+        assert error(helper)?.contains("18 times")
+        let heavy = "fn step(x: f32) -> f32 { return ${many(200, " + ") { i => "sin(x * $i.0)" }}; }\nfn effect(p: Pixel) -> vec4<f32> {\n    return vec4<f32>(${many(12, " + ") { _ => "step(p.uv.x)" }});\n}\n"
+        assert error(heavy)?.contains("operations per pixel")
+    }
+}
+
+test "a_transition_reads_both_pictures_and_a_colour_only_its_own_pixel" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let cross = "fn transition(p: Pixel) -> vec4<f32> {\n    return mix(nuzky_from(p.uv), nuzky_to(p.uv), p.progress);\n}\n"
+        assert why(.Transition, cross)? == "it passes"
+        assert why(.Color, OK)? == "it passes"
+        let other = why(.Transition, OK)?
+        assert other.contains("fn transition(p: Pixel)") || other.contains("color")
+        assert why(.Transition, cross.replace("return", "for (var i = 0; i < 2; i++) {}\n    return"))?.contains("a transition cannot use loops")
+        let seventeen = "fn transition(p: Pixel) -> vec4<f32> {\n    return ${many(17, " + ") { i => "nuzky_to(p.uv * $i.0)" }};\n}\n"
+        assert why(.Transition, seventeen)?.contains("17 times")
+        assert why(.Transition, cross.replace("p.progress)", "p.progress) + textureLoad(nuzky_next, vec2<i32>(0), 0)"))?.contains("nuzky_from(uv) and nuzky_to(uv)")
+        let reading = why(.Color, "fn effect(p: Pixel) -> vec4<f32> { return nuzky_source(p.uv * 0.5); }")?
+        assert reading.contains("a colour effect cannot use") && !reading.contains("nuzky_source")
+    }
+}
+
+test "big_variables_and_files_are_refused" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        assert error("fn effect(p: Pixel) -> vec4<f32> {\n    var big: array<vec4<f32>, 512>;\n    return p.color;\n}\n")?.contains("bytes")
+        assert error("$OK//${many(17 * 1024, "") { _ => "x" }}")?.contains("16 KB")
+    }
+}
+
+test "only_the_public_helpers_may_be_called" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let texels = many(128, " + ") { i => "nuzky_texel(vec2<i32>($i, 0), vec2<i32>(64))" }
+        let e = error("fn effect(p: Pixel) -> vec4<f32> {\n    return ($texels) / 128.0;\n}\n")?
+        assert e.starts_with("2:") && e.contains("nuzky_source, nuzky_hash, nuzky_random and nuzky_noise")
+        let hidden = "fn tap(p: vec2<i32>) -> vec4<f32> { return nuzky_texel(p, vec2<i32>(8)); }\nfn effect(p: Pixel) -> vec4<f32> { return tap(vec2<i32>(0)); }\n"
+        assert error(hidden)?.contains("nuzky_source, nuzky_hash")
+        assert error("fn effect(p: Pixel) -> vec4<f32> { return vec4<f32>(nuzky_hdr_to_sdr(p.color.rgb, 2.0), 1.0); }")?.contains("nuzky_source, nuzky_hash")
+    }
+}
+
+test "every_value_is_bounded_not_only_variables" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let e = error("fn first(a: array<f32, 1048576>) -> f32 {\n    return a[0];\n}\nfn effect(p: Pixel) -> vec4<f32> {\n    let a = array<f32, 1048576>();\n    return p.color * first(a);\n}\n")?
+        assert e.starts_with("1:") && e.contains("1024 bytes")
+        assert error("fn big() -> array<vec4<f32>, 128> {\n    return array<vec4<f32>, 128>();\n}\nfn effect(p: Pixel) -> vec4<f32> {\n    return big()[3] + p.color;\n}\n")?.contains("1024 bytes")
+        assert error("fn effect(p: Pixel) -> vec4<f32> {\n    let a = array<vec4<f32>, 128>();\n    return a[1] + p.color;\n}\n")?.contains("1024 bytes")
+    }
+}
+
+test "a_material_reads_no_texture_and_no_setting_of_nuzky" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let scene = std.sys.Fs.read_text("crates/engine/src/graphics/three/three.wgsl")?
+        let hdr = constant(std.sys.Fs.read_text("crates/engine/src/gpu.rs")?, "HDR_WGSL")?
+        let host = Host.new("\n$scene$hdr", "fn surface(s: Surface) -> Surface { return s; }")?
+        let callable: Vec<str> = ["nuzky_noise3", "nuzky_hash3"]
+        for (code, why) in [
+            ("fn surface(s: Surface) -> Surface { var o = s; o.color = nuzky.eye.xyz; return o; }", "cannot use"),
+            ("fn surface(s: Surface) -> Surface { var o = s; o.color = nuzky_behind(s.uv, 0.0); return o; }", "call only"),
+            ("fn surface(s: Surface) -> Surface { return s", "expected"),
+            ("fn other(s: Surface) -> Surface { return s; }", "surface"),
+        ] {
+            let said = try { check_hook(code, host, callable)?; "it passes" } catch { nz.foreign.Error { message } => message }
+            assert said.contains(why)
+        }
+        check_hook("fn surface(s: Surface) -> Surface { var o = s; o.color *= nuzky_noise3(s.position * 4.0); return o; }", host, callable)?
+    }
+}
+
+test "a shader nested as deep as its size allows is an answer and not a crash" {
+    provide { nz.foreign.Native, std.sys.Host } {
+        let deep = "const a = ${many(16000, "") { _ => "!" }}true;"
+        assert error("$deep\n$OK")? == "it passes"
+    }
+}
