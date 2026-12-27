@@ -26,16 +26,12 @@ Tell an AI agent what you want in one sentence. Here Claude Code cuts and captio
 
 **Nuzky is in alpha.** It is early, so expect rough edges. Nuzky never changes or deletes your original videos.
 
-<table>
-  <tr>
-    <td width="50%"><img src="assets/readme/retakes.webp" alt="Retakes: the transcript shows three tries at the same sentence, two marked as cut short and the third as the best take, under the button Remove retakes and pauses"><br><sub><b>Retakes</b> found in the transcript, with the best one picked. One click cuts the rest.</sub></td>
-    <td width="50%"><img src="assets/readme/captions.webp" alt="Captions: a vertical short with a Karaoke caption and the spoken word lit up, next to the tab of the full video in the same project"><br><sub><b>Captions</b> written by Whisper on your computer, here on a short kept in the same project as the full video.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="assets/readme/cover.webp" alt="Cover: a YouTube thumbnail with the title SPOTLIGHT behind the speaker, and the text settings with Behind person on"><br><sub><b>Covers</b> and YouTube thumbnails from a frame of your video, with the title behind the person.</sub></td>
-    <td width="50%"><img src="assets/readme/export.webp" alt="Export: the export window with the full video and the short both ticked, resolution, frame rate and quality"><br><sub><b>Export</b> the full video and its short at once.</sub></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="assets/readme/retakes.webp" width="410" alt="Retakes: the transcript shows three tries at the same sentence, two marked as cut short and the third as the best take, under the button Remove retakes and pauses">
+  <img src="assets/readme/captions.webp" width="410" alt="Captions: a vertical short with a Karaoke caption and the spoken word lit up, next to the tab of the full video in the same project">
+  <img src="assets/readme/cover.webp" width="410" alt="Cover: a YouTube thumbnail with the title SPOTLIGHT behind the speaker, and the text settings with Behind person on">
+  <img src="assets/readme/export.webp" width="410" alt="Export: the export window with the full video and the short both ticked, resolution, frame rate and quality">
+</p>
 <p align="center"><sub>Screenshots of Nuzky 0.1.22 with the same talking clip as at the top. One line in it is repeated on purpose to show the retakes.</sub></p>
 
 ## What you can do
