@@ -237,3 +237,4 @@ test "ducking hears speech sped up and across a transition" {
         std.test.assert_msg(most_ducked(cache, p, 0.81, 0.89) == 1.0, "speech after a clip goes unheard")
     }
 }
+
