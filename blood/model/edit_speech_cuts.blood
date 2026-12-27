@@ -1,0 +1,559 @@
+namespace nz.model.edit
+
+priv const SAME_MOMENT_US: f64 = 1_000.0
+
+@overflow(wrap)
+priv fn cut_speech(mut p: nz.model.Project, cuts: Vec<SpeechCutRange>, kept: [bool], min: i64) needs { Ids } fails { nz.model.Error } {
+    for c in cuts { if !(0 <= c.start_us && c.start_us < c.end_us) { fail bad("A cut starts before it ends") } }
+    let ranges = ripple_ranges(mut p, [TimeRange { start_us: c.start_us, end_us: c.end_us } for c in cuts], kept, min)
+    let cut_tracks = [ti for ti in 0..p.tracks.len() if !kept[ti]]
+    let left = [p.tracks[ti].id.clone() for ti in 0..p.tracks.len() if kept[ti]]
+    let made: Vec<nz.model.SpeechCut> = []
+    for r in ranges {
+        made.push(nz.model.SpeechCut {
+            id: Ids.new_id(),
+            kind: kind_of(cuts, r),
+            duration_us: r.end_us - r.start_us,
+            before: edge_at(p, cut_tracks, r.start_us, true),
+            after: edge_at(p, cut_tracks, r.end_us, false),
+            tracks: [],
+            kept: left.clone(),
+        })
+    }
+    let i = ranges.len()
+    while i > 0 {
+        i -= 1
+        for ti in cut_tracks { made[i].tracks.push(take(mut p, ti, ranges[i], min)) }
+    }
+    let moments = Moments.of(p)
+    let gone: i64 = 0
+    for i in 0..ranges.len() {
+        let at = ranges[i].start_us - gone
+        gone += ranges[i].end_us - ranges[i].start_us
+        made[i].before = named_edge(made[i].before, moments, true, at)
+        made[i].after = named_edge(made[i].after, moments, false, at)
+    }
+    p.speech_cuts.append_move(made)
+    if p.speech_cuts.len() > nz.model.MAX_SPEECH_CUTS { p.speech_cuts.drop_front(p.speech_cuts.len() - nz.model.MAX_SPEECH_CUTS) }
+}
+
+priv fn named_edge(edge: Option<nz.model.CutEdge>, moments: Moments, end: bool, at: i64) -> Option<nz.model.CutEdge> {
+    let .Some(found) = edge else { return .None }
+    let out = found.clone()
+    out.clip_id = .None
+    for m in moments.at(found, end) {
+        if m.at_us == at {
+            out.clip_id = .Some(m.clip_id.clone())
+            break
+        }
+    }
+    .Some(out)
+}
+
+@overflow(wrap)
+priv fn edge_at(p: nz.model.Project, tracks: [u64], t: i64, before: bool) -> Option<nz.model.CutEdge> {
+    for ti in tracks {
+        for clip in p.tracks[ti].clips {
+            let covers = if before { clip.start_us < t && t <= clip.end_us() } else { clip.contains(t) }
+            if !covers { continue }
+            let .Media(m) = clip.content else { continue }
+            if m.reverse { continue }
+            let .Some(map) = nz.model.retime.Retime.of(clip) else { continue }
+            let source_us = map.source_at((t - clip.start_us).to_f64()).round().to_i64()
+            return .Some(nz.model.CutEdge { asset_id: m.asset_id.clone(), source_us, clip_id: .None })
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn take(mut p: nz.model.Project, ti: u64, range: TimeRange, min: i64) -> nz.model.CutTrack needs { Ids } {
+    let ids: Set<str> = Set.new()
+    for c in p.tracks[ti].clips { let _ = ids.insert(c.id.clone()) }
+    let touched = [c.clone() for c in p.tracks[ti].clips if c.start_us < range.end_us && range.start_us < c.end_us()]
+    let taken = without_clips(p.tracks[ti])
+    ripple_delete_track(mut p, ti, range, min)
+    let right: Option<str> = .None
+    for c in p.tracks[ti].clips {
+        if c.start_us == range.start_us && !ids.contains(c.id) {
+            right = .Some(c.id.clone())
+            break
+        }
+    }
+    let joins: Vec<Option<str>> = []
+    for clip in touched {
+        let across = clip.start_us < range.end_us && range.end_us < clip.end_us()
+        let from = clip.start_us
+        let left = left_of(p.tracks[ti].clips, clip.id, if across { right.clone() } else { .None }, range)
+        left.push((clip.end_us(), clip.end_us()))
+        for (s, e) in left {
+            let gone = TimeRange { start_us: from, end_us: std.num.min(s, clip.end_us()) }
+            if from < s && slice(clip, gone, range.start_us) is .Some(piece) {
+                taken.clips.push(piece.clone())
+                joins.push(if across { right.clone() } else { .None })
+            }
+            from = std.num.max(from, e)
+        }
+    }
+    let lead_us: i64 = 0
+    for c in taken.clips { lead_us = std.num.max(lead_us, -c.start_us) }
+    for c in mut taken.clips { c.start_us += lead_us }
+    nz.model.CutTrack { track: taken, index: ti, joins, lead_us }
+}
+
+priv fn without_clips(track: nz.model.Track) -> nz.model.Track {
+    nz.model.Track {
+        id: track.id.clone(),
+        kind: track.kind,
+        name: track.name.clone(),
+        muted: track.muted,
+        hidden: track.hidden,
+        keep_in_place: track.keep_in_place,
+        locked: track.locked,
+        clips: [],
+        translation: track.translation.clone(),
+    }
+}
+
+@overflow(wrap)
+priv fn left_of(clips: [nz.model.Clip], id: str, right: Option<str>, range: TimeRange) -> Vec<(i64, i64)> {
+    let length = range.end_us - range.start_us
+    let out: Vec<(i64, i64)> = []
+    for piece in clips {
+        if piece.id != id && !(right is .Some(r) && piece.id == r) { continue }
+        let (s, e) = (piece.start_us, piece.end_us())
+        out.push((s, std.num.min(e, range.start_us)))
+        out.push((std.num.max(s, range.start_us) + length, e + length))
+    }
+    out.retain { x => x.0 < x.1 }
+    out.sort()
+    out
+}
+
+priv fn split_keeping_cuts(mut p: nz.model.Project, ti: u64, ci: u64, at_us: i64) -> u64 needs { Ids } {
+    let held: Vec<u64> = []
+    if !p.speech_cuts.is_empty() {
+        let parents = lineage(p, [])
+        let moments = Moments.of(p)
+        let id = p.tracks[ti].clips[ci].id.clone()
+        for i in 0..p.speech_cuts.len() {
+            let .Some(edge) = p.speech_cuts[i].before else { continue }
+            let .Some(named) = edge.clip_id else { continue }
+            if !descends(parents, id, named) { continue }
+            for m in moments.at(edge, true) {
+                if m.clip_id == id {
+                    held.push(i)
+                    break
+                }
+            }
+        }
+    }
+    let second = split_one(mut p, ti, ci, at_us)
+    let piece = p.tracks[ti].clips[second].id.clone()
+    for i in held { p.speech_cuts[i].before = renamed(p.speech_cuts[i].before, piece) }
+    second
+}
+
+priv fn renamed(edge: Option<nz.model.CutEdge>, clip_id: str) -> Option<nz.model.CutEdge> {
+    let .Some(found) = edge else { return .None }
+    .Some(nz.model.CutEdge { asset_id: found.asset_id.clone(), source_us: found.source_us, clip_id: .Some(clip_id.clone()) })
+}
+
+/// Where each kept cut lies on the timeline now (`locate_speech_cut`), in their order.
+pub fn nz.model.Project.speech_cut_places(p: nz.model.Project) -> Vec<Option<i64>> {
+    if p.speech_cuts.is_empty() { return [] }
+    let parents = lineage(p, [])
+    let moments = Moments.of(p)
+    [locate(p, cut, parents, moments) for cut in p.speech_cuts]
+}
+
+/// Where `cut` lies on the timeline now: where the clip it named beside it, or a piece of that clip a later cut
+/// left, still ends or starts playing the moment it played there. Both, when both still do, must say the same
+/// place. A moment another clip plays only looks alike and never counts, so a cut whose clips are gone cannot come
+/// back. A cut that took the last media of the tracks it cut lies at 0 while they still have none.
+pub fn nz.model.Project.locate_speech_cut(p: nz.model.Project, cut: nz.model.SpeechCut) -> Option<i64> {
+    locate(p, cut, lineage(p, []), Moments.of(p))
+}
+
+priv fn locate(p: nz.model.Project, cut: nz.model.SpeechCut, parents: Map<str, str>, moments: Moments) -> Option<i64> {
+    if cut.before is .None && cut.after is .None {
+        for t in p.tracks {
+            if cut.kept.contains(t.id) { continue }
+            for c in t.clips { if c.content is .Media(_) { return .None } }
+        }
+        return .Some(0)
+    }
+    let ends = holding(cut.before, true, parents, moments)
+    let starts = holding(cut.after, false, parents, moments)
+    if ends.is_empty() && starts.is_empty() { return .None }
+    if starts.is_empty() { return .Some(ends[0]) }
+    if ends.is_empty() { return .Some(starts[0]) }
+    for t in ends { if starts.contains(t) { return .Some(t) } }
+    .None
+}
+
+priv fn holding(edge: Option<nz.model.CutEdge>, end: bool, parents: Map<str, str>, moments: Moments) -> Vec<i64> {
+    let .Some(known) = edge else { return [] }
+    let .Some(named) = known.clip_id else { return [] }
+    [m.at_us for m in moments.at(known, end) if descends(parents, m.clip_id, named)]
+}
+
+priv fn lineage(p: nz.model.Project, also: [nz.model.CutTrack]) -> Map<str, str> {
+    let parents: Map<str, str> = Map.new()
+    for cut in p.speech_cuts { for taken in cut.tracks { add_joins(mut parents, taken) } }
+    for taken in also { add_joins(mut parents, taken) }
+    parents
+}
+
+priv fn add_joins(mut parents: Map<str, str>, taken: nz.model.CutTrack) {
+    for i in 0..std.num.min(taken.track.clips.len(), taken.joins.len()) {
+        if taken.joins[i] is .Some(join) { parents.insert(join.clone(), taken.track.clips[i].id.clone()) }
+    }
+}
+
+priv fn restore_speech_cuts(mut p: nz.model.Project, ids: Vec<str>, mut out: EditOutcome) needs { Ids } fails { nz.model.Error } {
+    if ids.is_empty() { fail bad("Name at least one cut to bring back") }
+    for id in ids {
+        if p.speech_cuts.find_index({ c => c.id == id }) is .None {
+            fail bad("Unknown cut $id: it came back already or was never made")
+        }
+    }
+    if put_back_cuts(mut p, ids, mut out).is_empty() {
+        let these = if ids.len() == 1 { "this cut" } else { "these cuts" }
+        fail bad("The video around $these was cut away or moved, so it cannot come back. Use Undo instead.")
+    }
+}
+
+@overflow(wrap)
+priv fn put_back_cuts(mut p: nz.model.Project, ids: Vec<str>, mut out: EditOutcome) -> Vec<(str, i64)> needs { Ids } {
+    let placed: Vec<(str, i64)> = []
+    let index = p.speech_cuts.len()
+    while index > 0 {
+        index -= 1
+        if !ids.contains(p.speech_cuts[index].id) { continue }
+        let .Some(at) = p.locate_speech_cut(p.speech_cuts[index]) else {
+            out.skipped.push(p.speech_cuts[index].id.clone())
+            continue
+        }
+        let .Some(cut) = p.speech_cuts.try_remove(index) else { continue }
+        for other in mut placed { if other.1 >= at { other.1 += cut.duration_us } }
+        put_back(mut p, cut, at)
+        placed.push((cut.id.clone(), at))
+    }
+    placed
+}
+
+/// Where each of the cuts `ids` would start on the timeline if they all came back together, as
+/// `RestoreSpeechCuts` brings them back.
+pub fn nz.model.Project.restored_starts(p: nz.model.Project, ids: Vec<str>) -> Map<str, i64> needs { Ids } {
+    let back = p.clone()
+    let out: EditOutcome = std.Default.default()
+    let starts: Map<str, i64> = Map.new()
+    for placed in put_back_cuts(mut back, ids, mut out) { starts.insert(placed.0.clone(), placed.1) }
+    starts
+}
+
+@overflow(wrap)
+priv fn put_back(mut p: nz.model.Project, cut: nz.model.SpeechCut, at: i64) needs { Ids } {
+    for t in mut p.thumbnails { if t.time_us >= at { t.time_us += cut.duration_us } }
+    for taken in cut.tracks {
+        if track_index(p, taken.track.id) is .None {
+            let place = std.num.min(std.num.max(taken.index, 1), p.tracks.len())
+            p.tracks.insert(place, without_clips(taken.track)) ?? ()
+        }
+    }
+    for ti in 0..p.tracks.len() { if opens_again(p.tracks[ti], cut) { open_track(mut p, ti, at, cut.duration_us) } }
+    let parents = lineage(p, cut.tracks)
+    let stops: Vec<i64> = []
+    for place in p.speech_cut_places() { if place is .Some(t) { stops.push(t) } }
+    for taken in cut.tracks {
+        let .Some(ti) = track_index(p, taken.track.id) else { continue }
+        let from: Map<str, str> = Map.new()
+        for i in 0..std.num.min(taken.track.clips.len(), taken.joins.len()) {
+            let piece = taken.track.clips[i].clone()
+            piece.start_us += at - taken.lead_us
+            let .Some(placed) = into_room(piece, p.tracks[ti].clips, at) else { continue }
+            put_piece(mut p, ti, placed, Family { right: taken.joins[i].clone(), parents, stops }, mut from)
+        }
+        p.tracks[ti].clips.retain { c => !(c.content is .Text(t) && t.text.is_empty()) }
+    }
+}
+
+priv fn opens_again(track: nz.model.Track, cut: nz.model.SpeechCut) -> bool {
+    let (cut_it, took) = (false, false)
+    for t in cut.tracks {
+        if t.track.id != track.id { continue }
+        cut_it = true
+        if !t.track.clips.is_empty() { took = true }
+    }
+    took || (!track.locked && (cut_it || (!cut.kept.contains(track.id) && !stays_in_place(track))))
+}
+
+priv fn into_room(piece: nz.model.Clip, clips: [nz.model.Clip], at: i64) -> Option<nz.model.Clip> {
+    let (from, to) = (piece.start_us, piece.end_us())
+    let (start, end) = (std.num.max(from, 0), to)
+    for c in clips {
+        if c.start_us >= to || from >= c.end_us() { continue }
+        if c.start_us <= at { start = std.num.max(start, c.end_us()) } else { end = std.num.min(end, c.start_us) }
+    }
+    if start == from && end == to { return .Some(piece.clone()) }
+    slice(piece, TimeRange { start_us: start, end_us: end }, 0)
+}
+
+priv struct Family { right: Option<str>, parents: view Map<str, str>, stops: [i64] }
+
+priv fn is_used(p: nz.model.Project, id: str) -> bool { p.find_clip(id) is .Some(_) }
+
+priv fn put_piece(mut p: nz.model.Project, ti: u64, move placed: nz.model.Clip, family: Family, mut from: Map<str, str>) needs { Ids } {
+    let original = placed.id.clone()
+    if is_used(p, original) { placed.id = Ids.new_id() }
+    let id = placed.id.clone()
+    p.tracks[ti].clips.push(placed)
+    p.tracks[ti].clips.sort_by_key { c => c.start_us }
+    let (at, absorbed) = join_around(mut p.tracks[ti].clips, id, original, family, from)
+    if p.tracks[ti].clips[at].id != original && !is_used(p, original) {
+        absorbed.push(p.tracks[ti].clips[at].id.clone())
+        p.tracks[ti].clips[at].id = original.clone()
+    }
+    let joined = p.tracks[ti].clips[at].id.clone()
+    for other in mut p.speech_cuts {
+        if other.before is .Some(edge) && edge.clip_id is .Some(named) && absorbed.contains(named) {
+            other.before = renamed(other.before, joined)
+        }
+        for t in mut other.tracks { for c in mut t.track.clips { if absorbed.contains(c.id) { c.id = joined.clone() } } }
+    }
+    from.insert(joined, original)
+}
+
+priv struct Moment { source_us: f64, order: u64, at_us: i64, clip_id: str }
+
+priv struct Moments { starts: Map<str, Vec<Moment>>, ends: Map<str, Vec<Moment>> }
+
+priv fn Moments.of(p: nz.model.Project) -> Moments {
+    let out = Moments { starts: Map.new(), ends: Map.new() }
+    let order: u64 = 0
+    for t in p.tracks {
+        for clip in t.clips {
+            order += 1
+            let .Media(m) = clip.content else { continue }
+            if m.reverse { continue }
+            let .Some(map) = nz.model.retime.Retime.of(clip) else { continue }
+            let first = Moment { source_us: map.source_at(0.0), order, at_us: clip.start_us, clip_id: clip.id.clone() }
+            let last = Moment { source_us: map.source_at(clip.duration_us.to_f64()), order, at_us: clip.end_us(), clip_id: clip.id.clone() }
+            out.starts.push_entry(m.asset_id.clone(), first)
+            out.ends.push_entry(m.asset_id.clone(), last)
+        }
+    }
+    out.starts.for_each_mut { (_: str, mut found: Vec<Moment>) -> () => found.sort_by_key { m => m.source_us } }
+    out.ends.for_each_mut { (_: str, mut found: Vec<Moment>) -> () => found.sort_by_key { m => m.source_us } }
+    out
+}
+
+priv fn Moments.at(m: Moments, edge: nz.model.CutEdge, end: bool) -> Vec<Moment> {
+    let known = if end { m.ends.get_view(edge.asset_id) } else { m.starts.get_view(edge.asset_id) }
+    let .Some(all) = known else { return [] }
+    let source = edge.source_us.to_f64()
+    let (low, high) = (0u64, all.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if all[middle].source_us - source < -SAME_MOMENT_US { low = middle + 1 } else { high = middle }
+    }
+    let near: Vec<Moment> = []
+    while low < all.len() && all[low].source_us - source <= SAME_MOMENT_US {
+        near.push(all[low].clone())
+        low += 1
+    }
+    near.sort_by_key { x => x.order }
+    near
+}
+
+priv fn rank(kind: nz.model.CutKind) -> u64 {
+    match kind { .Manual => 4, .Retake => 3, .Filler => 2, .Hesitation => 1, .Pause => 0 }
+}
+
+priv fn kind_of(cuts: Vec<SpeechCutRange>, range: TimeRange) -> nz.model.CutKind {
+    let kind = nz.model.CutKind.Pause
+    for c in cuts { if c.start_us < range.end_us && range.start_us < c.end_us && rank(c.kind) > rank(kind) { kind = c.kind } }
+    kind
+}
+
+@overflow(wrap)
+priv fn slice(clip: nz.model.Clip, range: TimeRange, origin: i64) -> Option<nz.model.Clip> {
+    let (from, to) = (std.num.max(clip.start_us, range.start_us), std.num.min(clip.end_us(), range.end_us))
+    let inside = clip.start_us >= range.start_us && clip.end_us() <= range.end_us
+    if to <= from || (clip.content is .Graphic(_) && !inside) { return .None }
+    let (offset, length) = (from - clip.start_us, to - from)
+    let ends = to >= clip.end_us()
+    let out = clip.clone()
+    out.start_us = from - origin
+    out.duration_us = length
+    if offset > 0 {
+        out.anim_in = .None
+        if clip.anim_loop is .Some(looped) { out.anim_loop = .Some(looped.later(offset)) }
+        out.transition_in = .None
+    }
+    if !ends { out.anim_out = .None }
+    shift_content(mut out, offset)
+    let part: Option<Piece> = .None
+    if nz.model.retime.Retime.of(clip) is .Some(map) && map.is_retimed() { part = .Some(piece(map.part(offset, offset + length))) }
+    let _ = out.edit_media { mut m => {
+        if part is .Some(kept) { play(mut m, kept) } else { m.source_in_us += (offset.to_f64() * m.speed.to_f64()).round().to_i64() }
+        if offset > 0 { m.fade_in_us = 0 }
+        if !ends { m.fade_out_us = 0 }
+    } }
+    if heard_sides(out, 0, 0) is .Some(sides) { set_words(mut out, sides.1.clone()) }
+    .Some(out)
+}
+
+priv fn is_generated(clip: nz.model.Clip) -> bool {
+    clip.content is .Text(t) && nz.model.word_ranges(t.text, t.words) is .Some(_)
+}
+
+priv fn continues(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    let .Media(m) = a.content else { return false }
+    let .Media(n) = b.content else { return false }
+    let .Some(x) = nz.model.retime.Retime.of(a) else { return false }
+    let .Some(y) = nz.model.retime.Retime.of(b) else { return false }
+    m.asset_id == n.asset_id && m.speed == n.speed && !x.is_retimed() && !y.is_retimed()
+        && (x.source_at(a.duration_us.to_f64()) - y.source_at(0.0)).abs() <= SAME_MOMENT_US
+}
+
+@overflow(wrap)
+priv fn adopt(from: nz.model.Clip, mut into: nz.model.Clip) {
+    let looped: Option<nz.model.LoopAnimation> = .None
+    if from.anim_loop is .Some(l) { looped = .Some(l.later(into.start_us - from.start_us)) }
+    into.anim_loop = looped
+    if from.content is .Media(m) && into.content is .Media(_) {
+        let _ = into.edit_media { mut n => {
+            let kept = nz.model.MediaClip {
+                source_in_us: n.source_in_us,
+                speed: n.speed,
+                ramp: n.ramp.clone(),
+                reverse: n.reverse,
+                fade_in_us: n.fade_in_us,
+                fade_out_us: n.fade_out_us,
+                ..m.clone()
+            }
+            n = kept
+        } }
+        into.effects = from.effects.clone()
+    }
+    if from.content is .Text(s) {
+        let _ = into.edit_text { mut t => {
+            t.style = s.style.clone()
+            t.transform = s.transform.clone()
+        } }
+    }
+}
+
+@overflow(wrap)
+priv fn joinable(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    if a.end_us() != b.start_us || (a.anim_out is .Some(_) && a.anim_out != b.anim_out)
+        || (b.anim_in is .Some(_) && b.anim_in != a.anim_in) || b.transition_in is .Some(_) {
+        return false
+    }
+    let looped: Option<nz.model.LoopAnimation> = .None
+    if a.anim_loop is .Some(l) { looped = .Some(l.later(a.duration_us)) }
+    let keyframes = a.keyframes.clone()
+    for k in mut keyframes { k.t_us -= a.duration_us }
+    if looped != b.anim_loop || a.layer != b.layer || a.effects != b.effects || keyframes != b.keyframes { return false }
+    match a.content {
+        .Media(m) => {
+            let .Media(n) = b.content else { return false }
+            m.fade_out_us <= 0 && n.fade_in_us <= 0 && continues(a, b) && untimed(m) == untimed(n)
+        }
+        .Text(s) => {
+            let .Text(t) = b.content else { return false }
+            s.style == t.style && s.transform == t.transform && ((is_generated(a) && is_generated(b)) || s.text == t.text)
+        }
+        .Shape(_) | .Adjustment(_) => a.content == b.content
+        .Graphic(_) => false
+    }
+}
+
+priv fn untimed(m: nz.model.MediaClip) -> nz.model.MediaClip {
+    nz.model.MediaClip { source_in_us: 0, fade_in_us: 0, fade_out_us: 0, ..m.clone() }
+}
+
+priv fn stripped(text: str) -> view str from { text } {
+    let (from, to) = (0u64, text.len())
+    while from < to && is_apart(text.byte(from)) { from += 1 }
+    while to > from && is_apart(text.byte(to - 1)) { to -= 1 }
+    text[from..to]
+}
+
+@overflow(wrap)
+priv fn join(mut a: nz.model.Clip, b: nz.model.Clip) {
+    let offset = a.duration_us
+    let generated = is_generated(a) && is_generated(b)
+    if generated && b.content is .Text(later) {
+        let _ = a.edit_text { mut t => {
+            for w in later.words {
+                t.words.push(nz.model.CaptionWord { start_us: w.start_us + offset, end_us: w.end_us + offset, ..w.clone() })
+            }
+            let (first, rest) = (stripped(t.text).to_owned(), stripped(later.text).to_owned())
+            t.text = if first.is_empty() { rest } else if rest.is_empty() { first } else { "$first $rest" }
+        } }
+    }
+    if b.content is .Media(later) { let _ = a.edit_media { mut m => m.fade_out_us = later.fade_out_us } }
+    a.anim_out = b.anim_out
+    a.duration_us += b.duration_us
+}
+
+priv fn descends(parents: Map<str, str>, id: str, of: str) -> bool {
+    let at = id.clone()
+    for _ in 0..=parents.len() {
+        if at == of { return true }
+        let .Some(parent) = parents.lookup(at) else { return false }
+        at = parent
+    }
+    false
+}
+
+priv fn same_file(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    match (a.content, b.content) {
+        (.Media(m), .Media(n)) => m.asset_id == n.asset_id
+        (.Text(_), .Text(_)) | (.Adjustment(_), .Adjustment(_)) | (.Shape(_), .Shape(_)) | (.Graphic(_), .Graphic(_)) => true
+        _ => false
+    }
+}
+
+priv fn is_stop(family: Family, t: i64) -> bool {
+    for stop in family.stops { if stop == t { return true } }
+    false
+}
+
+priv fn is_own(id: str, original: str, family: Family, from: Map<str, str>, before: bool) -> bool {
+    if from.get_view(id) is .Some(other) { return other == original }
+    descends(family.parents, id, original) || (!before && family.right is .Some(right) && right == id)
+}
+
+priv fn join_around(mut clips: Vec<nz.model.Clip>, id: str, original: str, family: Family, from: Map<str, str>) -> (u64, Vec<str>) {
+    let at = clips.find_index { c => c.id == id } ?? 0
+    let (start, end) = (clips[at].start_us, clips[at].end_us())
+    let left = at > 0 && clips[at - 1].end_us() == start && !is_stop(family, start)
+        && is_own(clips[at - 1].id, original, family, from, true)
+    let next = at + 1 < clips.len() && clips[at + 1].start_us == end && !is_stop(family, end)
+        && is_own(clips[at + 1].id, original, family, from, false)
+    let like: Option<u64> = .None
+    if left && same_file(clips[at - 1], clips[at]) {
+        like = .Some(at - 1)
+    } else if next && same_file(clips[at + 1], clips[at]) {
+        like = .Some(at + 1)
+    }
+    if like is .Some(n) {
+        let source = clips[n].clone()
+        adopt(source, mut clips[at])
+    }
+    let absorbed: Vec<str> = []
+    if left && joinable(clips[at - 1], clips[at]) && clips.try_remove(at) is .Some(placed) {
+        absorbed.push(placed.id.clone())
+        at -= 1
+        join(mut clips[at], placed)
+    }
+    if next && at + 1 < clips.len() && joinable(clips[at], clips[at + 1]) && clips.try_remove(at + 1) is .Some(after) {
+        absorbed.push(after.id.clone())
+        join(mut clips[at], after)
+    }
+    (at, absorbed)
+}

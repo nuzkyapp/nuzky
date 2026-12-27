@@ -16,8 +16,14 @@ priv fn apply_captions(mut p: nz.model.Project, move cmd: EditCmd, mut out: Edit
             if move ranges is .Some(given) { add_kept(p.tracks[ti].clips, merge_ranges(given.clone()), mut clips)? }
             p.tracks[ti].clips = clips
         }
-        .RippleDeleteRanges { .. } => fail not_ported("rippleDeleteRanges")
-        .CutSpeech { .. } => fail not_ported("cutSpeech")
+        .RippleDeleteRanges { ranges, keep_track_ids } => {
+            let kept = kept_tracks(p, keep_track_ids)?
+            ripple_delete_ranges(mut p, ranges, kept, min)
+        }
+        .CutSpeech { cuts, keep_track_ids } => {
+            let kept = kept_tracks(p, .Some(keep_track_ids))?
+            cut_speech(mut p, cuts, kept, min)?
+        }
         _ => fail wrong_group()
     }
 }
@@ -52,6 +58,13 @@ priv fn mark_key_word(mut p: nz.model.Project, clip_id: str, word: u64, marked: 
     let _ = p.tracks[ti].clips[ci].edit_text { mut t => t.words[word].marked = marked }
 }
 
-priv fn correct_words(mut _p: nz.model.Project, move _corrections: Vec<nz.model.WordCorrection>) fails { nz.model.Error } {
-    fail not_ported("correctWords")
+priv fn correct_words(mut p: nz.model.Project, move corrections: Vec<nz.model.WordCorrection>) fails { nz.model.Error } {
+    for given in move corrections {
+        if p.asset(given.asset_id) is .None { fail bad("Unknown media ${given.asset_id}") }
+        p.word_corrections.retain { c =>
+            !(c.asset_id == given.asset_id && c.source_start_us == given.source_start_us && c.original == given.original)
+        }
+        let text = nz.model.trimmed(given.text).to_owned()
+        if text != given.original { p.word_corrections.push(nz.model.WordCorrection { text, ..given }) }
+    }
 }

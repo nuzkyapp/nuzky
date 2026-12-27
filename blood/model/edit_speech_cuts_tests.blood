@@ -1,0 +1,176 @@
+namespace nz.model.edit
+
+priv fn talk() -> (nz.model.Project, str) fails { nz.model.Error, std.json.Bad } {
+    let p = nz.model.Project.new("talk")
+    let _ = p.changed(EditCmd.AddAssets { assets: [test_asset("v", .Video, 10), test_asset("b", .Video, 3), test_asset("m", .Audio, 20)] })?
+    let _ = p.changed(test_add("v", .None))?
+    let _ = p.changed(test_add("m", .Some(0)))?
+    let _ = p.changed(read_cmd(r#"{"type":"addPictureInPicture","assetId":"b","startUs":800000}"#)?)?
+    let _ = p.changed(title_at(1_200_000, "Title")?)?
+    let _ = p.changed(read_cmd(r##"{"type":"addCaptions","segments":[{"startUs":500000,"endUs":2000000,"text":"one two three","words":[{"text":"one","startUs":600000,"endUs":900000},{"text":"two","startUs":1100000,"endUs":1400000},{"text":"three","startUs":1600000,"endUs":1900000}]},{"startUs":2000000,"endUs":3500000,"text":"four five","words":[{"text":"four","startUs":2200000,"endUs":2600000},{"text":"five","startUs":2900000,"endUs":3300000}]},{"startUs":4000000,"endUs":4800000,"text":"ehm","words":[{"text":"ehm","startUs":4200000,"endUs":4600000}]}],"style":{"fontSize":60.0,"color":"#ffffff"}}"##)?)?
+    let music = music_track(p)?.id
+    (p, music)
+}
+
+priv fn cut_out(mut p: nz.model.Project, music: str, from_ms: i64, to_ms: i64, kind: nz.model.CutKind) -> str fails { nz.model.Error } {
+    let cuts: Vec<SpeechCutRange> = [SpeechCutRange { start_us: from_ms * 1000, end_us: to_ms * 1000, kind }]
+    let _ = p.changed(EditCmd.CutSpeech { cuts, keep_track_ids: [music.clone()] })?
+    p.speech_cuts[p.speech_cuts.len() - 1].id.clone()
+}
+
+priv fn restore(mut p: nz.model.Project, ids: Vec<str>) -> EditOutcome fails { nz.model.Error } {
+    p.changed(EditCmd.RestoreSpeechCuts { ids: ids.clone() })?
+}
+
+test "a cut comes back as undo would bring it" {
+    for linked in [true, false] {
+        let (p, music) = talk()?
+        let _ = p.changed(EditCmd.LinkTracks { linked })?
+        let before = p.clone()
+        let id = cut_out(mut p, music, 1000, 1500, .Manual)?
+        assert p.duration_us() == before.duration_us() - 500_000
+        assert p.speech_cuts.len() == 1 && p.version == 4
+        assert captions_of(p).len() == 4
+        assert p.locate_speech_cut(p.speech_cuts[0]) == .Some(1_000_000)
+        provide { Ids.Counting(std.sync.Atomic.new(1000u64)) } { assert p.restored_starts([id.clone()]).lookup(id) == .Some(1_000_000) }
+        let _ = restore(mut p, [id])?
+        assert p == before
+
+        id = cut_out(mut p, music, 4120, 4720, .Filler)?
+        for c in captions_of(p) { assert text_of(c)?.text != "ehm" }
+        let _ = restore(mut p, [id])?
+        assert p == before
+    }
+}
+
+test "a track locked since the cut stays put when the cut comes back" {
+    let (p, music) = talk()?
+    let length = p.duration_us()
+    let id = cut_out(mut p, music, 600, 900, .Manual)?
+    let later = p.added(title_at(6_000_000, "Later")?)?
+    let _ = p.changed(lock(track_of(p, later)?.id, true))?
+    let _ = restore(mut p, [id])?
+    assert clip_of(p, later)?.start_us == 6_000_000 && p.speech_cuts.is_empty() && p.duration_us() == length
+}
+
+@derive(Eq, Show)
+priv struct Plays { runs: Vec<(i64, i64)>, words: Vec<(i64, i64, str)>, length: i64 }
+
+priv fn plays(p: nz.model.Project) -> Plays fails { nz.model.Error } {
+    let out = Plays { runs: [], words: [], length: p.duration_us() }
+    for c in p.tracks[0].clips {
+        let from = media_of(c)?.source_in_us
+        let n = out.runs.len()
+        if n > 0 && out.runs[n - 1].1 == from { out.runs[n - 1].1 = from + c.duration_us } else { out.runs.push((from, from + c.duration_us)) }
+    }
+    for t in p.tracks {
+        for c in t.clips {
+            let .Text(said) = c.content else { continue }
+            for w in said.words { out.words.push((c.start_us + w.start_us, c.start_us + w.end_us, w.text.clone())) }
+        }
+    }
+    out
+}
+
+test "cuts side by side come back in any order" {
+    let (original, music) = talk()?
+    let both = original.clone()
+    let first = cut_out(mut both, music, 1000, 1500, .Retake)?
+    let second = cut_out(mut both, music, 500, 1000, .Filler)?
+    for newest in [true, false] {
+        let p = both.clone()
+        let _ = restore(mut p, [if newest { second.clone() } else { first.clone() }])?
+        assert p.speech_cuts.len() == 1
+        let _ = restore(mut p, [if newest { first.clone() } else { second.clone() }])?
+        assert plays(p)? == plays(original)?
+        if newest { assert p == original }
+    }
+    let _ = restore(mut both, [first, second])?
+    assert both == original
+}
+
+priv fn volumes(p: nz.model.Project) -> Vec<(i64, i64, f32)> fails { nz.model.Error } {
+    let out: Vec<(i64, i64, f32)> = []
+    for c in p.tracks[0].clips { out.push((c.start_us, c.end_us(), media_of(c)?.volume)) }
+    out
+}
+
+priv fn places_of(p: nz.model.Project, text: str) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for t in p.tracks { for c in t.clips { if c.content is .Text(said) && said.text == text { out.push((c.start_us, c.end_us())) } } }
+    out
+}
+
+test "a cut comes back around splits titles and captions made since" {
+    let (p, music) = talk()?
+    let main = p.tracks[0].clips[0].id.clone()
+    let _ = p.changed(split(main, 5_000_000))?
+    let second = p.tracks[0].clips[1].id.clone()
+    let _ = p.changed(update(second, "\"volume\":0.5")?)?
+    let _ = p.changed(title_at(4_200_000, "Long title")?)?
+    let before = p.clone()
+    let id = cut_out(mut p, music, 4600, 5400, .Pause)?
+    let _ = p.changed(read_cmd(r##"{"type":"addCaptions","segments":[{"startUs":8000000,"endUs":8500000,"text":"later"}],"style":{"fontSize":60.0,"color":"#ffffff"}}"##)?)?
+    let _ = restore(mut p, [id])?
+    assert volumes(p)? == [(0, 5_000_000, 1.0), (5_000_000, 10_000_000, 0.5)]
+    assert places_of(p, "Long title") == places_of(before, "Long title")
+    assert places_of(p, "later") == [(8_800_000, 9_300_000)]
+}
+
+test "a cut at a split at the start or alone still fits" {
+    let (p, music) = talk()?
+    let main = p.tracks[0].clips[0].id.clone()
+    let _ = p.changed(split(main, 5_000_000))?
+    let second = p.tracks[0].clips[1].id.clone()
+    let same = p.clone()
+    let _ = p.changed(update(second, "\"volume\":0.5")?)?
+    let id = cut_out(mut p, music, 5000, 6000, .Pause)?
+    let _ = restore(mut p, [id])?
+    assert volumes(p)? == [(0, 5_000_000, 1.0), (5_000_000, 10_000_000, 0.5)]
+
+    p = same.clone()
+    id = cut_out(mut p, music, 5000, 6000, .Pause)?
+    let _ = restore(mut p, [id])?
+    assert p == same
+
+    let (p, music) = talk()?
+    let id = cut_out(mut p, music, 1000, 1500, .Pause)?
+    let left = p.tracks[0].clips[0].id.clone()
+    let _ = p.changed(EditCmd.ReplaceClip { clip_id: left, asset_id: "b", source_in_us: .None })?
+    let _ = restore(mut p, [id])?
+    assert p.tracks[0].clips.len() == 2
+    let joined = media_of(p.tracks[0].clips[1])?
+    assert joined.asset_id == "v" && joined.source_in_us == 1_000_000
+
+    let (p, music) = talk()?
+    let id = cut_out(mut p, music, 1500, 1800, .Manual)?
+    let main = p.tracks[0].clips[0].clone()
+    let trim = EditCmd.TrimClip { clip_id: main.id.clone(), start_us: 0, duration_us: main.duration_us - 1_300_000, source_in_us: .Some(1_300_000) }
+    let _ = p.changed(trim)?
+    let _ = restore(mut p, [id])?
+    for t in p.tracks { for c in t.clips { assert c.start_us >= 0 } }
+
+    let p = nz.model.Project.new("alone")
+    let _ = p.changed(EditCmd.AddAssets { assets: [test_asset("v", .Video, 4), test_asset("m", .Audio, 20)] })?
+    let _ = p.changed(test_add("v", .None))?
+    let _ = p.changed(test_add("m", .Some(0)))?
+    let music = music_track(p)?.id
+    let before = p.clone()
+    let id = cut_out(mut p, music, 0, 4000, .Manual)?
+    assert p.tracks[0].clips.is_empty()
+    assert p.locate_speech_cut(p.speech_cuts[0]) == .Some(0)
+    let _ = restore(mut p, [id])?
+    assert p == before
+}
+
+test "a cut without its surroundings is refused" {
+    let (p, music) = talk()?
+    let id = cut_out(mut p, music, 1000, 1500, .Manual)?
+    let gone = p.clone()
+    let _ = gone.changed(EditCmd.DeleteClips { clip_ids: [c.id.clone() for c in p.tracks[0].clips] })?
+    assert gone.locate_speech_cut(gone.speech_cuts[0]) is .None
+    assert (try restore(mut gone, [id])) is .Err(why) && why.message.contains("cannot come back")
+    assert (try restore(mut p, ["nope"])) is .Err(why) && why.message.contains("Unknown cut")
+    let _ = p.changed(EditCmd.RemoveAsset { asset_id: "b" })?
+    assert p.speech_cuts.is_empty() && p.version == 1
+}

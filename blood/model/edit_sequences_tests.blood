@@ -1,0 +1,193 @@
+namespace nz.model.edit
+
+priv fn small_asset(id: str, duration_us: i64) -> nz.model.Asset {
+    nz.model.Asset {
+        id: id.clone(), name: id.clone(), duration_us, width: 64, height: 64, fps: 30.0, has_audio: true,
+        ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+priv fn small_project() -> nz.model.Project {
+    let p = nz.model.Project.new("properties")
+    p.assets = [small_asset("a", 5_000_000), small_asset("b", 3_000_000)]
+    p
+}
+
+priv fn marked_at(p: nz.model.Project) -> Vec<(str, i64)> fails { nz.model.Error } {
+    let out: Vec<(str, i64)> = []
+    for c in p.tracks[1].clips {
+        let t = text_of(c)?
+        let marked: u64 = 0
+        for w in t.words {
+            if w.marked != .Some(true) { continue }
+            marked += 1
+            let at = c.start_us + (w.start_us + w.end_us) / 2
+            if c.contains(at) { out.push((w.text.clone(), at)) }
+        }
+        if nz.model.key_words(t.text, t.words, .None).len() != marked { fail bad("A marked word is no key word") }
+    }
+    out
+}
+
+test "keyword marks follow the word through restyle split trim ripple and duplicate" {
+    let p = small_project()
+    let id = p.added(read_cmd(r##"{"type":"addCaptions","segments":[{"startUs":1000000,"endUs":3000000,"text":"Dnes je Zdarma, vše","words":[{"text":"Dnes","startUs":1000000,"endUs":1400000},{"text":"je","startUs":1500000,"endUs":1900000},{"text":"Zdarma,","startUs":2000000,"endUs":2400000,"key":true},{"text":"vše","startUs":2500000,"endUs":2900000}]}],"style":{"fontSize":64.0,"color":"#ffffff"}}"##)?)?
+    let _ = p.changed(EditCmd.MarkKeyWord { clip_id: id.clone(), word: 2, marked: .Some(true) })?
+    let track = p.tracks[1].id.clone()
+    let cmds = [
+        read_cmd("{\"type\":\"restyleTrack\",\"trackId\":\"$track\",\"style\":{\"fontSize\":80.0}}")?,
+        split(id, 1_950_000),
+        EditCmd.TrimClip { clip_id: id.clone(), start_us: 1_450_000, duration_us: 1_550_000, source_in_us: .None },
+        ripple([(1_450_000, 1_950_000)], .None),
+        EditCmd.DuplicateClip { clip_id: id.clone() },
+    ]
+    for i in 0..cmds.len() {
+        let q = p.clone()
+        let _ = q.changed(cmds[i].clone())?
+        let expected: Vec<(str, i64)> = if i == 3 { [("Zdarma,", 1_700_000)] }
+            else if i == 4 { [("Zdarma,", 2_200_000), ("Zdarma,", 4_200_000)] }
+            else { [("Zdarma,", 2_200_000)] }
+        assert marked_at(q)? == expected
+    }
+}
+
+priv fn broken_rule(p: nz.model.Project) -> Option<str> fails { nz.model.Error, std.json.Bad } {
+    for track in p.tracks {
+        let end: i64 = 0
+        for c in track.clips {
+            if c.start_us < end || (track.id == MAIN_TRACK && c.start_us != end) {
+                return .Some("track ${track.id} overlap/gap: expected >= $end, clip starts ${c.start_us}")
+            }
+            if c.duration_us <= 0 { return .Some("nonpositive duration") }
+            end = c.end_us()
+            let .Media(m) = c.content else { continue }
+            let a = asset_of(p, m.asset_id)?
+            let source_end = m.source_in_us.to_f64() + c.duration_us.to_f64() * m.speed.to_f64()
+            if m.source_in_us < 0 || (!(a.kind is .Image) && source_end > a.duration_us.to_f64() + 2.0) {
+                return .Some("source range exceeds ${a.id}: in=${m.source_in_us}, duration=${c.duration_us}, speed=${m.speed}, end=$source_end, limit=${a.duration_us}")
+            }
+        }
+    }
+    if std.json.decode<nz.model.Project>(std.json.encode(p))? != p { return .Some("the project changes when saved and read") }
+    .None
+}
+
+@derive(Copy)
+priv struct Rng { state: u64 }
+
+@overflow(wrap)
+priv fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state ^ (r.state << 13u64)
+    r.state = r.state ^ (r.state >> 7u64)
+    r.state = r.state ^ (r.state << 17u64)
+    r.state
+}
+
+priv fn next_edit(p: nz.model.Project, mut rng: Rng) -> EditCmd fails { std.json.Bad } {
+    let clips: Vec<nz.model.Clip> = []
+    for t in p.tracks { clips.append_cloned(t.clips) }
+    if clips.is_empty() || rng.next() % 7 == 0 { return test_add(if rng.next() % 2 == 0 { "a" } else { "b" }, .None) }
+    let c = clips[rng.next() % clips.len()].clone()
+    match rng.next() % 6 {
+        0 => {
+            let track_id: Option<str> = if rng.next() % 2 == 0 { .Some("main") } else { .None }
+            EditCmd.MoveClip { clip_id: c.id.clone(), track_id, start_us: (rng.next() % 10_000_000).to_i64(), new_track: .None }
+        }
+        1 => {
+            let duration_us = 100_000 + (rng.next() % 6_000_000).to_i64()
+            trimmed_to(c.id, c.start_us, duration_us, (rng.next() % 5_000_000).to_i64())
+        }
+        2 => split(c.id, c.start_us + c.duration_us / 2)
+        3 => EditCmd.DuplicateClip { clip_id: c.id.clone() }
+        4 => EditCmd.DeleteClips { clip_ids: [c.id.clone()] }
+        _ => {
+            let speeds = ["0.5", "1.0", "2.0", "4.0"]
+            update(c.id, "\"speed\":${speeds[rng.next() % 4]}")?
+        }
+    }
+}
+
+test "seeded edit sequences preserve invariants and history" {
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)), Drawing.None } {
+        for seed in [0x12345678u64, 0xCAFEBABE, 0xF00DFACE, 0xBADC0DE] {
+            let rng = Rng { state: seed }
+            let e = Editor.new(small_project())
+            let history: Vec<str> = []
+            for step in 0u64..120 {
+                let cmd = next_edit(e.project, mut rng)?
+                let before = e.project.clone()
+                history.push(std.json.encode(cmd))
+                if (try e.apply(cmd, .None)) is .Err(_) {
+                    assert e.project == before
+                    continue
+                }
+                let after = e.project.clone()
+                if after != before {
+                    assert e.undo() is .Some(_)
+                    assert e.project == before
+                    assert e.redo() is .Some(_)
+                    assert e.project == after
+                }
+                if broken_rule(e.project)? is .Some(why) {
+                    std.test.fail_msg("seed=$seed step=$step: $why\n${std.text.join(history, "\n")}")
+                }
+            }
+        }
+    }
+}
+
+test "replacing media keeps everything but the source" {
+    provide { Ids.Counting(std.sync.Atomic.new(1u64)), Drawing.None } {
+        let p = small_project()
+        let still = small_asset("still", 0)
+        still.kind = .Image
+        still.has_audio = false
+        let silent = small_asset("silent", 9_000_000)
+        silent.has_audio = false
+        let music = small_asset("music", 9_000_000)
+        music.kind = .Audio
+        let chosen = small_asset("chosen", 20_000_000)
+        chosen.part = .Some(nz.model.Part { start_us: 12_000_000, end_us: 16_000_000 })
+        for a in [still, silent, music, chosen] { p.assets.push(a.clone()) }
+        let e = Editor.new(p)
+        let _ = e.apply(test_add("a", .None), .None)?
+        let id = e.project.tracks[0].clips[0].id.clone()
+        let _ = e.apply(trimmed_to(id, 0, 4_000_000, 1_000_000), .None)?
+        let _ = e.apply(update(id, "\"speed\":2.0")?, .None)?
+        let styled = r#""transform":{"x":0.2,"y":-0.1,"scale":0.6,"rotation":0.0,"opacity":1.0},"cleanVoice":true,"normalize":true"#
+        let _ = e.apply(update(id, styled)?, .None)?
+        let before = e.project.tracks[0].clips[0].clone()
+        assert before.duration_us == 2_000_000
+
+        let project = e.project.clone()
+        assert (try e.apply(replaced_by(id, "b"), .None)) is .Err(why)
+            && why.message.starts_with("This media is 3.0 s and the clip needs 4.0 s at 2x.")
+        assert e.project == project
+        assert (try e.apply(replaced_by(id, "music"), .None)) is .Err(why) && why.message.starts_with("Sound can't go in a video clip")
+
+        let _ = e.apply(replaced_by(id, "silent"), .None)?
+        let after = e.project.tracks[0].clips[0].clone()
+        let m = media_of(after)?
+        assert m.asset_id == "silent" && m.source_in_us == 0 && !m.clean_voice && !m.normalize
+        let expected = before.clone()
+        let _ = expected.edit_media { mut m => {
+            m.asset_id = "silent"
+            m.source_in_us = 0
+            m.clean_voice = false
+            m.normalize = false
+        } }
+        assert after == expected
+        assert e.undo() is .Some(_)
+        assert e.project.tracks[0].clips[0] == before
+
+        let _ = e.apply(replaced_by(id, "chosen"), .None)?
+        assert media_of(e.project.tracks[0].clips[0])?.source_in_us == 12_000_000
+        let _ = e.apply(replaced_by(id, "still"), .None)?
+        assert e.project.tracks[0].clips[0].duration_us == 2_000_000
+        assert broken_rule(e.project)? is .None
+    }
+}
+
+priv fn replaced_by(id: str, asset_id: str) -> EditCmd {
+    EditCmd.ReplaceClip { clip_id: id.clone(), asset_id: asset_id.clone(), source_in_us: .None }
+}
