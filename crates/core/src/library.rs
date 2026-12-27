@@ -843,15 +843,7 @@ impl Library {
     pub fn poster(&self, path: &Path) -> Result<Option<ProjectPoster>> {
         Ok(self.poster_picture(path)?.map(|picture| {
             let (width, height) = png_size(&picture.png);
-            ProjectPoster {
-                url: format!(
-                    "data:image/png;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(&picture.png)
-                ),
-                width,
-                height,
-                provisional: picture.provisional,
-            }
+            ProjectPoster { url: png_url(&picture.png), width, height, provisional: picture.provisional }
         }))
     }
 
@@ -923,6 +915,11 @@ impl Library {
     pub fn picture_of(&self, project: Project) -> Option<Vec<u8>> {
         network::check(&project).ok()?;
         self.render_poster(project, None).map(|poster| poster.png)
+    }
+
+    /// `picture_of` as a data URL.
+    pub fn picture_url(&self, project: Project) -> Option<String> {
+        self.picture_of(project).map(|png| png_url(&png))
     }
 
     /// One renderer draws posters one after another; it is freed after a while without requests.
@@ -1049,6 +1046,10 @@ fn poster_stamp(meta: &std::fs::Metadata, project: &Project, cover: Option<&Thum
     }
     hash_bytes(&mut stamp, nuzky_engine::plugin_effects::stamp(project).as_bytes());
     format!("{stamp:016x}")
+}
+
+fn png_url(png: &[u8]) -> String {
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
 }
 
 fn png_size(png: &[u8]) -> (u32, u32) {

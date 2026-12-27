@@ -45,6 +45,19 @@ pub async fn project_poster(app: AppHandle, path: String) -> CmdResult<Option<Pr
         .map_err(err)
 }
 
+/// The frame a card of the open timeline would show, as it is now; null when it cannot be drawn.
+#[tauri::command]
+pub async fn export_picture(app: AppHandle, expected_epoch: String) -> CmdResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let project =
+            crate::lock_session(&state.session, Some(&expected_epoch))?.host.session.state().map_err(err)?.project;
+        Ok(state.library.picture_url(project))
+    })
+    .await
+    .map_err(err)?
+}
+
 #[tauri::command]
 pub async fn search_said(app: AppHandle, query: String, collection: Option<String>) -> CmdResult<Said> {
     tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().library.search(&query, collection.as_deref()))

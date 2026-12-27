@@ -26,6 +26,8 @@ TYPE = """const input = document.querySelector('input[aria-label="Timeline name"
 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, arguments[0]);
 input.dispatchEvent(new Event('input', {bubbles: true}));
 input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); return true;"""
+PICTURE = """const i = document.querySelector('[role=dialog] [data-export-picture] img');
+return i?.naturalHeight ? {shape: i.naturalWidth / i.naturalHeight, fit: getComputedStyle(i).objectFit} : null"""
 CHECK = """const box = [...document.querySelectorAll('[data-export-timelines] label')].find((l) => l.textContent.includes(arguments[0]));
 if (!box) return false; box.querySelector('input').click(); return true;"""
 
@@ -129,6 +131,15 @@ input.dispatchEvent(new Event('input', {bubbles: true})); return true;"""), 5)
     go(r, 'Short')
     scale = wait(lambda: r.s.run("return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)[0].content.transform.scale") == 1.5, 5)
     r.check('a click on a tab saves what was being typed on the timeline it was typed on', typed and scale, [typed, scale])
+
+    # The dialog shows the whole picture of the timeline that is open, also right after the other one was.
+    for name, shape in (('Timeline 1', 16 / 9), ('Short', 9 / 16)):
+        go(r, name)
+        open_dialog(r)
+        whole = wait(lambda: (p := r.s.run(PICTURE)) and abs(p['shape'] / shape - 1) < 0.02 and p, 30)
+        r.check(f'the export dialog shows the whole picture of {name}', whole and whole['fit'] == 'contain', r.s.run(PICTURE))
+        r.shot(f'export-picture-{name}')
+        close_dialog(r)
 
     # Both as one job.
     open_dialog(r)

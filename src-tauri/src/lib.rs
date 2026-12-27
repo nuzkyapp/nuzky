@@ -1880,6 +1880,7 @@ pub fn run() {
             project_servers,
             library::library,
             library::project_poster,
+            library::export_picture,
             library::search_said,
             library::rename_project,
             library::duplicate_project,

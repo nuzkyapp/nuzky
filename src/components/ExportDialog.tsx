@@ -7,7 +7,6 @@ import { formatLabel } from "../lib/presets";
 import { closeExport, useCover } from "../lib/cover";
 import { askExportPath, keepExportFolder, safeName } from "../lib/exportFolder";
 import { useChapterList } from "../lib/chapters";
-import { useLibrary } from "../lib/library";
 import {
   AUDIO_FORMATS,
   FORMATS,
@@ -46,10 +45,12 @@ import {
 } from "../lib/exportOptions";
 import { cancelExport, copyError, failedText, ranText, runBeforeExport, skippedText, usePlugins, type PassReport } from "../lib/plugins";
 import { emptyShots } from "../lib/shots";
+import { exportPicture } from "../lib/exportPicture";
 import { exportOrigin, openedElse, type ExportOrigin } from "../lib/exportOrigin";
 import { currentEpoch, isCaptionTrack, openLibrary, projectDuration, runningExports, stopAiRun, useEditor, type ExportStarted } from "../lib/store";
 import { CoverExport } from "./cover/CoverExport";
 import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, LINE, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "./ExportFile";
+import { ExportPicture } from "./ExportPicture";
 import { TimelineExport } from "./TimelineExport";
 import { LogsButton } from "./Feedback";
 import { FormatShape } from "./home/Home";
@@ -238,15 +239,10 @@ function holds(project: Project) {
 }
 
 function ProjectThumb({ project }: { project: Project }) {
-  const path = useEditor((s) => s.snap?.path);
-  const poster = useLibrary((s) => (path ? s.posters[path]?.url : null));
-  const first = project.tracks.find((t) => t.kind === "video")?.clips.find((c) => c.content.type === "media");
-  const assetId = first?.content.type === "media" ? first.content.assetId : null;
-  const thumb = useEditor((s) => (assetId ? s.thumbs[assetId] : null));
-  const url = poster ?? thumb;
+  useEditor((s) => s.snap?.revision);
   return (
-    <span className="relative flex h-[63px] w-[112px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-stage text-muted after:absolute after:inset-0 after:rounded-lg after:border after:border-white/[.08]">
-      {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : <FormatShape width={project.canvas.width} height={project.canvas.height} size={26} />}
+    <span data-export-picture className="relative flex h-[63px] w-[112px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-stage text-muted after:absolute after:inset-0 after:rounded-lg after:border after:border-white/[.08]">
+      <ExportPicture image={exportPicture()} waiting={<FormatShape width={project.canvas.width} height={project.canvas.height} size={26} />} />
     </span>
   );
 }
@@ -688,7 +684,7 @@ export function ExportDialog() {
           ? { w: 0, h: 0, fps: 0, durationUs: total }
           : { ...size, fps: options.fps, durationUs: length };
     const many = files && files.length > 1 ? { name: `${files.length} timelines of ${project.name}`, files: files.length } : { name: fileOf(alone) };
-    const facts: ExportStarted = { projectPath: snap?.path ?? null, path: alone, folder: folderOf(path), ...many, ...picture, startedAtMs: Date.now() };
+    const facts: ExportStarted = { projectPath: snap?.path ?? null, path: alone, folder: folderOf(path), ...many, ...picture, image: exportPicture(), startedAtMs: Date.now() };
     try {
       if (files) {
         useEditor.setState({ exportJobId: null });

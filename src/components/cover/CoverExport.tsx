@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, ArrowUpFromLine } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
+import { exportPicture } from "../../lib/exportPicture";
 import { COVER_FORMATS, coverFormat, openCover, thumbnailOf, useCover } from "../../lib/cover";
 import { keepExportFolder, safeName } from "../../lib/exportFolder";
 import { exportOrigin, openedElse } from "../../lib/exportOrigin";
@@ -73,10 +74,11 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
     const path = file.path;
     const epoch = currentEpoch();
     setError(null);
+    const image = exportPicture();
     try {
       const id = await api.startCoverExport(format, path, file.replace, epoch);
       useCover.setState({ exportJob: id, exportFormat: format });
-      const facts = { projectPath: useEditor.getState().snap?.path ?? null, path, name: fileOf(path), folder: folderOf(path), w: f.width, h: f.height, fps: 0, durationUs: 0, origin: exportOrigin(useEditor.getState().snap), startedAtMs: Date.now() };
+      const facts = { projectPath: useEditor.getState().snap?.path ?? null, path, name: fileOf(path), folder: folderOf(path), w: f.width, h: f.height, fps: 0, durationUs: 0, image, origin: exportOrigin(useEditor.getState().snap), startedAtMs: Date.now() };
       useEditor.setState((s) => ({ exportStarted: { ...s.exportStarted, [id]: facts } }));
       if (useEditor.getState().jobs[id]?.status === "failed") return;
       keepExportFolder(facts.folder);

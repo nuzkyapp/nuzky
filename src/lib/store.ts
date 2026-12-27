@@ -45,6 +45,8 @@ export interface ExportStarted {
   folder: string;
   /** How many files it writes, when several timelines go out at once. */
   files?: number;
+  /** A frame of the timeline as it was exported. */
+  image?: Promise<string | null>;
   /** The project and timeline a cover was of. */
   origin?: ExportOrigin;
   /** The picture's size and frame rate; 0 for the sound alone. */
