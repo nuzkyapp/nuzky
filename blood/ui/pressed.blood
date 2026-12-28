@@ -15,9 +15,9 @@ pub fn rests_in_full(a: nz.ui.keys.Action) -> bool { a is .Delete | .Split | .De
 /// What a media item shown in the preview takes from the timeline.
 pub fn moves_item(a: nz.ui.keys.Action) -> bool { a is .FramePrev | .FrameNext | .SecondBack | .SecondForward | .GoStart | .GoEnd }
 
-/// Whether the keys work at all now: the home screen and the launcher have their own, and a project that was not finished
-/// is asked about first.
-fn Editor.keys_work(e: Editor) -> bool { e.page is .Editor && !e.launcher_open && !e.exports.open && e.snap is .Some(s) && !s.recovery }
+/// Whether the keys work at all now: the home screen and the launcher have their own, a project that was not finished is asked
+/// about first, and while an update installs a key would change the project it is saving.
+fn Editor.keys_work(e: Editor) -> bool { e.page is .Editor && !(e.screens.updates.install is .Installing) && !e.launcher_open && !e.exports.open && e.snap is .Some(s) && !s.recovery }
 
 /// One of the editor's keys was pressed. `held` is a key the system repeats, which plays, freezes or toggles only once.
 fn Editor.key(mut e: Editor, a: nz.ui.keys.Action, held: bool) {

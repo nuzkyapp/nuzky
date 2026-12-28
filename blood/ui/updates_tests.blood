@@ -79,6 +79,7 @@ test "updates: the sidebar and the editor say when a newer version is out, and C
 }
 
 fn held(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Hold) } else { .None } }
+fn held_restart(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .RestartToUpdate { .. } { .Some(.Hold) } else { .None } }
 fn cancelled(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("CANCELLED: the update was stopped")) } else { .None } }
 fn unsigned(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("UPDATE_SIGNATURE: The update's signature doesn't match, so Nuzky didn't install it. Your copy is unchanged.")) } else { .None } }
 fn offline(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("UPDATE_NETWORK: Couldn't download the update. Try again later.")) } else { .None } }
@@ -124,9 +125,14 @@ test "updates: Update downloads with Stop, restarts by itself only when left alo
         assert t.d.text("update-waiting").contains("Restart when the export finishes") && !t.d.shows("update-button") && !said(t, "is ready")
         t.backend.job("export:1", "cancelled", kind: "export")
         t.settle()
+        t.d.state.select(["a"])
+        t.d.redraw()
+        t.backend.on(held_restart)
         t.click("update-button")?
         t.wait(200)
         assert restarts(t) == 1 && t.d.text("update-progress").contains("Installing update…")
+        for key in ["Delete", "S", "Backspace", "Q"] { t.key(key) }
+        assert t.backend.count({ r => r is .ApplyEdits { .. } }) == 0
         assert t.backend.last({ r => r is .RestartToUpdate { .. } }) is .Some(asked) && asked is .RestartToUpdate { note } && note.contains("\"from\":\"0.1.22-alpha\"") && note.contains("\"view\":\"editor\"")
     }
 }
