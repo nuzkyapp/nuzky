@@ -17,7 +17,7 @@
 /// - `ask` with `name` and `args`: a request, as drive_ask.blood says, whose change of the project the window follows; `events`: what the app said since they were asked for last;
 /// - `paths`: the folders the app keeps to, which a test makes sure are its own;
 /// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q;
-/// - `unasked`: a new profile's first project does not ask which editor's keys to use.
+/// - `unasked`: a new profile's first project does not ask which editor's keys to use, nor a second start for reports.
 ///
 /// `window` is "main" or "preview". Acts answer once nothing is left to draw and no request is without an answer.
 namespace nz.shell
@@ -391,7 +391,7 @@ priv fn Loop.act(mut l: Loop, a: Acting, what: str, mut s: Shown, mut stage: nz.
             post(mut stage, a.win, ui.engine.EV_RESIZE, 0, sixteenths(w), sixteenths(h))
         }
         "quit" => s.quits = true
-        "unasked" => { s.e.keys_due = false; s.e.keys_question = false }
+        "unasked" => { s.e.keys_due = false; s.e.keys_question = false; s.e.screens.improve.due = false; s.e.screens.improve.open = false }
         _ => s.said.push(.CloseAsked(a.win))
     }
 }

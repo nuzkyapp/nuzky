@@ -7,7 +7,8 @@ pub const PLACE: nz.ui.Place = .Dialog
 
 pub struct State {
     pub open: bool = false
-    due: bool = false
+    /// It is to be asked once nothing else is.
+    pub due: bool = false
     problems: bool = false
     conversations: bool = false
     example: bool = false
