@@ -59,7 +59,7 @@ priv const ROW: f32 = 32.0
 @inline
 priv fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, on: Option<bool>, off: Option<str>, tall: bool, move keys: Vec<nz.ui.kit.Key<nz.ui.Msg>>, move msg: nz.ui.Msg, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
     let dead = off is .Some(_)
-    let over = !dead && (u.is_over(key) || u.has_focus(key))
+    let over = !dead && u.is_over(key)
     let home = on == .Some(true)
     u.press(key, name, nz.ui.kit.Lay { w: .Fill, h: if tall { .Hug } else { .Px(ROW) }, radius: 6.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { role: .MenuItem, on, off: off.clone(), space: true, keys, group: u.child_group("rows"), home, ring: -2.0 }, move msg) { mut u =>
         u.row("check", w: .Px(16.0), justify: .Center) { mut u => if on == .Some(true) { u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.ACCENT) } }

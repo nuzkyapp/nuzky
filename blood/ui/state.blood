@@ -6,6 +6,7 @@ pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
     e.by_keyboard = c.keyboard
     if c.by_hand { nz.ui.move_sweep.before(mut e, m) }
+    if c.by_hand && nz.ui.agent_cursor.by_hand(mut e, m) { c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {})); return }
     e.handle(move m)
     e.run()
     c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))
@@ -310,7 +311,7 @@ priv fn Editor.inner(mut e: Editor, move i: Inner) {
         .BackTo { epoch } => e.back_to_view(epoch)
         .AskKeys => if e.keys_due && !e.keys_question && e.settled() { e.keys_question = true }
         .WaveAgain { key } => e.wave_again(key)
-        .Window { w, h } => { e.window = (w, h); nz.ui.dock.sync(mut e) }
+        .Window { w, h } => { e.window = (w, h); nz.ui.dock.sync(mut e); nz.ui.agent_cursor.resized(mut e) }
         _ => ()
     }
 }

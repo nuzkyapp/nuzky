@@ -18,6 +18,15 @@ pub struct Sheet {
     links: Vec<(str, str, str)> = []
     pub w: f32 = 0.0
     pub h: f32 = 0.0
+    /// Set twice the same: a word measured for the first time has only a rough width.
+    settled: bool = false
+}
+
+/// Tells one laying out from another.
+priv fn Sheet.shape(s: Sheet) -> u64 {
+    let h = mix(s.bits.len(), (s.h * 16.0).to_u64())
+    for b in s.bits { h = mix(mix(h, (std.num.max<f32>(b.at.x, 0.0) * 64.0).to_u64()), (b.at.w * 64.0).to_u64()) }
+    h
 }
 
 /// What the pointer selected in a sheet: the places in its text where it began and where it is.
@@ -137,10 +146,13 @@ pub fn sheet_id(text: str, w: f32, salt: u64 = 0) -> u64 {
 /// its address. Its words are one text for a screen reader, and each link a button.
 @inline
 pub fn Ui.sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, id: u64, w: f32, build: |mut Ui<M>, mut Sheet| -> (), on: |str| -> M) {
-    let held = u.take_sheet(id)
-    let fresh = held.is_none()
-    let s = held ?? Sheet { w }
-    if fresh { build(mut u, mut s) }
+    let s = u.take_sheet(id) ?? Sheet { w }
+    if !s.settled {
+        let next = Sheet { w }
+        build(mut u, mut next)
+        u.settle_sheet(mut next, s)
+        s = move next
+    }
     let g = u.open_sheet(key, s)
     for i in 0..s.bits.len() {
         let .Some(link) = s.bits[i].link else { continue }
@@ -149,6 +161,11 @@ pub fn Ui.sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, id: u64, w:
     }
     u.shut(move g)
     u.keep_sheet(id, move s)
+}
+
+fn Ui.settle_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, mut s: Sheet, before: Sheet) {
+    s.settled = s.bits.len() == before.bits.len() && s.shape() == before.shape()
+    if !s.settled { u.keep_moving() }
 }
 
 fn Ui.take_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, id: u64) -> Option<Sheet> { if u.mem.sheets.contains(id) { u.mem.sheets.remove(id) } else { .None } }

@@ -191,7 +191,7 @@ fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     }
 }
 
-fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("swatch:") }
+fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("pointer:") || name.starts_with("swatch:") }
 
 /// How much of a picture shows when it fades with what is around it: the renderer mixes it in linear light, where the same
 /// share of it over a dark ground looks much brighter.

@@ -24,7 +24,7 @@ pub fn mark_ahead(mut e: nz.ui.Editor, then: Option<nz.model.Project>) {
 /// A frame the cover's editor offers.
 pub struct Candidate { pub time_us: i64, pub says: str }
 
-struct Slide { clip_id: str, from: f64 }
+struct Slide { clip_id: str, from: f64, down: f32 = 0.0, wider: f64 = 0.0 }
 
 struct Stood { id: str, track_id: str, start_us: i64 }
 
@@ -69,6 +69,11 @@ pub struct State {
     slides: Vec<Slide> = []
     slide_serial: u64 = 0
     slide_ms: i64 = 0
+    /// How long the slide an agent's pointer drags takes, in ms; 0 for the lanes' own.
+    slide_long: i64 = 0
+    /// New clips that wait hidden for the pointer, and those it just put in.
+    unseen: Set<str> = Set.new()
+    appearing: Vec<Appearing> = []
     /// Counts what still keeps the clips from sliding: the result is already on screen.
     hushed: u64 = 0
     hush_serial: u64 = 0
@@ -228,7 +233,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         }
         .Nudge { .. } | .Pack { .. } | .Keep { .. } | .Mirrored { .. } | .Restack { .. } => ()
         .Speak { serial } => if serial == e.screens.timeline.hush_serial { e.screens.timeline.hushed = 0 }
-        .Slid { serial } => if serial == e.screens.timeline.slide_serial { e.screens.timeline.slides = [] }
+        .Slid { serial } => if serial == e.screens.timeline.slide_serial { e.screens.timeline.slides = []; e.screens.timeline.appearing = [] }
         .PeekOver { redo } => { e.screens.timeline.peek_over = redo; if redo is .None && e.screens.timeline.peek_focus is .None { e.screens.timeline.peek_dismissed = false } }
         .PeekFocus { redo } => { e.screens.timeline.peek_focus = redo; if redo is .None { e.screens.timeline.peek_dismissed = false } }
         .AskPeek { serial } => if serial == e.screens.timeline.peek_serial { if e.screens.timeline.peek_at is .Some(at) { e.ask_for(.PeekHistory { expected_epoch: e.epoch(), redo: at.redo }, me(.AskPeek { serial })) } }
@@ -437,18 +442,7 @@ fn remember(mut e: nz.ui.Editor) {
 priv const SLIDE_MS: i64 = 200
 
 /// How far a slide has got: CSS's `cubic-bezier(0.2, 0, 0, 1)`.
-fn eased(share: f64) -> f64 {
-    if share <= 0.0 { return 0.0 }
-    if share >= 1.0 { return 1.0 }
-    let (lo, hi) = (0.0f64, 1.0f64)
-    for _ in 0..24u64 {
-        let t = (lo + hi) / 2.0
-        let x = 3.0 * (1.0 - t) * (1.0 - t) * t * 0.2 + t * t * t
-        if x < share { lo = t } else { hi = t }
-    }
-    let t = (lo + hi) / 2.0
-    3.0 * (1.0 - t) * t * t + t * t * t
-}
+fn eased(share: f64) -> f64 { curve(share, 0.2, 0.0, 0.0, 1.0) }
 
 fn revised(mut e: nz.ui.Editor) {
     let (key, _) = open_key(e)
@@ -474,6 +468,7 @@ fn revised(mut e: nz.ui.Editor) {
     }
     e.screens.timeline.slide_serial += 1
     e.screens.timeline.slide_ms = e.now_ms
+    e.screens.timeline.slide_long = 0
     if !slides.is_empty() { e.cmds.after(SLIDE_MS.to_u64() + 20, me(.Slid { serial: e.screens.timeline.slide_serial })) }
     e.screens.timeline.slides = move slides
     remember(mut e)

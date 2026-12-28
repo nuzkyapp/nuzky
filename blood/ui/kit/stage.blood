@@ -276,7 +276,7 @@ fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own
         }
         let .Some(slot) = g.runner.take_slot(ix) else { continue }
         let marks: Vec<str> = []
-        for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") { marks.push(name.clone()) } }
+        for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("pointer:") { marks.push(name.clone()) } }
         let again = g.read(i, mut slot.session.scene, now)
         if again && !g.more[i].only_moves || slot.session.scene.wants_frame_now() && !g.frames[i].moving { g.restless = true }
         g.runner.restore_slot(ix, move slot)

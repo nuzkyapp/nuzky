@@ -5,6 +5,7 @@ namespace nz.ui.screens
 /// What each screen keeps for itself.
 pub struct Screens {
     pub agent: nz.ui.agent.State = nz.ui.agent.State {}
+    pub agent_cursor: nz.ui.agent_cursor.State = nz.ui.agent_cursor.State {}
     pub ai: nz.ui.ai.State = nz.ui.ai.State {}
     pub ai_menus: nz.ui.ai.menus.State = nz.ui.ai.menus.State {}
     pub assets: nz.ui.assets.State = nz.ui.assets.State {}
@@ -90,6 +91,7 @@ pub struct Screens {
 /// The messages of each screen.
 pub enum Msg {
     Agent(nz.ui.agent.Msg)
+    AgentCursor(nz.ui.agent_cursor.Msg)
     Ai(nz.ui.ai.Msg)
     AiMenus(nz.ui.ai.menus.Msg)
     Assets(nz.ui.assets.Msg)
@@ -171,6 +173,7 @@ pub enum Msg {
 fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Agent(own) => nz.ui.agent.update(mut e, move own)
+        .AgentCursor(own) => nz.ui.agent_cursor.update(mut e, move own)
         .Ai(own) => nz.ui.ai.update(mut e, move own)
         .AiMenus(own) => nz.ui.ai.menus.update(mut e, move own)
         .Assets(own) => nz.ui.assets.update(mut e, move own)
@@ -343,6 +346,7 @@ fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
 
 fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.agent.heard(mut e, news)
+    nz.ui.agent_cursor.heard(mut e, news)
     nz.ui.ai.heard(mut e, news)
     nz.ui.ai.menus.heard(mut e, news)
     nz.ui.beats.heard(mut e, news)
@@ -478,6 +482,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.preview.menus.shows(e) { nz.ui.preview.menus.draw(e, mut u) }
             if nz.ui.ai.menus.shows(e) { nz.ui.ai.menus.draw(e, mut u) }
             if nz.ui.color_picker.shows(e) { nz.ui.color_picker.draw(e, mut u) }
+            if nz.ui.agent_cursor.shows(e) { nz.ui.agent_cursor.draw(e, mut u) }
             if nz.ui.timeline_tip.shows(e) { nz.ui.timeline_tip.draw(e, mut u) }
         }
         .Preview => {
@@ -516,7 +521,7 @@ pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
         .Inspector => nz.ui.inspector.shows(e)
         .Instead => nz.ui.voiceover.shows(e)
         .Library => true
-        .Over => nz.ui.ai.menus.shows(e) || nz.ui.color_picker.shows(e) || nz.ui.cut_settings.shows(e) || nz.ui.dock.shows(e) || nz.ui.drop.shows(e) || nz.ui.inspector.peek.shows(e) || nz.ui.preview.menus.shows(e) || nz.ui.timeline_tip.shows(e)
+        .Over => nz.ui.agent_cursor.shows(e) || nz.ui.ai.menus.shows(e) || nz.ui.color_picker.shows(e) || nz.ui.cut_settings.shows(e) || nz.ui.dock.shows(e) || nz.ui.drop.shows(e) || nz.ui.inspector.peek.shows(e) || nz.ui.preview.menus.shows(e) || nz.ui.timeline_tip.shows(e)
         .Preview => nz.ui.preview.shows(e)
         .Rail => true
         .Tab => nz.ui.panel.captions.shows(e) || nz.ui.panel.effects.shows(e) || nz.ui.panel.filters.shows(e) || nz.ui.panel.media.shows(e) || nz.ui.panel.text.shows(e) || nz.ui.panel.tools.shows(e) || nz.ui.panel.transcript.shows(e) || nz.ui.panel.transitions.shows(e)
