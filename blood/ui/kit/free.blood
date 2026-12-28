@@ -62,7 +62,7 @@ pub fn Ui.paint<M: std.Storable + std.Clone>(mut u: Ui<M>, at: Spot, fill: Ink, 
 
 /// A dashed outline, drawn like `paint`.
 pub fn Ui.dashes<M: std.Storable + std.Clone>(mut u: Ui<M>, at: Spot, radius: f32, ink: Ink, wide: f32 = 1.0, glass: bool = false) {
-    let dash = if wide > 1.0 { wide * 2.0 } else { 3.0 }
+    let dash = if wide >= 3.0 { wide * 2.0 } else { wide * 3.0 }
     let look = Mark { glass }
     let along = std.num.max<f32>(0.0, at.w - radius * 2.0)
     let down = std.num.max<f32>(0.0, at.h - radius * 2.0)
