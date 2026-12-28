@@ -155,6 +155,7 @@ pub struct CheckSpec {
     pub tip: str = ""
     /// Only a screen reader hears the label, where the row around it says what it is.
     pub bare: bool = false
+    pub weight: Weight = .Regular
 }
 
 /// A checkbox with its label, for a choice that belongs to a form: `Checkbox`.
@@ -168,7 +169,7 @@ pub fn Ui.checkbox<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: s
     u.dimmed(dead)
     let (g, row) = u.open_control(key, label, Lay { w: if spec.detail == "" { .Auto } else { .Fill }, h: .Px(16.0), gap: 8.0, align: .Center }, quiet, move how, .Say { msg: move msg })
     u.check_mark(on || spec.mixed, spec.mixed, focused)
-    if !spec.bare { u.words(label, Type { size: 12.0 }) }
+    if !spec.bare { u.words(label, Type { size: 12.0, weight: spec.weight }) }
     if spec.detail != "" { u.space(); u.label(spec.detail, size: 12.0, ink: MUTED, tabular: true) }
     u.shut_control(move g, move row)
     u.undim(dead)

@@ -416,6 +416,7 @@ fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: st
     let wide: Option<f32> = match spec.w { .Hug | .Auto => .Some(w), .Px(pt) => .Some(pt), .Fill => .None }
     how.size = if wide is .Some(pt) { .Some((pt, spec.h)) } else { .None }
     let lay = Lay { w: if wide is .Some(pt) { Len.Px(pt) } else { .Fill }, h: .Px(spec.h), radius: spec.radius ?? (if spec.pill { ROUND } else { 8.0 }), gap: spec.gap, align: .Center, justify: .Center, ..skin.lay }
+    if spec.line is .Some(l) { lay.line = l }
     if s.down { lay.fill = lay.fill.over(u.place().ground).brightness(0.9) }
     let room: f32 = if wide is .Some(pt) { pt } else if u.rect_of(u.child_id(key)) is .Some(r) { r.w } else { 0.0 }
     let tight = room > 0.0 && inner + side * 2.0 > room + 0.5

@@ -170,7 +170,7 @@ pub fn rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, enter: nz.ui.Msg, a
     let there: Option<nz.app.api.Destination> = if alone { existing(e) } else { .None }
     row(mut u, "file-name", "File name", 0.0) { mut u =>
         let alarm: Option<nz.ui.kit.Ink> = if named is .Some(_) { .Some(nz.ui.kit.DANGER) } else if there is .Some(_) && !replaces(e) { .Some(nz.ui.kit.WARN) } else { .None }
-        u.field("export-file-name", "File name", stem(e), nz.ui.kit.FieldLook { weight: .Medium, whole: true, alarm, ring: true, after: ".${s.ext}" }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, enter.clone())]) { t => me(.Type { text: t.clone() }) }
+        u.field("export-file-name", "File name", stem(e), nz.ui.kit.FieldLook { weight: .Medium, whole: true, alarm, after: ".${s.ext}" }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, enter.clone())]) { t => me(.Type { text: t.clone() }) }
     }
     if named is .Some(why) { under(mut u, "name-problem", GAP - 6.0) { mut u => u.label(why, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap) } }
     row(mut u, "save-to", "Save to", GAP) { mut u =>
@@ -190,7 +190,7 @@ pub fn rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, enter: nz.ui.Msg, a
     if there is .Some(at) {
         let place = if folder is .Some(to) { nz.ui.export_folder.label(e, to).0 } else { "" }
         u.col("exists-at", w: .Fill, pad: nz.ui.kit.Edges { top: GAP }) { mut u =>
-            u.notice("exists", "${bare(stem(e), s.ext)}.${s.ext} is already in $place. Rename it, or allow replacing.") { mut u => u.checkbox("replace-existing", "Replace the existing file${about(e, at)}", replaces(e), me(.Replace { on: !replaces(e) })) }
+            u.notice("exists", "${bare(stem(e), s.ext)}.${s.ext} is already in $place. Rename it, or allow replacing.") { mut u => u.checkbox("replace-existing", "Replace the existing file${about(e, at)}", replaces(e), me(.Replace { on: !replaces(e) }), weight: .Medium) }
         }
     }
 }

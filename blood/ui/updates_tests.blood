@@ -1,0 +1,429 @@
+/// The flows of tests/e2e that update Nuzky, report a bug, answer its questions, compare Enhance and take the tour, over the
+/// stand-in backend.
+namespace nz.ui.updates_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+bundle Hand = { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+const RELEASED: str = "99.0.0"
+
+fn answers(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    let a: nz.app.api.Answer = match r {
+        .CheckForUpdate => .CheckForUpdate(.Some(nz.app.api.Found { version: RELEASED.clone(), can_install: true }))
+        .DownloadUpdate { back_to } => .DownloadUpdate(if back_to is .Some(v) { v.clone() } else { RELEASED.clone() })
+        .RestartToUpdate { .. } => .RestartToUpdate(false)
+        .CanInstallUpdate => .CanInstallUpdate(true)
+        .TerminalCommandOutlives => .TerminalCommandOutlives(true)
+        .Diagnostics => .Diagnostics("Nuzky 0.1.22-alpha\nFile 1 (video, 2 clips): mov\nFile 2 (audio, 1 clip): m4a")
+        .SetTelemetry { problems, conversations } => .SetTelemetry(nz.app.telemetry.TelemetryStatus { problems, conversations, asked: true, sent: 0 })
+        _ => return .None
+    }
+    .Some(.Answer(a))
+}
+
+/// An installed Nuzky with update checks on, its first check over.
+fn start(w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { Hand, nz.sys.Fonts } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.agents = [nz.agent.AgentInfo { id: .Claude, name: "Claude Code", path: .Some("/bin/claude"), version: .None }]
+    b.on(answers)
+    let t = nz.ui.rig.over(move b, w, h)
+    t.d.state.now_ms = nz.ui.rig.NOW_MS
+    t.d.state.version = "0.1.22-alpha"
+    t.d.state.updates.checks = true
+    t.say(.Do(.Nothing))
+    t
+}
+fn editor(mut t: nz.ui.rig.Test) needs { Hand } { t.say(.Do(.Page { page: .Editor })) }
+fn said(t: nz.ui.rig.Test, words: str) -> bool { t.toasts().any({ x => x.contains(words) }) }
+fn items(t: nz.ui.rig.Test) -> Vec<str> { t.d.names(.MenuItem) }
+fn find(mut t: nz.ui.rig.Test) needs { Hand } { t.say(nz.ui.updates.me(.Check { manual: true })) }
+fn restarts(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .RestartToUpdate { .. } }) }
+
+fn latest(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .CheckForUpdate { .Some(.Answer(.CheckForUpdate(.None))) } else { .None } }
+fn unread(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .CheckForUpdate { .Some(.Fail("http status: 500")) } else { .None } }
+fn by_hand(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .CheckForUpdate { .Some(.Answer(.CheckForUpdate(.Some(nz.app.api.Found { version: RELEASED.clone(), can_install: false })))) } else { .None } }
+
+@timeout(ms: 200000)
+test "updates: the sidebar and the editor say when a newer version is out, and Check for updates always answers" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        assert t.d.on("version")?.name == "Nuzky 0.1.22-alpha"
+        t.say(nz.ui.updates.me(.Due))
+        assert t.d.text("version-row").contains("Nuzky 99.0.0 is available") && t.d.text("version-row").contains("You have 0.1.22-alpha.") && t.toasts().is_empty()
+        t.say(nz.ui.updates.me(.Due))
+        assert t.backend.count({ r => r is .CheckForUpdate }) == 1
+        t.click("version")?
+        assert items(t) == ["Update to Nuzky 99.0.0", "What's new in Nuzky 99.0.0…", "What's new in this version…", "Check for updates", "Go back to an earlier version…", "Update settings…"]
+        t.key("Esc")
+        editor(mut t)
+        assert t.d.on("update-button")?.name == "Update available: Nuzky 99.0.0" && said(t, "Nuzky 99.0.0 is available.")
+        t.d.resize(1024.0, 640.0)
+        t.settle()
+        assert t.d.shows("update-button") && t.d.on("project-name")?.name == "Talk"
+        t.backend.on(latest)
+        find(mut t)
+        assert said(t, "Nuzky 0.1.22-alpha is the latest version.") && !t.d.shows("update-button")
+        t.backend.on(unread)
+        find(mut t)
+        assert said(t, "Couldn't check for updates. Check your internet connection or try again later.")
+        assert t.d.state.stored.text("nuzky.updates") is .Some(kept) && kept.contains("\"by\":\"0.1.22-alpha\"")
+        t.backend.on(by_hand)
+        find(mut t)
+        t.d.click_named(.Button, "Download from GitHub…")?
+        t.settle()
+        assert t.backend.count({ r => r is .OpenReleasePage { version: .None } }) == 1 && t.backend.count({ r => r is .DownloadUpdate { .. } }) == 0
+        t.click("update-button")?
+        assert items(t)[0] == "Download Nuzky 99.0.0…"
+    }
+}
+
+fn held(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Hold) } else { .None } }
+fn cancelled(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("CANCELLED: the update was stopped")) } else { .None } }
+fn unsigned(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("UPDATE_SIGNATURE: The update's signature doesn't match, so Nuzky didn't install it. Your copy is unchanged.")) } else { .None } }
+fn offline(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("UPDATE_NETWORK: Couldn't download the update. Try again later.")) } else { .None } }
+
+@timeout(ms: 250000)
+test "updates: Update downloads with Stop, restarts by itself only when left alone, and waits for running work" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        editor(mut t)
+        find(mut t)
+        t.backend.on(held)
+        t.say(nz.ui.updates.me(.Install))
+        t.backend.send(.Progress { of: "update", id: "", progress: 0.42 })
+        t.settle()
+        assert t.d.text("update-progress").contains("Downloading update") && t.d.text("update-progress").contains("42%") && !said(t, "is available")
+        t.click("update-stop")?
+        assert t.backend.count({ r => r is .CancelUpdate }) == 1
+        t.backend.on(cancelled)
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.shows("update-button") && t.toasts().is_empty()
+        t.backend.on(offline)
+        t.say(nz.ui.updates.me(.Install))
+        assert said(t, "Couldn't download the update. Try again later.") && t.d.named(.Button, "Try again") is .Some(_) && t.d.named(.Button, "Download from GitHub…") is .Some(_)
+        t.d.click_named(.Button, "Dismiss")?
+        t.settle()
+
+        t.backend.on(held)
+        t.say(nz.ui.updates.me(.Install))
+        t.click("text")?
+        t.backend.off()
+        t.backend.off()
+        t.backend.off()
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert said(t, "Nuzky 99.0.0 is ready.") && t.d.on("update-button")?.name == "Restart to update to Nuzky 99.0.0"
+        t.wait(200)
+        assert restarts(t) == 0
+        t.backend.job("export:1", "running", kind: "export")
+        t.settle()
+        assert t.d.text("update-waiting").contains("Restart when the export finishes") && !t.d.shows("update-button") && !said(t, "is ready")
+        t.backend.job("export:1", "cancelled", kind: "export")
+        t.settle()
+        t.click("update-button")?
+        t.wait(200)
+        assert restarts(t) == 1 && t.d.text("update-progress").contains("Installing update…")
+        assert t.backend.last({ r => r is .RestartToUpdate { .. } }) is .Some(asked) && asked is .RestartToUpdate { note } && note.contains("\"from\":\"0.1.22-alpha\"") && note.contains("\"view\":\"editor\"")
+    }
+}
+
+@timeout(ms: 200000)
+test "updates: a bad signature offers a bug report, and the restarted Nuzky says what changed and goes on where it was" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        editor(mut t)
+        find(mut t)
+        t.backend.on(unsigned)
+        t.say(nz.ui.updates.me(.Install))
+        assert said(t, "signature doesn't match") && t.d.named(.Button, "Download from GitHub…") is .None
+        t.d.click_named(.Button, "Report a bug…")?
+        t.settle()
+        assert t.d.shows("bug-report")
+        t.key("Esc")
+        t.click("update-button")?
+        assert items(t)[0] == "Download Nuzky 99.0.0…"
+        t.key("Esc")
+        t.say(.Do(.Page { page: .Home }))
+        t.d.state.updates.note = .Some("{\"from\":\"0.1.21-alpha\",\"view\":\"editor\",\"draft\":\"Cut the\"}")
+        nz.ui.updates.heard(mut t.d.state, .Started)
+        t.say(.Do(.Nothing))
+        assert t.d.state.page is .Editor && t.d.state.screens.agent.draft == "Cut the" && said(t, "Updated to Nuzky 0.1.22\u{2011}alpha.")
+        t.d.click_named(.Button, "What's new")?
+        t.settle()
+        assert t.d.shows("whats-new") && t.d.text("shown").contains("What's new in Nuzky 0.1.22-alpha")
+        t.key("Down")
+        assert t.d.text("shown").contains("What's new in Nuzky 0.1.21-alpha") && t.d.focused() == "notes-0.1.21-alpha"
+        t.click("notes-fixes")?
+        assert t.d.shows("fix-0")
+        t.click("notes-done")?
+        assert !t.d.shows("whats-new")
+    }
+}
+
+@timeout(ms: 200000)
+test "updates: the update does not wait while Nuzky looks at the videos for an agent" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        editor(mut t)
+        find(mut t)
+        t.d.state.screens.updates.install = .Ready
+        t.backend.job("agent:1", "running", kind: "agent", label: "Looking at your videos")
+        t.settle()
+        assert t.d.on("update-button")?.name == "Restart to update to Nuzky 99.0.0"
+        t.click("update-button")?
+        t.wait(200)
+        assert restarts(t) == 1
+    }
+}
+
+@timeout(ms: 200000)
+test "go_back: the menu goes back to one of the last three versions and offers no update at once" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        t.click("version")?
+        t.d.click_named(.MenuItem, "Go back to an earlier version…")?
+        t.settle()
+        let dialog = t.d.text("go-back")
+        assert t.d.names(.Radio) == ["Nuzky 0.1.21-alpha", "Nuzky 0.1.20-alpha", "Nuzky 0.1.19-alpha"] && t.d.focused() == "back-0.1.21-alpha"
+        assert dialog.contains("You have Nuzky 0.1.22-alpha.") && dialog.contains("They all stay.") && dialog.contains("Its automatic check waits a day")
+        assert t.d.text("command").contains("nuzky")
+        t.key("Down")
+        assert t.d.on("back-go")?.name == "Go back to Nuzky 0.1.20-alpha"
+        t.key("Esc")
+        assert !t.d.shows("go-back") && t.backend.count({ r => r is .DownloadUpdate { .. } }) == 0
+        t.say(nz.ui.go_back.me(.Choose))
+        t.key("Down")
+        t.key("Enter")
+        t.wait(200)
+        assert t.backend.last({ r => r is .DownloadUpdate { .. } }) is .Some(asked) && asked is .DownloadUpdate { back_to: .Some("0.1.20-alpha") }
+        assert t.d.state.stored.text("nuzky.updates") is .Some(kept) && kept.contains("\"by\":\"0.1.20-alpha\"") && kept.contains("\"latest\":null")
+    }
+}
+
+fn no_browser(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .ReportBug { .. } { .Some(.Answer(.ReportBug(nz.app.api.SavedReport { name: "nuzky-report.txt", open_error: .Some("no browser") }))) } else { .None } }
+fn no_disk(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .ReportBug { .. } { .Some(.Fail("the disk is full")) } else { .None } }
+
+@timeout(ms: 200000)
+test "diagnostics: Report a bug asks what happened, shows what it holds and says where the file is" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        editor(mut t)
+        t.click("feedback")?
+        t.d.click_named(.MenuItem, "Report a bug…")?
+        t.settle()
+        assert t.d.focused() == "bug-report-text" && t.d.text("bug-report").contains("the format of 2 files, your last actions, the log")
+        t.d.type_text("The sound is late")
+        t.settle()
+        t.click("report-holds")?
+        assert t.d.text("bug-report").contains("Nothing is sent until you submit the issue on GitHub.")
+        t.backend.on(no_disk)
+        t.click("report-send")?
+        assert t.d.text("bug-report").contains("Couldn't save the report: the disk is full") && t.d.shows("open-logs")
+        t.backend.on(no_browser)
+        t.click("report-send")?
+        assert t.backend.last({ r => r is .ReportBug { .. } }) is .Some(asked) && asked is .ReportBug { description: "The sound is late" }
+        assert t.d.text("bug-report").contains("Couldn't open the browser.") && t.d.text("bug-report").contains("nuzky-report.txt")
+        t.click("report-folder")?
+        assert t.backend.count({ r => r is .ShowBugReport }) == 1
+        t.click("report-done")?
+        assert !t.d.shows("bug-report")
+    }
+}
+
+@timeout(ms: 200000)
+test "telemetry: the question comes once with both choices off, and Share sends only what is ticked" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        t.d.state.telemetry = .Some(nz.app.telemetry.TelemetryStatus { problems: false, conversations: false, asked: false, sent: 0 })
+        t.d.state.used_before = true
+        t.d.state.occupy("tour", true)
+        nz.ui.improve.heard(mut t.d.state, .Started)
+        t.wait(50)
+        assert !t.d.shows("improve")
+        t.d.state.occupy("tour", false)
+        t.wait(50)
+        assert t.d.shows("improve") && t.d.on("improve-problems")?.on == .Some(false) && t.d.on("improve-conversations")?.on == .Some(false) && t.d.on("improve-share")?.off == .Some("Tick what Nuzky may send first")
+        t.click("improve-problems")?
+        t.d.state.crash_report = true
+        t.click("improve-share")?
+        assert t.backend.last({ r => r is .SetTelemetry { .. } }) is .Some(asked) && asked is .SetTelemetry { problems: true, conversations: false }
+        assert said(t, "Thank you! Change it any time in Settings › Privacy.") && t.backend.count({ r => r is .SendReport { .. } }) == 1 && !t.d.shows("improve")
+        t.d.state.screens.improve.open = true
+        t.say(.Do(.Nothing))
+        t.key("Esc")
+        assert !t.d.shows("improve") && t.backend.count({ r => r is .TelemetryNotNow }) == 1
+    }
+}
+
+@timeout(ms: 200000)
+test "keys: the question puts another editor's keys in place and says which key splits" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        t.d.state.keys_due = true
+        editor(mut t)
+        assert t.d.shows("keys-question") && t.d.on("keys-nuzky")?.on == .Some(true)
+        t.key("Down")
+        t.key("Down")
+        assert t.d.focused() == "keys-capcut"
+        t.key("Enter")
+        assert !t.d.shows("keys-question") && t.d.state.keys.preset is .Capcut && said(t, "Keys like CapCut.") && said(t, "splits.")
+        t.d.state.keys_question = true
+        t.say(.Do(.Nothing))
+        t.click("keys-not-now")?
+        assert t.d.state.keys.preset is .Capcut && !t.d.shows("keys-question")
+    }
+}
+
+fn speech_setup(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    if r is .SpeechSetup { .. } { .Some(.Answer(.SpeechSetup(nz.app.speech.SpeechSetup { language: "cs", gpu: true, small_card: false, card_failed: false, word_timing_mb: .Some(270), word_timing_missing_mb: 273, voice_detector_missing_mb: 2, models: [nz.app.speech.SpeechSetupModel { id: "large-v3-turbo-q5_0", missing_mb: 547, words_wrong: .None, quicker: .None, good_in: [] }], recommended: "large-v3-turbo-q5_0", automatic: "large-v3-turbo-q5_0", picked: .None }))) } else { .None }
+}
+fn ask(mut t: nz.ui.rig.Test, kind: nz.app.model_question.ModelKind, id: str) needs { Hand } { t.backend.send(.ModelQuestion { kind, question: .Some(nz.app.model_question.ModelQuestion { id: id.clone(), kind, size_mb: .Some(219), voice: .None }) }); t.settle() }
+
+@timeout(ms: 200000)
+test "speech_model, person-question: an agent's model is asked for in a dialog, Esc says Not now and Enter downloads" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        t.backend.on(speech_setup)
+        editor(mut t)
+        ask(mut t, .Speech, "q1")
+        let text = t.d.text("agent-model")
+        assert text.contains("Download the speech model?") && t.d.on("agent-model-itself")?.value.contains("a one-time download of 822 MB for Czech speech") && t.d.on("agent-model-itself")?.value.contains("it goes on without a transcript")
+        t.key("Space")
+        assert t.d.shows("agent-model")
+        t.key("Esc")
+        assert !t.d.shows("agent-model") && t.backend.last({ r => r is .AnswerModelQuestion { .. } }) is .Some(no) && no is .AnswerModelQuestion { id: "q1", download: false, .. }
+        ask(mut t, .Speech, "q2")
+        t.key("Enter")
+        assert t.backend.last({ r => r is .AnswerModelQuestion { .. } }) is .Some(yes) && yes is .AnswerModelQuestion { id: "q2", download: true, model: .Some("large-v3-turbo-q5_0") }
+        ask(mut t, .Vision, "q3")
+        assert t.d.on("agent-model-itself")?.value.contains("Once they are downloaded, the AI goes on by itself; with Not now, it goes on without them.")
+        t.backend.send(.ModelQuestion { kind: .Vision, question: .None })
+        t.settle()
+        assert !t.d.shows("agent-model")
+    }
+}
+
+fn pictures(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .VisionModels { set } => .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 4, downloaded: true, unavailable: .None })))
+        .LookAtEnhanced { .. } => {
+            let rgba: Vec<u8> = []
+            for i in 0..1280u64 * 1440 { for k in 0..3u64 { rgba.push(if i < 1280 * 720 { 60 } else { 200 }) }; rgba.push(255) }
+            .Some(.Answer(.LookAtEnhanced((nz.app.vision.EnhanceLook { width: 1280, height: 720, gain: 2.4, helps: true }, nz.app.api.Picture { width: 1280, height: 1440, rgba }))))
+        }
+        .Enhancing { .. } => {
+            let clips: Map<str, nz.app.vision.EnhancedClip> = Map.new()
+            clips.insert("a", nz.app.vision.EnhancedClip { width: 640, height: 360, to_width: 1280, to_height: 720, seconds: 42.0, ..nothing() })
+            .Some(.Answer(.Enhancing(nz.app.vision.Enhancing { waiting: [], clips })))
+        }
+        _ => .None
+    }
+}
+fn nothing() -> nz.app.vision.EnhancedClip { nz.app.vision.EnhancedClip { width: 0, height: 0, to_width: 0, to_height: 0, seconds: 0.0, unfit: .None, helps: .None, gain: .None } }
+fn missing(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .VisionModels { .. } { .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 4, downloaded: false, unavailable: .None }))) } else { .None } }
+
+@timeout(ms: 200000)
+test "enhance: the model is asked for first, and one frame is compared under a line the keys move" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        editor(mut t)
+        t.backend.on(pictures)
+        t.backend.on(missing)
+        t.say(nz.ui.enhance.me(.Start { clip_ids: ["a"], seconds: 0.0 }))
+        assert t.d.on("enhance-clip-itself")?.value.contains("a one-time download of 4 MB") && t.d.on("enhance-clip-itself")?.value.contains("takes about 45 s")
+        t.click("not-now")?
+        assert !t.d.shows("enhance-clip")
+        t.say(nz.ui.enhance.me(.Compare { clip_id: "a" }))
+        assert t.d.text("enhance-dialog").contains("a one-time download of 4 MB") && t.d.shows("enhance-download")
+        t.backend.off()
+        t.say(nz.ui.vision_models.me(.Check { set: .Enhance }))
+        assert t.d.text("enhance-dialog").contains("Edges are 2.4× sharper. The whole clip takes about 45 s.") && t.d.shows("wipe")
+        t.d.focus("divider")
+        t.key("Left")
+        assert t.d.on("divider")?.value == "45 % before"
+        t.click("enhance-zoom/fit")?
+        t.key("Esc")
+        assert !t.d.shows("enhance-dialog") && t.backend.count({ r => r is .CancelJob { .. } }) == 1
+        t.say(nz.ui.enhance.me(.Compare { clip_id: "a" }))
+        t.click("enhance-start")?
+        assert !t.d.shows("enhance-dialog") && t.d.state.project() is .Some(p) && p.clip("a") is .Some(c) && nz.ui.enhance.is_on(c.to_owned())
+    }
+}
+
+fn scripted(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .OpenSample => .Some(.Hold)
+        .SampleRun { .. } => .Some(.Hold)
+        _ => .None
+    }
+}
+
+@timeout(ms: 280000)
+test "tour: the card leads through the scripted edit, one Undo, playing, a word, a song, its ducking and Export" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        t.backend.on(scripted)
+        editor(mut t)
+        t.d.state.screens.agent.draft = "my own words"
+        t.say(nz.ui.tour.me(.Begin))
+        assert t.d.text("tour").contains("1 of 8") && t.d.text("tour").contains("Ask the AI to edit") && t.d.state.screens.agent.draft == nz.ui.demo.REQUEST && t.d.focused() == "ai-field"
+        t.d.click("tab-text")?
+        t.settle()
+        assert t.d.state.tab is .Media && t.d.shows("tour")
+        t.key("Enter")
+        assert t.d.text("tour").contains("Watch it edit")
+        t.wait(800)
+        t.backend.begin_run("Tour edit")
+        t.settle()
+        t.backend.edit([.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: 5_000_000, end_us: 6_000_000 }], keep_track_ids: .None }])?
+        t.backend.end_run("run-1", [])
+        t.settle()
+        t.d.state.screens.agent.items = [.Run(nz.ui.agent_steps.Run { label: "Cut", changed: true, stopped: false, changes: .None, run_id: .Some("run-1"), cut: true, undone: false })]
+        nz.ui.tour.show(mut t.d.state, .Undo)
+        t.say(.Do(.Nothing))
+        assert t.d.text("tour").contains("One Undo takes it all back") && t.d.focused() == "tour-next"
+        t.click("tour-next")?
+        assert t.d.text("tour").contains("Play the result") && t.d.text("tour").contains("What you see here is exactly what you export.")
+        t.key("Space")
+        assert t.d.state.playing && t.d.shows("tour")
+        t.click("tour-next")?
+        assert t.d.text("tour").contains("Fix anything by hand") && !t.d.state.playing && t.d.state.tab is .Transcript
+        t.backend.edit([.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: 0, end_us: 500_000 }], keep_track_ids: .None }])?
+        t.settle()
+        assert t.d.text("tour").contains("Add a song") && t.d.state.tab is .Audio
+        nz.ui.tour.show(mut t.d.state, .Export)
+        t.say(.Do(.Nothing))
+        assert t.d.text("tour").contains("8 of 8") && t.d.text("tour").contains("The AI in this tour was a demo. Claude Code does it for real on your videos.") && t.d.focused() == "tour-own"
+        t.key("Tab")
+        assert t.d.focused() == "export"
+        t.key("Tab")
+        assert t.d.focused() == "tour-done"
+        t.key("Esc")
+        assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "my own words" && !t.d.state.screens.agent.demo
+    }
+}
+
+test "the notes of the releases are up to date: node blood/ui/whats_new.mjs writes them" {
+    provide { std.sys.Host } {
+        let n: u64 = 0
+        for f in std.sys.Fs.list("src/whats-new")? {
+            if !f.name.ends_with(".md") { continue }
+            n += 1
+            assert nz.ui.whats_new.text_of("${f.name[0..f.name.len() - 3]}") == std.sys.Fs.read_text("src/whats-new/${f.name}")?
+        }
+        assert n == nz.ui.whats_new.VERSIONS.len()
+    }
+}

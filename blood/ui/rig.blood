@@ -459,6 +459,8 @@ pub fn over(move backend: Backend, w: f32 = 1440.0, h: f32 = 900.0) -> Test need
 /// The same with this drawn in place of the app's window: one part of a screen, as `draw` of its file takes it.
 pub fn alone(move backend: Backend, draw: fn(nz.ui.Editor, mut nz.ui.kit.Ui<nz.ui.Msg>) -> (), w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
     let e = nz.ui.Editor.new(nz.ui.stored.Stored {})
+    // A new profile is asked for its keys at its first project, over whatever a test does there.
+    e.keys_due = false
     let t = Test { d: nz.ui.driver.open<nz.ui.Editor, nz.ui.Msg>(w, h, move e, draw, nz.ui.update), backend: move backend }
     t.settle()
     t

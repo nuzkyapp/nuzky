@@ -468,7 +468,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
                 if scene.rect_of(s.id) is .Some(c) { if c.w > 0.0 && c.x >= r.x - 1.0 && c.y >= r.y - 1.0 && c.x + c.w <= r.x + r.w + 1.0 && c.y < r.y + r.h { first = .Some(s.id) } }
             }
         }
-        if first is .Some(id) { more.want_focus = .Some(id); more.keyboard = true; more.enter = .None } else { more.tries += 1; again = true; if more.tries > 8 { more.enter = .None } }
+        if first is .Some(id) { more.want_focus = .Some(id); more.keyboard = true; more.enter = .None } else { more.tries += 1; again = true; if more.tries > 60 { more.enter = .None } }
     }
     let turns = more.move_at > 0 && now >= more.move_at
     more.move_at = if frame.moving { now + 16_000_000 } else { 0 }

@@ -48,7 +48,7 @@ fn off(t: nz.ui.rig.Test, key: str) -> str { if t.d.find(key) is .Some(s) { s.of
 fn chosen(t: nz.ui.rig.Test, of: str) -> str { for s in t.d.seen() { if s.on == .Some(true) && t.d.find("$of/${s.key}") is .Some(x) && x.id == s.id { return s.key.clone() } }; "" }
 fn open(mut t: nz.ui.rig.Test) needs { Hand } fails { nz.ui.driver.Missing } { t.click("export")? }
 /// Lets the name rest, so what is already there is looked up.
-fn rest(mut t: nz.ui.rig.Test) needs { Hand } { t.wait(260) }
+fn rest(mut t: nz.ui.rig.Test) needs { Hand } { let now = t.d.state.now_ms; t.wait(260); t.d.state.now_ms = now }
 fn there(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .ExportDestination { path } { if path.ends_with("Talk.mp4") || path.ends_with("Talk cover.png") { return .Some(.Answer(.ExportDestination(.Some(nz.app.api.Destination { bytes: 12_000_000, modified_ms: .Some(1_700_000_000_000) })))) } }; .None }
 
 @timeout(ms: 200000)
@@ -196,6 +196,7 @@ test "export_retry: a failed export is tried again only from its own project and
         t.d.state.open_project(move was)
         t.say(.Do(.Nothing))
         assert t.d.on("export-start")?.name == "Retry"
+        t.d.state.jobs = []
         t.click("export-start")?
         assert exports(t) == 2 && files(t)[0].path == "/Users/jana/Movies/Talk.mp4" && !t.d.shows("export-dialog")
         t.backend.job("export:1", "done", kind: "export", output: .Some("/Users/jana/Movies/Talk.mp4"))
@@ -334,6 +335,7 @@ test "timelines: several timelines go out in one export, each to a file named af
         t.settle()
         t.d.state.exports.open = true
         t.say(.Do(.Nothing))
+        t.click("timeline-$first")?
         t.click("timeline-$second")?
         assert dialog(t).contains("Saves 1 file, named after its timeline")
         t.click("timeline-$first")?
@@ -425,6 +427,7 @@ test "plugin_autorun: the dialog waits for the plugins before an export, and Can
         assert exports(t) == 0 && dialog(t).contains("Export cancelled. No file was written.") && t.d.on("export-start")?.name == "Export"
         t.backend.off()
         t.click("export-start")?
+        if exports(t) != 1 { let _ = dbg(dialog(t)); let _ = dbg("held ${t.backend.count({ r => r is .RunPlugin { .. } })} waits ${nz.ui.plugin_runs.export_waits(t.d.state)} ${t.d.state.pending()}") }
         assert exports(t) == 1 && !t.d.shows("export-dialog")
     }
 }

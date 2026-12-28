@@ -41,9 +41,10 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         return
     }
     let loads = s.install is .Downloading { .. }
-    u.col("version-row", card) { mut u =>
+    // Stop is taller than the words and does not make the card so.
+    u.col("version-row", if loads { nz.ui.kit.Lay { pad: nz.ui.kit.pad(13.0, 8.0), ..card } } else { card }) { mut u =>
         u.row("version-line", w: .Fill, gap: 8.0, align: .Center) { mut u =>
-            u.press("version", if loads { "Downloading" } else { tip }, nz.ui.kit.Lay { w: .Fill, radius: 6.0, gap: 8.0, align: .Start }, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone(), ring: 4.0 }, open) { mut u =>
+            u.press("version", if loads { "Downloading" } else { tip }, nz.ui.kit.Lay { w: .Fill, min_h: if loads { 0.0 } else { 19.0 }, radius: 6.0, gap: 8.0, align: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone(), ring: 4.0 }, open) { mut u =>
                 if s.install is .Downloading { percent } {
                     if percent is .None { u.spinner(15.0) }
                     u.label("Downloading", weight: .Semibold)

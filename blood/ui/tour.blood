@@ -135,7 +135,7 @@ priv fn give_back_panel(mut e: nz.ui.Editor) {
     if closed { if !nz.ui.dock.saved(e).open { nz.ui.dock.update(mut e, .Toggle) } } else if switched { nz.ui.dock.update(mut e, .Show { column: .Ai }) }
 }
 
-priv fn show(mut e: nz.ui.Editor, step: Step) {
+fn show(mut e: nz.ui.Editor, step: Step) {
     e.screens.tour.serial += 1
     // Only Next leaves Play the result, and the video stops there, so no later card stands over it playing.
     if e.screens.tour.step == .Some(.Play) && e.playing { e.ask(.Pause) }
@@ -364,7 +364,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let lit: Option<nz.ui.kit.Light> = if light is .Some(l) { .Some(nz.ui.kit.Light { at: l, radius: t.radius + PAD }) } else { .None }
     u.spotlight("tour-light", lit, 0.62, stops)
     u.at("tour-at", spot.x, spot.y) { mut u =>
-        u.col("tour", nz.ui.kit.Lay { w: .Px(CARD_W), radius: 14.0, pad: nz.ui.kit.pad(16.0, 16.0) }.overlay()) { mut u =>
+        u.col("tour", nz.ui.kit.Lay { w: .Px(CARD_W), radius: 14.0, pad: nz.ui.kit.pad(0.0, 16.0) }.overlay()) { mut u =>
             u.known_as("tour-card")
             says(e, mut u, step, t.next || step is .Watch && e.screens.tour.stopped)
         }
@@ -374,16 +374,16 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 priv fn says(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, step: Step, forward: bool) {
     let i = place_of(step)
     let body = nz.ui.kit.Type { line: 18.0, ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap }
-    u.label("${i + 1} of ${STEPS.len()}", size: 12.0, line: 16.0, tabular: true, ink: nz.ui.kit.MUTED)
-    u.col("tour-words", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+    u.row("tour-at-step", w: .Fill, pad: nz.ui.kit.pad(16.0, 0.0)) { mut u => u.label("${i + 1} of ${STEPS.len()}", size: 12.0, line: 16.0, tabular: true, ink: nz.ui.kit.MUTED) }
+    u.col("tour-words", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top: 4.0, right: 16.0, left: 16.0 }) { mut u =>
         u.label(title(step), size: 15.0, line: 20.0, weight: .Semibold, heading: true)
         u.label(text_of(e, step), body)
     }
     let (ai, sure) = real_ai(e)
     let small = nz.ui.kit.ButtonSpec { pill: true, h: 28.0, size: 12.0, side: .Some(12.0) }
     let main = nz.ui.kit.ButtonSpec { look: .Primary, pill: true, h: 28.0, size: 12.0, side: .Some(12.0) }
-    if step is .Export { u.col("demo-note", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.label("The AI in this tour was a demo.${if ai is .Some(name) { " $name does it for real on your videos. Next time, type what you want in the AI panel." } else { "" }}", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) } }
-    u.row("tour-ways", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+    if step is .Export { u.col("demo-note", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, right: 16.0, left: 16.0 }) { mut u => u.label("The AI in this tour was a demo.${if ai is .Some(name) { " $name does it for real on your videos. Next time, type what you want in the AI panel." } else { "" }}", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) } }
+    u.row("tour-ways", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 12.0, right: 16.0, left: 8.0 }) { mut u =>
         if step is .Export {
             u.space()
             if sure && ai is .None { u.button("tour-connect", "Connect your AI", me(.ConnectAi), small) } else { u.button("tour-done", "Done", me(.End), small) }
