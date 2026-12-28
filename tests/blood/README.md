@@ -51,7 +51,7 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | cutout | yes | inspector_looks "cutout"; preview "the brush marks an object …"; `cut_out` | |
 | diagnostics | waits | ui-export: "diagnostics: Report a bug …"; `killed` | a report saved by the real app |
 | edit | yes | timeline "edit"; `first_run`, `sound_settings` | |
-| enhance | waits | inspector_looks "enhance"; ui-export: "enhance: the model is asked for first …"; `enhance` | the question before the download and Compare one frame in the real app |
+| enhance | yes | inspector_looks "enhance"; updates "enhance: the model is asked for first …"; nz.engine.qa "an export of a part waits only …"; `enhance`, `compare_enhanced` | |
 | export | waits | ui-export: "export: a file in the way …"; `exports`, `cannot_write`, `quit_while_exporting`, `like_the_preview` | an export started from the dialog |
 | export_formats | waits | ui-export: "export_formats …"; `see_through`, `other_formats` | the choices of the dialog |
 | export_part | waits | ui-export: "export_part …"; `other_formats` | the choices of the dialog |
@@ -74,14 +74,14 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | insert | yes | timeline "insert"; panel "Media dragged to the timeline …" | |
 | karaoke | yes | inspector_looks "karaoke"; `karaoke` | |
 | keyframe-curve | yes | inspector "the move between two keyframes …" | |
-| keys | waits | flows "keys"; frame "the editor's keys …"; ui-settings: "keys: record a key, …" | keys changed in Settings › Keyboard that outlast a restart |
+| keys | yes | flows "keys"; frame "the editor's keys …"; settings "keys: record a key, …"; updates "keys: the question …"; `own_keys` | |
 | launcher | yes | home "launcher"; `projects` | |
 | long_project | yes | timeline "long_project"; `long_project` (says its times) | |
 | main_speed | yes | inspector "a speed typed for a take …" | |
 | masks | yes | inspector "masks are added …"; preview "masks are moved …"; `masks` | |
 | overlay-lane | yes | timeline "overlay-lane" | |
 | own-voice | partly | voiceover "own-voice"; `own_voice` refuses another text and keeps nothing | a voice made by the real models: they are several GB and scripts/fixtures.sh does not have them |
-| person-question | waits | ai "Other screens hand work to the AI …"; ui-export: "speech_model, person-question …"; `on_stage` | the question's dialog in the real app |
+| person-question | yes | ai "Other screens hand work to the AI …"; updates "speech_model, person-question …"; `on_stage`, `models_for_a_person` | |
 | pip | yes | inspector_looks "pip"; preview "a picture dragged over the frame …"; `like_the_preview` | |
 | playhead | yes | timeline "playhead" | |
 | plugin_autorun | waits | plugins and inspector_looks "plugin_autorun"; ui-export: "plugin_autorun …"; `runs_after_import` | the export that waits for its plugins, in the real app |
@@ -108,13 +108,13 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | screens-tools | yes | panel "Tools: …", both | |
 | screens-topbar-export | waits | home "screens-topbar-export and screens-shell"; ui-export: "screens-topbar-export …" | the dialog and the capsule of a running export in the real app |
 | settings | waits | ui-settings: "settings: panes by click …" | caches cleared under an open project |
-| setup_captions | waits | ui-settings: "setup: the captions model …" | a real download stopped, gone on with and kept over a restart |
+| setup_captions | yes | settings "setup: the captions model …"; `get_set_up`, `picked_model` | |
 | share | yes | home "share", both; nz.shell "a phone with the code …"; `phone`, `phone_ai` | |
 | smooth_playback | yes | preview "a playing frame shows once …"; `smooth_playback` | |
 | sound-effects | yes | inspector "a voice, an equalizer or a room …"; `sound_settings` | |
 | sounds | yes | sounds "sounds: …", all three; `sound_library`, `sound_effects` | |
-| speech_card | waits | nz.analysis goes on on the processor; ui-settings: "models: … the graphics card" | not on a Mac: Metal is not known to end the app, so neither app leaves it there |
-| speech_model | waits | ui-export: "speech_model, person-question …"; `model_questions` | the question's dialog in the real app |
+| speech_card | partly | nz.analysis goes on on the processor; settings "models: … the graphics card" | the crash and the restart in the real app need Linux or Windows: Metal is not known to end the app, so on a Mac neither app leaves the card (`leaves_failed_gpu` in blood/analysis/speech.blood) |
+| speech_model | yes | updates "speech_model, person-question …"; `model_questions`, `panel_asks_for_model` | |
 | split-sound | yes | inspector "splitting voice and background …"; timeline "split-sound"; `split_sound` | |
 | style | waits | ui-style: ui_flows "style"; `style`, `learn_style` | Accept all and what the agent then reads, from the page |
 | style_update | waits | ui-style: ui_flows "style_update" | the rewrite by the person's AI in the real app |
@@ -130,7 +130,7 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | timelines | waits | timeline "timelines"; ui-export: "timelines …"; `after_a_restart`, `exports` | several timelines exported from the dialog |
 | toolbar | yes | timeline "toolbar"; flows "toolbar" | |
 | tools | yes | panel "Tools: …", both | |
-| tour | waits | ai "The tour's demo …"; ui-export: "tour …"; `sample` | the card that leads through it in the real app |
+| tour | yes | ai "The tour's demo …"; updates "tour: the card leads …"; `sample`, `tour`, `tour_stopped` | |
 | track-lock | yes | timeline "track-lock"; `locked_track` | |
 | transcript-cuts | yes | ui_flows "transcript-cuts" | |
 | transcript-range | yes | ui_flows "transcript-range" | |
