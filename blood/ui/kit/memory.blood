@@ -169,6 +169,7 @@ pub struct Memory {
     plays: Map<u64, u64> = Map.new()
     anchors: Map<str, ui.Id> = Map.new()
     reaches: Map<u64, Reach> = Map.new()
+    gutters: Set<u64> = Set.new()
     tops: Map<u64, u64> = Map.new()
     faces: Map<str, u8> = Map.new()
     still: bool = false

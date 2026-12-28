@@ -249,10 +249,12 @@ fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own
         let .Some(slot) = g.runner.take_slot(ix) else { continue }
         let marks: Vec<str> = []
         for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") { marks.push(name.clone()) } }
+        let moves = g.more[i].move_at > 0
+        let plays = moves && now >= g.more[i].move_at
         let again = g.read(i, mut slot.session.scene, now)
-        if again || slot.session.scene.wants_frame_now() { g.restless = true }
+        if again || !moves && slot.session.scene.wants_frame_now() { g.restless = true }
         g.runner.restore_slot(ix, move slot)
-        if again { g.runner.invalidate(win) }
+        if again || plays { g.runner.invalidate(win) }
         g.set_faces(win)
         for name in marks { if nz.ui.marks.picture(name) is .Some(p) { if g.picture(win, name, p.rgba, p.w, p.h) { g.restless = true } } }
     }
@@ -372,12 +374,12 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
             }
         }
     }
-    let points = std.mem.take(mut frame.points)
-    let on: ui.Id = if points.is_empty() { ui.Id.none() } else { points[points.len() - 1].0 }
+    let last = frame.points.len()
+    let on: ui.Id = if last == 0 { ui.Id.none() } else { frame.points[last - 1].0 }
     let before: ui.Id = if more.pointed is .Some(p) { p.0 } else { ui.Id.none() }
     if on != before {
         if std.mem.take(mut more.pointed) is .Some((_, left)) { if left is .Some(m) { more.says.push(m) } }
-        if points.try_pop() is .Some((id, msg, left)) { more.says.push(msg); more.pointed = .Some((id, left)) }
+        if last > 0 { let (id, msg, left) = frame.points[last - 1].clone(); more.says.push(msg); more.pointed = .Some((id, left)) }
         again = true
     }
     keep_layers(frame, mut mind, mut more)
@@ -414,7 +416,6 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         }
         if first is .Some(id) { more.want_focus = .Some(id); more.keyboard = true; more.enter = .None } else { more.tries += 1; again = true; if more.tries > 8 { more.enter = .None } }
     }
-    if more.move_at > 0 && now >= more.move_at { again = true }
     more.move_at = if frame.moving { now + 16_000_000 } else { 0 }
     let rolls = std.mem.take(mut more.rolls)
     for (key, y) in move rolls {
@@ -884,8 +885,11 @@ pub fn Stage.complain<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) {
     let _ = add_toast(mut g.minds[0].toasts, Toast { id: 0, kind: .Error, text: text.clone(), sticky: true, tag: "", action: .None, secondary: .None, left_ns: .None })
 }
 
-/// Whether nothing is left to draw or do at once.
+/// Whether nothing is left to draw or do at once, but for what moves by itself, such as a playing picture.
 pub fn Stage.rests<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { !g.restless }
+
+/// Whether something moves by itself, such as a playing picture, so frames never stop.
+pub fn Stage.moves<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { for m in g.more { if m.move_at > 0 { return true } }; false }
 
 /// What the main window's last frame shows.
 pub fn Stage.seen<M: std.Storable + std.Clone>(g: Stage<M>) -> Vec<Seen> { g.frames[0].seen.clone() }

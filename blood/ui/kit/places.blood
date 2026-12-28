@@ -132,7 +132,7 @@ pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     let held = u.mem.pictures.lookup(name)
     if held is .Some(id) {
         if !u.v.is_probe { u.frame.shown.push(name.clone()) }
-        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.dimming(), fade_enter: true }))
+        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.picture_alpha(), fade_enter: u.dimming() >= 1.0 }))
     } else if u.mem.missing.contains(name) {
         u.row(key, w: .Px(w), h: .Px(h), fill: Ink { rgb: 0x0f0f0f }, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.IMAGE_OFF, size: 16.0, ink: MUTED) }
     } else {
@@ -184,7 +184,7 @@ fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
         u.stack("shown", w: .Px(std.num.max<f32>(0.0, w * shown)), h: .Px(h), clip: true) { mut u =>
             u.at("moved", 0.0, down) { mut u =>
-                u.v.image_styled("words", ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.dimming() * alpha, scale: std.num.max<f32>(0.001, scale) }))
+                u.v.image_styled("words", ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.picture_alpha() * alpha, scale: std.num.max<f32>(0.001, scale) }))
                 u.v.decorative()
             }
         }
@@ -192,6 +192,10 @@ fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
 }
 
 fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("swatch:") }
+
+/// How much of a picture shows when it fades with what is around it: the renderer mixes it in linear light, where the same
+/// share of it over a dark ground looks much brighter.
+fn Ui.picture_alpha<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 { let a = u.dimming(); if a >= 1.0 { 1.0 } else { std.f32.pow(a, 2.2) } }
 
 fn Ui.dimming<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 {
     let a: f32 = 1.0

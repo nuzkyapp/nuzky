@@ -45,7 +45,8 @@ pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
                 off: if own { .None } else { .Some("Import your videos first, then the AI picks the moments.") }, tip: "The AI picks the moments and puts the cuts on the beat")
             u.button("choose-videos", "Choose videos…", nz.ui.assets.me(.PickShots { from: shots[0].clip.id.clone(), several: true }), w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0), tip: "They go in the shots in the order you choose them")
         }
-        let (cols, w) = nz.ui.kit.columns(room - 28.0, 164.0, 6.0)
+        let gutter = u.gutter("shot-list")
+        let (cols, w) = nz.ui.kit.columns(room - 28.0 - (if gutter > 0.0 { 10.0 } else { 0.0 }), 164.0, 6.0)
         let rows = (shots.len() + cols - 1) / cols
         let tall = rows.to_f32() * 38.0 - 6.0
         u.scroll("shot-list", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.min<f32>(tall, if short_window { 70.0 } else { 146.0 })), gap: 6.0 }, true) { mut u =>

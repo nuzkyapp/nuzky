@@ -1,0 +1,584 @@
+/// The flows of `tests/e2e` that go through the library, over the stand-in backend: `tools.py`, `transitions.py`,
+/// `templates.py`, `relink.py`, `screen_recording.py`, `bilingual.py`, `captions.py`, `pip.py`, `screens_shell.py` and
+/// `drop.py`, as far as the library goes.
+namespace nz.ui.panel_tests
+
+bundle Seen = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn open(move b: nz.ui.rig.Backend, tab: nz.ui.Tab) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let t = nz.ui.rig.over(move b)
+    t.say(.Do(.Page { page: .Editor }))
+    t.say(.Do(.OpenLibrary { tab }))
+    t
+}
+
+fn project(t: nz.ui.rig.Test) -> nz.model.Project { t.backend.project.project.clone() }
+fn main_ids(t: nz.ui.rig.Test) -> Vec<str> { let p = project(t); [c.id.clone() for c in nz.ui.project.main_clips(p)] }
+fn transition(t: nz.ui.rig.Test, id: str) -> Option<nz.model.Transition> { nz.ui.transitions.on_cut(project(t), id) }
+fn said(t: nz.ui.rig.Test, start: str) -> bool { for x in t.toasts() { if x.starts_with(start) { return true } }; false }
+fn off(t: nz.ui.rig.Test, key: str) -> str { if t.d.find(key) is .Some(s) { (s.off ?? "").clone() } else { "(not there)" } }
+
+/// Drags a media tile to a point of the window in steps, and lets it go with `drop`.
+fn drag(mut t: nz.ui.rig.Test, tile: str, x: f32, y: f32, drop: bool) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } {
+    t.d.hover(tile)?
+    t.d.down()
+    let r = t.d.place(tile)?
+    t.d.move_to(r.x + r.w * 0.5 + 20.0, r.y + r.h * 0.5)
+    t.d.move_to(x, y)
+    t.d.settle()
+    if drop { t.d.up(); t.settle() }
+}
+
+fn clip_of(t: nz.ui.rig.Test, id: str) -> Option<nz.model.Clip> { let p = project(t); if p.clip(id) is .Some(c) { .Some(c.to_owned()) } else { .None } }
+fn asset_of(t: nz.ui.rig.Test, id: str) -> Option<nz.model.Asset> { let p = project(t); if p.asset(id) is .Some(a) { .Some(a.to_owned()) } else { .None } }
+
+fn why(t: nz.ui.rig.Test, name: str) -> str { if t.d.named(.Button, name) is .Some(s) { (s.off ?? "").clone() } else { "(not there)" } }
+
+fn ids() -> std.sync.Atomic<u64> { std.sync.Atomic.new(1u64) }
+
+test "Transitions: a tile sets the cut, Duration stands under the tiles, Apply puts it on the other cut and Undo takes that back" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.edit([.SplitClip { clip_id: "b", at_us: 15_000_000 }])?
+        let t = open(move b, .Media)
+        defer t.close()
+        let clips = main_ids(t)
+        let (second, third) = (clips[1].clone(), clips[2].clone())
+        t.say(.Do(.AddTransition { clip_id: second.clone(), kind: .Dissolve }))
+        assert transition(t, second) is .Some(d) && d.kind == .Dissolve && d.duration_us == 500_000
+        t.say(.Do(.OpenCut { clip_id: second.clone() }))
+        assert t.d.state.tab == .Transitions && t.d.on("transition-dissolve")?.on == .Some(true)
+        assert t.d.on("transition-none")?.on == .Some(false)
+        let bar = t.d.place("transition-duration")?
+        let pane = t.d.place("library-pane")?
+        assert bar.y > pane.y && bar.y + bar.h <= pane.y + pane.h
+        t.click("transition-slideLeft")?
+        assert transition(t, second) is .Some(s) && s.kind == .SlideLeft
+        assert t.d.state.cut == .Some(second.clone())
+        assert t.d.on("apply-to-all")?.name == "Apply to both cuts" && off(t, "apply-to-all") == ""
+        t.click("apply-to-all")?
+        assert transition(t, third) is .Some(s) && s.kind == .SlideLeft && s.duration_us == 500_000
+        assert said(t, "Slide left on both cuts") && off(t, "apply-to-all") == "Every cut already has Slide left"
+        t.d.click_named(.Button, "Undo")?
+        t.settle()
+        assert transition(t, third) is .None && transition(t, second) is .Some(_)
+        t.say(.Do(.Select { ids: [] }))
+        t.say(.Do(.Seek { t_us: 15_100_000 }))
+        t.key("T")
+        assert transition(t, third) is .Some(d) && d.kind == .Dissolve && t.d.state.cut == .Some(third.clone())
+        t.click("transition-none")?
+        assert transition(t, third) is .None
+    }
+}
+
+test "Transitions: the length of a cut follows the slider as one undo step" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(nz.ui.rig.Backend.new(nz.ui.rig.sample()), .Transitions)
+        defer t.close()
+        t.click("transition-spin")?
+        t.d.focus("transition-duration")
+        for _ in 0..3u64 { t.key("→") }
+        assert transition(t, "b") is .Some(s) && s.duration_us == 800_000
+        t.key("Ctrl+Z")
+        assert transition(t, "b") is .Some(s) && s.duration_us == 500_000
+    }
+}
+
+test "Tools: each tool says what it found or why it waits, Stop stays under the lock and the keyboard goes back to the button" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(nz.ui.rig.Backend.new(nz.model.Project.new("Empty")), .Tools)
+        defer t.close()
+        assert off(t, "act-cleanup") == "Add a video with sound or a voice-over to the timeline first."
+        assert t.d.text("tool-cleanup").contains("Needs a video with sound") && t.d.text("tool-beat").contains("Add a song to a music track")
+        assert off(t, "act-reframe") == "Add a video to the timeline first." && off(t, "act-recap") == "Cut something first."
+    }
+}
+
+fn view(words: u64, untranscribed: bool) -> nz.app.transcript.TranscriptView {
+    let all: Vec<nz.app.transcript.Word> = [nz.app.transcript.Word { i, start_us: i.to_i64() * 500_000, end_us: i.to_i64() * 500_000 + 300_000, text: "word", original: .None } for i in 0..words]
+    nz.app.transcript.TranscriptView {
+        key: "k", words: all, pauses: [], sped: [], hesitations: [], untranscribed: if untranscribed { ["talk"] } else { [] }, unavailable: [], retakes: 2, fillers: 1, cuts: [], takes: [], takes_key: "", level: 3,
+        tightness: nz.app.awaited.Tightness { pause_us: 500_000, sentence_pause_us: 200_000, before_word_us: 80_000, after_word_us: 80_000 }, pause_speed: .None, rough_cuts: 0, rough_pauses: 0, rough_cut_us: 0, rough_cut_error: .None,
+    }
+}
+
+fn no_transcript(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .TranscriptView { .. } => .Some(.Answer(.TranscriptView(view(0, true))))
+        .StartTranscript { .. } => .Some(.Answer(.StartTranscript("transcript:1")))
+        .StartCaptions { .. } => .Some(.Answer(.StartCaptions("captions:1")))
+        .VisionModels { .. } => .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 40, downloaded: false, unavailable: .None })))
+        .RecapInfo { .. } => .Some(.Answer(.RecapInfo(nz.app.recap.RecapInfo { before: "", after: "", removed: .None, cuts: 3, duration_us: 0, untranscribed: [] })))
+        _ => .None
+    }
+}
+
+fn a_transcript(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .TranscriptView { .. } => .Some(.Answer(.TranscriptView(view(4, false))))
+        .StartZoomSuggestions { .. } => .Some(.Answer(.StartZoomSuggestions("zooms:1")))
+        _ => .None
+    }
+}
+
+test "Tools: transcribe, stop, generate, review and zooms on a talk, as the flow tools does" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.edit([.DeleteClips { clip_ids: ["w1", "w2"] }])?
+        b.on(no_transcript)
+        let t = open(move b, .Tools)
+        defer t.close()
+        t.wait(500)
+        assert t.d.text("tool-cleanup").contains("Not transcribed") && t.d.on("act-cleanup")?.name == "Transcribe the timeline"
+        assert off(t, "act-zooms") == "Transcribe in Clean up speech first." && off(t, "act-captions") == ""
+        assert t.d.text("tool-reframe").contains("Needs the face model") && t.d.on("act-reframe")?.name == "Download the face model"
+        assert t.d.text("tool-recap").contains("3 changes to show")
+        let edge: Vec<f32> = []
+        for id in ["cleanup", "captions", "zooms", "beat", "reframe", "recap"] { let r = t.d.place("act-$id")?; edge.push(std.f32.round(r.x + r.w)) }
+        for x in edge { assert x == edge[0] }
+
+        t.d.focus("tab-tools")
+        t.key("Tab")
+        assert t.d.focused() == "act-cleanup"
+        t.key("Tab")
+        assert t.d.focused() == "act-captions"
+
+        t.d.focus("act-cleanup")
+        t.key("Enter")
+        t.backend.job("transcript:1", "running", progress: 0.42, phase: .Some("Recognising speech"))
+        t.settle()
+        assert t.backend.count({ r => r is .StartTranscript { .. } }) == 1 && t.d.on("act-cleanup")?.name == "Stop recognising speech"
+        assert t.d.text("tool-cleanup").contains("42%")
+        t.backend.run = .Some("Tools under the lock")
+        t.backend.send(.RunChanged { label: .Some("Tools under the lock") })
+        t.settle()
+        assert off(t, "act-cleanup") == "" && off(t, "act-captions") == nz.ui.kit.AI_EDITING && off(t, "act-recap") == ""
+        t.key("Enter")
+        assert t.backend.count({ r => r is .CancelJob { .. } }) == 1
+        t.backend.job("transcript:1", "cancelled", progress: 0.0)
+        t.settle()
+        assert t.d.focused() == "act-cleanup" && t.d.on("act-cleanup")?.name == "Transcribe the timeline" && off(t, "act-cleanup") == nz.ui.kit.AI_EDITING
+        t.backend.run = .None
+        t.backend.send(.RunChanged { label: .None })
+        t.settle()
+
+        t.click("act-captions")?
+        assert t.backend.last({ r => r is .StartCaptions { .. } }) is .Some(r) && r is .StartCaptions { request, .. } && request.clip_ids is .None
+        t.backend.job("captions:1", "running", progress: 0.1)
+        t.settle()
+        assert off(t, "act-zooms") != "" && t.d.on("act-captions")?.name == "Stop making captions"
+        t.backend.job("captions:1", "done", output: .Some("2 captions"))
+        t.settle()
+
+        t.backend.on(a_transcript)
+        t.backend.send(.TranscriptsChanged)
+        t.settle()
+        assert t.d.text("tool-cleanup").contains("2 retakes and 1 filler word found") && t.d.on("act-cleanup")?.name == "Review retakes and pauses"
+        t.click("act-zooms")?
+        t.backend.job("zooms:1", "running", progress: 0.64)
+        t.settle()
+        assert t.d.text("tool-zooms").contains("Finding moments") && t.d.text("tool-zooms").contains("64%")
+        t.backend.job("zooms:1", "done", output: .Some("{\"key\":\"k\",\"zooms\":[{\"from\":0,\"to\":2,\"scale\":1.2}],\"sessionEpoch\":\"epoch-1\"}"))
+        t.settle()
+        assert t.d.state.tab == .Transcript
+        t.say(.Do(.OpenLibrary { tab: .Tools }))
+        assert t.d.text("tool-zooms").contains("1 sentence marked") && t.d.on("act-zooms")?.name == "Review suggested zooms"
+        t.backend.edit([.ZoomRanges { ranges: [nz.model.edit.ZoomRange { start_us: 1_000_000, end_us: 2_500_000, scale: 1.2 }] }])?
+        t.settle()
+        assert t.d.text("tool-zooms").contains("1 zoomed clip") && !t.d.shows("act-zooms")
+        t.click("act-beat")?
+        assert t.d.state.selection == ["m"] && t.d.state.screens.beats.reveal == .Some("m")
+        t.click("tab-tools")?
+        t.click("act-cleanup")?
+        assert t.d.state.tab == .Transcript
+    }
+}
+
+test "Media: a missing file says so and Relink finds it with the others, as one undo step" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.missing = ["talk", "photo", "song"]
+        b.on({ r => match r { .PickFiles { .. } => .Some(.Answer(.PickFiles(["/moved/short.mp4"]))), .RelinkMedia { .. } => .Some(.Fail("CLIP_TOO_LONG: short.mp4 is 1.0 s and the clips of talk.mp4 need 3.0 s")), _ => .None } })
+        let t = open(move b, .Media)
+        defer t.close()
+        for id in ["talk", "photo", "song"] { assert t.d.text("tile-$id").contains("Missing") && t.d.shows("tile-$id/relink") }
+        assert !t.d.shows("tile-talk/add")
+        t.d.hover("tile-talk/relink")?
+        t.click("tile-talk/relink")?
+        assert t.toasts().len() == 1 && t.toasts()[0].contains("short.mp4 is 1.0 s and the clips of talk.mp4 need 3.0 s")
+        assert t.backend.last({ r => r is .PickFiles { .. } }) is .Some(r) && r is .PickFiles { title, multiple, .. } && title == .Some("Where is talk.mp4 now?") && !multiple
+        t.backend.off()
+        t.backend.on({ r => match r { .PickFiles { .. } => .Some(.Answer(.PickFiles(["/moved/talk.mp4"]))), _ => .None } })
+        t.d.focus("tile-talk/relink")
+        t.key("Enter")
+        assert said(t, "Relinked talk.mp4 and found 2 more missing files there.") && !t.d.shows("tile-talk/relink")
+        t.key("Ctrl+Z")
+        assert t.d.shows("tile-talk/relink")
+    }
+}
+
+test "Media: Relink waits while the AI edits, but an item still plays in the preview" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.missing = ["photo"]
+        b.run = .Some("Edit")
+        let t = open(move b, .Media)
+        defer t.close()
+        assert off(t, "tile-photo/relink") == nz.ui.kit.AI_EDITING && off(t, "tile-talk/add") == nz.ui.kit.AI_EDITING && off(t, "import-media") == nz.ui.kit.AI_EDITING
+        assert off(t, "media-talk") == ""
+        let tile = t.d.place("media-talk")?
+        t.d.move_to(tile.x + 12.0, tile.y + 30.0)
+        t.d.down()
+        t.d.up()
+        t.settle()
+        let _ = dbg("ITEM ${t.d.state.item is .Some(_)} ${t.d.outline()}")
+        assert t.d.state.item is .Some(i) && i.asset.id == "talk"
+        assert t.d.on("media-talk")?.on == .Some(true)
+        t.d.right_click("media-talk")?
+        assert t.d.names(.MenuItem) == ["Add at playhead", "Overlay", "Picture in picture", "Show in preview", "Remove"]
+        assert t.d.named(.MenuItem, "Remove") is .Some(m) && m.off is .Some(_)
+        assert t.d.named(.MenuItem, "Show in preview") is .Some(m) && m.off is .None
+    }
+}
+
+test "Media: + adds at the playhead, Overlay and Picture in picture go over the video, a double click adds once, Remove offers Undo" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(nz.ui.rig.Backend.new(nz.ui.rig.sample()), .Media)
+        defer t.close()
+        t.d.hover("media-photo")?
+        t.click("tile-photo/add")?
+        assert main_ids(t).len() == 3 && t.d.state.time_us == 3_000_000
+        t.d.hover("media-photo")?
+        t.click("tile-photo/overlay")?
+        assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(r) && r is .ApplyEdits { cmds, .. } && cmds[0] is .AddOverlay { start_us, .. } && start_us == 3_000_000
+        t.d.right_click("media-talk")?
+        t.d.click_named(.MenuItem, "Picture in picture")?
+        t.settle()
+        assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(r) && r is .ApplyEdits { cmds, .. } && cmds[0] is .AddPictureInPicture { .. }
+        let before = main_ids(t).len()
+        t.d.double_click("media-photo")?
+        t.settle()
+        assert main_ids(t).len() == before + 1 && t.d.state.item is .None
+        t.d.hover("media-photo")?
+        t.click("tile-photo/remove")?
+        assert asset_of(t, "photo") is .None && said(t, "Removed photo.jpg and its ")
+        t.d.click_named(.Button, "Undo")?
+        t.settle()
+        assert asset_of(t, "photo") is .Some(_)
+    }
+}
+
+test "Media dragged to the timeline goes where it is let go: on a cut, in a clip, over the video; Esc and the lock leave it" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(nz.ui.rig.Backend.new(nz.ui.rig.sample()), .Media)
+        defer t.close()
+        t.say(.Do(.Zoom { zoom: 20.0 }))
+        let (a, b) = (t.d.place("clip-a")?, t.d.place("clip-b")?)
+        drag(mut t, "media-photo", (a.x + a.w + b.x) * 0.5, a.y + a.h * 0.5, false)?
+        assert t.d.shows("drag-chip") && t.d.state.asset_drag is .Some(_)
+        t.d.up()
+        t.settle()
+        let p = project(t)
+        let main = nz.ui.project.main_clips(p)
+        assert main.len() == 3 && main[1].content is .Media(m) && m.asset_id == "photo"
+        assert p.clip("w2") is .Some(w) && w.start_us == main[2].start_us
+        assert t.d.state.asset_drag is .None && !t.d.shows("drag-chip")
+        t.key("Ctrl+Z")
+        assert main_ids(t).len() == 2
+        drag(mut t, "media-photo", a.x + a.w * 0.5, a.y + a.h * 0.5, true)?
+        assert clip_of(t, "a") is .Some(c) && c.content is .Media(m) && m.asset_id == "photo"
+        t.key("Ctrl+Z")
+        let shown = t.d.place("preview-frame")?
+        drag(mut t, "media-photo", shown.x + shown.w * 0.3, shown.y + shown.h * 0.8, false)?
+        assert t.d.shows("drop-overlay") && t.d.shows("drop-pip")
+        t.d.up()
+        t.settle()
+        assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(r) && r is .ApplyEdits { cmds, .. } && cmds[0] is .AddOverlay { .. }
+        let words = t.d.place("preview-frame")?
+        drag(mut t, "media-photo", words.x + words.w * 0.7, words.y + words.h * 0.2, true)?
+        assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(r) && r is .ApplyEdits { cmds, .. } && cmds[0] is .AddPictureInPicture { .. }
+    }
+}
+
+test "Media: files dropped on the window and picked in the dialog are imported, those that fail are named, and go where they were let go" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(nz.ui.rig.Backend.new(nz.ui.rig.sample()), .Media)
+        defer t.close()
+        t.backend.on({ r => if r is .PickFiles { .. } { .Some(.Answer(.PickFiles(["/new/one.mp4", "/new/build.log"]))) } else if r is .ImportMedia { .. } { .Some(.Hold) } else { .None } })
+        t.key("Ctrl+I")
+        assert t.d.names(.Text).contains("one.mp4")
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert said(t, "build.log is not a video, audio or image file") && t.d.text("media-list").contains("one.mp4")
+        assert t.d.state.importing.is_empty()
+        let a = t.d.place("clip-a")?
+        t.backend.send(.FilesDropped { x: a.x + a.w * 0.5, y: a.y + 2.0, paths: ["/new/two.mp4"] })
+        t.settle()
+        assert clip_of(t, "a") is .Some(c) && c.content is .Media(m) && asset_of(t, m.asset_id) is .Some(x) && x.name == "two.mp4"
+    }
+}
+
+test "Media: Record screen offers the whole screen and the windows, waits while one records and lands in Media" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(nz.ui.rig.Backend.new(nz.ui.rig.sample()), .Media)
+        defer t.close()
+        assert t.backend.count({ r => r is .ScreenRecordStart { .. } }) == 0
+        t.backend.on({ r => match r {
+            .ScreenWindows => .Some(.Answer(.ScreenWindows([nz.app.api.ScreenWindow { id: 7, app: "Safari", title: "Nuzky" }])))
+            .ScreenRecordStart { window } => .Some(.Answer(.ScreenRecordStart(nz.app.api.ScreenRecording { started_ms: 1.0, window: window.clone(), ended: false })))
+            _ => .None
+        } })
+        t.click("record-screen")?
+        assert t.d.names(.MenuItem) == ["Whole screen", "Safari · Nuzky"]
+        t.d.click_named(.MenuItem, "Safari · Nuzky")?
+        t.settle()
+        assert t.d.state.screens.screen.recording is .Some(r) && r.window is .Some(w) && w.id == 7
+        assert off(t, "record-screen") == "Stop the recording in the top bar first"
+        t.backend.on({ r => if r is .ScreenRecordStop { .. } { .Some(.Fail("RUN_ACTIVE: an agent edits the project")) } else if r is .ScreenRecording { .Some(.Answer(.ScreenRecording(.Some(nz.app.api.ScreenRecording { started_ms: 1.0, window: .None, ended: true })))) } else { .None } })
+        t.backend.send(.ScreenRecordingEnded)
+        t.settle()
+        assert t.toasts().len() == 1
+        t.backend.off()
+        t.say(nz.ui.screen.me(.Stop { keep: false }))
+        assert t.d.state.screens.screen.recording is .None && said(t, "Recording deleted") && off(t, "record-screen") == ""
+    }
+}
+
+test "Templates: empty shots wait at the top of Media, take a drop and files in a row, and refuse what is too short" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let p = nz.ui.rig.sample()
+        for i in 0..2u64 { p.assets.push(nz.model.Asset { id: "shot$i", name: if i == 0 { "The opening" } else { "The end" }, path: "", kind: .Image, duration_us: 0, width: 1080, height: 1920, fps: 0.0, has_audio: false, empty_shot: true, ..p.assets[1].clone() }) }
+        let b = nz.ui.rig.Backend.new(move p)
+        b.edit([.ReplaceClip { clip_id: "a", asset_id: "shot0", source_in_us: .None }, .ReplaceClip { clip_id: "b", asset_id: "shot1", source_in_us: .None }])?
+        let t = open(move b, .Media)
+        defer t.close()
+        assert t.d.names(.Heading).contains("2 empty shots")
+        assert t.d.on("shot-a")?.name == "The opening, 10.0 s, empty. Choose a video or picture"
+        let r = t.d.place("shot-a")?
+        drag(mut t, "media-talk", r.x + r.w * 0.5, r.y + r.h * 0.5, true)?
+        assert clip_of(t, "a") is .Some(c) && c.content is .Media(m) && m.asset_id == "talk"
+        assert t.d.names(.Heading).contains("1 empty shot") && !t.d.shows("shot-a")
+        t.backend.on({ r => if r is .PickFiles { .. } { .Some(.Answer(.PickFiles(["/new/long.mp4"]))) } else { .None } })
+        t.click("choose-videos")?
+        assert !t.d.shows("shots") && said(t, "Every shot is filled")
+        assert clip_of(t, "b") is .Some(c) && c.duration_us == 10_000_000
+    }
+}
+
+test "Captions: the languages of the captions, a translation's own controls, hiding and deleting it" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let p = nz.ui.rig.sample()
+        let en = p.tracks[2].clone()
+        en.id = "english"
+        en.translation = .Some("en")
+        for c in mut en.clips { c.id = "en-${c.id}" }
+        p.tracks.push(move en)
+        let b = nz.ui.rig.Backend.new(move p)
+        b.on({ r => if r is .SpeechLanguage { .Some(.Answer(.SpeechLanguage(.Some("cs")))) } else { .None } })
+        let t = open(move b, .Captions)
+        defer t.close()
+        assert t.d.on("language-words")?.name == "Czech captions" && t.d.on("language-words")?.on == .Some(true)
+        assert t.d.text("words-words").contains("From speech · 2 captions")
+        assert t.d.on("generate-captions")?.name == "Regenerate captions" && t.d.text("style-now").contains("Style · Czech")
+        t.d.focus("language-words")
+        t.key("↓")
+        assert t.d.on("language-english")?.on == .Some(true) && t.d.focused() == "language-english"
+        assert t.d.text("style-now").contains("Style · English") && t.d.shows("translate-again") && !t.d.shows("generate-captions") && !t.d.shows("caption-words")
+        t.d.click_named(.Button, "Hide the English captions")?
+        t.settle()
+        let hidden = false
+        for x in project(t).tracks { if x.id == "english" { hidden = x.hidden } }
+        assert hidden && t.d.text("words-english").contains("Hidden · Translated")
+        t.click("edit-caption-style")?
+        assert t.d.state.selection == ["en-w1"]
+        t.d.click_named(.Button, "More for the English captions")?
+        t.settle()
+        t.d.click_named(.MenuItem, "Delete the English captions")?
+        t.settle()
+        assert clip_of(t, "en-w1") is .None && said(t, "Deleted the English captions") && !t.d.shows("language-english")
+        assert off(t, "translate-captions") == "Connect an AI in the AI panel to translate captions"
+    }
+}
+
+test "Captions: a style waits for Generate, selected clips can be captioned alone, a run can be cancelled and tried again" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.edit([.DeleteClips { clip_ids: ["w1", "w2"] }])?
+        b.on(no_transcript)
+        let t = open(move b, .Captions)
+        defer t.close()
+        assert t.d.on("generate-captions")?.name == "Generate captions"
+        t.click("caption-words/2")?
+        t.click("style-Yellow")?
+        assert t.d.on("style-Yellow")?.on == .Some(true)
+        t.say(.Do(.Select { ids: ["a"] }))
+        assert t.d.on("generate-captions")?.name == "Generate captions for 1 clip"
+        t.click("captions-for/whole")?
+        assert t.d.on("generate-captions")?.name == "Generate captions"
+        t.click("captions-for/selected")?
+        t.click("generate-captions")?
+        let .Some(asked) = t.backend.last({ r => r is .StartCaptions { .. } }) else { assert false; return }
+        assert asked is .StartCaptions { request, .. } && request.clip_ids == .Some(["a"]) && request.max_words == .Some(2u8) && std.text.lower(request.style.color) != "#ffffff"
+        t.backend.job("captions:1", "running", progress: 0.3, label: "Captions", phase: .Some("Recognising speech"))
+        t.settle()
+        assert t.d.text("speech-job").contains("Captions · Recognising speech") && t.d.text("speech-job").contains("30%") && off(t, "caption-words/1") == "Wait for speech recognition to finish"
+        t.click("cancel-speech")?
+        assert t.backend.count({ r => r is .CancelJob { .. } }) == 1
+        t.backend.job("captions:1", "failed", label: "Captions", message: .Some("the model could not be read"))
+        t.settle()
+        assert said(t, "Captions failed: ") && t.d.text("speech-error").contains("model could not be read") && t.d.shows("speech-logs")
+        t.d.click_named(.Button, "Try again")?
+        t.settle()
+        assert t.backend.count({ r => r is .StartCaptions { .. } }) == 2
+    }
+}
+
+test "Captions: an own style is saved, renamed with F2, refused with the reason, deleted and brought back" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.edit([.DeleteClips { clip_ids: ["w1", "w2"] }])?
+        let t = open(move b, .Captions)
+        defer t.close()
+        t.click("save-look")?
+        assert t.d.focused() == "style-name" && t.d.on("style-name")?.value == "My style 1"
+        t.d.type_text("Bold")
+        t.key("Enter")
+        assert t.d.shows("own-style-Bold") && t.d.focused() == "own-style-Bold"
+        t.key("F2")
+        t.d.type_text("Loud")
+        t.key("Enter")
+        assert t.d.shows("own-style-Loud") && !t.d.shows("own-style-Bold")
+        t.backend.on({ r => if r is .SaveCaptionStyle { .. } { .Some(.Fail("CAPTION_STYLE_EXISTS: a style named Loud is there")) } else { .None } })
+        t.click("save-look")?
+        t.key("Enter")
+        assert t.d.text("naming").contains("Loud") && t.d.focused() == "style-name"
+        t.key("Esc")
+        assert !t.d.shows("style-name")
+        t.backend.off()
+        t.d.right_click("own-style-Loud")?
+        assert t.d.names(.MenuItem) == ["Rename", "Delete"]
+        t.d.click_named(.MenuItem, "Delete")?
+        t.settle()
+        assert !t.d.shows("own-style-Loud") && said(t, "Deleted “Loud”")
+        t.d.click_named(.Button, "Undo")?
+        t.settle()
+        assert t.d.shows("own-style-Loud")
+    }
+}
+
+test "The rail goes with the keyboard, folds the library beside the AI, opens it over the preview and closes it with Esc" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        for (w, h) in [(1440.0f32, 900.0f32), (1024.0, 640.0)] {
+            let t = nz.ui.rig.over(nz.ui.rig.Backend.new(nz.ui.rig.sample()), w, h)
+            t.say(.Do(.Page { page: .Editor }))
+            let rail = t.d.place("rail-list")?
+            for x in nz.ui.panel.rail.TABS { let r = t.d.place("tab-${x.1}")?; assert r.h >= 30.0 && r.y >= rail.y && r.y + r.h <= rail.y + rail.h }
+            t.click("tab-tools")?
+            t.d.focus("tab-tools")
+            t.key("↑")
+            assert t.d.state.tab == .Plugins && t.d.focused() == "tab-plugins"
+            t.d.state.now_ms = 100_000
+            nz.ui.panel.library.fold(mut t.d.state, true)
+            t.d.state.library_open = false
+            t.d.redraw()
+            assert !t.d.shows("library-pane")
+            t.click("tab-media")?
+            assert t.d.shows("library-pane") && t.d.shows("library-close")
+            t.click("tab-media")?
+            assert !t.d.shows("library-pane")
+            t.d.focus("tab-text")
+            assert t.d.state.tab == .Media
+            t.key("Enter")
+            assert t.d.shows("library-pane") && t.d.focused() != "tab-text"
+            t.key("Esc")
+            assert !t.d.shows("library-pane") && t.d.focused() == "tab-text"
+            t.close()
+        }
+    }
+}
+
+test "Text: a style adds its text past its entry, the preview draws it while pointed at, shapes and emoji go in at the playhead" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => match r {
+            .StickerCatalog => .Some(.Answer(.StickerCatalog(std.json.decode<nz.mcp.stickers.StickerCatalog>(CATALOG) catch { std.json.Bad { .. } => return .None })))
+            .StickerSearch { .. } => .Some(.Answer(.StickerSearch(["1f44b"])))
+            _ => .None
+        } })
+        let t = open(move b, .Text)
+        defer t.close()
+        t.d.hover("preset-Classic")?
+        t.wait(200)
+        assert t.backend.last({ r => r is .PreviewEdits { .. } }) is .Some(r) && r is .PreviewEdits { cmds, .. } && cmds is .Some(_)
+        t.click("preset-Classic")?
+        assert t.d.state.selection.len() == 1 && clip_of(t, t.d.state.selection[0]) is .Some(c) && c.content is .Text(x) && x.text == "Your text"
+        t.click("shapes")?
+        t.d.focus("shape-0")
+        t.key("→")
+        t.key("Enter")
+        assert clip_of(t, t.d.state.selection[0]) is .Some(c) && c.content is .Shape(_)
+        t.click("emoji")?
+        assert t.d.on("group-0")?.name == "People"
+        t.click("skin-tone")?
+        t.d.click_named(.MenuItem, "Dark")?
+        t.settle()
+        assert t.d.shows("emoji-1f44b_1f3ff") && t.d.state.stored.text("nuzky.skinTone") == .Some("5")
+        t.d.focus("emoji-search")
+        t.d.type_text("wave")
+        t.settle()
+        t.key("Enter")
+        assert t.backend.last({ r => r is .StickerAdd { .. } }) is .Some(r) && r is .StickerAdd { key, .. } && key == "1f44b_1f3ff"
+        t.key("Esc")
+        assert t.d.on("emoji-search")?.value == ""
+    }
+}
+
+priv const CATALOG: str = r##"{"packSha256":"","frames":[],"groups":[{"name":"Stickers","items":[{"key":"own_like","name":"like"}]},{"name":"People","items":[{"key":"1f44b","emoji":"👋","name":"waving hand","tones":["1f44b_1f3fb","1f44b_1f3fc","1f44b_1f3fd","1f44b_1f3fe","1f44b_1f3ff"]},{"key":"1f64c","emoji":"🙌","name":"raising hands"}]}]}"##
+
+test "Effects and Filters: a tile puts a look on the clip the tab names and takes it off, a hit lasts half a second, a LUT and a log profile go on" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => if r is .ListLuts { .Some(.Answer(.ListLuts([nz.app.luts.LutInfo { id: "abc", name: "Teal" }]))) } else { .None } })
+        let t = open(move b, .Effects)
+        defer t.close()
+        assert t.d.text("effects-on").contains("talk.mp4")
+        for name in ["VHS", "Glow", "Old film", "RGB split"] { t.d.click_named(.Button, name)?; t.settle() }
+        assert clip_of(t, "a") is .Some(c) && c.effects.len() == 4 && t.d.state.selection == ["a"]
+        assert why(t, "Film grain") == "A clip has at most 4 effects"
+        t.click("on-1")?
+        assert clip_of(t, "a") is .Some(c) && c.effects.len() == 3 && why(t, "Film grain") == ""
+        t.d.click_named(.Button, "Glow")?
+        t.settle()
+        assert clip_of(t, "a") is .Some(c) && c.effects.len() == 2
+        t.click("effects-view/moment")?
+        t.click("hit-flash")?
+        assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(r) && r is .ApplyEdits { cmds, .. } && cmds[0] is .AddAdjustment { duration_us, .. } && duration_us == .Some(500_000)
+        t.say(.Do(.Select { ids: [] }))
+        t.click("tab-filters")?
+        assert off(t, "filter-warm") == "Select a video, image or adjustment clip first"
+        t.say(.Do(.Select { ids: ["b"] }))
+        t.click("filter-warm")?
+        assert clip_of(t, "b") is .Some(c) && c.content is .Media(m) && m.adjust.temperature == 0.35 && t.d.on("filter-warm")?.on == .Some(true)
+        t.click("lut-abc")?
+        assert clip_of(t, "b") is .Some(c) && c.content is .Media(m) && m.lut is .File { name, .. } && name == "Teal"
+        t.click("lut-abc")?
+        assert clip_of(t, "b") is .Some(c) && c.content is .Media(m) && m.lut is .None
+        t.click("all-logs")?
+        t.click("log-V-Log")?
+        assert clip_of(t, "b") is .Some(c) && c.content is .Media(m) && m.log == .VLog
+        t.d.right_click("lut-abc")?
+        t.d.click_named(.MenuItem, "Move to ${nz.ui.system.trash()}")?
+        t.settle()
+        assert t.backend.count({ r => r is .RemoveLut { .. } }) == 1 && said(t, "Moved “Teal” to the ")
+    }
+}
+
+test "What a person reads after an import names the files and the reasons, never a path" {
+    let bad = nz.app.api.ImportFailure { path: "/a/has no video.mp4", error: "Cannot open /a/has no video.mp4: Permission denied" }
+    let log = nz.app.api.ImportFailure { path: "C:\\x\\build.log", error: "Cannot open C:\\x\\build.log: Invalid data found when processing input" }
+    assert nz.ui.import_text.import_failures([log, bad]) == "build.log is not a video, audio or image file. Could not import has no video.mp4: Permission denied"
+    let mute: Vec<nz.app.api.ImportFailure> = [nz.app.api.ImportFailure { path: "/a/1.mov", error: "Nuzky cannot play it" }, nz.app.api.ImportFailure { path: "/a/2.mov", error: "Nuzky cannot play it" }]
+    assert nz.ui.import_text.without_sound(mute) == ["1.mov, 2.mov are added without sound. Nuzky cannot play it."]
+    assert nz.ui.import_text.relinked_text("a.mp4", 1, 2) == "Relinked a.mp4 and found 1 more missing file there. 2 files are still missing."
+}

@@ -189,7 +189,7 @@ priv fn recap(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
 /// lines.
 @derive(Copy, Eq) enum Fit { Side, Under, Stacked }
 
-priv const NAME: nz.ui.kit.Type = nz.ui.kit.Type { weight: .Semibold, line: 19.5 }
+priv const NAME: nz.ui.kit.Type = nz.ui.kit.Type { weight: .Semibold }
 priv const DOES: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 16.8, ink: nz.ui.kit.MUTED }
 priv const LINE: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 15.0, weight: .Medium }
 priv const DIGITS: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 15.0, weight: .Medium, tabular: true, ink: nz.ui.kit.SECONDARY }
