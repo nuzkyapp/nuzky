@@ -154,9 +154,6 @@ priv fn panes(e: Editor, z: nz.ui.layout.Sizes, ai: Option<nz.ui.dock.Mode>, mut
             edge(mut u, "timeline-edge", nz.ui.kit.Spot { x: 0.0, y: -2.0, w, h: 10.0 }, nz.ui.kit.Split { what: "timeline", beside: false, size: z.timeline, min: nz.ui.layout.Pane.Timeline.least(), max: z.most_timeline, back: true }, .Timeline)
         }
     }
-    if e.asset_drag is .Some(d) { if e.project() is .Some(p) { if p.asset(d.asset_id) is .Some(a) {
-        u.floating("dragged-media", d.x + 12.0, d.y + 10.0, nz.ui.kit.Lay { h: .Px(23.0), radius: 8.0, align: .Center, pad: nz.ui.kit.pad(10.0, 4.0), fill: nz.ui.kit.RAISED, line: nz.ui.kit.white(0.1), shadow: nz.ui.kit.Shadow { dy: 10.0, blur: 15.0, a: 0.5 } }) { mut u => u.label(a.name, size: 12.0, weight: .Medium) }
-    } } }
 }
 
 /// The editor's keys. The kit keeps them from working while a text is typed or a dialog or menu is open over them.
