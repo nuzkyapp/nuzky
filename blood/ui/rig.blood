@@ -42,6 +42,10 @@ pub struct Backend {
     pub shelf: Shelf = Shelf {}
     /// What Settings and Get set up know of the computer; without one they learn nothing of it.
     pub computer: Option<Computer> = .None
+    /// The templates, and what this computer lacks of those saved or taken in from now on.
+    pub templates: Vec<nz.mcp.templates.TemplateInfo> = []
+    pub lacks: Vec<str> = []
+    pub style: Option<nz.mcp.style.StyleView> = .None
     /// The agents this computer has, none until a test installs some, and the models each names.
     pub agents: Vec<nz.agent.AgentInfo> = []
     pub models: Vec<nz.account.chatgpt.Model> = []
@@ -288,6 +292,7 @@ pub fn plugin(id: str, name: str, description: str, effects: Vec<nz.engine.plugi
 priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
     if b.shelved(r) is .Some(answer) { return answer.clone() }
     if b.settled(r) is .Some(answer) { return answer.clone() }
+    if b.styled(r) is .Some(answer) { return answer.clone() }
     match r {
         .Boot => .Boot(nz.app.api.Boot {
             limits: nz.model.edit.limits(), snapshot: b.snapshot([], .None), preview_url: "", transport: .{ playing: false, t_us: 0, rate: 1.0, generation: 0 }, engine_error: .None, startup_notice: .None,

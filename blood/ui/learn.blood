@@ -143,7 +143,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Open => open(mut e)
         .Reopen { tab } => open(mut e, .Some(tab))
-        .Close => if e.screens.learn.confirming && e.by_keyboard { update(mut e, .Confirm { on: false }) } else { e.screens.learn.open = false; e.screens.learn.confirming = false }
+        .Close => { e.screens.learn.open = false; e.screens.learn.confirming = false }
         .Tab { id } => {
             for (t, name, _) in TABS { if name == id { e.screens.learn.tab = t } }
             e.screens.learn.confirming = false

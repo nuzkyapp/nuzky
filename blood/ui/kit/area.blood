@@ -29,7 +29,7 @@ pub struct AreaLook {
 
 priv const BREAK: str = "\u{e0ff}"
 
-priv struct Row { from: u64, to: u64, stops: Vec<(u64, f32)> }
+struct Row { from: u64, to: u64, stops: Vec<(u64, f32)> }
 
 @derive(Copy, Eq) enum Clip { Copy, Cut, Paste }
 
@@ -88,6 +88,30 @@ fn Ui.rows<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, roo
     out
 }
 
+/// The lines of a text area, kept while its text, look and width stay. `sure`: broken twice the same, as a word measured for the
+/// first time has only a rough width.
+struct Laid { text: str, look: (f32, bool), room: f32, rows: Vec<Row>, sure: bool }
+
+priv fn Laid.fits(l: Laid, text: str, look: Type, room: f32) -> bool { l.room == room && l.look == (look.size, look.mono) && l.text == text }
+
+priv fn same_rows(a: Vec<Row>, b: Vec<Row>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].to != b[i].to || x_of(a[i], a[i].to) != x_of(b[i], b[i].to) { return false } }
+    true
+}
+
+priv fn Ui.lay_out<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, look: Type, room: f32) -> Laid {
+    let before: Option<Laid> = if u.mem.laid.contains(id.bits) { u.mem.laid.remove(id.bits) } else { .None }
+    let known = before is .Some(l) && l.fits(text, look, room)
+    if move before is .Some(l) {
+        if known && l.sure { return l }
+        let rows = u.rows(text, look, room)
+        let sure = known && same_rows(l.rows, rows)
+        return Laid { text: text.clone(), look: (look.size, look.mono), room, rows: move rows, sure }
+    }
+    Laid { text: text.clone(), look: (look.size, look.mono), room, rows: u.rows(text, look, room), sure: false }
+}
+
 priv fn row_of(rows: Vec<Row>, at: u64) -> u64 {
     for i in 0..rows.len() { if at <= rows[i].to && (at < rows[i].to || i + 1 == rows.len() || rows[i + 1].from > at) { return i } }
     rows.len() - 1
@@ -139,7 +163,8 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     let f = u.held(hit, owed ?? inner.clone())
     let wide = if u.rect_of(box) is .Some(r) { r.w } else { 0.0 }
     let room = std.num.max<f32>(20.0, wide - look.pad.left - look.pad.right - (if look.h > 0.0 { 0.0 } else { 1.0 }))
-    let rows = u.rows(f.value, type, room)
+    let laid = u.lay_out(hit, f.value, type, room)
+    let rows: view Vec<Row> = laid.rows
     let n = rows.len()
     let shown = if look.h > 0.0 { std.num.max<u64>(1, ((look.h - look.pad.top) / tall).to_u64()) } else { std.num.clamp<u64>(n, look.least, look.most) }
     let caret = row_of(rows, f.selection.caret)
@@ -210,6 +235,7 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
         }
     }
     u.shut(move g)
+    u.mem.laid.insert(hit.bits, move laid)
     u.last = hit
     u.undim(dead)
 }

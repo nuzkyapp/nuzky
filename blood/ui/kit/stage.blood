@@ -357,6 +357,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     for t in frame.stops { if t.id == focus { on_stop = true } }
     if on_stop != mind.on_stop { again = true }
     mind.on_stop = on_stop
+    if mind.laid.len() > 8 { let there: Set<u64> = Set.new(); for f in frame.fields { let _ = there.insert(f.id.bits) }; mind.laid.retain { id, _ => there.contains(id) } }
     if mind.sheets.len() > frame.sheets.len() { let used: Set<u64> = Set.new(); for id in frame.sheets { let _ = used.insert(id) }; mind.sheets.retain { id, _ => used.contains(id) } }
     let held = scene.pressed()
     if !held.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_) { more.keyboard = false }

@@ -1,0 +1,70 @@
+/// The stand-in backend's templates and style: `Backend.templates` are the person's own and Nuzky's, which saving, naming, taking
+/// a file in and the Trash change as the real ones do; `Backend.style` is Your style as it stands, which a test changes itself.
+namespace nz.ui.rig
+
+/// A template of `shots` empty shots of a second each, made `hours` before `NOW_MS`.
+pub fn template(id: str, name: str, built_in: bool, shots: u64) -> nz.mcp.templates.TemplateInfo {
+    let all: Vec<nz.mcp.templates.TemplateShot> = [nz.mcp.templates.TemplateShot { name: "Shot ${i + 1}", start_us: i.to_i64() * 1_000_000, duration_us: 1_000_000 } for i in 0..shots]
+    nz.mcp.templates.TemplateInfo { id: id.clone(), name: name.clone(), built_in, shots: all, duration_us: shots.to_i64() * 1_000_000, width: 1080, height: 1920, music: .Some("Dancing"), missing: [], error: .None, modified_ms: NOW_MS.to_u64() }
+}
+
+/// A style without anything in it.
+pub fn no_style() -> nz.mcp.style.StyleView { nz.mcp.style.StyleView { version: 0, text: .None, own: [], rules: [], suggestions: [], not_learned: [], sources: [], versions: [], rewritten: .None } }
+
+priv fn of(b: Backend, id: str) -> Option<nz.mcp.templates.TemplateInfo> { for t in b.templates { if t.id == id { return .Some(t.clone()) } }; .None }
+
+/// A project of a template: its empty shots after one another on the main track.
+priv fn made_of(t: nz.mcp.templates.TemplateInfo) -> nz.model.Project {
+    let (assets, clips) = ("", "")
+    for i in 0..t.shots.len() {
+        let between = if i > 0 { "," } else { "" }
+        assets.push("$between{\"id\":\"place-$i\",\"name\":${std.json.encode(t.shots[i].name)},\"path\":\"\",\"kind\":\"image\",\"durationUs\":0,\"width\":${t.width},\"height\":${t.height},\"fps\":0,\"hasAudio\":false,\"emptyShot\":true}")
+        clips.push("$between{\"id\":\"shot-$i\",\"startUs\":${t.shots[i].start_us},\"durationUs\":${t.shots[i].duration_us},\"content\":{\"type\":\"media\",\"assetId\":\"place-$i\",\"sourceInUs\":0}}")
+    }
+    let text = "{\"version\":17,\"name\":${std.json.encode(t.name)},\"canvas\":{\"width\":${t.width},\"height\":${t.height},\"fps\":30,\"background\":\"#000000\"},\"assets\":[$assets],\"tracks\":[{\"id\":\"main\",\"kind\":\"video\",\"name\":\"Main\",\"clips\":[$clips]}]}"
+    std.json.decode<nz.model.Project>(text) catch { bad => { let _ = dbg(nz.serde.message(bad, text)); nz.model.Project.new(t.name) } }
+}
+
+/// Footage starts as an empty shot, a picture over it stays.
+priv fn planned(p: nz.model.Project) -> nz.mcp.templates.TemplatePlan {
+    let clips: Vec<nz.mcp.templates.PlannedClip> = []
+    for t in p.tracks { if t.kind is .Video { for c in t.clips {
+        if p.clip_asset(c) is .Some(a) { clips.push(nz.mcp.templates.PlannedClip { clip_ids: [c.id.clone()], asset_id: a.id.clone(), name: a.name.clone(), start_us: c.start_us, duration_us: c.duration_us, shot_name: .None, empty: a.kind is .Video }) }
+    } } }
+    nz.mcp.templates.TemplatePlan { clips, stays: ["City walk"], left_out: ["The words of the captions, only their look stays"] }
+}
+
+fn Backend.styled(mut b: Backend, r: nz.app.api.Request) -> Option<nz.app.api.Answer> {
+    match r {
+        .StyleView => .Some(.StyleView(b.style.clone() ?? no_style()))
+        .StyleIsOld => .Some(.StyleIsOld(false))
+        .StyleReadTimelines { paths } => .Some(.StyleReadTimelines([nz.mcp.style.TimelinePlan { path: path.clone(), name: nz.ui.import_text.file_name(path), duration_us: 31_000_000, recordings: [nz.mcp.style.PlannedRecording { path: "/media/talk.mov", name: "talk.mov", clips: 9, missing: .None }], texts: 0, unread: [], error: .None } for path in paths]))
+        .ListTemplates => .Some(.ListTemplates(b.templates.clone()))
+        .TemplatePoster { .. } => .Some(.TemplatePoster(b.frame.clone()))
+        .TemplatePlan { path } => {
+            if path == b.path { return .Some(.TemplatePlan(planned(b.project.project))) }
+            for k in b.shelf.kept { if k.0 == path { return .Some(.TemplatePlan(planned(k.1))) } }
+            .Some(.TemplatePlan(planned(sample())))
+        }
+        .SaveTemplate { name, empty, replace, .. } => {
+            if replace { b.templates.retain { t => t.built_in || t.name != name } }
+            let made = nz.mcp.templates.TemplateInfo { missing: b.lacks.clone(), ..template("own-${b.templates.len()}", name, false, empty.len()) }
+            let _ = try b.templates.insert(0, made.clone())
+            .Some(.SaveTemplate(made))
+        }
+        .ImportTemplate { path } => {
+            let name = nz.ui.import_text.file_name(path).replace(".nuzkytemplate", "")
+            let free = if b.templates.any({ t => t.name == name }) { "$name 2" } else { name }
+            let made = nz.mcp.templates.TemplateInfo { missing: b.lacks.clone(), ..template("file-${b.templates.len()}", free, false, 2) }
+            let _ = try b.templates.insert(0, made.clone())
+            .Some(.ImportTemplate(made))
+        }
+        .RenameTemplate { id, name } => {
+            for t in mut b.templates { if t.id == id { t.name = name.clone() } }
+            if of(b, id) is .Some(t) { .Some(.RenameTemplate(t)) } else { .Some(.Failed { message: "UNKNOWN_TEMPLATE: $id" }) }
+        }
+        .TrashTemplate { id } => { b.templates.retain { t => t.id != id }; .Some(.Done) }
+        .NewProjectFromTemplate { id } => if of(b, id) is .Some(t) { b.started(made_of(t)); .Some(.NewProjectFromTemplate(b.snapshot([], .None))) } else { .Some(.Failed { message: "UNKNOWN_TEMPLATE: $id" }) }
+        _ => .None
+    }
+}

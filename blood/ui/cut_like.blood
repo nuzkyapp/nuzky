@@ -31,6 +31,8 @@ pub struct State {
     /// How far the download of yt-dlp is, before a link is measured.
     pub installing: Option<f32> = .None
     pub busy: bool = false
+    /// The job was heard of, so its step shows.
+    begun: bool = false
     /// The style's version adding made, and the panel whose rules it added, while those rules and that version stand.
     added: Option<(u64, nz.ui.style_text.Mode)> = .None
 }
@@ -239,6 +241,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
                 .StartTemplateLearning(job) => {
                     forget(mut e)
                     e.screens.cut_like.job = .Some(job.clone())
+                    e.screens.cut_like.begun = is_running(e)
                     hand_on(mut e)
                     if e.ended(job) is .Some(j) { ended(mut e, j) }
                 }
@@ -281,7 +284,9 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     match news {
-        .Job(j) => if e.screens.cut_like.job == .Some(j.id.clone()) && j.status != "running" { ended(mut e, j) }
+        .Job(j) => if e.screens.cut_like.job == .Some(j.id.clone()) {
+            if j.status != "running" { ended(mut e, j) } else if !e.screens.cut_like.begun { e.screens.cut_like.begun = true; hand_on(mut e) }
+        }
         .Event(what) => if what is .Progress { id, progress, .. } { if id == "yt-dlp" && e.screens.cut_like.installing is .Some(_) { e.screens.cut_like.installing = .Some(progress) } }
         .Command { id } => if id == "cutLike" { update(mut e, .Open) }
         _ => ()
