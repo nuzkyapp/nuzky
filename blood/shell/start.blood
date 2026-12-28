@@ -119,5 +119,7 @@ fn App.go_to_project(a: App, path: str, read_only: bool, servers: Option<Vec<str
     let same = a.open.with_mutex({ mut p => if p.path == there { Option<nz.session.Snapshot>.Some(snapshot(p, [])?) } else { Option<nz.session.Snapshot>.None } })
     if move same is .Some(snap) { return snap }
     a.panel.stop()
-    a.open_project(there, read_only)?
+    let snap = a.open_project(there, read_only)?
+    a.library.remember(there)
+    snap
 }

@@ -52,23 +52,23 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .OpenProject { path, read_only, allow_servers } => .OpenProject(a.go_to_project(path, read_only ?? false, allow_servers)?)
         .ProjectServers { path } => .ProjectServers(nz.session.network.waiting(nz.session.store.load(path)?))
         .StartExports { .. } => not_ported("StartExports")?
-        .ExportCaptions { .. } => not_ported("ExportCaptions")?
-        .CaptionFiles { .. } => not_ported("CaptionFiles")?
+        .ExportCaptions { path, replace_existing, expected_epoch } => .ExportCaptions(a.export_captions(path, replace_existing, expected_epoch)?)
+        .CaptionFiles { path } => .CaptionFiles(a.caption_files(path)?)
         .ExportFormats { options } => .ExportFormats(a.formats(options)?)
         .ExportHdrUnavailable => .ExportHdrUnavailable(nz.engine.export.hdr_unavailable(a.project()?))
-        .Filmstrip { .. } => not_ported("Filmstrip")?
+        .Filmstrip { asset_id } => .Filmstrip(a.filmstrip(asset_id)?)
         .LayerBounds { t_us } => .LayerBounds(a.layer_bounds(t_us)?)
         .FindScreens { clip_ids, expected_epoch } => .FindScreens(a.find_screens(clip_ids, expected_epoch)?)
         .PickScreenColor { clip_id, t_us, at, expected_epoch } => .PickScreenColor(a.pick_screen_color(clip_id, t_us, at, expected_epoch)?)
         .CancelJob { id } => { a.cancel_job(id); .Done }
         .MattesMissing => .MattesMissing(a.mattes_missing()?)
         .EyesMissing => .EyesMissing(a.eyes_missing()?)
-        .Stabilizing { .. } => not_ported("Stabilizing")?
-        .Enhancing { .. } => not_ported("Enhancing")?
-        .LookAtEnhanced { .. } => not_ported("LookAtEnhanced")?
-        .Following { .. } => not_ported("Following")?
-        .LookAtObject { .. } => not_ported("LookAtObject")?
-        .StopLookingAtObjects => not_ported("StopLookingAtObjects")?
+        .Stabilizing { clip_ids, expected_epoch } => .Stabilizing(a.stabilizing(clip_ids, expected_epoch)?)
+        .Enhancing { clip_ids, expected_epoch } => .Enhancing(a.enhancing(clip_ids, expected_epoch)?)
+        .LookAtEnhanced { job, clip_id, at_us, expected_epoch } => .LookAtEnhanced(a.look_at_enhanced(job, clip_id, at_us, expected_epoch)?)
+        .Following { clip_ids, expected_epoch } => .Following(a.following(clip_ids, expected_epoch)?)
+        .LookAtObject { clip_id, t_us, mark, expected_epoch } => .LookAtObject(a.look_at_object(clip_id, t_us, mark, expected_epoch)?)
+        .StopLookingAtObjects => { nz.vision.object.stop_looking(); .Done }
         .FollowObjectAgain { .. } => not_ported("FollowObjectAgain")?
         .AgentConnections => not_ported("AgentConnections")?
         .AgentStatus { .. } => not_ported("AgentStatus")?
@@ -170,8 +170,8 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
 
         .ImportShortcuts { .. } => not_ported("ImportShortcuts")?
 
-        .TileFrames { .. } => not_ported("TileFrames")?
-        .TileMotion { .. } => not_ported("TileMotion")?
+        .TileFrames { requests, expected_epoch } => .TileFrames(a.draw_tiles(tile_requests(requests), false, expected_epoch)?)
+        .TileMotion { request, expected_epoch } => .TileMotion(a.play_tile(request, expected_epoch)?)
 
         .OpenPreviewWindow => { a.show_preview_window(); .Done }
         .ClosePreviewWindow => { a.close_preview_window(); .Done }
@@ -192,19 +192,19 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .RenameTemplate { .. } => not_ported("RenameTemplate")?
         .TrashTemplate { .. } => not_ported("TrashTemplate")?
 
-        .Library => not_ported("Library")?
-        .ProjectPoster { .. } => not_ported("ProjectPoster")?
-        .ExportPicture { .. } => not_ported("ExportPicture")?
-        .SearchSaid { .. } => not_ported("SearchSaid")?
-        .RenameProject { .. } => not_ported("RenameProject")?
-        .DuplicateProject { .. } => not_ported("DuplicateProject")?
-        .TrashProjects { .. } => not_ported("TrashProjects")?
-        .RestoreProjects { .. } => not_ported("RestoreProjects")?
-        .CreateCollection { .. } => not_ported("CreateCollection")?
-        .RenameCollection { .. } => not_ported("RenameCollection")?
-        .DeleteCollection { .. } => not_ported("DeleteCollection")?
-        .RestoreCollection { .. } => not_ported("RestoreCollection")?
-        .SetCollection { .. } => not_ported("SetCollection")?
+        .Library => .Library(a.library.list(a.current_path()))
+        .ProjectPoster { path } => .ProjectPoster(a.poster(path)?)
+        .ExportPicture { timeline_id, expected_epoch } => .ExportPicture(a.export_picture(timeline_id, expected_epoch)?)
+        .SearchSaid { query, collection } => .SearchSaid(a.library.search(query, collection))
+        .RenameProject { path, name } => { a.rename_project(path, name)?; .Done }
+        .DuplicateProject { path } => .DuplicateProject(a.duplicate_project(path)?)
+        .TrashProjects { paths } => { a.library.trash(move paths, a.current_path(), a.events)?; .Done }
+        .RestoreProjects { paths } => { a.library.restore(paths.view_of())?; .Done }
+        .CreateCollection { name } => .CreateCollection(a.library.create_collection(name)?)
+        .RenameCollection { id, name } => { a.library.rename_collection(id, name)?; .Done }
+        .DeleteCollection { id } => .DeleteCollection(a.library.delete_collection(id)?)
+        .RestoreCollection { deleted } => { a.library.restore_collection(move deleted)?; .Done }
+        .SetCollection { paths, collection } => { a.library.set_collection(paths.view_of(), collection)?; .Done }
 
         .TimelineExportPlan { .. } => not_ported("TimelineExportPlan")?
         .ExportTimeline { .. } => not_ported("ExportTimeline")?
@@ -320,10 +320,10 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .InstallGalleryPlugin { .. } => not_ported("InstallGalleryPlugin")?
         .CancelGalleryInstall => not_ported("CancelGalleryInstall")?
 
-        .ListLuts => not_ported("ListLuts")?
-        .ImportLut { .. } => not_ported("ImportLut")?
-        .RemoveLut { .. } => not_ported("RemoveLut")?
-        .ColorPreviews { .. } => not_ported("ColorPreviews")?
+        .ListLuts => .ListLuts(a.list_luts()?)
+        .ImportLut { path } => .ImportLut(a.import_lut(path)?)
+        .RemoveLut { id } => { a.remove_lut(id)?; .Done }
+        .ColorPreviews { asset_id, looks } => .ColorPreviews(a.color_previews(asset_id, looks)?)
 
         .StyleView => not_ported("StyleView")?
         .StyleAct { .. } => not_ported("StyleAct")?
@@ -341,8 +341,8 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .TemplateAddToStyle { .. } => not_ported("TemplateAddToStyle")?
         .TemplateForProject { .. } => not_ported("TemplateForProject")?
 
-        .StorageUsage => not_ported("StorageUsage")?
-        .ClearStorage { .. } => not_ported("ClearStorage")?
+        .StorageUsage => .StorageUsage(a.storage_usage())
+        .ClearStorage { group } => .ClearStorage(a.clear_storage(group)?)
 
         .Diagnostics => not_ported("Diagnostics")?
         .OpenLogs => not_ported("OpenLogs")?
@@ -448,10 +448,15 @@ priv fn sticker_thumbs(keys: Vec<str>, px: u32) -> Vec<nz.app.api.Picture> needs
 }
 
 /// Stops a job by its id. A preview copy or an object the person stopped stays stopped until they ask for it again.
-fn App.cancel_job(a: App, id: str) needs { std.sys.Clock } {
+fn App.cancel_job(a: App, id: str) needs { std.sys.Clock, std.sys.Fs } {
     if id.starts_with("agent:") {
         let _ = a.open.with_mutex({ mut p => try p.host.jobs.get(id[6..id.len()].clone(), true) })
         return
     }
-    let _ = a.jobs.cancel(id)
+    if !a.jobs.cancel(id) { return }
+    if id.starts_with("proxy:") {
+        let copy = nz.engine.proxy.proxy_path(a.cache, id[6..id.len()].clone())
+        a.flags({ mut f => { let _ = f.proxy_skipped.insert(copy.clone()) } })
+    }
+    if id.starts_with("object:") { a.flags({ mut f => { let _ = f.objects_skipped.insert(id[7..id.len()].clone()) } }) }
 }

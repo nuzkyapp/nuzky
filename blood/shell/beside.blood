@@ -11,7 +11,7 @@ fn App.run_beside(a: App, id: u64, move request: nz.app.api.Request) needs { Wor
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, error } = move e
             let Task { app, memories, .. } = move arg
-            nz.mcp.Memories.release(move memories)
+            Memories.release(move memories)
             App.release(move app)
             a.events.emit(.Answered { id, answer: .Failed { message: "Nuzky could not start this: ${error.kind}" } })
         }
@@ -29,10 +29,11 @@ priv fn watched(move t: Task<Beside>) needs { Around } {
 priv fn serve(move t: Task<Beside>) -> nz.app.api.Answer needs { Around } {
     let Task { app, given, memories } = move t
     let Beside { request, .. } = move given
-    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
+    let Memories { rest, vision } = move memories
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
     provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
-        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
     } {
         let made = answer(app, move request)
         App.release(move app)

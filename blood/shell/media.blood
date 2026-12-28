@@ -125,12 +125,31 @@ fn App.eyes_missing(a: App) -> Vec<str> needs { Working } fails { nz.model.Error
 
 fn App.formats(a: App, request: nz.app.export.ExportRequest) -> Vec<nz.engine.encoder.FormatOffer> needs { Working } fails { nz.model.Error } {
     let project = a.project()?
-    let options = nz.engine.export.ExportOptions {
-        crf: request.quality.crf(), resolution: .Some(request.resolution), fps: .Some(request.fps), delivery: request.preset, hdr: request.hdr,
-        codec: request.codec, encoder: request.encoder, bitrate: request.bitrate, audio_only: request.audio_only, audio_loudness: request.audio_loudness,
-        range: request.range,
-    }
-    nz.engine.export.format_offers(project, options) catch { e => fail nz.engine.Error.to_model(move e) }
+    nz.engine.export.format_offers(project, request.options(false)) catch { e => fail nz.engine.Error.to_model(move e) }
+}
+
+/// Evenly spaced frames of a video side by side, for the clips on the timeline.
+fn App.filmstrip(a: App, asset_id: str) -> Option<nz.app.api.FilmstripPicture> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    let .Some(asset) = project.asset(asset_id) else { return .None }
+    let made = nz.app.thumbs.filmstrip(a.cache, asset) catch { e => fail nz.engine.Error.to_model(move e) }
+    let .Some(strip) = made else { return .None }
+    let .Some(picture) = picture_of(strip.url) else { fail failed("The frames of ${asset.name} could not be drawn") }
+    .Some(.{ picture, frame_width: strip.frame_width, frame_height: strip.frame_height, interval_us: strip.interval_us, count: strip.count })
+}
+
+/// Saves only the captions as `.srt` files beside `path` and answers which.
+fn App.export_captions(a: App, path: str, replace: bool, epoch: Option<str>) -> Vec<str> needs { Working } fails { nz.model.Error } {
+    let host = a.host(epoch)?
+    defer nz.session.host.Host.release(move host)
+    nz.app.export.save_captions(host.session.state()?.project, host.transcripts, path, replace)?
+}
+
+/// The `.srt` files the project's captions would be saved as beside `path`, without writing them.
+fn App.caption_files(a: App, path: str) -> Vec<str> needs { Working } fails { nz.model.Error } {
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    [f.0.clone() for f in nz.app.export.caption_files(host.session.state()?.project, host.transcripts, path)]
 }
 
 fn App.add_sticker(a: App, key: str, start_us: i64, epoch: Option<str>) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
@@ -142,19 +161,13 @@ fn App.add_sticker(a: App, key: str, start_us: i64, epoch: Option<str>) -> nz.se
     snap
 }
 
-priv fn big_endian(bytes: [u8], at: u64) -> u32 {
-    let n: u32 = 0
-    for i in at..at + 4 { n = n << 8 | bytes[i].to_u32() }
-    n
-}
-
-/// The pixels of a PNG with 8 bits a channel given as a data URL; none when it cannot be read.
+/// The pixels of a PNG or JPEG given as a data URL; none when it cannot be read.
 pub fn picture_of(url: str) -> Option<nz.app.api.Picture> {
     let comma: Option<u64> = try url.find(",")
     let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(url[comma? + 1..url.len()].clone(), .Standard)
-    let png = bytes?
-    if png.len() < 24 { return .None }
-    let (width, height) = (big_endian(png, 16), big_endian(png, 20))
-    let decoded = image.png_decode(png, .{ max_pixels: width.to_u64() * height.to_u64() }, .Libpng) catch { _ => return .None }
-    .Some(.{ width, height, rgba: decoded.pixels })
+    let decoded: Option<image.Image> = try image.decode(bytes?, .{ max_pixels: MOST_PIXELS })
+    let image.Image { w, h, pixels } = decoded?
+    .Some(.{ width: w, height: h, rgba: pixels })
 }
+
+priv const MOST_PIXELS: u64 = 64_000_000

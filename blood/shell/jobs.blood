@@ -72,21 +72,37 @@ fn exported(job: nz.app.api.JobEvent) -> Option<str> {
     if export && job.status == "done" { job.output.clone() } else { .None }
 }
 
-/// A thread's share of the app with what it provides again. `Task.start` runs `work` on it.
-pub linear struct Task<A> { pub app: App, pub given: A, memories: nz.mcp.Memories }
+/// A thread's share of the app with what it provides again before it does its work:
+///
+/// ```blood
+/// std.sys.Thread.spawn(Task.of(app, given), .{ name: .Some("zooms") }, { move t => run(move t) })
+///
+/// priv fn run(move t: Task<Given>) needs { Around } {
+///     let Task { app, given, memories } = move t
+///     let Memories { rest, vision } = move memories
+///     let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+///     provide {
+///         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+///         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
+///     } { .. App.release(move app) }
+/// }
+/// ```
+///
+/// Around it goes `nz.app.jobs.catching` with an `App.witness`, as `reads` below, so that a bug ends the job and not in silence.
+pub linear struct Task<A> { pub app: App, pub given: A, memories: Memories }
 
-pub fn Task.of<A: std.Portable>(a: App, move given: A) -> Task<A> needs { nz.mcp.Remembering } { Task<A> { app: a.share(), given: move given, memories: nz.mcp.Memories.take() } }
+pub fn Task.of<A: std.Portable>(a: App, move given: A) -> Task<A> needs { Remembering } { Task<A> { app: a.share(), given: move given, memories: Memories.take() } }
 
-priv struct Sound { asset: nz.model.Asset, path: str, id: str }
+priv struct Reads { asset: nz.model.Asset, path: str, id: str }
 
 /// Reads the sound of every media item once into the cache that playing, waveforms, exports and captions use, a few files at
 /// a time, those on the timeline first.
 pub fn App.prepare_media(a: App, project: nz.model.Project) needs { Working } {
     let failed = a.flags({ mut f => f.audio_failed.clone() })
-    for (asset, path) in sound_to_decode(project, a.cache, failed) {
+    for (asset, path) in nz.app.prepare.sound_to_decode(project, a.cache, failed) {
         let id = "audio:${asset.id}"
         let .Some(stop) = a.jobs.register(id) else { continue }
-        let task = Task.of(a, Sound { asset: asset.clone(), path: path.clone(), id: id.clone() })
+        let task = Task.of(a, Reads { asset: asset.clone(), path: path.clone(), id: id.clone() })
         let reading = Decoding { task: move task, stop: move stop }
         match move std.sys.Thread.spawn(move reading, .{ name: .Some("audio") }, { move r => reads(move r) }) {
             .Ok(thread) => a.leave(move thread)
@@ -95,7 +111,7 @@ pub fn App.prepare_media(a: App, project: nz.model.Project) needs { Working } {
                 let Decoding { task, stop } = move arg
                 let Task { app, memories, .. } = move task
                 std.sync.Shared.release_atomic(move stop)
-                nz.mcp.Memories.release(move memories)
+                Memories.release(move memories)
                 App.release(move app)
                 a.jobs.unregister(id)
                 std.Log.warn("Cannot prepare sound: ${error.kind}")
@@ -104,23 +120,7 @@ pub fn App.prepare_media(a: App, project: nz.model.Project) needs { Working } {
     }
 }
 
-/// The files with sound that is not in the cache, with the place it goes to.
-fn sound_to_decode(project: nz.model.Project, cache: str, failed: Vec<str>) -> Vec<(nz.model.Asset, str)> needs { std.sys.Fs } {
-    let placed: Vec<str> = []
-    for track in project.all_tracks() { for clip in track.clips { if clip.content is .Media(m) { placed.push(m.asset_id.clone()) } } }
-    let first: Vec<(nz.model.Asset, str)> = []
-    let rest: Vec<(nz.model.Asset, str)> = []
-    for asset in project.assets {
-        if !nz.model.audio.has_audio(asset) || !nz.engine.files.is_file(asset.path) { continue }
-        let path = nz.engine.audio.pcm_path(cache, asset)
-        if nz.engine.files.exists(path) || failed.contains(path) { continue }
-        if placed.contains(asset.id) { first.push((asset.clone(), path)) } else { rest.push((asset.clone(), path)) }
-    }
-    first.append_move(move rest)
-    first
-}
-
-priv linear struct Decoding { task: Task<Sound>, stop: std.sync.Shared<std.sync.Atomic<bool>> }
+priv linear struct Decoding { task: Task<Reads>, stop: std.sync.Shared<std.sync.Atomic<bool>> }
 
 /// What stays when a bug ends the work of a thread: enough to say so and to free its place.
 pub linear struct Witness { state: nz.app.State, events: nz.app.Events, jobs: nz.app.jobs.Jobs, flags: std.sync.Shared<std.sync.Mutex<Flags>> }
@@ -141,7 +141,7 @@ priv fn reads(move d: Decoding) needs { Around } {
     let left = d.task.app.witness()
     let made = nz.app.jobs.catching<Decoding, ()>(left.state, "audio", move d, { move w => w.answer({ move d => read_sound(move d) }) })
     if made is .Err(why) {
-        left.flags.with_mutex({ mut f => f.audio_failed.push(sound.path.clone()) })
+        left.flags.with_mutex({ mut f => { let _ = f.audio_failed.insert(sound.path.clone()) } })
         left.jobs.unregister(sound.id)
         left.events.emit(.Job { job: .{ id: sound.id.clone(), kind: "audio", label: "Preparing audio for ${sound.asset.name}", status: "failed", progress: 0.0, phase: .None, message: .Some(why.full()), output: .None } })
     }
@@ -151,16 +151,17 @@ priv fn reads(move d: Decoding) needs { Around } {
 priv fn read_sound(move d: Decoding) needs { Around } {
     let Decoding { task, stop } = move d
     let Task { app, given: sound, memories } = move task
-    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
+    let Memories { rest, vision } = move memories
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
     provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
-        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
     } {
         let report = Reporter.new(app, sound.id, "audio", "Preparing audio for ${sound.asset.name}")
         let made = try decoded(app, sound, stop, mut report)
         let cancelled = is_up(stop)
         let read = made is .Ok(_)
-        if !read && !cancelled { app.flags({ mut f => f.audio_failed.push(sound.path.clone()) }) }
+        if !read && !cancelled { app.flags({ mut f => { let _ = f.audio_failed.insert(sound.path.clone()) } }) }
         report.finish(if made is .Err(why) { .Err(why.clone()) } else { .Ok(.None) }, cancelled)
         app.jobs.unregister(sound.id)
         if read { app.events.emit(.AudioReady { asset_id: sound.asset.id.clone() }) }
@@ -170,7 +171,7 @@ priv fn read_sound(move d: Decoding) needs { Around } {
     }
 }
 
-priv fn decoded(a: App, sound: Sound, stop: std.sync.Shared<std.sync.Atomic<bool>>, mut report: Reporter) needs { Working } fails { nz.model.Error } {
+priv fn decoded(a: App, sound: Reads, stop: std.sync.Shared<std.sync.Atomic<bool>>, mut report: Reporter) needs { Working } fails { nz.model.Error } {
     let _ = nz.engine.audio.ensure_pcm(a.cache, sound.asset, { done =>
         nz.app.jobs.check_cancelled(stop)?
         report.progress(done, .None)

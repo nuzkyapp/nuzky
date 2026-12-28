@@ -33,7 +33,8 @@ pub fn App.running_kinds(a: App) -> Vec<str> {
 }
 
 /// Whether the main window may close. What stands against it is told to the window: the editor goes back to the projects
-/// first, running work is asked about, and work that cannot be saved is said once; the next close quits without it.
+/// first, running work is asked about, and work that cannot be saved is said once; the next close quits without it. Projects
+/// waiting for the Trash go now; one that someone opened meanwhile stays, and so does the window, to say so.
 pub fn App.may_close(a: App) -> bool needs { Working } {
     if a.flags({ mut f => std.mem.replace(mut f.editor_shown, false) }) {
         a.events.emit(.CloseToHome)
@@ -48,7 +49,9 @@ pub fn App.may_close(a: App) -> bool needs { Working } {
         a.events.emit(.CloseSaveFailed { message: why.full() })
         return false
     }
-    true
+    let stuck = a.library.flush_trash()
+    for message in stuck { a.events.emit(.TrashFailed { message: message.clone() }) }
+    stuck.is_empty()
 }
 
 /// Cancels the app's and the agents' jobs and waits until they end, `within_ns` at most; whether they did.
@@ -76,4 +79,5 @@ fn App.quit(a: App) needs { Working } {
     if !drain(a.jobs, host, QUIT_WAIT_NS) { std.Log.warn("Quitting before every cancelled job stopped") }
     if (try host.session.disconnect()) is .Err(why) { std.Log.error("Cannot save project on exit: ${why.full()}") }
     nz.session.host.Host.release(move host)
+    for message in a.library.flush_trash() { std.Log.error(message) }
 }

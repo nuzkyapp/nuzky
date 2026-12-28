@@ -5,9 +5,6 @@ namespace nz.shell
 priv const TITLE_PREVIEW: str = "Nuzky Preview"
 /// How long a display shows one picture where none tells, as without a window.
 priv const REFRESH_NS: u64 = 16_666_667
-/// The renderer's places for the frames of the project and of a media item.
-priv const PROJECT_SLOT: u32 = 1
-priv const ITEM_SLOT: u32 = 2
 
 /// What the windows show and what they said in this turn.
 struct Shown {
@@ -37,7 +34,7 @@ priv fn declare(s: Shown, mut sh: ui.app.Shell<nz.ui.Win, nz.ui.kit.Act<nz.ui.Ms
         kind: .Standard { initial_size: ui.app.Size { w: s.size.0, h: s.size.1 }, min: .Some(ui.app.Size { w: 1024.0, h: 640.0 }) }, motion, capacity: 4096,
     })
     sh.on_close(told(.CloseAsked(.Main)))
-    sh.on_change({ info => told(.Focused { win: .Main, on: info.focused }) })
+    sh.on_change({ info => told(.Changed { win: .Main, focused: info.focused, scale: info.scale }) })
     if s.preview is .Some(size) {
         sh.window_with(nz.ui.Win.Preview, TITLE_PREVIEW, ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size { w: size.0, h: size.1 }, min: .Some(ui.app.Size { w: 320.0, h: 240.0 }) }, motion, capacity: 1024,
@@ -63,8 +60,6 @@ linear struct Loop {
     inbox: nz.app.Inbox
     bell: Bell
     drawn: std.sync.Channel<Drawn>
-    frames: Frames
-    item_frames: Frames
     driver: Option<Drive>
 }
 
@@ -166,34 +161,22 @@ priv fn Loop.hear_system(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<n
     }
 }
 
-/// Puts the frames that are due into the windows and moves the playhead with them.
+/// Hands the drawn frames to the preview, which shows each when it is due, at a refresh of the display.
 priv fn Loop.show_frames(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { std.sys.Clock, Native, ui.WindowHost } {
     let now = std.sys.Clock.now()
     while l.drawn.try_recv() is .Ok(d) {
         let Drawn { of, frame } = move d
-        if of is .Project { l.frames.receive(move frame, now) } else { l.item_frames.receive(move frame, now) }
+        nz.ui.take_frame(mut s.e, of, move frame, now)
+        s.tick = .Some(now)
     }
-    let waits = l.frames.waits() || l.item_frames.waits()
     let age: u64 = 0
-    let displayed = !s.driven && Native.ticked(mut age)
-    let due = if s.tick is .Some(at) { now >= at } else { true }
-    if waits && (displayed || due) {
-        let at = now - std.num.min(age, now)
-        if l.frames.tick(at) is .Some(f) { show_frame(mut s, mut stage, .Project, f) }
-        if l.item_frames.tick(at) is .Some(f) { show_frame(mut s, mut stage, .Item, f) }
-        waits = l.frames.waits() || l.item_frames.waits()
+    let refreshed = !s.driven && Native.ticked(mut age)
+    let due = if s.tick is .Some(at) { now >= at } else { false }
+    if refreshed || due || s.tick is .None {
+        let waits = nz.ui.serve_frames(mut s.e, mut stage, now - std.num.min(age, now))
+        s.tick = if waits { .Some(now + (if s.driven { REFRESH_NS } else { 4 * REFRESH_NS })) } else { .None }
+        if !s.driven { Native.follow_display(waits) }
     }
-    if !s.driven { Native.follow_display(waits) }
-    s.tick = if waits { .Some(now + (if s.driven { REFRESH_NS } else { 4 * REFRESH_NS })) } else { .None }
-}
-
-priv fn show_frame(mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>, of: nz.app.api.Source, f: nz.preview.Frame) needs { ui.WindowHost } {
-    let (name, slot) = if of is .Project { (nz.ui.pictures.PROJECT, PROJECT_SLOT) } else { (nz.ui.pictures.ITEM, ITEM_SLOT) }
-    for win in [nz.ui.Win.Main, nz.ui.Win.Preview] {
-        if stage.is_open(win) { let _ = stage.live_picture(win, name, slot, f.rgba, f.width.to_u64(), f.height.to_u64()) }
-    }
-    s.e.show_frame(of, nz.ui.Live { width: f.width, height: f.height, t_us: f.t_us }, (f.flags & nz.preview.FLAG_PLAYING) != 0, f.generation)
-    stage.runner.invalidate_all()
 }
 
 /// Keeps the windows as the app wants them: their titles, and whether the preview has one of its own.
@@ -227,7 +210,8 @@ priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown
     let main = said.contains(.CloseAsked(.Main)) || l.app.flags({ mut f => std.mem.replace(mut f.close_again, false) })
     if said.contains(.CloseAsked(.Preview)) && !main { l.app.close_preview_window() }
     for what in said {
-        if what is .Focused { on, .. } {
+        if what is .Changed { focused: on, scale, .. } {
+            if scale != s.e.pixels { s.e.pixels = scale; stage.runner.invalidate_all() }
             if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.came_to_front(); stage.runner.wake_now() }
             s.front = on
         }

@@ -5,18 +5,59 @@ namespace nz.shell
 pub const VERSION: str = "0.1.22-alpha"
 
 /// What the handlers of requests use. The entry of a thread provides the part with state again (`Task`).
-pub bundle Working = { nz.mcp.Host, nz.preview.Host, nz.app.Native, nz.app.diagnostics.Marking, Native }
+pub bundle Working = { Around, Remembering }
+
+/// The part of `Working` with state, which `Memories` carries into a thread.
+pub bundle Remembering = { nz.mcp.Remembering, nz.vision.Kept }
 
 /// The part of `Working` that is the same for every thread.
-pub bundle Around = { nz.mcp.Around, nz.preview.Output, nz.graphics.Libraries, nz.graphics.Pictures, nz.app.Native, nz.app.diagnostics.Marking, Native }
+pub bundle Around = {
+    nz.mcp.Around, nz.preview.Output, nz.graphics.Libraries, nz.graphics.Pictures, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths,
+    nz.vision.native.Espeak, nz.vision.separate.Models, nz.engine.stems.Separator, nz.app.library.Trash, nz.app.Native, nz.app.diagnostics.Marking, Native,
+}
 
-/// What the entry of a program provides besides a layer of `nz.preview.Output`, and `Keeping` in a `provide` inside.
+/// What a thread needs to provide `Remembering` again.
+pub linear struct Memories { rest: nz.mcp.Memories, vision: nz.vision.Handle }
+
+pub fn Memories.take() -> Memories needs { Remembering } { Memories { rest: nz.mcp.Memories.take(), vision: nz.vision.Kept.share() } }
+
+pub fn Memories.release(move m: Memories) needs { nz.text.Type } {
+    let Memories { rest, vision } = move m
+    nz.mcp.Memories.release(move rest)
+    nz.vision.Handle.release(move vision)
+}
+
+/// The folder of the models, for the separation of voice and background.
+layer OwnModels: nz.vision.separate.Models needs { nz.sys.Vars, nz.sys.Machine } { fn dir() -> str { nz.analysis.models_dir() } }
+
+/// The system's Trash.
+pub layer SystemTrash: nz.app.library.Trash needs { Native } {
+    fn to_trash(path: str, project: str) fails { nz.model.Error } {
+        let _ = project
+        let why = Vec.filled<u8>(1024, 0)
+        let n = Native.trash(path, mut why.slice_mut(0, 1024))
+        if n > 0 { fail failed(std.text.from_utf8_lossy(why.view_of()[0..n])) }
+    }
+}
+
+/// The Trash of the tests' own home, since the Finder would put their projects in the person's.
+pub layer HomeTrash: nz.app.library.Trash needs { std.sys.Fs, nz.sys.Machine } {
+    fn to_trash(path: str, project: str) fails { nz.model.Error } {
+        let _ = project
+        let trash = std.path.join(nz.sys.Machine.home() ?? "/tmp", ".Trash")
+        std.sys.Fs.make_dir_all(trash) catch { e => fail nz.session.files.io(e) }
+        std.sys.Fs.rename(path, std.path.join(trash, std.path.file_name(path) ?? "file")) catch { e => fail nz.session.files.io(e) }
+    }
+}
+
+/// What the entry of a program provides besides a layer of `nz.preview.Output` and one of `nz.app.library.Trash`, and `Keeping` in a `provide` inside.
 pub bundle Live = {
-    nz.mcp.Live, nz.engine.render.Photos, nz.mcp.style.Creator.WithoutStyle, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Native, ui.WindowHost, std.sys.SystemEnv,
+    nz.mcp.Live, nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, nz.vision.native.Espeak,
+    OwnModels, nz.vision.separate.Live, nz.mcp.style.Creator.WithoutStyle, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Native, ui.WindowHost, std.sys.SystemEnv,
 }
 
 /// The layers with state.
-pub bundle Keeping = { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
+pub bundle Keeping = { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live }
 
 /// The project open now and what only the shell keeps of it.
 linear struct Held {
@@ -48,7 +89,11 @@ struct Flags {
     /// The person said Quit in the question, so the window closes as if it was asked to once more.
     close_again: bool = false
     /// Files whose sound could not be read, by the path of its cache; not tried again until the app starts anew.
-    audio_failed: Vec<str> = []
+    audio_failed: Set<str> = Set.new<str>()
+    /// Files whose objects are not followed: following failed, or the person stopped it.
+    objects_skipped: Set<str> = Set.new<str>()
+    /// Preview copies not to make, by their path: of video that decodes fast enough, that failed or that the person stopped.
+    proxy_skipped: Set<str> = Set.new<str>()
     /// The files exports wrote since Nuzky started, the only ones `OpenExport` opens.
     exported: Vec<str> = []
     /// What was said about settings files kept aside, until the interface asks.
@@ -65,6 +110,9 @@ pub linear struct App {
     held: std.sync.Shared<std.sync.Mutex<Held>>
     closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>
     pub jobs: nz.app.jobs.Jobs
+    pub library: nz.app.library.Library
+    /// Draws the small moving pictures of looks.
+    tiles: nz.app.tiles.Tiles
     pub events: nz.app.Events
     pub awake: Awake
     /// The agents of the AI panel, which work on the open project only.
@@ -82,19 +130,21 @@ pub linear struct App {
 
 pub fn App.share(a: App) -> App {
     App {
-        state: a.state.share(), open: a.open.share(), held: a.held.share(), closing: a.closing.share(), jobs: a.jobs.share(), events: a.events.share(),
+        state: a.state.share(), open: a.open.share(), held: a.held.share(), closing: a.closing.share(), jobs: a.jobs.share(), library: a.library.share(), tiles: a.tiles.share(), events: a.events.share(),
         awake: a.awake.share(), panel: a.panel.share(), player: a.player.share(), flags: a.flags.share(), texts: a.texts.share(), access: a.access.share(),
         cache: a.cache.clone(), driven: a.driven,
     }
 }
 
 pub fn App.release(move a: App) needs { Working } {
-    let App { state, open, held, closing, jobs, events, awake, panel, player, flags, texts, access, .. } = move a
+    let App { state, open, held, closing, jobs, library, tiles, events, awake, panel, player, flags, texts, access, .. } = move a
     nz.app.State.release(move state)
     std.sync.Shared.release_mutex_with(move open) { move p => nz.app.jobs.Project.release(move p) }
     std.sync.Shared.release_mutex_with(move held) { move h => Held.release(move h) }
     release_closing(move closing)
     nz.app.jobs.Jobs.release(move jobs)
+    nz.app.library.Library.release(move library)
+    nz.app.tiles.Tiles.release(move tiles)
     nz.app.Events.release(move events)
     Awake.release(move awake)
     nz.app.agent_panel.AgentPanel.release(move panel)

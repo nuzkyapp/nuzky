@@ -47,20 +47,6 @@ fn show_in_folder(path: str) needs { Native } fails { nz.model.Error } {
     if Native.reveal(path) == 0 { fail failed("The file is no longer there.") }
 }
 
-/// Moves a file to the system's Trash. While tests drive the app, to the one of their own home, since the Finder would put it
-/// in the person's.
-pub fn to_trash(path: str, driven: bool) needs { Native, std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
-    if driven {
-        let trash = std.path.join(nz.sys.Machine.home() ?? "/tmp", ".Trash")
-        std.sys.Fs.make_dir_all(trash) catch { e => fail nz.session.files.io(e) }
-        std.sys.Fs.rename(path, std.path.join(trash, std.path.file_name(path) ?? "file")) catch { e => fail nz.session.files.io(e) }
-        return
-    }
-    let why = Vec.filled<u8>(1024, 0)
-    let n = Native.trash(path, mut why.slice_mut(0, 1024))
-    if n > 0 { fail failed(std.text.from_utf8_lossy(why.view_of()[0..n])) }
-}
-
 /// The interface's settings on this computer.
 priv const UI_SETTINGS: str = "ui-settings.json"
 

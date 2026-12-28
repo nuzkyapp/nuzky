@@ -386,7 +386,7 @@ priv fn Loop.state(l: Loop, s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>) -> nz.s
     nz.mcp.json.set(mut out, "engineError", if s.e.engine_error is .Some(why) { .Text(why.clone()) } else { .Null })
     nz.mcp.json.set(mut out, "selection", .List([nz.serde.Value.Text(id.clone()) for id in s.e.selection]))
     nz.mcp.json.set(mut out, "snapshot", if s.e.snap is .Some(snap) { snap.json() } else { .Null })
-    if s.e.live is .Some(f) {
+    if s.e.screens.preview.frames.shown is .Some(f) {
         let frame = nz.serde.Value.new_object()
         nz.mcp.json.set(mut frame, "width", .Unsigned(f.width.to_u64()))
         nz.mcp.json.set(mut frame, "height", .Unsigned(f.height.to_u64()))

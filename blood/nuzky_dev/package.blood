@@ -17,6 +17,7 @@ Package {
         Dep { name: "nz.shell", allow_ffi: true },
         Dep { name: "nz.sys", allow_ffi: true },
         Dep { name: "nz.text", allow_ffi: true },
+        Dep { name: "nz.vision", allow_ffi: true },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
     ]
     ffi: Ffi { symbols: ["nuzky_*"] }
