@@ -2,13 +2,52 @@
 namespace nz.app.attachments
 
 /// What an attachment shows.
-@derive(Copy, Eq, Show) pub enum AttachmentKind { Image, Video }
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum AttachmentKind { Image, Video }
 
 /// A picture or video attached to a message, by its file.
-@derive(Eq) pub struct Attachment {
+@derive(nz.serde.Serde, Eq, Show) pub struct Attachment {
     pub path: str
     pub kind: AttachmentKind
     pub name: str
     /// A small PNG data URL the panel shows.
     pub preview: Option<str>
+}
+
+/// About what the models look at closely; a larger picture only costs more of the user's plan.
+priv const MODEL_SIDE: u32 = 1568
+
+/// What reading an attached picture takes.
+pub bundle Preparing = { nz.engine.media.Probing, nz.engine.media.Reading, std.sys.Clock, std.sys.Random }
+
+/// The picture as the agent gets it: a JPEG no larger than the models look at, turned the way Nuzky shows it, in the cache
+/// under the file it was made from, so sending it again reuses it.
+pub fn model_image(cache: str, path: str) -> str needs { Preparing } fails { nz.model.Error } {
+    try { made(cache, path)? } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        std.sys.IoError { path: at, kind } => fail nz.session.files.io(.{ path: at, kind })
+    }
+}
+
+priv fn made(cache: str, path: str) -> str needs { Preparing } fails { nz.engine.Error, std.sys.IoError } {
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    let hash = nz.session.hash.FNV_OFFSET
+    nz.session.hash.hash_bytes(mut hash, path)
+    let numbers: Vec<u8> = []
+    numbers.push_u64_le(meta.len)
+    // The time is 16 bytes long.
+    numbers.push_u64_le(meta.modified.ns.to_u64())
+    numbers.push_u64_le(0)
+    nz.session.hash.hash_bytes(mut hash, numbers)
+    let folder = nz.engine.files.join(cache, "attachments")
+    let out = nz.engine.files.join(folder, "${std.text.fmt_hex_u64(hash, 16)}.jpg")
+    let kept: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(out))
+    if kept is .Some(file) && file.kind is .File { return out }
+    let asset = nz.engine.media.probe(path, "")?
+    let .Some((rgba, width, height)) = nz.app.thumbs.frame(cache, asset, std.num.max(asset.height, 1).to_f32(), MODEL_SIDE)? else {
+        fail nz.engine.Error.new("No picture")
+    }
+    let bytes = nz.engine.thumbnail.encode_rgba(rgba, width, height, .Jpeg)?
+    std.sys.Fs.make_dir_all(folder)?
+    nz.engine.replace.write_whole(out, bytes)?
+    out
 }

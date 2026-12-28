@@ -1,7 +1,21 @@
-/// Several agents on one video.
+/// Several agents of the AI panel on one message. The first works in the open project, as the panel's agent always does, and makes
+/// what all of them share. The others go on from its conversation at the same time, each on a copy of the project in Nuzky's own
+/// data. Then either their work comes together in the project, which the first agent looks over, or each copy is a version the user
+/// picks from. The open project takes changes only through its own runs, so it is one undo step whatever the agents did, and it
+/// stays locked while they work.
 namespace nz.app.team
 
-@derive(Copy, Eq, Show) pub enum State {
+/// A copy's run ends with its agent; it only has to outlast a wait for the other agents' work.
+priv const COPY_IDLE: std.time.Duration = std.time.Duration { ns: 3_600_000_000_000 }
+/// How often the open project's run hears that the agents still work, well inside its idle timeout.
+priv const TOUCH_NS: u64 = 20_000_000_000
+/// How often the open project's run is looked at, as Stop and edit ends it without asking the team.
+priv const CHECK_NS: u64 = 250_000_000
+priv const LOOK_MS: i64 = 10
+/// How long an app that quits waits for the agents and their copies to be gone.
+priv const LEAVING_NS: u64 = 8_000_000_000
+
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum State {
     Working
     /// Its work waits while the device does another agent's.
     Waiting
@@ -11,10 +25,10 @@ namespace nz.app.team
     Failed
 }
 
-@derive(Eq) pub struct MemberInfo { pub name: str, pub task: str }
+@derive(nz.serde.Serde, Eq, Show) pub struct MemberInfo { pub name: str, pub task: str }
 
 /// A version an agent made, kept among the project's versions.
-@derive(Eq) pub struct Look {
+@derive(nz.serde.Serde, Eq, Show) pub struct Look {
     pub member: u64
     pub name: str
     /// What sets it apart, in a few words.
@@ -28,7 +42,9 @@ namespace nz.app.team
 }
 
 /// What the panel hears about a team, besides the events of a single agent's turn.
-@derive(Eq) pub enum TeamEvent {
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type")
+pub enum TeamEvent {
     Team {
         mode: nz.app.team.plan.Mode
         members: Vec<MemberInfo>
@@ -47,4 +63,793 @@ namespace nz.app.team
     }
     /// The agents' work is together in the project.
     Together
+}
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// Puts the kept version `version` in place of the open project. It joins the undo step of what the first agent did for the message
+/// the version was made for while nothing came between, so one undo takes back all that message did.
+pub fn use_look(host: nz.session.host.Host, panel: nz.app.agent_panel.AgentPanel, version: u64)
+    needs { nz.session.Editing, std.sys.Random } fails { nz.model.Error } {
+    let project = host.session.kept(.Index(version))?
+    let known = host.session.list_history(std.u64.MAX)?.versions
+    let at = known.find_index({ v => v.index == version })
+    let label = if at is .Some(i) { known[i].label.clone() } else { "Version $version" }
+    let run = host.session.begin_version_run(label, panel.job_owner(host), version)?.run_id
+    let replaced = try host.session.replace_in_run(run, project)
+    let _ = host.session.end_run(run, if replaced.is_ok() { .Keep } else { .Discard })?
+    let _ = replaced?
+}
+
+/// How a kept version looks: its frame at `at_us` as a JPEG data URL, about 320 pixels on the long side. Without a time it is the
+/// middle of its first motion graphic or title, which tells looks apart better than the footage does.
+pub fn look_still(host: nz.session.host.Host, version: u64, at_us: Option<i64>) -> str
+    needs { nz.engine.render.Rendering, nz.session.Editing } fails { nz.model.Error } {
+    let project = host.session.kept(.Index(version))?
+    let whole = project.duration_us()
+    let at = std.num.clamp(at_us ?? telling(project) ?? whole / 3, 0, std.num.max(whole - 1, 0))
+    let (w, h) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    let k = 320.0 / std.f32.max(w, h)
+    let (width, height) = (side(w * k), side(h * k))
+    let jpeg = still(host.cache_dir, project, at, width, height) catch { nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes } }
+    "data:image/jpeg;base64,${std.enc.base64_str(jpeg.view_of(), .Standard)}"
+}
+
+priv fn side(v: f32) -> u32 { std.num.max(std.f32.round(v).to_u32(), 16) / 2 * 2 }
+
+priv fn still(cache: str, project: nz.model.Project, at: i64, w: u32, h: u32) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let renderer = nz.engine.render.Renderer.new()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    renderer.use_mattes(cache, .Original)
+    let rgba = renderer.render(project, at, w, h, .Exact, false)?
+    nz.engine.thumbnail.jpeg(rgba, w, h, 3)?
+}
+
+/// The middle of the first motion graphic, or else of the first title.
+priv fn telling(project: nz.model.Project) -> Option<i64> {
+    let (graphic, title): (Option<(i64, i64)>, Option<(i64, i64)>) = (.None, .None)
+    for track in project.tracks {
+        if track.hidden || track.is_captions() { continue }
+        for clip in track.clips {
+            let middle = (clip.start_us, clip.start_us + clip.duration_us / 2)
+            if clip.content is .Graphic(_) && (if graphic is .Some(first) { clip.start_us < first.0 } else { true }) { graphic = .Some(middle) }
+            if clip.content is .Text(_) && (if title is .Some(first) { clip.start_us < first.0 } else { true }) { title = .Some(middle) }
+        }
+    }
+    if graphic is .Some(first) { return .Some(first.1) }
+    if title is .Some(first) { .Some(first.1) } else { .None }
+}
+
+/// How the agents of a team run: Claude Code on the user's sign-in, each reaching its project with this Nuzky's bridge.
+pub struct Shell {
+    /// The project the message is about, and where the panel hears of the agents.
+    pub open: nz.app.jobs.Open
+    pub chat: str
+    /// The message, by the id the UI gave it.
+    pub turn: str
+    /// Owns the jobs of the conversation.
+    pub owner: str
+    pub choice: nz.app.agent_panel.Choice
+    /// How many agents work at once; the others start as those end.
+    pub at_once: u64 = 5
+    /// The stops before the message: one that came at any time since stops the first agent as it goes on.
+    pub stops: u64
+    /// How this Nuzky is started, as for `nz.app.agent_panel.cli_request`.
+    pub nuzky: Vec<str>
+}
+
+pub fn Shell.share(s: Shell) -> Shell {
+    Shell {
+        open: s.open.share(),
+        chat: s.chat.clone(),
+        turn: s.turn.clone(),
+        owner: s.owner.clone(),
+        choice: s.choice.clone(),
+        at_once: s.at_once,
+        stops: s.stops,
+        nuzky: s.nuzky.clone(),
+    }
+}
+
+pub fn Shell.release(move s: Shell) needs { nz.app.Native, nz.session.Saving } {
+    let Shell { open, .. } = move s
+    nz.app.jobs.Open.release(move open)
+}
+
+priv fn Shell.emit(s: Shell, move event: TeamEvent) needs { nz.app.Native } { s.open.events.emit(.Team { chat: s.chat.clone(), event }) }
+
+/// An agent at work on its copy, with the socket its tools reach the copy by.
+struct Started { turn: nz.agent.Turn, listener: nz.mcp.ipc.Listener }
+
+struct Member {
+    share: nz.app.team.plan.Share
+    session: str
+    host: nz.session.host.Host
+    started: Option<Started>
+    /// Its last words, for the first agent.
+    said: str
+    ended: Option<State>
+}
+
+struct Work {
+    host: nz.session.host.Host
+    /// The open project's run that keeps it locked.
+    run: str
+    /// The project with all its timelines, as the copies were made.
+    whole: nz.model.Project
+    base: nz.model.Project
+    members: Vec<Member>
+    looks: Vec<Look>
+    copies: nz.app.team.copies.Copies
+    /// What the user wrote while the agents worked, for those that start later and for the first one after them all.
+    told: Vec<nz.agent.Message>
+    /// Why what an agent made could not be kept, so the user hears of it.
+    lost: Option<str>
+}
+
+@derive(Copy, Eq, Show)
+priv enum Phase {
+    /// The first agent works, or goes on after the others: the panel's own turn.
+    First
+    Copies
+    Over
+}
+
+/// What the agents' work came to.
+@derive(Default)
+priv struct Finished {
+    /// How many agents changed something.
+    made: u64 = 0
+    said: Vec<(str, str)>
+    left_out: Vec<str>
+    told: Vec<nz.agent.Message>
+    lost: Option<str>
+}
+
+/// `share` gives another handle, as for a thread; each is released. The last one waits until nothing of the team is left.
+pub struct Team {
+    pub ask: nz.app.team.plan.Ask
+    priv shell: Shell
+    priv phase: std.sync.Shared<std.sync.Mutex<Phase>>
+    /// The one there is while agents work on copies.
+    priv work: std.sync.Shared<std.sync.Mutex<Vec<Work>>>
+    /// Held while the work ends, so a stop that comes meanwhile returns once the project is unlocked.
+    priv ending: std.sync.Shared<std.sync.Mutex<()>>
+    priv stopped: std.sync.Shared<std.sync.Atomic<bool>>
+    priv reader: std.sync.Shared<std.sync.Mutex<nz.app.team.plan.Reader>>
+    /// The first agent asked the user something, which comes before any other agent starts.
+    priv asked: std.sync.Shared<std.sync.Atomic<bool>>
+    priv together: std.sync.Shared<std.sync.Atomic<bool>>
+    /// Lets go of the copies after the agents ended.
+    priv leaving: std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<()>>>>
+}
+
+/// What letting go of a team takes.
+pub bundle Leaving = { nz.sys.Host, std.Log, std.os.Libc, nz.session.Saving, nz.app.Native }
+
+/// What stopping a team takes: what its agents did comes into the project first.
+pub bundle Ending = { Leaving, nz.session.Editing, nz.model.edit.Ids }
+
+/// What the agents' work takes.
+pub bundle Working = { Ending, nz.mcp.Host }
+
+priv fn is_up(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ f => f.load(.Acquire) }) }
+priv fn raise(flag: std.sync.Shared<std.sync.Atomic<bool>>) { flag.with({ f => f.store(true, .Release) }) }
+
+pub fn Team.new(ask: nz.app.team.plan.Ask, move shell: Shell) -> Team needs { nz.app.Native, nz.session.Saving } fails { nz.model.Error } {
+    if ask.agents < 2 || ask.agents > nz.app.team.plan.MOST_AGENTS {
+        Shell.release(move shell)
+        fail failed("Choose 2 to ${nz.app.team.plan.MOST_AGENTS} agents.")
+    }
+    Team {
+        ask,
+        shell: move shell,
+        phase: std.sync.Shared.new_mutex(Phase.First),
+        work: std.sync.Shared.new_mutex(Vec.new_linear<Work>()),
+        ending: std.sync.Shared.new_mutex(()),
+        stopped: std.sync.Shared.new_atomic(false),
+        reader: std.sync.Shared.new_mutex(nz.app.team.plan.Reader.new()),
+        asked: std.sync.Shared.new_atomic(false),
+        together: std.sync.Shared.new_atomic(false),
+        leaving: std.sync.Shared.new_mutex(Option<std.sys.Thread<()>>.None),
+    }
+}
+
+pub fn Team.share(t: Team) -> Team {
+    Team {
+        ask: t.ask,
+        shell: t.shell.share(),
+        phase: t.phase.share(),
+        work: t.work.share(),
+        ending: t.ending.share(),
+        stopped: t.stopped.share(),
+        reader: t.reader.share(),
+        asked: t.asked.share(),
+        together: t.together.share(),
+        leaving: t.leaving.share(),
+    }
+}
+
+pub fn Team.release(move t: Team) needs { Leaving } {
+    let Team { shell, phase, work, ending, stopped, reader, asked, together, leaving, .. } = move t
+    std.sync.Shared.release_mutex_with(move work, { move work => work.drain_with({ move w => leave(move w) }) })
+    std.sync.Shared.release_mutex_with(move leaving, { move thread => if move thread is .Some(one) { std.sys.Thread.join(move one) } })
+    std.sync.Shared.release_mutex(move phase)
+    std.sync.Shared.release_mutex(move ending)
+    std.sync.Shared.release_atomic(move stopped)
+    std.sync.Shared.release_mutex(move reader)
+    std.sync.Shared.release_atomic(move asked)
+    std.sync.Shared.release_atomic(move together)
+    Shell.release(move shell)
+}
+
+priv fn Team.phase_now(t: Team) -> Phase { t.phase.with_mutex({ mut phase => phase }) }
+
+pub fn Team.running(t: Team) -> bool { t.phase_now() != .Over }
+
+/// Whether agents work on copies now, rather than the first one in the open project.
+pub fn Team.on_copies(t: Team) -> bool { t.phase_now() == .Copies }
+
+pub fn Team.over(t: Team) { t.phase.with_mutex({ mut phase => { phase = .Over } }) }
+
+/// The first agent's event as the panel shows it: nothing when it is not for the panel, or when the message goes on with the other
+/// agents. Then `copies` starts them with the plan the first one wrote.
+pub fn Team.see(t: Team, event: nz.agent.AgentEvent, copies: (Option<str>) -> ()) -> Vec<nz.agent.AgentEvent> {
+    match event {
+        .Text { text } => {
+            let shown = t.reader.with_mutex({ mut reader => reader.read(text) })
+            if shown.is_empty() { [] } else { [.Text { text: shown }] }
+        }
+        .Tool { name, .. } => {
+            if name.ends_with("suggest_options") { raise(t.asked) }
+            [event.clone()]
+        }
+        .Session { .. } => [event.clone()]
+        .Done { stopped } => {
+            if stopped || is_up(t.together) {
+                t.over()
+                return [event.clone()]
+            }
+            let (held, plan) = t.reader.with_mutex({ mut reader => reader.finish() })
+            let shown: Vec<nz.agent.AgentEvent> = if held.is_empty() { [] } else { [.Text { text: held }] }
+            let ends: Option<bool> = t.phase.with_mutex({ mut phase =>
+                let stopped = is_up(t.stopped)
+                if is_up(t.asked) && plan.is_none() || stopped {
+                    phase = .Over
+                    .Some(stopped)
+                } else {
+                    // From here Stop is the team's, also before the first of the others starts.
+                    phase = .Copies
+                    .None
+                }
+            })
+            if ends is .Some(stopped) { shown.push(.Done { stopped }) } else { copies(plan) }
+            shown
+        }
+        .Error { .. } => {
+            t.over()
+            [event.clone()]
+        }
+    }
+}
+
+/// The state of the project at `path` for an agent about to start on it.
+priv fn as_it_is(host: nz.session.host.Host, path: str, owner: str) -> str needs { nz.mcp.Host } {
+    match move try nz.mcp.known.Known.new(host, path, owner) {
+        .Ok(known) => {
+            let said = known.as_it_is()
+            nz.mcp.known.Known.release(move known)
+            said
+        }
+        .Err(_) => "[Nuzky] Call get_state first."
+    }
+}
+
+priv fn agent_failed(message: str) -> nz.agent.AgentEvent { .Error { code: .AgentFailed, message: message.clone() } }
+
+/// Sends the other agents off on copies of the project as the first one left it, `first` its conversation, waits for them and, when
+/// they share the work, has the first one look it over. Takes as long as they do, so it runs on a thread of its own.
+pub fn Team.work(t: Team, panel: nz.app.agent_panel.AgentPanel, host: nz.session.host.Host, first: str, written: Option<str>) needs { Working } {
+    if (try t.try_work(panel, host, first, written)) is .Err(why) {
+        std.Log.log(.Warn, "agent", "The agents' copies: ${why.full()}")
+        let _ = t.finish()
+        t.over()
+        t.end(panel, agent_failed(why.full()))
+    }
+}
+
+/// Ends the message: its last event.
+priv fn Team.end(t: Team, panel: nz.app.agent_panel.AgentPanel, move event: nz.agent.AgentEvent) needs { std.sys.Random, nz.app.Native } {
+    panel.show(t.shell.open.events, t.shell.chat, event)
+}
+
+priv fn Team.ended_stopped(t: Team, panel: nz.app.agent_panel.AgentPanel) needs { std.sys.Random, nz.app.Native } {
+    t.over()
+    t.end(panel, .Done { stopped: true })
+}
+
+/// What the thread of the team hears of one agent: its events, and whether its work waits for another's.
+priv struct Ears { events: std.sync.Channel<nz.agent.AgentEvent>, waits: std.sync.Channel<bool>, ended: bool }
+
+priv fn release_ears(move e: Ears) {
+    let Ears { events, waits, .. } = move e
+    std.sync.Channel.release(move events)
+    std.sync.Channel.release(move waits)
+}
+
+priv fn Team.try_work(t: Team, panel: nz.app.agent_panel.AgentPanel, host: nz.session.host.Host, first: str, written: Option<str>)
+    needs { Working } fails { nz.model.Error } {
+    if is_up(t.stopped) {
+        t.ended_stopped(panel)
+        return
+    }
+    let label = if t.ask.mode is .Split { "${t.ask.agents} agents share the work" } else { "Making ${t.ask.agents} versions" }
+    let run = host.session.begin_panel_run(label, .None, t.shell.owner)?.run_id
+    // The copies are of the open timeline alone; what comes of them goes back in its place (`Project.with_open`).
+    let whole = host.session.state()?.project
+    let base = whole.only(whole.open_timeline().0)?
+    let plan = nz.app.team.plan.plan(written, t.ask, base)
+    let ears = Vec.new_linear<Ears>()
+    let made = try assemble(host, run, whole, base, plan, mut ears)
+    match move made {
+        .Ok(work) => {
+            t.work.with_mutex({ mut held => held.push_linear(move work) })
+            let members: Vec<MemberInfo> = []
+            for share in plan.shares { members.push(MemberInfo { name: share.name.clone(), task: share.task.clone() }) }
+            t.shell.emit(.Team { mode: t.ask.mode, members })
+            let failure = t.follow(host, run, first, plan, mut ears)
+            ears.drain_with({ move e => release_ears(move e) })
+            t.conclude(panel, host, failure)
+        }
+        .Err(why) => {
+            ears.drain_with({ move e => release_ears(move e) })
+            let _ = try host.session.end_run(run, .Discard)
+            fail move why
+        }
+    }
+}
+
+/// The copies with their projects open.
+priv fn assemble(
+    host: nz.session.host.Host,
+    run: str,
+    whole: nz.model.Project,
+    base: nz.model.Project,
+    plan: nz.app.team.plan.Plan,
+    mut ears: Vec<Ears>,
+) -> Work needs { Working } fails { nz.model.Error } {
+    let copies = nz.app.team.copies.Copies.new()?
+    let work = Work {
+        host: host.share(),
+        run: run.clone(),
+        whole: whole.clone(),
+        base: base.clone(),
+        members: Vec.new_linear<Member>(),
+        looks: [],
+        copies: move copies,
+        told: [],
+        lost: .None,
+    }
+    let queue = nz.session.turns.Queue.for_this_computer()
+    let wrong: Option<nz.model.Error> = .None
+    for i in 0..plan.shares.len() {
+        let waits = std.sync.Channel.unbounded<bool>()
+        let path = nz.session.files.join(work.copies.path, "${i + 1}.nuzky")
+        match move try copy_of(base, path, host.cache_dir, nz.session.turns.Turns.new(queue.share(), .Some(waits.sink()))) {
+            .Ok(copy) => {
+                work.members.push_linear(Member {
+                    share: plan.shares[i].clone(), session: nz.app.agent_panel.new_id(), host: move copy, started: .None, said: "", ended: .None,
+                })
+                ears.push_linear(Ears { events: std.sync.Channel.unbounded<nz.agent.AgentEvent>(), waits: move waits, ended: false })
+            }
+            .Err(why) => {
+                std.sync.Channel.release(move waits)
+                wrong = .Some(why.clone())
+                break
+            }
+        }
+    }
+    nz.session.turns.Queue.release(move queue)
+    if wrong is .Some(why) {
+        leave(move work)
+        fail why.clone()
+    }
+    move work
+}
+
+priv fn copy_of(base: nz.model.Project, path: str, cache: str, move turns: nz.session.turns.Turns) -> nz.session.host.Host
+    needs { Working } fails { nz.model.Error } {
+    match move try opened(base, path) {
+        .Ok(session) => nz.session.host.Host.of_copy(move session, cache, move turns)?
+        .Err(why) => {
+            nz.session.turns.Turns.release(move turns)
+            fail move why
+        }
+    }
+}
+
+priv fn opened(base: nz.model.Project, path: str) -> nz.session.ProjectSession needs { Working } fails { nz.model.Error } {
+    nz.session.store.create(path, base)?
+    nz.session.ProjectSession.open_with_idle_timeout(path, .Write, COPY_IDLE, .None)?
+}
+
+/// Starts the agents, as many at once as may be, and waits for them all; gives the last error one ended with.
+priv fn Team.follow(t: Team, host: nz.session.host.Host, run: str, first: str, plan: nz.app.team.plan.Plan, mut ears: Vec<Ears>) -> Option<nz.agent.AgentEvent>
+    needs { Working } {
+    let failure: Option<nz.agent.AgentEvent> = .None
+    let (left, next) = (ears.len_linear(), 0u64)
+    let count = left
+    let (touched, checked) = (std.sys.Clock.now(), std.sys.Clock.now())
+    while left > 0 && !is_up(t.stopped) {
+        while next < count && left - (count - next) < std.num.max(t.shell.at_once, 1) && !is_up(t.stopped) {
+            if t.start(next, first, plan, ears.view_linear()[next].events.sink()) is .Some(event) {
+                ears[next].ended = true
+                left -= 1
+                if event is .Error { .. } { failure = .Some(event.clone()) }
+                t.member_ended(next, event)
+            }
+            next += 1
+        }
+        let now = std.sys.Clock.now()
+        if now - touched >= TOUCH_NS {
+            touched = now
+            let _ = try host.session.touch_run(.None, { id => id == run })
+        }
+        if now - checked >= CHECK_NS {
+            checked = now
+            if (try host.session.check_run(run)).is_err() {
+                raise(t.stopped)
+                break
+            }
+        }
+        let quiet = true
+        for i in 0..count {
+            while ears[i].waits.try_recv() is .Ok(waits) {
+                t.shell.emit(.MemberState { member: i, state: if waits { .Waiting } else { .Working }, message: .None })
+            }
+            while !ears[i].ended && ears[i].events.try_recv() is .Ok(event) {
+                quiet = false
+                if event is .Done { .. } | .Error { .. } {
+                    ears[i].ended = true
+                    left -= 1
+                    if event is .Error { .. } { failure = .Some(event.clone()) }
+                    t.member_ended(i, event)
+                } else {
+                    t.member_event(i, event)
+                }
+            }
+        }
+        if quiet { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) }
+    }
+    failure
+}
+
+/// Puts together what the agents made and ends the message, or has the first agent go on with it.
+priv fn Team.conclude(t: Team, panel: nz.app.agent_panel.AgentPanel, host: nz.session.host.Host, move failure: Option<nz.agent.AgentEvent>) needs { Working } {
+    let finished = t.finish()
+    let .Some(done) = finished else {
+        t.ended_stopped(panel)
+        return
+    }
+    if is_up(t.stopped) {
+        t.ended_stopped(panel)
+        return
+    }
+    if done.lost is .Some(message) { failure = .Some(agent_failed(message)) }
+    if done.made == 0 || t.ask.mode is .Looks {
+        t.over()
+        // An agent's own end shows in its tab; only a version that was lost ends the message with an error.
+        let shown = done.made == 0 || done.lost.is_some()
+        t.end(panel, if shown { failure ?? .Done { stopped: false } } else { .Done { stopped: false } })
+        return
+    }
+    // A Stop until now is seen here; a later one finds the message in the first agent's hands.
+    let stopped = t.phase.with_mutex({ mut phase =>
+        let stopped = is_up(t.stopped)
+        if !stopped {
+            raise(t.together)
+            phase = .First
+        }
+        stopped
+    })
+    if stopped {
+        t.ended_stopped(panel)
+        return
+    }
+    let state = as_it_is(host, host.session.path(), t.shell.owner)
+    let prompt = nz.app.team.plan.last_prompt(done.said, done.left_out, state, done.told)
+    if (try t.go_on(panel, prompt)) is .Err(why) {
+        t.over()
+        t.end(panel, agent_failed(why.full()))
+    }
+}
+
+/// Has the first agent go on in its own conversation, in the open project, as part of the same message, and shows what it says until
+/// it ends.
+priv fn Team.go_on(t: Team, panel: nz.app.agent_panel.AgentPanel, prompt: nz.agent.Message) needs { Working } fails { nz.model.Error } {
+    let path = t.shell.open.now.with_mutex({ mut p =>
+        let _ = p.still(t.shell.open, "Another project is open.")?
+        p.path.clone()
+    })
+    let now = panel.conversation_now(t.shell.chat, t.shell.owner)
+    let .Some(conversation) = move now else { fail failed("The chat is gone.") }
+    let talk = nz.app.agent_panel.Talk { session: conversation.session.clone(), resume: conversation.resumable, fork_of: .None }
+    nz.app.agent_panel.Conversation.release(move conversation)
+    let request = nz.app.agent_panel.cli_request(.Claude, t.shell.nuzky, path, t.shell.owner, talk, t.shell.choice, prompt.clone())?
+    let events = std.sync.Channel.unbounded<nz.agent.AgentEvent>()
+    match move try nz.agent.Turn.start(request, events.sink()) {
+        .Ok(turn) => panel.started(t.shell.turn, move turn, t.shell.stops)
+        .Err(why) => {
+            std.sync.Channel.release(move events)
+            fail failed(nz.app.agent_panel.start_reason(why))
+        }
+    }
+    while events.recv_timeout(std.u64.MAX) is .Ok(event) {
+        if event is .Done { .. } | .Error { .. } { panel.set_team(.None) }
+        panel.show(t.shell.open.events, t.shell.chat, event)
+    }
+    std.sync.Channel.release(move events)
+}
+
+/// Starts the agent `i` on its copy; how it ended when it did not start.
+priv fn Team.start(t: Team, i: u64, first: str, plan: nz.app.team.plan.Plan, move events: std.sync.Sink<nz.agent.AgentEvent>) -> Option<nz.agent.AgentEvent>
+    needs { Working } {
+    let waits: Option<Waiting> = t.work.with_mutex({ mut work =>
+        if work.is_empty_linear() || work[0].members[i].ended is .Some(_) { return .None }
+        .Some(Waiting { host: work[0].members[i].host.share(), session: work[0].members[i].session.clone(), told: work[0].told.clone() })
+    })
+    // Stopped before it began.
+    let .Some(waiting) = move waits else {
+        std.sync.Sink.release(move events)
+        return .Some(.Done { stopped: true })
+    }
+    let Waiting { host, session, told } = move waiting
+    let heard = told.len()
+    let owner = nz.app.agent_panel.new_id()
+    host.jobs.begin_conversation(owner)
+    let path = host.session.path()
+    let prompt = nz.agent.Message.new("${nz.app.team.plan.share_prompt(t.ask, plan, i)}\n\n${as_it_is(host, path, owner)}")
+    nz.app.team.plan.add_told(mut prompt, told)
+    t.shell.emit(.MemberState { member: i, state: .Working, message: .None })
+    let talk = nz.app.agent_panel.Talk { session, resume: false, fork_of: .Some(first.clone()) }
+    let started = try t.begin(move host, path, owner, talk, prompt, move events)
+    match move started {
+        .Ok(begun) => {
+            let late: Option<Started> = t.work.with_mutex({ mut work =>
+                if work.is_empty_linear() || work[0].members[i].ended is .Some(_) { return .Some(move begun) }
+                // Sent while it started.
+                for message in work[0].told.view_of()[heard..] { let _ = begun.turn.steer(message) }
+                std.mem.replace(mut work[0].members[i].started, .Some(move begun))
+            })
+            if move late is .Some(one) {
+                close(move one)
+                return .Some(.Done { stopped: true })
+            }
+            .None
+        }
+        .Err(why) => .Some(agent_failed(why.full()))
+    }
+}
+
+priv struct Waiting { host: nz.session.host.Host, session: str, told: Vec<nz.agent.Message> }
+
+priv fn Team.begin(
+    t: Team,
+    move host: nz.session.host.Host,
+    path: str,
+    owner: str,
+    talk: nz.app.agent_panel.Talk,
+    prompt: nz.agent.Message,
+    move events: std.sync.Sink<nz.agent.AgentEvent>,
+) -> Started needs { Working } fails { nz.model.Error } {
+    let request = match try nz.app.agent_panel.cli_request(.Claude, t.shell.nuzky, path, owner, talk, t.shell.choice, prompt.clone()) {
+        .Ok(request) => request.clone()
+        .Err(why) => {
+            nz.session.host.Host.release(move host)
+            std.sync.Sink.release(move events)
+            fail why.clone()
+        }
+    }
+    match move try nz.mcp.ipc.Listener.for_copy(move host) {
+        .Ok(listener) => match move try nz.agent.Turn.start(request, move events) {
+            .Ok(turn) => Started { turn: move turn, listener: move listener }
+            .Err(why) => {
+                std.sys.Thread.join(move nz.mcp.ipc.Listener.close(move listener))
+                fail failed(nz.app.agent_panel.start_reason(why))
+            }
+        }
+        .Err(why) => {
+            std.sync.Sink.release(move events)
+            fail move why
+        }
+    }
+}
+
+/// Ends an agent and lets go of what it had.
+priv fn close(move s: Started) needs { Leaving } {
+    let Started { turn, listener } = move s
+    turn.stop()
+    let served = nz.mcp.ipc.Listener.close(move listener)
+    turn.end()
+    turn.close()
+    std.sys.Thread.join(move served)
+}
+
+priv fn Team.member_event(t: Team, i: u64, event: nz.agent.AgentEvent) needs { nz.app.Native } {
+    // It ends with its state.
+    if !(event is .Text { .. } | .Tool { .. }) { return }
+    t.work.with_mutex({ mut work =>
+        if work.is_empty_linear() { return }
+        // The words before a tool are not its last ones.
+        if event is .Text { text } { work[0].members[i].said.push(text) } else { work[0].members[i].said = "" }
+    })
+    t.shell.emit(.Member { member: i, event: event.clone() })
+}
+
+priv fn Team.member_ended(t: Team, i: u64, event: nz.agent.AgentEvent) needs { nz.app.Native, nz.session.Editing, std.Log } {
+    let (state, message): (State, Option<str>) = match event {
+        .Done { stopped } => (if stopped { State.Stopped } else { State.Done }, .None)
+        .Error { code, message } => (if code is .UsageLimit { State.Limit } else { State.Failed }, .Some(message.clone()))
+        _ => (.Stopped, .None)
+    }
+    t.work.with_mutex({ mut work =>
+        if work.is_empty_linear() { return }
+        work[0].members[i].ended = .Some(state)
+        // Kept at once, so a crash while the others work does not lose it.
+        if t.ask.mode is .Looks { work[0].keep_look(i) }
+    })
+    t.shell.emit(.MemberState { member: i, state, message })
+}
+
+/// Stops one agent. What it did so far stays: a version not finished, or its part of the video.
+pub fn Team.stop_member(t: Team, i: u64) {
+    t.work.with_mutex({ mut work =>
+        if work.is_empty_linear() || i >= work[0].members.len_linear() { return }
+        if work[0].members[i].started is .Some(started) { started.turn.stop() } else { work[0].members[i].ended = .Some(.Stopped) }
+    })
+}
+
+/// Stops them all. What they did so far is in the project, or among its versions, when this returns, and the project is unlocked.
+/// False when the agents do not work on copies now.
+pub fn Team.stop(t: Team) -> bool needs { Ending } {
+    let copies = t.phase.with_mutex({ mut phase =>
+        raise(t.stopped)
+        phase == .Copies
+    })
+    if copies { let _ = t.finish() }
+    copies
+}
+
+/// As `stop`, and waits until nothing of the team is left on this computer, for an app that quits.
+pub fn Team.quit(t: Team) needs { Ending } {
+    let _ = t.stop()
+    let until = std.sys.Clock.now() + LEAVING_NS
+    loop {
+        let left = t.leaving.with_mutex({ mut leaving => leaving is .Some(thread) && !thread.is_finished() })
+        if !left || std.sys.Clock.now() >= until { break }
+        std.sys.Clock.sleep(std.time.millis(LOOK_MS))
+        continue()
+    }
+}
+
+/// A message the user sends while the agents work goes to each of them, also to those that start later; false when none can take it.
+pub fn Team.steer(t: Team, prompt: nz.agent.Message) -> bool needs { std.sys.Fs } {
+    t.work.with_mutex({ mut work =>
+        if work.is_empty_linear() { return false }
+        let taken = false
+        for i in 0..work[0].members.len_linear() {
+            if work[0].members[i].started is .Some(started) {
+                if started.turn.steer(prompt) {
+                    work[0].members[i].host.jobs.message()
+                    taken = true
+                }
+            } else if work[0].members[i].ended is .None {
+                taken = true
+            }
+        }
+        if taken { work[0].told.push(prompt.clone()) }
+        taken
+    })
+}
+
+/// Ends the work on copies, once: stops who still works, puts together what there is and unlocks the project.
+priv fn Team.finish(t: Team) -> Option<Finished> needs { Ending } { t.ending.with_mutex({ mut _held => t.finish_once() }) }
+
+priv fn Team.finish_once(t: Team) -> Option<Finished> needs { Ending } {
+    let taken: Option<Work> = t.work.with_mutex({ mut work => work.try_remove(0) })
+    let .Some(work) = move taken else { return .None }
+    for i in 0..work.members.len_linear() {
+        if work.members[i].started is .Some(started) { started.turn.stop() }
+        // Its late calls are refused, so what is read below is all it did.
+        let _ = try work.members[i].host.stop_run()
+    }
+    let finished = work.collect(t.ask.mode)
+    if (try work.host.session.end_run(work.run, .Keep)) is .Err(why) {
+        std.Log.log(.Info, "agent", "The agents' run had ended: ${why.full()}")
+    }
+    if t.ask.mode is .Looks && !work.looks.is_empty() { t.shell.emit(.Looks { looks: work.looks.clone() }) }
+    if t.ask.mode is .Split && finished.made > 0 { t.shell.emit(.Together) }
+    match move std.sys.Thread.spawn(move work, .{ name: .Some("nuzky-team-end") }, { move work => leave(move work) }) {
+        .Ok(thread) => {
+            let before = t.leaving.with_mutex({ mut leaving => std.mem.replace(mut leaving, .Some(move thread)) })
+            if move before is .Some(one) { std.sys.Thread.join(move one) }
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            leave(move arg)
+        }
+    }
+    .Some(finished)
+}
+
+/// What the agent made of its copy; none when it changed nothing.
+priv fn Work.project(w: Work, i: u64) -> Option<nz.model.Project> needs { nz.session.Editing } {
+    match try w.members[i].host.session.state() {
+        .Ok(state) => if state.project == w.base { .None } else { .Some(state.project.clone()) }
+        .Err(_) => .None
+    }
+}
+
+priv fn Work.keep_look(mut w: Work, i: u64) needs { nz.session.Editing, std.Log } {
+    if w.looks.any({ look => look.member == i }) { return }
+    let made = w.project(i)
+    let .Some(project) = made else { return }
+    let share = w.members[i].share.clone()
+    let label = "Version ${i + 1} · ${share.name}"
+    match try w.host.session.keep_beside(w.whole.with_open(project), label) {
+        .Ok(version) => {
+            let finished = w.members[i].ended == .Some(State.Done)
+            w.looks.push(Look { member: i, name: share.name, about: share.about, version: version.index, session: w.members[i].session.clone(), finished })
+        }
+        .Err(why) => {
+            std.Log.error("Keeping $label: ${why.full()}")
+            w.lost = .Some("$label could not be kept: ${why.full()}")
+        }
+    }
+}
+
+priv fn Work.collect(mut w: Work, mode: nz.app.team.plan.Mode) -> Finished needs { nz.session.Editing, nz.model.edit.Ids, std.Log } {
+    let done = std.Default.default<Finished>()
+    if mode is .Looks {
+        for i in 0..w.members.len_linear() { w.keep_look(i) }
+        w.looks.sort_by_key({ look => look.member })
+        done.made = w.looks.len()
+        done.lost = std.mem.replace(mut w.lost, .None)
+        return done
+    }
+    let parts: Vec<nz.app.team.merge.Part> = []
+    for i in 0..w.members.len_linear() {
+        let share = w.members[i].share.clone()
+        if w.project(i) is .Some(project) { parts.push(nz.app.team.merge.Part { name: share.name, range: share.range, project }) }
+    }
+    if parts.is_empty() { return done }
+    let merged = nz.app.team.merge.merge(w.base, parts)
+    if (try w.host.session.replace_in_run(w.run, w.whole.with_open(merged.project))) is .Err(why) {
+        std.Log.error("Putting the agents' work together: ${why.full()}")
+        done.lost = .Some("The agents' work could not be put together: ${why.full()}")
+        return done
+    }
+    done.made = parts.len()
+    for i in 0..w.members.len_linear() {
+        let said = w.members[i].said.clone()
+        if !nz.unicode.trim(said).is_empty() { done.said.push((w.members[i].share.name.clone(), said)) }
+    }
+    done.left_out = merged.left_out
+    done.told = std.mem.take(mut w.told)
+    done
+}
+
+/// Lets go of the copies: their agents and jobs first, then their files.
+priv fn leave(move w: Work) needs { Leaving } {
+    let Work { host, members, copies, .. } = move w
+    nz.session.host.Host.release(move host)
+    // Every agent was told to stop, so the times they get for it run side by side.
+    members.drain_with({ move member =>
+        let Member { host, started, .. } = move member
+        host.jobs.begin_shutdown()
+        if move started is .Some(one) { close(move one) }
+        // A session writes its file as it closes, which must not come after the folder is gone.
+        nz.session.host.Host.release(move host)
+    })
+    nz.app.team.copies.Copies.close(move copies)
 }

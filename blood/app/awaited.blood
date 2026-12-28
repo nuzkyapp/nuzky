@@ -444,7 +444,7 @@ namespace nz.app.awaited
 }
 
 /// For nz.mcp.style. Why learning leaves a rule alone.
-@derive(Copy, Eq, Show) pub enum Frozen {
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum Frozen {
     Rejected
     Removed
     Reverted

@@ -29,3 +29,36 @@ namespace nz.app.export
     /// Only this part of the timeline (`ExportOptions::range`); absent is all of it. Takes no `.srt` or chapters.
     pub range: Option<nz.model.edit.TimeRange>
 }
+
+/// What `learn` takes.
+pub bundle Taught = { std.sys.Threads, std.Log, nz.app.awaited.Styles }
+
+priv struct Lesson { moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>, transcripts: nz.session.transcripts.TranscriptStore }
+
+/// Works out and keeps what a moment taught, on its own thread. Learning never changes the style itself, so a failure only
+/// loses a lesson; the page shows new suggestions through `nz.app.style.watch`.
+pub fn learn(move moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>, move transcripts: nz.session.transcripts.TranscriptStore) -> Option<std.sys.Thread<()>>
+    needs { Taught } {
+    match move std.sys.Thread.spawn(Lesson { moment, transcripts: move transcripts }, .{ name: .Some("style-learn") }, { move lesson => learned(move lesson) }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Lesson { transcripts, .. } = move arg
+            nz.session.transcripts.TranscriptStore.release(move transcripts)
+            std.Log.error("Learning the style could not start: ${nz.session.files.io(error).message}")
+            .None
+        }
+    }
+}
+
+priv fn learned(move lesson: Lesson) needs { Taught } {
+    let Lesson { moment, transcripts } = move lesson
+    if (try keep(moment, transcripts)) is .Err(why) { std.Log.error("Learning the style failed: ${why.full()}") }
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+}
+
+priv fn keep(moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>, transcripts: nz.session.transcripts.TranscriptStore)
+    needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+    let taken = moment.clone()?
+    if taken is .Some(taught) && nz.app.awaited.Styles.lesson(taught, transcripts)? is .Some(evidence) { nz.app.awaited.Styles.keep_evidence(evidence)? }
+}

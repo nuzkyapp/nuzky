@@ -1,4 +1,6 @@
-/// Learning the style of the creator.
+/// Learning the creator's style as jobs do it: from recordings and the videos cut from them, from timelines cut in another
+/// editor, and measuring a finished video as a template. Each learns the way the CLI's `nuzky style` does, so the same files
+/// teach the same. And hearing of the style's changes, whoever makes them.
 namespace nz.app.style
 
 /// A raw recording and the finished video the creator cut from it.
@@ -24,4 +26,373 @@ namespace nz.app.style
     pub skipped: Vec<(str, str)>
     /// Why nothing was read from the file.
     pub error: Option<str>
+}
+
+/// What learning from timelines found, kept until the creator uses it.
+@derive(Eq)
+pub struct TimelineLessons {
+    /// EDIT.md as what was learned would make it.
+    pub preview: str
+    pub kept: Vec<nz.app.awaited.Evidence>
+    /// The version of the style the preview was made from.
+    pub version: u64
+}
+
+/// What learning from videos takes.
+pub bundle Learning = { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.mcp.speech_models.Choosing, nz.app.awaited.Styles }
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// How far a job is while it hears a video, and what it does then; none for a stage that is no news. Hearing starts at
+/// `from_` of the job; recognising its words takes `half` of the job, timing them another.
+fn heard_so_far(stage: nz.mcp.transcript.Stage, from_: f32, half: f32) -> (f32, str) {
+    match stage {
+        .Waiting => (from_, "Waiting for another transcription")
+        .Recognising(part) => (from_ + part * half, "Recognising speech")
+        .DownloadingAligner(_) => (from_ + half, "Downloading word timing model")
+        .Aligning(part) => (from_ + (1.0 + part) * half, "Recognising speech")
+    }
+}
+
+priv fn stopped(cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { cancel.with({ c => c.load(.Relaxed) }) }
+
+/// The speech model, downloaded when it is missing.
+priv fn download(model: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (f32, str) -> ()) needs { Learning } fails { nz.model.Error } {
+    let got = cancel.with({ c => try nz.mcp.transcript.download_speech(model, c, { value, phase => progress(value, phase) }) })
+    let _ = got?
+}
+
+/// Learns from 1 to 3 pairs of job `job_id`, heard as `hearing` says, keeping what each teaches; a pair that does not match
+/// is skipped and `pair_ended` hears why.
+pub fn learn_pairs(
+    state: nz.app.State,
+    job_id: str,
+    pairs: [StylePair],
+    hearing: nz.app.awaited.Hearing,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    pair_ended: (StylePairResult) -> (),
+) needs { Learning } fails { nz.model.Error } {
+    download(hearing.model, cancel, { value, phase => report(value, .Some(phase.clone())) })?
+    let transcripts = nz.session.transcripts.TranscriptStore.open()?
+    let learned = try each_pair(state, job_id, pairs, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) }, { ended => pair_ended(ended) })
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+    if learned? == 0 { fail failed("None of the finished videos was cut from its recording, so nothing was learned.") }
+}
+
+/// How many taught something.
+priv fn each_pair(
+    state: nz.app.State,
+    job_id: str,
+    pairs: [StylePair],
+    hearing: nz.app.awaited.Hearing,
+    transcripts: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    pair_ended: (StylePairResult) -> (),
+) -> u64 needs { Learning } fails { nz.model.Error } {
+    for pair in pairs {
+        nz.app.telemetry.forget_file(state, pair.recording)
+        nz.app.telemetry.forget_file(state, pair.cut)
+    }
+    let learned: u64 = 0
+    for index in 0..pairs.len() {
+        nz.app.jobs.check_cancelled(cancel)?
+        let part = Part { index: index.to_f32(), count: pairs.len().to_f32() }
+        let result = try compared(pairs[index], part, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) })
+        let event = StylePairResult { job_id: job_id.clone(), index, matched: .None, error: .None }
+        match result {
+            .Ok(evidence) => {
+                event.matched = evidence.matched
+                nz.app.awaited.Styles.keep_evidence(evidence)?
+                learned += 1
+            }
+            .Err(why) => {
+                if stopped(cancel) { fail failed("CANCELLED: job cancelled") }
+                event.error = .Some(why.full())
+            }
+        }
+        pair_ended(event)
+    }
+    learned
+}
+
+/// One of the `count` pieces of a job, which take the same share of it.
+@derive(Copy) priv struct Part { index: f32, count: f32 }
+
+priv fn Part.at(p: Part, part: f32) -> f32 { (p.index + part) / p.count }
+
+/// What the pair teaches.
+priv fn compared(
+    pair: StylePair,
+    part: Part,
+    hearing: nz.app.awaited.Hearing,
+    transcripts: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> nz.app.awaited.Evidence needs { Learning } fails { nz.model.Error } {
+    let recording = hear(pair.recording, part.at(0.0), 0.4 / 2.0 / part.count, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) })?
+    let cut = hear(pair.cut, part.at(0.4), (0.7f32 - 0.4) / 2.0 / part.count, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) })?
+    report(part.at(0.7), .Some("Comparing sound and picture"))
+    let made = cancel.with({ c => try nz.app.awaited.Styles.compare(recording, cut, transcripts, cache, c) })
+    made?
+}
+
+/// The video at `path` with its words, reported from `from_` of the job on.
+priv fn hear(
+    path: str,
+    from_: f32,
+    half: f32,
+    hearing: nz.app.awaited.Hearing,
+    transcripts: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> nz.app.awaited.Video needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+    report(from_, .Some("Recognising speech"))
+    let heard = cancel.with({ c =>
+        try nz.app.awaited.Styles.video(path, "auto", hearing, transcripts, cache, c, { stage =>
+            let (at, phase) = heard_so_far(stage, from_, half)
+            report(at, .Some(phase))
+        })
+    })
+    heard?
+}
+
+/// Learns from the timelines at `paths` of job `job_id` and answers EDIT.md as what was learned would make it, without
+/// changing the style; `timeline_ended` hears how each timeline went.
+pub fn learn_timelines(
+    job_id: str,
+    paths: [str],
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    timeline_ended: (StyleTimelineResult) -> (),
+) -> TimelineLessons needs { Learning } fails { nz.model.Error } {
+    let hearing = nz.app.awaited.Hearing.usual()
+    download(hearing.model, cancel, { value, phase => report(value, .Some(phase.clone())) })?
+    let transcripts = nz.session.transcripts.TranscriptStore.open()?
+    let read = try each_timeline(job_id, paths, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) }, { ended => timeline_ended(ended) })
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+    let kept = read?
+    if kept.is_empty() { fail failed("No recording with speech is cut in these projects, so nothing was learned.") }
+    let (preview, version) = nz.app.awaited.Styles.replacing(learned_from(kept))?
+    TimelineLessons { preview, kept, version }
+}
+
+priv fn each_timeline(
+    job_id: str,
+    paths: [str],
+    hearing: nz.app.awaited.Hearing,
+    transcripts: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    timeline_ended: (StyleTimelineResult) -> (),
+) -> Vec<nz.app.awaited.Evidence> needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+    let kept: Vec<nz.app.awaited.Evidence> = []
+    for index in 0..paths.len() {
+        nz.app.jobs.check_cancelled(cancel)?
+        let path = paths[index].clone()
+        let plan = nz.app.awaited.Styles.plan(path)
+        let event = StyleTimelineResult { job_id: job_id.clone(), index, learned: [], skipped: [], error: plan.error.clone() }
+        if event.error.is_none() {
+            let part = Part { index: index.to_f32(), count: paths.len().to_f32() }
+            let recordings = std.num.max(plan.recordings.len(), 1).to_f32()
+            match try lessons(path, part, recordings, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) }) {
+                .Ok(taught) => for (recording, lesson) in taught {
+                    match lesson {
+                        .Ok(evidence) => {
+                            kept.push(evidence.clone())
+                            event.learned.push(recording.clone())
+                        }
+                        .Err(why) => event.skipped.push((recording.clone(), why.clone()))
+                    }
+                }
+                .Err(why) => {
+                    if stopped(cancel) { fail failed("CANCELLED: job cancelled") }
+                    event.error = .Some(why.full())
+                }
+            }
+        }
+        timeline_ended(event)
+    }
+    kept
+}
+
+/// What each of the `recordings` a timeline hears teaches.
+priv fn lessons(
+    path: str,
+    part: Part,
+    recordings: f32,
+    hearing: nz.app.awaited.Hearing,
+    transcripts: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> Vec<(str, Result<nz.app.awaited.Evidence, str>)> needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+    let read: u64 = 0
+    let taught = cancel.with({ c =>
+        try nz.app.awaited.Styles.timeline_lessons(path, transcripts, c, { media =>
+            let at = part.at(read.to_f32() / recordings)
+            read += 1
+            try hear(media, at, 0.5 / recordings / part.count, hearing, transcripts, cache, cancel, { now, phase => report(now, phase) })
+        })
+    })
+    taught?
+}
+
+priv fn places_of(e: nz.app.awaited.Evidence) -> Option<[Option<nz.analysis.style.Place>]> from { e } {
+    match e.places { .Some(places) => .Some(places.view_of()), .None => .None }
+}
+
+priv fn learned_from(evidence: [nz.app.awaited.Evidence]) -> nz.analysis.style.Learned {
+    let sources: Vec<nz.analysis.style.Source> = []
+    for i in 0..evidence.len() {
+        let e: view nz.app.awaited.Evidence = evidence[i]
+        sources.push(nz.analysis.style.Source {
+            recording: e.recording.clone(),
+            cut: e.cut.clone(),
+            language: e.language.clone(),
+            recording_us: e.recording_us,
+            words: e.words.view_of(),
+            cut_words: e.cut_words.view_of(),
+            alignment: e.alignment,
+            picture: e.picture,
+            places: places_of(e),
+            corrections: e.corrections.view_of(),
+        })
+    }
+    nz.analysis.style.learned(sources)
+}
+
+/// Gets the speech model measuring a template reads, as the first 5% of its job.
+pub fn template_model(hearing: nz.app.awaited.Hearing, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
+    needs { Learning } fails { nz.model.Error } {
+    download(hearing.model, cancel, { value, phase => report(value * 0.05, .Some(phase.clone())) })?
+}
+
+/// Measures the finished video at `path` as a template, called `name` when it came from a link and heard as `hearing` says,
+/// reporting from `start` of the job on.
+pub fn measure_template(
+    state: nz.app.State,
+    path: str,
+    name: Option<str>,
+    start: f32,
+    hearing: nz.app.awaited.Hearing,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> nz.analysis.style.Template needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+    nz.app.telemetry.forget_file(state, path)
+    let half = (0.4 - start) / 2.0
+    let measured = cancel.with({ c =>
+        try nz.app.awaited.Styles.measure(path, name, hearing, cache, c, { now =>
+            let (at, phase) = match now {
+                .Words(stage) => heard_so_far(stage, start, half)
+                .Picture(part) => (0.4 + part * 0.55, "Reading the picture")
+            }
+            report(at, .Some(phase))
+        })
+    })
+    measured?
+}
+
+/// After the user's last edit of an AI's cut, learning waits this long for the next one.
+pub const LEARN_AFTER: std.time.Duration = std.time.Duration { ns: 10_000_000_000 }
+
+/// Learns from the project as it is now, after the user edited an AI's cut: what it needs is taken at once, and the rest runs
+/// on its own thread, so closing or switching the project never waits. The thread is joined where waiting is fine.
+pub fn learn_edits(host: nz.session.host.Host) -> Option<std.sys.Thread<()>> needs { nz.app.export.Taught, nz.session.Editing } {
+    nz.app.export.learn(try taken(host), host.transcripts.share())
+}
+
+priv fn taken(host: nz.session.host.Host) -> Option<nz.app.awaited.Moment> needs { nz.session.Editing, nz.app.awaited.Styles } fails { nz.model.Error } {
+    let state = host.session.state()?
+    nz.app.awaited.Styles.moment(host.session, state.project, state.open_run.is_some(), true)?
+}
+
+/// Makes what timeline learning learned from `evidence` the style: EDIT.md as the job showed it, so only over the version
+/// `seen` it was shown over; a style changed since is never replaced unseen. What it learned is kept from then on, as learning
+/// from videos keeps it.
+pub fn use_learned(evidence: [nz.app.awaited.Evidence], seen: u64) -> nz.app.awaited.StyleView needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+    // One key per recording of a timeline file: "timeline:<file>:<recording>".
+    let projects = Set.new<str>()
+    for e in evidence {
+        let parted: Option<std.text.Pair> = try e.key.rsplit_once(":")
+        let _ = projects.insert(if parted is .Some(pair) { pair.before.clone() } else { e.key.clone() })
+    }
+    let label = if projects.len() == 1 { "Learned from 1 project" } else { "Learned from ${projects.len()} projects" }
+    let _ = nz.app.awaited.Styles.replace(learned_from(evidence), label, .Some(seen))?
+    for e in evidence { nz.app.awaited.Styles.keep_evidence(e)? }
+    nz.app.awaited.Styles.view()?
+}
+
+/// How often `watch` looks at the files.
+priv const LOOK_NS: u64 = 500_000_000
+
+/// What `watch` takes.
+pub bundle Watching = { std.sys.Fs, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.app.awaited.Styles, nz.app.Native }
+
+/// How the files were left: when each was last changed, and how long it is.
+priv fn stamp(paths: [str]) -> Vec<Option<(i64, u64)>> needs { std.sys.Fs } {
+    let all: Vec<Option<(i64, u64)>> = []
+    for path in paths {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+        all.push(if found is .Some(meta) { .Some((meta.modified.ns, meta.len)) } else { .None })
+    }
+    all
+}
+
+@derive(Eq) priv struct Looked { style: Vec<Option<(i64, u64)>>, cut_level: Vec<Option<(i64, u64)>>, synced: Vec<Option<(i64, u64)>> }
+
+priv fn look() -> Looked needs { Watching } {
+    let files = nz.app.awaited.Styles.files()
+    let edit_md = files[0].clone()
+    Looked {
+        style: stamp(files),
+        cut_level: stamp([edit_md.clone(), nz.mcp.cut_level.path() ?? ""]),
+        synced: stamp([edit_md, files[1].clone(), nz.mcp.caption_styles.path() ?? ""]),
+    }
+}
+
+priv struct Watch { state: nz.app.State, events: nz.app.Events }
+
+priv fn Watch.release(move w: Watch) needs { std.sys.Fs, nz.app.Native } {
+    let Watch { state, events } = move w
+    nz.app.State.release(move state)
+    nz.app.Events.release(move events)
+}
+
+/// Tells `events` whenever the style changes, whoever changes it: the AI panel's agent and other agents (their own processes),
+/// learning, `nuzky style learn`, another window or a text editor. A change of the style or of My caption styles, whoever made
+/// it, also syncs them with the Nuzky account. A change of the style or of the Transcript slider's step, which an agent can
+/// set and the style can suggest, moves the slider. It looks at their files twice a second, a few `stat`s each time, on a
+/// thread that goes on until `State.end`.
+pub fn watch(state: nz.app.State, events: nz.app.Events) -> Option<std.sys.Thread<()>> needs { Watching } {
+    match move std.sys.Thread.spawn(Watch { state: state.share(), events: events.share() }, .{ name: .Some("style-watch") }, { move w => follow(move w) }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            Watch.release(move arg)
+            std.Log.error("Changes of the style made elsewhere will show only when the page opens again: ${nz.session.files.io(error).message}")
+            .None
+        }
+    }
+}
+
+priv fn follow(move w: Watch) needs { Watching } {
+    let last = look()
+    while w.state.goes_on(LOOK_NS) {
+        nz.app.rest.wait(w.state)
+        let now = look()
+        if now.style != last.style { w.events.emit(.StyleChanged) }
+        if now.cut_level != last.cut_level { w.events.emit(.CutLevelChanged) }
+        if now.synced != last.synced { nz.app.sync.nudge(w.state) }
+        last = now
+    }
+    Watch.release(move w)
 }

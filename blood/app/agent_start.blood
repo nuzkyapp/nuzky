@@ -1,0 +1,67 @@
+/// How an installed agent starts on a message of the panel.
+namespace nz.app.agent_panel
+
+/// The conversation a turn goes on: its id, whether it goes on or begins, and the one it goes on from without changing it.
+@derive(Eq, Show)
+pub struct Talk { pub session: str, pub resume: bool, pub fork_of: Option<str> }
+
+/// The model and effort the user chose.
+@derive(Default, Eq, Show)
+pub struct Choice { pub model: Option<str>, pub effort: Option<str> }
+
+/// What finding an agent and telling it about Nuzky takes.
+pub bundle Starting = { nz.sys.Host, std.Log, nz.agent.Kept, nz.mcp.Native, nz.mcp.Kept, nz.mcp.style.Creator }
+
+/// How `agent` runs as a program on the project at `path`, whose tools it reaches with `nuzky`: this Nuzky's program and what
+/// comes before its own arguments, as in a Flatpak. Jobs it starts belong to `owner`.
+pub fn cli_request(agent: nz.agent.AgentId, nuzky: Vec<str>, path: str, owner: str, talk: Talk, choice: Choice, move prompt: nz.agent.Message) -> nz.agent.TurnRequest
+    needs { Starting } fails { nz.model.Error } {
+    let info = nz.agent.find(agent)
+    let .Some(exe) = info.path else { fail failed("NOT_INSTALLED: ${agent.name()} is not installed.") }
+    if nuzky.is_empty() { fail failed("Finding the Nuzky executable") }
+    // The bridge attaches to this window's project by its path: `--current` names whatever project the window opened last made
+    // current, which may be another Nuzky window's.
+    let args = nuzky.slice(1, nuzky.len())
+    for one in ["mcp", "--project", "$path", "--allow-write"] { args.push("$one") }
+    // The agent's own `nuzky mcp` reads the creator's style itself, so it needs the same data folder.
+    let env: Vec<(str, str)> = []
+    for name in ["XDG_RUNTIME_DIR", "NUZKY_DATA_DIR"] { if nz.sys.Vars.var(name) is .Some(value) { env.push(("$name", value.clone())) } }
+    env.push((nz.mcp.bridge.CONVERSATION_VAR.clone(), owner.clone()))
+    let tools = nz.serde.Value.Null
+    if agent is .Antigravity {
+        env.push((nz.mcp.parts.LIMIT_VAR.clone(), "${nz.agent.ANTIGRAVITY_ANSWER_BYTES}"))
+        tools = nz.mcp.parts.tool_list()
+    } else if agent is .Opencode {
+        tools = nz.mcp.tool_list()
+    }
+    let instructions = match agent {
+        .Antigravity | .Claude => nz.mcp.instructions()
+        .Codex => nz.mcp.instructions_with_topics()
+        _ => ""
+    }
+    nz.agent.TurnRequest {
+        agent,
+        exe,
+        version: info.version,
+        session: talk.session.clone(),
+        resume: talk.resume,
+        fork_of: talk.fork_of.clone(),
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
+        prompt,
+        cwd: nz.agent.work_dir(),
+        mcp: nz.agent.McpServer { command: nuzky[0].clone(), args, env, tools, instructions },
+    }
+}
+
+/// Why a turn could not start, in Nuzky's words: the error's code and the system's cause, without the agent's path, which would
+/// hide the cause in what is sent.
+pub fn start_reason(error: nz.model.Error) -> str {
+    let n = error.causes.len()
+    if n == 0 { return error.message.clone() }
+    let cause = error.causes[n - 1].clone()
+    let end: u64 = error.message.find(":") ?? 0
+    let coded = end > 0
+    for i in 0..end { if !(std.text.is_ascii_upper(error.message.byte(i)) || error.message.byte(i) == '_') { coded = false } }
+    if coded && cause != error.message { "${error.message[0..end]}: $cause" } else { cause }
+}

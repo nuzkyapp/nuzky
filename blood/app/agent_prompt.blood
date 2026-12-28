@@ -1,0 +1,178 @@
+/// What a message of the panel says to the agent.
+namespace nz.app.agent_panel
+
+/// What went with the message, frozen when it was sent.
+@derive(nz.serde.Serde, Default, Eq, Show) pub struct PromptContext {
+    pub selection: Option<Vec<str>>
+    pub playhead_us: Option<i64>
+    @nz.serde.Serde(default: true)
+    pub frame: bool
+    /// Sent from the Your style page: the message is about the creator's style.
+    @nz.serde.Serde(default: true)
+    pub style: bool
+    /// Make a thumbnail in the AI panel: the agent gets the MCP prompt `thumbnail` instead of the label.
+    @nz.serde.Serde(default: true)
+    pub thumbnail: bool
+    /// What a button of Nuzky's asks for, so what the agent needs for it goes with the message.
+    pub task: Option<nz.mcp.known.Task>
+    @nz.serde.Serde(default: true)
+    pub attachments: Vec<nz.app.attachments.Attachment>
+}
+
+/// What the agent that gets a message has already, and what the message can bring it.
+pub struct Reader {
+    pub known: Option<nz.mcp.known.Known>
+    /// The agent has all of `nz.mcp.instructions`, the creator's style among them.
+    pub styled: bool
+}
+
+/// For an agent that is at work, which gets the words alone.
+pub fn Reader.new() -> Reader { Reader { known: .None, styled: false } }
+
+pub fn Reader.release(move r: Reader) needs { nz.session.Editing } {
+    let Reader { known, .. } = move r
+    if move known is .Some(k) { nz.mcp.known.Known.release(move k) }
+}
+
+priv fn timecode(us: i64) -> str {
+    let s = std.num.max(us, 0).to_f64() / 1e6
+    let minutes = std.f64.floor(s / 60.0).to_i64()
+    let seconds = std.text.fmt_f64_fixed_ties_even(s % 60.0, 2)
+    "${two_digits("$minutes")}:${if seconds.len() < 5 { "0" } else { "" }}$seconds"
+}
+
+priv fn two_digits(number: str) -> str { if number.len() < 2 { "0$number" } else { number.clone() } }
+
+/// The message as the agent gets it: the user's words, then what they had selected.
+fn prompt(said: str, context: PromptContext, project: nz.model.Project, reader: Reader) -> str needs { nz.mcp.Host } {
+    // What the user typed beside Make a thumbnail are their wishes.
+    let text = if context.thumbnail {
+        nz.mcp.thumbnail_prompt(if nz.unicode.trim(said).is_empty() { "none" } else { said }, reader.styled)
+    } else {
+        said.clone()
+    }
+    let lines: Vec<str> = []
+    if context.style {
+        lines.push("[Nuzky] The user writes from the Your style page: this is about how you edit all their videos, not the open project. Read the guide's topic style and their style with get_style. Agree on the exact change with them first, then make it with change_style, changing the rule they have about it rather than adding another, and say in a sentence what changed; the page shows it at once.")
+    } else {
+        about_project(project, mut lines)
+    }
+    if context.selection is .Some(ids) && !ids.is_empty() { lines.push(selected(ids, project)) }
+    if context.playhead_us is .Some(at) {
+        lines.push("[Nuzky] Playhead: ${timecode(at)} ($at µs).")
+        if context.frame {
+            lines.push("[Nuzky] The user points at the frame at the playhead: look at it with inspect_frames at $at µs.")
+        }
+    }
+    // A frame the user chose stays: the prompt would otherwise pick one anew.
+    if context.thumbnail { for cover in project.thumbnails { about_cover(cover, project, mut lines) } }
+    for attached in context.attachments {
+        lines.push(match attached.kind {
+            .Image => "[Nuzky] The user attached the picture ${attached.path}; you see it with this message. To put it in the video or on a cover, add it to the project with import_media."
+            .Video => "[Nuzky] The user attached the video ${attached.path}. To see or use it, add it to the project with import_media."
+        })
+    }
+    let task: Option<nz.mcp.known.Task> = if context.thumbnail { .Some(.Thumbnail) } else { context.task.clone() }
+    if task is .Some(wanted) && reader.known is .Some(known) {
+        let read = known.for_task(wanted)
+        if !read.is_empty() { lines.push(read) }
+    }
+    if lines.is_empty() { text } else { "$text\n\n${std.text.join(lines, "\n")}" }
+}
+
+/// The project's template, its timelines and its empty shots.
+priv fn about_project(project: nz.model.Project, mut lines: Vec<str>) {
+    if project.template is .Some(template) {
+        lines.push("[Nuzky] This project is cut like ${nz.unicode.quoted(template.name)}, a finished video the user chose: follow get_state's template where it gives a rule or a number, over the creator's style, and take nothing of that video itself.")
+    }
+    if project.has_timelines() {
+        let list: Vec<str> = []
+        for t in project.list_timelines() {
+            list.push("${nz.unicode.quoted(t.name)} (${t.id}, ${t.width}x${t.height}, ${timecode(t.duration_us)}${if t.open { ", open now" } else { "" }})")
+        }
+        lines.push("[Nuzky] This project has several timelines, each a video of its own from the same media: ${std.text.join(list, "; ")}. The user sees the open one and means it unless they name another; the tools work on it. Read the guide's timelines topic before you open, add or copy to another.")
+    }
+    let empty = project.empty_shots().len()
+    if empty > 0 {
+        lines.push("[Nuzky] This project was made from a template and $empty of its shots are empty (get_state's empty_shots): use_template with shots and no template fills them with the user's footage. Read the guide's template topic first.")
+    }
+}
+
+/// The clips the user had selected.
+priv fn selected(ids: Vec<str>, project: nz.model.Project) -> str {
+    let names: Vec<str> = []
+    let (start, end): (Option<i64>, Option<i64>) = (.None, .None)
+    for track in project.tracks {
+        for clip in track.clips {
+            if !ids.contains(clip.id) { continue }
+            names.push(clip_in_words(clip, track, project))
+            start = .Some(std.num.min(start ?? clip.start_us, clip.start_us))
+            end = .Some(std.num.max(end ?? clip.end_us(), clip.end_us()))
+        }
+    }
+    let range = ""
+    if start is .Some(a) && end is .Some(b) {
+        let whole = project.duration_us()
+        let (from_, to) = (std.num.min(a, whole), std.num.min(b, whole))
+        range = " covering ${timecode(from_)}–${timecode(to)} ($from_–$to µs)"
+    }
+    "[Nuzky] Selected clips: ${std.text.join(names, ", ")}$range."
+}
+
+priv fn clip_in_words(clip: nz.model.Clip, track: nz.model.Track, project: nz.model.Project) -> str {
+    match clip.content {
+        .Text(t) => {
+            let start = ""
+            let n: u64 = 0
+            for c in t.text.chars() {
+                if n == 40 { break }
+                start.push_char(c)
+                n += 1
+            }
+            "${clip.id} (${if track.is_captions() { "caption" } else { "text" }} ${nz.unicode.quoted(start)})"
+        }
+        .Media(m) => {
+            let kind = if track.kind is .Audio { "audio track" } else if track.id == nz.model.edit.MAIN_TRACK { "main-track video" } else { "video track" }
+            let name = if project.asset(m.asset_id) is .Some(asset) { asset.name.clone() } else { m.asset_id.clone() }
+            "${clip.id} (${nz.unicode.quoted(name)}, $kind)"
+        }
+        .Adjustment(_) => "${clip.id} (adjustment layer)"
+        .Shape(s) => "${clip.id} (${nz.unicode.to_lowercase(s.kind.name())} shape)"
+        .Graphic(g) => "${clip.id} (graphic \"${nz.model.scene.name(g.scene)}\")"
+    }
+}
+
+priv fn about_cover(cover: nz.model.Thumbnail, project: nz.model.Project, mut lines: Vec<str>) {
+    let name = match cover.format { .Cover9x16 => "cover_9x16", .Youtube16x9 => "youtube_16x9" }
+    let image: Option<view nz.model.Asset> = if cover.image is .Some(id) { project.asset(id) } else { .None }
+    if image is .Some(made) {
+        lines.push("[Nuzky] The project's $name is made from the image ${made.name} (${made.id}): keep that image unless the user's wishes say otherwise.")
+    } else {
+        lines.push("[Nuzky] The project's $name already uses the frame at ${timecode(cover.time_us)} (${cover.time_us} µs): keep that frame unless the user's wishes say otherwise.")
+    }
+    let overlays: Vec<str> = []
+    for overlay in cover.overlays { if project.asset(overlay.asset_id) is .Some(a) { overlays.push("${a.name} (${a.id})") } }
+    if !overlays.is_empty() {
+        lines.push("[Nuzky] The project's $name has the images ${std.text.join(overlays, ", ")} over it: keep them unless the user's wishes say otherwise.")
+    }
+}
+
+/// What making a message takes.
+pub bundle Writing = { nz.mcp.Host, nz.app.attachments.Preparing }
+
+/// The message as the agent gets it, with the pictures attached to it, made for the model in `cache`.
+pub fn message(cache: str, text: str, context: PromptContext, project: nz.model.Project, reader: Reader) -> nz.agent.Message
+    needs { Writing } fails { nz.model.Error } {
+    let images: Vec<str> = []
+    for attached in context.attachments {
+        if !(attached.kind is .Image) { continue }
+        match try nz.app.attachments.model_image(cache, attached.path) {
+            .Ok(image) => images.push(image.clone())
+            .Err(why) => {
+                std.Log.warn("Attaching ${attached.path}: ${why.full()}")
+                fail nz.model.Error.new("Nuzky couldn't read the picture ${attached.name}. Attach it again.")
+            }
+        }
+    }
+    nz.agent.Message { text: prompt(text, context, project, reader), images }
+}

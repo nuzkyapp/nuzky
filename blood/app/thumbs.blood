@@ -1,0 +1,38 @@
+/// Pictures of media files for the app: thumbnails, filmstrips and what an agent is shown.
+namespace nz.app.thumbs
+
+/// What decoding one picture takes.
+pub bundle Decoding = { nz.engine.media.Reading, std.sys.Clock }
+
+/// The asset's picture as RGBA, `height` pixels high but no side over `max_side`, turned the way it is shown; none for a file
+/// without one.
+pub fn frame(cache: str, asset: nz.model.Asset, height: f32, max_side: u32) -> Option<(Vec<u8>, u32, u32)> needs { Decoding } fails { nz.engine.Error } {
+    if asset.kind is .Audio || asset.width == 0 { return .None }
+    let decoder = nz.engine.proxy.open_decoder(cache, asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    // From the part the user chose, when the file has more around it.
+    let (from_, length) = if asset.part is .Some(p) { (p.start_us, p.end_us - p.start_us) } else { (0i64, asset.duration_us) }
+    let target = if asset.kind is .Image { 0i64 } else { from_ + std.num.min(length / 10, 1_000_000) }
+    decoder.seek(target)?
+    let picked: Option<nz.engine.media.Picture> = .None
+    defer nz.engine.media.drop_picture(move picked)
+    loop {
+        let next = decoder.next_frame()?
+        let last = if next is .Some(picture) { picture.t_us >= target } else { true }
+        if next is .None {
+            nz.engine.media.drop_picture(move next)
+        } else {
+            nz.engine.media.drop_picture(move std.mem.replace(mut picked, move next))
+        }
+        if last { break }
+        continue()
+    }
+    let display = (asset.width.to_f32() * height / asset.height.to_f32(), height)
+    let (w, h) = nz.engine.media.decode_size(decoder.source_size(), asset.rotation, display, max_side)
+    if picked is .Some(picture) {
+        let shown = decoder.convert(picture, w, h)?
+        .Some(nz.engine.media.orient(shown.image.data, shown.image.width, shown.image.height, asset))
+    } else {
+        .None
+    }
+}

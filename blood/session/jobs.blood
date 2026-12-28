@@ -114,6 +114,30 @@ priv fn release_job(move job: Job) {
 /// The line this copy's heavy work waits in; none for a project that is not such a copy.
 pub fn Jobs.turns(s: Jobs) -> Option<nz.session.turns.Turns> { if s.turns is .Some(turns) { .Some(turns.share()) } else { .None } }
 
+/// A look at the jobs of a project that keeps neither them nor the project; once the project is closed it finds none. For who
+/// outlives the project, such as the AI panel. `share` gives another handle; each is released.
+pub struct Watch { priv board: std.sync.Shared<std.sync.Mutex<Board>> }
+
+pub fn Jobs.watch(s: Jobs) -> Watch { Watch { board: s.board.share() } }
+
+pub fn Watch.share(w: Watch) -> Watch { Watch { board: w.board.share() } }
+
+pub fn Watch.release(move w: Watch) {
+    let Watch { board } = move w
+    release_board(move board)
+}
+
+/// As `Jobs.owned_by`.
+pub fn Watch.owned_by(w: Watch, owner: str) -> Vec<nz.serde.Value> needs { std.sys.Clock } {
+    w.board.with_mutex({ mut board => if board.over { [] } else { board.owned_by(owner) } })
+}
+
+/// As `Jobs.end_conversation`.
+pub fn Watch.end_conversation(w: Watch, owner: str) { w.board.with_mutex({ mut board => board.end_conversation(owner) }) }
+
+/// As `Jobs.cancel_kind`.
+pub fn Watch.cancel_kind(w: Watch, kind: str) { w.board.with_mutex({ mut board => board.cancel_kind(kind) }) }
+
 /// A job that has its place and its id.
 pub struct Ticket {
     priv id: str
@@ -477,16 +501,20 @@ pub fn Jobs.works_in(s: Jobs, run_id: str) -> bool {
 }
 
 /// Stops the running jobs of `kind`, whoever started them.
-pub fn Jobs.cancel_kind(s: Jobs, kind: str) {
-    s.board.with_mutex({ mut board => for j in board.jobs { if j.is_running() && j.kind == kind { set(j.cancel) } } })
-}
+pub fn Jobs.cancel_kind(s: Jobs, kind: str) { s.board.with_mutex({ mut board => board.cancel_kind(kind) }) }
+
+priv fn Board.cancel_kind(b: Board, kind: str) { for j in b.jobs { if j.is_running() && j.kind == kind { set(j.cancel) } } }
 
 /// Kinds of the jobs that are still running.
 pub fn Jobs.running(s: Jobs) -> Vec<str> { s.board.with_mutex({ mut board => [j.kind.clone() for j in board.jobs if j.is_running()] }) }
 
 /// The jobs of `owner` without their results, oldest first: those running and those finished lately.
 pub fn Jobs.owned_by(s: Jobs, owner: str) -> Vec<nz.serde.Value> needs { std.sys.Clock } {
-    s.board.with_mutex({ mut board => [j.summary(std.sys.Clock.now()) for j in board.jobs if j.owner == owner] })
+    s.board.with_mutex({ mut board => board.owned_by(owner) })
+}
+
+priv fn Board.owned_by(b: Board, owner: str) -> Vec<nz.serde.Value> needs { std.sys.Clock } {
+    [j.summary(std.sys.Clock.now()) for j in b.jobs if j.owner == owner]
 }
 
 /// A client disconnected: its jobs stop, unless it is part of a conversation. A reframe stops also then, since it
@@ -510,11 +538,11 @@ pub fn Jobs.gone(s: Jobs, owner: str) -> bool { s.board.with_mutex({ mut board =
 pub fn Jobs.in_conversation(s: Jobs, owner: str) -> bool { s.board.with_mutex({ mut board => board.conversations.contains(owner) }) }
 
 /// Stops the conversation's jobs, and it starts no more.
-pub fn Jobs.end_conversation(s: Jobs, owner: str) {
-    s.board.with_mutex({ mut board =>
-        let _ = board.conversations.remove(owner)
-        board.cancel_owner(owner)
-    })
+pub fn Jobs.end_conversation(s: Jobs, owner: str) { s.board.with_mutex({ mut board => board.end_conversation(owner) }) }
+
+priv fn Board.end_conversation(mut b: Board, owner: str) {
+    let _ = b.conversations.remove(owner)
+    b.cancel_owner(owner)
 }
 
 pub fn Jobs.cancel_run(s: Jobs, run_id: str) {
@@ -540,10 +568,13 @@ priv fn shut_down(board: std.sync.Shared<std.sync.Mutex<Board>>) needs { std.sys
     begin_end(board)
     let over = false
     while !over {
-        let (ended, workers) = board.with_mutex({ mut board =>
+        let (ended, workers, events) = board.with_mutex({ mut board =>
             if !board.jobs.any({ j => j.is_running() }) { board.over = true }
-            (board.over, std.mem.replace(mut board.workers, Vec.new_linear()))
+            // A `Watch` may go on, but nobody hears more of these jobs.
+            let events: Option<std.sync.Sink<nz.session.SessionEvent>> = if board.over { std.mem.replace(mut board.events, .None) } else { .None }
+            (board.over, std.mem.replace(mut board.workers, Vec.new_linear()), move events)
         })
+        if move events is .Some(sink) { std.sync.Sink.release(move sink) }
         workers.drain_with({ move worker => std.sys.Thread.join(move worker) })
         over = ended
         if !over { std.sys.Clock.sleep(std.time.Duration { ns: ENDING_LOOK_NS }) }
