@@ -27,6 +27,8 @@ pub struct Driver<S, M> {
     x: f32 = 0.0
     y: f32 = 0.0
     motion: bool = false
+    /// Keys held while the pointer acts: `d.held = ui.Mods { shift: true }`.
+    pub held: ui.Mods = ui.Mods {}
 }
 
 pub const INTER: str = "assets/fonts/inter/Inter[opsz,wght].ttf"
@@ -217,7 +219,7 @@ priv fn Driver.post<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<
 pub fn Driver.move_to<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, x: f32, y: f32) needs { ui.WindowHost } {
     d.x = x
     d.y = y
-    d.post(ui.engine.EV_MOVE, 0, sixteenths(x), sixteenths(y))
+    d.post(ui.engine.EV_MOVE, ui.engine.mac_mod_bits(d.held), sixteenths(x), sixteenths(y))
 }
 
 /// Moves the pointer to the middle of a control, scrolling to it first where it is out of view.
@@ -236,8 +238,8 @@ priv fn Driver.point_at<S: std.Storable, M: std.Storable + std.Clone>(mut d: Dri
 
 const RIGHT: u32 = 65536
 
-pub fn Driver.down<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, right: bool = false) needs { ui.WindowHost } { d.post(ui.engine.EV_DOWN, if right { RIGHT } else { 0 }, sixteenths(d.x), sixteenths(d.y)) }
-pub fn Driver.up<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, right: bool = false) needs { ui.WindowHost } { d.post(ui.engine.EV_UP, if right { RIGHT } else { 0 }, sixteenths(d.x), sixteenths(d.y)) }
+pub fn Driver.down<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, right: bool = false) needs { ui.WindowHost } { d.post(ui.engine.EV_DOWN, (if right { RIGHT } else { 0 }) | ui.engine.mac_mod_bits(d.held), sixteenths(d.x), sixteenths(d.y)) }
+pub fn Driver.up<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, right: bool = false) needs { ui.WindowHost } { d.post(ui.engine.EV_UP, (if right { RIGHT } else { 0 }) | ui.engine.mac_mod_bits(d.held), sixteenths(d.x), sixteenths(d.y)) }
 
 /// Presses and lets go where the pointer is.
 pub fn Driver.press_here<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, right: bool = false) needs { ui.WindowHost } {
@@ -280,9 +282,17 @@ pub fn Driver.drag<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S
     d.settle()
 }
 
+/// Presses where the pointer is and moves it through these points without letting go.
+pub fn Driver.press_through<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, x: f32, y: f32, points: [(f32, f32)]) needs { ui.WindowHost } {
+    d.move_to(x, y)
+    d.down()
+    for (px, py) in points { d.move_to(px, py) }
+    d.settle()
+}
+
 /// Turns the wheel where the pointer is; positive scrolls down.
 pub fn Driver.wheel<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, dy: f32) needs { ui.WindowHost } {
-    d.post(ui.engine.EV_SCROLL, 0, 0, sixteenths(-dy))
+    d.post(ui.engine.EV_SCROLL, ui.engine.mac_mod_bits(d.held), 0, sixteenths(-dy))
     d.settle()
 }
 

@@ -474,7 +474,7 @@ pub fn Ui.icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, look: Icon
 
 /// The icon with its inside filled, as `fill="currentColor"`: Play, Square and Diamond, whose outline the icon font has alone.
 pub fn Ui.solid_icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, size: f32, ink: Ink) {
-    let corners: Vec<(f32, f32)> = if icon == nz.ui.icons.PLAY { [(5.0, 4.0), (20.5, 12.0), (5.0, 20.0)] } else if icon == nz.ui.icons.DIAMOND { [(2.6, 12.0), (12.0, 2.6), (21.4, 12.0), (12.0, 21.4)] } else { [(3.5, 3.5), (20.5, 3.5), (20.5, 20.5), (3.5, 20.5)] }
+    let corners: Vec<(f32, f32)> = if icon == nz.ui.icons.PLAY { [(5.5, 2.4), (22.0, 12.0), (5.5, 21.6)] } else if icon == nz.ui.icons.DIAMOND { [(1.7, 12.0), (12.0, 1.7), (22.3, 12.0), (12.0, 22.3)] } else { [(3.5, 3.5), (20.5, 3.5), (20.5, 20.5), (3.5, 20.5)] }
     let k = size / 24.0
     u.stack("", w: .Px(size), h: .Px(size)) { mut u =>
         for i in 2..corners.len() {

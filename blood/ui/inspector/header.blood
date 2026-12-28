@@ -18,7 +18,7 @@ pub fn draw_header(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: Facts, actions: |mut nz.ui
         if f.picture is .Some(of) {
             u.stack("picture", w: .Px(36.0), h: .Px(36.0), radius: 8.0, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
                 u.cover("thumb", nz.ui.pictures.thumb(of.0), 36.0, 36.0, of.1, f.icon)
-                u.shape("edge", w: .Fill, h: .Fill, radius: 8.0, line: nz.ui.kit.white(0.12))
+                u.shape("edge", w: .Fill, h: .Fill, radius: 8.0, line: nz.ui.kit.white(0.12), glass: true)
             }
         } else {
             u.row("icon", w: .Px(32.0), h: .Px(32.0), radius: 8.0, fill: nz.ui.kit.white(0.08), line: nz.ui.kit.white(0.08), align: .Center, justify: .Center) { mut u => u.icon(f.icon, size: 16.0) }

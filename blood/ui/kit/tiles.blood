@@ -9,7 +9,7 @@ pub fn Ui.cropped<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     let (iw, ih) = if ratio > w / h { (w, w / ratio) } else { (h * ratio, h) }
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
         u.at("cut", (w - iw) * 0.5, (h - ih) * from_top) { mut u =>
-            u.v.image_styled("picture", ui.Size { w: iw, h: ih }, id, u.v.style(ui.Style { opacity: u.faded(), scale: std.num.max<f32>(w / iw, h / ih), anchor_x: 0.5, anchor_y: from_top, fade_enter: u.dimming() >= 1.0 }))
+            u.v.image_styled("picture", ui.Size { w: iw, h: ih }, id, u.v.style(ui.Style { opacity: u.picture_alpha(), scale: std.num.max<f32>(w / iw, h / ih), anchor_x: 0.5, anchor_y: from_top, fade_enter: u.dimming() >= 1.0 }))
             u.v.decorative()
         }
     }

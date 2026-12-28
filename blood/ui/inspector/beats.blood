@@ -115,13 +115,29 @@ fn found(e: nz.ui.Editor, clip_id: str, p: nz.app.beats.BeatPlans, song: str, mu
     cut_row(e, clip_id, song, r, mut u)
     line(mut u, nz.ui.beat_text.describe(r, p, song))
     let open = e.screens.inspector_beats.details
-    u.unlocked { mut u => u.link("beat-details", if open { "Fewer details" } else { "Details" }, me(.Details), weight: .Medium) }
-    if open {
-        u.col("details", w: .Fill, gap: 4.0) { mut u =>
-            for i in 0..all.details.len() {
-                u.row("d$i", w: .Fill) { mut u =>
-                    u.row("", w: .Px(16.0), h: .Px(17.0), align: .Center, justify: .Center) { mut u => u.shape("dot", w: .Px(4.0), h: .Px(4.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.MUTED) }
-                    line(mut u, all.details[i])
+    u.col("more", w: .Fill, gap: 8.0) { mut u =>
+        u.unlocked { mut u =>
+            u.stack("details-line", w: .Fill, h: .Px(11.0)) { mut u =>
+                let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT }
+                let words = if open { "Fewer details" } else { "Details" }
+                let w = u.width_of(words, look) + 1.0
+                u.put("details-at", nz.ui.kit.Spot { x: 0.0, y: -4.0, w, h: 19.0 }, nz.ui.kit.Lay {}) { mut u =>
+                    u.press("beat-details", words, nz.ui.kit.Lay { w: .Px(w), h: .Px(19.0) }, nz.ui.kit.Hit<nz.ui.Msg> { value: if open { "expanded" } else { "collapsed" }, ring_radius: .Some(6.0) }, me(.Details)) { mut u =>
+                        u.stack("face", w: .Px(w), h: .Px(19.0)) { mut u =>
+                            if u.pointed() { u.at("line", 0.0, 16.0) { mut u => u.shape("line", w: .Px(w - 1.0), h: .Px(1.0), fill: nz.ui.kit.ACCENT) } }
+                            u.at("words", 0.0, 2.0) { mut u => u.label(words, look) }
+                        }
+                    }
+                }
+            }
+        }
+        if open {
+            u.col("details", w: .Fill, gap: 4.0) { mut u =>
+                for i in 0..all.details.len() {
+                    u.row("d$i", w: .Fill) { mut u =>
+                        u.row("", w: .Px(16.0), h: .Px(18.5), align: .Center, pad: nz.ui.kit.Edges { left: 0.85 }) { mut u => u.shape("dot", w: .Px(4.5), h: .Px(4.5), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.MUTED) }
+                        line(mut u, all.details[i])
+                    }
                 }
             }
         }

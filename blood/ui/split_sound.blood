@@ -13,8 +13,6 @@ pub struct State {
     pub asking: Option<Asking> = .None
     /// What the last split did, offered for Undo while it is the newest step.
     pub done: Option<nz.ui.Done> = .None
-    /// The clip on its new track, for the timeline to scroll down to.
-    pub shown: Option<str> = .None
     /// Between a click and the job's id, when a second click would start another.
     starting: bool = false
 }
@@ -119,7 +117,7 @@ fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
     if j.status != "done" { return }
     let out = nz.serde.parse(text) catch { std.json.Bad { .. } => return }
     if out.text("sessionEpoch") is .Some(epoch) { if e.epoch() != .Some(epoch.to_owned()) { return } }
-    if out.get("clips") is .Some(clips) { if clips.as_list() is .Some(all) { if all.len() > 1 { if all[1].as_str() is .Some(id) { e.screens.split_sound.shown = .Some(id.to_owned()) } } } }
+    if out.get("clips") is .Some(clips) { if clips.as_list() is .Some(all) { if all.len() > 1 { if all[1].as_str() is .Some(id) { nz.ui.timeline.show_lane(mut e, id) } } } }
     let revision: u64 = if out.get("revision") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
     let step = e.step()
     if step.revision == revision { e.screens.split_sound.done = .Some(nz.ui.Done { step: move step, text: DONE }) } else { e.cmds.toast(DONE, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
