@@ -274,7 +274,7 @@ pub fn Ui.chooser<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     open
 }
 
-pub struct EmptySpec { pub weight: Weight = .Regular, pub hint_w: f32 = 0.0, pub top: f32 = 38.0 }
+pub struct EmptySpec { pub weight: Weight = .Regular, pub hint_w: f32 = 0.0, pub hint_tip: str = "", pub top: f32 = 38.0 }
 
 /// The invitation of an empty place: an icon over what is not there yet and what to do about it.
 @inline
@@ -283,6 +283,7 @@ pub fn Ui.empty<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, icon: Icon,
         u.icon(icon, size: 28.0, ink: MUTED)
         u.label(title, weight: look.weight, side: .Center)
         u.col("hint", w: if look.hint_w > 0.0 { .Px(look.hint_w) } else { .Fill }) { mut u => u.label(hint, size: 12.0, ink: MUTED, fit: .Wrap, side: .Center) }
+        u.tip(look.hint_tip)
         body(mut u)
     }
 }

@@ -75,6 +75,7 @@ pub fn list(mut u: nz.ui.kit.Ui<Msg>, p: Picker, v: Value, f: nz.ui.fonts.Fonts,
     if !p.open { return }
     let all = items(p, v, f)
     let family = if v.mixed { nz.ui.fonts.DEFAULT } else { v.shown_family() }
+    let single = if f.weights_of(family) is .Some(weights) && weights.len() == 1 { "$family has only one weight" } else { "" }
     let w = std.num.max<f32>(LIST_W, button_w)
     u.popover("fonts", "Fonts", "font", .Close, nz.ui.kit.PopoverSpec { w, h: .Some(LIST_H), least: LEAST_H, gap: 4.0, pad: nz.ui.kit.Edges {}, focus: "font-search" }) { mut u =>
         u.col("search-box", w: .Fill, pad: nz.ui.kit.pad(4.0, 4.0)) { mut u =>
@@ -95,8 +96,8 @@ pub fn list(mut u: nz.ui.kit.Ui<Msg>, p: Picker, v: Value, f: nz.ui.fonts.Fonts,
                 heading(mut u, if v.mixed { "Weight" } else { "Weight · $family" })
                 for r in 0..(shades + 1) / 2 {
                     u.row("weights-$r", w: .Fill, gap: 2.0) { mut u =>
-                        option(mut u, p, v, all[r * 2], r * 2)
-                        if r * 2 + 1 < shades { option(mut u, p, v, all[r * 2 + 1], r * 2 + 1) } else { u.space() }
+                        option(mut u, p, v, all[r * 2], r * 2, single)
+                        if r * 2 + 1 < shades { option(mut u, p, v, all[r * 2 + 1], r * 2 + 1, single) } else { u.space() }
                     }
                 }
             }
@@ -105,7 +106,7 @@ pub fn list(mut u: nz.ui.kit.Ui<Msg>, p: Picker, v: Value, f: nz.ui.fonts.Fonts,
             else if all.len() == 0 { u.row("", w: .Fill, pad: nz.ui.kit.pad(8.0, 8.0)) { mut u => u.label("No font matches “${p.query.trim()}”", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) } }
             for i in shades..all.len() {
                 if i == shades || all[i].bundled != all[i - 1].bundled { heading(mut u, if all[i].bundled { "Built in" } else { "On this computer" }) }
-                option(mut u, p, v, all[i], i)
+                option(mut u, p, v, all[i], i, "")
             }
         }
     }
@@ -115,11 +116,11 @@ priv fn heading(mut u: nz.ui.kit.Ui<Msg>, text: str) {
     u.row("", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, right: 8.0, bottom: 4.0, left: 8.0 }) { mut u => u.label(text, size: 11.0, weight: .Semibold, ink: nz.ui.kit.MUTED) }
 }
 
-priv fn option(mut u: nz.ui.kit.Ui<Msg>, p: Picker, v: Value, i: Item, at: u64) {
+priv fn option(mut u: nz.ui.kit.Ui<Msg>, p: Picker, v: Value, i: Item, at: u64, tip: str) {
     let on = chosen(i, v)
     let name = if i.weight is .Some(w) { nz.ui.fonts.weight_name(w) } else { i.family.clone() }
     let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(if i.bundled { 32.0 } else { 28.0 }), radius: 6.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if at == p.marked { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, cursor: .Pointer }
-    u.press("font-$at", name, lay, nz.ui.kit.Hit<Msg> { role: .Option, on: .Some(on), group: u.child_group("font-options") }, .Pick { family: i.family.clone(), weight: i.weight }) { mut u =>
+    u.press("font-$at", name, lay, nz.ui.kit.Hit<Msg> { role: .Option, on: .Some(on), tip: tip.clone(), group: u.child_group("font-options") }, .Pick { family: i.family.clone(), weight: i.weight }) { mut u =>
         let ink = if on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.9) }
         if i.weight is .Some(w) { u.sample(name, i.family, w, ink: ink, fit: .Cut) }
         else if i.bundled { u.sample(name, i.family, 400, size: 15.0, ink: ink, fit: .Cut) }
