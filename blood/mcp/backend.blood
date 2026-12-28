@@ -164,9 +164,10 @@ pub fn Backend.call(b: Backend, name: str, move arguments: nz.serde.Value) -> To
     let alone = b.call_alone(name, arguments)?
     let result = b.answered(name, if alone is .Some(done) { done.clone() } else { b.call_inner(name, arguments)? }, started)
     if result.structured is .Some(answer) {
+        let pages = b.exported_frames(name, answer)
         let spared = answer.clone()
         nz.mcp.compact.spare(mut spared)
-        result = ToolResult { is_error: result.is_error, ..ToolResult.data(spared) }
+        result = nz.mcp.exported_frames.beside(spared, pages, "")
     }
     nz.mcp.limits.tool_result(result)
 }

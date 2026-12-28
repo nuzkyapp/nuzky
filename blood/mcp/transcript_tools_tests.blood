@@ -214,12 +214,8 @@ test "correct words changes captions, survives rebuilding and retries and undoes
 }
 
 /// What an agent is told of the batch `json`, applied to `b`'s project.
-priv fn told_of(b: Backend, run: str, request: str, json: str) -> nz.serde.Value needs { Host } fails { nz.model.Error, std.json.Bad } {
-    let edits = std.json.decode<Vec<nz.model.edit.EditCmd>>(json)?
-    let result = b.host.session.apply_prepared(run, request, nz.mcp.json.of(edits), edits.clone(), nz.session.Expect {}, { before, after, outcome =>
-        Option.Some(nz.mcp.told.told(before, after, outcome, edits, 0))
-    })?
-    result.told ?? nz.serde.Value.Null
+priv fn told_of(b: Backend, run: str, request: str, json: str) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
+    told_by(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"$request\",\"edits\":$json}")?
 }
 
 test "a batch answers with what is not as it was sent" {
