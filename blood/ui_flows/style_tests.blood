@@ -149,6 +149,17 @@ test "style" {
         t.d.type_text(rule)
         type_key(mut t, s, "Enter")
         assert (file_text() ?? "").contains("- $rule") && t.d.on("own-draft")?.value == "" && t.d.named(.Option, rule) is .Some(_)
+        tap(mut t, s, "own-0/change")?
+        assert t.d.focused() == "own-edit"
+        type_key(mut t, s, "Ctrl+A")
+        t.d.type_text("Keep the sentence where I name the product.")
+        type_key(mut t, s, "Enter")
+        assert (file_text() ?? "").contains("- Keep the sentence where I name the product.") && !(file_text() ?? rule).contains(rule) && t.d.focused() == "own-0"
+        type_key(mut t, s, "F2")
+        type_key(mut t, s, "Ctrl+A")
+        t.d.type_text(rule)
+        type_key(mut t, s, "Enter")
+        assert (file_text() ?? "").contains("- $rule")
 
         type_key(mut t, s, "Ctrl+J")
         assert t.d.shows("style-chat") && t.d.text("ai-box").contains("Your style") && !t.d.text("ai-box").contains("Playhead") && t.d.focused() == "ai-field"
