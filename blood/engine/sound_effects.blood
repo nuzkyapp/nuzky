@@ -1,0 +1,342 @@
+/// The voice changer, the equalizer and the rooms a clip's sound plays in, worked out while it plays.
+///
+/// The sound goes through in this order: the voice changer, the equalizer, the clip's fades, the room, then a gain that keeps
+/// the clip as loud as it was and a limiter that holds its peaks. The room comes after the fades and hears only what the clip
+/// plays, so its tail rings on past the clip's end and never carries sound that was cut away.
+///
+/// Everything is a function of the file and the timeline alone: the sound is made in blocks on a fixed grid, each from the
+/// sound around it, with filters of finite length. Whatever order or size of buffer asks for them, the blocks come out the
+/// same to the bit, so playback from any place, playback backwards and the export sound the same.
+namespace nz.engine.sound_effects
+
+/// Frames per block of the grid, 85 ms.
+const GRID: u64 = 4096
+/// The voice changer and the equalizer read a block and its neighbours; their filters reach less far than one block.
+priv const SHAPE_FFT: u64 = 4 * GRID
+
+/// How far Higher and Lower move a voice at full strength, in semitones.
+priv const HIGHER: f64 = 8.0
+priv const LOWER: f64 = -7.0
+/// The strength from which a voice has all of its character; more only drives it harder.
+priv const FULL_FROM: f32 = 0.7
+
+/// The limiter holds peaks here, over this many frames each side.
+priv const CEILING_DB: f64 = -1.0
+priv const HOLD: u64 = 480
+
+/// How much higher the voice plays, as a ratio of frequencies.
+fn pitch(e: nz.model.sound_effects.Effects) -> f64 {
+    let semitones = match e.voice.kind { .Higher => HIGHER, .Lower => LOWER, _ => return 1.0 }
+    std.f64.pow(2.0, semitones * e.voice.strength.to_f64() / 12.0)
+}
+
+/// How loud a file's sound is where it is loud, and the gain that keeps it so through its effects.
+@derive(Copy) struct Calibration { reference: f32, gain: f32 }
+
+/// The transforms the effects work with. One set serves all the effects of a mixer.
+struct Plans { shape: nz.engine.fft.Fft, room: nz.engine.fft.Fft, robot: nz.engine.fft.Fft }
+
+fn Plans.new() -> Plans {
+    Plans { shape: nz.engine.fft.Fft.new(SHAPE_FFT), room: nz.engine.fft.Fft.new(2 * GRID), robot: nz.engine.fft.Fft.new(ROBOT_FRAME) }
+}
+
+/// The signal of `spectrum`, back at its own level.
+priv fn signal(mut fft: nz.engine.fft.Fft, spectrum: nz.engine.fft.Spectrum) -> Vec<f32> {
+    let out = std.Vec.filled<f32>(fft.length, 0.0)
+    fft.inverse(spectrum, mut out.view_of_mut())
+    let scale = 1.0 / fft.length.to_f32()
+    for i in 0..out.len() { out[i] *= scale }
+    out
+}
+
+priv fn spectrum_of(mut fft: nz.engine.fft.Fft, sound: [f32]) -> nz.engine.fft.Spectrum {
+    let out = nz.engine.fft.Spectrum.new(fft.bins())
+    fft.forward(sound, mut out)
+    out
+}
+
+/// The level of a run of clips at each frame of the timeline, before its room: silent outside `begin..finish`.
+struct Fades {
+    begin: i64,
+    finish: i64,
+    /// Where the crossfades on both sides start and end.
+    incoming: Option<(i64, i64)>,
+    outgoing: Option<(i64, i64)>,
+    /// Where each clip of the run starts and ends, and how long it fades in and out.
+    clips: Vec<[i64; 4]>,
+}
+
+/// A level of 1 throughout.
+fn Fades.none() -> Fades { Fades { begin: std.i64.MIN, finish: std.i64.MAX, incoming: .None, outgoing: .None, clips: [] } }
+
+fn Fades.at(f: Fades, i: i64) -> f32 {
+    if f.clips.is_empty() { return 1.0 }
+    let edge = nz.engine.audio.EDGE_FADE
+    let c = f.clips[f.piece(i)]
+    nz.engine.audio.gain_at(i, f.begin, f.finish, (edge, edge), f.incoming, f.outgoing) * nz.engine.audio.fade_gain(i, c[0], c[1], c[2], c[3])
+}
+
+/// The clip of the run that plays at `i`, the first before it and the last after it.
+fn Fades.piece(f: Fades, i: i64) -> u64 {
+    let n = f.clips.len()
+    while n > 1 && f.clips[n - 1][0] > i { n -= 1 }
+    n - 1
+}
+
+/// Whether nothing of block `n` sounds.
+priv fn Fades.silent(f: Fades, n: i64) -> bool {
+    if f.clips.is_empty() { return false }
+    let first = n * GRID.to_i64()
+    first >= f.finish || first + GRID.to_i64() <= f.begin
+}
+
+/// The effects of one stretch of sound on the timeline, with the blocks it made last. A block is `GRID` frames of interleaved
+/// stereo.
+linear struct Rack {
+    effects: nz.model.sound_effects.Effects,
+    calibration: Calibration,
+    speaker: Option<Speaker>,
+    /// The response of the equalizer; empty without one.
+    equalizer: Vec<f32>,
+    answer: Option<std.sync.Shared<Answer>>,
+    /// The sound before its effects; after the voice, the equalizer and the fades; with the room; and finished.
+    plain: Map<i64, Vec<f32>>,
+    faded: Map<i64, Vec<f32>>,
+    roomy: Map<i64, Vec<f32>>,
+    finished: Map<i64, Vec<f32>>,
+    /// Spectra of the faded sound of a block and the one before it, both ears together.
+    spectra: Map<i64, nz.engine.fft.Spectrum>,
+}
+
+/// `answer` is that of the room of `effects`.
+fn Rack.new(effects: nz.model.sound_effects.Effects, calibration: Calibration, move answer: Option<std.sync.Shared<Answer>>, mut plans: Plans) -> Rack {
+    let e = effects.equalizer
+    let flat = e.bass_db == 0.0 && e.mid_db == 0.0 && e.treble_db == 0.0
+    Rack {
+        effects, calibration,
+        speaker: Speaker.new(effects.voice.kind, effects.voice.strength, mut plans.shape),
+        equalizer: if flat { [] } else { equalizer(e, mut plans.shape) },
+        answer: move answer,
+        plain: Map.new<i64, Vec<f32>>(), faded: Map.new<i64, Vec<f32>>(), roomy: Map.new<i64, Vec<f32>>(),
+        finished: Map.new<i64, Vec<f32>>(), spectra: Map.new<i64, nz.engine.fft.Spectrum>(),
+    }
+}
+
+fn Rack.close(move r: Rack) {
+    let Rack { answer, .. } = move r
+    if move answer is .Some(a) { std.sync.Shared.release(move a) }
+}
+
+/// How many blocks the room rings on for.
+priv fn Rack.rings(r: Rack) -> i64 { if r.answer is .Some(a) { std.sync.Shared.with(a) { a => a.parts.len().to_i64() } } else { 0 } }
+
+priv fn Rack.is_shaped(r: Rack) -> bool { r.effects.voice.kind is .Robot || r.speaker is .Some(_) || !r.equalizer.is_empty() }
+
+/// The blocks of the sound before its effects that block `n` needs first. Give them with `give`.
+fn Rack.wants(r: Rack, n: i64, fades: Fades) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if r.finished.contains(n) { return out }
+    for k in n - 1..n + 2 {
+        if r.roomy.contains(k) { continue }
+        r.wants_faded(k, fades, mut out)
+        for back in 0..r.rings() {
+            if r.spectra.contains(k - back) { continue }
+            r.wants_faded(k - back - 1, fades, mut out)
+            r.wants_faded(k - back, fades, mut out)
+        }
+    }
+    out
+}
+
+priv fn Rack.wants_faded(r: Rack, n: i64, fades: Fades, mut out: Vec<i64>) {
+    if r.faded.contains(n) || fades.silent(n) { return }
+    let around: i64 = if r.is_shaped() { 1 } else { 0 }
+    for k in n - around..n + around + 1 { if !r.plain.contains(k) && !out.contains(k) { out.push(k) } }
+}
+
+/// Block `n` of the sound before its effects, silence where there is none.
+fn Rack.give(mut r: Rack, n: i64, move block: Vec<f32>) { r.plain.insert(n, move block) }
+
+/// Makes block `n` of the finished sound, frames `n * GRID` of the timeline on, which `Rack.finished` then has.
+fn Rack.make(mut r: Rack, n: i64, fades: Fades, mut plans: Plans) {
+    if r.finished.contains(n) { return }
+    for k in n - 1..n + 2 { r.make_roomy(k, fades, mut plans) }
+    let block = limited(block_of(r.roomy, n - 1), block_of(r.roomy, n), block_of(r.roomy, n + 1))
+    let reach = r.rings() + 4
+    r.plain.retain { k, _b => (k - n).abs() <= reach }
+    r.faded.retain { k, _b => (k - n).abs() <= reach }
+    r.roomy.retain { k, _b => (k - n).abs() <= reach }
+    r.finished.retain { k, _b => (k - n).abs() <= reach }
+    r.spectra.retain { k, _b => (k - n).abs() <= reach }
+    r.finished.insert(n, block)
+}
+
+/// A block that was made.
+fn block_of(blocks: Map<i64, Vec<f32>>, n: i64) -> [f32] from { blocks } { blocks.values_view()[blocks.index_of_opt(n) ?? std.u64.MAX].view_of() }
+
+priv fn Rack.make_roomy(mut r: Rack, n: i64, fades: Fades, mut plans: Plans) {
+    if r.roomy.contains(n) { return }
+    r.make_faded(n, fades, mut plans)
+    let gain = r.calibration.gain
+    let out: Vec<f32> = [s * gain for s in block_of(r.faded, n)]
+    let rings = r.rings()
+    if rings > 0 {
+        for back in 0..rings { r.make_spectrum(n - back, fades, mut plans) }
+        let level = room_level(r.effects.room) * gain
+        for ear in 0..2u64 {
+            let sum = nz.engine.fft.Spectrum.new(GRID + 1)
+            if r.answer is .Some(answer) { ring(answer, r.spectra, n, ear, mut sum) }
+            let heard = signal(mut plans.room, sum)
+            for i in 0..GRID { out[2 * i + ear] += heard[GRID + i] * level }
+        }
+    }
+    r.roomy.insert(n, out)
+}
+
+/// Adds what an ear hears of the room during block `n` to `sum`.
+priv fn ring(answer: std.sync.Shared<Answer>, spectra: Map<i64, nz.engine.fft.Spectrum>, n: i64, ear: u64, mut sum: nz.engine.fft.Spectrum) {
+    std.sync.Shared.with(answer) { answer =>
+        for back in 0..answer.parts.len() {
+            if spectra.get_view(n - back.to_i64()) is .Some(heard) { sum.add_product(heard, answer.parts[back][ear]) }
+        }
+    }
+}
+
+priv fn Rack.make_spectrum(mut r: Rack, n: i64, fades: Fades, mut plans: Plans) {
+    if r.spectra.contains(n) { return }
+    r.make_faded(n - 1, fades, mut plans)
+    r.make_faded(n, fades, mut plans)
+    let both = std.Vec.with_capacity<f32>(2 * GRID)
+    for k in [n - 1, n] {
+        let block = block_of(r.faded, k)
+        for i in 0..GRID { both.push((block[2 * i] + block[2 * i + 1]) / 2.0) }
+    }
+    r.spectra.insert(n, spectrum_of(mut plans.room, both))
+}
+
+priv fn Rack.make_faded(mut r: Rack, n: i64, fades: Fades, mut plans: Plans) {
+    if r.faded.contains(n) { return }
+    if fades.silent(n) {
+        r.faded.insert(n, std.Vec.filled<f32>(2 * GRID, 0.0))
+        return
+    }
+    let block = r.shaped(n, mut plans)
+    let first = n * GRID.to_i64()
+    for i in 0..GRID {
+        let fade = fades.at(first + i.to_i64())
+        block[2 * i] *= fade
+        block[2 * i + 1] *= fade
+    }
+    r.faded.insert(n, block)
+}
+
+/// Block `n` through the voice changer and the equalizer.
+priv fn Rack.shaped(r: Rack, n: i64, mut plans: Plans) -> Vec<f32> {
+    if !r.is_shaped() { return block_of(r.plain, n).to_vec() }
+    let first = (n - 1) * GRID.to_i64()
+    let left = std.Vec.filled<f32>(SHAPE_FFT, 0.0)
+    let right = std.Vec.filled<f32>(SHAPE_FFT, 0.0)
+    for b in 0..3u64 {
+        let block = block_of(r.plain, n - 1 + b.to_i64())
+        for i in 0..GRID {
+            left[b * GRID + i] = block[2 * i]
+            right[b * GRID + i] = block[2 * i + 1]
+        }
+    }
+    let same = left == right
+    let voiced: Option<(Vec<f32>, Vec<f32>)> = if r.speaker is .Some(speaker) {
+        .Some(speaker.play(left, right, same, first, r.calibration.reference, mut plans.shape))
+    } else if r.effects.voice.kind is .Robot {
+        let one = robot(left, first, mut plans.robot)
+        let other = if same { one.clone() } else { robot(right, first, mut plans.robot) }
+        .Some((one, other))
+    } else { .None }
+    if move voiced is .Some(voice) {
+        let share = std.f32.min(r.effects.voice.strength / FULL_FROM, 1.0)
+        let (one, other) = move voice
+        for i in 0..SHAPE_FFT {
+            left[i] += (one[i] - left[i]) * share
+            right[i] += (other[i] - right[i]) * share
+        }
+    }
+    if !r.equalizer.is_empty() {
+        left = filtered(left, r.equalizer, mut plans.shape)
+        right = if same { left.clone() } else { filtered(right, r.equalizer, mut plans.shape) }
+    }
+    let out = std.Vec.with_capacity<f32>(2 * GRID)
+    for i in GRID..2 * GRID {
+        out.push(left[i])
+        out.push(right[i])
+    }
+    out
+}
+
+/// The weights of the frames around one for the gain of the limiter.
+priv const WEIGHTS: [f32; 961] = weights()
+
+priv fn weights() -> [f32; 961] {
+    let window: [f64; 961] = [0.0; 961]
+    let sum = 0.0f64
+    for n in 0..961u64 {
+        window[n] = hann(n + 1, 962)
+        sum += window[n]
+    }
+    let out: [f32; 961] = [0.0; 961]
+    for n in 0..961u64 { out[n] = (window[n] / sum).to_f32() }
+    out
+}
+
+priv fn hann(n: u64, length: u64) -> f64 { 0.5 - 0.5 * std.f64.cos(std.f64.TAU * n.to_f64() / length.to_f64()) }
+
+/// The middle one of three blocks with its peaks held under the ceiling. The gain is an average of the lowest gain any frame
+/// near needs, so it is down before a peak comes and never above what the peak needs.
+priv fn limited(before: [f32], now: [f32], after: [f32]) -> Vec<f32> {
+    let ceiling = nz.engine.loudness.db_to_gain(CEILING_DB)
+    let needed = std.Vec.with_capacity<f32>(GRID + 4 * HOLD)
+    let held = false
+    for i in GRID - 2 * HOLD..2 * GRID + 2 * HOLD {
+        let block = if i < GRID { before } else if i < 2 * GRID { now } else { after }
+        let peak = std.f32.max(block[i % GRID * 2].abs(), block[i % GRID * 2 + 1].abs())
+        needed.push(if peak > ceiling { ceiling / peak } else { 1.0 })
+        held = held || peak > ceiling
+    }
+    if !held { return now.to_vec() }
+    let width = 2 * HOLD + 1
+    let lowest = lowest_within(needed, width)
+    let out = std.Vec.with_capacity<f32>(2 * GRID)
+    let next: u64 = 0
+    for i in 0..GRID {
+        next = std.num.max(next, i)
+        while next < lowest.len() && lowest[next] == 1.0 { next += 1 }
+        let gain = if next >= i + width { 1.0 } else { weighed(lowest.view_of()[i..i + width]) }
+        out.push(std.f32.clamp(now[2 * i] * gain, -ceiling, ceiling))
+        out.push(std.f32.clamp(now[2 * i + 1] * gain, -ceiling, ceiling))
+    }
+    out
+}
+
+priv fn weighed(near: [f32]) -> f32 {
+    let sum = std.simd.f32x4.splat(0.0)
+    let other = std.simd.f32x4.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= 961 {
+        sum = sum + std.simd.f32x4.load_slice(near, i) * std.simd.f32x4.load_slice(WEIGHTS, i)
+        other = other + std.simd.f32x4.load_slice(near, i + 4) * std.simd.f32x4.load_slice(WEIGHTS, i + 4)
+        i += 8
+    }
+    std.simd.f32x4.reduce_add(sum + other) + near[960] * WEIGHTS[960]
+}
+
+/// The lowest of every `width` values in a row.
+priv fn lowest_within(values: [f32], width: u64) -> Vec<f32> {
+    let waiting = std.Vec.with_capacity<u64>(values.len())
+    let front: u64 = 0
+    let out = std.Vec.with_capacity<f32>(values.len() + 1 - width)
+    for i in 0..values.len() {
+        while waiting.len() > front && values[waiting[waiting.len() - 1]] >= values[i] { waiting.truncate(waiting.len() - 1) }
+        waiting.push(i)
+        if waiting[front] + width <= i { front += 1 }
+        if i + 1 >= width { out.push(values[waiting[front]]) }
+    }
+    out
+}

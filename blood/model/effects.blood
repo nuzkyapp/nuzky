@@ -113,6 +113,7 @@ pub fn loop_headroom(kind: nz.model.LoopKind, canvas: [f32; 4], half: [f32; 2], 
 
 /// When the transition into the clip starts and ends on the timeline.
 @overflow(wrap)
+@overflow(wrap)
 pub fn transition_window(clip: nz.model.Clip) -> Option<(i64, i64)> {
     let .Some(transition) = clip.transition_in else { return .None }
     let d = transition.duration_us

@@ -1,0 +1,147 @@
+namespace nz.engine.qa
+
+/// The first frame of stereo sound that is heard.
+priv fn onset(samples: [f32]) -> f64 {
+    for i in 0..samples.len() / 2 { if samples[2 * i].abs() > 0.02 { return i.to_f64() } }
+    std.f64.INFINITY
+}
+
+/// The largest difference of two sounds over what both have.
+priv fn largest_error(a: [f32], b: [f32]) -> f32 {
+    let most: f32 = 0.0
+    for i in 0..std.num.min(a.len(), b.len()) { most = std.f32.max(most, (a[i] - b[i]).abs()) }
+    most
+}
+
+/// The raw sound of an asset, extracted on the way.
+fn raw_sound(cache: str, asset: nz.model.Asset) -> Vec<f32> needs { nz.engine.audio.Caching, std.test.Asserts } fails { nz.engine.Error } {
+    pcm(nz.engine.audio.ensure_pcm(cache, asset, { _p => () })?)
+}
+
+test "pcm rates layouts length level and reference samples" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-pcm-matrix")?
+        defer dir.close_quiet()
+        for rate in [8000u32, 11025, 22050, 44100, 48000, 96000] {
+            for channels in [1u64, 2, 6] {
+                let name = "tone-$rate-$channels"
+                let source = dir.join("$name.wav")?
+                let tones = ["0.25*sin(2*PI*440*t)" for _ in 0..channels]
+                ff(["-f", "lavfi", "-i", "aevalsrc=${std.text.join(tones, "|")}:s=$rate:d=1", "-c:a", "pcm_f32le"], source)
+                let out = dir.join("$name.f32")?
+                let frames = nz.engine.media.extract_pcm(source, out, dir.join("$name.peaks")?, { _p => () })?
+                let samples = pcm(out)
+                let pan: Vec<str> = if channels == 1 { ["-af", "pan=stereo|c0=c0|c1=c0"] } else { [] }
+                let reference = sound(source, pan, 2)
+                let peak: f32 = 0.0
+                for s in samples { peak = std.f32.max(peak, s.abs()) }
+                let error = largest_error(samples, reference)
+                std.test.assert_msg((frames.to_i64() - 48_000).abs() <= 1024, "$name: $frames frames")
+                std.test.assert_msg((samples.len().to_i64() - reference.len().to_i64()).abs() <= 2048, "$name: length")
+                std.test.assert_msg(error <= 0.001, "$name differs from FFmpeg by $error")
+                std.test.assert_msg(channels != 1 || (peak - 0.25).abs() <= 0.005, "$name peaks at $peak")
+            }
+        }
+    }
+}
+
+test "aac priming and nonzero container origin preserve alignment" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-aac-offset")?
+        defer dir.close_quiet()
+        for offset in [0i64, 5] {
+            let source = dir.join("offset-$offset.m4a")?
+            ff([
+                "-f", "lavfi", "-i", "aevalsrc=if(lt(t\\,0.2)\\,0\\,0.25*sin(2*PI*440*t)):s=44100:d=1", "-c:a", "aac", "-output_ts_offset", "$offset",
+            ], source)
+            let out = dir.join("offset-$offset.f32")?
+            let frames = nz.engine.media.extract_pcm(source, out, dir.join("offset.peaks")?, { _p => () })?.to_f64()
+            let origin = seconds_at(info(source), ["format", "start_time"])
+            let (expected, end) = ((0.2 + offset.to_f64() - origin) * 48_000.0, (1.0 + offset.to_f64() - origin) * 48_000.0)
+            let first = onset(pcm(out))
+            let aac_frame = std.f64.ceil(1024.0 * 48_000.0 / 44_100.0)
+            std.test.assert_msg((first - expected).abs() <= aac_frame && (frames - end).abs() <= aac_frame, "offset $offset: onset $first of $expected, $frames frames of $end")
+        }
+    }
+}
+
+test "late audio is padded to video container origin" {
+    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-late-audio")?
+        defer dir.close_quiet()
+        let source = dir.join("late.mp4")?
+        ff([
+            "-f", "lavfi", "-i", "color=red:s=64x64:r=25:d=1.5", "-itsoffset", "0.5", "-f", "lavfi", "-i", "sine=f=880:r=48000:d=1",
+            "-c:v", "libx264", "-threads", "2", "-c:a", "aac",
+        ], source)
+        let samples = raw_sound(dir.join("cache")?, nz.engine.media.probe(source, "late-audio-qa")?)?
+        let first = onset(samples)
+        std.test.assert_msg((first - 24_000.0).abs() <= 1024.0, "onset $first")
+        std.test.assert_msg((samples.len().to_i64() / 2 - 72_000).abs() <= 1024, "length ${samples.len() / 2}")
+        for s in samples.view_of()[0..44_000] { assert s.abs() < 0.001 }
+    }
+}
+
+/// The container reports 100 001 s, so its duration cannot bound the lead-in silence.
+test "broken audio offset is rejected without writing silence" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-broken-lead")?
+        defer dir.close_quiet()
+        let source = dir.join("broken.mkv")?
+        ff([
+            "-f", "lavfi", "-i", "color=red:s=64x64:r=25:d=1.5", "-itsoffset", "100000", "-f", "lavfi", "-i", "sine=f=880:r=48000:d=1",
+            "-c:v", "libx264", "-c:a", "aac",
+        ], source)
+        let out = dir.join("broken.pcm")?
+        let refused = try { let _ = nz.engine.media.extract_pcm(source, out, dir.join("broken.peaks")?, { _p => () })?; "" } catch { nz.engine.Error { message, .. } => message, _ => ? }
+        std.test.assert_msg(refused.contains("timestamps look broken"), refused)
+        assert !nz.engine.files.exists(out)
+        for left in std.sys.Fs.list(dir.path())? { std.test.assert_msg(!left.name.ends_with(".part"), "${left.name} stayed") }
+    }
+}
+
+/// An iPhone's video: stereo AAC beside a track of sound FFmpeg has no decoder for, or that track alone. It is a 4-channel PCM
+/// track whose sample entry is renamed to `apac`. At 96 kHz, FFmpeg 6 as well as later writes it as `lpcm`.
+priv fn iphone(dir: std.r#test.TempDir, name: str, with_stereo: bool) -> str needs { std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let made = dir.join("$name-pcm.mov")?
+    let tone = "if(lt(t\\,0.5)\\,0\\,0.25*sin(2*PI*440*t))"
+    let inputs: Vec<str> = ["-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=2", "-f", "lavfi", "-i", "aevalsrc=0.25*sin(2*PI*880*t)|0.25*sin(2*PI*880*t)|0|0:s=96000:d=2"]
+    let tracks: Vec<str> = if with_stereo {
+        [
+            "-f", "lavfi", "-i", "aevalsrc=$tone|$tone:s=48000:d=2", "-map", "0:v", "-map", "2:a", "-map", "1:a", "-c:a:0", "aac", "-c:a:1", "pcm_s16le",
+            "-disposition:a:0", "0", "-disposition:a:1", "default",
+        ]
+    } else {
+        ["-map", "0:v", "-map", "1:a", "-c:a", "pcm_s16le"]
+    }
+    ff(joined([inputs, tracks, ["-c:v", "libx264", "-pix_fmt", "yuv420p"]]), made)
+    let bytes = std.sys.Fs.read(made)?
+    let entries: Vec<u64> = [i for i in 0..bytes.len() - 3 if bytes[i] == 'l' && bytes[i + 1] == 'p' && bytes[i + 2] == 'c' && bytes[i + 3] == 'm']
+    std.test.assert_msg(entries.len() == 1, "the 4-channel track should be the only lpcm sample entry in $name")
+    for (i, c) in [(0u64, 97u8), (1, 112), (2, 97), (3, 99)] { bytes[entries[0] + i] = c }
+    let path = dir.join("$name.mov")?
+    std.sys.Fs.write(path, bytes)?
+    path
+}
+
+/// The exported half of the Rust test needs the exporter.
+test "iphone spatial audio is passed over for the stereo track beside it" {
+    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-spatial-audio")?
+        defer dir.close_quiet()
+        let both = iphone(dir, "stereo-and-spatial", true)?
+        let asset = nz.engine.media.probe(both, "spatial-qa")?
+        std.test.assert_msg(asset.has_audio, "the stereo track of an iPhone video is its sound")
+        assert nz.engine.media.unplayable_sound(both)? is .None
+        let samples = raw_sound(dir.join("cache")?, asset)?
+        let reference = sound(both, ["-map", "0:a:0"], 2)
+        let error = largest_error(samples, reference)
+        assert (samples.len().to_i64() - reference.len().to_i64()).abs() <= 2048
+        std.test.assert_msg(error < 0.001, "the cache differs from FFmpeg's decoding of the stereo track by $error")
+        let only = iphone(dir, "spatial-only", false)?
+        std.test.assert_msg(!nz.engine.media.probe(only, "spatial-only-qa")?.has_audio, "a video whose only sound cannot play opens without sound")
+        assert (nz.engine.media.unplayable_sound(only)? ?? "").contains("Apple spatial audio")
+        let refused = try { let _ = nz.engine.media.extract_pcm(only, dir.join("only.f32")?, dir.join("only.peaks")?, { _p => () })?; "" } catch { nz.engine.Error { message, .. } => message, _ => ? }
+        std.test.assert_msg(refused.contains("Apple spatial audio"), refused)
+    }
+}

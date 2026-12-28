@@ -1,0 +1,98 @@
+namespace nz.engine.loudness
+
+priv const RATE: f64 = 48_000.0
+
+/// Stereo sine with the given peak in dBFS on both channels. It fades in and out over 5 ms, as a tone that starts with a jump
+/// has peaks of its own between samples.
+priv fn sine(freq: f64, db: f64, seconds: f64, phase_deg: f64) -> Vec<f32> {
+    let amplitude = std.f64.pow(10.0, db / 20.0)
+    let phase = phase_deg * std.f64.PI / 180.0
+    let frames = (seconds * RATE).to_u64()
+    let ramp = std.num.min(240u64, frames / 2).to_f64()
+    let out = std.Vec.with_capacity<f32>(frames * 2)
+    for n in 0..frames {
+        let edge = std.f64.min((std.num.min(n, frames - 1 - n).to_f64() + 0.5) / ramp, 1.0)
+        let rise = std.f64.sin(edge * std.f64.HALF_PI)
+        let x = (rise * rise * amplitude * std.f64.sin(std.f64.TAU * freq * n.to_f64() / RATE + phase)).to_f32()
+        out.push(x)
+        out.push(x)
+    }
+    out
+}
+
+/// Pushed in odd chunks: a block must not depend on how the audio arrives.
+priv fn measure(samples: [f32]) -> Loudness {
+    let meter = Meter.new()
+    let at: u64 = 0
+    while at < samples.len() {
+        let end = std.num.min(at + 1234 * 2, samples.len())
+        meter.push(samples[at..end])
+        at = end
+    }
+    Meter.finish(move meter)
+}
+
+priv fn blocks(parts: [(f64, u64)]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for (db, n) in parts { for _ in 0..n { out.push(std.f64.pow(10.0, (db + 0.691) / 10.0)) } }
+    out
+}
+
+priv fn change(tracks: [Vec<f64>], after: [(f64, u64)]) -> f64 {
+    let mix: Vec<f64> = []
+    for i in 0..tracks[0].len() {
+        let sum = 0.0f64
+        for t in 0..tracks.len() { sum += tracks[t][i] }
+        mix.push(sum)
+    }
+    balance_change(mix, blocks(after), 9.0, tracks)
+}
+
+test "balance counts what the limiter takes from one track and not from another" {
+    let none = std.f64.NEG_INFINITY
+    let speech = blocks([(-14.0, 15u64), (none, 45), (-14.0, 15), (none, 45)])
+    let music = blocks([(none, 15u64), (-26.0, 45), (none, 15), (-26.0, 45)])
+    let held: Vec<(f64, u64)> = [(-12.0, 15), (-17.0, 45), (-12.0, 15), (-17.0, 45)]
+    assert (change([speech, music], held) - 7.0).abs() < 1e-6
+    let uneven = blocks([(-14.0, 60u64), (-26.0, 60)])
+    let loud_half: Vec<(f64, u64)> = [(-12.0, 60), (-17.0, 60)]
+    assert change([uneven.clone()], loud_half) == 0.0
+    let click = blocks([(none, 70u64), (-20.0, 6), (none, 44)])
+    let camera = blocks([(-45.0, 120u64)])
+    assert change([uneven, click, camera], loud_half) == 0.0
+}
+
+priv fn limit(samples: [f32], ceiling_db: f64) -> Vec<f32> {
+    let limiter = Limiter.new(db_to_gain(ceiling_db))
+    let out = std.Vec.with_capacity<f32>(samples.len())
+    for i in 0..samples.len() / 2 + Limiter.LATENCY {
+        let frame: [f32; 2] = if i * 2 < samples.len() { [samples[i * 2], samples[i * 2 + 1]] } else { [0.0, 0.0] }
+        if limiter.push(frame) is .Some(y) {
+            out.push(y[0])
+            out.push(y[1])
+        }
+    }
+    out
+}
+
+test "limiter holds the true peak without moving the sound" {
+    let sound = sine(997.0, -30.0, 2.0, 0.0)
+    for (start, db) in [(0.5f64, 0.0f64), (1.2, 6.0), (1.21, 3.0)] {
+        let at = (start * RATE).to_u64() * 2
+        let burst = sine(3000.0, db, 0.01, 45.0)
+        for i in 0..burst.len() { sound[at + i] += burst[i] }
+    }
+    let out = limit(sound, -2.0)
+    assert out.len() == sound.len()
+    let peak = measure(out).true_peak_db()
+    std.test.assert_msg(peak <= -1.95, "true peak $peak dBTP over a -2 dBTP ceiling")
+    assert measure(sound).true_peak_db() > 5.0
+    let quarter = (0.25 * RATE).to_u64() * 2
+    for i in quarter..quarter + 200 { assert out[i] == sound[i] }
+    for at in [1.0f64, 1.9] {
+        let from_ = (at * RATE).to_u64() * 2
+        let worst: f32 = 0.0
+        for i in from_..from_ + 200 { worst = std.f32.max(worst, (out[i] - sound[i]).abs()) }
+        std.test.assert_msg(worst < 0.0316 * 0.0025, "changed or moved at $at s by $worst")
+    }
+}

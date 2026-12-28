@@ -1,0 +1,32 @@
+namespace nz.engine.fft
+
+/// The transform as it is defined, in `f64`.
+priv fn defined(signal: [f32], bin: u64) -> (f64, f64) {
+    let (re, im): (f64, f64) = (0.0, 0.0)
+    for n in 0..signal.len() {
+        let (sin, cos) = std.f64.sin_cos(-std.f64.TAU * (n * bin % signal.len()).to_f64() / signal.len().to_f64())
+        re += signal[n].to_f64() * cos
+        im += signal[n].to_f64() * sin
+    }
+    (re, im)
+}
+
+test "a transform is what its definition says and comes back" {
+    for length in [768u64, 960, 2048, 8192] {
+        let rng = nz.engine.qa.Rng { at: 5 }
+        let signal: Vec<f32> = [(rng.next() >> 40).to_f32() / 8_388_608.0 - 1.0 for _ in 0..length]
+        let fft = Fft.new(length)
+        let spectrum = Spectrum.new(fft.bins())
+        fft.forward(signal, mut spectrum)
+        let bin: u64 = 0
+        while bin <= length / 2 {
+            let (re, im) = defined(signal, bin)
+            let off = std.f64.max((spectrum.re[bin].to_f64() - re).abs(), (spectrum.im[bin].to_f64() - im).abs())
+            std.test.assert_msg(off < 2e-4, "$length: bin $bin is off by $off")
+            bin += 37
+        }
+        let back = std.Vec.filled<f32>(length, 0.0)
+        fft.inverse(spectrum, mut back.view_of_mut())
+        for n in 0..length { assert (back[n] / length.to_f32() - signal[n]).abs() < 1e-5 }
+    }
+}

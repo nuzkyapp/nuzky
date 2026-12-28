@@ -1,0 +1,214 @@
+/// Clean voice for speech recorded on a phone. A high-pass takes away rumble from handling, traffic and air conditioning, and
+/// mains hum at 50 or 60 Hz; RNNoise (`nz.engine.rnnoise`) lowers steady background noise and is mixed with the original, so
+/// speech keeps its character; a de-esser softens harsh s sounds.
+///
+/// The result is a second PCM cache per file, made once in the background and played instead of the raw cache by clips with
+/// Clean voice on. It has the raw cache's length and every sound on the same sample, so cuts, crossfades, waveforms and word
+/// times do not move.
+namespace nz.engine.voice
+
+/// Raised whenever the processing changes its output, so voices cleaned before are cleaned again.
+pub const VERSION: str = "voice1"
+
+/// RNNoise works on 10 ms frames and hands each one back a frame later.
+priv const FRAME: u64 = 480
+priv const LATENCY: u64 = 480
+/// RNNoise takes 16-bit sample values in f32.
+priv const I16: f32 = 32_768.0
+/// Share of the denoised sound; the rest is the original. Steady noise ends about 16 dB lower instead of gone, and speech
+/// does not take on RNNoise's watery sound.
+priv const WET: f32 = 0.85
+priv const HIGH_PASS_HZ: f64 = 80.0
+/// Quality factors of a 6th-order Butterworth as three biquads: 36 dB per octave, so 50 Hz hum drops by 24 dB while a low
+/// male voice at 100 Hz loses 0.3 dB.
+priv const BUTTERWORTH_Q: [f64; 3] = [0.517_638_090_205_041_5, 0.707_106_781_186_547_6, 1.931_851_652_578_136_6]
+/// Sibilants carry most of their energy above this; voiced sound very little.
+priv const SIBILANT_HZ: f64 = 4_500.0
+/// Above this share of the power in the sibilant band, the sound is turned down.
+priv const SIBILANT_SHARE: f64 = 0.3
+/// dB of reduction per dB the share is over, and the most the sound is turned down.
+priv const DE_ESS_SLOPE: f64 = 2.0
+priv const DE_ESS_MAX_DB: f64 = 6.0
+/// Quieter than -50 dBFS is never de-essed: that is room tone, not a voice.
+priv const DE_ESS_GATE: f64 = 1e-5
+/// Progress is reported (and a stop request seen) once per second of sound.
+priv const PROGRESS_BLOCKS: u64 = 100
+/// Part of the progress bar the cache it reads takes when that is made first.
+priv const SOURCE_SHARE: f32 = 0.3
+
+/// The cleaned cache made from the cache at `source`: the raw one, a part of it, or the one without reverb. Its name has both
+/// versions, so a change of the source, the extraction or the processing makes a new one.
+pub fn path_for(cache_dir: str, source: str) -> str {
+    nz.engine.files.join(nz.engine.files.join(cache_dir, "voice"), "${nz.engine.audio.stem_of(source)}.$VERSION.f32")
+}
+
+/// Cleans the voice of `stem` of `asset` unless that is done already, making the cache it is in first when needed. Concurrent
+/// callers for the same file (the app's preparation and an export) wait for one of them. A failure of `progress` stops the
+/// work; the next call starts it again.
+pub fn ensure_voice_pcm(cache_dir: str, asset: nz.model.Asset, stem: nz.model.Stem, progress: (f32) -> () fails E) -> str needs { nz.engine.audio.Preparing } fails { nz.engine.Error, E } {
+    let share: f32 = if nz.engine.files.exists(nz.engine.stems.stem_path(cache_dir, asset, stem)) { 0.0 } else { SOURCE_SHARE }
+    let source = nz.engine.stems.ensure_stem(cache_dir, asset, stem, { p => progress(p * share)? })?
+    ensure_cleaned(cache_dir, asset, source, { p => progress(share + p * (1.0 - share))? })?
+}
+
+/// Cleans the voice in the cache at `source` of `asset` unless that is done already; concurrent callers wait for one of
+/// them, still asking `progress`, so a cancelled export stops at once.
+pub fn ensure_cleaned(cache_dir: str, asset: nz.model.Asset, source: str, progress: (f32) -> () fails E) -> str needs { nz.engine.level.Measuring } fails { nz.engine.Error, E } {
+    let path = path_for(cache_dir, source)
+    let lock = nz.engine.audio.lock_cache(path, { _p => progress(0.0)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    if !nz.engine.files.exists(path) {
+        let pcm = nz.engine.audio.reading(source)?
+        defer nz.engine.audio.Pcm.close(move pcm)
+        let made = nz.engine.audio.Making.new(path)?
+        defer nz.engine.audio.Making.close(move made)
+        clean(pcm.samples(), { frames => made.write(frames)? }, { p => progress(p)? })?
+        made.finish()?
+        let kinds: Vec<str> = []
+        for sound in nz.engine.stems.sources() {
+            for version in ["$sound.$VERSION", "$sound.${nz.engine.dereverb.VERSION}.$VERSION"] {
+                for kind in nz.engine.audio.with_blocks(version) { kinds.push(kind.clone()) }
+            }
+        }
+        nz.engine.audio.remove_older_versions(path, asset, kinds)
+    }
+    path
+}
+
+/// Cleans interleaved stereo `input`, handing the result to `out` in order. The output has exactly the input's length and
+/// every sound on the same sample. `progress` gets the share done once per second of sound; a failure of it stops the work.
+pub fn clean<S: nz.engine.audio.Sound>(input: S, out: ([f32]) -> () fails E, progress: (f32) -> () fails E) fails E {
+    let frames = input.count() / nz.model.CHANNELS
+    let left = Channel.new()
+    let right: Option<Channel> = if nz.engine.audio.is_mono(input) { .None } else { .Some(Channel.new()) }
+    let block: [f32; 480] = [0.0; 480]
+    let (one, other): ([f32; 480], [f32; 480]) = ([0.0; 480], [0.0; 480])
+    let interleaved: [f32; 960] = [0.0; 960]
+    let blocks = (frames + LATENCY + FRAME - 1) / FRAME
+    for index in 0..blocks {
+        let start = index * FRAME
+        fill(input, start, frames, 0, mut block)
+        left.frame(block, mut one)
+        if std.mem.take(mut right) is .Some(channel) {
+            fill(input, start, frames, 1, mut block)
+            channel.frame(block, mut other)
+            right = .Some(move channel)
+        } else {
+            other = one
+        }
+        let from_ = LATENCY - std.num.min(LATENCY, start)
+        let to = std.num.min(frames + LATENCY - std.num.min(start, frames + LATENCY), FRAME)
+        if from_ < to {
+            for i in from_..to {
+                interleaved[2 * (i - from_)] = one[i]
+                interleaved[2 * (i - from_) + 1] = other[i]
+            }
+            out(interleaved[0..2 * (to - from_)])?
+        }
+        if index % PROGRESS_BLOCKS == PROGRESS_BLOCKS - 1 { progress(index.to_f32() / blocks.to_f32())? }
+    }
+}
+
+/// A frame of one channel from `start` on, silence past the end.
+priv fn fill<S: nz.engine.audio.Sound>(input: S, start: u64, frames: u64, channel: u64, mut block: [f32; 480]) {
+    for i in 0..FRAME { block[i] = if start + i < frames { input.at((start + i) * 2 + channel) } else { 0.0 } }
+}
+
+/// How likely each 10 ms of interleaved stereo `input` is speech, 0 to 1, as RNNoise hears it.
+pub fn speech_likelihood<S: nz.engine.audio.Sound>(input: S) -> Vec<f32> { likelihood_within(input, 0, input.count() / 2) }
+
+/// `speech_likelihood` of frames `from_..to`.
+fn likelihood_within<S: nz.engine.audio.Sound>(input: S, from_: u64, to: u64) -> Vec<f32> {
+    let denoise = nz.engine.rnnoise.Denoise.new()
+    let (frame, ignored): ([f32; 480], [f32; 480]) = ([0.0; 480], [0.0; 480])
+    let out: Vec<f32> = []
+    for block in 0..(to - from_) / FRAME {
+        for i in 0..FRAME {
+            let at = (from_ + block * FRAME + i) * 2
+            let (l, r) = (input.at(at), input.at(at + 1))
+            frame[i] = ((if l.is_finite() { l } else { 0.0 }) + (if r.is_finite() { r } else { 0.0 })) / 2.0 * I16
+        }
+        out.push(denoise.frame(frame, mut ignored))
+    }
+    out
+}
+
+/// One channel through the whole chain.
+priv struct Channel {
+    high_pass: [nz.engine.loudness.Biquad; 3],
+    denoise: nz.engine.rnnoise.Denoise,
+    /// The high-passed frame before this one: the original in step with what RNNoise hands back.
+    dry: [f32; 480],
+    de_ess: DeEsser,
+}
+
+priv fn Channel.new() -> Channel {
+    Channel { high_pass: butterworth(), denoise: nz.engine.rnnoise.Denoise.new(), dry: [0.0; 480], de_ess: DeEsser.new() }
+}
+
+priv fn butterworth() -> [nz.engine.loudness.Biquad; 3] {
+    [high_pass(HIGH_PASS_HZ, BUTTERWORTH_Q[0]), high_pass(HIGH_PASS_HZ, BUTTERWORTH_Q[1]), high_pass(HIGH_PASS_HZ, BUTTERWORTH_Q[2])]
+}
+
+/// Takes one frame and gives back the frame before it, cleaned.
+priv fn Channel.frame(mut c: Channel, input: [f32; 480], mut out: [f32; 480]) {
+    let (filtered, scaled, denoised): ([f32; 480], [f32; 480], [f32; 480]) = ([0.0; 480], [0.0; 480], [0.0; 480])
+    for i in 0..FRAME {
+        let x = if input[i].is_finite() { input[i].to_f64() } else { 0.0 }
+        x = c.high_pass[0].run(x)
+        x = c.high_pass[1].run(x)
+        filtered[i] = c.high_pass[2].run(x).to_f32()
+        scaled[i] = filtered[i] * I16
+    }
+    let _ = c.denoise.frame(scaled, mut denoised)
+    for i in 0..FRAME { out[i] = c.de_ess.run((WET * denoised[i] / I16 + (1.0 - WET) * c.dry[i]).to_f64()).to_f32() }
+    c.dry = filtered
+}
+
+/// RBJ cookbook high-pass.
+priv fn high_pass(hz: f64, q: f64) -> nz.engine.loudness.Biquad {
+    let (sin, cos) = std.f64.sin_cos(std.f64.TAU * hz / nz.model.SAMPLE_RATE.to_f64())
+    let alpha = sin / (2.0 * q)
+    let a0 = 1.0 + alpha
+    let side = (1.0 + cos) / 2.0 / a0
+    nz.engine.loudness.Biquad { b0: side, b1: -(1.0 + cos) / a0, b2: side, a1: -2.0 * cos / a0, a2: (1.0 - alpha) / a0 }
+}
+
+/// Turns the sound down while the band above 4.5 kHz holds most of it, as it does in an s or sh, so sibilants soften by up to
+/// 6 dB. A gain and no filter on the sound itself: between sibilants it passes bit for bit, with no colour and no shift in
+/// time.
+priv struct DeEsser {
+    /// Two biquads, a 4th-order Butterworth, so vowels with bright formants stay out of the band.
+    band: [nz.engine.loudness.Biquad; 2],
+    band_power: f64,
+    power: f64,
+    gain: f64,
+    detect: f64,
+    falls: f64,
+    recovers: f64,
+}
+
+/// One-pole smoothing coefficients: power over 5 ms, the gain falling in 1 ms and recovering in 40 ms.
+priv fn smoothing(seconds: f64) -> f64 { 1.0 - std.f64.exp(-1.0 / (seconds * nz.model.SAMPLE_RATE.to_f64())) }
+
+priv fn DeEsser.new() -> DeEsser {
+    DeEsser {
+        band: [high_pass(SIBILANT_HZ, 0.541_196_100_146_197), high_pass(SIBILANT_HZ, 1.306_562_964_876_376_6)],
+        band_power: 0.0, power: 0.0, gain: 1.0, detect: smoothing(0.005), falls: smoothing(0.001), recovers: smoothing(0.040),
+    }
+}
+
+priv fn DeEsser.run(mut d: DeEsser, x: f64) -> f64 {
+    let first = d.band[0].run(x)
+    let band = d.band[1].run(first)
+    d.band_power += (band * band - d.band_power) * d.detect
+    d.power += (x * x - d.power) * d.detect
+    let target = 1.0f64
+    if d.power > DE_ESS_GATE && d.band_power > SIBILANT_SHARE * d.power {
+        let over_db = 10.0 * std.f64.log10(d.band_power / (SIBILANT_SHARE * d.power))
+        target = std.f64.pow(10.0, -std.f64.min(over_db * DE_ESS_SLOPE, DE_ESS_MAX_DB) / 20.0)
+    }
+    d.gain += (target - d.gain) * (if target < d.gain { d.falls } else { d.recovers })
+    if d.gain > 1.0 - 1e-9 { d.gain = 1.0 }
+    x * d.gain
+}

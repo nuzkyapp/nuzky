@@ -1,0 +1,40 @@
+namespace nz.engine.stretch
+
+/// `before` frames before the anchor's place and `after` after it, in buffers.
+priv fn play(tone: [f32], buffers: [(i64, i64)], before: i64, after: i64) -> Vec<f32> {
+    let stretch = Stretch.new(48_000, 1.25)
+    let out = std.Vec.filled<f32>((before + after).to_u64(), 0.0)
+    for (from_, to) in buffers {
+        stretch.reach(nz.engine.audio.Floats { samples: tone }, from_, to)
+        for at in from_..to { out[(at + before).to_u64()] = std.simd.f32x2.lane(stretch.frame(nz.engine.audio.Floats { samples: tone }, at, (0, 4_800_000)), 0) }
+    }
+    out
+}
+
+test "a steady tone stays steady on both sides of the anchor and across blocks" {
+    let tone = std.Vec.with_capacity<f32>(9_600_000)
+    for i in 0..4_800_000u64 {
+        let s = std.f64.sin(std.f64.TAU * 440.0 * i.to_f64() / 48_000.0).to_f32() * 0.25
+        tone.push(s)
+        tone.push(s)
+    }
+    let (before, after): (i64, i64) = (24_000, 576_000)
+    let whole = play(tone, [(-before, after)], before, after)
+    let backwards: Vec<(i64, i64)> = []
+    let i = after / 1000
+    while i > -before / 1000 {
+        i -= 1
+        backwards.push((i * 1000, (i + 1) * 1000))
+    }
+    let again = play(tone, backwards, before, after)
+    for i in 0..whole.len() { assert again[i] == whole[i] }
+    for index in 0..whole.len() / 2400 {
+        let sum: f32 = 0.0
+        for s in whole.view_of()[index * 2400..(index + 1) * 2400] { sum += s * s }
+        let rms = (sum / 2400.0).sqrt()
+        std.test.assert_msg((rms / (0.25 / std.f32.sqrt(2.0)) - 1.0).abs() < 0.02, "window $index is at $rms")
+    }
+    let late = Stretch.new(48_000, 1.25)
+    late.reach(nz.engine.audio.Floats { samples: tone }, 70 * 48_000, 70 * 48_000 + 1024)
+    std.test.assert_msg(late.found.len().to_i64() <= 2 * SPAN * BLOCK + 4, "${late.found.len()} pieces found")
+}

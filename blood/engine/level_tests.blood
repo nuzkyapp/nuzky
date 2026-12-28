@@ -1,0 +1,28 @@
+namespace nz.engine.level
+
+/// Blocks of a sound at `lufs` with the peak `peak` dBFS, and `clap` in the middle one.
+priv fn blocks(n: u64, lufs: f64, peak: f64, clap: f64) -> Vec<[f32; 2]> {
+    let power = std.f64.pow(10.0, (lufs + 0.691) / 10.0).to_f32()
+    [[power, std.f64.pow(10.0, (if b == n / 2 { clap } else { peak }) / 20.0).to_f32()] for b in 0..n]
+}
+
+priv fn db(gain: f32) -> f64 { 20.0 * std.f64.log10(gain.to_f64()) }
+
+/// Loudness of `blocks` played at `gains`.
+priv fn played(blocks: [[f32; 2]], gains: [f32]) -> f64 {
+    integrated([blocks[b][0].to_f64() * gains[b].to_f64() * gains[b].to_f64() for b in 0..blocks.len()]) ?? 0.0
+}
+
+test "match loudness lands on the target and holds peaks under the ceiling" {
+    let take = blocks(1_000, -30.0, -18.0, -3.0)
+    let Levels { match_db, gains } = levels(take, true, 0.0)
+    assert ((match_db ?? 0.0) - 14.0).abs() < 0.01
+    assert (played(take, gains) - MATCH_LUFS).abs() < 0.1
+    for b in [499u64, 500, 501] {
+        let clap = db(gains[b]) + db(take[b][1])
+        std.test.assert_msg(clap <= CEILING_DB + 1e-6, "the clap peaks at $clap dBFS")
+    }
+    assert (db(gains[526]) - 14.0).abs() < 0.01 && (db(gains[495]) - 14.0).abs() < 0.01
+    assert levels(blocks(1_000, -90.0, -80.0, -80.0), true, 0.0).match_db is .None
+    assert ((levels(blocks(1_000, -8.0, -1.0, -1.0), true, 0.0).match_db ?? 0.0) + 8.0).abs() < 0.01
+}
