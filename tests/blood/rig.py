@@ -191,11 +191,12 @@ class Person(App):
 
     def becomes(self, fits, what, seconds=40):
         """Waits for the preview to show what `fits`, as after an agent's edit whose shaders are new to this computer; answers the picture."""
-        end = time.monotonic() + seconds
-        while not fits(shown := self.picture()):
+        end, before = time.monotonic() + seconds, self.picture()
+        while not fits(shown := self.picture()) or changed(before, shown) > 0:
             if time.monotonic() > end:
                 raise Failed(f"{what} does not show in the preview")
-            time.sleep(0.1)
+            before = shown
+            time.sleep(0.3)
         return shown
 
     def pick(self, clip):
@@ -403,6 +404,11 @@ def of_the_moment(shown, path, seconds, what):
     alike(shown, frame(path, seconds), what)
     here, before, after = (float(apart(shown, frame(path, seconds, n)).mean()) for n in (0, -1, 1))
     assert here <= min(before, after), f"{what} is another frame: {here:.2f} off, the frame before {before:.2f}, the one after {after:.2f}"
+
+
+def load():
+    """How busy the computer is, for journeys that measure time."""
+    return f"at a load of {os.getloadavg()[0]:.0f} on {os.cpu_count()} cores"
 
 
 def agree(app, file, *times, most=0.02):

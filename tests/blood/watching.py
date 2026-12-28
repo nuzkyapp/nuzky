@@ -4,7 +4,7 @@ import os
 import time
 
 from app import clips
-from rig import MEDIA, ROOT, SAMPLE, SECOND, Person, alike, ffmpeg, frame, journey, of_the_moment, place, probe
+from rig import MEDIA, ROOT, SAMPLE, SECOND, Person, alike, ffmpeg, frame, journey, load, of_the_moment, place, probe
 
 
 def add(app, *names):
@@ -87,7 +87,7 @@ def hdr():
 def preview_copies():
     from e2e.proxy import aged, phone_clip
     phone_clip(place() / "phone.mov", 3)
-    phone_clip(place() / "long.mov", 6, loops=19)
+    phone_clip(place() / "long.mov", 6, loops=9)
     with Person() as app:
         app.begin(place() / "phone.mov")
         folder = app.home / "Library/Caches/nuzky/proxy"
@@ -151,7 +151,7 @@ def smooth_playback():
         last = app.state()
         took = time.monotonic() - began
         shown, passed = last["framesShown"] - first["framesShown"], (last["timeUs"] - first["timeUs"]) / SECOND
-        assert abs(passed - took) < 0.1 and abs(shown - passed * 30) <= 3, f"{shown} frames and {passed:.2f} s in {took:.2f} s"
+        assert abs(passed - took) < 0.1 and abs(shown - passed * 30) <= 3, f"{shown} frames and {passed:.2f} s in {took:.2f} s {load()}"
 
 
 @journey("without a graphics card the preview says what to do, and once one opens the picture comes back without a restart and the export works")
@@ -319,7 +319,7 @@ def long_project():
                 do()
             app.until(what, ready, 60)
             took[what] = round(time.monotonic() - began, 2)
-            assert took[what] < most, took
+            assert took[what] < most, f"{took} {load()}"
 
         app.leave()
         app.again()
@@ -339,7 +339,7 @@ def long_project():
         speed = app.pace(8)
         rate = (app.state()["framesShown"] - shown) / (time.monotonic() - began)
         took["frames a second"] = round(rate, 1)
-        assert 0.95 < speed < 1.05 and rate > 24, (speed, took)
+        assert 0.95 < speed < 1.05 and rate > 24, f"it plays at {speed:.3f} of real time, {took} {load()}"
         app.key("Space")
         began = time.monotonic()
         file = app.export("long.mp4")

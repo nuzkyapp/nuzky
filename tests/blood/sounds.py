@@ -56,6 +56,7 @@ def sound_effects():
         app.ask("double_click", key="sound-nuzky:whoosh")
         app.until("the first sound", lambda s: starts() == [0])
         app.go(3 * SECOND)
+        app.ask("hover", key="sound-nuzky:whoosh")
         app.click("row-nuzky:whoosh/add")
         app.until("the second sound", lambda s: starts() == [0, 3 * SECOND])
         app.key("Ctrl+Z")

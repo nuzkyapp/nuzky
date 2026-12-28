@@ -25,6 +25,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 FILES = ("editing", "watching", "exporting", "drawing", "home", "talking", "seeing", "sounds", "extras", "agents", "panel", "program")
 SIDE_BY_SIDE = 3
 GOING = set()
+SAID = "It took: "
 
 
 def end(process):
@@ -59,7 +60,7 @@ def run(name, journey, app, out):
     lines = (place / "journey.txt").read_text(errors="replace").strip().splitlines() or [""]
     if process.returncode == 0:
         shutil.rmtree(place)
-        return True, f"ok   {name} {took:.0f} s: {journey['proves']}{lines[-1] and f' ({lines[-1]})'}"
+        return True, f"ok   {name} {took:.0f} s: {journey['proves']}{f' ({lines[-1][len(SAID):]})' if lines[-1].startswith(SAID) else ''}"
     why = f"longer than {journey['limit']} s" if took >= journey["limit"] else lines[-1]
     shutil.rmtree(place / "app/data/models", ignore_errors=True)
     return False, f"FAIL {name} {took:.0f} s: {why[:500]} ({place})"
@@ -72,7 +73,7 @@ def main(words):
         signal.signal(signal.SIGTERM, lambda *_: sys.exit("told to stop"))
         try:
             if said := rig.JOURNEYS[words[1]]["run"]():
-                print(said)
+                print(f"{SAID}{said}")
         except Exception as why:
             traceback.print_exc()
             at = traceback.extract_tb(why.__traceback__)
@@ -89,7 +90,7 @@ def main(words):
     app, names = pathlib.Path(words[0]).resolve(), words[1:] or list(rig.JOURNEYS)
     if unknown := [n for n in names if n not in rig.JOURNEYS]:
         sys.exit(f"no journey is called {', '.join(unknown)}; --list names them")
-    out = pathlib.Path(tempfile.mkdtemp(prefix="nz-", dir="/private/tmp"))
+    out = pathlib.Path(tempfile.mkdtemp(prefix="nuzky-journeys-", dir="/private/tmp"))
     began, good = time.monotonic(), 0
     together = sorted((n for n in names if not rig.JOURNEYS[n]["alone"]), key=lambda n: -rig.JOURNEYS[n]["limit"])
     alone = [n for n in names if rig.JOURNEYS[n]["alone"]]
