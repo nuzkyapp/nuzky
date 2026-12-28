@@ -290,6 +290,7 @@ test "screens-topbar-export: the capsule of a running export opens its popover, 
         t.backend.job("export:1", "cancelled", kind: "export")
         t.settle()
         assert !t.d.shows("export-popover") && !t.d.shows("export-capsule") && t.d.shows("export")
+        t.d.state.jobs = []
         open(mut t)?
         rest(mut t)
         t.click("export-start")?
@@ -422,12 +423,11 @@ test "plugin_autorun: the dialog waits for the plugins before an export, and Can
         t.key("Esc")
         assert t.d.shows("export-dialog")
         t.click("export-cancel")?
+        t.backend.off()
         t.backend.release(mut t.d.state)
         t.settle()
         assert exports(t) == 0 && dialog(t).contains("Export cancelled. No file was written.") && t.d.on("export-start")?.name == "Export"
-        t.backend.off()
         t.click("export-start")?
-        if exports(t) != 1 { let _ = dbg(dialog(t)); let _ = dbg("held ${t.backend.count({ r => r is .RunPlugin { .. } })} waits ${nz.ui.plugin_runs.export_waits(t.d.state)} ${t.d.state.pending()}") }
         assert exports(t) == 1 && !t.d.shows("export-dialog")
     }
 }

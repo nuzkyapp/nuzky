@@ -153,6 +153,7 @@ priv fn gallery(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         u.col("gallery-problem", around) { mut u =>
             says(mut u, if why.starts_with("OFFLINE") { nz.ui.icons.WIFI_OFF } else { nz.ui.icons.ALERT_CIRCLE }, 26.0, p.title, p.detail)
             if p.retry { u.shape("", w: .Px(1.0), h: .Px(12.0)); u.button("gallery-again", "Try again", nz.ui.gallery.me(.Load { refresh: true }), h: 28.0, size: 12.0) }
+            if why.starts_with("GALLERY_NEWER") { u.shape("update-gap", w: .Px(1.0), h: .Px(12.0)); nz.ui.updates.update_button(e, mut u, 32.0, 13.0, 16.0) }
         }
         return
     }

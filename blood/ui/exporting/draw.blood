@@ -140,7 +140,7 @@ priv fn timelines(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                     }
                 }
             }
-            if full.len() > 2 { u.row("all-at", w: .Hug) { mut u => u.button("timelines-all", if all { "Only the open one" } else { "Select all" }, me(.PickAll), look: .Ghost, h: 24.0, size: 12.0, side: .Some(6.0)) } }
+            if full.len() > 2 { u.stack("all-at", w: .Fill, h: .Px(24.0)) { mut u => u.put("beside", nz.ui.kit.Spot { x: -6.0, y: 0.0, w: 160.0, h: 24.0 }, nz.ui.kit.Lay {}) { mut u => u.button("timelines-all", if all { "Only the open one" } else { "Select all" }, me(.PickAll), look: .Ghost, h: 24.0, size: 12.0, side: .Some(6.0)) } } }
             if several(e) && !picked.is_empty() { u.label(if picked.len() == 1 { "Saves 1 file, named after its timeline" } else { "Saves ${picked.len()} files, each named after its timeline" }, QUIET) }
         }
     }
@@ -189,10 +189,10 @@ priv const MENU_W: f32 = 448.0
 priv fn form(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, waits: bool) {
     let s: view State = e.screens.exporting
     let rests: Option<str> = if waits { .Some("The export starts when it's done.") } else if s.saved is .Some(_) { .Some("The captions are saved") } else { .None }
-    u.locked("export-form", rests.clone(), nz.ui.kit.Lay { w: .Fill, dim: if rests is .Some(_) { 0.5 } else { 1.0 } }) { mut u =>
+    u.locked("export-form", rests.clone(), nz.ui.kit.Lay { w: .Fill }) { mut u => u.col("form-in", w: .Fill, dim: if rests is .Some(_) { 0.5 } else { 1.0 }) { mut u =>
         nz.ui.export_file.rows(e, mut u, me(.Start), !several(e))
         match s.what { .Audio => sound(e, mut u, rests is .None), .Recap => recap(e, mut u), _ => video(e, mut u) }
-    }
+    } }
 }
 
 priv fn sound(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, free: bool) {
@@ -343,7 +343,7 @@ priv fn video(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     beside(e, mut u, o, many)
     u.shape("advanced-gap", w: .Fill, h: .Px(14.0))
     u.shape("advanced-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
-    u.col("advanced-at", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => advanced(e, mut u, m) }
+    u.col("advanced-at", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.called("export-advanced-all"); advanced(e, mut u, m) }
 }
 
 /// The captions and chapters files that go beside the video.

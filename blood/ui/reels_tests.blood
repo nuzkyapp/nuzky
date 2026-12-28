@@ -174,7 +174,7 @@ test "reels: the AI's moments show up live, two are checked, one is trimmed by w
         t.click("reel-r1")?
         t.click("export-r1")?
         t.settle()
-        assert t.d.state.title().contains("Moment 1") && !nz.ui.reels.open(t.d.state) && t.d.state.exports.open && t.d.state.exports.preset == .Some("reels")
+        assert t.d.state.title().contains("Moment 1") && !nz.ui.reels.open(t.d.state) && t.d.state.exports.open && t.d.on("export-preset")?.name == "Preset: Reels & TikTok"
         t.d.state.exports.open = false
         t.d.redraw()
         t.backend.shelf.kept = [("/projects/talk.nuzky", move source)]

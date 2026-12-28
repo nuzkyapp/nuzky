@@ -138,8 +138,9 @@ pub struct Frame<M> {
     submenus: Vec<u64> = []
     seen_toasts: Vec<(u64, ui.Id)> = []
     layers: Vec<ui.Id> = []
-    /// The places Tab stays in, those of a `Ui.spotlight`; everywhere without any.
-    fence: Vec<Spot> = []
+    /// Where Tab stays while a `Ui.spotlight` is drawn: the card over the dim, the part in the light, and how many stops were
+    /// drawn before the dim; everywhere without one.
+    fence: Option<(Spot, Option<Spot>, u64)> = .None
     pictures: Vec<str> = []
     shown: Vec<str> = []
     films: Vec<str> = []

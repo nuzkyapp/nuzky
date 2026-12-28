@@ -647,7 +647,9 @@ priv fn show_tip<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, frame: Fr
     let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
     let hovered = scene.hovered()
     let found: Option<u64> = .None
-    if !away {
+    // What waits under a spotlight's dim says nothing.
+    let dimmed = if frame.fence is .Some((card, light, _)) { top == 0 && !within(card, x, y) && !(light is .Some(l) && within(l, x, y)) } else { false }
+    if !away && !dimmed {
         for k in 0..frame.tips.len() {
             if frame.tips[k].layer < top { continue }
             if frame.tips[k].id == hovered { found = .Some(k); break }
@@ -814,19 +816,24 @@ fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u
     g.runner.invalidate_all()
 }
 
-/// The stops of Tab: all of them, or in a spotlight those in its places, in the order of the places.
+/// The stops of Tab: all of them, or in a spotlight those of its card, then those in the light that the card does not cover.
 priv fn fenced<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64) -> Vec<Stop> {
     let all = g.frames[i].stops.clone()
-    let fence = g.frames[i].fence.clone()
-    if fence.is_empty() || g.frames[i].layers.len() > 0 { return all }
-    let out: Vec<Stop> = []
-    for f in fence { for s in all {
+    let .Some((card, light, under)) = g.frames[i].fence else { return all }
+    if g.frames[i].layers.len() > 0 { return all }
+    let (out, lit): (Vec<Stop>, Vec<Stop>) = ([], [])
+    for n in 0..all.len() {
+        let s = all[n]
         let r = g.place_in(if i == 0 { nz.ui.Win.Main } else { .Preview }, s.id)
+        if r.w <= 0.0 { continue }
         let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
-        if r.w > 0.0 && x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h && !out.any({ o => o.id == s.id }) { out.push(s) }
-    } }
+        if within(card, x, y) { if n >= under { out.push(s) } } else if light is .Some(l) { if n < under && within(l, x, y) { lit.push(s) } }
+    }
+    out.append_move(move lit)
     out
 }
+
+priv fn within(s: Spot, x: f32, y: f32) -> bool { x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h }
 
 priv fn next_stop(stops: Vec<Stop>, from: ui.Id, back: bool, layer: u32) -> Option<ui.Id> {
     let list: Vec<ui.Id> = []
