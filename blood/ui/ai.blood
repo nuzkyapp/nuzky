@@ -1,0 +1,235 @@
+/// The AI panel: its header with the agent and its chats, the conversation, and the field to write in. The frame places it,
+/// `nz.ui.dock` says where and `nz.ui.agent` holds the conversation.
+namespace nz.ui.ai
+
+pub const PLACE: nz.ui.Place = .Ai
+
+pub struct State {
+    /// The list of the project's chats is in the conversation's place.
+    pub listing: bool = false
+    /// What was folded or unfolded against how it stands by itself, by key.
+    turned: Vec<str> = []
+    /// Enter that cannot send says why for a moment, instead of doing nothing.
+    why: Option<str> = .None
+    why_serial: u64 = 0
+    /// What was copied a moment ago, by the key of its button.
+    copied: str = ""
+    copied_serial: u64 = 0
+    /// The agent whose versions or steps are unfolded in a team that is done, by the item.
+    unfolded: Option<(u64, u64)> = .None
+    /// The pictures of attachments that were asked for.
+    asked: u64 = 0
+}
+
+pub enum Msg {
+    List { on: bool }
+    /// Opens a chat of the list, or goes back to the open one.
+    Open { id: str }
+    Turn { key: str }
+    Unfold { item: u64, member: Option<u64> }
+    Submit { about: nz.ui.agent.About }
+    WhyGone { serial: u64 }
+    Copy { key: str, text: str }
+    CopyGone { serial: u64 }
+    Latest { key: str }
+    /// A line of what a run changed: the clips it is about and where they are, on their timeline.
+    Go { timeline: Option<str>, ids: Vec<str>, at_us: Option<i64> }
+    GoOn { ids: Vec<str>, at_us: Option<i64> }
+    ShowFile { path: str }
+    Web { page: nz.app.api.WebPage }
+    CopyLink { url: str }
+    Answer { kind: nz.app.model_question.ModelKind, download: bool }
+    StopDownload { job: str }
+    CoverModels
+    /// "Finish this draft in my style" and the other starting points.
+    Starter { text: str }
+    Style
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Ai(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.page is .Editor }
+
+/// How large the panel is drawn: its width and height.
+@derive(Copy) struct Room { w: f32, h: f32 }
+
+/// The names of its keys: the panel lifted out of its place is drawn a second time, without controls that work.
+const HEAD: f32 = 48.0
+
+priv fn look(floats: bool) -> nz.ui.kit.Lay { nz.ui.kit.Lay { w: .Fill, h: .Fill, line: nz.ui.kit.white(if floats { 0.12 } else { 0.07 }) } }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let d = nz.ui.dock.layout(e)
+    let tall = e.window.1 - nz.ui.layout.TOP_BAR - nz.ui.layout.MARGIN
+    match d.mode {
+        .Float => {
+            let r = nz.ui.dock.lifted(e) ?? d.float
+            u.put("ai-float", nz.ui.kit.Spot { x: r.x, y: r.y, w: r.w, h: r.h }, nz.ui.kit.Lay { radius: 12.0, shadow: nz.ui.kit.Shadow { dy: 18.0, blur: 50.0, a: 0.55 }, fill: nz.ui.kit.PANEL }) { mut u =>
+                panel(e, .Project, Room { w: r.w, h: r.h }, true, false, mut u)
+                edges(r, mut u)
+            }
+        }
+        .Inspector => {
+            let w = (if nz.ui.frame_inspector(e) is .Some(r) { r.w } else { 332.0 }) - nz.ui.layout.MARGIN
+            if nz.ui.dock.hosts_inspector(e) && !nz.ui.dock.is_lifted(e) { beside_inspector(e, mut u) } else { panel(e, .Project, Room { w, h: tall }, false, nz.ui.dock.is_lifted(e), mut u) }
+        }
+        _ => panel(e, .Project, Room { w: d.width, h: tall }, false, nz.ui.dock.is_lifted(e), mut u)
+    }
+}
+
+/// The panel while it is dragged out of a column, under the pointer.
+pub fn lifted_panel(e: nz.ui.Editor, r: nz.ui.dock.Rect, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if nz.ui.dock.layout(e).mode is .Float { return }
+    u.put("ai-lifted", nz.ui.kit.Spot { x: r.x, y: r.y, w: r.w, h: r.h }, nz.ui.kit.Lay { radius: 12.0, shadow: nz.ui.kit.Shadow { dy: 18.0, blur: 50.0, a: 0.55 }, fill: nz.ui.kit.PANEL }) { mut u => panel(e, .Project, Room { w: r.w, h: r.h }, true, false, mut u) }
+}
+
+/// The panel, about the open project or on the Your style page about the creator's style. `ghost`: it is lifted out of its
+/// place, where only what is being dragged stays.
+fn panel(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, floats: bool, ghost: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.pane("ai", look(floats)) { mut u =>
+        header(e, about, r, ghost, mut u)
+        if ghost { return }
+        u.shape("head-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        if e.screens.ai.listing && about is .Project { chats(e, r, mut u) } else {
+            conversation(e, about, r, mut u)
+            composer(e, about, r, mut u)
+        }
+    }
+}
+
+/// The panel beside the Your style page: it stays there, and messages are about the style.
+pub fn beside_style(e: nz.ui.Editor, w: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { panel(e, .Style, Room { w, h }, false, false, mut u) }
+
+/// The column the panel shares with the inspector while it shows the inspector: the grip, the switch and Close AI over it.
+priv fn beside_inspector(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.pane("ai", look(false)) { mut u =>
+        header(e, .Project, Room { w: 0.0, h: 0.0 }, false, mut u)
+        u.shape("head-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        u.col("inspector", w: .Fill, h: .Fill) { mut u => nz.ui.screens.hang(.Inspector, e, mut u) }
+    }
+}
+
+/// The edges and corners that resize the floating panel; the bottom right corner has the keyboard too.
+priv fn edges(r: nz.ui.dock.Rect, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (w, h) = (r.w, r.h)
+    let all: [(str, nz.ui.dock.Sides, nz.ui.kit.Spot); 7] = [
+        ("l", nz.ui.dock.Sides { left: true }, nz.ui.kit.Spot { x: 0.0, y: 12.0, w: 6.0, h: h - 24.0 }), ("r", nz.ui.dock.Sides { right: true }, nz.ui.kit.Spot { x: w - 6.0, y: 12.0, w: 6.0, h: h - 24.0 }),
+        ("t", nz.ui.dock.Sides { top: true }, nz.ui.kit.Spot { x: 12.0, y: 0.0, w: w - 24.0, h: 6.0 }), ("b", nz.ui.dock.Sides { bottom: true }, nz.ui.kit.Spot { x: 12.0, y: h - 6.0, w: w - 24.0, h: 6.0 }),
+        ("lt", nz.ui.dock.Sides { left: true, top: true }, nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 12.0, h: 12.0 }), ("rt", nz.ui.dock.Sides { right: true, top: true }, nz.ui.kit.Spot { x: w - 12.0, y: 0.0, w: 12.0, h: 12.0 }),
+        ("lb", nz.ui.dock.Sides { left: true, bottom: true }, nz.ui.kit.Spot { x: 0.0, y: h - 12.0, w: 12.0, h: 12.0 }),
+    ]
+    for (key, sides, at) in all { u.put("edge-$key", at, nz.ui.kit.Lay {}) { mut u => u.drag_area("ai-resize-$key", nz.ui.kit.Lay { w: .Fill, h: .Fill }, { d => sized(sides, d) }) { mut _u => } } }
+    let grow: Vec<(ui.KeyIn, f32, f32)> = [(.Right, 24.0, 0.0), (.Left, -24.0, 0.0), (.Down, 0.0, 24.0), (.Up, 0.0, -24.0)]
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
+    for (k, dw, dh) in grow { keys.push(nz.ui.kit.on_key(k, nz.ui.dock.me(.Grow { dw, dh }))); keys.push(nz.ui.kit.on_shift(k, nz.ui.dock.me(.Grow { dw: dw * 4.0, dh: dh * 4.0 }))) }
+    let sides = nz.ui.dock.Sides { right: true, bottom: true }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Separator, tip: "Drag to resize. With the keyboard, ←/→ change the width and ↑/↓ the height.", keys, ring: -2.0, ring_radius: .Some(4.0) }
+    u.put("edge-rb", nz.ui.kit.Spot { x: w - 12.0, y: h - 12.0, w: 12.0, h: 12.0 }, nz.ui.kit.Lay {}) { mut u => u.grab("ai-resize", "Resize AI panel", nz.ui.kit.Lay { w: .Fill, h: .Fill }, move how, .Do(.Nothing), { d => sized(sides, d) }) { mut _u => } }
+}
+
+fn sized(sides: nz.ui.dock.Sides, d: nz.ui.kit.Drag) -> Option<nz.ui.Msg> {
+    match d.kind {
+        .Start => .Some(nz.ui.dock.me(.Resize { sides, dx: 0.0, dy: 0.0, start: true }))
+        .Move => .Some(nz.ui.dock.me(.Resize { sides, dx: d.dx, dy: d.dy, start: false }))
+        _ => .None
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .List { on } => {
+            e.screens.ai.listing = on
+            if on { nz.ui.agent.load_chats(mut e); e.cmds.focus_or("chat-${open_chat_place(e)}", "chat-0") } else { e.cmds.focus("ai-field") }
+        }
+        .Open { id } => { if e.screens.agent.chat != .Some(id.clone()) { nz.ui.agent.update(mut e, .OpenChat { id, epoch: .None }) }; update(mut e, .List { on: false }) }
+        .Turn { key } => if e.screens.ai.turned.contains(key) { e.screens.ai.turned.retain { k => k != key } } else { e.screens.ai.turned.push(key) }
+        .Unfold { item, member } => e.screens.ai.unfolded = if member is .Some(m) && e.screens.ai.unfolded == .Some((item, m)) { .None } else if member is .Some(m) { .Some((item, m)) } else { .None }
+        .Submit { about } => submit(mut e, about)
+        .WhyGone { serial } => if serial == e.screens.ai.why_serial { e.screens.ai.why = .None }
+        .Copy { key, text } => {
+            e.cmds.copy_text(text)
+            e.screens.ai.copied = key
+            e.screens.ai.copied_serial += 1
+            e.cmds.after(1500, me(.CopyGone { serial: e.screens.ai.copied_serial }))
+        }
+        .CopyGone { serial } => if serial == e.screens.ai.copied_serial { e.screens.ai.copied = "" }
+        .Latest { key } => e.cmds.scroll(key, 10_000_000.0)
+        .Go { timeline, ids, at_us } => {
+            let elsewhere = timeline is .Some(id) && e.snap is .Some(s) && nz.ui.timeline_views.open_id(s) != id && s.timelines.any({ t => t.id == id })
+            if elsewhere { if timeline is .Some(id) { e.act(.OpenTimeline { id }); e.when_idle(me(.GoOn { ids, at_us })) } } else { go(mut e, ids, at_us) }
+        }
+        .GoOn { ids, at_us } => go(mut e, ids, at_us)
+        .ShowFile { path } => e.ask_app(.ShowInFolder { path: path.clone() }, me(.ShowFile { path }))
+        .Web { page } => e.ask_app(.OpenWebPage { page }, me(.Web { page }))
+        .CopyLink { url } => { e.cmds.copy_text(url); e.news(nz.ui.web_page.COPIED) }
+        .Answer { kind, download } => answer(mut e, kind, download)
+        .StopDownload { job } => e.ask(.CancelJob { id: job })
+        .CoverModels => nz.ui.agent.get_cover_models(mut e)
+        .Starter { text } => start_with(mut e, text)
+        .Style => ()
+    }
+}
+
+/// Where the open chat stands in the list.
+priv fn open_chat_place(e: nz.ui.Editor) -> u64 {
+    if e.screens.agent.chats is .Some(all) { for i in 0..all.len() { if e.screens.agent.chat == .Some(all[i].id.clone()) { return i } } }
+    0
+}
+
+priv fn go(mut e: nz.ui.Editor, ids: Vec<str>, at_us: Option<i64>) {
+    if !ids.is_empty() {
+        let there: Vec<str> = []
+        if e.project() is .Some(p) { for id in ids { if p.clip(id) is .Some(_) { there.push(id.clone()) } } }
+        e.select(move there)
+    }
+    if at_us is .Some(at) { e.seek(at) }
+}
+
+/// Enter in the field, or Send: what the panel or the tour's demo says about it when it cannot go.
+priv fn submit(mut e: nz.ui.Editor, about: nz.ui.agent.About) {
+    let s: view nz.ui.agent.State = e.screens.agent
+    if s.draft.trim() == "" && !s.thumbnail && s.attachments.is_empty() { return }
+    let why: Option<str> = if is_demo(e, about) { nz.ui.demo.blocked(e) } else if s.attaching > 0 { .Some("Wait until the attachment is added") } else if nz.ui.agent.is_busy(e) { nz.ui.agent.steer_blocked(e) } else { nz.ui.agent.blocked(e, s.thumbnail) }
+    if why is .Some(_) {
+        e.screens.ai.why = why
+        e.screens.ai.why_serial += 1
+        e.cmds.after(3000, me(.WhyGone { serial: e.screens.ai.why_serial }))
+        return
+    }
+    e.screens.ai.why = .None
+    if is_demo(e, about) { nz.ui.demo.update(mut e, .Send) } else { nz.ui.agent.update(mut e, .Submit { about }) }
+}
+
+/// The tour's scripted turn: its request is sent as written, by no agent, so nothing names or configures one.
+fn is_demo(e: nz.ui.Editor, about: nz.ui.agent.About) -> bool { e.screens.agent.demo && about is .Project }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .ShowFile { path } => if answer is .Failed { .. } { e.say_error("Can't find ${nz.ui.agent_steps.base_name(path)}. Ask the AI where it saved it.") }
+        .Web { .. } => if answer is .Failed { message } { failed_page(mut e, message) }
+        _ => ()
+    }
+}
+
+/// The browser did not open: its address, with Copy link.
+priv fn failed_page(mut e: nz.ui.Editor, message: str) {
+    let at = message.find("https://") catch { std.NotFound { .. } => { e.error(message); return } }
+    let end = at
+    while end < message.len() && message.byte(end) > 32u8 { end += 1 }
+    let url = "${message[at..end]}"
+    nz.ui.web_page.toast(mut e.cmds, url, me(.CopyLink { url: url.clone() }))
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if e.screens.ai.listing && nz.ui.agent.is_busy(e) { e.screens.ai.listing = false }
+    if news is .Opened { e.screens.ai = State {} }
+}
+
+/// The previews of attachments, made from their data once they show.
+pub fn wanted(mut e: nz.ui.Editor, picture: str) {
+    if !picture.starts_with("attached:") { return }
+    let url: Option<str> = .None
+    for a in e.screens.agent.attachments { if preview_of(a) == picture { url = a.preview.clone() } }
+    for it in e.screens.agent.items { if it is .User(m) { for a in m.attachments { if preview_of(a) == picture { url = a.preview.clone() } } } }
+    e.pictures.give(picture, if url is .Some(data) { nz.ui.attached_pictures.read(data) } else { .None })
+}

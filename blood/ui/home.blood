@@ -1,0 +1,424 @@
+/// The home screen: every project as a card, the collections beside them, Your style, the templates, CapCut's drafts and the
+/// first start. The open project stays behind it.
+namespace nz.ui.home
+
+pub const PLACE: nz.ui.Place = .Home
+
+/// What the open menu is about.
+pub enum Menu { Sort, New, Card { path: str }, Selected, Collection { id: str }, Draft { path: str } }
+
+/// A press on a card that may become a drag of it and of what is selected with it.
+struct Press { path: str, x: f32, y: f32, add: bool, shift: bool }
+
+/// Cards dragged onto a collection; `over` is the collection under the pointer.
+pub struct Dragged { pub paths: Vec<str>, pub x: f32, pub y: f32, pub over: Option<str> = .None }
+
+pub struct State {
+    /// How many steps of Get set up are done, and of how many, once it is known.
+    pub setup_steps: Option<(u64, u64)> = .None
+    /// How many suggestions wait on Your style.
+    pub suggestions: u64 = 0
+    /// What the launcher handed over to search for.
+    pub query: str = ""
+    pub menu: Option<Menu> = .None
+    pub press: Option<Press> = .None
+    pub drag: Option<Dragged> = .None
+    /// Where Tab lands among the cards, and among the drafts.
+    pub stop: Option<str> = .None
+    pub draft_stop: Option<str> = .None
+    /// The projects a collection being named is for, none for one made from the sidebar; None while no new one is named.
+    pub creating: Option<Vec<str>> = .None
+    /// The collection being renamed, and what is typed for it or for the new one.
+    pub renaming: Option<str> = .None
+    pub name: str = ""
+    /// How many cards stand in a row, which the frame says for the arrow keys.
+    per_row: u64 = 4
+}
+
+pub enum Msg {
+    Open { path: str }
+    Toggle { path: str, span: bool }
+    Touched { path: str, x: f32, y: f32, add: bool, shift: bool }
+    Moved { x: f32, y: f32 }
+    Let { x: f32, y: f32 }
+    Cancelled
+    Key { path: str, chord: str }
+    CardMenu { path: str, x: f32, y: f32, end: bool, keyboard: bool }
+    /// Opens a menu under a control: its right edge and its foot, or its left edge and its top for one that opens upwards.
+    OpenMenu { menu: Menu, x: f32, y: f32, end: bool, above: bool }
+    PerRow { cards: u64 }
+    Over { id: Option<str> }
+    ClearSearch
+    Escape
+    Undo
+    Back
+    /// Opens the launcher with a text already in it.
+    Launch { text: str }
+    StyleChat
+    NewCollection { paths: Vec<str> }
+    StartRename { id: str }
+    Name { text: str }
+    EndName { keep: bool }
+    SaveTemplate { path: str }
+    /// ↑ and ↓ in the sidebar, and the arrows among the drafts.
+    Focus { key: str }
+    FocusDraft { key: str }
+    Tour
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Home(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.page is .Home }
+
+/// The room at the sides of the projects: from the sidebar and from the window's edge.
+const LEFT: f32 = 32.0
+const RIGHT: f32 = 40.0
+const GAP: f32 = 20.0
+
+/// What the pointer does on a card: a press opens it, one with Shift or Cmd selects, and moving on drags it.
+pub fn touched(path: str, t: nz.ui.kit.Touch, pressed: bool) -> Option<nz.ui.Msg> {
+    let (x, y) = (t.left + t.x, t.top + t.y)
+    match t.kind {
+        .Down { .. } => .Some(me(.Touched { path: path.clone(), x, y, add: t.add, shift: t.shift }))
+        .Move => if pressed { .Some(me(.Moved { x, y })) } else { .None }
+        .Up => if pressed { .Some(me(.Let { x, y })) } else { .None }
+        .Cancel => if pressed { .Some(me(.Cancelled)) } else { .None }
+        _ => .None
+    }
+}
+
+priv const CARD_KEYS: [str; 16] = ["→", "←", "↓", "↑", "Home", "End", "Enter", "Space", "Shift+Space", "F2", "Delete", "Backspace", "Ctrl+A", "Ctrl+D", "Esc", "Shift+Enter"]
+
+/// The arrows move between the cards by where they sit, Enter opens, Space selects.
+pub fn keyed(path: str, k: nz.ui.keys.Press) -> Option<nz.ui.Msg> {
+    for chord in nz.ui.keys.chords_of(k) { for own in CARD_KEYS { if own == chord { return .Some(me(.Key { path: path.clone(), chord: chord.clone() })) } } }
+    .None
+}
+
+pub fn focus_card(mut e: nz.ui.Editor, path: str) { e.screens.home.stop = .Some(path.clone()); e.cmds.focus("card-$path") }
+
+/// The projects shown, in their order, and the title over each group; a search shows those whose name matches.
+pub struct Group { pub title: str, pub items: Vec<nz.app.library.Entry> }
+
+priv fn by_name(a: str, b: str) -> Ordering {
+    let (x, y) = (nz.ui.settings.fold(a), nz.ui.settings.fold(b))
+    let (i, j): (u64, u64) = (0, 0)
+    while i < x.len() && j < y.len() {
+        let (p, q) = (x.byte(i), y.byte(j))
+        if digit(p) && digit(q) {
+            let (m, n) = (number(x, mut i), number(y, mut j))
+            if m != n { return m.cmp(n) }
+            continue
+        }
+        if p != q { return p.cmp(q) }
+        i += 1
+        j += 1
+    }
+    (x.len() - i).cmp(y.len() - j)
+}
+
+priv fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
+priv fn number(text: str, mut at: u64) -> u64 {
+    let n: u64 = 0
+    while at < text.len() && digit(text.byte(at)) { n = std.num.min<u64>(n, 100_000_000_000) * 10 + (text.byte(at) - 48).to_u64(); at += 1 }
+    n
+}
+
+/// No projects yet: the ways to start show in their place.
+pub fn first_run(e: nz.ui.Editor) -> bool { e.screens.projects.filter is .None && !searching(e) && nz.ui.projects.only_pristine(e) }
+
+/// How many cards stand in a row of `w`, and how wide each is. In a low window they are narrow, so two whole rows show.
+pub fn columns(u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) -> (u64, f32) {
+    if u.size().1 <= 720.0 { return (std.num.max<u64>(std.f32.floor((w + GAP) / (160.0 + GAP)).to_u64(), 1), 160.0) }
+    nz.ui.kit.columns(w, 240.0, GAP)
+}
+
+/// Every project in the collection shown.
+pub fn in_view(e: nz.ui.Editor) -> Vec<nz.app.library.Entry> {
+    let .Some(all) = e.screens.projects.projects else { return [] }
+    [p.clone() for p in all if e.screens.projects.filter is .None || p.collection == e.screens.projects.filter]
+}
+
+pub fn found(e: nz.ui.Editor) -> Vec<nz.app.library.Entry> {
+    let out = in_view(e)
+    if nz.ui.projects.by_name(e) { out.sort_by { (a: nz.app.library.Entry, b: nz.app.library.Entry) -> Ordering => by_name(a.name, b.name) } }
+    if searching(e) { out.retain { p => nz.ui.projects.matches(p, e.screens.home.query, e.screens.projects.collections) } }
+    out
+}
+
+pub fn searching(e: nz.ui.Editor) -> bool { std.text.trim(e.screens.home.query) != "" }
+
+/// A few projects need no groups: each card says when it was edited.
+priv const GROUPS_FROM: u64 = 12
+
+pub fn groups(e: nz.ui.Editor) -> Vec<Group> {
+    let all = found(e)
+    let title = if searching(e) { "Projects" } else { "" }
+    if searching(e) || nz.ui.projects.by_name(e) || all.len() < GROUPS_FROM { return [Group { title, items: move all }] }
+    let out: Vec<Group> = []
+    for p in move all {
+        let period = nz.ui.projects.period_of(p.modified_ms.to_i64(), e.now_ms, e.zone)
+        let n = out.len()
+        if n > 0 && out[n - 1].title == period { out[n - 1].items.push(move p) } else { out.push(Group { title: move period, items: [move p] }) }
+    }
+    out
+}
+
+/// The card the keyboard goes to from `path`: by the rows the groups stand in.
+priv fn neighbour(e: nz.ui.Editor, path: str, chord: str) -> Option<str> {
+    let rows: Vec<Vec<str>> = []
+    let n = std.num.max<u64>(e.screens.home.per_row, 1)
+    for g in groups(e) { for i in 0..g.items.len() { if i % n == 0 { rows.push([]) }; let last = rows.len() - 1; rows[last].push(g.items[i].path.clone()) } }
+    let at: Option<(u64, u64)> = .None
+    for r in 0..rows.len() { for c in 0..rows[r].len() { if rows[r][c] == path { at = .Some((r, c)) } } }
+    let (r, c) = at?
+    match chord {
+        "→" => if c + 1 < rows[r].len() { .Some(rows[r][c + 1].clone()) } else if r + 1 < rows.len() { .Some(rows[r + 1][0].clone()) } else { .None }
+        "←" => if c > 0 { .Some(rows[r][c - 1].clone()) } else if r > 0 { .Some(rows[r - 1][rows[r - 1].len() - 1].clone()) } else { .None }
+        "↓" => if r + 1 < rows.len() { .Some(rows[r + 1][std.num.min<u64>(c, rows[r + 1].len() - 1)].clone()) } else { .None }
+        "↑" => if r > 0 { .Some(rows[r - 1][std.num.min<u64>(c, rows[r - 1].len() - 1)].clone()) } else { .None }
+        "Home" => .Some(rows[0][0].clone())
+        "End" => { let last = rows[rows.len() - 1].len() - 1; .Some(rows[rows.len() - 1][last].clone()) }
+        _ => .None
+    }
+}
+
+priv fn toggle(mut e: nz.ui.Editor, path: str, span: bool) {
+    let chosen = e.screens.projects.selection.clone()
+    if span && chosen.len() > 0 {
+        let all: Vec<str> = []
+        for g in groups(e) { for p in g.items { all.push(p.path.clone()) } }
+        let from = all.find_index({ p => p == chosen[chosen.len() - 1] }) ?? 0
+        let to = all.find_index({ p => p == path }) ?? 0
+        for i in std.num.min<u64>(from, to)..=std.num.max<u64>(from, to) { if !chosen.contains(all[i]) { chosen.push(all[i].clone()) } }
+    } else if chosen.contains(path) { chosen.retain { p => p != path } } else { chosen.push(path.clone()) }
+    e.screens.projects.selection = move chosen
+    e.screens.home.stop = .Some(path.clone())
+}
+
+priv fn open(mut e: nz.ui.Editor, path: str) {
+    let .Some(p) = nz.ui.projects.entry(e, path) else { return }
+    if nz.ui.projects.blocked(p) is .Some(why) { e.news(why) } else { nz.ui.opening.open(mut e, p.path, p.name) }
+}
+
+/// The files a menu or a key of a card acts on: all that is selected when the card is, else the card's.
+pub fn acted_on(e: nz.ui.Editor, path: str) -> Vec<str> {
+    if e.screens.projects.selection.contains(path) && e.screens.projects.selection.len() > 1 { e.screens.projects.selection.clone() } else { [path.clone()] }
+}
+
+priv fn card_menu(mut e: nz.ui.Editor, path: str, x: f32, y: f32, end: bool, keyboard: bool) {
+    if !e.screens.projects.selection.contains(path) { e.screens.projects.selection = [] }
+    e.screens.home.stop = .Some(path.clone())
+    show_menu(mut e, .Card { path: path.clone() }, x, y, end, false, keyboard)
+}
+
+priv fn show_menu(mut e: nz.ui.Editor, move menu: Menu, x: f32, y: f32, end: bool, above: bool, keyboard: bool) {
+    e.screens.home.menu = .Some(move menu)
+    e.cmds.open_menu("home", nz.ui.kit.MenuPlace { x, y, end, above, keyboard })
+}
+
+priv fn key_on(mut e: nz.ui.Editor, path: str, chord: str) {
+    match chord {
+        "Enter" | "Shift+Enter" => open(mut e, path)
+        "Space" => toggle(mut e, path, false)
+        "Shift+Space" => toggle(mut e, path, true)
+        "F2" => if nz.ui.projects.entry(e, path) is .Some(p) && nz.ui.projects.blocked(p) is .None { nz.ui.projects.update(mut e, .StartRename { path: path.clone() }) }
+        "Delete" | "Backspace" => nz.ui.projects.update(mut e, .Trash { paths: if e.screens.projects.selection.is_empty() { [path.clone()] } else { e.screens.projects.selection.clone() } })
+        "Ctrl+A" => e.screens.projects.selection = [p.path.clone() for p in found(e)]
+        "Ctrl+D" => if nz.ui.projects.entry(e, path) is .Some(p) && !nz.ui.projects.unreadable(p) { nz.ui.projects.update(mut e, .Duplicate { path: path.clone() }) }
+        "Esc" => if e.screens.projects.selection.is_empty() { escape_on(mut e) } else { e.screens.projects.selection = [] }
+        _ => if neighbour(e, path, chord) is .Some(to) {
+            if chord == "Home" { e.cmds.scroll("home-list", 0.0) }
+            if chord == "End" { e.cmds.scroll("home-list", 1_000_000.0) }
+            focus_card(mut e, to)
+        }
+    }
+}
+
+/// Esc clears the search, then the selection, then goes back to the editor.
+priv fn escape_on(mut e: nz.ui.Editor) {
+    if searching(e) { set_query(mut e, "") } else if !e.screens.projects.selection.is_empty() { e.screens.projects.selection = [] } else { nz.ui.opening.show_editor(mut e) }
+}
+
+/// Shows the projects a search finds, as Show all results of the launcher hands it over.
+pub fn set_query(mut e: nz.ui.Editor, query: str) {
+    e.screens.home.query = query.clone()
+    nz.ui.said.search(mut e, .Home, query, e.screens.projects.filter)
+}
+
+/// The pointer has to move this far before a press is a drag.
+priv const SLOP: f32 = 5.0
+
+priv fn dragged(mut e: nz.ui.Editor, x: f32, y: f32) {
+    let .Some(p) = e.screens.home.press else { return }
+    let far = std.f32.sqrt((x - p.x) * (x - p.x) + (y - p.y) * (y - p.y)) > SLOP
+    if e.screens.home.drag is .None {
+        if !far || !(nz.ui.projects.entry(e, p.path) is .Some(of) && !nz.ui.projects.unreadable(of)) { return }
+        let paths: Vec<str> = if e.screens.projects.selection.contains(p.path) { e.screens.projects.selection.clone() } else { [p.path.clone()] }
+        e.screens.home.drag = .Some(Dragged { paths: move paths, x, y })
+        return
+    }
+    if std.mem.take(mut e.screens.home.drag) is .Some(d) { e.screens.home.drag = .Some(Dragged { paths: d.paths, x, y, over: d.over }) }
+}
+
+priv fn let_go(mut e: nz.ui.Editor, x: f32, y: f32) {
+    let press = std.mem.take(mut e.screens.home.press)
+    let drag = std.mem.take(mut e.screens.home.drag)
+    if move drag is .Some(d) {
+        if d.over.clone() is .Some(id) { nz.ui.projects.update(mut e, .MoveTo { paths: d.paths.clone(), to: .Some(id), was: [] }) }
+        return
+    }
+    let .Some(p) = move press else { return }
+    if std.f32.sqrt((x - p.x) * (x - p.x) + (y - p.y) * (y - p.y)) > SLOP { return }
+    if p.add || !e.screens.projects.selection.is_empty() { toggle(mut e, p.path, p.shift) } else { open(mut e, p.path) }
+}
+
+priv fn end_name(mut e: nz.ui.Editor, keep: bool) {
+    let name = "${std.text.trim(e.screens.home.name)}"
+    let creating = std.mem.take(mut e.screens.home.creating)
+    let renaming = std.mem.take(mut e.screens.home.renaming)
+    if !keep || name == "" { return }
+    if move creating is .Some(paths) { nz.ui.projects.update(mut e, .Create { name: name.clone(), paths: move paths }) }
+    if move renaming is .Some(id) { nz.ui.projects.update(mut e, .RenameCollection { id: move id, name }) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open { path } => open(mut e, path)
+        .Toggle { path, span } => toggle(mut e, path, span)
+        .Touched { path, x, y, add, shift } => e.screens.home.press = .Some(Press { path, x, y, add, shift })
+        .Moved { x, y } => dragged(mut e, x, y)
+        .Let { x, y } => let_go(mut e, x, y)
+        .Cancelled => { e.screens.home.press = .None; e.screens.home.drag = .None }
+        .Over { id } => if std.mem.take(mut e.screens.home.drag) is .Some(d) { e.screens.home.drag = .Some(Dragged { paths: d.paths, x: d.x, y: d.y, over: id }) }
+        .Key { path, chord } => key_on(mut e, path, chord)
+        .CardMenu { path, x, y, end, keyboard } => card_menu(mut e, path, x, y, end, keyboard || e.by_keyboard)
+        .OpenMenu { menu, x, y, end, above } => show_menu(mut e, move menu, x, y, end, above, e.by_keyboard)
+        .PerRow { cards } => e.screens.home.per_row = cards
+        .ClearSearch => set_query(mut e, "")
+        .Escape => escape_on(mut e)
+        .Undo => e.cmds.press_toast("Undo", .Do(.Nothing))
+        .Back => nz.ui.opening.show_editor(mut e)
+        .Launch { text } => nz.ui.launcher.open(mut e, text)
+        .StyleChat => e.tell(.Command { id: "styleChat" })
+        .NewCollection { paths } => { e.screens.home.renaming = .None; e.screens.home.name = ""; e.screens.home.creating = .Some(paths); e.cmds.focus("collection-name") }
+        .StartRename { id } => { e.screens.home.creating = .None; e.screens.home.name = nz.ui.projects.collection_name(e, .Some(id.clone())) ?? ""; e.screens.home.renaming = .Some(id); e.cmds.focus("collection-name") }
+        .Name { text } => if text.char_count() <= NAME_MOST { e.screens.home.name = text }
+        .EndName { keep } => end_name(mut e, keep)
+        .Focus { key } => e.cmds.focus(key)
+        .FocusDraft { key } => { e.screens.home.draft_stop = .Some("${key[6..key.len()]}"); e.cmds.focus(key) }
+        .Tour => e.tell(.Command { id: "tour" })
+        .SaveTemplate { path } => e.tell(.SaveTemplate { path })
+    }
+}
+
+/// How long the name of a collection may be.
+priv const NAME_MOST: u64 = 60
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .EnteredEditor => { e.screens.home.query = ""; e.screens.home.press = .None; e.screens.home.drag = .None; e.screens.projects.renaming = .None; e.screens.home.creating = .None; e.screens.home.renaming = .None }
+        _ => ()
+    }
+}
+
+priv fn keys(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if e.launcher_open || e.screens.opening.question is .Some(_) || e.settings.open || e.setup is .Some(_) { return }
+    let style = e.screens.projects.page is .Style
+    let text = if searching(e) && !style { e.screens.home.query.clone() } else { "" }
+    let taken: Vec<str> = ["Ctrl+K", "Ctrl+F", "Ctrl+O", "Ctrl+N", "Ctrl+Z", "Esc"]
+    u.shortcut("Esc", me(.Escape))
+    u.shortcut("Ctrl+K", me(.Launch { text: text.clone() }), true)
+    u.shortcut("Ctrl+F", me(.Launch { text }), true)
+    u.shortcut("Ctrl+Z", me(.Undo))
+    u.shortcut("Ctrl+O", nz.ui.opening.me(.Pick { what: .File }), true)
+    let at = u.where_is("new-project")
+    let (x, y): (f32, f32) = if at is .Some(s) { (s.x + s.w, s.y + s.h + 6.0) } else { (u.size().0 - RIGHT, 110.0) }
+    if at is .Some(_) { u.shortcut("Ctrl+N", me(.OpenMenu { menu: .New, x, y, end: true, above: false }), true) }
+    if style { u.shortcut("Ctrl+J", me(.StyleChat), true); taken.push("Ctrl+J") }
+    for chord in e.keys.of(.Projects) { if !taken.contains(chord) { u.shortcut(chord, me(.Launch { text: "" }), chord.contains("Ctrl+") || chord.contains("Alt+")) } }
+    if !style { u.type_ahead { t => me(.Launch { text: t.clone() }) } }
+}
+
+/// The key of the launcher as it works here: the preset's, unless the home screen gives that key a job of its own.
+pub fn launcher_key(e: nz.ui.Editor) -> str {
+    let own = e.keys.of(.Projects)
+    if own.len() > 0 && own[0] != "Ctrl+O" && own[0] != "Ctrl+N" { own[0].clone() } else { "Ctrl+K" }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    keys(e, mut u)
+    u.col("home", w: .Fill, h: .Fill, fill: nz.ui.kit.BG) { mut u =>
+        bar(e, mut u)
+        u.row("home-body", w: .Fill, h: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { left: 8.0, bottom: 8.0 }) { mut u =>
+            nz.ui.home.sidebar.draw(e, mut u)
+            u.stack("home-main", w: .Fill, h: .Fill) { mut u =>
+                u.col("page", w: .Fill, h: .Fill) { mut u => if e.screens.projects.page is .Style | .Templates { nz.ui.screens.hang(.HomePage, e, mut u) } else { nz.ui.home.page.draw(e, mut u) } }
+                if !e.screens.projects.selection.is_empty() && e.screens.projects.page is .Projects { u.col("selection-at", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { bottom: 16.0 }) { mut u => selected(e, mut u) } }
+                if e.file_drag is .Some(_) { drop_here(mut u) }
+            }
+            if nz.ui.screens.any(.HomeBeside, e) { u.col("home-beside", w: .Hug, h: .Fill) { mut u => nz.ui.screens.hang(.HomeBeside, e, mut u) } }
+        }
+    }
+    if u.has_menu("home") { if e.screens.home.menu is .Some(m) { nz.ui.home.menus.draw(e, mut u, m) } }
+    if e.screens.home.drag is .Some(d) {
+        let name = if d.paths.len() == 1 { if nz.ui.projects.entry(e, d.paths[0]) is .Some(p) { p.name.clone() } else { "Project" } } else { "${d.paths.len()} projects" }
+        u.floating("dragged-cards", d.x + 12.0, d.y + 10.0, nz.ui.kit.Lay { h: .Px(23.0), radius: 8.0, align: .Center, justify: .Center, pad: nz.ui.kit.pad(10.0, 4.0), fill: nz.ui.kit.RAISED, line: nz.ui.kit.white(0.1), shadow: nz.ui.kit.Shadow { dy: 10.0, blur: 15.0, a: 0.5 } }) { mut u => u.label(name, size: 12.0, weight: .Medium) }
+    }
+}
+
+/// The quiet capsule of the top bar and of a page's header.
+pub fn capsule(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, tip: str, icon: nz.ui.kit.Icon, move msg: nz.ui.Msg, chevron: bool = false) {
+    u.press(key, text, nz.ui.kit.Lay { h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 7.0, align: .Center, pad: nz.ui.kit.pad(14.0, 0.0), fill: nz.ui.kit.white(if u.is_over(key) { 0.12 } else { 0.08 }), line: nz.ui.kit.white(0.09) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone() }, move msg) { mut u =>
+        u.icon(icon, size: 15.0, ink: nz.ui.kit.MUTED)
+        u.label(text, weight: .Medium)
+        if chevron { u.icon(nz.ui.icons.CHEVRON_DOWN, size: 13.0, ink: nz.ui.kit.MUTED) }
+    }
+}
+
+priv fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.row("home-bar", w: .Fill, h: .Px(nz.ui.layout.TOP_BAR), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: nz.ui.window.bar_start(e.window_full, 8.0), right: 8.0 }) { mut u =>
+        let name = if e.snap is .Some(s) { s.project.name.clone() } else { "Editor" }
+        u.press("back", name, nz.ui.kit.Lay { h: .Px(34.0), max_w: 340.0, radius: nz.ui.kit.ROUND, gap: 7.0, align: .Center, pad: nz.ui.kit.Edges { left: 10.0, right: 14.0 }, fill: nz.ui.kit.white(if u.is_over("back") { 0.12 } else { 0.08 }), line: nz.ui.kit.white(0.09), shine: nz.ui.kit.white(0.05) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Back to the editor (Esc)" }, me(.Back)) { mut u =>
+            u.icon(nz.ui.icons.CHEVRON_LEFT, size: 15.0)
+            u.label(name, weight: .Medium, max_w: 294.0)
+        }
+        u.row("ways", h: .Px(34.0), gap: 1.0, align: .Center) { mut u =>
+            nz.ui.top.feedback(mut u)
+            nz.ui.share.button(e, mut u)
+        }
+        u.space()
+        if e.lock_shown && e.ai_run is .Some(_) { nz.ui.run_capsule.draw(e, 32.0, false, mut u) }
+        nz.ui.work_capsule.show(e, mut u)
+        nz.ui.screens.hang(.Export, e, mut u)
+        nz.ui.screens.hang(.HomeBar, e, mut u)
+    }
+}
+
+/// What can be done with the selected projects at once.
+priv fn selected(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let n = e.screens.projects.selection.len()
+    u.row("selected", nz.ui.kit.Lay { w: .Hug, h: .Px(44.0), radius: nz.ui.kit.ROUND, gap: 4.0, align: .Center, pad: nz.ui.kit.Edges { left: 16.0, right: 6.0 } }.overlay()) { mut u =>
+        u.row("count", h: .Hug, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.label("$n selected", weight: .Medium, tabular: true) }
+        u.shape("one", w: .Px(1.0), h: .Px(20.0), fill: nz.ui.kit.white(0.12))
+        let at = u.where_is("move-selected")
+        let (x, y): (f32, f32) = if at is .Some(s) { (s.x, s.y - 6.0) } else { (0.0, 0.0) }
+        u.button("move-selected", "Move to collection", me(.OpenMenu { menu: .Selected, x, y, end: false, above: true }), look: .Ghost, pill: true, icon: .Some(nz.ui.icons.FOLDER_INPUT), icon_size: 14.0, after: .Some(nz.ui.icons.CHEVRON_DOWN), after_size: .Some(13.0))
+        let trash = nz.ui.system.trash()
+        let editing = e.ai_run is .Some(_) && e.snap is .Some(s) && e.screens.projects.selection.contains(s.path)
+        u.button("trash-selected", "Move to $trash", nz.ui.projects.me(.Trash { paths: e.screens.projects.selection.clone() }), ink: .Some(nz.ui.kit.DANGER), look: .Ghost, pill: true, icon: .Some(nz.ui.icons.TRASH_2), icon_size: 14.0, off: if editing { .Some("The AI is editing the open project. Stop it first, then move it to the $trash.") } else { .None })
+        u.shape("two", w: .Px(1.0), h: .Px(20.0), fill: nz.ui.kit.white(0.12))
+        u.icon_button("clear-selection", "Clear selection (Esc)", nz.ui.icons.X, nz.ui.projects.me(.Select { paths: [] }), round: true, size: 15.0)
+    }
+}
+
+/// Media dragged in from the desktop starts a project.
+priv fn drop_here(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.col("drop-here", w: .Fill, h: .Fill, align: .Center, justify: .Center, glass: true, fill: nz.ui.kit.black(0.45)) { mut u =>
+        u.col("drop-card", nz.ui.kit.Lay { w: .Px(320.0), radius: 20.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(24.0, 28.0) }.solid()) { mut u =>
+            u.icon(nz.ui.icons.UPLOAD, size: 28.0, ink: nz.ui.kit.ACCENT)
+            u.label("Drop to start a new project", size: 15.0, weight: .Semibold)
+            u.label("It takes the format of the first video.", ink: nz.ui.kit.MUTED)
+        }
+    }
+}

@@ -1,0 +1,137 @@
+/// The header of the AI panel: the grip, the agent or the switch with the inspector, and its buttons.
+namespace nz.ui.ai
+
+priv const CLAY: nz.ui.kit.Ink = nz.ui.kit.Ink { rgb: 0xd97757 }
+
+/// An agent's own mark on a tile, `size` 18 or 20.
+pub fn mark(mut u: nz.ui.kit.Ui<nz.ui.Msg>, agent: nz.agent.AgentId, size: f32 = 18.0) {
+    let glyph: f32 = if size >= 20.0 { 13.0 } else { 12.0 }
+    let clay = agent is .Claude
+    u.row("mark-tile", w: .Px(size), h: .Px(size), radius: 5.0, fill: if clay { CLAY } else { nz.ui.kit.white(0.1) }, align: .Center, justify: .Center) { mut u =>
+        match agent {
+            .Claude => nz.ui.marks.mark(mut u, .Claude, glyph, nz.ui.kit.white(1.0))
+            .Codex | .ChatGpt => nz.ui.marks.mark(mut u, .ChatGpt, glyph, nz.ui.kit.FG)
+            .Antigravity => nz.ui.marks.mark(mut u, .Gemini, glyph, nz.ui.marks.Brand.Gemini.color())
+            .Opencode => nz.ui.marks.mark(mut u, .Opencode, glyph, nz.ui.kit.FG)
+        }
+    }
+}
+
+/// What a drag of the header or its grip does with the panel; `menu`: let go where it was taken, it opens the places.
+priv fn dragged(d: nz.ui.kit.Drag, box: nz.ui.dock.Rect, menu: bool) -> Option<nz.ui.Msg> {
+    match d.kind {
+        .Start => .Some(nz.ui.dock.me(.Take { x: d.x, y: d.y, box }))
+        .Move => .Some(nz.ui.dock.me(.Move { x: d.x, y: d.y }))
+        .End => .Some(nz.ui.dock.me(.Drop { menu }))
+        .Cancel => .Some(nz.ui.dock.me(.PutBack))
+    }
+}
+
+/// `r`: how large the panel is, or 0 by 0 for the column that shows the inspector. `ghost`: only what is being dragged stays.
+fn header(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, ghost: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let of_project = about is .Project
+    let d = nz.ui.dock.layout(e)
+    let bare = r.w == 0.0
+    let place = u.place_of("ai-head") ?? nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: HEAD }
+    let box = nz.ui.dock.Rect { x: place.x, y: place.y, w: place.w, h: r.h }
+    u.drag_area("ai-head", nz.ui.kit.Lay { w: .Fill, h: .Px(HEAD - 1.0) }, { g => if of_project { dragged(g, box, false) } else { .None } }) { mut u =>
+        u.row("ai-head-in", w: .Fill, h: .Fill, gap: 2.0, align: .Center, pad: nz.ui.kit.Edges { left: if bare { 6.0 } else { 4.0 }, right: 8.0 }) { mut u =>
+            if of_project { grip(e, d, box, ghost, mut u) }
+            if ghost { return }
+            let listing = e.screens.ai.listing && of_project && !bare
+            let demo = is_demo(e, about)
+            let shared = d.mode is .Inspector && !(e.deliverable is .Reels) && of_project
+            if listing {
+                u.icon_button("chats-back", "Back to the chat (Esc)", nz.ui.icons.ARROW_LEFT, me(.List { on: false }), box: 28.0, size: 15.0, quiet: true)
+                u.row("chats-title", w: .Fill, pad: nz.ui.kit.pad(4.0, 0.0)) { mut u => u.label("Chats in ${if e.project() is .Some(p) { p.name.clone() } else { "this project" }}", weight: .Semibold, fit: .Cut, heading: true) }
+            } else if shared { switch(e, demo, mut u) } else if demo {
+                u.row("demo-title", pad: nz.ui.kit.pad(6.0, 0.0)) { mut u => u.label("AI demo", weight: .Semibold, heading: true) }
+                u.tip(DEMO_TIP)
+            } else { agent_button(e, mut u) }
+            if !listing { u.space() }
+            if !bare { buttons(e, of_project, listing, demo, mut u) }
+            u.icon_button("close-ai", if of_project { e.keys.with("Close AI", .AiPanel) } else { "Close AI" }, nz.ui.icons.X, if of_project { nz.ui.dock.me(.Close) } else { me(.Style) }, box: 28.0, size: 15.0, quiet: true)
+        }
+    }
+}
+
+priv const DEMO_TIP: str = "The tour plays a short scripted edit of the sample. No agent runs."
+
+/// Past chats and New chat, which say why they are off.
+priv fn buttons(e: nz.ui.Editor, of_project: bool, listing: bool, demo: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if listing || demo { return }
+    let s: view nz.ui.agent.State = e.screens.agent
+    let busy = nz.ui.agent.is_busy(e)
+    if of_project {
+        let kept: Option<u64> = if s.chats is .Some(all) { .Some(all.len()) } else { .None }
+        let says = if busy { "Past chats: wait for the answer, or stop it." } else if kept is .None { "Past chats: loading…" } else if kept == .Some(0u64) { "Past chats: none in this project yet." } else { "Past chats in this project" }
+        u.icon_button("past-chats", says, nz.ui.icons.MESSAGES_SQUARE, me(.List { on: true }), box: 28.0, size: 15.0, quiet: true, off: busy || (kept ?? 0) == 0)
+    }
+    let empty = s.items.is_empty()
+    let says = if busy { "New chat: wait for the answer, or stop it." } else if empty { "New chat: there is nothing to clear yet." } else if nz.ui.agent.left_running(e) { "New chat: stops what the agent is still doing" } else { "New chat" }
+    u.icon_button("new-chat", says, nz.ui.icons.SQUARE_PEN, nz.ui.agent.me(.NewChat), box: 28.0, size: 15.0, quiet: true, off: busy || empty)
+}
+
+/// The grip: drag it, or the header, to move the panel, click it to pick a place; arrows move a floating panel.
+priv fn grip(e: nz.ui.Editor, d: nz.ui.dock.Layout, box: nz.ui.dock.Rect, ghost: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let floats = d.mode is .Float
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
+    if floats {
+        let moves: Vec<(ui.KeyIn, f32, f32)> = [(.Left, -24.0, 0.0), (.Right, 24.0, 0.0), (.Up, 0.0, -24.0), (.Down, 0.0, 24.0)]
+        for (k, dx, dy) in moves { keys.push(nz.ui.kit.on_key(k, nz.ui.dock.me(.Nudge { dx, dy }))); keys.push(nz.ui.kit.on_shift(k, nz.ui.dock.me(.Nudge { dx: dx * 4.0, dy: dy * 4.0 }))) }
+    }
+    let open = nz.ui.ai.menus.is_open(e, .Place)
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { tip: if floats { "Move panel: drag it, use the arrow keys, or click to dock it" } else { "Move panel: drag it, or click to pick a place" }, value: if open { "expanded" } else { "" }, keys, space: true }
+    let lit = !ghost && (open || u.is_over("ai-grip"))
+    u.grab("ai-grip", "Move panel", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(28.0), radius: 6.0, align: .Center, justify: .Center, fill: if lit { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, move how, nz.ui.ai.menus.me(.Toggle { which: .Place }), { g => dragged(g, box, true) }) { mut u =>
+        if !ghost { u.icon(nz.ui.icons.GRIP_VERTICAL, size: 15.0, ink: if lit { nz.ui.kit.FG } else { nz.ui.kit.SUBTLE }) }
+    }
+}
+
+/// The agent's name, which opens the menu of agents.
+priv fn agent_button(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let agent = nz.ui.agent.picked(e)
+    let called = nz.ui.agent.name(e, agent)
+    let open = nz.ui.ai.menus.is_open(e, .Agent)
+    let lit = open || u.is_over("ai-agent")
+    u.press("ai-agent", called, nz.ui.kit.Lay { h: .Px(28.0), radius: 6.0, gap: 5.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if lit { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Choose the agent", value: if open { "expanded" } else { "has a menu" } }, nz.ui.ai.menus.me(.Toggle { which: .Agent })) { mut u =>
+        mark(mut u, agent)
+        u.words(called, nz.ui.kit.Type { weight: .Semibold, max_w: 140.0 })
+        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 13.0, ink: nz.ui.kit.TERTIARY)
+    }
+}
+
+/// The switch of the column the AI shares with the inspector: the agent, whose tab opens its menu once chosen, and the
+/// inspector, with a dot while something is selected.
+priv fn switch(e: nz.ui.Editor, demo: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let on_ai = !nz.ui.dock.hosts_inspector(e)
+    let chosen = e.selection.len() > 0 || e.cut is .Some(_)
+    let dot = chosen && on_ai
+    let called = if demo { "AI demo" } else { nz.ui.agent.name(e, nz.ui.agent.picked(e)).replace(" Code", "") }
+    u.row("ai-column", track_lay()) { mut u =>
+        let ids: Vec<str> = ["column-ai", "column-inspector"]
+        let group = u.child_group("ai-column")
+        let first = u.list_keys(ids, 0, false) { i => .Some(nz.ui.dock.me(.Show { column: if i == 0 { .Ai } else { .Inspector } })) }
+        let second = u.list_keys(ids, 1, false) { i => .Some(nz.ui.dock.me(.Show { column: if i == 0 { .Ai } else { .Inspector } })) }
+        let tip = if demo { DEMO_TIP } else if on_ai { "Choose the agent" } else { "Show ${nz.ui.agent.name(e, nz.ui.agent.picked(e))}" }
+        let does = if on_ai && !demo { nz.ui.ai.menus.me(.Toggle { which: .Agent }) } else { nz.ui.dock.me(.Show { column: .Ai }) }
+        let ink = if on_ai || u.is_over("column-ai") { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
+        u.press("column-ai", called, segment(on_ai, if demo { 8.0 } else { 4.0 }), nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on_ai), tip, group, home: on_ai, keys: first }, does) { mut u =>
+            u.words(called, nz.ui.kit.Type { size: 12.0, weight: .Semibold, ink, max_w: 120.0 })
+            if !demo { if on_ai { u.icon(nz.ui.icons.CHEVRON_DOWN, size: 13.0, ink: nz.ui.kit.MUTED) } else { u.shape("", w: .Px(13.0), h: .Px(13.0)) } }
+        }
+        let other = if !on_ai || u.is_over("column-inspector") { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
+        u.press("column-inspector", if dot { "Inspector, something is selected" } else { "Inspector" }, segment(!on_ai, 8.0), nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(!on_ai), group, home: !on_ai, keys: second }, nz.ui.dock.me(.Show { column: .Inspector })) { mut u =>
+            u.words("Inspector", nz.ui.kit.Type { size: 12.0, weight: .Semibold, ink: other })
+            if dot { u.shape("dot", w: .Px(6.0), h: .Px(6.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.ACCENT) }
+        }
+    }
+}
+
+fn track_lay() -> nz.ui.kit.Lay { nz.ui.kit.Lay { h: .Px(32.0), radius: 9.0, gap: 2.0, pad: nz.ui.kit.pad(2.0, 2.0), align: .Center }.track() }
+
+/// A segment of a track drawn by hand, on its plate while it is chosen.
+fn segment(on: bool, right: f32, w: nz.ui.kit.Len = .Hug) -> nz.ui.kit.Lay {
+    let lay = nz.ui.kit.Lay { w, h: .Px(28.0), radius: 7.0, gap: 4.0, align: .Center, justify: .Center, pad: nz.ui.kit.Edges { left: 8.0, right } }
+    if on { nz.ui.kit.Lay { fill: nz.ui.kit.white(0.15), shine: nz.ui.kit.white(0.1), shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: 0.4 }, ..lay } } else { lay }
+}

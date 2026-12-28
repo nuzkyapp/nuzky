@@ -1,0 +1,179 @@
+/// Edit from your phone: a phone or another computer on the same Wi-Fi works on the open project through a page Nuzky serves.
+/// Its button in both top bars, the dialog with the code to scan, and who has the page open.
+namespace nz.ui.share
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {
+    pub open: bool = false
+    /// The page's address with its secret and the same as a QR code, while sharing is on.
+    pub sharing: Option<nz.app.api.Sharing> = .None
+    /// The devices that have the page open.
+    pub pages: Vec<str> = []
+    error: Option<str> = .None
+    starting: bool = false
+}
+
+pub enum Msg { Open, Close, Start, Stop, Copy }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Share(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.share.open }
+
+/// Who has the page open: "iPhone", "iPhone and Mac", "3 devices"; empty when nobody has.
+pub fn who(pages: Vec<str>) -> str {
+    match pages.len() { 0 => "", 1 => pages[0].clone(), 2 => "${pages[0]} and ${pages[1]}", n => "$n devices" }
+}
+
+priv const LABEL: str = "Edit from your phone or another computer"
+priv const CODE: str = "share-code"
+
+/// In the top bar: opens the dialog, and while sharing says who is connected.
+pub fn button(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.share
+    if s.sharing is .None { u.icon_button("share", LABEL, nz.ui.icons.QR_CODE, me(.Open), round: true, quiet: true, box: 34.0); return }
+    let said = who(s.pages)
+    let over = u.is_over("share")
+    u.press("share", if said == "" { "Sharing" } else { said }, nz.ui.kit.Lay { h: .Px(34.0), max_w: 220.0, radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(14.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: LABEL }, me(.Open)) { mut u =>
+        u.icon(nz.ui.icons.QR_CODE, size: 15.0, ink: nz.ui.kit.ACCENT)
+        u.label(if said == "" { "Sharing" } else { said }, size: 12.0, weight: .Medium, max_w: 171.0)
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Open | .Start => {
+            e.screens.share.open = true
+            e.screens.share.error = .None
+            if e.screens.share.sharing is .Some(_) || e.screens.share.starting { return }
+            e.screens.share.starting = true
+            nz.ui.projects.refresh(mut e)
+            e.ask_app(.RemoteStart, me(.Start))
+        }
+        .Close => e.screens.share.open = false
+        .Stop => e.ask_app(.RemoteStop, me(.Stop))
+        .Copy => if e.screens.share.sharing is .Some(s) { e.cmds.copy_text(s.url); e.cmds.toast("Copied the link. It works on the same Wi-Fi.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match about {
+        .Start => {
+            e.screens.share.starting = false
+            match move answer {
+                .RemoteStart(s) => {
+                    e.pictures.forget(CODE)
+                    if picture_of(s.qr) is .Some(p) { e.pictures.give(CODE, .Some(p)) }
+                    e.screens.share.sharing = .Some(s)
+                    e.tell(.Shared)
+                }
+                .Failed { message } => e.screens.share.error = .Some(nz.ui.plain.text(message))
+                _ => ()
+            }
+        }
+        .Stop => if answer is .Failed { message } { e.error(message) } else { ended(mut e) }
+        _ => ()
+    }
+}
+
+priv fn ended(mut e: nz.ui.Editor) { e.screens.share.sharing = .None; e.screens.share.pages = []; e.screens.share.open = false }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Event(what) => match what {
+            .RemotePages { pages } => e.screens.share.pages = pages.clone()
+            .RemoteStopped { .. } => { ended(mut e); e.news("Sharing turned off after 30 minutes with no one connected") }
+            _ => ()
+        }
+        .Command { id } => if id == "share" { update(mut e, .Open) }
+        _ => ()
+    }
+}
+
+/// The code is asked for again when the renderer let it go.
+pub fn wanted(mut e: nz.ui.Editor, picture: str) {
+    if picture != CODE { return }
+    let made: Option<nz.app.api.Picture> = if e.screens.share.sharing is .Some(s) { picture_of(s.qr) } else { .None }
+    e.pictures.give(CODE, move made)
+}
+
+/// Each square of the code is drawn this many times larger, so its edges stay sharp when it is fitted into its box.
+priv const TIMES: u64 = 3
+
+/// The squares of the code from the document the backend draws: `M left top h size` for each dark one.
+pub fn picture_of(svg: str) -> Option<nz.app.api.Picture> {
+    let side = number_after(svg, "viewBox=\"0 0 ")?
+    let start: Option<u64> = try svg.find(" d=\"")
+    let at = start? + 4
+    if side == 0 || side > 2000 { return .None }
+    let wide = side * TIMES
+    let rgba: Vec<u8> = std.Vec.filled<u8>(wide * wide * 4, 255u8)
+    let nums: [u64; 3] = [0, 0, 0]
+    while at < svg.len() && svg.byte(at) != 34u8 {
+        if svg.byte(at) != 77u8 { at += 1; continue }
+        at += 1
+        for i in 0u64..3 {
+            let n: u64 = 0
+            while at < svg.len() && digit(svg.byte(at)) { n = n * 10 + (svg.byte(at) - 48).to_u64(); at += 1 }
+            nums[i] = n
+            if i < 2 { at += 1 }
+        }
+        let (x, y, w) = (nums[0] * TIMES, nums[1] * TIMES, nums[2] * TIMES)
+        if x + w > wide || y + w > wide { return .None }
+        for r in y..y + w { for c in x..x + w { let p = (r * wide + c) * 4; rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0 } }
+    }
+    .Some(nz.app.api.Picture { width: wide.to_u32(), height: wide.to_u32(), rgba: move rgba })
+}
+
+priv fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
+priv fn number_after(text: str, start: str) -> Option<u64> {
+    let found: Option<u64> = try text.find(start)
+    let at = found? + start.len()
+    let n: u64 = 0
+    while at < text.len() && digit(text.byte(at)) { n = n * 10 + (text.byte(at) - 48).to_u64(); at += 1 }
+    .Some(n)
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.share
+    u.dialog("share-dialog", "Edit from your phone", .Some(me(.Close)), nz.ui.kit.DialogSpec { w: 560.0, scrim: 0.55, focus: if s.error is .Some(_) { "share-again" } else { "share-done" } }) { mut u =>
+        u.stack("share-head", w: .Fill, h: .Px(48.0)) { mut u =>
+            u.label("Edit from your phone", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+            u.put("share-close-at", nz.ui.kit.Spot { x: 488.0, y: -4.0, w: 32.0, h: 32.0 }, nz.ui.kit.Lay {}) { mut u => u.icon_button("share-close", "Close", nz.ui.icons.X, me(.Close), round: true) }
+        }
+        if s.error is .Some(why) {
+            u.col("share-error", w: .Fill, gap: 12.0) { mut u =>
+                u.row("share-why", w: .Fill, gap: 8.0) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 16.0, ink: nz.ui.kit.DANGER); u.label(why, fit: .Wrap) }
+                u.button("share-again", "Try again", me(.Start), pill: true)
+            }
+        } else { code(mut u, s) }
+        u.row("share-foot", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 24.0 }) { mut u =>
+            if s.sharing is .Some(_) { u.button("share-stop", "Stop sharing", me(.Stop), pill: true) }
+            u.button("share-done", "Done", me(.Close), look: .Primary, pill: true)
+        }
+    }
+}
+
+priv fn code(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State) {
+    let small = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+    u.row("share-in", w: .Fill, h: .Px(196.0), gap: 20.0) { mut u =>
+        u.row("share-box", w: .Px(196.0), h: .Px(196.0), radius: 12.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(1.0)) { mut u =>
+            if s.sharing is .Some(_) { u.picture("share-picture", CODE, 180.0, 180.0, "QR code of the link") } else { u.skeleton("share-wait", .Px(180.0), .Px(180.0), 8.0) }
+        }
+        u.col("share-words", w: .Fill, h: .Fill, gap: 8.0) { mut u =>
+            u.label("Scan the code with your phone's camera", weight: .Semibold)
+            u.label("Or send the link to someone. They need to be on the same Wi-Fi as this computer.", small)
+            u.row("share-link", w: .Fill, h: .Px(32.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+                let url = if s.sharing is .Some(x) { x.url.clone() } else { "…" }
+                u.row("share-url", h: .Px(23.0), radius: 6.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: nz.ui.kit.white(0.055)) { mut u => u.label(url, size: 12.0, tabular: true, max_w: 194.0) }
+                u.button("share-copy", "Copy link", me(.Copy), pill: true, h: 28.0, size: 12.0, side: .Some(12.0), off: if s.sharing is .None { .Some("The link is being made…") } else { .None })
+            }
+            let said = who(s.pages)
+            u.row("share-who", w: .Fill, h: .Px(20.0), gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+                if said == "" { u.label("No one is connected yet", ink: nz.ui.kit.MUTED) } else { u.shape("dot", w: .Px(6.0), h: .Px(6.0), radius: 3.0, fill: nz.ui.kit.OK); u.label("$said connected", weight: .Medium, fit: .Cut) }
+            }
+            u.space_down()
+            u.label("Anyone with the link can open, start and edit your projects, ask the AI to edit them and download what they export.", small)
+        }
+    }
+}

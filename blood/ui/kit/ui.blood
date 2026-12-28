@@ -37,6 +37,8 @@ pub const ROUND: f32 = 9999.0
     pub justify: Along = .Start
     pub fill: Ink = CLEAR
     pub radius: f32 = 0.0
+    /// The bottom right corner, when it differs from the others, as of a speech bubble.
+    pub corner: Option<f32> = .None
     /// A line inside the edge, `line_w` wide.
     pub line: Ink = CLEAR
     pub line_w: f32 = 1.0
@@ -58,6 +60,8 @@ pub const ROUND: f32 = 9999.0
 
 /// The floating capsule of the top bar, the transport and the timeline's tools: DESIGN.md's `bar`.
 pub fn Lay.bar(l: Lay) -> Lay { Lay { fill: white(0.075), line: white(0.07), shine: white(0.1), shadow: Shadow { dy: 4.0, blur: 12.0, a: 0.25 }, ..l } }
+/// The same in the top bar, which sits on `bg`: a fainter light and no shadow.
+pub fn Lay.top_bar(l: Lay) -> Lay { Lay { fill: white(0.075), line: white(0.09), shine: white(0.05), ..l } }
 /// Menus, popovers and toasts: `overlay`. The CSS blurs what shines through its last 2 %, which nobody can see, so this is solid.
 pub fn Lay.overlay(l: Lay) -> Lay { Lay { fill: Ink { rgb: 0x242429 }, line: white(0.1), shine: white(0.12), shadow: Shadow { dy: 18.0, blur: 50.0, a: 0.55 }, ..l } }
 /// Dialogs: `overlay overlay-solid`.
@@ -162,6 +166,7 @@ fn Ui.surface<M: std.Storable + std.Clone>(u: Ui<M>, l: Lay, exact: bool) -> (ui
     let fill = l.fill.over(ground)
     let st = ui.Style { clip_children: l.clip }
     if l.radius >= ROUND { st.corners = .Capsule } else { st.radius = l.radius }
+    if l.corner is .Some(r) { st.radii = .Some(ui.CornerRadii { tl: l.radius, tr: l.radius, br: r, bl: l.radius }) }
     if l.fade < 1.0 { st.opacity = l.fade }
     if l.glass {
         if l.fill.a > 0.0 { st.bg = .Some(l.fill.through().color()) }
@@ -325,7 +330,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, sticks, captures, named, held, faces, films, plays } = move inner
+    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, sticks, captures, named, held, faces, films, plays, sheets } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     u.frame.stops.append_move(move stops)
@@ -363,6 +368,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     u.frame.named.append_move(move named)
     u.frame.held.append_move(move held)
     u.frame.faces.append_move(move faces)
+    u.frame.sheets.append_move(move sheets)
     for q in move queued { u.queued.push(q.wrapped({ move c => wrap(move c) })) }
 }
 

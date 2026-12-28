@@ -1,0 +1,79 @@
+/// The menus of the home screen.
+namespace nz.ui.home.menus
+
+/// The ways to start a project.
+priv fn starts() -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let out: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    for f in nz.ui.presets.FORMATS { out.push(nz.ui.kit.item<nz.ui.Msg>("Empty ${f.label}", nz.ui.opening.me(.New { width: f.width, height: f.height }), hint: f.hint.clone(), format: .Some((f.width, f.height)))) }
+    out.push(nz.ui.kit.line<nz.ui.Msg>())
+    out.push(nz.ui.kit.item<nz.ui.Msg>("From videos…", nz.ui.opening.me(.Pick { what: .Videos }), hint: "First video's format", icon: .Some(nz.ui.icons.FILM)))
+    out.push(nz.ui.kit.item<nz.ui.Msg>("From a template…", nz.ui.projects.me(.Show { page: .Templates }), hint: "Your shots in a ready cut", icon: .Some(nz.ui.icons.LAYOUT_TEMPLATE)))
+    out.push(nz.ui.kit.item<nz.ui.Msg>("From a CapCut draft…", nz.ui.drafts.me(.AddFolder), hint: "Its cut, captions and zooms", icon: .Some(nz.ui.icons.FOLDER_INPUT)))
+    out.push(nz.ui.kit.item<nz.ui.Msg>("Reels from a long video…", nz.ui.opening.me(.Pick { what: .Reels }), hint: "The moments, found for you", icon: .Some(nz.ui.icons.GALLERY_VERTICAL_END)))
+    out
+}
+
+/// The collections to move projects to; `same` is the one all of them are in, None when they differ.
+priv fn places(e: nz.ui.Editor, paths: Vec<str>, same: Option<Option<str>>) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let out: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    let to = nz.ui.projects.me(.MoveTo { paths: paths.clone(), to: .None, was: [] })
+    out.push(if same is .Some(at) { nz.ui.kit.choice<nz.ui.Msg>("No collection", at is .None, to) } else { nz.ui.kit.item<nz.ui.Msg>("No collection", to) })
+    for c in e.screens.projects.collections {
+        let there = nz.ui.projects.me(.MoveTo { paths: paths.clone(), to: .Some(c.id.clone()), was: [] })
+        out.push(if same is .Some(at) { nz.ui.kit.choice<nz.ui.Msg>(c.name, at == .Some(c.id.clone()), there) } else { nz.ui.kit.item<nz.ui.Msg>(c.name, there) })
+    }
+    out.push(nz.ui.kit.line<nz.ui.Msg>())
+    out.push(nz.ui.kit.item<nz.ui.Msg>("New collection…", nz.ui.home.me(.NewCollection { paths: paths.clone() }), icon: .Some(nz.ui.icons.FOLDER_PLUS)))
+    out
+}
+
+priv fn either(many: bool, one: str, reason: Option<str>) -> Option<str> { if many { .Some(one.clone()) } else { reason.clone() } }
+
+priv fn of_card(e: nz.ui.Editor, p: nz.app.library.Entry) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let paths = nz.ui.home.acted_on(e, p.path)
+    let many = paths.len() > 1
+    let reason = nz.ui.projects.blocked(p)
+    let unread: Option<str> = if nz.ui.projects.unreadable(p) { reason.clone() } else { .None }
+    let same: Option<Option<str>> = .Some(p.collection.clone())
+    for path in paths { if nz.ui.projects.entry(e, path) is .Some(x) && x.collection != p.collection { same = .Some(.Some("")) } }
+    let trash = nz.ui.system.trash()
+    let gone: Option<str> = if nz.ui.projects.trash_blocked(e, paths) is .Some(why) { .Some(why.clone()) } else if nz.ui.projects.busy(p) { reason.clone() } else { .None }
+    let bare: Option<str> = if reason is .Some(why) { .Some(why.clone()) } else if p.duration_us > 0 { .None } else { .Some("The project has nothing on its timeline.") }
+    [
+        nz.ui.kit.item<nz.ui.Msg>("Open", nz.ui.home.me(.Open { path: p.path.clone() }), icon: .Some(nz.ui.icons.FOLDER_OPEN), keys: "Enter", off: either(many, "Open one project at a time.", reason)),
+        nz.ui.kit.item<nz.ui.Msg>("Rename", nz.ui.projects.me(.StartRename { path: p.path.clone() }), icon: .Some(nz.ui.icons.PENCIL), keys: "F2", off: either(many, "Rename one project at a time.", reason)),
+        nz.ui.kit.item<nz.ui.Msg>("Duplicate", nz.ui.projects.me(.Duplicate { path: p.path.clone() }), icon: .Some(nz.ui.icons.COPY), hint: nz.ui.keys.system_key("Ctrl+D"), off: either(many, "Duplicate one project at a time.", unread)),
+        nz.ui.kit.submenu<nz.ui.Msg>("Move to collection", places(e, paths, same), icon: .Some(nz.ui.icons.FOLDER_INPUT), off: unread),
+        nz.ui.kit.item<nz.ui.Msg>("Save as a template…", nz.ui.home.me(.SaveTemplate { path: p.path.clone() }), icon: .Some(nz.ui.icons.LAYOUT_TEMPLATE), off: either(many, "Save one project at a time.", bare)),
+        nz.ui.kit.item<nz.ui.Msg>("Show in folder", .Do(.ShowInFolder { path: p.path.clone() }), icon: .Some(nz.ui.icons.FOLDER), off: either(many, "Show one project at a time.", .None)),
+        nz.ui.kit.line<nz.ui.Msg>(),
+        nz.ui.kit.item<nz.ui.Msg>(if many { "Move ${paths.len()} to $trash" } else { "Move to $trash" }, nz.ui.projects.me(.Trash { paths: paths.clone() }), icon: .Some(nz.ui.icons.TRASH_2), keys: "Delete", danger: true, off: gone),
+    ]
+}
+
+/// Opening the project made of a draft, or the draft again as a new project once it changed in CapCut.
+priv fn of_draft(e: nz.ui.Editor, path: str) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let out: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    if nz.ui.drafts.project_of(e, path) is .Some(made) { out.push(nz.ui.kit.item<nz.ui.Msg>("Open “${made.name}”", nz.ui.opening.me(.Open { path: made.path.clone(), name: made.name.clone(), at_us: .None }), icon: .Some(nz.ui.icons.FOLDER_OPEN))) }
+    out.push(nz.ui.kit.item<nz.ui.Msg>("Open as a new project", nz.ui.drafts.me(.Open { path: path.clone(), again: true }), icon: .Some(nz.ui.icons.COPY_PLUS)))
+    out
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, menu: nz.ui.home.Menu) {
+    match menu {
+        .Sort => {
+            let named = nz.ui.projects.by_name(e)
+            u.menu("Sort by", [nz.ui.kit.choice<nz.ui.Msg>("Last edited", !named, nz.ui.projects.me(.Sort { by_name: false })), nz.ui.kit.choice<nz.ui.Msg>("Name", named, nz.ui.projects.me(.Sort { by_name: true }))])
+        }
+        .New => u.menu("New project", starts())
+        .Card { path } => if nz.ui.projects.entry(e, path) is .Some(p) { u.menu(p.name, of_card(e, p)) }
+        .Selected => u.menu("Move to collection", places(e, e.screens.projects.selection, .None))
+        .Collection { id } => if nz.ui.projects.collection_name(e, .Some(id.clone())) is .Some(name) {
+            u.menu(name, [
+                nz.ui.kit.item<nz.ui.Msg>("Rename", nz.ui.home.me(.StartRename { id: id.clone() }), icon: .Some(nz.ui.icons.PENCIL), keys: "F2"),
+                nz.ui.kit.item<nz.ui.Msg>("Delete collection", nz.ui.projects.me(.DeleteCollection { id: id.clone() }), icon: .Some(nz.ui.icons.TRASH_2), danger: true),
+            ])
+        }
+        .Draft { path } => u.menu(nz.ui.drafts.name_of(e, path), of_draft(e, path))
+    }
+}

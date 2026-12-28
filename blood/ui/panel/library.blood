@@ -6,7 +6,7 @@ pub const PLACE: nz.ui.Place = .Library
 
 pub struct State {
     /// When the person last worked in it.
-    touched_ms: i64 = 0
+    touched_ms: i64 = -1_000_000
     used: bool = false
 }
 

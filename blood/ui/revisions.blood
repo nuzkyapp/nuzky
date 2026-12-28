@@ -1,0 +1,129 @@
+/// The versions of Your style and My caption styles the Nuzky account keeps, and how their history reads.
+namespace nz.ui.revisions
+
+@derive(Copy, Eq, Show) pub enum Kind { Style, CaptionStyles }
+
+pub const KINDS: [Kind; 2] = [.Style, .CaptionStyles]
+
+/// What the account calls the kind.
+pub fn Kind.id(k: Kind) -> str { if k is .Style { "style" } else { "caption-styles" } }
+pub fn Kind.name(k: Kind) -> str { if k is .Style { "Your style" } else { "Caption styles" } }
+
+/// `version` is the number this computer keeps the same style under among its own versions, if it does.
+@derive(Eq) pub struct Entry { pub kind: Kind, pub rev: nz.account.Revision, pub version: Option<u64> = .None }
+
+/// The revision of a version only this computer keeps.
+priv const NOT_SYNCED: u64 = 0
+
+pub fn Entry.key(e: Entry) -> str { "${e.kind.id()}:${if e.rev.revision == NOT_SYNCED { "here:${e.version ?? 0}" } else { "${e.rev.revision}" }}" }
+
+/// The versions of both kinds in one list, the newest first.
+pub fn newest_first(move all: Vec<Entry>) -> Vec<Entry> {
+    all.sort_by { (a: Entry, b: Entry) -> Ordering => if a.rev.at_ms != b.rev.at_ms { b.rev.at_ms.cmp(a.rev.at_ms) } else { b.rev.revision.cmp(a.rev.revision) } }
+    all
+}
+
+/// The versions that are how it is now: the last one of each kind.
+pub fn current(all: Vec<Entry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in KINDS {
+        let last: Option<u64> = .None
+        for i in 0..all.len() { if all[i].kind == kind && !(last is .Some(j) && all[j].rev.revision > all[i].rev.revision) { last = .Some(i) } }
+        if last is .Some(i) { out.push(all[i].key()) }
+    }
+    out
+}
+
+/// A version of Your style this computer keeps.
+@derive(Eq) pub struct Kept { pub index: u64, pub label: str, pub at_ms: u64 }
+
+/// How far apart this computer's clock and the server's may be.
+priv const SKEW_MS: u64 = 300_000
+
+/// The account's versions of Your style (`synced`) and those this computer keeps in one list, each change once. A change made
+/// here reaches the account under its own name some time later, or never when another one followed before it synced; a change
+/// from another computer arrives here later, as "From another device". What only this computer has is called `here`.
+pub fn with_kept(synced: Vec<Entry>, kept: Vec<Kept>, here: str) -> Vec<Entry> {
+    let left: Vec<bool> = [true for _ in kept]
+    let newest: Vec<Entry> = [e.clone() for e in synced]
+    newest.sort_by { (a: Entry, b: Entry) -> Ordering => b.rev.revision.cmp(a.rev.revision) }
+    for e in mut newest {
+        if !e.rev.mine { continue }
+        let made: Option<u64> = .None
+        for i in 0..kept.len() {
+            if !left[i] || kept[i].label != e.rev.label || kept[i].at_ms > e.rev.at_ms + SKEW_MS { continue }
+            if !(made is .Some(j) && apart(kept[j], e) <= apart(kept[i], e)) { made = .Some(i) }
+        }
+        if made is .Some(i) { left[i] = false; e.version = .Some(kept[i].index) }
+    }
+    for i in 0..kept.len() {
+        if kept[i].label != "From another device" { continue }
+        for e in mut newest {
+            if e.rev.mine || e.rev.at_ms > kept[i].at_ms + SKEW_MS { continue }
+            left[i] = false
+            if e.version is .None { e.version = .Some(kept[i].index) }
+            break
+        }
+    }
+    for i in 0..kept.len() { if left[i] { newest.push(Entry { kind: .Style, rev: nz.account.Revision { revision: NOT_SYNCED, computer: here.clone(), mine: false, label: kept[i].label.clone(), at_ms: kept[i].at_ms }, version: .Some(kept[i].index) }) } }
+    newest_first(move newest)
+}
+
+priv fn apart(k: Kept, e: Entry) -> u64 { if k.at_ms > e.rev.at_ms { k.at_ms - e.rev.at_ms } else { e.rev.at_ms - k.at_ms } }
+
+pub fn change_label(e: Entry) -> str { if e.rev.label != "" { e.rev.label.clone() } else { "Changed ${if e.kind is .Style { "your style" } else { "caption styles" }}" } }
+
+/// The day a version is listed under: Today, Yesterday, Nov 12.
+pub fn day_label(ms: i64, now: i64, zone: nz.ui.time.Zone) -> str {
+    let days = nz.ui.time.days_ago(ms, now, zone)
+    if days <= 0 { return "Today" }
+    if days == 1 { return "Yesterday" }
+    let at = zone.local(ms)
+    let day = "${nz.ui.time.month_name(at.date.month)} ${at.date.day.to_i64()}"
+    if at.date.year == zone.local(now).date.year { day } else { "$day, ${at.date.year.to_i64()}" }
+}
+
+/// The time of day as the system writes it.
+pub fn clock_label(ms: i64, zone: nz.ui.time.Zone) -> str { nz.ui.time.when(ms, ms, zone) }
+
+/// "today 14:02", "Nov 12 09:30".
+pub fn when_changed(ms: i64, now: i64, zone: nz.ui.time.Zone) -> str {
+    let day = day_label(ms, now, zone)
+    "${if day == "Today" || day == "Yesterday" { std.text.lower(day) } else { day }} ${clock_label(ms, zone)}"
+}
+
+pub fn back_again(kind: Kind, ms: i64, now: i64, zone: nz.ui.time.Zone) -> str { if kind is .Style { "Your style is back as it was ${when_changed(ms, now, zone)}." } else { "Your caption styles are back as they were ${when_changed(ms, now, zone)}." } }
+
+/// "Synced 12 min ago".
+pub fn synced_label(ms: i64, now: i64, zone: nz.ui.time.Zone) -> str {
+    let when = nz.ui.time.when_label(ms, std.num.max<i64>(now, ms), zone)
+    "Synced ${if when == "Just now" || when == "Yesterday" { std.text.lower(when) } else { when }}"
+}
+
+@derive(Copy, Eq, Show) pub enum Change { Same, Back, Goes }
+@derive(Eq, Show) pub struct DiffLine { pub kind: Change, pub text: str }
+
+/// Longer texts are shown whole: comparing them line by line would take too long.
+priv const MOST_CELLS: u64 = 4_000_000
+
+/// EDIT.md as restoring `then` over `now` changes it, line by line: `Back` lines are only in `then` and come back, `Goes` lines
+/// are only in `now` and go away. None when the texts are too long to compare.
+pub fn line_diff(then: str, now: str) -> Option<Vec<DiffLine>> {
+    let a = then.split("\n")
+    let b = now.split("\n")
+    if a.len() * b.len() > MOST_CELLS { return .None }
+    let wide = b.len() + 1
+    let common: Vec<u32> = std.Vec.filled<u32>((a.len() + 1) * wide, 0u32)
+    for i in 0..a.len() { for j in 0..b.len() {
+        let (r, c) = (a.len() - 1 - i, b.len() - 1 - j)
+        common[r * wide + c] = if a[r] == b[c] { common[(r + 1) * wide + c + 1] + 1 } else { std.num.max<u32>(common[(r + 1) * wide + c], common[r * wide + c + 1]) }
+    } }
+    let out: Vec<DiffLine> = []
+    let (i, j): (u64, u64) = (0, 0)
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] { out.push(DiffLine { kind: .Same, text: "${a[i]}" }); i += 1; j += 1 }
+        else if j < b.len() && (i == a.len() || common[i * wide + j + 1] >= common[(i + 1) * wide + j]) { out.push(DiffLine { kind: .Goes, text: "${b[j]}" }); j += 1 }
+        else { out.push(DiffLine { kind: .Back, text: "${a[i]}" }); i += 1 }
+    }
+    .Some(out)
+}

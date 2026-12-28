@@ -162,7 +162,8 @@ priv fn moves(kind: nz.model.AnimationKind) -> str {
 priv fn sentence(text: str) -> str { "${nz.ui.error_words.sentence(text)}." }
 
 /// "Transcribe first" as a sentence, unless it ends as one.
-priv fn with_period(text: str) -> str { if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") || text.ends_with("…") { text.clone() } else { "$text." } }
+/// A reason as a sentence.
+pub fn with_period(text: str) -> str { if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") || text.ends_with("…") { text.clone() } else { "$text." } }
 
 priv fn blocked(why: Option<str>) -> Option<str> { if why is .Some(text) { .Some(sentence(text)) } else { .None } }
 
@@ -375,7 +376,7 @@ pub fn run(mut e: nz.ui.Editor, c: Command) {
         .Compare => { e.cmds.focus("compare-color"); e.cmds.send(nz.ui.preview.me(.Compare)) }
         .SafeZone => { e.cmds.focus("safe-zones"); e.cmds.send(nz.ui.preview.me(.Safe)) }
         .Ratio => e.cmds.send(nz.ui.preview.me(.Ratio { open: true }))
-        .Versions => e.cmds.send(.Do(.OpenHistory { of: .All }))
+        .Versions => { e.cmds.focus("versions"); e.cmds.send(nz.ui.top.me(.Versions { keyboard: true })) }
         .Cover => e.cmds.send(.Do(.Deliver { what: .Cover }))
         .Youtube => e.cmds.send(.Do(.OpenYoutube))
         .Reels => e.cmds.send(.Do(.Deliver { what: .Reels }))

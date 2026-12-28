@@ -1,0 +1,91 @@
+/// CapCut's drafts as cards, newest first: one row of them under the first start, or all on their own page.
+namespace nz.ui.home.drafts_list
+
+priv const UNDER: f32 = 45.0
+
+/// All of them, or how to add a folder of them.
+pub fn page(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    let .Some(all) = e.screens.drafts.drafts else { return }
+    if all.is_empty() {
+        nz.ui.home.page.nothing(mut u, "no-drafts", nz.ui.icons.FILM, nz.ui.kit.MUTED, "No CapCut drafts on this computer", "Drafts CapCut keeps here show up by themselves. For drafts kept elsewhere, add their folder.") { mut u => u.button("add-drafts-here", "Add a draft folder…", nz.ui.drafts.me(.AddFolder), pill: true, icon: .Some(nz.ui.icons.FOLDER_PLUS)) }
+        return
+    }
+    let (cols, card) = nz.ui.home.columns(u, w)
+    u.col("drafts", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => cards(e, mut u, all.len(), cols, card) }
+}
+
+/// One row of them under a title, or all once Show all was chosen; nothing without drafts.
+pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, w: f32) {
+    let .Some(all) = e.screens.drafts.drafts else { return }
+    if all.is_empty() { return }
+    let (cols, card) = nz.ui.kit.columns(w, 160.0, nz.ui.home.GAP)
+    let whole = e.screens.drafts.show_all
+    u.col("drafts", w: .Fill, pad: nz.ui.kit.Edges { top: 48.0 }) { mut u =>
+        u.row("drafts-head", w: .Fill, h: .Px(40.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { bottom: 12.0 }) { mut u =>
+            u.label(title, weight: .Semibold, heading: true)
+            u.label("${all.len()}", ink: nz.ui.kit.MUTED, tabular: true)
+            u.space()
+            u.icon_button("add-drafts", "Add a draft folder…", nz.ui.icons.FOLDER_PLUS, nz.ui.drafts.me(.AddFolder), box: 28.0, size: 15.0)
+            if all.len() > cols { u.button("all-drafts", if whole { "Show fewer" } else { "Show all" }, nz.ui.drafts.me(.ShowAll { on: !whole }), look: .Ghost, h: 28.0, size: 12.0, side: .Some(8.0), ink: .Some(nz.ui.kit.ACCENT)) }
+        }
+        cards(e, mut u, if whole { all.len() } else { std.num.min<u64>(cols, all.len()) }, cols, card)
+    }
+}
+
+priv fn cards(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, n: u64, cols: u64, w: f32) {
+    let .Some(all) = e.screens.drafts.drafts else { return }
+    let keys: Vec<str> = []
+    let stop: u64 = 0
+    for i in 0..n { keys.push("draft-${all[i].path}"); if e.screens.home.draft_stop == .Some(all[i].path.clone()) { stop = i } }
+    u.col("draft-rows", w: .Fill, gap: nz.ui.home.GAP) { mut u =>
+        for r in 0..(n + cols - 1) / cols {
+            u.row("drafts-$r", w: .Fill, gap: nz.ui.home.GAP) { mut u =>
+                for i in r * cols..std.num.min<u64>(n, r * cols + cols) { card(e, mut u, all[i], keys, i, cols, i == stop, w) }
+            }
+        }
+    }
+}
+
+/// A draft with its cover; it opens as a new project, or as the project made of it before.
+priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, d: nz.app.api.CapCutDraft, keys: Vec<str>, at: u64, cols: u64, home: bool, w: f32) {
+    let made = nz.ui.drafts.project_of(e, d.path)
+    let when = nz.ui.time.when_label(d.modified_ms, e.now_ms, e.zone)
+    let changed = made is .Some(m) && d.modified_ms > (m.draft_modified_ms ?? 0)
+    let known = if made is .Some(m) { m.name.clone() } else { "" }
+    let opening = e.screens.drafts.opening == .Some(d.path.clone())
+    let name = "${d.name}, changed $when${if made is .Some(_) { ", in Nuzky as $known${if changed { ", changed in CapCut since" } else { "" }}" } else { "" }}"
+    let tip = if made is .Some(_) { "Open “$known”, the project made of this draft.${if changed { " It changed in CapCut since; right-click to open it again as a new project." } else { "" }}" } else { "Open as a new project. The draft in CapCut stays as it is." }
+    let h = w / nz.ui.home.card.BOX
+    let key = "draft-${d.path}"
+    let path = d.path.clone()
+    let steps: [(ui.KeyIn, i64); 6] = [(.Right, 1), (.Left, -1), (.Down, cols.to_i64()), (.Up, -cols.to_i64()), (.Home, -at.to_i64()), (.End, keys.len().to_i64() - 1 - at.to_i64())]
+    let own: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
+    for (k, by) in steps { let to = at.to_i64() + by; if to >= 0 && to < keys.len().to_i64() && by != 0 { own.push(nz.ui.kit.on_key<nz.ui.Msg>(k, nz.ui.home.me(.FocusDraft { key: keys[to.to_u64()].clone() }))) } }
+    if u.where_is(key) is .Some(r) { own.push(nz.ui.kit.on_shift<nz.ui.Msg>(.F { n: 10 }, nz.ui.home.me(.OpenMenu { menu: .Draft { path: path.clone() }, x: r.x + 12.0, y: r.y + 24.0, end: false, above: false }))) }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { tip, value: if opening { "opening" } else { "" }, bare: true, group: u.child_group("drafts"), home, keys: move own }
+    u.press(key, name, nz.ui.kit.Lay { w: .Px(w), h: .Px(h + UNDER) }, how, nz.ui.drafts.me(.Open { path: path.clone(), again: false })) { mut u =>
+        let (over, focused) = (u.pointed(), u.has_keyboard())
+        u.col("draft-in", w: .Fill, h: .Fill) { mut u =>
+            u.stack("box-at", w: .Px(w), h: .Px(h)) { mut u =>
+                if focused { u.around(w, h, 10.0, 2.0) }
+                u.stack("box", w: .Px(w), h: .Px(h), radius: 10.0, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
+                    let picture = nz.ui.drafts.cover(d.path)
+                    u.shape("ground", w: .Fill, h: .Fill, fill: nz.ui.kit.white(0.04))
+                    if u.has_none(picture) { u.col("film", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.FILM, size: 17.0, ink: nz.ui.kit.SUBTLE) } } else if u.has_picture(picture) { u.cropped("cover", picture, w, h) } else { u.want(picture) }
+                    if d.duration_us is .Some(us) { u.col("length-at", w: .Fill, h: .Fill, align: .End, justify: .End, pad: nz.ui.kit.pad(10.0, 10.0)) { mut u => nz.ui.home.poster.chip(mut u, "length", nz.ui.time.format_time(us, false), .None, true) } }
+                    if opening {
+                        u.col("opening-at", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u =>
+                            u.row("opening", h: .Px(22.0), radius: 6.0, gap: 4.0, align: .Center, glass: true, fill: nz.ui.kit.black(0.65), pad: nz.ui.kit.pad(7.0, 0.0)) { mut u => u.spinner(11.0, nz.ui.kit.white(1.0)); u.label("Opening…", size: 11.0, weight: .Semibold, ink: nz.ui.kit.white(1.0)) }
+                        }
+                    }
+                    u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, glass: u.has_picture(nz.ui.drafts.cover(d.path)), line: nz.ui.kit.white(if over { 0.35 } else { 0.07 }))
+                }
+            }
+            u.col("draft-words", w: .Px(w), gap: 3.0, pad: nz.ui.kit.Edges { top: 10.0 }) { mut u =>
+                u.label(d.name, size: 14.0, line: 17.0, weight: .Semibold, fit: .Cut)
+                u.label(if made is .Some(_) { "${if changed { "Changed since" } else { "In Nuzky" }} · $when" } else { when }, size: 12.0, line: 15.0, tabular: true, ink: nz.ui.kit.MUTED, fit: .Cut)
+            }
+        }
+    }
+    u.on_right_click { x, y => nz.ui.home.me(.OpenMenu { menu: .Draft { path: path.clone() }, x, y, end: false, above: false }) }
+}

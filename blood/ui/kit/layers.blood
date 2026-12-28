@@ -27,7 +27,7 @@ pub fn Ui.dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
 fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, move close: Option<M>, spec: DialogSpec) -> (ui.Group, ui.Group, ui.Group) {
     let under = u.place()
     let dark = black(spec.scrim).over(BG)
-    let st = u.v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, spec.scrim)), fade_enter: true, fade_exit: true })
+    let st = u.v.style(ui.Style { overlay: true, bg: .Some(black(spec.scrim).through(0.2).color()), fade_enter: true, fade_exit: true })
     let scrim = u.v.open_stack("$key-scrim", ui.Box { w: .Fill, h: .Fill, style: st })
     let id = u.v.scope_id()
     u.places.push(Place { id, axis: .Stack, ground: dark, dims: 0, layer: under.layer + 1, scroller: ui.Id.none(), lit: false, ..under })
@@ -78,6 +78,8 @@ pub struct PopoverSpec {
     pub above: bool = false
     /// Its middle over or under the anchor's.
     pub center: bool = false
+    /// How far right of its place it stands, for one that is wider than the row its anchor starts.
+    pub dx: f32 = 0.0
     /// Its controls are the items of a menu.
     pub menu: bool = false
 }
@@ -113,6 +115,7 @@ fn Ui.open_popover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     u.v.on_input { move e => if e.x >= left && e.x < right && e.y >= top && e.y < bottom { ui.Reply<Act<M>>.Pass } else { match e.kind { .Down { .. } => .Send(.Say { msg: away.clone() }), _ => .Pass } } }
     u.v.key(.Escape, ui.Mods {}, .Say { msg: move close })
     let at_x = if spec.center { from.x + (from.w - spec.w) * 0.5 } else if spec.end { from.x + from.w - spec.w } else { from.x }
+    at_x += spec.dx
     at_x = std.num.max<f32>(8.0, std.num.min<f32>(at_x, u.mem.w - spec.w - 8.0))
     let at_y = from.y + from.h + spec.gap
     if spec.h is .Some(h) && at_y + h > u.mem.h - 8.0 { at_y = std.num.max<f32>(8.0, from.y - spec.gap - h) }

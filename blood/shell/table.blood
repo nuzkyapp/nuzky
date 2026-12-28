@@ -295,6 +295,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .AgentJobs => .AgentJobs(a.panel.jobs())
         .AgentModels { agent } => .AgentModels(a.agent_models(agent)?)
 
+        .ClipboardMedia => .ClipboardMedia(a.clipboard_media())
         .AgentAttachFile { path } => .AgentAttachFile(a.attach_file(path)?)
         .AgentAttachPasted { name, bytes } => .AgentAttachPasted(a.attach_pasted(name, bytes)?)
 

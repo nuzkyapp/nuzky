@@ -1,0 +1,25 @@
+/// What the system's clipboard holds besides text.
+namespace nz.shell
+
+/// The pictures and videos the person copied. A test's app never reads their clipboard: it has the one `NUZKY_TEST_CLIPBOARD`
+/// names, or none.
+fn App.clipboard_media(a: App) -> nz.app.api.ClipboardMedia needs { Native, nz.sys.Vars } {
+    let name = if a.driven { nz.sys.Vars.var("NUZKY_TEST_CLIPBOARD") ?? "" } else { "" }
+    if a.driven && name == "" { return nz.app.api.ClipboardMedia {} }
+    let paths = texts(filled({ mut out => Native.clipboard_files(name, mut out) }).view_of())
+    if !paths.is_empty() { return nz.app.api.ClipboardMedia { paths } }
+    let picture = filled({ mut out => Native.clipboard_picture(name, mut out) })
+    nz.app.api.ClipboardMedia { picture: if picture.is_empty() { .None } else { .Some(picture) } }
+}
+
+/// The bytes a call gives once it has room for them; none when they kept growing meanwhile.
+priv fn filled(give: |mut [u8]| -> u64) -> Vec<u8> {
+    let room: u64 = 0
+    for _ in 0..3u64 {
+        let out = Vec.filled<u8>(room, 0)
+        let n = give(mut out.slice_mut(0, room))
+        if n <= room { out.truncate(n); return out }
+        room = n
+    }
+    []
+}

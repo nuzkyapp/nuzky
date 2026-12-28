@@ -1,0 +1,442 @@
+/// The launcher, over the editor and the home screen: the open project, the recent ones and new projects in each format; typed,
+/// the actions by where they live, plugins, projects, settings and what was said, then Ask the AI. The keyboard stays in the
+/// search field: ↑ and ↓ move, Enter opens or runs, Ctrl+Enter asks, Esc closes.
+namespace nz.ui.launcher
+
+pub const PLACE: nz.ui.Place = .Over
+
+pub struct State {
+    query: str = ""
+    active: u64 = 0
+    /// The row whose reason lights up after Enter, until its turn passes.
+    nudged: str = ""
+    turn: u64 = 0
+    /// The actions and settings found for the query, kept until it changes.
+    commands: Vec<nz.ui.commands.Found> = []
+    settings: Vec<nz.ui.settings.Setting> = []
+}
+
+pub enum Msg {
+    Type { text: str }
+    Step { by: i64 }
+    Enter
+    Choose { at: u64 }
+    Point { at: u64 }
+    Ask
+    Close
+    Calm { turn: u64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Launcher(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.launcher_open }
+
+priv const RECENT: u64 = 5
+priv const FOUND: u64 = 6
+priv const SAID: u64 = 6
+priv const ACTIONS_SHOWN: u64 = 8
+priv const SETTINGS_SHOWN: u64 = 4
+
+priv const HINT: str = "Search projects, actions and settings"
+
+/// Opens it with `text` already typed, such as the letter typed on the home screen.
+pub fn open(mut e: nz.ui.Editor, text: str = "") {
+    e.launcher_open = true
+    e.screens.launcher = State { turn: e.screens.launcher.turn + 1 }
+    nz.ui.said.clear(mut e, .Launcher)
+    nz.ui.projects.refresh(mut e)
+    e.cmds.send(nz.ui.plugins.me(.Load))
+    e.cmds.focus("palette-search")
+    if text != "" { typed(mut e, text) }
+}
+
+pub fn close(mut e: nz.ui.Editor) { e.launcher_open = false; nz.ui.said.clear(mut e, .Launcher) }
+
+priv fn typed(mut e: nz.ui.Editor, text: str) {
+    e.screens.launcher.query = text.clone()
+    e.screens.launcher.active = 0
+    let home = e.page is .Home || e.snap is .None
+    let some = std.text.trim(text) != ""
+    let found = if some { nz.ui.commands.find(text, nz.ui.commands.offered(e, home)) } else { [] }
+    found.truncate(ACTIONS_SHOWN)
+    e.screens.launcher.commands = move found
+    let settings = if some { nz.ui.settings.find(text, e.keys, e.updates.checks) } else { [] }
+    if !asks_for_keys(text) { settings.retain { r => !r.target.starts_with("key:") } }
+    settings.truncate(SETTINGS_SHOWN)
+    e.screens.launcher.settings = move settings
+    nz.ui.said.search(mut e, .Launcher, text, .None)
+}
+
+/// Whether the query names keys, in English or Czech, so the settings of single keys are what it looks for.
+priv fn asks_for_keys(text: str) -> bool {
+    for w in nz.ui.settings.fold(text).split(" ") {
+        let word = w.trim()
+        for start in ["shortcut", "hotkey", "zkratk", "klaves"] { if word.starts_with(start) { return true } }
+        if word == "key" || word == "keys" { return true }
+    }
+    false
+}
+
+/// What stands on a row.
+enum What {
+    Continue(nz.app.library.Entry)
+    Project(nz.app.library.Entry)
+    All
+    More
+    Plugin(nz.mcp.plugins.Plugin)
+    Command(nz.ui.commands.Command)
+    Setting(nz.ui.settings.Setting)
+    Hit { hit: nz.app.library.SaidHit, of: nz.app.library.Entry }
+    Ask
+}
+
+struct Group { title: str, name: str, rows: Vec<What> }
+
+priv fn What.id(w: What) -> str {
+    match w {
+        .Continue(_) => "continue"
+        .Project(p) => "p:${p.path}"
+        .All => "all"
+        .More => "more"
+        .Plugin(p) => "plugin:${p.id}"
+        .Command(c) => "action:${c.id}"
+        .Setting(s) => "setting:${s.target}:${s.label}"
+        .Hit { hit, .. } => "s:${hit.path}:${hit.start_us}"
+        .Ask => "ask"
+    }
+}
+
+/// Why a row cannot run now.
+priv fn why(e: nz.ui.Editor, w: What) -> Option<str> {
+    match w {
+        .Project(p) => nz.ui.projects.blocked(p)
+        .Hit { of, .. } => nz.ui.projects.blocked(of)
+        .Command(c) => nz.ui.commands.why(e, c)
+        .Ask => if e.snap is .None { .Some("Open a project first.") } else { .None }
+        _ => .None
+    }
+}
+
+priv fn plugin_name(p: nz.mcp.plugins.Plugin) -> str { if p.manifest is .Some(m) { m.name.clone() } else { p.id.clone() } }
+
+priv fn searching(e: nz.ui.Editor) -> bool { std.text.trim(e.screens.launcher.query) != "" }
+
+/// A clip's name as the inspector's header gives it.
+priv fn clip_name(p: nz.model.Project, id: str) -> Option<str> {
+    let .Some(c) = p.clip(id) else { return .None }
+    .Some(match c.content {
+        .Text(t) => { let first = std.text.trim(t.text).split("\n"); if first.is_empty() || first[0] == "" { "Text" } else { "${first[0]}" } }
+        .Shape(s) => nz.ui.shapes.name(s.kind)
+        .Graphic(g) => nz.ui.graphics.name(g.scene)
+        .Adjustment(_) => "Adjustment layer"
+        .Media(m) => if p.asset(m.asset_id) is .Some(a) { a.name.clone() } else { "Missing media" }
+    })
+}
+
+/// The groups of the actions found: those with a word typed without a typo first, then by their best match and their place.
+priv fn action_groups(e: nz.ui.Editor) -> Vec<Group> {
+    let found: view Vec<nz.ui.commands.Found> = e.screens.launcher.commands
+    let selected: Option<str> = if e.project() is .Some(p) && e.selection.len() > 0 { if e.selection.len() == 1 { clip_name(p, e.selection[0]) } else { .Some("${e.selection.len()} clips") } } else { .None }
+    let order: Vec<(nz.ui.commands.Section, bool, u64, u64)> = []
+    for i in 0..found.len() {
+        let s = found[i].command.section
+        if order.any({ o => o.0 == s }) { continue }
+        let exact = found.any({ f => f.command.section == s && f.exact })
+        let place: u64 = if s is .SelectedClip && selected is .None { nz.ui.commands.SECTIONS.len() } else { nz.ui.commands.SECTIONS.find_index({ x => x == s }) ?? 0 }
+        order.push((s, exact, i, place))
+    }
+    order.sort_by { (a: (nz.ui.commands.Section, bool, u64, u64), b: (nz.ui.commands.Section, bool, u64, u64)) -> Ordering => if a.1 != b.1 { if a.1 { Ordering.Less } else { .Greater } } else if !a.1 && a.2 != b.2 { a.2.cmp(b.2) } else { a.3.cmp(b.3) } }
+    let out: Vec<Group> = []
+    for (s, _, _, _) in order {
+        let title = if s is .SelectedClip && selected is .Some(name) { "${if e.selection.len() == 1 { "Selected clip" } else { "Selected" }} · $name" } else { s.name() }
+        out.push(Group { title, name: s.name(), rows: [What.Command(f.command.clone()) for f in found if f.command.section == s] })
+    }
+    out
+}
+
+/// Everything the launcher shows now, in its order; the last group while a query is typed is Ask.
+priv fn groups(e: nz.ui.Editor) -> Vec<Group> {
+    let s: view State = e.screens.launcher
+    let open = if e.snap is .Some(x) { x.path.clone() } else { "" }
+    let all: Vec<nz.app.library.Entry> = if e.screens.projects.projects is .Some(list) { list.clone() } else { [] }
+    let out: Vec<Group> = []
+    if !searching(e) {
+        for p in all { if p.path == open { out.push(Group { title: "Continue", name: "Continue", rows: [What.Continue(p.clone())] }) } }
+        let rows: Vec<What> = []
+        for p in all { if p.path != open && rows.len() < RECENT { rows.push(.Project(p.clone())) } }
+        rows.push(.All)
+        out.push(Group { title: "Recent", name: "Recent", rows: move rows })
+        return out
+    }
+    let matching: Vec<nz.app.library.Entry> = [p.clone() for p in all if nz.ui.projects.matches(p, s.query, e.screens.projects.collections)]
+    let named: Vec<What> = []
+    for i in 0..std.num.min<u64>(matching.len(), FOUND) { named.push(.Project(matching[i].clone())) }
+    let hits = nz.ui.home.results.hits(e, .Launcher, s.query)
+    let more = matching.len() > FOUND || hits.len() > SAID
+    let first = matching.is_empty() || !s.commands.is_empty() && s.commands[0].exact
+    let actions = action_groups(e)
+    if first { for g in actions { out.push(Group { title: g.title.clone(), name: g.name.clone(), rows: g.rows.clone() }) } }
+    let plugins: Vec<What> = []
+    let typed = nz.ui.settings.fold("${std.text.trim(s.query)}")
+    if e.snap is .Some(_) && e.screens.plugins.list is .Some(list) { for p in list { if nz.ui.settings.fold(plugin_name(p)).contains(typed) { plugins.push(.Plugin(p.clone())) } } }
+    if !plugins.is_empty() { out.push(Group { title: "Plugins", name: "Plugins", rows: move plugins }) }
+    let known = !s.commands.is_empty() || !s.settings.is_empty()
+    if !named.is_empty() || !known { out.push(Group { title: "Projects", name: "Projects", rows: move named }) }
+    if !first { for g in actions { out.push(Group { title: g.title.clone(), name: g.name.clone(), rows: g.rows.clone() }) } }
+    if !s.settings.is_empty() { out.push(Group { title: "Settings", name: "Settings", rows: [What.Setting(x.clone()) for x in s.settings] }) }
+    if !known || !hits.is_empty() || more {
+        let rows: Vec<What> = []
+        for i in 0..std.num.min<u64>(hits.len(), SAID) { if nz.ui.projects.entry(e, hits[i].path) is .Some(p) { rows.push(.Hit { hit: hits[i].clone(), of: p }) } }
+        if more { rows.push(.More) }
+        out.push(Group { title: "Said in your videos", name: "Said in your videos", rows: move rows })
+    }
+    out.push(Group { title: "", name: "Ask", rows: [.Ask] })
+    out
+}
+
+priv fn rows_of(e: nz.ui.Editor) -> Vec<What> {
+    let out: Vec<What> = []
+    for g in groups(e) { for r in g.rows { out.push(r.clone()) } }
+    out
+}
+
+priv fn go_home(mut e: nz.ui.Editor) { close(mut e); e.go_home() }
+
+priv fn choose(mut e: nz.ui.Editor, w: What) {
+    if why(e, w) is .Some(reason) {
+        if !(w is .Command(_) | .Ask) { e.news(reason); return }
+        e.screens.launcher.nudged = w.id()
+        e.screens.launcher.turn += 1
+        e.cmds.after(700, me(.Calm { turn: e.screens.launcher.turn }))
+        return
+    }
+    match w {
+        .Continue(_) => { close(mut e); nz.ui.opening.show_editor(mut e) }
+        .Project(p) => nz.ui.opening.open(mut e, p.path, p.name)
+        .Hit { hit, of } => nz.ui.opening.open(mut e, of.path, of.name, .Some(hit.start_us))
+        .All => { nz.ui.projects.update(mut e, .Filter { id: .None }); go_home(mut e) }
+        .More => {
+            let query = e.screens.launcher.query.clone()
+            nz.ui.projects.update(mut e, .Filter { id: .None })
+            go_home(mut e)
+            nz.ui.home.set_query(mut e, query)
+        }
+        .Plugin(p) => { close(mut e); nz.ui.opening.show_editor(mut e); e.open_library(.Plugins); e.tell(.Command { id: "plugin:${p.id}" }) }
+        .Command(c) => { close(mut e); e.cmds.send(nz.ui.commands.me(.Run { id: c.id.clone() })) }
+        .Setting(s) => { close(mut e); e.settings.show(mut e.stored, .Some(s.pane), .Some(s.target.clone())) }
+        .Ask => { let text = "${std.text.trim(e.screens.launcher.query)}"; close(mut e); nz.ui.opening.show_editor(mut e); e.tell(.SendAi { text }) }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Type { text } => typed(mut e, text)
+        .Step { by } => {
+            let n = rows_of(e).len().to_i64()
+            if n == 0 { return }
+            let to = std.i64.rem_floor(std.num.min<i64>(e.screens.launcher.active.to_i64(), n - 1) + by, n).to_u64()
+            e.screens.launcher.active = to
+            e.cmds.show("option-$to")
+        }
+        .Point { at } => e.screens.launcher.active = at
+        .Enter => { let rows = rows_of(e); if !rows.is_empty() { choose(mut e, rows[std.num.min<u64>(e.screens.launcher.active, rows.len() - 1)]) } }
+        .Choose { at } => { let rows = rows_of(e); if at < rows.len() { e.screens.launcher.active = at; choose(mut e, rows[at]) } }
+        .Ask => if searching(e) { choose(mut e, .Ask) }
+        .Close => if e.screens.opening.question is .Some(_) { nz.ui.opening.update(mut e, .Switch { choice: .Cancel }); e.cmds.focus("palette-search") } else { close(mut e) }
+        .Calm { turn } => if turn == e.screens.launcher.turn { e.screens.launcher.nudged = "" }
+    }
+}
+
+/// "⌘ K" with macOS's signs, "Ctrl K" elsewhere; the whole chord in one cap.
+priv fn cap(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, chord: str) {
+    let parts = nz.ui.kit.chord_parts(chord)
+    let n = parts.len()
+    let out: Vec<str> = []
+    for p in parts { out.push(if p == "Enter" { "↵" } else if p == "Esc" { "esc" } else if p == "-" { "−" } else if p == "=" && n > 1 { "+" } else if nz.ui.system.mac() && p == "Ctrl" { "⌘" } else if nz.ui.system.mac() && p == "Alt" { "⌥" } else if nz.ui.system.mac() && p == "Shift" { "⇧" } else { p.clone() }) }
+    let text = std.text.join(out, " ")
+    u.row(key, h: .Px(22.0), radius: 6.0, align: .Center, pad: nz.ui.kit.pad(7.0, 0.0), fill: nz.ui.kit.white(0.07)) { mut u => u.label(text, size: 11.0, weight: .Medium, ink: if text == "esc" { nz.ui.kit.MUTED } else { nz.ui.kit.FG.fade(0.8) }) }
+}
+
+/// What stands after the name on a row, and at its right end.
+struct Face { title: str, sub: str = "", sub_icon: Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)> = .None, sub_ink: Option<nz.ui.kit.Ink> = .None, end: str = "", chevron: bool = false, keys: str = "" }
+
+/// Where a project is and its shape, or why it cannot open.
+priv fn detail(e: nz.ui.Editor, p: nz.app.library.Entry, move f: Face) -> Face {
+    if nz.ui.projects.busy(p) { f.sub = "In use elsewhere"; f.sub_icon = .Some((nz.ui.icons.LOCK, nz.ui.kit.TERTIARY)); return f }
+    if nz.ui.projects.unreadable(p) { f.sub = nz.ui.projects.unreadable_label(p); if nz.ui.projects.broken(p) { f.sub_ink = .Some(nz.ui.kit.DANGER) }; return f }
+    if nz.ui.projects.missing(p) { f.sub = "${p.missing} ${if p.missing == 1 { "file" } else { "files" }} missing"; f.sub_icon = .Some((nz.ui.icons.TRIANGLE_ALERT, nz.ui.kit.WARN)); return f }
+    let parts: Vec<str> = []
+    if nz.ui.projects.collection_name(e, p.collection) is .Some(name) { parts.push(name) }
+    parts.push(nz.ui.presets.format_label(p.width, p.height))
+    parts.push(if nz.ui.projects.empty(p) { "Empty" } else { nz.ui.time.format_length(p.duration_us) })
+    if p.timelines > 1 { parts.push("${p.timelines} timelines") }
+    f.sub = std.text.join(parts, " · ")
+    f
+}
+
+priv fn face(e: nz.ui.Editor, w: What) -> Face {
+    match w {
+        .Continue(p) => {
+            let f = Face { title: p.name.clone(), end: "Open now" }
+            if e.ai_run is .Some(run) { f.sub = "AI is editing · $run"; f.sub_icon = .Some((nz.ui.icons.SPARKLES, nz.ui.kit.ACCENT)); return f }
+            detail(e, p, move f)
+        }
+        .Project(p) => detail(e, p, Face { title: p.name.clone(), end: nz.ui.time.when_label(p.modified_ms.to_i64(), e.now_ms, e.zone) })
+        .All => Face { title: "All projects", end: if e.screens.projects.projects is .Some(all) { "${all.len()}" } else { "" }, chevron: true }
+        .More => Face { title: "Show all results", chevron: true }
+        .Plugin(p) => Face { title: plugin_name(p), sub: if p.error is .Some(text) { "Can’t load: ${nz.ui.plugins.plain_detail(text)}" } else if p.manifest is .Some(m) { m.description.clone() } else { "" }, end: "Plugin" }
+        .Command(c) => Face { title: c.label.clone(), sub: nz.ui.commands.why(e, c) ?? c.detail, keys: if c.key is .Some(a) { let own = e.keys.of(a); if own.is_empty() { "" } else { own[0].clone() } } else { "" } }
+        .Setting(s) => Face { title: s.label.clone(), sub: "Settings · ${s.pane.title()}", keys: if s.keys.is_empty() { "" } else { s.keys[0].clone() } }
+        .Hit { hit, of } => Face { title: of.name.clone(), end: nz.ui.time.format_length(hit.start_us) }
+        .Ask => {
+            let named = nz.ui.agent.any(e)
+            let who = if named { nz.ui.agent.name(e, nz.ui.agent.picked(e)).replace(" Code", "") } else { "AI" }
+            let sub = if e.snap is .None { "Open a project first." } else if named && nz.ui.agent.blocked(e, false) is .Some(reason) { nz.ui.commands.with_period(reason) } else { "" }
+            Face { title: "Ask $who: “${std.text.trim(e.screens.launcher.query)}”", sub, keys: "Ctrl+Enter" }
+        }
+    }
+}
+
+priv fn tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, icon: nz.ui.kit.Icon, accent: bool = false) {
+    u.row("tile", w: .Px(26.0), h: .Px(26.0), radius: 7.0, align: .Center, justify: .Center, fill: if accent { nz.ui.kit.ACCENT.fade(0.16) } else { nz.ui.kit.white(0.05) }) { mut u => u.icon(icon, size: 14.0, ink: if accent { nz.ui.kit.ACCENT } else { nz.ui.kit.FG.fade(0.94) }) }
+}
+
+priv fn thumb(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.library.Entry) {
+    u.stack("thumb", w: .Px(26.0), h: .Px(26.0), radius: 7.0, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
+        nz.ui.home.poster.picture(mut u, p, 26.0, 26.0, true)
+        u.shape("edge", w: .Fill, h: .Fill, radius: 7.0, glass: true, line: nz.ui.kit.white(0.06))
+    }
+}
+
+priv fn lead(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What) {
+    match w {
+        .Continue(p) => thumb(mut u, p)
+        .Project(p) => thumb(mut u, p)
+        .Hit { of, .. } => thumb(mut u, of)
+        .All => tile(mut u, nz.ui.icons.LAYOUT_GRID)
+        .More => tile(mut u, nz.ui.icons.LAYOUT_GRID)
+        .Plugin(_) => tile(mut u, nz.ui.icons.PUZZLE)
+        .Command(c) => tile(mut u, c.icon)
+        .Setting(s) => tile(mut u, s.pane.icon())
+        .Ask => if nz.ui.agent.any(e) { nz.ui.ai.mark(mut u, nz.ui.agent.picked(e), 20.0) } else { tile(mut u, nz.ui.icons.SPARKLES, true) }
+    }
+}
+
+priv const NAME: nz.ui.kit.Type = nz.ui.kit.Type { size: 14.0, weight: .Medium }
+priv const SUB: nz.ui.kit.Type = nz.ui.kit.Type { size: 13.0, ink: nz.ui.kit.TERTIARY }
+
+priv fn option(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What, at: u64, on: bool) {
+    let f = face(e, w)
+    let reason = why(e, w)
+    let says = w is .Command(_) | .Ask
+    let off = reason is .Some(_)
+    let nudged = e.screens.launcher.nudged == w.id()
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), pass: true, value: if f.sub == "" { f.end.clone() } else { f.sub.clone() }, tip: if !says && off { reason ?? "" } else { "" } }
+    u.press("option-$at", f.title, nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 8.0, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: if on { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if off && !says { 0.6 } else { 1.0 } }, how, me(.Choose { at })) { mut u =>
+        let dim: f32 = if off && says { 0.6 } else { 1.0 }
+        u.row("lead", w: .Hug, h: .Hug, dim: dim) { mut u => lead(e, mut u, w) }
+        let ends = f.end != "" || f.chevron
+        let keyed = f.keys != "" && !(on && !off)
+        let right = (if ends { u.width_of(f.end, size: 12.0, tabular: true) + (if f.chevron { 22.0 } else { 0.0 }) + 12.0 } else { 0.0 }) + (if keyed { 60.0 } else { 0.0 }) + (if on && !off { 38.0 } else { 0.0 })
+        let room = u.room_of("palette-rows", 604.0) - 38.0 - right
+        let name = std.num.min<f32>(std.f32.ceil(u.width_of(f.title, NAME)), room * 0.65)
+        u.row("words", w: .Fill, h: .Px(40.0), gap: 12.0, align: .Center) { mut u =>
+            u.row("name", w: .Hug, h: .Hug, dim: dim) { mut u => u.label(f.title, nz.ui.kit.Type { max_w: room * 0.65, ..NAME }) }
+            let left = room - name - 12.0
+            if w is .Hit { hit, .. } { nz.ui.home.results.quote(mut u, hit, 12.0, std.num.max<f32>(left, 40.0), nz.ui.kit.TERTIARY) }
+            else if f.sub != "" {
+                u.row("sub", w: .Fill, gap: 4.0, align: .Center) { mut u =>
+                    if f.sub_icon is .Some((icon, ink)) { u.icon(icon, size: 12.0, ink: ink) }
+                    u.label(f.sub, nz.ui.kit.Type { ink: if nudged { nz.ui.kit.FG } else { f.sub_ink ?? nz.ui.kit.TERTIARY }, tabular: true, fit: .Cut, ..SUB })
+                }
+            }
+        }
+        if ends {
+            u.row("end", w: .Hug, h: .Hug, gap: 6.0, align: .Center) { mut u =>
+                if f.end != "" { u.label(f.end, size: 12.0, tabular: true, ink: nz.ui.kit.TERTIARY) }
+                if f.chevron { u.icon(nz.ui.icons.CHEVRON_RIGHT, size: 14.0, ink: nz.ui.kit.TERTIARY) }
+            }
+        }
+        if keyed { u.row("keys", w: .Hug, h: .Hug, dim: dim) { mut u => cap(mut u, "key", f.keys) } }
+        if on && !off { cap(mut u, "enter", "Enter") }
+    }
+    u.on_point(me(.Point { at }), on)
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.launcher
+    let (w, h) = u.size()
+    let top = std.num.min<f32>(120.0, std.f32.round(h * 0.14))
+    let all = groups(e)
+    let typed = searching(e)
+    let waits = e.screens.opening.question is .Some(_)
+    let count: u64 = 0
+    for g in all { count += g.rows.len() }
+    let at = std.num.min<u64>(s.active, std.num.max<u64>(count, 1) - 1)
+    let foot: f32 = if waits { if u.where_is("switch-at") is .Some(s) && s.h > 0.0 { s.h } else { 149.0 } } else { 49.0 }
+    u.dialog("palette", "Projects", .Some(me(.Close)), nz.ui.kit.DialogSpec { w: std.num.min<f32>(640.0, w - 48.0), radius: 14.0, pad: nz.ui.kit.Edges {}, top: .Some(top), line: nz.ui.kit.white(0.12), scrim: 0.5, focus: "palette-search" }) { mut u =>
+        u.shortcut("Ctrl+Enter", me(.Ask), true)
+        for chord in e.keys.of(.Projects) { if chord.contains("Ctrl+") || chord.contains("Alt+") { u.shortcut(chord, me(.Close), true) } }
+        u.row("palette-head", w: .Fill, h: .Px(55.0), gap: 12.0, align: .Center, pad: nz.ui.kit.pad(18.0, 0.0)) { mut u =>
+            u.icon(nz.ui.icons.SEARCH, size: 18.0, ink: nz.ui.kit.MUTED)
+            let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Step { by: -1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Step { by: 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Enter))]
+            if waits { u.row("palette-waits", w: .Fill, h: .Px(40.0), align: .Center, dim: 0.6) { mut u => u.label(if s.query == "" { HINT } else { s.query }, size: 17.0, fit: .Cut, ink: if s.query == "" { nz.ui.kit.MUTED } else { nz.ui.kit.FG }) } }
+            else { u.field("palette-search", "Search projects, actions, settings and what was said", s.query, nz.ui.kit.FieldLook { hint: HINT, size: 17.0, h: 40.0, bare: true, pad: nz.ui.kit.Edges {} }, move keys) { t => me(.Type { text: t.clone() }) } }
+            cap(mut u, "esc", "Esc")
+        }
+        u.shape("head-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        let i: u64 = 0
+        u.scroll("palette-list", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: std.num.max<f32>(120.0, h - top - 24.0 - 56.0 - foot), pad: nz.ui.kit.Edges { left: 8.0, right: 8.0 + u.gutter("palette-list"), top: 6.0, bottom: 8.0 } }, true) { mut u =>
+            u.col("palette-rows", w: .Fill, gap: 2.0) { mut u =>
+                u.known_as("palette-rows")
+                for g in all {
+                    if g.name == "Ask" { continue }
+                    if g.title != "" && (!g.rows.is_empty() || typed) {
+                        u.row("title-${g.name}", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 10.0, right: 10.0, top: 10.0, bottom: 4.0 }) { mut u =>
+                            u.label(g.title, size: 12.0, weight: .Semibold, ink: nz.ui.kit.TERTIARY, max_w: 560.0)
+                            if g.name == "Said in your videos" && e.screens.said.launcher.searching { u.spinner(12.0, nz.ui.kit.TERTIARY) }
+                        }
+                    }
+                    for r in g.rows { option(e, mut u, r, i, i == at && !waits); i += 1 }
+                    if !typed { continue }
+                    if g.name == "Projects" && g.rows.is_empty() { u.row("no-names", w: .Fill, pad: nz.ui.kit.pad(10.0, 6.0)) { mut u => u.label("No project names match.", ink: nz.ui.kit.MUTED) } }
+                    if g.name == "Said in your videos" {
+                        u.col("said-notes", w: .Fill, pad: nz.ui.kit.pad(10.0, 0.0)) { mut u =>
+                            if !nz.ui.said.enough(s.query) { u.row("type-more", w: .Fill, pad: nz.ui.kit.pad(0.0, 4.0)) { mut u => u.label("Type a little more to search what was said.", ink: nz.ui.kit.MUTED) } }
+                            else { nz.ui.home.results.notes(e, mut u, .Launcher, s.query, g.rows.len()) }
+                        }
+                    }
+                }
+            }
+        }
+        if typed {
+            u.shape("ask-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+            u.col("ask", w: .Fill, pad: nz.ui.kit.pad(8.0, 4.0)) { mut u => option(e, mut u, .Ask, count - 1, at == count - 1 && !waits) }
+        }
+        if e.screens.opening.question is .Some(ask) {
+            u.col("switch-at", w: .Fill, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, bottom: 8.0, top: if typed { 4.0 } else { 0.0 } }) { mut u =>
+                u.known_as("switch-at")
+                u.col("switch-here", w: .Fill, radius: 14.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.white(0.05), line: nz.ui.kit.white(0.08)) { mut u => nz.ui.switching.choice(e, mut u, ask, false) }
+            }
+        } else if !typed { ways(mut u) }
+    }
+}
+
+/// Starting a project without searching.
+priv fn ways(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.shape("ways-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+    u.row("ways", w: .Fill, h: .Px(48.0), gap: 6.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0)) { mut u =>
+        u.button("ways-videos", "From videos…", nz.ui.opening.me(.Pick { what: .Videos }), look: .Ghost, pill: true, h: 28.0, size: 12.0, side: .Some(10.0), icon: .Some(nz.ui.icons.UPLOAD), icon_size: 13.0)
+        u.button("ways-file", "Open file…", nz.ui.opening.me(.Pick { what: .File }), look: .Ghost, pill: true, h: 28.0, size: 12.0, side: .Some(10.0), icon: .Some(nz.ui.icons.FOLDER_OPEN), icon_size: 13.0)
+        u.space()
+        u.row("empty-words", w: .Hug, h: .Hug, pad: nz.ui.kit.Edges { right: 4.0 }) { mut u => u.label("Empty project", size: 12.0, ink: nz.ui.kit.MUTED) }
+        for f in nz.ui.presets.FORMATS {
+            let key = "ways-${f.label}"
+            let over = u.is_over(key)
+            u.press(key, f.label, nz.ui.kit.Lay { h: .Px(28.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, justify: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: nz.ui.kit.white(if over { 0.14 } else { 0.09 }), line: nz.ui.kit.white(0.07), shine: nz.ui.kit.white(0.07) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "New empty ${f.label} project · ${f.hint}" }, nz.ui.opening.me(.New { width: f.width, height: f.height })) { mut u =>
+                u.format_shape(f.width, f.height, 11.0, nz.ui.kit.FG)
+                u.label(f.label, size: 12.0, weight: .Medium, tabular: true)
+            }
+        }
+    }
+}

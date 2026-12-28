@@ -12,7 +12,7 @@ namespace nz.ui.feedback
 
 /// Send feedback in a top bar.
 pub fn button(mut u: nz.ui.kit.Ui<Msg>) {
-    if u.icon_opener("feedback", "Send feedback", nz.ui.icons.MESSAGE_SQUARE_HEART, round: true, quiet: true, size: 17.0) {
+    if u.icon_opener("feedback", "Send feedback", nz.ui.icons.MESSAGE_SQUARE_HEART, round: true, quiet: true, size: 17.0, box: 34.0) {
         u.menu("Send feedback", [
             nz.ui.kit.item<Msg>("Report a bug…", .Report, icon: .Some(nz.ui.icons.BUG)),
             nz.ui.kit.item<Msg>("Share an idea…", .Idea, icon: .Some(nz.ui.icons.LIGHTBULB)),

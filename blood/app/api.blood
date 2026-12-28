@@ -38,6 +38,10 @@ namespace nz.app.api
 
 @derive(Copy, Eq, Show) pub enum ConnectAgent { ClaudeCode, Codex, Antigravity }
 
+/// What the system's clipboard holds that a message can carry: files copied in the Finder, or a picture such as a screenshot,
+/// as PNG.
+@derive(Eq) pub struct ClipboardMedia { pub paths: Vec<str> = [], pub picture: Option<Vec<u8>> = .None }
+
 @derive(Copy, Eq) pub struct AgentAccess { pub on: bool, pub at_launch: bool }
 
 @derive(Eq) pub struct ConnectCommand { pub program: str, pub args: Vec<str> }
@@ -163,6 +167,10 @@ namespace nz.app.api
 
 /// A picture ready for `ui.Window.upload_image`, decoded off the window's thread: straight RGBA.
 @derive(Eq) pub struct Picture { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
+
+/// The picture of a project's card. `provisional`: a cover drawn before all of it was ready, to be asked for again at the next
+/// list.
+@derive(Eq) pub struct ProjectPicture { pub picture: Picture, pub provisional: bool }
 
 @derive(Eq) pub struct FilmstripPicture {
     pub picture: Picture
@@ -496,6 +504,8 @@ namespace nz.app.api
     AgentModels { agent: nz.agent.AgentId }
     AgentAttachFile { path: str }
     AgentAttachPasted { name: Option<str>, bytes: Vec<u8> }
+    /// The pictures and videos on the system's clipboard; text is not among them.
+    ClipboardMedia
     ReelBounds { id: str, from: u64, to: u64 }
     StartFindReels { expected_epoch: Option<str> }
     StartMakeReels {
@@ -695,7 +705,7 @@ namespace nz.app.api
     ImportTemplate(nz.mcp.templates.TemplateInfo)
     RenameTemplate(nz.mcp.templates.TemplateInfo)
     Library(nz.app.library.Listing)
-    ProjectPoster(Option<Picture>)
+    ProjectPoster(Option<ProjectPicture>)
     ExportPicture(Option<Picture>)
     SearchSaid(nz.app.library.Said)
     DuplicateProject(str)
@@ -768,6 +778,7 @@ namespace nz.app.api
     AgentModels(Vec<nz.account.chatgpt.Model>)
     AgentAttachFile(nz.app.attachments.Attachment)
     AgentAttachPasted(nz.app.attachments.Attachment)
+    ClipboardMedia(ClipboardMedia)
     ReelBounds(nz.model.ReelCandidate)
     StartFindReels(str)
     StartMakeReels(str)

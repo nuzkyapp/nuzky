@@ -54,6 +54,7 @@ enum Inner {
     Shown
     Missing { revision: u64 }
     ReportSent
+    Window { w: f32, h: f32 }
 }
 
 /// A step of the undo history, for a button that takes it back only while it is still the newest one.
@@ -244,8 +245,6 @@ pub struct Editor {
     pub translate_blocked: Option<str> = .Some("Connect an AI in the AI panel to translate captions")
     /// What the AI panel calls the chosen agent.
     pub agent_name: str = "Claude Code"
-    /// How many AI conversations are on screen; one asks for the face and person models instead of a dialog.
-    pub ai_chats: u64 = 0
     pub settings: nz.ui.settings.Settings = nz.ui.settings.Settings {}
     pub keys: nz.ui.keys.Keys = nz.ui.keys.Keys {}
     pub panes: nz.ui.layout.Panes = nz.ui.layout.Panes {}
@@ -276,10 +275,14 @@ pub struct Editor {
     /// date.
     pub now_ms: i64 = 0
     pub window_full: bool = false
+    /// The computer's time zone, which the shell gives at the start and when the window comes to the front.
+    pub zone: nz.ui.time.Zone = nz.ui.time.Zone {}
     /// Whether the preview's own window fills its screen; the shell says so too.
     pub preview_full: bool = false
     /// The projects whose format the person picked, which their first screen recording leaves alone, by path.
     pub formats_picked: Vec<str> = []
+    /// How large the main window is, in points, as last drawn.
+    pub window: (f32, f32)
     /// How many pixels of the screen a point of the window has; the shell keeps it up to date too.
     pub pixels: f32 = 2.0
     /// The revision at which each clip, track and media item last changed, by id.
@@ -379,6 +382,8 @@ pub enum News {
     RunEnded { label: str, discarded: bool }
     EnteredEditor
     WentHome
+    /// The last change of the open project is on the disk.
+    Saved
     /// Another tab of the library shows, or the library opened or closed.
     Library
     /// The preview shows something else: a media item, the cover, reels, a comparison, or the timeline again.
@@ -398,10 +403,21 @@ pub enum News {
     /// captions at once.
     AskAi { text: str }
     TranslateWithAi { language: str }
+    /// The AI panel opens and sends this about the project; where it cannot be sent now it waits in the panel's field.
+    SendAi { text: str }
     /// The AI panel's agent has to find chapters (`nz.ui.chapters.FIND`); once its turn ends, `finding` of the chapters goes.
     FindChapters
     /// The AI panel's agent has to stop.
     StopAi
+    /// Sharing with a phone began: its page wants the state of the editor.
+    Shared
+    /// Save as a template was asked for, for the project of this file.
+    SaveTemplate { path: str }
+    /// The AI panel's agent finished its answer or stopped.
+    AgentDone
+    /// What the run changed, counted once more: right before it ends, and again when the cut took longer to measure or the
+    /// agent took back part of it.
+    RunTold { told: RunTold }
     /// A command of the launcher that a screen of its own does, by its id in `nz.ui.commands`.
     Command { id: str }
     /// Any other event of the shell the editor has no part in.
@@ -420,7 +436,7 @@ pub enum News {
 
 /// An editor before its first project. `stored` is what this computer kept (`Stored.new`).
 pub fn Editor.new(move stored: nz.ui.stored.Stored) -> Editor {
-    let e = Editor { stored, scrolled: (0.0, 0.0) }
+    let e = Editor { stored, scrolled: (0.0, 0.0), window: (1440.0, 900.0) }
     e.used_before = e.stored.used_before()
     e.play = nz.ui.playing.read(e.stored)
     e.settings = nz.ui.settings.read(e.stored)

@@ -1,0 +1,26 @@
+/// The small pictures of what is attached to messages, which the backend sends as data URLs of PNGs.
+namespace nz.ui.attached_pictures
+
+priv fn data_of(url: str) -> Option<str> {
+    let at = url.find(",") catch { std.NotFound { .. } => return .None }
+    .Some("${url[at + 1..url.len()]}")
+}
+
+priv fn big_endian(b: Vec<u8>, at: u64) -> u32 { (b[at].to_u32() << 24u32) | (b[at + 1].to_u32() << 16u32) | (b[at + 2].to_u32() << 8u32) | b[at + 3].to_u32() }
+
+/// The width and height of the picture, from the head of its PNG.
+pub fn size_of(url: str) -> Option<(u32, u32)> {
+    let data = data_of(url)?
+    if data.len() < 32 { return .None }
+    let head = std.enc.base64_decode_vec("${data[0..32]}", .Standard) catch { _ => return .None }
+    if head.len() < 24 || head[1] != 80u8 || head[2] != 78u8 { return .None }
+    .Some((big_endian(head, 16), big_endian(head, 20)))
+}
+
+/// The picture itself, None when it is damaged.
+pub fn read(url: str) -> Option<nz.app.api.Picture> {
+    let data = data_of(url)?
+    let bytes = std.enc.base64_decode_vec(data, .Standard) catch { _ => return .None }
+    let image.Image { w, h, pixels } = image.decode(bytes, .{ max_pixels: 4_000_000 }) catch { _ => return .None }
+    .Some(nz.app.api.Picture { width: w, height: h, rgba: pixels })
+}
