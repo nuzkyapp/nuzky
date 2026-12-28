@@ -1,0 +1,56 @@
+/// Starting: the last project from the backend, what has to be said about it, or why there is none.
+namespace nz.ui
+
+pub const CRASHED: str = "Nuzky closed unexpectedly. Your project is as it was last saved."
+
+fn Editor.boot(mut e: Editor) { e.ask_app(.Boot, .Inner(.Boot)) }
+
+/// Tries again from the screen that says why starting failed, with a new project or the one at `path`.
+pub fn Editor.retry_start(mut e: Editor, open: Option<str>) {
+    if e.start is .Failed { error, projects, .. } { e.start = .Failed { error: error.clone(), busy: true, projects: projects.clone() } }
+    match open {
+        .None => e.boot()
+        .Some(path) => {
+            let request: nz.app.api.Request = if path == "" { .NewProject { width: 1080, height: 1920 } } else { .OpenProject { path: path.clone(), read_only: .None, allow_servers: .None } }
+            e.ask_app(move request, .Inner(.StartWith { path: .Some(path.clone()) }))
+        }
+    }
+}
+
+fn Editor.start_with(mut e: Editor, path: Option<str>) { e.retry_start(path) }
+
+fn Editor.started(mut e: Editor, move answer: nz.app.api.Answer) { if answer is .Failed { message } { e.start_failed(message) } else { e.boot() } }
+
+priv fn Editor.start_failed(mut e: Editor, message: str) {
+    e.start = .Failed { error: nz.ui.plain.text(message), busy: false, projects: [] }
+    e.ask_app(.ListProjects, .Inner(.Projects))
+}
+
+/// What the backend started with: the project, and what a person has to know once a launch.
+fn Editor.booted(mut e: Editor, move answer: nz.app.api.Answer) {
+    if answer is .Failed { message } { e.start_failed(message); return }
+    let .Boot(b) = move answer else { return }
+    let nz.app.api.Boot { snapshot, transport, engine_error, startup_notice, version, allow_programs, crashed, telemetry, update_checks, update_way, update_note, .. } = move b
+    e.playing = transport.playing
+    e.time_us = transport.t_us
+    e.engine_error = engine_error
+    e.set_snap(move snapshot, .Opened)
+    e.saving = .Saved
+    e.version = move version
+    e.updates = Updates { checks: update_checks, way: update_way, note: update_note }
+    e.allow_programs = allow_programs
+    e.telemetry = .Some(telemetry)
+    e.start = .Ready
+    e.ask(.SetEditorShown { shown: e.page is .Editor })
+    e.ask(.SetPreviewMuted { muted: e.play.muted })
+    e.ask_app(.SettingsSetAside, .Inner(.SetAside))
+    e.ask_app(.SpeechCardNotice, .Inner(.CardFailed))
+    if e.greeted { return }
+    e.greeted = true
+    e.tell(.Started)
+    if startup_notice is .Some(text) { e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind: .Warning }) }
+    if !crashed { return }
+    let action: (str, Msg) = if telemetry.problems { ("Report a bug…", .Do(.ReportBug)) } else { ("Send crash report", .Do(.SendReport)) }
+    if telemetry.problems { e.ask(.SendReport { description: "" }) } else { e.crash_report = true }
+    e.cmds.toast(CRASHED, nz.ui.kit.ToastSpec<Msg> { kind: .Warning, action: .Some(action), tag: "crash" })
+}

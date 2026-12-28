@@ -1,0 +1,189 @@
+/// Keyframes, their curves and the camera moves made of them. Times inside a clip are offsets from its start.
+namespace nz.ui.keyframes
+
+/// The edits that change the clip's transform and that of its every keyframe, with `shape` as its edge when given.
+pub fn transform_edits(clip: nz.model.Clip, move shape: Option<nz.model.Shape>, change: (move nz.model.Transform) -> nz.model.Transform) -> Vec<nz.model.edit.EditCmd> {
+    let own = change(own_transform(clip))
+    let out: Vec<nz.model.edit.EditCmd> = [nz.ui.changed.clip(clip.id, transform: .Some(own), shape: shape)]
+    if clip.keyframes.is_empty() { return out }
+    let keyframes: Vec<nz.model.Keyframe> = []
+    for k in clip.keyframes {
+        let transform = change(k.transform.clone())
+        keyframes.push(nz.model.Keyframe { t_us: k.t_us, transform, ease: k.ease })
+    }
+    out.push(.SetKeyframes { clip_id: clip.id.clone(), keyframes })
+    out
+}
+
+/// The clip's own transform, without keyframes; an adjustment layer covers the whole picture unmoved.
+pub fn own_transform(clip: nz.model.Clip) -> nz.model.Transform {
+    match clip.own_transform() { .Some(own) => own.to_owned(), .None => std.Default.default() }
+}
+
+/// Keyframes closer than half a frame to the playhead count as "at the playhead".
+pub fn tolerance(fps: u32) -> f64 { nz.ui.time.US.to_f64() / fps.to_f64() / 2.0 }
+
+/// Playhead position inside the clip, clamped to its length.
+pub fn clip_offset(clip: nz.model.Clip, time_us: i64) -> i64 { std.num.max(0, std.num.min(clip.duration_us, time_us - clip.start_us)) }
+
+/// The transform at an offset: along each keyframe's ease to the next, the nearest one outside them.
+pub fn transform_at(clip: nz.model.Clip, offset_us: i64) -> nz.model.Transform { nz.model.effects.framing_at(clip, clip.start_us + offset_us) }
+
+/// Transform the renderer uses at the playhead, keyframes included.
+pub fn transform_at_playhead(clip: nz.model.Clip, time_us: i64) -> nz.model.Transform { transform_at(clip, clip_offset(clip, time_us)) }
+
+/// The handles that draw a preset exactly, so a curve starts from the preset it is dragged out of; a curve's own without the
+/// noise of 32-bit numbers, which would put a handle at the limit just past it.
+pub fn curve_of(ease: nz.model.Ease) -> [f64; 4] {
+    let (third, two) = (1.0f64 / 3.0, 2.0f64 / 3.0)
+    match ease {
+        .Linear => [third, third, two, two]
+        .EaseIn => [third, 0.0, two, 0.0]
+        .EaseOut => [third, 1.0, two, 1.0]
+        .Smooth => [third, 0.0, two, 1.0]
+        .Curve(h) => [clean(h.x1), clean(h.y1), clean(h.x2), clean(h.y2)]
+    }
+}
+
+priv fn clean(v: f32) -> f64 { nz.ui.time.round(v.to_f64() * 100_000.0).to_f64() / 100_000.0 }
+
+/// The keyframe whose curve the playhead is nearest: the one at the playhead, else the one before it; the first curve before
+/// them all, and from the last keyframe on the curve that leads to it. None without two keyframes.
+pub fn curve_index(clip: nz.model.Clip, offset_us: i64, tol: f64) -> Option<u64> {
+    let n = clip.keyframes.len()
+    if n < 2 { return .None }
+    let at = keyframe_index_at(clip, offset_us, tol)
+    if at is .None { for i in 0..n { if clip.keyframes[i].t_us < offset_us { at = .Some(i) } } }
+    .Some(std.num.min(at ?? 0, n - 2))
+}
+
+/// The presets with their names and what they do.
+pub const EASES: [(nz.model.Ease, str, str); 4] = [
+    (.Linear, "Linear", "Moves at an even pace"),
+    (.EaseIn, "Ease in", "Starts slowly"),
+    (.EaseOut, "Ease out", "Slows down at the end"),
+    (.Smooth, "Smooth", "Starts and ends gently"),
+]
+
+/// The keyframes with the curve from the one at `t_us` to the next set to `ease`; None when that one is gone or the last.
+pub fn with_ease(clip: nz.model.Clip, t_us: i64, ease: nz.model.Ease) -> Option<Vec<nz.model.Keyframe>> {
+    for i in 0..clip.keyframes.len() {
+        if clip.keyframes[i].t_us != t_us { continue }
+        if i + 1 >= clip.keyframes.len() { return .None }
+        let out = clip.keyframes.clone()
+        out[i].ease = ease
+        return .Some(out)
+    }
+    .None
+}
+
+pub fn same_ease(a: nz.model.Ease, b: nz.model.Ease) -> bool {
+    if a is .Curve(x) {
+        if b is .Curve(y) { return near(x.x1, y.x1) && near(x.y1, y.y1) && near(x.x2, y.x2) && near(x.y2, y.y2) }
+        return false
+    }
+    a == b
+}
+
+/// The keyframes with every curve between two of them set to `ease`; None when they all are.
+pub fn with_ease_everywhere(clip: nz.model.Clip, ease: nz.model.Ease) -> Option<Vec<nz.model.Keyframe>> {
+    let out = clip.keyframes.clone()
+    let changes = false
+    for i in 0..out.len() {
+        if i + 1 == out.len() { break }
+        if !same_ease(out[i].ease, ease) { changes = true }
+        out[i].ease = ease
+    }
+    if changes { .Some(out) } else { .None }
+}
+
+/// The curve with its first or second handle moved to `x` of the time and `y` of the way, held to what the engine accepts.
+pub fn move_handle(curve: [f64; 4], second: bool, x: f64, y: f64) -> [f64; 4] {
+    let out = curve
+    let at: u64 = if second { 2 } else { 0 }
+    out[at] = thousandths(std.f64.min(1.0, std.f64.max(0.0, x)))
+    out[at + 1] = thousandths(std.f64.min(1.6, std.f64.max(-0.6, y)))
+    out
+}
+
+pub fn ease_of(c: [f64; 4]) -> nz.model.Ease { .Curve(nz.model.Handles { x1: c[0].to_f32(), y1: c[1].to_f32(), x2: c[2].to_f32(), y2: c[3].to_f32() }) }
+
+priv fn thousandths(v: f64) -> f64 { nz.ui.time.round(v * 1000.0).to_f64() / 1000.0 }
+
+/// The keyframe at `offset_us`: of two a cut apart, such as Reframe writes at a cut inside a clip, the one shown there.
+pub fn keyframe_index_at(clip: nz.model.Clip, offset_us: i64, tol: f64) -> Option<u64> {
+    let shown: Option<u64> = .None
+    for i in 0..clip.keyframes.len() {
+        let past = offset_us - clip.keyframes[i].t_us
+        if past >= 0 && past.to_f64() <= tol { shown = .Some(i) }
+    }
+    if shown is .Some(_) { return shown }
+    for i in 0..clip.keyframes.len() { if (clip.keyframes[i].t_us - offset_us).to_f64().abs() <= tol { return .Some(i) } }
+    .None
+}
+
+/// Replaces the keyframe at `offset_us` or inserts one, keeping the list sorted. A new keyframe takes the curve of the one
+/// before it, so a smooth move stays smooth.
+pub fn upsert_keyframe(clip: nz.model.Clip, offset_us: i64, transform: nz.model.Transform, tol: f64) -> Vec<nz.model.Keyframe> {
+    let out = clip.keyframes.clone()
+    if keyframe_index_at(clip, offset_us, tol) is .Some(i) { out[i].transform = transform.clone(); return out }
+    let ease: nz.model.Ease = if out.is_empty() { .Linear } else { out[0].ease }
+    for k in out { if k.t_us < offset_us { ease = k.ease } }
+    out.push(nz.model.Keyframe { t_us: offset_us, transform: transform.clone(), ease })
+    out.sort_by { (a: nz.model.Keyframe, b: nz.model.Keyframe) -> Ordering => a.t_us.cmp(b.t_us) }
+    out
+}
+
+/// The canvas point a motion preset zooms about, as the engine's `motion_centre`.
+priv fn motion_centre(canvas: nz.model.Canvas, kind: nz.model.edit.MotionKind) -> (f64, f64) {
+    let (w, h) = (canvas.width.to_f64(), canvas.height.to_f64())
+    let (left, top, right, bottom) = (0.0f64, 0.0f64, w, h)
+    if canvas.safe_area() is .Some(a) { left = a.left.to_f64(); top = a.top.to_f64(); right = a.right.to_f64(); bottom = a.bottom.to_f64() }
+    ((if kind is .KenBurns { right } else { (left + right) / 2.0 }) / w - 0.5, (top + bottom) / 2.0 / h - 0.5)
+}
+
+priv fn close_to(a: f64, b: f64) -> bool { (a - b).abs() < 1e-4 }
+fn near(a: f32, b: f32) -> bool { close_to(a.to_f64(), b.to_f64()) }
+
+priv fn same_masks(a: Vec<nz.model.Mask>, b: Vec<nz.model.Mask>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let (x, y) = (a[i].clone(), b[i].clone())
+        if !x.same_shape(y) { return false }
+        if !(near(x.x, y.x) && near(x.y, y.y) && near(x.width, y.width) && near(x.height, y.height) && near(x.rotation, y.rotation) && near(x.feather, y.feather)) { return false }
+    }
+    true
+}
+
+priv fn same_crop(a: Option<nz.model.Crop>, b: Option<nz.model.Crop>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return near(x.left, y.left) && near(x.top, y.top) && near(x.right, y.right) && near(x.bottom, y.bottom) }; return false }
+    b is .None
+}
+
+@derive(Copy, Eq, Show) pub struct Motion { pub kind: nz.model.edit.MotionKind, pub strength: f64 }
+
+/// The motion preset the clip's keyframes are, with its strength, or None for none or keyframes of the user's own: two
+/// smooth keyframes from the clip's transform, zoomed about the preset's centre by a strength the engine accepts, crop and
+/// masks included.
+pub fn motion_of(clip: nz.model.Clip, canvas: nz.model.Canvas) -> Option<Motion> {
+    if clip.keyframes.len() != 2 || !(clip.keyframes[0].ease is .Smooth) || !(clip.keyframes[1].ease is .Smooth) { return .None }
+    let base = own_transform(clip)
+    let limits = nz.model.edit.limits()
+    let kinds: [nz.model.edit.MotionKind; 3] = [.PushIn, .PullOut, .KenBurns]
+    for kind in kinds {
+        let out = kind is .PullOut
+        let still = clip.keyframes[if out { 1 } else { 0 }].transform.clone()
+        let zoomed = clip.keyframes[if out { 0 } else { 1 }].transform.clone()
+        let s = zoomed.scale.to_f64() / base.scale.to_f64()
+        let (fx, fy) = motion_centre(canvas, kind)
+        let (x, y) = (base.x.to_f64(), base.y.to_f64())
+        let strength = nz.ui.time.round((s - 1.0) * 1000.0).to_f64() / 1000.0
+        if !(strength >= limits.min_motion_strength && strength <= limits.max_motion_strength) { continue }
+        let holds = near(still.x, base.x) && near(still.y, base.y) && near(still.scale, base.scale) && near(still.rotation, base.rotation) && near(still.opacity, base.opacity)
+        let ends = close_to(zoomed.x.to_f64(), x + (s - 1.0) * (x - fx)) && close_to(zoomed.y.to_f64(), y + (s - 1.0) * (y - fy)) && near(zoomed.rotation, base.rotation) && near(zoomed.opacity, base.opacity)
+        if holds && ends && same_crop(still.crop, base.crop) && same_crop(zoomed.crop, base.crop) && same_masks(still.masks.list, base.masks.list) && same_masks(zoomed.masks.list, base.masks.list) {
+            return .Some(Motion { kind, strength })
+        }
+    }
+    .None
+}

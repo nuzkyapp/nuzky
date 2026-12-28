@@ -177,7 +177,7 @@ pub fn scaled_ramp(points: [nz.model.SpeedPoint], factor: f32) -> (Vec<nz.model.
     (scaled, std.f32.clamp(mean, MIN_SPEED, MAX_SPEED))
 }
 
-priv fn shape(points: [nz.model.SpeedPoint], x: f64) -> f64 {
+fn shape(points: [nz.model.SpeedPoint], x: f64) -> f64 {
     let (first, last) = (points[0], points[points.len() - 1])
     if x <= first.at.to_f64() { return first.speed.to_f64() }
     if x >= last.at.to_f64() { return last.speed.to_f64() }

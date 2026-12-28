@@ -1,0 +1,78 @@
+/// The empty shots of a project made from a template, and how footage goes in them.
+namespace nz.ui.shots
+
+/// A place a template keeps for the user's own footage; its picture's name says what belongs there.
+@derive(Copy) pub struct EmptyShot { pub clip: view nz.model.Clip, pub asset: view nz.model.Asset }
+
+/// The empty shots in the order they play; layer copies over one count as it.
+pub fn empty_shots(p: nz.model.Project) -> Vec<EmptyShot> from { p } {
+    let out: Vec<EmptyShot> = []
+    let clips = p.empty_shots()
+    for i in 0..clips.len() {
+        let clip: view nz.model.Clip = clips[i]
+        let .Some(asset) = p.clip_asset(clip) else { continue }
+        out.push(EmptyShot { clip, asset })
+    }
+    out
+}
+
+/// The empty shot the clip `id` shows, itself or as the copy over one.
+pub fn shot_of(p: nz.model.Project, id: str) -> Option<EmptyShot> from { p } {
+    let clip = p.clip(id)?
+    let .Media(m) = clip.content else { return .None }
+    let shots = empty_shots(p)
+    for i in 0..shots.len() { if shots[i].asset.id == m.asset_id && shots[i].clip.start_us == clip.start_us { return .Some(shots[i]) } }
+    .None
+}
+
+/// The empty shot the preview shows at `time_us`: the highest one there.
+pub fn shot_at(p: nz.model.Project, time_us: i64) -> Option<EmptyShot> from { p } {
+    let t = std.num.min(time_us, p.duration_us() - 1)
+    let shots = empty_shots(p)
+    let best: Option<(u64, u64)> = .None
+    for i in 0..shots.len() {
+        if !shots[i].clip.contains(t) { continue }
+        let layer: u64 = if p.find_clip(shots[i].clip.id) is .Some(at) { at.0 } else { 0 }
+        let higher = if best is .Some(b) { layer > b.0 } else { true }
+        if higher { best = .Some((layer, i)) }
+    }
+    let (_, i) = best?
+    .Some(shots[i])
+}
+
+/// Whether the media can fill the shot: a picture always, a video when it is long enough at half speed. `duration_us` is
+/// None while it is not known.
+pub fn fills_shot(kind: nz.model.AssetKind, duration_us: Option<i64>, clip: nz.model.Clip) -> bool {
+    match kind {
+        .Audio => false
+        .Image => true
+        .Video => if duration_us is .Some(d) { d.to_f64() >= clip.duration_us.to_f64() * nz.model.edit.MIN_FILL_SPEED.to_f64() } else { true }
+    }
+}
+
+/// What `plan_fill` decided: the edits, and the media left over by id, too short for every shot left or more than there are.
+pub struct Filled { pub edits: Vec<nz.model.edit.EditCmd> = [], pub short: Vec<str> = [], pub extra: Vec<str> = [] }
+
+/// Puts the media in the empty shots one after another, from the shot of the clip `from` on and then from the first one,
+/// each in the next shot it is long enough for.
+pub fn plan_fill(p: nz.model.Project, media: [nz.model.Asset], from: Option<str>) -> Filled {
+    let shots = empty_shots(p)
+    let first: u64 = 0
+    if from is .Some(id) {
+        let own: str = if shot_of(p, id) is .Some(s) { s.clip.id.clone() } else { id.clone() }
+        for i in 0..shots.len() { if shots[i].clip.id == own { first = i } }
+    }
+    let open: Vec<u64> = []
+    for i in 0..shots.len() { open.push((first + i) % shots.len()) }
+    let out = Filled {}
+    for a in media {
+        if a.kind is .Audio { continue }
+        if open.len() == 0 { out.extra.push(a.id.clone()); continue }
+        let at: Option<u64> = .None
+        for k in 0..open.len() { if at is .None && fills_shot(a.kind, .Some(a.duration_us), shots[open[k]].clip) { at = .Some(k) } }
+        let .Some(k) = at else { out.short.push(a.id.clone()); continue }
+        out.edits.push(.ReplaceClip { clip_id: shots[open[k]].clip.id.clone(), asset_id: a.id.clone(), source_in_us: .None })
+        let _ = open.try_remove(k)
+    }
+    out
+}

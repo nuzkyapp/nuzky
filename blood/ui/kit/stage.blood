@@ -1,7 +1,18 @@
 namespace nz.ui.kit
 
 /// What an update asks for beside changing the state.
-pub struct Cmds<M> { items: Vec<Cmd<M>> = [] }
+pub struct Cmds<M> {
+    items: Vec<Cmd<M>> = []
+    /// Counts the gestures: a press until it is let go, or the stay of the keyboard in one control. What changes within one
+    /// is one undo step.
+    pub gesture: u64 = 0
+}
+
+/// Adds what was asked for elsewhere, after the rest.
+pub fn Cmds.append<M>(mut c: Cmds<M>, move more: Cmds<M>) {
+    let Cmds { items, .. } = move more
+    c.items.append_move(move items)
+}
 
 enum Cmd<M> {
     Send { msg: M }
@@ -53,6 +64,7 @@ pub struct Stage<M> {
     copied: Vec<str> = []
     quiet: bool = false
     restless: bool = true
+    gesture: u64 = 0
 }
 
 struct More<M> {
@@ -80,6 +92,7 @@ struct More<M> {
     show: Option<str> = .None
     see: Option<ui.Id> = .None
     move_at: u64 = 0
+    held: bool = false
 }
 
 const TIP_DELAY: u64 = 600_000_000
@@ -114,6 +127,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let wakes = wakes_of(minds, more, g.beat)
     let owns: Vec<Own> = []
     let asked: Vec<Cmd<M>> = []
+    let gesture = g.gesture
     let on = g.runner.next(mut s,
         { s, mut sh =>
             shell(s, mut sh)
@@ -136,7 +150,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> {}
+                let mine = Cmds<M> { gesture }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -172,7 +186,7 @@ fn take_act<M: std.Storable + std.Clone>(move act: Act<M>, mut more: Vec<More<M>
 }
 
 fn pass_on<M: std.Storable + std.Clone>(move mine: Cmds<M>, mut said: std.VecDeque<M>, mut asked: Vec<Cmd<M>>, mut c: ui.Cmds<Act<M>>) {
-    let Cmds { items } = move mine
+    let Cmds { items, .. } = move mine
     for cmd in move items {
         match move cmd {
             .Send { msg } => said.push_back(move msg)
@@ -284,6 +298,9 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     }
     let seen = scene.focus_visible() && more.keyboard
     let pressed = scene.pressed()
+    let holds_on = !pressed.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_)
+    if more.held && !holds_on || !holds_on && focus != was { g.gesture += 1 }
+    more.held = holds_on
     if mind.focus != focus || mind.focus_seen != seen || mind.pressed != pressed { again = true }
     mind.pointer = if scene.eph.pointer is .Away { .None } else { .Some((scene.eph.pointer_x, scene.eph.pointer_y)) }
     mind.focus = focus
@@ -740,7 +757,14 @@ pub fn Stage.drop_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.
         g.runner.with_window(win) { mut sh => sh.release_image(id) }
         let _ = g.minds[i].pictures.remove(name)
     }
+    g.minds[i].missing.retain { m => m != name }
+    if g.frames[i].shown.contains(name) { g.runner.invalidate(win) }
 }
+
+/// The names of pictures the last frame showed.
+pub fn Stage.shown_pictures<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<str> { g.frames[win.index()].shown.clone() }
+
+pub fn Stage.is_open<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> bool { g.runner.is_open(win) }
 
 /// Says that there is no picture under a name: it could not be read or drawn.
 pub fn Stage.no_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, name: str) {

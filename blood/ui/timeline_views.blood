@@ -1,0 +1,79 @@
+/// Where the user was on each timeline, kept on this computer.
+namespace nz.ui.timeline_views
+
+/// The playhead, the zoom and how far the lanes were scrolled.
+@derive(Copy, Eq, Show) pub struct View { pub time_us: f64, pub zoom: f64, pub left: f64, pub top: f64 }
+
+priv const KEY: str = "nuzky.timelineViews"
+/// Projects whose views are kept, and views of one project, the ones left longest ago going first.
+priv const MAX_PROJECTS: u64 = 30
+priv const MAX_VIEWS: u64 = 100
+
+pub fn open_timeline(s: nz.session.Snapshot) -> Option<view nz.model.timelines.TimelineInfo> from { s } {
+    for i in 0..s.timelines.len() { if s.timelines[i].open { return .Some(s.timelines[i]) } }
+    .None
+}
+
+/// The id of the open timeline, empty without one.
+pub fn open_id(s: nz.session.Snapshot) -> str { if open_timeline(s) is .Some(t) { t.id.clone() } else { "" } }
+
+/// Whether both show the same timeline of the same project, so one can be told from the other by what changed on it.
+pub fn same_timeline(a: nz.session.Snapshot, b: nz.session.Snapshot) -> bool { a.session_epoch == b.session_epoch && open_id(a) == open_id(b) }
+
+priv fn kept(s: nz.ui.stored.Stored) -> std.json.Value {
+    let none = std.json.object().finish()
+    let .Some(text) = s.text(KEY) else { return none }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => none }
+}
+
+/// Keeps where the user was on the timeline `s` shows, for when they come back to it; also of one deleted meanwhile, which
+/// undo can bring back.
+pub fn leave(mut stored: nz.ui.stored.Stored, s: nz.session.Snapshot, at: View) {
+    let id = open_id(s)
+    if id == "" { return }
+    let all = kept(stored)
+    let views = std.json.object()
+    if all.get_view(s.path) is .Some(old) { newest(old, id, MAX_VIEWS - 1, mut views) }
+    let here = std.json.object()
+    here.push("timeUs", std.json.Value.from_f64(at.time_us))
+    here.push("zoom", std.json.Value.from_f64(at.zoom))
+    here.push("left", std.json.Value.from_f64(at.left))
+    here.push("top", std.json.Value.from_f64(at.top))
+    views.push(id, here.finish())
+    let projects = std.json.object()
+    newest(all, s.path, MAX_PROJECTS - 1, mut projects)
+    projects.push(s.path, views.finish())
+    stored.set(KEY, projects.finish().encode())
+}
+
+/// Adds the last `most` members of `v` but `but`, in their order: what was kept last stands last.
+priv fn newest(v: std.json.Value, but: str, most: u64, mut out: std.json.ObjectBuilder) {
+    let .Object { keys, values } = v else { return }
+    let left: Vec<u64> = []
+    for i in 0..keys.len() { if keys[i] != but { left.push(i) } }
+    let from: u64 = if left.len() > most { left.len() - most } else { 0 }
+    for k in from..left.len() { out.push(keys[left[k]], values[left[k]]) }
+}
+
+/// Where the user was on the timeline `id` of the project at `path`; None when they were not there yet.
+pub fn view_of(stored: nz.ui.stored.Stored, path: str, id: str) -> Option<View> {
+    let all = kept(stored)
+    let views = all.get_view(path)?
+    let at = views.get_view(id)?
+    let zoom = number(at, "zoom")
+    if zoom <= 0.0 { return .None }
+    .Some(View { time_us: number(at, "timeUs"), zoom, left: number(at, "left"), top: number(at, "top") })
+}
+
+priv fn number(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 } }
+
+/// What an undo, a redo or a restored version did to timelines the user was not looking at; None when to none.
+pub fn shown_text(shown: nz.model.timelines.Shown) -> Option<str> {
+    let parts: Vec<str> = []
+    if shown.opened is .Some(name) { parts.push("That was on “$name”, so it opened.") }
+    if shown.also.len() > 0 { parts.push("It also changed ${named(shown.also)}.") }
+    if shown.gone.len() > 0 { parts.push("It removed ${named(shown.gone)}.") }
+    if parts.len() == 0 { .None } else { .Some(std.text.join(parts, " ")) }
+}
+
+priv fn named(names: Vec<str>) -> str { nz.ui.usage.listed(["“$n”" for n in names]) }

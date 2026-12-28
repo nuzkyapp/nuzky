@@ -1,0 +1,573 @@
+/// What the editor does with the clips, for its keys, buttons and menus, and the tests of when it cannot.
+namespace nz.ui
+
+/// What a control anywhere can ask of the editor. Screens may call the methods behind it from their `update` as well.
+pub enum Act {
+    /// Lets the window draw what changed without a message.
+    Nothing
+    Undo
+    Redo
+    /// Takes the step back while it is still the newest one.
+    UndoStep { step: Step }
+    /// Takes back the AI run while its step is the newest one.
+    UndoRun { run_id: str }
+    StopRun { discard: bool }
+    RestoreVersion { index: u64, label: str }
+    Select { ids: Vec<str> }
+    SelectCut { clip_id: str }
+    /// Every clip on the track of this one.
+    SelectTrack { clip_id: str }
+    Seek { t_us: i64 }
+    TogglePlay
+    Speed { speed: f64 }
+    Zoom { zoom: f64 }
+    Split
+    /// Holds the frame under the playhead for 3 s, of this clip or of the one Freeze takes.
+    Freeze { clip_id: Option<str> }
+    Duplicate
+    DuplicateAsLayer
+    Copy
+    Cut
+    Paste
+    PasteAttributes
+    Delete
+    DeleteSide { side: nz.ui.project.Side }
+    LinkTracks
+    DetachAudio { clip_ids: Vec<str> }
+    AddShape { kind: nz.model.ShapeKind }
+    AddAdjustment
+    Rotate
+    /// Mirrors these clips, or the selected ones without any.
+    Flip { clip_ids: Vec<str>, axis: nz.ui.flip.Axis }
+    AddTransition { clip_id: str, kind: nz.model.TransitionKind }
+    AddTransitionHere
+    TransitionToAll { clip_id: str }
+    OpenCut { clip_id: str }
+    MarkWords { words: Vec<nz.ui.keywords.WordRef>, key: bool }
+    ApplyZooms { key: str, zooms: Vec<nz.mcp.zooms.WordZoom> }
+    OpenTimeline { id: str }
+    AddTimeline
+    /// A copy right after it, in another format when a size is given.
+    DuplicateTimeline { id: str, size: Option<(u32, u32)> }
+    RenameTimeline { id: str, name: str }
+    MoveTimeline { id: str, index: u64 }
+    DeleteTimeline { id: str }
+    CopyToTimeline { id: str }
+    ExportTimeline { id: str }
+    OpenLibrary { tab: Tab }
+    OpenExport
+    /// The export dialog on Recap, of this AI run or with an empty id of everything since the import.
+    OpenRecap { run_id: str }
+    OpenSettings { pane: Option<nz.ui.settings.Pane>, target: Option<str> }
+    CloseSettings
+    Page { page: Page }
+    AnswerKeys { preset: Option<nz.ui.keys.Preset> }
+    KeepKeys { keys: Box<nz.ui.keys.Keys> }
+    ShowInFolder { path: str }
+    /// The face, person and other models of a set: "background", "person", "eyes", "face".
+    DownloadModels { set: str }
+    /// Opens Get set up on a step.
+    GetSetUp { step: str }
+    OpenHistory { of: History }
+    /// Video, Reels or Cover, where the project has it.
+    Deliver { what: Deliverable }
+    ReportBug
+    /// Sends the report of the crash the last run ended with.
+    SendReport
+    /// The export dialog, with what went wrong.
+    ShowExport
+    Ask { request: Box<nz.app.api.Request> }
+}
+
+/// A change of the editor's own that waits for its turn, with what was known when it was made and, once worked out, what
+/// has to be said about it.
+enum Plan {
+    Undo { step: Option<Step> }
+    UndoRun { run_id: str }
+    Redo
+    Restore { index: u64, label: str }
+    Split { ids: Vec<str>, at_us: i64 }
+    Freeze { id: str, at_us: i64 }
+    Duplicate { ids: Vec<str> }
+    Layer { ids: Vec<str> }
+    Copy { ids: Vec<str> }
+    Cut { ids: Vec<str>, count: u64 }
+    Paste { at_us: i64 }
+    PasteAttributes { ids: Vec<str>, count: u64 }
+    Delete { ids: Vec<str> }
+    RemoveTransition { clip_id: str }
+    Side { ids: Vec<str>, side: nz.ui.project.Side, at_us: i64, cut_at: Option<i64> }
+    Link { linked: bool }
+    Detach { count: u64 , ids: Vec<str> }
+    Rotate { ids: Vec<str> }
+    Flip { ids: Vec<str>, axis: nz.ui.flip.Axis }
+    Transition { clip_id: str, transition: nz.model.TransitionKind, look: Option<nz.model.Effect> }
+    TransitionToAll { clip_id: str, said: str }
+    Zooms { key: str, zooms: Vec<nz.mcp.zooms.WordZoom> }
+    OpenTimeline { id: str, was: u64, from: u64 }
+    AddTimeline
+    CopyTimeline { id: str, size: Option<(u32, u32)> }
+    DeleteTimeline { id: str, name: str }
+    CopyTo { ids: Vec<str>, id: str, name: str }
+    Look { look: nz.ui.text_style.CaptionLook, name: str, track_id: Option<str> }
+    /// Any edit of clips by their ids, from their state when its turn comes.
+    Clips { ids: Vec<str>, change: ClipChange }
+    Words { words: Vec<nz.ui.keywords.WordRef>, key: bool }
+    Restyle { change: nz.ui.text_style.Change, track_id: Option<str>, time_us: i64 }
+}
+
+/// What the inspector changes on several clips at once.
+pub enum ClipChange {
+    /// Settings of `updateClip`, on media clips alone.
+    Media(Box<nz.ui.changed.Changed>)
+    /// The same on videos alone.
+    Video(Box<nz.ui.changed.Changed>)
+    /// Place, size, turn and opacity at this time of the timeline: on the clip, or a keyframe where it has some.
+    Place { to: nz.model.edit.TransformPatch, time_us: i64 }
+}
+
+fn Editor.act(mut e: Editor, move a: Act) {
+    match move a {
+        .Nothing => ()
+        .Undo => e.undo()
+        .Redo => e.redo()
+        .UndoStep { step } => if !e.locked() { e.plan(.Undo { step: .Some(move step) }) }
+        .UndoRun { run_id } => if !e.locked() { e.plan(.UndoRun { run_id }) }
+        .StopRun { discard } => e.stop_run(discard)
+        .RestoreVersion { index, label } => if !e.locked() { e.plan(.Restore { index, label }) }
+        .Select { ids } => e.select(move ids)
+        .SelectCut { clip_id } => e.select_cut(.Some(clip_id))
+        .SelectTrack { clip_id } => {
+            let ids: Vec<str> = []
+            if e.snap is .Some(s) { if nz.ui.project.find(s.project, clip_id) is .Some(f) { for c in f.track.clips { ids.push(c.id.clone()) } } }
+            if !ids.is_empty() { e.select(move ids) }
+        }
+        .Seek { t_us } => e.seek(t_us)
+        .TogglePlay => e.toggle_play()
+        .Speed { speed } => e.choose_speed(speed)
+        .Zoom { zoom } => e.set_zoom(zoom)
+        .Split => e.split()
+        .Freeze { clip_id } => e.freeze(clip_id)
+        .Duplicate => if !e.selection.is_empty() { e.plan_edit(.Duplicate { ids: e.selection.clone() }) }
+        .DuplicateAsLayer => e.plan_edit(.Layer { ids: e.selection.clone() })
+        .Copy => if !e.selection.is_empty() { e.plan(.Copy { ids: e.selection.clone() }) }
+        .Cut => if !e.selection.is_empty() { e.plan_edit(.Cut { ids: e.selection.clone(), count: 0 }) }
+        .Paste => e.plan_edit(.Paste { at_us: e.time_us })
+        .PasteAttributes => e.plan_edit(.PasteAttributes { ids: e.selection.clone(), count: 0 })
+        .Delete => e.delete_selection()
+        .DeleteSide { side } => e.delete_side(side)
+        .LinkTracks => e.plan_edit(.Link { linked: false })
+        .DetachAudio { clip_ids } => e.plan_edit(.Detach { count: clip_ids.len(), ids: move clip_ids })
+        .AddShape { kind } => e.edit([.AddShape { start_us: e.time_us, duration_us: .None, kind, style: .None, transform: .None }], Edit {})
+        .AddAdjustment => e.edit([.AddAdjustment { start_us: e.time_us, duration_us: .None, adjust: .None, effects: .None }], Edit {})
+        .Rotate => e.plan_edit(.Rotate { ids: e.selection.clone() })
+        .Flip { clip_ids, axis } => e.plan_edit(.Flip { ids: if clip_ids.is_empty() { e.selection.clone() } else { clip_ids }, axis })
+        .AddTransition { clip_id, kind } => e.add_transition(clip_id, kind, .None)
+        .AddTransitionHere => e.add_transition_here()
+        .TransitionToAll { clip_id } => e.plan_edit(.TransitionToAll { clip_id, said: "" })
+        .OpenCut { clip_id } => e.open_cut(clip_id)
+        .MarkWords { words, key } => if !words.is_empty() { e.plan_edit(.Words { words, key }) }
+        .ApplyZooms { key, zooms } => e.plan_edit(.Zooms { key, zooms })
+        .OpenTimeline { id } => e.open_timeline(id)
+        .AddTimeline => if e.timelines_free() { e.plan_edit(.AddTimeline) }
+        .DuplicateTimeline { id, size } => if e.timelines_free() { e.plan_edit(.CopyTimeline { id, size }) }
+        .RenameTimeline { id, name } => e.edit([.RenameTimeline { timeline_id: id, name }], Edit {})
+        .MoveTimeline { id, index } => e.edit([.MoveTimeline { timeline_id: id, index }], Edit {})
+        .DeleteTimeline { id } => if e.timelines_free() { e.plan_edit(.DeleteTimeline { name: e.timeline_name(id), id }) }
+        .CopyToTimeline { id } => e.plan_edit(.CopyTo { ids: e.selection.clone(), name: e.timeline_name(id), id })
+        .ExportTimeline { id } => { e.open_timeline(id); e.when_idle(.Do(.OpenExport)) }
+        .OpenLibrary { tab } => e.open_library(tab)
+        .OpenExport => e.open_export()
+        .OpenRecap { run_id } => { e.exports.open = true; e.exports.recap = .Some(run_id) }
+        .OpenSettings { pane, target } => e.settings.show(mut e.stored, pane, target)
+        .CloseSettings => e.settings.close()
+        .Page { page } => e.page = page
+        .AnswerKeys { preset } => e.answer_keys(preset)
+        .KeepKeys { keys } => e.set_keys(keys.take())
+        .ShowInFolder { path } => e.ask_app(.ShowInFolder { path }, .Inner(.Shown))
+        .DownloadModels { set } => e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some(set) }, .Inner(.Quiet))
+        .GetSetUp { step } => e.setup = .Some(step)
+        .OpenHistory { of } => e.history = .Some(of)
+        .Deliver { what } => if e.deliverable_blocker(what) is .None { e.deliverable = what }
+        .ReportBug => e.reporting = true
+        .SendReport => { e.crash_report = false; e.cmds.retract("crash"); e.ask_app(.SendReport { description: "" }, .Inner(.ReportSent)) }
+        .ShowExport => e.exports.open = true
+        .Ask { request } => e.ask_app(request.take(), .Inner(.Quiet))
+    }
+}
+
+/// Queues a change of the project of the editor's own, unless edits are refused now.
+fn Editor.plan_edit(mut e: Editor, move p: Plan) { if !e.locked() { e.plan(move p) } }
+
+pub fn Editor.undo(mut e: Editor) { if !e.locked() { e.plan(.Undo { step: .None }) } }
+pub fn Editor.redo(mut e: Editor) { if !e.locked() { e.plan(.Redo) } }
+
+/// Changes these clips, as one undo step, each from its state when the edit goes out.
+pub fn Editor.change_clips(mut e: Editor, ids: Vec<str>, move change: ClipChange, coalesce: str = "") {
+    if e.locked() { return }
+    let key: Option<str> = if coalesce == "" { .None } else { .Some("$coalesce#${e.gesture}") }
+    e.put(Queued { what: .Plan(.Clips { ids: ids.clone(), change: move change }), key, epoch: e.epoch(), then: [] })
+}
+
+/// Moves, scales, turns or fades a clip at the playhead, as `ClipChange.Place`.
+pub fn Editor.place_clip(mut e: Editor, clip_id: str, to: nz.model.edit.TransformPatch, coalesce: str = "") { e.change_clips([clip_id.clone()], .Place { to, time_us: e.time_us }, coalesce) }
+
+/// Gives every caption the look called `name` as one undo step, and offers Undo: one click changes every caption, karaoke
+/// included.
+pub fn Editor.apply_caption_look(mut e: Editor, move look: nz.ui.text_style.CaptionLook, name: str, track_id: Option<str>) { e.plan_edit(.Look { look: move look, name: name.clone(), track_id: track_id.clone() }) }
+
+/// Changes part of every caption's style, keeping the rest of each, as one undo step.
+pub fn Editor.restyle_captions(mut e: Editor, move change: nz.ui.text_style.Change, track_id: Option<str>, coalesce: str = "") {
+    if e.locked() { return }
+    let key: Option<str> = if coalesce == "" { .None } else { .Some("$coalesce#${e.gesture}") }
+    e.put(Queued { what: .Plan(.Restyle { change: move change, track_id: track_id.clone(), time_us: e.time_us }), key, epoch: e.epoch(), then: [] })
+}
+
+/// Moves, scales, turns or fades every caption the same way, as one undo step; captions with keyframes keep theirs.
+pub fn Editor.place_captions(mut e: Editor, to: nz.model.edit.TransformPatch, track_id: Option<str>, coalesce: str = "") {
+    let id: Option<str> = if e.snap is .Some(s) { if nz.ui.text_style.caption_track(s.project, track_id) is .Some(t) { .Some(t.id.clone()) } else { .None } } else { .None }
+    if id is .Some(track) { e.edit([.RestyleTrack { track_id: track, style: .None, transform: .Some(to) }], Edit { coalesce: coalesce.clone() }) }
+}
+
+pub fn Editor.select(mut e: Editor, move ids: Vec<str>) {
+    if e.snap is .Some(s) {
+        let fixed = nz.ui.project.locked_clips(s.project)
+        ids.retain { id => !fixed.contains(id) }
+    }
+    e.selection = move ids
+    e.cut = .None
+}
+
+pub fn Editor.select_cut(mut e: Editor, clip_id: Option<str>) { e.cut = clip_id.clone(); e.selection = [] }
+
+pub fn Editor.set_zoom(mut e: Editor, zoom: f64) { e.zoom = std.f64.max(nz.ui.project.MIN_ZOOM, std.f64.min(600.0, zoom)) }
+
+/// Shows the library on `tab`, also where it is folded into its rail.
+pub fn Editor.open_library(mut e: Editor, tab: Tab) { e.tab = tab; e.library_open = true }
+
+/// Selects the cut before `clip_id` and opens the Transitions tab on it.
+pub fn Editor.open_cut(mut e: Editor, clip_id: str) { e.select_cut(.Some(clip_id.clone())); e.open_library(.Transitions) }
+
+/// Why Split and Trim have nothing to act on, as a sentence of what to do; None when they have.
+pub fn Editor.split_blocker(e: Editor) -> Option<str> { if e.snap is .Some(s) { nz.ui.project.split_blocker(s.project, e.selection, e.time_us) } else { .Some("open a project") } }
+
+fn Editor.split(mut e: Editor) {
+    let .Some(s) = e.snap else { return }
+    let ids = nz.ui.project.split_targets(s.project, e.selection, e.time_us)
+    if e.split_blocker() is .Some(why) { e.news("${nz.ui.error_words.sentence(why)} to split it."); return }
+    e.plan_edit(.Split { ids, at_us: e.time_us })
+}
+
+/// CapCut's Q and W: deletes the part of the clip left or right of the playhead. On the main track the time is cut from
+/// every track that does not stay in place, so captions and overlays stay in sync, or from the main track alone while the
+/// tracks are unlinked; clips on other tracks are trimmed. Selected clips under the playhead win over the main track.
+fn Editor.delete_side(mut e: Editor, side: nz.ui.project.Side) {
+    let .Some(s) = e.snap else { return }
+    let ids = nz.ui.project.split_targets(s.project, e.selection, e.time_us)
+    if e.split_blocker() is .Some(why) { e.news("${nz.ui.error_words.sentence(why)} to delete one side of it."); return }
+    e.plan_edit(.Side { ids, side, at_us: e.time_us, cut_at: .None })
+}
+
+fn Editor.delete_selection(mut e: Editor) {
+    if e.cut.clone() is .Some(clip_id) { e.plan_edit(.RemoveTransition { clip_id }); return }
+    if !e.selection.is_empty() { e.plan_edit(.Delete { ids: e.selection.clone() }) }
+}
+
+/// The video clip whose frame Freeze holds: the topmost selected clip under the playhead, else the main-track one.
+pub fn freeze_target(p: nz.model.Project, selection: [str], time_us: i64) -> Option<str> {
+    let found: Option<str> = .None
+    for t in p.tracks { if t.kind is .Video { for c in t.clips { if c.contains(time_us) && nz.ui.project.has(selection, c.id) { found = .Some(c.id.clone()) } } } }
+    if found is .None { for c in nz.ui.project.main_clips(p) { if found is .None && c.contains(time_us) { found = .Some(c.id.clone()) } } }
+    found
+}
+
+/// Why Freeze has no frame of the clip to hold, as what to do next; None when it has one.
+pub fn freeze_blocker(p: nz.model.Project, clip_id: Option<str>, time_us: i64) -> Option<str> {
+    let none = "move the playhead over a video clip to freeze its frame"
+    let .Some(id) = clip_id else { return .Some(none) }
+    let .Some(f) = nz.ui.project.find(p, id) else { return .Some(none) }
+    let .Media(m) = f.clip.content else { return .Some(none) }
+    if !(f.track.kind is .Video) { return .Some(none) }
+    if f.track.locked { return .Some("unlock the ${if f.track.name == "" { "Video" } else { f.track.name }} track to freeze its frame") }
+    if f.clip.is_freeze() { return .Some("this clip is already a freeze frame") }
+    let video = p.asset(m.asset_id) is .Some(a) && a.kind is .Video
+    if !video { return .Some("an image is already still; move the playhead over a video clip") }
+    if !f.clip.contains(time_us) { return .Some("move the playhead over this clip to freeze its frame") }
+    .None
+}
+
+fn Editor.freeze(mut e: Editor, clip_id: Option<str>) {
+    let .Some(s) = e.snap else { return }
+    let target = if clip_id is .Some(_) { clip_id.clone() } else { freeze_target(s.project, e.selection, e.time_us) }
+    if freeze_blocker(s.project, target, e.time_us) is .Some(why) { e.news("${nz.ui.error_words.sentence(why)}."); return }
+    if target is .Some(id) { e.plan_edit(.Freeze { id: id.clone(), at_us: e.time_us }) }
+}
+
+/// Puts `kind`, or a plugin's `look` in its place, on the cut before `clip_id`, at the length the cut has or the default
+/// one, then opens the cut.
+pub fn Editor.add_transition(mut e: Editor, clip_id: str, kind: nz.model.TransitionKind, look: Option<nz.model.Effect>) { e.plan_edit(.Transition { clip_id: clip_id.clone(), transition: kind, look: look.clone() }) }
+
+/// The key's action: a Dissolve on the cut the Transitions tab would name, or that cut opened when it has a transition.
+fn Editor.add_transition_here(mut e: Editor) {
+    let .Some(s) = e.snap else { return }
+    let target = nz.ui.transitions.target(s.project, e.selection, e.cut, e.time_us)
+    let there = target is .Some(id) && nz.ui.transitions.on_cut(s.project, id) is .Some(_)
+    let .Some(clip_id) = target else { e.news("Put two clips on the main track to add a transition between them."); return }
+    if there { e.open_cut(clip_id) } else { e.add_transition(clip_id, .Dissolve, .None) }
+}
+
+/// The clip Whole clip in the Effects tab works on: the one selected video or picture, else the main-track clip at the
+/// playhead, else the last one before it. Never an adjustment layer: one just added as a hit is selected, and the next look
+/// is meant for the video.
+pub fn effect_target(p: nz.model.Project, selection: [str], time_us: i64) -> Option<str> {
+    if selection.len() == 1 { if nz.ui.project.find(p, selection[0]) is .Some(f) { if f.clip.content is .Media(_) && !(f.track.kind is .Audio) { return .Some(f.clip.id.clone()) } } }
+    let last: Option<str> = .None
+    for c in nz.ui.project.main_clips(p) { if c.start_us <= time_us { last = .Some(c.id.clone()) } }
+    last
+}
+
+/// "Nothing to paste. Copy clips with Ctrl+C first.", as this system names the key.
+pub fn Editor.nothing_copied(e: Editor) -> str {
+    let key = e.keys.shown(.Copy)
+    "Nothing to paste. Copy clips${if key == "" { "" } else { " with $key" }} first."
+}
+
+/// Why the copied attributes cannot go on the selection, or None when they can.
+pub fn Editor.paste_attributes_blocker(e: Editor, selection: [str]) -> Option<str> {
+    if e.clipboard.is_empty() { return .Some(e.nothing_copied()) }
+    let fits = e.snap is .Some(s) && nz.ui.project.attribute_targets(s.project, selection, e.clipboard).len() > 0
+    if fits { .None } else { .Some("Select ${nz.ui.project.look_names(e.clipboard)} to paste the copied attributes onto.") }
+}
+
+/// Why the selection has no media to replace, or None when it is one media clip that takes other media.
+pub fn replace_blocker(p: nz.model.Project, selection: [str]) -> Option<str> {
+    if selection.len() == 0 { return .Some("Select a clip first") }
+    if selection.len() > 1 { return .Some("Select one clip to replace its media") }
+    let .Some(clip) = p.clip(selection[0]) else { return .Some("Select a clip first") }
+    if !(clip.content is .Media(_)) { return .Some("Only video, image and sound clips take other media") }
+    if clip.is_freeze() { return .Some("A freeze frame holds a frame of its video; freeze a frame of the other media instead") }
+    .None
+}
+
+/// Why Rotate 90° has nothing to turn in the selection, or None.
+pub fn rotate_blocker(p: nz.model.Project, selection: [str]) -> Option<str> {
+    if selection.len() == 0 { return .Some("Select a clip first") }
+    for id in selection { if nz.ui.project.find(p, id) is .Some(f) { if !(f.track.kind is .Audio) { return .None } } }
+    .Some("Audio has no picture to turn")
+}
+
+/// A video or image: media on a video track, which only takes pictures.
+priv fn flippable(f: nz.ui.project.Found) -> bool { f.track.kind is .Video && f.clip.content is .Media(_) }
+
+/// Why Flip has no picture to mirror in the selection, or None.
+pub fn flip_blocker(p: nz.model.Project, selection: [str]) -> Option<str> {
+    if selection.len() == 0 { return .Some("Select a clip first") }
+    for id in selection { if nz.ui.project.find(p, id) is .Some(f) { if flippable(f) { return .None } } }
+    .Some("Only videos and images flip")
+}
+
+priv fn clip_count(n: u64) -> str { nz.ui.usage.counted(n, "clip") }
+
+/// Works out a change of the editor's own from the project as it is now, and notes what has to be said about it.
+fn Editor.plan_due(mut e: Editor, mut plan: Plan, epoch: Option<str>) -> Due {
+    let .Some(s) = e.snap else { return .Nothing }
+    let p: view nz.model.Project = s.project
+    match plan {
+        .Undo { step } => {
+            let (steps, holds) = if step is .Some(at) { (at.steps, e.is_newest(at)) } else { (1u64, s.can_undo) }
+            if holds { .Ask(.Undo { expected_epoch: epoch.clone(), steps: .Some(steps) }) } else { .Nothing }
+        }
+        .UndoRun { run_id } => if s.undo_run == .Some(run_id.clone()) { .Ask(.Undo { expected_epoch: epoch.clone(), steps: .None }) } else { .Nothing }
+        .Redo => if s.can_redo { .Ask(.Redo { expected_epoch: epoch.clone() }) } else { .Nothing }
+        .Restore { index, .. } => .Ask(.RestoreVersion { index, expected_epoch: epoch.clone() })
+        .Split { ids, at_us } => .Edit(nz.ui.project.split_edits(p, ids, at_us))
+        .Freeze { id, at_us } => {
+            let still = p.clip(id) is .Some(c) && c.contains(at_us)
+            if still { .Edit([.FreezeFrame { clip_id: id.clone(), at_us, duration_us: .None }]) } else { .Nothing }
+        }
+        .Duplicate { ids } => .Edit(nz.ui.project.duplicate_edits(p, ids))
+        .Layer { ids } => {
+            let on: Vec<str> = []
+            for id in ids { if nz.ui.project.on_video_track(p, id) { on.push(id.clone()) } }
+            if on.is_empty() { .Nothing } else { .Edit([.DuplicateAsLayer { clip_ids: on }]) }
+        }
+        .Copy { ids } => {
+            let (clips, unit) = (nz.ui.project.copies_of(p, ids), p.canvas.unit())
+            if !clips.is_empty() {
+                let n = clips.len()
+                e.clipboard = move clips
+                e.clipboard_unit = unit
+                e.say_copied(n)
+            }
+            .Nothing
+        }
+        .Cut { ids, .. } => {
+            let (clips, unit) = (nz.ui.project.copies_of(p, ids), p.canvas.unit())
+            if clips.is_empty() { return .Nothing }
+            let cut: Vec<str> = [c.clip.id.clone() for c in clips]
+            plan = .Cut { ids: cut.clone(), count: clips.len() }
+            e.clipboard = move clips
+            e.clipboard_unit = unit
+            .Edit([.DeleteClips { clip_ids: cut }])
+        }
+        .Paste { at_us } => {
+            if e.clipboard.is_empty() { e.news(e.nothing_copied()); return .Nothing }
+            .Edit([.PasteClips { clips: e.clipboard.clone(), at_us, unit: .Some(e.clipboard_unit) }])
+        }
+        .PasteAttributes { ids, .. } => {
+            if e.paste_attributes_blocker(ids) is .Some(why) { e.news(why); return .Nothing }
+            let out: Vec<nz.model.edit.EditCmd> = []
+            let n: u64 = 0
+            for t in nz.ui.project.attribute_targets(p, ids, e.clipboard) { n += t.clip_ids.len(); out.push(.PasteAttributes { source: t.source.clone(), clip_ids: t.clip_ids.clone(), unit: .Some(e.clipboard_unit) }) }
+            plan = .PasteAttributes { ids: ids.clone(), count: n }
+            .Edit(out)
+        }
+        .Delete { ids } => .Edit([.DeleteClips { clip_ids: ids.clone() }])
+        .RemoveTransition { clip_id } => .Edit([.SetTransition { clip_id: clip_id.clone(), transition: .None }])
+        .Side { ids, side, at_us, .. } => {
+            let (cmds, cut_at) = nz.ui.project.side_edits(p, ids, side, at_us)
+            plan = .Side { ids: ids.clone(), side, at_us, cut_at }
+            .Edit(cmds)
+        }
+        .Link { .. } => {
+            let linked = p.unlinked
+            plan = .Link { linked }
+            .Edit([.LinkTracks { linked }])
+        }
+        .Detach { ids, .. } => .Edit([.DetachAudio { clip_id: id.clone() } for id in ids])
+        .Rotate { ids } => {
+            let out: Vec<nz.model.edit.EditCmd> = []
+            for id in ids { if nz.ui.project.find(p, id) is .Some(f) { if nz.ui.project.rotate_edits(f.clip, f.track) is .Some(cmds) { for c in cmds { out.push(c.clone()) } } } }
+            .Edit(out)
+        }
+        .Flip { ids, axis } => {
+            let clips: Vec<str> = []
+            let all = true
+            for id in ids {
+                let .Some(f) = nz.ui.project.find(p, id) else { continue }
+                if !flippable(f) { continue }
+                let flips = f.clip.flips()
+                if !(if axis is .Horizontal { flips.horizontal } else { flips.vertical }) { all = false }
+                clips.push(id.clone())
+            }
+            let to: Option<bool> = .Some(!all)
+            .Edit([if axis is .Horizontal { nz.ui.changed.clip(id, flip_horizontal: to) } else { nz.ui.changed.clip(id, flip_vertical: to) } for id in clips])
+        }
+        .Transition { clip_id, transition, look } => {
+            if nz.ui.transitions.cut_of(p, clip_id) is .None { return .Nothing }
+            let duration_us = if nz.ui.transitions.on_cut(p, clip_id) is .Some(t) { t.duration_us } else { nz.ui.presets.DEFAULT_TRANSITION_US }
+            .Edit([.SetTransition { clip_id: clip_id.clone(), transition: .Some(nz.model.Transition { kind: transition, duration_us, look: look.clone() }) }])
+        }
+        .TransitionToAll { clip_id, .. } => {
+            let (transition, cuts) = nz.ui.transitions.cuts_to_match(p, clip_id)
+            let .Some(t) = transition else { return .Nothing }
+            if cuts.is_empty() { return .Nothing }
+            plan = .TransitionToAll { clip_id: clip_id.clone(), said: nz.ui.transitions.on_all_cuts(p, t) }
+            .Edit([.SetTransition { clip_id: id.clone(), transition: .Some(t.clone()) } for id in cuts])
+        }
+        .Zooms { key, zooms } => .Ask(.ApplyZooms { key: key.clone(), zooms: zooms.clone(), expected_epoch: epoch.clone() })
+        .OpenTimeline { id: wanted, .. } => {
+            let id = wanted.clone()
+            plan = .OpenTimeline { id: id.clone(), was: s.revision, from: e.edited_at() }
+            let at = nz.ui.timeline_views.view_of(e.stored, s.path, id)
+            .Ask(.OpenTimeline { timeline_id: id.clone(), at_us: if at is .Some(v) { v.time_us.to_i64() } else { 0 }, expected_epoch: epoch.clone() })
+        }
+        .AddTimeline => .Edit([.AddTimeline { name: .None, width: .None, height: .None }])
+        .CopyTimeline { id, size } => {
+            let (width, height): (Option<u32>, Option<u32>) = if size is .Some(to) { (.Some(to.0), .Some(to.1)) } else { (.None, .None) }
+            .Edit([.DuplicateTimeline { timeline_id: id.clone(), name: .None, width, height }])
+        }
+        .DeleteTimeline { id, .. } => .Edit([.DeleteTimeline { timeline_id: id.clone() }])
+        .CopyTo { ids, id, .. } => .Edit([.CopyClipsToTimeline { clip_ids: ids.clone(), timeline_id: id.clone(), at_us: .None }])
+        .Look { look, track_id, .. } => .Edit(nz.ui.text_style.caption_look_cmds(p, look, track_id) ?? [])
+        .Clips { ids, change } => {
+            let out: Vec<nz.model.edit.EditCmd> = []
+            for id in ids { if nz.ui.project.find(p, id) is .Some(f) { if change.on(p, f.clip) is .Some(cmd) { out.push(cmd) } } }
+            .Edit(out)
+        }
+        .Words { words, key } => .Edit(nz.ui.keywords.key_word_edits(words, key))
+        .Restyle { change, track_id, time_us } => if nz.ui.text_style.caption_track(p, track_id) is .Some(t) { .Edit(nz.ui.text_style.restyle_caption_edits(t, change, time_us)) } else { .Nothing }
+    }
+}
+
+/// The edit that makes this change on one clip, None where it does not apply.
+pub fn ClipChange.on(c: ClipChange, p: nz.model.Project, clip: nz.model.Clip) -> Option<nz.model.edit.EditCmd> {
+    match c {
+        .Media(to) => if clip.content is .Media(_) { .Some(nz.ui.changed.clip(clip.id, to.view().to_owned())) } else { .None }
+        .Video(to) => {
+            let video = p.clip_asset(clip) is .Some(a) && a.kind is .Video
+            if video { .Some(nz.ui.changed.clip(clip.id, to.view().to_owned())) } else { .None }
+        }
+        .Place { to, time_us } => .Some(nz.ui.project.transform_edit(clip, p, time_us, { move t =>
+            t.x = to.x ?? t.x
+            t.y = to.y ?? t.y
+            t.scale = to.scale ?? t.scale
+            t.rotation = to.rotation ?? t.rotation
+            t.opacity = to.opacity ?? t.opacity
+            t
+        }))
+    }
+}
+
+/// Says how many clips were copied, replacing what an earlier copy said.
+priv fn Editor.say_copied(mut e: Editor, n: u64) {
+    e.cmds.retract("copied")
+    e.cmds.toast(if n == 1 { "Clip copied" } else { "$n clips copied" }, nz.ui.kit.ToastSpec<Msg> { tag: "copied" })
+}
+
+priv fn Editor.drop_selected(mut e: Editor, ids: Vec<str>) {
+    let left = e.selection.clone()
+    left.retain { id => !ids.contains(id) }
+    e.select(move left)
+}
+
+/// What follows once a change of the editor's own is in the project.
+fn Editor.planned(mut e: Editor, plan: Plan, answer: nz.app.api.Answer) {
+    match plan {
+        .Restore { label, .. } => e.news_undo("Restored “$label”")
+        .Cut { ids, count } => {
+            e.drop_selected(ids)
+            e.cmds.retract("copied")
+            e.news_undo(if count == 1 { "Clip cut" } else { "$count clips cut" })
+        }
+        .PasteAttributes { ids, count } => {
+            let left = ids.len() - count
+            let rest = if left > 0 { "; ${clip_count(left)} of another kind left as ${if left == 1 { "it was" } else { "they were" }}" } else { "" }
+            e.news_undo("Attributes pasted to ${clip_count(count)}$rest")
+        }
+        .Delete { ids } => { e.drop_selected(ids); e.news_undo(if ids.len() == 1 { "Clip deleted" } else { "${ids.len()} clips deleted" }) }
+        .RemoveTransition { .. } => { e.select_cut(.None); e.news_undo("Transition removed") }
+        .Side { cut_at, .. } => if cut_at is .Some(at) { e.seek(at) }
+        .Link { linked } => e.news_undo(if linked { "Tracks linked: trimming and deleting on the main track moves captions, overlays and sound with the picture again" } else { "Tracks unlinked: trimming and deleting on the main track leaves captions, overlays and sound where they are, so they can end up over other picture" })
+        .Detach { count, .. } => e.news_undo(if count == 1 { "Audio moved to its own track" } else { "Audio of $count clips detached" })
+        .Transition { clip_id, .. } => e.open_cut(clip_id)
+        .TransitionToAll { said, .. } => e.news_undo(said)
+        .Look { name, track_id, .. } => {
+            let n: u64 = if e.snap is .Some(s) { if nz.ui.text_style.caption_track(s.project, track_id) is .Some(t) { t.clips.len() } else { 0 } } else { 0 }
+            if n > 0 { e.news_undo("$name applied to ${if n == 1 { "the caption" } else { "all $n captions" }}") }
+        }
+        .Zooms { zooms, .. } => if answer is .ApplyZooms(done) { e.zoomed(zooms.len(), done.changed, done.skipped) }
+        .OpenTimeline { .. } | .AddTimeline | .CopyTimeline { .. } | .DeleteTimeline { .. } | .CopyTo { .. } => e.timeline_done(plan)
+        _ => ()
+    }
+}
+
+/// Clips with keyframes keep their motion, and the toast says so.
+priv fn Editor.zoomed(mut e: Editor, sentences: u64, changed: bool, skipped: u64) {
+    let clips = "$skipped clip${if skipped == 1 { "" } else { "s" }} with keyframes"
+    if !changed { e.news("Nothing zoomed: the sentences lie on $clips, which keep their own motion."); return }
+    e.news_undo("Zoomed in on ${nz.ui.usage.counted(sentences, "sentence")}${if skipped > 0 { "; $clips kept their own motion" } else { "" }}")
+}
+
+/// Why the top bar cannot deliver this for the open project, or None.
+pub fn Editor.deliverable_blocker(e: Editor, what: Deliverable) -> Option<str> {
+    let reels = e.snap is .Some(s) && (s.project.duration_us() >= LONG_VIDEO_US || !s.project.reel_candidates.is_empty())
+    match what {
+        .Video => .None
+        .Cover => if e.duration_us() > 0 { .None } else { .Some("Add a clip to the timeline first") }
+        .Reels => if reels { .None } else { .Some("Reels come from a recording of ${LONG_VIDEO_US / 60_000_000} minutes or more") }
+    }
+}
+
+/// From this length on a video is long enough to look for reels in.
+pub const LONG_VIDEO_US: i64 = 180_000_000

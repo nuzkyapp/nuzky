@@ -1,0 +1,394 @@
+/// The state every screen reads and changes, and the messages that change it. A control sends a `Msg`; `nz.ui.update` gives
+/// it to the editor or to the screen it belongs to. What the backend has to do goes out with `Editor.ask` and comes back as
+/// an answer, edits of the project go through `Editor.edit`; nothing here waits. docs/BLOOD-PORT.md, Interface, shows how a
+/// screen is written.
+namespace nz.ui
+
+/// What any control, key, menu or toast can send.
+pub enum Msg {
+    /// Something the editor itself does: `.Do(.Undo)`.
+    Do(Act)
+    /// One of the editor's keys. `held`: the system repeats a key that is held.
+    Key { action: nz.ui.keys.Action, held: bool }
+    /// Esc, while nothing that is open over the editor takes it.
+    Escape
+    /// An answer or an event of the shell.
+    Heard(Box<nz.app.api.Event>)
+    /// A message of a screen.
+    To(nz.ui.screens.Msg)
+    Inner(Inner)
+}
+
+/// What the editor sends to itself.
+enum Inner {
+    Boot
+    Projects
+    StartWith { path: Option<str> }
+    ShowLock { serial: u64 }
+    TellContext
+    DrawPreview { serial: u64 }
+    EndPreview { serial: u64 }
+    KeepView { serial: u64 }
+    BackTo { epoch: str }
+    AskKeys
+    Thumb { asset_id: str, path: str }
+    Strip { asset_id: str, path: str }
+    Wave { key: str, first: u64, last: u64, generation: u64 }
+    WaveAgain { key: str }
+    Bytes { path: str }
+    SetAside
+    CardFailed
+    Source { opening: u64 }
+    Stopped
+    Quiet
+    Shown
+    Missing { revision: u64 }
+    ReportSent
+}
+
+/// A step of the undo history, for a button that takes it back only while it is still the newest one.
+@derive(Eq, Show) pub struct Step {
+    pub revision: u64
+    pub epoch: str
+    pub steps: u64 = 1
+    /// Opening another timeline makes a revision but changes nothing; with this it does not count.
+    pub any_timeline: bool = false
+}
+
+@derive(Copy, Eq, Show) pub enum Tab { Media, Audio, Text, Captions, Transcript, Transitions, Effects, Filters, Plugins, Tools }
+
+/// The home screen with every project, or the editor of the open project behind it.
+@derive(Copy, Eq, Show) pub enum Page { Home, Editor }
+
+/// Which revisions the History dialog shows: of Your style, of My caption styles or of both.
+@derive(Copy, Eq, Show) pub enum History { All, Style, CaptionStyles }
+
+/// What the top bar delivers.
+@derive(Copy, Eq, Show) pub enum Deliverable { Video, Reels, Cover }
+
+@derive(Copy, Eq, Show) pub enum Saving { Saved, Saving, Error }
+
+/// How far a voiceover's take is; while one runs the preview keeps its speed and its timeline.
+@derive(Copy, Eq, Show) pub enum Take { None, Countdown, Recording, Stopping }
+
+/// Until the editor has a project: starting, or why starting failed, with the projects to open instead.
+pub enum Start {
+    Starting
+    Failed { error: str, busy: bool, projects: Vec<nz.session.store.ProjectSummary> }
+    Ready
+}
+
+/// A media item played in the preview in place of the timeline, as CapCut's player does; the project stays as it is.
+pub struct Item {
+    pub asset: nz.model.Asset
+    pub preview: Option<nz.app.api.VideoPreview> = .None
+    pub time_us: i64 = 0
+    pub playing: bool = false
+    /// None from a seek here until the engine reports its own, so no frame drawn before moves the playhead back.
+    pub generation: Option<u32> = .None
+    pub error: Option<str> = .None
+}
+
+/// The version of the AI's the preview shows in place of the project, which takes no edits meanwhile.
+@derive(Copy, Eq, Show) pub struct Compared { pub version: u64, pub duration_us: i64 }
+
+/// A media item being dragged from the media panel onto the timeline.
+@derive(Eq, Show) pub struct AssetDrag { pub asset_id: str, pub x: f32, pub y: f32 }
+
+/// Where files dragged in from the desktop are over the window, while they include media. `kind` is theirs when all are of
+/// one kind.
+@derive(Copy, Eq, Show) pub struct FileDrag { pub x: f32, pub y: f32, pub kind: Option<nz.model.AssetKind>, pub several: bool }
+
+/// A file or video being added, shown as a skeleton tile; `stop` gives the tile a Stop.
+pub struct Importing { pub key: u64, pub name: str, pub kind: nz.model.AssetKind, pub stop: Option<Msg> = .None }
+
+/// The project and the timeline that were open when an export was asked for.
+@derive(Eq, Show) pub struct Origin { pub path: str, pub project: str, pub timeline_id: str, pub timeline: str }
+
+/// An export as it was asked for: the file and the picture it writes, kept apart from the project open now.
+@derive(Eq, Show) pub struct Export {
+    /// The project it exports, which may no longer be the one open.
+    pub project_path: Option<str> = .None
+    pub path: str
+    /// The file's name with its extension.
+    pub name: str
+    pub folder: str
+    /// How many files it writes, when several timelines go out at once.
+    pub files: Option<u64> = .None
+    /// The name of a picture of the video, of one of them when several timelines go out at once.
+    pub image: Option<str> = .None
+    /// The project and timeline a cover was of.
+    pub origin: Option<Origin> = .None
+    /// The picture's size and frame rate; 0 for the sound alone.
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub fps: f64 = 0.0
+    pub duration_us: i64 = 0
+    pub started_ms: i64
+}
+
+@derive(Eq, Show) pub struct Exported { pub export: Export, pub finished_ms: i64, pub bytes: Option<u64> = .None }
+
+/// The export dialog and the capsule that takes Export's place while one runs.
+pub struct Exports {
+    pub open: bool = false
+    /// Open the dialog on Recap, of this AI run or, with an empty id, of everything cut since the import.
+    pub recap: Option<str> = .None
+    /// Open the dialog on this preset, such as the one of a reel just made, without remembering it.
+    pub preset: Option<str> = .None
+    /// The dialog's own export.
+    pub job: Option<str> = .None
+    /// What each export the dialog started writes, by its job, while it runs.
+    pub started: Vec<(str, Export)> = []
+    /// The export that finished last, in any project.
+    pub last: Option<Exported> = .None
+    pub popover: bool = false
+}
+
+/// How this copy of Nuzky is updated, as it was at the start; `note` is what the run before an update left to say.
+pub struct Updates { pub checks: bool = false, pub way: nz.app.api.Way = .Nuzky, pub note: Option<str> = .None }
+
+/// What of the state a change of which other parts follow.
+@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool }
+
+/// Everything the interface knows: what the stores of the React app held. Screens read all of it; what only one screen
+/// needs is its own `State` in `screens`.
+pub struct Editor {
+    /// The state of each screen, `e.screens.recovery` for `nz.ui.recovery`.
+    pub screens: nz.ui.screens.Screens = nz.ui.screens.Screens {}
+    /// For what a change asks of the window: a toast, the focus, a wait, the clipboard.
+    pub cmds: nz.ui.kit.Cmds<Msg> = nz.ui.kit.Cmds<Msg> {}
+    pub start: Start = .Starting
+    pub snap: Option<nz.session.Snapshot> = .None
+    pub selection: Vec<str> = []
+    /// Clip whose incoming cut (transition) is selected; exclusive with `selection`.
+    pub cut: Option<str> = .None
+    /// Clips copied or cut in the open project, never the system's clipboard: their media belongs to the project.
+    pub clipboard: Vec<nz.model.edit.CopiedClip> = []
+    /// The size unit of the canvas the clipboard's clips were copied from, whose pixels their texts and borders are in.
+    pub clipboard_unit: f32 = 1.0
+    pub playing: bool = false
+    pub time_us: i64 = 0
+    /// How often the playhead was moved by hand or by a command, so a voiceover take knows when it no longer matches the
+    /// picture.
+    pub seeks: u64 = 0
+    /// The engine's `Transport.generation`; None from a seek here until the engine reports its own, so no frame drawn before
+    /// moves the playhead back.
+    pub generation: Option<u32> = .None
+    pub play: nz.ui.playing.Playing = nz.ui.playing.Playing {}
+    pub item: Option<Item> = .None
+    /// Timeline zoom in pixels per second, and how far its lanes are scrolled, which the timeline keeps up to date.
+    pub zoom: f64 = 60.0
+    pub scrolled: (f64, f64)
+    /// The newest state of each job, in the order they began.
+    pub jobs: Vec<nz.app.api.JobEvent> = []
+    /// Label of the AI run editing the project right now.
+    pub ai_run: Option<str> = .None
+    /// Whether the lock of `ai_run` shows; a plugin's run shows it only once it takes a moment.
+    pub lock_shown: bool = false
+    pub comparing: Option<Compared> = .None
+    pub saving: Saving = .Saved
+    pub engine_error: Option<str> = .None
+    pub waves: nz.ui.waves.Waves = nz.ui.waves.Waves {}
+    pub pictures: nz.ui.pictures.Pictures = nz.ui.pictures.Pictures {}
+    pub strips: Vec<(str, Option<nz.ui.pictures.Strip>)> = []
+    pub asset_drag: Option<AssetDrag> = .None
+    pub file_drag: Option<FileDrag> = .None
+    pub importing: Vec<Importing> = []
+    pub exports: Exports = Exports {}
+    pub tab: Tab = .Media
+    /// The library opened over the preview from its rail, while the AI panel takes the library's room.
+    pub library_open: bool = false
+    pub ratio_open: bool = false
+    pub page: Page = .Home
+    /// The launcher over the editor: recent projects, new ones and search.
+    pub launcher_open: bool = false
+    pub deliverable: Deliverable = .Video
+    pub take: Take = .None
+    /// The models an agent needs and Nuzky asks whether to download, at most one of a kind.
+    pub questions: Vec<nz.app.model_question.ModelQuestion> = []
+    /// The downloads the user agreed to for an agent.
+    pub model_jobs: Vec<(nz.app.model_question.ModelKind, str)> = []
+    /// How many AI conversations are on screen; one asks for the face and person models instead of a dialog.
+    pub ai_chats: u64 = 0
+    pub settings: nz.ui.settings.Settings = nz.ui.settings.Settings {}
+    pub keys: nz.ui.keys.Keys = nz.ui.keys.Keys {}
+    pub panes: nz.ui.layout.Panes = nz.ui.layout.Panes {}
+    /// The timeline whose name is being typed, by id.
+    pub renaming: Option<str> = .None
+    /// Which editor's keys to use: whether the question is open, and whether it still has to be asked by itself.
+    pub keys_question: bool = false
+    pub keys_due: bool = false
+    /// Something that takes the whole attention is open, such as the tour or Get set up: nothing asks by itself meanwhile.
+    pub busy_with: Vec<str> = []
+    pub version: str = ""
+    pub updates: Updates = Updates {}
+    pub allow_programs: Option<str> = .None
+    pub telemetry: Option<nz.app.telemetry.TelemetryStatus> = .None
+    /// The crash notice still offers its report.
+    pub crash_report: bool = false
+    /// The dialog to report a bug is open.
+    pub reporting: bool = false
+    /// What the History dialog shows, while it is open.
+    pub history: Option<History> = .None
+    /// The step Get set up opens on, while it is open.
+    pub setup: Option<str> = .None
+    /// The settings of this computer, `nuzky.*`.
+    pub stored: nz.ui.stored.Stored = nz.ui.stored.Stored {}
+    /// Whether this profile kept anything of Nuzky's from an earlier launch.
+    pub used_before: bool = false
+    /// The time of day in milliseconds since 1970, and whether the main window fills the screen; the shell keeps both up to
+    /// date.
+    pub now_ms: i64 = 0
+    pub window_full: bool = false
+    /// The revision at which each clip, track and media item last changed, by id.
+    pub changed: Map<str, u64> = Map.new()
+    /// Jobs whose failure a screen tells itself, so the frame does not.
+    pub told: Vec<str> = []
+    discarding: bool = false
+    asked: Vec<Asked> = []
+    next: u64 = 1
+    waiting: Vec<Waiting> = []
+    queue: Vec<Queued> = []
+    running: Option<Running> = .None
+    drafts: Vec<Draft> = []
+    inbox: std.VecDeque<Delivery> = std.VecDeque.new<Delivery>()
+    offers: Vec<Step> = []
+    gesture: u64 = 0
+    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false }
+    opened_from: u64 = 0
+    opened_to: u64 = 0
+    stopping: Vec<str> = []
+    last_run: Option<str> = .None
+    run_told: Option<RunTold> = .None
+    serial: u64 = 0
+    lock_serial: u64 = 0
+    rest_serial: u64 = 0
+    peek: nz.ui.peek.Peek = nz.ui.peek.Peek {}
+    context_waits: bool = false
+    context_at_ms: i64 = 0
+    was_full: bool = false
+    opening: u64 = 0
+    greeted: bool = false
+}
+
+/// What a run changed, which arrives right before it ends.
+pub struct RunTold { pub run_id: str, pub changes: Vec<nz.session.summary.RunChange>, pub changed: bool, pub cut: bool }
+
+/// One request to the shell, answered later by `Event.Answered` with the same id.
+pub struct Asked { pub id: u64, pub request: nz.app.api.Request }
+
+/// Who waits for an answer. `epoch`: the project it is about; once another is open the answer is dropped.
+struct Waiting { id: u64, about: Option<Msg>, epoch: Option<str>, names: str = "" }
+
+/// Edits, undo and redo run one at a time in the order they were made.
+struct Queued { what: What, key: Option<str>, epoch: Option<str>, on: Option<str> = .None, then: Vec<Msg> }
+
+enum What {
+    Edit(Vec<nz.model.edit.EditCmd>)
+    From(Msg)
+    /// A change of the editor's own, worked out when its turn comes.
+    Plan(Plan)
+    Rest
+}
+
+/// What waits for its answer; `plan` is what came of the change of the editor's own.
+struct Running { id: u64, then: Vec<Msg>, plan: Option<Plan>, key: Option<str> }
+
+/// What a control shows while the edits it made are on their way: `key` is their `coalesce`.
+struct Draft { key: str, text: str, number: f64 }
+
+enum Delivery {
+    Say(Msg)
+    Answer { about: Msg, answer: nz.app.api.Answer }
+}
+
+/// What a message comes to when its turn in the queue comes, worked out from the project as it is then.
+pub enum Due {
+    /// It no longer applies.
+    Nothing
+    /// One undo step, all or nothing.
+    Edit(Vec<nz.model.edit.EditCmd>)
+    /// Another command that changes the project and answers its snapshot. It carries the epoch it was given.
+    Ask(nz.app.api.Request)
+}
+
+/// Something that happened, for the screens that follow it (`heard`): what the stores of the React app subscribed to.
+pub enum News {
+    /// The app started and has a project: the time to ask for what a screen needs once a launch.
+    Started
+    /// Another project is open; what a screen kept about the one before goes.
+    Opened
+    /// The open project has another revision, by an edit here, an undo or an agent.
+    Revised
+    /// The playhead moved, by playing or by hand.
+    Moved
+    Played
+    Paused
+    Selected
+    RunBegan
+    /// `discarded`: its changes were taken back.
+    RunEnded { label: str, discarded: bool }
+    EnteredEditor
+    WentHome
+    /// The window came to the front.
+    Front
+    Job(nz.app.api.JobEvent)
+    /// Files dropped on the window.
+    Dropped(Dropped)
+    /// Any other event of the shell the editor has no part in.
+    Event(nz.app.api.Event)
+}
+
+/// What files dropped on the window are for.
+@derive(Eq, Show) pub enum Dropped {
+    Template { path: str }
+    /// On the home screen a project opens, and media starts a new one.
+    Project { path: str }
+    NewProject { paths: Vec<str> }
+    /// In the editor media lands where the highlight said.
+    Media { paths: Vec<str>, x: f32, y: f32, kind: Option<nz.model.AssetKind> }
+}
+
+/// An editor before its first project. `stored` is what this computer kept (`Stored.new`).
+pub fn Editor.new(move stored: nz.ui.stored.Stored) -> Editor {
+    let e = Editor { stored, scrolled: (0.0, 0.0) }
+    e.used_before = e.stored.used_before()
+    e.play = nz.ui.playing.read(e.stored)
+    e.settings = nz.ui.settings.read(e.stored)
+    e.panes = nz.ui.layout.read(e.stored)
+    if e.stored.text(KEYS) is .Some(text) { e.keys = nz.ui.keys.Keys.from_json(text) }
+    let question = e.stored.text(KEYS_QUESTION)
+    e.keys_due = question == .Some("due") || !e.used_before && question is .None
+    e.stored.set(KEYS_QUESTION, if e.keys_due { "due" } else { "asked" })
+    e.boot()
+    e
+}
+
+const KEYS: str = "nuzky.keys"
+const KEYS_QUESTION: str = "nuzky.keysQuestion"
+
+/// The open project.
+pub fn Editor.project(e: Editor) -> Option<view nz.model.Project> from { e } { if e.snap is .Some(s) { .Some(s.project) } else { .None } }
+
+/// The open project's session, which every request that changes the project carries.
+pub fn Editor.epoch(e: Editor) -> Option<str> { if e.snap is .Some(s) { .Some(s.session_epoch.clone()) } else { .None } }
+
+/// How long the open project plays, 0 without one.
+pub fn Editor.duration_us(e: Editor) -> i64 { if e.snap is .Some(s) { s.project.duration_us() } else { 0 } }
+
+/// The open canvas's size unit.
+pub fn Editor.unit(e: Editor) -> f32 { if e.snap is .Some(s) { s.project.canvas.unit() } else { 1.0 } }
+
+/// The playhead for readouts that follow it, such as keyframed values in the inspector: in 0.1 s steps while playing, exact
+/// when paused or scrubbing. Edits read the exact `time_us`.
+pub fn Editor.readout_us(e: Editor) -> i64 { if e.playing { std.i64.div_floor(e.time_us, 100_000) * 100_000 } else { e.time_us } }
+
+/// Whether nothing is over the editor that asks by itself would cover, and the project shows.
+pub fn Editor.settled(e: Editor) -> bool { e.page is .Editor && e.snap is .Some(s) && !s.recovery && e.busy_with.is_empty() }
+
+/// Something that takes the whole attention opens (`on`) or closes, by a name of its own.
+pub fn Editor.occupy(mut e: Editor, name: str, on: bool) {
+    e.busy_with.retain { n => n != name }
+    if on { e.busy_with.push(name.clone()) } else { e.cmds.send(.Inner(.AskKeys)) }
+}

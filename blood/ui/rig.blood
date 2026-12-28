@@ -1,0 +1,261 @@
+/// A stand-in for the backend, for tests of screens. It holds a project in memory and applies edits, undo and redo with the
+/// real rules of `nz.model`, plays and seeks without a picture, and answers everything else from a script.
+///
+///     let t = nz.ui.rig.open(nz.ui.rig.sample())
+///     defer t.close()
+///     t.backend.on({ r => if r is .ListVersions { .. } { .Some(.Fail("STORE_UNREADABLE: x")) } else { .None } })
+///     t.click("versions")?
+///     assert t.d.text("versions-dialog").contains("could not be read")
+///     assert t.backend.count({ r => r is .ListVersions { .. } }) == 1
+///
+/// `t.d` is the driver of `nz.ui.driver`; after an act through it call `t.settle()`, which `click`, `key` and `say` here do.
+/// Without a window, `Backend.serve(mut e)` answers an `Editor` alone.
+namespace nz.ui.rig
+
+pub enum Reply {
+    Answer(nz.app.api.Answer)
+    Fail(str)
+    /// No answer until `Backend.release`.
+    Hold
+}
+
+pub struct Backend {
+    pub project: nz.model.edit.Editor
+    pub path: str = "/projects/talk.nuzky"
+    pub epoch: str = "epoch-1"
+    pub revision: u64 = 1
+    pub run: Option<str> = .None
+    pub recovery: bool = false
+    pub read_only: bool = false
+    pub playing: bool = false
+    pub time_us: i64 = 0
+    pub rate: f64 = 1.0
+    generation: u32 = 0
+    script: Vec<fn(nz.app.api.Request) -> Option<Reply>> = []
+    log: Vec<nz.app.api.Request> = []
+    held: Vec<nz.ui.Asked> = []
+    events: Vec<nz.app.api.Event> = []
+}
+
+pub fn Backend.new(move project: nz.model.Project) -> Backend { Backend { project: nz.model.edit.Editor.new(move project) } }
+
+/// Answers some requests in place of the usual: `reply` looks at each and leaves the others to None. The rule added last is
+/// asked first.
+pub fn Backend.on(mut b: Backend, reply: fn(nz.app.api.Request) -> Option<Reply>) { b.script.push(reply) }
+
+/// Forgets the last rule of `on`.
+pub fn Backend.off(mut b: Backend) { let _ = b.script.try_pop() }
+
+/// How many requests like this came so far.
+pub fn Backend.count(b: Backend, like: (nz.app.api.Request) -> bool) -> u64 {
+    let n: u64 = 0
+    for r in b.log { if like(r) { n += 1 } }
+    n
+}
+
+/// The last request like this.
+pub fn Backend.last(b: Backend, like: (nz.app.api.Request) -> bool) -> Option<nz.app.api.Request> {
+    let found: Option<nz.app.api.Request> = .None
+    for r in b.log { if like(r) { found = .Some(r.clone()) } }
+    found
+}
+
+/// Sends an event by itself, as a job or an agent does, with the next `serve`.
+pub fn Backend.send(mut b: Backend, move event: nz.app.api.Event) { b.events.push(move event) }
+
+/// What else a job's event says; the kind is the part of its id before the colon when left out.
+pub struct Said { pub progress: f32 = 0.0, pub kind: str = "", pub label: str = "", pub message: Option<str> = .None, pub output: Option<str> = .None }
+
+/// Reports a job: `b.job("export:1", "running", progress: 0.5)`.
+pub fn Backend.job(mut b: Backend, id: str, status: str, move said: Said) {
+    let at = id.find(":") catch { std.NotFound { .. } => id.len() }
+    let Said { progress, kind, label, message, output } = move said
+    b.events.push(.Job { job: nz.app.api.JobEvent { id: id.clone(), kind: if kind == "" { "${id[0..at]}" } else { kind }, label, status: status.clone(), progress, phase: .None, message, output } })
+}
+
+/// The project as the backend has it now.
+pub fn Backend.snapshot(b: Backend, move select: Vec<str>, shown: Option<nz.model.timelines.Shown>) -> nz.session.Snapshot {
+    nz.session.Snapshot {
+        project: b.project.project.clone(), timelines: b.project.project.list_timelines(), shown: shown.clone(), revision: b.revision, session_epoch: b.epoch.clone(),
+        open_run_label: b.run.clone(), open_run_agent: .None, recovery: b.recovery, can_undo: b.project.can_undo(), can_redo: b.project.can_redo(), undo_run: .None, redo_run: .None,
+        path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: [],
+    }
+}
+
+/// An edit of an agent, or of another window: the project changes and says so.
+pub fn Backend.edit(mut b: Backend, move cmds: Vec<nz.model.edit.EditCmd>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let _ = b.project.apply_batch(move cmds, .None)?
+    b.revision += 1
+    b.events.push(.ProjectChanged { snapshot: b.snapshot([], .None) })
+}
+
+/// Answers all the editor asked, and what it asks after each answer, until it asks nothing more.
+pub fn Backend.serve(mut b: Backend, mut e: nz.ui.Editor) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    for _ in 0..1000u64 {
+        let asked = e.take_asked()
+        let events = std.mem.take(mut b.events)
+        if asked.is_empty() && events.is_empty() { return }
+        for event in move events { e.receive(move event) }
+        for a in move asked {
+            b.log.push(a.request.clone())
+            b.answer(mut e, move a)
+        }
+    }
+}
+
+/// Answers what `Hold` kept back, in the order asked: by the rules there are now, or as usual.
+pub fn Backend.release(mut b: Backend, mut e: nz.ui.Editor) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let held = std.mem.take(mut b.held)
+    for a in move held { b.answer(mut e, move a) }
+}
+
+priv fn Backend.answer(mut b: Backend, mut e: nz.ui.Editor, move a: nz.ui.Asked) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    match b.scripted(a.request) {
+        .Some(.Hold) => b.held.push(move a)
+        .Some(.Fail(message)) => e.receive(.Answered { id: a.id, answer: .Failed { message } })
+        .Some(.Answer(answer)) => e.receive(.Answered { id: a.id, answer })
+        .None => { let answer = b.usual(a.request); e.receive(.Answered { id: a.id, answer: move answer }) }
+    }
+}
+
+priv fn Backend.scripted(b: Backend, r: nz.app.api.Request) -> Option<Reply> {
+    for i in 0..b.script.len() {
+        let rule = b.script[b.script.len() - 1 - i]
+        let reply = rule(r)
+        if !reply.is_none() { return reply.clone() }
+    }
+    .None
+}
+
+priv fn Backend.transport(mut b: Backend) {
+    b.generation += 1
+    b.events.push(.Transport { of: .Project, transport: nz.app.awaited.Transport { playing: b.playing, t_us: b.time_us, rate: if b.playing { b.rate } else { 1.0 }, generation: b.generation } })
+}
+
+priv fn Backend.apply(mut b: Backend, cmds: Vec<nz.model.edit.EditCmd>, coalesce: Option<str>, epoch: Option<str>) -> Result<nz.session.Snapshot, str> needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    if epoch != .Some(b.epoch.clone()) { return .Err("EPOCH_CHANGED: another project is open") }
+    if b.run is .Some(_) { return .Err("RUN_ACTIVE: an agent edits the project") }
+    let outcome = b.project.apply_batch(cmds.clone(), coalesce.clone()) catch { nz.model.Error { message, .. } => return .Err("EDIT_REJECTED: $message; project unchanged") }
+    b.revision += 1
+    b.events.push(.Saved { revision: b.revision, error: .None })
+    .Ok(b.snapshot(outcome.select.clone(), .None))
+}
+
+priv fn answer_of(r: Result<nz.session.Snapshot, str>) -> nz.app.api.Answer { match r { .Ok(s) => .ApplyEdits(s.clone()), .Err(message) => .Failed { message: message.clone() } } }
+
+priv fn Backend.history(mut b: Backend, shown: Option<nz.model.timelines.Shown>) -> nz.app.api.Answer {
+    if shown is .None { return .Failed { message: "NOTHING_TO_UNDO" } }
+    b.revision += 1
+    .Undo(b.snapshot([], shown))
+}
+
+/// What the real backend would answer, as far as it matters to the interface.
+priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    match r {
+        .Boot => .Boot(nz.app.api.Boot {
+            limits: nz.model.edit.limits(), snapshot: b.snapshot([], .None), preview_url: "", transport: nz.app.awaited.Transport { playing: false, t_us: 0, rate: 1.0, generation: 0 }, engine_error: .None, startup_notice: .None,
+            version: "0.1.0", update_checks: false, update_way: .Nuzky, allow_programs: .None, crashed: false, telemetry: nz.app.telemetry.TelemetryStatus { problems: false, conversations: false, asked: true, sent: 0 }, update_note: .None,
+        })
+        .ApplyEdit { cmd, coalesce, expected_epoch, .. } => answer_of(b.apply([cmd.clone()], coalesce, expected_epoch))
+        .ApplyEdits { cmds, coalesce, expected_epoch, .. } => answer_of(b.apply(cmds, coalesce, expected_epoch))
+        .Undo { steps, .. } => { let shown = b.project.undo_steps(steps ?? 1); b.history(shown) }
+        .Redo { .. } => { let shown = b.project.redo(); b.history(shown) }
+        .OpenTimeline { timeline_id, .. } => {
+            let _ = b.project.open(timeline_id) catch { nz.model.Error { message, .. } => return .Failed { message } }
+            b.revision += 1
+            .OpenTimeline(b.snapshot([], .None))
+        }
+        .StopRun { discard, .. } => {
+            b.run = .None
+            if discard == .Some(true) { let _ = b.project.undo() }
+            b.revision += 1
+            b.events.push(.RunChanged { label: .None })
+            .StopRun(b.snapshot([], .None))
+        }
+        .ResolveRecovery { action, .. } => {
+            b.recovery = false
+            if action == "restore" { b.revision += 1 }
+            .ResolveRecovery(b.snapshot([], .None))
+        }
+        .Play => { b.playing = true; b.rate = 1.0; b.transport(); .Done }
+        .PlayAt { rate } => { b.playing = true; b.rate = rate; b.transport(); .Done }
+        .Pause => { b.playing = false; b.transport(); .Done }
+        .Seek { t_us } => { b.time_us = t_us; b.transport(); .Done }
+        .SourcePreviewOpen { .. } => .SourcePreviewOpen(nz.app.api.VideoPreview { url: "", width: 1920, height: 1080, duration_us: 60_000_000, fps: 30.0 })
+        .SettingsSetAside => .SettingsSetAside([])
+        .SpeechCardNotice => .SpeechCardNotice(false)
+        .ListProjects => .ListProjects([])
+        .MissingMedia { .. } => .MissingMedia([])
+        .Thumbnail { .. } => .Thumbnail(.None)
+        .Filmstrip { .. } => .Filmstrip(.None)
+        .Waveform { .. } => .Waveform(.None)
+        .ExportDestination { .. } => .ExportDestination(.None)
+        _ => .Done
+    }
+}
+
+/// A window of the app that nobody sees, over a stand-in backend.
+pub struct Test { pub d: nz.ui.driver.Driver<nz.ui.Editor, nz.ui.Msg>, pub backend: Backend }
+
+priv fn main_window(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { nz.ui.draw(.Main, e, mut u) }
+
+/// Opens the app on `project` and lets it start. `w` and `h` are the window's size.
+pub fn open(move project: nz.model.Project, w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } { over(Backend.new(move project), w, h) }
+
+/// The same over a backend prepared before it starts.
+pub fn over(move backend: Backend, w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } { alone(move backend, main_window, w, h) }
+
+/// The same with this drawn in place of the app's window: one part of a screen, as `draw` of its file takes it.
+pub fn alone(move backend: Backend, draw: fn(nz.ui.Editor, mut nz.ui.kit.Ui<nz.ui.Msg>) -> (), w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let e = nz.ui.Editor.new(nz.ui.stored.Stored {})
+    let t = Test { d: nz.ui.driver.open<nz.ui.Editor, nz.ui.Msg>(w, h, move e, draw, nz.ui.update), backend: move backend }
+    t.settle()
+    t
+}
+
+pub fn Test.close(mut t: Test) needs { ui.WindowHost } { t.d.close() }
+
+/// Answers what the window asked and draws until nothing is left to do.
+pub fn Test.settle(mut t: Test) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    for _ in 0..50u64 {
+        t.backend.serve(mut t.d.state)
+        t.d.send(.Do(.Nothing))
+        nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
+        t.d.settle()
+        nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
+        if !t.d.state.is_asking() { return }
+    }
+}
+
+pub fn Test.click(mut t: Test, key: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } { t.d.click(key)?; t.settle() }
+
+/// Presses a key by its stored name, such as "Ctrl+Z".
+pub fn Test.key(mut t: Test, chord: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.key(chord); t.settle() }
+
+/// Sends a message as a control would.
+pub fn Test.say(mut t: Test, move m: nz.ui.Msg) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.send(move m); t.settle() }
+
+/// Lets time pass: toasts, waits, the time a key is held.
+pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.wait(ms); t.settle() }
+
+/// The texts of the toasts that show, the oldest first.
+pub fn Test.toasts(t: Test) -> Vec<str> { t.d.names(.Toast) }
+
+/// A vertical talk of 20 s: two halves of a video on the main track, captions over them, a photo over the first and music
+/// under it all.
+pub fn sample() -> nz.model.Project { std.json.decode<nz.model.Project>(SAMPLE) catch { bad => { let _ = dbg(nz.serde.message(bad, SAMPLE)); nz.model.Project.new("Broken sample") } } }
+
+priv const SAMPLE: str = r##"{"version":17,"name":"Talk","canvas":{"width":1080,"height":1920,"fps":30,"background":"#000000"},
+"assets":[
+{"id":"talk","name":"talk.mp4","path":"/media/talk.mp4","kind":"video","durationUs":60000000,"width":1080,"height":1920,"fps":30,"hasAudio":true},
+{"id":"photo","name":"photo.jpg","path":"/media/photo.jpg","kind":"image","durationUs":0,"width":1200,"height":800,"fps":0,"hasAudio":false},
+{"id":"song","name":"City walk.m4a","path":"/media/song.m4a","kind":"audio","durationUs":180000000,"width":0,"height":0,"fps":0,"hasAudio":true}],
+"tracks":[
+{"id":"main","kind":"video","name":"Main","clips":[
+{"id":"a","startUs":0,"durationUs":10000000,"content":{"type":"media","assetId":"talk","sourceInUs":0}},
+{"id":"b","startUs":10000000,"durationUs":10000000,"content":{"type":"media","assetId":"talk","sourceInUs":20000000}}]},
+{"id":"over","kind":"video","clips":[{"id":"p","startUs":2000000,"durationUs":3000000,"content":{"type":"media","assetId":"photo","sourceInUs":0,"transform":{"x":0.1,"y":-0.2,"scale":0.5,"rotation":0,"opacity":1}}}]},
+{"id":"words","kind":"text","name":"Captions","clips":[
+{"id":"w1","startUs":0,"durationUs":4000000,"content":{"type":"text","text":"Hello there","style":{"fontSize":80,"color":"#ffffff"},"words":[{"text":"Hello","startUs":0,"endUs":1500000},{"text":"there","startUs":1600000,"endUs":3000000}]}},
+{"id":"w2","startUs":10000000,"durationUs":4000000,"content":{"type":"text","text":"Second part","style":{"fontSize":80,"color":"#ffffff"},"words":[{"text":"Second","startUs":0,"endUs":1500000},{"text":"part","startUs":1600000,"endUs":3000000}]}}]},
+{"id":"music","kind":"audio","name":"Music","keepInPlace":true,"clips":[{"id":"m","startUs":0,"durationUs":30000000,"content":{"type":"media","assetId":"song","sourceInUs":0,"volume":0.3}}]}]}"##

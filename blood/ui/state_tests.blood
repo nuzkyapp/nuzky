@@ -1,0 +1,300 @@
+/// The editor without a window: edits, answers and jobs in the order a person and the backend send them.
+namespace nz.ui.state_tests
+
+/// An editor that shows the sample project, and its backend.
+fn start() -> (nz.ui.Editor, nz.ui.rig.Backend) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    let e = nz.ui.Editor.new(nz.ui.stored.Stored {})
+    b.serve(mut e)
+    act(mut e, mut b, .Page { page: .Editor })
+    (e, b)
+}
+
+fn act(mut e: nz.ui.Editor, mut b: nz.ui.rig.Backend, move a: nz.ui.Act) needs { nz.model.edit.Ids, nz.model.edit.Drawing } { e.say(.Do(move a)); b.serve(mut e) }
+
+fn volume(e: nz.ui.Editor, id: str) -> f32 {
+    if e.project() is .Some(p) { if p.clip(id) is .Some(c) { if c.content is .Media(m) { return m.volume } } }
+    -1.0
+}
+
+fn main_clips(e: nz.ui.Editor) -> u64 { if e.project() is .Some(p) { nz.ui.project.main_clips(p).len() } else { 0 } }
+
+fn edits(r: nz.app.api.Request) -> bool { r is .ApplyEdits { .. } }
+
+/// The toasts asked for since the last call.
+fn said(mut e: nz.ui.Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    let cmds = std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<nz.ui.Msg> {})
+    for c in cmds.items { if c is .Toast { text, .. } { out.push(text.clone()) } }
+    out
+}
+
+fn louder(v: f32) -> nz.ui.ClipChange { .Media(Box.new(nz.ui.changed.Changed { volume: .Some(v) })) }
+
+fn drag(mut e: nz.ui.Editor, to: f32) { for i in 1u64..=20 { e.change_clips(["a"], louder(to * i.to_f32() / 20.0), "a:volume"); e.say(.Do(.Nothing)) } }
+
+test "a drag sends its first and its last value and is one step to undo, the next drag another" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        drag(mut e, 0.5)
+        b.serve(mut e)
+        assert volume(e, "a") == 0.5 && b.count(edits) == 2
+        e.gesture += 1
+        drag(mut e, 0.8)
+        b.serve(mut e)
+        assert volume(e, "a") == 0.8 && b.count(edits) == 4
+        act(mut e, mut b, .Undo)
+        assert volume(e, "a") == 0.5
+        act(mut e, mut b, .Undo)
+        assert volume(e, "a") == 1.0
+    }
+}
+
+test "quick edits wait for each other and each works on what the one before left" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        act(mut e, mut b, .Seek { t_us: 5_000_000 })
+        e.select(["a"])
+        e.say(.Do(.Copy))
+        e.say(.Do(.Split))
+        e.say(.Do(.Split))
+        e.say(.Do(.Paste))
+        assert b.count(edits) == 0 && e.take_asked().len() > 0
+    }
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        act(mut e, mut b, .Seek { t_us: 5_000_000 })
+        e.select(["a"])
+        for a in [nz.ui.Act.Copy, nz.ui.Act.Split, nz.ui.Act.Split, nz.ui.Act.Paste] { e.say(.Do(a.clone())) }
+        b.serve(mut e)
+        assert main_clips(e) == 4 && b.count(edits) == 2
+        assert said(mut e) == ["Clip copied"]
+        act(mut e, mut b, .Cut)
+        assert main_clips(e) == 3 && said(mut e) == ["Clip cut"]
+        act(mut e, mut b, .Undo)
+        assert main_clips(e) == 4
+    }
+}
+
+test "a refused edit says why and the ones after it go on" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        e.edit([.SplitClip { clip_id: "gone", at_us: 5_000_000 }], nz.ui.Edit {})
+        e.change_clips(["a"], louder(0.2))
+        e.say(.Do(.Nothing))
+        b.serve(mut e)
+        assert volume(e, "a") == 0.2f32
+        let words = said(mut e)
+        assert words.len() == 1 && words[0].ends_with("nothing changed.")
+    }
+}
+
+test "nothing of the project before reaches the one opened after it" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        act(mut e, mut b, .Select { ids: ["a"] })
+        act(mut e, mut b, .Copy)
+        b.job("captions:1", "running", progress: 0.5)
+        b.job("export:1", "running", progress: 0.5)
+        b.job("proxy:/media/talk.mp4", "running", progress: 0.5)
+        b.serve(mut e)
+        assert e.jobs.len() == 3 && e.clipboard.len() == 1
+        b.on({ r => if r is .ApplyEdits { .. } | .Waveform { .. } { .Some(.Hold) } else { .None } })
+        e.show_waves([nz.ui.waves.View { key: "talk", first: 0, last: 2 }])
+        e.change_clips(["a"], louder(0.2))
+        e.say(.Do(.Nothing))
+        b.serve(mut e)
+
+        let other = nz.ui.rig.Backend.new(nz.model.Project.new("Other"))
+        other.epoch = "epoch-2"
+        other.path = "/projects/other.nuzky"
+        let _ = said(mut e)
+        e.open_project(other.snapshot([], .None))
+        e.say(.Do(.Nothing))
+        assert e.clipboard.is_empty() && e.selection.is_empty() && e.jobs.len() == 1 && e.jobs[0].kind == "export"
+        b.off()
+        b.release(mut e)
+        b.job("captions:1", "cancelled", nz.ui.rig.Said {})
+        b.serve(mut e)
+        assert e.epoch() == .Some("epoch-2") && e.jobs.len() == 1 && said(mut e) == []
+        assert e.waves.block("talk", 0) is .None
+
+        let late = b.snapshot([], .None)
+        e.receive(.ProjectChanged { snapshot: late })
+        assert e.epoch() == .Some("epoch-2")
+    }
+}
+
+test "while an agent edits nothing is sent, and stopping it hands the project back" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        b.run = .Some("Cut the pauses")
+        b.send(.RunChanged { label: .Some("Cut the pauses") })
+        b.serve(mut e)
+        assert e.lock() == .Some(nz.ui.kit.AI_EDITING)
+        e.select(["a"])
+        act(mut e, mut b, .Delete)
+        assert b.count(edits) == 0 && said(mut e) == [nz.ui.kit.AI_EDITING]
+        act(mut e, mut b, .StopRun { discard: false })
+        assert e.ai_run is .None && e.lock() is .None && said(mut e) == ["AI edit done: Cut the pauses"]
+        act(mut e, mut b, .Delete)
+        assert b.count(edits) == 1 && main_clips(e) == 1
+    }
+}
+
+test "an answer older than the project on screen changes nothing" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        let old = b.snapshot([], .None)
+        b.edit([nz.ui.changed.clip("b", volume: .Some(0.4))])?
+        b.serve(mut e)
+        assert volume(e, "b") == 0.4f32
+        assert e.changed.lookup("b") == .Some(2) && e.changed.lookup("a") == .Some(1)
+        e.receive(.ProjectChanged { snapshot: old })
+        assert volume(e, "b") == 0.4f32
+    }
+}
+
+test "the playhead moves at once and frames of before the seek are told apart" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        e.say(.Do(.Seek { t_us: 7_000_000 }))
+        assert e.time_us == 7_000_000 && e.generation is .None
+        b.serve(mut e)
+        assert e.generation is .Some(_)
+        e.say(.Key { action: .FrameNext, held: false })
+        assert e.time_us == 7_033_333
+        e.say(.Key { action: .GoEnd, held: false })
+        assert e.time_us == 20_000_000
+        e.say(.Key { action: .CutPrev, held: false })
+        assert e.time_us == 14_000_000
+        b.serve(mut e)
+        e.say(.Key { action: .PlayForward, held: false })
+        b.serve(mut e)
+        e.say(.Key { action: .PlayForward, held: false })
+        b.serve(mut e)
+        assert e.playing && e.play.rate == 1.5
+    }
+}
+
+test "another timeline opens where it was left, and undo elsewhere says where" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        act(mut e, mut b, .Seek { t_us: 6_000_000 })
+        let first = e.timeline()
+        act(mut e, mut b, .AddTimeline)
+        assert e.timeline() != first && e.time_us == 0 && e.renaming == .Some(e.timeline())
+        act(mut e, mut b, .OpenTimeline { id: first.clone() })
+        assert e.timeline() == first && e.time_us == 6_000_000
+        let _ = said(mut e)
+        act(mut e, mut b, .Undo)
+        assert said(mut e) == ["It removed “Timeline 2”."]
+    }
+}
+
+test "waveforms load in runs, are asked for again while they grow and go once out of sight" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        b.on({ r => if r is .Waveform { from, to, .. } { .Some(.Answer(.Waveform(.Some(nz.app.api.WaveformPeaks { peaks: Vec.filled<u8>(to - from, 9u8), complete: true })))) } else { .None } })
+        for i in 0u64..6 {
+            e.show_waves([nz.ui.waves.View { key: "talk", first: i * 60, last: i * 60 + 59 }, nz.ui.waves.View { key: "talk", first: i * 60 + 30, last: i * 60 + 70 }])
+            b.serve(mut e)
+        }
+        assert e.waves.block("talk", 370) is .Some(_) && e.waves.block("talk", 5) is .None && e.waves.block("talk", 200) is .Some(_)
+        b.off()
+        b.on({ r => if r is .Waveform { .. } { .Some(.Answer(.Waveform(.Some(nz.app.api.WaveformPeaks { peaks: Vec.filled<u8>(100, 9u8), complete: false })))) } else { .None } })
+        let before = b.count({ r => r is .Waveform { .. } })
+        e.show_waves([nz.ui.waves.View { key: "song", first: 0, last: 3 }])
+        b.serve(mut e)
+        let again = false
+        for c in e.cmds.items { if c is .After { ms, msg } { if msg is .Inner(.WaveAgain { key }) { again = key == "song" && ms == 250 } } }
+        assert again && b.count({ r => r is .Waveform { .. } }) == before + 1
+    }
+}
+
+test "a job that fails says so in plain words, and an export that ends is kept" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        b.job("matte:/media/talk.mp4", "failed", message: .Some("NO_SPACE: 2 GB"), label: "Finding the person in talk.mp4")
+        b.serve(mut e)
+        assert said(mut e) == ["Finding the person in talk.mp4 failed: There isn't enough free space for the download. Free up 2 GB more on this computer, then try again.. The clip shows as recorded; choose None for its background to export it."]
+        e.exports.job = .Some("export:1")
+        e.exports.started.push(("export:1", nz.ui.Export { path: "/out/a.mp4", name: "a.mp4", folder: "/out", w: 1080, h: 1920, fps: 30.0, started_ms: 1000 }))
+        b.on({ r => if r is .ExportDestination { .. } { .Some(.Answer(.ExportDestination(.Some(nz.app.api.Destination { bytes: 1234, modified_ms: .None })))) } else { .None } })
+        b.job("export:1", "running", progress: 0.5)
+        b.serve(mut e)
+        act(mut e, mut b, .OpenExport)
+        assert e.exports.popover && !e.exports.open
+        b.job("export:1", "done", output: .Some("/out/a (1).mp4"))
+        b.serve(mut e)
+        let .Some(last) = e.exports.last else { fail std.NotFound {} }
+        assert last.export.name == "a (1).mp4" && last.export.w == 1080 && last.bytes == .Some(1234) && e.exports.job is .None
+        assert said(mut e) == ["Export finished"]
+    }
+}
+
+enum Hand { Slide { to: f64 }, Write { text: str } }
+
+struct Pane { e: nz.ui.Editor }
+
+/// Two controls as an inspector draws them.
+fn pane(s: Pane, mut u: nz.ui.kit.Ui<Hand>) {
+    let e: view nz.ui.Editor = s.e
+    u.col("pane", w: .Px(300.0), gap: 12.0, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
+        u.range("volume", "Volume", e.dragged("a:volume", volume(e, "a").to_f64()), nz.ui.kit.Range { min: 0.0, max: 1.0, step: 0.01 }, nz.ui.kit.RangeLook {}) { v => Hand.Slide { to: v } }
+        let name: str = if e.project() is .Some(p) { p.name.clone() } else { "" }
+        u.field("name", "Name", e.typed("name", name), nz.ui.kit.FieldLook {}, []) { t => Hand.Write { text: t.clone() } }
+    }
+}
+
+fn hand(mut s: Pane, move m: Hand, mut c: nz.ui.kit.Cmds<Hand>) {
+    s.e.gesture = c.gesture
+    match m {
+        .Slide { to } => { s.e.drag_to("a:volume", to); s.e.change_clips(["a"], louder(to.to_f32()), "a:volume") }
+        .Write { text } => { s.e.type_into("name", text); s.e.edit([.RenameProject { name: text.clone() }], nz.ui.Edit { coalesce: "name" }) }
+    }
+    s.e.say(.Do(.Nothing))
+}
+
+test "a slider and a field follow the hand while the backend is slow, and show the project again when it refuses" {
+    provide { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        let d = nz.ui.driver.open<Pane, Hand>(400.0, 200.0, Pane { e: move e }, pane, hand)
+        defer d.close()
+        d.click("name")?
+        d.key("Ctrl+A")
+        d.type_text("My first film")
+        assert d.on("name")?.value == "My first film" && b.count(edits) == 0
+        d.drag("volume", -60.0, 0.0)?
+        let slid = d.on("volume")?.value
+        assert slid != "1" && slid != "0.5"
+        b.serve(mut d.state.e)
+        d.redraw()
+        assert d.on("name")?.value == "My first film" && b.project.project.name == "My first film"
+        assert d.on("volume")?.value == slid && d.state.e.drafts.is_empty()
+        d.state.e.say(.Do(.Undo))
+        b.serve(mut d.state.e)
+        assert volume(d.state.e, "a") == 1.0
+
+        b.on({ r => if r is .ApplyEdits { .. } { .Some(.Fail("EDIT_REJECTED: no")) } else { .None } })
+        d.click("name")?
+        d.type_text("x")
+        b.serve(mut d.state.e)
+        d.redraw()
+        assert d.on("name")?.value == "My first film"
+    }
+}
+
+test "the list of screens is up to date: node blood/ui/screens.mjs writes it" {
+    provide { std.sys.Host } {
+        let list = std.sys.Fs.read_text("blood/ui/screens.blood")?
+        for f in std.sys.Fs.list("blood/ui")? {
+            if !f.name.ends_with(".blood") { continue }
+            let text = std.sys.Fs.read_text("blood/ui/${f.name}")?
+            if !text.contains("\npub struct State") { continue }
+            let from = text.find("namespace nz.ui.")? + 16
+            let to = text.find_from("\n", from)?
+            assert list.contains("nz.ui.${text[from..to]}.State = ")
+        }
+    }
+}

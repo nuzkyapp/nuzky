@@ -1,0 +1,73 @@
+/// The sizes of the editor's panes.
+namespace nz.ui.layout
+
+@derive(Copy, Eq, Show) pub enum Pane { Library, Inspector, Timeline }
+
+/// The library's rail of icons at the editor's left edge, always shown.
+pub const RAIL: f32 = 64.0
+/// The narrowest preview whose transport still shows the current time in full.
+pub const PREVIEW_MIN: f32 = 340.0
+pub const TOP_BAR: f32 = 60.0
+pub const GAP: f32 = 6.0
+pub const MARGIN: f32 = 8.0
+
+priv const PREVIEW_MIN_H: f32 = 300.0
+priv const INSPECTOR: f32 = 324.0
+/// The row of timeline tabs, once a project has two.
+priv const TABS_H: f32 = 32.0
+/// How much of the preview a library opened over it leaves in view.
+priv const PREVIEW_PEEK: f32 = 80.0
+priv const FOLDED_LIBRARY: f32 = 372.0
+
+pub fn Pane.least(p: Pane) -> f32 { match p { .Library => 280.0, .Inspector => 300.0, .Timeline => 160.0 } }
+
+priv fn Pane.key(p: Pane) -> str { match p { .Library => "nuzky.libraryWidth", .Inspector => "nuzky.inspectorWidth", .Timeline => "nuzky.timelineHeight" } }
+
+/// What the user dragged each pane to; None follows the window.
+@derive(Copy, Eq, Show) pub struct Panes { pub library: Option<f32> = .None, pub inspector: Option<f32> = .None, pub timeline: Option<f32> = .None }
+
+priv fn kept(s: nz.ui.stored.Stored, p: Pane) -> Option<f32> {
+    let text = s.text(p.key())?
+    let v = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
+    if v > 0.0 && v < 100_000.0 { .Some(v.to_f32()) } else { .None }
+}
+
+pub fn read(s: nz.ui.stored.Stored) -> Panes { Panes { library: kept(s, .Library), inspector: kept(s, .Inspector), timeline: kept(s, .Timeline) } }
+
+/// Remembers a size, or with None goes back to following the window.
+pub fn set(mut s: nz.ui.stored.Stored, mut p: Panes, pane: Pane, size: Option<f32>) {
+    match pane { .Library => p.library = size, .Inspector => p.inspector = size, .Timeline => p.timeline = size }
+    if size is .Some(v) { s.set(pane.key(), nz.ui.numbers.short(v.to_f64(), 2)) } else { s.remove(pane.key()) }
+}
+
+/// The sizes the panes get and the most each may take now.
+@derive(Copy, Eq, Show) pub struct Sizes { pub library: f32, pub inspector: f32, pub timeline: f32, pub most_library: f32, pub most_inspector: f32, pub most_timeline: f32 }
+
+/// How the window is divided: `folded`, the library is not beside the rail but opens over the preview, so `library` is the
+/// width it opens at there and the inspector alone shares the room with the preview; `docked`, an AI column sits beside the
+/// editor, so a gap rather than the window's margin separates them; `tabs`, the timeline has a row of tabs.
+@derive(Copy) pub struct Shape { pub folded: bool = false, pub docked: bool = false, pub tabs: bool = false }
+
+/// The sizes in an editor `w` wide (the window less a docked AI column) and a window `h` high. When the preview would get
+/// under 340 px, the inspector gives up space first, then the library; each gets its size back when there is room.
+pub fn sizes(saved: Panes, w: f32, h: f32, shape: Shape) -> Sizes {
+    let gaps: f32 = if shape.folded { 2.0 } else { 3.0 }
+    let room = w - RAIL - MARGIN - (if shape.docked { GAP } else { MARGIN }) - gaps * GAP - PREVIEW_MIN
+    let library = larger(280.0, saved.library ?? whole(w * 0.22))
+    let inspector = larger(300.0, saved.inspector ?? INSPECTOR)
+    let most_timeline = larger(160.0, h - TOP_BAR - PREVIEW_MIN_H - GAP - MARGIN)
+    let usual = larger(200.0 + (if shape.tabs { TABS_H } else { 0.0 }), whole(h * 0.38))
+    let timeline = smaller(most_timeline, larger(160.0, saved.timeline ?? usual))
+    if shape.folded {
+        let i = larger(300.0, smaller(inspector, room))
+        let over = larger(280.0, room - i + PREVIEW_MIN - PREVIEW_PEEK)
+        return Sizes { library: smaller(larger(280.0, saved.library ?? FOLDED_LIBRARY), over), inspector: i, timeline, most_library: over, most_inspector: larger(300.0, room), most_timeline }
+    }
+    let i = larger(300.0, smaller(inspector, room - library))
+    let l = larger(280.0, smaller(library, room - i))
+    Sizes { library: l, inspector: i, timeline, most_library: larger(280.0, room - i), most_inspector: larger(300.0, room - l), most_timeline }
+}
+
+priv fn larger(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn smaller(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn whole(v: f32) -> f32 { nz.ui.time.round(v.to_f64()).to_f32() }

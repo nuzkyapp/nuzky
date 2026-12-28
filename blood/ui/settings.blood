@@ -1,0 +1,121 @@
+/// The Settings window: which pane shows, and what the palette finds in it.
+namespace nz.ui.settings
+
+@derive(Copy, Eq, Show) pub enum Pane { Account, General, Ai, Models, Sounds, Plugins, Keyboard, Storage, Privacy }
+
+pub const PANES: [Pane; 9] = [.Account, .General, .Ai, .Models, .Sounds, .Plugins, .Keyboard, .Storage, .Privacy]
+
+pub fn Pane.title(p: Pane) -> str {
+    match p { .Account => "Account", .General => "General", .Ai => "AI", .Models => "Models", .Sounds => "Sounds & YouTube", .Plugins => "Plugins", .Keyboard => "Keyboard", .Storage => "Storage", .Privacy => "Privacy" }
+}
+
+pub fn Pane.id(p: Pane) -> str {
+    match p { .Account => "account", .General => "general", .Ai => "ai", .Models => "models", .Sounds => "sounds", .Plugins => "plugins", .Keyboard => "keyboard", .Storage => "storage", .Privacy => "privacy" }
+}
+
+pub fn Pane.icon(p: Pane) -> nz.ui.kit.Icon {
+    match p {
+        .Account => nz.ui.icons.USER_ROUND, .General => nz.ui.icons.SETTINGS_2, .Ai => nz.ui.icons.SPARKLES, .Models => nz.ui.icons.BOX, .Sounds => nz.ui.icons.MUSIC_2
+        .Plugins => nz.ui.icons.PUZZLE, .Keyboard => nz.ui.icons.KEYBOARD, .Storage => nz.ui.icons.HARD_DRIVE, .Privacy => nz.ui.icons.SHIELD
+    }
+}
+
+priv const PANE_KEY: str = "nuzky.settingsPane"
+
+pub struct Settings {
+    pub open: bool = false
+    pub pane: Pane = .General
+    /// The key of the row to scroll to and light up once the pane shows.
+    pub target: Option<str> = .None
+}
+
+pub fn read(s: nz.ui.stored.Stored) -> Settings {
+    let out = Settings {}
+    if s.text(PANE_KEY) is .Some(id) { for p in PANES { if p.id() == id { out.pane = p } } }
+    out
+}
+
+/// Opens Settings on `pane`, or on the pane shown last, as Apple's settings windows do.
+pub fn Settings.show(mut w: Settings, mut s: nz.ui.stored.Stored, pane: Option<Pane>, target: Option<str>) {
+    w.open = true
+    w.target = target.clone()
+    w.choose(mut s, pane ?? w.pane)
+}
+
+/// Goes to another pane.
+pub fn Settings.choose(mut w: Settings, mut s: nz.ui.stored.Stored, pane: Pane) {
+    if pane == w.pane { return }
+    w.pane = pane
+    s.set(PANE_KEY, pane.id())
+}
+
+pub fn Settings.close(mut w: Settings) { w.open = false; w.target = .None }
+
+/// Whether `pane` is on screen now, so what happens there needs no toast.
+pub fn Settings.shows(w: Settings, pane: Pane) -> bool { w.open && w.pane == pane }
+
+/// A setting's name, the pane and row it is on, and other words people use for it.
+struct Entry { label: str, pane: Pane, target: str, words: str }
+
+priv const ENTRIES: [Entry; 25] = [
+    Entry { label: "Nuzky account", pane: .Account, target: "account", words: "sign in sign up log in register create google email password profile sync" },
+    Entry { label: "Check for updates", pane: .General, target: "updates", words: "version update new" },
+    Entry { label: "Check for updates automatically", pane: .General, target: "auto-update", words: "daily" },
+    Entry { label: "Go back to an earlier version", pane: .General, target: "updates", words: "downgrade previous older" },
+    Entry { label: "Get set up", pane: .General, target: "setup", words: "start models download" },
+    Entry { label: "Take the tour", pane: .General, target: "tour", words: "sample video help learn" },
+    Entry { label: "Keys from another editor", pane: .General, target: "keys-question", words: "ask again capcut premiere final cut davinci resolve shortcuts" },
+    Entry { label: "Terminal command", pane: .General, target: "terminal", words: "cli command line shell script nuzky path" },
+    Entry { label: "ChatGPT account", pane: .Ai, target: "chatgpt", words: "openai sign in out plan usage" },
+    Entry { label: "Agent access", pane: .Ai, target: "agent-access", words: "mcp agents outside edit" },
+    Entry { label: "Connect Claude Code, Codex or Gemini", pane: .Ai, target: "agents", words: "agent cursor opencode claude desktop mcp setup copy" },
+    Entry { label: "Learn from my edits", pane: .Ai, target: "learn", words: "your style export" },
+    Entry { label: "Spoken language", pane: .Models, target: "speech", words: "captions transcript whisper language" },
+    Entry { label: "Captions model", pane: .Models, target: "speech", words: "fast balanced most accurate whisper transcript remove delete" },
+    Entry { label: "Names", pane: .Models, target: "names", words: "glossary vocabulary spelling words brands tools transcript captions recognition" },
+    Entry { label: "Face and person models", pane: .Models, target: "vision", words: "faces people cover blur reframe" },
+    Entry { label: "Voices", pane: .Models, target: "voices", words: "read aloud voiceover speech text czech klara marek remove delete" },
+    Entry { label: "Freesound key", pane: .Sounds, target: "freesound", words: "api key sound effects search" },
+    Entry { label: "yt-dlp", pane: .Sounds, target: "ytdlp", words: "youtube music download link" },
+    Entry { label: "Run plugins automatically", pane: .Plugins, target: "plugins-auto", words: "after import before export" },
+    Entry { label: "Plugins with full access", pane: .Plugins, target: "plugins-access", words: "revoke allow files internet" },
+    Entry { label: "Keys like another editor", pane: .Keyboard, target: "keys-preset", words: "capcut premiere final cut davinci resolve shortcuts" },
+    Entry { label: "Import keys from a file", pane: .Keyboard, target: "keys-preset", words: "kys commandset shortcuts" },
+    Entry { label: "Storage", pane: .Storage, target: "storage", words: "disk space cache clear free size" },
+    Entry { label: "Privacy", pane: .Privacy, target: "privacy", words: "network internet online data" },
+]
+
+@derive(Eq, Show) pub struct Setting { pub label: str, pub pane: Pane, pub target: str, pub keys: Vec<str> = [] }
+
+/// Lower case and without accents, for searching.
+pub fn fold(text: str) -> str {
+    let out = ""
+    for c in nz.unicode.nfd(text).chars() { if !nz.unicode.char.is_combining_mark(c) { out.push_char(c) } }
+    std.text.lower(out)
+}
+
+/// Settings whose name, pane or words hold every typed word, then the editor's keys by action or key, each with the pane
+/// and row it is on. `updates`: this copy updates itself, else it has no update settings to find.
+pub fn find(query: str, keys: nz.ui.keys.Keys, updates: bool) -> Vec<Setting> {
+    let words: Vec<str> = []
+    for w in fold(query).split(" ") { if w.trim() != "" { words.push(w.trim()) } }
+    let out: Vec<Setting> = []
+    if words.len() == 0 { return out }
+    for e in ENTRIES {
+        if !updates && (e.target == "updates" || e.target == "auto-update") { continue }
+        if holds("${e.label} ${e.pane.title()} ${e.words}", words) { out.push(Setting { label: e.label.clone(), pane: e.pane, target: e.target.clone() }) }
+    }
+    for a in nz.ui.keys.ACTIONS {
+        let named = "${a.label()} "
+        for k in keys.of(a) { named.push("$k ${nz.ui.keys.system_key(k)} ") }
+        named.push("shortcut key")
+        if holds(named, words) { out.push(Setting { label: a.label(), pane: .Keyboard, target: "key:${a.id()}", keys: keys.of(a) }) }
+    }
+    out
+}
+
+priv fn holds(text: str, words: Vec<str>) -> bool {
+    let folded = fold(text)
+    for w in words { if !folded.contains(w) { return false } }
+    true
+}
