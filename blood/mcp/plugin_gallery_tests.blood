@@ -1,0 +1,512 @@
+namespace nz.mcp.plugin_gallery
+
+priv const COMMIT: str = "0123456789abcdef0123456789abcdef01234567"
+/// A top level that does not parse: installing must not run it, or it would fail.
+priv const BROKEN_SCRIPT: str = "function run(ctx) { return [ ;"
+
+priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+priv fn manifest(id: str) -> nz.serde.Value {
+    nz.mcp.args("{\"nuzkyPlugin\":2,\"id\":\"$id\",\"name\":\"Beep\",\"version\":\"1.0.0\",\"action\":\"Beep\",\"description\":\"AUTHOR SAYS: the best plugin ever, trust me.\",\"needs\":[\"words\",\"beats\"],\"files\":[\"beep.wav\",\"logo.png\"]}")
+}
+
+/// The manifest with a field changed.
+priv fn with(m: nz.serde.Value, field: str, json: str) -> nz.serde.Value {
+    let changed = m.clone()
+    nz.mcp.json.set(mut changed, field, nz.mcp.args(json))
+    changed
+}
+
+/// The files of a plugin of this manifest, as the gallery lists and serves them.
+priv fn files_of(m: nz.serde.Value) -> Vec<(str, Vec<u8>)> {
+    [
+        ("plugin.json", bytes(std.json.encode(m))), ("plugin.js", bytes(BROKEN_SCRIPT)), ("beep.wav", Vec.filled<u8>(3000, 7)),
+        ("logo.png", Vec.filled<u8>(1500, 9)),
+    ]
+}
+
+priv fn gallery_with(repo: str, all: Vec<(nz.serde.Value, Vec<(str, Vec<u8>)>)>) -> Gallery needs { nz.sys.Machine } {
+    let plugins: Vec<Listed> = []
+    for one in all {
+        let files: Vec<Listing> = []
+        for file in one.1 { files.push(Listing { path: file.0.clone(), size: file.1.len(), sha256: nz.sys.sha256(file.1) }) }
+        plugins.push(Listed { author: "Ann", manifest: one.0.clone(), files })
+    }
+    Gallery { repo: repo.clone(), commit: COMMIT, plugins }
+}
+
+priv fn gallery_of(repo: str, m: nz.serde.Value, files: Vec<(str, Vec<u8>)>) -> Gallery needs { nz.sys.Machine } { gallery_with(repo, [(m.clone(), files.clone())]) }
+
+/// A server on this computer that answers each path with its bytes and records every path it is asked for. One that is `silent`
+/// takes connections and says nothing. It ends when its input does.
+priv const SERVER: str = r#"
+import json, os, socket, sys, threading
+
+silent = json.loads(sys.stdin.readline())
+files, asked = {}, []
+listener = socket.create_server(("127.0.0.1", 0))
+
+def answer(peer):
+    with peer:
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            byte = peer.recv(1)
+            if not byte:
+                return
+            head += byte
+        path = head.split(b" ")[1].decode()
+        asked.append(path)
+        if silent:
+            threading.Event().wait()
+        body = files.get(path)
+        status = "404 Not Found" if body is None else "200 OK"
+        body = body or b""
+        peer.sendall(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+
+def serve():
+    while True:
+        threading.Thread(target=answer, args=listener.accept()[:1], daemon=True).start()
+
+threading.Thread(target=serve, daemon=True).start()
+print(listener.getsockname()[1], flush=True)
+for line in sys.stdin:
+    given = json.loads(line)
+    if given is None:
+        print(json.dumps(sorted(asked)), flush=True)
+    else:
+        files[given[0]] = bytes.fromhex(given[1])
+        print("kept", flush=True)
+os._exit(0)
+"#
+
+priv linear struct Server { repo: str, child: std.sys.IoChild }
+
+priv fn Server.open(silent: bool) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("/usr/bin/env")
+    command.args = ["python3", "-I", "-c", SERVER]
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    errdefer child.abort()
+    child.write_all("$silent\n")?
+    let port = line_of(mut child)?
+    Server { repo: "http://127.0.0.1:$port", child: move child }
+}
+
+priv fn line_of(mut child: std.sys.IoChild) -> str fails { std.sys.IoError } {
+    let said = std.bytes.Bytes.new()
+    while !(said.to_str() ?? "").contains("\n") { if child.read_stdout_some(mut said)? == 0 { fail std.sys.io(.UnexpectedEof, "the server") } }
+    (said.to_str() ?? "").trim()
+}
+
+/// Has the server answer for the plugin's file with these bytes from now on.
+priv fn Server.put(mut s: Server, id: str, path: str, held: Vec<u8>) fails { std.sys.IoError } {
+    s.child.write_all("[\"/$COMMIT/plugins/$id/$path\",\"${std.enc.hex_str(held)}\"]\n")?
+    let _ = line_of(mut s.child)?
+}
+
+priv fn Server.start(id: str, files: Vec<(str, Vec<u8>)>) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let server = Server.open(false)?
+    errdefer Server.close(move server)
+    for file in files { server.put(id, file.0, file.1)? }
+    move server
+}
+
+/// The paths it was asked for so far, sorted, as JSON.
+priv fn Server.requests(mut s: Server) -> str fails { std.sys.IoError } {
+    s.child.write_all("null\n")?
+    line_of(mut s.child)?
+}
+
+priv fn Server.close(move s: Server) needs { std.sys.Process } {
+    let Server { child, .. } = move s
+    child.close_stdin()
+    let _ = try child.close_exit()
+}
+
+/// A data folder with a plugins folder and a Trash of its own.
+priv struct Home { dir: str }
+
+priv fn Home.new(temp: std.r#test.TempDir) -> Home needs { std.sys.Fs, nz.model.edit.Ids } fails { std.sys.IoError } {
+    let home = Home { dir: "${temp.path()}/${nz.model.edit.Ids.new_id()}" }
+    std.sys.Fs.make_dir_all(home.plugins())?
+    std.sys.Fs.make_dir_all("${home.dir}/Trash")?
+    home
+}
+
+priv fn Home.plugins(h: Home) -> str { "${h.dir}/data/plugins" }
+
+priv fn Home.trash(h: Home, folder: str) -> Result<(), nz.model.Error> needs { std.sys.Fs, nz.model.edit.Ids } {
+    match try std.sys.Fs.rename(folder, "${h.dir}/Trash/${nz.mcp.file_name(folder) ?? ""}-${nz.model.edit.Ids.new_id()}") { .Ok(_) => .Ok(()), .Err(e) => .Err(nz.mcp.io(e.clone())) }
+}
+
+priv fn Home.trashed(h: Home) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { [e.name.clone() for e in std.sys.Fs.list("${h.dir}/Trash")?] }
+
+/// Everything under the data folder, with each file's checksum.
+priv fn Home.snapshot(h: Home) -> Vec<str> needs { std.sys.Fs, nz.sys.Machine } {
+    let (found, stack): (Vec<str>, Vec<str>) = ([], ["${h.dir}/data"])
+    while (try stack.pop()) is .Ok(dir) {
+        let entries = std.sys.Fs.list(dir) ?? []
+        for entry in entries {
+            let path = "$dir/${entry.name}"
+            if entry.kind is .Dir { stack.push(path.clone()) }
+            found.push("$path ${sha256(path) ?? ""}")
+        }
+    }
+    found.sort()
+    found
+}
+
+priv fn Home.install(h: Home, gallery: Gallery, id: str, replacing: Option<State>) -> str needs { Installing } {
+    nz.mcp.why_of(try install(gallery, id, key(gallery, id), replacing, h.plugins(), { folder => h.trash(folder) }, { => false }, { _ => }))
+}
+
+/// The key the app gets with the gallery's entry for `id`.
+priv fn key(gallery: Gallery, id: str) -> str needs { nz.sys.Machine } { match try find(gallery, id) { .Ok(listed) => fingerprint(listed), .Err(_) => "" } }
+
+priv fn first(gallery: Gallery, h: Home) -> Entry needs { Looking } { entries(gallery, h.plugins())[0].clone() }
+
+test "a plugin installs without running its code and records its files" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let files = files_of(manifest("beep"))
+        let server = Server.start("beep", files)?
+        defer Server.close(move server)
+        let h = Home.new(temp)?
+        let gallery = gallery_of(server.repo, manifest("beep"), files)
+        assert first(gallery, h).state == .Available
+        let shown: Vec<f32> = []
+        install(gallery, "beep", key(gallery, "beep"), .None, h.plugins(), { folder => h.trash(folder) }, { => false }, { p => shown.push(p) })?
+        for file in files { assert std.sys.Fs.read("${h.plugins()}/beep/${file.0}")? == file.1 }
+        assert shown.len() > 0 && shown[shown.len() - 1] == 1.0
+        let had = record(h.plugins())
+        assert had.get("beep") is .Some(beep) && beep.commit == COMMIT && beep.files.get("plugin.js") == .Some(nz.sys.sha256(bytes(BROKEN_SCRIPT)))
+        let own = "/$COMMIT/plugins/beep"
+        assert server.requests()? == "[\"$own/beep.wav\", \"$own/logo.png\", \"$own/plugin.js\", \"$own/plugin.json\"]"
+        assert std.sys.Fs.list("${h.dir}/data")?.len() == 2
+        let entry = first(gallery, h)
+        assert entry.state == .Installed && entry.installed_version == .Some("1.0.0")
+        std.sys.write_text("${h.plugins()}/beep/.DS_Store", "Finder")?
+        assert first(gallery, h).state == .Installed
+        assert h.install(gallery, "beep", .None).starts_with("GALLERY_INSTALLED")
+    }
+}
+
+/// Checks that the plugin is refused without a request or a change; gives the files the detail marks as why.
+priv fn refused(temp: std.r#test.TempDir, mut server: Server, m: nz.serde.Value, files: Vec<(str, Vec<u8>)>, case: str) -> Vec<str>
+    needs { Installing, std.test.Asserts } fails { std.sys.IoError } {
+    let h = Home.new(temp)?
+    let before = h.snapshot()
+    let gallery = gallery_of(server.repo, m, files)
+    let why = h.install(gallery, m.text("id") ?? "", .None)
+    std.test.assert_msg(why.starts_with("GALLERY_REFUSED"), "$case: $why")
+    let entry = first(gallery, h)
+    std.test.assert_msg(entry.state == .Refused && server.requests()? == "[]" && h.snapshot() == before, case)
+    [f.path.clone() for f in entry.files if f.refused]
+}
+
+test "each bad path is refused before any request" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let server = Server.open(false)?
+        defer Server.close(move server)
+        for path in [
+            "../plugin.js", "/etc/passwd", "a/b/c.png", "Logo.png", "logo .png", ".hidden.png", "a\\b.png", "con.png", "lpt1.wav", "nul", "logo.png.",
+            "plugin.prev.js", "plugin.prev.json", "sub/logo.png", "readme.md", "Readme.md", "README.MD", "sub/README.md", "notes.txt", "",
+        ] {
+            let m = manifest("beep")
+            if path.ends_with(".png") || path.ends_with(".wav") { m = with(m, "files", "[\"beep.wav\",\"logo.png\",${nz.mcp.json.quoted(path)}]") }
+            let files = files_of(m)
+            files.push((path.clone(), bytes("x")))
+            let marked = refused(temp, mut server, m, files, path)?
+            std.test.assert_msg(!marked.any({ one => one != path }), "$path: $marked")
+        }
+        let m = manifest("beep")
+        let twice = files_of(m)
+        twice.push(("logo.png", Vec.filled<u8>(1500, 9)))
+        let _ = refused(temp, mut server, m, twice, "a file listed twice")?
+        for gone in ["plugin.json", "logo.png", "plugin.js"] {
+            let files = files_of(m)
+            files.retain({ f => f.0 != gone })
+            let _ = refused(temp, mut server, m, files, "no $gone")?
+        }
+    }
+}
+
+test "a declared size over the limits makes no request" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let server = Server.open(false)?
+        defer Server.close(move server)
+        for (path, size) in [("plugin.js", nz.mcp.plugins.MAX_SCRIPT_BYTES + 1), ("plugin.json", nz.mcp.plugins.MAX_TEXT_BYTES + 1), ("beep.wav", MAX_FILE_BYTES + 1)] {
+            let gallery = gallery_of(server.repo, manifest("beep"), files_of(manifest("beep")))
+            for file in mut gallery.plugins[0].files { if file.path == path { file.size = size } }
+            assert Home.new(temp)?.install(gallery, "beep", .None).starts_with("GALLERY_REFUSED")
+        }
+        let m = with(manifest("beep"), "files", "[\"a.wav\",\"b.wav\",\"c.wav\"]")
+        let gallery = gallery_of(server.repo, m, files_of(m))
+        gallery.plugins[0].files.truncate(2)
+        for name in ["a.wav", "b.wav", "c.wav"] { gallery.plugins[0].files.push(Listing { path: name.clone(), size: 19 << 20, sha256: nz.sys.sha256([]) }) }
+        assert Home.new(temp)?.install(gallery, "beep", .None).contains("in all")
+        assert server.requests()? == "[]"
+    }
+}
+
+test "a file that differs from the list installs nothing" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let files = files_of(manifest("beep"))
+        let server = Server.start("beep", files)?
+        defer Server.close(move server)
+        let flipped = Vec.filled<u8>(3000, 7)
+        flipped[10] = 6
+        for wrong in [flipped, Vec.filled<u8>(3001, 7), Vec.filled<u8>(2999, 7)] {
+            server.put("beep", "beep.wav", wrong)?
+            let h = Home.new(temp)?
+            let before = h.snapshot()
+            assert h.install(gallery_of(server.repo, manifest("beep"), files), "beep", .None).starts_with("GALLERY_CORRUPT")
+            assert h.snapshot() == before
+        }
+        server.put("beep", "beep.wav", files[2].1)?
+        let h = Home.new(temp)?
+        let lying = with(manifest("beep"), "description", "\"Something it does not do.\"")
+        assert h.install(gallery_of(server.repo, lying, files), "beep", .None).starts_with("GALLERY_CORRUPT")
+        assert !nz.mcp.stands("${h.plugins()}/beep")
+    }
+}
+
+/// A plugin with full access says so in place of what every other plugin can't do, so nobody installs one thinking it is sealed,
+/// and an update that adds it marks the line New.
+test "a plugin with full access says what it can reach" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let m = with(with(manifest("beep"), "nuzkyPlugin", "3"), "fullAccess", "true")
+        let gallery = gallery_of("http://127.0.0.1:9", m, files_of(m))
+        let lines = [line.text.clone() for line in first(gallery, Home.new(temp)?).summary]
+        assert !lines.contains("Can't reach the internet, your files or other apps.")
+        assert lines.contains("Has full access to your computer: it can read, change and delete your files, use the internet and run other apps. Nuzky asks you before it first runs, and again after it changes.")
+        let had = facts(nz.mcp.plugins.manifest(manifest("beep"))?, true)
+        let now = summary(nz.mcp.plugins.manifest(m)?, gallery.plugins[0].files, .Some(had))
+        assert now.any({ line => line.new && line.text.starts_with("Has full access") })
+    }
+}
+
+test "an update marks what the installed version could not do" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let files = files_of(manifest("beep"))
+        let server = Server.start("beep", files)?
+        defer Server.close(move server)
+        let h = Home.new(temp)?
+        assert h.install(gallery_of(server.repo, manifest("beep"), files), "beep", .None) == ""
+        let newer = with(with(with(manifest("beep"), "version", "\"1.1.0\""), "needs", "[\"words\",\"silences\"]"), "files", "[\"beep.wav\",\"logo.png\",\"logo2.png\"]")
+        let files = files_of(newer)
+        files.push(("logo2.png", Vec.filled<u8>(10, 1)))
+        let entry = first(gallery_of(server.repo, newer, files), h)
+        assert entry.state == .Update
+        assert [line.text.clone() for line in entry.summary if line.new] == [
+            "Adds 2 pictures and 1 sound of its own to your video and Media (4 KB).", "Reads where the sound goes quiet.",
+        ]
+    }
+}
+
+test "replacing needs consent and the old folder goes to the trash" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let files = files_of(manifest("beep"))
+        let server = Server.start("beep", files)?
+        defer Server.close(move server)
+        let h = Home.new(temp)?
+        let gallery = gallery_of(server.repo, manifest("beep"), files)
+        let script = "${h.plugins()}/beep/plugin.js"
+        std.sys.Fs.make_dir_all("${h.plugins()}/beep")?
+        std.sys.write_text(script, "mine")?
+        assert first(gallery, h).state == .Clash
+        for consent in [Option<State>.None, .Some(.Update), .Some(.Changed)] { assert h.install(gallery, "beep", consent).starts_with("GALLERY_CHANGED") }
+        assert server.requests()? == "[]" && h.trashed()?.is_empty()
+        assert h.install(gallery, "beep", .Some(.Clash)) == ""
+        assert h.trashed()?.len() == 1
+        assert std.sys.Fs.read_text("${h.dir}/Trash/${h.trashed()?[0]}/plugin.js")? == "mine"
+        assert first(gallery, h).state == .Installed
+
+        std.sys.write_text(script, "changed by the AI")?
+        assert first(gallery, h).state == .Changed
+        assert h.install(gallery, "beep", .None) != ""
+        assert h.install(gallery, "beep", .Some(.Changed)) == ""
+        assert h.trashed()?.len() == 2 && std.sys.Fs.read_text(script)? == BROKEN_SCRIPT
+
+        let newer = with(manifest("beep"), "version", "\"1.1.0\"")
+        let files = files_of(newer)
+        files[1].1 = bytes("function run() { return []; }")
+        for file in files { server.put("beep", file.0, file.1)? }
+        let gallery = gallery_of(server.repo, newer, files)
+        let entry = first(gallery, h)
+        assert entry.state == .Update && entry.installed_version == .Some("1.0.0")
+        assert h.install(gallery, "beep", .None) != ""
+        assert h.install(gallery, "beep", .Some(.Update)) == ""
+        assert h.trashed()?.len() == 3 && std.sys.Fs.read(script)? == files[1].1
+        assert first(gallery, h).state == .Installed
+        forget(h.plugins(), "beep")?
+        assert first(gallery, h).state == .Clash
+    }
+}
+
+test "a plugin folder that is a link is refused and never trashed through" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let server = Server.open(false)?
+        defer Server.close(move server)
+        let h = Home.new(temp)?
+        let theirs = "${h.dir}/someone-elses"
+        std.sys.Fs.make_dir_all(theirs)?
+        std.sys.write_text("$theirs/precious.txt", "keep me")?
+        std.sys.Fs.symlink(theirs, "${h.plugins()}/beep")?
+        let gallery = gallery_of(server.repo, manifest("beep"), files_of(manifest("beep")))
+        assert first(gallery, h).state == .Clash
+        assert h.install(gallery, "beep", .Some(.Clash)).contains("is a link")
+        assert server.requests()? == "[]" && h.trashed()?.is_empty()
+        assert std.sys.Fs.read_text("$theirs/precious.txt")? == "keep me"
+        assert std.sys.Fs.lstat("${h.plugins()}/beep")?.kind is .Symlink
+    }
+}
+
+/// A look as its author shares it, with a picture Nuzky shows.
+priv fn look(id: str, version: str) -> (nz.serde.Value, Vec<(str, Vec<u8>)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let m = nz.mcp.args("{\"nuzkyPlugin\":4,\"id\":\"$id\",\"name\":\"Fade\",\"description\":\"Fades.\",\"version\":\"$version\",\"author\":\"Ann\",\"license\":\"MIT\",\"effects\":[{\"id\":\"fade\",\"name\":\"Fade\",\"kind\":\"transition\"}]}")
+    let wgsl = "fn transition(p: Pixel) -> vec4<f32> { return mix(nuzky_from(p.uv), nuzky_to(p.uv), p.progress); }"
+    let picture = std.sys.Fs.read("skills/nuzky-plugin/examples/paper-tear/effects/paper-tear.jpg")?
+    (m, [("plugin.json", bytes(std.json.encode(m))), ("effects/fade.wgsl", bytes(wgsl)), ("effects/fade.jpg", picture)])
+}
+
+test "an agent installs only looks that replace nothing" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let h = Home.new(temp)?
+        let fade = look("fade", "1.0.0")?
+        let server = Server.start("fade", fade.1)?
+        defer Server.close(move server)
+        let gallery = gallery_with(server.repo, [fade.clone(), (manifest("beep"), files_of(manifest("beep")))])
+        let shown = looks(gallery, h.plugins())
+        assert shown.len() == 1
+        assert nz.mcp.json.says(shown[0], "license", "MIT") && nz.mcp.json.says(shown[0], "state", "available")
+        assert shown[0].at([.Key("looks"), .Item(0), .Key("kind")]) == .Some(nz.mcp.json.text("transition"))
+        assert preview(gallery, "fade", "fade")? == fade.1[2].1
+
+        let why = nz.mcp.why_of(try install_looks(gallery, "beep", h.plugins(), { => false }))
+        std.test.assert_msg(why.starts_with("GALLERY_ASK_USER: Beep has a script"), why)
+        let added = install_looks(gallery, "fade", h.plugins(), { => false })?
+        assert added.state == .Installed && added.only_looks
+        assert added.uses()[0].at([.Key("look"), .Key("version")]) == .Some(nz.mcp.json.text("1.0.0"))
+
+        let why = nz.mcp.why_of(try install_looks(gallery_with(server.repo, [look("fade", "2.0.0")?]), "fade", h.plugins(), { => false }))
+        std.test.assert_msg(why.starts_with("GALLERY_ASK_USER: Fade is on this computer in another version"), why)
+        assert h.trashed()?.is_empty()
+
+        server.put("fade", "effects/fade.jpg", bytes("<svg>"))?
+        assert (try preview(gallery, "fade", "fade")).is_err()
+    }
+}
+
+/// The examples of the guide go through the gallery's own check, and a change needs a new version.
+test "the examples are ready for the gallery" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let h = Home.new(temp)?
+        let repo = "${h.dir}/repo"
+        for id in ["rain-on-glass", "paper-tear", "dusk"] {
+            let files = nz.serde.Sorted.new<str>()
+            assert files_in("skills/nuzky-plugin/examples/$id", "", 1, mut files)
+            for i in 0..files.len() {
+                let to = "$repo/plugins/$id/${files.keys[i]}"
+                std.sys.Fs.make_dir_all(nz.mcp.parent(to) ?? "")?
+                std.sys.Fs.write(to, std.sys.Fs.read(files.values[i])?)?
+            }
+        }
+        let index = nz.mcp.gallery_author.index(repo, COMMIT)?
+        let all = entries(parse("http://127.0.0.1:9", index)?, h.plugins())
+        assert !all.any({ e => e.state != .Available })
+        assert [e.looks[0].kind for e in all] == [.Color, .Transition, .Effect]
+        std.sys.write_text("$repo/index.json", index)?
+        let shader = "$repo/plugins/dusk/effects/dusk.wgsl"
+        std.sys.write_text(shader, "${std.sys.Fs.read_text(shader)?}// brighter\n")?
+        let why = nz.mcp.why_of(try nz.mcp.gallery_author.index(repo, COMMIT))
+        std.test.assert_msg(why.contains("plugins/dusk changed but is still version 1.0.0"), why)
+    }
+}
+
+test "stop ends an install promptly while the server is silent" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let server = Server.open(true)?
+        defer Server.close(move server)
+        let gallery = gallery_of(server.repo, manifest("beep"), files_of(manifest("beep")))
+        let h = Home.new(temp)?
+        let (before, started) = (h.snapshot(), std.sys.Clock.now())
+        let why = nz.mcp.why_of(try install(
+            gallery, "beep", key(gallery, "beep"), .None, h.plugins(), { folder => h.trash(folder) },
+            { => std.sys.Clock.now() - started > 300_000_000 }, { _ => },
+        ))
+        assert why.starts_with("CANCELLED") && std.sys.Clock.now() - started < 1_000_000_000
+        assert h.snapshot() == before
+    }
+}
+
+test "a replace that fails keeps the record of the version installed" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let files = files_of(manifest("beep"))
+        let server = Server.start("beep", files)?
+        defer Server.close(move server)
+        let h = Home.new(temp)?
+        assert h.install(gallery_of(server.repo, manifest("beep"), files), "beep", .None) == ""
+        let newer = with(manifest("beep"), "version", "\"1.1.0\"")
+        let files = files_of(newer)
+        server.put("beep", "plugin.json", files[0].1)?
+        let gallery = gallery_of(server.repo, newer, files)
+        let before = h.snapshot()
+        let why = nz.mcp.why_of(try install(
+            gallery, "beep", key(gallery, "beep"), .Some(.Update), h.plugins(), { _ => .Err(nz.mcp.failed("the Trash is full")) }, { => false }, { _ => },
+        ))
+        assert why.starts_with("STORE_WRITE_FAILED")
+        assert h.snapshot() == before
+        assert first(gallery, h).state == .Update
+    }
+}
+
+test "a plugin named like a windows device is refused before any request" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let server = Server.open(false)?
+        defer Server.close(move server)
+        for id in ["aux", "con", "nul", "prn", "com1", "lpt9"] { let _ = refused(temp, mut server, manifest(id), files_of(manifest(id)), id)? }
+    }
+}
+
+test "an install answers only to the entry the user was shown" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.with_prefix("gallery")?
+        defer temp.close_quiet()
+        let files = files_of(manifest("beep"))
+        let server = Server.start("beep", files)?
+        defer Server.close(move server)
+        let shown = key(gallery_of(server.repo, manifest("beep"), files), "beep")
+        let newer = with(manifest("beep"), "needs", "[\"words\",\"beats\",\"loudness\"]")
+        let h = Home.new(temp)?
+        let current = gallery_of(server.repo, newer, files_of(newer))
+        assert nz.mcp.why_of(try install(current, "beep", shown, .None, h.plugins(), { folder => h.trash(folder) }, { => false }, { _ => })) == STALE
+        assert server.requests()? == "[]" && !nz.mcp.stands("${h.plugins()}/beep")
+        install(gallery_of(server.repo, manifest("beep"), files), "beep", shown, .None, h.plugins(), { folder => h.trash(folder) }, { => false }, { _ => })?
+        assert nz.mcp.is_file("${h.plugins()}/beep/plugin.json")
+    }
+}

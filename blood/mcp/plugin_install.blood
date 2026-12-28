@@ -1,0 +1,249 @@
+/// Downloads a plugin of the gallery and puts it in place.
+namespace nz.mcp.plugin_gallery
+
+/// A file's body may take this long plus a second per `SLOWEST` bytes of the whole plugin; then the download stops, so a server
+/// that goes silent mid-file never keeps the download's threads and its folder.
+priv const BODY_GRACE_MS: u64 = 30_000
+priv const SLOWEST: u64 = 16_384
+/// An install that receives nothing for this long fails, however much time its files have left.
+priv const STALL_NS: u64 = 30_000_000_000
+/// Files of one plugin downloaded at the same time.
+priv const AT_ONCE: u64 = 4
+priv const STAGING: str = "gallery-part-"
+priv const DISCONNECTED: str = "OFFLINE: The download stopped. Check your internet connection."
+priv const FAILED: str = "STORE_WRITE_FAILED: Couldn't save the plugin"
+const STALE: str = "GALLERY_STALE: The gallery changed since you opened this plugin. Look at it again."
+
+/// What installing needs.
+pub bundle Installing = { Looking, Fetching, std.sys.Threads, nz.foreign.Native, nz.engine.Kept }
+
+/// What a thread that downloads needs.
+priv bundle Fetching = { std.sys.Fs, std.sys.Clock, nz.sys.Http, nz.sys.Machine }
+
+/// Installs the gallery's plugin `id`, as its entry with `key` showed it, into `plugins`. A plugin already there is replaced only
+/// when `replacing` names its state as the user saw it; its folder goes to the Trash through `trash`. Nothing is requested before
+/// every name and size is checked, the files are written into a folder of Nuzky's own beside `plugins` and moved into place only
+/// once each matches the list, and `cancelled` stops this within 200 ms, whether the server is silent or still sending. A server
+/// silent for `STALL_NS` fails it.
+pub fn install(
+    gallery: Gallery,
+    id: str,
+    key: str,
+    replacing: Option<State>,
+    plugins: str,
+    trash: (str) -> Result<(), nz.model.Error>,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) needs { Installing } fails { nz.model.Error } {
+    let listed = find(gallery, id)?
+    if fingerprint(listed) != key { fail nz.mcp.failed(STALE) }
+    let _ = checked(listed)?
+    if !nz.mcp.plugins.is_free_or_folder(plugins) { fail nz.mcp.failed("STORE_WRITE_FAILED: The plugins folder is a link, so Nuzky won't install into it.") }
+    check_replaceable(plugins, id)?
+    let state = state_of(plugins, record(plugins), id, listed.files)
+    if state == .Installed { fail nz.mcp.failed("GALLERY_INSTALLED: This version is already installed.") }
+    if state != .Available && replacing != .Some(state) {
+        fail nz.mcp.failed("GALLERY_CHANGED: The plugin changed on this computer. Look again before replacing it.")
+    }
+    std.sys.Fs.make_dir_all(plugins) catch { e => fail nz.mcp.io(e).context(FAILED) }
+    let staging = nz.mcp.join(root(plugins)?, "$STAGING$id-${nz.model.edit.Ids.new_id()}")
+    std.sys.Fs.create_dir(staging) catch { e => fail nz.mcp.io(e).context(FAILED) }
+    let done = try {
+        download(gallery, listed, id, staging, { => cancelled() }, { p => progress(p) })?
+        check_downloaded(listed, staging)?
+        if cancelled() { fail stopped() }
+        swap(gallery, listed, id, plugins, staging, state, { folder => trash(folder) })?
+    }
+    if nz.mcp.stands(staging) { std.sys.Fs.remove_tree(staging) ?? () }
+    done?
+}
+
+priv fn stopped() -> nz.model.Error { nz.mcp.failed("CANCELLED: the install stopped") }
+
+priv fn check_replaceable(plugins: str, id: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    if !nz.mcp.plugins.is_free_or_folder(nz.mcp.join(plugins, id)) {
+        fail nz.mcp.failed("STORE_WRITE_FAILED: plugins/$id is a link or a file, so Nuzky won't replace it.")
+    }
+}
+
+/// What the threads of one download share.
+priv struct Shared {
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    next: std.sync.Shared<std.sync.Atomic<u64>>
+    received: std.sync.Shared<std.sync.Atomic<u64>>
+    failed: std.sync.Shared<std.sync.Mutex<Option<nz.model.Error>>>
+}
+
+priv fn Shared.new() -> Shared {
+    Shared {
+        stop: std.sync.Shared.new_atomic(false), next: std.sync.Shared.new_atomic(0u64), received: std.sync.Shared.new_atomic(0u64),
+        failed: std.sync.Shared.new_mutex(Option<nz.model.Error>.None),
+    }
+}
+
+priv fn Shared.share(s: Shared) -> Shared {
+    Shared { stop: s.stop.share(), next: s.next.share(), received: s.received.share(), failed: s.failed.share() }
+}
+
+priv fn Shared.release(move s: Shared) {
+    let Shared { stop, next, received, failed } = move s
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_atomic(move next)
+    std.sync.Shared.release_atomic(move received)
+    std.sync.Shared.release_mutex(move failed)
+}
+
+priv fn Shared.is_stopped(s: Shared) -> bool { s.stop.with({ stop => stop.load(.SeqCst) }) }
+
+/// Stops the others; the first failure is the one that is told.
+priv fn Shared.fail_with(s: Shared, why: nz.model.Error) {
+    if s.stop.with({ stop => stop.swap(true, .SeqCst) }) { return }
+    s.failed.with_mutex({ mut failed => { failed = .Some(why.clone()) } })
+}
+
+/// The files of one plugin for a thread that takes the next one while there are any.
+priv struct Errand {
+    urls: Vec<str>
+    files: Vec<Listing>
+    staging: str
+    how: nz.sys.HttpOptions
+    shared: Shared
+}
+
+priv fn run_errand(move e: Errand) needs { Fetching } {
+    let Errand { urls, files, staging, how, shared } = move e
+    loop {
+        let i = shared.next.with({ next => next.fetch_add(1, .SeqCst) })
+        if i >= files.len() || shared.is_stopped() { break }
+        if (try download_file(urls[i], files[i], staging, how, shared)) is .Err(why) { shared.fail_with(why) }
+    }
+    shared.release()
+}
+
+/// Downloads the plugin's files into `staging`, a few at a time, and checks each. The first that fails stops the others.
+priv fn download(gallery: Gallery, listed: Listed, id: str, staging: str, cancelled: () -> bool, progress: (f32) -> ()) needs { Fetching, std.sys.Threads } fails { nz.model.Error } {
+    let total = 0u64
+    for file in listed.files { total += file.size }
+    total = std.num.max(total, 1)
+    // The files share the line, so each may take as long as all of them.
+    let how = nz.sys.HttpOptions { body_ms: BODY_GRACE_MS + total / SLOWEST * 1000, ..options(gallery.repo) }
+    let urls: Vec<str> = [address(gallery, id, file.path) for file in listed.files]
+    let shared = Shared.new()
+    let threads = std.Vec.new_linear<std.sys.Thread<()>>()
+    for _ in 0..std.num.min(AT_ONCE, listed.files.len()) {
+        let errand = Errand { urls: urls.clone(), files: listed.files.clone(), staging: staging.clone(), how: how.clone(), shared: shared.share() }
+        match move std.sys.Thread.spawn(move errand, .{ name: .Some("gallery-install") }, { move errand => run_errand(move errand) }) {
+            .Ok(thread) => threads.push_linear(move thread)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                let Errand { shared: held, .. } = move arg
+                held.release()
+                shared.fail_with(nz.mcp.io(error).context(FAILED))
+            }
+        }
+    }
+    let why = watched(threads, shared, total, cancelled, progress)
+    if why is .Some(reason) { shared.fail_with(reason) }
+    threads.drain_with({ move thread => std.sys.Thread.join(move thread) })
+    let failed = shared.failed.with_mutex({ mut failed => failed.clone() })
+    shared.release()
+    if failed is .Some(reason) { fail reason.clone() }
+    progress(1.0)
+}
+
+priv const LOOK: std.time.Duration = std.time.Duration { ns: 10_000_000 }
+
+/// Tells how far the threads are until they have ended; why they should end before that otherwise.
+priv fn watched(threads: Vec<std.sys.Thread<()>>, shared: Shared, total: u64, cancelled: () -> bool, progress: (f32) -> ()) -> Option<nz.model.Error> needs { std.sys.Clock } {
+    let (heard, told) = (std.sys.Clock.now(), 0u64)
+    loop {
+        let running = false
+        for i in 0..threads.len_linear() { if !std.sys.Thread.is_finished(threads.view_linear()[i]) { running = true } }
+        let received = shared.received.with({ received => received.load(.SeqCst) })
+        if received != told {
+            heard = std.sys.Clock.now()
+            told = received
+            if received < total { progress(received.to_f32() / total.to_f32()) }
+        }
+        if !running { break .None }
+        if cancelled() { break .Some(stopped()) }
+        if std.sys.Clock.now() - heard >= STALL_NS { break .Some(nz.mcp.failed(DISCONNECTED)) }
+        std.sys.Clock.sleep(LOOK)
+    }
+}
+
+priv fn download_file(url: str, file: Listing, staging: str, how: nz.sys.HttpOptions, shared: Shared) needs { Fetching } fails { nz.model.Error } {
+    let opened = nz.sys.open_unless(how, nz.sys.Request { url: url.clone() }, { => shared.is_stopped() }) catch { e => fail request_error(e) }
+    let .Some(answer) = move opened else { fail stopped() }
+    defer nz.sys.Http.close(move answer)
+    check_file_status(nz.sys.Http.head(answer).status)?
+    if (try file.path.find("/")) is .Ok(slash) {
+        std.sys.Fs.make_dir_all(nz.mcp.join(staging, file.path[0..slash].clone())) catch { e => fail nz.mcp.io(e).context(FAILED) }
+    }
+    let out = std.sys.Fs.open(nz.mcp.join(staging, file.path), .CreateNew) catch { e => fail nz.mcp.io(e).context(FAILED) }
+    defer std.sys.Fs.close_quiet(move out)
+    let digest = nz.sys.Machine.digest()
+    let length = try take_body(mut answer, out, mut digest, file.size, shared)
+    let sum = std.enc.hex_str(nz.sys.Machine.finish(move digest))
+    if length? != file.size || sum != file.sha256 { fail nz.mcp.failed(CORRUPT) }
+    std.sys.Fs.sync(out, .Stable) catch { e => fail nz.mcp.io(e).context(FAILED) }
+}
+
+/// Writes what arrives, no more than the list says there is.
+priv fn take_body(mut answer: nz.sys.Response, out: std.os.Fd, mut digest: nz.sys.Digest, size: u64, shared: Shared) -> u64 needs { Fetching } fails { nz.model.Error } {
+    let (length, bytes) = (0u64, std.bytes.Bytes.new())
+    loop {
+        if shared.is_stopped() { fail stopped() }
+        bytes.clear()
+        let more = nz.sys.Http.read(mut answer, mut bytes, 100) catch { _ => fail nz.mcp.failed(DISCONNECTED) }
+        let .Some(read) = more else { continue }
+        if read == 0 { break length }
+        length += read
+        if length > size { fail nz.mcp.failed(CORRUPT) }
+        nz.sys.Machine.update(mut digest, bytes.view_of())
+        std.sys.Fs.write_all(out, bytes.view_of()) catch { e => fail nz.mcp.io(e).context(FAILED) }
+        let _ = shared.received.with({ received => received.fetch_add(read, .SeqCst) })
+    }
+}
+
+/// The list shows what the plugin does from its manifest, so the plugin must be the one it describes. As save_plugin does, an effect
+/// Nuzky could not draw is refused; checking reads the WGSL and runs nothing.
+priv fn check_downloaded(listed: Listed, staging: str) needs { std.sys.Fs, nz.foreign.Native, nz.engine.Kept } fails { nz.model.Error } {
+    let text = std.sys.Fs.read(nz.mcp.join(staging, "plugin.json")) catch { e => fail nz.mcp.io(e).context(FAILED) }
+    let manifest = nz.serde.parse(text) catch { _ => fail nz.mcp.failed(CORRUPT) }
+    if manifest != listed.manifest { fail nz.mcp.failed(CORRUPT) }
+    for effect in checked(listed)?.effects {
+        let file = effect_file(effect.id)
+        let source = std.sys.Fs.read_text(nz.mcp.join(staging, file)) catch { std.sys.IoError { .. } | std.Malformed { .. } => fail nz.mcp.failed(CORRUPT) }
+        if nz.mcp.plugins.effect_problem(file, effect.kind, source) is .Some(why) {
+            fail nz.mcp.failed("GALLERY_BROKEN: Nuzky won't install this plugin. Its look ${effect.name} has an error: $why")
+        }
+        let picture = nz.mcp.join(staging, preview_file(effect.id))
+        if !nz.mcp.exists(picture) { continue }
+        let bytes = std.sys.Fs.read(picture) catch { e => fail nz.mcp.io(e).context(FAILED) }
+        if !is_preview(effect.kind, bytes) { fail nz.mcp.failed(CORRUPT) }
+    }
+}
+
+/// Puts the checked files in place of the plugin's folder, whose old version goes to the Trash.
+priv fn swap(gallery: Gallery, listed: Listed, id: str, plugins: str, staging: str, seen: State, trash: (str) -> Result<(), nz.model.Error>)
+    needs { Looking } fails { nz.model.Error } {
+    let folder = nz.mcp.join(plugins, id)
+    let readable = try stored(plugins)
+    let record = if readable is .Ok(known) { known.clone() } else { nz.serde.Sorted.new<Provenance>() }
+    if state_of(plugins, record, id, listed.files) != seen {
+        fail nz.mcp.failed("GALLERY_CHANGED: The plugin changed on this computer while it downloaded. Look again before replacing it.")
+    }
+    if seen != .Available {
+        check_replaceable(plugins, id)?
+        if trash(folder) is .Err(why) { fail nz.mcp.failed("STORE_WRITE_FAILED: Couldn't move your version to the Trash: ${why.full()}") }
+    }
+    std.sys.Fs.rename(staging, folder) catch { e => fail nz.mcp.io(e).context(FAILED) }
+    // The plugin is in place, so the install succeeded; without the record the gallery only asks before replacing it.
+    let files = nz.serde.Sorted.new<str>()
+    for file in listed.files { files.insert(file.path.clone(), file.sha256.clone()) }
+    record.insert(id.clone(), Provenance { commit: gallery.commit.clone(), files })
+    // Written over, a record that cannot be read would lose where the other plugins came from.
+    let kept: Result<(), nz.model.Error> = if readable is .Err(why) { .Err(why.clone()) } else { try save_record(plugins, record) }
+    if kept is .Err(why) { std.Log.warn("The gallery's record doesn't name $id: ${why.full()}") }
+}

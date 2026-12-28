@@ -1,0 +1,90 @@
+/// What an author and the gallery's maintainer run before a plugin is listed: the check of the Gallery itself on a folder, the
+/// pictures of its looks, and the list Nuzky reads.
+namespace nz.mcp.gallery_author
+
+/// What checking a plugin's folder needs.
+pub bundle Checking = { std.sys.Fs, nz.sys.Machine, nz.foreign.Native, nz.engine.Kept }
+
+priv fn text_of(path: str, missing: str) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path, kind } => fail nz.mcp.io(std.sys.IoError { path, kind }).context(missing)
+        std.Malformed { .. } => fail nz.mcp.failed("stream did not contain valid UTF-8").context(missing)
+    }
+}
+
+priv fn described(folder: str) -> (nz.mcp.plugins.Manifest, nz.serde.Value) needs { std.sys.Fs } fails { nz.model.Error } {
+    let text = text_of(nz.mcp.join(folder, "plugin.json"), "$folder: no plugin.json")?
+    let value = nz.mcp.plugins.parsed(text) catch { e => fail e.context("plugin.json") }
+    let manifest = nz.mcp.plugins.manifest(value)?
+    if (nz.mcp.file_name(folder) ?? "") != manifest.id { fail nz.mcp.failed("the folder must be named ${manifest.id} like the id in plugin.json") }
+    (manifest, value)
+}
+
+/// The source of a look, checked as the renderer checks it.
+priv fn check_look(folder: str, effect: nz.engine.plugin_effects.EffectDef) needs { Checking } fails { nz.model.Error } {
+    let file = nz.mcp.plugin_gallery.effect_file(effect.id)
+    let source = text_of(nz.mcp.join(folder, file), file)?
+    if nz.mcp.plugins.effect_problem(file, effect.kind, source) is .Some(why) { fail nz.mcp.failed(why) }
+}
+
+/// The plugin as the gallery would list it, once everything Nuzky checks when it installs one holds.
+fn listed(folder: str) -> nz.mcp.plugin_gallery.Listed needs { Checking } fails { nz.model.Error } {
+    let (manifest, value) = described(folder)?
+    let .Some(author) = manifest.author else { fail nz.mcp.failed("plugin.json: the Gallery needs author") }
+    if manifest.license is .None { fail nz.mcp.failed("plugin.json: the Gallery needs license, an SPDX id such as MIT") }
+    let found = nz.serde.Sorted.new<str>()
+    if !nz.mcp.plugin_gallery.files_in(folder, "", 1, mut found) { fail nz.mcp.failed("the folder holds a link or a folder in a folder") }
+    let files: Vec<nz.mcp.plugin_gallery.Listing> = []
+    for i in 0..found.len() {
+        let path = found.keys[i].clone()
+        // What save_plugin keeps of the version before; the Gallery takes none of it.
+        if path.starts_with("plugin.prev.") || path.ends_with(".prev.wgsl") { continue }
+        let .Some(sum) = nz.mcp.plugin_gallery.sha256(found.values[i]) else { fail nz.mcp.failed("$path can't be read") }
+        let about = std.sys.Fs.lstat(found.values[i]) catch { e => fail nz.mcp.io(e) }
+        files.push(nz.mcp.plugin_gallery.Listing { path, size: about.len, sha256: sum })
+    }
+    let one = nz.mcp.plugin_gallery.Listed { author: author.clone(), manifest: value, files }
+    let _ = nz.mcp.plugin_gallery.checked(one)?
+    for effect in manifest.effects {
+        check_look(folder, effect)?
+        let picture = nz.mcp.plugin_gallery.preview_file(effect.id)
+        let bytes = std.sys.Fs.read(nz.mcp.join(folder, picture)) catch { std.sys.IoError { .. } =>
+            fail nz.mcp.failed("$picture is missing: make it with nuzky gallery prepare")
+        }
+        if !nz.mcp.plugin_gallery.is_preview(effect.kind, bytes) {
+            let (wide, high) = nz.mcp.plugin_gallery.PREVIEW
+            fail nz.mcp.failed("$picture must be a JPEG $wide pixels wide and 1 to ${nz.mcp.plugin_gallery.MAX_PREVIEW_FRAMES} times $high high, twice for a colour look, without it and with it")
+        }
+    }
+    one
+}
+
+/// Checks every plugin of the gallery's repository at `repo` and returns its index.json, whose files Nuzky takes from `commit`. A
+/// plugin whose files changed under the same version is refused, since projects remember the version.
+pub fn index(repo: str, commit: str) -> str needs { Checking } fails { nz.model.Error } {
+    if !nz.mcp.plugin_gallery.is_hex(commit, 40) { fail nz.mcp.failed("the commit must be its full 40 hex digits") }
+    let before: Vec<nz.serde.Value> = []
+    if (try std.sys.Fs.read(nz.mcp.join(repo, "index.json"))) is .Ok(bytes) && (try nz.serde.parse(bytes)) is .Ok(old) {
+        if nz.mcp.json.copy(old, "plugins") is .List(all) { before = all.clone() }
+    }
+    let home = nz.mcp.join(repo, "plugins")
+    let entries = std.sys.Fs.list(home) catch { e => fail nz.mcp.io(e).context("the repository has no plugins folder") }
+    let plugins: Vec<nz.serde.Value> = []
+    for entry in entries {
+        let folder = nz.mcp.join(home, entry.name)
+        if !nz.mcp.is_any_folder(folder) { continue }
+        let now = nz.mcp.json.of(listed(folder) catch { e => fail e.context("plugins/${entry.name}") })
+        if before.find_index({ was => same_version(was, now) }) is .Some(at) && nz.mcp.json.copy(before[at], "files") != nz.mcp.json.copy(now, "files") {
+            let version = nz.mcp.json.copy(now, "manifest")
+            fail nz.mcp.failed("plugins/${entry.name} changed but is still version ${if version.text("version") is .Some(v) { v.to_owned() } else { "" }}; raise it in plugin.json")
+        }
+        plugins.push(now)
+    }
+    let index = nz.mcp.json.object([("nuzkyGallery", nz.mcp.json.count(1)), ("commit", nz.mcp.json.text(commit)), ("plugins", nz.serde.Value.List(plugins))])
+    "${nz.mcp.plugins.pretty(index)}\n"
+}
+
+priv fn same_version(was: nz.serde.Value, now: nz.serde.Value) -> bool {
+    let (old, new) = (nz.mcp.json.copy(was, "manifest"), nz.mcp.json.copy(now, "manifest"))
+    nz.mcp.json.copy(old, "id") == nz.mcp.json.copy(new, "id") && nz.mcp.json.copy(old, "version") == nz.mcp.json.copy(new, "version")
+}

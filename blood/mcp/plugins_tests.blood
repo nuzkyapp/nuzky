@@ -1,0 +1,20 @@
+namespace nz.mcp.plugins
+
+/// The guide's JSON is what plugins copy, so a renamed edit or field must fail here before it fails them.
+test "the guide shows edits and a manifest nuzky accepts" {
+    provide { nz.mcp.Native } {
+        let edits = 0u64
+        let blocks = nz.mcp.embedded.text("plugin-guide").replace("\r\n", "\n").split("```json\n")
+        for i in 1..blocks.len() {
+            let text = blocks[i].split("```")[0].clone()
+            let value = nz.mcp.args(text)
+            if value.get("nuzkyPlugin").is_some() {
+                let _ = manifest(value)?
+            } else {
+                if nz.mcp.params.decoded<nz.model.edit.EditCmd>(value) is .Err(why) { std.test.assert_msg(false, "$text: $why") }
+                edits += 1
+            }
+        }
+        assert edits >= 15
+    }
+}

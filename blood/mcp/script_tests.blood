@@ -34,8 +34,8 @@ test "a script answers, calls out and is told what it threw" {
   return {sum: t.list[1] + t.bytes[2], caught, given: ctx.a[1], big: 2 ** 53}
 }"#, 5_000)
         same(why(ended), r#"{"sum":257,"caught":"no filetrue","given":"ř","big":9007199254740992}"#)
-        same(heard[0], "")
-        same(heard[1], "x")
+        same(heard[0], "log [string, string, undefined, undefined]")
+        same(heard[1], "tell [string, int, float, null, bool, undefined, array, array, object, object, symbol, function, array]")
     }
 }
 
