@@ -380,31 +380,30 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let (left, top) = nz.ui.preview.stage.INSET
     let room = s.area.w + left * 2.0
     let reels = e.deliverable is .Reels
-    u.col("preview-pane", w: .Fill, h: .Fill, fill: nz.ui.kit.STAGE, radius: if e.play.full { 0.0 } else { 12.0 }) { mut u =>
-        u.col("area", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top, right: left, left }) { mut u =>
-            u.sized("stage", (s.area.w, s.area.h), { w, h => me(.Sized { w, h }) })
-            u.stack("stage", w: .Fill, h: .Fill, clip: true) { mut u =>
-                if e.play.full && !reels { glow(mut u, s.area) }
-                if e.item is .Some(i) && !reels { nz.ui.preview.item.draw(e, mut u, i) } else { frame(e, mut u, reels) }
-                nz.ui.preview.status.draw(e, mut u)
+    u.stack("preview-at", w: .Fill, h: .Fill) { mut u =>
+        if e.play.full && !reels { glow(mut u, s.area) }
+        u.col("preview-pane", w: .Fill, h: .Fill, fill: if e.play.full { nz.ui.kit.CLEAR } else { nz.ui.kit.STAGE }, radius: if e.play.full { 0.0 } else { 12.0 }) { mut u =>
+            u.col("area", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top, right: left, left }) { mut u =>
+                u.sized("stage", (s.area.w, s.area.h), { w, h => me(.Sized { w, h }) })
+                u.stack("stage", w: .Fill, h: .Fill, clip: true) { mut u =>
+                    if e.item is .Some(i) && !reels { nz.ui.preview.item.draw(e, mut u, i) } else { frame(e, mut u, reels) }
+                    nz.ui.preview.status.draw(e, mut u)
+                }
             }
-        }
-        if !reels {
-            u.row("under", w: .Fill, h: .Px(nz.ui.preview.stage.UNDER), justify: .Center, pad: nz.ui.kit.Edges { top: 11.0, right: 8.0, bottom: 10.0, left: 8.0 }) { mut u =>
-                if e.item is .Some(i) { item_bar(e, mut u, i, room) } else { bar(e, mut u, room) }
+            if !reels {
+                u.row("under", w: .Fill, h: .Px(nz.ui.preview.stage.UNDER), justify: .Center, pad: nz.ui.kit.Edges { top: 11.0, right: 8.0, bottom: 10.0, left: 8.0 }) { mut u =>
+                    if e.item is .Some(i) { item_bar(e, mut u, i, room) } else { bar(e, mut u, room) }
+                }
             }
         }
     }
-    nz.ui.preview.ratio.menu(e, mut u)
-    nz.ui.preview.speed.menu(e, mut u)
 }
 
 /// The light of what plays around it, in full screen.
 priv fn glow(mut u: nz.ui.kit.Ui<nz.ui.Msg>, area: nz.ui.preview.stage.Area) {
     let (left, top) = nz.ui.preview.stage.INSET
     let (w, h) = (area.w + left * 2.0, area.h + top + nz.ui.preview.stage.UNDER)
-    u.behind("glow", -left, -top, w, h, nz.ui.preview.frames.GLOW)
-    u.behind("fade", -left, -top, w, h, nz.ui.preview.frames.FADE)
+    u.behind("glow", w, h, nz.ui.preview.frames.GLOW)
 }
 
 priv fn frame(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, reels: bool) {
@@ -423,7 +422,7 @@ priv fn frame(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, reels: bool) {
     }
     if e.duration_us() == 0 || e.engine_error is .Some(_) || reels { return }
     if e.play.compare is .Some(split) {
-        u.at("compare-at", f.x, f.y) { mut u => nz.ui.preview.compare.line(mut u, f.w, f.h, split, "Drag to compare the picture before and after its adjustments", { v => me(.CompareAt { split: v }) }) }
+        u.at("compare-at", f.x, f.y) { mut u => u.stack("over", w: .Px(f.w), h: .Px(f.h)) { mut u => nz.ui.preview.compare.line(mut u, f.w, f.h, split, "Drag to compare the picture before and after its adjustments", { v => me(.CompareAt { split: v }) }) } }
         return
     }
     match mode {
@@ -449,7 +448,7 @@ priv fn empty_shot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.pre
     let lock: Option<str> = if e.lock() is .Some(_) { .Some(nz.ui.kit.AI_EDITING) } else { .None }
     let id = shot.clip.id.clone()
     u.col("empty-shot-at", w: .Px(f.over_w), h: .Px(f.y + f.h * 0.92), gap: 8.0, align: .Center, justify: .End) { mut u =>
-        u.veiled("empty-shot", nz.ui.kit.Lay { h: .Px(23.0), gap: 4.0, radius: 6.0, align: .Center, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(8.0, 0.0) }) { mut u =>
+        u.veiled("empty-shot", nz.ui.kit.Lay { w: .Hug, h: .Px(23.0), gap: 4.0, radius: 6.0, align: .Center, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(8.0, 0.0) }) { mut u =>
             u.label(shot.asset.name, size: 12.0, weight: .Medium, ink: nz.ui.kit.white(1.0), max_w: std.num.max<f32>(20.0, f.w - 80.0))
             u.label(nz.ui.time.format_duration(shot.clip.duration_us), size: 12.0, tabular: true, ink: nz.ui.kit.white(0.75))
         }
@@ -483,19 +482,21 @@ priv fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
         match part {
             .Left => {
                 nz.ui.preview.transport.time(mut u, nz.ui.time.format_time(e.time_us), nz.ui.time.format_time(length), room)
-                u.space()
+                nz.ui.preview.transport.apart(mut u, 8.0)
                 if room > 540.0 {
                     let look = nz.ui.preview.transport.icon(false)
                     look.on = .Some(e.play.looped)
                     u.icon_button("loop", e.keys.with(if e.play.looped { "Stop looping" } else { "Loop" }, .Loop), nz.ui.icons.REPEAT, me(.Loop), look)
+                    nz.ui.preview.transport.gap(mut u, 8.0)
                     u.icon_button("go-start", e.keys.with("Go to start", .GoStart), nz.ui.icons.SKIP_BACK, .Do(.Seek { t_us: 0 }), nz.ui.preview.transport.icon(empty))
                 }
             }
             .Middle => nz.ui.preview.transport.play(mut u, "play", e.playing, e.keys.with(if e.playing { "Pause" } else { "Play" }, .PlayPause), "", empty, .Do(.TogglePlay))
             .Right => {
                 if room > 540.0 { u.icon_button("go-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, .Do(.Seek { t_us: length }), nz.ui.preview.transport.icon(empty)) }
+                if room > 540.0 { nz.ui.preview.transport.gap(mut u, 6.0) }
                 if room > 460.0 { nz.ui.preview.speed.button(e, mut u, empty) }
-                u.space()
+                nz.ui.preview.transport.apart(mut u, 6.0)
                 u.row("tools", h: .Px(36.0), align: .Center) { mut u =>
                     mute(e, mut u)
                     if room > 620.0 {
@@ -528,13 +529,13 @@ priv fn item_bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: nz.ui.Item,
         match part {
             .Left => {
                 if !still { nz.ui.preview.transport.time(mut u, nz.ui.time.format_time(i.time_us), nz.ui.time.format_time(length), room) }
-                u.space()
+                nz.ui.preview.transport.apart(mut u, 8.0)
                 if room > 540.0 { u.icon_button("item-start", e.keys.with("Go to start", .GoStart), nz.ui.icons.SKIP_BACK, me(.SeekItem { t_us: 0 }), nz.ui.preview.transport.icon(idle)) }
             }
             .Middle => nz.ui.preview.transport.play(mut u, "play", i.playing, e.keys.with(if i.playing { "Pause" } else { "Play" }, .PlayPause), if still { "A picture does not play" } else { "" }, idle, .Do(.TogglePlay))
             .Right => {
                 if room > 540.0 { u.icon_button("item-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, me(.SeekItem { t_us: length }), nz.ui.preview.transport.icon(idle)) }
-                u.space()
+                nz.ui.preview.transport.apart(mut u, 6.0)
                 u.row("tools", h: .Px(36.0), align: .Center) { mut u =>
                     mute(e, mut u)
                     if room > 460.0 { window(e, mut u) }

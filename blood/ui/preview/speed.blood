@@ -29,7 +29,7 @@ pub fn menu(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     order.push("speed-slower")
     order.push("speed-faster")
     let close = nz.ui.preview.me(.Speeds { open: false })
-    u.popover("speed-menu", "Playback speed", "speed", close, nz.ui.kit.PopoverSpec { w: 176.0, center: true, above: true, gap: 12.0, menu: true, focus: key_of(e.play.speed), pad: nz.ui.kit.pad(6.0, 6.0) }) { mut u =>
+    u.popover("speed-menu", "Playback speed", "speed", close, nz.ui.kit.PopoverSpec { w: 176.0, center: true, above: true, gap: 16.0, menu: true, focus: key_of(e.play.speed), pad: nz.ui.kit.pad(6.0, 6.0) }) { mut u =>
         u.row("title", w: .Fill, h: .Px(28.0), align: .Center, pad: nz.ui.kit.pad(8.0, 0.0)) { mut u => u.label("Playback speed", size: 12.0, weight: .Semibold, ink: nz.ui.kit.MUTED) }
         for s in nz.ui.playing.SPEEDS {
             let on = s == e.play.speed

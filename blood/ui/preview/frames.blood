@@ -4,7 +4,6 @@ namespace nz.ui.preview.frames
 pub const PROJECT: str = "frame:project"
 pub const ITEM: str = "frame:item"
 pub const GLOW: str = "frame:glow"
-pub const FADE: str = "frame:fade"
 pub const OBJECT: str = "frame:object"
 
 pub struct Frames {
@@ -89,16 +88,10 @@ priv fn glow_layout(e: Editor) -> Option<nz.ui.glow.Layout> {
 
 priv fn light(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>, f: nz.preview.Frame, playing: bool, item: bool) needs { ui.WindowHost } {
     let .Some(l) = glow_layout(e) else { return }
-    if e.screens.preview.frames.lit != .Some(l) {
-        let (cols, rows) = ((l.width / 8.0).to_u64() + 1, (l.height / 8.0).to_u64() + 1)
-        let dark: Vec<u8> = []
-        for y in 0..rows { for x in 0..cols {
-            let shows = nz.ui.glow.shows(l, (x.to_f64() + 0.5) * l.width / cols.to_f64(), (y.to_f64() + 0.5) * l.height / rows.to_f64())
-            for v in [0u8, 0, 0, std.f64.round((1.0 - std.f64.pow(shows, 2.2)) * 255.0).to_u8()] { dark.push(v) }
-        } }
-        let _ = g.picture(.Main, nz.ui.preview.frames.FADE, dark, cols, rows)
+    if e.screens.preview.frames.glow.take(f.rgba, f.width.to_u64(), f.height.to_u64(), playing, l) is .Some(small) {
+        let (rgba, w, h) = e.screens.preview.frames.glow.faded(small, l)
+        let _ = g.picture(.Main, nz.ui.preview.frames.GLOW, rgba, w, h)
     }
-    if e.screens.preview.frames.glow.take(f.rgba, f.width.to_u64(), f.height.to_u64(), playing, l) is .Some(rgba) { let _ = g.picture(.Main, nz.ui.preview.frames.GLOW, rgba, nz.ui.glow.COLS, nz.ui.glow.rows_of(l)) }
     e.screens.preview.frames.lit = .Some(l)
     e.screens.preview.frames.lit_item = item
 }

@@ -108,8 +108,8 @@ priv fn layouts(mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Row, order: Vec<str>, why: Op
             let key = "layout-${std.text.lower(name)}"
             let spec = nz.ui.kit.TileSpec<nz.ui.Msg> { short: true, item: true, off: why.clone(), tip: switching(r, style.title(which)), keys: keys(order, key) }
             u.tile(key, name, false, w, nz.ui.preview.me(.LayOut { width: r.size.0, height: r.size.1, style }), move spec) { mut u =>
-                u.at("frame-at", (w - 2.0 - 18.0) / 2.0, 1.0) { mut u =>
-                    u.stack("frame", w: .Px(18.0), h: .Px(32.0), radius: 2.0, clip: true, fill: nz.ui.kit.black(0.4), line: nz.ui.kit.white(0.25)) { mut u =>
+                u.at("frame-at", (w - 2.0 - 20.0) / 2.0, 0.0) { mut u =>
+                    u.stack("frame", w: .Px(20.0), h: .Px(34.0), radius: 3.0, line: nz.ui.kit.white(0.25)) { mut u => u.at("in-at", 1.0, 1.0) { mut u => u.stack("in", w: .Px(18.0), h: .Px(32.0), radius: 2.0, clip: true, fill: nz.ui.kit.black(0.4)) { mut u =>
                         match style {
                             .Fill => u.shape("all", w: .Fill, h: .Fill, fill: nz.ui.kit.FG.fade(0.7))
                             .Fade => {
@@ -121,7 +121,7 @@ priv fn layouts(mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Row, order: Vec<str>, why: Op
                                 u.at("bottom-at", 0.0, 17.0) { mut u => u.shape("bottom", w: .Px(18.0), h: .Px(15.0), fill: nz.ui.kit.FG.fade(0.7)) }
                             }
                         }
-                    }
+                    } } }
                 }
             }
         }

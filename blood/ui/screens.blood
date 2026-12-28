@@ -12,6 +12,7 @@ pub struct Screens {
     pub names: nz.ui.names.State = nz.ui.names.State {}
     pub object: nz.ui.object.State = nz.ui.object.State {}
     pub preview: nz.ui.preview.State = nz.ui.preview.State {}
+    pub preview_menus: nz.ui.preview.menus.State = nz.ui.preview.menus.State {}
     pub preview_window: nz.ui.preview_window.State = nz.ui.preview_window.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
     pub reframe: nz.ui.reframe.State = nz.ui.reframe.State {}
@@ -109,6 +110,9 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
         .Dialog => {
             if nz.ui.recovery.shows(e) { nz.ui.recovery.draw(e, mut u) }
         }
+        .Over => {
+            if nz.ui.preview.menus.shows(e) { nz.ui.preview.menus.draw(e, mut u) }
+        }
         .Preview => {
             if nz.ui.preview.shows(e) { nz.ui.preview.draw(e, mut u) }
         }
@@ -123,6 +127,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
         .Dialog => nz.ui.recovery.shows(e)
+        .Over => nz.ui.preview.menus.shows(e)
         .Preview => nz.ui.preview.shows(e)
         .Window => true
         _ => false
