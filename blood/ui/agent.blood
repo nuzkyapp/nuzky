@@ -827,6 +827,13 @@ pub fn make_cover(mut e: nz.ui.Editor) {
 
 pub fn get_cover_models(mut e: nz.ui.Editor) { if nz.ui.vision_models.download(e, .Cover) is .None { nz.ui.cover.download_models(mut e) } }
 
+/// The cover models were checked again: once they are here, Make it with AI goes on in the project it was pressed in.
+fn cover_checked(mut e: nz.ui.Editor) {
+    if !(e.screens.vision_models.cover is .Some(m) && m.downloaded) { return }
+    let .Some(epoch) = std.mem.take(mut e.screens.agent.cover_waits) else { return }
+    if e.epoch() == .Some(epoch) { start_cover(mut e); publish(mut e) }
+}
+
 priv fn start_cover(mut e: nz.ui.Editor) {
     // The agent may have started answering while the models downloaded.
     if cover_blocked(e) is .Some(why) { e.news("Make it with AI did not start. $why."); return }
@@ -994,7 +1001,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .SendAi { text } => ask(mut e, text)
         .FindChapters => if !find_with_ai(mut e, nz.ui.chapters.FIND, .Chapters) { e.screens.chapters.finding = false }
         .StopAi => stop(mut e)
-        .Job(j) => if j.kind == "vision-models" && j.status != "running" { if std.mem.take(mut e.screens.agent.cover_waits) is .Some(epoch) { if j.status == "done" && e.epoch() == .Some(epoch) { start_cover(mut e) } } }
+        .Job(j) => if j.status is "failed" | "cancelled" && nz.ui.vision_models.brings_cover(j) { e.screens.agent.cover_waits = .None }
         .Event(what) => match what {
             .Agent { chat, event } => hear(mut e, chat, event)
             .Team { chat, event } => if e.screens.agent.chat == .Some(chat.clone()) { nz.ui.agent_team.with_team(mut e.screens.agent.items, event, e.now_ms) }
