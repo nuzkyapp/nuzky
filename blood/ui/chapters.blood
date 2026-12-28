@@ -1,0 +1,101 @@
+/// The video's chapters for YouTube: where they start now, whether their region of the Transcript tab is open, and renaming
+/// them.
+namespace nz.ui.chapters
+
+pub struct State {
+    /// The Chapters region of the Transcript tab is open.
+    pub open: bool = false
+    /// Suggest chapters sent its message and the agent is answering it; who sent it sets this and takes it back.
+    pub finding: bool = false
+    /// The chapter whose title takes the keyboard once the region shows it.
+    pub focus: Option<u64> = .None
+    /// The chapters as the video plays them now, asked for again after every edit and recognition.
+    pub list: Option<nz.model.chapters.ChapterList> = .None
+    pub error: Option<str> = .None
+    serial: u64 = 0
+    /// How many the timeline had, to open the region once an agent proposed the first.
+    had: u64 = 0
+    timeline: str = ""
+}
+
+pub enum Msg {
+    Load { serial: u64 }
+    Open { focus: Option<u64> }
+    Close
+    /// Renames the chapters as one undo step; an empty title keeps the one before.
+    Rename { titles: Vec<str> }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Chapters(m)) }
+
+/// Why the chapters cannot show in the Transcript tab now, or None.
+pub fn blocked(e: nz.ui.Editor) -> Option<str> { if e.take is .None { .None } else { .Some("Stop recording the voiceover first") } }
+
+pub fn has_chapters(e: nz.ui.Editor) -> bool { e.project() is .Some(p) && !p.chapters.is_empty() }
+
+/// The last of the starts the playhead has passed, None before the first.
+pub fn current(starts: [i64], time_us: i64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..starts.len() { if starts[i] <= time_us { found = .Some(i) } }
+    found
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Open { focus } => {
+            if blocked(e) is .Some(_) { return }
+            if e.voiceover is .Some(_) { e.close_voiceover() }
+            e.open_library(.Transcript)
+            e.screens.chapters.open = true
+            e.screens.chapters.focus = focus
+        }
+        .Close => e.screens.chapters.open = false
+        .Rename { .. } => e.edit_from(me(move m), nz.ui.Edit {})
+        .Load { .. } => load(mut e)
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    let .Rename { titles } = m else { return .Nothing }
+    let .Some(p) = e.project() else { return .Nothing }
+    let next = p.chapters.clone()
+    let changed = false
+    for i in 0..next.len() {
+        let title = if i < titles.len() { "${nz.unicode.trim(titles[i])}" } else { "" }
+        if title != "" && title != next[i].title { next[i].title = title; changed = true }
+    }
+    if changed { .Edit([.SetChapters { chapters: move next }]) } else { .Nothing }
+}
+
+/// Asks where the chapters are now, for a view that shows them again after the words changed.
+pub fn load(mut e: nz.ui.Editor) {
+    e.screens.chapters.serial += 1
+    if !has_chapters(e) { e.screens.chapters.list = .None; e.screens.chapters.error = .None; return }
+    e.ask_for(.ChapterList, me(.Load { serial: e.screens.chapters.serial }))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Load { serial } = about else { return }
+    if serial != e.screens.chapters.serial { return }
+    match move answer {
+        .ChapterList(list) => { e.screens.chapters.list = .Some(move list); e.screens.chapters.error = .None }
+        .Failed { message } => { e.screens.chapters.list = .None; e.screens.chapters.error = .Some(nz.ui.plain.text(message)) }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => e.screens.chapters = State { serial: e.screens.chapters.serial }
+        .Revised => {
+            let n: u64 = if e.project() is .Some(p) { p.chapters.len() } else { 0 }
+            let here = e.timeline()
+            if e.screens.chapters.timeline == here && e.screens.chapters.had == 0 && n > 0 { e.screens.chapters.open = true }
+            e.screens.chapters.had = n
+            e.screens.chapters.timeline = here
+            load(mut e)
+        }
+        .Job(job) => if job.status == "done" && (job.kind == "transcript" || job.kind == "captions") { load(mut e) }
+        _ => ()
+    }
+}

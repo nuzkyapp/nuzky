@@ -1,0 +1,158 @@
+/// Following something in a video clip: boxed in the preview, followed by a job that keeps it in the frame as one undo step.
+namespace nz.ui.follow
+
+/// The clip whose picture is being boxed; once the picture shows, the box in canvas pixels, the corners of the whole picture
+/// on the canvas at the playhead and the part of the canvas it shows, where the box can go.
+@derive(Eq) pub struct Picking {
+    pub clip_id: str
+    pub box: Option<nz.ui.framing.Box> = .None
+    pub frame: Option<nz.ui.hit.Quad> = .None
+    pub area: Option<nz.ui.framing.Box> = .None
+    pub hidden: bool = false
+}
+
+pub struct State {
+    pub picking: Option<Picking> = .None
+    pub job: Option<str> = .None
+    pub done: Option<nz.ui.Done> = .None
+    drag: Option<Drag> = .None
+}
+
+/// The box as it was when it was pressed, and what of it is held.
+@derive(Copy) struct Drag { box: nz.ui.framing.Box, start: nz.ui.hit.Pt, corner: Option<u64>, within: bool, moved: bool }
+
+pub enum Msg {
+    /// Boxes what to follow in this clip.
+    Start { clip_id: str }
+    Open { clip_id: str }
+    /// Follows what the box holds now, from the playhead.
+    Go
+    Send { clip_id: str, at_us: i64, box: [f32; 4] }
+    Cancel
+    Close
+    /// The pointer on the canvas, `k` points to a pixel; `corner` of the box when it was pressed there.
+    Down { at: nz.ui.hit.Pt, corner: Option<u64> }
+    Move { at: nz.ui.hit.Pt, k: f64 }
+    Up { at: nz.ui.hit.Pt, k: f64 }
+    Nudge { x: f64, y: f64, k: f64 }
+    Grow { by: f64, k: f64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Follow(m)) }
+
+/// A press that moves less than this many points places the box there instead of drawing a new one.
+priv const CLICK: f64 = 8.0
+/// The smallest box side in points.
+priv const MIN_SIDE: f64 = 16.0
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Start { clip_id } => if !e.locked() && e.screens.follow.job is .None { e.when_paused(me(.Open { clip_id })) }
+        .Open { clip_id } => {
+            if e.go_over(clip_id) is .None { return }
+            e.choose_only(.Follow)
+            e.screens.follow.picking = .Some(Picking { clip_id })
+            e.cmds.focus("follow-go")
+            nz.ui.preview.look(mut e)
+        }
+        .Go => {
+            let .Some(p) = e.screens.follow.picking else { return }
+            if p.box is .Some(b) { if p.frame is .Some(f) { follow(mut e, p.clip_id.clone(), nz.ui.framing.region_of(b, f)) } }
+        }
+        .Send { clip_id, at_us, box } => e.ask_for(.StartFollow { clip_id: clip_id.clone(), at_us, r#region: box, expected_epoch: e.epoch() }, me(.Send { clip_id, at_us, box }))
+        .Cancel => { e.screens.follow.picking = .None; e.hand_keyboard("follow") }
+        .Close => { e.screens.follow.done = .None; e.hand_keyboard("follow") }
+        .Down { at, corner } => {
+            let .Some(b) = box_of(e) else { return }
+            let within = at.x >= b.x && at.x <= b.x + b.w && at.y >= b.y && at.y <= b.y + b.h
+            e.screens.follow.drag = .Some(Drag { box: b, start: at, corner, within, moved: false })
+        }
+        .Move { at, k } => {
+            let .Some(d) = e.screens.follow.drag else { return }
+            let moved = d.moved || std.f64.hypot(at.x - d.start.x, at.y - d.start.y) * k >= CLICK
+            e.screens.follow.drag = .Some(Drag { moved, ..d })
+            if !moved { return }
+            let b = d.box
+            set_box(mut e, k, if d.corner is .Some(i) { nz.ui.framing.spanning(across(b, i), at) }
+                else if d.within { nz.ui.framing.Box { x: b.x + at.x - d.start.x, y: b.y + at.y - d.start.y, ..b } } else { nz.ui.framing.spanning(d.start, at) })
+        }
+        .Up { k, .. } => {
+            let .Some(d) = e.screens.follow.drag else { return }
+            e.screens.follow.drag = .None
+            if !d.moved && d.corner is .None && !d.within { set_box(mut e, k, nz.ui.framing.Box { x: d.start.x - d.box.w / 2.0, y: d.start.y - d.box.h / 2.0, ..d.box }) }
+        }
+        .Nudge { x, y, k } => if box_of(e) is .Some(b) { set_box(mut e, k, nz.ui.framing.Box { x: b.x + x / k, y: b.y + y / k, ..b }) }
+        .Grow { by, k } => if box_of(e) is .Some(b) { set_box(mut e, k, nz.ui.framing.Box { x: b.x + (b.w - b.w * by) / 2.0, y: b.y + (b.h - b.h * by) / 2.0, w: b.w * by, h: b.h * by }) }
+    }
+}
+
+/// The corner of the box across from one of its corners.
+priv fn across(b: nz.ui.framing.Box, i: u64) -> nz.ui.hit.Pt { nz.ui.hit.pt(if i == 0 || i == 3 { b.x + b.w } else { b.x }, if i < 2 { b.y + b.h } else { b.y }) }
+
+priv fn box_of(e: nz.ui.Editor) -> Option<nz.ui.framing.Box> { if e.screens.follow.picking is .Some(p) { p.box } else { .None } }
+
+priv fn set_box(mut e: nz.ui.Editor, k: f64, b: nz.ui.framing.Box) {
+    let .Some(p) = std.mem.take(mut e.screens.follow.picking) else { return }
+    if p.area is .Some(area) { p.box = .Some(nz.ui.framing.inside_area(b, area, MIN_SIDE / k)) }
+    e.screens.follow.picking = .Some(move p)
+}
+
+/// The layers at the playhead, once the preview knows them.
+fn placed(mut e: nz.ui.Editor, layer: Option<nz.ui.preview.Layer>) {
+    let .Some(p) = std.mem.take(mut e.screens.follow.picking) else { return }
+    if layer is .Some(l) {
+        let area = if e.snap is .Some(s) { nz.ui.framing.shown_area(l.corners, s.project.canvas) } else { nz.ui.framing.Box { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+        p.frame = .Some(l.frame)
+        p.hidden = false
+        p.area = .Some(area)
+        p.box = .Some(nz.ui.framing.inside_area(p.box ?? nz.ui.framing.first_box(area), area, 1.0))
+    } else {
+        p.frame = .None
+        p.area = .None
+        p.hidden = true
+    }
+    e.screens.follow.picking = .Some(move p)
+}
+
+/// Follows a part of the clip's upright picture, in fractions of it, from the playhead through the clip as a job, which
+/// applies it as one undo step; the preview then offers Undo.
+pub fn follow(mut e: nz.ui.Editor, move clip_id: str, box: [f32; 4]) {
+    if e.locked() || e.screens.follow.job is .Some(_) { return }
+    e.screens.follow.picking = .None
+    e.screens.follow.done = .None
+    e.screens.reframe.done = .None
+    e.when_idle(me(.Send { clip_id, at_us: e.time_us, box }))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move answer {
+        .StartFollow(id) => {
+            e.screens.follow.job = .Some(id.clone())
+            if e.ended(id) is .Some(j) { ended(mut e, j) }
+        }
+        .Failed { message } => e.error(message)
+        _ => ()
+    }
+}
+
+@derive(nz.serde.Serde) struct Out { lost_us: i64, revision: Option<u64>, session_epoch: Option<str> }
+
+priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    e.screens.follow.job = .None
+    if j.status == "failed" { e.say_error("Following failed: ${nz.ui.plain.text(j.message ?? "")}") }
+    if j.status != "done" { return }
+    let .Some(output) = j.output else { return }
+    let out = std.json.decode<Out>(output) catch { _ => return }
+    let text = nz.ui.framing.followed_text(out.lost_us, out.revision is .Some(_))
+    if out.revision is .None { e.news(text); return }
+    let step = e.step()
+    if out.revision == .Some(step.revision) && out.session_epoch == .Some(step.epoch.clone()) { e.screens.follow.done = .Some(nz.ui.Done { step, text }) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { e.screens.follow.picking = .None; e.screens.follow.job = .None }
+        .Job(j) => if j.status != "running" && e.screens.follow.job == .Some(j.id.clone()) { ended(mut e, j) }
+        _ => ()
+    }
+}

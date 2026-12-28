@@ -1,0 +1,205 @@
+/// How fast the preview draws and plays a phone clip under what people put on it, alone and stacked, on this GPU and on one
+/// made as slow as a common laptop's. docs/PERFORMANCE.md (The preview under stacked looks) explains the numbers.
+///
+///     blood build nz.preview_stacks.main --release -o preview_stacks && ./preview_stacks [name...]
+///
+/// With names it measures only the scenarios whose name holds one of them. Needs FFmpeg with x265 on the PATH.
+namespace nz.preview_stacks
+
+/// How many times slower than this computer's GPU each pretended one is.
+priv const GPUS: [u32; 3] = [1, 4, 16]
+/// The largest preview of a 1080 × 1920 video.
+priv const WIDE: u32 = 720
+priv const HIGH: u32 = 1280
+const FPS: u32 = 30
+const LENGTH_US: i64 = 5_000_000
+priv const PLAYED_NS: u64 = 1_500_000_000
+priv const HALF_FRAME_NS: u64 = 16_666_000
+
+bundle Measuring = { Making, nz.preview.Output }
+
+pub fn main() -> u8 {
+    provide { nz.preview.Live, std.tasks.PoolTasks, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess, std.Log.Null } {
+        try { measure(std.os.args())?; 0 } catch {
+            nz.engine.Error { message, causes, .. } => {
+                std.sys.Stdio.eprintln("Error: ${nz.engine.Error { message, causes }.full()}")
+                1
+            }
+        }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
+
+priv fn letters(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn left(text: str, width: u64) -> str { "$text${" ".repeat(width.saturating_sub(letters(text)))}" }
+
+priv fn right(text: str, width: u64) -> str { "${" ".repeat(width.saturating_sub(letters(text)))}$text" }
+
+priv fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+
+priv fn measure(wanted: Vec<str>) needs { Measuring } fails { nz.engine.Error } {
+    let folder = folder()?
+    let assets = [nz.engine.media.probe("$folder/1080p.mov", "1080p")?, nz.engine.media.probe("$folder/4K.mov", "4K")?]
+    let r = options(folder, 1).open()?
+    say("${r.adapter_name()} drawing $WIDE × $HIGH, ms a frame: whole frame / its part on the GPU\n")
+    nz.engine.render.Renderer.close(move r)
+    let heads: str = ""
+    for gpu in GPUS { heads.push(right("GPU ÷ $gpu", 16)) }
+    say("${left("", 34)}${left("clip", 7)}$heads\n")
+    let started = std.sys.Clock.now()
+    for scenario in scenarios() { let _ = project(assets[0], scenario)? }
+    let rows: Vec<nz.serde.Value> = []
+    for scenario in scenarios() {
+        if !wanted.is_empty() && wanted.find_index({ w => scenario.name.contains(w) }) is .None { continue }
+        for asset in assets {
+            if scenario.name == "enhance" && nz.model.enhance.unfit(asset) is .Some(_) { continue }
+            rows.push(row(folder, scenario, asset)?)
+        }
+    }
+    nz.engine.files.write("$folder/bench.json", std.bytes.of_str(std.json.encode<nz.serde.Value>(.List(rows)))) catch { e => fail wrong(e) }
+    say("Took ${(std.sys.Clock.now() - started) / 1_000_000_000} s. Written to $folder/bench.json\n")
+}
+
+priv fn row(folder: str, scenario: Scenario, asset: nz.model.Asset) -> nz.serde.Value needs { Measuring } fails { nz.engine.Error } {
+    let project = project(asset, scenario)?
+    prepare("$folder/cache", project)?
+    let row = nz.serde.Sorted.new<nz.serde.Value>()
+    row.insert("name", .Text(scenario.name.clone()))
+    row.insert("clip", .Text(asset.id.clone()))
+    say("${left(scenario.name, 34)}${left(asset.id, 7)}")
+    for gpu in GPUS {
+        let (whole, drawn) = draw(folder, project, gpu)?
+        row.insert("draw_$gpu", .List([.Float(whole), .Float(drawn)]))
+        say(right("${fixed(whole, 1)} / ${fixed(drawn, 1)}", 16))
+    }
+    say("\n")
+    if scenario.name == "plain" {
+        let (recorded, copy) = (late(folder, project, false)?, late(folder, project, true)?)
+        say("    video late in ${fixed(recorded, 0)} % of frames from the recorded file, ${fixed(copy, 0)} % from its copy\n")
+        row.insert("late_percent", .List([.Float(recorded), .Float(copy)]))
+    }
+    // The 4K one plays from a copy of the same size as the 1080p one, so its video is the harder of the two.
+    if scenario.combined && asset.id == "4K" { for gpu in GPUS { row.insert("play_$gpu", play(folder, project, gpu)?) } }
+    .Object(row)
+}
+
+fn options(folder: str, gpu: u32) -> nz.preview.RendererOptions {
+    nz.preview.RendererOptions { cache_dir: "$folder/cache", pending: .Fail, luts: .Some("$folder/luts"), slow_gpu: gpu }
+}
+
+priv fn ms(ns: u64) -> f64 { ns.to_f64() / 1e6 }
+
+fn median(move values: Vec<f64>) -> f64 {
+    if values.is_empty() { return 0.0 }
+    values.sort()
+    values[values.len() / 2]
+}
+
+priv fn sleep_until(at_ns: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.nanos(at_ns.saturating_sub(std.sys.Clock.now()))) }
+
+/// The median time of a whole frame in full quality while playing, and the part of it on the GPU.
+priv fn draw(folder: str, project: nz.model.Project, gpu: u32) -> (f64, f64) needs { Measuring } fails { nz.engine.Error } {
+    let r = options(folder, gpu).open()?
+    defer nz.engine.render.Renderer.close(move r)
+    let _ = r.render(project, 0, WIDE, HIGH, .Exact, true)?
+    let clock = std.sys.Clock.now()
+    let (whole, drawn): (Vec<f64>, Vec<f64>) = ([], [])
+    for i in 0..18u64 {
+        sleep_until(clock + i * 33_000_000)
+        let started = std.sys.Clock.now()
+        let _ = r.render(project, i.to_i64() * 1_000_000 / FPS.to_i64(), WIDE, HIGH, .Ready, true)?
+        if i >= 6 {
+            whole.push(ms(std.sys.Clock.now() - started))
+            drawn.push(ms(r.drawing_ns()))
+        }
+    }
+    let skipped = r.skipped_effects()
+    if !skipped.is_empty() { fail nz.engine.Error.new("drawn without ${std.text.join(skipped, ", ")}") }
+    (median(move whole), median(move drawn))
+}
+
+/// The share of played frames whose video was not decoded in time, from the recorded file or from its preview copy.
+priv fn late(folder: str, project: nz.model.Project, copies: bool) -> f64 needs { Measuring } fails { nz.engine.Error } {
+    let r = nz.engine.render.Renderer.new()?
+    defer nz.engine.render.Renderer.close(move r)
+    if copies { r.use_proxies("$folder/cache") }
+    let _ = r.render(project, 0, WIDE, HIGH, .Exact, true)?
+    let clock = std.sys.Clock.now()
+    for i in 0..60u64 {
+        sleep_until(clock + i * 33_000_000)
+        let _ = r.render(project, i.to_i64() * 1_000_000 / FPS.to_i64(), WIDE, HIGH, .Ready, true)?
+    }
+    r.late_layers().to_f64() / 60.0 * 100.0
+}
+
+/// Plays, pauses and drags a slider in the preview itself.
+priv fn play(folder: str, project: nz.model.Project, gpu: u32) -> nz.serde.Value needs { Measuring } fails { nz.engine.Error } {
+    let shown = Shown.new()?
+    defer Shown.close(move shown)
+    let events = std.sync.Channel.unbounded<nz.preview.Event>()
+    defer std.sync.Channel.release(move events)
+    let start = std.sys.Clock.now()
+    let engine = nz.preview.Engine.start(events.sink(), shown.screen.share(), std.sync.Shared.new(project.clone()), options(folder, gpu)) catch {
+        e => fail nz.engine.Error.new(e.full())
+    }
+    defer nz.preview.Engine.finish(move engine)
+    engine.set_muted(true)
+    engine.send(.Resize(WIDE, HIGH))
+    let _ = shown.paused(start)?
+    let _ = shown.rested(start)?
+
+    engine.send(.Play)
+    // The first second settles: the sound starts, the decoders fill and the preview finds what the GPU keeps up with.
+    std.sys.Clock.sleep(std.time.millis(1000))
+    let started = std.sys.Clock.now()
+    std.sys.Clock.sleep(std.time.nanos(PLAYED_NS))
+    let all = shown.since(started)
+    let on_time: Set<i64> = std.Set.new<i64>()
+    for f in all { if f.playing && f.at_ns <= f.due_ns + HALF_FRAME_NS { let _ = on_time.insert(f.t_us) } }
+    let sound = 0.0
+    if all.len() > 1 {
+        let (a, b) = (all[0], all[all.len() - 1])
+        sound = (b.t_us - a.t_us).to_f64() / 1e6 / ((std.num.max(b.due_ns, a.due_ns + HALF_FRAME_NS) - a.due_ns).to_f64() / 1e9)
+    }
+    let height = median([f.height.to_f64() for f in all])
+
+    let paused = std.sys.Clock.now()
+    engine.send(.Pause)
+    let first = shown.paused(paused)?
+    let whole = shown.rested(paused)?
+    let last: u32 = 0
+    for f in shown.since(paused) { last = f.height }
+    if last != HIGH { fail nz.engine.Error.new("the picture at rest is not whole: $last") }
+
+    // A slider dragged for a second sends an edit a display frame.
+    let dragged = std.sys.Clock.now()
+    let let_go = dragged
+    for i in 0..60u64 {
+        let edited = project.clone()
+        edited.tracks[0].clips[0].edit_media { mut m => m.adjust.exposure = i.to_f32() / 60.0 }
+        let_go = std.sys.Clock.now()
+        engine.send(.Project(std.sync.Shared.new(move edited)))
+        sleep_until(dragged + i * 16_667_000)
+    }
+    let settled = shown.rested(let_go)?
+    let answers: u64 = 0
+    for f in shown.since(dragged) { if !f.playing && f.at_ns <= let_go { answers += 1 } }
+    let per_second = on_time.len().to_f64() / (PLAYED_NS.to_f64() / 1e9)
+    say("    played on GPU ÷ ${left("$gpu", 3)}${right(fixed(per_second, 1), 5)} of $FPS frames a second in time, ${fixed(height, 0)} high, sound at ${fixed(sound, 2)}x; paused ${fixed(first, 0)} ms, whole ${fixed(whole, 0)} ms; $answers pictures for 60 edits in a second, whole ${fixed(settled, 0)} ms after\n")
+    if engine.error() is .Some(why) { std.sys.Stdio.eprintln("The preview failed: $why") }
+    let out = nz.serde.Sorted.new<nz.serde.Value>()
+    out.insert("in_time", .Float(per_second))
+    out.insert("height", .Float(height))
+    out.insert("sound", .Float(sound))
+    out.insert("pause_ms", .Float(first))
+    out.insert("pause_whole_ms", .Float(whole))
+    out.insert("edited", .Unsigned(answers))
+    out.insert("edit_whole_ms", .Float(settled))
+    .Object(out)
+}

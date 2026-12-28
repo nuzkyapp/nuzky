@@ -3,7 +3,7 @@ namespace nz.mcp.stickers
 
 priv const MAX_FRAME: u64 = 4_194_304
 
-@derive(nz.serde.Serde)
+@derive(nz.serde.Serde, Eq)
 pub struct StickerCatalog {
     pub groups: Vec<StickerGroup>
     @nz.serde.Serde(default: true)
@@ -12,7 +12,7 @@ pub struct StickerCatalog {
     pack_sha256: str
 }
 
-@derive(nz.serde.Serde)
+@derive(nz.serde.Serde, Eq)
 pub struct StickerGroup {
     pub name: str
     pub items: Vec<StickerItem>

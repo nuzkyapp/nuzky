@@ -165,7 +165,7 @@ priv fn private_directory(path: str) needs { std.sys.Fs, std.os.Libc } fails { n
 }
 
 priv fn remove(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
-    if (try std.sys.Fs.remove(path)) is .Err(e) && !(e.kind is .NotFound) { fail nz.mcp.io(e).context("IPC_UNAVAILABLE: removing endpoint") }
+    if (try nz.session.files.remove_file(path)) is .Err(e) && !(e.kind is .NotFound) { fail nz.mcp.io(e).context("IPC_UNAVAILABLE: removing endpoint") }
 }
 
 /// Agents still attach by the project's path when its name cannot be written.

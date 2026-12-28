@@ -1,0 +1,127 @@
+/// Splitting a clip's sound into its voice and its background, each a clip on an audio track, as a job; the first time after
+/// asking for the model that finds the voice.
+namespace nz.ui.split_sound
+
+/// The model is missing: for which clips, and what its download adds up to.
+pub struct Asking { pub clip_ids: Vec<str>, pub size_mb: u64 }
+/// What the last split did, offered for Undo while it is the newest step.
+pub struct Done { pub step: nz.ui.Step, pub text: str }
+
+pub struct State {
+    /// The running split and the clips it was started for.
+    pub job: Option<str> = .None
+    pub clip_ids: Vec<str> = []
+    /// Asked in a dialog before anything starts.
+    pub asking: Option<Asking> = .None
+    pub done: Option<Done> = .None
+    /// The clip on its new track, for the timeline to scroll down to.
+    pub shown: Option<str> = .None
+    /// Between a click and the job's id, when a second click would start another.
+    starting: bool = false
+}
+
+pub enum Msg {
+    Split { clip_ids: Vec<str> }
+    /// Once the edits before are in: asks for the model.
+    Look { clip_ids: Vec<str> }
+    Start { clip_ids: Vec<str> }
+    /// The answer to the question about the model; the job downloads it first.
+    Answer { download: bool }
+    Dismiss
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SplitSound(m)) }
+
+/// Why no clip can be split now, whatever is selected.
+pub const SPLITTING: str = "Another sound is being split"
+const DONE: str = "Voice and background are on their own tracks"
+
+/// Why this clip's sound cannot be split now, None when it can.
+pub fn blocker(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip) -> Option<str> {
+    let why = nz.ui.project.split_sound_blocker(p, c)
+    if why is .Some(_) { return why }
+    if e.screens.split_sound.job is .Some(_) { .Some(SPLITTING) } else { .None }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Split { clip_ids } => {
+            let s: view State = e.screens.split_sound
+            if s.starting || s.job is .Some(_) || s.asking is .Some(_) { return }
+            if e.locked() { return }
+            e.screens.split_sound.starting = true
+            e.when_idle(me(.Look { clip_ids: move clip_ids }))
+        }
+        .Look { clip_ids } => {
+            let ids: Vec<str> = []
+            if e.project() is .Some(p) { for id in clip_ids { if p.clip(id) is .Some(c) { if nz.ui.project.split_sound_blocker(p, c) is .None { ids.push(id.clone()) } } } }
+            if ids.is_empty() { e.screens.split_sound.starting = false; return }
+            e.ask_for(.VisionModels { set: .Some("separation") }, me(.Look { clip_ids: move ids }))
+        }
+        .Start { clip_ids } => start(mut e, move clip_ids)
+        .Answer { download } => {
+            let asking = std.mem.replace(mut e.screens.split_sound.asking, Option<Asking>.None)
+            if download && move asking is .Some(a) { if !e.locked() { start(mut e, a.clip_ids) } }
+        }
+        .Dismiss => e.screens.split_sound.done = .None
+    }
+}
+
+fn start(mut e: nz.ui.Editor, move clip_ids: Vec<str>) {
+    e.screens.split_sound.starting = true
+    e.screens.split_sound.done = .None
+    e.ask_for(.StartSplitSound { clip_ids: clip_ids.clone(), expected_epoch: e.epoch() }, me(.Start { clip_ids: move clip_ids }))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    e.screens.split_sound.starting = false
+    match move answer {
+        .VisionModels(models) => {
+            let .Look { clip_ids } = move about else { return }
+            if models.unavailable is .Some(why) { e.error(why); return }
+            if models.downloaded { start(mut e, move clip_ids) } else { e.screens.split_sound.asking = .Some(Asking { clip_ids: move clip_ids, size_mb: models.size_mb }) }
+        }
+        .StartSplitSound(id) => {
+            let .Start { clip_ids } = move about else { return }
+            e.screens.split_sound.job = .Some(id.clone())
+            e.screens.split_sound.clip_ids = move clip_ids
+            if e.ended(id) is .Some(j) { ended(mut e, j) }
+        }
+        .Failed { message } => e.error(message)
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => e.screens.split_sound = State {}
+        .Revised => {
+            let gone = if e.screens.split_sound.done is .Some(d) { !e.is_newest(d.step) } else { false }
+            if gone { e.screens.split_sound.done = .None }
+            let lost = false
+            if e.screens.split_sound.asking is .Some(a) { if e.project() is .Some(p) { for id in a.clip_ids { if p.clip(id) is .None { lost = true } } } }
+            if lost { e.screens.split_sound.asking = .None }
+        }
+        .Job(j) => ended(mut e, j)
+        _ => ()
+    }
+}
+
+fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    if e.screens.split_sound.job != .Some(j.id.clone()) || j.status == "running" { return }
+    e.screens.split_sound.job = .None
+    let clip_ids = std.mem.take(mut e.screens.split_sound.clip_ids)
+    if j.status == "failed" {
+        e.tell_itself(j.id)
+        e.error_with("The sound could not be split: ${nz.ui.plain.text(j.message ?? "")}", "Try again", me(.Split { clip_ids: move clip_ids }))
+        return
+    }
+    let .Some(text) = j.output else { return }
+    if j.status != "done" { return }
+    let out = nz.serde.parse(text) catch { std.json.Bad { .. } => return }
+    if out.text("sessionEpoch") is .Some(epoch) { if e.epoch() != .Some(epoch.to_owned()) { return } }
+    if out.get("clips") is .Some(clips) { if clips.as_list() is .Some(all) { if all.len() > 1 { if all[1].as_str() is .Some(id) { e.screens.split_sound.shown = .Some(id.to_owned()) } } } }
+    let revision: u64 = if out.get("revision") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+    let step = e.step()
+    if step.revision == revision { e.screens.split_sound.done = .Some(Done { step: move step, text: DONE }) } else { e.cmds.toast(DONE, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+}

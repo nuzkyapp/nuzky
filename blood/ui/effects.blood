@@ -1,0 +1,113 @@
+/// Looks drawn over a clip's picture, Nuzky's own or a plugin's, and how they go on a clip.
+namespace nz.ui.effects
+
+/// A look a tile offers; `error` says why it does not draw on this computer.
+@derive(Eq) pub struct Look {
+    pub plugin: str
+    pub plugin_name: str
+    pub version: str
+    pub id: str
+    pub name: str
+    /// `Color` sees only its own pixel, so Filters lists it; `Transition` goes on a cut.
+    pub kind: nz.engine.plugin_effects.EffectKind
+    pub params: Vec<nz.engine.plugin_effects.EffectParam> = []
+    pub error: Option<str> = .None
+}
+
+pub const MOST: u64 = nz.model.MAX_CLIP_EFFECTS
+pub const FULL: str = "A clip has at most 4 effects"
+
+/// The effects built into Nuzky.
+pub fn built_in() -> Vec<Look> {
+    let own = nz.engine.plugin_effects.BUILT_IN
+    [Look { plugin: own.clone(), plugin_name: "Nuzky", version: "1", id: d.id.clone(), name: d.name.clone(), kind: .Effect, params: d.params.clone() } for d in nz.engine.plugin_effects.built_in_defs()]
+}
+
+pub fn same(a: nz.model.Effect, b: Look) -> bool { a.plugin == b.plugin && a.effect == b.id }
+
+/// Whether one of these effects is this look.
+pub fn has(on: Vec<nz.model.Effect>, l: Look) -> bool { for o in on { if same(o, l) { return true } }; false }
+
+priv fn default_of(p: nz.engine.plugin_effects.EffectParam) -> nz.model.EffectValue {
+    match p { .Number { default, .. } => .Number(default), .Toggle { default, .. } => .Toggle(default), .Color { default, .. } => .Color(default.clone()) }
+}
+
+/// The effect as it goes on a clip, `params` over its defaults.
+pub fn effect_of(l: Look, move params: Vec<(str, nz.model.EffectValue)>) -> nz.model.Effect {
+    let values = nz.serde.Sorted.new<nz.model.EffectValue>()
+    for p in l.params { values.insert(p.id(), default_of(p)) }
+    for (id, v) in move params { values.insert(move id, move v) }
+    nz.model.Effect { plugin: l.plugin.clone(), effect: l.id.clone(), name: l.name.clone(), version: l.version.clone(), params: values }
+}
+
+/// The setting as the engine draws it: the clip's value within the effect's bounds, else the default.
+pub fn shown_param(p: nz.engine.plugin_effects.EffectParam, on: nz.model.Effect) -> nz.model.EffectValue {
+    let v = on.params.get(p.id())
+    match p {
+        .Number { min, max, default, .. } => if v is .Some(x) && x is .Number(n) { .Number(std.num.min<f64>(max, std.num.max<f64>(min, n))) } else { .Number(default) }
+        .Toggle { default, .. } => if v is .Some(x) && x is .Toggle(b) { .Toggle(b) } else { .Toggle(default) }
+        .Color { default, .. } => if v is .Some(x) && x is .Color(c) { .Color(c.clone()) } else { .Color(default.clone()) }
+    }
+}
+
+/// The effects with the setting `id` of the one at `index` changed.
+pub fn with_param(effects: Vec<nz.model.Effect>, index: u64, id: str, value: nz.model.EffectValue) -> Vec<nz.model.Effect> {
+    let out = effects.clone()
+    if index < out.len() { out[index].params.insert(id.clone(), value.clone()) }
+    out
+}
+
+/// Effects that hit at the start of their clip and die away over it, which a whole clip only stretches.
+priv const MOMENTS: [str; 3] = ["flash", "punch", "light-leak"]
+/// The looks short videos use most come first; one the list does not name yet comes last.
+priv const ORDER: [str; 14] = ["vhs", "glow", "old-film", "rgb-split", "focus", "grain", "mirror", "halftone", "fisheye", "glitch", "shake", "pixelate", "blur", "zoom-blur"]
+
+/// A hit: the look, how strong it is, its own strength when below 0, and whether it fades out.
+priv const HITS: [(str, f64, bool); 6] = [("flash", -1.0, false), ("punch", 1.0, false), ("light-leak", -1.0, false), ("shake", 1.0, true), ("glitch", 1.0, true), ("zoom-blur", 0.8, true)]
+
+/// Effects for one moment: those above, and looks that fade out over it.
+pub fn hits(all: Vec<Look>) -> Vec<nz.model.Effect> {
+    let out: Vec<nz.model.Effect> = []
+    for (id, amount, fades) in HITS {
+        let params: Vec<(str, nz.model.EffectValue)> = []
+        if amount >= 0.0 { params.push(("amount", .Number(amount))) }
+        if fades { params.push(("fade", .Toggle(true))) }
+        for l in all { if l.id == id { out.push(effect_of(l, params.clone())) } }
+    }
+    out
+}
+
+/// Nuzky's looks for a whole clip, in the order of their tiles.
+pub fn for_clips(all: Vec<Look>) -> Vec<Look> {
+    let out: Vec<Look> = []
+    for id in ORDER { for l in all { if l.id == id { out.push(l.clone()) } } }
+    for l in all {
+        let known = false
+        for id in ORDER { if l.id == id { known = true } }
+        for id in MOMENTS { if l.id == id { known = true } }
+        if !known { out.push(l.clone()) }
+    }
+    out
+}
+
+/// What an adjustment layer is called: its effects when they are all it does, as a hit is, else Adjustment.
+pub fn adjustment_name(c: nz.model.Clip) -> str {
+    let .Adjustment(a) = c.content else { return "Adjustment" }
+    if c.effects.is_empty() || !nz.ui.presets.same_adjust(a.adjust, nz.model.Adjust {}) || a.lut is .File { .. } { return "Adjustment" }
+    std.text.join([x.name.clone() for x in c.effects], ", ")
+}
+
+/// How long a hit added from the Effects tab lasts.
+priv const HIT_US: i64 = 500_000
+
+/// When a hit at `time_us` starts and how long it lasts, never past the end of the video.
+pub fn hit_span(p: nz.model.Project, time_us: i64) -> (i64, i64) {
+    let end = p.duration_us()
+    (std.num.max(0, std.num.min(time_us, end - HIT_US)), std.num.min(HIT_US, end))
+}
+
+/// The edit that puts `effect` on the whole picture for a moment from `time_us`.
+pub fn hit_edit(p: nz.model.Project, effect: nz.model.Effect, time_us: i64) -> nz.model.edit.EditCmd {
+    let (start_us, long) = hit_span(p, time_us)
+    .AddAdjustment { start_us, duration_us: .Some(long), adjust: .None, effects: .Some([effect.clone()]) }
+}

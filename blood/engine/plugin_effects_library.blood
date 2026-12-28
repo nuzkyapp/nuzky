@@ -77,8 +77,11 @@ priv fn source_of(id: str) -> str {
 /// offers them.
 priv const TRANSITIONS: [str; 4] = ["mosaic", "film-burn", "whip", "glitch-cut"]
 
+/// The effects built into Nuzky, which every computer draws, with their settings.
+pub fn built_in_defs() -> Vec<EffectDef> { std.json.decode<Vec<EffectDef>>(BUILT_IN_MANIFEST) catch { std.json.Bad { .. } => [] } }
+
 priv fn made_built_in() -> Vec<Loaded> {
-    let defs: Vec<EffectDef> = std.json.decode<Vec<EffectDef>>(BUILT_IN_MANIFEST) catch { std.json.Bad { .. } => [] }
+    let defs = built_in_defs()
     assert !defs.is_empty()
     let all: Vec<Loaded> = []
     for def in defs { all.push(loaded(BUILT_IN, def, shader(def.kind, source_of(def.id)), .None)) }

@@ -1,0 +1,534 @@
+/// The pane of the timeline, from the tabs down to the scroll bars.
+namespace nz.ui.timeline
+
+priv const END_TIP: str = "The video ends here. Sound after this point is not exported."
+
+fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (win_w, win_h) = u.size()
+    let compact = win_h <= 720.0
+    let own = u.place_of("timeline-pane") ?? nz.ui.kit.Spot { x: 8.0, y: 0.0, w: win_w - 16.0, h: 300.0 }
+    let tabs_h = tabs_height(e, compact)
+    let tools_h: f32 = if compact { 44.0 } else { 56.0 }
+    let (sw, sh) = (larger(200.0, own.w - 12.0), larger(40.0, own.h - tabs_h - tools_h - 1.0))
+    let s: view State = e.screens.timeline
+    let (at_x, at_y) = (own.x + 1.0, own.y + tabs_h + tools_h)
+    if s.w != sw || s.h != sh || s.compact != compact || s.at != (Point { x: at_x, y: at_y }) { u.tell(me(.Sized { x: at_x, y: at_y, w: sw, h: sh, compact })) } else if behind(e) { u.tell(me(.Sync)) }
+    u.pane("timeline-pane", w: .Fill, h: .Fill, fill: nz.ui.kit.WELL) { mut u =>
+        if tabs_h > 0.0 {
+            tabs(e, own.w, tabs_h, mut u)
+            u.shape("", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+        }
+        if e.project() is .Some(p) {
+            tools(e, p, own.w, compact, mut u)
+            u.shape("", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.09))
+            if drawn(e) is .Some(shown) { lanes(e, shown, sw, sh, mut u) }
+        }
+    }
+}
+
+/// The ruler, the headers and the lanes, with all that lies over them.
+priv fn lanes(e: nz.ui.Editor, p: nz.model.Project, sw: f32, sh: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let l = places(e, p)
+    let s: view State = e.screens.timeline
+    let cover = e.deliverable is .Cover
+    let view = l.w - HEADER_COL
+    u.stack("timeline", w: .Px(sw + 1.0), h: .Px(sh)) { mut u =>
+        u.put("ruler", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: 0.0, w: view, h: RULER_H }, nz.ui.kit.Lay { clip: true }) { mut u => ruler(e, p, l, mut u) }
+        if band_shown(e) {
+            u.put("band-head", nz.ui.kit.Spot { x: 1.0, y: RULER_H, w: HEADER_COL, h: BAND_H }, nz.ui.kit.Lay {}) { mut u =>
+                u.row("", w: .Fill, h: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { left: 9.0 }, align: .Center) { mut u => u.icon(nz.ui.icons.LIST_VIDEO, size: 16.0, ink: nz.ui.kit.MUTED); u.label("Chapters", size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED) }
+            }
+        }
+        u.put("corner", nz.ui.kit.Spot { x: 1.0, y: 0.0, w: HEADER_COL, h: RULER_H }, nz.ui.kit.Lay {}) { mut u =>
+            let n = p.tracks.len()
+            u.row("", w: .Fill, h: .Fill, gap: 7.0, pad: nz.ui.kit.Edges { left: 10.0 }, align: .Center) { mut u =>
+                u.icon(nz.ui.icons.LAYERS, size: 16.0, ink: nz.ui.kit.SUBTLE)
+                u.label("$n ${if n == 1 { "track" } else { "tracks" }}", size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED)
+            }
+        }
+        let room = larger(1.0, l.h - l.lanes_top)
+        u.put("lanes", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: l.lanes_top, w: view, h: room }, nz.ui.kit.Lay { clip: true }) { mut u => clips(e, p, l, view, room, mut u) }
+        u.put("over", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: 0.0, w: view, h: sh }, nz.ui.kit.Lay { clip: true }) { mut u => over_lanes(e, p, l, view, sh, mut u) }
+        u.put("reach", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: 0.0, w: view, h: l.h }, nz.ui.kit.Lay {}) { mut u => surface(e, p, l, mut u) }
+        if band_shown(e) { u.put("band", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: RULER_H, w: view, h: BAND_H }, nz.ui.kit.Lay {}) { mut u => chapter_band(e, p, l, mut u) } }
+        u.put("heads-room", nz.ui.kit.Spot { x: 1.0, y: l.lanes_top, w: HEADER_COL, h: room }, nz.ui.kit.Lay { fill: nz.ui.kit.WELL }) { mut u => heads(e, p, l, mut u) }
+        if l.across { bar(e, l, true, nz.ui.kit.Spot { x: 1.0, y: l.h, w: l.w, h: BAR }, mut u) }
+        if l.down { bar(e, l, false, nz.ui.kit.Spot { x: 1.0 + l.w, y: 0.0, w: BAR, h: l.h }, mut u) }
+        if e.project() is .Some(open) { if u.has_menu(CLIP_MENU) { if s.menu is .Some(id) { clip_menu(e, open, id, mut u) } } }
+        let _ = cover
+    }
+    u.on_wheel { t => if t.kind is .Wheel { dx, dy, .. } { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Wheel { dx: dx.to_f64(), dy: dy.to_f64(), x: t.x - 1.0, zooms: t.zooms, shift: t.shift })) } else { .No } }
+}
+
+/// The one area that takes the pointer over the ruler and the lanes. The pointer moving over it asks for a new drawing only
+/// when something else comes under it.
+priv fn surface(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.touch("reach-area", nz.ui.kit.Lay { w: .Fill, h: .Fill }, { t =>
+        let (x, y) = (t.x + HEADER_COL, t.y)
+        match t.kind {
+            .Down { .. } => nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Press { x, y, add: t.add }))
+            .Menu => .Say(me(.MenuAt { x, y, left: t.left - HEADER_COL, top: t.top }))
+            .Up => .Say(me(.LetGo { x, y }))
+            .Cancel => .Say(me(.Cancel))
+            .Leave => .Say(me(.Away))
+            .Move => {
+                let s: view State = e.screens.timeline
+                if s.follows() { .Say(me(.Point { x, y })) } else {
+                    let resting = e.deliverable is .Cover
+                    let found: Under = if y >= l.lanes_top && !resting { under(e, p, l, x, y) } else { .Nothing }
+                    let near: Option<str> = if y >= l.lanes_top && !resting { cut_near(p, l, x, y) } else { .None }
+                    if s.over && found == s.hover && near == s.near { .No } else { .Say(me(.Point { x, y })) }
+                }
+            }
+            .Wheel { .. } => .No
+        }
+    })
+}
+
+/// The time the head of the playhead shows, where the pill stands and how wide it is.
+@derive(Copy) struct HeadPill { x: f32, left: f32, w: f32 }
+
+priv fn head_time(e: nz.ui.Editor, p: nz.model.Project) -> i64 {
+    let s: view State = e.screens.timeline
+    if s.drag is .Some(d) { if d.moved && d.mode is .TrimL && d.moving.track_id == nz.model.edit.MAIN_TRACK && !held_back(e) && !e.playing { return drag_result(d, min_us(p)).start_us } }
+    head_us(e)
+}
+
+priv const HEAD_TYPE: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, weight: .Bold, mono: true, side: .Center, ink: nz.ui.kit.Ink { rgb: 0x21120f } }
+
+priv fn head_pill(e: nz.ui.Editor, p: nz.model.Project, l: Places, text: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) -> HeadPill {
+    let w = larger(54.0, std.f32.ceil(u.width_of(text, HEAD_TYPE)) + 12.0)
+    let at = (l.x(head_time(e, p)) - HEADER_COL.to_f64()).to_f32()
+    let from_start = l.px(head_time(e, p)).to_f32()
+    let push = if from_start < 60.0 { larger(0.0, w * 0.5 - LANE_PAD - from_start) } else { 0.0 }
+    HeadPill { x: at, left: at - w * 0.5 + push, w }
+}
+
+/// The times over their ticks, at least 72 px apart. A time shows only whole: one the end of the lanes or the header column
+/// would cut is left out, and so is one the playhead's head covers or touches.
+priv fn ruler(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let step = nz.ui.time.tick_step(l.zoom)
+    let gap = step * l.zoom
+    let view = (l.w - HEADER_COL).to_f64()
+    let look = nz.ui.kit.Type { size: 11.0, line: 13.0, weight: .Medium, mono: true, ink: nz.ui.kit.MUTED }
+    let pill = head_pill(e, p, l, nz.ui.time.format_time(head_time(e, p), step < 1.0), mut u)
+    let n = most(0.0, std.f64.floor((l.left - 100.0) / gap))
+    let floor = RULER_H - TICKS_BOTTOM
+    let (long, small) = (nz.ui.kit.white(0.3), nz.ui.kit.white(0.12))
+    while true {
+        let t = std.f64.round(n * step * 1000.0) / 1000.0
+        let x = LANE_PAD.to_f64() + t * l.zoom - l.left
+        if x > view + 100.0 { break }
+        n += 1.0
+        for i in 0..10u64 {
+            let tall: f32 = if i == 0 { 10.0 } else if i == 5 { 6.0 } else { 3.0 }
+            u.paint(nz.ui.kit.Spot { x: (x + i.to_f64() * gap / 10.0).to_f32(), y: floor - tall, w: 1.0, h: tall }, if i % 5 == 0 { long } else { small })
+        }
+        let text = nz.ui.time.format_time(whole(t * US), step < 1.0)
+        let w = u.width_of(text, look)
+        let left = if t == 0.0 { (x - LANE_PAD.to_f64()).to_f32() } else { x.to_f32() - w * 0.5 }
+        if left < -0.01 || left + w > view.to_f32() + 0.01 { continue }
+        if left < pill.left + pill.w + 3.0 && left + w > pill.left - 3.0 { continue }
+        u.write(nz.ui.kit.Spot { x: left, y: 5.0, w: w + 2.0, h: 13.0 }, text, look)
+    }
+    if e.deliverable is .Cover {
+        for c in e.screens.timeline.candidates { u.paint(nz.ui.kit.Spot { x: l.at(c.time_us) - 3.0, y: RULER_H - 8.0, w: 6.0, h: 6.0 }, nz.ui.kit.FG.fade(0.6), nz.ui.kit.Mark { radius: 3.0 }) }
+    }
+    let (end, last) = (p.duration_us(), nz.ui.project.content_end(p))
+    if end > 0 && last > end {
+        let x = l.at(end)
+        let y: f32 = 0.0
+        while y < RULER_H { u.paint(nz.ui.kit.Spot { x, y, w: 1.0, h: 3.0 }, nz.ui.kit.MUTED); y += 6.0 }
+        if x > -4.0 && x < l.w - HEADER_COL { u.put("video-end", nz.ui.kit.Spot { x: x - 4.0, y: 0.0, w: 8.0, h: RULER_H }, nz.ui.kit.Lay {}) { mut u => () }; u.tip(END_TIP) }
+    }
+}
+
+/// What a clip carries that shows how it is meant now.
+priv fn shown_as(e: nz.ui.Editor, p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip, peek: Option<view Peek>, ahead: Option<view Map<str, nz.ui.step_peek.Mark>>, chosen: Set<str>, target: Option<Target>) -> Shown {
+    let s: view State = e.screens.timeline
+    let mark: Option<nz.ui.step_peek.Mark> = if peek is .Some(k) { k.said.marks.lookup(c.id) } else if ahead is .Some(marks) { marks.lookup(c.id) } else { .None }
+    let hovered = match s.hover { .Clip { id, .. } => id == c.id, .Keyframe { clip_id, .. } => clip_id == c.id, _ => false }
+    Shown {
+        start_us: c.start_us, duration_us: c.duration_us, selected: peek is .None && chosen.contains(c.id), locked: held_back(e) || peek is .Some(_) || t.locked, mark, dimmed: peek is .Some(_) && mark is .None
+        agent: if s.touched is .Some(x) { if x.ids.contains(c.id) { .Some(x.color) } else { .None } } else { .None }
+        replacing: if target is .Some(x) { if x.clip_id == c.id { .Some(x.short) } else { .None } } else { .None }, hovered: hovered && !s.follows()
+    }
+}
+
+/// Whether a clip starting at `start_us` goes on from the one before it in time, cut from the same file.
+priv fn goes_on(t: nz.model.Track, at: u64, start_us: i64) -> bool {
+    let .Media(m) = t.clips[at].content else { return false }
+    for back in 1..=2u64 {
+        if at < back { return false }
+        let o: view nz.model.Clip = t.clips[at - back]
+        if o.content is .Media(n) { if n.asset_id == m.asset_id && (o.end_us() - start_us).abs() < 1000 { return true } }
+    }
+    false
+}
+
+priv fn marks_ahead(e: nz.ui.Editor) -> Option<view Map<str, nz.ui.step_peek.Mark>> from { e } {
+    let revision: u64 = if e.snap is .Some(s) { s.revision } else { 0 }
+    if held_back(e) { return .None }
+    if e.screens.timeline.ahead is .Some(a) { if a.revision == revision { return .Some(a.marks) } }
+    .None
+}
+
+/// The drag once it counts as one; `carrying` leaves out that of a fade, which moves no clip.
+priv fn dragging(e: nz.ui.Editor) -> Option<view Drag> from { e } {
+    if e.screens.timeline.drag is .Some(d) { if d.moved { return .Some(d) } }
+    .None
+}
+priv fn carrying(e: nz.ui.Editor) -> Option<view Drag> from { e } {
+    if e.screens.timeline.drag is .Some(d) { if d.moved && !d.mode.fades() { return .Some(d) } }
+    .None
+}
+
+/// The bands of the tracks with their clips, the cuts between them and what is being dragged.
+priv fn clips(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, room: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.timeline
+    let min = min_us(p)
+    let drag = carrying(e)
+    let layout = if drag is .Some(d) { main_layout(p, d, min) } else { Option<MainLayout>.None }
+    let peek = s.peek_shown(e)
+    let marks = if peek is .None { marks_ahead(e) } else { Option<view Map<str, nz.ui.step_peek.Mark>>.None }
+    let chosen: Set<str> = Set.new()
+    for id in e.selection { let _ = chosen.insert(id.clone()) }
+    let slides: Map<str, f64> = Map.new()
+    if !s.slides.is_empty() {
+        let part = 1.0 - eased((u.played("slide-${s.slide_serial}", true) ?? 1.0).to_f64() / 0.2)
+        for x in s.slides { slides.insert(x.clip_id.clone(), x.from * part) }
+    }
+    let media = dragged_media(e)
+    let target = if media is .Some(m) { target_at(e, p, l, m) } else { Option<Target>.None }
+    let landing: Option<Landing> = if media is .Some(m) { if target is .None { landing_at(e, p, l, m) } else { .None } } else { .None }
+    let empty = nz.ui.project.content_end(p) == 0
+    let main = nz.ui.project.main_clips(p)
+    let cuts = if drag is .None && peek is .None { cuts_drawn(e, main, l) } else { Vec.new<CutMark>() }
+    let (from, to) = (HEADER_COL.to_f64() - 8.0, l.w.to_f64() + 8.0)
+    for r in l.rows {
+        let y = l.y(r) - l.lanes_top
+        if y + r.h < -4.0 || y > room { continue }
+        match r.lane {
+            .Track { index } => {
+                let t: view nz.model.Track = p.tracks[index]
+                let on_main = t.id == nz.model.edit.MAIN_TRACK
+                u.put("row-${t.id}", nz.ui.kit.Spot { x: 0.0, y, w: view, h: r.h }, nz.ui.kit.Lay { fill: nz.ui.kit.PANEL, radius: 6.0 }) { mut u =>
+                    if landing is .Some(at) { if !at.over { u.dashes(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: view, h: r.h }, 0.0, nz.ui.kit.white(0.2)) } }
+                    if on_main && empty && peek is .None { empty_lane(view, r.h, mut u) }
+                    for i in 0..t.clips.len() {
+                        let c: view nz.model.Clip = t.clips[i]
+                        let look = shown_as(e, p, t, c, peek, marks, chosen, target)
+                        if drag is .Some(d) {
+                            let carried = d.clip.id == c.id || nz.ui.project.has(d.moving.group, c.id) || nz.ui.project.has(d.moving.block, c.id)
+                            if carried {
+                                if !(on_main && layout is .Some(_)) { u.dashes(nz.ui.kit.Spot { x: l.at(c.start_us) + CLIP_INSET, y: 0.0, w: l.clip_w(c.duration_us).to_f32(), h: r.h }, 7.0, nz.ui.kit.MUTED.fade(0.5)) }
+                                continue
+                            }
+                            if on_main { if layout is .Some(m) { if m.of(i) is .Some(at) { look.start_us = at.start_us; look.duration_us = at.duration_us } } }
+                        } else if s.drag is .Some(d) { if d.moved && d.mode.fades() && d.clip.id == c.id { if c.content is .Media(m) { let us = drag_fade(d); look.fades = .Some(if d.mode is .FadeIn { (us, m.fade_out_us) } else { (m.fade_in_us, us) }) } } }
+                        if slides.len() > 0 { look.slide = slides.lookup(c.id) ?? 0.0 }
+                        let x = l.x(look.start_us) + look.slide
+                        if x + l.px(look.duration_us) < from || x > to { continue }
+                        look.follows = goes_on(t, i, look.start_us)
+                        clip_view(e, p, l, t, c, "c-${c.id}", look, r.h, mut u)
+                    }
+                    if on_main {
+                        u.stack("cuts", w: .Fill, h: .Fill) { mut u =>
+                            cut_bands(main, l, cuts, r.h, mut u)
+                            cut_marks(e, main, l, cuts, r.h, mut u)
+                        }
+                        if drag is .Some(d) { if layout is .Some(m) { if m.slot_us is .Some(slot) { slot_mark(p, l, d, slot, r.h, mut u) } } }
+                    }
+                }
+            }
+            .Overlay => overlay_lane(e, p, l, media, landing, y, r.h, view, empty, mut u)
+            .NewSound => u.put("new-audio-track", nz.ui.kit.Spot { x: LANE_PAD, y, w: view, h: 2.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.ACCENT, radius: 1.0 }) { mut u => () }
+            .Recording => recording(e, l, y, r.h, mut u)
+        }
+    }
+    stops(e, p, l, room, main, cuts, mut u)
+    if drag is .Some(d) { ghosts(e, p, l, d, layout, room, mut u) }
+}
+
+priv fn empty_lane(view: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let look = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+    let text = "Drag clips here from Media to build the cut"
+    let w = std.f32.ceil(u.width_of(text, look))
+    let left = LANE_PAD + 4.0
+    let wide = view - left - 4.0
+    u.dashes(nz.ui.kit.Spot { x: left, y: 4.0, w: wide, h: h - 8.0 }, 7.0, nz.ui.kit.white(0.15))
+    let x = left + (wide - w - 22.0) * 0.5
+    u.glyph(x, (h - 14.0) * 0.5, nz.ui.icons.ARROW_DOWN_TO_LINE, nz.ui.kit.IconLook { size: 14.0, ink: nz.ui.kit.MUTED })
+    u.write(nz.ui.kit.Spot { x: x + 22.0, y: (h - 15.0) * 0.5, w: w + 2.0, h: 15.0 }, text, look)
+    let _ = u.see(nz.ui.kit.Seen { id: u.place().id, key: "empty-lane", role: .Text, name: text })
+}
+
+/// Where a moved clip would go in on the main track: its slot and a bar at its start.
+priv fn slot_mark(p: nz.model.Project, l: Places, d: Drag, slot: i64, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let long = if d.moving.block.is_empty() { d.clip.duration_us } else { nz.ui.moves.block_length(p, d.moving.block) }
+    let x = l.at(slot)
+    u.stack("slot", w: .Fill, h: .Fill) { mut u =>
+        u.dashes(nz.ui.kit.Spot { x: x + CLIP_INSET, y: 0.0, w: l.clip_w(long).to_f32(), h }, 7.0, nz.ui.kit.MUTED.fade(0.5))
+        u.paint(nz.ui.kit.Spot { x: x - 1.0, y: -2.0, w: 2.0, h: h + 4.0 }, nz.ui.kit.ACCENT, nz.ui.kit.Mark { radius: 1.0 })
+    }
+}
+
+/// Over the empty lane above the main track: where a video or picture that is dragged goes over the video.
+priv fn overlay_lane(e: nz.ui.Editor, p: nz.model.Project, l: Places, media: Option<Media>, landing: Option<Landing>, y: f32, h: f32, view: f32, empty: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.timeline
+    let carried = s.drag is .Some(d) && d.moved && d.mode is .Move && kind_of(p, d.moving.track_id) == .Some(.Video)
+    let sound = media is .Some(m) && m.kind == .Some(.Audio)
+    let offered = !empty && (media is .Some(_) && !sound || carried)
+    let lit = !held_back(e) && (landing is .Some(at) && at.over && !sound || s.drag is .Some(d) && d.on_lane)
+    u.put("overlay-lane", nz.ui.kit.Spot { x: LANE_PAD, y, w: view - LANE_PAD - 4.0, h }, nz.ui.kit.Lay { radius: 6.0, fill: if offered && lit { nz.ui.kit.ACCENT.fade(0.15) } else { nz.ui.kit.CLEAR } }) { mut u =>
+        if offered {
+            let whole = nz.ui.kit.Spot { x: 0.0, y: 0.0, w: view - LANE_PAD - 4.0, h }
+            if lit { u.paint(whole, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 6.0, line: nz.ui.kit.ACCENT }) } else { u.dashes(whole, 6.0, nz.ui.kit.white(0.15)) }
+            u.row("", h: .Fill, align: .Center, pad: nz.ui.kit.Edges { left: 12.0 }) { mut u =>
+                u.label(if held_back(e) { nz.ui.kit.AI_EDITING } else if lit { "Drop to put it over the video" } else { "Drag a video or picture here to put it over the video" }, size: 12.0, ink: if lit { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+            }
+        }
+        if landing is .Some(at) { if at.over { u.paint(nz.ui.kit.Spot { x: (l.x(at.start_us) - HEADER_W.to_f64()).to_f32(), y: 0.0, w: 2.0, h }, nz.ui.kit.ACCENT) } }
+    }
+}
+
+/// The take being recorded, as a red clip that grows from where it started; Stop puts it on an audio track there.
+priv fn recording(e: nz.ui.Editor, l: Places, y: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let x = l.at(e.take_from_us)
+    let time = nz.ui.time.format_duration(e.take_us)
+    u.put("recording-clip", nz.ui.kit.Spot { x, y, w: larger(4.0, l.px(e.take_us).to_f32()), h }, nz.ui.kit.Lay { fill: nz.ui.kit.DANGER.fade(0.2), line: nz.ui.kit.DANGER.fade(0.9), line_w: 1.5, radius: 7.0, clip: true }) { mut u =>
+        let look = nz.ui.kit.Type { size: 12.0, line: 14.0, weight: .Medium }
+        u.paint(nz.ui.kit.Spot { x: 8.0, y: 9.0, w: 8.0, h: 8.0 }, nz.ui.kit.DANGER, nz.ui.kit.Mark { radius: 4.0 })
+        let w = std.f32.ceil(u.width_of("Voiceover ", look))
+        u.write(nz.ui.kit.Spot { x: 22.0, y: 6.0, w: w + 4.0, h: 14.0 }, "Voiceover", look)
+        u.write(nz.ui.kit.Spot { x: 22.0 + w, y: 6.0, w: 80.0, h: 14.0 }, time, nz.ui.kit.Type { mono: true, ink: nz.ui.kit.MUTED, ..look })
+    }
+}
+
+/// The clips on their way: each at its own time, or the selected ones of the main track back to back.
+priv fn ghosts(e: nz.ui.Editor, p: nz.model.Project, l: Places, d: Drag, layout: Option<MainLayout>, room: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let min = min_us(p)
+    let r = drag_result(d, min)
+    let several = !d.moving.block.is_empty()
+    let packs = several && d.moving.packs()
+    let own: Option<u64> = .None
+    for i in 0..p.tracks.len() { if p.tracks[i].id == d.moving.track_id { own = .Some(i) } }
+    let .Some(from) = own else { return }
+    let t: view nz.model.Track = p.tracks[from]
+    let timing = ghost_timing(p, d, layout, min)
+    let first: i64 = if several { if p.clip(d.moving.block[0]) is .Some(c) { c.start_us } else { d.clip.start_us } } else { d.clip.start_us }
+    let shift = if packs { if layout is .Some(m) { if m.slot_us is .Some(slot) { slot - first } else { timing.start_us - first } } else { timing.start_us - first } } else { timing.start_us - first }
+    let (y, h): (f32, f32) = (0.0, 40.0)
+    let on: Option<u64> = match d.moving.target { .Same => own, .Track { id } => p.tracks.find_index { x => x.id == id }, _ => .None }
+    let gap: Option<str> = if d.moving.target is .Below { id } { .Some(id.clone()) } else { .None }
+    if on is .Some(i) { if l.row_of(i) is .Some(row) { y = l.y(row) - l.lanes_top; h = row.h } }
+    else {
+        h = if t.kind is .Audio { row_height(t, e.screens.timeline.compact) } else { 40.0 }
+        for row in l.rows { if row.lane is .NewSound { y = l.y(row) - l.lanes_top + 2.0 } }
+        if gap is .Some(_) { y = d_y(l, d, e, h) }
+    }
+    u.stack("ghosts", w: .Fill, h: .Fill) { mut u =>
+        if d.moving.target is .New && !d.on_lane && !(t.kind is .Audio) { u.paint(nz.ui.kit.Spot { x: LANE_PAD, y: -l.top.to_f32(), w: l.w - HEADER_W, h: 2.0 }, nz.ui.kit.ACCENT, nz.ui.kit.Mark { radius: 1.0 }) }
+        if gap is .Some(id) { for row in l.rows { if row.lane is .Track { index } { if p.tracks[index].id == id { u.paint(nz.ui.kit.Spot { x: l.at(timing.start_us), y: l.y(row) - l.lanes_top + row.h + 1.0, w: larger(4.0, l.px(timing.duration_us).to_f32()), h: 4.0 }, nz.ui.kit.ACCENT, nz.ui.kit.Mark { radius: 2.0 }) } } } }
+        if gap is .None || d.on_lane {
+            u.put("carried", nz.ui.kit.Spot { x: 0.0, y, w: l.w - HEADER_COL, h }, nz.ui.kit.Lay {}) { mut u =>
+                if packs {
+                    let at = timing.start_us
+                    for id in d.moving.block { if p.clip(id) is .Some(c) { clip_view(e, p, l, t, c, "g-$id", Shown { start_us: at, duration_us: c.duration_us, selected: true, ghost: true }, h, mut u); at += c.duration_us } }
+                } else if several {
+                    for id in d.moving.block { if p.clip(id) is .Some(c) { clip_view(e, p, l, t, c, "g-$id", Shown { start_us: c.start_us + shift, duration_us: c.duration_us, selected: true, ghost: true }, h, mut u) } }
+                } else { clip_view(e, p, l, t, d.clip, "g-${d.clip.id}", Shown { start_us: timing.start_us, duration_us: timing.duration_us, source_in_us: r.source_in_us, selected: true, ghost: true }, h, mut u) }
+            }
+        }
+        if !d.moving.group.is_empty() {
+            for i in 0..p.tracks.len() {
+                let o: view nz.model.Track = p.tracks[i]
+                let any = false
+                for c in o.clips { if nz.ui.project.has(d.moving.group, c.id) { any = true } }
+                if !any { continue }
+                let .Some(row) = l.row_of(i) else { continue }
+                u.put("group-${o.id}", nz.ui.kit.Spot { x: 0.0, y: l.y(row) - l.lanes_top, w: l.w - HEADER_COL, h: row.h }, nz.ui.kit.Lay {}) { mut u =>
+                    for c in o.clips { if nz.ui.project.has(d.moving.group, c.id) { clip_view(e, p, l, o, c, "g-${c.id}", Shown { start_us: c.start_us + shift, duration_us: c.duration_us, selected: true, ghost: true }, row.h, mut u) } }
+                }
+            }
+        }
+    }
+}
+
+priv fn d_y(l: Places, d: Drag, e: nz.ui.Editor, h: f32) -> f32 {
+    if d.on_lane { if l.overlay() is .Some(r) { return l.y(r) - l.lanes_top + (r.h - h) * 0.5 } }
+    e.screens.timeline.pointer.y - l.lanes_top - h * 0.5
+}
+
+/// Where what is dragged shows: a main-track clip trimmed at its end where it ends up, others under the pointer.
+fn ghost_timing(p: nz.model.Project, d: Drag, layout: Option<MainLayout>, min: i64) -> Timing {
+    let r = drag_result(d, min)
+    if !d.moving.block.is_empty() {
+        if d.moving.packs() { return Timing { start_us: nz.ui.moves.block_start(p, d.moving), duration_us: nz.ui.moves.block_length(p, d.moving.block) } }
+        let first = if p.clip(d.moving.block[0]) is .Some(c) { c.start_us } else { 0 }
+        return Timing { start_us: std.num.max(0, first + d.moving.dx_us), duration_us: nz.ui.moves.block_span(p, d.moving.block) }
+    }
+    if !(d.mode is .Move) { if layout is .Some(m) {
+        let main = nz.ui.project.main_clips(p)
+        for i in 0..main.len() { if main[i].id == d.clip.id { if m.of(i) is .Some(t) { return t } } }
+    } }
+    Timing { start_us: r.start_us, duration_us: r.duration_us }
+}
+
+/// A stop for the keyboard on each clip that shows, on the cuts and on the keyframes of the selected clips. All clips are one
+/// stop for Tab: the one the keyboard was on last, else the first selected one, else the first of the main track.
+priv fn stops(e: nz.ui.Editor, p: nz.model.Project, l: Places, room: f32, main: [nz.model.Clip], cuts: Vec<CutMark>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.timeline
+    let cover = e.deliverable is .Cover
+    let home = tab_stop(e, p)
+    let view = l.w - HEADER_COL
+    let found: Option<str> = .None
+    u.stack("clips", w: .Fill, h: .Fill) { mut u =>
+        let group = u.child_group("clips")
+        for r in l.rows {
+            let .Track { index } = r.lane else { continue }
+            let t: view nz.model.Track = p.tracks[index]
+            let y = l.y(r) - l.lanes_top
+            for i in 0..t.clips.len() {
+                let c: view nz.model.Clip = t.clips[i]
+                let x = (l.x(c.start_us) - HEADER_COL.to_f64() + CLIP_INSET.to_f64())
+                let w = l.clip_w(c.duration_us)
+                let seen = x + w > 0.0 && x < view.to_f64() && y + r.h > 0.0 && y < room
+                let kept = home == .Some(c.id.clone()) || s.focused == .Some(c.id.clone())
+                if !seen && !kept { continue }
+                let from = most(0.0, least(x, view.to_f64() - 1.0))
+                let to = most(from + 1.0, least(x + w, view.to_f64()))
+                let top = larger(0.0, smaller(y, room - 1.0))
+                let tall = larger(1.0, smaller(y + r.h, room) - top)
+                let key = "clip-${c.id}"
+                let empty = p.clip_asset(c) is .Some(a) && a.empty_shot
+                let says = clip_says(p, t, c, is_missing(e, c))
+                let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(nz.ui.project.has(e.selection, c.id)), group, home: !cover && home == .Some(c.id.clone()), tip: if empty { "${clip_label(p, c)}, ${nz.ui.time.format_duration(c.duration_us)}. Drop a video or picture here" } else { "" } }
+                let id = c.id.clone()
+                u.stop(key, says, nz.ui.kit.Spot { x: from.to_f32(), y: top, w: (to - from).to_f32(), h: tall }, move how, 8.0, me(.ClipPress { id: id.clone() }), { press => if !cover && takes(press) { Option<nz.ui.Msg>.Some(me(.ClipKey { id: id.clone(), press })) } else { .None } })
+                if u.holds_focus(key) { found = .Some(c.id.clone()) }
+                if !nz.ui.project.has(e.selection, c.id) || !seen { continue }
+                let mid = if t.id == nz.model.edit.MAIN_TRACK { r.h - 7.0 } else { r.h * 0.5 }
+                for k in c.keyframes {
+                    let kx = x + key_x(l, w, k.t_us)
+                    if kx < 5.0 || kx > view.to_f64() - 5.0 { continue }
+                    u.stop("key-${c.id}-${k.t_us}", "Go to keyframe at ${nz.ui.time.format_duration(k.t_us)}", nz.ui.kit.Spot { x: kx.to_f32() - 5.0, y: y + mid - 5.0, w: 10.0, h: 10.0 }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Keyframe" }, 2.0, .Do(.Seek { t_us: c.start_us + k.t_us }), { _p => Option<nz.ui.Msg>.None })
+                }
+            }
+            if t.id != nz.model.edit.MAIN_TRACK { continue }
+            for k in cuts {
+                let c: view nz.model.Clip = main[k.index]
+                let (says, tip) = cut_says(e, c)
+                let x = larger(0.0, smaller(k.x.to_f32() - HEADER_COL - 8.0, view - 16.0))
+                let locked = held_back(e) && c.transition_in is .None
+                let id = c.id.clone()
+                u.stop("cut-${c.id}", says, nz.ui.kit.Spot { x, y: larger(0.0, y + (r.h - 16.0) * 0.5), w: 16.0, h: 16.0 }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(k.on), off: if locked { .Some(nz.ui.kit.AI_EDITING) } else { .None }, tip: if k.quiet { "" } else { tip } }, 5.0, me(.CutPress { id: id.clone() }), { _p => Option<nz.ui.Msg>.None })
+                if u.holds_focus("cut-${c.id}") && s.cut_stop != .Some(c.id.clone()) { u.tell(me(.CutFocus { id })) }
+            }
+        }
+    }
+    if found != s.focused && (found is .Some(_) || u.knows_focus()) { u.tell(me(.Focused { id: found })) }
+}
+
+fn tab_stop(e: nz.ui.Editor, p: nz.model.Project) -> Option<str> {
+    let s: view State = e.screens.timeline
+    if s.stop is .Some(id) { if p.clip(id) is .Some(_) { return .Some(id.clone()) } }
+    if e.selection.len() > 0 { if p.clip(e.selection[0]) is .Some(_) { return .Some(e.selection[0].clone()) } }
+    let main = nz.ui.project.main_clips(p)
+    if main.len() > 0 { return .Some(main[0].id.clone()) }
+    for i in display_order(p) { if !p.tracks[i].clips.is_empty() { return .Some(p.tracks[i].clips[0].id.clone()) } }
+    .None
+}
+
+/// What lies over the clips and the ruler: the dimmed stretch past the end of the video, the box, the guides and the
+/// playhead, which runs on over the scroll bar.
+priv fn over_lanes(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, sh: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.timeline
+    let (end, last) = (p.duration_us(), nz.ui.project.content_end(p))
+    if end > 0 && last > end {
+        let x = l.at(end)
+        if x < view {
+            u.paint(nz.ui.kit.Spot { x, y: l.lanes_top, w: view - x, h: l.h - l.lanes_top }, nz.ui.kit.black(0.3), nz.ui.kit.Mark { glass: true })
+            let y = l.lanes_top
+            while y < l.h { u.paint(nz.ui.kit.Spot { x, y, w: 1.0, h: 3.0 }, nz.ui.kit.MUTED); y += 6.0 }
+        }
+    }
+    if s.selecting is .Some(b) { if b.box is .Some(box) {
+        let spot = nz.ui.kit.Spot { x: (box.x - l.left).to_f32() - HEADER_COL, y: (box.y - l.top).to_f32(), w: box.w.to_f32(), h: box.h.to_f32() }
+        u.paint(nz.ui.kit.Spot { x: spot.x - 1.0, y: spot.y - 1.0, w: spot.w + 2.0, h: spot.h + 2.0 }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 4.0, line: nz.ui.kit.black(0.45), glass: true })
+        u.paint(spot, nz.ui.kit.ACCENT.fade(0.15), nz.ui.kit.Mark { radius: 3.0, line: nz.ui.kit.ACCENT, glass: true })
+        let _ = u.see(nz.ui.kit.Seen { id: u.child_id("selection-box"), key: "selection-box", role: .Group })
+    } }
+    let drag = dragging(e)
+    if drag is .Some(d) { if !d.mode.fades() { if d.snap_us is .Some(us) {
+        u.paint(nz.ui.kit.Spot { x: l.at(us) - 1.0, y: 0.0, w: 3.0, h: l.h }, nz.ui.kit.black(0.55), nz.ui.kit.Mark { glass: true })
+        u.paint(nz.ui.kit.Spot { x: l.at(us), y: 0.0, w: 1.0, h: l.h }, nz.ui.kit.WARN)
+    } } }
+    if dragged_media(e) is .Some(m) { if target_at(e, p, l, m) is .None { if landing_at(e, p, l, m) is .Some(to) { if !to.over {
+        u.paint(nz.ui.kit.Spot { x: l.at(to.line_us), y: 0.0, w: 2.0, h: l.h }, nz.ui.kit.ACCENT)
+        let _ = u.see(nz.ui.kit.Seen { id: u.child_id("drop-line"), key: "drop-line", role: .Group })
+    } } } }
+    let text = nz.ui.time.format_time(head_time(e, p), nz.ui.time.tick_step(l.zoom) < 1.0)
+    let h = head_pill(e, p, l, text, mut u)
+    if e.playing { u.keep_moving() }
+    u.stack("playhead", w: .Fill, h: .Fill) { mut u =>
+        let orange = nz.ui.kit.Ink { rgb: 0xff694d }
+        u.paint(nz.ui.kit.Spot { x: h.x - 2.0, y: RULER_H - TICKS_BOTTOM, w: 4.0, h: sh }, nz.ui.kit.black(0.35), nz.ui.kit.Mark { radius: 1.0, glass: true })
+        u.paint(nz.ui.kit.Spot { x: h.x - 1.0, y: RULER_H - TICKS_BOTTOM, w: 2.0, h: sh }, nz.ui.kit.PLAYHEAD)
+        u.paint(nz.ui.kit.Spot { x: h.left, y: 3.0, w: h.w, h: 20.0 }, orange, nz.ui.kit.Mark { radius: 5.0 })
+        u.stack("point", w: .Fill, h: .Fill) { mut u =>
+            let c = h.left + h.w * 0.5
+            u.triangles([(c - 7.0, 22.0, c + 7.0, 22.0, c + 7.0, 26.0), (c - 7.0, 22.0, c + 7.0, 26.0, c - 7.0, 26.0), (c - 7.0, 26.0, c + 7.0, 26.0, c + 5.0, 29.0), (c - 7.0, 26.0, c + 5.0, 29.0, c - 5.0, 29.0), (c - 5.0, 29.0, c + 5.0, 29.0, c, 34.0)], orange)
+        }
+        u.stack("time", w: .Fill, h: .Fill) { mut u => u.write(nz.ui.kit.Spot { x: h.left, y: 6.0, w: h.w, h: 15.0 }, text, HEAD_TYPE) }
+        let _ = u.see(nz.ui.kit.Seen { id: u.child_id("playhead-time"), key: "playhead-time", role: .Text, name: text, value: "${head_time(e, p)}" })
+    }
+    if drag is .Some(d) { drag_tip(e, p, l, d, mut u) }
+}
+
+/// What a drag comes to, beside the edge being dragged: the start for a move, the length for a trim, the fade for a fade.
+priv fn drag_tip(e: nz.ui.Editor, p: nz.model.Project, l: Places, d: Drag, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let look = nz.ui.kit.Type { size: 11.0, weight: .Medium, tabular: true }
+    let min = min_us(p)
+    let (text, at, before): (str, i64, bool) = ("", 0, false)
+    if d.mode.fades() {
+        let us = drag_fade(d)
+        before = d.mode is .FadeOut
+        at = if before { d.clip.end_us() - us } else { d.clip.start_us + us }
+        text = "${if before { "Fade out" } else { "Fade in" }} ${nz.ui.time.format_duration(us)}"
+    } else {
+        let layout = main_layout(p, d, min)
+        let t = ghost_timing(p, d, layout, min)
+        before = d.mode is .TrimR
+        at = if before { t.start_us + t.duration_us } else { t.start_us }
+        let slot: Option<i64> = if layout is .Some(m) { m.slot_us } else { .None }
+        text = if d.mode is .Move { nz.ui.time.format_time(slot ?? t.start_us) } else { nz.ui.time.format_duration(t.duration_us) }
+    }
+    let w = std.f32.ceil(u.width_of(text, look)) + 12.0
+    let x = l.at(at) - (if before { w } else { 0.0 })
+    u.put("drag-tip", nz.ui.kit.Spot { x: larger(0.0, x), y: 2.0, w, h: 17.75 }, nz.ui.kit.Lay { radius: 6.0, fill: nz.ui.kit.black(0.8).over(nz.ui.kit.WELL) }) { mut u =>
+        u.write(nz.ui.kit.Spot { x: 6.0, y: 2.0, w, h: 13.75 }, text, look)
+        let _ = u.see(nz.ui.kit.Seen { id: u.place().id, key: "drag-says", role: .Text, name: text })
+    }
+}
+
+/// A scroll bar, whose thumb shows while the pointer is over the lanes.
+priv fn bar(e: nz.ui.Editor, l: Places, across: bool, at: nz.ui.kit.Spot, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.timeline
+    let b = bar_of(l, across)
+    let key = if across { "across" } else { "down" }
+    u.put("bar-$key", at, nz.ui.kit.Lay {}) { mut u =>
+        let held = s.bar is .Some(x) && x.across == across
+        let grip = if across { nz.ui.kit.Spot { x: b.at, y: 0.0, w: b.size, h: BAR } } else { nz.ui.kit.Spot { x: 0.0, y: b.at, w: BAR, h: b.size } }
+        u.put("thumb", grip, nz.ui.kit.Lay {}) { mut u =>
+            let over = u.v.hover_within(u.place().id)
+            if s.over || held || over { u.paint(nz.ui.kit.Spot { x: 2.0, y: 2.0, w: grip.w - 4.0, h: grip.h - 4.0 }, nz.ui.kit.white(if over || held { 0.28 } else { 0.16 }), nz.ui.kit.Mark { radius: 3.0 }) }
+            u.touch("grip", nz.ui.kit.Lay { w: .Fill, h: .Fill }, { t => match t.kind {
+                .Down { .. } => nz.ui.kit.Took<nz.ui.Msg>.Say(me(.BarTo { across, start: true, at: if across { t.left + t.x } else { t.top + t.y } }))
+                .Move => if held { .Say(me(.BarTo { across, start: false, at: if across { t.left + t.x } else { t.top + t.y } })) } else { .No }
+                .Up | .Cancel => .Say(me(.BarDone))
+                _ => .No
+            } })
+        }
+    }
+}

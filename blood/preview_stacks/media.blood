@@ -1,0 +1,104 @@
+/// The media of the measurements and what Nuzky prepares from them.
+namespace nz.preview_stacks
+
+/// Part of the folder's name: raise it when the media made here change.
+priv const MADE: str = "1"
+const LUT: str = "0123456789abcdef"
+
+bundle Making = { nz.engine.render.Rendering, std.sys.Process, std.sys.Stdio }
+
+priv fn ffmpeg(args: [str]) needs { std.sys.Process } fails { nz.engine.Error } {
+    let command = std.sys.command("ffmpeg")
+    for arg in ["-v", "error", "-y"] { command.args.push(arg.clone()) }
+    for arg in args { command.args.push(arg.clone()) }
+    let _ = std.sys.Process.run(command) catch {
+        std.sys.IoError { kind, .. } => fail nz.engine.Error.new("Running ffmpeg: $kind")
+        std.sys.Nonzero { output, .. } => fail nz.engine.Error.new("ffmpeg failed: ${output.stderr}")
+    }
+}
+
+fn wrong(e: std.sys.IoError) -> nz.engine.Error { nz.engine.Error.new("${e.path}: ${e.kind}") }
+
+/// Five seconds as a phone records them: HEVC stored sideways, shaken by hand, with grain, a green screen around a moving
+/// pattern that stands for the person. The 4K one is 10 bit HLG, the 1080p one 8 bit SDR, as Enhance needs.
+priv fn phone_video(folder: str, name: str, w: u32, h: u32, hdr: bool) needs { std.sys.Process, std.sys.Fs } fails { nz.engine.Error } {
+    let (stored, turned) = ("$folder/$name.stored.mov", "$folder/$name.part.mov")
+    let person = "testsrc2=s=${w / 4 * 2}x${h / 4 * 2}:r=30:d=5"
+    let screen = "color=0x18a048:s=${w + 64}x${h + 64}:r=30:d=5"
+    let shake = "crop=$w:$h:x='32+14*sin(n*0.9)+6*sin(n*2.3)':y='32+12*sin(n*1.1+1)'"
+    let colour = if hdr { ",scale=out_color_matrix=bt2020nc:out_range=tv,format=yuv420p10le" } else { ",format=yuv420p" }
+    let graph = "[0:v][1:v]overlay=x='(W-w)/2':y='(H-h)/2+20*sin(n/9)',$shake,noise=alls=8:allf=t$colour"
+    let tags = if hdr { ":colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" } else { "" }
+    ffmpeg([
+        "-f", "lavfi", "-i", screen, "-f", "lavfi", "-i", person, "-filter_complex", graph, "-c:v", "libx265", "-preset", "ultrafast", "-b:v",
+        if hdr { "40M" } else { "12M" }, "-x265-params", "log-level=error:keyint=60$tags", "-tag:v", "hvc1", stored.clone(),
+    ])?
+    ffmpeg(["-display_rotation:v:0", "-90", "-i", stored.clone(), "-c", "copy", turned.clone()])?
+    std.sys.Fs.remove(stored) catch { e => fail wrong(e) }
+    std.sys.Fs.rename(turned, "$folder/$name.mov") catch { e => fail wrong(e) }
+}
+
+/// The folder of the media, which are made once.
+fn folder() -> str needs { Making } fails { nz.engine.Error } {
+    let folder = "tmp-test/preview-stacks-blood-$MADE"
+    for name in ["cache", "luts"] { std.sys.Fs.make_dir_all("$folder/$name") catch { e => fail wrong(e) } }
+    if !nz.engine.files.exists("$folder/1080p.mov") {
+        std.sys.Stdio.eprintln("Making $folder/1080p.mov")
+        phone_video(folder, "1080p", 1920, 1080, false)?
+    }
+    if !nz.engine.files.exists("$folder/4K.mov") {
+        std.sys.Stdio.eprintln("Making $folder/4K.mov")
+        phone_video(folder, "4K", 3840, 2160, true)?
+    }
+    let lut = "LUT_3D_SIZE 33\n"
+    let step = [std.text.fmt_f64_fixed_ties_even(std.f32.pow(v.to_f32() / 32.0, 0.9).to_f64(), 5) for v in 0..33u32]
+    for b in 0..33u64 { for g in 0..33u64 { for r in 0..33u64 { lut.push("${step[r]} ${step[g]} ${step[b]}\n") } } }
+    nz.engine.files.write("$folder/luts/$LUT.cube", std.bytes.of_str(lut)) catch { e => fail wrong(e) }
+    folder
+}
+
+/// Whether the person stands at (x, y) of the upright picture, 0..1.
+priv fn on_person(x: f32, y: f32) -> bool {
+    let (dx, dy) = ((x - 0.5) / 0.24, (y - 0.55) / 0.36)
+    dx * dx + dy * dy < 1.0
+}
+
+priv fn stands(size: (u32, u32), i: u64) -> bool {
+    let w = size.0.to_u64()
+    on_person((i % w).to_f32() / size.0.to_f32(), (i / w).to_f32() / size.1.to_f32())
+}
+
+/// Each pixel four times.
+priv fn twice(rgba: [u8], size: (u32, u32)) -> Vec<u8> {
+    let (w, h) = (size.0.to_u64(), size.1.to_u64())
+    let out = Vec.with_capacity<u8>(rgba.len() * 4)
+    for y in 0..h * 2 { for x in 0..w * 2 { for c in 0..4u64 { out.push(rgba[(y / 2 * w + x / 2) * 4 + c]) } } }
+    out
+}
+
+/// Makes what the project's clips need before they show their looks, with stand-ins for the models.
+fn prepare(cache: str, project: nz.model.Project) needs { Making } fails { nz.engine.Error } {
+    for file in nz.engine.matte.missing(cache, project) {
+        nz.engine.matte.prepare(cache, file.asset, file.chunks, { _, size, _ => [if stands(size, i) { 1.0f32 } else { 0.0f32 } for i in 0..size.0.to_u64() * size.1.to_u64()] }, { _ => () })?
+    }
+    for file in nz.engine.object.missing(cache, project) { for track in file.1 { follow(cache, file.0, track)? } }
+    for file in nz.engine.stabilize.missing(cache, project) { nz.engine.stabilize.prepare(cache, file.asset, file.chunks, { _ => () })? }
+    for file in nz.engine.enhance.missing(cache, project) {
+        nz.engine.enhance.prepare(cache, file.asset, file.chunks, { rgba, size, _ => nz.engine.enhance.Made { rgba: twice(rgba, size), gain: 2.0 } }, { _ => () })?
+    }
+    for asset in project.assets { if nz.engine.proxy.wanted(asset.path)? { let _ = nz.engine.proxy.ensure_proxy(cache, asset.path, { _ => () })? } }
+}
+
+priv fn follow(cache: str, asset: nz.model.Asset, track: nz.engine.object.Track) needs { Making } fails { nz.engine.Error } {
+    let frames = nz.engine.object.Frames.open(asset, 256)?
+    defer nz.engine.object.Frames.close(move frames)
+    let (size, upright) = (frames.sizes()[0], frames.sizes()[1])
+    let alpha: Vec<u8> = [if stands(upright, i) { 255u8 } else { 0u8 } for i in 0..upright.0.to_u64() * upright.1.to_u64()]
+    let writer = nz.engine.object.Writer.new(cache, asset, track, size, track.chunks()[0])?
+    frames.start(.Mark { at_us: track.mark.at_us }, track.backward)?
+    while frames.next_frame()? is .Some(frame) {
+        if nz.engine.object.past(track, frame.0) { break }
+        let _ = writer.add(.{ t_us: frame.0, alpha: frames.stored(alpha), seen: .Sure })?
+    }
+    writer.finish(track.to)?
+}

@@ -1,0 +1,380 @@
+/// Speech recognition as the person set it, for Captions, Transcript and Tools: the spoken language and the model, how captions
+/// are cut, the recognition that runs, and the timeline's speech as it was last read.
+namespace nz.ui.speech
+
+/// Languages offered for recognition, as Whisper codes.
+pub const LANGUAGES: [(str, str); 10] = [("auto", "Detect automatically"), ("cs", "Czech"), ("sk", "Slovak"), ("en", "English"), ("de", "German"), ("pl", "Polish"), ("es", "Spanish"), ("fr", "French"), ("it", "Italian"), ("uk", "Ukrainian")]
+
+/// "English" for "en"; the code itself for a language Nuzky does not name.
+pub fn language_name(code: str) -> str { for (c, name) in LANGUAGES { if c == code { return name.clone() } }; code.clone() }
+
+/// Words per caption for whole phrases.
+pub const PHRASE: i64 = 12
+/// Why the choices wait while speech is recognised.
+pub const BUSY: str = "Wait for speech recognition to finish"
+
+/// The models the app downloads, smallest first.
+priv const MODELS: [str; 3] = ["base", "small", "large-v3-turbo-q5_0"]
+priv const PAUSE_SPEEDS: [f64; 4] = [2.0, 3.0, 4.0, 6.0]
+priv const DEFAULT_CUT_LEVEL: u8 = 3
+
+priv const LANGUAGE_KEY: str = "nuzky.speechLanguage"
+/// Where versions before 23 Dec 2026 kept the pick, which now stays in Nuzky's data folder for agents too.
+priv const OLD_MODEL_KEY: str = "nuzky.speechModel"
+priv const PAUSE_SPEED_KEY: str = "nuzky.pauseSpeed"
+
+/// What recognition was asked for: captions in a look, over some clips or the whole video, or the transcript, of every heard
+/// file with `refresh`. `any_model` goes on with a model that writes nonsense in the language heard.
+pub struct Wanted { pub captions: Option<nz.ui.text_style.CaptionLook> = .None, pub refresh: bool = false, pub clip_ids: Option<Vec<str>> = .None, pub any_model: bool = false }
+
+pub struct State {
+    pub model: str = "large-v3-turbo-q5_0"
+    /// Until the person picks one, each video is recognised in the language heard in it.
+    pub language: str = "auto"
+    /// 1 to 3 words per caption, `PHRASE` for whole phrases, or 0 for what suits the video.
+    pub caption_words: i64 = 0
+    /// The most lines new captions wrap into, 0 for what suits the video; None keeps the look's.
+    pub caption_lines: Option<i64> = .None
+    /// The look of new captions while none are on the timeline, font included; None is the first built-in style.
+    pub look: Option<nz.ui.text_style.CaptionLook> = .None
+    /// The project a style was picked in, over the look its template gave it.
+    pub look_for: Option<str> = .None
+    /// Generate captions the whole video although clips are selected, until others are selected.
+    pub whole: bool = false
+    /// Counts changes to the stored transcripts and prepared sound.
+    pub stored: u64 = 0
+    pub models: Vec<nz.app.speech.SpeechModel> = []
+    pub models_error: Option<str> = .None
+    /// MB recognition still has to download for the model and the language picked, while known.
+    pub missing_mb: Option<u32> = .None
+    /// The language the captions' speech was recognised in, by code.
+    pub spoken: Option<str> = .None
+    pub cut_level: Option<u8> = .None
+    pub pause_speed: Option<f64> = .None
+    /// The timeline's speech as last read for the open project, or why it could not be.
+    pub view: Option<nz.app.transcript.TranscriptView> = .None
+    pub view_error: Option<str> = .None
+    /// What `view` was read for, and what is being read.
+    viewed: str = ""
+    reading: Option<str> = .None
+    picks: u64 = 0
+    saving: u64 = 0
+    unsaved: bool = false
+    held: Vec<Wanted> = []
+    /// What each job was asked for and in which project, so Try again repeats it there.
+    asked: Vec<(str, Wanted, str)> = []
+    selected: Vec<str> = []
+    lengths: Vec<(str, i64, u64)> = []
+}
+
+pub enum Msg {
+    Language { code: str }
+    Model { id: str }
+    Words { n: i64 }
+    Lines { n: i64 }
+    Whole { on: bool }
+    /// The look for new captions, made for 1080p like a preset.
+    Look { look: Box<nz.ui.text_style.CaptionLook> }
+    Models
+    Spoken
+    Start { what: Box<Wanted> }
+    Retry { job: str, any_model: bool }
+    UseModel { id: str, job: str }
+    /// The answers these wait for.
+    Follow { picks: u64, language: str, then: Option<Box<Wanted>> }
+    Kept
+    Go { what: Box<Wanted> }
+    Going { what: Box<Wanted> }
+    Weak { job: str, message: str }
+    Level
+    View { at: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Speech(m)) }
+
+/// Starts recognition; it goes on in the message's own time: the model Nuzky would use is asked for first, then the edits made
+/// before go in.
+pub fn start(mut e: nz.ui.Editor, move what: Wanted) {
+    if what.captions is .Some(_) && e.locked() { return }
+    if e.screens.speech.saving > 0 { e.screens.speech.held.push(move what); return }
+    follow(mut e, .Some(Box.new(move what)))
+}
+
+/// Captions, Transcript and the AI's question to download a model use the one picked, else the one Nuzky chooses.
+pub fn follow(mut e: nz.ui.Editor, move then: Option<Box<Wanted>>) {
+    let language = e.screens.speech.language.clone()
+    if e.screens.speech.unsaved { if then is .Some(what) { e.when_idle(me(.Go { what: what.clone() })) }; return }
+    if e.stored.text(OLD_MODEL_KEY) is .Some(old) {
+        for m in MODELS { if m == old { e.ask_app(.PickSpeechModel { model: old.clone(), language: language.clone() }, me(.Kept)) } }
+        e.stored.remove(OLD_MODEL_KEY)
+    }
+    e.ask_app(.SpeechSetup { language: language.clone() }, me(.Follow { picks: e.screens.speech.picks, language, then }))
+}
+
+/// Picks the model for Captions, Transcript and agents and remembers it.
+pub fn set_model(mut e: nz.ui.Editor, id: str) {
+    e.screens.speech.picks += 1
+    e.screens.speech.saving += 1
+    e.screens.speech.model = id.clone()
+    e.ask_app(.PickSpeechModel { model: id.clone(), language: e.screens.speech.language.clone() }, me(.Kept))
+}
+
+/// The style new captions start from: the first built-in one, in the font the captions there have.
+pub fn first_look() -> nz.ui.text_style.CaptionLook {
+    let all = nz.model.edit.caption_presets()
+    let p = all[0].clone()
+    p.style.font_family = .None
+    nz.ui.text_style.CaptionLook { style: p.style, anim_in: p.anim_in, anim_out: p.anim_out }
+}
+
+/// The look that waits for Generate while there are no captions, made for 1080p: the one picked, or in a project made from a
+/// template the captions of the template until one is picked.
+pub fn pending(e: nz.ui.Editor) -> nz.ui.text_style.CaptionLook {
+    if e.snap is .Some(s) {
+        let picked_here = e.screens.speech.look_for == .Some(s.session_epoch.clone())
+        if s.project.caption_look is .Some(l) && !picked_here {
+            return nz.ui.text_style.CaptionLook { style: nz.ui.presets.scale_style(l.style, 1.0 / s.project.canvas.unit().to_f64()), anim_in: l.anim_in, anim_out: l.anim_out }
+        }
+    }
+    if e.screens.speech.look is .Some(l) { l.clone() } else { first_look() }
+}
+
+/// The look Generate gives: that of the captions on the timeline, or the one waiting, with the lines chosen.
+pub fn caption_look(e: nz.ui.Editor, on_timeline: Option<nz.ui.text_style.CaptionLook>) -> nz.ui.text_style.CaptionLook {
+    let look: nz.ui.text_style.CaptionLook = if on_timeline is .Some(l) { l.clone() } else {
+        let p = pending(e)
+        nz.ui.text_style.CaptionLook { style: nz.ui.presets.scale_style(p.style, e.unit().to_f64()), anim_in: p.anim_in, anim_out: p.anim_out }
+    }
+    let lines: i64 = e.screens.speech.caption_lines ?? (if look.style.max_lines is .Some(n) { n.to_i64() } else { 0 })
+    look.style.max_lines = if lines > 0 { .Some(lines.to_u8()) } else { .None }
+    look
+}
+
+/// The recognition that runs: captions and transcripts share one slot.
+pub fn running(e: nz.ui.Editor) -> Option<view nz.app.api.JobEvent> from { e } {
+    for i in 0..e.jobs.len() { if e.jobs[i].status == "running" && (e.jobs[i].kind == "captions" || e.jobs[i].kind == "transcript") { return .Some(e.jobs[i]) } }
+    .None
+}
+
+/// The last job of a kind.
+pub fn last(e: nz.ui.Editor, kind: str) -> Option<view nz.app.api.JobEvent> from { e } {
+    let n = e.jobs.len()
+    for i in 0..n { if e.jobs[n - 1 - i].kind == kind { return .Some(e.jobs[n - 1 - i]) } }
+    .None
+}
+
+/// Why the timeline cannot be transcribed, None when it can.
+pub fn blocker(e: nz.ui.Editor) -> Option<str> { if e.snap is .Some(s) { nz.ui.project_status.speech_blocker(s.project) } else { .None } }
+
+/// "2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s": what Remove retakes and pauses cuts, None when nothing;
+/// `pauses` counts the pauses over the view's pause length.
+pub fn cleanup_summary(v: nz.app.transcript.TranscriptView, pauses: u64) -> Option<str> {
+    let parts: Vec<str> = []
+    if v.retakes > 0 { parts.push(nz.ui.usage.counted(v.retakes, "retake")) }
+    if v.fillers > 0 { parts.push(nz.ui.usage.counted(v.fillers, "filler word")) }
+    if v.hesitations.len() > 0 { parts.push(nz.ui.usage.counted(v.hesitations.len(), "hesitation")) }
+    if pauses > 0 { parts.push("pauses over ${nz.ui.time.format_duration(v.tightness.pause_us)}") }
+    if parts.is_empty() { .None } else { .Some(nz.ui.usage.listed(parts)) }
+}
+
+/// Whether a screen that shows the timeline's speech is in view.
+priv fn shows_view(e: nz.ui.Editor) -> bool { e.shows_tab(.Tools) || e.shows_tab(.Transcript) }
+
+priv fn view_key(e: nz.ui.Editor) -> str {
+    let .Some(s) = e.snap else { return "" }
+    let q: view State = e.screens.speech
+    "${s.session_epoch} ${s.revision} ${q.cut_level ?? 0} ${nz.ui.numbers.short(q.pause_speed ?? 0.0, 2)} ${q.stored} ${std.text.join(s.missing, ";")}"
+}
+
+/// Reads the timeline's speech again when an edit, recognition or a move of the slider changed what it says, one request at a
+/// time and only while a screen shows it.
+pub fn read_view(mut e: nz.ui.Editor) {
+    if !shows_view(e) || e.snap is .None || e.screens.speech.reading is .Some(_) { return }
+    let .Some(level) = e.screens.speech.cut_level else { return }
+    let at = view_key(e)
+    if at == e.screens.speech.viewed { return }
+    e.screens.speech.reading = .Some(at.clone())
+    let speed: Option<f32> = if e.screens.speech.pause_speed is .Some(x) { .Some(x.to_f32()) } else { .None }
+    e.ask_app(.TranscriptView { level, speed }, me(.View { at }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Language { code } => {
+            e.stored.set(LANGUAGE_KEY, code)
+            e.screens.speech.language = code.clone()
+            e.screens.speech.missing_mb = .None
+            e.ask(.PickSpeechLanguage { language: code })
+            follow(mut e, .None)
+        }
+        .Model { id } => { e.screens.speech.missing_mb = .None; set_model(mut e, id); follow(mut e, .None) }
+        .Words { n } => e.screens.speech.caption_words = n
+        .Lines { n } => e.screens.speech.caption_lines = .Some(n)
+        .Whole { on } => e.screens.speech.whole = on
+        .Look { look } => { e.screens.speech.look = .Some(look.take()); e.screens.speech.look_for = e.epoch() }
+        .Models => e.ask_app(.SpeechModels, me(.Models))
+        .Spoken => e.ask_for(.SpeechLanguage, me(.Spoken))
+        .Start { what } => start(mut e, what.take())
+        .Retry { job, any_model } => {
+            let again: Option<Wanted> = .None
+            for a in e.screens.speech.asked { if a.0 == job && a.2 == (e.epoch() ?? "") { again = .Some(a.1.clone()) } }
+            if move again is .Some(what) { what.any_model = what.any_model || any_model; start(mut e, move what) }
+        }
+        .UseModel { id, job } => { set_model(mut e, id); update(mut e, .Retry { job, any_model: false }) }
+        .Go { what } => {
+            let q: view State = e.screens.speech
+            let (model, language) = (q.model.clone(), q.language.clone())
+            let w = what.view().to_owned()
+            let request: nz.app.api.Request = if w.captions is .Some(look) {
+                .StartCaptions { request: nz.app.speech.CaptionRequest { model, language, style: look.style.clone(), anim_in: look.anim_in, anim_out: look.anim_out, max_words: max_words(q.caption_words), clip_ids: w.clip_ids.clone() }, any_model: w.any_model, expected_epoch: e.epoch() }
+            } else { .StartTranscript { model, language, refresh: w.refresh, any_model: w.any_model, expected_epoch: e.epoch() } }
+            e.ask_for(move request, me(.Going { what }))
+        }
+        _ => ()
+    }
+}
+
+/// The most words Generate puts in a caption for the choice `words`; None for what suits the video.
+pub fn max_words(words: i64) -> Option<u8> { if words > 0 { .Some(words.to_u8()) } else { .None } }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Models => match move answer {
+            .SpeechModels(all) => { e.screens.speech.models = all; e.screens.speech.models_error = .None }
+            .Failed { message } => e.screens.speech.models_error = .Some(nz.ui.plain.text(message))
+            _ => ()
+        }
+        .Spoken => e.screens.speech.spoken = if move answer is .SpeechLanguage(code) { code } else { .None }
+        .Kept => {
+            if e.screens.speech.saving > 0 { e.screens.speech.saving -= 1 }
+            if answer is .Failed { message } { e.screens.speech.unsaved = true; e.error(message) } else { e.screens.speech.unsaved = false }
+            if e.screens.speech.saving == 0 { for what in std.mem.take(mut e.screens.speech.held) { follow(mut e, .Some(Box.new(what.clone()))) } }
+        }
+        .Follow { picks, language, then } => {
+            if move answer is .SpeechSetup(setup) {
+                if picks == e.screens.speech.picks && language == e.screens.speech.language {
+                    e.screens.speech.model = setup.picked ?? setup.automatic
+                    let missing = setup.voice_detector_missing_mb + setup.word_timing_missing_mb
+                    for m in setup.models { if m.id == e.screens.speech.model { missing += m.missing_mb } }
+                    e.screens.speech.missing_mb = .Some(missing)
+                }
+            }
+            if move then is .Some(what) { e.when_idle(me(.Go { what })) }
+        }
+        .Going { what } => match move answer {
+            .StartCaptions(job) | .StartTranscript(job) => e.screens.speech.asked.push((job, what.take(), e.epoch() ?? ""))
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Weak { job, message } => offer_better(mut e, job, message, if move answer is .SpeechModels(all) { all } else { [] })
+        .Level => match move answer {
+            .CutLevel(l) => { e.screens.speech.cut_level = .Some(l.level); read_view(mut e) }
+            _ => if e.screens.speech.cut_level is .None { e.screens.speech.cut_level = .Some(DEFAULT_CUT_LEVEL); read_view(mut e) }
+        }
+        .View { at } => {
+            e.screens.speech.reading = .None
+            let here = e.snap is .Some(s) && at.starts_with("${s.session_epoch} ")
+            if here {
+                e.screens.speech.viewed = at
+                match move answer {
+                    .TranscriptView(v) => { e.screens.speech.view = .Some(v); e.screens.speech.view_error = .None }
+                    .Failed { message } => { e.screens.speech.view = .None; e.screens.speech.view_error = .Some(nz.ui.plain.text(message)) }
+                    _ => ()
+                }
+            }
+            read_view(mut e)
+        }
+        _ => ()
+    }
+}
+
+/// The model used and the better one a job names when it stopped with MODEL_WEAK; none for any other failure.
+priv fn weak_models(message: str) -> Vec<str> {
+    let at = message.find("MODEL_WEAK: ") catch { std.NotFound { .. } => return [] }
+    let out: Vec<str> = []
+    let rest = "${message[at..message.len()]}"
+    for part in rest.split("(") {
+        let end = part.find(")") catch { std.NotFound { .. } => continue }
+        let id = "${part[0..end]}"
+        if id != "" && !id.contains(" ") { out.push(id) }
+    }
+    out
+}
+
+/// Offers the better model after a job stopped because the one used writes nonsense in the language heard, or going on with
+/// the one used.
+priv fn offer_better(mut e: nz.ui.Editor, job: str, message: str, models: Vec<nz.app.speech.SpeechModel>) {
+    let named = weak_models(message)
+    if named.len() < 2 { return }
+    let (used, better) = (named[0].clone(), named[1].clone())
+    let (used_name, better_name) = (used.clone(), better.clone())
+    let download: Option<u32> = .None
+    for m in models {
+        if m.id == used { used_name = m.label.clone() }
+        if m.id == better { better_name = m.label.clone(); if !m.downloaded { download = .Some(m.size_mb) } }
+    }
+    let at = message.find("MODEL_WEAK") catch { std.NotFound { .. } => 0 }
+    let first = if download is .Some(mb) { "Download $better_name ($mb MB)" } else { "Use $better_name" }
+    e.cmds.toast(nz.ui.plain.text("${message[at..message.len()]}"), nz.ui.kit.ToastSpec<nz.ui.Msg> {
+        kind: .Warning, tag: "speech-retry:$job", action: .Some((first, me(.UseModel { id: better, job: job.clone() }))), secondary: .Some(("Use $used_name anyway", me(.Retry { job: job.clone(), any_model: true }))),
+    })
+}
+
+priv fn failed(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    e.tell_itself(j.id)
+    let message = (j.message ?? "").clone()
+    if weak_models(message).len() >= 2 { e.ask_app(.SpeechModels, me(.Weak { job: j.id.clone(), message })); return }
+    e.cmds.toast("${if j.kind == "captions" { "Captions" } else { "Transcript" }} failed: ${nz.ui.plain.text(message)}", nz.ui.kit.ToastSpec<nz.ui.Msg> {
+        kind: .Error, tag: "speech-retry:${j.id}", action: .Some(("Try again", me(.Retry { job: j.id.clone(), any_model: false }))),
+    })
+}
+
+/// Nobody picked a clip that was just added, nor the first piece of one cut up, so Generate then captions the whole video.
+priv fn follow_selection(mut e: nz.ui.Editor, edited: bool) {
+    let same = e.screens.speech.selected == e.selection
+    let now: Vec<(str, i64, u64)> = []
+    if e.snap is .Some(s) { for id in e.selection { if nz.ui.project.find(s.project, id) is .Some(f) { now.push((id.clone(), f.clip.duration_us, f.track.clips.len())) } } }
+    if edited {
+        let cut_up = false
+        for n in now { for was in e.screens.speech.lengths { if was.0 == n.0 && n.1 < was.1 && n.2 > was.2 { cut_up = true } } }
+        if !e.selection.is_empty() && (!same || cut_up) { e.screens.speech.whole = true }
+    } else if !same { e.screens.speech.whole = false }
+    e.screens.speech.selected = e.selection.clone()
+    e.screens.speech.lengths = move now
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => {
+            if e.stored.text(LANGUAGE_KEY) is .Some(kept) { for (code, _) in LANGUAGES { if code == kept { e.screens.speech.language = code.clone(); e.ask(.PickSpeechLanguage { language: code.clone() }) } } }
+            if e.stored.text(PAUSE_SPEED_KEY) is .Some(kept) { let v = nz.ui.numbers.parse(kept); for s in PAUSE_SPEEDS { if s == v { e.screens.speech.pause_speed = .Some(v) } } }
+            follow(mut e, .None)
+            e.ask_app(.CutLevel, me(.Level))
+        }
+        .Opened => {
+            e.screens.speech.view = .None
+            e.screens.speech.view_error = .None
+            e.screens.speech.viewed = ""
+            e.screens.speech.spoken = .None
+            for a in e.screens.speech.asked { e.cmds.retract("speech-retry:${a.0}") }
+            follow_selection(mut e, true)
+            e.screens.speech.whole = false
+        }
+        .Revised => { follow_selection(mut e, true); read_view(mut e) }
+        .Selected => follow_selection(mut e, false)
+        .Library => read_view(mut e)
+        .Job(j) => {
+            if j.kind == "captions" || j.kind == "transcript" {
+                if j.status == "failed" { failed(mut e, j) }
+                if j.status != "running" { e.ask_app(.SpeechModels, me(.Models)); follow(mut e, .None) }
+            }
+            if j.kind == "speech-model" && j.status != "running" { follow(mut e, .None) }
+        }
+        .Event(what) => match what {
+            .TranscriptsChanged | .AudioReady { .. } => { e.screens.speech.stored += 1; e.ask_for(.SpeechLanguage, me(.Spoken)); read_view(mut e) }
+            .CutLevelChanged => e.ask_app(.CutLevel, me(.Level))
+            _ => ()
+        }
+        _ => ()
+    }
+}
