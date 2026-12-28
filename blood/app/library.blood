@@ -1,37 +1,62 @@
-/// The projects of the home screen and their collections.
+/// The home screen's library: every project file with what stops it from opening, collections, posters, the Trash with Undo, and
+/// search through what was said in the projects.
 namespace nz.app.library
 
-@derive(Eq) pub struct Collection { pub id: str, pub name: str }
+/// What the system calls the place deleted files go to.
+pub fn trash_name() -> str { if std.os.target() is .Windows { "Recycle Bin" } else { "Trash" } }
+/// Undo in the toast brings a project back until it really goes to the Trash.
+priv const TRASH_DELAY_NS: u64 = 30_000_000_000
+/// A project closed a moment ago keeps its lock until its listener for agents and its last work end.
+priv const CLOSING_NS: u64 = 2_000_000_000
+priv const MAX_COLLECTION_NAME: u64 = 60
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Collection { pub id: str, pub name: str }
+
+/// `library.json`: what the project files themselves do not hold.
+@derive(nz.serde.Serde, Default, Eq, Show)
+@nz.serde.Serde(plain: true)
+struct Index {
+    @nz.serde.Serde(default: true)
+    collections: Vec<Collection>
+    /// The collection of each project, by project path.
+    @nz.serde.Serde(default: true)
+    members: nz.serde.Sorted<str>
+    /// Projects opened from outside the projects folder.
+    @nz.serde.Serde(default: true)
+    external: Vec<str>
+}
 
 /// A project on the home screen.
-@derive(Eq) pub struct Entry {
+@derive(Eq, Show) pub struct Entry {
     pub path: str
     pub name: str
     pub modified_ms: u64
-    pub duration_us: i64
+    pub duration_us: i64 = 0
     /// Canvas size; 0 for a project that cannot be read.
-    pub width: u32
-    pub height: u32
+    pub width: u32 = 0
+    pub height: u32 = 0
     /// The cover the card shows instead of a frame, in that cover's shape.
-    pub cover: Option<nz.model.ThumbnailFormat>
+    pub cover: Option<nz.model.ThumbnailFormat> = .None
     /// The poster cache key: a new one draws its picture again.
-    pub poster: str
+    pub poster: str = ""
     pub collection: Option<str>
     /// `broken`: the file cannot be read. `newer`: only the newer Nuzky that saved it can read it. `busy`: another Nuzky
     /// window or an agent has it open. `missing`: some of its media files are gone. `empty`: nothing on the timeline.
     pub state: Option<str>
-    pub missing: u64
+    pub missing: u64 = 0
     /// Why a broken or newer project cannot be read.
-    pub error: Option<str>
+    pub error: Option<str> = .None
     /// The folder of the CapCut draft it was opened from.
-    pub imported_from: Option<str>
+    pub imported_from: Option<str> = .None
     /// When that draft was last saved before it was opened, in milliseconds since 1970.
-    pub draft_modified_ms: Option<i64>
+    pub draft_modified_ms: Option<i64> = .None
     /// How many timelines it has; the length and size are those of the open one.
     pub timelines: u64
 }
 
-@derive(Eq) pub struct Listing {
+@derive(Eq, Show) pub struct Listing {
     pub projects: Vec<Entry>
     pub collections: Vec<Collection>
     /// Set when the collections could not be read.
@@ -39,40 +64,552 @@ namespace nz.app.library
 }
 
 /// What Undo needs to bring a deleted collection back.
-@derive(Eq) pub struct DeletedCollection {
+@derive(Eq, Show) pub struct DeletedCollection {
     pub collection: Collection
     /// Where it was in the list.
     pub position: u64
     pub paths: Vec<str>
 }
 
-/// Where words of a search were said: the project and its timeline time.
-@derive(Eq) pub struct SaidHit {
-    pub path: str
-    pub start_us: i64
-    pub before: str
-    pub text: str
-    pub after: str
+/// How the library moves things to the system's Trash.
+pub shareable service Trash {
+    /// Moves a file or folder of the project at `project`, the project itself first, to the Trash.
+    fn to_trash(path: str, project: str) fails { nz.model.Error }
 }
 
-@derive(Eq) pub struct Said {
-    pub hits: Vec<SaidHit>
-    /// Projects with speech that is not transcribed, so only their names were searched.
-    pub untranscribed: Vec<str>
-    /// How many projects have a transcript to search.
-    pub transcribed: u64
+/// A project moved to the Trash and hidden from the list, and which move it was, so the timer of a move that was undone never
+/// takes a later one. Without one the file is on its way to the Trash, when Undo can no longer bring it back and a list must
+/// still not show it.
+@derive(Eq) struct Hidden { path: str, by: Option<u64> }
+
+/// `share` gives another handle, as for a thread; each is released.
+pub struct Library {
+    priv state: nz.app.State
+    priv cache: str
+    /// Whether the app keeps chats (`nz.app.agent_panel.chats_dir`), which keep an empty project and go to the Trash with the
+    /// project.
+    priv chats: bool
+    /// Whether listing removes the empty untitled projects nobody has open.
+    priv remove_empty: bool
+    /// Held while `library.json` is read or changed.
+    priv index: std.sync.Shared<std.sync.Mutex<()>>
+    pending_trash: std.sync.Shared<std.sync.Mutex<Vec<Hidden>>>
+    priv trash_moves: std.sync.Shared<std.sync.Atomic<u64>>
+    said: std.sync.Shared<std.sync.Mutex<SaidBefore>>
+    posters: std.sync.Shared<std.sync.Mutex<Posters>>
 }
 
-/// A project's picture on its card.
-@derive(Eq) pub struct ProjectPoster {
-    /// A PNG data URL.
-    pub url: str
-    pub width: u32
-    pub height: u32
-    /// A cover drawn before the person is found in its frame or cut out of it. It is not kept on disk, and the home screen
-    /// asks for it again when it lists the projects; it is the same picture until the person's outlines or mask are made.
-    pub provisional: bool
+/// What changing `library.json` takes.
+pub bundle Indexing = { nz.session.network.Reading, std.sys.Clock }
+
+/// What listing the projects takes.
+pub bundle Shelving = { nz.session.Saving, nz.foreign.Native, nz.engine.Kept }
+
+/// `cache` is Nuzky's cache, where posters are kept and person outlines are found.
+pub fn Library.new(state: nz.app.State, cache: str, chats: bool, remove_empty: bool) -> Library {
+    Library {
+        state: state.share(),
+        cache: cache.clone(),
+        chats,
+        remove_empty,
+        index: std.sync.Shared.new_mutex(()),
+        pending_trash: std.sync.Shared.new_mutex(Vec.new<Hidden>()),
+        trash_moves: std.sync.Shared.new(std.sync.Atomic.new(0u64)),
+        said: std.sync.Shared.new_mutex(SaidBefore.new()),
+        posters: std.sync.Shared.new_mutex(Posters.new()),
+    }
 }
+
+pub fn Library.share(l: Library) -> Library {
+    Library {
+        state: l.state.share(),
+        cache: l.cache.clone(),
+        chats: l.chats,
+        remove_empty: l.remove_empty,
+        index: l.index.share(),
+        pending_trash: l.pending_trash.share(),
+        trash_moves: l.trash_moves.share(),
+        said: l.said.share(),
+        posters: l.posters.share(),
+    }
+}
+
+pub fn Library.release(move l: Library) needs { std.sys.Fs } {
+    let Library { state, index, pending_trash, trash_moves, said, posters, .. } = move l
+    nz.app.State.release(move state)
+    std.sync.Shared.release_mutex(move index)
+    std.sync.Shared.release_mutex(move pending_trash)
+    std.sync.Shared.release_atomic(move trash_moves)
+    std.sync.Shared.release_mutex_with(move said) { move s => SaidBefore.release(move s) }
+    std.sync.Shared.release_mutex_with(move posters) { move p => Posters.release(move p) }
+}
+
+fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
 
 /// The path a project is known by: canonical where it exists, so every list and the editor agree.
 pub fn key(path: str) -> str needs { nz.sys.Machine } { nz.sys.Machine.real_path(path) ?? path.clone() }
+
+priv fn index_path() -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.session.files.join(nz.session.store.data_dir(), "library.json") }
+
+priv fn is_project(path: str) -> bool { nz.engine.files.extension(path) is .Some(x) && x == nz.session.store.EXTENSION }
+
+/// Every project Nuzky lists: those in the projects folder and those opened from elsewhere, there or not.
+pub fn known_projects() -> Vec<str> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let index = match try std.sys.Fs.read(index_path()) {
+        .Ok(bytes) => match nz.session.decoded<Index>(bytes) {
+            .Ok(index) => index
+            .Err(why) => fail failed(why).context("Reading library.json")
+        }
+        .Err(e) => if e.kind is .NotFound { std.Default.default<Index>() } else { fail nz.session.files.io(e).context("Reading library.json") }
+    }
+    let projects = index.external.clone()
+    let dir = nz.session.store.projects_dir()
+    let found = std.sys.Fs.list(dir) catch { e => fail nz.session.files.io(e).context("Reading the projects folder") }
+    for entry in found { if is_project(entry.name) { projects.push(nz.session.files.join(dir, entry.name)) } }
+    projects
+}
+
+/// When a file was last changed, in nanoseconds since 1970.
+fn modified(about: std.sys.Stat) -> u64 { std.num.max(about.modified.ns, 0).to_u64() }
+
+/// Nothing to lose: the name it was created with, no media, no clips and no corrections.
+priv fn pristine(project: nz.model.Project) -> bool {
+    project.name == nz.model.UNTITLED_PROJECT && project.assets.is_empty() && !project.has_timelines() && project.word_corrections.is_empty()
+        && project.tracks.all({ t => t.clips.is_empty() })
+}
+
+fn is_busy(why: nz.model.Error) -> bool { why.message.starts_with("PROJECT_BUSY") }
+
+priv fn busy(path: str) -> bool needs { std.sys.Fs, nz.sys.Machine } {
+    match move try nz.session.lock_project(path, false) {
+        .Ok(lock) => {
+            std.sys.Fs.close_quiet(move lock)
+            false
+        }
+        .Err(why) => is_busy(why)
+    }
+}
+
+/// The index, or an empty one with a notice when it is not valid; that file is kept aside. A file that cannot be read is a
+/// failure, so that nothing writes over the collections in it.
+priv fn read_index() -> (Index, Option<str>) needs { nz.session.network.Reading } fails { nz.model.Error } {
+    let path = index_path()
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(bytes) => bytes
+        .Err(e) => {
+            if e.kind is .NotFound { return (std.Default.default<Index>(), .None) }
+            let why = nz.session.files.io(e).message
+            std.Log.error("Cannot read $path: $why")
+            fail failed("Your collections could not be read ($why).")
+        }
+    }
+    let why = match nz.session.decoded<Index>(bytes) { .Ok(index) => return (index, .None), .Err(why) => why }
+    let aside = nz.session.store.sidecar(path, ".unreadable-${nz.model.edit.Ids.new_id()}")
+    std.Log.error("$path is not valid ($why); keeping it as $aside")
+    std.sys.Fs.rename(path, aside) catch { e => fail nz.session.files.io(e).context("Your collections could not be read") }
+    let name = nz.session.files.file_name(aside) ?? ""
+    (std.Default.default<Index>(), .Some("Your collections could not be read, so projects show without them. The old file was kept as $name."))
+}
+
+/// The index for showing: without collections, and saying why, when it cannot be read.
+fn Library.shown_index(l: Library) -> (Index, Option<str>) needs { nz.session.network.Reading } {
+    match l.index.with_mutex({ mut _ => try read_index() }) { .Ok(read) => read, .Err(why) => (std.Default.default<Index>(), .Some(why.full())) }
+}
+
+/// A change of `library.json`.
+enum Change {
+    AddCollection(Collection)
+    RenameCollection { id: str, name: str }
+    RemoveCollection { id: str }
+    RestoreCollection(DeletedCollection)
+    /// Puts projects into a collection, or takes them out of theirs.
+    Collect { paths: Vec<str>, into: Option<str> }
+    /// Puts projects into the collection of another one, if it is in any.
+    Follow { of: str, paths: Vec<str> }
+    /// Lists a project opened from elsewhere.
+    Remember { path: str }
+    /// A project that is gone.
+    Forget { path: str }
+}
+
+/// Makes `change`, and answers the collection it took away.
+fn Library.update(l: Library, change: Change) -> Option<DeletedCollection> needs { Indexing } fails { nz.model.Error } {
+    l.index.with_mutex({ mut _ =>
+        let (index, _) = read_index()?
+        let gone = index.apply(change)?
+        write_index(index)?
+        gone
+    })
+}
+
+priv fn Index.place(index: Index, id: str) -> u64 fails { nz.model.Error } {
+    let .Some(at) = index.collections.find_index({ c => c.id == id }) else { fail failed("That collection no longer exists.") }
+    at
+}
+
+fn Index.apply(mut index: Index, change: Change) -> Option<DeletedCollection> fails { nz.model.Error } {
+    match change {
+        .AddCollection(asked) => index.collections.push(Collection { id: asked.id.clone(), name: collection_name(index, asked.name, .None)? })
+        .RenameCollection { id, name } => {
+            let named = collection_name(index, name, .Some(id.clone()))?
+            let at = index.place(id)?
+            index.collections[at].name = named
+        }
+        .RemoveCollection { id } => {
+            let position = index.place(id)?
+            let collection = index.collections[position].clone()
+            index.collections.retain({ c => c.id != id })
+            let paths: Vec<str> = []
+            for i in 0..index.members.len() { if index.members.values[i] == id { paths.push(index.members.keys[i].clone()) } }
+            for path in paths { let _ = index.members.remove(path) }
+            return .Some(DeletedCollection { collection, position, paths })
+        }
+        .RestoreCollection(deleted) => {
+            let id = deleted.collection.id.clone()
+            if !index.collections.any({ c => c.id == id }) {
+                index.collections.insert(std.num.min(deleted.position, index.collections.len()), deleted.collection.clone()) ?? ()
+            }
+            for path in deleted.paths { if index.members.get(path) is .None { index.members.insert(path.clone(), id.clone()) } }
+        }
+        .Collect { paths, into } => {
+            if into is .Some(id) { let _ = index.place(id)? }
+            for path in paths { if into is .Some(id) { index.members.insert(path.clone(), id.clone()) } else { let _ = index.members.remove(path) } }
+        }
+        .Follow { of, paths } => {
+            let id: Option<str> = if index.members.get(of) is .Some(own) { .Some(own.to_owned()) } else { .None }
+            if id is .Some(id) { for path in paths { index.members.insert(path.clone(), id.clone()) } }
+        }
+        .Remember { path } => if !index.external.contains(path) { index.external.push(path.clone()) }
+        .Forget { path } => {
+            let _ = index.members.remove(path)
+            index.external.retain({ p => p != path })
+        }
+    }
+    .None
+}
+
+priv fn write_index(index: Index) needs { std.sys.Fs, std.sys.Clock, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids } fails { nz.model.Error } {
+    std.sys.Fs.make_dir_all(nz.session.store.data_dir()) catch { e => fail nz.session.files.io(e).context("Creating the Nuzky data folder") }
+    nz.session.write_json_atomic(index_path(), index) catch { e => fail e.context("Saving your collections") }
+}
+
+/// Every project file in the projects folder and every project opened from elsewhere, by the path it is known by.
+fn Library.paths(l: Library, index: Index) -> Vec<str> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let dir = key(nz.session.store.projects_dir())
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) ?? [] { if is_project(entry.name) { found.push(nz.session.files.join(dir, entry.name)) } }
+    for path in index.external { if nz.session.files.is_file(path) { found.push(path.clone()) } }
+    let seen = std.Set.new<str>()
+    for hidden in l.pending_trash.with_mutex({ mut pending => pending.clone() }) { let _ = seen.insert(hidden.path.clone()) }
+    let paths: Vec<str> = []
+    for path in found {
+        let known = key(path)
+        if seen.insert(known.clone()) { paths.push(known) }
+    }
+    paths
+}
+
+/// The projects, the last changed first.
+pub fn Library.list(l: Library, current: str) -> Listing needs { Shelving } {
+    let (index, notice) = l.shown_index()
+    let projects_dir = key(nz.session.store.projects_dir())
+    let projects: Vec<Entry> = []
+    for path in l.paths(index) { if l.entry(path, current, projects_dir, index) is .Some(entry) { projects.push(entry.clone()) } }
+    projects.sort_by({ a, b => b.modified_ms.cmp(a.modified_ms) })
+    Listing { projects, collections: index.collections.clone(), notice }
+}
+
+priv fn Library.entry(l: Library, path: str, current: str, projects_dir: str, index: Index) -> Option<Entry> needs { Shelving } {
+    let .Ok(about) = (try nz.session.files.metadata(path)) else { return .None }
+    let modified_ms = modified(about) / 1_000_000
+    let collection: Option<str> = if index.members.get(path) is .Some(id) && index.collections.any({ c => c.id == id }) { .Some(id.to_owned()) } else { .None }
+    let project = match try nz.session.store.read_valid(path) {
+        .Ok(opened) => opened.project
+        .Err(error) => {
+            let newer = nz.session.store.needs_newer(error)
+            let named: Option<str> = if newer { nz.session.store.name_in(path) } else { .None }
+            return .Some(Entry {
+                path: path.clone(),
+                name: named ?? (nz.session.files.file_name(path) ?? "").to_owned(),
+                modified_ms,
+                collection,
+                state: .Some(if newer { "newer" } else { "broken" }),
+                error: .Some(error.full()),
+                timelines: 1,
+            })
+        }
+    }
+    let ours = path == current
+    if l.remove_empty && !ours && pristine(project) && path.starts_with(projects_dir) && l.remove_pristine(path) { return .None }
+    let asks = !nz.session.network.waiting(project).is_empty()
+    let missing: u64 = 0
+    if !asks { for asset in project.assets { if !asset.empty_shot && !nz.session.files.exists(asset.path) { missing += 1 } } }
+    let duration_us = project.duration_us()
+    let state: Option<str> = if !ours && busy(path) {
+        .Some("busy")
+    } else if missing > 0 {
+        .Some("missing")
+    } else if duration_us == 0 && project.all_tracks().all({ t => t.clips.is_empty() }) {
+        .Some("empty")
+    } else {
+        .None
+    }
+    let shown: Option<nz.model.ThumbnailFormat> = if duration_us > 0 && !asks { cover_shown(project) } else { .None }
+    let from_draft = project.imported.clone()
+    .Some(Entry {
+        path: path.clone(),
+        name: project.name.clone(),
+        modified_ms,
+        duration_us,
+        width: project.canvas.width,
+        height: project.canvas.height,
+        cover: shown,
+        poster: poster_stamp(about, project, shown),
+        collection,
+        state,
+        missing,
+        imported_from: if from_draft is .Some(draft) { .Some(draft.path.clone()) } else { .None },
+        draft_modified_ms: if from_draft is .Some(draft) { .Some(draft.modified_ms) } else { .None },
+        timelines: std.num.max(project.timelines.len(), 1),
+    })
+}
+
+/// Deletes an empty untitled project nobody has open; there is nothing in it to lose. It is read again under the lock, as it may
+/// have changed since it was listed. Its versions may hold what it had before it was emptied, and a newer Nuzky may keep there
+/// what this one does not see.
+fn Library.remove_pristine(l: Library, path: str) -> bool needs { nz.session.Saving } {
+    let .Ok(lock) = move try nz.session.lock_project(path, true) else { return false }
+    let removed = l.removed(path)
+    std.sys.Fs.close_quiet(move lock)
+    if removed { discard(nz.session.store.sidecar(path, ".lock")) }
+    removed
+}
+
+priv fn Library.removed(l: Library, path: str) -> bool needs { nz.session.Saving } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(read) = bytes else { return false }
+    let .Ok(opened) = (try nz.model.format.read(read)) else { return false }
+    if opened.newer() || !pristine(opened.project) { return false }
+    if nz.session.files.exists(nz.session.store.sidecar(path, ".checkpoint.json")) || nz.session.other_versions(path, opened.project) { return false }
+    if l.chats && nz.session.files.exists(nz.app.agent_panel.chats_dir(path)) { return false }
+    if (try nz.session.files.remove_file(path)) is .Err(e) {
+        std.Log.warn("Cannot remove empty project $path: ${nz.session.files.io(e).message}")
+        return false
+    }
+    discard(nz.session.store.sidecar(path, nz.session.HISTORY_SUFFIX))
+    true
+}
+
+priv fn discard(path: str) needs { std.sys.Fs } { nz.session.files.remove_file(path) ?? () }
+
+/// Projects opened from elsewhere stay in the list; the tour's own never joins it.
+pub fn Library.remember(l: Library, path: str) needs { Indexing } {
+    let known = key(path)
+    if known.starts_with(key(nz.session.store.projects_dir())) || nz.app.sample.is_tour_project(path) { return }
+    let added = try l.update(.Remember { path: known.clone() })
+    if added is .Err(why) { std.Log.error("Cannot remember $known: ${why.full()}") }
+}
+
+pub fn Library.rename(_l: Library, path: str, name: str) needs { nz.session.Editing, std.sys.Threads } fails { nz.model.Error } {
+    if nz.unicode.trim(name).is_empty() { fail failed("A project needs a name.") }
+    let session = nz.session.store.open(path, .None)?
+    let renamed = try name_it(session, name)
+    nz.session.ProjectSession.release(move session)
+    renamed?
+}
+
+priv fn name_it(session: nz.session.ProjectSession, name: str) needs { nz.session.Editing } fails { nz.model.Error } {
+    let _ = session.edit([.RenameProject { name: name.clone() }], .None, std.Default.default<nz.session.Expect>())?
+    session.disconnect()?
+}
+
+/// A copy next to the other projects, in the same collection. Answers its path. `open` is the project as it is now when it is the
+/// open one.
+pub fn Library.duplicate(l: Library, path: str, move open: Option<nz.model.Project>) -> str needs { Indexing } fails { nz.model.Error } {
+    let project = match move open {
+        .Some(project) => project
+        .None => {
+            let project = nz.session.store.load(path)?
+            nz.session.validate(project)?
+            project
+        }
+    }
+    project.name = "${project.name} copy"
+    let target = nz.session.store.new_project_path()
+    nz.session.store.create(target, project)?
+    let to = key(target)
+    let _ = l.update(.Follow { of: key(path), paths: [to.clone()] })?
+    to
+}
+
+/// The reels in the files `reels`, made of `source`, join its collection and show on the home screen wherever they were written.
+pub fn Library.remember_reels(l: Library, source: str, reels: [str]) needs { Indexing } fails { nz.model.Error } {
+    let _ = l.update(.Follow { of: key(source), paths: [key(reel) for reel in reels] })?
+    for reel in reels { l.remember(reel) }
+}
+
+/// What moving projects to the Trash takes.
+pub bundle Trashing = { nz.session.network.Reading, std.sys.Clock, Trash }
+
+priv struct Timer { library: Library, paths: Vec<str>, by: u64, events: nz.app.Events }
+
+/// Hides the projects at once and moves them to the Trash after 30 s, unless restored. A move that fails then, for example because
+/// an agent opened the project meanwhile, is told with `TrashFailed`, and the project shows again. `State.end` ends the waiting,
+/// so whoever quits calls `flush_trash` first.
+pub fn Library.trash(l: Library, move paths: Vec<str>, current: str, events: nz.app.Events)
+    needs { Trashing, std.sys.Threads, nz.engine.Kept, nz.app.Native } fails { nz.model.Error } {
+    let by = l.hide(paths, current)?
+    let timer = Timer { library: l.share(), paths, by, events: events.share() }
+    match move std.sys.Thread.spawn(move timer, .{ name: .Some("nuzky-trash") }, { move t => wait_for_undo(move t) }) {
+        .Ok(thread) => nz.engine.leave(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Timer { library, paths, events, .. } = move arg
+            let _ = try library.restore(paths)
+            Library.release(move library)
+            nz.app.Events.release(move events)
+            fail nz.session.files.io(error).context("Starting the Trash timer")
+        }
+    }
+}
+
+priv fn wait_for_undo(move t: Timer) needs { Trashing, nz.app.Native } {
+    let Timer { library, paths, by, events } = move t
+    if library.state.goes_on(TRASH_DELAY_NS) { for message in library.commit_trash(paths, .Some(by)) { events.emit(.TrashFailed { message: message.clone() }) } }
+    Library.release(move library)
+    nz.app.Events.release(move events)
+}
+
+/// Takes projects nobody has open out of the list until they are in the Trash.
+fn Library.hide(l: Library, paths: [str], current: str) -> u64 needs { std.sys.Fs, std.sys.Clock, nz.sys.Machine } fails { nz.model.Error } {
+    let closed_by = std.sys.Clock.now() + CLOSING_NS
+    for path in paths {
+        if path == current { fail failed("This project is open. Open another project first, then move it to the ${trash_name()}.") }
+        while busy(path) {
+            if std.sys.Clock.now() >= closed_by { fail failed(nz.session.store.BUSY) }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+    }
+    let by = l.trash_moves.with({ n => n.fetch_add(1, .Relaxed) })
+    l.pending_trash.with_mutex({ mut pending =>
+        drop_all(mut pending, paths)
+        for path in paths { pending.push(Hidden { path: path.clone(), by: .Some(by) }) }
+    })
+    by
+}
+
+priv fn drop_all(mut pending: Vec<Hidden>, paths: [str]) { pending.retain({ hidden => !paths.any({ path => path == hidden.path }) }) }
+
+/// False, with nothing changed, when one of the projects does not wait any more.
+priv fn bring_back(mut pending: Vec<Hidden>, paths: [str]) -> bool {
+    for path in paths { if !pending.any({ hidden => hidden.path == path && hidden.by is .Some(_) }) { return false } }
+    drop_all(mut pending, paths)
+    true
+}
+
+/// Marks the project as on its way to the Trash; false when it does not wait for the move `by` any more.
+priv fn take_off(mut pending: Vec<Hidden>, path: str, by: Option<u64>) -> bool {
+    for hidden in mut pending {
+        if hidden.path == path && hidden.by is .Some(own) && (by is .None || by == .Some(own)) {
+            hidden.by = .None
+            return true
+        }
+    }
+    false
+}
+
+/// Brings the projects back while they still wait.
+pub fn Library.restore(l: Library, paths: [str]) fails { nz.model.Error } {
+    let back = l.pending_trash.with_mutex({ mut pending => bring_back(mut pending, paths) })
+    if !back { fail failed("It is already in the ${trash_name()}. Put it back from there, then open it with Open file.") }
+}
+
+/// When the app quits, nothing waits for Undo any more; answers what failed, in words.
+pub fn Library.flush_trash(l: Library) -> Vec<str> needs { Trashing } {
+    let paths: Vec<str> = l.pending_trash.with_mutex({ mut pending => [hidden.path.clone() for hidden in pending] })
+    l.commit_trash(paths, .None)
+}
+
+/// Moves the projects still waiting from the move `by` (any, without one); answers what failed, in words.
+priv fn Library.commit_trash(l: Library, paths: [str], by: Option<u64>) -> Vec<str> needs { Trashing } {
+    let told: Vec<str> = []
+    for path in paths {
+        let goes = l.pending_trash.with_mutex({ mut pending => take_off(mut pending, path, by) })
+        if !goes { continue }
+        let moved = try l.move_to_trash(path)
+        l.pending_trash.with_mutex({ mut pending => pending.retain({ hidden => hidden.path != path }) })
+        if moved is .Err(why) {
+            std.Log.error("Cannot move $path to the Trash: ${why.full()}")
+            let name = if (try nz.session.store.load(path)) is .Ok(project) { project.name.clone() } else { "A project" }
+            told.push(if is_busy(why) {
+                "“$name” was opened in another Nuzky window or by an AI agent, so it was not moved to the ${trash_name()}."
+            } else {
+                "“$name” could not be moved to the ${trash_name()} (${why.full()}). It is back in your projects."
+            })
+        }
+    }
+    told
+}
+
+/// Nobody may be editing it: another window or an agent could have opened it meanwhile.
+priv fn Library.move_to_trash(l: Library, path: str) needs { Trashing } fails { nz.model.Error } {
+    let lock = nz.session.lock_project(path, true)?
+    let gone = try l.all_to_trash(path)
+    std.sys.Fs.close_quiet(move lock)
+    gone?
+    discard(nz.session.store.sidecar(path, ".lock"))
+    let _ = l.update(.Forget { path: key(path) })?
+}
+
+/// The chats are named by the project's canonical path, which is gone once the project is in the Trash, and a project saved at
+/// this path later must not reopen them.
+priv fn Library.all_to_trash(l: Library, path: str) needs { Trashing } fails { nz.model.Error } {
+    if (try nz.session.used.deleted(l.cache, path)) is .Err(why) { std.Log.warn("What was prepared for a deleted project stays: ${why.full()}") }
+    let chats: Option<str> = if l.chats { .Some(nz.app.agent_panel.chats_dir(path)) } else { .None }
+    Trash.to_trash(path, path) catch { e => fail e.context("Moving the project to the ${trash_name()}") }
+    with_it(nz.session.store.sidecar(path, ".checkpoint.json"), path, "the unfinished AI edit")?
+    with_it(nz.session.store.sidecar(path, nz.session.HISTORY_SUFFIX), path, "the project's versions")?
+    if chats is .Some(folder) { with_it(folder, path, "the project's AI chats")? }
+}
+
+priv fn with_it(path: str, project: str, what: str) needs { std.sys.Fs, Trash } fails { nz.model.Error } {
+    if nz.session.files.exists(path) { Trash.to_trash(path, project) catch { e => fail e.context("Moving $what to the ${trash_name()}") } }
+}
+
+pub fn Library.create_collection(l: Library, name: str) -> Collection needs { Indexing } fails { nz.model.Error } {
+    let made = Collection { id: nz.model.edit.Ids.new_id(), name: nz.unicode.trim(name).to_owned() }
+    let _ = l.update(.AddCollection(made.clone()))?
+    made
+}
+
+pub fn Library.rename_collection(l: Library, id: str, name: str) needs { Indexing } fails { nz.model.Error } {
+    let _ = l.update(.RenameCollection { id: id.clone(), name: name.clone() })?
+}
+
+/// The projects stay; they are no longer in a collection. Answers what `restore_collection` needs.
+pub fn Library.delete_collection(l: Library, id: str) -> DeletedCollection needs { Indexing } fails { nz.model.Error } {
+    let .Some(deleted) = l.update(.RemoveCollection { id: id.clone() })? else { fail failed("That collection no longer exists.") }
+    deleted
+}
+
+pub fn Library.restore_collection(l: Library, move deleted: DeletedCollection) needs { Indexing } fails { nz.model.Error } {
+    let _ = l.update(.RestoreCollection(deleted))?
+}
+
+/// Without a collection the projects are taken out of theirs.
+pub fn Library.set_collection(l: Library, paths: [str], collection: Option<str>) needs { Indexing } fails { nz.model.Error } {
+    let _ = l.update(.Collect { paths: paths.to_vec(), into: collection.clone() })?
+}
+
+priv fn collection_name(index: Index, given: str, renaming: Option<str>) -> str fails { nz.model.Error } {
+    let name = nz.unicode.trim(given).to_owned()
+    if name.is_empty() { fail failed("A collection needs a name.") }
+    let letters: u64 = 0
+    for _ in name.chars() { letters += 1 }
+    if letters > MAX_COLLECTION_NAME { fail failed("Use a name of at most $MAX_COLLECTION_NAME characters.") }
+    let folded = nz.unicode.to_lowercase(name)
+    for c in index.collections {
+        if renaming != .Some(c.id.clone()) && nz.unicode.to_lowercase(c.name) == folded { fail failed("There is already a collection called “$name”.") }
+    }
+    name
+}

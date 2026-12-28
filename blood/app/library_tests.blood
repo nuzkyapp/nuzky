@@ -1,0 +1,101 @@
+namespace nz.app.library
+
+/// A Trash that takes nothing.
+layer Trash.Broken: Trash {
+    fn to_trash(_path: str, _project: str) fails { nz.model.Error } { fail failed("no Trash in tests") }
+}
+
+/// A Trash in a folder beside the project.
+layer Trash.Beside: Trash needs { std.sys.Fs, std.sys.Process } {
+    fn to_trash(path: str, _project: str) fails { nz.model.Error } {
+        let trash = "${nz.app.own_folder()}/Trash"
+        std.sys.Fs.make_dir_all(trash) catch { e => fail nz.session.files.io(e) }
+        std.sys.Fs.rename(path, "$trash/${nz.session.files.file_name(path) ?? ""}") catch { e => fail nz.session.files.io(e) }
+    }
+}
+
+priv fn library(state: nz.app.State, root: str, remove_empty: bool) -> Library { Library.new(state, "$root/cache", false, remove_empty) }
+
+/// Opens the project once nothing holds it any more.
+priv fn opened(path: str) -> nz.session.ProjectSession needs { nz.session.Editing, std.sys.Threads } fails { nz.model.Error } {
+    let until = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        match move try nz.session.store.open(path, .None) {
+            .Ok(session) => break move session
+            .Err(why) => if std.sys.Clock.now() >= until { fail why }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+        continue()
+    }
+}
+
+priv fn open_and_close(path: str) needs { nz.session.Editing, std.sys.Threads } fails { nz.model.Error } {
+    nz.session.ProjectSession.release(opened(path)?)
+}
+
+/// Gives the project one name after another.
+priv fn called(path: str, names: [str]) needs { nz.session.Editing, std.sys.Threads } fails { nz.model.Error } {
+    let session = opened(path)?
+    defer nz.session.ProjectSession.release(move session)
+    for name in names { let _ = session.edit([.RenameProject { name: name.clone() }], .None, std.Default.default<nz.session.Expect>())? }
+}
+
+/// An untitled project emptied after it had clips still has them in its versions, so it stays.
+test "an emptied project with earlier versions is not cleared away" {
+    provide { nz.app.Bench } {
+        let root = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let (fresh, emptied, older) = ("$root/fresh.nuzky", "$root/emptied.nuzky", "$root/older.nuzky")
+        for path in [fresh.clone(), emptied.clone()] {
+            nz.session.store.create(path, nz.model.Project.new(nz.model.UNTITLED_PROJECT))?
+            open_and_close(path)?
+        }
+        called(emptied, ["Holiday", nz.model.UNTITLED_PROJECT])?
+        // An older project with only one version, as it opened with its clips, emptied without a version: a write of the
+        // versions failed, for example.
+        nz.session.store.create(older, nz.model.Project.new("Holiday"))?
+        open_and_close(older)?
+        nz.session.store.save(older, nz.model.Project.new(nz.model.UNTITLED_PROJECT))?
+        let l = library(state, root, true)
+        defer Library.release(move l)
+        std.test.assert_msg(l.remove_pristine(fresh), "a project that never had anything goes")
+        assert !nz.session.files.exists(fresh) && !nz.session.files.exists(nz.session.store.sidecar(fresh, nz.session.HISTORY_SUFFIX))
+        assert !l.remove_pristine(emptied) && !l.remove_pristine(older)
+        assert nz.session.files.exists(emptied) && nz.session.files.exists(older)
+    }
+}
+
+priv fn let_go_later(move lock: std.os.Fd) needs { std.sys.Fs, std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(200))
+    std.sys.Fs.close_quiet(move lock)
+}
+
+test "a project still closing goes to the trash and one open elsewhere stays" {
+    provide { nz.app.Bench } {
+        let root = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let path = "$root/talk.nuzky"
+        nz.session.store.create(path, nz.model.Project.new("Talk"))?
+        let l = library(state, root, false)
+        defer Library.release(move l)
+        let lock = nz.session.lock_project(path, true)?
+        assert nz.app.why_of(try l.hide([path.clone()], "")) == nz.session.store.BUSY
+        assert l.pending_trash.with_mutex({ mut p => p.is_empty() })
+        let closing = match move std.sys.Thread.spawn(move lock, .{}, { move lock => let_go_later(move lock) }) {
+            .Ok(thread) => move thread
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                std.sys.Fs.close_quiet(move arg)
+                assert false
+                return
+            }
+        }
+        let hidden = try l.hide([path.clone()], "")
+        std.sys.Thread.join(move closing)
+        assert hidden.is_ok() && l.pending_trash.with_mutex({ mut p => p.any({ h => h.path == path }) })
+    }
+}

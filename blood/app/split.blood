@@ -1,0 +1,96 @@
+/// Splitting the sound of clips into voice and background: getting the model, splitting their files, which takes a while for a
+/// long one, and only then changing the project, as one undo step.
+namespace nz.app.split
+
+/// The file of a clip whose sound is whole and heard.
+priv fn whole(clip: nz.model.Clip) -> Option<str> {
+    let .Media(m) = clip.content else { return .None }
+    if m.stem is .Full && m.volume > 0.0 { .Some(m.asset_id.clone()) } else { .None }
+}
+
+/// The clips of `now` to split for `asked` in `before`: those, and the pieces they were cut into meanwhile.
+fn to_split(before: nz.model.Project, asked: Vec<str>, now: nz.model.Project) -> Vec<str> {
+    let known = Set.new<str>()
+    let sources: Vec<(str, str)> = []
+    for track in before.tracks {
+        for clip in track.clips {
+            let _ = known.insert(clip.id.clone())
+            if asked.contains(clip.id) && whole(clip) is .Some(asset) { sources.push((track.id.clone(), asset)) }
+        }
+    }
+    let all: Vec<str> = []
+    for track in now.tracks {
+        for clip in track.clips {
+            let .Some(asset) = whole(clip) else { continue }
+            let piece = !known.contains(clip.id) && sources.any({ s => s.0 == track.id && s.1 == asset })
+            if piece || asked.contains(clip.id) { all.push(clip.id.clone()) }
+        }
+    }
+    all
+}
+
+/// What splitting sound takes.
+pub bundle Splitting = { nz.app.vision.Downloading, nz.engine.audio.Preparing }
+
+/// Downloads the model that finds the voice when it is not there.
+pub fn get_model(cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ()) needs { Splitting } fails { nz.model.Error } {
+    nz.engine.stems.available() catch { why => fail why.clone().to_model() }
+    nz.vision.runtime.require() catch { why => fail why.clone().to_model() }
+    nz.app.vision.download(.Some("separation"), false, cancel, { at, phase => report(at, phase) })?
+}
+
+/// Splits the sound an export of `project` plays split and that is not split on this computer yet.
+pub fn split_missing(project: nz.model.Project, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
+    needs { Splitting } fails { nz.model.Error } {
+    let files: Vec<nz.model.Asset> = []
+    for asset in nz.engine.stems.missing(cache, project) { files.push(asset.to_owned()) }
+    if !files.is_empty() { split_files(files, cache, cancel, { at, phase => report(at, phase) })? }
+}
+
+priv fn split_files(files: Vec<nz.model.Asset>, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
+    needs { Splitting } fails { nz.model.Error } {
+    get_model(cancel, { at, phase => report(at, phase) })?
+    for index in 0..files.len() { split_file(files[index], cache, cancel, { part => report((index.to_f32() + part) / files.len().to_f32(), .Some("Splitting voice and background")) })? }
+    nz.app.jobs.check_cancelled(cancel)?
+}
+
+priv fn split_file(asset: nz.model.Asset, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32) -> ())
+    needs { nz.engine.audio.Preparing } fails { nz.model.Error } {
+    let _ = nz.engine.stems.ensure_stem(cache, asset, .Voice, { part =>
+        nz.app.jobs.check_cancelled(cancel)?
+        report(part)
+    }) catch {
+        nz.engine.Error { message, causes } => fail nz.model.Error { message: message.clone(), causes: causes.clone() }
+        nz.model.Error { message, causes } => fail nz.model.Error { message: message.clone(), causes: causes.clone() }
+    }
+}
+
+/// Splits the sound of the clips `clip_ids` of the project of `state` into clips of the voice and the background. Editing goes on
+/// meanwhile: a clip cut into pieces is split piece by piece. Answers the step to undo and the clips it made, a voice and its
+/// background after each other.
+pub fn split_sound(
+    open: nz.app.jobs.Open,
+    state: nz.session.SessionState,
+    clip_ids: Vec<str>,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> (nz.session.Stamp, Vec<str>) needs { Splitting, nz.app.jobs.Placing } fails { nz.model.Error } {
+    let wanted = Set.new<str>()
+    for track in state.project.tracks {
+        for clip in track.clips { if clip_ids.contains(clip.id) && whole(clip) is .Some(asset) { let _ = wanted.insert(asset) } }
+    }
+    let files = state.project.assets.filter({ a => nz.model.audio.has_audio(a) && wanted.contains(a.id) })
+    if files.is_empty() { fail nz.model.Error.new("This clip has no sound to split") }
+    split_files(files, cache, cancel, { at, phase => report(at, phase) })?
+    open.now.with_mutex({ mut p =>
+        let host = p.still(open, "Another project was opened, so the sound was not split.")?
+        let clips = to_split(state.project, clip_ids, host.session.state_on(open.timeline)?.project)
+        if clips.is_empty() { fail nz.model.Error.new("The clip is no longer there, so its sound was not split") }
+        let commands: Vec<nz.model.edit.EditCmd> = []
+        for clip_id in clips { commands.push(.SplitSound { clip_id: clip_id.clone() }) }
+        let edited = host.session.edit(commands, .None, state.same_timeline())?
+        p.show_change(open)
+        (edited.stamp.clone(), edited.outcome.select.clone())
+    })
+}
