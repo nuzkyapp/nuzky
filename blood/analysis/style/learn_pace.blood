@@ -1,0 +1,171 @@
+/// The pauses the creator leaves, how fast they play speech and how often they cut.
+namespace nz.analysis.style.learn
+
+/// Speech played at least this much faster than recorded counts as sped up.
+priv const FASTER: f64 = 1.05
+/// How far outside a pause a word may reach into it.
+priv const PAUSE_EDGE_US: i64 = 100000
+
+/// The last three words before the pause and the first three after it, when there are some of both.
+@overflow(wrap)
+priv fn beside(words: [nz.model.speech.Word], pause: nz.analysis.Range) -> Option<(str, str)> {
+    let (before, after) = (std.Vec.new<str>(), std.Vec.new<str>())
+    let i = words.len
+    while i > 0 && before.len() < 3 {
+        i -= 1
+        if words[i].end_us <= pause.start_us + PAUSE_EDGE_US { before.push("${nz.analysis.style.trimmed(words[i])}") }
+    }
+    before.reverse()
+    for w in words {
+        if after.len() == 3 { break }
+        if w.start_us >= pause.end_us - PAUSE_EDGE_US { after.push("${nz.analysis.style.trimmed(w)}") }
+    }
+    if before.is_empty() || after.is_empty() { return .None }
+    .Some((std.text.join(before, " "), std.text.join(after, " ")))
+}
+
+/// Silences heard between speech in the recordings and in their cuts.
+@overflow(wrap)
+fn pauses(sources: [nz.analysis.style.Source], names: [str]) -> Option<nz.analysis.style.Rule> {
+    let (recorded, kept) = (std.Vec.new<i64>(), std.Vec.new<i64>())
+    let examples: Vec<nz.analysis.style.Moment> = []
+    let (recorded_minutes, cut_minutes) = (0.0f64, 0.0f64)
+    for index in 0..sources.len {
+        let source = sources[index]
+        recorded_minutes += minutes(source.recording_us)
+        cut_minutes += minutes(source.alignment.cut_duration_us)
+        for p in source.alignment.recording_pauses { recorded.push(p.end_us - p.start_us) }
+        for pause in source.alignment.cut_pauses {
+            let length = pause.end_us - pause.start_us
+            kept.push(length)
+            let .Some((before, after)) = beside(source.cut_words, pause) else { continue }
+            let line = "\"$before\" | \"$after\": ${millis(length)} in the cut"
+            examples.push(nz.analysis.style.Moment { source: index, time_us: pause.start_us, line })
+        }
+    }
+    if kept.len() < MIN_EXAMPLES || examples.len() < MIN_EXAMPLES { return .None }
+    let longest = std.num.clamp(round_to(percentile(kept, 0.9), 10000), 100000, 1000000)
+    let cut_rate = nz.analysis.style.fixed(kept.len().to_f64() / std.f64.max(cut_minutes, 1e-9), 0)
+    let recorded_rate = nz.analysis.style.fixed(recorded.len().to_f64() / std.f64.max(recorded_minutes, 1e-9), 0)
+    let out = "## Pauses\n\nSilences heard between speech. The cut leaves $cut_rate a minute with a median of ${millis(percentile(kept, 0.5))} and 90% at most ${millis(percentile(kept, 0.9))}; the longest is ${millis(percentile(kept, 1.0))}. The recording had $recorded_rate a minute with a median of ${millis(percentile(recorded, 0.5))} and the longest ${millis(percentile(recorded, 1.0))}.\n\n| Silence | In the recording | In the cut |\n|---|---|---|\n"
+    for (name, least, most) in [
+        ("80 to 300 ms", 0i64, 300000i64), ("300 to 600 ms", 300000i64, 600000i64), ("600 ms to 1 s", 600000i64, 1000000i64),
+        ("1 s or more", 1000000i64, std.i64.MAX),
+    ] {
+        out.push("| $name | ${within(recorded, least, most)} | ${within(kept, least, most)} |\n")
+    }
+    out.push("\nShorten every pause longer than ${millis(longest)} to that length. Times in the examples are in the finished cut.\n\n${say(names, examples)}\n")
+    .Some(nz.analysis.style.Rule {
+        title: "Pauses", summary: "Shorten pauses longer than ${millis(longest)}", text: out,
+        settings: [nz.analysis.style.Setting.new("edit_transcript shorten_pauses_us", "$longest")],
+        choices: [nz.analysis.style.Choice.numeric("Longest pause", millis(longest), longest.to_f64(), 20000.0)],
+        moments: examples,
+    })
+}
+
+priv fn within(values: [i64], least: i64, most: i64) -> u64 {
+    let n: u64 = 0
+    for v in values { if v >= least && v < most { n += 1 } }
+    n
+}
+
+priv struct Fast { speed: f64, example: nz.analysis.style.Moment }
+
+/// The recorded and the played length of a sentence's words. A word a piece's edge cuts into is left out, as it lost time
+/// without playing faster.
+@overflow(wrap)
+priv fn lengths(source: nz.analysis.style.Source, e: Edit, first: u64, last: u64) -> (i64, i64) {
+    let pieces = source.alignment.pieces.view_of()
+    let (recorded, played) = (0i64, 0i64)
+    for k in first..=last {
+        let .Some(p) = e.cut[k] else { continue }
+        if p.piece >= pieces.len || pieces[p.piece].start_us >= p.start_us || p.end_us >= pieces[p.piece].end_us { continue }
+        recorded += source.words[k].end_us - source.words[k].start_us
+        played += p.end_us - p.start_us
+    }
+    (recorded, played)
+}
+
+/// How fast the cut plays the speech it keeps whole, by the length of its words alone, so shorter pauses do not count. A
+/// rule only when the creator speeds speech up. Only a project or a timeline says exactly where each word plays: matching
+/// by sound maps the recording to the cut one to one.
+fn pace(sources: [nz.analysis.style.Source], edits: [Edit], names: [str]) -> Option<nz.analysis.style.Rule> {
+    let speeds: Vec<f64> = []
+    let faster: Vec<Fast> = []
+    for e in edits {
+        let source = sources[e.index]
+        if source.places is .None { continue }
+        for (first, last) in all_sentences(source) {
+            if last - first < 3 || e.kept_in(first, last) != last - first + 1 { continue }
+            let (recorded, played) = lengths(source, e, first, last)
+            if recorded <= 0 || played <= 0 { continue }
+            let speed = recorded.to_f64() / played.to_f64()
+            speeds.push(speed)
+            if speed < FASTER { continue }
+            let times = nz.analysis.style.fixed(speed, 2)
+            let line = "\"${quoted(source, first, last)}\": its words last ${seconds(recorded)} recorded and ${seconds(played)} in the cut (${times}x)"
+            let example = nz.analysis.style.Moment { source: e.index, time_us: source.words[first].start_us, line }
+            faster.push(Fast { speed, example })
+        }
+    }
+    speeds.sort()
+    if speeds.is_empty() { return .None }
+    let median = speeds[speeds.len() / 2]
+    if median < FASTER || faster.len() < MIN_EXAMPLES { return .None }
+    let speed = std.f64.round(median * 20.0) / 20.0
+    faster.sort_by { a, b =>
+        if a.speed != b.speed {
+            b.speed.cmp(a.speed)
+        } else if a.example.source != b.example.source {
+            a.example.source.cmp(b.example.source)
+        } else {
+            a.example.time_us.cmp(b.example.time_us)
+        }
+    }
+    let moments = faster.map { f => f.example.clone() }
+    let best = moments.slice(0, std.num.min(SHOWN, moments.len()))
+    let (shown, usual) = (nz.analysis.style.fixed(speed, 2), nz.analysis.style.fixed(median, 2))
+    let text = "## Pace\n\nThe creator speeds up the speech they keep: ${moments.len()} of ${speeds.len()} sentences the cut kept whole play faster than recorded, at a median of ${usual}x. Play kept speech at ${shown}x with updateClip speed on the clips that carry it, keeping the pitch.\n\n${say(names, best)}\n"
+    // Compared by how many percent faster, so 1.10x and 1.25x are different choices.
+    let percent_faster = std.f64.round((speed - 1.0) * 100.0)
+    .Some(nz.analysis.style.Rule {
+        title: "Pace", summary: "Play speech at ${shown}x", text,
+        settings: [nz.analysis.style.Setting.new("Speech speed", shown)],
+        choices: [nz.analysis.style.Choice.numeric("Speech speed", shown, percent_faster, 5.0)], moments,
+    })
+}
+
+/// Places where two pieces of the recording meet.
+@overflow(wrap)
+fn cuts(sources: [nz.analysis.style.Source], edits: [Edit], names: [str]) -> Option<nz.analysis.style.Rule> {
+    let joins: Vec<nz.analysis.style.Moment> = []
+    let lengths: Vec<i64> = []
+    let length = 0.0
+    for e in edits {
+        let source = sources[e.index]
+        length += minutes(source.alignment.cut_duration_us)
+        let pieces = source.alignment.pieces.view_of()
+        for p in pieces { lengths.push(p.end_us - p.start_us) }
+        let kept = e.cut_words()
+        for i in 1..pieces.len {
+            let .Some((before, after)) = around(source, kept, pieces[i].start_us) else { continue }
+            let left = pieces[i - 1].source().end_us
+            let skipped = pieces[i].source().start_us - left
+            let what = if skipped >= 0 {
+                "${seconds(skipped)} of the recording left out"
+            } else {
+                "an earlier moment of the recording follows"
+            }
+            joins.push(nz.analysis.style.Moment { source: e.index, time_us: left, line: "\"$before\" | \"$after\": $what" })
+        }
+    }
+    if joins.len() < MIN_EXAMPLES || length <= 0.0 { return .None }
+    let per_minute = joins.len().to_f64() / length
+    let rate = nz.analysis.style.fixed(per_minute, 1)
+    let text = "## Cuts\n\n${joins.len()} cuts, $rate per minute of finished video. Pieces of the recording last a median of ${seconds(percentile(lengths, 0.5))} between cuts.\n\n${say(names, joins)}\n"
+    .Some(nz.analysis.style.Rule {
+        title: "Cuts", summary: "$rate cuts per minute", text,
+        settings: [nz.analysis.style.Setting.new("Cuts per minute", rate)],
+        choices: [nz.analysis.style.Choice.numeric("Cuts per minute", rate, per_minute, 0.5)], moments: joins,
+    })
+}

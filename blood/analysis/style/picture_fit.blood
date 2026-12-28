@@ -1,0 +1,117 @@
+/// How a frame of the cut frames the recording: at which zoom and place the two fit each other best.
+namespace nz.analysis.style.picture
+
+/// `score` is the normalised cross-correlation of the cut with the transformed recording.
+@derive(Copy, Eq, Show) struct Fit { scale: f32, x: f32, y: f32, score: f32 }
+
+/// A frame of the cut and one of the recording. `fit_w` and `fit_h` are the recording's size inside the cut's frame at scale
+/// 1, as fractions of the frame, and `keep` says which rows of the cut count.
+struct Pair { cut: view Gray, raw: view Gray, fit_w: f32, fit_h: f32, keep: [bool] }
+
+priv fn half(g: Gray) -> Gray {
+    let (w, h) = (g.w / 2, g.h / 2)
+    let px: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = (y * 2 * g.w + x * 2, (y * 2 + 1) * g.w + x * 2)
+            px.push((g.px[a] + g.px[a + 1] + g.px[b] + g.px[b + 1]) / 4.0)
+        }
+    }
+    Gray { w, h, px }
+}
+
+/// Where a line of the cut samples the recording: two neighbours and how far towards the second.
+@derive(Copy) priv struct Between { first: u64, second: u64, share: f32, inside: bool }
+
+/// `at` is a fraction of the recording's side of `size` pixels.
+priv fn between(at: f32, size: u64) -> Between {
+    let x = at * size.to_f32() - 0.5
+    if !(x >= 0.0 && x <= (size - 1).to_f32()) { return Between { first: 0, second: 0, share: 0.0, inside: false } }
+    let first = x.to_u64()
+    Between { first, second: std.num.min(first + 1, size - 1), share: x - first.to_f32(), inside: true }
+}
+
+priv fn Pair.score(p: Pair, cut: Gray, raw: Gray, scale: f32, x: f32, y: f32) -> f32 {
+    let (n, sa, sb) = (0.0f32, 0.0f32, 0.0f32)
+    let (saa, sbb, sab) = (0.0f32, 0.0f32, 0.0f32)
+    let rows_per = p.cut.h / cut.h
+    let columns: [Between; 72] = [Between { first: 0, second: 0, share: 0.0, inside: false }; 72]
+    let (from_, to) = (cut.w, 0u64)
+    for col in 0..cut.w {
+        let u = (col.to_f32() + 0.5) / cut.w.to_f32()
+        columns[col] = between((u - 0.5 - x) / (scale * p.fit_w) + 0.5, raw.w)
+        if columns[col].inside {
+            from_ = std.num.min(from_, col)
+            to = col + 1
+        }
+    }
+    let cut_px = cut.px.view_of()
+    let raw_px = raw.px.view_of()
+    for row in 0..cut.h {
+        if !p.keep[row * rows_per] || !p.keep[row * rows_per + rows_per - 1] { continue }
+        let v = (row.to_f32() + 0.5) / cut.h.to_f32()
+        let line = between((v - 0.5 - y) / (scale * p.fit_h) + 0.5, raw.h)
+        if !line.inside { continue }
+        let upper = raw_px[line.first * raw.w..(line.first + 1) * raw.w]
+        let lower = raw_px[line.second * raw.w..(line.second + 1) * raw.w]
+        let pixels = cut_px[row * cut.w..(row + 1) * cut.w]
+        for col in from_..to {
+            let c = columns[col]
+            let top = upper[c.first] * (1.0 - c.share) + upper[c.second] * c.share
+            let bottom = lower[c.first] * (1.0 - c.share) + lower[c.second] * c.share
+            let b = top * (1.0 - line.share) + bottom * line.share
+            let a = pixels[col]
+            n += 1.0
+            sa += a
+            sb += b
+            saa += a * a
+            sbb += b * b
+            sab += a * b
+        }
+    }
+    if n < (cut.w * cut.h).to_f32() * 0.4 { return -1.0 }
+    let cov = sab - sa * sb / n
+    let spread = (saa - sa * sa / n) * (sbb - sb * sb / n)
+    cov / std.f32.sqrt(if spread > 1e-6 { spread } else { 1e-6 })
+}
+
+/// Every plausible zoom and position on half-size pictures, then refined.
+fn Pair.search(p: Pair) -> Fit {
+    let (cut, raw) = (half(p.cut), half(p.raw))
+    let best = Fit { scale: 1.0, x: 0.0, y: 0.0, score: -1.0 }
+    for s in 0..=22i64 {
+        let scale = 0.9 + s.to_f32() * 0.05
+        for xi in -5..=5i64 {
+            for yi in -5..=5i64 {
+                let (x, y) = (xi.to_f32() * 0.04, yi.to_f32() * 0.04)
+                let score = p.score(cut, raw, scale, x, y)
+                if score > best.score { best = Fit { scale, x, y, score } }
+            }
+        }
+    }
+    p.descend(best)
+}
+
+/// Coordinate descent from `start` on full-size pictures.
+fn Pair.descend(p: Pair, start: Fit) -> Fit {
+    let best = Fit { score: p.score(p.cut, p.raw, start.scale, start.x, start.y), ..start }
+    let (zoom, shift) = (0.04f32, 0.02f32)
+    while zoom >= 0.0025 {
+        let next = Fit { score: std.f32.NEG_INFINITY, ..best }
+        for (ds, dx, dy) in [
+            (zoom, 0.0f32, 0.0f32), (-zoom, 0.0f32, 0.0f32), (0.0f32, shift, 0.0f32), (0.0f32, -shift, 0.0f32),
+            (0.0f32, 0.0f32, shift), (0.0f32, 0.0f32, -shift),
+        ] {
+            let (scale, x, y) = (best.scale + ds, best.x + dx, best.y + dy)
+            let score = p.score(p.cut, p.raw, scale, x, y)
+            if score >= next.score { next = Fit { scale, x, y, score } }
+        }
+        if next.score > best.score + 1e-5 {
+            best = next
+        } else {
+            zoom /= 2.0
+            shift /= 2.0
+        }
+    }
+    best
+}

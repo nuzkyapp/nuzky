@@ -31,6 +31,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.engine` | The rest of `crates/engine` |
 | `nz.session`, `nz.interchange`, `nz.preview` | The crates of the same name |
 | `nz.analysis`, `nz.vision` | The crates of the same name, over the C interfaces of whisper.cpp and ONNX Runtime |
+| `nz.analyze` | `crates/analysis/src/main.rs`, the program `nuzky-analyze` |
 | `nz.agent`, `nz.account` | `crates/agent`; `crates/account`, `crates/oauth` and `crates/chatgpt` |
 | `nz.mcp`, `nz.cli` | The crates of the same name |
 | `nz.app` | `crates/core` |
