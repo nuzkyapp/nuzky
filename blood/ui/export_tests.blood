@@ -338,7 +338,7 @@ test "timelines: several timelines go out in one export, each to a file named af
         t.settle()
         t.d.state.exports.open = true
         t.say(.Do(.Nothing))
-        t.click("timeline-$first")?
+        assert t.d.on("export-start")?.name == "Retry" && t.d.on("timeline-$first")?.on == .Some(true) && t.d.on("timeline-$second")?.on == .Some(true)
         t.click("timeline-$second")?
         assert dialog(t).contains("Saves 1 file, named after its timeline")
         t.click("timeline-$first")?

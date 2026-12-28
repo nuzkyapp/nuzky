@@ -477,19 +477,21 @@ priv fn fill(mut e: nz.ui.Editor, switched: bool) {
     o.hdr = saved.hdr
     let part = nz.ui.export_options.default_part(p, e.selection, e.time_us)
     let is_part = false
+    let picked: Vec<str> = [e.timeline()]
     let what = What.Video
     if e.exports.job is .Some(_) || switched { if shown(e) is .Some(l) {
         what = l.what
         if e.opened_else(l.origin, l.go.files is .Some(_)) is .None {
             if asked is .None { o = l.options }
             if l.part is .Some(r) { part = r; is_part = true }
+            if l.go.files is .Some(all) { picked = [f.timeline_id.clone() ?? "" for f in all] }
         }
     } }
     let audio = nz.ui.export_options.saved_audio(e.stored)
     let end_card = e.stored.text(END_CARD) != .Some("off")
     e.exports.preset = .None
     e.screens.exporting.options = .Some(o)
-    e.screens.exporting.picked = [e.timeline()]
+    e.screens.exporting.picked = picked
     e.screens.exporting.is_part = is_part
     e.screens.exporting.part = part
     e.screens.exporting.audio = audio
