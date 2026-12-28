@@ -29,6 +29,20 @@ priv fn free(clips: [nz.model.Clip], clip: nz.model.Clip) -> bool {
     true
 }
 
+/// Puts the clip where its start belongs, after those that start with it.
+priv fn put(mut clips: Vec<nz.model.Clip>, move clip: nz.model.Clip) {
+    let at = clips.len()
+    while at > 0 && clips[at - 1].start_us > clip.start_us { at -= 1 }
+    clips.insert(at, clip) ?? ()
+}
+
+/// Whether `clip` can stand where the one at `at` does, over no other. Most changes are such.
+priv fn in_place(clips: [nz.model.Clip], at: u64, clip: nz.model.Clip) -> bool {
+    if at > 0 && clips[at - 1].start_us > clip.start_us || at + 1 < clips.len() && clips[at + 1].start_us <= clip.start_us { return false }
+    for i in 0..clips.len() { if i != at && overlap(clips[i], clip.start_us, clip.end_us()) > 0 { return false } }
+    true
+}
+
 /// What the main track plays from `start_us` to `end_us`.
 @derive(Eq, Show)
 struct Played { what: str, start_us: i64, end_us: i64, source_us: i64, speed: f32, shaped: bool }
@@ -81,26 +95,32 @@ priv fn fields_of<T: std.Json>(x: T) -> nz.serde.Sorted<nz.serde.Value> {
     match nz.mcp.json.of(x) { .Object(fields) => fields.clone(), _ => nz.serde.Sorted.new<nz.serde.Value>() }
 }
 
+/// The project without its media and tracks, which are most of it.
+priv fn bare(project: nz.model.Project) -> nz.model.Project {
+    let copy = project.clone()
+    copy.assets.clear()
+    copy.tracks.clear()
+    copy
+}
+
 /// The project's fields apart from its media, tracks and name.
 priv fn rest(project: nz.model.Project) -> nz.serde.Sorted<nz.serde.Value> {
-    let fields = fields_of(project)
+    let fields = fields_of(bare(project))
     for key in IN_PIECES { let _ = fields.remove(key) }
     fields
 }
 
 /// `project` with media the merged one already has, such as the same sound added twice, under the id it has there.
 priv fn with_known_media(project: nz.model.Project, merged: nz.model.Project) -> nz.model.Project fails { nz.model.Error } {
-    let json = std.json.encode(project)
-    let changed = false
+    let same: Vec<(str, str)> = []
     for asset in project.assets {
         if merged.asset(asset.id).is_some() { continue }
-        let known = merged.assets.find_index({ a => a.path == asset.path && a.part == asset.part })
-        if known is .Some(i) {
-            json = json.replace("\"${asset.id}\"", "\"${merged.assets[i].id}\"")
-            changed = true
-        }
+        if merged.assets.find_index({ a => a.path == asset.path && a.part == asset.part }) is .Some(i) { same.push((asset.id.clone(), merged.assets[i].id.clone())) }
     }
-    if changed { read<nz.model.Project>(json)? } else { project.clone() }
+    if same.is_empty() { return project.clone() }
+    let json = std.json.encode(project)
+    for (id, known) in same { json = json.replace("\"$id\"", "\"$known\"") }
+    read<nz.model.Project>(json)?
 }
 
 /// What both made of `base`: a field only one of them changed is that one's, and one both changed is `mine`.
@@ -216,19 +236,22 @@ priv fn Merge.known_track(mut m: Merge, part: Part, before: nz.model.Track, afte
             continue
         }
         let .Some(at) = m.track(before.id) else { continue }
-        m.project.tracks[at].clips.retain({ c => c.id != clip.id })
+        let held = m.project.tracks[at].clips.find_index({ c => c.id == clip.id })
+        if held is .Some(j) && now.len() == 1 && in_place(m.project.tracks[at].clips, j, now[0]) {
+            m.project.tracks[at].clips[j] = now[0].clone()
+            continue
+        }
+        if held is .Some(j) { let _ = m.project.tracks[at].clips.try_remove(j) }
         let (fits, not): (Vec<nz.model.Clip>, Vec<nz.model.Clip>) = ([], [])
         for one in move now { if free(m.project.tracks[at].clips, one) { fits.push(one) } else { not.push(one) } }
-        m.project.tracks[at].clips.append_move(fits)
-        m.project.tracks[at].clips.sort_by_key({ c => c.start_us })
+        for one in move fits { put(mut m.project.tracks[at].clips, one) }
         for one in not { m.leave_out(part, "a clip that lies over another agent's", one) }
     }
     for clip in move additions {
         if !m.allowed(part, before.kind, clip) { continue }
         let .Some(at) = m.track(before.id) else { continue }
         if free(m.project.tracks[at].clips, clip) {
-            m.project.tracks[at].clips.push(clip)
-            m.project.tracks[at].clips.sort_by_key({ c => c.start_us })
+            put(mut m.project.tracks[at].clips, clip)
         } else {
             m.new_track(nz.model.Track { id: nz.model.edit.Ids.new_id(), clips: [clip], ..settings(before) }, .Some(before.id.clone()))
         }
@@ -307,9 +330,12 @@ priv fn Merge.fields(mut m: Merge, base: nz.model.Project, theirs: nz.model.Proj
         if held(after, key) is .Some(value) { now.insert(key.clone(), value.clone()) } else { let _ = now.remove(key) }
     }
     if !changed { return }
-    let whole = fields_of(m.project)
+    let whole = fields_of(bare(m.project))
     for key in IN_PIECES { if whole.remove(key) is .Some(value) { now.insert(key.clone(), value) } }
-    m.project = read<nz.model.Project>(std.json.encode(nz.serde.Value.Object(now)))?
+    let made = read<nz.model.Project>(std.json.encode(nz.serde.Value.Object(now)))?
+    made.assets = std.mem.take(mut m.project.assets)
+    made.tracks = std.mem.take(mut m.project.tracks)
+    m.project = made
 }
 
 priv fn held(fields: nz.serde.Sorted<nz.serde.Value>, key: str) -> Option<nz.serde.Value> {
