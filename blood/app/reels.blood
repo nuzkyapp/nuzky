@@ -3,9 +3,9 @@
 namespace nz.app.reels
 
 /// The reel candidate `id` moved to start at word `from` and end at word `to` of the open project.
-pub fn bounds(host: nz.session.host.Host, id: str, from: u64, to: u64) -> nz.model.ReelCandidate needs { nz.session.Editing, nz.app.awaited.Reels } fails { nz.model.Error } {
+pub fn bounds(host: nz.session.host.Host, id: str, from: u64, to: u64) -> nz.model.ReelCandidate needs { nz.session.Editing, nz.mcp.reels.Cutting } fails { nz.model.Error } {
     let project = host.session.state()?.project.clone()
-    nz.app.awaited.Reels.bounds(project, nz.mcp.transcript.derive(project, host.transcripts), id, from, to)?
+    nz.mcp.reels.bounds(project, nz.mcp.transcript.derive(project, host.transcripts), id, from, to)?
 }
 
 priv const SWITCHED: str = "Another project was opened, so the reels found are not shown."
@@ -21,13 +21,13 @@ pub fn find(
     cache: str,
     cancelled: () -> bool,
     report: (f32, Option<str>) -> (),
-) -> u64 needs { nz.app.jobs.Placing, nz.app.awaited.Reels } fails { nz.model.Error } {
+) -> u64 needs { nz.app.jobs.Placing, nz.mcp.reels.Finding } fails { nz.model.Error } {
     report(0.0, .Some(LOOKING))
     let derived = nz.mcp.transcript.derive(state.project, transcripts)
     let heard = nz.mcp.transcript.word_key(state.project, derived.words)
     let style = nz.mcp.style.Defaults.read(state.project.template)
     let pause = style.pause_us() ?? nz.mcp.transcript.DEFAULT_PAUSE_US
-    let found = nz.app.awaited.Reels.find(state.project, derived, cache, pause, { => cancelled() }, { p => report(p, .Some(LOOKING)) })?
+    let found = nz.mcp.reels.find(state.project, derived, cache, pause, { => cancelled() }, { p => report(p, .Some(LOOKING)) })?
     if cancelled() { fail nz.model.Error.new("CANCELLED: job cancelled") }
     if found.is_empty() { return 0 }
     open.now.with_mutex({ mut p =>
@@ -57,15 +57,15 @@ pub fn make(
     step: (u64) -> Result<(), nz.model.Error>,
     cancelled: () -> bool,
     apply: (Vec<nz.model.edit.EditCmd>, nz.session.Expect) -> Result<(), nz.model.Error>,
-) -> Vec<nz.app.awaited.MadeReel> needs { nz.session.Editing, nz.app.awaited.Reels } fails { nz.model.Error } {
+) -> Vec<nz.mcp.reels.MadeReel> needs { nz.mcp.Host } fails { nz.model.Error } {
     if state.open_run is .Some(_) { fail nz.model.Error.new(RUN_ACTIVE) }
     let derived = nz.mcp.transcript.derive(state.project, host.transcripts)
-    let (made, edits) = nz.app.awaited.Reels.make(
+    let (made, edits) = nz.mcp.reels.make(
         host.session.path(), state.project, derived, ids, framing, finish, host.transcripts, host.cache_dir, { i => step(i) }, { => cancelled() },
     )?
     if apply(edits, state.unchanged()) is .Err(why) {
         let now = match try host.session.state_on(state.project.open_timeline().0) { .Ok(now) => now, .Err(_) => host.session.state()? }
-        nz.app.awaited.Reels.forget(made, now.project)
+        let _ = nz.mcp.reels.forget(made, now.project)
         fail why.clone()
     }
     made

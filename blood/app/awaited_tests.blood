@@ -29,40 +29,6 @@ layer Beats.StandIn: Beats needs { nz.model.edit.Ids } {
     }
 }
 
-/// Finds one reel of the first three words, and makes each as a copy of the project beside it.
-layer Reels.StandIn: Reels needs { std.sys.Fs, std.sys.Clock, nz.sys.Machine, nz.model.edit.Ids } {
-    fn bounds(project: nz.model.Project, _derived: nz.mcp.transcript.Derived, id: str, from: u64, to: u64) -> nz.model.ReelCandidate fails { nz.model.Error } {
-        let i = project.reel_candidates.find_index({ c => c.id == id }) ?? fail nz.model.Error.new("UNKNOWN_REEL: $id")
-        nz.model.ReelCandidate { from, to, ..project.reel_candidates[i].clone() }
-    }
-    fn find(_project: nz.model.Project, derived: nz.mcp.transcript.Derived, _cache: str, pause_us: i64, _cancelled: () -> bool, progress: (f32) -> ())
-        -> Vec<nz.model.ReelCandidate> fails { nz.model.Error } {
-        progress(1.0)
-        [nz.model.ReelCandidate {
-            id: nz.model.edit.Ids.new_id(), from: 0, to: 2, start_us: derived.words[0].start_us, end_us: derived.words[2].end_us, title: "Found", hook: "", why: "",
-            duration_us: 2_000_000, score: 0.5, status: .Proposed, project_path: .None, thumbnail: .None, shorten_pauses_us: .Some(pause_us),
-        }]
-    }
-    fn make(
-        source: str, project: nz.model.Project, _derived: nz.mcp.transcript.Derived, ids: Vec<str>, _framing: nz.mcp.reels.Framing, _finish: nz.mcp.reels.Finish,
-        _transcripts: nz.session.transcripts.TranscriptStore, _cache: str, step: (u64) -> Result<(), nz.model.Error>, _cancelled: () -> bool,
-    ) -> (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) fails { nz.model.Error } {
-        let (made, edits): (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) = ([], [])
-        for i in 0..ids.len() {
-            step(i)?
-            let at = project.reel_candidates.find_index({ c => c.id == ids[i] }) ?? fail nz.model.Error.new("UNKNOWN_REEL: ${ids[i]}")
-            let path = "${source[0..source.len() - 6]}-reel-${i + 1}.nuzky"
-            nz.session.store.create(path, project)?
-            made.push(MadeReel { id: ids[i].clone(), path: path.clone(), duration_us: 2_000_000, skipped: [], hook: .None, fonts: [] })
-            edits.push(.UpdateReelCandidate { candidate: nz.model.ReelCandidate { status: .Made, project_path: .Some(path), ..project.reel_candidates[at].clone() } })
-        }
-        (made, edits)
-    }
-    fn forget(made: Vec<MadeReel>, source: nz.model.Project) {
-        for reel in made { if !source.reel_candidates.any({ c => c.project_path is .Some(path) && path == reel.path }) { std.sys.Fs.remove(reel.path) ?? () } }
-    }
-}
-
 /// Every voice is here, and says a sound of a second.
 layer Voices.StandIn: Voices needs { std.sys.Fs, std.sys.Process, std.sys.Clock, nz.model.edit.Ids } {
     fn voices() -> Vec<nz.vision.speak.Voice> { nz.vision.speak.voices() }
