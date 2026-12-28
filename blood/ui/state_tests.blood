@@ -177,6 +177,19 @@ test "the playhead moves at once and frames of before the seek are told apart" {
     }
 }
 
+test "keys pressed faster than the engine answers each move the playhead on" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (e, b) = start()
+        e.say(.Do(.Seek { t_us: 1_000_000 }))
+        e.say(.Do(.Seek { t_us: 2_000_000 }))
+        e.hear(.Transport { of: .Project, transport: .{ playing: false, t_us: 1_000_000, rate: 1.0, generation: 8 } })
+        assert e.time_us == 2_000_000 && e.generation is .None
+        e.hear(.Transport { of: .Project, transport: .{ playing: false, t_us: 2_000_000, rate: 1.0, generation: 9 } })
+        assert e.time_us == 2_000_000 && e.generation == .Some(9)
+        b.serve(mut e)
+    }
+}
+
 test "another timeline opens where it was left, and undo elsewhere says where" {
     provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
         let (e, b) = start()
