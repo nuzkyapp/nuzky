@@ -635,6 +635,7 @@ fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool {
     if nz.ui.object.key(mut e, a, held) { return true }
     if nz.ui.panel.transcript.shows(e) && nz.ui.panel.transcript.key(mut e, a, held) { return true }
     if nz.ui.preview.shows(e) && nz.ui.preview.key(mut e, a, held) { return true }
+    if nz.ui.reels.key(mut e, a, held) { return true }
     if nz.ui.versions.shows(e) && nz.ui.versions.key(mut e, a, held) { return true }
     if nz.ui.voiceover.shows(e) && nz.ui.voiceover.key(mut e, a, held) { return true }
     false
@@ -650,6 +651,7 @@ fn escape(mut e: nz.ui.Editor) -> bool {
     if nz.ui.panel.library.escape(mut e) { return true }
     if nz.ui.panel.transcript.shows(e) && nz.ui.panel.transcript.escape(mut e) { return true }
     if nz.ui.preview.shows(e) && nz.ui.preview.escape(mut e) { return true }
+    if nz.ui.reels.escape(mut e) { return true }
     if nz.ui.timeline.shows(e) && nz.ui.timeline.escape(mut e) { return true }
     if nz.ui.versions.shows(e) && nz.ui.versions.escape(mut e) { return true }
     if nz.ui.voiceover.shows(e) && nz.ui.voiceover.escape(mut e) { return true }

@@ -245,4 +245,5 @@ pub fn reason(c: nz.app.cover.CoverCandidate, format: nz.model.ThumbnailFormat) 
     "${std.text.upper(text[0..1])}${text[1..text.len()]}"
 }
 
-priv fn part(c: nz.app.cover.CoverCandidate, key: str) -> Option<f64> { if c.parts.get(key) is .Some(v) { .Some(v.to_f64()) } else { .None } }
+/// As the number is written, 0.9 and not 0.89999998, so that parts as far over their limit as another stay in order.
+priv fn part(c: nz.app.cover.CoverCandidate, key: str) -> Option<f64> { if c.parts.get(key) is .Some(v) { .Some(nz.ui.numbers.parse("$v")) } else { .None } }

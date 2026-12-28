@@ -201,7 +201,7 @@ priv fn text(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, cover: nz.model.Th
     u.scroll("cover-text-$i", nz.ui.inspector.BODY, true) { mut u =>
         u.section("words", "") { mut u =>
             let key = "text:$i:text"
-            u.text_area("cover-words", "Text", e.typed(nz.ui.cover.key_of(format, key), t.text), nz.ui.kit.AreaLook { line: 18.0, least: 2, whole: e.screens.cover.fresh == .Some(i) }, []) { words => me(.Set { what: .Words { at: i, text: words.clone() }, key: key.clone(), at: .None }) }
+            u.text_area("cover-words", "Text", e.typed(nz.ui.cover.key_of(format, key), t.text), nz.ui.kit.AreaLook { line: 18.0, least: 2, pad: nz.ui.kit.Edges { top: 9.0, right: 11.0, bottom: 9.0, left: 11.0 }, whole: e.screens.cover.fresh == .Some(i) }, []) { words => me(.Set { what: .Words { at: i, text: words.clone() }, key: key.clone(), at: .None }) }
             looks(mut u, format, t.style, i)
             person(e, mut u, "cover-behind", "Behind person", t.behind, "text:$i:behind") { on => .Behind { at: i, on } }
             let hidden = nz.ui.cover.covered(e, i)

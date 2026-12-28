@@ -171,6 +171,11 @@ priv fn toggle(mut e: nz.ui.Editor) {
     e.ask(.Play)
 }
 
+priv fn go_start(mut e: nz.ui.Editor) {
+    let at: Option<i64> = if current(e) is .Some(c) { .Some(c.start_us) } else { .None }
+    if at is .Some(to) { e.seek(to) }
+}
+
 /// The last seconds of the reel, to hear how it ends.
 priv fn play_ending(mut e: nz.ui.Editor) {
     let from: Option<i64> = if current(e) is .Some(c) { .Some(std.num.max(c.start_us, c.end_us - nz.ui.reel_rules.ENDING_US)) } else { .None }
@@ -321,7 +326,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Choose { id } => if e.screens.reels.current != .Some(id.clone()) { choose(mut e, id) }
         .Toggle => toggle(mut e)
-        .Start => { let at: Option<i64> = if current(e) is .Some(c) { .Some(c.start_us) } else { .None }; if at is .Some(to) { e.seek(to) } }
+        .Start => go_start(mut e)
         .Ending => play_ending(mut e)
         .Status { id, to } => e.edit_from(me(.Status { id, to }), nz.ui.Edit {})
         .PickAll => e.edit_from(me(.PickAll), nz.ui.Edit {})
@@ -488,4 +493,21 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .AgentDone => if e.screens.reels.finding { e.screens.reels.finding = false; e.screens.reels.searched = .Some(.Ai) }
         _ => ()
     }
+}
+
+/// Playback keys play the reel shown and stay inside it.
+pub fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool {
+    if !open(e) { return false }
+    match a {
+        .PlayPause => { if !held { toggle(mut e) }; true }
+        .GoStart => { go_start(mut e); true }
+        .GoEnd => { play_ending(mut e); true }
+        _ => false
+    }
+}
+
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if !open(e) { return false }
+    e.deliver(.Video)
+    true
 }

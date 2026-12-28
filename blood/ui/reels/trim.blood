@@ -178,7 +178,12 @@ priv fn word(mut u: nz.ui.kit.Ui<nz.ui.Msg>, b: Bit, text: str, from: u64, to: u
     if inside && b.i > from && b.gap > 0.0 { u.paint(nz.ui.kit.Spot { x: b.x - b.gap, y: b.y + 3.0, w: b.gap, h: 16.0 }, band) }
     let ink = if inside { if now { nz.ui.kit.black(1.0) } else { nz.ui.kit.FG } } else if now { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED }
     let fill = if inside { if now { nz.ui.kit.ACCENT } else { band } } else if over { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR }
-    if fill.a > 0.0 { u.paint(box, fill, radius: if !inside || b.i == from && b.i == to { 2.0 } else { 0.0 }) }
+    let (first, last) = (b.i == from, b.i == to)
+    if fill.a > 0.0 {
+        u.paint(box, fill, radius: if !inside || first || last { 2.0 } else { 0.0 })
+        // Only the band's own ends are round.
+        if inside && first != last { u.paint(nz.ui.kit.Spot { x: if first { box.x + 2.0 } else { box.x }, w: box.w - 2.0, ..box }, fill) }
+    }
     if caret { u.paint(nz.ui.kit.Spot { x: box.x - 1.0, y: box.y - 1.0, w: box.w + 2.0, h: box.h + 2.0 }, nz.ui.kit.CLEAR, line: nz.ui.kit.ACCENT, radius: 2.0) }
     u.write(nz.ui.kit.Spot { x: b.x, y: b.y, w: b.w + 3.0, h: LINE }, text, nz.ui.kit.Type { ink, ..WORDS })
 }

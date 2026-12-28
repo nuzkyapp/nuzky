@@ -121,16 +121,17 @@ priv fn tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.app.cover.CoverCandidate, rea
     let key = "candidate-${c.time_us}"
     let over = u.is_over(key) && !u.is_locked()
     let time = nz.ui.time.format_time(c.time_us)
-    u.press(key, "$time, $reason", nz.ui.kit.Lay { w: .Px(w), h: .Px(h + 18.0), gap: 4.0, radius: 10.0 }, move how, me(.Candidate { time_us: c.time_us })) { mut u =>
-        u.stack("still", w: .Px(w), h: .Px(h), radius: 10.0, fill: nz.ui.kit.BG, clip: true) { mut u =>
-            u.at("picture-at", 1.0, 1.0) { mut u => u.stack("in", w: .Px(w - 2.0), h: .Px(h - 2.0), radius: 9.0, clip: true) { mut u => u.cropped("picture", nz.ui.cover.still(c.time_us), w - 2.0, h - 2.0) } }
-            if chosen { u.outline(-1.0, -1.0, w + 2.0, h + 2.0, nz.ui.kit.ACCENT, 2.0, 11.0) } else { u.outline(0.0, 0.0, w, h, nz.ui.kit.white(if over { 0.3 } else { 0.08 }), 1.0, 10.0) }
+    u.press(key, "$time, $reason", nz.ui.kit.Lay { w: .Px(w), h: .Px(h + 18.0), gap: 4.0, radius: 10.0 }, move how, me(.Candidate { time_us: c.time_us })) { mut u => u.stack("face", w: .Px(w), h: .Px(h + 18.0)) { mut u =>
+        if chosen { u.put("edge", nz.ui.kit.Spot { x: -1.0, y: -1.0, w: w + 2.0, h: h + 2.0 }, nz.ui.kit.Lay { radius: 11.0, fill: nz.ui.kit.ACCENT }) { mut _u => } }
+        else { u.shape("edge", w: .Px(w), h: .Px(h), radius: 10.0, fill: nz.ui.kit.white(if over { 0.3 } else { 0.08 })) }
+        u.stack("still", w: .Px(w), h: .Px(h), radius: 10.0, clip: true) { mut u =>
+            u.at("picture-at", 1.0, 1.0) { mut u => u.stack("in", w: .Px(w - 2.0), h: .Px(h - 2.0), radius: 9.0, fill: nz.ui.kit.BG, clip: true) { mut u => u.cropped("picture", nz.ui.cover.still(c.time_us), w - 2.0, h - 2.0) } }
             let look = nz.ui.kit.Type { size: 11.0, line: 16.0, tabular: true }
             let short = "${time[0..time.len() - 1]}"
             let tw = std.f32.ceil(u.width_of(short, look)) + 8.0
             u.at("time-at", w - 5.0 - tw, h - 5.0 - 16.0) { mut u => u.veiled("time", w: .Px(tw), h: .Px(16.0), radius: 4.0, fill: nz.ui.kit.black(0.6), align: .Center, justify: .Center) { mut u => u.label(short, look) } }
             if chosen { u.at("check-at", w - 5.0 - 16.0, 5.0) { mut u => u.row("check", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.ACCENT_STRONG, align: .Center, justify: .Center, shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 2.0, a: 0.5 }) { mut u => u.tick(11.0, 3.0, nz.ui.kit.white(1.0)) } } }
         }
-        u.label(reason, size: 11.0, line: 14.0, ink: if chosen { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, fit: .Cut)
-    }
+        u.at("reason-at", 0.0, h + 4.0) { mut u => u.col("reason", w: .Px(w)) { mut u => u.label(reason, size: 11.0, line: 14.0, ink: if chosen { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, fit: .Cut) } }
+    } }
 }
