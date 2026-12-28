@@ -211,6 +211,7 @@ priv fn publish(mut e: nz.ui.Editor, done: bool) {
     let .Some(now) = e.screens.plugin_runs.now else { return }
     if !(now.trigger is .Export) { return }
     e.screens.plugin_runs.report = .Some(Report { trigger: now.trigger, results: [Ran { plugin: r.plugin.clone(), did: r.did.clone() } for r in now.results], skipped: now.skipped.clone(), cancelled: now.cancelled, done })
+    nz.ui.exporting.follow(mut e)
 }
 
 /// Runs the plugins the person turned on for after an import, once no import is adding media any more, as a plugin's run would

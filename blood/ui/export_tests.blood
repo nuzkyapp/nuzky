@@ -43,6 +43,8 @@ fn wide() -> nz.model.Project { let p = nz.ui.rig.sample(); p.canvas.width = 192
 
 fn dialog(t: nz.ui.rig.Test) -> str { t.d.text("export-dialog").replace("\u{2002}", " ") }
 fn files(t: nz.ui.rig.Test) -> Vec<nz.app.api.ExportFile> { if t.backend.last({ r => r is .StartExports { .. } }) is .Some(r) { if r is .StartExports { files, .. } { return files.clone() } }; [] }
+/// Whether what is called `key` is in sight, not scrolled out of the dialog's form.
+fn in_sight(mut t: nz.ui.rig.Test, key: str) -> bool fails { nz.ui.driver.Missing } { let (r, of) = (t.d.place(key)?, t.d.place("export-body")?); r.y >= of.y && r.y + r.h <= of.y + of.h + 0.5 }
 fn exports(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .StartExports { .. } }) }
 fn off(t: nz.ui.rig.Test, key: str) -> str { if t.d.find(key) is .Some(s) { s.off ?? "works" } else { "gone" } }
 fn chosen(t: nz.ui.rig.Test, of: str) -> str { for s in t.d.seen() { if s.on == .Some(true) && t.d.find("$of/${s.key}") is .Some(x) && x.id == s.id { return s.key.clone() } }; "" }
@@ -184,7 +186,7 @@ test "export_retry: a failed export is tried again only from its own project and
         assert t.toasts().any({ x => x.starts_with("Export failed: ") })
         t.d.click_named(.Button, "Details")?
         t.settle()
-        assert dialog(t).contains("Export failed: ") && t.d.on("export-start")?.name == "Retry" && t.d.shows("open-logs")
+        assert dialog(t).contains("Export failed: ") && t.d.on("export-start")?.name == "Retry" && t.d.shows("open-logs") && in_sight(mut t, "failure")?
         let was = t.backend.snapshot([], .None)
         let other = t.backend.snapshot([], .None)
         other.path = "/projects/other.nuzky"
@@ -255,9 +257,9 @@ test "export_srt: the captions go beside the video or alone, one file per langua
         open(mut t)?
         assert t.d.on("export-srt")?.on == .Some(true) && dialog(t).contains("Talk.cs.srt · Talk.en.srt") && dialog(t).contains("films")
         t.click("export-srt-only")?
-        assert dialog(t).contains("Talk.cs.srt and Talk.en.srt already exist. Replace them?") && t.d.focused() == "export-other-name"
+        assert dialog(t).contains("Talk.cs.srt and Talk.en.srt already exist. Replace them?") && t.d.focused() == "export-other-name" && in_sight(mut t, "in-the-way")?
         t.click("export-replace")?
-        assert dialog(t).contains("Saved to /films") && dialog(t).contains("Talk.cs.srt · Talk.en.srt")
+        assert dialog(t).contains("Saved to /films") && dialog(t).contains("Talk.cs.srt · Talk.en.srt") && in_sight(mut t, "saved-to")?
         t.click("export-done")?
         open(mut t)?
         rest(mut t)

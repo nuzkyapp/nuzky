@@ -62,7 +62,7 @@ fn dialog(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 }
 
 /// The control that has the keyboard as the dialog opens.
-priv fn focus_of(e: nz.ui.Editor) -> str { match e.screens.exporting.what { .Timeline => "cut-export", .Cover => if nz.ui.export_cover.has_cover(e) { "export-file-name" } else { "cover-make" }, _ => "export-file-name" } }
+priv fn focus_of(e: nz.ui.Editor) -> str { match e.screens.exporting.what { .Timeline => "cut-export", .Cover => if nz.ui.export_cover.has_cover(e) { "export-file-name" } else { "cover-make" }, _ => if failed(e) is .Some(_) { "export-start" } else { "export-file-name" } } }
 
 priv fn head(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, waits: bool) {
     let s: view State = e.screens.exporting

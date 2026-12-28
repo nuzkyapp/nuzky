@@ -70,6 +70,8 @@ pub struct State {
     offers_of: str = ""
     models: Option<nz.app.vision.ExportModels> = .None
     asks: Asks = Asks {}
+    /// What stands under the form, so that it scrolls into view once it is something else.
+    told: str = ""
 }
 
 pub enum Msg {
@@ -115,6 +117,8 @@ const NO_CAPTIONS: str = "No captions yet. Make them in the Captions tab first."
 const NO_CHAPTERS: str = "No chapters yet. Suggest them in the Transcript tab first."
 const WHOLE_ONLY: str = "Saved only with the whole video."
 const RUNNING: str = "An export is running. Wait for it, or cancel it from Exporting in the top bar."
+/// Further than any form is long.
+pub const END: f32 = 100_000.0
 /// "off" when the recap ends without its nuzky.app card.
 priv const END_CARD: str = "nuzky.recap.endCard"
 
@@ -499,9 +503,29 @@ priv fn fill(mut e: nz.ui.Editor, switched: bool) {
 
 priv fn restart(mut e: nz.ui.Editor) { e.screens.exporting.asks = Asks {}; e.screens.exporting.hdr = .Looking; e.screens.exporting.caption_files = []; e.screens.exporting.models = .None }
 
+/// What the lines under the form say now, empty for none.
+priv fn told_now(e: nz.ui.Editor) -> str {
+    if e.screens.plugin_runs.report is .Some(r) {
+        if nz.ui.plugin_runs.export_waits(e) { return "waits ${r.results.len()}" }
+        if r.cancelled { return "cancelled ${r.results.len()}" }
+    }
+    if nz.ui.plugin_runs.export_waits(e) { return if e.screens.plugin_runs.now is .Some(_) { "waits" } else { "" } }
+    if e.screens.exporting.saved is .Some(_) { return "saved" }
+    if asking(e) is .Some((names, _)) { return names }
+    if failed(e) is .Some(why) { "failed: $why" } else { "" }
+}
+
+/// Scrolls to the lines under the form when they say something else, as a long form hides them.
+priv fn show_told(mut e: nz.ui.Editor) {
+    let now = told_now(e)
+    if now != "" && now != e.screens.exporting.told { e.cmds.scroll("export-body", END) }
+    e.screens.exporting.told = now
+}
+
 /// Keeps the file of the form and all the dialog reads from the backend in step with what is chosen and the project.
 fn follow(mut e: nz.ui.Editor) {
     if !shows(e) { return }
+    show_told(mut e)
     let what = e.screens.exporting.what
     if what is .Cover { nz.ui.export_cover.follow(mut e); return }
     let named = project_file(e)
@@ -628,7 +652,8 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     match news {
         .ExportDialog { open } => {
-            if open { restart(mut e); fill(mut e, false); follow(mut e); return }
+            e.screens.exporting.told = ""
+            if open { e.cmds.scroll("export-body", 0.0); restart(mut e); fill(mut e, false); follow(mut e); return }
             reset(mut e)
             nz.ui.export_file.let_go(mut e)
             nz.ui.export_timeline.let_go(mut e)

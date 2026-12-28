@@ -116,6 +116,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
         }
         .Written => {
             e.screens.export_timeline.busy = false
+            e.cmds.scroll("export-body", nz.ui.exporting.END)
             match move answer {
                 .ExportTimeline(x) => { if elsewhere(e) is .None { e.screens.export_timeline.saved = .Some(x); e.cmds.focus("cut-done") } }
                 .Failed { message } => {
