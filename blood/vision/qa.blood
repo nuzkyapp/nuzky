@@ -6,7 +6,7 @@ const MODELS: str = "tmp-test/xdg/data/nuzky/models"
 /// What a test provides beside the ids and drawing of edits.
 bundle Tools = {
     std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native, nz.engine.Kept.Live,
-    nz.text.Type, nz.graphics.Kept.Live, nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.Kept.Live, std.Log.Null,
+    nz.text.Type, nz.graphics.Kept.Live, nz.engine.render.Photos, nz.engine.render.Captions, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.Kept.Live, std.Log.Null,
 }
 
 fn fixture(name: str) -> str { "tmp-test/$name" }

@@ -8,11 +8,11 @@ priv fn frames(project: nz.model.Project) -> Vec<Candidate> needs { Host } fails
 
 priv fn summary(candidates: Vec<Candidate>) -> str { std.text.join(["${c.time_us} ${c.score} ${std.json.encode(c.parts)}" for c in candidates], "\n") }
 
-priv fn part(c: Candidate, name: str) -> f32 { if c.parts.get(name) is .Some(v) { v } else { std.f32.NAN } }
+priv fn part(c: Candidate, name: str) -> f32 { if c.parts.get(name) is .Some(v) { v.to_owned() } else { std.f32.NAN } }
 
 @tag("models") @timeout(ms: 240000)
 test "open_eyes_win_over_a_blink_and_a_blur" {
-    provide { nz.vision.qa.Tools, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         // [0,3) s open eyes blurred, [3,6) the blink, [6,12) sharp open eyes.
         let found = frames(nz.vision.qa.timeline([("face-thumb.mp4", 0, 12_000_000)])?)?
         let report = summary(found)
@@ -78,10 +78,10 @@ priv fn reference(width: u64, height: u64) -> Vec<bool> needs { std.sys.Fs, std.
 
 @tag("models") @timeout(ms: 280000)
 test "the_mask_follows_the_person" {
-    provide { nz.vision.qa.Tools, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let folder = nz.vision.qa.folder("masks")?
         defer folder.close_quiet()
-        let (cache, models) = (folder.path().to_owned(), nz.vision.qa.MODELS)
+        let (cache, models) = (folder.path().clone(), nz.vision.qa.MODELS)
         let cancel = std.sync.Atomic.new<bool>(false)
         let still = nz.vision.qa.timeline([("face-open.png", 0, 3_000_000)])?
         let mask = segment_subject(still, 1_000_000, models, cache, cancel, { _ => () })?
@@ -112,14 +112,14 @@ test "the_mask_follows_the_person" {
 }
 
 test "missing_models_fail_with_a_code_before_any_work" {
-    provide { nz.vision.qa.Tools } {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
         let (empty, go) = ("/nowhere/nuzky-no-models", std.sync.Atomic.new<bool>(false))
         let project = nz.model.Project.new("empty")
         let covers = try thumbnail_frames(project, empty, .None, go, { _, _ => () })
         assert covers is .Err(e) && e.full().starts_with("MODEL_MISSING: face detector (yunet-2026may.onnx), face landmarks")
         let mask = try segment_subject(project, 0, empty, empty, go, { _ => () })
         assert mask is .Err(e) && e.full().contains("subject mask (birefnet-lite.onnx)")
-        let eyes = try nz.vision.eyes.prepare_file(nz.model.Asset { id: "a", name: "a.mp4", path: "$empty/a.mp4" }, [0], empty, empty, go, { _ => () })
+        let eyes = try nz.vision.eyes.prepare_file(nz.model.Asset { id: "a", name: "a.mp4", path: "$empty/a.mp4", ..std.Default.default() }, [0], empty, empty, go, { _ => () })
         assert eyes is .Err(e) && e.full().ends_with("Install them (6 MB) with `nuzky vision-models`; tools never download models.")
     }
 }

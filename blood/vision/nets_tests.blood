@@ -2,15 +2,15 @@ namespace nz.vision.nets
 
 @tag("models") @timeout(ms: 240000)
 test "the_subject_model_finds_the_same_in_less_memory" {
-    provide { nz.vision.qa.Tools } {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
         let dir = nz.vision.qa.MODELS
         assert nz.vision.lean.lean(std.sys.Fs.read(nz.vision.models.BIREFNET.path(dir))?, BIREFNET_SIDE).is_some()
         let (frame, cancel) = (nz.vision.qa.still("face-open.png"), std.sync.Atomic.new<bool>(false))
         let plain = BiRefNet.plain(dir)?
-        let expected = plain.segment(frame, cancel)
+        let expected = try plain.segment(frame, cancel)
         BiRefNet.close(move plain)
         let lean = BiRefNet.load(dir)?
-        let found = lean.segment(frame, cancel)
+        let found = try lean.segment(frame, cancel)
         BiRefNet.close(move lean)
         let (expected, found) = (expected?, found?)
         let apart: f32 = 0.0
@@ -33,7 +33,7 @@ priv fn blink(yunet: Yunet, mesh: FaceMesh, blend: Blendshapes, name: str) -> f3
 /// The face models on two stills, without the renderer.
 @tag("models") @timeout(ms: 120000)
 test "the_face_models_tell_open_eyes_from_a_blink" {
-    provide { nz.vision.qa.Tools } {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
         let dir = nz.vision.qa.MODELS
         let yunet = Yunet.load(dir)?
         defer Yunet.close(move yunet)
@@ -49,7 +49,7 @@ test "the_face_models_tell_open_eyes_from_a_blink" {
 /// The matting model carries its state on, forgets it at a new stretch and finds the person.
 @tag("models") @timeout(ms: 120000)
 test "a person's outline holds from frame to frame" {
-    provide { nz.vision.qa.Tools } {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
         let cancel = std.sync.Atomic.new<bool>(false)
         let frame = nz.vision.qa.still("face-open.png").resized(270, 480)
         let matting = Matting.load(nz.vision.qa.MODELS)?

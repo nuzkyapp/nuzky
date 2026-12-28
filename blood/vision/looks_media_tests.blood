@@ -21,7 +21,7 @@ priv fn off(ours: Vec<u8>, theirs: Vec<u8>) -> f32 {
 
 @tag("models") @timeout(ms: 240000)
 test "looks_at_phone_video_show_what_ffmpeg_shows" {
-    provide { nz.vision.qa.Tools } {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
         let cache = nz.vision.qa.folder("looks")?
         defer cache.close_quiet()
         for name in ["talking-head.mov", "first-reel.mov", "phone_hevc_vfr.mov"] {

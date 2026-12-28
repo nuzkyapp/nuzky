@@ -108,32 +108,44 @@ fn candidates(
     let settled: Vec<i64> = [t for t in every if nz.vision.timeline.settled(unsettled, t)]
     let times = if settled.is_empty() { every } else { settled }
 
-    let look_size = nz.vision.timeline.size(picture, LOOK_SIDE)
+    let looks = look_at_all(picture, times, models_dir, cancel, { phase, share => progress(phase, share) })?
+    let shortlist = shortlisted(looks, canvas, format)
+    let close = look_closely(picture, shortlist, models_dir, cancel, { phase, share => progress(phase, share) })?
+    progress(.Scoring, 1.0)
+    let scored = score(close, canvas, format)
+    [scored[i].clone() for i in spaced([(c.score, c.time_us) for c in scored], CANDIDATES, CANDIDATE_GAP_US)]
+}
+
+priv fn look_at_all(
+    picture: nz.model.Project, times: [i64], models_dir: str, cancel: std.sync.Atomic<bool>, progress: (Phase, f32) -> (),
+) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let size = nz.vision.timeline.size(picture, LOOK_SIDE)
     let w = nz.vision.parallel.Workers.new(times.len())
-    let cheap = scope {
+    let parts = scope {
         let working = fork {
-            w.finish(std.tasks.run_workers<Result<Vec<Look>, nz.engine.Error>>(w.parts, { k => w.note(try cheap_looks(w, k, picture, times, look_size, models_dir, cancel)) }))
+            w.finish(std.tasks.run_workers<Result<Vec<Look>, nz.engine.Error>>(w.parts, { k => w.note(try cheap_looks(w, k, picture, times, size, models_dir, cancel)) }))
         }
         w.watch({ share => progress(.Looking, share) })
         working.join_ok()
     }
     nz.vision.parallel.Workers.close(move w)
-    let shortlist = shortlisted(nz.vision.parallel.joined(move cheap)?, canvas, format)
+    nz.vision.parallel.joined(move parts)?
+}
 
-    let detail_size = nz.vision.timeline.size(picture, std.num.min(DETAIL_SIDE, std.num.max(canvas.width, canvas.height)))
+priv fn look_closely(
+    picture: nz.model.Project, shortlist: [Look], models_dir: str, cancel: std.sync.Atomic<bool>, progress: (Phase, f32) -> (),
+) -> Vec<Close> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let size = nz.vision.timeline.size(picture, std.num.min(DETAIL_SIDE, std.num.max(picture.canvas.width, picture.canvas.height)))
     let w = nz.vision.parallel.Workers.new(shortlist.len())
-    let close = scope {
+    let parts = scope {
         let working = fork {
-            w.finish(std.tasks.run_workers<Result<Vec<Close>, nz.engine.Error>>(w.parts, { k => w.note(try close_looks(w, k, picture, shortlist, detail_size, models_dir, cancel)) }))
+            w.finish(std.tasks.run_workers<Result<Vec<Close>, nz.engine.Error>>(w.parts, { k => w.note(try close_looks(w, k, picture, shortlist, size, models_dir, cancel)) }))
         }
         w.watch({ share => progress(.Scoring, share) })
         working.join_ok()
     }
     nz.vision.parallel.Workers.close(move w)
-    let looked = nz.vision.parallel.joined(move close)?
-    progress(.Scoring, 1.0)
-    let scored = score(looked, canvas, format)
-    [scored[i].clone() for i in spaced([(c.score, c.time_us) for c in scored], CANDIDATES, CANDIDATE_GAP_US)]
+    nz.vision.parallel.joined(move parts)?
 }
 
 priv fn cheap_looks(
