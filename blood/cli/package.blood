@@ -1,0 +1,14 @@
+/// The `nuzky` command. So far only what puts it into the user's terminal (`crates/cli/src/command.rs`), which Settings › General
+/// uses too.
+Package {
+    name: "nz.cli"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nz.agent", allow_ffi: true },
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.session", allow_ffi: true },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+    ]
+}

@@ -855,6 +855,7 @@ namespace nz.app.api
     FilesOpened { paths: Vec<str> }
     /// Two fingers pinch the trackpad at a point of the window; `by` of 0.1 spreads them by a tenth.
     Pinched { x: f32, y: f32, by: f32 }
+    /// How much of a download came, in percent. `of` says which: "update".
     Progress { of: str, id: str, progress: f32 }
     SoundPreviewEnded { id: str }
     VoiceoverAsking

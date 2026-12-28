@@ -1,0 +1,40 @@
+/// What a build for development takes in place of the world outside, so that tests reach only servers and programs of their own.
+namespace nz.shell
+
+/// All of it is empty in a release, so nothing can point one at another server.
+@derive(Default, Eq, Show)
+pub struct Dev {
+    /// The server ChatGPT signs in with, which also stands in for its API, and a file for the tokens in place of the keychain.
+    chatgpt: Option<str>
+    chatgpt_tokens: Option<str>
+    /// The program that gets the addresses of sign-ins in place of the browser.
+    browser: Option<str>
+    /// The file that addresses and folders are written to in place of being opened.
+    opened: Option<str>
+    /// The `latest.json` of releases of the test's own, the key they are signed with, and the folder that stands for the
+    /// installed copy.
+    updates: Option<str>
+    update_key: Option<str>
+    installed: Option<str>
+    /// The folder the terminal's command goes to and, after it, the terminal's `PATH`.
+    command_dirs: Option<str>
+}
+
+/// For the entry of a development build only.
+fn Dev.from_vars() -> Dev needs { nz.sys.Vars } {
+    Dev {
+        chatgpt: on_this_computer(nz.sys.Vars.var("NUZKY_CHATGPT_ISSUER")),
+        chatgpt_tokens: nz.sys.Vars.var("NUZKY_TEST_KEYCHAIN"),
+        browser: nz.sys.Vars.var("NUZKY_TEST_BROWSER"),
+        opened: nz.sys.Vars.var("NUZKY_OPENED_URLS"),
+        updates: on_this_computer(nz.sys.Vars.var("NUZKY_UPDATE_URL")),
+        update_key: nz.sys.Vars.var("NUZKY_UPDATE_PUBKEY"),
+        installed: nz.sys.Vars.var("NUZKY_UPDATE_INSTALL"),
+        command_dirs: nz.sys.Vars.var("NUZKY_COMMAND_DIRS"),
+    }
+}
+
+priv const TEST_SERVER: str = "http://127.0.0.1:"
+
+/// A server is taken only on this computer.
+fn on_this_computer(server: Option<str>) -> Option<str> { if server is .Some(url) && url.starts_with(TEST_SERVER) { .Some(url.clone()) } else { .None } }

@@ -1,0 +1,297 @@
+/// Reads the keyboard shortcuts of Premiere Pro, Final Cut Pro and DaVinci Resolve from the files these programs export, and
+/// answers which keys they have for what Nuzky does too.
+namespace nz.shell.shortcuts
+
+priv const NO_KEYS: str = "This file has no keyboard shortcuts from Premiere Pro, Final Cut Pro or DaVinci Resolve."
+priv const LIMIT: u64 = 4 * 1024 * 1024
+
+priv fn no_keys() -> nz.model.Error { nz.model.Error.new(NO_KEYS) }
+
+priv const PREMIERE: [(str, str); 27] = [
+    ("cmd.transport.toggleplay", "playPause"),
+    ("cmd.transport.step.back", "framePrev"),
+    ("cmd.transport.step.forward", "frameNext"),
+    ("cmd.transport.step.back.five", "secondBack"),
+    ("cmd.transport.step.forward.five", "secondForward"),
+    ("cmd.tlnav.prev.edit", "cutPrev"),
+    ("cmd.tlnav.next.edit", "cutNext"),
+    ("cmd.transport.sequence.start", "goStart"),
+    ("cmd.transport.sequence.end", "goEnd"),
+    ("cmd.toggle.fullscreen.monitor", "fullScreen"),
+    ("cmd.sequence.razorateditline", "split"),
+    ("cmd.sequence.rippletrimpreviousedittoplayhead", "deleteLeft"),
+    ("cmd.sequence.rippletrimnextedittoplayhead", "deleteRight"),
+    ("cmd.clip.videooptions.addframehold", "freeze"),
+    ("cmd.edit.clear", "delete"),
+    ("cmd.timeline.ripple.delete", "delete"),
+    ("cmd.edit.duplicate", "duplicate"),
+    ("cmd.edit.copy", "copy"),
+    ("cmd.edit.cut", "cut"),
+    ("cmd.edit.paste", "paste"),
+    ("cmd.edit.pasteattributes", "pasteAttributes"),
+    ("cmd.edit.undo", "undo"),
+    ("cmd.edit.redo", "redo"),
+    ("cmd.zoom.in", "zoomIn"),
+    ("cmd.zoom.out", "zoomOut"),
+    ("cmd.file.import", "import"),
+    ("cmd.file.export.movie", "export"),
+]
+
+priv const FINAL_CUT: [(str, str); 26] = [
+    ("PlayPause", "playPause"),
+    ("JumpToPreviousFrame", "framePrev"),
+    ("JumpToNextFrame", "frameNext"),
+    ("JumpBackward10Frames", "secondBack"),
+    ("JumpForward10Frames", "secondForward"),
+    ("PreviousEdit", "cutPrev"),
+    ("NextEdit", "cutNext"),
+    ("JumpToStart", "goStart"),
+    ("JumpToEnd", "goEnd"),
+    ("PlayFullscreen", "fullScreen"),
+    ("BladeAtPlayhead", "split"),
+    ("TrimStart", "deleteLeft"),
+    ("TrimEnd", "deleteRight"),
+    ("FreezeFrame", "freeze"),
+    ("Delete", "delete"),
+    ("Duplicate", "duplicate"),
+    ("Copy", "copy"),
+    ("Cut", "cut"),
+    ("Paste", "paste"),
+    ("PasteSomeAttributes", "pasteAttributes"),
+    ("UndoChanges", "undo"),
+    ("RedoChanges", "redo"),
+    ("ZoomIn", "zoomIn"),
+    ("ZoomOut", "zoomOut"),
+    ("Import", "import"),
+    ("ShareDefaultDestination", "export"),
+]
+
+priv const RESOLVE: [(str, str); 26] = [
+    ("controlPlayToggle", "playPause"),
+    ("controlStepReverse", "framePrev"),
+    ("controlStepForward", "frameNext"),
+    ("controlLargeStepReverse", "secondBack"),
+    ("controlLargeStepForward", "secondForward"),
+    ("controlClipPrev", "cutPrev"),
+    ("controlClipNext", "cutNext"),
+    ("controlTimelineStart", "goStart"),
+    ("controlTimelineEnd", "goEnd"),
+    ("workspaceViewerModeCinemaViewer", "fullScreen"),
+    ("editM2SplitClip", "split"),
+    ("editBladeRazor", "split"),
+    ("trimRippleStartToPlayhead", "deleteLeft"),
+    ("trimRippleEndToPlayhead", "deleteRight"),
+    ("clipFreezeFrame", "freeze"),
+    ("editDelete", "delete"),
+    ("editBackspace", "delete"),
+    ("editCopy", "copy"),
+    ("editCut", "cut"),
+    ("editPaste", "paste"),
+    ("editPasteAttributes", "pasteAttributes"),
+    ("editUndo", "undo"),
+    ("editRedo", "redo"),
+    ("viewZoomSubZoomIn", "zoomIn"),
+    ("viewZoomSubZoomOut", "zoomOut"),
+    ("fileImportMedia", "import"),
+]
+
+/// The keys of the shortcuts file at `path`.
+fn import(path: str) -> nz.app.api.ImportedKeys needs { std.sys.Fs } fails { nz.model.Error } {
+    let there: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if there is .Some(file) && file.len > LIMIT { fail nz.model.Error.new("This shortcuts file is larger than 4 MB.") }
+    let bytes = std.sys.Fs.read_regular_bounded(path, LIMIT) catch { e => fail nz.session.files.io(e) }
+    parse(bytes.view_of())?
+}
+
+fn parse(bytes: [u8]) -> nz.app.api.ImportedKeys fails { nz.model.Error } {
+    let keys = std.BTreeMap.new<str, Vec<str>>()
+    let text: str = std.text.from_utf8_slice(bytes) ?? ""
+    let doc: Option<nz.shell.xml.Doc> = try nz.shell.xml.read(text)
+    let root = if doc is .Some(d) { d.nodes[0].name.clone() } else { "" }
+    let program = if root == "PremiereData" {
+        if doc is .Some(d) { premiere(d, mut keys) }
+        nz.app.api.KeysProgram.Premiere
+    } else if starts_with(bytes, "bplist00") || root == "plist" {
+        let value = if root == "plist" && doc is .Some(d) { nz.shell.plist.of_xml(d) catch { _ => fail no_keys() } } else { nz.shell.plist.of_binary(bytes) catch { _ => fail no_keys() } }
+        let .Dict(commands) = value else { fail no_keys() }
+        for (command, entries) in commands {
+            let chords: Vec<str> = []
+            if entries is .Array(list) {
+                for one in list { if final_cut_key(one) is .Some(chord) { chords.push(chord) } }
+            } else if final_cut_key(entries) is .Some(chord) { chords.push(chord) }
+            bind(mut keys, FINAL_CUT, command, chords)
+        }
+        nz.app.api.KeysProgram.FinalCut
+    } else {
+        for line in text.lines() {
+            let halves: Option<std.text.Pair> = try line.split_once(":=")
+            let .Some(pair) = halves else { continue }
+            let chords: Vec<str> = []
+            for one in pair.after.split("|") { if resolve_key(one) is .Some(chord) { chords.push(chord) } }
+            bind(mut keys, RESOLVE, nz.unicode.trim(pair.before), chords)
+        }
+        nz.app.api.KeysProgram.Resolve
+    }
+    if keys.is_empty() { fail no_keys() }
+    .{ program, keys: move keys }
+}
+
+fn starts_with(bytes: [u8], head: str) -> bool { bytes.len() >= head.len() && bytes[0..head.len()] == std.bytes.of_str(head).view_of() }
+
+priv fn bind(mut keys: std.BTreeMap<str, Vec<str>>, table: [(str, str)], command: str, chords: Vec<str>) {
+    for (id, action) in table {
+        if id != command { continue }
+        let values = keys.get_cloned(action) ?? []
+        for chord in chords { if !values.contains(chord) { values.push(chord.clone()) } }
+        let _ = keys.insert(action.clone(), values)
+        return
+    }
+}
+
+/// A key that writes one character, as the interface names it.
+priv fn character(key: str) -> Option<str> {
+    if key == " " { return .Some("Space") }
+    if key.len() != 1 || key.byte(0) <= 0x20 || key.byte(0) >= 0x7f { return .None }
+    .Some(std.text.ascii_upper_str(key))
+}
+
+priv fn function(key: str) -> Option<str> {
+    for n in 1..=12 { if key == "F$n" { return .Some(key.clone()) } }
+    .None
+}
+
+priv fn chord(key: str, ctrl: bool, alt: bool, shift: bool) -> str {
+    "${if ctrl { "Ctrl+" } else { "" }}${if alt { "Alt+" } else { "" }}${if shift { "Shift+" } else { "" }}$key"
+}
+
+priv fn whole_number(text: str, base: u64) -> Option<u64> {
+    let digits: view str = if text.starts_with("+") { text[1..text.len()] } else { text }
+    if digits.is_empty() { return .None }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
+        if digit.to_u64() >= base { return .None }
+        n = n * base + digit.to_u64()
+        if n > std.u32.MAX.to_u64() { return .None }
+    }
+    .Some(n)
+}
+
+priv fn premiere(doc: nz.shell.xml.Doc, mut keys: std.BTreeMap<str, Vec<str>>) {
+    for i in 0..doc.nodes.len() {
+        if !doc.nodes[i].name.starts_with("item.") { continue }
+        if doc.child(i, "commandname") is .Some(named) {
+            let .Some(command) = doc.nodes[named].text.clone() else { continue }
+            bind(mut keys, PREMIERE, nz.unicode.trim(command), if premiere_key(doc, i) is .Some(key) { [key.clone()] } else { [] })
+        }
+    }
+}
+
+priv fn premiere_key(doc: nz.shell.xml.Doc, item: u64) -> Option<str> {
+    let text = field(doc, item, "virtualkey")
+    let v = (if text.starts_with("0x") { whole_number(text[2..text.len()], 16) } else { whole_number(text, 10) })?
+    if v & 0xc0000000 == 0xc0000000 { return .None }
+    let key = if v & 0x80000000 != 0 {
+        let c = v & 0x7fffffff
+        if c >= 0x80 { return .None }
+        let one = ""
+        one.push_byte(c.to_u8())
+        character(one)?
+    } else if v >= 7 && v <= 18 {
+        "F${v - 6}"
+    } else {
+        match v {
+            1 => "Space"
+            2 => "Backspace"
+            3 => "Tab"
+            4 => "Enter"
+            35 => "Delete"
+            36 => "Home"
+            37 => "End"
+            38 => "PgUp"
+            39 => "PgDn"
+            42 => "←"
+            43 => "→"
+            44 => "↑"
+            45 => "↓"
+            _ => return .None
+        }
+    }
+    let ctrl = on(doc, item, "modifier.ctrl") || on(doc, item, "modifier.command")
+    let alt = on(doc, item, "modifier.alt") || on(doc, item, "modifier.opt")
+    .Some(chord(key, ctrl, alt, on(doc, item, "modifier.shift")))
+}
+
+priv fn on(doc: nz.shell.xml.Doc, item: u64, tag: str) -> bool {
+    let said = field(doc, item, tag)
+    said == "1" || said == "true"
+}
+
+priv fn field(doc: nz.shell.xml.Doc, item: u64, tag: str) -> str {
+    let .Some(at) = doc.child(item, tag) else { return "" }
+    "${nz.unicode.trim(doc.nodes[at].text.clone() ?? "")}"
+}
+
+priv fn final_cut_key(value: nz.shell.plist.Value) -> Option<str> {
+    let .Dict(_) = value else { return .None }
+    let .Some(.Text(text)) = value.get("characterString") else { return .None }
+    let mask: u64 = if value.get("modifierMask") is .Some(.Number(n)) { n } else { 0 }
+    let key = match text {
+        "NSLeftArrowFunctionKey" => "←"
+        "NSRightArrowFunctionKey" => "→"
+        "NSUpArrowFunctionKey" => "↑"
+        "NSDownArrowFunctionKey" => "↓"
+        "NSHomeFunctionKey" => "Home"
+        "NSEndFunctionKey" => "End"
+        "NSPageUpFunctionKey" => "PgUp"
+        "NSPageDownFunctionKey" => "PgDn"
+        "NSDeleteCharacter" => "Backspace"
+        "NSDeleteFunctionKey" => "Delete"
+        "NSTabCharacter" => "Tab"
+        "NSCarriageReturnCharacter" | "NSEnterCharacter" => "Enter"
+        _ => {
+            let one = character(text)
+            if one is .Some(c) { c.clone() } else {
+                if text.len() < 13 || !text.starts_with("NS") || !text.ends_with("FunctionKey") { return .None }
+                function(text[2..text.len() - 11].clone())?
+            }
+        }
+    }
+    if mask & (1 << 21) != 0 && !(key == "←" || key == "→" || key == "↑" || key == "↓") { return .None }
+    .Some(chord(key, mask & ((1 << 18) | (1 << 20)) != 0, mask & (1 << 19) != 0, mask & (1 << 17) != 0))
+}
+
+priv fn resolve_key(given: str) -> Option<str> {
+    let text = nz.unicode.trim(given).to_owned()
+    let (mods, key) = if text == "+" {
+        ("", "+")
+    } else if text.ends_with("++") {
+        ("${text[0..text.len() - 2]}", "+")
+    } else {
+        let halves: Option<std.text.Pair> = try text.rsplit_once("+")
+        if halves is .Some(pair) { (pair.before.clone(), pair.after.clone()) } else { ("", text.clone()) }
+    }
+    let (ctrl, alt, shift) = (false, false, false)
+    for modifier in mods.split("+") {
+        match modifier {
+            "" => {}
+            "Ctrl" | "Meta" => ctrl = true
+            "Alt" => alt = true
+            "Shift" => shift = true
+            _ => return .None
+        }
+    }
+    let named = match key {
+        "Del" => "Delete"
+        "Backspace" | "Space" | "Esc" | "Tab" | "Home" | "End" | "PgUp" => key.clone()
+        "Return" | "Enter" => "Enter"
+        "PgDown" => "PgDn"
+        "Left" => "←"
+        "Right" => "→"
+        "Up" => "↑"
+        "Down" => "↓"
+        _ => if character(key) is .Some(c) { c.clone() } else { function(key)? }
+    }
+    .Some(chord(named, ctrl, alt, shift))
+}

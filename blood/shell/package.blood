@@ -1,6 +1,6 @@
 /// The program behind the interface: `src-tauri/`. It owns the loop of the windows, the open project, its jobs and
 /// everything of the operating system. `nz.nuzky` is the app with it, `nz.nuzky_dev` the one tests drive. The native glue is
-/// macOS only so far.
+/// macOS only so far. `vendor/` holds the OpenSSL that comes with FFmpeg, which `scripts/blood-deps.sh shell` puts there.
 Package {
     name: "nz.shell"
     version: "0.1.0"
@@ -10,6 +10,7 @@ Package {
         Dep { name: "nz.agent", allow_ffi: true },
         Dep { name: "nz.analysis", allow_ffi: true },
         Dep { name: "nz.app", allow_ffi: true },
+        Dep { name: "nz.cli", allow_ffi: true },
         Dep { name: "nz.engine", allow_ffi: true },
         Dep { name: "nz.ff", allow_ffi: true },
         Dep { name: "nz.foreign", allow_ffi: true },
@@ -26,15 +27,20 @@ Package {
         Dep { name: "nz.ui", allow_ffi: true },
         Dep { name: "nz.unicode", caps: [] },
         Dep { name: "nz.vision", allow_ffi: true },
+        Dep { name: "semver", source: .Blood },
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "xml", source: .Blood },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
     ]
     ffi: Ffi {
         symbols: ["nz_shell_*"]
         macos: Link {
-            c_sources: ["native/awake.c", "native/dialogs.m", "native/files.m", "native/queue.m", "native/window.m"]
+            c_sources: ["native/awake.c", "native/dialogs.m", "native/files.m", "native/queue.m", "native/remote.c", "native/signals.c", "native/update.m", "native/window.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "CoreGraphics", "Foundation", "IOKit", "QuartzCore", "UniformTypeIdentifiers"]
+            libs: ["crypto"]
+            lib_dirs: ["vendor/lib"]
         }
     }
 }

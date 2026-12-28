@@ -1,0 +1,86 @@
+/// The models each agent offers.
+namespace nz.shell
+
+priv const ASKED: std.time.Duration = std.time.Duration { ns: 15_000_000_000 }
+
+priv fn model(slug: str, name: str, move efforts: Vec<str>) -> nz.account.chatgpt.Model { .{ slug: slug.clone(), display_name: name.clone(), efforts, default_effort: .None } }
+
+fn App.agent_models(a: App, agent: nz.agent.AgentId) -> Vec<nz.account.chatgpt.Model> needs { Working } fails { nz.model.Error } {
+    if agent is .ChatGpt { return a.chatgpt().models()? }
+    let info = nz.agent.find(agent)
+    match agent {
+        .Claude => {
+            // An older Claude Code that does not name its models still takes these aliases.
+            let listed: Option<Vec<nz.account.chatgpt.Model>> = if info.path is .Some(path) { claude_listed(path) } else { .None }
+            if listed is .Some(models) { return models.clone() }
+            [model(slug, name, [e.clone() for e in nz.account.chatgpt.EFFORTS]) for (slug, name) in [("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]]
+        }
+        .Codex => {
+            let why = "MODELS_FAILED: Couldn't list Codex's models. Try again."
+            let .Some(path) = info.path else { fail failed(why) }
+            let output = nz.agent.run(path, ["debug", "models"], [], .None, ASKED) catch { _ => fail failed(why) }
+            let .Some(done) = output else { fail failed(why) }
+            if !(done.status is .Code { code } && code == 0) { fail failed(why) }
+            nz.account.chatgpt.listed_models(std.text.from_utf8_lossy(done.stdout.view_of()), true) catch { _ => fail failed(why) }
+        }
+        .Opencode => {
+            let listed: Option<Vec<str>> = if info.path is .Some(path) { nz.agent.opencode_models(path, info.version, nz.agent.work_dir()) } else { .None }
+            let .Some(slugs) = listed else { fail failed("MODELS_FAILED: Couldn't list OpenCode's models. Try again.") }
+            [model(slug, slug, []) for slug in slugs]
+        }
+        _ => {
+            // Without a PATH, as in a turn: signed out, agy would open the browser at Google's sign-in and wait.
+            let why = "MODELS_FAILED: Couldn't list Gemini's models. Sign in to Antigravity CLI in a terminal, then try again."
+            let .Some(path) = info.path else { fail failed(why) }
+            let output = nz.agent.run_without_path(path, ["models"], ASKED) catch { _ => fail failed(why) }
+            let .Some(done) = output else { fail failed(why) }
+            let models = [model(slug, name, []) for (slug, name) in nz.agent.antigravity_models(done.stdout.view_of())]
+            if !(done.status is .Code { code } && code == 0) || models.is_empty() { fail failed(why) }
+            models
+        }
+    }
+}
+
+/// Claude Code names its models only to a client that starts a session, so this starts one and sends nothing to the model. The user's
+/// settings stay, as they pick what each alias runs.
+priv fn claude_listed(path: str) -> Option<Vec<nz.account.chatgpt.Model>> needs { nz.sys.Host, nz.agent.Kept } {
+    let args = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "user", "--settings", "{\"disableAllHooks\":true}",
+        "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence",
+    ]
+    let request = "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n"
+    let output = nz.agent.run_with_input(path, args, [], .None, .Some(request), ASKED) catch { _ => return .None }
+    let models = claude_models(std.text.from_utf8_lossy(output? .stdout.view_of()))?
+    if models.is_empty() { .None } else { .Some(models) }
+}
+
+/// The models from Claude Code's answer to `initialize`, without its Default, which the menu has already, and once per model, since the
+/// user's settings can point two aliases at the same one.
+fn claude_models(said: str) -> Option<Vec<nz.account.chatgpt.Model>> {
+    for line in said.lines() {
+        let v = nz.serde.parse(std.bytes.of_str(line)) ?? nz.serde.Value.Null
+        let response = nz.mcp.json.copy(v, "response")
+        if !nz.mcp.json.says(v, "type", "control_response") || !nz.mcp.json.says(response, "request_id", "models") { continue }
+        let .List(entries) = nz.mcp.json.copy(nz.mcp.json.copy(response, "response"), "models") else { return .None }
+        let seen: Vec<str> = []
+        let out: Vec<nz.account.chatgpt.Model> = []
+        for one in entries {
+            let slug = one.text("value")?.to_owned()
+            let name = one.text("displayName")?.to_owned()
+            let resolved = if one.text("resolvedModel") is .Some(m) { m.to_owned() } else { slug }
+            if slug == "default" || seen.contains(resolved) { continue }
+            seen.push(resolved)
+            // "Sonnet" says which version only in its description, "Sonnet 5.5 · Efficient for…".
+            let about = if one.text("description") is .Some(d) { d.to_owned().split(" · ")[0].clone() } else { "" }
+            let numbered = false
+            for i in 0..name.len() { if std.text.is_ascii_digit(name.byte(i)) { numbered = true } }
+            let efforts: Vec<str> = []
+            if nz.mcp.json.yes(one, "supportsEffort") && nz.mcp.json.copy(one, "supportedEffortLevels") is .List(levels) {
+                for level in levels { if level is .Text(l) { for known in nz.account.chatgpt.EFFORTS { if known == l { efforts.push(l.clone()) } } } }
+            }
+            out.push(model(slug, if about.starts_with(name) && !numbered { about } else { name }, efforts))
+        }
+        return .Some(out)
+    }
+    .None
+}

@@ -1,0 +1,86 @@
+/// Whether a package of an update is the one the release job signed: a minisign signature, whose trusted comment also says the
+/// version. The mathematics are OpenSSL's.
+namespace nz.shell.signature
+
+struct PublicKey { id: Vec<u8>, key: Vec<u8> }
+
+struct Signature {
+    id: Vec<u8>
+    signature: Vec<u8>
+    /// Signed with the signature, so it can be believed once both are right.
+    comment: str
+    comment_signature: Vec<u8>
+    /// Made of the BLAKE2b of the text and not of the text itself.
+    hashed: bool
+}
+
+priv const COMMENT: str = "trusted comment: "
+
+priv fn wrong(why: str) -> nz.model.Error { nz.model.Error.new(why) }
+
+priv fn decoded(text: str, len: u64) -> Vec<u8> fails { nz.model.Error } {
+    let bytes = std.enc.base64_decode_vec(text, .Standard) catch { _ => fail wrong("Invalid encoding in minisign data") }
+    if bytes.len() != len { fail wrong("Invalid encoding in minisign data") }
+    bytes
+}
+
+priv fn line(text: str, i: u64) -> str fails { nz.model.Error } {
+    let lines = text.lines()
+    if i >= lines.len() { fail wrong("Invalid encoding in minisign data") }
+    lines[i].clone()
+}
+
+/// A file of minisign in base64, as Tauri keeps keys and signatures.
+priv fn opened(text: str) -> str fails { nz.model.Error } {
+    let bytes = std.enc.base64_decode_vec(text, .Standard) catch { _ => fail wrong("Not base64") }
+    std.text.from_utf8_slice(bytes) catch { _ => fail wrong("Not text") }
+}
+
+fn PublicKey.read(text: str) -> PublicKey fails { nz.model.Error } {
+    let bytes = decoded(line(opened(text)?, 1)?, 42)?
+    if bytes[0] != 'E' || bytes[1] != 'd' && bytes[1] != 'D' { fail wrong("This signature algorithm is not supported by this implementation") }
+    PublicKey { id: bytes.slice(2, 10), key: bytes.slice(10, 42) }
+}
+
+fn Signature.read(text: str) -> Signature fails { nz.model.Error } {
+    let file = opened(text)?
+    let bytes = decoded(line(file, 1)?, 74)?
+    let comment = line(file, 2)?
+    let comment_signature = decoded(line(file, 3)?, 64)?
+    if !comment.starts_with(COMMENT) { fail wrong("Invalid encoding in minisign data") }
+    if bytes[0] != 'E' || bytes[1] != 'd' && bytes[1] != 'D' { fail wrong("This signature algorithm is not supported by this implementation") }
+    Signature { id: bytes.slice(2, 10), signature: bytes.slice(10, 74), comment: comment[COMMENT.len()..comment.len()].clone(), comment_signature, hashed: bytes[1] == 'D' }
+}
+
+/// Fails unless `key` signed `package` with this signature, and the comment of the signature with it.
+fn PublicKey.verify(key: PublicKey, package: [u8], signature: Signature) needs { nz.shell.Native } fails { nz.model.Error } {
+    if key.id != signature.id { fail wrong("The signature was created with a different key than the one provided") }
+    let good = if signature.hashed {
+        let hash = Vec.filled<u8>(64, 0)
+        nz.shell.Native.blake2b(package, mut hash.slice_mut(0, 64)) && nz.shell.Native.signed(key.key, hash, signature.signature)
+    } else {
+        nz.shell.Native.signed(key.key, package, signature.signature)
+    }
+    let told = signature.signature.clone()
+    for byte in std.bytes.of_str(signature.comment) { told.push(byte) }
+    if !good || !nz.shell.Native.signed(key.key, told, signature.comment_signature) { fail wrong("The signature verification failed") }
+}
+
+/// The version in a comment such as `timestamp:1700000000\tfile:app.tar.gz\tversion:1.2.3`.
+priv fn signed_version(comment: str) -> Option<str> {
+    for field in comment.split("\t") { if field.starts_with("version:") { return .Some(field["version:".len()..field.len()].clone()) } }
+    .None
+}
+
+/// Fails unless `key` signed `package` for `version`. The file that names a package is not signed, so without the version in the
+/// signature it could give an old package for a new one.
+fn check(package: [u8], signature: str, key: str, version: str) needs { nz.shell.Native } fails { nz.model.Error } {
+    let made = Signature.read(signature)?
+    PublicKey.read(key)?.verify(package, made)?
+    let .Some(signed) = signed_version(made.comment) else { fail wrong("The update signature does not specify the version it was signed for") }
+    let same = match (nz.shell.version_of(signed), nz.shell.version_of(version)) {
+        (.Some(a), .Some(b)) => a == b
+        _ => signed == version
+    }
+    if !same { fail wrong("The update was signed for version $signed but the update endpoint announced version $version") }
+}

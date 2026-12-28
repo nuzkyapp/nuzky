@@ -1,0 +1,273 @@
+/// The AI panel: runs the user's own agent for one message at a time, with Nuzky's MCP bridge as its only tools, or ChatGPT on the
+/// user's plan with Nuzky's tools run in the app, and streams what it does to the window. The conversations themselves are
+/// `nz.app.agent_panel`'s.
+namespace nz.shell
+
+/// A turn of the panel's agent as the thread that shows it sees it.
+linear struct Watched {
+    events: std.sync.Channel<nz.agent.AgentEvent>
+    chat: str
+    owner: str
+    /// The project the message is about.
+    epoch: str
+    agent: nz.agent.AgentId
+    team: Option<nz.app.team.Team>
+    telemetry: std.sync.Shared<std.sync.Mutex<Option<nz.app.telemetry.AiTurn>>>
+    /// Nuzky's tools, for an agent that runs in the app.
+    tools: Option<nz.app.agent_panel.Tools>
+    awake: Hold
+}
+
+fn Watched.release(move w: Watched) needs { Working } { w.end() }
+
+/// The turn is over, so its tools end once no call is left.
+fn Watched.end(move w: Watched) needs { Working } {
+    let Watched { events, team, telemetry, tools, awake, .. } = move w
+    std.sync.Channel.release(move events)
+    if move team is .Some(t) { nz.app.team.Team.release(move t) }
+    std.sync.Shared.release_mutex(move telemetry)
+    if move tools is .Some(t) { nz.app.agent_panel.Tools.close(move t) }
+    Hold.release(move awake)
+}
+
+/// The other agents of a message on their copies.
+linear struct Together { team: nz.app.team.Team, host: nz.session.host.Host, first: str, plan: Option<str>, awake: Hold }
+
+fn Together.release(move t: Together) needs { Working } {
+    let Together { team, host, awake, .. } = move t
+    nz.app.team.Team.release(move team)
+    nz.session.host.Host.release(move host)
+    Hold.release(move awake)
+}
+
+/// A message on its way to an agent.
+struct Sent {
+    agent: nz.agent.AgentId
+    chat: str
+    /// The id the window gave the message.
+    turn: str
+    text: str
+    context: nz.app.agent_panel.PromptContext
+    model: Option<str>
+    effort: Option<str>
+    team: Option<nz.app.team.plan.Ask>
+}
+
+/// Sends a message in the chat the window named, under the id it gave the message; the answer arrives as events for the chat. The
+/// window names both before sending, so even an agent that fails at once reaches it, and Stop works while the message is still starting.
+fn App.agent_send(a: App, m: Sent) needs { Working } fails { nz.model.Error } {
+    nz.app.agent_panel.validate_model_effort(m.model, m.effort)?
+    nz.app.agent_panel.validate_chat_id(m.chat)?
+    // The panel's lock and the project's are never held together, so Stop and edit cannot deadlock with this.
+    let stops = a.panel.begin()?
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    a.send_on(host, m, stops)?
+}
+
+priv fn App.send_on(a: App, host: nz.session.host.Host, m: Sent, stops: u64) needs { Working } fails { nz.model.Error } {
+    let project = nz.app.agent_panel.project_to_edit(host, " in the top bar")?
+    let path = host.session.path()
+    let in_app = m.agent is .ChatGpt
+    let talk = a.panel.conversation(host, path, m.chat, m.agent, m.model, in_app)
+    defer nz.app.agent_panel.Conversation.release(move talk)
+    let prompt = a.prompt_of(host, path, project, m, talk.owner)?
+    if m.team is .Some(ask) { prompt.text.push("\n\n${nz.app.team.plan.first_prompt(ask)}") }
+    let team = a.team_of(host, m, talk.owner, stops)?
+    defer { if move team is .Some(t) { nz.app.team.Team.release(move t) } }
+    a.panel.set_team(shared_team(team))
+    let started = try a.start_turn(host, path, m, talk, prompt, team, stops)
+    if started is .Err(why) {
+        if team is .Some(t) { t.over() }
+        fail why.clone()
+    }
+}
+
+priv fn shared_team(team: Option<nz.app.team.Team>) -> Option<nz.app.team.Team> { if team is .Some(t) { .Some(t.share()) } else { .None } }
+
+/// The message as the agent gets it, with what this agent knows already left out.
+priv fn App.prompt_of(a: App, host: nz.session.host.Host, path: str, project: nz.model.Project, m: Sent, owner: str) -> nz.agent.Message needs { Working } fails { nz.model.Error } {
+    let known: Option<nz.mcp.known.Known> = match move try nz.mcp.known.Known.new(host, path, owner) { .Ok(k) => .Some(move k), .Err(_) => .None }
+    let styled = m.context.thumbnail && (m.agent is .ChatGpt || nz.agent.gets_whole(nz.agent.find(m.agent), nz.mcp.instructions()))
+    let reader = nz.app.agent_panel.Reader { known: move known, styled }
+    defer nz.app.agent_panel.Reader.release(move reader)
+    nz.app.agent_panel.message(a.cache, m.text, m.context, project, reader)?
+}
+
+/// The agents the person wants on the message, when it is more than one.
+priv fn App.team_of(a: App, host: nz.session.host.Host, m: Sent, owner: str, stops: u64) -> Option<nz.app.team.Team> needs { Working } fails { nz.model.Error } {
+    let .Some(ask) = m.team else { return .None }
+    if !(m.agent is .Claude) { fail failed("Several agents work only with Claude Code, not with ${m.agent.name()}.") }
+    .Some(nz.app.team.Team.new(ask, a.team_shell(host, m, owner, stops)?)?)
+}
+
+priv fn App.team_shell(a: App, host: nz.session.host.Host, m: Sent, owner: str, stops: u64) -> nz.app.team.Shell needs { Working } fails { nz.model.Error } {
+    let nuzky = nz.shell.connect.program()?
+    nz.app.team.Shell {
+        open: nz.app.jobs.Open { now: a.open.share(), epoch: host.session.stamp().session_epoch, timeline: host.session.timeline().0, events: a.events.share() },
+        chat: m.chat.clone(), turn: m.turn.clone(), owner: owner.clone(), choice: .{ model: m.model.clone(), effort: m.effort.clone() }, stops, nuzky,
+    }
+}
+
+/// Starts the agent and the thread that shows what it does.
+priv fn App.start_turn(
+    a: App, host: nz.session.host.Host, path: str, m: Sent, talk: nz.app.agent_panel.Conversation, move prompt: nz.agent.Message, team: Option<nz.app.team.Team>, stops: u64,
+) needs { Working } fails { nz.model.Error } {
+    let events = std.sync.Channel.unbounded<nz.agent.AgentEvent>()
+    let telemetry = std.sync.Shared.new_mutex(nz.app.telemetry.AiTurn.new(a.state, m.agent.name(), m.model, m.chat, m.text))
+    let watched = Watched {
+        events: move events, chat: m.chat.clone(), owner: talk.owner.clone(), epoch: host.session.stamp().session_epoch, agent: m.agent,
+        team: shared_team(team), telemetry: move telemetry, tools: .None, awake: a.awake.hold(),
+    }
+    let begun = if a.panel.cancelled(m.turn) {
+        if team is .Some(t) { t.over() }
+        a.events.emit(.Agent { chat: m.chat.clone(), event: .Done { stopped: true } })
+        Result<Option<nz.agent.Turn>, nz.model.Error>.Ok(.None)
+    } else { try a.begin_turn(host, path, m, talk, move prompt, mut watched) }
+    match move begun {
+        .Ok(.Some(turn)) => {
+            a.go("agent-events", .Turn(move watched))
+            a.panel.started(m.turn, move turn, stops)
+        }
+        .Ok(.None) => Watched.release(move watched)
+        .Err(why) => {
+            Watched.release(move watched)
+            fail why
+        }
+    }
+}
+
+priv fn App.begin_turn(
+    a: App, host: nz.session.host.Host, path: str, m: Sent, talk: nz.app.agent_panel.Conversation, move prompt: nz.agent.Message, mut watched: Watched,
+) -> Option<nz.agent.Turn> needs { Working } fails { nz.model.Error } {
+    let sink = watched.events.sink()
+    let started = if m.agent is .ChatGpt {
+        let request = nz.agent.ChatGptRequest {
+            api: a.chatgpt().api(), model: m.model.clone() ?? "", effort: m.effort.clone(), guide: nz.mcp.instructions(), tools: nz.mcp.tool_list(), prompt: move prompt,
+        }
+        if m.model is .None { std.sync.Sink.release(move sink); fail failed("Choose a ChatGPT model first.") }
+        match move try nz.app.agent_panel.in_app_tools(host, path, talk.owner) {
+            .Ok(run) => {
+                let asks = run.sink()
+                let old = std.mem.replace(mut watched.tools, .Some(move run))
+                if move old is .Some(t) { nz.app.agent_panel.Tools.close(move t) }
+                try nz.agent.Turn.chatgpt(request, talk.history.share(), a.tokens(), move asks, move sink)
+            }
+            .Err(why) => { std.sync.Sink.release(move sink); fail why }
+        }
+    } else {
+        let going = nz.app.agent_panel.Talk { session: talk.session.clone(), resume: talk.resumable, fork_of: .None }
+        let nuzky = nz.shell.connect.program() ?? []
+        match try nz.app.agent_panel.cli_request(m.agent, nuzky, path, talk.owner, going, .{ model: m.model.clone(), effort: m.effort.clone() }, move prompt) {
+            .Ok(request) => try nz.agent.Turn.start(request, move sink)
+            .Err(why) => { std.sync.Sink.release(move sink); fail why }
+        }
+    }
+    match move started {
+        .Ok(turn) => .Some(move turn)
+        .Err(why) => {
+            let reason = nz.app.agent_panel.start_reason(why)
+            std.Log.log(.Warn, "agent", "${m.agent.name()} could not start: $reason")
+            watched.telemetry.with_mutex({ mut t => if t is .Some(turn) { turn.not_started(a.state, reason) } })
+            fail why
+        }
+    }
+}
+
+/// Where a turn asks for ChatGPT's access token, until every sink is gone.
+fn App.tokens(a: App) -> std.sync.Sink<nz.agent.TokenAsk> needs { Working } {
+    let asks = std.sync.Channel.unbounded<nz.agent.TokenAsk>()
+    let sink = asks.sink()
+    a.go("chatgpt-token", .Tokens { asks: move asks })
+    move sink
+}
+
+/// Shows each event once its chat has noted it.
+fn App.watch_turn(a: App, w: Watched) needs { Working } {
+    loop {
+        let event = w.events.recv() catch { std.sync.ChannelClosed { .. } => break }
+        if event is .Error { code, .. } { std.Log.log(.Warn, "agent", "${w.agent.name()} failed ($code)") }
+        w.telemetry.with_mutex({ mut held => if held is .Some(t) { let turn = t.clone(); turn.see(a.state, event); held = .Some(turn) } })
+        if w.team is .Some(team) {
+            for shown in team.see(event, { plan => a.work_on_copies(team, w, plan) }) { a.panel.show(a.events, w.chat, shown.clone()) }
+        } else {
+            a.panel.show(a.events, w.chat, event)
+        }
+        continue()
+    }
+}
+
+/// Sends the other agents off once the first one is done, on a thread of their own. Its project may have closed as the first agent
+/// ended, which stopped the team.
+priv fn App.work_on_copies(a: App, team: nz.app.team.Team, w: Watched, plan: Option<str>) needs { Working } {
+    match move try a.host(.Some(w.epoch.clone())) {
+        .Ok(host) => {
+            let talk = a.panel.conversation_now(w.chat, w.owner)
+            let first = if talk is .Some(t) { t.session.clone() } else { "" }
+            if move talk is .Some(t) { nz.app.agent_panel.Conversation.release(move t) }
+            a.go("agent-team", .Team(Together { team: team.share(), host: move host, first, plan: plan.clone(), awake: a.awake.hold() }))
+        }
+        .Err(_) => team.over()
+    }
+}
+
+/// The agent for a question outside the panel; none when it is not installed or not signed in.
+fn App.asked(a: App, agent: nz.agent.AgentId, model: Option<str>) -> Option<nz.agent.Asked> needs { Working } {
+    if agent is .ChatGpt {
+        let listed: Option<Vec<nz.account.chatgpt.Model>> = try a.chatgpt().models()
+        let models = listed?
+        if models.is_empty() { return .None }
+        let chosen = models[0].slug.clone()
+        if model is .Some(wanted) { if models.any({ m => m.slug == wanted }) { chosen = wanted.clone() } }
+        return .Some(nz.agent.Asked.chatgpt(a.chatgpt().api(), chosen, a.tokens()))
+    }
+    let path = nz.agent.find(agent).path?
+    if nz.agent.signed_in(agent, path) is .SignedOut { .None } else { .Some(nz.agent.Asked.installed(agent, model.clone(), nz.agent.work_dir())) }
+}
+
+/// Shows a kept version in the preview in place of the project, which stays as it is; none shows the project again. Answers how long
+/// the version is.
+fn App.agent_show_look(a: App, version: Option<u64>, epoch: str) -> i64 needs { Working } fails { nz.model.Error } {
+    let project = a.open.with_mutex({ mut p =>
+        same(p, .Some(epoch.clone()))?
+        if version is .Some(index) { p.host.session.kept(.Index(index))? } else { let state = p.host.session.state()?; state.project }
+    })
+    // Its music and effects are not in the project, so their sound may not be prepared yet.
+    a.prepare_media(project)
+    a.tell_player(.Show(project.clone()))
+    project.duration_us()
+}
+
+fn App.agent_look_still(a: App, version: u64, epoch: str) -> nz.app.api.Picture needs { Working } fails { nz.model.Error } {
+    let host = a.host(.Some(epoch.clone()))?
+    defer nz.session.host.Host.release(move host)
+    picture_of(nz.app.team.look_still(host, version, .None)?) ?? fail failed("The version could not be drawn")
+}
+
+/// Puts a version an agent made in place of the project, as one undo step with what the first agent did for the same message when
+/// nothing came between. The chat goes on with the agent that made it.
+fn App.agent_use_look(a: App, chat: str, version: u64, session: Option<str>, epoch: str) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    nz.app.agent_panel.validate_chat_id(chat)?
+    if a.panel.working() { fail failed("Wait for the answer, or stop it") }
+    let host = a.host(.Some(epoch.clone()))?
+    defer nz.session.host.Host.release(move host)
+    nz.app.team.use_look(host, a.panel, version)?
+    if session is .Some(id) {
+        nz.app.agent_panel.validate_chat_id(id)?
+        a.panel.follow(chat, id)
+    }
+    a.open.with_mutex({ mut p => same(p, .Some(epoch.clone()))?; snapshot(p, [])? })
+}
+
+fn App.agent_steer(a: App, turn: str, text: str, context: nz.app.agent_panel.PromptContext) -> str needs { Working } fails { nz.model.Error } {
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    let reader = nz.app.agent_panel.Reader.new()
+    defer nz.app.agent_panel.Reader.release(move reader)
+    let prompt = nz.app.agent_panel.message(a.cache, text, context, host.session.state()?.project, reader)?
+    a.panel.steer(host, turn, prompt)?
+}
+
+fn App.agent_stop(a: App, turn: str) needs { Working } fails { nz.model.Error } {
+    a.panel.stop_turn({ => a.open.with_mutex({ mut p => p.host.share() }) }, .Some(turn.clone()))?
+}

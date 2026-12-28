@@ -1,0 +1,170 @@
+/// Whether an agent's own `nuzky` server reaches this app: the server gets a number to hand back, so another copy of Nuzky or a server
+/// of the same name is told from this one.
+namespace nz.shell.connect
+
+/// What Nuzky's server said when it failed, for a person: without its code, and its agent-facing "no project is open" as what it means
+/// here.
+fn server_issue(said: str) -> str {
+    if said.is_empty() { return "" }
+    let halves: Option<std.text.Pair> = try said.split_once(": ")
+    if halves is .Some(pair) {
+        if pair.before == "APP_NOT_RUNNING" { return ": it couldn't reach this Nuzky" }
+        let code = true
+        for i in 0..pair.before.len() { if !(std.text.is_ascii_upper(pair.before.byte(i)) || pair.before.byte(i) == '_') { code = false } }
+        if code { return ": ${without_dots(pair.after)}" }
+    }
+    ": ${without_dots(said)}"
+}
+
+priv fn without_dots(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '.' { end -= 1 }
+    text[0..end].clone()
+}
+
+priv fn claude_field(text: str, name: str) -> str {
+    for line in text.lines() {
+        let said = nz.unicode.trim(line).to_owned()
+        if said.starts_with(name) { return "${nz.unicode.trim(said[name.len()..said.len()])}" }
+    }
+    ""
+}
+
+/// What verifying takes.
+bundle Verifying = { nz.sys.Host, nz.agent.Kept, nz.mcp.Kept, nz.model.edit.Ids, std.os.Libc }
+
+fn verify(agent: nz.app.api.ConnectAgent, program: str, home: str) needs { Verifying } fails { nz.model.Error } {
+    let nonce = nz.model.edit.Ids.new_id()
+    if agent is .ClaudeCode { verify_claude(program, home, nonce)?; return }
+    let command = if agent is .Antigravity { antigravity_server(home)? } else { codex_server(program, home)? }
+    command.set(nz.mcp.bridge.VERIFY_VAR, nonce)
+    reaches(name_of(agent), command, nonce)?
+}
+
+priv fn verify_claude(program: str, home: str, nonce: str) needs { Verifying } fails { nz.model.Error } {
+    let failing = "Claude Code's check of Nuzky's server failed"
+    let output = nz.agent.run(program, ["mcp", "get", NAME], [(nz.mcp.bridge.VERIFY_VAR, nonce.clone())], .Some(home.clone()), std.time.seconds(20)) catch { _ => fail failed("$failing. Try again.") }
+    let .Some(done) = output else {
+        fail failed("Claude Code didn't answer within 20 seconds. Run claude in a terminal once to finish an update or sign-in it waits for, then try again.")
+    }
+    let text = std.text.from_utf8_lossy(done.stdout.view_of())
+    let (status, scope, issue) = (claude_field(text, "Status:"), claude_field(text, "Scope:"), claude_field(text, "Issue:"))
+    let reached = nz.mcp.ipc.verified(nonce)
+    let well = done.status is .Code { code } && code == 0
+    if !well && std.text.from_utf8_lossy(done.stderr.view_of()).contains("No MCP server named") { fail failed("Claude Code doesn't see Nuzky in its settings. Press Connect again.") }
+    if status.contains("Pending approval") || status.contains("Rejected") || status.contains("Disabled") {
+        fail failed("Claude Code has Nuzky turned off. Turn it on with /mcp in Claude Code, then try again.")
+    }
+    if status.contains("Connected") && !std.text.ascii_lower_str(status).contains("failed") {
+        if reached { return }
+        // "User config (available in all your projects)" reads as "its user config".
+        let place = nz.unicode.to_lowercase(scope.split(" (")[0])
+        fail failed("Claude Code uses another server named nuzky, from its $place, not this Nuzky. Remove that one, then try again.")
+    }
+    fail failed("$failing${server_issue(issue)}. Try again.")
+}
+
+/// The command agy starts the entry with: its own environment and the entry's `env` on top. `agy mcp list` starts nothing.
+priv fn antigravity_server(home: str) -> nz.agent.Command needs { Verifying } fails { nz.model.Error } {
+    let missing = "Gemini doesn't see Nuzky in its settings. Press Connect again."
+    let text = (read(config(.Antigravity, home)) ?? .None) ?? fail failed(missing)
+    let found = (entry(.Antigravity, .Some(text.clone()), false) ?? .None) ?? fail failed(missing)
+    if found.program.is_empty() { fail failed(missing) }
+    let file = settings(.Antigravity, home) ?? ""
+    if (read(file) ?? .None) is .Some(kept) {
+        let shown = tilde(file, home)
+        // agy refuses to start at all with settings it cannot parse, whatever its servers are.
+        let rules = nz.serde.parse(std.bytes.of_str(kept)) catch { _ => fail failed("$shown isn't valid JSON, so agy can't start. Fix it, then try again.") }
+        // agy weighs deny over ask over allow, so such a rule beats the one Connect added.
+        let blocking: Vec<str> = []
+        for kind in ["deny", "ask"] {
+            let .List(all) = nz.mcp.json.copy(nz.mcp.json.copy(rules, "permissions"), kind) else { continue }
+            for rule in all { if rule is .Text(said) { if said.starts_with("mcp(nuzky/") || said == "mcp(*)" { blocking.push(said.clone()) } } }
+        }
+        if !blocking.is_empty() {
+            fail failed("$shown denies or asks before Nuzky's tools (${std.text.join(blocking, ", ")}), which wins over letting Gemini use them. Remove that there, then try again.")
+        }
+    }
+    let command = nz.agent.user_command(found.program)
+    command.add(found.args)
+    let servers = nz.mcp.json.copy(nz.serde.parse(std.bytes.of_str(text)) ?? nz.serde.Value.Null, "mcpServers")
+    if nz.mcp.json.copy(nz.mcp.json.copy(servers, NAME), "env") is .Object(env) {
+        for i in 0..env.len() { if env.values[i] is .Text(value) { command.set(env.keys[i], value) } }
+    }
+    command.in_dir(home)
+    command
+}
+
+/// The variables Codex passes to its servers by itself.
+priv const CODEX_PASSES: [str; 8] = ["HOME", "LANG", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER", "__CF_USER_TEXT_ENCODING"]
+
+@derive(nz.serde.Serde)
+priv struct CodexServer { enabled: bool, transport: CodexTransport }
+
+/// Of a server that is started as a program, whose `type` is `stdio`, all but the lists and variables is there.
+@derive(nz.serde.Serde)
+priv struct CodexTransport {
+    @nz.serde.Serde(rename: "type") kind: str
+    command: Option<str>
+    args: Option<Vec<str>>
+    env: Option<nz.serde.Sorted<str>>
+    @nz.serde.Serde(rename: "env_vars") env_vars: Option<Vec<str>>
+    cwd: Option<str>
+}
+
+priv fn codex_transport(text: [u8]) -> CodexTransport fails { nz.model.Error } {
+    let unread = "Codex couldn't read its Nuzky settings. Press Connect again."
+    let server = std.json.decode<CodexServer>(std.text.from_utf8_lossy(text)) catch { _ => fail failed(unread) }
+    if !server.enabled { fail failed("Codex has Nuzky turned off. Press Connect to turn it on.") }
+    if server.transport.kind != "stdio" { fail failed("Codex's server named nuzky isn't this Nuzky. Press Connect to replace it.") }
+    if server.transport.command is .None || server.transport.args is .None { fail failed(unread) }
+    server.transport
+}
+
+priv fn codex_server(program: str, home: str) -> nz.agent.Command needs { Verifying } fails { nz.model.Error } {
+    let output = nz.agent.run(program, ["mcp", "get", NAME, "--json"], [], .Some(home.clone()), std.time.seconds(10)) catch { _ => fail failed("Codex couldn't read its Nuzky settings. Try again.") }
+    let .Some(done) = output else {
+        fail failed("Codex didn't answer within 10 seconds. Run codex in a terminal once to finish an update or sign-in it waits for, then try again.")
+    }
+    if !(done.status is .Code { code } && code == 0) { fail failed("Codex doesn't see Nuzky in its settings. Press Connect again.") }
+    let server = codex_transport(done.stdout.view_of())?
+    let command = nz.agent.user_command(server.command ?? "")
+    command.add(server.args ?? [])
+    for one in nz.sys.Vars.all() { command.unset(std.text.from_utf8_lossy(one.key.view_of())) }
+    for name in CODEX_PASSES { if nz.agent.user_var(name) is .Some(value) { command.set(name, value) } }
+    for name in server.env_vars ?? [] { if nz.agent.user_var(name) is .Some(value) { command.set(name, value) } }
+    if server.env is .Some(env) { for i in 0..env.len() { command.set(env.keys[i], env.values[i]) } }
+    command.in_dir(server.cwd ?? home)
+    command
+}
+
+/// Starts the server the way the agent does and waits until it has reached this app.
+priv fn reaches(who: str, command: nz.agent.Command, nonce: str) needs { Verifying } fails { nz.model.Error } {
+    let stopped = "Nuzky's server for $who stopped before it reached Nuzky"
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(nz.agent.on_host(command.clone()).system(), options) catch { e => fail failed("$stopped: ${nz.session.files.io(e).full()}. Try again.") }
+    let said = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 15_000_000_000
+    let (reached, over) = (false, false)
+    loop {
+        reached = nz.mcp.ipc.verified(nonce)
+        if reached || over || std.sys.Clock.now() >= until { break }
+        match try child.read_stderr_within(mut said, 50_000_000) {
+            .Ok(n) => if n == 0 { over = ended(mut child) }
+            .Err(e) => if !(e.kind is .TimedOut) { over = true }
+        }
+        continue()
+    }
+    let _ = nz.sys.Machine.signal_group(child.pid(), .Kill)
+    child.abort()
+    if reached { return }
+    if !over { fail failed("Nuzky's server for $who didn't reach Nuzky within 15 seconds. Try again.") }
+    let last = ""
+    for line in std.text.from_utf8_lossy(said.view_of()).lines() { if !nz.unicode.trim(line).is_empty() { last = "${nz.unicode.trim(line)}" } }
+    fail failed("$stopped${server_issue(last)}. Try again.")
+}
+
+/// Its errors came to their end, so the program soon does.
+priv fn ended(mut child: std.sys.IoChild) -> bool {
+    match try child.wait_within(50_000_000) { .Ok(exit) => exit is .Some(_), .Err(_) => true }
+}
