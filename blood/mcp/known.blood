@@ -40,8 +40,23 @@ priv fn Known.state(k: Known) -> str needs { nz.mcp.Host } fails { nz.model.Erro
     "get_state answers:\n${k.answer("get_state", nz.serde.Value.new_object())?.0}"
 }
 
-/// The transcript in sentences, up to `most_pages`. The first cursor needs the key of the words (`nz.mcp.transcript`).
-priv fn Known.sentences(_k: Known, _most_pages: u64) -> str needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_transcript") }
+/// The transcript in sentences, up to `most_pages`. A cursor to its start leaves out the map of the pictures, which takes up to 45 s
+/// to make.
+priv fn Known.sentences(k: Known, most_pages: u64) -> str needs { nz.mcp.Host } fails { nz.model.Error } {
+    let state = k.backend.host.session.state()?
+    let derived = k.backend.said_in(state.project)
+    if derived.words.is_empty() { fail nz.mcp.failed("nothing is transcribed") }
+    let cursor: Option<str> = .Some("0.${nz.mcp.transcript.word_key(state.project, derived.words)}")
+    let pages: Vec<str> = []
+    while pages.len() < most_pages {
+        let .Some(from) = cursor else { break }
+        let asked = nz.mcp.json.object([("detail", nz.mcp.json.text("sentences")), ("limit", nz.mcp.json.count(500)), ("cursor", nz.mcp.json.text(from))])
+        let (text, page) = k.answer("get_transcript", asked)?
+        pages.push(text)
+        cursor = if page.text("next_cursor") is .Some(next) { .Some(next.to_owned()) } else { .None }
+    }
+    "get_transcript(detail: \"sentences\") answers, from the first word on:\n${std.text.join(pages, "\n")}"
+}
 
 priv fn topic(id: str) -> str needs { nz.mcp.Native } { "get_guide(topics: [\"$id\"]) answers:\n${nz.mcp.guide.sections([id.clone()])}" }
 

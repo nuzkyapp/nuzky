@@ -1,0 +1,253 @@
+/// The cuts in the speech of a timeline and what each threw away of the words beside it.
+namespace nz.mcp.waveform
+
+/// How much of what a cut threw away counts on each side of it.
+priv const SHOWN_US: i64 = 500_000
+/// A word is split when at least this much of it is heard and this much thrown away.
+priv const SPLIT_US: i64 = 20_000
+priv const MEASURED_US_PER_PX: f64 = 5_000.0
+
+/// A stretch of the picture: timeline as heard, or source a cut threw away.
+@derive(Copy)
+enum Part {
+    Heard { from: i64, to: i64 }
+    /// `asset` is its place among the project's files, `cut` the cut's among those found.
+    Thrown { asset: u64, from: i64, to: i64, speed: f64, volume: f32, cut: u64 }
+}
+
+/// How long it plays, in microseconds.
+fn Part.length(p: Part) -> f64 {
+    match p {
+        .Heard { from, to } => (to - from).to_f64()
+        .Thrown { from, to, speed, .. } => (to - from).to_f64() / speed
+    }
+}
+
+/// A word, or the part of it one stretch shows, with how much of it is heard and how much each cut threw away.
+struct Span {
+    asset: str
+    start: i64
+    text: str
+    x0: f64
+    x1: f64
+    heard: i64
+    thrown: Vec<(u64, i64)>
+}
+
+/// Whether `cut`, or any cut when none is named, split the word into a heard and a thrown-away part.
+fn Span.is_split(s: Span, cut: Option<u64>) -> bool {
+    s.heard >= SPLIT_US && s.thrown.any({ t => t.1 >= SPLIT_US && (if cut is .Some(c) { c == t.0 } else { true }) })
+}
+
+/// Speech alone: music under it would hide the gaps between words.
+fn heard(project: nz.model.Project) -> nz.model.Project {
+    let speech = project.clone()
+    for t in 0..speech.tracks.len() {
+        let clips: Vec<nz.model.Clip> = []
+        for clip in project.tracks[t].clips { if nz.model.speech.is_heard(project, project.tracks[t], clip) { clips.push(clip.clone()) } }
+        speech.tracks[t].clips = clips
+    }
+    speech
+}
+
+/// The cuts in the speech as heard between `start` and `end`, in timeline microseconds.
+pub fn cuts(project: nz.model.Project, start: i64, end: i64) -> Vec<i64> { parts(heard(project), start, end).1 }
+
+/// What a cut at `at_us` threw away; `starts` when it is before a clip that starts there.
+@derive(Copy)
+priv struct Piece { at_us: i64, starts: bool, asset: u64, from: i64, to: i64, speed: f64, volume: f32 }
+
+/// The stretches of the picture in order, and the time of each cut. At every edge of a heard clip in `start..=end` where its
+/// file goes on, up to half a second of what was thrown away shows on each side: the rest of the clip that stops there, then
+/// the lead-in of the clip that starts there. Where the next clip skips less than twice that of the same file, the whole
+/// skipped part shows once.
+fn parts(speech: nz.model.Project, start: i64, end: i64) -> (Vec<Part>, Vec<i64>) {
+    let pieces = thrown_away(speech, start, end)
+    let (all, cuts): (Vec<Part>, Vec<i64>) = ([], [])
+    let (at, i) = (start, 0u64)
+    while i < pieces.len() {
+        let piece = pieces[i]
+        i += 1
+        if piece.at_us > at {
+            all.push(.Heard { from: at, to: piece.at_us })
+            at = piece.at_us
+        }
+        if cuts.is_empty() || cuts[cuts.len() - 1] != piece.at_us { cuts.push(piece.at_us) }
+        if i < pieces.len() && !piece.starts {
+            let next = pieces[i]
+            let skipped = next.to - piece.from
+            let once = next.starts && next.at_us == piece.at_us && next.asset == piece.asset && next.speed == piece.speed
+            if once && skipped >= 0 && skipped <= 2 * (SHOWN_US.to_f64() * piece.speed).to_i64() {
+                piece.to = next.to
+                i += 1
+            }
+        }
+        all.push(.Thrown { asset: piece.asset, from: piece.from, to: piece.to, speed: piece.speed, volume: piece.volume, cut: cuts.len() - 1 })
+    }
+    if at < end { all.push(.Heard { from: at, to: end }) }
+    (all, cuts)
+}
+
+priv fn thrown_away(speech: nz.model.Project, start: i64, end: i64) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    for track in speech.tracks {
+        for i in 0..track.clips.len() {
+            let clip = track.clips[i]
+            let .Media(m) = clip.content else { continue }
+            let .Some(asset) = speech.assets.find_index({ a => a.id == m.asset_id }) else { continue }
+            // The sound beyond the edges of a clip played backwards or on a ramp plays at another speed or on the other side, so
+            // none shows.
+            if nz.model.retime.is_retimed(clip) { continue }
+            let (speed, duration, ends) = (m.speed.to_f64(), speech.assets[asset].duration_us, clip.end_us())
+            let shown = (SHOWN_US.to_f64() * speed).to_i64()
+            let out = m.source_in_us + std.f64.round(clip.duration_us.to_f64() * speed).to_i64()
+            let goes_on = i + 1 < track.clips.len() && plays_on(clip, track.clips[i + 1])
+            if ends >= start && ends <= end && out < duration && !goes_on {
+                pieces.push(Piece { at_us: ends, starts: false, asset, from: out, to: std.num.min(out + shown, duration), speed, volume: m.volume })
+            }
+            let followed = i > 0 && plays_on(track.clips[i - 1], clip)
+            if clip.start_us >= start && clip.start_us <= end && m.source_in_us > 0 && !followed {
+                pieces.push(Piece {
+                    at_us: clip.start_us, starts: true, asset, from: std.num.max(m.source_in_us - shown, 0), to: m.source_in_us, speed,
+                    volume: m.volume,
+                })
+            }
+        }
+    }
+    pieces.sort_by_key({ p => (p.at_us, p.starts) })
+    pieces
+}
+
+/// Whether `next` plays on where `clip` stops in the same file, as the halves of a split do, also at another speed: nothing of
+/// the file is thrown away between them.
+fn plays_on(clip: nz.model.Clip, next: nz.model.Clip) -> bool {
+    let sample = nz.engine.audio.samples_to_us(1)
+    if nz.model.retime.is_retimed(clip) || nz.model.retime.is_retimed(next) { return nz.model.retime.plays_on(clip, next, sample.to_f64()) }
+    let .Media(a) = clip.content else { return false }
+    let .Media(b) = next.content else { return false }
+    let out = a.source_in_us + std.f64.round(clip.duration_us.to_f64() * a.speed.to_f64()).to_i64()
+    a.asset_id == b.asset_id && clip.end_us() == next.start_us && std.num.max(b.source_in_us - out, out - b.source_in_us) <= sample
+}
+
+fn starts_of(parts: [Part]) -> Vec<f64> {
+    let (starts, at): (Vec<f64>, f64) = ([], 0.0)
+    for part in parts {
+        starts.push(at)
+        at += part.length()
+    }
+    starts
+}
+
+/// The words each stretch shows, at their places in the picture, in order. A word that goes on from heard sound into the sound
+/// its cut threw away is one span with both.
+fn place_words(
+    speech: nz.model.Project, words: Map<str, Vec<nz.model.speech.Word>>, parts: [Part], starts: [f64], per_px: f64,
+) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    for k in 0..parts.len {
+        match parts[k] {
+            .Heard { from, to } => for track in speech.tracks { for clip in track.clips { heard_words(mut spans, clip, words, from, to, starts[k], per_px) } }
+            .Thrown { asset, from, to, speed, cut, .. } => {
+                let id = speech.assets[asset].id.clone()
+                let .Some(said) = words.get_view(id) else { continue }
+                for w in said {
+                    if w.start_us >= to || w.end_us <= from { continue }
+                    let (first, last) = (std.num.max(w.start_us, from), std.num.min(w.end_us, to))
+                    spans.push(Span {
+                        asset: id.clone(),
+                        start: w.start_us,
+                        text: w.text.clone(),
+                        x0: (starts[k] + (first - from).to_f64() / speed) / per_px,
+                        x1: (starts[k] + (last - from).to_f64() / speed) / per_px,
+                        heard: 0,
+                        thrown: [(cut, last - first)],
+                    })
+                }
+            }
+        }
+    }
+    joined(mut spans)
+}
+
+/// The words `clip` says between `from` and `to` of the timeline, which starts at `at` in the picture.
+priv fn heard_words(
+    mut spans: Vec<Span>, clip: nz.model.Clip, words: Map<str, Vec<nz.model.speech.Word>>, from: i64, to: i64, at: f64, per_px: f64,
+) {
+    let .Media(m) = clip.content else { return }
+    let (a, b) = (std.num.max(from, clip.start_us), std.num.min(to, clip.end_us()))
+    // A clip played backwards says no words, as in `nz.model.speech.map_words`.
+    if a >= b || m.reverse { return }
+    let .Some(said) = words.get_view(m.asset_id) else { return }
+    let .Some(map) = nz.model.retime.Retime.of(clip) else { return }
+    let first = std.f64.round(map.source_at((a - clip.start_us).to_f64())).to_i64()
+    let last = std.f64.round(map.source_at((b - clip.start_us).to_f64())).to_i64()
+    let shift = at + (clip.start_us - from).to_f64()
+    for w in said {
+        if w.start_us >= last || w.end_us <= first { continue }
+        let (start, end) = (std.num.max(w.start_us, first), std.num.min(w.end_us, last))
+        spans.push(Span {
+            asset: m.asset_id.clone(),
+            start: w.start_us,
+            text: w.text.clone(),
+            x0: (shift + map.offset_of(start.to_f64())) / per_px,
+            x1: (shift + map.offset_of(end.to_f64())) / per_px,
+            heard: end - start,
+            thrown: [],
+        })
+    }
+}
+
+priv fn joined(mut spans: Vec<Span>) -> Vec<Span> {
+    spans.sort_by { a, b =>
+        let by_file = a.asset.cmp(b.asset)
+        if !(by_file is .Equal) { by_file } else if a.start != b.start { a.start.cmp(b.start) } else { a.x0.cmp(b.x0) }
+    }
+    let placed: Vec<Span> = []
+    for span in spans {
+        let last = placed.len()
+        let goes_on = last > 0 && placed[last - 1].start == span.start && placed[last - 1].asset == span.asset && span.x0 - placed[last - 1].x1 <= 1.0
+        if goes_on {
+            placed[last - 1].x1 = std.f64.max(placed[last - 1].x1, span.x1)
+            placed[last - 1].heard += span.heard
+            for t in span.thrown { placed[last - 1].thrown.push(t) }
+        } else {
+            placed.push(span.clone())
+        }
+    }
+    placed.sort_by { a, b => a.x0.cmp(b.x0) }
+    placed
+}
+
+/// A cut and the words it goes through. Those of `kept_words` keep the side that holds their middle.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct CutThrough {
+    pub t_us: i64
+    pub split_words: Vec<str>
+    pub kept_words: Vec<str>
+}
+
+/// Every cut of the timeline with the words it splits, measured as in a picture, without drawing. `kept_words` are those of
+/// `listed`, the timeline's words.
+pub fn split_words(
+    project: nz.model.Project, words: Map<str, Vec<nz.model.speech.Word>>, listed: [nz.model.speech.TimelineWord],
+) -> Vec<CutThrough> {
+    let speech = heard(project)
+    let (parts, cuts) = parts(speech, 0, project.duration_us())
+    if cuts.is_empty() { return [] }
+    let placed = place_words(speech, words, parts, starts_of(parts), MEASURED_US_PER_PX)
+    let known = Set.new<(str, i64)>()
+    for w in listed { let _ = known.insert((w.asset_id.clone(), w.source_start_us)) }
+    let all: Vec<CutThrough> = []
+    for t in cuts { all.push(CutThrough { t_us: t, split_words: [], kept_words: [] }) }
+    for span in placed {
+        if !span.is_split(.None) { continue }
+        for i in 0..all.len() {
+            if !span.is_split(.Some(i)) { continue }
+            let word = nz.unicode.trim(span.text).to_owned()
+            if known.contains((span.asset.clone(), span.start)) { all[i].kept_words.push(word.clone()) }
+            all[i].split_words.push(word)
+        }
+    }
+    all
+}

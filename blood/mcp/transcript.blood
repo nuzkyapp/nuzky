@@ -1,5 +1,201 @@
-/// The recognised words of a project's files: so far only which files are heard.
+/// The recognised words of a project's files: which model hears them, where they lie on the timeline, what a cut of them takes
+/// out, how they are corrected and the captions made of them.
 namespace nz.mcp.transcript
+
+/// A caption model: its id, what the app calls it and its file.
+@derive(Eq, Show)
+pub struct Model {
+    pub id: str
+    pub name: str
+    pub file: nz.mcp.model_download.Integrity
+}
+
+/// The caption models, quickest first and most accurate last. The sizes and checksums are those of the publishers' Hugging
+/// Face repositories, checked 2026-10-06: https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main and
+/// https://huggingface.co/api/models/ggml-org/whisper-vad/tree/main
+pub const MODELS: [Model; 3] = [
+    Model {
+        id: "base", name: "Fast",
+        file: nz.mcp.model_download.Integrity { size: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" },
+    },
+    Model {
+        id: "small", name: "Balanced",
+        file: nz.mcp.model_download.Integrity { size: 487_601_967, sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b" },
+    },
+    Model {
+        id: "large-v3-turbo-q5_0", name: "Most accurate",
+        file: nz.mcp.model_download.Integrity { size: 574_041_195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2" },
+    },
+]
+
+pub const VAD_INTEGRITY: nz.mcp.model_download.Integrity =
+    nz.mcp.model_download.Integrity { size: 885_098, sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf" }
+
+pub fn model_path(id: str) -> str needs { nz.sys.Vars } { nz.mcp.join(nz.analysis.models_dir(), "ggml-$id.bin") }
+
+priv fn length_of(path: str) -> Option<u64> needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+        .Ok(about) => if about.kind is .File { .Some(about.len) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+/// What is left to download of the model at `path`, in bytes. One downloaded to its last byte but not checked yet, as when
+/// Stop came just then, still lacks something, so the download goes on and checks it.
+pub fn missing_model_bytes(path: str, size: u64) -> u64 needs { std.sys.Fs } {
+    if length_of(path) == .Some(size) { return 0 }
+    let fetched = length_of("$path.part") ?? 0
+    std.num.max(size - (if fetched <= size { fetched } else { 0 }), 1)
+}
+
+/// Downloads speech model `id` and the voice activity detector when they are missing, each checked against its pinned
+/// checksum; skipping non-speech stops Whisper from inventing captions over music and silence.
+pub fn download_speech(id: str, cancel: std.sync.Atomic<bool>, progress: (f32, str) -> ()) -> (str, str)
+    needs { nz.mcp.model_download.Downloading, nz.sys.Vars } fails { nz.model.Error } {
+    let at = nz.mcp.speech_models.place(id) ?? fail nz.mcp.failed("Unknown speech model")
+    let url = nz.mcp.model_download.huggingface("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$id.bin")
+    let model = nz.mcp.model_download.download(url, model_path(id), MODELS[at].file, cancel, { value => progress(value, "Downloading speech model") }) catch {
+        why => fail download_failed(why, "speech model")
+    }
+    let from = nz.mcp.model_download.huggingface("https://huggingface.co/ggml-org/whisper-vad/resolve/main/${nz.analysis.VAD_MODEL}")
+    let to = nz.mcp.join(nz.analysis.models_dir(), nz.analysis.VAD_MODEL)
+    let vad = nz.mcp.model_download.download(from, to, VAD_INTEGRITY, cancel, { value => progress(value, "Downloading voice detector") }) catch {
+        why => fail download_failed(why, "speech model")
+    }
+    (model, vad)
+}
+
+/// A download that failed without saying why in a code (`CANCELLED`, `MODEL_INVALID`…) reads as one the person can act on:
+/// the connection or the disk.
+pub fn download_failed(move error: nz.model.Error, what: str) -> nz.model.Error {
+    let end: u64 = error.message.find(":") ?? 0
+    let coded = end > 3
+    for i in 0..end { if !(std.text.is_ascii_upper(error.message.byte(i)) || error.message.byte(i) == '_') { coded = false } }
+    if coded { error } else { error.context("DOWNLOAD_FAILED: $what") }
+}
+
+pub const BEFORE_WORD_US: i64 = 80_000
+pub const AFTER_WORD_US: i64 = 120_000
+const SENTENCE_GAP_US: i64 = 600_000
+priv const PAUSE_GAP_US: i64 = 300_000
+pub const DEFAULT_PAUSE_US: i64 = 300_000
+/// Shortening a pause between two words of one clip makes the picture jump, so agents and reels shorten one only when that
+/// takes out at least this much silence.
+pub const MIN_PAUSE_CUT_US: i64 = 250_000
+
+/// The silence a cut keeps before and after a word beside it.
+@derive(Copy, Eq, Show)
+pub struct Margins { pub before: i64, pub after: i64 }
+
+pub const USUAL_MARGINS: Margins = Margins { before: BEFORE_WORD_US, after: AFTER_WORD_US }
+
+/// The most silence kept before and after a word, where someone says it.
+@derive(Copy, Eq, Show)
+pub struct Padding { pub before: Option<i64> = .None, pub after: Option<i64> = .None }
+
+/// Pauses longer than `keep_us` lose their middle down to it, except a pause between two words of one clip that would lose
+/// less than `min_cut_us`. A pause after a word that ends a sentence keeps up to `sentence_us`, when that is longer.
+@derive(Copy, Eq, Show)
+pub struct PauseCut {
+    pub keep_us: i64
+    pub min_cut_us: i64
+    pub sentence_us: i64
+    /// Around `keep_us`, each pause keeps what its place in the sentence asks for (`nz.mcp.pacing.keep_us`).
+    pub by_meaning: bool
+    /// The video ends a second after its last word rather than right behind it, or 350 ms when more follows the speech.
+    pub rings_out: bool
+}
+
+/// Every pause longer than `keep_us`, as the transcript tab shortens them.
+pub fn PauseCut.every(keep_us: i64) -> PauseCut {
+    PauseCut { keep_us, min_cut_us: 0, sentence_us: keep_us, by_meaning: false, rings_out: false }
+}
+
+/// The pauses worth a jump cut, as agents and reels shorten them.
+pub fn PauseCut.worth_a_cut(keep_us: i64) -> PauseCut { PauseCut { min_cut_us: MIN_PAUSE_CUT_US, ..PauseCut.every(keep_us) } }
+
+/// What stays of the pause after word `a`.
+fn PauseCut.keep(p: PauseCut, words: [nz.model.speech.TimelineWord], a: u64) -> i64 {
+    if p.by_meaning { return nz.mcp.pacing.keep_us(words, a, p.keep_us) }
+    if ends_sentence(words[a].text) { std.num.max(p.keep_us, p.sentence_us) } else { p.keep_us }
+}
+
+/// How tight the Transcript panel cuts, as its slider from Natural to Aggressive sets it: the pause length, the silence a pause
+/// after a sentence keeps, and the silence kept before and after a word next to a cut.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct Tightness {
+    pub pause_us: i64
+    pub sentence_pause_us: i64
+    pub before_word_us: i64
+    pub after_word_us: i64
+}
+
+/// Pauses shortened to `pause_us` with the margins every cut keeps by default.
+pub fn Tightness.pauses(pause_us: i64) -> Tightness {
+    Tightness { pause_us, sentence_pause_us: pause_us, before_word_us: BEFORE_WORD_US, after_word_us: AFTER_WORD_US }
+}
+
+pub fn Tightness.pause_cut(t: Tightness) -> PauseCut { PauseCut { sentence_us: t.sentence_pause_us, ..PauseCut.every(t.pause_us) } }
+
+pub fn Tightness.margins(t: Tightness) -> Margins { Margins { before: t.before_word_us, after: t.after_word_us } }
+
+/// A shortened pause keeps half of itself on each side of its cut, so a kept half counts as a sliver too.
+fn Tightness.sliver_us(t: Tightness) -> i64 {
+    let longest = std.num.max(t.pause_us, t.sentence_pause_us)
+    std.num.max(SLIVER_US, longest - longest / 2 + 1)
+}
+
+/// The slider's steps, Natural first. The middle one cuts as the panel always did; the ones before it keep breaths and a longer
+/// pause after each sentence, the ones after it cut closer to the words.
+pub const CUT_LEVELS: [Tightness; 5] = [
+    Tightness { pause_us: 800_000, sentence_pause_us: 1_200_000, before_word_us: 150_000, after_word_us: 250_000 },
+    Tightness { pause_us: 600_000, sentence_pause_us: 900_000, before_word_us: 110_000, after_word_us: 180_000 },
+    Tightness { pause_us: 500_000, sentence_pause_us: 500_000, before_word_us: BEFORE_WORD_US, after_word_us: AFTER_WORD_US },
+    Tightness { pause_us: 300_000, sentence_pause_us: 300_000, before_word_us: 60_000, after_word_us: 90_000 },
+    Tightness { pause_us: 200_000, sentence_pause_us: 200_000, before_word_us: 40_000, after_word_us: 60_000 },
+]
+pub const DEFAULT_CUT_LEVEL: u8 = 3
+
+/// Step `level` of the slider, 1 (Natural) to 5 (Aggressive).
+pub fn cut_level(level: u8) -> Tightness fails { nz.model.Error } {
+    if level < 1 || level.to_u64() > CUT_LEVELS.len() { fail nz.mcp.failed("INVALID_CUT_LEVEL: level is 1 (natural) to 5 (aggressive)") }
+    CUT_LEVELS[level.to_u64() - 1]
+}
+
+/// The word closes a sentence: it ends in . ! ? or …, perhaps inside quotes or brackets.
+fn ends_sentence(text: str) -> bool {
+    let closed = nz.unicode.trim_end_matches(nz.unicode.trim_end(text), { c =>
+        c == '"' || c == '\'' || c == '”' || c == '“' || c == '’' || c == '»' || c == '«' || c == ')' || c == ']'
+    })
+    closed.ends_with(".") || closed.ends_with("!") || closed.ends_with("?") || closed.ends_with("…")
+}
+
+priv const INSTALL_IN_APP: str = "Tell the user to open Nuzky and transcribe a video once in the Transcript tab, which downloads the speech model, or to run `nuzky speech-models download` with a model of `nuzky speech-models`, then call transcribe again without model."
+
+/// The files of a model named by its id or by an absolute path, and of the voice detector beside it.
+@derive(Eq, Show)
+pub struct Installed { pub model: str, pub vad: str }
+
+pub fn models(model: str) -> Installed needs { std.sys.Fs, nz.sys.Vars } fails { nz.model.Error } {
+    let path = if nz.session.files.is_absolute(model) { model.clone() } else {
+        if model.contains("/") || model.contains("\\") || model.contains("..") {
+            fail nz.mcp.failed("MODEL_MISSING: use an installed name or absolute path")
+        }
+        model_path(model)
+    }
+    if !nz.mcp.is_file(path) {
+        fail nz.mcp.failed("MODEL_MISSING: $path is not installed. $INSTALL_IN_APP Or pass the absolute path of a local Whisper model; no media is uploaded.")
+    }
+    let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("Model has no parent directory") }
+    let vad = nz.mcp.join(folder, nz.analysis.VAD_MODEL)
+    if !nz.mcp.is_file(vad) { fail nz.mcp.failed("MODEL_MISSING: voice detector $vad is not installed. $INSTALL_IN_APP") }
+    Installed { model: path, vad }
+}
+
+/// The model to recognise with when none is named, else the one the app offers.
+pub fn best_model() -> str needs { nz.mcp.speech_models.Choosing } {
+    nz.mcp.speech_models.ready() ?? MODELS[MODELS.len() - 1].id.clone()
+}
 
 /// The files whose speech the project plays.
 pub fn heard_assets(project: nz.model.Project) -> Set<str> { heard_assets_in(project, [nz.model.edit.TimeRange { start_us: 0, end_us: std.i64.MAX }]) }

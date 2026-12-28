@@ -1,0 +1,64 @@
+/// What analyze found, as an agent reads it: each thing once and only what is not as usual.
+namespace nz.mcp.findings
+
+/// Words by get_transcript's numbers, which give their times.
+priv fn said(from: u64, to: u64, text: str) -> str { "$from-$to $text" }
+
+priv fn attempt(a: nz.analysis.Attempt) -> str {
+    let marks: Vec<str> = []
+    if !a.complete { marks.push("incomplete") }
+    for (count, what) in [(a.fillers, "filler"), (a.stutters, "stutter"), (a.pauses, "pause")] {
+        if count == 1 { marks.push("1 $what") } else if count > 1 { marks.push("$count ${what}s") }
+    }
+    said(a.from, a.to, if marks.is_empty() { a.text.clone() } else { "[${std.text.join(marks, ", ")}] ${a.text}" })
+}
+
+priv fn attempts(all: Vec<nz.analysis.Attempt>) -> nz.serde.Value { nz.mcp.json.texts(all.map({ a => attempt(a) })) }
+
+fn fillers(found: Vec<nz.analysis.Filler>) -> nz.serde.Value { nz.mcp.json.texts(found.map({ f => said(f.from, f.to, f.text) })) }
+
+fn retakes(found: nz.analysis.Retakes) -> nz.serde.Value {
+    let (groups, review): (Vec<nz.serde.Value>, Vec<nz.serde.Value>) = ([], [])
+    for g in found.groups {
+        groups.push(nz.mcp.json.object([("sentences", attempts(g.sentences)), ("keep", nz.mcp.json.count(g.keep)), ("why", nz.mcp.json.text(g.why))]))
+    }
+    for r in found.review { review.push(nz.mcp.json.object([("sentences", attempts(r.sentences)), ("reason", nz.mcp.json.text(r.reason))])) }
+    nz.mcp.json.object([
+        ("groups", .List(groups)),
+        ("fillers", fillers(found.fillers)),
+        ("unfinished", fillers(found.unfinished)),
+        ("review", .List(review)),
+        ("suggested_delete", nz.mcp.json.of(found.suggested_delete)),
+    ])
+}
+
+fn takes(groups: Vec<nz.mcp.takes.TakeGroup>) -> nz.serde.Value {
+    let all: Vec<nz.serde.Value> = []
+    for g in groups {
+        let told: Vec<nz.serde.Value> = []
+        for t in g.takes { told.push(take(t)) }
+        all.push(nz.mcp.json.object([
+            ("takes", .List(told)), ("best", nz.mcp.json.count(g.best)), ("why", nz.mcp.json.text(g.why)), ("kept", nz.mcp.json.of(g.kept)),
+        ]))
+    }
+    .List(all)
+}
+
+priv fn take(t: nz.mcp.takes.Take) -> nz.serde.Value {
+    let (words, cut_ids): (Vec<nz.analysis.Between>, Vec<str>) = ([], [])
+    for part in t.parts {
+        match part {
+            .Live { from, to } => words.push(nz.analysis.Between { from, to })
+            .Cut { cut_id, .. } => cut_ids.push(cut_id.clone())
+        }
+    }
+    cut_ids.dedup()
+    let told = nz.mcp.json.object([("text", nz.mcp.json.text(t.text)), ("at_us", nz.mcp.json.int(t.at_us)), ("said_us", nz.mcp.json.int(t.said_us))])
+    if !words.is_empty() { nz.mcp.json.set(mut told, "words", nz.mcp.json.of(words)) }
+    if !cut_ids.is_empty() { nz.mcp.json.set(mut told, "cut_ids", nz.mcp.json.texts(cut_ids)) }
+    if !t.complete { nz.mcp.json.set(mut told, "complete", nz.mcp.json.flag(false)) }
+    for (field, count) in [("fillers", t.fillers), ("stutters", t.stutters), ("pauses", t.pauses)] {
+        if count > 0 { nz.mcp.json.set(mut told, field, nz.mcp.json.count(count)) }
+    }
+    told
+}

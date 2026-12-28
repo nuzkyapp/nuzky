@@ -208,8 +208,8 @@ fn up(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ flag =
 
 priv fn serve(move s: Serving) needs { nz.mcp.Around } {
     let Serving { listener, host, project, token, access, stop, connections, memories } = move s
-    let nz.mcp.Memories { session, agent, mcp, fonts } = move memories
-    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+    let nz.mcp.Memories { session, agent, engine, mcp, fonts } = move memories
+    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
         let running = std.Vec.new_linear<std.sys.Thread<()>>()
         std.sys.Net.set_nonblocking(listener, true) ?? ()
         while !up(stop) {
@@ -306,8 +306,8 @@ priv fn let_in(
 
 priv fn attend(move c: Connection) needs { nz.mcp.Around } {
     let Connection { id, socket, host, project, token, access, current, connections, memories } = move c
-    let nz.mcp.Memories { session, agent, mcp, fonts } = move memories
-    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+    let nz.mcp.Memories { session, agent, engine, mcp, fonts } = move memories
+    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
         let reader = nz.mcp.ipc.wire.Reader.new(socket.share())
         if (try converse(mut reader, socket, move host, project, token, access, current)) is .Err(why) {
             std.sys.Stdio.eprintln("IPC_CLIENT: ${why.full()}")
@@ -434,8 +434,8 @@ priv struct Work { desk: Desk, first: Request, memories: nz.mcp.Memories }
 
 priv fn work(move w: Work) needs { nz.mcp.Around } {
     let Work { desk, first, memories } = move w
-    let nz.mcp.Memories { session, agent, mcp, fonts } = move memories
-    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+    let nz.mcp.Memories { session, agent, engine, mcp, fonts } = move memories
+    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
         let next: Option<Request> = .Some(first)
         while next is .Some(request) {
             let _ = desk.send(.Some(request.id), desk.backend.answer(request.tool, request.args.clone()))

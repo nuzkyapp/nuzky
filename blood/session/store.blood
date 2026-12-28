@@ -8,7 +8,8 @@ pub const BUSY: str = "This project is open in another Nuzky window or an AI age
 /// The file next to `path` named like it with `suffix` added, such as `project.nuzky.lock`.
 pub fn sidecar(path: str, suffix: str) -> str { "$path$suffix" }
 
-fn known_data_dir() -> Option<str> needs { nz.sys.Vars, nz.sys.Machine } {
+/// Nuzky's own data folder, none where the computer has no place for it.
+pub fn known_data_dir() -> Option<str> needs { nz.sys.Vars, nz.sys.Machine } {
     if set("NUZKY_DATA_DIR") is .Some(dir) { return .Some(dir) }
     let system: str = match std.os.target() {
         .Windows => set("APPDATA")?

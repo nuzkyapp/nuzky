@@ -1,0 +1,341 @@
+/// Takes: the attempts at a sentence the speaker said more than once, as the recording has them, so the ones transcript cuts
+/// took are among them, and choosing which one stays. Choosing brings back the cuts holding the chosen take and cuts the other
+/// takes, as one edit, so one Undo takes it back.
+namespace nz.mcp.takes
+
+/// Where the words of a take are now: live on the timeline, numbered as the transcript numbers them, or in a transcript cut, by
+/// its place among the words that cut took (`CutView.words`). Both inclusive.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type")
+pub enum Part {
+    Live { from: u64, to: u64 }
+    Cut { cut_id: str, from: u64, to: u64 }
+}
+
+/// One attempt at a sentence said more than once.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Take {
+    pub text: str
+    /// Where it starts on the timeline now; for words a cut took, where that cut lies.
+    pub at_us: i64
+    /// How long it was said, from its first word to its last.
+    pub said_us: i64
+    pub parts: Vec<Part>
+    /// No other take goes on past where it stops.
+    pub complete: bool
+    pub fillers: u64
+    pub stutters: u64
+    pub pauses: u64
+}
+
+/// The takes of one sentence, in the order they were said.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TakeGroup {
+    pub takes: Vec<Take>
+    /// The take Remove retakes and pauses keeps, and why in a few words (`nz.analysis.best`).
+    pub best: u64
+    pub why: str
+    /// The take that stays: the only one on the timeline, while transcript cuts took all the others.
+    pub kept: Option<u64>
+}
+
+/// Where a word of the recording is now: its place on the timeline, or the cut, by its place among the held cuts, and the word
+/// among those it took.
+@derive(Copy, Eq)
+priv enum Origin {
+    Live(u64)
+    Cut { cut: u64, word: u64 }
+}
+
+/// The recording's words as they were before its transcript cuts, each with where it is now: the live words, and the words of
+/// every cut that can come back where it lies, every later word moved by the length of the cuts before it.
+priv struct Recording {
+    words: Vec<nz.model.speech.TimelineWord>
+    origins: Vec<Origin>
+    cuts: Vec<nz.mcp.transcript.CutView>
+}
+
+priv struct Placed { word: nz.model.speech.TimelineWord, origin: Origin }
+
+priv fn recording(project: nz.model.Project, derived: nz.mcp.transcript.Derived) -> Recording needs { nz.model.edit.Ids } {
+    let held = nz.mcp.transcript.held_cuts(project, derived)
+    let placed: Vec<Placed> = []
+    // How far each word after where a cut lies moves once it and the cuts before it are back.
+    let (moved, next): (i64, u64) = (0, 0)
+    for i in 0..derived.words.len() {
+        let w = derived.words[i]
+        while next < held.len() && held[next].view_.at_us <= w.start_us {
+            moved += held[next].view_.duration_us
+            next += 1
+        }
+        let word = nz.model.speech.TimelineWord { start_us: w.start_us + moved, end_us: w.end_us + moved, ..w.clone() }
+        placed.push(Placed { word, origin: .Live(i) })
+    }
+    let before: i64 = 0
+    for c in 0..held.len() {
+        let at = held[c].view_.at_us + before
+        before += held[c].view_.duration_us
+        for k in 0..held[c].said.len() {
+            let w = held[c].said[k]
+            let word = nz.model.speech.TimelineWord {
+                start_us: at + w.start_us, end_us: at + w.end_us, text: w.text.clone(), probability: w.probability, clip_id: w.clip_id.clone(),
+                asset_id: w.asset_id.clone(), source_start_us: w.source_start_us,
+            }
+            placed.push(Placed { word, origin: .Cut { cut: c, word: k } })
+        }
+    }
+    // Stable, so the words of a cut keep the order they were said in.
+    placed.sort_by_key({ p => p.word.start_us })
+    let out = Recording { words: [], origins: [], cuts: [] }
+    for p in placed {
+        out.words.push(p.word.clone())
+        out.origins.push(p.origin)
+    }
+    for h in held { out.cuts.push(h.view_.clone()) }
+    out
+}
+
+/// The parts of the recording's words `from..=to`, grouped by where they are now.
+priv fn parts(r: Recording, from: u64, to: u64) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let last: Option<Origin> = .None
+    for i in from..=to {
+        let origin = r.origins[i]
+        let goes_on = match (last, origin) {
+            (.Some(.Live(a)), .Live(b)) => a + 1 == b
+            (.Some(.Cut { cut, word }), .Cut { cut: c, word: k }) => cut == c && word + 1 == k
+            _ => false
+        }
+        last = .Some(origin)
+        let begins: Option<Part> = if goes_on { parts.try_pop() } else { .None }
+        parts.push(match origin {
+            .Live(i) => .Live { from: if begins is .Some(.Live { from, .. }) { from } else { i }, to: i }
+            .Cut { cut, word } => .Cut { cut_id: r.cuts[cut].id.clone(), from: if begins is .Some(.Cut { from, .. }) { from } else { word }, to: word }
+        })
+    }
+    parts
+}
+
+fn Take.is_live(t: Take) -> bool { t.parts.any({ p => p is .Live { .. } }) }
+
+fn Take.is_cut(t: Take) -> bool { t.parts.any({ p => p is .Cut { .. } }) }
+
+/// The words on the timeline from the first to the last of the take, when any are.
+priv fn Take.live_span(t: Take) -> Option<nz.analysis.Between> {
+    let span: Option<nz.analysis.Between> = .None
+    for part in t.parts {
+        let .Live { from, to } = part else { continue }
+        span = .Some(if span is .Some(s) { nz.analysis.Between { from: std.num.min(s.from, from), to: std.num.max(s.to, to) } } else { nz.analysis.Between { from, to } })
+    }
+    span
+}
+
+/// A group with the words of the recording each of its takes has.
+priv struct Found { group: TakeGroup, spans: Vec<nz.analysis.Between> }
+
+priv fn groups(r: Recording, derived: nz.mcp.transcript.Derived) -> Vec<Found> {
+    let on_timeline = derived.retakes().groups
+    let said = if r.cuts.is_empty() { on_timeline.clone() } else { nz.analysis.retakes(r.words, derived.languages).groups }
+    let all: Vec<Found> = []
+    for group in said {
+        let (takes, spans): (Vec<Take>, Vec<nz.analysis.Between>) = ([], [])
+        for a in group.sentences {
+            let parts = parts(r, a.from, a.to)
+            let at_us = match r.origins[a.from] { .Live(i) => derived.words[i].start_us, .Cut { cut, .. } => r.cuts[cut].at_us }
+            takes.push(Take {
+                text: a.text.clone(), at_us, said_us: a.end_us - a.start_us, parts, complete: a.complete, fillers: a.fillers, stutters: a.stutters,
+                pauses: a.pauses,
+            })
+            spans.push(nz.analysis.Between { from: a.from, to: a.to })
+        }
+        let (best, why) = best_of(takes, group, on_timeline)
+        all.push(Found { group: TakeGroup { kept: kept_of(takes), takes, best, why }, spans })
+    }
+    all
+}
+
+/// The only take on the timeline, when it is whole there.
+priv fn kept_of(takes: Vec<Take>) -> Option<u64> {
+    let whole = takes.find_index({ t => !t.is_cut() })?
+    for j in 0..takes.len() { if j != whole && takes[j].is_live() { return .None } }
+    .Some(whole)
+}
+
+/// While two takes or more are on the timeline, Remove retakes and pauses chooses from those it finds there as attempts at the
+/// sentence, as the words there read; the best take is the one it keeps.
+priv fn best_of(takes: Vec<Take>, group: nz.analysis.RetakeGroup, on_timeline: Vec<nz.analysis.RetakeGroup>) -> (u64, str) {
+    let live: Vec<Option<nz.analysis.Between>> = takes.map({ t => t.live_span() })
+    if live.count({ s => s is .Some(_) }) >= 2 {
+        for g in on_timeline {
+            if !g.sentences.all({ a => live.contains(.Some(nz.analysis.Between { from: a.from, to: a.to })) }) { continue }
+            let kept = g.sentences[g.keep].clone()
+            let at = live.find_index({ s => s == .Some(nz.analysis.Between { from: kept.from, to: kept.to }) })
+            if at is .Some(k) { return (k, g.why.clone()) }
+            break
+        }
+    }
+    (group.keep, group.why.clone())
+}
+
+/// Every sentence said more than once, with its takes: the live ones and those transcript cuts took.
+pub fn takes(project: nz.model.Project, derived: nz.mcp.transcript.Derived) -> Vec<TakeGroup> needs { nz.model.edit.Ids } {
+    let all: Vec<TakeGroup> = []
+    for found in groups(recording(project, derived), derived) { all.push(found.group.clone()) }
+    all
+}
+
+/// What a choice is asked against: the transcript key and the takes as listed, so an index into takes that changed since, such as
+/// when a file only a cut holds is removed, is refused.
+pub fn takes_key(project: nz.model.Project, derived: nz.mcp.transcript.Derived, groups: Vec<TakeGroup>) -> str {
+    "${nz.mcp.transcript.word_key(project, derived.words)}/${nz.mcp.transcript.hashed(std.json.encode(groups))}"
+}
+
+/// Choosing a take.
+pub struct Choice {
+    /// Bringing back the cuts that hold the take, then cutting the other takes: one undo step.
+    pub edits: Vec<nz.model.edit.EditCmd>
+    pub restored_us: i64
+    pub removed_us: i64
+    /// Where the chosen take starts once chosen.
+    pub start_us: i64
+    pub preview: nz.model.Project
+}
+
+/// Take `take` of group `group`, both as listed under `key`.
+@derive(Eq, Show)
+pub struct Chosen { pub key: str, pub group: u64, pub take: u64 }
+
+/// What planning a choice needs.
+pub bundle Choosing = { nz.mcp.foresight.Listening, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+/// Recognition writes a word with the space before it; the words a cut took read trimmed.
+priv fn is_same(a: nz.model.speech.TimelineWord, b: nz.model.speech.TimelineWord) -> bool {
+    a.source_start_us == b.source_start_us && a.asset_id == b.asset_id && nz.unicode.trim(a.text) == nz.unicode.trim(b.text)
+}
+
+/// Which cuts hold words `span` of the recording. Cuts lying at one place were made one after another, and one made later can
+/// name the other's edge; they come back together, so each finds its place, and what is not the chosen take goes again.
+priv fn holding(r: Recording, span: nz.analysis.Between) -> Vec<u64> {
+    let places: Vec<i64> = []
+    for i in span.from..=span.to { if r.origins[i] is .Cut { cut, .. } { places.push(r.cuts[cut].at_us) } }
+    let all: Vec<u64> = []
+    for c in 0..r.cuts.len() { if places.contains(r.cuts[c].at_us) { all.push(c) } }
+    all
+}
+
+/// Keeps the chosen take and cuts the others at `tightness`, as Remove retakes and pauses would have with that take chosen. What
+/// comes back with the take, such as another take or a filler word the same cut took, is cut again with the kind it had; the
+/// hesitations that come back are cut and, with `shorten_pauses`, the pauses shortened.
+pub fn choose(
+    project: nz.model.Project, derived: nz.mcp.transcript.Derived, cache: str, chosen: Chosen, tightness: nz.mcp.transcript.Tightness, shorten_pauses: bool,
+) -> Choice needs { Choosing } fails { nz.model.Error } {
+    if !derived.untranscribed.is_empty() { fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe all heard assets before cutting") }
+    let before = recording(project, derived)
+    let found = groups(before, derived)
+    let listed: Vec<TakeGroup> = found.map({ f => f.group.clone() })
+    if takes_key(project, derived, listed) != chosen.key { fail nz.mcp.failed("INVALID_TAKE: the takes changed since they were read; read them again") }
+    if chosen.group >= found.len() { fail nz.mcp.failed("INVALID_TAKE: no such group of takes") }
+    let spans = found[chosen.group].spans.clone()
+    if chosen.take >= spans.len() { fail nz.mcp.failed("INVALID_TAKE: no such take") }
+    let span = spans[chosen.take]
+    let restore = holding(before, span)
+    if found[chosen.group].group.kept == .Some(chosen.take) { fail nz.mcp.failed("TAKE_KEPT: this take is the one that stays already") }
+    let (restored, edits, restored_us): (nz.model.Project, Vec<nz.model.edit.EditCmd>, i64) = (project.clone(), [], 0)
+    if !restore.is_empty() {
+        let ids: Vec<str> = []
+        for c in restore {
+            ids.push(before.cuts[c].id.clone())
+            restored_us += before.cuts[c].duration_us
+        }
+        let back: nz.model.edit.EditCmd = .RestoreSpeechCuts { ids }
+        if !restored.apply(back.clone())?.skipped.is_empty() {
+            fail nz.mcp.failed("The video around this take was cut away or moved, so it cannot come back. Use Undo instead.")
+        }
+        edits.push(back)
+    }
+    let after_ = derived.on(restored)
+    let after = recording(restored, after_)
+    let same = before.words.len() == after.words.len()
+    for i in 0..before.words.len() { if same && !is_same(before.words[i], after.words[i]) { same = false } }
+    if !same { fail nz.mcp.failed("SPEECH_CHANGED: the takes read differently once the cut came back; check the transcript and try again") }
+    let (kinds, regions) = again(before, after, after_, spans, chosen.take, restore)
+    let words = after_.words.view_of()
+    let hesitations = nz.mcp.transcript.hesitations(restored, after_, cache)
+    hesitations.retain({ h => is_inside(regions, h.start_us, h.end_us) })
+    let delete = runs(kinds)
+    let gone: Vec<nz.model.edit.TimeRange> = []
+    for r in delete { gone.push(nz.model.edit.TimeRange { start_us: words[r.from].start_us, end_us: words[r.to].end_us }) }
+    let ranges = nz.mcp.transcript.tight_ranges(restored, after_, .Some(delete), tightness, shorten_pauses, hesitations)?
+    ranges.retain({ r => is_inside(regions, r.start_us, r.end_us) || gone.any({ g => r.start_us < g.end_us && g.start_us < r.end_us }) })
+    let voiced: Vec<nz.model.edit.TimeRange> = []
+    for h in hesitations { voiced.push(nz.model.edit.TimeRange { start_us: h.start_us, end_us: h.end_us }) }
+    let clear: Vec<nz.model.edit.TimeRange> = []
+    for r in nz.mcp.foresight.clear_of_voice(restored, words, voiced, ranges, cache) { if r is .Some(r) { clear.push(r) } }
+    let .Live(first) = after.origins[span.from] else {
+        fail nz.mcp.failed("SPEECH_CHANGED: the chosen take is not on the timeline once its cuts came back")
+    }
+    if clear.is_empty() {
+        if edits.is_empty() { fail nz.mcp.failed("TAKE_KEPT: the other takes are cut already") }
+        return Choice { edits, restored_us, removed_us: 0, start_us: words[first].start_us, preview: restored }
+    }
+    let cuts = nz.mcp.transcript.cut_kinds(after_, clear, hesitations, kinds)
+    let plan = nz.mcp.transcript.plan_speech_cut(restored, after_, cuts)?
+    let removed_us: i64 = 0
+    for cut in plan.preview.speech_cuts { if !restored.speech_cuts.any({ old => old.id == cut.id }) { removed_us += cut.duration_us } }
+    let start_us = start_of(plan, words, first, kinds)
+    edits.push(plan.edit)
+    Choice { edits, restored_us, removed_us, start_us, preview: plan.preview }
+}
+
+/// Where word `first` of `words` starts once the plan is made.
+priv fn start_of(plan: nz.mcp.transcript.Cut, words: [nz.model.speech.TimelineWord], first: u64, kinds: Vec<Option<nz.model.CutKind>>) -> i64 {
+    let gone_before: u64 = 0
+    for i in 0..first { if kinds[i] is .Some(_) { gone_before += 1 } }
+    let at = first - gone_before
+    if at < plan.words.len() && is_same(plan.words[at], words[first]) { return plan.words[at].start_us }
+    for w in plan.words { if is_same(w, words[first]) { return w.start_us } }
+    plan.ranges[0].start_us
+}
+
+/// Why each word on the timeline goes once the cuts `restore` are back, and the stretches between the words around what came
+/// back, whose silence was cut too. The other takes go as retakes; what came back with the chosen take goes again as what its cut
+/// was.
+priv fn again(
+    before: Recording, after: Recording, derived: nz.mcp.transcript.Derived, spans: Vec<nz.analysis.Between>, take: u64, restore: Vec<u64>,
+) -> (Vec<Option<nz.model.CutKind>>, Vec<nz.model.edit.TimeRange>) {
+    let kinds = Vec.filled<Option<nz.model.CutKind>>(derived.words.len(), .None)
+    let back = Vec.filled<Option<nz.model.CutKind>>(derived.words.len(), .None)
+    for k in 0..spans.len() {
+        if k == take { continue }
+        for v in spans[k].from..=spans[k].to { if after.origins[v] is .Live(i) { kinds[i] = .Some(.Retake) } }
+    }
+    let kept = spans[take]
+    for v in 0..before.origins.len() {
+        let .Cut { cut, .. } = before.origins[v] else { continue }
+        let .Live(i) = after.origins[v] else { continue }
+        if !restore.contains(cut) { continue }
+        back[i] = .Some(before.cuts[cut].kind)
+        if (v < kept.from || v > kept.to) && kinds[i] is .None { kinds[i] = .Some(before.cuts[cut].kind) }
+    }
+    let regions: Vec<nz.model.edit.TimeRange> = []
+    for r in runs(back) {
+        regions.push(nz.model.edit.TimeRange {
+            start_us: if r.from > 0 { derived.words[r.from - 1].end_us } else { 0 },
+            end_us: if r.to + 1 < derived.words.len() { derived.words[r.to + 1].start_us } else { std.i64.MAX },
+        })
+    }
+    (kinds, regions)
+}
+
+priv fn is_inside(regions: Vec<nz.model.edit.TimeRange>, start: i64, end: i64) -> bool { regions.any({ g => g.start_us <= start && end <= g.end_us }) }
+
+/// Inclusive runs of the words that have a kind, in order.
+priv fn runs(kinds: Vec<Option<nz.model.CutKind>>) -> Vec<nz.analysis.Between> {
+    let out: Vec<nz.analysis.Between> = []
+    for i in 0..kinds.len() {
+        if kinds[i] is .None { continue }
+        let last = out.len()
+        if last > 0 && out[last - 1].to + 1 == i { out[last - 1].to = i } else { out.push(nz.analysis.Between { from: i, to: i }) }
+    }
+    out
+}

@@ -1,0 +1,168 @@
+/// What new captions look like and hold, one choice at a time: what was asked for now, else what the captions they replace
+/// have, else the creator's style, else the layout for the video's shape (`caption_layouts.json`).
+namespace nz.mcp.caption_choices
+
+/// Fewer captions than this do not tell how many words each may hold.
+priv const TELLING: u64 = 4
+/// Captions of up to this many words were asked for; longer ones are what a layout makes.
+priv const SHORT_WORDS: u64 = 3
+
+/// A look and how many captions have it.
+priv struct Worn { count: u64, style: nz.model.TextStyle, anim_in: Option<nz.model.Animation>, anim_out: Option<nz.model.Animation> }
+
+/// The look most captions of the project have, or without captions the one its template gave it, wrapping where this canvas
+/// wants it when their width no longer fits.
+priv fn kept_look(project: nz.model.Project) -> Option<nz.model.edit.CaptionPreset> {
+    let looks: Vec<Worn> = []
+    for track in project.tracks {
+        if !track.is_speech_captions() { continue }
+        for clip in track.clips {
+            let .Text(t) = clip.content else { continue }
+            let known = looks.find_index({ l => l.style == t.style && l.anim_in == clip.anim_in && l.anim_out == clip.anim_out })
+            if known is .Some(i) {
+                looks[i].count += 1
+            } else {
+                looks.push(Worn { count: 1, style: t.style.clone(), anim_in: clip.anim_in, anim_out: clip.anim_out })
+            }
+        }
+    }
+    let best: Option<u64> = .None
+    for i in 0..looks.len() { if best is .None || looks[i].count >= looks[best ?? 0].count { best = .Some(i) } }
+    let look = if best is .Some(i) {
+        looks[i].clone()
+    } else {
+        if project.caption_look is .None { return .None }
+        let .Some(given) = project.caption_look else { return .None }
+        Worn { count: 0, style: given.style.clone(), anim_in: given.anim_in, anim_out: given.anim_out }
+    }
+    let widest = usual_width(project.canvas, nz.model.edit.caption_layout(project.canvas).scale)
+    if look.style.max_width is .Some(width) && !(width < widest) { look.style.max_width = .None }
+    .Some(nz.model.edit.CaptionPreset { name: "", style: look.style, anim_in: look.anim_in, anim_out: look.anim_out })
+}
+
+/// The most words and characters captions were made to hold; no characters when only the words are known.
+@derive(Copy)
+priv struct Holds { words: u64, chars: u64 }
+
+/// The size that nine in ten of `sizes` do not go over.
+priv fn usual(mut sizes: Vec<u64>) -> u64 {
+    sizes.sort_u64()
+    sizes[(sizes.len() * 9 + 9) / 10 - 1]
+}
+
+/// How many words the captions of the project were made to hold, when that is fewer than a layout gives. A few typed longer by
+/// hand do not count, and a number written in groups counts as the one word it is kept as.
+priv fn kept_limits(project: nz.model.Project) -> Option<Holds> {
+    let (words, chars): (Vec<u64>, Vec<u64>) = ([], [])
+    for track in project.tracks {
+        if !track.is_speech_captions() { continue }
+        for clip in track.clips {
+            let .Text(t) = clip.content else { continue }
+            words.push(words_in(t.text))
+            chars.push(std.text.char_count(t.text))
+        }
+    }
+    if words.is_empty() && project.caption_look is .Some(look) { return .Some(Holds { words: look.max_words?, chars: 0 }) }
+    if words.len() < TELLING { return .None }
+    let holds = Holds { words: usual(mut words), chars: usual(mut chars) }
+    if holds.words <= SHORT_WORDS { .Some(holds) } else { .None }
+}
+
+/// The look, place and length of the captions of `project`, for a template to give to the next ones.
+pub fn look_of(project: nz.model.Project) -> Option<nz.model.CaptionLook> {
+    let at = project.tracks.find_index({ t => t.is_speech_captions() && !t.clips.is_empty() })?
+    let look = kept_look(project)?
+    let place = nz.mcp.transcript.placement(project.tracks[at]) ?? nz.mcp.transcript.NOWHERE
+    let layout = nz.model.edit.caption_layout(project.canvas)
+    let transform = nz.model.Transform {
+        x: place.x ?? 0.0,
+        y: place.y ?? layout.y,
+        scale: place.scale ?? layout.scale,
+        rotation: place.rotation ?? 0.0,
+        ..std.Default.default<nz.model.Transform>()
+    }
+    let limits = kept_limits(project)
+    let max_words: Option<u64> = if limits is .Some(holds) { .Some(holds.words) } else { .None }
+    .Some(nz.model.CaptionLook { style: look.style, anim_in: look.anim_in, anim_out: look.anim_out, transform, max_words })
+}
+
+priv fn is_number(word: str) -> bool {
+    for i in 0..word.len() { if !std.text.is_ascii_digit(word.byte(i)) { return false } }
+    !word.is_empty()
+}
+
+priv fn words_in(text: str) -> u64 {
+    let words = nz.unicode.split_whitespace(text)
+    let grouped: u64 = 0
+    for i in 1..std.num.max(words.len(), 1) {
+        let group = nz.unicode.trim_end_matches(words[i], { c => c < 48 || c > 57 })
+        if is_number(words[i - 1]) && group.len() == 3 && is_number(group) { grouped += 1 }
+    }
+    words.len() - grouped
+}
+
+/// How much each new caption of `project` holds, with the limits asked for or those its captions have.
+pub fn grouping(project: nz.model.Project, max_words: Option<u64>) -> nz.analysis.CaptionGrouping {
+    let layout = nz.model.edit.caption_layout(project.canvas)
+    if max_words is .None && kept_limits(project) is .Some(holds) {
+        let kept = nz.analysis.CaptionGrouping.of(.Some(holds.words), .None, layout)
+        return nz.analysis.CaptionGrouping { max_chars: std.num.max(kept.max_chars, holds.chars), ..kept }
+    }
+    nz.analysis.CaptionGrouping.of(max_words, .None, layout)
+}
+
+priv fn near(a: Option<f32>, b: f32) -> bool { if a is .Some(x) { std.f32.abs(x - b) < 1e-3 } else { true } }
+
+/// Whether captions sit where a layout put them, so made again they go where the layout of the canvas has them now. Those at the
+/// vertical layout's place on another canvas stay: captions of every shape went there before there were layouts.
+pub fn unmoved(place: nz.model.edit.TransformPatch, canvas: nz.model.Canvas) -> bool {
+    let layouts = nz.model.edit.caption_layouts()
+    let own = nz.model.edit.caption_layout(canvas)
+    let made = [if own == layouts.vertical { layouts.vertical } else { own }, layouts.wide, layouts.other]
+    if !near(place.x, 0.0) || !near(place.rotation, 0.0) { return false }
+    for layout in made { if near(place.y, layout.y) && near(place.scale, layout.scale) { return true } }
+    false
+}
+
+/// What `build_captions` was asked for over what the project and the creator's style have. The place is the one asked for or the
+/// creator's, only the fields they decide.
+fn choose(args: nz.mcp.params.Captions, project: nz.model.Project, mut from: nz.mcp.style.Defaults) -> nz.mcp.transcript.Making
+    needs { nz.mcp.caption_styles.Reading } fails { nz.model.Error } {
+    let canvas = project.canvas.clone()
+    let place = args.transform ?? nz.mcp.transcript.NOWHERE
+    let kept = kept_look(project)
+    let again = kept is .Some(_)
+    let look = if args.style_preset is .Some(name) {
+        nz.mcp.caption_styles.scaled(nz.mcp.caption_styles.find(name)?, canvas)
+    } else if kept is .Some(kept) {
+        kept.clone()
+    } else if from.caption_style(canvas) is .Some(style) {
+        place.scale = nz.mcp.transcript.either(place.scale, .Some(1.0))
+        nz.model.edit.CaptionPreset { name: "", style: style.clone(), anim_in: .None, anim_out: .None }
+    } else {
+        nz.mcp.caption_styles.scaled(nz.mcp.params.default_look(), canvas)
+    }
+    if args.style is .Some(changes) {
+        changes.apply(mut look.style)
+        if changes.font_size is .Some(_) { place.scale = nz.mcp.transcript.either(place.scale, .Some(1.0)) }
+    }
+    if args.anim_in is .Some(asked) { look.anim_in = asked }
+    if args.anim_out is .Some(asked) { look.anim_out = asked }
+    if !again && place.y is .None { place.y = from.caption_y() }
+    let asked = args.max_words is .Some(_) || args.max_chars is .Some(_)
+    let holds = if again && !asked && kept_limits(project) is .Some(_) {
+        grouping(project, .None)
+    } else {
+        let words: Option<u64> = if args.max_words is .Some(n) { .Some(n) } else { from.max_words() }
+        let chars: Option<u64> = if args.max_chars is .Some(n) { .Some(n) } else { from.max_chars() }
+        nz.analysis.CaptionGrouping.of(words, chars, nz.model.edit.caption_layout(canvas))
+    }
+    holds.break_gap_us = args.pause_us ?? holds.break_gap_us
+    holds.hold_us = args.hold_us ?? holds.hold_us
+    nz.mcp.transcript.Making { look, grouping: holds, place }
+}
+
+/// Where `style` wraps on `canvas` with its text drawn `scale` times as large, as the renderer wraps it.
+fn wrap_width(style: nz.model.TextStyle, canvas: nz.model.Canvas, scale: f32) -> f32 { style.max_width ?? usual_width(canvas, scale) }
+
+priv fn usual_width(canvas: nz.model.Canvas, scale: f32) -> f32 { nz.model.edit.safe_caption_width(canvas, scale) ?? canvas.width.to_f32() * 0.9 }

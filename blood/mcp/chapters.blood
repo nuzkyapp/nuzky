@@ -1,4 +1,5 @@
-/// The video's chapters: so far only what an agent asks for.
+/// YouTube chapters an agent proposes from the transcript. Each starts at a word, and Nuzky times it on the video as it plays now
+/// (`nz.model.chapters`).
 namespace nz.mcp.chapters
 
 /// A chapter an agent proposes.
@@ -9,4 +10,44 @@ pub struct ChapterProposal {
     pub from: u64
     /// Short, in the video's language, up to 100 characters on one line.
     pub title: str
+}
+
+/// The project's chapters where the video plays them now.
+pub fn list(project: nz.model.Project, derived: nz.mcp.transcript.Derived) -> nz.model.chapters.ChapterList { nz.model.chapters.place(project, derived.words) }
+
+priv fn is_title(title: str) -> bool {
+    let length = std.text.char_count(title)
+    for c in title.chars() { if nz.unicode.char.is_control(c) { return false } }
+    length >= 1 && length <= nz.model.MAX_CHAPTER_TITLE_CHARS
+}
+
+/// The chapters of `proposals`, each tied to its first word, refused unless YouTube would show every one of them.
+pub fn plan(project: nz.model.Project, derived: nz.mcp.transcript.Derived, proposals: Vec<ChapterProposal>) -> Vec<nz.model.Chapter> fails { nz.model.Error } {
+    let (least, most) = (nz.model.chapters.MIN_CHAPTERS, nz.model.MAX_CHAPTERS)
+    if !proposals.is_empty() && (proposals.len() < least || proposals.len() > most) {
+        fail nz.mcp.failed("CHAPTERS_INVALID: YouTube shows chapters only when there are $least or more; propose $least to $most, or [] to remove them")
+    }
+    let chapters: Vec<nz.model.Chapter> = []
+    for n in 0..proposals.len() {
+        let (from, title) = (proposals[n].from, nz.unicode.trim(proposals[n].title).to_owned())
+        if !is_title(title) { fail nz.mcp.failed("CHAPTER_TITLE: chapter ${n + 1}'s title is one line of 1 to ${nz.model.MAX_CHAPTER_TITLE_CHARS} characters") }
+        if from >= derived.words.len() {
+            fail nz.mcp.failed("CHAPTER_OUTSIDE_TRANSCRIPT: the transcript has ${derived.words.len()} words, so it has no word $from")
+        }
+        if n > 0 && from <= proposals[n - 1].from {
+            fail nz.mcp.failed("CHAPTER_ORDER: chapters go in the order they play, so chapter ${n + 1} starts after word ${proposals[n - 1].from}")
+        }
+        chapters.push(nz.model.Chapter { title, asset_id: derived.words[from].asset_id.clone(), source_us: derived.words[from].source_start_us })
+    }
+    let placed = list(nz.model.Project { chapters: chapters.clone(), ..project.clone() }, derived)
+    if placed.problem is .Some(problem) && project.duration_us() < nz.model.chapters.MIN_VIDEO_US { fail nz.mcp.failed("CHAPTERS_INVALID: $problem") }
+    let refused: Vec<str> = []
+    for i in 0..placed.chapters.len() {
+        let c = placed.chapters[i]
+        if c.left_out is .Some(why) { refused.push("chapter ${i + 1} ${nz.unicode.quoted(c.title)} at ${c.time}: $why") }
+    }
+    if !refused.is_empty() {
+        fail nz.mcp.failed("CHAPTERS_INVALID: YouTube shows chapters only when each lasts 10 s or more, so merge or move these: ${std.text.join(refused, "; ")}")
+    }
+    chapters
 }

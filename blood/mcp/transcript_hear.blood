@@ -1,0 +1,404 @@
+/// Recognising what a file says and storing it.
+namespace nz.mcp.transcript
+
+/// What recognising a file needs.
+pub bundle Recognising = { nz.analysis.Host, nz.mcp.Kept, nz.sys.Http, nz.sys.Notices, nz.model.edit.Ids }
+
+/// What recognition is doing, for its job's progress.
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    /// Another recognition holds the slot.
+    Waiting
+    Recognising(f32)
+    /// The word timing model of the recognised language is downloading, 0..1.
+    DownloadingAligner(f32)
+    /// Measuring word times in the sound.
+    Aligning(f32)
+}
+
+/// Where the word timing model of the recognised language comes from.
+@derive(nz.serde.Serde, Copy, Eq, Show, Default)
+pub enum Timing {
+    /// Downloaded on first use.
+    @std.Default(default)
+    Download
+    /// Only used when it is installed already, as over mobile data.
+    Installed
+    /// Not used.
+    Off
+}
+
+/// How a file is recognised: the model by its name and its files, and the language or "auto" for the one heard in it, else the
+/// computer's when that is not clear. A model that writes nonsense in the one heard is refused unless `any_model`.
+@derive(Eq, Show)
+pub struct Asking {
+    pub model: str
+    pub files: Installed
+    pub language: str
+    pub any_model: bool = false
+    pub timing: Timing = .Download
+}
+
+/// Asks the app to have the person agree to the speech model a transcription needs and download it. `reply` gets how it ended,
+/// a failure with what the agent should do; one let go of without a word is a refusal.
+pub linear struct ModelAsk {
+    pub cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    pub progress: nz.session.jobs.Progress
+    pub reply: std.sync.Sink<Result<(), nz.model.Error>>
+}
+
+pub fn ModelAsk.release(move a: ModelAsk) {
+    let ModelAsk { cancel, progress, reply } = move a
+    std.sync.Shared.release_atomic(move cancel)
+    nz.session.jobs.Progress.release(move progress)
+    std.sync.Sink.close(reply)
+    std.sync.Sink.release(move reply)
+}
+
+/// How the app gets the speech model an agent's transcription needs: it hears every ask, has the user agree and downloads the
+/// model. Without it, as in a headless bridge where nobody can be asked, `transcribe` answers MODEL_MISSING.
+pub fn ask_for_model_with(move ask: std.sync.Sink<ModelAsk>) needs { nz.mcp.Kept } {
+    let memory = nz.mcp.Kept.memory()
+    memory.ask_for_model_with(move ask)
+    nz.mcp.Memory.release(move memory)
+}
+
+fn can_ask() -> bool needs { nz.mcp.Kept } { nz.mcp.remembered({ mut m => m.ask_for_model is .Some(_) }) }
+
+/// Asks the app for the speech model and waits until it is installed; fails with what the agent should do when it is not.
+fn ask_for_model(cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: nz.session.jobs.Progress) needs { nz.mcp.Kept } fails { nz.model.Error } {
+    let sink: Option<std.sync.Sink<ModelAsk>> = nz.mcp.remembered({ mut m => if m.ask_for_model is .Some(ask) { .Some(ask.share()) } else { .None } })
+    let .Some(sink) = move sink else { fail nz.mcp.failed("MODEL_MISSING: nobody can be asked for a speech model here") }
+    let answers = std.sync.Channel.new<Result<(), nz.model.Error>>(1)
+    let sent = sink.send(ModelAsk { cancel: cancel.share(), progress: progress.share(), reply: answers.sink() })
+    std.sync.Sink.release(move sink)
+    match move sent {
+        .Ok(_) => {}
+        .Err(.Full { item }) => ModelAsk.release(move item)
+        .Err(.Closed { item }) => ModelAsk.release(move item)
+    }
+    let answer: Option<Result<(), nz.model.Error>> = loop {
+        match answers.recv_timeout(ASK_NS) {
+            .Ok(answer) => break .Some(answer.clone())
+            .Err(.Closed) => break .None
+            .Err(.Timeout) => if is_set(cancel) { break .None }
+        }
+    }
+    std.sync.Channel.close(answers)
+    std.sync.Channel.release(move answers)
+    check_cancel(cancel)?
+    match answer {
+        .Some(.Ok(_)) => {}
+        .Some(.Err(why)) => fail why.clone()
+        .None => fail nz.mcp.failed("MODEL_DECLINED: the app did not get a speech model")
+    }
+}
+
+priv const ASK_NS: u64 = 100_000_000
+
+/// Whether the transcript `record` of `asset` stays: the same model hears the same words in `language`, unless the names it is
+/// given changed since or the word timing model has yet to measure them. A transcript by another model stays too unless that
+/// model was `named`, so changing the model in Settings changes no transcript by itself.
+fn same_again(
+    store: nz.session.transcripts.TranscriptStore, asset: nz.model.Asset, record: nz.session.transcripts.Record, named: Option<str>, language: str,
+) -> bool needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    if named is .Some(model) && record.model != model { return false }
+    if language != record.language && !(language == "auto" && record.mistaken_for() is .None) { return false }
+    if record.alignment is .None && nz.analysis.align_model(record.language) is .Some(_) { return false }
+    if nz.mcp.glossary.changed_at() is .Some(names) && store.stored_at(asset) is .Some(at) { names <= at } else { true }
+}
+
+const SAME_AGAIN: str = "These files already have a transcript in this language, and the same model would give the same words and times, so nothing ran; read get_transcript. Correct a misheard word with correct_words. When a word's time looks off at a cut, hear it with get_waveform and move the edge with trimClip to a quiet_point. Naming another model or language recognises them anew; pass again: true only when the user asks for it."
+
+fn is_set(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ f => f.load(.SeqCst) }) }
+
+fn check_cancel(cancel: std.sync.Shared<std.sync.Atomic<bool>>) fails { nz.model.Error } {
+    if is_set(cancel) { fail nz.mcp.failed("CANCELLED: job cancelled") }
+}
+
+/// Recognises the whole file in its own time and stores its words, replacing an older record. Word times are measured with the
+/// word timing model of the recognised language, had as `timing` says; without it, offline, or when it fails, they are
+/// Whisper's estimates aligned to pauses. `heard` gets the words just recognised, in the file's order, while their times are
+/// still those estimates.
+pub fn recognise(
+    store: nz.session.transcripts.TranscriptStore, asset: nz.model.Asset, cache: str, asking: Asking,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (Stage) -> (), heard: (Vec<nz.model.speech.Word>) -> (),
+) -> nz.session.transcripts.Record needs { Recognising } fails { nz.model.Error } {
+    let lock = nz.mcp.join(nz.analysis.models_dir(), ".recognition.lock")
+    let slot = recognition_slot(lock, cancel, { waiting => stage(if waiting { .Waiting } else { .Recognising(0.0) }) })?
+    let done = try recognise_in_turn(store, asset, cache, asking, cancel, { at => stage(at) }, { words => heard(words) })
+    if move slot is .Some(slot) { std.sys.Fs.close_quiet(move slot) }
+    done?
+}
+
+/// What was recognised, with the regions of sound it lies in.
+priv struct Recognised { transcript: nz.analysis.Transcript, regions: Vec<(u64, u64)> }
+
+priv fn recognise_in_turn(
+    store: nz.session.transcripts.TranscriptStore, asset: nz.model.Asset, cache: str, asking: Asking,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (Stage) -> (), heard: (Vec<nz.model.speech.Word>) -> (),
+) -> nz.session.transcripts.Record needs { Recognising } fails { nz.model.Error } {
+    let fingerprint = store.fingerprint(asset)?
+    // A names file that cannot be read leaves recognition as it was without names; Settings shows why.
+    let names = match try nz.mcp.glossary.list() {
+        .Ok(names) => names
+        .Err(why) => {
+            std.Log.warn("Recognising without your names: ${why.full()}")
+            []
+        }
+    }
+    let early = nz.analysis.Heard.new()
+    defer nz.analysis.Heard.close(move early)
+    let (recognised, heard_with) = heard_beside(asset, cache, asking, names, cancel, early, { at => stage(at) }, { words => heard(words) })?
+    check_cancel(cancel)?
+    let Recognised { transcript, regions } = recognised
+    let model = nz.analysis.align_model(transcript.language)
+    let aligner: Option<nz.analysis.Aligner> = if model is .Some(model) { had(model, asking.timing, cancel, { at => stage(at) })? } else { .None }
+    stage(.Aligning(0.0))
+    let was_heard = aligner is .Some(_) && model is .Some(m) && heard_with is .Some(with) && with.id == m.id
+    let measuring = Measuring { asset: asset.clone(), cache: cache.clone(), model: asking.files.model.clone(), names, regions }
+    let measured = if was_heard {
+        measuring.measure(mut transcript, aligner, .Some(early), cancel, { part => stage(.Aligning(part)) })?
+    } else {
+        measuring.measure(mut transcript, aligner, .None, cancel, { part => stage(.Aligning(part)) })?
+    }
+    // A stop asked for while the words were being refined still keeps nothing.
+    check_cancel(cancel)?
+    let segments: Vec<nz.session.transcripts.Segment> = []
+    for s in transcript.segments { segments.push(nz.session.transcripts.Segment { start_us: s.start_us, end_us: s.end_us, text: s.text.clone() }) }
+    let record = nz.session.transcripts.Record {
+        version: nz.session.transcripts.VERSION,
+        fingerprint,
+        duration_us: asset.duration_us,
+        model: asking.model.clone(),
+        language: transcript.language,
+        words: transcript.words,
+        segments,
+        alignment: if measured && model is .Some(m) { .Some(m.id.clone()) } else { .None },
+        heard: transcript.heard,
+    }
+    store.put(asset, record)?
+    record
+}
+
+/// The word timing model hearing each region's words while Whisper recognises the next one.
+priv linear struct Hearer {
+    transcripts: std.sync.Receiver<nz.analysis.Transcript>
+    asset: nz.model.Asset
+    cache: str
+    heard: nz.analysis.Heard
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    /// Recognition ended: measuring hears what is left on all processors.
+    over: std.sync.Shared<std.sync.Atomic<bool>>
+    engine: nz.engine.Handle
+    memory: nz.mcp.Memory
+}
+
+priv fn hear(move h: Hearer) -> Option<nz.analysis.AlignModel> needs { HearingApart } {
+    let Hearer { transcripts, asset, cache, heard, cancel, over, engine, memory } = move h
+    let model = provide { nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move memory) } {
+        nz.analysis.hear_while_recognising(
+            transcripts, asset, cache, { model => installed_aligner(model, over) }, heard, { => is_set(cancel) || is_set(over) },
+        )
+    }
+    std.sync.Receiver.release(move transcripts)
+    nz.analysis.Heard.close(move heard)
+    std.sync.Shared.release_atomic(move cancel)
+    std.sync.Shared.release_atomic(move over)
+    model
+}
+
+/// What the thread of [[Hearer]] uses that holds no state.
+priv bundle HearingApart = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native,
+    std.tasks.Tasks, nz.analysis.native.Speech,
+}
+
+/// Recognises the file; on a Mac, where Whisper waits for the graphics card and leaves the processors idle, the word timing
+/// model hears what is recognised beside it. Elsewhere recognition may run on the processor.
+priv fn heard_beside(
+    asset: nz.model.Asset, cache: str, asking: Asking, names: Vec<str>, cancel: std.sync.Shared<std.sync.Atomic<bool>>, early: nz.analysis.Heard,
+    stage: (Stage) -> (), heard: (Vec<nz.model.speech.Word>) -> (),
+) -> (Recognised, Option<nz.analysis.AlignModel>) needs { Recognising } fails { nz.model.Error } {
+    let beside = !(asking.timing is .Off) && std.os.target() is .MacOs && nz.analysis.use_gpu()
+    let transcripts = std.sync.Channel.unbounded<nz.analysis.Transcript>()
+    let over = std.sync.Shared.new_atomic<bool>(false)
+    let hearer: Option<std.sys.Thread<Option<nz.analysis.AlignModel>>> = if beside {
+        let job = Hearer {
+            transcripts: transcripts.with_receiver({ r => std.sync.Receiver.share(r) }), asset: asset.clone(), cache: cache.clone(), heard: early.share(),
+            cancel: cancel.share(), over: over.share(), engine: nz.engine.Kept.share(), memory: nz.mcp.Kept.memory(),
+        }
+        started(move job)
+    } else { .None }
+    let recognised = try transcribed(asset, cache, asking, names, cancel, transcripts, { at => stage(at) }, { words => heard(words) })
+    over.with({ f => f.store(true, .SeqCst) })
+    std.sync.Channel.close(transcripts)
+    let model: Option<nz.analysis.AlignModel> = if move hearer is .Some(thread) { std.sys.Thread.join(move thread) } else { .None }
+    std.sync.Channel.release(move transcripts)
+    std.sync.Shared.release_atomic(move over)
+    (recognised?, model)
+}
+
+priv fn started(move job: Hearer) -> Option<std.sys.Thread<Option<nz.analysis.AlignModel>>> needs { HearingApart } {
+    match move std.sys.Thread.spawn(move job, .{ name: .Some("nuzky-hear") }, { move h => hear(move h) }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            let Hearer { transcripts, heard, cancel, over, engine, memory, .. } = move arg
+            std.sync.Receiver.release(move transcripts)
+            nz.analysis.Heard.close(move heard)
+            std.sync.Shared.release_atomic(move cancel)
+            std.sync.Shared.release_atomic(move over)
+            nz.engine.Handle.release(move engine)
+            nz.mcp.Memory.release(move memory)
+            .None
+        }
+    }
+}
+
+priv fn transcribed(
+    asset: nz.model.Asset, cache: str, asking: Asking, names: Vec<str>, cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    transcripts: std.sync.Channel<nz.analysis.Transcript>, stage: (Stage) -> (), heard: (Vec<nz.model.speech.Word>) -> (),
+) -> Recognised needs { nz.analysis.Host } fails { nz.model.Error } {
+    let likely = nz.mcp.speech_models.computer_language()
+    // A callback cannot fail through a function that runs tasks, so a refusal stops recognition and is told after it.
+    let refused = std.sync.Mutex.new<Option<nz.model.Error>>(.None)
+    let shown: u64 = 0
+    let done = try nz.analysis.transcribe_by_region<nz.engine.Error>(
+        .Asset { asset, cache }, asking.files.model, asking.files.vad, asking.language, likely,
+        { spoken => if !asking.any_model && (try nz.mcp.speech_models.suits(asking.model, spoken)) is .Err(why) { refused.with({ mut r => { r = .Some(why.clone()) } }) } },
+        names, { => is_set(cancel) || refused.with({ mut r => r.is_some() }) }, { part => stage(.Recognising(part)) },
+        { so_far, more =>
+            heard(so_far.words.slice(shown, so_far.words.len()))
+            shown = so_far.words.len()
+            // After the last region nothing goes on beside the word timing model.
+            if more { let _ = transcripts.send(so_far.clone()) }
+        },
+    )
+    if std.sync.Mutex.into_inner(move refused) is .Some(why) { fail why.clone() }
+    match done {
+        .Ok((transcript, regions)) => Recognised { transcript: transcript.clone(), regions: regions.clone() }
+        .Err(why) => fail why.clone().to_model()
+    }
+}
+
+/// The words of `sound`, mono at 16 kHz, as `model` hears them. They are kept nowhere. `waiting` hears whether another
+/// recognition has to end first.
+pub fn words_said(model: str, sound: [f32], language: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, waiting: (bool) -> ()) -> Vec<nz.model.speech.Word>
+    needs { nz.analysis.Host } fails { nz.model.Error } {
+    let files = models(model)?
+    let slot = recognition_slot(nz.mcp.join(nz.analysis.models_dir(), ".recognition.lock"), cancel, { w => waiting(w) })?
+    let heard = try nz.analysis.transcribe_by_region<nz.engine.Error>(
+        .Samples { samples: sound }, files.model, files.vad, language, .None, { _ => () }, [], { => is_set(cancel) }, { _ => () }, { _, _ => () },
+    )
+    if move slot is .Some(slot) { std.sys.Fs.close_quiet(move slot) }
+    match heard { .Ok((transcript, _)) => transcript.words.clone(), .Err(why) => fail why.clone().to_model() }
+}
+
+/// The word timing model of the recognised language, had as `timing` says.
+priv fn had(model: nz.analysis.AlignModel, timing: Timing, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (Stage) -> ()) -> Option<nz.analysis.Aligner>
+    needs { Recognising } fails { nz.model.Error } {
+    match timing {
+        .Download => aligner(model, nz.analysis.models_dir(), cancel, { at => stage(at) })?
+        .Installed => installed_aligner(model, cancel)
+        .Off => .None
+    }
+}
+
+priv fn integrity_of(model: nz.analysis.AlignModel) -> nz.mcp.model_download.Integrity {
+    nz.mcp.model_download.Integrity { size: model.size, sha256: model.sha256.clone() }
+}
+
+/// The word timing `model` when it is installed and intact already, as `aligner` checks it, without downloading it. Checking it
+/// stops once `stop` is set.
+priv fn installed_aligner(model: nz.analysis.AlignModel, stop: std.sync.Shared<std.sync.Atomic<bool>>) -> Option<nz.analysis.Aligner>
+    needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.mcp.Kept, std.tasks.Tasks } {
+    let path = nz.mcp.join(nz.analysis.models_dir(), model.file)
+    let integrity = integrity_of(model)
+    let there = stop.with({ flag => nz.mcp.model_download.installed(path, integrity, flag) ?? false })
+    if !there { return .None }
+    (try nz.analysis.Aligner.load(path)).ok()
+}
+
+/// The word timing `model` in `dir`, downloaded if it is missing. None when it cannot be had: recognition then goes on as
+/// before, only a stop ends it.
+priv fn aligner(model: nz.analysis.AlignModel, dir: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (Stage) -> ()) -> Option<nz.analysis.Aligner>
+    needs { nz.mcp.model_download.Downloading, nz.sys.Vars, std.Log, std.tasks.Tasks } fails { nz.model.Error } {
+    let (url, to, integrity) = (nz.mcp.model_download.huggingface(model.url), nz.mcp.join(dir, model.file), integrity_of(model))
+    let path = cancel.with({ flag => try nz.mcp.model_download.download(url, to, integrity, flag, { done => stage(.DownloadingAligner(done)) }) })
+    let why = match path {
+        .Ok(path) => match try nz.analysis.Aligner.load(path) {
+            .Ok(aligner) => return .Some(aligner)
+            .Err(why) => why.full()
+        }
+        .Err(why) => why.full()
+    }
+    check_cancel(cancel)?
+    std.Log.warn("Word times stay Whisper's estimates: $why")
+    .None
+}
+
+/// A fresh transcript of a file about to be measured in its sound.
+priv struct Measuring { asset: nz.model.Asset, cache: str, model: str, names: Vec<str>, regions: Vec<(u64, u64)> }
+
+/// Measures the words, with `aligner` when there is one; true when it measured any word. A failing model leaves Whisper's
+/// estimates aligned to pauses; only a stop ends recognition.
+priv fn Measuring.measure(
+    m: Measuring, mut transcript: nz.analysis.Transcript, aligner: Option<nz.analysis.Aligner>, early: Option<view nz.analysis.Heard>,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (f32) -> (),
+) -> bool needs { nz.analysis.Host } fails { nz.model.Error } {
+    if aligner is .Some(aligner) {
+        let measured = transcript.clone()
+        let done = try nz.analysis.align_transcript(
+            mut measured, m.regions, m.asset, m.cache, aligner, early, m.model, m.names, { => is_set(cancel) }, { p => progress(p) },
+        )
+        match done {
+            .Ok(any) => {
+                transcript = measured
+                return any
+            }
+            .Err(why) => {
+                check_cancel(cancel)?
+                std.Log.warn("Word times stay Whisper's estimates: ${why.full()}")
+            }
+        }
+    }
+    let _ = nz.analysis.align_to_sound(mut transcript.words, m.asset, m.cache, .None, { => is_set(cancel) }, { p => progress(p) }) catch {
+        why => fail why.to_model()
+    }
+    false
+}
+
+/// One speech recognition at a time on this computer: the app and agents, attached or headless, would otherwise each load a
+/// Whisper model. Later ones wait and stay cancellable. The slot is best effort; recognition still runs when the lock file cannot
+/// be opened.
+fn recognition_slot(path: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, waiting: (bool) -> ()) -> Option<std.os.Fd>
+    needs { std.sys.Fs, std.sys.Clock } fails { nz.model.Error } {
+    nz.mcp.make_folder_of(path) catch { _ => return .None }
+    let lock = match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644) {
+        .Ok(lock) => (move lock)
+        .Err(_) => return .None
+    }
+    let waited = false
+    loop {
+        if is_set(cancel) {
+            std.sys.Fs.close_quiet(move lock)
+            fail nz.mcp.failed("CANCELLED: job cancelled")
+        }
+        match try std.sys.Fs.lock(lock, .ExclusiveNonBlocking) {
+            .Ok(_) => {
+                if waited { waiting(false) }
+                return .Some(move lock)
+            }
+            .Err(e) => if !(e.kind is .WouldBlock) {
+                std.sys.Fs.close_quiet(move lock)
+                return .None
+            }
+        }
+        if !waited {
+            waited = true
+            waiting(true)
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}

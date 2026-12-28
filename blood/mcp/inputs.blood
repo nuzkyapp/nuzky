@@ -155,3 +155,53 @@ pub fn levels(power: [f64]) -> Vec<f64> {
     }
     all
 }
+
+/// Samples in each block of `speech_levels`: 5 ms.
+priv const LEVEL_BLOCK: i64 = 240
+/// Blocks mixed at a time, 10 s, so a long stretch takes little memory.
+priv const AT_ONCE: i64 = 2_000
+
+/// The speech of a project as heard, to be read at many places. Whoever makes one closes it.
+pub linear struct Speech {
+    priv project: nz.model.Project
+    priv mixer: nz.engine.audio.Mixer
+}
+
+pub fn Speech.of(project: nz.model.Project, cache: str) -> Speech {
+    Speech { project: nz.mcp.waveform.heard(project), mixer: nz.engine.audio.Mixer.new(cache) }
+}
+
+pub fn Speech.close(move s: Speech) {
+    let Speech { mixer, .. } = move s
+    nz.engine.audio.Mixer.close(move mixer)
+}
+
+/// The mean square of every 5 ms from `start` to `end` of the timeline.
+pub fn Speech.power(mut s: Speech, start: i64, end: i64) -> Vec<f64> needs { nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let first = nz.engine.audio.us_to_samples(start)
+    let frames = nz.engine.audio.us_to_samples(end) - first
+    if frames < LEVEL_BLOCK * SMOOTH.to_i64() { fail failed("INVALID_RANGE: look at least 20 ms around time_us") }
+    let power: Vec<f64> = Vec.with_capacity<f64>((frames / LEVEL_BLOCK).to_u64())
+    let done: i64 = 0
+    while power.len().to_i64() < frames / LEVEL_BLOCK {
+        let mix = Vec.filled<f32>((std.num.min(frames - done, LEVEL_BLOCK * AT_ONCE) * 2).to_u64(), 0.0)
+        s.mixer.mix(s.project, first + done, mut mix.view_of_mut())
+        let samples = mix.view_of()
+        let whole = (LEVEL_BLOCK * 2).to_u64()
+        for block in 0..samples.len / whole {
+            let sum: f64 = 0.0
+            for i in block * whole..(block + 1) * whole { sum += samples[i].to_f64() * samples[i].to_f64() }
+            power.push(sum / whole.to_f64())
+        }
+        done = power.len().to_i64() * LEVEL_BLOCK
+    }
+    power
+}
+
+/// How loud the speech is as heard from `start` to `end` of the timeline, in dBFS: the 20 ms of sound around each 5 ms.
+pub fn speech_levels(project: nz.model.Project, cache: str, start: i64, end: i64) -> Vec<f64> needs { nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let speech = Speech.of(project, cache)
+    let power = try speech.power(start, end)
+    Speech.close(move speech)
+    levels(power?)
+}
