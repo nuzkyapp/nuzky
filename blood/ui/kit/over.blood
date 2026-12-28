@@ -1,0 +1,342 @@
+/// For what lies over a picture, such as the frame of the preview: capsules it shines through, lines and handles at any
+/// angle, and areas that take the pointer with its keys.
+namespace nz.ui.kit
+
+/// The colour with the alpha that in the renderer's linear light looks as this one does in a browser: exact for black, near
+/// for others over a picture of middling brightness.
+fn Ink.veil(i: Ink) -> ui.Color {
+    if i.a >= 1.0 || i.a <= 0.0 { return i.color() }
+    if i.rgb == 0 { return Ink { a: 1.0 - std.f32.pow(1.0 - i.a, 2.2), ..i }.color() }
+    let ground: f32 = 0.35
+    let low = std.f32.pow(ground, 2.2)
+    let most: f32 = 0.0
+    for shift in [16u32, 8u32, 0u32] { most = std.num.max<f32>(most, ((i.rgb >> shift) & 255u32).to_f32() / 255.0) }
+    let high = std.f32.pow(most, 2.2)
+    if std.f32.abs(high - low) < 0.05 { return i.color() }
+    Ink { a: std.num.clamp<f32>((std.f32.pow(ground + (most - ground) * i.a, 2.2) - low) / (high - low), 0.0, 1.0), ..i }.color()
+}
+
+/// A capsule or a box the picture under it shines through by its fill's alpha: `bg-black/70`. Colours inside mix with the
+/// fill over black.
+@inline
+pub fn Ui.veiled<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
+    let g = u.open_veiled(key, lay)
+    if u.goes_in() { body(mut u) }
+    u.shut(move g)
+}
+
+fn Ui.open_veiled<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay) -> ui.Group {
+    let known = u.rect_of(u.child_id(key))
+    let g = u.open(.Row, key, Lay { fill: CLEAR, line: CLEAR, shadow: Shadow {}, ..lay })
+    let ix = u.places.len() - 1
+    u.places[ix].ground = lay.fill.over(STAGE)
+    let size: Option<(f32, f32)> = if lay.w is .Px(w) && lay.h is .Px(h) { .Some((w, h)) } else if known is .Some(r) { .Some((r.w, r.h)) } else { .None }
+    if size is .Some((w, h)) {
+        let r = std.num.min<f32>(lay.radius, std.num.min<f32>(w, h) * 0.5)
+        if lay.fill.a > 0.0 { let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: lay.fill.veil(), radius: r }) }
+        if lay.line.a > 0.0 { let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: ui.Color.clear(), radius: r, border_w: lay.line_w, border_color: lay.line.veil() }) }
+    }
+    g
+}
+
+/// A box of a colour at a place of the open container, over the picture under it and under the container's children.
+pub fn Ui.tint<M: std.Storable + std.Clone>(mut u: Ui<M>, x: f32, y: f32, w: f32, h: f32, ink: Ink, radius: f32 = 0.0) {
+    if w > 0.0 && h > 0.0 { let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink.veil(), radius }) }
+}
+
+/// An outline drawn like `tint`.
+pub fn Ui.outline<M: std.Storable + std.Clone>(mut u: Ui<M>, x: f32, y: f32, w: f32, h: f32, ink: Ink, wide: f32 = 1.0, radius: f32 = 0.0) {
+    if w > 0.0 && h > 0.0 { let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), radius, border_w: wide, border_color: ink.veil() }) }
+}
+
+/// A point in the box of a drawing, in points from its top left corner.
+@derive(Copy, Eq, Show) pub struct Dot { pub x: f32, pub y: f32 }
+
+pub fn dot(x: f64, y: f64) -> Dot { Dot { x: x.to_f32(), y: y.to_f32() } }
+
+@derive(Copy) pub struct Pen {
+    pub ink: Ink = FG
+    pub wide: f32 = 1.0
+    /// How long a dash and the gap after it are; a whole line without.
+    pub dash: f32 = 0.0
+    pub gap: f32 = 0.0
+    /// Round ends, as for a brush.
+    pub round: bool = false
+}
+
+/// How many strokes one canvas takes.
+const STROKES: u64 = 250
+
+/// Lines through points over a picture, `closed` back to the first. They may leave the box, whose container cuts them.
+pub fn Ui.path<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, points: Vec<Dot>, closed: bool, pen: Pen) {
+    let parts = pieces(points, closed, pen)
+    let st = ui.canvas.StrokeStyle { width: pen.wide, ink: pen.ink.veil(), caps: if pen.round { ui.CAP_ROUND } else { 0u32 } }
+    let from: u64 = 0
+    let n: u64 = 0
+    while from < parts.len() {
+        let until = std.num.min<u64>(parts.len(), from + STROKES)
+        u.v.canvas("$key-$n", ui.Size { w: 1.0, h: 1.0 }) { mut c, _ => for i in from..until { let (a, b) = parts[i]; c.line(ui.canvas.Pt.new(a.x, a.y), ui.canvas.Pt.new(b.x, b.y), st) } }
+        u.v.decorative()
+        from = until
+        n += 1
+    }
+}
+
+/// The pieces to draw: the sides, or the dashes along them, whose rhythm goes on round a corner.
+fn pieces(points: Vec<Dot>, closed: bool, pen: Pen) -> Vec<(Dot, Dot)> {
+    let out: Vec<(Dot, Dot)> = []
+    let n = points.len()
+    if n < 2 { if n == 1 { out.push((points[0], Dot { x: points[0].x + 0.01, y: points[0].y })) }; return out }
+    let period = pen.dash + pen.gap
+    let along: f32 = 0.0
+    for i in 0..if closed { n } else { n - 1 } {
+        let (a, b) = (points[i], points[(i + 1) % n])
+        if pen.dash <= 0.0 { out.push((a, b)); continue }
+        let len = std.f32.hypot(b.x - a.x, b.y - a.y)
+        if len <= 0.0 { continue }
+        let k = std.f32.floor(along / period)
+        while k * period < along + len && out.len() < 2000 {
+            let s = std.num.max<f32>(0.0, k * period - along) / len
+            let e = std.num.min<f32>(len, k * period + pen.dash - along) / len
+            if e > s { out.push((Dot { x: a.x + (b.x - a.x) * s, y: a.y + (b.y - a.y) * s }, Dot { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e })) }
+            k += 1.0
+        }
+        along += len
+    }
+    out
+}
+
+/// A shape through points filled over a picture, by the triangles of its corners.
+pub fn Ui.polygon<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, points: Vec<Dot>, ink: Ink) {
+    let parts = ears(points)
+    u.v.canvas(key, ui.Size { w: 1.0, h: 1.0 }) { mut c, _ => for (a, b, d) in parts { c.tri_solid(ui.canvas.Pt.new(a.x, a.y), ui.canvas.Pt.new(b.x, b.y), ui.canvas.Pt.new(d.x, d.y), ink.veil(), 0u32) } }
+    u.v.decorative()
+}
+
+fn turn_of(a: Dot, b: Dot, c: Dot) -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+/// Cuts corners off until a triangle is left; a shape that crosses itself comes out roughly.
+fn ears(points: Vec<Dot>) -> Vec<(Dot, Dot, Dot)> {
+    let out: Vec<(Dot, Dot, Dot)> = []
+    let left = points.clone()
+    if left.len() < 3 { return out }
+    let area: f32 = 0.0
+    for i in 0..left.len() { let (a, b) = (left[i], left[(i + 1) % left.len()]); area += a.x * b.y - b.x * a.y }
+    let sign: f32 = if area < 0.0 { -1.0 } else { 1.0 }
+    while left.len() > 3 {
+        let n = left.len()
+        let at: Option<u64> = .None
+        for i in 0..n {
+            if at is .Some(_) { break }
+            let (a, b, c) = (left[(i + n - 1) % n], left[i], left[(i + 1) % n])
+            if turn_of(a, b, c) * sign <= 0.0 { continue }
+            let holds = false
+            for k in 0..n {
+                if k == i || k == (i + 1) % n || k == (i + n - 1) % n { continue }
+                let p = left[k]
+                if turn_of(a, b, p) * sign >= 0.0 && turn_of(b, c, p) * sign >= 0.0 && turn_of(c, a, p) * sign >= 0.0 { holds = true }
+            }
+            if !holds { at = .Some(i) }
+        }
+        let i = at ?? 0
+        out.push((left[(i + n - 1) % n], left[i], left[(i + 1) % n]))
+        let _ = left.try_remove(i)
+    }
+    out.push((left[0], left[1], left[2]))
+    out
+}
+
+@derive(Copy, Eq, Show) pub enum HandKind { Down { clicks: u32 }, Move, Up, Cancel, Leave }
+
+/// What the pointer does over an area of `hand`: where it is from the area's top left corner, the area's size, and the keys
+/// held. While a press that was answered lasts, moves come from everywhere.
+@derive(Copy) pub struct Hand {
+    pub kind: HandKind
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub shift: bool
+    pub alt: bool
+}
+
+/// An area that takes the pointer, such as a picture or a handle of what is drawn over it; what it answers None to goes to the
+/// area around it. It is no stop for the keyboard; `tip` and `name` say what it is.
+@inline
+pub fn Ui.hand<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, on: |Hand| -> Option<M>, body: |mut Ui<M>| -> ()) {
+    let g = u.open(.Stack, key, lay)
+    u.v.rect("ground", ui.Box.fill())
+    if u.goes_in() { body(mut u) }
+    u.shut(move g)
+    u.v.on_input { move e =>
+        let kind: Option<HandKind> = match e.kind {
+            .Down { button, clicks } => if button == .Left { .Some(.Down { clicks }) } else { .None }
+            .Move => .Some(.Move)
+            .Up { .. } => .Some(.Up)
+            .Cancel => .Some(.Cancel)
+            .Leave => .Some(.Leave)
+            _ => .None
+        }
+        if kind is .Some(k) {
+            match on(Hand { kind: k, x: e.x.to_f64(), y: e.y.to_f64(), w: e.rect.w.to_f64(), h: e.rect.h.to_f64(), shift: e.mods.shift, alt: e.mods.opt }) {
+                .Some(m) => ui.Reply<Act<M>>.Send(.Say { msg: move m })
+                .None => .Pass
+            }
+        } else { .Pass }
+    }
+    if name != "" && !u.v.is_probe && u.mem.recording { let ix = u.frame.seen.len(); for i in 0..ix { let k = ix - 1 - i; if u.frame.seen[k].id == u.last { u.frame.seen[k].name = name.clone(); break } } }
+}
+
+/// A picture that changes many times a second, held under a name (`Stage.picture`): no fade and no place held for it. Whether
+/// it is there.
+pub fn Ui.video<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, alpha: f32 = 1.0) -> bool {
+    let .Some(id) = u.mem.pictures.lookup(name) else { return false }
+    u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: alpha }))
+    u.v.decorative()
+    true
+}
+
+/// Sends a message once this frame is drawn, when the box `key` of this container has another size than the state knows. Call
+/// it before the box is drawn.
+@inline
+pub fn Ui.sized<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, known: (f32, f32), on: |f32, f32| -> M) {
+    let .Some(r) = u.rect_of(u.child_id(key)) else { return }
+    if !u.v.is_probe && (r.w != known.0 || r.h != known.1) { u.frame.says.push(on(r.w, r.h)) }
+}
+
+/// A part of the window that has it to itself for now, such as the preview in full screen: Tab stays inside, and the keyboard
+/// goes back to where it was once it is gone. The keys of the window go on working.
+@inline
+pub fn Ui.alone<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, body: |mut Ui<M>| -> ()) {
+    let g = u.open(.Stack, key, Lay { w: .Fill, h: .Fill, fill: STAGE })
+    let ix = u.places.len() - 1
+    u.places[ix].layer += 1
+    if !u.v.is_probe { u.frame.layers.push(u.places[ix].id); u.frame.opens.push("nz-nothing") }
+    if u.goes_in() { body(mut u) }
+    u.shut(move g)
+}
+
+/// Whether a control that Enter presses has the keyboard, so that a screen leaves the key to it.
+pub fn Ui.on_control<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.on_stop }
+
+/// The circle that turns while something works: lucide's loader.
+pub fn Ui.spinner<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, ink: Ink = ACCENT) {
+    let turn = if u.mem.still { 0.0 } else { (u.v.now_ns % 1_000_000_000).to_f32() / 1_000_000_000.0 }
+    let c = u.paint_ink(ink)
+    let ix = u.place().count
+    u.places[u.places.len() - 1].count = ix + 1
+    let r = size * 9.0 / 24.0
+    u.v.canvas("spin-$ix", ui.Size { w: size, h: size }) { mut p, _ => p.arc(ui.canvas.Pt.new(size * 0.5, size * 0.5), r, turn * std.f32.TAU, turn * std.f32.TAU + 5.0, ui.canvas.StrokeStyle { width: size / 12.0, ink: c, caps: ui.CAP_ROUND }) }
+    u.v.decorative()
+    if !u.v.is_probe { u.frame.moving = true }
+}
+
+/// Names the open container for a screen reader, for a drawing without words.
+pub fn Ui.says<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
+    let id = u.place().id
+    u.v.describe_pane_title(name)
+    if u.v.is_probe || !u.mem.recording { return }
+    let n = u.frame.seen.len()
+    for i in 0..n { let k = n - 1 - i; if u.frame.seen[k].id == id { u.frame.seen[k].name = name.clone(); u.frame.seen[k].role = .Image; break } }
+}
+
+/// Drawings the icon font has only in outline.
+@derive(Copy, Eq, Show) pub enum Sign { Play, Pause, Rewind }
+
+/// One of them, filled, in a square of `size`.
+pub fn Ui.sign<M: std.Storable + std.Clone>(mut u: Ui<M>, what: Sign, size: f32, ink: Ink) {
+    let c = u.paint_ink(ink)
+    let k = size / 16.0
+    let round = ui.CAP_ROUND
+    u.v.canvas("sign", ui.Size { w: size, h: size }) { mut p, _ =>
+        match what {
+            .Pause => for x in [2.6667f32, 9.3333] {
+                p.line(ui.canvas.Pt.new((x + 2.0) * k, 3.0 * k), ui.canvas.Pt.new((x + 2.0) * k, 13.0 * k), ui.canvas.StrokeStyle { width: 4.0 * k, ink: c })
+                p.line(ui.canvas.Pt.new((x + 2.0) * k, 2.67 * k), ui.canvas.Pt.new((x + 2.0) * k, 13.33 * k), ui.canvas.StrokeStyle { width: 2.6667 * k, ink: c })
+            }
+            .Play | .Rewind => {
+                let parts: [(f32, f32, f32, f32, f32, f32); 2] = if what == .Play { [(4.0, 1.5, 14.6, 8.0, 4.0, 14.5), (4.0, 1.5, 14.6, 8.0, 4.0, 14.5)] } else { [(7.6, 3.4, 1.6, 8.0, 7.6, 12.6), (14.6, 3.4, 8.6, 8.0, 14.6, 12.6)] }
+                for (ax, ay, bx, by, cx, cy) in parts {
+                    let (a, b, d) = (ui.canvas.Pt.new(ax * k, ay * k), ui.canvas.Pt.new(bx * k, by * k), ui.canvas.Pt.new(cx * k, cy * k))
+                    p.tri_solid(a, b, d, c, 0u32)
+                    let st = ui.canvas.StrokeStyle { width: 1.6 * k, ink: c, caps: round }
+                    p.line(a, b, st); p.line(b, d, st); p.line(d, a, st)
+                }
+            }
+        }
+    }
+    u.v.decorative()
+}
+
+/// Whether the pointer is over the box `key` of this container or anything in it.
+pub fn Ui.is_over<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> bool { let id = u.child_id(key); u.v.hover_within(id) }
+
+/// Whether the keyboard is on the control `key` of this container and shows it.
+pub fn Ui.keyed<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> bool { u.mem.focus_seen && u.mem.focus == u.child_id(key).child("hit") }
+
+/// A dot over a picture, with a line half on its edge as a drawing has it.
+pub fn Ui.disc<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, at: Dot, r: f32, fill: Ink, line: Ink, wide: f32) {
+    let c = ui.canvas.Pt.new(at.x, at.y)
+    u.v.canvas(key, ui.Size { w: 1.0, h: 1.0 }) { mut p, _ =>
+        let far = ui.canvas.Pt.new(at.x + 0.001, at.y)
+        if line.a > 0.0 { p.line(c, far, ui.canvas.StrokeStyle { width: r * 2.0 + wide, ink: line.over(fill).color(), caps: ui.CAP_ROUND }) }
+        p.line(c, far, ui.canvas.StrokeStyle { width: r * 2.0 - (if line.a > 0.0 { wide } else { 0.0 }), ink: fill.color(), caps: ui.CAP_ROUND })
+    }
+    u.v.decorative()
+    if u.mem.recording && !u.v.is_probe { let _ = u.see(Seen { id: u.child_id(key), key: key.clone(), role: .Image }) }
+}
+
+/// A circle over a picture.
+pub fn Ui.circle<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, at: Dot, r: f32, ink: Ink, wide: f32) {
+    u.v.canvas(key, ui.Size { w: 1.0, h: 1.0 }) { mut p, _ => p.arc(ui.canvas.Pt.new(at.x, at.y), r, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: wide, ink: ink.veil() }) }
+    u.v.decorative()
+}
+
+/// A handle the keyboard reaches: a control with its keys, whose drags come as those of `hand`.
+@inline
+pub fn Ui.grip<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, on: |Hand| -> Option<M>) {
+    let s = u.stand(key, false)
+    let (g, ground) = u.open_hit(key, name, lay, s, move how, .Say { msg: move msg })
+    u.v.on_input { move e =>
+        let kind: Option<HandKind> = match e.kind {
+            .Down { button, clicks } => if button == .Left { .Some(.Down { clicks }) } else { .None }
+            .Move => .Some(.Move)
+            .Up { .. } => .Some(.Up)
+            .Cancel => .Some(.Cancel)
+            _ => .None
+        }
+        if kind is .Some(k) {
+            match on(Hand { kind: k, x: e.x.to_f64(), y: e.y.to_f64(), w: e.rect.w.to_f64(), h: e.rect.h.to_f64(), shift: e.mods.shift, alt: e.mods.opt }) {
+                .Some(m) => ui.Reply<Act<M>>.Send(.Say { msg: move m })
+                .None => .Pass
+            }
+        } else { .Pass }
+    }
+    let inner = u.open_inside(lay, s, .Row, ground)
+    u.shut_control(move g, move inner)
+}
+
+/// A control that is dragged sideways over a box `room` points wide, such as the line between two pictures: `value` is where it
+/// stands, from 0 to 1, and moves with the pointer from where it was taken hold of.
+@inline
+pub fn Ui.slid<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f64, room: f32, lay: Lay, move how: Hit<M>, on: |f64| -> M, body: |mut Ui<M>| -> ()) {
+    let s = u.stand(key, false)
+    let axis = how.axis
+    let start = (u.mem.drag_from ?? value.to_f32()).to_f64()
+    let (g, ground) = u.open_hit(key, name, lay, s, move how, .Own { own: .Nothing })
+    u.v.on_drag { ev => Option<Act<M>>.Some(match ev.kind {
+        .Start => Act<M>.Own { own: .DragFrom { at: .Some(value.to_f32()) } }
+        .Move => .Say { msg: on(std.num.clamp<f64>(start + (ev.dx / std.num.max<f32>(1.0, room)).to_f64(), 0.0, 1.0)) }
+        _ => .Own { own: .DragFrom { at: .None } }
+    }) }
+    let inner = u.open_inside(lay, s, axis, ground)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move inner)
+}
+
+/// A picture held under a name behind what the open container holds, at a place that may lie outside of it.
+pub fn Ui.behind<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, w: f32, h: f32, name: str) {
+    let .Some(id) = u.mem.pictures.lookup(name) else { return }
+    u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { fade_enter: true }))
+    u.v.decorative()
+}

@@ -1,0 +1,160 @@
+/// The drawn frames on their way to the screen, and the pictures the preview makes of them.
+namespace nz.ui.preview.frames
+
+pub const PROJECT: str = "frame:project"
+pub const ITEM: str = "frame:item"
+pub const GLOW: str = "frame:glow"
+pub const FADE: str = "frame:fade"
+pub const OBJECT: str = "frame:object"
+
+pub struct Frames {
+    project: nz.ui.frame_stream.Stream = nz.ui.frame_stream.Stream {}
+    item: nz.ui.frame_stream.Stream = nz.ui.frame_stream.Stream {}
+    /// The frame that shows, kept for its colours.
+    pub shown: Option<nz.preview.Frame> = .None
+    pub item_shown: Option<nz.preview.Frame> = .None
+    /// How many frames of the project were shown, so a frame drawn after a change can be told from one before it.
+    pub count: u64 = 0
+    glow: nz.ui.glow.Glow = nz.ui.glow.Glow {}
+    /// Where the frame glows from, and what the glow and the selected object were made of last.
+    lit: Option<nz.ui.glow.Layout> = .None
+    lit_item: bool = false
+    marked: str = ""
+}
+
+/// Width over height of the frame that shows; None before the first.
+pub fn aspect(f: Option<nz.preview.Frame>) -> Option<f64> { if f is .Some(x) && x.height > 0 { .Some(x.width.to_f64() / x.height.to_f64()) } else { .None } }
+
+/// The colour the preview shows at a point of the frame, in shares of it.
+pub fn color_at(e: nz.ui.Editor, x: f64, y: f64) -> Option<nz.ui.kit.Ink> {
+    let .Some(f) = e.screens.preview.frames.shown else { return .None }
+    if f.width == 0 || f.height == 0 { return .None }
+    let (w, h) = (f.width.to_u64(), f.height.to_u64())
+    let px = std.num.min<u64>(w - 1, (std.num.max<f64>(0.0, x) * w.to_f64()).to_u64())
+    let py = std.num.min<u64>(h - 1, (std.num.max<f64>(0.0, y) * h.to_f64()).to_u64())
+    let at = (py * w + px) * 4
+    .Some(nz.ui.kit.Ink { rgb: (f.rgba[at].to_u32() << 16u32) | (f.rgba[at + 1].to_u32() << 8u32) | f.rgba[at + 2].to_u32() })
+}
+
+namespace nz.ui
+
+/// Takes a drawn frame from the backend, `now_ns` on the clock of its `due_ns`; `serve_frames` shows it when it is due.
+pub fn take_frame(mut e: Editor, of: nz.app.api.Source, move frame: nz.preview.Frame, now_ns: u64) {
+    match of {
+        .Project => e.screens.preview.frames.project.receive(move frame, now_ns)
+        .Item => e.screens.preview.frames.item.receive(move frame, now_ns)
+        .Youtube => ()
+    }
+}
+
+/// Shows the frames that are due and the pictures made of them: call it at each turn of the window's loop. Whether another
+/// frame waits, so that the loop has to turn again at the next refresh of the screen.
+pub fn serve_frames(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>, now_ns: u64) -> bool needs { ui.WindowHost } {
+    if e.screens.preview.frames.project.tick(now_ns) is .Some(f) {
+        for win in [Win.Main, .Preview] { if g.is_open(win) { let _ = g.picture(win, nz.ui.preview.frames.PROJECT, f.rgba, f.width.to_u64(), f.height.to_u64()) } }
+        let playing = f.flags & nz.preview.FLAG_PLAYING != 0
+        let mine = playing && e.playing && (if e.generation is .Some(n) { f.generation >= n } else { false })
+        let t = f.t_us
+        if e.item is .None { light(mut e, mut g, f, playing, false) }
+        e.screens.preview.frames.shown = .Some(move f)
+        e.screens.preview.frames.count += 1
+        if mine { e.time_us = t; e.say(.Do(.Nothing)) }
+    }
+    if e.item is .None {
+        if e.screens.preview.frames.item_shown is .Some(_) { e.screens.preview.frames.item_shown = .None; e.screens.preview.frames.item.clear(); g.drop_picture(.Main, nz.ui.preview.frames.ITEM) }
+    } else if e.screens.preview.frames.item.tick(now_ns) is .Some(f) {
+        let _ = g.picture(.Main, nz.ui.preview.frames.ITEM, f.rgba, f.width.to_u64(), f.height.to_u64())
+        let playing = f.flags & nz.preview.FLAG_PLAYING != 0
+        if std.mem.take(mut e.item) is .Some(i) {
+            if playing && i.playing && (if i.generation is .Some(n) { f.generation >= n } else { false }) { i.time_us = f.t_us }
+            e.item = .Some(move i)
+        }
+        light(mut e, mut g, f, playing, true)
+        e.screens.preview.frames.item_shown = .Some(move f)
+    }
+    relight(mut e, mut g)
+    mark(mut e, mut g)
+    e.screens.preview.frames.project.waits() || e.screens.preview.frames.item.waits()
+}
+
+/// Where the frame that shows glows from; None out of full screen, and for the cover and the reels, which keep their black.
+priv fn glow_layout(e: Editor) -> Option<nz.ui.glow.Layout> {
+    if !e.play.full || !(e.deliverable is .Video) { return .None }
+    let (w, h) = (e.screens.preview.area.w, e.screens.preview.area.h)
+    if w <= 0.0 || h <= 0.0 { return .None }
+    let f = nz.ui.preview.stage.Fit.shown(e)
+    let (left, top) = nz.ui.preview.stage.INSET
+    .Some(nz.ui.glow.Layout { width: (w + left * 2.0).to_f64(), height: (h + top + nz.ui.preview.stage.UNDER).to_f64(), x: (f.x + left).to_f64(), y: (f.y + top).to_f64(), w: f.w.to_f64(), h: f.h.to_f64() })
+}
+
+priv fn light(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>, f: nz.preview.Frame, playing: bool, item: bool) needs { ui.WindowHost } {
+    let .Some(l) = glow_layout(e) else { return }
+    if e.screens.preview.frames.lit != .Some(l) {
+        let (cols, rows) = ((l.width / 8.0).to_u64() + 1, (l.height / 8.0).to_u64() + 1)
+        let dark: Vec<u8> = []
+        for y in 0..rows { for x in 0..cols {
+            let shows = nz.ui.glow.shows(l, (x.to_f64() + 0.5) * l.width / cols.to_f64(), (y.to_f64() + 0.5) * l.height / rows.to_f64())
+            for v in [0u8, 0, 0, std.f64.round((1.0 - std.f64.pow(shows, 2.2)) * 255.0).to_u8()] { dark.push(v) }
+        } }
+        let _ = g.picture(.Main, nz.ui.preview.frames.FADE, dark, cols, rows)
+    }
+    if e.screens.preview.frames.glow.take(f.rgba, f.width.to_u64(), f.height.to_u64(), playing, l) is .Some(rgba) { let _ = g.picture(.Main, nz.ui.preview.frames.GLOW, rgba, nz.ui.glow.COLS, nz.ui.glow.rows_of(l)) }
+    e.screens.preview.frames.lit = .Some(l)
+    e.screens.preview.frames.lit_item = item
+}
+
+/// A paused frame stays on screen without a new one arriving, so the glow starts from the frame shown whenever full screen opens
+/// or the preview turns from a media item back to the timeline.
+priv fn relight(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>) needs { ui.WindowHost } {
+    let to = glow_layout(e)
+    let item = e.item is .Some(_)
+    if to is .None { if e.screens.preview.frames.lit is .Some(_) { e.screens.preview.frames.lit = .None; e.screens.preview.frames.glow = nz.ui.glow.Glow {}; g.drop_picture(.Main, nz.ui.preview.frames.GLOW) }; return }
+    if to == e.screens.preview.frames.lit && item == e.screens.preview.frames.lit_item { return }
+    let held = if item { std.mem.take(mut e.screens.preview.frames.item_shown) } else { std.mem.take(mut e.screens.preview.frames.shown) }
+    if held is .Some(f) { light(mut e, mut g, f, false, item) }
+    if item { e.screens.preview.frames.item_shown = move held } else { e.screens.preview.frames.shown = move held }
+}
+
+/// How dark the rest of the clip becomes while an object is marked, of 255 as a browser mixes it.
+priv const DIM: f32 = 150.0
+
+/// The clip outside the selection darkened and a white line round it, so a dark object on a dark ground reads too, drawn into
+/// the frame's box, since the renderer turns no pictures.
+priv fn mark(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>) needs { ui.WindowHost } {
+    let .Some(m) = e.screens.object.marking else { if e.screens.preview.frames.marked != "" { e.screens.preview.frames.marked = ""; g.drop_picture(.Main, nz.ui.preview.frames.OBJECT) }; return }
+    let .Some(s) = m.selected else { if e.screens.preview.frames.marked != "" { e.screens.preview.frames.marked = ""; g.drop_picture(.Main, nz.ui.preview.frames.OBJECT) }; return }
+    let .Some(l) = nz.ui.preview.layer(e, m.clip_id) else { return }
+    let .Some(p) = e.project() else { return }
+    let .Some(clip) = p.clip(m.clip_id) else { return }
+    let f = nz.ui.preview.stage.Fit.shown(e)
+    let key = "${s.serial} ${f.w} ${f.h} ${l.frame.a.x} ${l.frame.a.y} ${l.frame.c.x} ${l.frame.c.y}"
+    if key == e.screens.preview.frames.marked || f.w < 1.0 || f.h < 1.0 { return }
+    let frame = nz.ui.flip.recorded_frame(l.frame, clip.flips())
+    let k = std.num.min<f32>(e.pixels, 1000.0 / std.num.max<f32>(f.w, f.h))
+    let (w, h) = ((f.w * k).to_u64(), (f.h * k).to_u64())
+    let (across, down) = (p.canvas.width.to_f64() / w.to_f64(), p.canvas.height.to_f64() / h.to_f64())
+    let on = Vec.filled<u8>(w * h, 0)
+    let inside = Vec.filled<bool>(w * h, false)
+    let origin = nz.ui.hit.along_quad(frame, nz.ui.hit.pt(0.5 * across, 0.5 * down))
+    let step_x = nz.ui.hit.along_quad(frame, nz.ui.hit.pt(1.5 * across, 0.5 * down))
+    let step_y = nz.ui.hit.along_quad(frame, nz.ui.hit.pt(0.5 * across, 1.5 * down))
+    for y in 0..h { for x in 0..w {
+        let u = origin.x + (step_x.x - origin.x) * x.to_f64() + (step_y.x - origin.x) * y.to_f64()
+        let v = origin.y + (step_x.y - origin.y) * x.to_f64() + (step_y.y - origin.y) * y.to_f64()
+        if u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0 { continue }
+        inside[y * w + x] = true
+        on[y * w + x] = s.alpha[(v * s.height.to_f64()).to_u64() * s.width + (u * s.width.to_f64()).to_u64()]
+    } }
+    let shades: Vec<u8> = []
+    for a in 0u64..256 { shades.push(std.f32.round((1.0 - std.f32.pow(1.0 - DIM / 255.0 * (255 - a).to_f32() / 255.0, 2.2)) * 255.0).to_u8()) }
+    let line = std.num.max<u64>(1, std.f32.round(k).to_u64())
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    for y in 0..h { for x in 0..w {
+        let i = y * w + x
+        if !inside[i] { continue }
+        let edge = on[i] <= 127 && (on[y * w + (x - std.num.min(x, line))] > 127 || on[y * w + std.num.min(w - 1, x + line)] > 127 || on[(y - std.num.min(y, line)) * w + x] > 127 || on[std.num.min(h - 1, y + line) * w + x] > 127)
+        if edge { for c in 0u64..3 { out[i * 4 + c] = 255 }; out[i * 4 + 3] = 235 } else { out[i * 4 + 3] = shades[on[i].to_u64()] }
+    } }
+    let _ = g.picture(.Main, nz.ui.preview.frames.OBJECT, out, w, h)
+    e.screens.preview.frames.marked = key
+}

@@ -167,6 +167,7 @@ pub struct Memory {
     drag_from: Option<f32> = .None
     drag_was: Option<f32> = .None
     typing: bool = false
+    on_stop: bool = false
 }
 
 @derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }
