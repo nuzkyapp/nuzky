@@ -1,0 +1,21 @@
+namespace nz.shell.remote
+
+test "byte ranges stay inside the file" {
+    assert byte_range("bytes=0-1", 10) == .Some((0, 1))
+    assert byte_range("bytes=4-", 10) == .Some((4, 9))
+    assert byte_range("bytes=-3", 10) == .Some((7, 9))
+    assert byte_range("bytes=-30", 10) == .Some((0, 9))
+    assert byte_range("bytes=5-50", 10) == .Some((5, 9))
+    assert byte_range("bytes=10-", 10) is .None
+    assert byte_range("bytes=6-2", 10) is .None
+    assert byte_range("bytes=0-", 0) is .None
+    assert byte_range("items=0-1", 10) is .None
+}
+
+test "names from the page cannot leave the folder" {
+    assert clean_name("../../etc/passwd") == .Some("passwd")
+    assert clean_name("C:\\Users\\a\\IMG_1.MOV") == .Some("IMG_1.MOV")
+    assert clean_name("..") is .None
+    assert clean_name("a<b>:c?.mov") == .Some("abc.mov")
+    assert clean_name(" \u{7}IMG.mov ") == .Some("IMG.mov")
+}

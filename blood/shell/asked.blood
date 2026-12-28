@@ -1,16 +1,6 @@
 /// The AI chosen in the panel, for a question outside of it.
 namespace nz.shell
 
-/// The person's ChatGPT. A development build can sign in to a test server on this computer (`NUZKY_CHATGPT_ISSUER`) and keep the
-/// tokens in a file (`NUZKY_TEST_KEYCHAIN`); without one it keeps to a folder without a sign-in, never the system's keychain.
-fn App.chatgpt(a: App) -> nz.account.chatgpt.ChatGpt needs { nz.sys.Vars, nz.sys.Machine } {
-    let folder = nz.session.store.data_dir()
-    if !a.driven { return nz.account.chatgpt.ChatGpt.new(folder) }
-    let issuer = nz.sys.Vars.var("NUZKY_CHATGPT_ISSUER") ?? ""
-    let tokens = nz.sys.Vars.var("NUZKY_TEST_KEYCHAIN") ?? nz.session.files.join(folder, "chatgpt-tokens.json")
-    nz.account.chatgpt.ChatGpt.with(if issuer.starts_with("http://127.0.0.1:") { issuer } else { "http://127.0.0.1:9" }, folder, .File(tokens))
-}
-
 /// The agent for a question outside the panel; none when it is not installed or not signed in.
 fn App.asked(a: App, agent: nz.agent.AgentId, model: Option<str>) -> Option<nz.agent.Asked> needs { Working } {
     if agent is .ChatGpt {
@@ -18,26 +8,9 @@ fn App.asked(a: App, agent: nz.agent.AgentId, model: Option<str>) -> Option<nz.a
         let models = known?
         if models.is_empty() { return .None }
         let chosen = if model is .Some(slug) && models.any({ m => m.slug == slug }) { slug.clone() } else { models[0].slug.clone() }
-        let tokens = std.sync.Channel.unbounded<nz.agent.TokenAsk>()
-        let sink = tokens.sink()
-        a.send_quietly("chatgpt-tokens", .Tokens(move tokens))
-        return .Some(nz.agent.Asked.chatgpt(a.chatgpt().api(), chosen, move sink))
+        return .Some(nz.agent.Asked.chatgpt(a.chatgpt().api(), chosen, a.tokens()))
     }
     let path = nz.agent.find(agent).path?
     if nz.agent.signed_in(agent, path) is .SignedOut { return .None }
     .Some(nz.agent.Asked.installed(agent, model.clone(), nz.agent.work_dir()))
-}
-
-/// Answers with access tokens until nobody asks any more.
-fn App.give_tokens(a: App, move asks: std.sync.Channel<nz.agent.TokenAsk>) needs { Working } {
-    while true {
-        match move try asks.recv() {
-            .Ok(asked) => {
-                let renew = asked.renew
-                nz.agent.TokenAsk.answer(move asked, try a.chatgpt().access_token(renew))
-            }
-            .Err(_) => break
-        }
-    }
-    std.sync.Channel.close_drain(move asks, { move asked => nz.agent.TokenAsk.release(move asked) })
 }

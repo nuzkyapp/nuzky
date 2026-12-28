@@ -1,0 +1,9 @@
+/// Windows' display scaling and Snap leave less room than the interface needs: a 1366 × 768 screen at 125 % has about 1093 × 570, half
+/// a Full HD screen 960. There the whole interface draws smaller, so its layout never gets less room than the smallest it is designed
+/// for (DESIGN.md).
+namespace nz.shell
+
+priv const DESIGNED: (f64, f64) = (1024.0, 640.0)
+
+/// How large the interface draws in a window with `room`, 1 for its own size. For the Windows app, whose windows may be smaller.
+fn drawn_at(room: (f64, f64)) -> f64 { std.f64.min(std.f64.min(room.0 / DESIGNED.0, room.1 / DESIGNED.1), 1.0) }

@@ -60,6 +60,8 @@ pub struct Transport {
 /// What the preview thread reports.
 @derive(Eq, Show)
 pub enum Event {
+    /// The graphics card the preview draws with, by name, each time it opened its renderer.
+    DrawsWith(str)
     Transport(Transport)
     /// Why there is no picture; `.None` once the preview renders again after an error.
     Error(Option<str>)
@@ -184,16 +186,19 @@ priv fn draws(move d: Drawing) needs { Around } {
 
 priv fn draw_with(move job: Job, options: RendererOptions) needs { Host } {
     let open = std.Vec.new_linear<nz.engine.render.Renderer>()
-    run(move job) { move ask => answered(mut open, options, move ask) }
+    let events = job.events.share()
+    run(move job) { move ask => answered(mut open, options, events, move ask) }
+    std.sync.Sink.release(move events)
     std.Vec.drain_with(move open) { move r => nz.engine.render.Renderer.close(move r) }
 }
 
-priv fn answered(mut open: Vec<nz.engine.render.Renderer>, options: RendererOptions, move ask: Ask) -> Answer needs { Host } {
+priv fn answered(mut open: Vec<nz.engine.render.Renderer>, options: RendererOptions, events: std.sync.Sink<Event>, move ask: Ask) -> Answer needs { Host } {
     match move ask {
         .Open => {
             std.Vec.drain_with(std.mem.replace(mut open, std.Vec.new_linear<nz.engine.render.Renderer>())) { move r => nz.engine.render.Renderer.close(move r) }
             match move (try options.open()) {
                 .Ok(r) => {
+                    let _ = events.send(.DrawsWith(r.adapter_name()))
                     open.push_linear(move r)
                     Answer { made: .Ok([]) }
                 }

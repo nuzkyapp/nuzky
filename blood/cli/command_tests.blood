@@ -1,0 +1,48 @@
+namespace nz.cli.command
+
+test "the windows path keeps everything else" {
+    let ours = "C:\\Users\\Jana\\AppData\\Local\\Nuzky\\bin"
+    let theirs = "%USERPROFILE%\\.cargo\\bin;;C:\\Tools\\"
+    let added = with_folder(theirs, ours) ?? ""
+    assert added == "$theirs;$ours"
+    assert with_folder(added, nz.unicode.to_uppercase(ours)) is .None
+    assert without_folder(added, "$ours\\") == .Some(theirs.clone())
+    assert without_folder(theirs, ours) is .None
+    assert with_folder("", ours) == .Some(ours)
+}
+
+priv fn program(at: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .CreateNew, 0o755)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
+}
+
+bundle Bench = { nz.sys.Live, nz.session.RandomIds }
+
+test "another program called nuzky stays and nuzky's own script moves on" {
+    provide { Bench } { provide { nz.agent.Kept.Over(std.sync.Shared.new_mutex(nz.agent.Memory.new())) } {
+        let dir = "/private/tmp/nz-cli-${std.sys.Process.pid()}"
+        let at = "$dir/bin/nuzky"
+        let old = Install.Script { text: starts(["/home/me/It's 1.AppImage", "cli"]), at: at.clone() }
+        let new = Install.Script { text: starts(["/home/me/2.AppImage", "cli"]), at: at.clone() }
+        let path = "$dir/bin"
+        assert old.status(path).state == .Missing
+        assert !old.outlives({ => path.clone() })
+        old.add()?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        assert old.outlives({ => path.clone() })
+        assert old.status(path).state == .Ready && new.status(path).state == .AnotherNuzky
+        assert old.status("/usr/bin").state == .NotOnPath
+        new.add()?
+        assert old.status(path).state == .AnotherNuzky && new.status(path).state == .Ready
+        new.remove()?
+        assert !std.sys.Fs.exists(at)?
+
+        let theirs = "#!/bin/sh\necho mine\n"
+        program(at, theirs)?
+        assert new.status(path).state == .AnotherProgram
+        assert (try new.add()).is_err() && (try new.remove()).is_err()
+        assert std.sys.Fs.read_text(at)? == theirs
+        assert std.sys.Fs.list(path)?.len() == 1
+    } }
+}

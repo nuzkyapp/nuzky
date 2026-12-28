@@ -44,7 +44,8 @@ for made in blood/*/vendor/.made-of; do
 done
 
 version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-sed "s/@VERSION@/$version/; s/@SHORT@/${version%%-*}/" blood/app/program/Info.plist > "$out/Contents/Info.plist"
+commit=$(git rev-parse --short=7 HEAD 2> /dev/null || echo unknown)
+sed "s/@VERSION@/$version/; s/@SHORT@/${version%%-*}/; s/@COMMIT@/$commit/" blood/app/program/Info.plist > "$out/Contents/Info.plist"
 plutil -lint -s "$out/Contents/Info.plist"
 printf 'APPL????' > "$out/Contents/PkgInfo"
 

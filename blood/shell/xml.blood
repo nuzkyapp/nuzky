@@ -1,0 +1,69 @@
+/// Small XML documents as a tree, for files other programs export.
+namespace nz.shell.xml
+
+/// Whoever goes through a document goes down one call for each level, so it may not be deeper than this. An entity could hide
+/// the nesting, and no program whose files Nuzky reads declares one.
+priv const DEPTH: u64 = 64
+
+struct Node {
+    /// Without its prefix.
+    name: str
+    /// What it says before its first element, none when it starts with one or holds nothing.
+    text: Option<str>
+    /// Its elements, by their place among all.
+    children: Vec<u64>
+}
+
+/// Every element, each before those inside it; the first is the root.
+struct Doc { nodes: Vec<Node> }
+
+/// The first element of `at` called `name`.
+fn Doc.child(d: Doc, at: u64, name: str) -> Option<u64> {
+    for i in d.nodes[at].children { if d.nodes[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Fails for what is no document, or a deeper one than any of these programs writes.
+fn read(text: str) -> Doc fails { nz.model.Error } {
+    if text.contains("<!ENTITY") { fail broken() }
+    let scanner = xml.Scanner.new()
+    scanner.try_push(std.bytes.of_str(text)) catch { _ => fail broken() }
+    scanner.finish()
+    let doc = Doc { nodes: [] }
+    let open: Vec<u64> = []
+    let over = false
+    loop {
+        let step = scanner.next() catch { _ => fail broken() }
+        let .Token { token } = step else { break }
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                if over || open.len() >= DEPTH { fail broken() }
+                let at = doc.nodes.len()
+                doc.nodes.push(Node { name: std.text.from_utf8_lossy(token.local(scanner.buffer())), text: .None, children: [] })
+                if open.len() > 0 { doc.nodes[open[open.len() - 1]].children.push(at) }
+                if token.kind is .StartTag { open.push(at) } else if open.is_empty() { over = true }
+            }
+            .EndTag => {
+                let at = open.pop() catch { std.NotFound { .. } => fail broken() }
+                if doc.nodes[at].name != std.text.from_utf8_lossy(token.local(scanner.buffer())) { fail broken() }
+                if open.is_empty() { over = true }
+            }
+            .Text | .Cdata => {
+                let raw = token.content(scanner.buffer())
+                let said = if token.kind is .Text { xml.decode(raw) } else { std.text.from_utf8_lossy(raw) }
+                if open.is_empty() {
+                    if !nz.unicode.trim(said).is_empty() { fail broken() }
+                } else {
+                    let at = open[open.len() - 1]
+                    if doc.nodes[at].children.is_empty() && !said.is_empty() { doc.nodes[at].text = .Some("${doc.nodes[at].text.clone() ?? ""}$said") }
+                }
+            }
+            _ => {}
+        }
+        continue()
+    }
+    if !over { fail broken() }
+    doc
+}
+
+priv fn broken() -> nz.model.Error { nz.model.Error.new("Not an XML document") }

@@ -1,0 +1,109 @@
+/// What the shell keeps for the accounts, updates and the phone, and how it opens pages and folders in other programs.
+namespace nz.shell
+
+/// Part of `App`; `share` gives another handle, each is released.
+linear struct Outside {
+    dev: Dev
+    /// Wakes the loop of the windows.
+    bell: Bell
+    stage: std.sync.Shared<std.sync.Mutex<Stage>>
+    /// Stops the download of an update. It is lowered as one starts, under the lock of `stage`.
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    /// The sign-in to ChatGPT waiting for the browser, so Cancel and a new attempt can end it.
+    signing_in: std.sync.Shared<std.sync.Mutex<Option<std.sync.Shared<std.sync.Atomic<bool>>>>>
+    /// The bug report saved last.
+    report: std.sync.Shared<std.sync.Mutex<Option<str>>>
+    /// The sharing with a phone, one at most.
+    remote: std.sync.Shared<std.sync.Mutex<Option<nz.shell.remote.Share>>>
+    /// The newest frame of the preview, for the phone.
+    picture: nz.shell.remote.Picture
+}
+
+fn Outside.new(dev: Dev, move bell: Bell) -> Outside {
+    Outside {
+        dev: dev.clone(),
+        bell: move bell,
+        stage: std.sync.Shared.new_mutex(Stage.None),
+        stop: std.sync.Shared.new_atomic(false),
+        signing_in: std.sync.Shared.new_mutex(Option<std.sync.Shared<std.sync.Atomic<bool>>>.None),
+        report: std.sync.Shared.new_mutex(Option<str>.None),
+        remote: std.sync.Shared.new_mutex(Option<nz.shell.remote.Share>.None),
+        picture: nz.shell.remote.Picture.new(),
+    }
+}
+
+fn Outside.share(o: Outside) -> Outside {
+    Outside {
+        dev: o.dev.clone(), bell: o.bell.share(), stage: o.stage.share(), stop: o.stop.share(), signing_in: o.signing_in.share(), report: o.report.share(),
+        remote: o.remote.share(), picture: o.picture.share(),
+    }
+}
+
+fn Outside.release(move o: Outside) needs { nz.app.Native } {
+    let Outside { bell, stage, stop, signing_in, report, remote, picture, .. } = move o
+    Bell.release(move bell)
+    std.sync.Shared.release_mutex(move stage)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_mutex_with(move signing_in) { move waiting => if move waiting is .Some(flag) { std.sync.Shared.release_atomic(move flag) } }
+    std.sync.Shared.release_mutex(move report)
+    std.sync.Shared.release_mutex_with(move remote) { move share => if move share is .Some(one) { nz.shell.remote.Share.release(move one) } }
+    nz.shell.remote.Picture.release(move picture)
+}
+
+/// Opens a web page, a folder or a file in the person's own program for it. Tests get it written into a file, or refused: nothing of
+/// theirs opens on the desktop.
+fn App.open_outside(a: App, target: str) needs { std.sys.Fs, Native } fails { nz.model.Error } {
+    if a.outside.dev.opened is .Some(path) {
+        let file = std.sys.Fs.open(path, .Append) catch { e => fail nz.session.files.io(e) }
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, "$target\n") catch { e => fail nz.session.files.io(e) }
+        return
+    }
+    if a.driven { fail failed("Tests open nothing on the desktop: $target") }
+    let address = target.starts_with("https://") || target.starts_with("x-apple.systempreferences:")
+    if Native.open(target, address) == 0 { fail failed("The system could not open $target") }
+}
+
+/// Opens the page of a sign-in in the browser.
+fn App.open_browser(a: App, url: str) -> Result<(), nz.model.Error> needs { Working } {
+    if a.outside.dev.browser is .Some(program) {
+        let command = std.sys.command(program)
+        command.args = [url.clone()]
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+        return match move try std.sys.spawn_io(command, options) {
+            .Ok(child) => { let_run(move child); Result<(), nz.model.Error>.Ok(()) }
+            .Err(e) => .Err(nz.session.files.io(e))
+        }
+    }
+    try a.open_outside(url)
+}
+
+/// Lets a started program go on by itself.
+fn let_run(move child: std.sys.IoChild) needs { std.sys.Process } {
+    if move child.detach() is .Err(e) {
+        let std.sys.IoDetachError { child, .. } = move e
+        child.abort()
+    }
+}
+
+fn web_page_url(page: nz.app.api.WebPage) -> str {
+    match page {
+        .ChatGptUsage => "https://chatgpt.com/settings/usage"
+        .ClaudeCodeSetup => "https://code.claude.com/docs/en/setup"
+        .CodexSetup => "https://learn.chatgpt.com/docs/codex/cli"
+        .OpenCodeSetup => "https://opencode.ai/docs"
+        .AntigravitySetup => "https://antigravity.google/docs/getting-started"
+        .SupertonicTerms => nz.vision.speak.supertonic_terms().url
+    }
+}
+
+/// Opens one of the pages Nuzky's buttons name in the browser. The interface asks by name, never by address, so nothing a project
+/// or an agent puts there can open another site. When the browser does not open, the error is the page's address, for the person to
+/// open themselves.
+fn App.open_web_page(a: App, page: nz.app.api.WebPage) needs { std.sys.Fs, std.Log, Native } fails { nz.model.Error } {
+    let url = web_page_url(page)
+    if (try a.open_outside(url)) is .Err(why) {
+        std.Log.warn("Opening $url: ${why.full()}")
+        fail failed(url)
+    }
+}

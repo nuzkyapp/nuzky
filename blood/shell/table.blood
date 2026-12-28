@@ -1,17 +1,10 @@
-/// The one table of what the interface asks. A handler takes the place of its `not_ported`; whoever ports a part changes only
-/// the lines of its block. What a handler fails with reaches the window as `Answer.Failed`.
+/// The one table of what the interface asks. What a handler fails with reaches the window as `Answer.Failed`.
 namespace nz.shell
 
 /// Runs one request and answers it, on the thread of the window for those `at_once` names, else on one of its own.
 fn answer(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } {
-    match move try answered(a, move request) { .Ok(it) => move it, .Err(why) => {
-        if why.message.starts_with("NOT_PORTED") { std.Log.warn(why.message) }
-        .Failed { message: why.full() }
-    } }
+    match move try answered(a, move request) { .Ok(it) => move it, .Err(why) => .Failed { message: why.full() } }
 }
-
-/// A command whose part of the Rust program is not in this one yet.
-priv fn not_ported(name: str) -> nz.app.api.Answer fails { nz.model.Error } { fail failed("NOT_PORTED: $name does not work in this Nuzky yet") }
 
 priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } fails { nz.model.Error } {
     match move request {
@@ -73,18 +66,18 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .LookAtObject { clip_id, t_us, mark, expected_epoch } => .LookAtObject(a.look_at_object(clip_id, t_us, mark, expected_epoch)?)
         .StopLookingAtObjects => { nz.vision.object.stop_looking(); .Done }
         .FollowObjectAgain { path } => { a.follow_object_again(path)?; .Done }
-        .AgentConnections => not_ported("AgentConnections")?
-        .AgentStatus { .. } => not_ported("AgentStatus")?
-        .VerifyAgent { .. } => not_ported("VerifyAgent")?
-        .ConnectAgent { .. } => not_ported("ConnectAgent")?
-        .AgentSetup { .. } => not_ported("AgentSetup")?
-        .AgentAccess => not_ported("AgentAccess")?
-        .SetAgentAccess { .. } => not_ported("SetAgentAccess")?
+        .AgentConnections => .AgentConnections(a.agent_connections()?)
+        .AgentStatus { agent } => .AgentStatus(a.agent_status(agent)?)
+        .VerifyAgent { agent } => { a.verify_agent(agent)?; .Done }
+        .ConnectAgent { agent } => .ConnectAgent(a.connect_agent(agent)?)
+        .AgentSetup { setup } => .AgentSetup(nz.shell.connect.setup(setup, nz.shell.connect.this_app()?))
+        .AgentAccess => .AgentAccess(a.agent_access())
+        .SetAgentAccess { on, at_launch } => .SetAgentAccess(a.set_agent_access(on, at_launch)?)
 
-        .RemoteExportPath { .. } => not_ported("RemoteExportPath")?
-        .RemotePublish { .. } => not_ported("RemotePublish")?
-        .RemoteStart => not_ported("RemoteStart")?
-        .RemoteStop => not_ported("RemoteStop")?
+        .RemoteExportPath { name } => .RemoteExportPath(a.remote_export_path(name)?)
+        .RemotePublish { state } => { a.remote_publish(state)?; .Done }
+        .RemoteStart => .RemoteStart(a.remote_start()?)
+        .RemoteStop => { a.remote_stop(); .Done }
 
         .CaptionStyles => .CaptionStyles(nz.mcp.caption_styles.list()?)
         .SaveCaptionStyle { style } => .SaveCaptionStyle(nz.mcp.caption_styles.save(move style)?)
@@ -171,7 +164,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .SourcePreviewSeek { t_us } => { a.tell_item(.Seek(t_us)); .Done }
         .SourcePreviewResize { width, height } => { a.tell_item(.Resize(width, height)); .Done }
 
-        .ImportShortcuts { .. } => not_ported("ImportShortcuts")?
+        .ImportShortcuts { path } => .ImportShortcuts(nz.shell.shortcuts.import(path)?)
 
         .TileFrames { requests, expected_epoch } => .TileFrames(a.draw_tiles(tile_requests(requests), false, expected_epoch)?)
         .TileMotion { request, expected_epoch } => .TileMotion(a.play_tile(request, expected_epoch)?)
@@ -185,15 +178,15 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .OpenSample => .OpenSample(a.open_sample()?)
         .SampleRun { expected_epoch } => .SampleRun(a.run_sample(expected_epoch)?)
 
-        .ListTemplates => not_ported("ListTemplates")?
-        .TemplatePoster { .. } => not_ported("TemplatePoster")?
-        .TemplatePlan { .. } => not_ported("TemplatePlan")?
-        .SaveTemplate { .. } => not_ported("SaveTemplate")?
-        .NewProjectFromTemplate { .. } => not_ported("NewProjectFromTemplate")?
-        .ImportTemplate { .. } => not_ported("ImportTemplate")?
-        .ExportTemplate { .. } => not_ported("ExportTemplate")?
-        .RenameTemplate { .. } => not_ported("RenameTemplate")?
-        .TrashTemplate { .. } => not_ported("TrashTemplate")?
+        .ListTemplates => .ListTemplates(nz.mcp.templates.list())
+        .TemplatePoster { id } => .TemplatePoster(a.template_poster(id)?)
+        .TemplatePlan { path } => .TemplatePlan(a.template_plan(path)?)
+        .SaveTemplate { path, name, empty, replace } => .SaveTemplate(a.save_template(path, name, empty.view_of(), replace)?)
+        .NewProjectFromTemplate { id } => .NewProjectFromTemplate(a.new_project_from_template(id)?)
+        .ImportTemplate { path } => .ImportTemplate(import_template(path)?)
+        .ExportTemplate { id, path } => { export_template(id, path)?; .Done }
+        .RenameTemplate { id, name } => .RenameTemplate(nz.mcp.templates.rename(id, name)?)
+        .TrashTemplate { id } => { trash_template(id)?; .Done }
 
         .Library => .Library(a.library.list(a.current_path()))
         .ProjectPoster { path } => .ProjectPoster(a.poster(path)?)
@@ -209,8 +202,8 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .RestoreCollection { deleted } => { a.library.restore_collection(move deleted)?; .Done }
         .SetCollection { paths, collection } => { a.library.set_collection(paths.view_of(), collection)?; .Done }
 
-        .TimelineExportPlan { .. } => not_ported("TimelineExportPlan")?
-        .ExportTimeline { .. } => not_ported("ExportTimeline")?
+        .TimelineExportPlan { format, path } => .TimelineExportPlan(a.timeline_export_plan(format, path)?)
+        .ExportTimeline { format, path, replace_timeline, replace_captions, expected_epoch } => .ExportTimeline(a.export_timeline(format, path, .{ timeline: replace_timeline, captions: replace_captions }, expected_epoch)?)
 
         .ExportDestination { path } => .ExportDestination(destination(path))
         .OpenExport { path } => { a.open_export(path)?; .Done }
@@ -271,40 +264,40 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .BeatPlans { clip_id, expected_epoch } => .BeatPlans(a.beat_plans(clip_id, expected_epoch)?)
         .CutToBeat { clip_id, rhythm, keep_video_sound, expected_epoch } => .CutToBeat(a.cut_to_beat(clip_id, rhythm, keep_video_sound, expected_epoch)?)
 
-        .TerminalCommand => not_ported("TerminalCommand")?
-        .TerminalCommandOutlives => not_ported("TerminalCommandOutlives")?
-        .SetTerminalCommand { .. } => not_ported("SetTerminalCommand")?
+        .TerminalCommand => .TerminalCommand(a.terminal_command())
+        .TerminalCommandOutlives => .TerminalCommandOutlives(nz.cli.command.outlives_this_version(a.outside.dev.command_dirs))
+        .SetTerminalCommand { on } => .SetTerminalCommand(a.set_terminal_command(on)?)
 
         .ShowInFolder { path } => { show_in_folder(path)?; .Done }
-        .CheckForUpdate => not_ported("CheckForUpdate")?
-        .OpenReleasePage { .. } => not_ported("OpenReleasePage")?
-        .DownloadUpdate { .. } => not_ported("DownloadUpdate")?
-        .RestartToUpdate { .. } => not_ported("RestartToUpdate")?
-        .CancelUpdate => not_ported("CancelUpdate")?
-        .CanInstallUpdate => not_ported("CanInstallUpdate")?
-        .OpenFeedback { .. } => not_ported("OpenFeedback")?
-        .OpenWebPage { .. } => not_ported("OpenWebPage")?
+        .CheckForUpdate => .CheckForUpdate(a.check_for_update()?)
+        .OpenReleasePage { version } => { a.open_release_page(version)?; .Done }
+        .DownloadUpdate { back_to } => .DownloadUpdate(a.download_update(back_to)?)
+        .RestartToUpdate { note } => .RestartToUpdate(a.restart_to_update(note)?)
+        .CancelUpdate => { a.cancel_update(); .Done }
+        .CanInstallUpdate => .CanInstallUpdate(updates_enabled() && a.can_install())
+        .OpenFeedback { kind } => { a.open_outside(nz.app.feedback.feedback_url(kind, VERSION))?; .Done }
+        .OpenWebPage { page } => { a.open_web_page(page)?; .Done }
 
         .FileDialogStart { dialog, last } => .FileDialogStart(dialog_start(dialog, last))
         .QuitAnyway => { a.flags({ mut f => { f.quit_confirmed = true; f.close_again = true } }); .Done }
 
-        .AgentList => not_ported("AgentList")?
-        .AgentSend { .. } => not_ported("AgentSend")?
-        .AgentChats => not_ported("AgentChats")?
-        .AgentChatOpen { .. } => not_ported("AgentChatOpen")?
-        .AgentChatSave { .. } => not_ported("AgentChatSave")?
-        .AgentStop { .. } => not_ported("AgentStop")?
-        .AgentStopMember { .. } => not_ported("AgentStopMember")?
-        .AgentUseLook { .. } => not_ported("AgentUseLook")?
-        .AgentShowLook { .. } => not_ported("AgentShowLook")?
-        .AgentLookStill { .. } => not_ported("AgentLookStill")?
-        .AgentSteer { .. } => not_ported("AgentSteer")?
-        .AgentJobs => not_ported("AgentJobs")?
-        .AgentModels { .. } => not_ported("AgentModels")?
+        .AgentList => .AgentList([nz.agent.find(id) for id in [nz.agent.AgentId.Claude, .Codex, .Opencode, .Antigravity]])
+        .AgentSend { agent, chat, turn, text, context, model, effort, team } => { a.agent_send(Sent { agent, chat, turn, text, context, model, effort, team })?; .Done }
+        .AgentChats => .AgentChats(nz.app.agent_panel.list_chats(a.current_path())?)
+        .AgentChatOpen { chat } => { nz.app.agent_panel.validate_chat_id(chat)?; .AgentChatOpen(a.panel.open_chat(a.current_path(), chat)?) }
+        .AgentChatSave { chat, title, items } => { nz.app.agent_panel.validate_chat_id(chat)?; a.panel.save_chat(chat, title, items)?; .Done }
+        .AgentStop { turn } => { a.agent_stop(turn)?; .Done }
+        .AgentStopMember { member } => { a.panel.stop_member(member); .Done }
+        .AgentUseLook { chat, version, session, expected_epoch } => .AgentUseLook(a.agent_use_look(chat, version, session, expected_epoch)?)
+        .AgentShowLook { version, expected_epoch } => .AgentShowLook(a.agent_show_look(version, expected_epoch)?)
+        .AgentLookStill { version, expected_epoch } => .AgentLookStill(a.agent_look_still(version, expected_epoch)?)
+        .AgentSteer { turn, text, context } => .AgentSteer(a.agent_steer(turn, text, context)?)
+        .AgentJobs => .AgentJobs(a.panel.jobs())
+        .AgentModels { agent } => .AgentModels(a.agent_models(agent)?)
 
         .ClipboardMedia => .ClipboardMedia(a.clipboard_media())
-        .AgentAttachFile { .. } => not_ported("AgentAttachFile")?
-        .AgentAttachPasted { .. } => not_ported("AgentAttachPasted")?
+        .AgentAttachFile { path } => .AgentAttachFile(a.attach_file(path)?)
+        .AgentAttachPasted { name, bytes } => .AgentAttachPasted(a.attach_pasted(name, bytes)?)
 
         .ReelBounds { id, from, to } => .ReelBounds(a.reel_bounds(id, from, to)?)
         .StartFindReels { expected_epoch } => .StartFindReels(a.start_find_reels(expected_epoch)?)
@@ -348,37 +341,37 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .StorageUsage => .StorageUsage(a.storage_usage())
         .ClearStorage { group } => .ClearStorage(a.clear_storage(group)?)
 
-        .Diagnostics => not_ported("Diagnostics")?
-        .OpenLogs => not_ported("OpenLogs")?
-        .ReportBug { .. } => not_ported("ReportBug")?
-        .ShowBugReport => not_ported("ShowBugReport")?
-        .LogUiError { .. } => not_ported("LogUiError")?
+        .Diagnostics => .Diagnostics(a.bug_report().full)
+        .OpenLogs => { a.show_folder(nz.app.diagnostics.logs_dir())?; .Done }
+        .ReportBug { description } => .ReportBug(a.report_bug(description)?)
+        .ShowBugReport => { a.show_bug_report()?; .Done }
+        .LogUiError { message } => { nz.app.diagnostics.ui_error(message); .Done }
 
-        .TelemetryStatus => not_ported("TelemetryStatus")?
-        .SetTelemetry { .. } => not_ported("SetTelemetry")?
-        .TelemetryNotNow => not_ported("TelemetryNotNow")?
-        .DeleteTelemetry => not_ported("DeleteTelemetry")?
-        .ShowTelemetry => not_ported("ShowTelemetry")?
-        .SendReport { .. } => not_ported("SendReport")?
+        .TelemetryStatus => .TelemetryStatus(nz.app.telemetry.status(a.state))
+        .SetTelemetry { problems, conversations } => .SetTelemetry(nz.app.telemetry.set(a.state, problems, conversations)?)
+        .TelemetryNotNow => { nz.app.telemetry.not_now(a.state)?; .Done }
+        .DeleteTelemetry => .DeleteTelemetry(nz.app.telemetry.delete(a.state)?)
+        .ShowTelemetry => { a.show_telemetry()?; .Done }
+        .SendReport { description } => { a.send_report(description)?; .Done }
 
-        .ChatgptStatus { .. } => not_ported("ChatgptStatus")?
-        .ChatgptSignIn { .. } => not_ported("ChatgptSignIn")?
-        .ChatgptCancelSignIn => not_ported("ChatgptCancelSignIn")?
-        .ChatgptSignOut => not_ported("ChatgptSignOut")?
+        .ChatgptStatus { renew } => .ChatgptStatus(a.chatgpt().status(renew)?)
+        .ChatgptSignIn { another_account } => .ChatgptSignIn(a.chatgpt_sign_in(another_account)?)
+        .ChatgptCancelSignIn => { a.wait_for_chatgpt(.None); .Done }
+        .ChatgptSignOut => .ChatgptSignOut(a.chatgpt().sign_out()?)
 
-        .AccountStatus { .. } => not_ported("AccountStatus")?
-        .AccountSignIn { .. } => not_ported("AccountSignIn")?
-        .AccountCancelSignIn => not_ported("AccountCancelSignIn")?
-        .AccountSignOut => not_ported("AccountSignOut")?
-        .AccountManage => not_ported("AccountManage")?
+        .AccountStatus { renew } => .AccountStatus(nz.app.account.status(a.state, renew)?)
+        .AccountSignIn { provider, another_account } => .AccountSignIn(a.account_sign_in(provider, another_account)?)
+        .AccountCancelSignIn => { nz.app.account.cancel_sign_in(a.state); .Done }
+        .AccountSignOut => .AccountSignOut(nz.app.account.account(a.state).sign_out()?)
+        .AccountManage => { a.account_manage()?; .Done }
 
-        .SyncStatus => not_ported("SyncStatus")?
-        .SyncNow => not_ported("SyncNow")?
-        .SyncHistory { .. } => not_ported("SyncHistory")?
-        .SyncRevision { .. } => not_ported("SyncRevision")?
-        .SyncUndoRestore { .. } => not_ported("SyncUndoRestore")?
+        .SyncStatus => .SyncStatus(nz.app.sync.status(a.state))
+        .SyncNow => { nz.app.sync.nudge(a.state); .Done }
+        .SyncHistory { kind } => .SyncHistory(nz.app.sync.history(a.state, kind)?)
+        .SyncRevision { kind, revision } => .SyncRevision(nz.app.sync.revision(a.state, kind, revision)?)
+        .SyncUndoRestore { number } => { a.sync_undo_restore(number)?; .Done }
 
-        .SyncRestore { .. } => not_ported("SyncRestore")?
+        .SyncRestore { kind, revision, seen } => .SyncRestore(a.sync_restore(kind, revision, seen)?)
 
         .PickFiles { .. } | .PickFolder { .. } | .PickSavePath { .. } => fail failed("A dialog belongs to the loop of the windows")
     }
