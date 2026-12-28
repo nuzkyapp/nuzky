@@ -10,7 +10,7 @@ python3 tests/blood/run.py <folder>/Nuzky.app crop masks   # some
 python3 tests/blood/run.py --list
 ```
 
-Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no window, plays nothing and reaches no server outside this computer. Every journey has a home, data and time limit of its own; those that measure time run last and alone. `smooth_playback` needs a computer that is not busy with anything else: when frames are missing, its line says how busy it was. One that fails leaves a folder named in its line: `journey.txt`, `failed.png` with the window and `failed.txt` with its words.
+Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. The journeys of `accounts.py` that sign in need the account server built once, `npm ci && npm run build` in `account/`, and Node. A run opens no window, plays nothing and reaches no server outside this computer. Every journey has a home, data and time limit of its own; those that measure time run last and alone. `smooth_playback` needs a computer that is not busy with anything else: when frames are missing, its line says how busy it was. One that fails leaves a folder named in its line: `journey.txt`, `failed.png` with the window and `failed.txt` with its words.
 
 - `app.py` starts the app and speaks to `blood/shell/drive.blood`.
 - `rig.py` has `Person` (what somebody does and sees), `Agent` (an agent of their own over `nuzky mcp`), pictures and sound compared, and servers in the place of the network.
@@ -22,8 +22,8 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 
 | Flow | Covered | By | Missing |
 | --- | --- | --- | --- |
-| account | waits | ui-settings: "account: sign in with Cancel, sync, …"; the server's side in nz.app sync_account_tests | signing in through the real account server and a restart, once Settings › Account is here |
-| account-sync | waits | ui-settings; home "account_sync: History shows …"; nz.app sync_tests | two computers over the real account server, from Settings › Account |
+| account | yes | ui-settings: "account: sign in with Cancel, sync, …"; the server's side in nz.app sync_account_tests; `account` | |
+| account-sync | yes | ui-settings; home "account_sync: History shows …"; nz.app sync_tests; `two_computers` | |
 | ai_attachments | yes | ai "Pictures and videos go with a message …"; `panel_paste` | |
 | ai_panel | yes | ai "The panel opens as a column …", "A message sent while the agent works …"; `panel_cut`, `panel_steer`, `panel_stop` | |
 | ai_panel_chatgpt | yes | ai "ChatGPT on the plan …"; `panel_chatgpt` | |
@@ -41,15 +41,15 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | capcut-open | yes | home "capcut-open"; `capcut_draft` | |
 | caption-text | yes | inspector_looks "caption-text"; preview "a caption dragged …"; `text_look` | |
 | captions | yes | panel "Captions: …"; `captions` | |
-| chatgpt | waits | ui-settings: "chatgpt: continue, Cancel, the plan, …" | tokens kept private and renewed after a restart, from Settings › AI |
+| chatgpt | yes | ui-settings: "chatgpt: continue, Cancel, the plan, …"; `chatgpt` | |
 | clipboard | yes | timeline "clipboard"; ui_flows "clipboard keys leave the clips alone in the transcript"; `paste_later` | |
 | close-window | yes | home "close-window"; `first_run`, `save_fails` | |
 | colour-fields | yes | inspector_looks "colour-fields"; `colour_fields` | |
-| connect | waits | ui-settings: "connect: three agents, …"; `connect_agents` writes the real files | the same from Settings › AI |
+| connect | yes | ui-settings: "connect: three agents, …"; `connect_agents`, `outside_agents`, `agent_access` | |
 | corrections | yes | ui_flows "corrections"; `corrections` | |
 | crop | yes | preview "a picture is cropped …", "playing keeps the crop …"; `crop` | |
 | cutout | yes | inspector_looks "cutout"; preview "the brush marks an object …"; `cut_out` | |
-| diagnostics | waits | ui-export: "diagnostics: Report a bug …"; `killed` | a report saved by the real app |
+| diagnostics | yes | ui-export: "diagnostics: Report a bug …"; nz.app diagnostics_tests; `report`, `killed`, `cannot_write` | the Reload of a window that stopped drawing: the Blood app has no such state, a bug there ends it like any other crash |
 | edit | yes | timeline "edit"; `first_run`, `sound_settings` | |
 | enhance | waits | inspector_looks "enhance"; ui-export: "enhance: the model is asked for first …"; `enhance` | the question before the download and Compare one frame in the real app |
 | export | waits | ui-export: "export: a file in the way …"; `exports`, `cannot_write`, `quit_while_exporting`, `like_the_preview` | an export started from the dialog |
@@ -100,14 +100,14 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | reframe | yes | preview "Reframe is reached by keyboard …"; `reframe`; `model_questions` has an agent do it | |
 | relink | yes | panel "Media: a missing file …"; timeline "relink"; `relink` | |
 | screen_recording | yes | panel "Media: Record screen …"; `record_screen`, `record_pointer` | |
-| screens | waits | preview "in the smallest window …", "L and J play …" | pictures of Export and Settings |
-| screens-home-palette | waits | home "screens-home-palette" | pictures of Settings › Account and the update's card |
+| screens | yes | preview "in the smallest window …", "L and J play …"; `every_size` | pictures to look at the design by: the journey checks that dialogs fit, not how they look |
+| screens-home-palette | partly | home "screens-home-palette"; `every_size` | the update's card on the projects in the real app; the updates flow has it |
 | screens-inspector | yes | inspector_looks "screens-inspector"; inspector "the inspector shows the project …" | |
 | screens-shell | yes | home "screens-topbar-export and screens-shell"; panel "The rail goes with the keyboard …"; ai "The panel moves …" | |
 | screens-timeline | yes | timeline "screens-timeline" | |
 | screens-tools | yes | panel "Tools: …", both | |
 | screens-topbar-export | waits | home "screens-topbar-export and screens-shell"; ui-export: "screens-topbar-export …" | the dialog and the capsule of a running export in the real app |
-| settings | waits | ui-settings: "settings: panes by click …" | caches cleared under an open project |
+| settings | yes | ui-settings: "settings: panes by click …"; `storage`, `every_size` | |
 | setup_captions | waits | ui-settings: "setup: the captions model …" | a real download stopped, gone on with and kept over a restart |
 | share | yes | home "share", both; nz.shell "a phone with the code …"; `phone`, `phone_ai` | |
 | smooth_playback | yes | preview "a playing frame shows once …"; `smooth_playback` | |
@@ -119,9 +119,9 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | style | waits | ui-style: ui_flows "style"; `style`, `learn_style` | Accept all and what the agent then reads, from the page |
 | style_update | waits | ui-style: ui_flows "style_update" | the rewrite by the person's AI in the real app |
 | switch_work | yes | home "switch_work"; preview "opening another project …"; `switch_work` | |
-| telemetry | waits | ui-export and ui-settings: "telemetry: …"; nz.app telemetry_tests; `quits` sends nothing unasked | the question and what it then sends |
+| telemetry | yes | ui-export and ui-settings: "telemetry: …"; style "telemetry: …"; nz.app telemetry_tests; `improve`; `quits` sends nothing unasked | |
 | templates | waits | panel "Templates: …"; ui-style: "templates: …"; `templates` | the page of templates in the real app |
-| terminal_command | waits | ui-settings: "terminal command …" | the real links in the folders of the terminal |
+| terminal_command | yes | ui-settings: "terminal command …"; `terminal` | |
 | text-style | yes | inspector_looks "text-style"; `text_look` | |
 | thumbnail | waits | cover, both; ui-export: "thumbnail …"; `cover` | the cover exported from the dialog |
 | timeline_move | yes | timeline "timeline_move" | |

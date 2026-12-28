@@ -28,16 +28,9 @@ def needs():
     return None if SERVER.exists() else 'the account server is not built: run npm ci and npm run build in account/'
 
 
-def setup(r):
-    media = r.work / f'{NAME}.mp4'
-    shutil.copyfile(FIXTURES / 'talk.mp4', media)
-    subprocess.run([str(CLI), 'new', str(r.work / f'data/nuzky/projects/{NAME}.nuzky'), str(media)], env=r.env, check=True, capture_output=True)
-    (r.work / 'data/nuzky/telemetry/settings.json').unlink()
-    r.received = []
-    log = (r.work / 'account-server.log').open('w')
-    r.server = subprocess.Popen(['node', str(ROOT / 'account/scripts/e2e-server.mjs'), '--data', str(r.work / 'account-server')],
-                                stdout=subprocess.PIPE, stderr=log, text=True)
-    account = json.loads(r.server.stdout.readline())['url']
+def recorded(account):
+    """A proxy in front of the account server; its address for telemetry and what arrives there."""
+    received = []
 
     class Server(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -49,7 +42,7 @@ def setup(r):
                     status, reply = answer.status, answer.read()
             except urllib.error.HTTPError as error:
                 status, reply = error.code, error.read()
-            r.received.append({'path': self.path, 'type': self.headers.get('Content-Type'), 'body': json.loads(body), 'raw': body.decode(),
+            received.append({'path': self.path, 'type': self.headers.get('Content-Type'), 'body': json.loads(body), 'raw': body.decode(),
                                'status': status, 'answer': json.loads(reply or b'null')})
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
@@ -62,7 +55,21 @@ def setup(r):
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    r.env.update(NUZKY_TELEMETRY_URL=f'http://127.0.0.1:{server.server_port}/api/telemetry', NUZKY_TELEMETRY_ROUND_MS='1500',
+    return f'http://127.0.0.1:{server.server_port}/api/telemetry', received
+
+
+def setup(r):
+    media = r.work / f'{NAME}.mp4'
+    shutil.copyfile(FIXTURES / 'talk.mp4', media)
+    subprocess.run([str(CLI), 'new', str(r.work / f'data/nuzky/projects/{NAME}.nuzky'), str(media)], env=r.env, check=True, capture_output=True)
+    (r.work / 'data/nuzky/telemetry/settings.json').unlink()
+    log = (r.work / 'account-server.log').open('w')
+    r.server = subprocess.Popen(['node', str(ROOT / 'account/scripts/e2e-server.mjs'), '--data', str(r.work / 'account-server')],
+                                stdout=subprocess.PIPE, stderr=log, text=True)
+    account = json.loads(r.server.stdout.readline())['url']
+
+    url, r.received = recorded(account)
+    r.env.update(NUZKY_TELEMETRY_URL=url, NUZKY_TELEMETRY_ROUND_MS='1500',
                  NUZKY_AGENT_CLAUDE=str(STAND_INS), NUZKY_FAKE_AGENT_LOG=str(r.work / 'fake'))
 
 

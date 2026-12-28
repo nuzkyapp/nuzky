@@ -26,12 +26,12 @@ def needs():
     return None if SERVER.exists() else 'the account server is not built: run npm ci and npm run build in account/'
 
 
-def setup(r):
+def setup(r, token_seconds=60):
+    """With 60 every renewal check finds the token within its last five minutes."""
     data = r.work / 'account-server'
     log = (r.work / 'account-server.log').open('w')
     r.server = subprocess.Popen(['node', str(ROOT / 'account/scripts/e2e-server.mjs'), '--data', str(data),
-                                 # Every renewal check finds the token within its last five minutes.
-                                 '--access-token-seconds', '60'],
+                                 '--access-token-seconds', str(token_seconds)],
                                 stdout=subprocess.PIPE, stderr=log, text=True)
     r.endpoints = json.loads(r.server.stdout.readline())
     r.env.update(NUZKY_ACCOUNT_ISSUER=r.endpoints['url'],
