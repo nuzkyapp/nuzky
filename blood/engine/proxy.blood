@@ -90,7 +90,7 @@ fn remove_others(path: str) needs { std.sys.Fs } {
 }
 
 /// The hash of the source's path in a proxy's name.
-priv fn source_of(name: str) -> view str {
+fn source_of(name: str) -> view str {
     let end: u64 = 0
     while end < name.len() && name.byte(end) != '.' { end += 1 }
     let start = end

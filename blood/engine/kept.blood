@@ -9,6 +9,12 @@ pub linear struct State {
     logged: Vec<str> = [],
     effects: nz.engine.plugin_effects.Shelf = nz.engine.plugin_effects.Shelf {},
     log_conversions: Vec<(nz.model.LogProfile, nz.engine.color.LogConversion)> = [],
+    /// Looks at what a person holds that could not be taken here, by the paths they would have (`nz.engine.matte`).
+    unseen_looks: Set<str> = std.Set.new<str>(),
+    /// What was read of the outlines of followed objects, by path: they never change.
+    seen_objects: Map<str, Vec<(i64, nz.engine.object.Seen)>> = std.Map.new<str, Vec<(i64, nz.engine.object.Seen)>>(),
+    /// Held while the mark that nobody is in a file is written or taken away.
+    marking: std.sync.Shared<std.sync.Mutex<()>> = std.sync.Shared.new_mutex(()),
     /// Threads told to end that nobody waits for.
     ending: Vec<std.sys.Thread<()>> = std.Vec.new_linear<std.sys.Thread<()>>(),
 }
@@ -61,7 +67,8 @@ priv fn held(move h: Handle) -> std.sync.Shared<std.sync.Mutex<State>> {
 
 priv fn let_go(move at: std.sync.Shared<std.sync.Mutex<State>>) {
     std.sync.Shared.release_mutex_with(move at) { move state =>
-        let State { ending, .. } = move state
+        let State { ending, marking, .. } = move state
+        std.sync.Shared.release_mutex(move marking)
         std.Vec.drain_with(move ending) { move t => std.sys.Thread.join(move t) }
     }
 }

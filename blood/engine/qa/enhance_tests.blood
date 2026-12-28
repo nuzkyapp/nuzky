@@ -1,0 +1,110 @@
+/// Enhanced copies with a stand-in for the model that inverts the colours, so a frame tells which file it is from. The Rust
+/// tests go on to draw and export with them, which needs the renderer.
+namespace nz.engine.qa.enhance
+
+/// A moving pattern as a phone records it: HEVC on its side, with every fourth frame missing, 5 s long.
+priv fn phone(sideways: str, out: str) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff([
+        "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=5,select='mod(n\\,4)'", "-fps_mode", "vfr", "-c:v", "libx265", "-preset", "ultrafast",
+        "-tag:v", "hvc1", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error:crf=12",
+    ], sideways)
+    nz.engine.qa.ff(["-display_rotation:v:0", "-90", "-i", sideways.clone(), "-c", "copy"], out)
+}
+
+priv fn inverted(rgba: [u8], size: (u32, u32)) -> nz.engine.enhance.Made {
+    let (w, h) = (size.0.to_u64(), size.1.to_u64())
+    let out = Vec.with_capacity<u8>(w * h * 16)
+    for y in 0..h * 2 {
+        for x in 0..w * 2 {
+            let i = (y / 2 * w + x / 2) * 4
+            out.push_bytes([255 - rgba[i], 255 - rgba[i + 1], 255 - rgba[i + 2], 255])
+        }
+    }
+    .{ rgba: out, gain: 2.0 }
+}
+
+priv fn enhanced(id: str, start: i64, from_: i64, length: i64) -> nz.model.Clip {
+    let c = nz.engine.qa.clip(id, "qa-source", start, length)
+    c.edit_media { mut m => {
+        m.source_in_us = from_
+        m.enhance = true
+    } }
+    c
+}
+
+/// The frame a decoder shows at `t`, at 320 × 180, and its time.
+priv fn frame(mut d: nz.engine.media.VideoDecoder, t: i64) -> (i64, Vec<u8>) needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    d.seek(t)?
+    let .Some(p) = d.picture_at(t)? else { fail nz.engine.Error.new("no picture at $t") }
+    defer nz.engine.media.Picture.close(move p)
+    (p.t_us, d.convert(p, 320, 180)?.image.data)
+}
+
+/// The copy has the frames of the original at their own times, across the files it is kept in and from a jump into any of
+/// them; until all of it is made there is none to show, and stopping keeps what is done.
+test "an enhanced copy has the frames of a phone clip at their own times once all of it is made" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-enhance")?
+        defer dir.close_quiet()
+        let (path, cache) = (dir.join("phone.mov")?, dir.join("cache")?)
+        phone(dir.join("sideways.mov")?, path)
+        let project = nz.engine.qa.project(path, 1_000_000)?
+        assert (project.canvas.width, project.canvas.height, project.assets[0].rotation) == (180, 320, 90)
+        project.tracks[0].clips = [enhanced("c", 0, 1_000_000, 3_500_000)]
+        let missing = nz.engine.enhance.missing(cache, project)
+        assert missing.len() == 1 && missing[0].chunks == [0, 1, 2]
+        let (asset, chunks) = (missing[0].asset.clone(), missing[0].chunks.clone())
+        let stopped = try {
+            nz.engine.enhance.prepare(cache, asset, chunks, { rgba, size, _ => inverted(rgba, size) }, { p => if p >= 0.6 { fail nz.engine.Error.new("CANCELLED: job cancelled") } })?
+            ""
+        } catch { nz.engine.Error { message, .. } => message }
+        assert stopped == "CANCELLED: job cancelled"
+        assert nz.engine.enhance.missing(cache, project)[0].chunks == [1, 2]
+        for file in std.sys.Fs.list("$cache/enhanced")? { std.test.assert_msg(!file.name.ends_with(".part"), "stopping left an unfinished file") }
+        let copies = nz.engine.enhance.Copies.new(cache)
+        assert copies.find(project, project.tracks[0].clips[0], asset) is .None
+
+        nz.engine.enhance.prepare(cache, asset, chunks, { rgba, size, _ => inverted(rgba, size) }, { _ => () })?
+        nz.engine.matte.check(cache, project)?
+        assert nz.engine.enhance.gain(cache, project, "c") == .Some(2.0)
+        let .Some(copy) = copies.find(project, project.tracks[0].clips[0], asset) else {
+            std.test.fail_msg("no copy")
+            return
+        }
+        let (made, original) = (copy.open()?, nz.engine.media.VideoDecoder.open(path)?)
+        defer nz.engine.media.VideoDecoder.close(move made)
+        defer nz.engine.media.VideoDecoder.close(move original)
+        assert made.source_size() == (640, 360)
+        let looks: Vec<i64> = [1_200_000 + i * 99_000 for i in 0..33i64]
+        for t in [4_400_000i64, 2_000_000, 1_999_000, 4_001_000, 1_000_000, 3_990_000] { looks.push(t) }
+        for t in looks {
+            let (own, theirs) = (frame(mut made, t)?, frame(mut original, t)?)
+            std.test.assert_msg(own.0 == theirs.0, "at $t: ${own.0}, not ${theirs.0}")
+            let negative: Vec<u8> = [if i % 4 == 3 { 255 } else { 255 - theirs.1[i] } for i in 0..theirs.1.len()]
+            let off = nz.engine.qa.mae(own.1, negative)
+            std.test.assert_msg(off < 4.0, "$t: $off")
+        }
+    }
+}
+
+/// Whether an export of the timeline from `from_` to `to` waits for a copy.
+priv fn waits(cache: str, project: nz.model.Project, from_: i64, to: i64) -> bool needs { nz.engine.matte.Looking } {
+    (try nz.engine.matte.check(cache, nz.engine.enhance.within(project, from_, to))) is .Err(_)
+}
+
+/// A part of the timeline waits only for the enhanced clips it shows, those a transition brings into it included.
+test "a part of the timeline waits only for the enhanced clips it shows" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-enhance-part")?
+        defer dir.close_quiet()
+        let (path, cache) = (dir.join("phone.mov")?, dir.join("cache")?)
+        phone(dir.join("sideways.mov")?, path)
+        let project = nz.engine.qa.project(path, 1_000_000)?
+        project.tracks[0].clips = [enhanced("x", 0, 0, 900_000), enhanced("y", 900_000, 4_000_000, 900_000)]
+        nz.engine.enhance.prepare(cache, project.assets[0], [2], { rgba, size, _ => inverted(rgba, size) }, { _ => () })?
+        assert !waits(cache, project, 900_000, 1_799_999)
+        assert waits(cache, project, 800_000, 1_799_999) && waits(cache, project, 0, 1_800_000)
+        project.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(.Dissolve, 400_000))
+        assert waits(cache, project, 900_000, 1_799_999) && !waits(cache, project, 1_100_000, 1_799_999)
+    }
+}

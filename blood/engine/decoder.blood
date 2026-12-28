@@ -474,6 +474,18 @@ pub fn VideoDecoder.frame_covering(mut d: VideoDecoder, want: i64, move covering
     (move held, move ahead)
 }
 
+/// The picture that shows at `t_us`: the one covering it, or the first when the file starts later.
+fn VideoDecoder.picture_at(mut d: VideoDecoder, t_us: i64) -> Option<Picture> needs { Reading } fails { nz.engine.Error } {
+    let (covering, next) = d.frame_covering(t_us, .None, .None)?
+    match move covering {
+        .Some(picture) => {
+            drop_picture(move next)
+            .Some(move picture)
+        }
+        .None => move next
+    }
+}
+
 pub fn VideoDecoder.convert(mut d: VideoDecoder, p: Picture, w: u32, h: u32) -> RgbaFrame needs { nz.ff.Ff } fails { nz.engine.Error } {
     to_rgba(mut d.converter, p.frame, p.t_us, (std.num.max(w, 2), std.num.max(h, 2)), d.deep)?
 }

@@ -1,0 +1,363 @@
+/// Objects cut out of clips (`nz.model.Cutout`): the outline of the marked object in every frame as 8-bit alpha, kept as
+/// the person's is (`nz.engine.matte`) in chunks of 2 s of the file's time, which the preview and the export both read.
+///
+/// An object is marked in one frame or several, and every other frame follows the nearest of them, forwards or backwards
+/// in time. So the outlines of a track, from one mark in one direction, depend on that mark alone: marking another frame
+/// to correct them makes only the frames nearer to it again, and undoing that finds the ones before still there. A track
+/// is made outwards from its mark, as each frame follows those before it; what the model remembers is kept beside its last
+/// chunk, so stopping loses at most a chunk. Making them needs a model, which the caller runs.
+namespace nz.engine.object
+
+/// Raised whenever outlines are made differently, so ones made before are made again.
+pub const OBJECT_VERSION: str = "o1"
+priv const MAGIC: [u8; 4] = [0x4e, 0x5a, 0x4f, 0x31]
+
+/// How the model saw the object in a frame: `Gone` is hidden behind something, or out of the picture.
+@derive(Copy, Eq, Show) pub enum Seen { Gone, Unsure, Sure }
+
+fn Seen.from_byte(byte: u8) -> Seen { match byte { 0 => .Gone, 1 => .Unsure, _ => .Sure } }
+
+priv fn Seen.byte(s: Seen) -> u8 { match s { .Gone => 0, .Unsure => 1, .Sure => 2 } }
+
+pub fn cutout_of(clip: nz.model.Clip) -> Option<view nz.model.Cutout> from { clip } { nz.model.object.cutout_of(clip) }
+
+/// The marks of a clip's object, none without one.
+pub fn marks_of(clip: nz.model.Clip) -> Option<[nz.model.CutoutMark]> from { clip } {
+    if clip.content is .Media(m) && m.cutout is .Object { marks, .. } && !marks.is_empty() { return .Some(marks.view_of()) }
+    .None
+}
+
+/// The cutout with `mark`, in place of the one in the same frame if it has one.
+@overflow(wrap)
+pub fn with_mark(cutout: nz.model.Cutout, move mark: nz.model.CutoutMark, near_us: i64) -> nz.model.Cutout {
+    let (marks, removes): (Vec<nz.model.CutoutMark>, bool) = ([], false)
+    if cutout is .Object { marks: before, remove } {
+        removes = remove
+        for m in before { if (m.at_us - mark.at_us).abs() > near_us { marks.push(m.clone()) } }
+    }
+    let at = marks.view_of().partition_point({ m => m.at_us < mark.at_us })
+    marks.insert(at, mark) ?? ()
+    nz.model.Cutout.Object { marks, remove: removes }
+}
+
+/// Two times closer than this are one frame of the file.
+pub fn near_us(asset: nz.model.Asset) -> i64 { if asset.fps > 0.0 { (0.5e6 / asset.fps).to_i64() } else { 0 } }
+
+/// The mark a frame follows and whether back in time from it; `.None` where the object is marked as not in the picture.
+/// Two marks with the object share the frames between them; one without it leaves them all to the other.
+/// A mark that the object is gone holds in its own frame.
+pub fn followed(marks: [nz.model.CutoutMark], at_us: i64) -> Option<(u64, bool)> {
+    let next = marks.partition_point({ m => m.at_us <= at_us })
+    let ahead = next < marks.len() && !marks[next].add.is_empty()
+    if next == 0 { return if ahead { .Some((next, true)) } else { .None } }
+    let i = next - 1
+    if marks[i].add.is_empty() {
+        return if ahead && at_us > marks[i].at_us { .Some((next, true)) } else { .None }
+    }
+    if ahead && at_us >= middle(marks, i) { .Some((next, true)) } else { .Some((i, false)) }
+}
+
+/// Half way from mark `i` to the next.
+@overflow(wrap)
+priv fn middle(marks: [nz.model.CutoutMark], i: u64) -> i64 { marks[i].at_us + (marks[i + 1].at_us - marks[i].at_us) / 2 }
+
+/// The outlines that follow one mark of a file in one direction. `to` is the chunk farthest from the mark that a clip
+/// shows.
+@derive(Eq, Show) pub struct Track { pub mark: nz.model.CutoutMark, pub backward: bool, pub to: i64 }
+
+/// The chunks from the mark outwards.
+pub fn Track.chunks(t: Track) -> Vec<i64> {
+    let from_ = nz.engine.matte.chunk_of(t.mark.at_us)
+    let out: Vec<i64> = []
+    if t.backward { for chunk in t.to..=from_ { out.push(chunk) } } else { for chunk in from_..=t.to { out.push(chunk) } }
+    if t.backward { out.reverse() }
+    out
+}
+
+fn Track.name(t: Track, asset: nz.model.Asset) -> str { track_name(asset, t.mark, t.backward) }
+
+priv fn left(t: Track, cache_dir: str, asset: nz.model.Asset) -> u64 needs { std.sys.Fs } {
+    let (key, name) = (nz.engine.media.file_key(asset.path), t.name(asset))
+    let n: u64 = 0
+    for chunk in t.chunks() { if !nz.engine.files.exists(chunk_path(cache_dir, key, name, chunk)) { n += 1 } }
+    n
+}
+
+/// Names a track by what its outlines depend on besides the file: the mark, the way the picture is turned, as the points
+/// lie in the upright one, and the direction.
+@overflow(wrap)
+fn track_name(asset: nz.model.Asset, mark: nz.model.CutoutMark, backward: bool) -> str {
+    let told: Vec<u8> = []
+    told.push_u64_le(mark.at_us.to_u64())
+    told.push_u32_le(asset.rotation)
+    told.push(if asset.mirror { 1 } else { 0 })
+    tell(mut told, mark.add)
+    tell(mut told, mark.remove)
+    let hash: u64 = 0xcbf29ce484222325
+    for byte in told { hash = (hash ^ byte.to_u64()) * 0x100000001b3 }
+    let out: str = ""
+    std.text.push_hex_u64(mut out, hash, 16)
+    out.push(if backward { "b" } else { "f" })
+    out
+}
+
+priv fn tell(mut told: Vec<u8>, points: [nz.model.XY]) {
+    told.push_u32_le(points.len().to_u32())
+    for p in points {
+        told.push_u32_le(p.x.to_bits())
+        told.push_u32_le(p.y.to_bits())
+    }
+}
+
+/// `<size>-<time>-<path hash>.<track><chunk>.<version>.bin`, after the file as it is now, so `remove_others` finds the
+/// ones made for an earlier state of it.
+fn chunk_path(dir: str, key: str, track: str, chunk: i64) -> str { named(dir, "$key.$track$chunk") }
+
+/// The outline in the marked frame alone, made before the track, for whoever looks at that frame first.
+fn marked_path(dir: str, key: str, track: str) -> str { named(dir, "$key.${track}at") }
+
+/// What the model remembers at the end of a track's last chunk.
+pub fn memory_path(dir: str, asset: nz.model.Asset, track: Track) -> str needs { std.sys.Fs } {
+    named(dir, "${nz.engine.media.file_key(asset.path)}.${track.name(asset)}memory")
+}
+
+priv fn folder(dir: str) -> str { nz.engine.files.join(dir, "object") }
+
+priv fn named(dir: str, name: str) -> str { nz.engine.files.join(folder(dir), "$name.$OBJECT_VERSION.bin") }
+
+/// The tracks each file's drawn clips show, one clip's cutout after another's.
+pub fn needed(project: nz.model.Project) -> Vec<(nz.model.Asset, Vec<Track>)> {
+    let files: Vec<(nz.model.Asset, Vec<Track>)> = []
+    let seen: Vec<(u64, u64)> = []
+    for t in 0..project.tracks.len() {
+        for c in 0..project.tracks[t].clips.len() {
+            let clip: view nz.model.Clip = project.tracks[t].clips[c]
+            let .Some(marks) = marks_of(clip) else { continue }
+            if seen.find_index({ s => shares(project.tracks[s.0].clips[s.1], clip) }) is .Some(_) { continue }
+            seen.push((t, c))
+            let shown = nz.engine.matte.shown_chunks(project, { other, _ => if shares(other, clip) { nz.engine.matte.whole_clip() } else { [] } })
+            for file in move shown { add_tracks(mut files, file.asset, tracks(marks, file.chunks)) }
+        }
+    }
+    files
+}
+
+/// Whether both clips show the same object of the same file.
+priv fn shares(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    let .Media(m) = a.content else { return false }
+    let .Media(n) = b.content else { return false }
+    if m.asset_id != n.asset_id { return false }
+    let .Some(own) = marks_of(a) else { return false }
+    let .Some(others) = marks_of(b) else { return false }
+    own.eq(others)
+}
+
+priv fn add_tracks(mut files: Vec<(nz.model.Asset, Vec<Track>)>, asset: nz.model.Asset, move tracks: Vec<Track>) {
+    let .Some(at) = files.find_index({ f => f.0.path == asset.path }) else {
+        files.push((asset.clone(), tracks))
+        return
+    }
+    for track in move tracks { reach(mut files[at].1, track) }
+}
+
+/// Adds `track`, or takes the one there as far as it goes.
+priv fn reach(mut tracks: Vec<Track>, move track: Track) {
+    if tracks.find_index({ t => same_track(t, track) }) is .Some(i) {
+        tracks[i].to = if track.backward { std.num.min(tracks[i].to, track.to) } else { std.num.max(tracks[i].to, track.to) }
+    } else {
+        tracks.push(track)
+    }
+}
+
+priv fn same_track(a: Track, b: Track) -> bool { a.backward == b.backward && a.mark == b.mark }
+
+/// Whether following `track` of the file at `path` as far as it goes is still of use to `project`: another mark may have
+/// taken over some of its frames, or all.
+pub fn wanted(project: nz.model.Project, path: str, track: Track) -> bool {
+    for file in needed(project) {
+        if file.0.path != path { continue }
+        for t in file.1 { if same_track(t, track) && (if t.backward { t.to <= track.to } else { t.to >= track.to }) { return true } }
+    }
+    false
+}
+
+/// The tracks that `chunks` of a file show. Who a frame follows changes only at a mark and half way between two.
+@overflow(wrap)
+fn tracks(marks: [nz.model.CutoutMark], chunks: [i64]) -> Vec<Track> {
+    let turns: Vec<i64> = [m.at_us for m in marks]
+    for i in 1..std.num.max(marks.len(), 1) { turns.push(middle(marks, i - 1)) }
+    let found: Vec<Track> = []
+    for chunk in chunks {
+        let (start, end) = (chunk * nz.engine.matte.CHUNK_US, (chunk + 1) * nz.engine.matte.CHUNK_US - 1)
+        let within: Vec<i64> = []
+        for turn in turns { for at in turn - 1..=turn + 1 { if at >= start && at <= end { within.push(at) } } }
+        within.push(start)
+        within.push(end)
+        for at in within {
+            if followed(marks, at) is .Some(way) { reach(mut found, Track { mark: marks[way.0].clone(), backward: way.1, to: chunk }) }
+        }
+    }
+    found
+}
+
+/// The project with the object of the clip `clip_id` alone, so nothing else counts as missing.
+pub fn only(project: nz.model.Project, clip_id: str) -> nz.model.Project {
+    let one = project.clone()
+    for track in mut one.tracks {
+        for clip in mut track.clips { if clip.id != clip_id { clip.edit_media { mut m => m.cutout = .None } } }
+    }
+    one
+}
+
+/// What `needed` asks for that is not made yet.
+pub fn missing(cache_dir: str, project: nz.model.Project) -> Vec<(nz.model.Asset, Vec<Track>)> needs { std.sys.Fs } {
+    let out: Vec<(nz.model.Asset, Vec<Track>)> = []
+    for file in needed(project) {
+        let some: Vec<Track> = []
+        for track in file.1 { if left(track, cache_dir, file.0) > 0 { some.push(track.clone()) } }
+        if !some.is_empty() { out.push((file.0.clone(), some)) }
+    }
+    out
+}
+
+/// How many chunks of `tracks` are not made yet.
+pub fn chunks_left(cache_dir: str, asset: nz.model.Asset, tracks: [Track]) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for track in tracks { n += left(track, cache_dir, asset) }
+    n
+}
+
+/// The tracks the timeline's frames at `times` show, as far as they show them, that are not made yet; the frame a mark
+/// lies in needs only the outline there.
+pub fn missing_at(cache_dir: str, project: nz.model.Project, times: [i64]) -> Vec<(nz.model.Asset, Vec<Track>)> needs { std.sys.Fs } {
+    let shown: Vec<i64> = [nz.engine.render.settled(project, t) for t in times]
+    let files: Vec<(nz.model.Asset, Vec<Track>)> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) { continue }
+        for t in shown {
+            for clip in nz.engine.render.visible_clips(track, t) {
+                let .Some(marks) = marks_of(clip) else { continue }
+                let .Some(asset) = project.clip_asset(clip) else { continue }
+                let at = shown_at(clip, asset, t)
+                let .Some(way) = followed(marks, at) else { continue }
+                let found = Track { mark: marks[way.0].clone(), backward: way.1, to: nz.engine.matte.chunk_of(at) }
+                let (key, name) = (nz.engine.media.file_key(asset.path), found.name(asset))
+                if marked_at(asset, found.mark, at) && nz.engine.files.exists(marked_path(cache_dir, key, name)) { continue }
+                if nz.engine.files.exists(chunk_path(cache_dir, key, name, found.to)) { continue }
+                if files.find_index({ f => f.0.path == asset.path }) is .Some(i) { files[i].1.push(found) } else { files.push((asset.to_owned(), [found])) }
+            }
+        }
+    }
+    files
+}
+
+/// Whether the file's time `at_us` shows the frame of a mark.
+@overflow(wrap)
+priv fn marked_at(asset: nz.model.Asset, mark: nz.model.CutoutMark, at_us: i64) -> bool { (mark.at_us - at_us).abs() <= near_us(asset) }
+
+/// The time in the file of `clip` that shows at `t_us` of the timeline.
+@overflow(wrap)
+pub fn shown_at(clip: nz.model.Clip, asset: nz.model.Asset, t_us: i64) -> i64 {
+    if asset.kind is .Image { return 0 }
+    std.num.clamp(nz.model.retime.source_time(clip, t_us), 0, std.num.max(asset.duration_us - 1, 0))
+}
+
+/// Held while the outlines of a file are made, so the app and an agent that follow one object share the work: the second
+/// finds the chunks of the first there. A failure of `progress`, asked while it waits, ends the wait.
+pub fn lock(cache_dir: str, asset: nz.model.Asset, progress: (f32) -> () fails E) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { nz.engine.Error, E } {
+    nz.engine.audio.lock_cache(nz.engine.files.join(folder(cache_dir), nz.engine.media.file_key(asset.path)), { p => progress(p)? })?
+}
+
+/// The time a track may stop at: the end of its last chunk, or on the way back the frame shown at its start.
+pub fn past(track: Track, t_us: i64) -> bool {
+    if track.backward { t_us <= track.to * nz.engine.matte.CHUNK_US } else { nz.engine.matte.chunk_of(t_us) > track.to }
+}
+
+/// The first chunk of a track that is not made yet, none when all are.
+pub fn next_chunk(cache_dir: str, asset: nz.model.Asset, track: Track) -> Option<i64> needs { std.sys.Fs } {
+    let (key, name) = (nz.engine.media.file_key(asset.path), track.name(asset))
+    for chunk in track.chunks() { if !nz.engine.files.exists(chunk_path(cache_dir, key, name, chunk)) { return .Some(chunk) } }
+    .None
+}
+
+/// The outline of one frame, before it is written: as stored in the file, at the size of its mattes.
+pub struct Outline { pub t_us: i64, pub alpha: Vec<u8>, pub seen: Seen }
+
+/// Writes the chunks of a track, whose frames come from the mark outwards.
+pub struct Writer {
+    priv dir: str,
+    priv key: str,
+    priv track: str,
+    priv backward: bool,
+    priv size: (u32, u32),
+    priv current: i64,
+    /// The frames of the current chunk so far, by time.
+    priv frames: Vec<nz.engine.matte.Kept>,
+    priv seen: Vec<u8>,
+}
+
+/// Starts at chunk `from_`: that of the mark, or the one after the last made.
+pub fn Writer.new(cache_dir: str, asset: nz.model.Asset, track: Track, size: (u32, u32), from_: i64) -> Writer needs { std.sys.Fs } fails { nz.engine.Error } {
+    std.sys.Fs.make_dir_all(folder(cache_dir)) catch { e => fail nz.engine.Error.from_io(e).within("CACHE_UNAVAILABLE: writing the object's outline") }
+    Writer { dir: cache_dir.clone(), key: nz.engine.media.file_key(asset.path), track: track.name(asset), backward: track.backward, size, current: from_, frames: [], seen: [] }
+}
+
+pub fn Writer.current(w: Writer) -> i64 { w.current }
+
+/// Writes the outline of the marked frame alone.
+pub fn Writer.marked(w: Writer, o: Outline) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    write(marked_path(w.dir, w.key, w.track), w.size, [nz.engine.matte.Kept { t_us: o.t_us, png: nz.engine.matte.encoded(o.alpha, w.size) }], [o.seen.byte()])?
+}
+
+/// Takes the next frame of the track; true once it finished a chunk.
+/// The frame that shows at the start of a chunk is in it too: on the way back it comes with the chunk before, forwards it is
+/// the last one of that chunk.
+pub fn Writer.add(mut w: Writer, o: Outline) -> bool needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let chunk = nz.engine.matte.chunk_of(o.t_us)
+    if w.backward && chunk > w.current { return false }
+    let frame = nz.engine.matte.Kept { t_us: o.t_us, png: nz.engine.matte.encoded(o.alpha, w.size) }
+    let finished = false
+    if w.backward {
+        w.frames.insert(0, frame) ?? ()
+        w.seen.insert(0, o.seen.byte()) ?? ()
+        while chunk < w.current {
+            write_current(w)?
+            w.frames.truncate(1)
+            w.seen.truncate(1)
+            w.current -= 1
+            finished = true
+        }
+        return finished
+    }
+    while chunk > w.current {
+        write_current(w)?
+        let gone = std.num.max(w.frames.len(), 1) - 1
+        w.frames.drop_front(gone)
+        w.seen.drop_front(gone)
+        w.current += 1
+        finished = true
+    }
+    if chunk < w.current {
+        w.frames.clear()
+        w.seen.clear()
+    }
+    w.frames.push(frame)
+    w.seen.push(o.seen.byte())
+    finished
+}
+
+/// Writes what is left up to chunk `to` once the file has no more frames, so nothing waits for them.
+pub fn Writer.finish(mut w: Writer, to: i64) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    while if w.backward { w.current >= to } else { w.current <= to } {
+        write_current(w)?
+        w.current += if w.backward { -1 } else { 1 }
+    }
+}
+
+priv fn write_current(w: Writer) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    write(chunk_path(w.dir, w.key, w.track, w.current), w.size, w.frames, w.seen)?
+}
+
+priv fn write(path: str, size: (u32, u32), frames: [nz.engine.matte.Kept], seen: [u8]) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    nz.engine.matte.write_chunk(path, MAGIC, size, frames, seen) catch { e => fail e.within("Writing the object's outline") }
+}

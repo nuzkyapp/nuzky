@@ -1,0 +1,13 @@
+namespace nz.engine.gpu
+
+/// Where in a stored picture a point of the upright one lies, both with sides from 0 to 1: the way an asset is shown,
+/// its rotation and then its mirroring.
+fn texture_uv(u: f32, v: f32, rotation: u32, mirror: bool) -> [f32; 2] {
+    let across = if mirror { 1.0 - u } else { u }
+    match rotation % 360 {
+        90 => [v, 1.0 - across]
+        180 => [1.0 - across, 1.0 - v]
+        270 => [1.0 - v, across]
+        _ => [across, v]
+    }
+}

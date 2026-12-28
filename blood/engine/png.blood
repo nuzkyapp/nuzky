@@ -1,0 +1,167 @@
+/// PNG files as the engine writes them, and the greyscale ones it reads back: `pkg/image` writes no greyscale, and leaves
+/// the alpha of an opaque picture out.
+namespace nz.engine.png
+
+/// What a pixel holds, 8 bits each.
+@derive(Copy, Eq, Show) enum Color { Grey, Rgba }
+
+fn Color.channels(c: Color) -> u64 { match c { .Grey => 1, .Rgba => 4 } }
+
+priv const SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+/// The signature, the header, one chunk of data and the end, without the data.
+priv const FRAMING: u64 = 57
+
+/// A picture as a file. `quick` writes a larger file in less time.
+fn encoded(pixels: [u8], width: u32, height: u32, color: Color, quick: bool) -> Vec<u8> {
+    let row = width.to_u64() * color.channels()
+    assert row > 0 && height > 0 && pixels.len() == row * height.to_u64()
+    let rows = std.Vec.zeroed_u8((row + 1) * height.to_u64())
+    let hint: u8 = 0
+    for y in 0..height.to_u64() {
+        let (from_, at) = (y * row, y * (row + 1))
+        let (line, above) = (pixels[from_..from_ + row], pixels[if y == 0 { 0 } else { from_ - row }..from_])
+        match color {
+            .Rgba => hint = image.png.filter_row_hint(line, above, false, hint, mut rows.slice_mut(at, at + 1 + row))
+            .Grey => if y == 0 {
+                rows.copy_from_slice(1, line, 0, row)
+            } else {
+                rows[at] = UP
+                differences(line, above, mut rows.slice_mut(at + 1, at + 1 + row))
+            }
+        }
+    }
+    let data: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_zlib_level_into(rows, if quick { 1 } else { 6 }, mut data)
+    let out = Vec.with_capacity<u8>(data.len() + FRAMING)
+    out.push_bytes(SIGNATURE)
+    let header: Vec<u8> = []
+    header.push_u32_be(width)
+    header.push_u32_be(height)
+    header.push(8)
+    header.push(match color { .Grey => 0, .Rgba => 6 })
+    header.push_bytes([0, 0, 0])
+    chunk(mut out, b"IHDR", header)
+    chunk(mut out, b"IDAT", data)
+    chunk(mut out, b"IEND", [])
+    out
+}
+
+priv const SUB: u8 = 1
+priv const UP: u8 = 2
+priv const AVERAGE: u8 = 3
+priv const PAETH: u8 = 4
+
+@overflow(wrap)
+priv fn differences(row: [u8], above: [u8], mut out: [u8]) {
+    let i: u64 = 0
+    while i + 16 <= row.len() {
+        std.simd.u8x16.store(std.simd.u8x16.load(row, i) - std.simd.u8x16.load(above, i), mut out, i)
+        i += 16
+    }
+    while i < row.len() {
+        out[i] = row[i] - above[i]
+        i += 1
+    }
+}
+
+priv fn chunk(mut out: Vec<u8>, name: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from_ = out.len()
+    out.push_bytes(name)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32(out.view_of()[from_..out.len()]))
+}
+
+/// The size and pixels of a greyscale picture of 8 bits, without interlacing and no larger than `longest` on a side; none
+/// for another one or a damaged file.
+fn grey(bytes: [u8], longest: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.len() < 33 || !bytes[0..8].eq(SIGNATURE) { return .None }
+    let size: Option<(u32, u32)> = .None
+    let data: Vec<u8> = []
+    let at: u64 = 8
+    while bytes.len() - at >= 12 {
+        let len = std.bytes.load_u32_be(bytes, at).to_u64()
+        if len > bytes.len() - at - 12 { return .None }
+        let (name, body) = (bytes[at + 4..at + 8], bytes[at + 8..at + 8 + len])
+        if std.hash.crc32(bytes[at + 4..at + 8 + len]) != std.bytes.load_u32_be(bytes, at + 8 + len) { return .None }
+        at += 12 + len
+        if name.eq(b"IHDR") {
+            if len != 13 || size is .Some(_) || !body[8..13].eq([8, 0, 0, 0, 0]) { return .None }
+            let (w, h) = (std.bytes.load_u32_be(body, 0), std.bytes.load_u32_be(body, 4))
+            if w == 0 || h == 0 || std.num.max(w, h) > longest { return .None }
+            size = .Some((w, h))
+        } else if name.eq(b"IDAT") {
+            data.push_bytes(body)
+        } else if name.eq(b"IEND") {
+            break
+        }
+    }
+    let .Some(found) = size else { return .None }
+    let (w, h) = found
+    let row = w.to_u64() + 1
+    let rows = Vec.with_capacity<u8>(row * h.to_u64())
+    let read = try std.compress.deflate.inflate_zlib_into(data, .{ max_out: row * h.to_u64() }, mut rows)
+    if read is .Err(_) || rows.len() != row * h.to_u64() { return .None }
+    let pixels = std.Vec.zeroed_u8(w.to_u64() * h.to_u64())
+    for y in 0..h.to_u64() {
+        let line = rows.view_of()[y * row..(y + 1) * row]
+        if !restored(line, mut pixels, y * w.to_u64()) { return .None }
+    }
+    .Some((w, h, pixels))
+}
+
+/// Writes the pixels of a row, stored after the filter it went through, to `at`, below the row before it.
+@overflow(wrap)
+priv fn restored(line: [u8], mut pixels: [u8], at: u64) -> bool {
+    let w = line.len() - 1
+    match line[0] {
+        0 => for i in 0..w { pixels[at + i] = line[i + 1] }
+        SUB => {
+            let left: u8 = 0
+            for i in 0..w {
+                left += line[i + 1]
+                pixels[at + i] = left
+            }
+        }
+        UP => {
+            if at == 0 {
+                for i in 0..w { pixels[i] = line[i + 1] }
+                return true
+            }
+            let i: u64 = 0
+            while i + 16 <= w {
+                std.simd.u8x16.store(std.simd.u8x16.load(line, i + 1) + std.simd.u8x16.load(pixels, at - w + i), mut pixels, at + i)
+                i += 16
+            }
+            while i < w {
+                pixels[at + i] = line[i + 1] + pixels[at - w + i]
+                i += 1
+            }
+        }
+        AVERAGE => {
+            let left: u32 = 0
+            for i in 0..w {
+                let above: u32 = if at == 0 { 0 } else { pixels[at - w + i].to_u32() }
+                left = (line[i + 1].to_u32() + (left + above) / 2) & 255
+                pixels[at + i] = left.to_u8()
+            }
+        }
+        PAETH => {
+            let (left, corner) = (0i32, 0i32)
+            for i in 0..w {
+                let above: i32 = if at == 0 { 0 } else { pixels[at - w + i].to_i32() }
+                left = (line[i + 1].to_i32() + nearest(left, above, corner)) & 255
+                corner = above
+                pixels[at + i] = left.to_u8()
+            }
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn nearest(left: i32, above: i32, corner: i32) -> i32 {
+    let guess = left + above - corner
+    let (a, b, c) = ((guess - left).abs(), (guess - above).abs(), (guess - corner).abs())
+    if a <= b && a <= c { left } else if b <= c { above } else { corner }
+}

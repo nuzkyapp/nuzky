@@ -1,0 +1,40 @@
+/// Which clips a picture of the timeline shows.
+namespace nz.engine.render
+
+/// The moment whose clips a picture at `t_us` shows: the edge of a clip up to `NEAR_US` later, so rounded times never
+/// show a clip for one picture past its cut. The end of the timeline is no such edge: the last clip shows until then.
+@overflow(wrap)
+fn settled(project: nz.model.Project, t_us: i64) -> i64 {
+    let end = project.duration_us()
+    let found: Option<i64> = .None
+    for track in project.tracks {
+        for clip in track.clips {
+            let edges: [i64; 2] = [clip.start_us, clip.end_us()]
+            for at in edges {
+                if t_us < at && at <= t_us + nz.model.retime.NEAR_US && at < end { found = .Some(std.num.max(found ?? at, at)) }
+            }
+        }
+    }
+    found ?? t_us
+}
+
+/// The clip a track shows at `t_us`, or both sides of its transition, the outgoing one first.
+fn visible_clips(track: nz.model.Track, t_us: i64) -> Vec<view nz.model.Clip> from { track } {
+    let out: Vec<view nz.model.Clip> = []
+    if track.hidden || track.kind is .Audio { return out }
+    if nz.model.effects.transition_at(track, t_us) is .Some(playing) {
+        let before: view nz.model.Clip = track.clips[playing.0 - 1]
+        out.push(before)
+        let after: view nz.model.Clip = track.clips[playing.0]
+        out.push(after)
+        return out
+    }
+    for i in 0..track.clips.len() {
+        let clip: view nz.model.Clip = track.clips[i]
+        if clip.contains(t_us) {
+            out.push(clip)
+            break
+        }
+    }
+    out
+}

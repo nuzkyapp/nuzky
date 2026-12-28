@@ -1,0 +1,260 @@
+/// Enhance: a small or old video or photo plays from an enlarged, sharper copy that a model made of it. The original stays
+/// as it is and shows again the moment the setting is off.
+///
+/// Only what clips show is copied, in the same 2 s chunks of source time as person mattes (`nz.engine.matte`), each a file
+/// of its own, so a trim adds chunks and a stopped job goes on where it was. A copy keeps the original's frame times and
+/// stored orientation, as preview proxies do (`nz.engine.proxy`), so the two swap without moving a cut. Until all a clip
+/// shows is copied, it shows the original; an export makes the rest first (`nz.engine.matte.check`).
+namespace nz.engine.enhance
+
+/// Raised whenever copies are made differently, so ones made before are made again.
+pub const ENHANCE_VERSION: str = "e2"
+/// Edges at least this many times as steep as in a plain enlargement read as sharper.
+pub const HELPS: f32 = 1.15
+/// How many times larger the copy is than the original.
+pub const ENLARGED: u32 = 2
+
+fn folder(dir: str) -> str { nz.engine.files.join(dir, "enhanced") }
+
+priv fn extension(kind: nz.model.AssetKind) -> str { if kind is .Image { "png" } else { "mp4" } }
+
+/// Names are `<size>-<time>-<path hash>.<chunk>.<version>.<mp4 or png>`, after the file as it is now.
+fn chunk_path(dir: str, key: str, chunk: i64, kind: nz.model.AssetKind) -> str {
+    nz.engine.files.join(folder(dir), "$key.$chunk.$ENHANCE_VERSION.${extension(kind)}")
+}
+
+/// How much steeper the edges of a chunk became, as text beside it.
+fn gain_path(dir: str, key: str, chunk: i64) -> str { nz.engine.files.join(folder(dir), "$key.$chunk.$ENHANCE_VERSION.gain") }
+
+/// The size of the copy, always even as H.264 needs.
+pub fn enlarged(size: (u32, u32)) -> (u32, u32) { (size.0 * ENLARGED, size.1 * ENLARGED) }
+
+/// Why a file cannot be enhanced: what the project knows of it, and what only the file itself tells. HDR pictures and
+/// transparent video stay as recorded.
+pub fn unfit_file(asset: nz.model.Asset) -> Option<str> needs { nz.ff.Ff } {
+    if nz.model.enhance.unfit(asset) is .Some(reason) { return .Some(reason) }
+    if nz.engine.media.is_hdr(asset.path) ?? false { return .Some("HDR footage can't be enhanced yet; its brightness would be lost") }
+    if !(asset.kind is .Video) { return .None }
+    let .Ok(decoder) = move (try nz.engine.media.VideoDecoder.open(asset.path)) else { return .None }
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    if decoder.has_alpha() { .Some("Video with transparency can't be enhanced") } else { .None }
+}
+
+/// Each file that a drawn enhanced clip shows, with the chunks of it that clips show.
+pub fn needed(project: nz.model.Project) -> Vec<nz.engine.matte.Wanted> {
+    nz.engine.matte.shown_chunks(project, { clip, asset =>
+        if nz.model.enhance.is_on(clip) && nz.model.enhance.unfit(asset) is .None { nz.engine.matte.whole_clip() } else { [] }
+    })
+}
+
+/// What `needed` asks for that is not made yet.
+pub fn missing(cache_dir: str, project: nz.model.Project) -> Vec<nz.engine.matte.Wanted> needs { std.sys.Fs } {
+    nz.engine.matte.unmade(needed(project), { asset, key, chunk => chunk_path(cache_dir, key, chunk, asset.kind) })
+}
+
+/// The first of `chunks` of `asset` that is not made yet, which a job making them works on.
+pub fn next_chunk(cache_dir: str, asset: nz.model.Asset, chunks: [i64]) -> Option<i64> needs { std.sys.Fs } {
+    let key = nz.engine.media.file_key(asset.path)
+    for chunk in chunks { if !nz.engine.files.exists(chunk_path(cache_dir, key, chunk, asset.kind)) { return .Some(chunk) } }
+    .None
+}
+
+/// The project with only the clips `clip_ids`, enhanced: what enhancing them would need.
+pub fn only(project: nz.model.Project, clip_ids: [str]) -> nz.model.Project {
+    let own = project.clone()
+    for track in mut own.tracks {
+        for clip in mut track.clips {
+            let on = false
+            for id in clip_ids { if id == clip.id { on = true } }
+            clip.edit_media { mut m => m.enhance = on }
+        }
+    }
+    own
+}
+
+/// The project with every clip showing its original, for a look that does not wait for the copies.
+pub fn off(project: nz.model.Project) -> nz.model.Project { only(project, []) }
+
+/// The project with only the clips that the frame at `t_us` shows enhanced.
+pub fn around(project: nz.model.Project, t_us: i64) -> nz.model.Project { within(project, t_us, nz.engine.render.settled(project, t_us)) }
+
+/// The project with only the clips enhanced that show at some moment from `from_us` to `to_us`, both included.
+fn within(project: nz.model.Project, from_us: i64, to_us: i64) -> nz.model.Project {
+    let own = project.clone()
+    for t in 0..project.tracks.len() {
+        let track: view nz.model.Track = project.tracks[t]
+        let main = track.id == nz.model.edit.MAIN_TRACK
+        for i in 0..track.clips.len() {
+            let clip: view nz.model.Clip = track.clips[i]
+            let starts = clip.start_us
+            if main && nz.model.effects.transition_window(clip) is .Some(window) { starts = std.num.min(window.0, starts) }
+            let there = starts <= to_us && from_us < nz.engine.matte.shown_until(track.clips, i, main)
+            if !there { own.tracks[t].clips[i].edit_media { mut m => m.enhance = false } }
+        }
+    }
+    own
+}
+
+/// How many pictures of `asset` the `chunks` hold.
+@overflow(wrap)
+pub fn pictures(asset: nz.model.Asset, chunks: [i64]) -> f64 {
+    if asset.kind is .Image { return 1.0 }
+    let (chunk_us, shown): (i64, i64) = (nz.engine.matte.CHUNK_US, 0)
+    for c in chunks { shown += std.num.min((c + 1) * chunk_us, asset.duration_us) - c * chunk_us }
+    std.f64.max(std.num.max(shown, 0).to_f64() / 1e6 * (if asset.fps > 1.0 { asset.fps } else { 30.0 }), 1.0)
+}
+
+/// How much steeper the edges of what the clip shows became, on average; `.None` while nothing of it is made.
+pub fn gain(cache_dir: str, project: nz.model.Project, clip_id: str) -> Option<f32> needs { std.sys.Fs } {
+    let files = needed(only(project, [clip_id.clone()]))
+    if files.is_empty() { return .None }
+    let key = nz.engine.media.file_key(files[0].asset.path)
+    let (sum, count): (f32, f32) = (0.0, 0.0)
+    for chunk in files[0].chunks {
+        let text = std.sys.Fs.read_text(gain_path(cache_dir, key, chunk)) catch {
+            std.sys.IoError { .. } => continue,
+            std.Malformed { .. } => continue,
+        }
+        let .Ok(one) = (try std.num.parse_f32(nz.unicode.trim(text))) else { continue }
+        if !one.is_finite() { continue }
+        sum += one
+        count += 1.0
+    }
+    if count > 0.0 { .Some(sum / count) } else { .None }
+}
+
+/// An enhanced picture: RGBA pixels of the size `enlarged` gives, and how much steeper its edges are than those of a plain
+/// enlargement.
+pub struct Made { pub rgba: Vec<u8>, pub gain: f32 }
+
+/// The picture `asset` shows at `at_us`, as RGBA pixels in the file's own orientation, and its size.
+pub fn picture_at(asset: nz.model.Asset, at_us: i64) -> (Vec<u8>, (u32, u32)) needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if unfit_file(asset) is .Some(reason) { fail nz.engine.Error.new("CANNOT_ENHANCE: $reason") }
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let (size, at) = (decoder.source_size(), std.num.max(at_us, 0))
+    decoder.seek(at)?
+    let .Some(picture) = decoder.picture_at(at)? else { fail nz.engine.Error.new("${asset.name} has no picture there") }
+    defer nz.engine.media.Picture.close(move picture)
+    let nz.engine.media.RgbaFrame { image, .. } = decoder.convert(picture, size.0, size.1)?
+    (image.data, size)
+}
+
+/// Makes the `chunks` of `asset`'s enhanced copy that are not made yet, from the file itself. Other callers for the same
+/// file wait for this one. A failure of `progress` stops it and leaves the finished chunks, never half of one. `enhance`
+/// enhances one picture, RGBA pixels in the file's own orientation and their size; `true` when it does not follow the one
+/// before.
+pub fn prepare(
+    cache_dir: str, asset: nz.model.Asset, chunks: [i64], enhance: ([u8], (u32, u32), bool) -> Made fails E, progress: (f32) -> () fails E,
+) needs { nz.engine.matte.Making } fails { nz.engine.Error, E } {
+    let key = nz.engine.media.file_key(asset.path)
+    let lock = nz.engine.audio.lock_cache(nz.engine.files.join(folder(cache_dir), key), { p => progress(p)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    let todo: Vec<i64> = []
+    for chunk in chunks { if !nz.engine.files.exists(chunk_path(cache_dir, key, chunk, asset.kind)) { todo.push(chunk) } }
+    if todo.is_empty() { return }
+    if unfit_file(asset) is .Some(reason) { fail nz.engine.Error.new("CANNOT_ENHANCE: $reason") }
+    remove_older(cache_dir, key)
+    let into = Into { dir: cache_dir.clone(), key: key.clone() }
+    if asset.kind is .Image {
+        let (picture, size) = picture_at(asset, 0)?
+        progress(0.0)?
+        let made = enhance(picture, size, true)?
+        into.keep_image(made, enlarged(size))?
+        return
+    }
+    let (total, done): (f64, f64) = (pictures(asset, todo), 0.0)
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let size = decoder.source_size()
+    for run in nz.engine.matte.runs_of(todo) {
+        let copying = Copying.new(into, mut decoder, run)?
+        defer Copying.close(move copying)
+        while copying.next_picture(mut decoder)? is .Some(picture) {
+            if copying.before_run { progress(std.f64.min(done / total, 1.0).to_f32())? }
+            let made = enhance(picture, size, copying.fresh)?
+            let kept = !copying.before_run
+            copying.take(made)?
+            if kept {
+                done += 1.0
+                progress(std.f64.min(done / total, 1.0).to_f32())?
+            }
+        }
+        copying.finish()?
+    }
+}
+
+/// Removes the copies of earlier versions of the file or of this format: nothing reads them any more.
+priv fn remove_older(cache_dir: str, key: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder(cache_dir)) catch { std.sys.IoError { .. } => return }
+    for one in entries {
+        let ours = one.name.starts_with("$key.") && one.name.contains(".$ENHANCE_VERSION.")
+        if ours || one.name.starts_with(".") || one.name.ends_with(".lock") { continue }
+        if nz.engine.proxy.source_of(one.name) == nz.engine.proxy.source_of(key) { nz.engine.files.discard(nz.engine.files.join(folder(cache_dir), one.name)) }
+    }
+}
+
+/// A picture as a PNG file, its transparency kept.
+pub fn png(rgba: [u8], w: u32, h: u32) -> Vec<u8> fails { nz.engine.Error } {
+    if w == 0 || h == 0 || rgba.len() != w.to_u64() * h.to_u64() * 4 {
+        fail nz.engine.Error { message: "Encoding the PNG", causes: ["${rgba.len()} bytes are no picture of ${w}x$h"] }
+    }
+    nz.engine.png.encoded(rgba, w, h, .Rgba, false)
+}
+
+/// The enhanced copies a renderer reads.
+pub struct Copies { priv dir: str, priv whole: Set<str> }
+
+pub fn Copies.new(dir: str) -> Copies { Copies { dir: dir.clone(), whole: std.Set.new<str>() } }
+
+/// The copy `clip` shows, once all it shows is made.
+pub fn Copies.find(mut c: Copies, project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset) -> Option<Enhanced> needs { std.sys.Fs } {
+    if !nz.model.enhance.is_on(clip) || nz.model.enhance.unfit(asset) is .Some(_) { return .None }
+    let key = nz.engine.media.file_key(asset.path)
+    let (first, last): (i64, i64) = (0, 0)
+    if !(asset.kind is .Image) {
+        let (a, b) = span_of(project, clip, asset)
+        first = nz.engine.matte.chunk_of(a)
+        last = nz.engine.matte.chunk_of(b)
+    }
+    let run = "$key $first $last"
+    if !c.whole.contains(run) {
+        for back in 0..=last - first { if !nz.engine.files.exists(chunk_path(c.dir, key, last - back, asset.kind)) { return .None } }
+        let _ = c.whole.insert(run)
+    }
+    .Some(Enhanced { dir: c.dir.clone(), key, first, last, kind: asset.kind })
+}
+
+priv fn span_of(project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset) -> (i64, i64) {
+    for track in project.tracks {
+        let .Some(i) = track.clips.find_index({ c => c.id == clip.id }) else { continue }
+        return nz.engine.matte.shown_span(track.clips, i, asset, track.id == nz.model.edit.MAIN_TRACK)
+    }
+    let alone: Vec<nz.model.Clip> = [clip.clone()]
+    nz.engine.matte.shown_span(alone, 0, asset, false)
+}
+
+/// An enhanced copy a decoder reads instead of the original: its chunks from the first to the last the clip shows.
+@derive(Eq, Show) pub struct Enhanced { priv dir: str, priv key: str, priv first: i64, priv last: i64, priv kind: nz.model.AssetKind }
+
+/// What tells its decoder from the original's, and from that of another part of the copy: one that read to the end of its
+/// part takes it for the end of the video.
+pub fn Enhanced.id(e: Enhanced) -> str { "${chunk_path(e.dir, e.key, e.first, e.kind)}#${e.first}-${e.last}" }
+
+/// Nothing of the copy is before it.
+pub fn Enhanced.start_us(e: Enhanced) -> i64 { e.first * nz.engine.matte.CHUNK_US }
+
+/// The still to open in place of an image; `.None` for a video, whose files are `Enhanced.pieces`.
+pub fn Enhanced.still(e: Enhanced) -> Option<str> { if e.kind is .Image { .Some(chunk_path(e.dir, e.key, 0, e.kind)) } else { .None } }
+
+/// The files of a video's copy, for a decoder that starts with the one of `Enhanced.first_piece`.
+fn Enhanced.pieces(e: Enhanced) -> nz.engine.media.Pieces {
+    nz.engine.media.Pieces.new(nz.engine.matte.CHUNK_US, nz.engine.files.join(folder(e.dir), "${e.key}."), ".$ENHANCE_VERSION.${extension(e.kind)}")
+}
+
+fn Enhanced.first_piece(e: Enhanced) -> i64 { e.first }
+
+pub fn Enhanced.open(e: Enhanced) -> nz.engine.media.VideoDecoder needs { nz.ff.Ff } fails { nz.engine.Error } {
+    if e.still() is .Some(path) { return nz.engine.media.VideoDecoder.open(path)? }
+    nz.engine.media.VideoDecoder.open_pieces(e.pieces(), e.first)?
+}

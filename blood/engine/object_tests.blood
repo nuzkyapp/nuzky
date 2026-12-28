@@ -1,0 +1,27 @@
+namespace nz.engine.object
+
+priv fn mark(at_us: i64, there: bool) -> nz.model.CutoutMark {
+    let point: Vec<nz.model.XY> = [nz.model.XY { x: 0.5, y: 0.5 }]
+    if there { nz.model.CutoutMark { at_us, add: point, remove: [] } } else { nz.model.CutoutMark { at_us, add: [], remove: point } }
+}
+
+test "a frame follows the nearest mark and none where the object is gone" {
+    let marks: Vec<nz.model.CutoutMark> = [mark(1_000, true), mark(5_000, true), mark(7_000, false), mark(9_000, true)]
+    let expected: Vec<(i64, Option<(u64, bool)>)> = [
+        (0, .Some((0, true))), (1_000, .Some((0, false))), (2_999, .Some((0, false))),
+        (3_000, .Some((1, true))), (5_000, .Some((1, false))), (6_999, .Some((1, false))),
+        (7_000, .None), (7_001, .Some((3, true))), (9_000, .Some((3, false))),
+    ]
+    for (at, way) in expected { std.test.assert_msg(followed(marks, at) == way, "at $at") }
+    assert followed(marks.view_of()[2..3], 8_000) is .None
+}
+
+/// Correcting a frame must not make the ones nearer to another mark again.
+test "another mark leaves the tracks of the others as they were" {
+    let chunks: Vec<i64> = [c for c in 0..=9i64]
+    let one = tracks([mark(0, true)], chunks)
+    assert one == [Track { mark: mark(0, true), backward: false, to: 9 }]
+    let two = tracks([mark(0, true), mark(12_000_000, true)], chunks)
+    let reach: Vec<(i64, bool, i64)> = [(t.mark.at_us, t.backward, t.to) for t in two]
+    assert reach == [(0, false, 2), (12_000_000, true, 3), (12_000_000, false, 9)]
+}

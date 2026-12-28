@@ -1,0 +1,33 @@
+namespace nz.engine.png
+
+priv fn noise(n: u64) -> Vec<u8> {
+    let (out, seed): (Vec<u8>, nz.engine.qa.Rng) = ([], .{ at: 88172645463325252 })
+    for i in 0..n { out.push(if i % 97 < 40 { 255 } else { seed.next().to_u8() }) }
+    out
+}
+
+test "a greyscale picture reads back as written and as other programs write it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-png")?
+        defer dir.close_quiet()
+        for (w, h) in [(2u32, 2u32), (15, 9), (16, 40), (541, 303)] {
+            let pixels = noise(w.to_u64() * h.to_u64())
+            let own = encoded(pixels, w, h, .Grey, true)
+            assert grey(own, 960) == .Some((w, h, pixels.clone()))
+            assert grey(own.view_of()[0..own.len() - 20], 960) is .None && grey(own, w - 1) is .None
+            let file = dir.join("own-$w.png")?
+            nz.engine.files.write(file, own)?
+            assert nz.engine.qa.frames(file, ["-pix_fmt", "gray"]) == pixels
+            let mixed = dir.join("mixed-$w.png")?
+            for filter in ["none", "sub", "up", "avg", "paeth", "mixed"] {
+                nz.engine.qa.ff(["-i", file.clone(), "-pred", filter.clone(), "-pix_fmt", "gray"], mixed)
+                std.test.assert_msg(grey(std.sys.Fs.read(mixed)?, 960) == .Some((w, h, pixels.clone())), "$filter ${w}x$h")
+            }
+        }
+        let color = noise(120 * 80 * 4)
+        let file = dir.join("color.png")?
+        nz.engine.files.write(file, nz.engine.enhance.png(color, 120, 80)?)?
+        assert nz.engine.qa.frames(file, ["-pix_fmt", "rgba"]) == color
+        assert (try nz.engine.enhance.png(color, 120, 81)) is .Err(_)
+    }
+}

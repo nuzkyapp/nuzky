@@ -1,0 +1,165 @@
+namespace nz.engine.object
+
+/// Chunks a renderer keeps read.
+priv const KEPT_CHUNKS: u64 = 8
+
+/// The outline given for a frame, by its file and whether the object is taken out.
+priv linear struct Given { path: str, t_us: i64, remove: bool, held: nz.engine.pictures.Held }
+
+priv fn let_go(move given: Vec<Given>) {
+    std.Vec.drain_with(move given) { move g => {
+        let Given { held, .. } = move g
+        nz.engine.pictures.Held.close(move held)
+    } }
+}
+
+/// Outlines as the renderer reads them, keeping the chunks it read last.
+pub linear struct Objects {
+    priv dir: str,
+    priv chunks: Map<str, nz.engine.matte.Chunk>,
+    /// The last outlines given, so a paused frame drawn again uploads nothing new.
+    priv last: Vec<Given>,
+}
+
+/// What a clip shows of its object in one frame: `Kept` is white RGBA with what the clip keeps in alpha, as stored in the
+/// file. `Gone` is an object that is not in the picture: nothing of it stays, or all of it when the object is taken out.
+pub linear enum Shown { Kept { held: nz.engine.pictures.Held }, Gone, Missing }
+
+/// The picture of `Kept`; `.None` for the others, which `Shown.is_gone` tells apart.
+pub fn Shown.kept(move s: Shown) -> Option<nz.engine.pictures.Held> {
+    match move s { .Kept { held } => .Some(move held), .Gone => .None, .Missing => .None }
+}
+
+pub fn Shown.is_gone(s: Shown) -> bool { s is .Gone }
+
+pub fn Objects.new(dir: str) -> Objects {
+    Objects { dir: dir.clone(), chunks: std.Map.new<str, nz.engine.matte.Chunk>(), last: std.Vec.new_linear<Given>() }
+}
+
+pub fn Objects.close(move o: Objects) {
+    let Objects { last, .. } = move o
+    let_go(move last)
+}
+
+/// What the frame of `asset` the decoder gave at `t_us` for the file's time `at_us` keeps under `cutout`.
+pub fn Objects.shown(mut o: Objects, asset: nz.model.Asset, cutout: nz.model.Cutout, at_us: i64, t_us: i64) -> Shown needs { std.sys.Fs } {
+    let .Object { marks, remove } = cutout else { return .Missing }
+    let .Some(way) = followed(marks, at_us) else { return .Gone }
+    let mark: view nz.model.CutoutMark = marks[way.0]
+    let (key, name) = (nz.engine.media.file_key(asset.path), track_name(asset, mark, way.1))
+    let (shown, own) = (nz.engine.matte.chunk_of(at_us), nz.engine.matte.chunk_of(t_us))
+    let places: Vec<str> = [chunk_path(o.dir, key, name, shown)]
+    if own != shown { places.push(chunk_path(o.dir, key, name, own)) }
+    if marked_at(asset, mark, at_us) { places.push(marked_path(o.dir, key, name)) }
+    for path in places { if move read(mut o, path, t_us, remove) is .Some(held) { return .Kept { held: move held } } }
+    .Missing
+}
+
+/// The object's own outline in a frame, whichever way the clip uses it, when it is made.
+pub fn Objects.outline(mut o: Objects, asset: nz.model.Asset, marks: [nz.model.CutoutMark], at_us: i64) -> Option<nz.engine.pictures.Held> needs { std.sys.Fs } {
+    Shown.kept(o.shown(asset, nz.model.Cutout.Object { marks: marks.to_vec(), remove: false }, at_us, at_us))
+}
+
+priv fn read(mut o: Objects, path: str, t_us: i64, remove: bool) -> Option<nz.engine.pictures.Held> needs { std.sys.Fs } {
+    let place = o.last.find_index({ g => g.t_us == t_us && g.remove == remove && g.path == path })
+    if place is .Some(i) { return .Some(o.last.view_linear()[i].held.share()) }
+    if o.chunks.len() > KEPT_CHUNKS { o.chunks.clear() }
+    if !o.chunks.contains(path) { o.chunks.insert(path.clone(), nz.engine.matte.Chunk.read(path, MAGIC)?) }
+    let chunk = o.chunks.get_view(path)?
+    let found = chunk.alpha(t_us, false)
+    let whole = if found is .Some(_) { found? } else { chunk.first()? }
+    let held = nz.engine.pictures.Held.new(if remove { without(whole) } else { whole }, .Sdr)
+    if o.last.len_linear() > KEPT_CHUNKS { let_go(std.mem.replace(mut o.last, std.Vec.new_linear<Given>())) }
+    o.last.push_linear(Given { path: path.clone(), t_us, remove, held: held.share() })
+    .Some(move held)
+}
+
+/// White RGBA whose alpha is what `image` leaves out.
+pub fn without(image: nz.gpu.Image) -> nz.gpu.Image {
+    nz.engine.matte.white([255 - image.data[i * 4 + 3] for i in 0..image.data.len() / 4], image.width, image.height)
+}
+
+/// The alpha of `a` where `b` lets it through; `a` when they are not of one size.
+fn both(a: nz.gpu.Image, b: nz.gpu.Image) -> nz.gpu.Image {
+    if (a.width, a.height) != (b.width, b.height) { return a.clone() }
+    let alpha: Vec<u8> = [(a.data[i * 4 + 3].to_u32() * b.data[i * 4 + 3].to_u32() / 255).to_u8() for i in 0..a.data.len() / 4]
+    nz.engine.matte.white(alpha, a.width, a.height)
+}
+
+/// The times of a chunk's frames with how the object was seen in them, read without the outlines.
+priv fn seen_in(path: str) -> Option<Vec<(i64, Seen)>> needs { std.sys.Fs } {
+    let .Ok(file) = move (try std.sys.Fs.open(path, .Read)) else { return .None }
+    defer std.sys.Fs.close_quiet(move file)
+    let .Ok(head) = (try std.sys.Fs.read_exact_at(file, 0, 16)) else { return .None }
+    let count = std.bytes.load_u32_le(head, 12).to_u64()
+    if !head.view_of()[0..4].eq(MAGIC) || count > nz.engine.matte.MAX_FRAMES { return .None }
+    let .Ok(table) = (try std.sys.Fs.read_exact_at(file, 16, count * 12)) else { return .None }
+    let .Ok(stat) = (try nz.engine.files.metadata(path)) else { return .None }
+    let size = stat.len
+    if size < 16 + count * 13 { return .None }
+    let .Ok(seen) = (try std.sys.Fs.read_exact_at(file, size - count, count)) else { return .None }
+    .Some([(std.bytes.load_u64_le(table, i * 12).to_i64(), Seen.from_byte(seen[i])) for i in 0..count])
+}
+
+/// What was read of a chunk made before.
+priv fn seen_of(path: str) -> Option<Vec<(i64, Seen)>> needs { std.sys.Fs, nz.engine.Kept } {
+    if nz.engine.kept({ mut s => s.seen_objects.lookup_str(path) }) is .Some(known) { return .Some(known) }
+    let seen = seen_in(path)?
+    nz.engine.kept { mut s => {
+        if s.seen_objects.len() > 2_000 { s.seen_objects.clear() }
+        s.seen_objects.insert(path.clone(), seen.clone())
+    } }
+    .Some(seen)
+}
+
+/// Where following a clip's object needs a look, on the timeline, in what is made of it.
+@derive(Eq, Show) pub struct Report {
+    /// From and to where the model is not sure of the outline.
+    pub unsure: Vec<(i64, i64)>
+    /// From and to where it does not see the object though no mark says it is gone.
+    pub gone: Vec<(i64, i64)>
+}
+
+/// Parts shorter than this are not worth a look, and those closer together are one.
+priv const WORTH_US: i64 = 150_000
+priv const APART_US: i64 = 400_000
+
+/// The report of a clip with an object; `.None` without one.
+@overflow(wrap)
+pub fn report(cache_dir: str, project: nz.model.Project, clip: nz.model.Clip) -> Option<Report> needs { nz.engine.matte.Looking } {
+    let marks = marks_of(clip)?
+    let asset = project.clip_asset(clip)?
+    let key = nz.engine.media.file_key(asset.path)
+    let frame = project.frame_duration_us()
+    let step = std.num.max(std.f64.round(frame).to_i64(), 1)
+    let frames = if asset.kind is .Image { 1 } else { std.num.max(clip.duration_us / step, 1) }
+    let (unsure, gone): (Vec<(i64, i64)>, Vec<(i64, i64)>) = ([], [])
+    let (read, seen): (str, Vec<(i64, Seen)>) = ("", [])
+    let names: Vec<(u64, bool, str)> = []
+    for i in 0..frames {
+        let t = clip.start_us + std.f64.round(i.to_f64() * frame).to_i64()
+        let at = shown_at(clip, asset, t)
+        let .Some(way) = followed(marks, at) else { continue }
+        let place = names.find_index({ n => n.0 == way.0 && n.1 == way.1 }) ?? names.len()
+        if place == names.len() { names.push((way.0, way.1, track_name(asset, marks[way.0], way.1))) }
+        let path = chunk_path(cache_dir, key, names[place].2, nz.engine.matte.chunk_of(at))
+        if path != read {
+            seen = seen_of(path) ?? []
+            read = path
+        }
+        let shown = std.num.max(seen.view_of().partition_point({ s => s.0 <= at }), 1) - 1
+        if shown >= seen.len() { continue }
+        if seen[shown].1 is .Unsure { add_part(mut unsure, t, step) }
+        if seen[shown].1 is .Gone { add_part(mut gone, t, step) }
+    }
+    let least = std.num.min(WORTH_US, clip.duration_us)
+    unsure.retain { p => p.1 - p.0 >= least }
+    gone.retain { p => p.1 - p.0 >= least }
+    .Some(Report { unsure, gone })
+}
+
+@overflow(wrap)
+priv fn add_part(mut parts: Vec<(i64, i64)>, t: i64, step: i64) {
+    let n = parts.len()
+    if n > 0 && t <= parts[n - 1].1 + APART_US { parts[n - 1].1 = t + step } else { parts.push((t, t + step)) }
+}

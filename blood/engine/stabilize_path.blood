@@ -1,0 +1,351 @@
+/// The steady camera of a stretch of a video: where its frames would lie had the camera moved smoothly, or not at all, and
+/// how far they are enlarged so no edge of a moved frame shows. The turn and zoom are smoothed first, then the shift left
+/// once they are steady, so a tripod's picture stays exactly where it is. The zoom is one for the whole stretch, the least
+/// that covers its frames; where some moved too far for the largest one allowed, the steady camera follows those just
+/// enough.
+namespace nz.engine.stabilize.path
+
+/// The largest zoom at strength 0 and at 1, and to stand still.
+const LEAST_ZOOM: f64 = 1.05
+const MOST_ZOOM: f64 = 1.25
+priv const TRIPOD_ZOOM: f64 = 1.35
+/// The speed of a sway, in Hz, half of which stays at strength 0; at strength 1 it is `SLOWEST` times that.
+priv const SWAY_HZ: f64 = 1.0
+priv const SLOWEST: f64 = 0.06
+/// The shares of the zoom's room that turning and zooming the frames may take, so shifting them keeps the rest.
+priv const TURN_SHARE: f64 = 0.4
+priv const ZOOM_SHARE: f64 = 0.15
+/// The share of the frames that decide the zoom when some moved too far for it, so one quick swing of the camera does not
+/// enlarge a whole clip.
+priv const MOST_FRAMES: f64 = 0.9
+priv const ROUNDS: u64 = 30
+
+/// A frame's time in seconds and how it moved since the one before.
+@derive(Copy) struct Frame { at: f64, moved: nz.engine.stabilize.motion.Moved }
+
+/// The steady camera of a stretch.
+struct Steady {
+    /// From the steady picture to each frame, about the middle with the longer side as 1.
+    warps: Vec<nz.engine.stabilize.motion.Similar>,
+    zoom: f64 = 1.0,
+    /// Whether it stands still, as a tripod was asked for and the frames allow.
+    still: bool = false,
+    /// How much the picture shakes as recorded and steady: the root mean square of `jerk`.
+    shake: [f64; 2] = [0.0, 0.0],
+}
+
+/// The steady camera of `frames`, of a picture whose half width and height are `half` with the longer side as 1.
+fn steady(frames: [Frame], half: [f64; 2], how: nz.model.Stabilize) -> Steady {
+    let strength: f64 = match how {
+        .None => return Steady { warps: [nz.engine.stabilize.motion.Similar.still() for _ in frames] }
+        .Smooth { strength } => std.f32.clamp(strength, 0.0, 1.0).to_f64()
+        .Tripod => 1.0
+    }
+    let shots = shots(frames)
+    if how is .Tripod {
+        let moves: Vec<Move> = []
+        for shot in shots { standing(frames[shot.0..shot.1], mut moves) }
+        let zoom = zoom_for(moves, half, 1.0)
+        if zoom <= TRIPOD_ZOOM { return finished(frames, moves, half, zoom, true) }
+    }
+    let largest = LEAST_ZOOM + (MOST_ZOOM - LEAST_ZOOM) * strength
+    let sway = SWAY_HZ * std.f64.pow(SLOWEST, strength)
+    let free: Vec<Move> = []
+    for shot in shots { smooth(frames[shot.0..shot.1], half, sway, .None, mut free) }
+    let zoom = zoom_for(free, half, 1.0)
+    if zoom <= largest { return finished(frames, free, half, zoom, false) }
+    let limit = std.f64.clamp(zoom_for(free, half, MOST_FRAMES), LEAST_ZOOM, largest)
+    let held: Vec<Move> = []
+    for shot in shots { smooth(frames[shot.0..shot.1], half, sway, .Some(limit), mut held) }
+    finished(frames, held, half, limit, false)
+}
+
+/// The stretches of frames between cuts of the recording itself.
+priv fn shots(frames: [Frame]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..frames.len() {
+        if i == 0 || frames[i].moved.cut { out.push((i, i)) }
+        out[out.len() - 1].1 = i + 1
+    }
+    out
+}
+
+/// What makes one frame steady: turned and zoomed by `turn`, a complex number, and moved by `shift` before that.
+@derive(Copy) priv struct Move { turn: [f64; 2], shift: [f64; 2] }
+
+/// How far the middle of a frame turned by `turn` reaches to each side, and up and down.
+priv fn extent(turn: [f64; 2], half: [f64; 2]) -> [f64; 2] {
+    let (c, s) = (turn[0].abs(), turn[1].abs())
+    [c * half[0] + s * half[1], s * half[0] + c * half[1]]
+}
+
+/// The least zoom at which `share` of the frames cover the picture.
+priv fn zoom_for(moves: [Move], half: [f64; 2], share: f64) -> f64 {
+    let needed: Vec<f64> = []
+    for m in moves {
+        let (reach, off) = (extent(m.turn, half), nz.engine.stabilize.motion.times(m.turn, m.shift))
+        needed.push(std.f64.max(std.f64.max(covering(half[0], reach[0], off[0]), covering(half[1], reach[1], off[1])), 1.0))
+    }
+    needed.sort_by({ (a: f64, b: f64) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let at = (needed.len().to_f64() * share).ceil().to_u64()
+    if needed.is_empty() { 1.0 } else { needed[std.num.max(at, 1) - 1] }
+}
+
+priv fn covering(half: f64, reach: f64, off: f64) -> f64 {
+    let room = half - off.abs()
+    if room > 0.0 { reach / room } else { std.f64.INFINITY }
+}
+
+/// The moves at one zoom, each held inside its frame.
+priv fn finished(frames: [Frame], moves: [Move], half: [f64; 2], zoom: f64, still: bool) -> Steady {
+    let warps: Vec<nz.engine.stabilize.motion.Similar> = []
+    for m in moves {
+        let (reach, off) = (extent(m.turn, half), nz.engine.stabilize.motion.times(m.turn, m.shift))
+        let b: [f64; 2] = [0.0, 0.0]
+        for i in 0..2u64 {
+            let room = std.f64.max(half[i] - reach[i] / zoom, 0.0)
+            b[i] = std.f64.clamp(off[i], -room, room)
+        }
+        warps.push(nz.engine.stabilize.motion.Similar { a: [m.turn[0] / zoom, m.turn[1] / zoom], b })
+    }
+    let steadied: Vec<Frame> = []
+    for i in 0..frames.len() {
+        let moved = frames[i].moved
+        if !moved.cut {
+            moved = if i == 0 { nz.engine.stabilize.motion.Moved { cut: true } } else {
+                nz.engine.stabilize.motion.Moved { by: warps[i].inverse().after(moved.by).after(warps[i - 1]) }
+            }
+        }
+        steadied.push(Frame { at: frames[i].at, moved })
+    }
+    let shake: [f64; 2] = [jerk(frames), jerk(steadied)]
+    Steady { warps, zoom, still, shake }
+}
+
+priv fn gap(frames: [Frame], i: u64) -> f64 { std.f64.max(frames[i].at - frames[i - 1].at, 1e-4) }
+
+/// How far the picture's speed changes from frame to frame, over the time of one frame.
+priv fn jerk(frames: [Frame]) -> f64 {
+    let n = frames.len()
+    let (all, sum, count): (f64, f64, u64) = (0.0, 0.0, 0)
+    for i in 1..std.num.max(n, 1) { all += gap(frames, i) }
+    let usual = all / std.num.max(std.num.max(n, 1) - 1, 1).to_f64()
+    for i in 2..std.num.max(n, 2) {
+        if frames[i].moved.cut || frames[i - 1].moved.cut { continue }
+        let (now, before) = (frames[i].moved.by.b, frames[i - 1].moved.by.b)
+        let x = now[0] / gap(frames, i) * usual - before[0] / gap(frames, i - 1) * usual
+        let y = now[1] / gap(frames, i) * usual - before[1] / gap(frames, i - 1) * usual
+        sum += x * x + y * y
+        count += 1
+    }
+    (sum / std.num.max(count, 1).to_f64()).sqrt()
+}
+
+/// The camera's own turn, in radians, and zoom, as a logarithm, in each frame of a shot.
+priv fn turns(frames: [Frame]) -> (Vec<f64>, Vec<f64>) {
+    let (turn, zoom): (f64, f64) = (0.0, 0.0)
+    let (all_turns, all_zooms): (Vec<f64>, Vec<f64>) = ([], [])
+    for i in 0..frames.len() {
+        if i > 0 {
+            let a = frames[i].moved.by.a
+            turn -= std.f64.atan2(a[1], a[0])
+            zoom -= std.f64.ln(std.f64.hypot(a[0], a[1]))
+        }
+        all_turns.push(turn)
+        all_zooms.push(zoom)
+    }
+    (all_turns, all_zooms)
+}
+
+/// How the frames move once each is turned by `turn`: where the camera is in each, sideways and up and down.
+priv fn shifts(frames: [Frame], turn: [[f64; 2]]) -> (Vec<f64>, Vec<f64>) {
+    let at: [f64; 2] = [0.0, 0.0]
+    let (across, down): (Vec<f64>, Vec<f64>) = ([], [])
+    for i in 0..frames.len() {
+        if i > 0 {
+            let by = nz.engine.stabilize.motion.over(frames[i].moved.by.inverse().b, turn[i - 1])
+            at = [at[0] + by[0], at[1] + by[1]]
+        }
+        across.push(at[0])
+        down.push(at[1])
+    }
+    (across, down)
+}
+
+fn turned(by: f64, zoomed: f64) -> [f64; 2] {
+    let (sin, cos) = std.f64.sin_cos(by)
+    let size = std.f64.exp(zoomed)
+    [size * cos, size * sin]
+}
+
+priv fn middle(values: [f64]) -> f64 {
+    let (low, high) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+    for v in values {
+        low = std.f64.min(low, v)
+        high = std.f64.max(high, v)
+    }
+    (low + high) / 2.0
+}
+
+/// The moves that keep a shot where the middle of all it went through is.
+priv fn standing(frames: [Frame], mut moves: Vec<Move>) {
+    let (turn, zoom) = turns(frames)
+    let (to_turn, to_zoom) = (middle(turn), middle(zoom))
+    let made: Vec<[f64; 2]> = [turned(to_turn - turn[i], to_zoom - zoom[i]) for i in 0..turn.len()]
+    let (x, y) = shifts(frames, made)
+    let (to_x, to_y) = (middle(x), middle(y))
+    for i in 0..made.len() { moves.push(Move { turn: made[i], shift: [to_x - x[i], to_y - y[i]] }) }
+}
+
+/// The moves that leave a shot only the camera's motion slower than `sway` Hz, within the room of the zoom `limit`.
+/// The shift is made before the turn, which brings some of it over to the other side.
+priv fn smooth(frames: [Frame], half: [f64; 2], sway: f64, limit: Option<f64>, mut moves: Vec<Move>) {
+    let n = frames.len()
+    let at: Vec<f64> = [f.at for f in frames]
+    let (turn, zoom) = turns(frames)
+    let narrow = std.f64.min(half[0], half[1]) / std.f64.max(half[0], half[1])
+    let (turn_room, zoom_room): (Option<Vec<f64>>, Option<Vec<f64>>) = (.None, .None)
+    if limit is .Some(z) {
+        turn_room = .Some(std.Vec.filled<f64>(n, TURN_SHARE * (z - 1.0) * narrow))
+        zoom_room = .Some(std.Vec.filled<f64>(n, ZOOM_SHARE * (z - 1.0)))
+    }
+    let (still_turn, still_zoom) = (eased(at, turn, sway, turn_room), eased(at, zoom, sway, zoom_room))
+    let made: Vec<[f64; 2]> = [turned(still_turn[i] - turn[i], still_zoom[i] - zoom[i]) for i in 0..n]
+    let (x, y) = shifts(frames, made)
+    let (x_room, y_room): (Option<Vec<f64>>, Option<Vec<f64>>) = (.None, .None)
+    if limit is .Some(z) {
+        let (across, down): (Vec<f64>, Vec<f64>) = ([], [])
+        for t in made {
+            let reach = extent(t, half)
+            let (wide, high) = (std.f64.max(half[0] - reach[0] / z, 0.0), std.f64.max(half[1] - reach[1] / z, 0.0))
+            across.push(std.f64.max((wide - t[1].abs() * high) / t[0], 0.0))
+            down.push(std.f64.max((high - t[1].abs() * wide) / t[0], 0.0))
+        }
+        x_room = .Some(across)
+        y_room = .Some(down)
+    }
+    let (still_x, still_y) = (eased(at, x, sway, x_room), eased(at, y, sway, y_room))
+    for i in 0..n { moves.push(Move { turn: made[i], shift: [still_x[i] - x[i], still_y[i] - y[i]] }) }
+}
+
+/// `values` at the times `at` without what sways faster than `sway` Hz, within `room` of each: the curve that bends least
+/// and is near them.
+priv fn eased(at: [f64], values: [f64], sway: f64, room: Option<Vec<f64>>) -> Vec<f64> {
+    let n = values.len()
+    if n < 3 { return values.to_vec() }
+    let stiff = fourth_inverse(std.f64.TAU * sway)
+    let steps: Vec<f64> = [std.f64.max(at[i + 1] - at[i], 1e-4) for i in 0..n - 1]
+    let bend = std.Vec.filled<[f64; 3]>(n, [0.0, 0.0, 0.0])
+    for i in 1..n - 1 {
+        let (before, after) = (steps[i - 1], steps[i])
+        let span = (before + after) / 2.0
+        let row: [f64; 3] = [1.0 / before / span, -(1.0 / before + 1.0 / after) / span, 1.0 / after / span]
+        for a in 0..3u64 { for b in a..3 { bend[i - 1 + a][b - a] += stiff * span * row[a] * row[b] } }
+    }
+    let near: Vec<f64> = [((if i > 0 { steps[i - 1] } else { 0.0 }) + (if i + 1 < n { steps[i] } else { 0.0 })) / 2.0 for i in 0..n]
+    match room {
+        .None => {
+            let pulled: Vec<f64> = [values[i] * near[i] for i in 0..n]
+            solved(bend, near, pulled)
+        }
+        .Some(given) => within(bend, near, values, given)
+    }
+}
+
+/// `x` to the power of -4, as `powi` multiplies it.
+priv fn fourth_inverse(x: f64) -> f64 {
+    let square = x * x
+    1.0 / (square * square)
+}
+
+/// The curve that bends least while it stays within `room` of each value: a quadratic programme solved by a primal-dual
+/// interior point method, each round of which solves one matrix of five bands.
+/// It starts from the free curve, brought into the room; `above` and `below` are how hard each value holds the curve.
+priv fn within(bend: [[f64; 3]], near: [f64], values: [f64], given: [f64]) -> Vec<f64> {
+    let n = values.len()
+    let room: Vec<f64> = [std.f64.max(r, 1e-7) for r in given]
+    let pull = product(bend, values)
+    let against: Vec<f64> = [-p for p in pull]
+    let free = solved(bend, near, against)
+    let off: Vec<f64> = [std.f64.clamp(free[i], -0.9 * room[i], 0.9 * room[i]) for i in 0..n]
+    let start = product(bend, off)
+    let slope: Vec<f64> = [start[i] + near[i] * off[i] + pull[i] for i in 0..n]
+    let steep: f64 = 0.0
+    for s in slope { steep += s.abs() }
+    let least = steep / n.to_f64() + 1e-12
+    let above: Vec<f64> = [std.f64.max(-s, 0.0) + least for s in slope]
+    let below: Vec<f64> = [std.f64.max(s, 0.0) + least for s in slope]
+    for _ in 0..ROUNDS {
+        let slack: f64 = 0.0
+        for i in 0..n { slack += (room[i] - off[i]) * above[i] + (room[i] + off[i]) * below[i] }
+        let aim = 0.15 * (slack / (2 * n).to_f64())
+        let weights: Vec<f64> = [near[i] + above[i] / (room[i] - off[i]) + below[i] / (room[i] + off[i]) for i in 0..n]
+        let bent = product(bend, off)
+        let down: Vec<f64> = [-(bent[i] + near[i] * off[i] + pull[i] + aim / (room[i] - off[i]) - aim / (room[i] + off[i])) for i in 0..n]
+        let step = solved(bend, weights, down)
+        let more_above: Vec<f64> = [(aim + above[i] * step[i]) / (room[i] - off[i]) - above[i] for i in 0..n]
+        let more_below: Vec<f64> = [(aim + -1.0 * below[i] * step[i]) / (room[i] + off[i]) - below[i] for i in 0..n]
+        let (far, firm): (f64, f64) = (1.0, 1.0)
+        for i in 0..n {
+            let to_edge = if step[i] > 0.0 { room[i] - off[i] } else { room[i] + off[i] }
+            if step[i].abs() * far > 0.99 * to_edge { far = 0.99 * to_edge / step[i].abs() }
+            if -more_above[i] * firm > 0.99 * above[i] { firm = 0.99 * above[i] / -more_above[i] }
+            if -more_below[i] * firm > 0.99 * below[i] { firm = 0.99 * below[i] / -more_below[i] }
+        }
+        let settled = far > 0.9
+        for i in 0..n {
+            off[i] += far * step[i]
+            above[i] += firm * more_above[i]
+            below[i] += firm * more_below[i]
+            settled = settled && step[i].abs() < 1e-3 * room[i]
+        }
+        if settled { break }
+    }
+    [off[i] + values[i] for i in 0..n]
+}
+
+priv fn product(bend: [[f64; 3]], x: [f64]) -> Vec<f64> {
+    let n = x.len()
+    let out: Vec<f64> = [bend[i][0] * x[i] for i in 0..n]
+    for i in 0..n {
+        for k in 1..3u64 {
+            if i + k < n {
+                out[i] += bend[i][k] * x[i + k]
+                out[i + k] += bend[i][k] * x[i]
+            }
+        }
+    }
+    out
+}
+
+/// Solves `(bend + weights) x = right` for a matrix of five bands, by its Cholesky factors.
+/// `low[i]` are the unit lower factor's entries one and two rows below the diagonal in column `i`.
+priv fn solved(bend: [[f64; 3]], weights: [f64], right: [f64]) -> Vec<f64> {
+    let n = right.len()
+    let low = std.Vec.filled<[f64; 2]>(n, [0.0, 0.0])
+    let (diagonal, x) = (std.Vec.filled<f64>(n, 0.0), std.Vec.filled<f64>(n, 0.0))
+    for i in 0..n {
+        let (d, v) = (bend[i][0] + weights[i], right[i])
+        let (one, two) = (bend[i][1], bend[i][2])
+        if i >= 1 {
+            d -= low[i - 1][0] * low[i - 1][0] * diagonal[i - 1]
+            one -= low[i - 1][0] * low[i - 1][1] * diagonal[i - 1]
+            v -= low[i - 1][0] * x[i - 1]
+        }
+        if i >= 2 {
+            d -= low[i - 2][1] * low[i - 2][1] * diagonal[i - 2]
+            v -= low[i - 2][1] * x[i - 2]
+        }
+        diagonal[i] = d
+        low[i] = [one / d, two / d]
+        x[i] = v
+    }
+    for back in 0..n {
+        let i = n - 1 - back
+        let v = x[i] / diagonal[i]
+        if i + 1 < n { v -= low[i][0] * x[i + 1] }
+        if i + 2 < n { v -= low[i][1] * x[i + 2] }
+        x[i] = v
+    }
+    x
+}
