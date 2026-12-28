@@ -653,7 +653,7 @@ export function SpeechNote({ query, said, hits, projects, inScope, collection }:
       {text}
     </p>
   );
-  if (result.transcribed === 0 && !collection) return note("None of your projects is transcribed yet, so only names were searched. Transcribe a project in its Transcript tab.");
+  if (result.transcribed === 0) return note(`${collection ? `No project in ${collection}` : "None of your projects"} is transcribed yet, so only names were searched. Transcribe a project in its Transcript tab.`);
   return (
     <>
       {hits === 0 && <p className="py-1 text-[13px] text-muted">Nobody says “{query.trim()}” in {collection ? `the transcribed videos of ${collection}` : "your transcribed videos"}.</p>}

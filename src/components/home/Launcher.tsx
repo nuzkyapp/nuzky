@@ -386,16 +386,19 @@ export function Launcher() {
   const widensAfterSaid = found.length === 0 && hits.length > 0;
   const widen = scope ? [everywhereOption] : [];
   const saidShown = !otherFound || hits.length > 0 || allFound > FOUND;
+  const projectGroups: Group[] =
+    found.length || (scope && !widensAfterSaid) || !otherFound
+      ? [{ title: projectsTitle, options: [...found.map((p) => projectOption(p)), ...(showsMore && !saidShown ? [moreOption] : []), ...(widensAfterSaid ? [] : widen)] }]
+      : [];
+  const projectsLast = matching.length === 0 && otherFound;
   const groups: Group[] = searching
     ? [
         ...(actionsFirst ? actionGroups : []),
         ...(pluginOptions.length ? [{ title: "Plugins", options: pluginOptions }] : []),
-        // Typing an action's or a setting's name, a line saying no project has it is only in the way.
-        ...(found.length || (scope && !widensAfterSaid) || !otherFound
-          ? [{ title: projectsTitle, options: [...found.map((p) => projectOption(p)), ...(showsMore && !saidShown ? [moreOption] : []), ...(widensAfterSaid ? [] : widen)] }]
-          : []),
+        ...(projectsLast ? [] : projectGroups),
         ...(actionsFirst ? [] : actionGroups),
         ...(settings.length ? [{ title: "Settings", options: settings.map(settingOption) }] : []),
+        ...(projectsLast ? projectGroups : []),
         ...(saidShown ? [{ title: saidTitle, options: [...hits.map(hitOption).filter((o): o is Option => !!o), ...(showsMore ? [moreOption] : []), ...(widensAfterSaid ? widen : [])] }] : []),
         { title: "", label: "Ask", options: [askOption] },
       ]
