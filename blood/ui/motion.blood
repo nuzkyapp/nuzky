@@ -18,9 +18,6 @@ pub fn sentence_blocker(clip: nz.model.Clip, time_us: i64, fps: u32) -> Option<s
     if out { .Some("Move the playhead over this clip first.") } else { .None }
 }
 
-/// A word of the transcript where it is heard on the timeline.
-@derive(Copy) pub struct Said { pub text: view str, pub start_us: i64, pub end_us: i64 }
-
 priv fn ends_sentence(text: str) -> bool {
     let t = std.text.trim_end_view(text)
     t.ends_with(".") || t.ends_with("!") || t.ends_with("?") || t.ends_with("…")
@@ -28,19 +25,18 @@ priv fn ends_sentence(text: str) -> bool {
 
 /// From the playhead to the end of the sentence said there, inside the clip; or why not. `untranscribed`: the timeline has
 /// media without a transcript.
-pub fn sentence_range(clip: nz.model.Clip, time_us: i64, words: [Said], untranscribed: bool) -> Result<nz.model.edit.TimeRange, str> {
+pub fn sentence_range(clip: nz.model.Clip, time_us: i64, words: [nz.app.transcript.Word], untranscribed: bool) -> Result<nz.model.edit.TimeRange, str> {
     let end = clip.end_us()
     let last: Option<i64> = .None
     let first = true
     let done = false
     for i in 0..words.len() {
-        let w = words[i]
-        if w.end_us <= time_us || done { continue }
-        if first && w.start_us >= end { break }
+        if words[i].end_us <= time_us || done { continue }
+        if first && words[i].start_us >= end { break }
         first = false
-        last = .Some(w.end_us)
-        done = ends_sentence(w.text)
-        for k in i + 1..words.len() { if words[k].end_us > time_us { if words[k].start_us - w.end_us >= SENTENCE_GAP_US { done = true }; break } }
+        last = .Some(words[i].end_us)
+        done = ends_sentence(words[i].text)
+        for k in i + 1..words.len() { if words[k].end_us > time_us { if words[k].start_us - words[i].end_us >= SENTENCE_GAP_US { done = true }; break } }
     }
     let .Some(until) = last else { return .Err(if untranscribed { "Transcribe the timeline first, so the sentence end is known." } else { "No speech after the playhead in this clip." }) }
     .Ok(nz.model.edit.TimeRange { start_us: time_us, end_us: std.num.min(end, until) })

@@ -37,7 +37,7 @@ fn Editor.hear(mut e: Editor, move event: nz.app.api.Event) {
         .RunChanged { label } => {
             let ended = std.mem.replace(mut e.last_run, label.clone())
             e.ai_run = label.clone()
-            if label is .None { if ended is .Some(run) { let discarded = e.run_was_discarded(); e.tell(.RunEnded { label: run, discarded }) } }
+            if label is .None { if ended is .Some(run) { e.run_ended(run) } }
         }
         .ModelQuestion { kind, question } => {
             e.questions.retain { q => q.kind != kind }
@@ -109,3 +109,21 @@ priv fn Editor.files_dropped(mut e: Editor, x: f32, y: f32, paths: Vec<str>) {
     if media.is_empty() { e.error("Those files are not video, audio or images Nuzky can open."); return }
     e.tell(.Dropped(.Media { paths: media, x, y, kind }))
 }
+
+/// The run's last change arrived before this, so Undo takes back the whole run; one that changed nothing, or whose changes
+/// were taken back, offers none, as it would undo the step before it. The AI panel says of its own agent's run itself, and
+/// so does the Plugins tab, with `tell_itself(RUN)`.
+priv fn Editor.run_ended(mut e: Editor, run: str) {
+    let changed = e.run_told is .Some(told) && told.changed
+    let discarded = e.run_was_discarded()
+    e.told.clear()
+    e.tell(.RunEnded { label: run.clone(), discarded })
+    e.run_told = .None
+    if e.told.contains(RUN) { return }
+    if discarded { e.news("Undid the AI edit: $run") }
+    else if changed { e.toast_undo("AI edit done: $run", .Success, e.step()) }
+    else { e.cmds.toast("AI edit done: $run", nz.ui.kit.ToastSpec<Msg> { kind: .Success }) }
+}
+
+/// What a screen passes to `tell_itself` when it says how a run ended.
+pub const RUN: str = "run"

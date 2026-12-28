@@ -1,0 +1,115 @@
+/// Which steps of a finished video a project has, for the Tools panel.
+namespace nz.ui.project_status
+
+/// What a click on the speech's step does.
+@derive(Copy, Eq, Show) pub enum Next { Transcribe, CleanUp, Open }
+
+/// What is left to do about the speech: recognise it, cut what the transcript found, or read there why it cannot be shown.
+@derive(Eq, Show) pub struct Speech { pub detail: str, pub done: bool = false, pub next: Option<Next> = .None }
+
+/// The file may hold speech: a video with sound or the user's own sound file.
+pub fn speaks(a: nz.model.Asset) -> bool {
+    let parts = a.path.replace("\\", "/").split("/")
+    let n = parts.len()
+    let name = parts[n - 1].clone()
+    let folder: str = if n > 1 { parts[n - 2].clone() } else { "" }
+    let library = folder == "sounds" && (name.starts_with("youtube-") || name.starts_with("openai-")) || folder == "plugin-files"
+    a.has_audio && (a.kind is .Video || a.kind is .Audio && a.credit is .None && !library)
+}
+
+/// Why the timeline cannot be transcribed, or None.
+pub fn speech_blocker(p: nz.model.Project) -> Option<str> {
+    for t in p.tracks {
+        if t.muted { continue }
+        for c in t.clips {
+            let .Media(m) = c.content else { continue }
+            if m.volume <= 0.0 || m.stem is .Background { continue }
+            if p.asset(m.asset_id) is .Some(a) { if speaks(a) { return .None } }
+        }
+    }
+    .Some("Add a video with sound or a voice-over to the timeline first")
+}
+
+/// `view` is None until the transcript is read; `error` is why it could not be.
+pub fn speech(p: nz.model.Project, view_of: Option<nz.app.transcript.TranscriptView>, error: Option<str>) -> Speech {
+    if speech_blocker(p) is .Some(why) { return Speech { detail: why } }
+    if error is .Some(why) { return Speech { detail: why.clone(), next: .Some(.Open) } }
+    let .Some(v) = view_of else { return Speech { detail: "Checking…" } }
+    if v.unavailable.len() > 0 { return Speech { detail: v.unavailable[0].reason.clone(), next: .Some(.Open) } }
+    if v.untranscribed.len() > 0 { return Speech { detail: if v.words.len() > 0 { "Partly transcribed" } else { "Not transcribed" }, next: .Some(.Transcribe) } }
+    if v.words.len() == 0 { return Speech { detail: "No words recognised" } }
+    let pauses: u64 = 0
+    for x in v.pauses { if x.removes_us > 0 { pauses += 1 } }
+    let left: Vec<str> = []
+    let found: [(u64, str); 4] = [(v.retakes, "retake"), (v.fillers, "filler word"), (v.hesitations.len(), "hesitation"), (pauses, "pause")]
+    for (n, what) in found { if n > 0 { left.push(nz.ui.usage.counted(n, what)) } }
+    if left.is_empty() { Speech { detail: "Nothing left to cut", done: true } } else { Speech { detail: std.text.join(left, ", "), next: .Some(.CleanUp) } }
+}
+
+/// Whether every heard clip is transcribed, which suggesting zooms waits for as cuts do.
+pub fn transcribed(v: nz.app.transcript.TranscriptView) -> bool { v.words.len() > 0 && v.untranscribed.is_empty() }
+
+/// How many captions there are, and the built-in style all of them have.
+pub fn captions(p: nz.model.Project, styles: [nz.model.edit.CaptionPreset]) -> (u64, Option<str>) {
+    let unit = p.canvas.unit().to_f64()
+    let count: u64 = 0
+    let same: Option<str> = .None
+    let differ = false
+    for t in p.tracks {
+        if !t.is_captions() { continue }
+        for c in t.clips {
+            let look: Option<str> = .None
+            if c.content is .Text(text) { for s in styles { if look is .None && nz.ui.presets.is_look(s, text.style, c.anim_in, c.anim_out, unit) { look = .Some(s.name.clone()) } } }
+            if count > 0 && look != same { differ = true }
+            if count == 0 { same = look }
+            count += 1
+        }
+    }
+    (count, if differ { .None } else { same })
+}
+
+/// The names of the sounds on the sound tracks, without recorded voiceovers.
+pub fn sounds(p: nz.model.Project) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in p.tracks {
+        if !(t.kind is .Audio) { continue }
+        for c in t.clips { if p.clip_asset(c) is .Some(a) { if a.kind is .Audio && !nz.ui.sound_place.is_recorded_voiceover(a) { out.push(a.name.clone()) } } }
+    }
+    out
+}
+
+/// Main-track clips that zoom: a punch-in scales a piece above the clips around it, a camera move keys its transform.
+/// Framing the whole video bigger alike is not a zoom.
+pub fn zoomed_clips(p: nz.model.Project) -> u64 {
+    let base = std.f64.INFINITY
+    for c in nz.ui.project.main_clips(p) { if c.keyframes.is_empty() && c.content is .Media(m) { base = std.f64.min(base, m.transform.scale.to_f64()) } }
+    let n: u64 = 0
+    for c in nz.ui.project.main_clips(p) { if c.content is .Media(m) { if !c.keyframes.is_empty() || m.transform.scale.to_f64() > base + 0.005 { n += 1 } } }
+    n
+}
+
+/// The formats that have a cover, whether all of them still have their frame, which a cut can take out of the video, and
+/// what to say about them.
+pub fn covers(p: nz.model.Project) -> (Vec<nz.model.ThumbnailFormat>, bool, str) {
+    let all: [(nz.model.ThumbnailFormat, str); 2] = [(.Cover9x16, "9:16"), (.Youtube16x9, "16:9")]
+    let (formats, names, gone): (Vec<nz.model.ThumbnailFormat>, Vec<str>, Vec<str>) = ([], [], [])
+    for (f, name) in all {
+        let .Some(cover) = p.thumbnail(f) else { continue }
+        formats.push(f)
+        names.push(name.clone())
+        if cover.image is .None && cover.time_us >= p.duration_us() { gone.push(name.clone()) }
+    }
+    let detail = if gone.len() > 0 { "${std.text.join(gone, " and ")} ${if gone.len() > 1 { "need" } else { "needs" }} another frame" } else if names.is_empty() { "None" } else { std.text.join(names, " and ") }
+    let done = formats.len() > 0 && gone.is_empty()
+    (formats, done, detail)
+}
+
+/// The song a beat cut goes to: a sound on a music track, the one an agent's `cut_to_beats` would take when it is alone. Its
+/// track, its clip and its name.
+pub fn music_clip(p: nz.model.Project) -> Option<(str, str, str)> {
+    for t in p.tracks {
+        if !(t.kind is .Audio) || !t.keep_in_place { continue }
+        for c in t.clips { if p.clip_asset(c) is .Some(a) { if a.has_audio && !nz.ui.sound_place.is_recorded_voiceover(a) { return .Some((t.id.clone(), c.id.clone(), a.name.clone())) } } }
+    }
+    .None
+}

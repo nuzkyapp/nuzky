@@ -76,6 +76,44 @@ pub fn Editor.when_idle(mut e: Editor, move then: Msg) { e.put(Queued { what: .R
 /// Whether an edit is on its way.
 pub fn Editor.editing(e: Editor) -> bool { e.running is .Some(_) || e.queue.len() > 0 }
 
+/// Keeps what is typed into a field, or the value a slider or a drag is at, until the project has it: give it right before
+/// the edit with the same `coalesce`, and draw `typed` or `dragged` in place of the project's own value. So a control never
+/// waits for the backend, and one that was refused shows the project again.
+pub fn Editor.type_into(mut e: Editor, coalesce: str, text: str) { e.keep_draft(Draft { key: coalesce.clone(), text: text.clone(), number: 0.0 }) }
+pub fn Editor.drag_to(mut e: Editor, coalesce: str, value: f64) { e.keep_draft(Draft { key: coalesce.clone(), text: "", number: value }) }
+
+/// What a field shows: what was typed and is not in the project yet, or `value`.
+pub fn Editor.typed(e: Editor, coalesce: str, value: str) -> str {
+    for d in e.drafts { if d.key == coalesce { return d.text.clone() } }
+    value.clone()
+}
+
+/// The same for a number.
+pub fn Editor.dragged(e: Editor, coalesce: str, value: f64) -> f64 {
+    for d in e.drafts { if d.key == coalesce { return d.number } }
+    value
+}
+
+priv fn Editor.keep_draft(mut e: Editor, move d: Draft) {
+    e.drafts.retain { old => old.key != d.key }
+    e.drafts.push(move d)
+}
+
+/// Lets go of the drafts whose edits are all in the project or were refused.
+fn Editor.settle_drafts(mut e: Editor) {
+    if e.drafts.is_empty() { return }
+    let waiting: Vec<str> = []
+    for q in e.queue { if q.key is .Some(k) { waiting.push(k.clone()) } }
+    if e.running is .Some(r) { if r.key is .Some(k) { waiting.push(k.clone()) } }
+    let drafts = std.mem.take(mut e.drafts)
+    for d in move drafts {
+        let start = "${d.key}#"
+        let waits = false
+        for k in waiting { if k.starts_with(start) { waits = true } }
+        if waits { e.drafts.push(move d) }
+    }
+}
+
 /// Queues a change of the editor's own.
 fn Editor.plan(mut e: Editor, move p: Plan) { e.put(Queued { what: .Plan(move p), key: .None, epoch: e.epoch(), then: [] }) }
 
@@ -101,6 +139,7 @@ fn Editor.pump(mut e: Editor) -> bool {
     let open = if e.snap is .Some(s) { nz.ui.timeline_views.open_id(s) } else { "" }
     let elsewhere: Option<str> = if on is .Some(id) && id != open { .Some(id.clone()) } else { .None }
     let plan: Option<Plan> = .None
+    let sent = key.clone()
     let due: Due = match move what {
         .Rest => { for m in move then { e.inbox.push_back(.Say(move m)) }; return true }
         .Edit(cmds) => .Edit(move cmds)
@@ -124,7 +163,7 @@ fn Editor.pump(mut e: Editor) -> bool {
             let id = e.next
             e.next += 1
             e.asked.push(Asked { id, request: move r })
-            e.running = .Some(Running { id, then: move then, plan: move plan })
+            e.running = .Some(Running { id, then: move then, plan: move plan, key: sent })
         }
     }
     true

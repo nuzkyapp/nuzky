@@ -68,6 +68,9 @@ pub enum Act {
     DownloadModels { set: str }
     /// Opens Get set up on a step.
     GetSetUp { step: str }
+    OpenHistory { of: History }
+    /// Video, Reels or Cover, where the project has it.
+    Deliver { what: Deliverable }
     ReportBug
     /// Sends the report of the crash the last run ended with.
     SendReport
@@ -184,6 +187,8 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .ShowInFolder { path } => e.ask_app(.ShowInFolder { path }, .Inner(.Shown))
         .DownloadModels { set } => e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some(set) }, .Inner(.Quiet))
         .GetSetUp { step } => e.setup = .Some(step)
+        .OpenHistory { of } => e.history = .Some(of)
+        .Deliver { what } => if e.deliverable_blocker(what) is .None { e.deliverable = what }
         .ReportBug => e.reporting = true
         .SendReport => { e.crash_report = false; e.cmds.retract("crash"); e.ask_app(.SendReport { description: "" }, .Inner(.ReportSent)) }
         .ShowExport => e.exports.open = true
@@ -553,3 +558,16 @@ priv fn Editor.zoomed(mut e: Editor, sentences: u64, changed: bool, skipped: u64
     if !changed { e.news("Nothing zoomed: the sentences lie on $clips, which keep their own motion."); return }
     e.news_undo("Zoomed in on ${nz.ui.usage.counted(sentences, "sentence")}${if skipped > 0 { "; $clips kept their own motion" } else { "" }}")
 }
+
+/// Why the top bar cannot deliver this for the open project, or None.
+pub fn Editor.deliverable_blocker(e: Editor, what: Deliverable) -> Option<str> {
+    let reels = e.snap is .Some(s) && (s.project.duration_us() >= LONG_VIDEO_US || !s.project.reel_candidates.is_empty())
+    match what {
+        .Video => .None
+        .Cover => if e.duration_us() > 0 { .None } else { .Some("Add a clip to the timeline first") }
+        .Reels => if reels { .None } else { .Some("Reels come from a recording of ${LONG_VIDEO_US / 60_000_000} minutes or more") }
+    }
+}
+
+/// From this length on a video is long enough to look for reels in.
+pub const LONG_VIDEO_US: i64 = 180_000_000

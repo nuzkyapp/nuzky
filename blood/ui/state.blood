@@ -33,6 +33,7 @@ priv fn Editor.run(mut e: Editor) {
         }
         if !e.pump() { break }
     }
+    e.settle_drafts()
 }
 
 priv fn Editor.handle(mut e: Editor, move m: Msg) {

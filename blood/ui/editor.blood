@@ -60,6 +60,9 @@ enum Inner {
 /// The home screen with every project, or the editor of the open project behind it.
 @derive(Copy, Eq, Show) pub enum Page { Home, Editor }
 
+/// Which revisions the History dialog shows: of Your style, of My caption styles or of both.
+@derive(Copy, Eq, Show) pub enum History { All, Style, CaptionStyles }
+
 /// What the top bar delivers.
 @derive(Copy, Eq, Show) pub enum Deliverable { Video, Reels, Cover }
 
@@ -222,6 +225,8 @@ pub struct Editor {
     pub crash_report: bool = false
     /// The dialog to report a bug is open.
     pub reporting: bool = false
+    /// What the History dialog shows, while it is open.
+    pub history: Option<History> = .None
     /// The step Get set up opens on, while it is open.
     pub setup: Option<str> = .None
     /// The settings of this computer, `nuzky.*`.
@@ -242,6 +247,7 @@ pub struct Editor {
     waiting: Vec<Waiting> = []
     queue: Vec<Queued> = []
     running: Option<Running> = .None
+    drafts: Vec<Draft> = []
     inbox: std.VecDeque<Delivery> = std.VecDeque.new<Delivery>()
     offers: Vec<Step> = []
     gesture: u64 = 0
@@ -283,7 +289,10 @@ enum What {
 }
 
 /// What waits for its answer; `plan` is what came of the change of the editor's own.
-struct Running { id: u64, then: Vec<Msg>, plan: Option<Plan> }
+struct Running { id: u64, then: Vec<Msg>, plan: Option<Plan>, key: Option<str> }
+
+/// What a control shows while the edits it made are on their way: `key` is their `coalesce`.
+struct Draft { key: str, text: str, number: f64 }
 
 enum Delivery {
     Say(Msg)
