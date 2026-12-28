@@ -396,7 +396,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, fence: _, pictures, shown, labels, toasts, moving, scrollers, reads, sticks, captures, named, starts, held, pins, faces, films, plays, sheets, cursors, voices } = move inner
+    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, rolled, writes, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, fence: _, pictures, shown, labels, toasts, moving, scrollers, reads, sticks, captures, named, starts, held, pins, faces, films, plays, sheets, cursors, voices } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     let drawn = u.frame.stops.len()
@@ -415,7 +415,8 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     for a in move arrives { let (id, msg) = move a; u.frame.arrives.push((id, wrap(move msg))) }
     for m in move says { u.frame.says.push(wrap(move m)) }
     u.frame.told.append_move(move told)
-    u.frame.tops.append_move(move tops)
+    u.frame.rolled.append_move(move rolled)
+    if writes is .Some(_) { u.frame.writes = writes }
     u.frame.placed.append_move(move placed)
     u.frame.keys.append_move(move keys)
     u.frame.fields.append_move(move fields)

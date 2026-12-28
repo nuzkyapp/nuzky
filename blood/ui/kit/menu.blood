@@ -20,6 +20,8 @@ pub struct MenuItem<M> {
     /// The shape of a mask in place of an icon.
     pub mask: Option<nz.model.MaskKind> = .None
     msg: Option<M> = .None
+    /// What the kit does itself when it is chosen, in place of a message.
+    deed: Option<Deed> = .None
     sub: Vec<MenuItem<M>> = []
     between: bool = false
 }
@@ -50,15 +52,15 @@ fn QueuedMenu.wrapped<C: std.Storable + std.Clone, M: std.Storable + std.Clone>(
     let QueuedMenu { label, items, min_w, exact } = move q
     let out: Vec<MenuItem<M>> = []
     for i in move items {
-        let MenuItem { label: l, icon, dot, keys, hint, off, danger, chosen, format, msg, sub, between } = move i
+        let MenuItem { label: l, icon, dot, keys, hint, off, danger, chosen, format, msg, deed, sub, between } = move i
         let below: Vec<MenuItem<M>> = []
         for s in move sub {
-            let MenuItem { label: l2, icon: i2, dot: t2, keys: k2, hint: h2, off: o2, danger: d2, chosen: c2, format: f2, msg: m2, sub: _, between: b2 } = move s
+            let MenuItem { label: l2, icon: i2, dot: t2, keys: k2, hint: h2, off: o2, danger: d2, chosen: c2, format: f2, msg: m2, deed: _, sub: _, between: b2 } = move s
             let to: Option<M> = match move m2 { .Some(m) => .Some(wrap(move m)), .None => .None }
             below.push(MenuItem<M> { label: move l2, icon: i2, dot: t2, keys: move k2, hint: move h2, off: move o2, danger: d2, chosen: c2, format: f2, msg: move to, between: b2 })
         }
         let to: Option<M> = match move msg { .Some(m) => .Some(wrap(move m)), .None => .None }
-        out.push(MenuItem<M> { label: move l, icon, dot, keys: move keys, hint: move hint, off: move off, danger, chosen, format, msg: move to, sub: move below, between })
+        out.push(MenuItem<M> { label: move l, icon, dot, keys: move keys, hint: move hint, off: move off, danger, chosen, format, msg: move to, deed: move deed, sub: move below, between })
     }
     QueuedMenu<M> { label: move label, items: move out, min_w, exact }
 }
@@ -168,6 +170,7 @@ fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
                 }
                 let here = marked == .Some(i)
                 let act: Act<M> = if e.sub.len() > 0 { .Own { own: .Menu { step: .Sub { index: i, keyboard: false } } } }
+                    else if e.deed is .Some(d) { .Own { own: .Chosen { deed: d.clone() } } }
                     else if e.msg is .Some(m) { .Both { own: .CloseMenu { back: false }, msg: m.clone() } } else { .Own { own: .Nothing } }
                 let off = e.off is .Some(_)
                 let stand = Stand { hit: u.child_id("$key-$i").child("hit"), over: false, down: false, focused: false }
@@ -257,6 +260,7 @@ fn Ui.menu_keys<M: std.Storable + std.Clone>(mut u: Ui<M>, items: Vec<MenuItem<M
     u.v.key(.Tab, none, .Own { own: .CloseMenu { back: true } })
     if marked is .Some(i) && i < items.len() && items[i].off is .None {
         let act: Act<M> = if items[i].sub.len() > 0 { .Own { own: .Menu { step: .Sub { index: i, keyboard: true } } } }
+            else if items[i].deed is .Some(d) { .Own { own: .Chosen { deed: d.clone() } } }
             else if items[i].msg is .Some(m) { .Both { own: .CloseMenu { back: true }, msg: m.clone() } } else { .Own { own: .Nothing } }
         u.v.key(.Enter, none, act.clone())
         u.v.key(.Space, none, act.clone())

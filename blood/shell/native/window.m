@@ -115,6 +115,21 @@ static NSEvent *next_event(NSApplication *app, SEL cmd, NSEventMask mask, NSDate
   return event;
 }
 
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+
+static IMP own_insert;
+
+/* An accent chosen from the list of a held key takes the place of the letter before the caret, which Blood's ui leaves standing. */
+static void insert_over(NSView<NSTextInputClient> *view, SEL cmd, id text, NSRange over) {
+  static const uint64_t key = 7, backspace = 127;
+  NSRange selected = view.selectedRange;
+  if (over.location != NSNotFound && over.length && !view.hasMarkedText && !selected.length && NSMaxRange(over) == selected.location) {
+    uint64_t host = ((uint64_t(*)(id, SEL))objc_msgSend)(view, NSSelectorFromString(@"shellHandle"));
+    for (NSUInteger i = 0; i < over.length; i++) blood_ui_post_event(host, key, 0, backspace, 0);
+  }
+  ((void (*)(id, SEL, id, NSRange))own_insert)(view, cmd, text, over);
+}
+
 static uint64_t keyboards = 1;
 
 /* Before the first window: files opened from the Finder arrive while the app launches, and a key that repeats is noted
@@ -299,6 +314,7 @@ bool nz_shell_adopt(const uint8_t *title, size_t len, bool preview) {
     class_addMethod(view.class, @selector(magnifyWithEvent:), (IMP)pinched, "v@:@");
     class_replaceMethod(view.class, @selector(resetCursorRects), (IMP)lay_shapes, "v@:");
     class_replaceMethod(view.class, @selector(cursorUpdate:), (IMP)show_shape, "v@:@");
+    if (!own_insert) own_insert = take_over(view.class, @"insertText:replacementRange:", (IMP)insert_over);
     if (preview) {
       window.backgroundColor = NSColor.blackColor;
       return true;
