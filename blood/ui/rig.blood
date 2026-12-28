@@ -235,8 +235,17 @@ pub fn Test.key(mut t: Test, chord: str) needs { ui.WindowHost, nz.model.edit.Id
 /// Sends a message as a control would.
 pub fn Test.say(mut t: Test, move m: nz.ui.Msg) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.send(move m); t.settle() }
 
-/// Lets time pass: toasts, waits, the time a key is held.
-pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.wait(ms); t.settle() }
+/// Lets time pass: toasts, waits, the time a key is held. The time of day, which the shell keeps up to date, goes with it.
+pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end {
+        t.d.state.now_ms = (std.sys.Clock.now() / 1_000_000).to_i64()
+        t.backend.serve(mut t.d.state)
+        t.d.turn()
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    t.settle()
+}
 
 /// The texts of the toasts that show, the oldest first.
 pub fn Test.toasts(t: Test) -> Vec<str> { t.d.names(.Toast) }

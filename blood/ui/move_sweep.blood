@@ -19,7 +19,10 @@ pub struct Sweep {
     again: bool
     /// The editor's count of seeks after the sweep's own last one; another count means someone else moved the playhead.
     seeks: u64
-    started_ms: i64
+    /// None until the first step: the time between a press and the first frame is not part of the pass.
+    started_ms: Option<i64>
+    /// The press or the stay in a control that began the pass, or that the curve was changed in last.
+    gesture: u64
 }
 
 pub struct State { pub on: Option<Sweep> = .None, serial: u64 = 0 }
@@ -55,7 +58,7 @@ pub fn start(mut e: nz.ui.Editor, clip_id: str, t_us: i64, held: bool) {
         e.screens.move_sweep.on = .Some(move s)
         stop(mut e)
     }
-    e.screens.move_sweep.on = .Some(Sweep { clip_id: clip_id.clone(), t_us, from_us, to_us, home_us: e.time_us, held, again: false, seeks: e.seeks, started_ms: e.now_ms })
+    e.screens.move_sweep.on = .Some(Sweep { clip_id: clip_id.clone(), t_us, from_us, to_us, home_us: e.time_us, held, again: false, seeks: e.seeks, started_ms: .None, gesture: e.gesture })
     e.screens.move_sweep.serial += 1
     e.cmds.after(FRAME_MS, me(.Step { serial: e.screens.move_sweep.serial }))
 }
@@ -78,12 +81,15 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     let .Some(s) = std.mem.take(mut e.screens.move_sweep.on) else { return }
     if e.playing || e.seeks != s.seeks { return }
     let lasts = std.f64.min(LONGEST_MS, (s.to_us - s.from_us).to_f64() / 1000.0)
-    if (e.now_ms - s.started_ms).to_f64() >= lasts + REST_MS {
+    let gone = (e.now_ms - (s.started_ms ?? e.now_ms)).to_f64()
+    if s.started_ms is .None { s.started_ms = .Some(e.now_ms) }
+    if gone >= lasts + REST_MS {
         if !s.held && !s.again { e.screens.move_sweep.on = .Some(move s); stop(mut e); return }
         s.again = false
-        s.started_ms = e.now_ms
+        s.started_ms = .Some(e.now_ms)
+        gone = 0.0
     }
-    let part = std.f64.min(1.0, std.f64.max(0.0, (e.now_ms - s.started_ms).to_f64()) / lasts)
+    let part = std.f64.min(1.0, std.f64.max(0.0, gone) / lasts)
     let at = nz.ui.time.round(s.from_us.to_f64() + part * (s.to_us - s.from_us).to_f64())
     if at != e.time_us { e.seek(at) }
     s.seeks = e.seeks
@@ -93,12 +99,15 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.move_sweep.on = .None } }
 
-/// Before a message of a person is handled: whatever is not about the curve ends the pass first.
+/// Before a message is handled: whatever a person does elsewhere than at the curve ends the pass first. What comes by itself,
+/// such as the answer to a request or the end of a wait, comes within the same press.
 pub fn before(mut e: nz.ui.Editor, m: nz.ui.Msg) {
-    if e.screens.move_sweep.on is .None { return }
-    let about = match m {
-        .To(.MoveSweep(_)) | .To(.InspectorCurve(_)) | .Heard(_) | .Do(.Nothing) => true
-        _ => false
+    let .Some(s) = e.screens.move_sweep.on else { return }
+    let began = s.gesture
+    match m {
+        .To(.InspectorCurve(_)) => { if std.mem.take(mut e.screens.move_sweep.on) is .Some(kept) { kept.gesture = e.gesture; e.screens.move_sweep.on = .Some(move kept) } }
+        .To(.MoveSweep(_)) | .Heard(_) | .Inner(_) | .Do(.Nothing) => ()
+        .To(_) => if e.gesture != began { stop(mut e) }
+        _ => stop(mut e)
     }
-    if !about { stop(mut e) }
 }

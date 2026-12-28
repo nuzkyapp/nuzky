@@ -75,7 +75,7 @@ priv fn Editor.follow(mut e: Editor) {
     if was.read_only && !now.read_only { e.cmds.retract(READ_ONLY_TAG) }
     if (now.run is .Some(_)) != (was.run is .Some(_)) { e.show_lock() }
     if began { let _ = e.run_was_discarded() }
-    if began || now.playing && !was.playing { e.end_preview(true) }
+    if began || now.playing && !was.playing && e.screens.sound_effects.now is .None { e.end_preview(true) }
     if began || revised || now.selection != was.selection && now.selection.len() > 0 || now.page is .Home && was.page is .Editor { e.close_item() }
     if now.run is .Some(label) { e.last_run = .Some(label.clone()) }
     if revised { e.retract_offers() }
