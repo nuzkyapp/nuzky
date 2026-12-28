@@ -134,10 +134,28 @@ priv fn check_error(what: str, rgba: [u8], w: u64, h: u64, want: [[f64; 3]]) nee
     std.test.assert_msg(mean.abs() <= 0.5 && abs <= 1.0, "$what at ${w}x$h: off by $mean on average, $abs absolute")
 }
 
+/// The first frame of an export of 1280 x 720 in RGBA, each pixel worked out by hand from its samples.
+priv fn read_back(path: str) -> Vec<u8> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let .Some(picture) = decoder.next_frame()? else { fail nz.engine.Error.new("$path has no frame") }
+    defer nz.engine.media.Picture.close(move picture)
+    assert picture.frame.facts().colors.range == nz.ff.color.LIMITED
+    let planes = [nz.engine.card.plane(picture.frame, p) for p in 0..3u32]
+    let out = std.Vec.with_capacity<u8>(1280 * 720 * 4)
+    for i in 0..1280 * 720u64 {
+        let chroma = i / 1280 / 2 * 640 + i % 1280 / 2
+        let c = rgb_of([planes[0][i].to_f64(), planes[1][chroma].to_f64(), planes[2][chroma].to_f64()], bt709(false))
+        for v in c { out.push(std.f64.round(v).to_u8()) }
+        out.push(255)
+    }
+    out
+}
+
 /// Scaling, swscale's default RGB output drew limited range SDR about 2 levels of 255 darker than BT.709 on Apple Silicon,
 /// and at the file's own size x86 drew it 0.7 levels darker. The FFmpeg references of the other tests had the same bias, so
-/// here the reference is BT.709 of the decoded Y'CbCr, worked out by hand. The Rust test goes on to export the frame.
-test "sdr bt709 matches an exact conversion at every size drawn" {
+/// here the reference is BT.709 of the decoded Y'CbCr, worked out by hand.
+test "sdr bt709 matches an exact conversion at every size" {
     provide { Painting } {
         let r = nz.engine.render.Renderer.new()?
         defer nz.engine.render.Renderer.close(move r)
@@ -156,6 +174,12 @@ test "sdr bt709 matches an exact conversion at every size drawn" {
             let want = check_levels(path, dir.join("cache")?, name, bt709(full), if full { "yuvj420p" } else { "yuv420p" })?
             let timeline = project(path, 100_000)?
             for (w, h) in [(1280u64, 720u64), (640, 360)] { check_error("$name drawn", r.render(timeline, 0, w.to_u32(), h.to_u32(), .Exact, false)?, w, h, want) }
+            // Exported smaller than the file, read back as BT.709 in limited range.
+            timeline.canvas.width = 1280
+            timeline.canvas.height = 720
+            let out = dir.join("$name-720p.mp4")?
+            let _ = exported(timeline, dir.join("cache")?, out, quick())?
+            check_error("$name exported", read_back(out)?, 1280, 720, want)
         }
     }
 }

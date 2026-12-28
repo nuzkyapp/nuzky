@@ -1,6 +1,6 @@
 /// Split screens and adjustment layers on real files: a split screen shows each clip filling its own cell, as FFmpeg scales
 /// and crops the same picture, without a seam between cells; an adjustment layer grades everything below it as the clips'
-/// own adjustments would and leaves text above it and the time outside it alone. The Rust tests also export each project.
+/// own adjustments would and leaves text above it and the time outside it alone. The export of each project shows what the preview does.
 namespace nz.engine.qa.layout
 
 priv const LENGTH_US: i64 = 400_000
@@ -76,6 +76,8 @@ test "a split screen fills each cell with its clip without a seam" {
             let c = rgb(shown, 108, x, 95)
             std.test.assert_msg(c[0] + c[1] + c[2] > 60, "$x, 95 is dark")
         }
+        let error = nz.engine.qa.mae(nz.engine.qa.exported_at(p, dir, T)?, shown)
+        std.test.assert_msg(error < 4.0, "the export differs from the preview: MAE $error")
     }
 }
 
@@ -144,6 +146,8 @@ test "an adjustment layer grades every clip below it and nothing above it or aft
         let neutral = plain.clone()
         let _ = neutral.apply(.AddAdjustment { start_us: 0, duration_us: .None, adjust: .None, effects: .None })?
         assert nz.engine.qa.drawn(mut r, neutral, T)? == without
+        let error = nz.engine.qa.mae(nz.engine.qa.exported_at(graded, dir, T)?, with_)
+        std.test.assert_msg(error < 4.0, "the export differs from the preview: MAE $error")
     }
 }
 
@@ -151,7 +155,7 @@ priv fn rows(frame: [u8], from_: u64, to: u64) -> [u8] from { frame } { frame[fr
 
 /// A wide video on a vertical canvas: Fade draws it whole across the middle as FFmpeg scales it, over a blurred copy; Stack
 /// draws it over both halves as FFmpeg scales and crops it, with a silent copy of the clip; each replaces the other.
-test "fade and stack lay a wide video out on a vertical canvas" {
+test "fade and stack lay a wide video out on a vertical canvas as the export does" {
     provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-reel")?
         defer dir.close_quiet()
@@ -186,6 +190,9 @@ test "fade and stack lay a wide video out on a vertical canvas" {
             let error = nz.engine.qa.mae(rows(stack, from_, from_ + 96), theirs)
             std.test.assert_msg(error < 6.0, "the half from row $from_ differs from FFmpeg's scaled and cropped picture: MAE $error")
         }
+
+        let error = nz.engine.qa.mae(nz.engine.qa.exported_at(p, dir, T)?, stack)
+        std.test.assert_msg(error < 4.0, "the export differs from the preview: MAE $error")
 
         // Fade again takes the copy away and shows the picture whole.
         let _ = p.apply(.SetLayout { width: 108, height: 192, clip_ids: .None, layout: .Fade })?
@@ -223,5 +230,7 @@ test "a flipped phone video is mirrored as ffmpeg mirrors it with its crop" {
         std.test.assert_msg(error < 6.0, "the part the crop leaves differs from FFmpeg's flipped picture: MAE $error")
         let cut = columns(shown, 49, 64)
         for i in 0..cut.len() { std.test.assert_msg(i % 4 == 3 || cut[i] < 8, "the cut quarter shows at the right, in black") }
+        let error = nz.engine.qa.mae(nz.engine.qa.exported_at(p, dir, T)?, shown)
+        std.test.assert_msg(error < 4.0, "the export differs from the preview: MAE $error")
     }
 }

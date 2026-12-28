@@ -51,6 +51,8 @@ fn read(path: str) -> Vec<u8> needs { std.sys.Fs, std.test.Asserts } {
 /// draws scaled and 10-bit SDR about 2 levels darker than BT.709. An explicit `scale` filter ignores `-sws_flags`; give it
 /// these as its `flags`.
 const SWS_FLAGS: str = "bilinear+full_chroma_int"
+/// The filter that takes a picture through what an export writes: BT.709 4:2:0 in limited range.
+const THROUGH_YUV: str = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,scale=in_color_matrix=bt709:in_range=tv:flags=bilinear+full_chroma_int"
 /// The H.264 and HEVC decoders say that chroma samples lie on the left. From FFmpeg 9.1 on, `scale` shifts them for it on
 /// the way to RGBA; earlier versions and the engine do not.
 priv const CHROMA_UNPLACED: str = "setparams=chroma_location=unspecified"
@@ -172,6 +174,14 @@ fn quick() -> nz.engine.export.ExportOptions { .{ preset: "ultrafast", replace_e
 /// Exports the project and answers what was measured.
 fn exported(p: nz.model.Project, cache: str, out: str, options: nz.engine.export.ExportOptions) -> nz.engine.check.Measured needs { nz.engine.export.Exporting } fails { nz.engine.Error } {
     nz.engine.export.export(p, cache, out, options, std.sync.Atomic.new(false), { _ => {} })?
+}
+
+/// The frame of an export that shows at `t_us`, as FFmpeg decodes it.
+fn exported_at(p: nz.model.Project, dir: std.r#test.TempDir, t_us: i64) -> Vec<u8> needs { nz.engine.export.Exporting, Tools } fails { nz.engine.Error, std.sys.IoError } {
+    let out = dir.join("export.mp4")?
+    let measured = exported(p, dir.join("cache")?, out, .{ crf: 4, ..quick() })?
+    assert measured.drawn_without.is_empty()
+    nth(raw(out, []), (t_us * p.canvas.fps.to_i64() / 1_000_000).to_u64(), p.canvas.width.to_u64() * p.canvas.height.to_u64() * 4).to_vec()
 }
 
 /// Why the project cannot be exported so.

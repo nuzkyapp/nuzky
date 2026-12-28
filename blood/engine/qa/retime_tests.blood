@@ -84,10 +84,10 @@ priv fn closest(frame: [u8], truth: [u8]) -> u64 {
     best
 }
 
-/// The preview plays through the clip as playback does, then jumps to a few frames as a paused playhead does. The Rust test
-/// also exports each clip.
+/// The preview plays through the clip as playback does, then jumps to a few frames as a paused playhead does. Its
+/// export shows the same frames.
 @timeout(ms: 240000)
-test "reversed and ramped clips show the frames ffmpeg decodes there in the preview" {
+test "reversed and ramped clips show the frames ffmpeg decodes there in preview and export" {
     provide { Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-ramps")?
         defer dir.close_quiet()
@@ -108,13 +108,20 @@ test "reversed and ramped clips show the frames ffmpeg decodes there in the prev
             std.test.assert_msg((p.tracks[0].clips[0].duration_us.to_f64() - case.duration()).abs() <= 1.0, "${case.edit}: the clip is ${p.tracks[0].clips[0].duration_us} us long")
             let r = nz.engine.render.Renderer.new()?
             defer nz.engine.render.Renderer.close(move r)
-            let frames = (case.duration() / 1e6 * 30.0).to_u64()
+            let out = dir.join("retimed.mp4")?
+            let _ = exported(p, dir.join("cache")?, out, .{ crf: 12, ..quick() })?
+            let written = raw(out, [])
+            let frames = written.len() / (96 * 64 * 4)
+            assert frames + 1 >= (case.duration() / 1e6 * 30.0).to_u64()
             let asked: Vec<u64> = [i for i in 0..frames]
             for i in [frames / 2, 3u64, frames - 2, 10u64] { asked.push(i) }
             for n in 0..asked.len() {
                 let t = std.f64.round(asked[n].to_f64() * 1e6 / 30.0).to_i64()
                 let (want, got) = (case.frame(times, t.to_f64()), closest(r.render(p, t, 96, 64, .Exact, n < frames)?, truth))
                 if got != want { faults.push("${case.edit} at $t us: frame $got, not $want") }
+                if n >= frames { continue }
+                let there = closest(nth(written, n, 96 * 64 * 4), truth)
+                if there != want { faults.push("${case.edit} exported at $t us: frame $there, not $want") }
             }
         }
         std.test.assert_msg(faults.is_empty(), std.text.join(faults, "\n"))

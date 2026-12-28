@@ -1,5 +1,5 @@
 /// Nuzky's own effects, transitions and keyframe curves on real files: each draws with no plugin installed and changes the
-/// picture. The Rust tests go on to export them.
+/// picture, and the export as FFmpeg decodes it shows what the preview does.
 namespace nz.engine.qa.looks
 
 /// One second of an FFmpeg test pattern.
@@ -7,7 +7,15 @@ priv fn source(path: str, pattern: str) needs { std.sys.Process, std.test.Assert
     nz.engine.qa.ff(["-f", "lavfi", "-i", "$pattern:rate=25:duration=1", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p"], path)
 }
 
-test "nuzkys own effects draw without plugins" {
+/// The export shows at `t` what the preview does.
+priv fn as_previewed(
+    mut r: nz.engine.render.Renderer, p: nz.model.Project, dir: std.r#test.TempDir, t: i64, most: f64,
+) needs { nz.engine.export.Exporting, nz.engine.qa.Tools } fails { nz.engine.Error, std.sys.IoError } {
+    let error = nz.engine.qa.mae(nz.engine.qa.exported_at(p, dir, t)?, nz.engine.qa.drawn(mut r, p, t)?)
+    std.test.assert_msg(error < most, "the export at $t differs from the preview: MAE $error")
+}
+
+test "nuzkys own effects draw without plugins and export as previewed" {
     provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-looks")?
         defer dir.close_quiet()
@@ -28,6 +36,17 @@ test "nuzkys own effects draw without plugins" {
             assert r.skipped_effects().is_empty() && nz.engine.plugin_effects.issues_in(p, .None).is_empty()
             std.test.assert_msg(changed > 1.0, "${def.id} changes the picture by MAE $changed")
         }
+        // The ones that move with time, together, exported.
+        let p = plain.clone()
+        p.canvas.fps = 25
+        for id in ["shake", "glitch", "grain", "blur"] {
+            let params = nz.serde.Sorted.new<nz.model.EffectValue>()
+            if id == "shake" { params.insert("amount", .Number(1.0)) }
+            for def in nz.engine.plugin_effects.built_in() {
+                if def.id == id { p.tracks[0].clips[0].effects.push(.{ plugin: nz.engine.plugin_effects.BUILT_IN, effect: def.id.clone(), name: def.name.clone(), version: "1", params: params.clone() }) }
+            }
+        }
+        for t in [200_000i64, 600_000] { as_previewed(mut r, p, dir, t, 4.0)? }
     }
 }
 
@@ -35,7 +54,7 @@ priv fn between(mut p: nz.model.Project, kind: nz.model.TransitionKind) { p.trac
 
 priv fn framing(x: f32, scale: f32) -> nz.model.Transform { nz.model.Transform { x, scale, ..std.Default.default<nz.model.Transform>() } }
 
-test "new transitions and keyframe curves draw as they should" {
+test "new transitions and keyframe curves export as previewed" {
     provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-motion")?
         defer dir.close_quiet()
@@ -82,5 +101,13 @@ test "new transitions and keyframe curves draw as they should" {
             let error = nz.engine.qa.mae(small.render(bars, 1_080_000, 192, 128, .Exact, false)?, nz.engine.qa.half(whole, 384, 256))
             std.test.assert_msg(error < 2.0, "$kind draws otherwise in a smaller preview: MAE $error")
         }
+        past.canvas.fps = 25
+        past.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(.Spin, 400_000))
+        as_previewed(mut r, past, dir, 1_520_000, 3.0)?
+        between(mut p, .Spin)
+        p.canvas.fps = 25
+        for t in [1_080_000i64, 1_520_000] { as_previewed(mut r, p, dir, t, 4.0)? }
+        between(mut p, .WhipLeft)
+        for t in [960_000i64, 1_040_000] { as_previewed(mut r, p, dir, t, 4.0)? }
     }
 }

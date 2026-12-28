@@ -1,5 +1,4 @@
-/// Enhanced copies with a stand-in for the model that inverts the colours, so a frame tells which file it is from. The Rust
-/// tests of the export with them are left to it.
+/// Enhanced copies with a stand-in for the model that inverts the colours, so a frame tells which file it is from.
 namespace nz.engine.qa.enhance
 
 /// A moving pattern as a phone records it: HEVC on its side, with every fourth frame missing, 5 s long.
@@ -136,14 +135,16 @@ test "cuts of an enhanced file with a gap in its copy show their own frames" {
     }
 }
 
-/// Whether an export of the timeline from `from_` to `to` waits for a copy.
-priv fn waits(cache: str, project: nz.model.Project, from_: i64, to: i64) -> bool needs { nz.engine.matte.Looking } {
-    (try nz.engine.matte.check(cache, nz.engine.enhance.within(project, from_, to))) is .Err(_)
+/// Whether an export of the timeline from `from_` to `to` waits for a copy, or writes the file.
+priv fn waits(cache: str, project: nz.model.Project, out: str, range: Option<nz.model.edit.TimeRange>) -> bool needs { nz.engine.export.Exporting } {
+    let why = nz.engine.qa.export_refusal(project, cache, out, .{ range, replace_existing: true })
+    assert why.is_empty() || why.starts_with("ENHANCE_MISSING")
+    !why.is_empty()
 }
 
-/// A part of the timeline waits only for the enhanced clips it shows, those a transition brings into it included.
-test "a part of the timeline waits only for the enhanced clips it shows" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+/// A part of the timeline goes out as soon as the clips it shows are enhanced, those a transition brings into it included.
+test "an export of a part waits only for the enhanced clips it shows" {
+    provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-enhance-part")?
         defer dir.close_quiet()
         let (path, cache) = (dir.join("phone.mov")?, dir.join("cache")?)
@@ -151,9 +152,10 @@ test "a part of the timeline waits only for the enhanced clips it shows" {
         let project = nz.engine.qa.project(path, 1_000_000)?
         project.tracks[0].clips = [enhanced("x", 0, 0, 900_000), enhanced("y", 900_000, 4_000_000, 900_000)]
         nz.engine.enhance.prepare(cache, project.assets[0], [2], { rgba, size, _ => inverted(rgba, size) }, { _ => () })?
-        assert !waits(cache, project, 900_000, 1_799_999)
-        assert waits(cache, project, 800_000, 1_799_999) && waits(cache, project, 0, 1_800_000)
+        let out = dir.join("part.mp4")?
+        assert !waits(cache, project, out, .Some(.{ start_us: 900_000, end_us: 1_800_000 }))
+        assert waits(cache, project, out, .Some(.{ start_us: 800_000, end_us: 1_800_000 })) && waits(cache, project, out, .None)
         project.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(.Dissolve, 400_000))
-        assert waits(cache, project, 900_000, 1_799_999) && !waits(cache, project, 1_100_000, 1_799_999)
+        assert waits(cache, project, out, .Some(.{ start_us: 900_000, end_us: 1_800_000 })) && !waits(cache, project, out, .Some(.{ start_us: 1_100_000, end_us: 1_800_000 }))
     }
 }
