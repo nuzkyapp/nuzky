@@ -463,10 +463,12 @@ namespace nz.app.api
     OpenFeedback { kind: nz.app.feedback.FeedbackKind }
     OpenWebPage { page: WebPage }
     FileDialogStart { dialog: FileDialog, last: Option<str> }
-    /// Asks the person for files or a folder. `folder` is where the dialog starts, none for where the last one ended;
-    /// `extensions` are written without a dot, and none of them takes any file.
-    PickFiles { title: Option<str>, folder: Option<str>, extensions: Vec<str>, folders: bool, several: bool }
-    /// Asks where to save a file, which is called `name` until the person says otherwise.
+    /// Asks the person for files with these extensions, or any without, in the system's dialog, which starts where the last one
+    /// ended: `FileDialogStart` and the dialog in one. `name` is what the dialog calls the kind of file.
+    PickFiles { title: Option<str>, name: str, extensions: Vec<str>, multiple: bool, last: Option<str> }
+    /// Asks for a folder, starting in `folder`; answered as `PickFiles`.
+    PickFolder { title: Option<str>, folder: Option<str> }
+    /// Asks where to save a file, starting in `folder`, which is called `name` until the person says otherwise.
     PickSavePath { title: Option<str>, folder: Option<str>, name: str, extensions: Vec<str> }
     /// Quit in the question `AskQuit` brought: running work is cancelled.
     QuitAnyway
@@ -752,7 +754,7 @@ namespace nz.app.api
     RestartToUpdate(bool)
     CanInstallUpdate(bool)
     FileDialogStart(Option<str>)
-    /// Empty when the person cancelled the dialog.
+    /// The files picked, none when the person closed the dialog.
     PickFiles(Vec<str>)
     PickSavePath(Option<str>)
     AgentList(Vec<nz.agent.AgentInfo>)

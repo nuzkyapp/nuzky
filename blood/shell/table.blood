@@ -376,7 +376,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
 
         .SyncRestore { .. } => not_ported("SyncRestore")?
 
-        .PickFiles { .. } | .PickSavePath { .. } => fail failed("A dialog belongs to the loop of the windows")
+        .PickFiles { .. } | .PickFolder { .. } | .PickSavePath { .. } => fail failed("A dialog belongs to the loop of the windows")
     }
 }
 

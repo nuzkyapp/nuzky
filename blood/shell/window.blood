@@ -126,7 +126,8 @@ priv fn Loop.serve(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.M
     for asked in move all {
         let nz.ui.Asked { id, request } = move asked
         let now: Option<nz.app.api.Answer> = match move request {
-            .PickFiles { title, folder, extensions, folders, several } => l.app.pick_files(id, title, folder, extensions, folders, several)
+            .PickFiles { title, extensions, multiple, last, .. } => l.app.pick_files(id, title, last, extensions, false, multiple)
+            .PickFolder { title, folder } => l.app.pick_files(id, title, folder, [], true, false)
             .PickSavePath { title, folder, name, extensions } => l.app.pick_save(id, title, folder, name, extensions)
             other => if at_once(other) { .Some(answer(l.app, move other)) } else {
                 l.app.run_beside(id, move other)
