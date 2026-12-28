@@ -42,7 +42,7 @@ priv fn Backend.enter(mut b: Backend, path: str, move p: nz.model.Project, read_
     b.time_us = 0
 }
 
-priv fn Backend.started(mut b: Backend, move p: nz.model.Project) {
+fn Backend.started(mut b: Backend, move p: nz.model.Project) {
     b.shelf.made += 1
     let path = "/projects/new-${b.shelf.made}.nuzky"
     let _ = try b.shelf.projects.insert(0, nz.app.library.Entry { path: path.clone(), name: p.name.clone(), modified_ms: NOW_MS.to_u64(), duration_us: p.duration_us(), width: p.canvas.width, height: p.canvas.height, poster: "k", collection: .None, state: .None, timelines: 1 })

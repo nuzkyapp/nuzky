@@ -1,0 +1,252 @@
+/// The flows of tests/e2e that go through the templates, the Learn dialog, the cards of Your style and Cut like a video, over
+/// the stand-in backend; style.py itself is in `nz.ui_flows`, over the real store.
+namespace nz.ui.style_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn ids() -> std.sync.Atomic<u64> { std.sync.Atomic.new(1u64) }
+
+fn backend() -> nz.ui.rig.Backend {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.templates = [nz.ui.rig.template("nuzky-quick-cuts", "Quick cuts", true, 10), nz.ui.rig.template("nuzky-story", "Story", true, 3), nz.ui.rig.template("nuzky-split", "Split screen", true, 4)]
+    b.shelf.projects = [nz.ui.rig.entry("talk", 1), nz.ui.rig.entry("Croatia day 2", 30)]
+    b
+}
+
+fn open(move b: nz.ui.rig.Backend, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let t = nz.ui.rig.over(move b, w, h)
+    t.d.state.now_ms = nz.ui.rig.NOW_MS
+    t.settle()
+    t
+}
+
+fn said(t: nz.ui.rig.Test, words: str) -> bool { t.toasts().any({ x => x.contains(words) }) }
+fn cards(t: nz.ui.rig.Test) -> Vec<str> { [s.name.clone() for s in t.d.seen() if s.role is .Button && s.key.starts_with("template-") && !s.key.starts_with("template-more-")] }
+fn later(mut t: nz.ui.rig.Test, ms: i64) { t.d.state.now_ms += ms }
+
+fn files(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .PickFiles { extensions, .. } => .Some(.Answer(.PickFiles(if extensions.contains("nuzkytemplate") { ["/x/Trip.nuzkytemplate"] } else if extensions.contains("otio") { ["/x/talk.otio"] } else { ["/x/reel.mp4"] })))
+        .PickSavePath { .. } => .Some(.Answer(.PickSavePath(.Some("/x/Trip.nuzkytemplate"))))
+        _ => .None
+    }
+}
+
+@timeout(ms: 120000)
+test "templates: one starts a video with its shots empty, a video becomes a template with what is missing said, goes to a file and comes back" {
+    provide { Window, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(backend())
+        defer t.close()
+        t.backend.on(files)
+        t.click("row-templates")?
+        assert cards(t) == ["Quick cuts, 10 shots, 0:10, 9:16, music Dancing", "Story, 3 shots, 0:03, 9:16, music Dancing", "Split screen, 4 shots, 0:04, 9:16, music Dancing"]
+        assert t.d.text("none-yet").contains("None yet. Open a finished project")
+        t.d.focus("template-nuzky-quick-cuts")
+        t.key("→")
+        assert t.d.focused() == "template-nuzky-story"
+        t.key("End")
+        assert t.d.focused() == "template-nuzky-split"
+        t.key("Home")
+        t.key("F2")
+        assert !t.d.shows("template-name")
+        t.click("template-nuzky-quick-cuts")?
+        assert t.d.state.page is .Editor && t.d.state.tab is .Media && t.d.state.snap is .Some(s) && s.project.name == "Quick cuts" && t.d.names(.Heading).contains("10 empty shots")
+        assert t.d.state.time_us == 1_000_000
+
+        t.say(nz.ui.opening.me(.Open { path: "/projects/talk.nuzky", name: "Talk", at_us: .None }))
+        t.say(.Do(.Page { page: .Home }))
+        t.backend.lacks = ["No Such Font is not on this computer, so Inter shows instead."]
+        t.click("row-templates")?
+        assert t.d.on("save-template")?.name == "Save “Talk” as a template…"
+        t.click("save-template")?
+        assert t.d.focused() == "template-called" && t.d.on("template-called")?.value == "Talk" && t.d.text("footage").contains("2 of 3") && t.d.text("keeps").contains("Left out: the words of the captions")
+        t.click("shot-0/new")?
+        t.click("shot-1/new")?
+        assert t.d.on("save-the-template")?.off == .Some("Check at least one shot, so there is a place for new footage")
+        t.click("shot-0/new")?
+        t.d.focus("belongs")
+        t.d.type_text("You: the hook")
+        t.d.focus("template-called")
+        t.d.type_text("Trip")
+        t.settle()
+        t.key("Enter")
+        assert t.backend.last({ r => r is .SaveTemplate { .. } }) is .Some(r) && r is .SaveTemplate { name, empty, replace, .. } && name == "Trip" && empty.len() == 1 && empty[0].name == .Some("You: the hook") && !replace
+        assert !t.d.shows("save-as-template") && cards(t)[0].starts_with("Trip, 1 shot, ") && cards(t)[0].contains("No Such Font") && said(t, "Saved “Trip” as a template")
+        t.click("save-template")?
+        t.d.type_text("trip")
+        t.settle()
+        assert t.d.text("replaces").contains("This replaces your template “trip”.") && t.d.on("save-the-template")?.name == "Replace template"
+        t.key("Esc")
+        assert !t.d.shows("save-as-template")
+
+        let mine = [x.id.clone() for x in t.backend.templates if !x.built_in][0].clone()
+        t.d.right_click("template-$mine")?
+        t.settle()
+        assert t.d.names(.MenuItem) == ["Start a video", "Save to a file…", "Rename", "Move to Trash"]
+        t.d.click_named(.MenuItem, "Save to a file…")?
+        t.settle()
+        assert t.backend.last({ r => r is .ExportTemplate { .. } }) is .Some(r) && r is .ExportTemplate { path, .. } && path == "/x/Trip.nuzkytemplate" && said(t, "Saved “Trip” to a file")
+        t.click("open-template")?
+        assert cards(t)[0].starts_with("Trip 2, ") && cards(t)[1].starts_with("Trip, ") && said(t, "Added the template “Trip 2”. No Such Font is not on this computer")
+        t.key("F2")
+        assert t.d.focused() == "template-name"
+        t.d.type_text("Holiday")
+        t.settle()
+        t.key("Enter")
+        assert cards(t)[0].starts_with("Holiday, ") && t.d.focused().starts_with("template-file-")
+        t.key("Shift+F10")
+        t.d.click_named(.MenuItem, "Move to Trash")?
+        t.settle()
+        assert cards(t).len() == 4 && said(t, "Moved the template “Holiday” to the Trash")
+        later(mut t, 5000)
+        t.backend.begin_run("Tighten the start")
+        t.settle()
+        t.click("template-nuzky-story")?
+        assert t.d.outline().contains("start from the template “Story”") && t.d.state.page is .Home
+    }
+}
+
+@timeout(ms: 60000)
+test "telemetry: Your style offers to keep a style on every computer with both ways to sign in, until it is closed for good" {
+    provide { Window, nz.model.edit.Ids.Counting(ids()) } {
+        let b = backend()
+        b.on({ r => match r { .AccountStatus { .. } => .Some(.Answer(.AccountStatus(.SignedOut { email: .None, notice: .None }))), .AccountSignIn { .. } => .Some(.Hold), _ => .None } })
+        let t = open(move b)
+        defer t.close()
+        t.click("row-style")?
+        assert !t.d.shows("style-sign-in") && t.d.shows("style-empty")
+        t.backend.style = .Some(nz.mcp.style.StyleView { version: 1, text: .Some("# Editing style\n"), own: ["Cut every pause longer than a second."], ..nz.ui.rig.no_style() })
+        t.backend.send(.StyleChanged)
+        t.settle()
+        assert t.d.named(.Button, "Continue with Google") is .Some(_) && t.d.named(.Button, "Continue with email") is .Some(_)
+        t.click("google")?
+        assert t.d.text("style-sign-in").contains("Continue in your browser…")
+        t.click("cancel-sign-in")?
+        assert t.d.shows("google") && t.backend.count({ r => r is .AccountCancelSignIn }) == 1
+        t.click("style-sign-in/close")?
+        assert !t.d.shows("style-sign-in") && t.d.state.stored.text("nuzky.styleSignIn") == .Some("closed")
+    }
+}
+
+@timeout(ms: 60000)
+test "capcut-open: Learn my style lists CapCut's drafts, reads a ticked one, learns, and asks before it replaces the style" {
+    provide { Window, nz.model.edit.Ids.Counting(ids()) } {
+        let b = backend()
+        b.shelf.drafts = [nz.app.api.CapCutDraft { path: "/d/1", name: "Older reel", modified_ms: 1000, duration_us: .Some(31_000_000) }, nz.app.api.CapCutDraft { path: "/d/2", name: "Second reel", modified_ms: 2000, duration_us: .None }]
+        b.style = .Some(nz.mcp.style.StyleView { version: 3, text: .Some("# Editing style\n"), ..nz.ui.rig.no_style() })
+        b.on({ r => if r is .StartTimelineLearning { .. } { .Some(.Answer(.StartTimelineLearning("style:9"))) } else { .None } })
+        let t = open(move b, 1024.0, 640.0)
+        defer t.close()
+        t.click("row-style")?
+        t.click("learn-style")?
+        t.d.focus("learn-tabs/videos")
+        t.key("→")
+        t.key("→")
+        assert t.d.names(.Checkbox) == ["Second reel", "Older reel"] && t.d.on("learn-main")?.off == .Some("Choose a draft whose recordings are on this computer")
+        t.click("draft-1/tick")?
+        assert t.d.text("draft-1").contains("talk.mov · 9 clips · 0:31") && t.d.on("learn-main")?.off is .None
+        t.click("learn-main")?
+        t.backend.job("style:9", "running", phase: .Some("Recognising speech"))
+        t.settle()
+        assert t.d.text("project-0").contains("Recognising speech") && t.d.on("learn-main")?.name == "Stop"
+        t.key("Esc")
+        assert !t.d.shows("learn")
+        t.click("work")?
+        assert t.d.on("learn-tabs/capcut")?.on == .Some(true)
+        t.key("Esc")
+        t.backend.send(.StyleTimeline { result: nz.app.style.StyleTimelineResult { job_id: "style:9", index: 0, learned: ["talk.mov"], skipped: [], error: .None } })
+        t.backend.job("style:9", "done", output: .Some("# Learned\n"))
+        t.settle()
+        assert said(t, "Learned from 1 draft")
+        t.d.click_named(.Button, "Review")?
+        t.settle()
+        assert t.d.on("edit-md-preview")?.value == "# Learned\n" && t.d.on("learn-main")?.name == "Replace my style…"
+        t.click("learn-main")?
+        assert t.d.text("dialog-foot").contains("Replace your style with this one?") && t.d.on("learn-main")?.name == "Cancel"
+        t.key("Esc")
+        assert t.d.shows("learn") && t.d.on("learn-main")?.name == "Replace my style…"
+        t.click("learn-main")?
+        t.backend.on({ r => if r is .StyleUseLearned { .. } { .Some(.Fail("STYLE_CHANGED: another change")) } else { .None } })
+        t.click("replace")?
+        assert said(t, "Your style changed meanwhile, so it was not replaced") && t.d.on("learn-main")?.name == "Learn"
+    }
+}
+
+@timeout(ms: 60000)
+test "tour: the AI beside Your style says that the tour's turn was a demo" {
+    provide { Window, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(backend())
+        defer t.close()
+        t.d.state.screens.agent.demo = true
+        t.d.state.screens.agent.draft = nz.ui.demo.REQUEST.clone()
+        nz.ui.demo.update(mut t.d.state, .Send)
+        t.settle()
+        t.click("row-style")?
+        t.key("Ctrl+J")
+        assert t.d.text("style-chat").contains("Tour demo · no AI ran") && t.d.on("style-ai")?.name == "AI"
+        t.click("style-ai")?
+        assert !t.d.shows("style-chat") && t.d.on("style-ai")?.name == "Ask AI"
+    }
+}
+
+const TEACHES: str = r##"{"name":"reel.mp4","durationUs":42000000,"measuredUs":42000000,"rules":[{"title":"Cuts","summary":"The picture changes every 1.6 s"},{"title":"Pauses","summary":"Pauses at most 250 ms"},{"title":"Format and length","summary":"9:16, 0:42 long"}],"unmeasured":[{"title":"Overlays and colour","why":"Nuzky does not measure them"}]}"##
+
+fn measures(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .StartTemplateLearning { .. } => .Some(.Answer(.StartTemplateLearning("style:4")))
+        .TemplateView { .. } => .Some(.Answer(.TemplateView(try std.json.decode<nz.mcp.style.TemplateView>(TEACHES))))
+        .TemplateForProject { leave_out, .. } => .Some(.Answer(.TemplateForProject(nz.model.ProjectTemplate { name: "reel.mp4", summaries: ["Without ${std.text.join(leave_out, ", ")}"], text: "## Cuts\n\nChange the picture every 1.6 s.\n" })))
+        .TemplatePreview { .. } => .Some(.Answer(.TemplatePreview(nz.mcp.style.TemplatePreview { text: "# Editing style\n", version: 3, replaces: ["Pauses"] })))
+        .TemplateAddToStyle { .. } => .Some(.Answer(.TemplateAddToStyle(nz.mcp.style.StyleView { version: 4, text: .Some("# Editing style\n"), ..nz.ui.rig.no_style() })))
+        .SoundSettings => .Some(.Answer(.SoundSettings(nz.app.sounds.SoundSettings { freesound: false, has_key: false, youtube_rights: false })))
+        _ => .None
+    }
+}
+
+@timeout(ms: 60000)
+test "Cut like a video measures a video, sets what stays on for the project as one step, and adds it to the style" {
+    provide { Window, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(backend())
+        defer t.close()
+        t.backend.on(files)
+        t.backend.on(measures)
+        t.say(.Do(.Page { page: .Editor }))
+        t.say(nz.ui.cut_like.me(.Open))
+        t.d.focus("cut-link")
+        t.d.type_text("https://youtu.be/x")
+        t.settle()
+        t.key("Enter")
+        assert t.d.text("rights").contains("YouTube videos are yours to clear") && t.backend.count({ r => r is .StartTemplateLearning { .. } }) == 0
+        t.click("video-refuse")?
+        assert t.d.on("cut-link")?.value == "https://youtu.be/x"
+        t.click("cut-main")?
+        t.backend.job("style:4", "running", progress: 0.42, phase: .Some("Reading the picture"))
+        t.settle()
+        assert t.d.text("measuring").contains("reel.mp4") && t.d.text("measuring").contains("42%") && t.d.focused() == "cut-main"
+        t.key("Esc")
+        t.click("work")?
+        assert t.d.shows("cut-like")
+        t.backend.job("style:4", "done", progress: 1.0)
+        t.settle()
+        assert t.d.text("measured").contains("9:16 · 0:42") && t.d.text("gap-0").contains("Overlays and colour")
+        t.click("teach-Pauses")?
+        assert t.d.on("teach-Pauses")?.on == .Some(false)
+        t.click("cut-main")?
+        assert !t.d.shows("cut-like") && said(t, "The AI will cut this project like reel.mp4") && t.d.state.screens.agent.draft == "Cut this video like reel.mp4"
+        assert t.d.state.project() is .Some(p) && p.template is .Some(x) && x.summaries == ["Without Pauses"]
+        t.say(.Do(.Undo))
+        assert t.d.state.project() is .Some(p) && p.template is .None
+
+        t.say(nz.ui.learn.me(.Reopen { tab: .Liked }))
+        assert t.d.on("teach-Pauses")?.on == .Some(true) && t.d.on("teach-Format and length")?.on == .Some(false)
+        t.click("cut-main")?
+        assert t.d.text("adding").contains("Adds cuts; replaces your pauses.") && t.d.on("edit-md-preview")?.value == "# Editing style\n"
+        t.click("cut-main")?
+        assert said(t, "Added what reel.mp4 teaches to your style") && t.d.text("dialog-foot").contains("Added to your style.")
+        for x in ["Cuts", "Pauses"] { t.click("teach-$x")? }
+        assert t.d.on("cut-main")?.off == .Some("Turn on at least one thing") && !t.d.text("dialog-foot").contains("Added to your style.")
+        t.backend.begin_run("Tighten the start")
+        t.settle()
+        assert t.d.on("cut-main")?.off is .Some(_)
+    }
+}
