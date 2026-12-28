@@ -248,7 +248,7 @@ priv fn suggestions(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.s
     let wait: Option<str> = if e.screens.style.accepting { .Some(WAIT) } else { .None }
     u.col("suggestions", w: .Fill) { mut u =>
         titled(mut u, "Suggestions", v.suggestions.len()) { mut u => if v.suggestions.len() > 1 { u.button("accept-all", "Accept all", nz.ui.style.me(.AcceptAll), look: .Primary, off: wait.clone()) } }
-        u.col("cards", w: .Fill, gap: 8.0) { mut u => for s in v.suggestions { suggestion(e, mut u, s, wait, w) } }
+        u.col("cards", w: .Fill, gap: 8.0) { mut u => for s in v.suggestions { u.when_near("near-${s.title}") { mut u => suggestion(e, mut u, s, wait, w) } } }
     }
 }
 
@@ -344,7 +344,7 @@ priv fn own_rules(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.sty
             if std.text.trim(s.draft) != "" { u.row("enter", radius: 5.0, align: .Center, pad: nz.ui.kit.pad(5.0, 2.0), fill: nz.ui.kit.white(0.055)) { mut u => u.label("↵", size: 11.0, weight: .Medium, ink: nz.ui.kit.MUTED) } }
         }
         if v.own.len() > 0 { u.shape("gap", w: .Fill, h: .Px(8.0)) }
-        for i in 0..v.own.len() { if s.editing == .Some(i) { changing(mut u, s.edit) } else { own_rule_row(e, mut u, i, v.own[i], w) } }
+        for i in 0..v.own.len() { if s.editing == .Some(i) { changing(mut u, s.edit) } else { u.when_near("rule-$i") { mut u => own_rule_row(e, mut u, i, v.own[i], w) } } }
     }
 }
 
@@ -391,7 +391,7 @@ priv fn rule_key(i: u64, k: nz.ui.keys.Press) -> Option<nz.ui.Msg> {
 priv fn learned(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.StyleView, w: f32) {
     u.col("learned-rules", w: .Fill) { mut u =>
         titled(mut u, "Learned rules", v.rules.len()) { mut _u => }
-        for r in v.rules { learned_rule(e, mut u, r) }
+        for r in v.rules { u.when_near("near-${r.title}") { mut u => learned_rule(e, mut u, r) } }
     }
 }
 

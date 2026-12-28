@@ -188,6 +188,8 @@ pub struct Memory {
     captured: bool = false
     on_stop: bool = false
     sheets: Map<u64, Sheet> = Map.new()
+    /// The text of a text area as it is broken into lines, by the area.
+    laid: Map<u64, Laid> = Map.new()
     marked: Option<Marked> = .None
 }
 
