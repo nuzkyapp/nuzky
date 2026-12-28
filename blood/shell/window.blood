@@ -210,7 +210,7 @@ priv fn Loop.adopt_preview(l: Loop) needs { Native } {
 /// Handles a window asked to close, and the main one coming to the front. Cmd+Q quits without a question. False once the app
 /// is to end.
 priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) -> bool needs { Working } {
-    if s.quits || !s.driven && Native.quit_asked() { return false }
+    if s.quits || !s.driven && Native.quit_asked() || l.app.flags({ mut f => f.starts_again }) { return false }
     let main = said.contains(.CloseAsked(.Main)) || l.app.flags({ mut f => std.mem.replace(mut f.close_again, false) })
     if said.contains(.CloseAsked(.Preview)) && !main { l.app.close_preview_window() }
     for what in said {

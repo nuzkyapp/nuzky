@@ -1,0 +1,88 @@
+/// The threads of the AI panel, the phone and the accounts. Each has a handle on the app, so it ends before the app does.
+namespace nz.shell
+
+linear enum Chore {
+    /// Shows what the agent of the panel says until its turn is over.
+    Turn(Watched)
+    /// The other agents of a message, once the first one is done.
+    Team(Together)
+    /// Answers the turns that ask for ChatGPT's access token.
+    Tokens { asks: std.sync.Channel<nz.agent.TokenAsk> }
+    Accept { listener: std.os.Fd, share: nz.shell.remote.Share }
+    Serve { stream: std.os.Fd, share: nz.shell.remote.Share }
+    Idle { share: nz.shell.remote.Share }
+    Signals
+    Save { signal: i32 }
+}
+
+fn Chore.release(move c: Chore) needs { Working } {
+    match move c {
+        .Turn(watched) => Watched.release(move watched)
+        .Team(together) => Together.release(move together)
+        .Tokens { asks } => std.sync.Channel.close_drain(move asks) { move ask => ask.release() }
+        .Accept { listener: fd, share } | .Serve { stream: fd, share } => {
+            std.sys.Net.close_quiet(move fd)
+            nz.shell.remote.Share.release(move share)
+        }
+        .Idle { share } => nz.shell.remote.Share.release(move share)
+        .Signals | .Save { .. } => {}
+    }
+}
+
+/// Does it on a thread called `name`. A bug ends the thread and not the app.
+fn App.go(a: App, name: str, move chore: Chore) needs { Working } {
+    match move std.sys.Thread.spawn(Task.of(a, move chore), .{ name: .Some(name.clone()) }, { move t => watched_chore(move t) }) {
+        .Ok(thread) => a.leave(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Task { app, given, memories } = move arg
+            Chore.release(move given)
+            nz.mcp.Memories.release(move memories)
+            App.release(move app)
+            std.Log.warn("Nuzky could not start $name: ${error.kind}")
+        }
+    }
+}
+
+priv fn watched_chore(move t: Task<Chore>) needs { Around } {
+    let left = t.app.witness()
+    let _ = nz.app.jobs.catching<Task<Chore>, ()>(left.state, "shell", move t, { move w => w.answer({ move t => done(move t) }) }).is_ok()
+    Witness.release(move left)
+}
+
+priv fn done(move t: Task<Chore>) needs { Around } {
+    let Task { app, given, memories } = move t
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
+    } {
+        app.do_chore(given)
+        match move given {
+            .Turn(watched) => Watched.end(move watched)
+            other => Chore.release(move other)
+        }
+        App.release(move app)
+    }
+}
+
+priv fn App.do_chore(a: App, c: Chore) needs { Working } {
+    match c {
+        .Turn(watched) => a.watch_turn(watched)
+        .Team(together) => together.team.work(a.panel, together.host, together.first, together.plan)
+        .Tokens { asks } => loop {
+            let ask = asks.recv() catch { std.sync.ChannelClosed { .. } => break }
+            let renew = ask.renew
+            ask.answer(try a.chatgpt().access_token(renew))
+            continue()
+        }
+        .Accept { listener, share } => a.accept_phones(listener, share)
+        .Serve { stream, share } => {
+            nz.shell.remote.serve(a, share, stream)
+            share.leave()
+        }
+        .Idle { share } => a.watch_phones(share)
+        .Signals => a.wait_for_signals()
+        .Save { signal } => a.save_and_end(signal)
+    }
+}

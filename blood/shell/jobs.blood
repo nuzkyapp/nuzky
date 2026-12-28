@@ -59,7 +59,7 @@ pub fn Reporter.finish(move r: Reporter, result: Result<Option<str>, nz.model.Er
     did("job ${event.kind} ${event.status}")
     let error: Option<str> = if event.status == "failed" { event.message.clone() } else { .None }
     let seconds = (std.sys.Clock.now() - started).to_f64() / 1000000000.0
-    nz.app.telemetry.job(app.state, event.kind, event.status, seconds, error, { => [] })
+    nz.app.telemetry.job(app.state, event.kind, event.status, seconds, error, { => app.file_lines() })
     if exported(event) is .Some(path) { app.flags({ mut f => f.exported.push(path.clone()) }) }
     app.events.emit(.Job { job: move event })
     if move awake is .Some(hold) { Hold.release(move hold) }
@@ -90,7 +90,7 @@ fn exported(job: nz.app.api.JobEvent) -> Option<str> {
 /// Around it goes `nz.app.jobs.catching` with an `App.witness`, as `reads` below, so that a bug ends the job and not in silence.
 pub linear struct Task<A> { pub app: App, pub given: A, memories: nz.mcp.Memories }
 
-pub fn Task.of<A: std.Portable>(a: App, move given: A) -> Task<A> needs { Remembering } { Task<A> { app: a.share(), given: move given, memories: nz.mcp.Memories.take() } }
+pub fn Task.of<A: ?Discard + std.Portable>(a: App, move given: A) -> Task<A> needs { Remembering } { Task<A> { app: a.share(), given: move given, memories: nz.mcp.Memories.take() } }
 
 priv struct Reads { asset: nz.model.Asset, path: str, id: str }
 

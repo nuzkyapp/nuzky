@@ -1,0 +1,297 @@
+/// Connect your agent: writes the `nuzky` MCP server into the agents' own configuration, after a backup, and changes nothing else in
+/// those files. The entry runs this app's `mcp --current`, so the agent edits whichever project is open here, live, while Agent
+/// access is on. Other agents get the same server as text to paste.
+namespace nz.shell.connect
+
+const NAME: str = "nuzky"
+
+/// Where the app's socket lives on Linux. Codex hands a server only a few variables, so its entry passes this one on; without it the
+/// server looks for Nuzky in another folder.
+const RUNTIME_DIR: str = "XDG_RUNTIME_DIR"
+
+priv const ALLOWED: str = "mcp(nuzky/*)"
+
+fn failed(why: str) -> nz.model.Error { nz.model.Error.new(why) }
+
+fn name_of(agent: nz.app.api.ConnectAgent) -> str {
+    match agent {
+        .ClaudeCode => "Claude Code"
+        .Codex => "Codex"
+        // Gemini runs in Google's Antigravity CLI, which is what gets connected.
+        .Antigravity => "Gemini"
+    }
+}
+
+fn id_of(agent: nz.app.api.ConnectAgent) -> nz.agent.AgentId { match agent { .ClaudeCode => .Claude, .Codex => .Codex, .Antigravity => .Antigravity } }
+
+/// Where the agent keeps its user-wide MCP servers, honouring its own override variable.
+fn config(agent: nz.app.api.ConnectAgent, home: str) -> str needs { nz.sys.Vars } {
+    let own = nz.sys.Vars.var(if agent is .Codex { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" }) ?? ""
+    match agent {
+        .ClaudeCode => join(if own.is_empty() { home.clone() } else { own }, ".claude.json")
+        .Codex => join(if own.is_empty() { join(home, ".codex") } else { own }, "config.toml")
+        .Antigravity => join(home, ".gemini/config/mcp_config.json")
+    }
+}
+
+/// Where Antigravity CLI keeps what its tools may do.
+fn settings(agent: nz.app.api.ConnectAgent, home: str) -> Option<str> { if agent is .Antigravity { .Some(join(home, ".gemini/antigravity-cli/settings.json")) } else { .None } }
+
+fn join(folder: str, name: str) -> str { nz.session.files.join(folder, name) }
+
+/// What starts this Nuzky: its own program, or in a Flatpak `flatpak run`, with what comes before its arguments.
+fn program() -> Vec<str> needs { std.sys.Fs, std.sys.Process, nz.sys.Vars, nz.agent.Kept } fails { nz.model.Error } {
+    if nz.agent.sandbox() is .Some(inside) { return inside.run_command() }
+    let exe = std.sys.Process.self_path() catch { e => fail nz.session.files.io(e).context("Finding the Nuzky executable") }
+    // Children inherit APPIMAGE, so started from another AppImage's terminal it names that one; only a program inside APPDIR is its own.
+    let folder = nz.sys.Vars.var("APPDIR") ?? ""
+    let image = nz.sys.Vars.var("APPIMAGE") ?? ""
+    [if !image.is_empty() && !folder.is_empty() && exe.starts_with("$folder/") { image } else { exe }]
+}
+
+/// What an agent outside Nuzky runs to edit the project open here.
+fn this_app() -> nz.app.api.ConnectCommand needs { std.sys.Fs, std.sys.Process, nz.sys.Vars, nz.agent.Kept } fails { nz.model.Error } {
+    let words = program()?
+    let args = words.slice(1, words.len())
+    for one in ["mcp", "--current", "--allow-write"] { args.push("$one") }
+    .{ program: words[0].clone(), args }
+}
+
+/// The `nuzky` server in the form the agent reads, between where it goes and what to tell the agent first.
+fn setup(which: nz.app.api.ConnectSetup, command: nz.app.api.ConnectCommand) -> str {
+    let (key, server) = if which is .Opencode {
+        let words: Vec<str> = [command.program.clone()]
+        for arg in command.args { words.push(arg.clone()) }
+        ("mcp", nz.mcp.json.object([("type", nz.mcp.json.text("local")), ("command", nz.mcp.json.texts(words))]))
+    } else {
+        ("mcpServers", server_of(command))
+    }
+    let (place, agent) = match which {
+        .Claude => ("the Claude Desktop config (Settings, Developer, Edit Config), then restart Claude", "Claude")
+        .Cursor => ("Cursor's MCP settings (~/.cursor/mcp.json)", "Cursor")
+        .Opencode => ("OpenCode's config (~/.config/opencode/opencode.json)", "OpenCode")
+        .Antigravity => ("Antigravity CLI's MCP settings (~/.gemini/config/mcp_config.json)", "Gemini")
+        .Other => ("your agent's MCP settings", "the agent")
+    }
+    let entry = pretty(nz.mcp.json.object([(key.clone(), nz.mcp.json.object([(NAME, server)]))]))
+    "Nuzky's MCP server lets an agent edit the video open in Nuzky, live.\n\n1. Add it to $place. If the file already has \"$key\", add only the \"nuzky\" entry:\n\n$entry\n\n2. Then tell $agent:\n\nNuzky is the video editor open on this computer, and its MCP server nuzky edits the project open in it. Start by calling its get_guide tool and follow the guide. Change the video only through Nuzky's tools, never its project file. Open a run with begin_run before you change anything and close it with end_run: the whole run is one undo step for the user.\n"
+}
+
+fn server_of(command: nz.app.api.ConnectCommand) -> nz.serde.Value {
+    nz.mcp.json.object([("command", nz.mcp.json.text(command.program)), ("args", nz.mcp.json.texts(command.args))])
+}
+
+fn pretty(value: nz.serde.Value) -> str { std.json.encode_pretty(value) }
+
+/// Paths in the home folder as `~/…`, as people read them.
+fn tilde(path: str, home: str) -> str {
+    if path == home { return "~" }
+    if !home.is_empty() && path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
+fn shown_from(move c: nz.app.api.Connection, home: str) -> nz.app.api.Connection {
+    c.path = tilde(c.path, home)
+    c.backups = [tilde(backup, home) for backup in c.backups]
+    c
+}
+
+/// The command that puts `command` into the agent's own settings, in place of the `nuzky` entry they may have.
+priv fn by_hand(agent: nz.app.api.ConnectAgent, command: nz.app.api.ConnectCommand) -> str {
+    let run = "${command.program} ${std.text.join(command.args, " ")}"
+    match agent {
+        .ClaudeCode => "claude mcp remove -s user $NAME >/dev/null 2>&1; claude mcp add -s user $NAME -- $run"
+        .Codex => "codex mcp add $NAME --env $RUNTIME_DIR=\"$$$RUNTIME_DIR\" -- $run"
+        .Antigravity => setup(.Antigravity, command)
+    }
+}
+
+/// What reading and writing the agents' files takes.
+bundle Files = { std.sys.Fs, std.sys.Process, nz.sys.Vars, nz.sys.Machine, nz.agent.Kept, std.os.Libc }
+
+fn status(agent: nz.app.api.ConnectAgent, path: str, command: nz.app.api.ConnectCommand) -> nz.app.api.Connection needs { Files } {
+    let base = nz.app.api.Connection { agent, name: name_of(agent), path: path.clone(), state: .Hidden, problem: .None, backups: [], by_hand: .None }
+    if nz.agent.sandbox().is_some() { return .{ by_hand: .Some(by_hand(agent, command)), ..base } }
+    let runtime_dir = !(nz.sys.Vars.var(RUNTIME_DIR) ?? "").is_empty()
+    match try found_in(agent, path, runtime_dir) {
+        .Ok(.None) => .{ state: .Missing, ..base }
+        .Ok(.Some(found)) => .{ state: if found == command { .Connected } else { .Other }, ..base }
+        .Err(why) => .{ state: .Unreadable, problem: .Some(why.full()), ..base }
+    }
+}
+
+priv fn found_in(agent: nz.app.api.ConnectAgent, path: str, runtime_dir: bool) -> Option<nz.app.api.ConnectCommand> needs { std.sys.Fs } fails { nz.model.Error } {
+    entry(agent, read(path)?, runtime_dir)?
+}
+
+priv struct Change { path: str, before: Option<str>, text: str }
+
+/// Writes the entry unless it is already there. The file is copied first, next to itself, and replaced in one step; a symlinked config
+/// is written where the link points.
+fn connect(agent: nz.app.api.ConnectAgent, path: str, settings: Option<str>, command: nz.app.api.ConnectCommand, stamp: u64) -> nz.app.api.Connection
+    needs { Files } fails { nz.model.Error } {
+    let allows: Option<Change> = .None
+    if settings is .Some(file) {
+        match try allowing(file) {
+            .Ok(change) => allows = change.clone()
+            .Err(why) => fail why.context("$file is not readable Antigravity settings, so Nuzky left it alone; agy can't start with it either")
+        }
+    }
+    let path = resolved(path)?
+    let before = read(path)?
+    let now = status(agent, path, command)
+    let changes: Vec<Change> = []
+    match now.state {
+        .Connected => {}
+        .Unreadable => fail failed("$path is not valid, so Nuzky left it alone: ${now.problem ?? ""}")
+        .Hidden => fail failed("Flatpak keeps ${name_of(agent)}'s settings from Nuzky")
+        .Missing | .Other => {
+            let text = match agent {
+                .ClaudeCode => {
+                    let server = server_of(command)
+                    nz.mcp.json.set(mut server, "type", nz.mcp.json.text("stdio"))
+                    nz.mcp.json.set(mut server, "env", nz.serde.Value.new_object())
+                    nz.shell.connect.files.with_json_entry(before, NAME, server)?
+                }
+                .Antigravity => nz.shell.connect.files.with_json_entry(before, NAME, server_of(command))?
+                .Codex => nz.shell.connect.files.with_codex_entry(before.clone() ?? "", command)?
+            }
+            changes.push(Change { path: path.clone(), before, text })
+        }
+    }
+    if allows is .Some(change) { changes.push(change.clone()) }
+    let backups: Vec<str> = []
+    for change in changes {
+        if change.before is .Some(_) {
+            let backup = "${change.path}.nuzky-backup-$stamp"
+            let _ = std.sys.Fs.copy_file(change.path, backup) catch { e => fail nz.session.files.io(e).context("Backing up ${change.path}") }
+            backups.push(backup)
+        }
+        replace(change.path, change.text)?
+    }
+    let made = status(agent, path, command)
+    if !(made.state is .Connected) { fail failed("$path did not take the Nuzky entry") }
+    .{ backups, ..made }
+}
+
+priv fn allowing(file: str) -> Option<Change> needs { std.sys.Fs } fails { nz.model.Error } {
+    let path = resolved(file)?
+    let before = read(path)?
+    let made = nz.shell.connect.files.with_permissions(before, ALLOWED)?
+    if made is .Some(text) { .Some(Change { path, before, text: text.clone() }) } else { .None }
+}
+
+priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    let about: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    if about is .Some(file) && file.kind is .Symlink { return std.sys.Fs.resolve(path) catch { e => fail nz.session.files.io(e).context("Following the link $path") } }
+    path.clone()
+}
+
+/// The text of a file, none when there is none.
+fn read(path: str) -> Option<str> needs { std.sys.Fs } fails { nz.model.Error } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.Malformed { .. } => fail failed("stream did not contain valid UTF-8").context("Reading $path")
+        e => fail nz.session.files.io(e).context("Reading $path")
+    }
+    .Some(text)
+}
+
+/// The new file next to the old one, then renamed over it, with the old file's permissions; a new file is private, since agent configs
+/// can hold tokens.
+fn replace(path: str, text: str) needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { nz.model.Error } {
+    let folder = path[0..path.rfind("/") ?? 0].clone()
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.session.files.io(e).context("Creating $folder") }
+    let part = "$folder/.${std.path.file_name(path) ?? ""}.nuzky-${std.sys.Process.pid()}"
+    if (try write_over(path, part, text)) is .Err(why) {
+        let _ = try std.sys.Fs.remove(part)
+        fail nz.session.files.io(why).context("Writing $path")
+    }
+}
+
+priv fn write_over(path: str, part: str, text: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let before: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    let mode: u32 = if before is .Some(file) { file.mode.to_u32() & 0xfff } else { 0o600 }
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move file)
+    let _ = try std.os.fchmod(file.borrow().raw_fd(), mode)
+    std.sys.Fs.write_all(file, text)?
+    std.sys.Fs.sync(file, .Stable)?
+    std.sys.Fs.rename(part, path)?
+}
+
+/// What the `nuzky` entry in `text` runs, none without one; one that is turned off runs nothing. `runtime_dir`: this app's socket is
+/// under XDG_RUNTIME_DIR, so a Codex entry that does not pass it on runs nothing that reaches it.
+fn entry(agent: nz.app.api.ConnectAgent, text: Option<str>, runtime_dir: bool) -> Option<nz.app.api.ConnectCommand> fails { nz.model.Error } {
+    let .Some(file) = text else { return .None }
+    if nz.unicode.trim(file).is_empty() { return .None }
+    if agent is .Codex { return nz.shell.connect.files.codex_entry(file, runtime_dir)? }
+    let config = nz.shell.connect.files.json(file)?
+    if !(config is .Object(_)) { fail failed("Not a JSON object") }
+    let servers = nz.mcp.json.copy(config, "mcpServers")
+    let .Some(ours) = servers.get(NAME) else { return .None }
+    if agent is .Antigravity && nz.mcp.json.yes(ours, "disabled") { return .Some(.{ program: "", args: [] }) }
+    let args: Vec<str> = []
+    if nz.mcp.json.copy(ours, "args") is .List(given) { for one in given { if one is .Text(arg) { args.push(arg.clone()) } } }
+    .Some(.{ program: if ours.text("command") is .Some(program) { program.to_owned() } else { "" }, args })
+}
+
+namespace nz.shell
+
+/// Whether agents attached with `--current` may edit: off unless the person turns it on, or asked for it at every launch.
+fn App.agent_access(a: App) -> nz.app.api.AgentAccess needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } { .{ on: is_up(a.access), at_launch: access_at_launch() } }
+
+/// Off drops the agents attached with `--current` at once; their open run ends kept.
+fn App.set_agent_access(a: App, on: bool, at_launch: bool) -> nz.app.api.AgentAccess needs { std.sys.Fs, std.sys.Process, std.os.Libc, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    if at_launch != access_at_launch() { nz.shell.connect.replace(access_path(), "{\"atLaunch\":$at_launch}")? }
+    raise(a.access, on)
+    a.agent_access()
+}
+
+priv fn access_path() -> str needs { nz.sys.Vars, nz.sys.Machine } { std.path.join(nz.session.store.data_dir(), "agent-access.json") }
+
+fn access_at_launch() -> bool needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let saved: Option<Vec<u8>> = try std.sys.Fs.read(access_path())
+    if saved is .Some(bytes) { nz.mcp.json.yes(nz.serde.parse(bytes) ?? nz.serde.Value.Null, "atLaunch") } else { false }
+}
+
+priv fn home_folder() -> str needs { nz.sys.Machine } fails { nz.model.Error } { nz.sys.Machine.home() ?? fail failed("No home folder") }
+
+fn App.agent_connections(a: App) -> Vec<nz.app.api.Connection> needs { nz.shell.connect.Files } fails { nz.model.Error } {
+    let _ = a.driven
+    let (command, home) = (nz.shell.connect.this_app()?, home_folder()?)
+    let all: Vec<nz.app.api.Connection> = []
+    for agent in [nz.app.api.ConnectAgent.ClaudeCode, .Codex, .Antigravity] {
+        all.push(nz.shell.connect.shown_from(nz.shell.connect.status(agent, nz.shell.connect.config(agent, home), command), home))
+    }
+    all
+}
+
+fn App.agent_status(a: App, agent: nz.app.api.ConnectAgent) -> nz.app.api.AgentStatus needs { Working } fails { nz.model.Error } {
+    let _ = a.driven
+    let info = nz.agent.find(nz.shell.connect.id_of(agent))
+    let (command, home) = (nz.shell.connect.this_app()?, home_folder()?)
+    .{
+        installed: info.path.is_some(),
+        path: if info.path is .Some(path) { .Some(nz.shell.connect.tilde(path, home)) } else { .None },
+        version: info.version.clone(),
+        signed_in: if info.path is .Some(path) { .Some(nz.agent.signed_in(nz.shell.connect.id_of(agent), path)) } else { .None },
+        connection: nz.shell.connect.shown_from(nz.shell.connect.status(agent, nz.shell.connect.config(agent, home), command), home),
+    }
+}
+
+fn App.verify_agent(a: App, agent: nz.app.api.ConnectAgent) needs { Working } fails { nz.model.Error } {
+    let info = nz.agent.find(nz.shell.connect.id_of(agent))
+    let .Some(program) = info.path else { fail failed("Install ${info.name} first.") }
+    nz.shell.connect.verify(agent, program, home_folder()?)?
+    if !is_up(a.access) { fail failed("Agent access is off, so ${info.name} can't edit your video. Try again turns it on.") }
+}
+
+/// Writes the `nuzky` entry into the agent's config after a backup; nothing else changes. The agent it connects can edit right away and
+/// after every launch, as before Agent access existed.
+fn App.connect_agent(a: App, agent: nz.app.api.ConnectAgent) -> nz.app.api.Connection needs { Working } fails { nz.model.Error } {
+    let (command, home) = (nz.shell.connect.this_app()?, home_folder()?)
+    let stamp = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    let made = nz.shell.connect.connect(agent, nz.shell.connect.config(agent, home), nz.shell.connect.settings(agent, home), command, stamp)?
+    let _ = a.set_agent_access(true, true)?
+    nz.shell.connect.shown_from(made, home)
+}

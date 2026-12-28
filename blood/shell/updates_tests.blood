@@ -1,0 +1,64 @@
+namespace nz.shell
+
+/// Made with the key the release job signs with, over the text below.
+priv const SIGNED: str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUZHgvakd3NWk0VVlqVEhNZ003WVg3QUs3VzJiWjNGbFRqSmRmTktPVWE4TmNHa3U4MDFXUklpbDR6aXBGR2VXYis2VUpvbTlnSUNrdURrei9GYnc5bWNFOEs4NnlKNFFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyNDk5MDQ3CWZpbGU6cHJvb2YudHh0CXZlcnNpb246MC4xLjAtYWxwaGEKUVh0RDczVDE0eXZuV3hYT2JrOWF4bHExNENyOHVvajdGQzdFdDhMYWdjMWNPbHl1b3lZalNEWVQzKzJ2cmtUVnNtRnF0dmRiM2JBSjJXWlcwbXhlRGc9PQo="
+
+test "the built in key accepts what the release key signed" {
+    provide { std.sys.SystemFs, Native } {
+        let config = nz.mcp.json.read(std.sys.Fs.read_text("src-tauri/tauri.conf.json")?)
+        let updater = nz.mcp.json.copy(nz.mcp.json.copy(config, "plugins"), "updater")
+        assert nz.mcp.json.says(updater, "pubkey", PUBLIC_KEY) && nz.mcp.json.yes(updater, "requireSignedVersion")
+        assert std.json.encode(nz.mcp.json.copy(updater, "endpoints")) == "[\"$LATEST_JSON\"]"
+        let key = nz.shell.signature.PublicKey.read(PUBLIC_KEY)?
+        let made = nz.shell.signature.Signature.read(SIGNED)?
+        key.verify(std.bytes.of_str("Nuzky update packages are signed with this key.\n"), made)?
+        assert (try key.verify(std.bytes.of_str("Nuzky update packages are signed with another key.\n"), made)).is_err()
+    }
+}
+
+test "takes packages only from the release downloads" {
+    assert trusted("https://github.com/nuzkyapp/nuzky/releases/download/v0.2.0/Nuzky_0.2.0_amd64.AppImage", false)
+    for other in [
+        "https://github.com/someone/nuzky/releases/download/v0.2.0/Nuzky.AppImage",
+        "https://github.com/nuzkyapp/nuzky/releases/download/../../../someone/x/releases/download/v1/a",
+        "https://github.com/nuzkyapp/nuzky/releases/download/%2e%2e/%2e%2e/%2e%2e/someone/x/releases/download/v1/a",
+        "https://github.com/nuzkyapp/nuzky/releases/download/v1/..\\..\\a",
+        "https://github.com.example.com/nuzkyapp/nuzky/releases/download/v0.2.0/a",
+        "http://github.com/nuzkyapp/nuzky/releases/download/v0.2.0/a",
+        "https://example.com/nuzkyapp/nuzky/releases/download/v0.2.0/a",
+        "http://127.0.0.1:80/a",
+    ] { assert !trusted(other, false) }
+}
+
+test "offers only a newer version" {
+    assert newer("{\"version\":\"0.2.0\"}", "0.1.0")? == .Some("0.2.0")
+    assert newer("{\"version\":\"v0.1.10\"}", "0.1.9")? == .Some("0.1.10")
+    assert newer("{\"version\":\"0.1.0\"}", "0.1.0")? is .None
+    assert newer("{\"version\":\"0.1.0\"}", "0.2.0")? is .None
+    // A prerelease comes before its release; build metadata says nothing about which is newer.
+    assert newer("{\"version\":\"0.2.0-beta.1\"}", "0.2.0")? is .None
+    assert newer("{\"version\":\"0.2.0\"}", "0.2.0-beta.1")? == .Some("0.2.0")
+    assert newer("{\"version\":\"0.1.0+ci.7\"}", "0.1.0")? is .None
+    assert (try newer("{\"version\":\"next\"}", "0.1.0")).is_err() && (try newer("[]", "0.1.0")).is_err()
+}
+
+test "goes back only to an earlier version" {
+    assert earlier("0.1.20-alpha", "0.1.21-alpha") == .Some("0.1.20-alpha")
+    for other in ["0.1.21-alpha", "0.1.21", "0.2.0", "0.1.20-alpha/../v9", "../0.1.20", "latest", ""] { assert earlier(other, "0.1.21-alpha") is .None }
+}
+
+/// The release tag must be `v` plus the version of tauri.conf.json (release.yml), which latest.json then announces to installed
+/// copies.
+test "every package has the same version" {
+    provide { std.sys.SystemFs } {
+        let lock = nz.mcp.json.read(std.sys.Fs.read_text("package-lock.json")?)
+        assert nz.mcp.json.says(nz.mcp.json.read(std.sys.Fs.read_text("src-tauri/tauri.conf.json")?), "version", VERSION)
+        assert nz.mcp.json.says(nz.mcp.json.read(std.sys.Fs.read_text("package.json")?), "version", VERSION)
+        assert nz.mcp.json.says(lock, "version", VERSION) && nz.mcp.json.says(nz.mcp.json.copy(nz.mcp.json.copy(lock, "packages"), ""), "version", VERSION)
+        assert std.sys.Fs.read_text("Cargo.toml")?.contains("\nversion = \"$VERSION\"\n")
+    }
+}
+
+test "the editor opens only pages the app names" {
+    for page in [nz.app.api.WebPage.ChatGptUsage, .ClaudeCodeSetup, .CodexSetup, .OpenCodeSetup, .AntigravitySetup, .SupertonicTerms] { assert web_page_url(page).starts_with("https://") }
+}

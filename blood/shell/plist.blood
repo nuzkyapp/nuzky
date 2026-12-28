@@ -1,0 +1,194 @@
+/// Property lists, in XML and in their binary form, as Final Cut Pro exports its keyboard.
+namespace nz.shell.plist
+
+enum Value {
+    Dict(Vec<(str, Value)>)
+    Array(Vec<Value>)
+    Text(str)
+    Number(u64)
+    /// A date, data, a fraction, a number below zero or a truth value.
+    Other
+}
+
+/// What a dictionary has under `key`, the last one when it has several.
+fn Value.get(v: Value, key: str) -> Option<Value> {
+    let .Dict(entries) = v else { return .None }
+    let found: Option<Value> = .None
+    for (name, value) in entries { if name == key { found = .Some(value.clone()) } }
+    found
+}
+
+/// A command set is a dictionary of arrays of dictionaries with a few thousand values. A binary list can name one array again and
+/// again, so a small file could stand for more values than memory holds, or nest deeper than the stack.
+priv struct Room { values: u64 = 200_000, bytes: u64 = 16_777_216 }
+
+priv const DEPTH: u64 = 16
+
+priv fn broken() -> nz.model.Error { nz.model.Error.new("Not a property list") }
+
+priv fn Room.take(mut r: Room, values: u64, bytes: u64) fails { nz.model.Error } {
+    if values > r.values || bytes > r.bytes { fail broken() }
+    r.values -= values
+    r.bytes -= bytes
+}
+
+fn of_xml(doc: nz.shell.xml.Doc) -> Value fails { nz.model.Error } {
+    if doc.nodes[0].name != "plist" || doc.nodes[0].children.is_empty() { fail broken() }
+    let room = Room {}
+    xml_value(doc, doc.nodes[0].children[0], 0, mut room)?
+}
+
+priv fn xml_value(doc: nz.shell.xml.Doc, at: u64, depth: u64, mut room: Room) -> Value fails { nz.model.Error } {
+    let said = doc.nodes[at].text.clone() ?? ""
+    let children = doc.nodes[at].children.clone()
+    match doc.nodes[at].name {
+        "dict" => {
+            if depth >= DEPTH || children.len() % 2 != 0 { fail broken() }
+            room.take(2, 0)?
+            let out: Vec<(str, Value)> = []
+            for i in 0..children.len() / 2 {
+                let key = children[2 * i]
+                if doc.nodes[key].name != "key" { fail broken() }
+                let name = doc.nodes[key].text.clone() ?? ""
+                room.take(1, name.len())?
+                out.push((name, xml_value(doc, children[2 * i + 1], depth + 1, mut room)?))
+            }
+            .Dict(out)
+        }
+        "array" => {
+            if depth >= DEPTH { fail broken() }
+            room.take(2, 0)?
+            let out: Vec<Value> = []
+            for one in children { out.push(xml_value(doc, one, depth + 1, mut room)?) }
+            .Array(out)
+        }
+        "string" => {
+            room.take(1, said.len())?
+            .Text(said)
+        }
+        "integer" => {
+            room.take(1, 0)?
+            let text = "${nz.unicode.trim(said)}"
+            let n: Option<u64> = try std.num.parse_u64(text)
+            if n is .Some(number) { return .Number(number) }
+            if text.starts_with("-") || text.starts_with("0x") { return .Other }
+            fail broken()
+        }
+        "data" | "date" | "real" | "true" | "false" => {
+            room.take(1, said.len())?
+            .Other
+        }
+        _ => fail broken()
+    }
+}
+
+priv struct Binary { offsets: Vec<u64>, ref_size: u64, end: u64 }
+
+fn of_binary(bytes: [u8]) -> Value fails { nz.model.Error } {
+    let n = bytes.len()
+    if n < 40 { fail broken() }
+    let offset_size = bytes[n - 26].to_u64()
+    let ref_size = bytes[n - 25].to_u64()
+    let count = number(bytes, n - 24, 8)?
+    let top = number(bytes, n - 16, 8)?
+    let table = number(bytes, n - 8, 8)?
+    if offset_size == 0 || offset_size > 8 || ref_size == 0 || ref_size > 8 || table > n - 32 || count > (n - 32 - table) / offset_size { fail broken() }
+    let offsets: Vec<u64> = []
+    for i in 0..count { offsets.push(number(bytes, table + i * offset_size, offset_size)?) }
+    let room = Room {}
+    binary_value(bytes, Binary { offsets, ref_size, end: table }, top, 0, mut room)?
+}
+
+priv fn number(bytes: [u8], at: u64, size: u64) -> u64 fails { nz.model.Error } {
+    if at > bytes.len() || size > bytes.len() - at { fail broken() }
+    let n: u64 = 0
+    for i in at..at + size { n = n << 8 | bytes[i].to_u64() }
+    n
+}
+
+priv fn part(bytes: [u8], b: Binary, at: u64, len: u64) -> [u8] from { bytes } fails { nz.model.Error } {
+    if at > b.end || len > b.end - at { fail broken() }
+    bytes[at..at + len]
+}
+
+priv fn utf16(bytes: [u8]) -> str fails { nz.model.Error } {
+    let out = ""
+    let high: u32 = 0
+    for i in 0..bytes.len() / 2 {
+        let unit = bytes[2 * i].to_u32() << 8 | bytes[2 * i + 1].to_u32()
+        if high != 0 {
+            if unit < 0xdc00 || unit > 0xdfff { fail broken() }
+            std.text.push_scalar(mut out, 0x10000 + (high - 0xd800 << 10) + (unit - 0xdc00))
+            high = 0
+        } else if unit >= 0xd800 && unit <= 0xdbff {
+            high = unit
+        } else if unit >= 0xdc00 && unit <= 0xdfff {
+            fail broken()
+        } else {
+            std.text.push_scalar(mut out, unit)
+        }
+    }
+    if high != 0 { fail broken() }
+    out
+}
+
+priv fn binary_value(bytes: [u8], b: Binary, object: u64, depth: u64, mut room: Room) -> Value fails { nz.model.Error } {
+    if object >= b.offsets.len() { fail broken() }
+    let at = b.offsets[object]
+    if at >= b.end { fail broken() }
+    let (kind, low) = (bytes[at] >> 4, (bytes[at] & 15).to_u64())
+    let from = at + 1
+    let len = low
+    if kind >= 4 && low == 15 {
+        if from >= b.end || bytes[from] >> 4 != 1 || (bytes[from] & 15) > 3 { fail broken() }
+        let size: u64 = 1 << (bytes[from] & 15).to_u64()
+        len = number(bytes, from + 1, size)?
+        from += 1 + size
+    }
+    match kind {
+        1 => {
+            room.take(1, 0)?
+            if low > 4 { fail broken() }
+            let size: u64 = 1 << low
+            let held = part(bytes, b, from, size)?
+            if size == 16 {
+                for i in 0..8 { if held[i] != 0 { return .Other } }
+                return .Number(number(held, 8, 8)?)
+            }
+            let n = number(held, 0, size)?
+            if size == 8 && n >> 63 == 1 { .Other } else { .Number(n) }
+        }
+        5 => {
+            room.take(1, len)?
+            .Text(std.text.from_utf8_slice(part(bytes, b, from, len)?) catch { _ => fail broken() })
+        }
+        6 => {
+            if len > b.end { fail broken() }
+            let text = utf16(part(bytes, b, from, 2 * len)?)?
+            room.take(1, text.len())?
+            .Text(text)
+        }
+        10 | 13 => {
+            let each: u64 = if kind == 13 { 2 } else { 1 }
+            if depth >= DEPTH || len > b.end { fail broken() }
+            room.take(2, 0)?
+            let _ = part(bytes, b, from, each * len * b.ref_size)?
+            if kind == 10 {
+                let out: Vec<Value> = []
+                for i in 0..len { out.push(binary_value(bytes, b, number(bytes, from + i * b.ref_size, b.ref_size)?, depth + 1, mut room)?) }
+                return .Array(out)
+            }
+            let out: Vec<(str, Value)> = []
+            for i in 0..len {
+                let .Text(key) = binary_value(bytes, b, number(bytes, from + i * b.ref_size, b.ref_size)?, depth + 1, mut room)? else { fail broken() }
+                out.push((key.clone(), binary_value(bytes, b, number(bytes, from + (len + i) * b.ref_size, b.ref_size)?, depth + 1, mut room)?))
+            }
+            .Dict(out)
+        }
+        0 | 2 | 3 | 4 | 8 => {
+            room.take(1, if kind == 4 { len } else { 0 })?
+            .Other
+        }
+        _ => fail broken()
+    }
+}

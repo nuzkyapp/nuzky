@@ -1,0 +1,578 @@
+/// Share: a phone or another computer on the same network works on the open project through a web page.
+///
+/// Off until the user turns it on. It listens only on this computer's address in the local network, on a random port, and every
+/// request needs the secret from the QR code, which the first visit trades for a cookie. The page adds media, talks to the AI
+/// panel, edits clips, starts and opens projects, exports and downloads that one export. The editor's window does each of those as
+/// if the user had clicked there, so the AI lock, undo and the checks of an import stay the same.
+namespace nz.shell.remote
+
+priv const EXPIRED: str = "<!doctype html><meta name=viewport content=\"width=device-width\"><body style=\"background:#060607;color:#f2f2f5;font:15px -apple-system,system-ui,sans-serif;padding:32px\"><p>This link no longer works. Scan the code in Nuzky again.</p>"
+priv const POLICY: str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+priv const HTML: str = "text/html; charset=utf-8"
+priv const WORDS: str = "text/plain; charset=utf-8"
+
+priv const COOKIE: str = "nuzky_share"
+const MAX_CONNECTIONS: u64 = 64
+priv const MAX_JSON: u64 = 65_536
+priv const MAX_UPLOAD: u64 = 32 << 30
+priv const MAX_TEXT: u64 = 8000
+/// Sharing turns itself off after this long with no page open and no request.
+priv const IDLE_NS: u64 = 1_800_000_000_000
+
+/// The newest frame of the preview, kept only while a phone may ask for it, since it is a copy.
+linear struct Picture { priv newest: std.sync.Shared<std.sync.Mutex<Newest>>, priv wanted: std.sync.Shared<std.sync.Atomic<bool>> }
+
+priv struct Newest { number: u64, frame: Option<nz.preview.Frame>, at_ns: u64 }
+
+/// While the preview plays, the phone gets a new frame this often, four times a second at most.
+priv const APART_NS: u64 = 200_000_000
+
+fn Picture.new() -> Picture { Picture { newest: std.sync.Shared.new_mutex(Newest { number: 0, frame: .None, at_ns: 0 }), wanted: std.sync.Shared.new_atomic(false) } }
+fn Picture.share(p: Picture) -> Picture { Picture { newest: p.newest.share(), wanted: p.wanted.share() } }
+fn Picture.release(move p: Picture) {
+    let Picture { newest, wanted } = move p
+    std.sync.Shared.release_mutex(move newest)
+    std.sync.Shared.release_atomic(move wanted)
+}
+
+fn Picture.want(p: Picture, on: bool) {
+    nz.shell.raise(p.wanted, on)
+    if !on { p.newest.with_mutex({ mut n => { n.frame = .None } }) }
+}
+
+fn Picture.see(p: Picture, frame: nz.preview.Frame, now: u64) {
+    if !nz.shell.is_up(p.wanted) { return }
+    p.newest.with_mutex({ mut n =>
+        if frame.flags & nz.preview.FLAG_PLAYING != 0 && now < n.at_ns + APART_NS { return }
+        n.number += 1
+        n.at_ns = now
+        n.frame = .Some(frame.clone())
+    })
+}
+
+priv fn Picture.number(p: Picture) -> u64 { p.newest.with_mutex({ mut n => n.number }) }
+
+/// What the threads of one sharing have in common.
+linear struct Share {
+    token: str
+    host: str
+    stopped: std.sync.Shared<std.sync.Atomic<bool>>
+    priv desk: std.sync.Shared<std.sync.Mutex<Desk>>
+}
+
+priv struct Desk {
+    /// The page's state as the editor last published it, with its version.
+    version: u64 = 0
+    state: str = "null"
+    /// The one file the page may download: the last export it started.
+    export: Option<str> = .None
+    /// The preview's frame as JPEG, with its number.
+    jpeg: Option<(u64, Vec<u8>)> = .None
+    /// Open pages, by stream, as the device they run on.
+    pages: Vec<(u64, str)> = []
+    next_page: u64 = 0
+    connections: u64 = 0
+    last_request: u64
+}
+
+fn Share.new(token: str, host: str, now: u64) -> Share {
+    Share { token: token.clone(), host: host.clone(), stopped: std.sync.Shared.new_atomic(false), desk: std.sync.Shared.new_mutex(Desk { last_request: now }) }
+}
+
+fn Share.share(s: Share) -> Share { Share { token: s.token.clone(), host: s.host.clone(), stopped: s.stopped.share(), desk: s.desk.share() } }
+
+fn Share.release(move s: Share) {
+    let Share { stopped, desk, .. } = move s
+    std.sync.Shared.release_atomic(move stopped)
+    std.sync.Shared.release_mutex(move desk)
+}
+
+fn Share.over(s: Share) -> bool { nz.shell.is_up(s.stopped) }
+
+/// The address with the secret, and as a QR code.
+fn Share.shown(s: Share) -> nz.app.api.Sharing fails { nz.model.Error } {
+    let url = "http://${s.host}/?k=${s.token}"
+    .{ url, qr: nz.shell.qr.svg(url, 232)? }
+}
+
+/// Every open page gets `state`, with the size of the export in it once it is there.
+fn Share.publish(s: Share, state: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let value = nz.serde.parse(std.bytes.of_str(state)) catch { bad => fail nz.model.Error.new(nz.serde.syntax_error(std.bytes.of_str(state)) ?? "$bad") }
+    let export = s.desk.with_mutex({ mut d => d.export.clone() })
+    let exported = nz.mcp.json.copy(value, "exported")
+    if export is .Some(path) && exported is .Object(_) {
+        let there: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        nz.mcp.json.set(mut exported, "bytes", if there is .Some(file) { .Unsigned(file.len) } else { .Null })
+        nz.mcp.json.set(mut value, "exported", exported)
+    }
+    let text = nz.mcp.json.encode(value)
+    s.desk.with_mutex({ mut d => { d.version += 1; d.state = text } })
+}
+
+/// A new file in `dir` for an export the page asked for, which only the page may then download.
+fn Share.export_path(s: Share, dir: str, name: str) -> str needs { std.sys.Fs } {
+    let stem = clean_name(name) ?? "Video"
+    let n: u64 = 1
+    let path = std.path.join(dir, "$stem.mp4")
+    while std.sys.Fs.exists(path) ?? true {
+        n += 1
+        path = std.path.join(dir, "$stem $n.mp4")
+    }
+    s.desk.with_mutex({ mut d => { d.export = .Some(path.clone()) } })
+    path
+}
+
+/// Whether nobody used the sharing for so long that it ends.
+fn Share.idle(s: Share, now: u64) -> bool { s.desk.with_mutex({ mut d => d.pages.is_empty() && now > d.last_request + IDLE_NS }) }
+
+/// Takes a place for one more connection; false when all are taken. `leave` gives it back.
+fn Share.enter(s: Share) -> bool { s.desk.with_mutex({ mut d => if d.connections >= MAX_CONNECTIONS { false } else { d.connections += 1; true } }) }
+fn Share.leave(s: Share) { s.desk.with_mutex({ mut d => { d.connections -= 1 } }) }
+
+priv fn Share.pages(s: Share) -> Vec<str> { s.desk.with_mutex({ mut d => [page.1.clone() for page in d.pages] }) }
+
+/// What the page asks the editor to do, in the words of its script.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "action")
+enum Action {
+    /// Only an upload adds a file, never a request naming a path.
+    Add { path: str }
+    Send { text: str }
+    Choose { id: str, label: str }
+    Seek { us: i64 }
+    Stop
+    Export
+    Play
+    Undo
+    Redo
+    Split { clip_id: str }
+    Duplicate { clip_id: str }
+    DetachAudio { clip_id: str }
+    Delete { clip_id: str }
+    Agent { agent: str }
+    Model { slug: Option<str> }
+    Effort { effort: str }
+    NewChat
+    Chats
+    OpenChat { id: str }
+    NewProject { format: str }
+    OpenProject { id: str }
+}
+
+/// The editor finds each clip, chat and project among what it has; the limits only keep a request small.
+fn Action.valid(a: Action) -> bool {
+    match a {
+        .Add { .. } => false
+        .Send { text } => !nz.unicode.trim(text).is_empty() && text.len() <= MAX_TEXT
+        .Choose { id, label } => id.len() <= 200 && !label.is_empty() && label.len() <= MAX_TEXT
+        .Seek { us } => us >= 0
+        .Split { clip_id: id } | .Duplicate { clip_id: id } | .DetachAudio { clip_id: id } | .Delete { clip_id: id } | .Agent { agent: id } | .Effort { effort: id }
+        | .OpenChat { id } | .NewProject { format: id } | .OpenProject { id } => id.len() <= 200
+        .Model { slug } => if slug is .Some(s) { s.len() <= 200 } else { true }
+        _ => true
+    }
+}
+
+fn same(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let differ: u8 = 0
+    for i in 0..a.len() { differ = differ | (a.byte(i) ^ b.byte(i)) }
+    differ == 0
+}
+
+priv fn Share.knows(s: Share, req: Request) -> bool {
+    let .Some(cookies) = req.header("cookie") else { return false }
+    for one in cookies.split(";") {
+        let halves: Option<std.text.Pair> = try nz.unicode.trim(one).to_owned().split_once("=")
+        if halves is .Some(pair) && pair.before == COOKIE && same(pair.after, s.token) { return true }
+    }
+    false
+}
+
+fn device(agent: str) -> str {
+    if agent.contains("iPhone") { return "iPhone" }
+    if agent.contains("iPad") { return "iPad" }
+    if agent.contains("Android") { return if agent.contains("Mobile") { "Android phone" } else { "Android tablet" } }
+    if agent.contains("Macintosh") { return "Mac" }
+    if agent.contains("Windows") { return "Windows PC" }
+    if agent.contains("Linux") || agent.contains("CrOS") { "Computer" } else { "Browser" }
+}
+
+/// Answers one connection.
+fn serve(a: nz.shell.App, s: Share, stream: std.os.Fd) needs { nz.shell.Working } {
+    nz.shell.Native.socket_patience(stream.borrow().raw_fd(), 30, 30)
+    let .Some(req) = read_head(stream) else { return }
+    if s.over() { return }
+    if req.header("host") != .Some(s.host.clone()) { return send(stream, Response.empty(403)) }
+    s.desk.with_mutex({ mut d => { d.last_request = std.sys.Clock.now() } })
+    if req.method == "GET" && req.path == "/" && req.param("k") is .Some(key) {
+        if !same(key, s.token) { return send(stream, Response.new(403, HTML, EXPIRED)) }
+        // Lax, as a link clicked in a web mail or chat is another site's navigation, which a Strict cookie would miss.
+        let cookie = "$COOKIE=${s.token}; Path=/; HttpOnly; SameSite=Lax"
+        return send(stream, Response.empty(303).with("Location", "/").with("Set-Cookie", cookie))
+    }
+    if !s.knows(req) { return send(stream, Response.new(403, HTML, EXPIRED)) }
+    if req.method == "POST" {
+        let from_page = req.header("x-nuzky") == .Some("1") && (req.header("origin") is .None || req.header("origin") == .Some("http://${s.host}"))
+        if !from_page { return send(stream, Response.empty(403)) }
+    }
+    let response = match (req.method, req.path) {
+        ("GET", "/") => Response.new(200, HTML, file("index.html")).with("Content-Security-Policy", POLICY)
+        ("GET", "/app.js") => Response.new(200, "text/javascript; charset=utf-8", file("app.js"))
+        ("GET", "/app.css") => Response.new(200, "text/css; charset=utf-8", file("app.css"))
+        ("GET", "/events") => return events(a, s, stream, req)
+        ("GET", "/frame.jpg") => frame(a, s)
+        ("GET", "/video") => return video(s, stream, req)
+        ("POST", "/upload") => refused_unread(stream, req, a.looked_at()) ?? upload(a, s, stream, req)
+        ("POST", "/action") => action(a, s, stream, req)
+        _ => if req.method == "GET" && req.path.starts_with("/thumb/") { thumb(a, req.path["/thumb/".len()..req.path.len()]) } else { Response.empty(404) }
+    }
+    send(stream, response)
+}
+
+/// A file of the page, `src-tauri/remote`, which is built into the program.
+fn file(name: str) -> str needs { nz.shell.Native } {
+    let none = Vec.filled<u8>(0, 0)
+    let len = nz.shell.Native.remote_file(name, mut none.slice_mut(0, 0))
+    let bytes = Vec.filled<u8>(len, 0)
+    let _ = nz.shell.Native.remote_file(name, mut bytes.slice_mut(0, len))
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// Server-sent events: the state whenever the editor publishes it, and the number of each new preview frame.
+priv fn events(a: nz.shell.App, s: Share, stream: std.os.Fd, req: Request) needs { nz.shell.Working } {
+    nz.shell.Native.socket_patience(stream.borrow().raw_fd(), 30, 10)
+    if !write_head(stream, 200, [("Content-Type", "text/event-stream")], .None) { return }
+    let id = s.desk.with_mutex({ mut d =>
+        d.next_page += 1
+        d.pages.push((d.next_page, device(req.header("user-agent") ?? "")))
+        d.next_page
+    })
+    a.events.emit(.RemotePages { pages: s.pages() })
+    let (sent_state, sent_frame): (u64, u64) = (0, 0)
+    let quiet_since = std.sys.Clock.now()
+    while !s.over() {
+        let out = ""
+        let news: Option<(u64, str)> = s.desk.with_mutex({ mut d => if d.version != sent_state { .Some((d.version, d.state.clone())) } else { Option<(u64, str)>.None } })
+        if news is .Some(state) {
+            sent_state = state.0
+            out.push("event: state\ndata: ${state.1}\n\n")
+        }
+        let number = a.outside.picture.number()
+        if number != sent_frame {
+            sent_frame = number
+            out.push("event: frame\ndata: $number\n\n")
+        }
+        let now = std.sys.Clock.now()
+        if out.is_empty() && now > quiet_since + 15_000_000_000 { out.push(": ping\n\n") }
+        if !out.is_empty() {
+            if (try std.sys.Net.send(stream, out)).is_err() { break }
+            quiet_since = now
+            s.desk.with_mutex({ mut d => { d.last_request = now } })
+        }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    if s.over() { let _ = (try std.sys.Net.send(stream, "event: end\ndata: {}\n\n")).is_ok() }
+    s.desk.with_mutex({ mut d => d.pages.retain({ page => page.0 != id }) })
+    if !s.over() { a.events.emit(.RemotePages { pages: s.pages() }) }
+}
+
+priv fn frame(a: nz.shell.App, s: Share) -> Response needs { nz.shell.Working } {
+    let number = a.outside.picture.number()
+    let kept: Option<Vec<u8>> = s.desk.with_mutex({ mut d => if d.jpeg is .Some(made) && made.0 == number { .Some(made.1.clone()) } else { Option<Vec<u8>>.None } })
+    if kept is .Some(jpeg) { return Response.of(200, "image/jpeg", jpeg) }
+    let newest = a.outside.picture.newest.with_mutex({ mut n => (n.number, n.frame.clone()) })
+    let .Some(drawn) = newest.1 else { return Response.empty(404) }
+    match try nz.engine.thumbnail.encode_rgba(drawn.rgba, drawn.width, drawn.height, .Jpeg) {
+        .Ok(jpeg) => {
+            s.desk.with_mutex({ mut d => { d.jpeg = .Some((newest.0, jpeg.clone())) } })
+            Response.of(200, "image/jpeg", jpeg)
+        }
+        .Err(why) => {
+            std.Log.warn("Could not encode the shared preview frame: ${nz.engine.Error.to_model(why).full()}")
+            Response.empty(404)
+        }
+    }
+}
+
+priv fn thumb(a: nz.shell.App, asset_id: str) -> Response needs { nz.shell.Working } {
+    if asset_id.is_empty() || asset_id.len() > 64 { return Response.empty(404) }
+    for i in 0..asset_id.len() { if !(std.text.is_ascii_alnum(asset_id.byte(i)) || asset_id.byte(i) == '-' || asset_id.byte(i) == '_') { return Response.empty(404) } }
+    let found: Option<Option<nz.app.api.Picture>> = try a.thumbnail(asset_id)
+    if found is .Some(.Some(p)) {
+        // The page asks with the file's version in the address, so a kept copy is never another file's picture.
+        if (try nz.engine.enhance.png(p.rgba, p.width, p.height)) is .Ok(png) { return Response.of(200, "image/png", png).with("Cache-Control", "private, max-age=86400") }
+    }
+    Response.empty(404)
+}
+
+/// A file name safe on every system, from what the page or the project calls it.
+fn clean_name(name: str) -> Option<str> {
+    let base = name.clone()
+    for i in 0..name.len() { if name.byte(i) == '/' || name.byte(i) == '\\' { base = name[i + 1..name.len()].clone() } }
+    let cleaned = ""
+    let count: u64 = 0
+    for c: u32 in base.chars() {
+        if c < 0x20 || c >= 0x7f && c < 0xa0 || c < 128 && "<>:\"/\\|?*".contains(one(c)) { continue }
+        if count == 120 { break }
+        std.text.push_scalar(mut cleaned, c)
+        count += 1
+    }
+    let left = nz.unicode.trim(cleaned).to_owned()
+    while left.starts_with(".") { left = left[1..left.len()].clone() }
+    while left.ends_with(".") { left = left[0..left.len() - 1].clone() }
+    left = nz.unicode.trim(left).to_owned()
+    if left.is_empty() { .None } else { .Some(left) }
+}
+
+priv fn one(c: u32) -> str {
+    let text = ""
+    std.text.push_scalar(mut text, c)
+    text
+}
+
+/// Why an upload is refused before its body is read. A small body is read first, as a browser sending it would otherwise see the
+/// connection reset instead of the answer.
+priv fn refused_unread(stream: std.os.Fd, req: Request, read_only: bool) -> Option<Response> needs { std.sys.Net } {
+    let name = clean_name(req.param("name") ?? "") ?? ""
+    let extension = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+    let media = false
+    for known in nz.app.diagnostics.MEDIA_EXTENSIONS { if known == extension { media = true } }
+    let length = req.content_length()
+    let refused = if read_only {
+        Response.new(409, WORDS, "This project is open to look at only. Edit a copy on the computer to add to it")
+    } else if !media {
+        Response.new(400, WORDS, "Nuzky takes videos, photos and sound only")
+    } else if length is .None {
+        Response.empty(411)
+    } else if length is .Some(n) && n > MAX_UPLOAD {
+        Response.empty(413)
+    } else {
+        return .None
+    }
+    let unread = (length ?? 0).saturating_sub(req.body_start.len())
+    if unread <= MAX_JSON { let _ = read_rest(stream, [], unread) }
+    .Some(refused)
+}
+
+/// Keeps a file from the page in Nuzky's own folder under its own name; then the editor imports it.
+priv fn upload(a: nz.shell.App, s: Share, stream: std.os.Fd, req: Request) -> Response needs { nz.shell.Working } {
+    let (.Some(name), .Some(length)) = (clean_name(req.param("name") ?? ""), req.content_length()) else { return Response.empty(400) }
+    let dir = std.path.join(nz.session.store.data_dir(), "shared/${nz.model.edit.Ids.new_id()}")
+    let path = std.path.join(dir, name)
+    match try receive(s, stream, req, length, dir, path, std.path.join(dir, ".nuzky-part-$name")) {
+        .Ok(true) => {
+            a.events.emit(.RemoteAction { action: std.json.encode(Action.Add { path }) })
+            return Response.new(200, "application/json", "{}")
+        }
+        .Ok(false) => {}
+        .Err(why) => std.Log.warn("A shared upload failed: ${nz.session.files.io(why).full()}")
+    }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    Response.empty(400)
+}
+
+priv fn receive(s: Share, stream: std.os.Fd, req: Request, length: u64, dir: str, path: str, part: str) -> bool needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let file = std.sys.Fs.open(part, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    let first = std.num.min(req.body_start.len(), length)
+    std.sys.Fs.write_all(file, req.body_start.view_of()[0..first])?
+    let left = length - first
+    let chunk = std.bytes.Bytes.new()
+    while left > 0 {
+        if s.over() { return false }
+        chunk.clear()
+        let n = std.sys.Net.recv_upto(stream, mut chunk, std.num.min(left, 262_144))?
+        if n == 0 { return false }
+        std.sys.Fs.write_all(file, chunk.view_of())?
+        left -= n
+    }
+    std.sys.Fs.sync(file, .Ordered)?
+    std.sys.Fs.rename(part, path)?
+    true
+}
+
+priv fn action(a: nz.shell.App, s: Share, stream: std.os.Fd, req: Request) -> Response needs { std.sys.Net, nz.app.Native } {
+    let _ = s
+    let length = req.content_length() ?? std.u64.MAX
+    if length > MAX_JSON { return Response.empty(413) }
+    let first = std.num.min(req.body_start.len(), length)
+    let .Some(body) = read_rest(stream, req.body_start.view_of()[0..first], length - first) else { return Response.empty(400) }
+    let asked: Option<Action> = try std.json.decode<Action>(std.text.from_utf8_lossy(body.view_of()))
+    let .Some(action) = asked else { return Response.empty(400) }
+    if !action.valid() { return Response.empty(400) }
+    a.events.emit(.RemoteAction { action: std.json.encode(action) })
+    Response.new(200, "application/json", "{}")
+}
+
+/// `bytes=a-b`, `bytes=a-` or `bytes=-n` of a file `size` bytes long, as the first and last byte.
+fn byte_range(header: str, size: u64) -> Option<(u64, u64)> {
+    if !header.starts_with("bytes=") || size == 0 { return .None }
+    let asked = nz.unicode.trim(header["bytes=".len()..header.len()].clone().split(",")[0]).to_owned()
+    let halves: Option<std.text.Pair> = try asked.split_once("-")
+    let pair = halves?
+    let (from, to) = ("${nz.unicode.trim(pair.before)}", "${nz.unicode.trim(pair.after)}")
+    let (first, last) = if from.is_empty() {
+        (size - std.num.min(nz.mcp.json.whole_number(to)?, size), size - 1)
+    } else if to.is_empty() {
+        (nz.mcp.json.whole_number(from)?, size - 1)
+    } else {
+        (nz.mcp.json.whole_number(from)?, std.num.min(nz.mcp.json.whole_number(to)?, size - 1))
+    }
+    if first <= last { .Some((first, last)) } else { .None }
+}
+
+/// The export the page started, played in place or downloaded, in byte ranges as browsers play video.
+priv fn video(s: Share, stream: std.os.Fd, req: Request) needs { std.sys.Fs, std.sys.Net } {
+    let export = s.desk.with_mutex({ mut d => d.export.clone() })
+    let .Some(path) = export else { return send(stream, Response.empty(404)) }
+    match move try std.sys.Fs.open(path, .Read) {
+        .Ok(file) => {
+            film(stream, req, path, file)
+            std.sys.Fs.close_quiet(move file)
+        }
+        .Err(_) => send(stream, Response.empty(404))
+    }
+}
+
+priv fn film(stream: std.os.Fd, req: Request, path: str, file: std.os.Fd) needs { std.sys.Fs, std.sys.Net } {
+    let measured: Option<u64> = try std.sys.Fs.size(file)
+    let .Some(size) = measured else { return send(stream, Response.empty(404)) }
+    let headers: Vec<(str, str)> = [("Content-Type", "video/mp4"), ("Accept-Ranges", "bytes")]
+    if req.param("download") is .Some(_) { headers.push(("Content-Disposition", attachment(std.path.file_name(path) ?? "Video.mp4"))) }
+    let (status, first, last): (u32, u64, u64) = if req.header("range") is .Some(range) {
+        let .Some((first, last)) = byte_range(range, size) else { return send(stream, Response.empty(416).with("Content-Range", "bytes */$size")) }
+        headers.push(("Content-Range", "bytes $first-$last/$size"))
+        (206, first, last)
+    } else {
+        if size == 0 { return send(stream, Response.new(200, "video/mp4", "")) }
+        (200, 0, size - 1)
+    }
+    if !write_head(stream, status, headers, .Some(last - first + 1)) { return }
+    let at = first
+    let chunk = std.bytes.Bytes.new()
+    while at <= last {
+        chunk.clear()
+        let read: Option<u64> = try std.sys.Fs.read_at(file, at, std.num.min(last - at + 1, 1 << 20), mut chunk)
+        if (read ?? 0) == 0 { return }
+        if (try std.sys.Net.send(stream, chunk.view_of())).is_err() { return }
+        at += chunk.len()
+    }
+}
+
+priv fn attachment(name: str) -> str {
+    let ascii = ""
+    for c: u32 in name.chars() { if c >= 0x20 && c < 0x7f && c != '"' { std.text.push_scalar(mut ascii, c) } else { ascii.push("_") } }
+    let encoded = ""
+    for byte in std.bytes.of_str(name) {
+        if std.text.is_ascii_alnum(byte) { encoded.push_byte(byte) } else { encoded.push("%${std.text.ascii_upper_str(std.text.fmt_hex_u64(byte.to_u64(), 2))}") }
+    }
+    "attachment; filename=\"$ascii\"; filename*=UTF-8''$encoded"
+}
+
+namespace nz.shell
+
+/// `bytes` random bytes in hexadecimal, for what nobody may guess.
+fn secret(bytes: u64) -> str needs { std.sys.Random } fails { nz.model.Error } {
+    let raw = std.sys.Random.bytes(bytes) catch { std.os.Errno { code } => fail failed("no random numbers (os error $code)") }
+    std.enc.hex_str(raw)
+}
+
+/// This computer's address in the network its default route goes through, only when that network is private: on a public address the
+/// page would be on the internet.
+priv fn local_address() -> Option<u32> needs { Native } {
+    let ip = Native.local_address()
+    let private = ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8 || ip >> 16 == 0xa9fe
+    if private { .Some(ip) } else { .None }
+}
+
+/// The open project is one a newer Nuzky saved, open to look at, which takes no files.
+fn App.looked_at(a: App) -> bool { a.open.with_mutex({ mut p => p.host.session.read_only() }) }
+
+/// Turns sharing on; the one that is on just shows itself again.
+fn App.remote_start(a: App) -> nz.app.api.Sharing needs { Working } fails { nz.model.Error } {
+    let already: Option<nz.shell.remote.Share> = a.outside.remote.with_mutex({ mut held => if held is .Some(s) { .Some(s.share()) } else { Option<nz.shell.remote.Share>.None } })
+    if move already is .Some(s) {
+        defer nz.shell.remote.Share.release(move s)
+        return s.shown()?
+    }
+    let found: Option<u32> = if a.driven { .Some(0x7f000001u32) } else { local_address() }
+    let .Some(bits) = found else { fail failed("Connect this computer to Wi-Fi or a network first") }
+    let ip = std.sys.Ipv4Addr.from_bits(bits)
+    let token = secret(32)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, 0), .{}) catch { e => fail nz.session.files.io(e) }
+    let port: Option<u16> = try std.sys.Net.local_port(listener)
+    let share = nz.shell.remote.Share.new(token, "${ip.text()}:${port ?? 0}", std.sys.Clock.now())
+    defer nz.shell.remote.Share.release(move share)
+    a.go("share-accept", .Accept { listener: move listener, share: share.share() })
+    a.go("share-idle", .Idle { share: share.share() })
+    a.outside.picture.want(true)
+    if (try a.project()) is .Ok(project) { a.tell_player(.Show(project)) }
+    let before = a.outside.remote.with_mutex({ mut held => std.mem.replace(mut held, .Some(share.share())) })
+    if move before is .Some(old) { nz.shell.remote.Share.release(move old) }
+    share.shown()?
+}
+
+fn App.remote_stop(a: App) needs { std.sys.Net, nz.app.Native } {
+    let gone = a.outside.remote.with_mutex({ mut held => std.mem.replace(mut held, .None) })
+    if move gone is .Some(s) {
+        a.end_share(s)
+        nz.shell.remote.Share.release(move s)
+    }
+}
+
+/// Tells its threads to end; a connection of its own wakes the one that waits for connections.
+priv fn App.end_share(a: App, s: nz.shell.remote.Share) needs { std.sys.Net, nz.app.Native } {
+    raise(s.stopped, true)
+    a.outside.picture.want(false)
+    let address: Option<std.sys.SocketAddr> = try std.sys.SocketAddr.parse(s.host)
+    if address is .Some(at) { if move (try std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 1, nsec: 0 }))) is .Ok(fd) { std.sys.Net.close_quiet(move fd) } }
+    a.events.emit(.RemotePages { pages: [] })
+}
+
+fn App.remote_publish(a: App, state: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    a.outside.remote.with_mutex({ mut held => if held is .Some(s) { s.publish(state)? } })
+}
+
+fn App.remote_export_path(a: App, name: str) -> str needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let home = nz.sys.Machine.home()
+    let dir = if home is .Some(h) { std.path.join(h, "Movies") } else { nz.session.store.data_dir() }
+    let path: Option<str> = a.outside.remote.with_mutex({ mut held =>
+        if held is .Some(s) {
+            std.sys.Fs.make_dir_all(dir) catch { e => fail nz.session.files.io(e) }
+            Option<str>.Some(s.export_path(dir, name))
+        } else { Option<str>.None }
+    })
+    path ?? fail failed("Sharing is off")
+}
+
+/// Takes connections until the sharing ends, each on a thread of its own.
+fn App.accept_phones(a: App, listener: std.os.Fd, share: nz.shell.remote.Share) needs { Working } {
+    while !share.over() {
+        match move try std.sys.Net.accept(listener) {
+            .Ok(stream) => {
+                if share.over() || !share.enter() { std.sys.Net.close_quiet(move stream) } else { a.go("share-request", .Serve { stream: move stream, share: share.share() }) }
+            }
+            .Err(e) => {
+                std.Log.warn("Sharing could not accept a connection: ${e.kind}")
+                std.sys.Clock.sleep(std.time.millis(500))
+            }
+        }
+    }
+}
+
+/// Ends the sharing once nobody used it for long.
+fn App.watch_phones(a: App, share: nz.shell.remote.Share) needs { Working } {
+    while !share.over() {
+        std.sys.Clock.sleep(std.time.millis(250))
+        if !share.idle(std.sys.Clock.now()) { continue }
+        let mine = a.outside.remote.with_mutex({ mut held => if held is .Some(s) && s.token == share.token { std.mem.replace(mut held, .None) } else { Option<nz.shell.remote.Share>.None } })
+        if move mine is .Some(s) {
+            nz.shell.remote.Share.release(move s)
+            a.end_share(share)
+            a.events.emit(.RemoteStopped { why: "idle" })
+        }
+        return
+    }
+}

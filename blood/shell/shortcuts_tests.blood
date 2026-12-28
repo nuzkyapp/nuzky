@@ -1,0 +1,84 @@
+namespace nz.shell.shortcuts
+
+priv const FINAL_CUT_FILE: str = r#"<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
+    <key>PlayPause</key><dict><key>characterString</key><string> </string></dict>
+    <key>RedoChanges</key><array><dict><key>characterString</key><string>z</string><key>modifierMask</key><integer>1966080</integer></dict><dict><key>characterString</key><string>z</string><key>modifierMask</key><integer>1966080</integer></dict></array>
+    <key>JumpToPreviousFrame</key><dict><key>characterString</key><string>NSLeftArrowFunctionKey</string><key>modifierMask</key><integer>2359296</integer></dict>
+    <key>Import</key><dict><key>characterString</key><string></string></dict>
+    <key>Delete</key><dict><key>characterString</key><string>1</string><key>modifierMask</key><integer>2097152</integer></dict>
+    </dict></plist>"#
+
+priv fn keys_of(found: nz.app.api.ImportedKeys, action: str) -> Option<Vec<str>> { found.keys.get_cloned(action) }
+
+@target(os: "macos")
+test "shortcuts final cut" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let own = nz.shell.own_folder()
+        std.sys.Fs.make_dir_all(own)?
+        defer nz.shell.remove_folder()
+        let written = "$own/keys.plist"
+        std.sys.write_text(written, FINAL_CUT_FILE)?
+        let convert = std.sys.command("/usr/bin/plutil")
+        convert.args = ["-convert", "binary1", "-o", "$own/binary.plist", written.clone()]
+        let _ = std.sys.Process.run(convert)?
+        let binary = std.sys.Fs.read("$own/binary.plist")?
+        assert starts_with(binary, "bplist00")
+        for path in [written, "$own/binary.plist"] {
+            let found = import(path)?
+            assert found.program == .FinalCut
+            assert keys_of(found, "playPause") == .Some(["Space"])
+            assert keys_of(found, "redo") == .Some(["Ctrl+Alt+Shift+Z"])
+            assert keys_of(found, "framePrev") == .Some(["Ctrl+←"])
+            assert keys_of(found, "import") == .Some([])
+            assert keys_of(found, "delete") == .Some([])
+        }
+    }
+}
+
+priv fn repeated(text: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times { out.push(text) }
+    out
+}
+
+priv fn big_endian(mut out: Vec<u8>, n: u64, size: u64) {
+    for i in 0..size { out.push((n >> (size - 1 - i) * 8 & 255).to_u8()) }
+}
+
+priv fn refused(bytes: [u8]) -> bool { if (try parse(bytes)) is .Err(why) { why.message == NO_KEYS } else { false } }
+
+test "shortcuts plist too big" {
+    assert refused(std.bytes.of_str("<plist>${repeated("<array>", 200_000)}${repeated("</array>", 200_000)}</plist>"))
+    let hidden = "<!DOCTYPE plist [<!ENTITY deep \"${repeated("<a>", 100_000)}${repeated("</a>", 100_000)}\">]><plist>&deep;</plist>"
+    assert refused(std.bytes.of_str(hidden))
+    let objects: Vec<Vec<u8>> = [[0xd1, 1, 2], [0x51, 'A']]
+    for i: u8 in 2..62 { objects.push([0xa2, i + 1, i + 1]) }
+    objects.push([0xa0])
+    let binary: Vec<u8> = std.bytes.of_str("bplist00")
+    let offsets: Vec<u64> = []
+    for object in objects {
+        offsets.push(binary.len())
+        for byte in object { binary.push(byte) }
+    }
+    let table = binary.len()
+    for offset in offsets { big_endian(mut binary, offset, 2) }
+    for byte in [0u8, 0, 0, 0, 0, 0, 2, 1] { binary.push(byte) }
+    big_endian(mut binary, objects.len(), 8)
+    big_endian(mut binary, 0, 8)
+    big_endian(mut binary, table, 8)
+    assert refused(binary)
+}
+
+test "shortcuts of premiere and resolve" {
+    let premiere = r#"<PremiereData Version="3"><shortcuts><item.0><virtualkey>2147483771</virtualkey><commandname>cmd.edit.undo</commandname></item.0>
+        <item.1><virtualkey>0x8000005A</virtualkey><modifier.ctrl>true</modifier.ctrl><modifier.shift>1</modifier.shift><commandname> cmd.edit.redo </commandname></item.1>
+        <item.2><virtualkey>18</virtualkey><modifier.opt>true</modifier.opt><commandname>cmd.zoom.in</commandname></item.2>
+        <item.3><virtualkey>3221225472</virtualkey><commandname>cmd.zoom.out</commandname></item.3></shortcuts></PremiereData>"#
+    let found = parse(std.bytes.of_str(premiere))?
+    assert found.program == .Premiere && keys_of(found, "undo") == .Some(["{"]) && keys_of(found, "redo") == .Some(["Ctrl+Shift+Z"])
+    assert keys_of(found, "zoomIn") == .Some(["Alt+F12"]) && keys_of(found, "zoomOut") == .Some([])
+    let resolve = parse(std.bytes.of_str("editUndo := Ctrl+Z\r\nviewZoomSubZoomIn := Ctrl++|+|Hyper+A\neditDelete := Del\neditBackspace := Backspace|Del\nother := X\n"))?
+    assert resolve.program == .Resolve && keys_of(resolve, "undo") == .Some(["Ctrl+Z"])
+    assert keys_of(resolve, "zoomIn") == .Some(["Ctrl++", "+"]) && keys_of(resolve, "delete") == .Some(["Delete", "Backspace"])
+    assert refused(std.bytes.of_str("nothing here"))
+}

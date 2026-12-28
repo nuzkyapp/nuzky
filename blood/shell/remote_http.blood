@@ -1,0 +1,136 @@
+/// The little of HTTP the page of the phone needs: one request a connection, read with limits.
+namespace nz.shell.remote
+
+priv const MAX_HEAD: u64 = 16_384
+priv const MAX_HEADERS: u64 = 48
+
+struct Request {
+    method: str
+    path: str
+    query: str
+    headers: Vec<(str, str)>
+    /// What came after the head in the first read: the start of the body.
+    body_start: Vec<u8>
+}
+
+fn Request.header(r: Request, name: str) -> Option<str> {
+    for (key, value) in r.headers { if std.text.ascii_lower_str(key) == name { return .Some(value.clone()) } }
+    .None
+}
+
+fn Request.param(r: Request, name: str) -> Option<str> {
+    for part in r.query.split("&") {
+        let halves: Option<std.text.Pair> = try part.split_once("=")
+        if halves is .Some(pair) && pair.before == name { return .Some(unquoted(pair.after)) }
+    }
+    .None
+}
+
+fn Request.content_length(r: Request) -> Option<u64> { nz.mcp.json.whole_number("${nz.unicode.trim(r.header("content-length")?)}") }
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    let low = c | 0x20
+    if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10) } else { .None }
+}
+
+/// A value of a query as the browser meant it; what is no character is replaced.
+priv fn unquoted(text: str) -> str {
+    let raw = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '%' && i + 2 < raw.len() && hex(raw[i + 1]) is .Some(high) && hex(raw[i + 2]) is .Some(low) {
+            out.push(high << 4 | low)
+            i += 3
+            continue
+        }
+        out.push(if raw[i] == '+' { ' ' } else { raw[i] })
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn head_end(bytes: [u8]) -> Option<u64> {
+    for i in 3..std.num.max(bytes.len(), 3) { if bytes[i - 3] == '\r' && bytes[i - 2] == '\n' && bytes[i - 1] == '\r' && bytes[i] == '\n' { return .Some(i + 1) } }
+    .None
+}
+
+fn read_head(stream: std.os.Fd) -> Option<Request> needs { std.sys.Net } {
+    let held = std.bytes.Bytes.new()
+    loop {
+        let came: Option<u64> = try std.sys.Net.recv_upto(stream, mut held, 4096)
+        if (came ?? 0) == 0 { return .None }
+        if head_end(held.view_of()) is .Some(end) { return head_of(held.view_of(), end) }
+        if held.len() > MAX_HEAD { return .None }
+        continue()
+    }
+}
+
+fn head_of(bytes: [u8], end: u64) -> Option<Request> {
+    let lines = std.text.from_utf8_lossy(bytes[0..end - 4]).split("\r\n")
+    let words = lines[0].split(" ")
+    if words.len() != 3 || words[0].is_empty() || !words[1].starts_with("/") || !(words[2] == "HTTP/1.1" || words[2] == "HTTP/1.0") || lines.len() > MAX_HEADERS + 1 { return .None }
+    let headers: Vec<(str, str)> = []
+    for i in 1..lines.len() {
+        let halves: Option<std.text.Pair> = try lines[i].split_once(":")
+        let pair = halves?
+        if pair.before.is_empty() || pair.before.contains(" ") || pair.before.contains("\t") { return .None }
+        headers.push((pair.before.clone(), "${nz.unicode.trim(pair.after)}"))
+    }
+    let asked: Option<std.text.Pair> = try words[1].split_once("?")
+    let (path, query) = if asked is .Some(pair) { (pair.before.clone(), pair.after.clone()) } else { (words[1].clone(), "") }
+    .Some(Request { method: words[0].clone(), path, query, headers, body_start: bytes[end..bytes.len()].to_vec() })
+}
+
+/// The `left` bytes still to come after `first`; none when they do not.
+fn read_rest(stream: std.os.Fd, first: [u8], left: u64) -> Option<Vec<u8>> needs { std.sys.Net } {
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(first)
+    let whole = first.len() + left
+    while body.len() < whole {
+        let came: Option<u64> = try std.sys.Net.recv_upto(stream, mut body, std.num.min(whole - body.len(), 65_536))
+        if (came ?? 0) == 0 { return .None }
+    }
+    .Some(body.into_vec())
+}
+
+struct Response { status: u32, headers: Vec<(str, str)>, body: Vec<u8> }
+
+fn Response.of(status: u32, kind: str, body: Vec<u8>) -> Response { Response { status, headers: [("Content-Type", kind.clone())], body: body.clone() } }
+fn Response.new(status: u32, kind: str, body: str) -> Response { Response { status, headers: [("Content-Type", kind.clone())], body: std.bytes.of_str(body) } }
+fn Response.empty(status: u32) -> Response { Response.new(status, WORDS, "") }
+fn Response.with(move r: Response, name: str, value: str) -> Response {
+    r.headers.push((name.clone(), value.clone()))
+    r
+}
+
+priv fn status_text(status: u32) -> str {
+    match status {
+        200 => "OK"
+        206 => "Partial Content"
+        303 => "See Other"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        411 => "Length Required"
+        413 => "Content Too Large"
+        416 => "Range Not Satisfiable"
+        _ => "Error"
+    }
+}
+
+/// Whether the head went out.
+fn write_head(stream: std.os.Fd, status: u32, headers: Vec<(str, str)>, length: Option<u64>) -> bool needs { std.sys.Net } {
+    let head = "HTTP/1.1 $status ${status_text(status)}\r\nConnection: close\r\n"
+    if !headers.any({ h => h.0 == "Cache-Control" }) { head.push("Cache-Control: no-store\r\n") }
+    head.push("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n")
+    for (name, value) in headers { head.push("$name: $value\r\n") }
+    if length is .Some(n) { head.push("Content-Length: $n\r\n") }
+    head.push("\r\n")
+    (try std.sys.Net.send(stream, head)).is_ok()
+}
+
+fn send(stream: std.os.Fd, r: Response) needs { std.sys.Net } {
+    if write_head(stream, r.status, r.headers, .Some(r.body.len())) { let _ = (try std.sys.Net.send(stream, r.body)).is_ok() }
+}
