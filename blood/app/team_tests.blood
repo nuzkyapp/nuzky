@@ -101,10 +101,10 @@ priv struct Running {
 
 priv fn run(move r: Running) needs { nz.mcp.Around, nz.app.Native } {
     let Running { team, panel, host, first, plan, memories } = move r
-    let nz.mcp.Memories { session, agent, engine, mcp, fonts } = move memories
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
     provide {
-        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp),
-        nz.mcp.fonts.Installed.Over(move fonts),
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
     } {
         team.work(panel, host, first, .Some(plan))
         Team.release(move team)
@@ -218,7 +218,7 @@ priv const PLAN: str = "{\"style\":\"Anton\",\"parts\":[{\"name\":\"Start\",\"ta
 
 @timeout(ms: 60000)
 test "agents share one video, which the first one looks over" {
-    provide { nz.app.Bench, nz.engine.Kept.Live } { provide {
+    provide { nz.app.Bench } { provide {
         nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
         nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
     } {
@@ -276,7 +276,7 @@ test "agents share one video, which the first one looks over" {
 
 @timeout(ms: 60000)
 test "each agent makes a version, and the picked one goes in as one step" {
-    provide { nz.app.Bench, nz.engine.Kept.Live } { provide {
+    provide { nz.app.Bench } { provide {
         nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
         nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
     } {
@@ -318,7 +318,7 @@ test "each agent makes a version, and the picked one goes in as one step" {
 
 @timeout(ms: 60000)
 test "stop keeps what the agents did, unlocks the project and leaves nothing behind" {
-    provide { nz.app.Bench, nz.engine.Kept.Live } { provide {
+    provide { nz.app.Bench } { provide {
         nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
         nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
     } {

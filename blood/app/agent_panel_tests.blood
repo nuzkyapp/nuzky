@@ -62,7 +62,7 @@ priv fn model<T: std.Json>(json: str) -> T needs { std.test.Asserts } fails { st
 }
 
 test "the prompt carries what was selected when sent" {
-    provide { nz.app.Bench, nz.engine.Kept.Live } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()) } {
+    provide { nz.app.Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()) } {
         let reader = Reader.new()
         defer Reader.release(move reader)
         let project = nz.model.Project.new("t")

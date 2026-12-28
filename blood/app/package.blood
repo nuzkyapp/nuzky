@@ -10,6 +10,7 @@ Package {
         Dep { name: "nz.analysis", allow_ffi: true },
         Dep { name: "nz.engine", allow_ffi: true },
         Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.graphics", allow_ffi: true },
         Dep { name: "nz.interchange", caps: [] },
         Dep { name: "nz.mcp", allow_ffi: true },
         Dep { name: "nz.model", caps: [] },

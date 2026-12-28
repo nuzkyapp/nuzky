@@ -75,7 +75,7 @@ test "the user's edits of an AI's cut teach on a thread of their own" {
 }
 
 test "without the speech model nothing is learned, and measuring says how far it is" {
-    provide { nz.app.Bench, nz.app.awaited.Styles.InFile, nz.engine.Kept.Live } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+    provide { nz.app.Bench, nz.app.awaited.Styles.InFile } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
         let own = nz.app.make_folder()?
         defer nz.app.remove_folder()
         let state = nz.app.State.new()

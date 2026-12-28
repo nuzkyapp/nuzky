@@ -21,7 +21,7 @@ priv fn called(asks: std.sync.Sink<nz.agent.ToolAsk>, name: str, arguments: str)
 }
 
 test "an agent in the app works on the project, and its run is kept when the turn ends" {
-    provide { nz.app.Bench, nz.engine.Kept.Live } { provide {
+    provide { nz.app.Bench } { provide {
         nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
         nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
     } {
@@ -48,7 +48,7 @@ test "an agent in the app works on the project, and its run is kept when the tur
 }
 
 test "a chat is saved without its pictures, listed and opened again" {
-    provide { nz.app.Bench, nz.engine.Kept.Live } { provide {
+    provide { nz.app.Bench } { provide {
         nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
         nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
     } {
@@ -91,7 +91,7 @@ test "a chat is saved without its pictures, listed and opened again" {
 }
 
 test "a picture goes with the message as a JPEG made once" {
-    provide { nz.app.Bench, nz.engine.Kept.Live } { provide {
+    provide { nz.app.Bench } { provide {
         nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
         nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
     } {

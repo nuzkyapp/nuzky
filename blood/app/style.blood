@@ -245,10 +245,6 @@ priv fn lessons(
     taught?
 }
 
-priv fn places_of(e: nz.app.awaited.Evidence) -> Option<[Option<nz.analysis.style.Place>]> from { e } {
-    match e.places { .Some(places) => .Some(places.view_of()), .None => .None }
-}
-
 priv fn learned_from(evidence: [nz.app.awaited.Evidence]) -> nz.analysis.style.Learned {
     let sources: Vec<nz.analysis.style.Source> = []
     for i in 0..evidence.len() {
@@ -262,7 +258,7 @@ priv fn learned_from(evidence: [nz.app.awaited.Evidence]) -> nz.analysis.style.L
             cut_words: e.cut_words.view_of(),
             alignment: e.alignment,
             picture: e.picture,
-            places: places_of(e),
+            places: e.places,
             corrections: e.corrections.view_of(),
         })
     }
