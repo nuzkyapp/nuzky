@@ -311,12 +311,14 @@ priv fn from_spectrum(spectrum: [f32], size: u64, window: [f32], length: u64) ->
     std.tasks.par_for_chunks_mut<f32>(mut parts.view_of_mut(), size * 16, { index, mut part =>
         let fft = nz.engine.fft.Fft.new(size)
         let values = nz.engine.fft.Spectrum.new(bins)
+        let both: [f32; 2] = [0.0, 0.0]
         for i in 0..part.len() / size {
             let frame = spectrum[(index * 16 + i) * 2 * bins..(index * 16 + i + 1) * 2 * bins]
             for bin in 0..bins {
                 let loud = nz.vision.native.Maths.exp(std.f32.min(frame[bin], LOUDEST))
-                values.re[bin] = loud * nz.vision.native.Maths.cos(frame[bins + bin])
-                values.im[bin] = loud * nz.vision.native.Maths.sin(frame[bins + bin])
+                nz.vision.native.Maths.sin_cos(frame[bins + bin], mut both)
+                values.re[bin] = loud * both[1]
+                values.im[bin] = loud * both[0]
             }
             fft.inverse(values, mut part[i * size..(i + 1) * size])
         }

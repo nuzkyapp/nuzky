@@ -59,6 +59,8 @@ pub shareable extern service Maths {
     fn ln_1p(x: f32) -> f32 = "log1pf"
     fn pow(x: f32, y: f32) -> f32 = "powf"
     fn tanh(x: f32) -> f32 = "tanhf"
+    /// The sine and the cosine of one angle, which the system rounds otherwise together than apart.
+    fn sin_cos(x: f32, @ptr mut out: [f32]) = "nz_vision_sin_cos"
     fn sin_f64(x: f64) -> f64 = "sin"
     fn cos_f64(x: f64) -> f64 = "cos"
 }

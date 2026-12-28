@@ -383,9 +383,10 @@ fn turns(width: u64) -> Vec<f32> needs { nz.vision.native.Maths } {
 
 /// Turns pairs of `x` by angles that grow with its place (rotary position embedding).
 fn turn(mut x: [f32], place: u64, turns: [f32]) needs { nz.vision.native.Maths } {
+    let both: [f32; 2] = [0.0, 0.0]
     for i in 0..turns.len() {
-        let angle = place.to_f32() * turns[i]
-        let (sin, cos) = (nz.vision.native.Maths.sin(angle), nz.vision.native.Maths.cos(angle))
+        nz.vision.native.Maths.sin_cos(place.to_f32() * turns[i], mut both)
+        let (sin, cos) = (both[0], both[1])
         let (a, b) = (x[2 * i], x[2 * i + 1])
         x[2 * i] = a * cos - b * sin
         x[2 * i + 1] = a * sin + b * cos

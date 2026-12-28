@@ -210,11 +210,15 @@ fn Reader.read(r: Reader, piece: str) -> (Vec<str>, Vec<Sound>) needs { nz.visio
     let written = written_words(text)
     let (words, sounds): (Vec<str>, Vec<Sound>) = ([], [])
     let (next, after): (u64, u64) = (0, 0)
-    for part in r.said(piece)? {
-        let index: u64 = 0
-        while index + 1 < written.len() && written[index + 1].0 <= part.at { index += 1 }
-        mark(mut sounds, text, after, part.at)
-        after = std.num.max(after, part.at + part.length)
+    let said = r.said(piece)?
+    for part in said {
+        let start = start_of(text, part.at)
+        let index = word_at(written, start)
+        mark(mut sounds, text, after, start)
+        // The place of a number takes in the mark after it.
+        let end = std.num.min(part.at + part.length, text.len())
+        while end > part.at && !nz.unicode.char.is_alphanumeric(text[end - 1]) { end -= 1 }
+        after = std.num.max(after, end)
         while next <= index && next < written.len() {
             write(mut words, written[next].1)
             next += 1
@@ -230,6 +234,30 @@ fn Reader.read(r: Reader, piece: str) -> (Vec<str>, Vec<Sound>) needs { nz.visio
         next += 1
     }
     (words, sounds)
+}
+
+/// Where the word eSpeak NG places at `at` starts: that can be a mark before it, such as the dot before the 3.14 of "five.
+/// 3.14". At the space after a sign it is another word for the sign, such as the second of an emoji.
+priv fn start_of(text: [u32], at: u64) -> u64 {
+    if at >= text.len() { return at }
+    let after_sign = nz.unicode.char.is_whitespace(text[at]) && at > 0 && !nz.unicode.char.is_alphanumeric(text[at - 1]) && !is_silent(text, at - 1)
+    let start = at
+    while !after_sign && start < text.len() && is_silent(text, start) { start += 1 }
+    start
+}
+
+/// Whether nothing is said for the character `i`: a pause mark, a space, a quote, a bracket or a dash on its own.
+priv fn is_silent(text: [u32], i: u64) -> bool {
+    let c = text[i]
+    if c == '-' || c == '–' || c == '—' { return i + 1 == text.len() || nz.unicode.char.is_whitespace(text[i + 1]) }
+    is_mark(c) || nz.unicode.char.is_whitespace(c) || any("\"“”„‘’'()[]{}<>•", { silent => silent == c })
+}
+
+/// Which of the `written` words the character `at` is in, or the space after it.
+priv fn word_at(written: [(u64, str)], at: u64) -> u64 {
+    let index: u64 = 0
+    while index + 1 < written.len() && written[index + 1].0 <= at { index += 1 }
+    index
 }
 
 /// The words of a text with the character each starts at.
@@ -310,15 +338,24 @@ priv fn write(mut words: Vec<str>, word: str) {
     }
 }
 
-/// Adds the pause mark the text holds between two words, from the character `from_` to `to`; they come after a word only.
+/// Adds the pause mark the text holds between two words, from the character `from_` to `to`; they come after a word only, and
+/// none is inside a number or a name such as nuzky.app.
 priv fn mark(mut sounds: Vec<Sound>, text: [u32], from_: u64, to: u64) {
     for i in from_..std.num.max(std.num.min(to, text.len()), from_) {
-        if !is_mark(text[i]) { continue }
+        if !is_mark(text[i]) || is_inside(text, i) { continue }
         if !sounds.is_empty() && sounds[sounds.len() - 1].word.is_some() {
             sounds.push(Sound { phonemes: std.text.from_scalar(if text[i] == '…' { '.' } else { text[i] }), word: .None })
         }
         return
     }
+}
+
+/// Whether the mark at `i` is a part of what it stands in.
+priv fn is_inside(text: [u32], i: u64) -> bool {
+    if i == 0 || i + 1 >= text.len() { return false }
+    let (before, after) = (text[i - 1], text[i + 1])
+    if text[i] == ',' { return nz.unicode.char.is_numeric(before) && nz.unicode.char.is_numeric(after) }
+    (text[i] == '.' || text[i] == ':') && nz.unicode.char.is_alphanumeric(before) && nz.unicode.char.is_alphanumeric(after)
 }
 
 /// eSpeak names the language of a foreign word in brackets around it: "(fr)" and "(en)".

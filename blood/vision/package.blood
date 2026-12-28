@@ -28,7 +28,7 @@ Package {
     ffi: Ffi {
         symbols: ["nz_ort_*", "nz_vision_*", "nz_espeak_*", "sinf", "cosf", "atan2f", "expf", "hypotf", "logf", "log1pf", "powf", "tanhf", "sin", "cos"]
         common: Link {
-            c_sources: ["native/ort.c", "native/files.c", "native/espeak.c"]
+            c_sources: ["native/ort.c", "native/files.c", "native/espeak.c", "native/maths.c"]
             include_dirs: ["vendor/include"]
             c_flags: ["-std=c23", "-Wall", "-Wextra"]
             libs: ["espeak-ng", "ucd"]
