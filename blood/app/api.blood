@@ -1,0 +1,856 @@
+namespace nz.app.api
+
+/// `nuzky_cli::command::State`, here because nz.cli depends on nz.app.
+@derive(Copy, Eq, Show) pub enum TerminalState {
+    Ready
+    Missing
+    NotOnPath
+    AnotherNuzky
+    AnotherProgram
+    ByHand
+    InDiskImage
+}
+
+@derive(Eq) pub struct ZoomsApplied { pub snapshot: nz.session.Snapshot, pub changed: bool, pub skipped: u64 }
+
+@derive(Eq) pub struct SavedReport { pub name: str, pub open_error: Option<str> }
+
+@derive(Copy, Eq, Show) pub enum Way { Nuzky, Rpm, Flathub, FlatpakFile }
+
+@derive(Eq) pub struct Found { pub version: str, pub can_install: bool }
+
+@derive(Copy, Eq, Show) pub enum WebPage {
+    ChatGptUsage
+    ClaudeCodeSetup
+    CodexSetup
+    OpenCodeSetup
+    AntigravitySetup
+    SupertonicTerms
+}
+
+@derive(Eq) pub struct Sharing { pub url: str, pub qr: str }
+
+@derive(Copy, Eq) pub struct PreviewStarted { pub duration_us: i64 }
+
+@derive(Eq) pub struct ImportedKeys { pub program: KeysProgram, pub keys: std.BTreeMap<str, Vec<str>> }
+
+@derive(Copy, Eq, Show) pub enum KeysProgram { Premiere, FinalCut, Resolve }
+
+@derive(Copy, Eq, Show) pub enum ConnectAgent { ClaudeCode, Codex, Antigravity }
+
+@derive(Copy, Eq) pub struct AgentAccess { pub on: bool, pub at_launch: bool }
+
+@derive(Eq) pub struct ConnectCommand { pub program: str, pub args: Vec<str> }
+
+@derive(Copy, Eq, Show) pub enum ConnectSetup { Claude, Cursor, Opencode, Antigravity, Other }
+
+@derive(Copy, Eq, Show) pub enum ConnectState { Connected, Other, Missing, Unreadable, Hidden }
+
+@derive(Eq) pub struct Connection {
+    pub agent: ConnectAgent
+    pub name: str
+    pub path: str
+    pub state: ConnectState
+    pub problem: Option<str>
+    pub backups: Vec<str>
+    pub by_hand: Option<str>
+}
+
+@derive(Eq) pub struct TerminalCommand {
+    pub state: TerminalState
+    pub path: Option<str>
+    pub addable: bool
+    pub removable: bool
+    pub by_hand: Option<Vec<str>>
+}
+
+@derive(Eq) pub struct Boot {
+    pub limits: nz.model.edit.Limits
+    pub snapshot: nz.session.Snapshot
+    pub preview_url: str
+    pub transport: nz.app.awaited.Transport
+    pub engine_error: Option<str>
+    pub startup_notice: Option<str>
+    pub version: str
+    pub update_checks: bool
+    pub update_way: Way
+    pub allow_programs: Option<str>
+    pub crashed: bool
+    pub telemetry: nz.app.telemetry.TelemetryStatus
+    pub update_note: Option<str>
+}
+
+@derive(Eq) pub struct ImportResult {
+    pub snapshot: nz.session.Snapshot
+    pub added: Vec<str>
+    pub failed: Vec<ImportFailure>
+    pub silent: Vec<ImportFailure>
+}
+
+@derive(Eq) pub struct ImportFailure { pub path: str, pub error: str }
+
+@derive(Eq) pub struct RelinkResult { pub snapshot: nz.session.Snapshot, pub relinked: Vec<str> }
+
+@derive(Eq) pub struct WaveformPeaks { pub peaks: Vec<u8>, pub complete: bool }
+
+@derive(Eq) pub struct AgentStatus {
+    pub installed: bool
+    pub path: Option<str>
+    pub version: Option<str>
+    pub signed_in: Option<nz.agent.SignIn>
+    pub connection: Connection
+}
+
+@derive(Eq) pub struct FontFamilies { pub bundled: Vec<str>, pub system: Vec<str> }
+
+@derive(Eq) pub struct CapCutDraft { pub path: str, pub name: str, pub modified_ms: i64, pub duration_us: Option<i64> }
+
+@derive(Copy, Eq, Show) pub enum FileDialog { Files, Folder, Save }
+
+@derive(Eq) pub struct ScreenWindow { pub id: u32, pub app: str, pub title: str }
+
+@derive(Eq) pub struct ScreenRecording { pub started_ms: f64, pub window: Option<ScreenWindow>, pub ended: bool }
+
+@derive(Eq) pub struct TranscriptCut { pub snapshot: nz.session.Snapshot, pub start_us: i64, pub removed_us: i64 }
+
+@derive(Eq) pub struct TakeChosen {
+    pub snapshot: nz.session.Snapshot
+    pub start_us: i64
+    pub restored_us: i64
+    pub removed_us: i64
+}
+
+@derive(Eq) pub struct WordFix { pub i: u64, pub text: str, pub expected: str }
+
+@derive(Eq) pub struct WordsCorrected { pub snapshot: nz.session.Snapshot, pub captions: u64 }
+
+@derive(Copy, Eq) pub struct PreviewProject { pub duration_us: i64, pub width: u32, pub height: u32 }
+
+@derive(Eq) pub struct PreviewWindowBoot {
+    pub preview_url: str
+    pub transport: nz.app.awaited.Transport
+    pub engine_error: Option<str>
+    pub project: PreviewProject
+}
+
+@derive(Copy, Eq) pub struct Destination { pub bytes: u64, pub modified_ms: Option<u64> }
+
+@derive(Eq) pub struct RecordedClicks { pub asset_id: str, pub clicks: u64 }
+
+@derive(Eq) pub struct ZoomedOnClicks { pub snapshot: Option<nz.session.Snapshot>, pub zooms: u64, pub clicks: u64 }
+
+@derive(Eq) pub struct VideoPreview { pub url: str, pub width: u32, pub height: u32, pub duration_us: i64, pub fps: f64 }
+
+@derive(Eq) pub struct BeatCutDone {
+    pub snapshot: nz.session.Snapshot
+    pub clips: u64
+    pub repeated: u64
+    pub captions_removed: u64
+}
+
+@derive(Eq) pub struct JobEvent {
+    pub id: str
+    pub kind: str
+    pub label: str
+    pub status: str
+    pub progress: f32
+    pub phase: Option<str>
+    pub message: Option<str>
+    pub output: Option<str>
+}
+
+@derive(Eq) pub struct ExportFile { pub timeline_id: Option<str>, pub path: str, pub options: nz.app.export.ExportRequest }
+
+/// A picture ready for `ui.Window.upload_image`, decoded off the window's thread: straight RGBA.
+@derive(Eq) pub struct Picture { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
+
+@derive(Eq) pub struct FilmstripPicture {
+    pub picture: Picture
+    pub frame_width: u32
+    pub frame_height: u32
+    pub interval_us: i64
+    pub count: u32
+}
+
+@derive(Eq) pub struct TilePicture { pub picture: Picture, pub at_us: i64, pub frames: u32, pub fps: f32 }
+
+/// One variant per Tauri command, with the same name and arguments; `progress` channels became the event `Progress`.
+@derive(Eq) pub enum Request {
+    SettingsSetAside
+    Boot
+    MaximizeWindow
+    SetUiContext { selection: Vec<str>, playhead_us: i64 }
+    ResolveRecovery { action: str, expected_epoch: Option<str> }
+    StopRun { expected_epoch: Option<str>, discard: Option<bool> }
+    ApplyEdit {
+        cmd: nz.model.edit.EditCmd
+        coalesce: Option<str>
+        expected_revision: Option<u64>
+        expected_speech_layout_key: Option<str>
+        timeline_id: Option<str>
+        expected_epoch: Option<str>
+    }
+    ApplyEdits {
+        cmds: Vec<nz.model.edit.EditCmd>
+        coalesce: Option<str>
+        expected_revision: Option<u64>
+        expected_speech_layout_key: Option<str>
+        timeline_id: Option<str>
+        expected_epoch: Option<str>
+    }
+    PreviewEdits { id: u64, cmds: Option<Vec<nz.model.edit.EditCmd>>, expected_epoch: Option<str> }
+    Undo { expected_epoch: Option<str>, steps: Option<u64> }
+    OpenTimeline { timeline_id: str, at_us: i64, expected_epoch: Option<str> }
+    Redo { expected_epoch: Option<str> }
+    PeekHistory { expected_epoch: Option<str>, redo: bool }
+    ListVersions { limit: u64 }
+    RestoreVersion { index: u64, expected_epoch: Option<str> }
+    ImportMedia { paths: Vec<str>, expected_epoch: Option<str> }
+    RelinkMedia { asset_id: str, path: str, expected_epoch: Option<str> }
+    MissingMedia { expected_epoch: Option<str> }
+    Thumbnail { asset_id: str }
+    Waveform { asset_id: str, stem: Option<nz.model.Stem>, from: u64, to: u64 }
+    MatchGain { clip_id: str }
+    SoundOnlyIn { asset_id: str }
+    Play
+    Pause
+    PlayAt { rate: f64 }
+    Seek { t_us: i64 }
+    SetPreviewBox { width: u32, height: u32 }
+    SetPreviewCompare { split: Option<f32> }
+    SetPreviewUnkeyed { clip_id: Option<str>, steady: Option<bool>, turns: Option<u8> }
+    SetPreviewMuted { muted: bool }
+    ListProjects
+    ListFonts
+    FontWeights { family: Option<str> }
+    SetEditorShown { shown: bool }
+    NewProject { width: u32, height: u32 }
+    NewProjectFromMedia { paths: Vec<str> }
+    OpenCapcutDraft { path: str }
+    OpenProject { path: str, read_only: Option<bool>, allow_servers: Option<Vec<str>> }
+    ProjectServers { path: str }
+    StartExports {
+        files: Vec<ExportFile>
+        replace_existing: bool
+        replace_credits: bool
+        replace_captions: bool
+        replace_chapters: bool
+        expected_epoch: Option<str>
+    }
+    ExportCaptions { path: str, replace_existing: bool, expected_epoch: Option<str> }
+    CaptionFiles { path: str }
+    ExportFormats { options: nz.app.export.ExportRequest }
+    ExportHdrUnavailable
+    Filmstrip { asset_id: str }
+    LayerBounds { t_us: i64 }
+    FindScreens { clip_ids: Vec<str>, expected_epoch: Option<str> }
+    PickScreenColor { clip_id: str, t_us: i64, at: [f32; 2], expected_epoch: Option<str> }
+    CancelJob { id: str }
+    MattesMissing
+    EyesMissing
+    Stabilizing { clip_ids: Vec<str>, expected_epoch: Option<str> }
+    Enhancing { clip_ids: Vec<str>, expected_epoch: Option<str> }
+    LookAtEnhanced { job: str, clip_id: str, at_us: i64, expected_epoch: Option<str> }
+    Following { clip_ids: Vec<str>, expected_epoch: Option<str> }
+    LookAtObject { clip_id: str, t_us: i64, mark: Option<nz.model.CutoutMark>, expected_epoch: Option<str> }
+    StopLookingAtObjects
+    FollowObjectAgain { path: str }
+    AgentConnections
+    AgentStatus { agent: ConnectAgent }
+    VerifyAgent { agent: ConnectAgent }
+    ConnectAgent { agent: ConnectAgent }
+    AgentSetup { setup: ConnectSetup }
+    AgentAccess
+    SetAgentAccess { on: bool, at_launch: bool }
+    RemoteExportPath { name: str }
+    RemotePublish { state: str }
+    RemoteStart
+    RemoteStop
+    CaptionStyles
+    SaveCaptionStyle { style: nz.model.edit.CaptionPreset }
+    RenameCaptionStyle { from: str, to: str }
+    DeleteCaptionStyle { name: str }
+    SavedNames
+    SaveName { name: str }
+    RenameName { from: str, to: str }
+    DeleteName { name: str }
+    StickerCatalog
+    StickerSearch { query: str }
+    StickerThumbs { keys: Vec<str>, px: u32 }
+    StickerAdd { key: str, start_us: i64, expected_epoch: Option<str> }
+    SoundLibrary
+    SoundDownloaded
+    SoundMake { description: str, kind: nz.mcp.sounds.Kind, seconds: f64 }
+    SoundSearch { query: str, kind: nz.mcp.sounds.Kind, page: u32 }
+    SoundLink { url: str }
+    InstallYtdlp
+    YtdlpDownloaded
+    ConfirmYoutubeRights
+    SoundPreview { id: str }
+    SoundStop
+    SoundCancel { id: str }
+    SoundAdd { id: str, start_us: i64, expected_epoch: Option<str> }
+    SoundCredits { expected_epoch: Option<str> }
+    SoundSettings
+    SetSoundSettings { freesound: bool, key: Option<str> }
+    OpenSoundPage { url: str }
+    YoutubeVideoLink { url: str }
+    YoutubeVideoFetch { id: str }
+    YoutubeVideoCancel
+    YoutubeVideoAdd {
+        video: nz.app.awaited.YoutubeVideo
+        part: Option<nz.model.Part>
+        add_id: str
+        expected_epoch: Option<str>
+    }
+    YoutubeVideoStopAdd { add_id: str }
+    YoutubePreviewClose
+    YoutubePreviewPlay
+    YoutubePreviewError
+    YoutubePreviewPause
+    YoutubePreviewSeek { t_us: i64 }
+    YoutubePreviewResize { width: u32, height: u32 }
+    YoutubeFilmstrip { from_us: i64, interval_us: i64, count: u32 }
+    ScreenWindows
+    ScreenRecording
+    ScreenRecordStart { window: Option<ScreenWindow> }
+    ScreenRecordStop { keep: bool, take_shape: bool, expected_epoch: Option<str> }
+    Voices
+    VoiceSample { voice: str, id: str }
+    AgreeToVoiceTerms { voice: str }
+    StartVoiceDownload { voice: str }
+    RemoveVoice { voice: str }
+    StartSpeechPreview { text: str, voice: str }
+    SpeechPlay { sound: str, id: str }
+    StartSpeech { text: str, voice: str, start_us: i64, clip_id: Option<str>, captions: bool, expected_epoch: Option<str> }
+    NoVoiceFor { text: str, voice: str }
+    SpeechCaptioned { clip_id: str }
+    OwnVoiceText
+    OwnVoiceSetup
+    StartOwnVoiceDownload
+    RemoveOwnVoiceModel
+    OwnVoiceRecordStart
+    OwnVoiceRecordDiscard
+    StartOwnVoice
+    VoiceoverOpen
+    VoiceoverClose
+    VoiceoverState
+    VoiceoverRecordStart { start_us: i64 }
+    VoiceoverRecordStop { keep: bool, expected_epoch: Option<str> }
+    SuggestBroll
+    AddBroll { key: str, choices: Vec<nz.app.broll.BrollChoice>, expected_epoch: Option<str> }
+    SourcePreviewOpen { asset_id: str }
+    SourcePreviewClose
+    SourcePreviewPlay
+    SourcePreviewPause
+    SourcePreviewSeek { t_us: i64 }
+    SourcePreviewResize { width: u32, height: u32 }
+    ImportShortcuts { path: str }
+    TileFrames { requests: Vec<nz.serde.Value>, expected_epoch: Option<str> }
+    TileMotion { request: nz.app.tiles.TileRequest, expected_epoch: Option<str> }
+    OpenPreviewWindow
+    ClosePreviewWindow
+    PreviewWindowBoot
+    SetPreviewWindowBox { width: u32, height: u32 }
+    PreviewWindowAction { action: str }
+    OpenSample
+    SampleRun { expected_epoch: Option<str> }
+    ListTemplates
+    TemplatePoster { id: str }
+    TemplatePlan { path: str }
+    SaveTemplate { path: str, name: str, empty: Vec<nz.mcp.templates.EmptyClip>, replace: bool }
+    NewProjectFromTemplate { id: str }
+    ImportTemplate { path: str }
+    ExportTemplate { id: str, path: str }
+    RenameTemplate { id: str, name: str }
+    TrashTemplate { id: str }
+    Library
+    ProjectPoster { path: str }
+    ExportPicture { timeline_id: str, expected_epoch: str }
+    SearchSaid { query: str, collection: Option<str> }
+    RenameProject { path: str, name: str }
+    DuplicateProject { path: str }
+    TrashProjects { paths: Vec<str> }
+    RestoreProjects { paths: Vec<str> }
+    CreateCollection { name: str }
+    RenameCollection { id: str, name: str }
+    DeleteCollection { id: str }
+    RestoreCollection { deleted: nz.app.library.DeletedCollection }
+    SetCollection { paths: Vec<str>, collection: Option<str> }
+    TimelineExportPlan { format: nz.interchange.Format, path: str }
+    ExportTimeline {
+        format: nz.interchange.Format
+        path: str
+        replace_timeline: bool
+        replace_captions: bool
+        expected_epoch: Option<str>
+    }
+    ExportDestination { path: str }
+    OpenExport { path: str }
+    RecapInfo { run_id: Option<str>, expected_epoch: Option<str> }
+    StartRecap {
+        out: str
+        run_id: Option<str>
+        end_card: bool
+        replace_existing: bool
+        replace_credits: bool
+        expected_epoch: Option<str>
+    }
+    StartCaptions { request: nz.app.speech.CaptionRequest, any_model: bool, expected_epoch: Option<str> }
+    StartReframe { width: u32, height: u32, clip_ids: Option<Vec<str>>, expected_epoch: Option<str> }
+    StartSplitSound { clip_ids: Vec<str>, expected_epoch: Option<str> }
+    StemsMissing
+    StartFollow { clip_id: str, at_us: i64, r#region: [f32; 4], expected_epoch: Option<str> }
+    StartFaceCheck { expected_epoch: Option<str> }
+    SpeechModels
+    RemoveSpeechModel { id: str }
+    SpeechSetup { language: str }
+    PickSpeechLanguage { language: str }
+    PickSpeechModel { model: str, language: str }
+    SpeechCardNotice
+    UseSpeechCard
+    StartSpeechSetup { model: str, language: str }
+    VisionModels { set: Option<str> }
+    StartVisionModels { repair: Option<bool>, set: Option<str> }
+    ExportModels { expected_epoch: Option<str> }
+    StartTranscript { model: str, language: str, refresh: bool, any_model: bool, expected_epoch: Option<str> }
+    StartStyleLearning { pairs: Vec<nz.app.style.StylePair> }
+    StartTimelineLearning { paths: Vec<str> }
+    StartTemplateLearning { path: Option<str>, link: Option<str> }
+    AnswerModelQuestion { id: str, download: bool, model: Option<str> }
+    CoverView { format: nz.model.ThumbnailFormat, width: u32, refresh_mask: bool, draft: Option<nz.model.Thumbnail> }
+    CoverClose
+    StartCoverPick { format: nz.model.ThumbnailFormat, expected_epoch: Option<str> }
+    StartCoverMask { time_us: i64, image: Option<str>, expected_epoch: Option<str> }
+    StartCoverExport { format: nz.model.ThumbnailFormat, path: str, replace_existing: bool, expected_epoch: Option<str> }
+    TranscriptView { level: u8, speed: Option<f32> }
+    TranscriptText { timed: bool, expected_epoch: Option<str> }
+    SaveTranscript { path: str, timed: bool, replace_existing: bool, expected_epoch: Option<str> }
+    ChapterList
+    SpeechLanguage
+    CutWords { key: str, delete: Vec<[u64; 2]>, hesitations: Vec<u64>, level: u8, expected_epoch: Option<str> }
+    RemovePauses {
+        key: str
+        level: u8
+        only: Option<Vec<u64>>
+        hesitations: Vec<u64>
+        sped: Vec<u64>
+        speed: Option<f32>
+        expected_epoch: Option<str>
+    }
+    RemoveRetakes { key: str, level: u8, speed: Option<f32>, expected_epoch: Option<str> }
+    ChooseTake { key: str, group: u64, take: u64, level: u8, speed: Option<f32>, expected_epoch: Option<str> }
+    CutLevel
+    SetCutLevel { level: u8 }
+    CorrectWords { key: str, corrections: Vec<WordFix>, expected_epoch: Option<str> }
+    RecordedClicks
+    ZoomOnClicks { clip_ids: Vec<str>, fresh: bool, expected_epoch: Option<str> }
+    StartZoomSuggestions { expected_epoch: Option<str> }
+    ApplyZooms { key: str, zooms: Vec<nz.mcp.zooms.WordZoom>, expected_epoch: Option<str> }
+    FindBeats { clip_id: str, expected_epoch: Option<str> }
+    BeatPlans { clip_id: str, expected_epoch: Option<str> }
+    CutToBeat { clip_id: str, rhythm: nz.app.beats.Rhythm, keep_video_sound: bool, expected_epoch: Option<str> }
+    TerminalCommand
+    TerminalCommandOutlives
+    SetTerminalCommand { on: bool }
+    ShowInFolder { path: str }
+    CheckForUpdate
+    OpenReleasePage { version: Option<str> }
+    DownloadUpdate { back_to: Option<str> }
+    RestartToUpdate { note: str }
+    CancelUpdate
+    CanInstallUpdate
+    OpenFeedback { kind: nz.app.feedback.FeedbackKind }
+    OpenWebPage { page: WebPage }
+    FileDialogStart { dialog: FileDialog, last: Option<str> }
+    AgentList
+    AgentSend {
+        agent: nz.agent.AgentId
+        chat: str
+        turn: str
+        text: str
+        context: nz.app.agent_panel.PromptContext
+        model: Option<str>
+        effort: Option<str>
+        team: Option<nz.app.team.plan.Ask>
+    }
+    AgentChats
+    AgentChatOpen { chat: str }
+    AgentChatSave { chat: str, title: str, items: nz.serde.Value }
+    AgentStop { turn: str }
+    AgentStopMember { member: u64 }
+    AgentUseLook { chat: str, version: u64, session: Option<str>, expected_epoch: str }
+    AgentShowLook { version: Option<u64>, expected_epoch: str }
+    AgentLookStill { version: u64, expected_epoch: str }
+    AgentSteer { turn: str, text: str, context: nz.app.agent_panel.PromptContext }
+    AgentJobs
+    AgentModels { agent: nz.agent.AgentId }
+    AgentAttachFile { path: str }
+    AgentAttachPasted { name: Option<str>, bytes: Vec<u8> }
+    ReelBounds { id: str, from: u64, to: u64 }
+    StartFindReels { expected_epoch: Option<str> }
+    StartMakeReels {
+        ids: Vec<str>
+        canvas: Option<nz.mcp.reels.Framing>
+        finish: Option<nz.mcp.reels.Finish>
+        expected_epoch: Option<str>
+    }
+    ListPlugins
+    EffectIssues
+    PreviewPlugin { id: str, values: nz.serde.Value, selection: Vec<str>, playhead_us: i64 }
+    CancelPluginPreview
+    RunPlugin {
+        id: str
+        values: nz.serde.Value
+        action: Option<str>
+        selection: Vec<str>
+        playhead_us: i64
+        expected_epoch: Option<str>
+        file: Option<str>
+    }
+    RemovePlugin { id: str }
+    AllowPluginAccess { id: str, key: str }
+    RevokePluginAccess { id: str }
+    ShowPluginFolder { id: Option<str> }
+    GalleryPlugins { refresh: bool }
+    GalleryPreview { id: str, look: str }
+    InstallGalleryPlugin { id: str, key: str, replacing: Option<nz.app.awaited.GalleryPluginState> }
+    CancelGalleryInstall
+    ListLuts
+    ImportLut { path: str }
+    RemoveLut { id: str }
+    ColorPreviews { asset_id: str, looks: Vec<nz.app.luts.Look> }
+    StyleView
+    StyleAct { action: nz.mcp.style.StyleAction }
+    StyleVersion { index: u64 }
+    RewriteStyle { agent: nz.agent.AgentId, model: Option<str> }
+    StyleIsOld
+    StyleSettings
+    SetStyleSettings { settings: nz.app.awaited.StyleSettings }
+    StyleReadTimelines { paths: Vec<str> }
+    StyleCapcutDrafts { folder: Option<str> }
+    CapcutDraftCover { path: str }
+    StyleUseLearned { job_id: str }
+    TemplateView { job_id: str }
+    TemplatePreview { job_id: str, leave_out: Vec<str> }
+    TemplateAddToStyle { job_id: str, leave_out: Vec<str>, seen: u64 }
+    TemplateForProject { job_id: str, leave_out: Vec<str> }
+    StorageUsage
+    ClearStorage { group: nz.app.storage.StorageGroupId }
+    Diagnostics
+    OpenLogs
+    ReportBug { description: str }
+    ShowBugReport
+    LogUiError { message: str }
+    TelemetryStatus
+    SetTelemetry { problems: bool, conversations: bool }
+    TelemetryNotNow
+    DeleteTelemetry
+    ShowTelemetry
+    SendReport { description: str }
+    ChatgptStatus { renew: bool }
+    ChatgptSignIn { another_account: bool }
+    ChatgptCancelSignIn
+    ChatgptSignOut
+    AccountStatus { renew: bool }
+    AccountSignIn { provider: nz.account.Provider, another_account: bool }
+    AccountCancelSignIn
+    AccountSignOut
+    AccountManage
+    SyncStatus
+    SyncNow
+    SyncHistory { kind: str }
+    SyncRevision { kind: str, revision: u64 }
+    SyncUndoRestore { number: u64 }
+    SyncRestore { kind: str, revision: u64, seen: str }
+}
+
+/// What a command answered, one variant per command that answers something. `Done` answers the rest, `Failed` carries the text `CmdResult` failed with.
+@derive(Eq) pub enum Answer {
+    Done
+    Failed { message: str }
+    SettingsSetAside(Vec<str>)
+    Boot(Boot)
+    ResolveRecovery(nz.session.Snapshot)
+    StopRun(nz.session.Snapshot)
+    ApplyEdit(nz.session.Snapshot)
+    ApplyEdits(nz.session.Snapshot)
+    Undo(nz.session.Snapshot)
+    OpenTimeline(nz.session.Snapshot)
+    Redo(nz.session.Snapshot)
+    PeekHistory(Option<nz.session.HistoryPeek>)
+    ListVersions(Vec<nz.app.timeline.ProjectVersion>)
+    RestoreVersion(nz.session.Snapshot)
+    ImportMedia(ImportResult)
+    RelinkMedia(RelinkResult)
+    MissingMedia(Vec<str>)
+    Thumbnail(Option<Picture>)
+    Waveform(Option<WaveformPeaks>)
+    MatchGain(Option<f64>)
+    SoundOnlyIn(Option<nz.model.Mono>)
+    ListProjects(Vec<nz.session.store.ProjectSummary>)
+    ListFonts(FontFamilies)
+    FontWeights(Vec<u16>)
+    NewProject(nz.session.Snapshot)
+    NewProjectFromMedia(ImportResult)
+    OpenCapcutDraft(nz.session.Snapshot)
+    OpenProject(nz.session.Snapshot)
+    ProjectServers(Vec<str>)
+    StartExports(str)
+    ExportCaptions(Vec<str>)
+    CaptionFiles(Vec<str>)
+    ExportFormats(Vec<nz.app.awaited.FormatOffer>)
+    ExportHdrUnavailable(Option<str>)
+    Filmstrip(Option<FilmstripPicture>)
+    LayerBounds(Vec<nz.app.timeline.LayerBounds>)
+    FindScreens(Vec<Option<str>>)
+    PickScreenColor(str)
+    MattesMissing((Vec<str>, Vec<str>))
+    EyesMissing(Vec<str>)
+    Stabilizing(nz.app.vision.Stabilizing)
+    Enhancing(nz.app.vision.Enhancing)
+    LookAtEnhanced((nz.app.vision.EnhanceLook, Picture))
+    Following(nz.app.vision.Following)
+    LookAtObject((nz.app.vision.ObjectLook, Picture))
+    AgentConnections(Vec<Connection>)
+    AgentStatus(AgentStatus)
+    ConnectAgent(Connection)
+    AgentSetup(str)
+    AgentAccess(AgentAccess)
+    SetAgentAccess(AgentAccess)
+    RemoteExportPath(str)
+    RemoteStart(Sharing)
+    CaptionStyles(Vec<nz.model.edit.CaptionPreset>)
+    SaveCaptionStyle(Vec<nz.model.edit.CaptionPreset>)
+    RenameCaptionStyle(Vec<nz.model.edit.CaptionPreset>)
+    DeleteCaptionStyle(Vec<nz.model.edit.CaptionPreset>)
+    SavedNames(Vec<str>)
+    SaveName(Vec<str>)
+    RenameName(Vec<str>)
+    DeleteName(Vec<str>)
+    StickerCatalog(nz.app.awaited.StickerCatalog)
+    StickerSearch(Vec<str>)
+    StickerThumbs(Vec<Picture>)
+    StickerAdd(nz.session.Snapshot)
+    SoundLibrary(Vec<nz.app.awaited.Sound>)
+    SoundDownloaded(Vec<nz.app.awaited.Sound>)
+    SoundMake(nz.app.awaited.Sound)
+    SoundSearch(nz.app.awaited.SoundPage)
+    SoundLink(nz.app.awaited.Sound)
+    YtdlpDownloaded(bool)
+    ConfirmYoutubeRights(nz.app.sounds.SoundSettings)
+    SoundPreview(PreviewStarted)
+    SoundAdd(nz.session.Snapshot)
+    SoundCredits(Option<str>)
+    SoundSettings(nz.app.sounds.SoundSettings)
+    SetSoundSettings(nz.app.sounds.SoundSettings)
+    YoutubeVideoLink(nz.app.awaited.YoutubeVideo)
+    YoutubeVideoFetch(VideoPreview)
+    YoutubeVideoAdd(nz.session.Snapshot)
+    YoutubePreviewError(Option<str>)
+    YoutubeFilmstrip(FilmstripPicture)
+    ScreenWindows(Vec<ScreenWindow>)
+    ScreenRecording(Option<ScreenRecording>)
+    ScreenRecordStart(ScreenRecording)
+    ScreenRecordStop(Option<nz.session.Snapshot>)
+    Voices(Vec<nz.app.read_aloud.VoiceInfo>)
+    VoiceSample(PreviewStarted)
+    StartVoiceDownload(str)
+    RemoveVoice(Vec<nz.app.read_aloud.VoiceInfo>)
+    StartSpeechPreview(str)
+    SpeechPlay(PreviewStarted)
+    StartSpeech(str)
+    NoVoiceFor(Option<nz.app.awaited.NoVoice>)
+    SpeechCaptioned(bool)
+    OwnVoiceText(nz.app.own_voice.OwnVoiceText)
+    OwnVoiceSetup(nz.app.own_voice.OwnVoiceSetup)
+    StartOwnVoiceDownload(str)
+    StartOwnVoice(str)
+    VoiceoverOpen(str)
+    VoiceoverState(nz.app.voiceover.VoiceoverState)
+    VoiceoverRecordStop(Option<nz.session.Snapshot>)
+    SuggestBroll(nz.app.broll.BrollSuggestions)
+    AddBroll(nz.session.Snapshot)
+    SourcePreviewOpen(VideoPreview)
+    ImportShortcuts(ImportedKeys)
+    TileFrames(Vec<Option<TilePicture>>)
+    TileMotion(Option<TilePicture>)
+    PreviewWindowBoot(PreviewWindowBoot)
+    OpenSample(ImportResult)
+    SampleRun(nz.app.sample.SampleRun)
+    ListTemplates(Vec<nz.app.awaited.TemplateInfo>)
+    TemplatePoster(Option<Picture>)
+    TemplatePlan(nz.app.awaited.TemplatePlan)
+    SaveTemplate(nz.app.awaited.TemplateInfo)
+    NewProjectFromTemplate(nz.session.Snapshot)
+    ImportTemplate(nz.app.awaited.TemplateInfo)
+    RenameTemplate(nz.app.awaited.TemplateInfo)
+    Library(nz.app.library.Listing)
+    ProjectPoster(Option<Picture>)
+    ExportPicture(Option<Picture>)
+    SearchSaid(nz.app.library.Said)
+    DuplicateProject(str)
+    CreateCollection(nz.app.library.Collection)
+    DeleteCollection(nz.app.library.DeletedCollection)
+    TimelineExportPlan(nz.app.awaited.EditorsExported)
+    ExportTimeline(nz.app.awaited.EditorsExported)
+    ExportDestination(Option<Destination>)
+    RecapInfo(nz.app.recap.RecapInfo)
+    StartRecap(str)
+    StartCaptions(str)
+    StartReframe(str)
+    StartSplitSound(str)
+    StemsMissing(Vec<str>)
+    StartFollow(str)
+    StartFaceCheck(str)
+    SpeechModels(Vec<nz.app.speech.SpeechModel>)
+    RemoveSpeechModel(Vec<nz.app.speech.SpeechModel>)
+    SpeechSetup(nz.app.speech.SpeechSetup)
+    SpeechCardNotice(bool)
+    StartSpeechSetup(str)
+    VisionModels(nz.app.vision.VisionModels)
+    StartVisionModels(str)
+    ExportModels(nz.app.vision.ExportModels)
+    StartTranscript(str)
+    StartStyleLearning(str)
+    StartTimelineLearning(str)
+    StartTemplateLearning(str)
+    CoverView((nz.app.cover.CoverView, Picture))
+    StartCoverPick(str)
+    StartCoverMask(str)
+    StartCoverExport(str)
+    TranscriptView(nz.app.transcript.TranscriptView)
+    TranscriptText(str)
+    ChapterList(nz.model.chapters.ChapterList)
+    SpeechLanguage(Option<str>)
+    CutWords(TranscriptCut)
+    RemovePauses(TranscriptCut)
+    RemoveRetakes(TranscriptCut)
+    ChooseTake(TakeChosen)
+    CutLevel(nz.app.awaited.CutLevel)
+    SetCutLevel(nz.app.awaited.CutLevel)
+    CorrectWords(WordsCorrected)
+    RecordedClicks(Vec<RecordedClicks>)
+    ZoomOnClicks(ZoomedOnClicks)
+    StartZoomSuggestions(str)
+    ApplyZooms(ZoomsApplied)
+    FindBeats(Option<str>)
+    BeatPlans(Option<nz.app.beats.BeatPlans>)
+    CutToBeat(BeatCutDone)
+    TerminalCommand(Option<TerminalCommand>)
+    TerminalCommandOutlives(bool)
+    SetTerminalCommand(Option<TerminalCommand>)
+    CheckForUpdate(Option<Found>)
+    DownloadUpdate(str)
+    RestartToUpdate(bool)
+    CanInstallUpdate(bool)
+    FileDialogStart(Option<str>)
+    AgentList(Vec<nz.agent.AgentInfo>)
+    AgentChats(Vec<nz.app.agent_panel.ChatSummary>)
+    AgentChatOpen(nz.app.agent_panel.OpenedChat)
+    AgentUseLook(nz.session.Snapshot)
+    AgentShowLook(i64)
+    AgentLookStill(Picture)
+    AgentSteer(str)
+    AgentJobs(Vec<nz.serde.Value>)
+    AgentModels(Vec<nz.account.chatgpt.Model>)
+    AgentAttachFile(nz.app.attachments.Attachment)
+    AgentAttachPasted(nz.app.attachments.Attachment)
+    ReelBounds(nz.model.ReelCandidate)
+    StartFindReels(str)
+    StartMakeReels(str)
+    ListPlugins(Vec<nz.app.awaited.Plugin>)
+    EffectIssues(Vec<nz.engine.plugin_effects.EffectIssue>)
+    PreviewPlugin(nz.serde.Value)
+    RunPlugin(nz.serde.Value)
+    GalleryPlugins(Vec<nz.app.awaited.GalleryEntry>)
+    GalleryPreview(Picture)
+    InstallGalleryPlugin(Vec<nz.app.awaited.GalleryEntry>)
+    ListLuts(Vec<nz.app.luts.LutInfo>)
+    ImportLut(nz.app.luts.LutInfo)
+    ColorPreviews(Option<Vec<Option<Picture>>>)
+    StyleView(nz.app.awaited.StyleView)
+    StyleAct(nz.app.awaited.StyleView)
+    StyleVersion(Option<str>)
+    RewriteStyle(nz.app.style_form.End)
+    StyleIsOld(bool)
+    StyleSettings(nz.app.awaited.StyleSettings)
+    SetStyleSettings(nz.app.awaited.StyleSettings)
+    StyleReadTimelines(Vec<nz.app.awaited.TimelinePlan>)
+    StyleCapcutDrafts(Vec<CapCutDraft>)
+    CapcutDraftCover(Option<Picture>)
+    StyleUseLearned(nz.app.awaited.StyleView)
+    TemplateView(Option<nz.app.awaited.TemplateView>)
+    TemplatePreview(nz.app.awaited.TemplatePreview)
+    TemplateAddToStyle(nz.app.awaited.StyleView)
+    TemplateForProject(nz.model.ProjectTemplate)
+    StorageUsage(nz.app.storage.StorageUsage)
+    ClearStorage(nz.app.storage.StorageUsage)
+    Diagnostics(str)
+    ReportBug(SavedReport)
+    TelemetryStatus(nz.app.telemetry.TelemetryStatus)
+    SetTelemetry(nz.app.telemetry.TelemetryStatus)
+    DeleteTelemetry(nz.app.telemetry.TelemetryStatus)
+    ChatgptStatus(nz.account.chatgpt.Status)
+    ChatgptSignIn(nz.account.chatgpt.Status)
+    ChatgptSignOut(nz.account.chatgpt.Status)
+    AccountStatus(nz.account.Status)
+    AccountSignIn(nz.account.Status)
+    AccountSignOut(nz.account.Status)
+    SyncStatus(nz.app.sync.SyncStatus)
+    SyncHistory(Vec<nz.account.Revision>)
+    SyncRevision(nz.app.sync.RevisionView)
+    SyncRestore(u64)
+}
+
+/// Which player an event is about: the project, a media item shown in its place, or the YouTube dialog.
+@derive(Copy, Eq, Show) pub enum Source { Project, Item, Youtube }
+
+/// One variant per Tauri event; the three `*-transport` events share one, and so do the seven model questions.
+@derive(Eq) pub enum Event {
+    Transport { of: Source, transport: nz.app.awaited.Transport }
+    EngineError { of: Source, message: Option<str> }
+    EffectsSkipped { names: Vec<str> }
+    SoundFailed
+    Job { job: JobEvent }
+    ProjectChanged { snapshot: nz.session.Snapshot }
+    Saved { revision: u64, error: Option<str> }
+    TranscriptsChanged
+    AudioReady { asset_id: str }
+    RunChanged { label: Option<str> }
+    RunSummary { run_id: str, changes: Vec<nz.session.summary.RunChange>, changed: Vec<str>, cut: bool }
+    AgentTool { name: str }
+    Agent { chat: str, event: nz.agent.AgentEvent }
+    Team { chat: str, event: nz.app.team.TeamEvent }
+    ModelQuestion { kind: nz.app.model_question.ModelKind, question: Option<nz.app.model_question.ModelQuestion> }
+    SpeechHeard { words: nz.app.speech.HeardWords }
+    StylePair { result: nz.app.style.StylePairResult }
+    StyleTimeline { result: nz.app.style.StyleTimelineResult }
+    StyleChanged
+    CutLevelChanged
+    CaptionStylesChanged
+    SyncChanged { status: nz.app.sync.SyncStatus }
+    PluginsChanged
+    SettingsSetAside
+    TrashFailed { message: str }
+    CloseToHome
+    CloseWhileInstalling
+    CloseSaveFailed { message: str }
+    FileDialogHidden
+    Progress { of: str, id: str, progress: f32 }
+    SoundPreviewEnded { id: str }
+    VoiceoverAsking
+    VoiceoverLevel { level: nz.app.voiceover.MicLevel }
+    VoiceoverMicrophoneLost
+    ScreenRecordingEnded
+    RemotePages { pages: Vec<str> }
+    RemoteAction { action: str }
+    RemoteStopped { why: str }
+    PreviewWindow { open: bool }
+    PreviewWindowAction { action: str }
+    PreviewWindowProject { project: PreviewProject }
+    FilesOver { x: f32, y: f32, paths: Vec<str> }
+    FilesDropped { x: f32, y: f32, paths: Vec<str> }
+    FilesLeft
+    Answered { id: u64, answer: Answer }
+}

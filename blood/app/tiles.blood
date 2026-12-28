@@ -1,0 +1,25 @@
+/// Small moving pictures of looks on the footage.
+namespace nz.app.tiles
+
+/// The look a caption style gives, as Generate takes it.
+@derive(Eq) pub struct TileLook {
+    pub style: nz.model.TextStyle
+    pub anim_in: Option<nz.model.Animation>
+    pub anim_out: Option<nz.model.Animation>
+}
+
+/// What a tile shows.
+@derive(Eq) pub enum TileScene {
+    /// The project with `cmds` applied, as clicking the tile would leave it, at `at_us`; pointed at, it plays from
+    /// `from_us` to `until_us`.
+    Edits { cmds: Vec<nz.model.edit.EditCmd>, at_us: i64, from_us: i64, until_us: i64 }
+    /// The captions in `look` Generate would make with these limits, over the clips `clip_ids` or the whole video, at the
+    /// one said at `at_us` or next; the sample video and its words when the project has no picture or no transcript.
+    Captions { look: TileLook, at_us: i64, max_words: Option<u8>, clip_ids: Option<Vec<str>> }
+}
+
+@derive(Eq) pub struct TileRequest {
+    pub scene: TileScene
+    /// Pixels across; the height follows the canvas.
+    pub width: u32
+}

@@ -1,0 +1,21 @@
+/// The person's own voice, copied for reading aloud.
+namespace nz.app.own_voice
+
+/// The text a person reads to make their voice.
+@derive(Eq) pub struct OwnVoiceText {
+    /// The sentence in which they agree, which comes first.
+    pub agrees: str
+    pub reads: str
+}
+
+/// What making a voice and reading with it needs.
+@derive(Eq) pub struct OwnVoiceSetup {
+    pub size_mb: u32
+    pub download_mb: u32
+    /// What of its model alone is here, which Settings removes.
+    pub model_mb: u32
+    /// The memory it takes while it reads.
+    pub memory_mb: u32
+    /// Why it cannot be made on this computer.
+    pub not_here: Option<str>
+}

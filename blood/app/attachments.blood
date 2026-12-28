@@ -1,0 +1,14 @@
+/// Files a person gives the agent.
+namespace nz.app.attachments
+
+/// What an attachment shows.
+@derive(Copy, Eq, Show) pub enum AttachmentKind { Image, Video }
+
+/// A picture or video attached to a message, by its file.
+@derive(Eq) pub struct Attachment {
+    pub path: str
+    pub kind: AttachmentKind
+    pub name: str
+    /// A small PNG data URL the panel shows.
+    pub preview: Option<str>
+}

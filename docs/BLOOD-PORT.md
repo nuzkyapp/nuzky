@@ -36,6 +36,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
 | `nz.ui_gallery` | New: a program that draws every control of `nz.ui.kit` in every state into pictures |
+| `nz.app_proof` | New: a program with one project whose jobs meet bugs, to see that the app survives them |
 | `nz.blackbox` | `crates/cli/tests` |
 
 A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/session/history.blood` in `nz.session.history`. The types of `model.rs` sit directly in `nz.model`, so other packages write `nz.model.Clip`.
@@ -87,6 +88,11 @@ All of them may be combined in a program under GPL-3.0-or-later. The folder of e
 ## The app
 
 The interface is drawn by Blood's `ui`, without a web view. The program is a small C `main` that loads Nuzky as a library, because a trap in an executable ends the process, while in a library it ends only the call: a job that hits a bug must fail with its message, as it does today, and leave the open project alone. Whatever a file, a model, an agent or a person can cause still has to be a failure and not a trap.
+
+- `scripts/blood-app.sh <package> <folder>` builds a package that exports `nuzky_main` and `nuzky_trapped` with the C program of `blood/app/program` around it.
+- A job runs in `nz.app.jobs.catching`, on a thread of its own. A trap there becomes `CRASHED: ...`, a line in the log and an event for Help improve Nuzky. What the job held under a lock is lost with it, as with a poisoned mutex in Rust: every later use of that lock traps too.
+- A trap on the thread of the window ends the app with 101. `nuzky_trapped` writes it into the log and into the file that marks the app as running, where the next start finds it.
+- The text of a trap on a thread is read after the runtime cleared it (`thread_ends` in `blood/app/native/traps.c`), which holds for the pinned toolchain only. After a new one run `nz.app_proof`: a job that ends in `CRASHED: unknown error` shows that it no longer does.
 
 ## Known limits of Blood 0.0.25
 

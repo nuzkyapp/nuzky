@@ -1,0 +1,35 @@
+/// Whether Nuzky rests: what it does by itself, syncing with the account and sending what the person shares, waits until the
+/// person is back.
+namespace nz.app.rest
+
+pub fn rest(state: nz.app.State, on: bool) {
+    let over: Option<std.sync.Shared<std.sync.WaitFlag>> = state.resting.with_mutex({ mut resting =>
+        if on {
+            let again: Option<std.sync.Shared<std.sync.WaitFlag>> = if resting is .Some(flag) { .Some(flag.share()) } else { .Some(std.sync.Shared.new(std.sync.WaitFlag.new())) }
+            let before: Option<std.sync.Shared<std.sync.WaitFlag>> = std.mem.replace(mut resting, move again)
+            if move before is .Some(flag) { close(move flag) }
+            .None
+        } else {
+            std.mem.replace(mut resting, .None)
+        }
+    })
+    if move over is .Some(flag) {
+        flag.with({ f => f.notify_all() })
+        close(move flag)
+    }
+}
+
+/// Returns at once unless Nuzky rests, else when it no longer does.
+fn wait(state: nz.app.State) {
+    let over: Option<std.sync.Shared<std.sync.WaitFlag>> = state.resting.with_mutex({ mut resting =>
+        if resting is .Some(flag) { .Some(flag.share()) } else { .None }
+    })
+    if move over is .Some(flag) {
+        while !flag.with({ f => f.wait_timeout(60_000_000_000) }) {}
+        close(move flag)
+    }
+}
+
+fn close(move flag: std.sync.Shared<std.sync.WaitFlag>) {
+    std.sync.Shared.release_with(move flag) { move f => std.sync.WaitFlag.close(move f) }
+}

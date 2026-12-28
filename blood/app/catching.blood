@@ -1,0 +1,88 @@
+/// Bugs in the work of a job. A trap ends the whole process of a program, but in a library, which the app is, only the thread
+/// it happens on. So work that may meet a bug runs on a thread of its own, and whoever waits for it learns what happened.
+namespace nz.app.jobs
+
+/// What a thread of `catching` is given.
+pub struct Work<A, R> { priv given: A, priv out: std.sync.Sink<R>, priv thread: u64 }
+
+/// Runs `work` on what the thread was given and answers with what it makes.
+pub fn Work.answer<A: ?Discard + std.Portable, R: std.Portable>(move w: Work<A, R>, work: (move A) -> R) needs { nz.app.Native } {
+    let Work { given, out, thread } = move w
+    nz.app.Native.thread_watch(thread)
+    let _ = out.send(work(move given))
+    std.sync.Sink.release(move out)
+}
+
+/// Joins a thread of `catching`, which traps again when a trap ended the thread. Called from C, so that this trap ends here.
+@export("nz_app_join")
+pub fn join(at: u64) { std.sys.Thread.join(std.hot.box_into_inner<std.sys.Thread<()>>(at)) }
+
+/// What `entry` makes of `given` on a thread called `name`, or `CRASHED: …` with what a bug in it said, which is also in the
+/// log and in what Help improve Nuzky sends. `entry` is written `{ move w => w.answer({ move given => .. }) }`; it reaches
+/// services without state as they stand, and gets every other one with `given`. Handles the work held when it trapped are
+/// never given back, and a lock it held traps from then on. Without a thread to be had, `entry` runs on this one.
+pub fn catching<A: std.Portable + ?Discard, R: std.Portable>(
+    state: nz.app.State,
+    name: str,
+    move given: A,
+    entry: (move Work<A, R>) -> (),
+) -> Result<R, nz.model.Error> needs { nz.app.diagnostics.Logging, std.sys.Threads, std.Log } {
+    let answer = std.sync.Channel.new<R>(1)
+    let thread = nz.app.Native.thread_name()
+    let started = std.sys.Thread.spawn(Work<A, R> { given: move given, out: answer.sink(), thread }, .{ name: .Some(name.clone()) }, entry)
+    let why = "CRASHED: unknown error"
+    match move started {
+        .Ok(t) => {
+            match move std.hot.try_box_new_shared(move t) {
+                .Ok(at) => if nz.app.Native.joined(at) != 0 { why = crashed(state, name, said(thread)) }
+                .Err(t) => std.sys.Thread.join(move t)
+            }
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            entry(move arg)
+        }
+    }
+    let made = answer.try_recv()
+    std.sync.Channel.release(move answer)
+    match move made { .Ok(r) => .Ok(move r), .Err(_) => .Err(nz.model.Error.new(why)) }
+}
+
+priv fn said(thread: u64) -> str needs { nz.app.Native } {
+    let out = Vec.filled<u8>(1024, 0)
+    let n = nz.app.Native.thread_said(thread, mut out.slice_mut(0, 1024))
+    if n == 0 { "unknown error" } else { nz.app.crash.bug(std.text.from_utf8_lossy(out.view_of()[0..n])) }
+}
+
+/// Notes a bug that ended the thread `name`, and answers the failure of its work.
+pub fn crashed(state: nz.app.State, name: str, said: str) -> str needs { nz.app.diagnostics.Logging, std.Log } {
+    let (place, message) = parted(said)
+    std.Log.log(.Error, "panic", "Thread $name panicked${if place.is_empty() { "" } else { " at $place" }}: $message")
+    nz.app.telemetry.panic(state, name, place, message)
+    "CRASHED: $message"
+}
+
+/// `bounds_check in nz.model:nz.model.f at blood/model/a.blood:7: index 7 out of bounds for len 3` as the place, without the
+/// folders of the computer that built it, and the rest.
+fn parted(said: str) -> (str, str) {
+    let .Some((before, after)) = nz.app.diagnostics.cut(said, " at ") else { return ("", said.clone()) }
+    let (place, why) = nz.app.diagnostics.cut(after, ": ") ?? (after.clone(), "")
+    let start = place.len()
+    let folders: u64 = 0
+    while start > 0 {
+        if place.byte(start - 1) == '/' { folders += 1; if folders == 3 { break } }
+        start -= 1
+    }
+    (place[start..place.len()].clone(), if why.is_empty() { before } else { "$before: $why" })
+}
+
+/// Notes a bug on the thread of the window, which ends the app, in the log and in the file that marks this Nuzky as running,
+/// where the next start finds it. For `nuzky_trapped`, which the program around the app calls with what the trap said.
+pub fn ended(said: str) needs { nz.app.diagnostics.Logging, std.Log } {
+    let (place, message) = parted(nz.app.crash.bug(said))
+    let (code, _) = nz.app.diagnostics.cut(message, " in ") ?? (message.clone(), "")
+    nz.app.crash.trapped(if place.is_empty() { code } else { "$code at $place" })
+    let .Some(state) = nz.app.State.kept() else { return }
+    let _ = crashed(state, "main", nz.app.crash.bug(said))
+    nz.app.State.release(move state)
+}

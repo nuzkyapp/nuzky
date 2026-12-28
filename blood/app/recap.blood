@@ -1,0 +1,15 @@
+/// The video of what the AI changed.
+namespace nz.app.recap
+
+@derive(Eq) pub struct RecapInfo {
+    /// The lengths and what went, written as the run summary writes them.
+    pub before: str
+    pub after: str
+    pub removed: Option<str>
+    /// Passages cut; a recap has nothing to show without one.
+    pub cuts: u64
+    /// How long the recap is with its end card.
+    pub duration_us: i64
+    /// Files a cut touches that have no transcript.
+    pub untranscribed: Vec<str>
+}

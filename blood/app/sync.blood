@@ -1,0 +1,39 @@
+/// What the account keeps the same on several computers.
+namespace nz.app.sync
+
+/// What Settings › Account shows of syncing.
+@derive(Eq) pub struct SyncStatus {
+    pub syncing: bool
+    /// When this computer and the account last agreed, in milliseconds since 1970.
+    pub synced_ms: Option<u64>
+    /// Why the last sync failed, in plain words.
+    pub error: Option<str>
+}
+
+/// What restoring a revision does to one caption style.
+@derive(Copy, Eq, Show) pub enum CaptionChange {
+    /// Not in My styles now; restoring brings it back.
+    Back
+    /// Only in My styles now; restoring deletes it.
+    Goes
+    /// Restoring changes how it looks.
+    Changes
+    Same
+}
+
+/// A revision as the History dialog previews it.
+@derive(Eq) pub struct RevisionView {
+    /// For Your style: EDIT.md in that revision and now; none without a style.
+    pub text: Option<str>
+    pub now_text: Option<str>
+    /// For caption styles: every style in that revision or now, by name.
+    pub caption_styles: Vec<(str, CaptionChange)>
+    /// Restoring it would change nothing.
+    pub same: bool
+    /// Stands for the style or caption styles as this preview compared with, so Restore never replaces a change that came
+    /// after it.
+    pub seen: str
+}
+
+/// Syncs soon, a few seconds after the last call.
+pub fn nudge(state: nz.app.State) { state.nudged.with_mutex({ mut nudged => { nudged = true } }) }

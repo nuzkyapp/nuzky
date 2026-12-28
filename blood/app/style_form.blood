@@ -1,0 +1,14 @@
+/// Rewriting an old style into its new form.
+namespace nz.app.style_form
+
+/// How looking after the style's form ended.
+@derive(Copy, Eq, Show) pub enum End {
+    /// The style is in today's form, or there is none.
+    Nothing
+    /// The style is in today's form now.
+    Rewritten
+    /// The account has not synced yet, and another computer may have rewritten the style: ask again once it has.
+    Later
+    /// The learned rules are in today's form and the creator's own wait for an AI.
+    NeedsAi
+}

@@ -1,0 +1,63 @@
+/// What the timeline and the preview ask about a project without changing it.
+namespace nz.app.timeline
+
+/// Where a visual layer sits on the canvas at a given time, for selecting and dragging layers directly in the preview.
+@derive(Eq)
+pub struct LayerBounds {
+    pub clip_id: str
+    /// Top-left, top-right, bottom-right, bottom-left of the visible part in canvas pixels.
+    pub corners: [[f32; 2]; 4]
+    /// The same corners of the whole layer, before its crop.
+    pub frame: [[f32; 2]; 4]
+}
+
+/// A kept version of the open project, for the editor's list of versions.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ProjectVersion {
+    /// Stays with the version across restarts.
+    pub index: u64
+    pub label: str
+    /// Unix time in milliseconds.
+    pub at_ms: u64
+    /// The AI agent's run that made it; none for the user's own steps.
+    pub run_id: Option<str>
+    /// The project is this version now; only the newest version with its contents says so.
+    pub current: bool
+}
+
+/// `project` with `cmds` applied, or why they would not apply.
+pub fn with_edits(project: nz.model.Project, move cmds: Vec<nz.model.edit.EditCmd>) -> nz.model.Project
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let changed = project.clone()
+    for cmd in move cmds { let _ = changed.apply(move cmd)? }
+    nz.session.validate(changed)?
+    changed
+}
+
+/// The playhead may rest on the very end, where no clip plays; the preview then keeps the last frame.
+fn last_frame_at_end(project: nz.model.Project, t_us: i64) -> i64 {
+    let end = project.duration_us()
+    if end > 0 && t_us >= end { end - 1 } else { t_us }
+}
+
+/// Layers the preview shows at `t_us`, bottom to top, with animations and keyframes applied.
+pub fn layers(project: nz.model.Project, t_us: i64, mut text: nz.text.TextRenderer) -> Vec<LayerBounds> needs { nz.engine.render.Placing } {
+    let out: Vec<LayerBounds> = []
+    for at in nz.engine.render.layer_bounds(project, last_frame_at_end(project, t_us), mut text) {
+        out.push(LayerBounds { clip_id: at.clip_id.clone(), corners: at.shown, frame: at.whole })
+    }
+    out
+}
+
+/// The newest `limit` versions, newest first.
+pub fn versions(session: nz.session.ProjectSession, limit: u64) -> Vec<ProjectVersion> needs { nz.session.Editing } fails { nz.model.Error } {
+    let list = session.list_history(std.num.clamp(limit, 1, nz.session.MAX_VERSIONS))?
+    let found = false
+    let out: Vec<ProjectVersion> = []
+    for version in list.versions {
+        let current = !found && version.hash == list.current_hash
+        if current { found = true }
+        out.push(.{ index: version.index, label: version.label.clone(), at_ms: version.at_ms, run_id: version.run_id.clone(), current })
+    }
+    out
+}
