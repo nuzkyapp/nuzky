@@ -1,0 +1,248 @@
+/// `nuzky style`: learn a creator's EDIT.md from recordings and their finished cuts or from timelines they cut in another editor,
+/// CapCut drafts among them, and score any cut of a recording against the creator's own. Everything runs on this computer.
+namespace nz.cli.style
+
+priv fn wrong() -> nz.model.Error { nz.cli.failed(usage()) }
+priv fn unknown(arg: str) -> nz.model.Error { nz.cli.failed("Unknown option $arg\n$USAGE") }
+
+/// What `nuzky style learn` and `compare` were asked.
+priv struct Asked {
+    language: str = "auto"
+    out: Option<str> = .None
+    replace: bool = false
+    files: Vec<str> = []
+    timelines: Vec<str> = []
+}
+
+priv fn asked(rest: [str]) -> Asked fails { nz.model.Error } {
+    let a = Asked {}
+    let args = nz.cli.Args.of(rest)
+    while args.next() is .Some(arg) {
+        match arg {
+            "--lang" => { a.language = args.need("--lang needs a value")? }
+            "--out" => { a.out = .Some(args.need("--out needs a path")?) }
+            "--replace" => { a.replace = true }
+            "--from" => a.timelines.push(args.need("--from needs a timeline file or a CapCut draft's folder")?)
+            _ => {
+                if arg.starts_with("--") { fail unknown(arg) }
+                a.files.push(arg.clone())
+            }
+        }
+    }
+    a
+}
+
+/// Reads videos with their words, as each command here does.
+priv struct Ears { cache: str, language: str, store: nz.session.transcripts.TranscriptStore, cancel: std.sync.Shared<std.sync.Atomic<bool>> }
+
+priv fn Ears.close(move e: Ears) {
+    let Ears { store, cancel, .. } = move e
+    nz.session.transcripts.TranscriptStore.release(move store)
+    std.sync.Shared.release_atomic(move cancel)
+}
+
+priv fn say_hearing(path: str) needs { nz.mcp.speech_models.Choosing, std.sys.Stdio } { nz.cli.note("Recognising speech in $path with ${nz.mcp.transcript.best_model()}") }
+
+priv fn Ears.video(e: Ears, path: str) -> nz.mcp.style.Video needs { nz.mcp.Host } fails { nz.model.Error } {
+    let told = false
+    nz.mcp.style.video(path, e.language, nz.mcp.style.Hearing.usual(), e.store, e.cache, e.cancel, { _ =>
+        if !told { say_hearing(path) }
+        told = true
+    })?
+}
+
+fn run(s: nz.cli.Setup, args: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let what = if args.len > 0 { args[0].clone() } else { "" }
+    if what == "template" { return template(s, args[1..args.len])? }
+    let a = asked(if args.len > 0 { args[1..args.len] } else { args })?
+    let ears = Ears { cache: s.cache.clone(), language: a.language.clone(), store: nz.session.transcripts.TranscriptStore.open()?, cancel: std.sync.Shared.new_atomic(false) }
+    defer Ears.close(move ears)
+    let compares = what == "compare" && a.files.len() == 3 && a.out is .None && !a.replace && a.timelines.is_empty()
+    let learns = what == "learn" && !(a.files.is_empty() && a.timelines.is_empty()) && a.files.len() % 2 == 0
+    if compares { compare(s, ears, a.files)? } else if learns { learn(ears, a)? } else { fail wrong() }
+}
+
+priv fn compare(s: nz.cli.Setup, ears: Ears, files: Vec<str>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let recording = ears.video(files[0])?
+    let cut = ears.video(files[1])?
+    let alignment = nz.mcp.style.aligned(recording, cut, ears.cache, { => false })?
+    let human: Vec<bool> = [place.is_some() for place in alignment.places(recording.record.words, cut.record.words)]
+    let agent = project_keeps(s, files[2], recording, ears.store)?
+    let score = nz.analysis.style.score(recording.record.words, human, agent)
+    nz.cli.say_json(nz.mcp.json.object([("score", nz.mcp.json.of(score)), ("pieces", nz.mcp.json.of(alignment.pieces))]))?
+}
+
+/// Which recording words a project plays: a word counts when the middle of it is heard.
+priv fn project_keeps(s: nz.cli.Setup, path: str, recording: nz.mcp.style.Video, store: nz.session.transcripts.TranscriptStore) -> Vec<bool>
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = s.load(path)?
+    let fingerprint = store.fingerprint(recording.asset)?
+    let transcripts = std.Map.new<str, Vec<nz.model.speech.Word>>()
+    for asset in project.assets {
+        if (try store.fingerprint(asset)) is .Ok(own) && own == fingerprint { let _ = transcripts.insert(asset.id.clone(), recording.record.words.clone()) }
+    }
+    if transcripts.is_empty() { fail nz.cli.failed("$path does not use ${recording.asset.path}") }
+    let heard = std.Set.new<i64>()
+    for word in nz.model.speech.map_words(project, transcripts) { let _ = heard.insert(word.source_start_us) }
+    [heard.contains(word.start_us) for word in recording.record.words]
+}
+
+priv fn learn(ears: Ears, a: Asked) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let usual = nz.analysis.style.style_path()
+    let out = a.out.clone() ?? usual.clone()
+    if !a.replace && nz.mcp.stands(out) {
+        fail nz.cli.failed("$out already exists and may hold your own changes. Pass --replace to overwrite it, or --out for another file.")
+    }
+    let lessons: Vec<nz.mcp.style.Evidence> = []
+    for i in 0..a.files.len() / 2 {
+        let (whole, finished) = (a.files[i * 2].clone(), a.files[i * 2 + 1].clone())
+        let recording = ears.video(whole)?
+        let cut = ears.video(finished)?
+        nz.cli.note("Comparing $finished with $whole")
+        lessons.push(nz.mcp.style.compare(recording, cut, ears.store, ears.cache, { => false })?)
+    }
+    for timeline in a.timelines { learn_timeline(ears, timeline, mut lessons)? }
+    if lessons.is_empty() { fail nz.cli.failed("Nothing to learn from: no recording with speech is cut in these timelines") }
+    let learned = nz.mcp.style.learned_from(lessons)
+    // The style the app shows is a version, keeps the creator's own rules and can be undone. What it learned from is kept as the
+    // app's learning keeps it, so Your style shows how well the videos back each rule and later learning builds on them. It is kept
+    // first: a failure on the way leaves suggestions, never a replaced style without what it was learned from.
+    if same_file(out, usual) {
+        let store = nz.mcp.style.Store.usual()
+        for evidence in lessons { store.keep_evidence(evidence)? }
+        let _ = store.replace(learned, "Learned with nuzky style learn", .None)?
+    } else {
+        write_new(out, learned.document())?
+    }
+    nz.cli.note("Wrote $out")
+}
+
+priv fn learn_timeline(ears: Ears, timeline: str, mut lessons: Vec<nz.mcp.style.Evidence>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let plan = nz.mcp.style.plan(timeline)
+    if plan.error is .Some(why) { fail nz.cli.failed("Cannot learn from $timeline: $why") }
+    for line in plan.unread { nz.cli.note("Not read in $timeline: $line") }
+    for (recording, evidence) in nz.mcp.style.timeline_lessons(timeline, ears.store, { => false }, { path => try ears.video(path) })? {
+        match evidence {
+            .Ok(lesson) => {
+                nz.cli.note("Learning from $recording as ${plan.name} cut it")
+                lessons.push(lesson.clone())
+            }
+            .Err(why) => nz.cli.note("Not learning from $recording in $timeline: $why")
+        }
+    }
+}
+
+/// What `nuzky style template` was asked.
+priv struct TemplateAsked {
+    json: bool = false
+    add: bool = false
+    rights: bool = false
+    project: Option<str> = .None
+    link: Option<str> = .None
+    video: Option<str> = .None
+    leave_out: Vec<str> = []
+}
+
+priv fn template_asked(rest: [str]) -> TemplateAsked fails { nz.model.Error } {
+    let a = TemplateAsked {}
+    let args = nz.cli.Args.of(rest)
+    while args.next() is .Some(arg) {
+        match arg {
+            "--json" => { a.json = true }
+            "--add" => { a.add = true }
+            "--rights-confirmed" => { a.rights = true }
+            "--project" => { a.project = .Some(args.need("--project needs a project file")?) }
+            "--link" => { a.link = .Some(args.need("--link needs a YouTube link")?) }
+            "--leave-out" => a.leave_out.push(args.need("--leave-out needs a rule's title")?)
+            _ => {
+                if arg.starts_with("--") { fail unknown(arg) }
+                if a.video is .Some(_) { fail nz.cli.failed("Give one finished video\n$USAGE") }
+                a.video = .Some(arg.clone())
+            }
+        }
+    }
+    if a.video.is_some() == a.link.is_some() { fail nz.cli.failed("Give a finished video or --link, one of them\n$USAGE") }
+    if a.add && a.project is .Some(_) { fail nz.cli.failed("Use --add or --project, not both") }
+    a
+}
+
+/// Measures a finished video, says what it teaches and, when asked, puts it into the style or into one project.
+priv fn template(s: nz.cli.Setup, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let a = template_asked(rest)?
+    if a.rights { nz.mcp.sounds.confirm_youtube_rights()? }
+    let cancel = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move cancel)
+    let template = if a.link is .Some(link) {
+        nz.cli.note("Downloading the video into Nuzky's cache")
+        let (path, title) = nz.mcp.style.fetch_link(link, s.cache, cancel, { _ => () })?
+        let seen = try measured(s, path, .Some(title.clone()), cancel)
+        nz.mcp.discard(path)
+        seen?
+    } else {
+        measured(s, a.video.clone() ?? "", .None, cancel)?
+    }
+    for title in a.leave_out { if !template.rules.any({ rule => rule.title == title }) { fail nz.cli.failed("The template has no rule $title") } }
+    if a.json { nz.cli.say_json(template)? } else { tell(template, a.leave_out)? }
+    if a.add {
+        let view = nz.mcp.style.Store.usual().add_template(template, a.leave_out, "", .None)?
+        nz.cli.note("Added to your style as \"${view.versions[0].label}\"; Versions in Your style bring the style before back")
+    }
+    if a.project is .Some(path) {
+        cut_like(path, nz.mcp.style.project_template(template, a.leave_out)?)?
+        nz.cli.note("$path is cut like ${template.name} now; Versions in Nuzky bring back the project as it was")
+    }
+}
+
+priv fn measured(s: nz.cli.Setup, path: str, name: Option<str>, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> nz.analysis.style.Template
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let told = false
+    nz.mcp.style.measure(path, name, nz.mcp.style.Hearing.usual(), s.cache, cancel, { now =>
+        if !told && now is .Words(_) {
+            say_hearing(path)
+            told = true
+        }
+    })?
+}
+
+priv fn tell(template: nz.analysis.style.Template, leave_out: Vec<str>) needs { std.sys.Stdio } fails { nz.model.Error } {
+    let shape = "measured"
+    for rule in template.rules { if rule.title == "Format and length" { shape = rule.summary.clone() } }
+    nz.cli.say("${template.name} ($shape)")?
+    for rule in template.kept(leave_out) { nz.cli.say("  ${rule.title}: ${rule.summary}")? }
+    if template.unmeasured.is_empty() { return }
+    nz.cli.say("Not measured:")?
+    for gap in template.unmeasured { nz.cli.say("  ${gap.title}: ${gap.why}")? }
+}
+
+/// Keeps the template in the project file.
+priv fn cut_like(path: str, kept: nz.model.ProjectTemplate) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let session = nz.cli.opened_to_write(path, .Write)?
+    let done = try kept_in(session, kept)
+    nz.session.ProjectSession.release(move session)
+    done?
+}
+
+priv fn kept_in(session: nz.session.ProjectSession, kept: nz.model.ProjectTemplate) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let _ = session.edit([.SetTemplate { template: .Some(kept.clone()) }], .None, nz.session.Expect {})?
+    session.disconnect()?
+}
+
+/// Where a file is or would be, with the links of its folder followed.
+priv fn standing(path: str) -> Option<str> needs { nz.sys.Machine } {
+    let folder = nz.engine.files.parent(path)
+    let real: Option<str> = try nz.sys.Machine.real_path(if folder.is_empty() { "." } else { folder })
+    .Some(nz.engine.files.join(real?, (nz.engine.files.file_name(path) ?? "").to_owned()))
+}
+
+priv fn same_file(a: str, b: str) -> bool needs { nz.sys.Machine } {
+    if a == b { return true }
+    let (one, other) = (standing(a), standing(b))
+    one.is_some() && one == other
+}
+
+priv fn write_new(path: str, text: str) needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    let folder = nz.engine.files.parent(path)
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e).context("Cannot create $folder") } }
+    if nz.engine.files.file_name(path) is .None { fail nz.cli.failed("Output needs a file name") }
+    nz.cli.write_whole(path, std.bytes.of_str(text))?
+}

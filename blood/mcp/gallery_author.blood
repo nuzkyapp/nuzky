@@ -93,7 +93,7 @@ priv fn previews(folder: str, manifest: nz.mcp.plugins.Manifest, pictures: Vec<s
         let picture = nz.mcp.join(work, "scene-$i.jpg")
         if pictures.is_empty() {
             let drawn = nz.engine.thumbnail.jpeg(landscape(i), CANVAS.0, CANVAS.1, 2) catch { e => fail e.to_model() }
-            std.sys.Fs.write(picture, drawn) catch { e => fail nz.mcp.io(e) }
+            nz.engine.files.write(picture, drawn) catch { e => fail nz.mcp.io(e) }
         } else {
             picture = pictures[std.num.min(i, pictures.len() - 1)].clone()
         }

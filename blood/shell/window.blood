@@ -70,6 +70,7 @@ fn Loop.run(mut l: Loop, fonts: Fonts) needs { Working, ui.WindowHost, nz.sys.Fo
     let driven = l.app.driven
     let stage = nz.ui.kit.Stage.new<nz.ui.Msg>(driven)
     if !nz.ui.kit.register_fonts(fonts.inter, fonts.geist, fonts.lucide) { std.Log.error("The fonts of the interface are missing: ${fonts.inter}") }
+    for path in fonts.texts { if !nz.sys.Fonts.register(path) { std.Log.error("A font for texts is missing: $path") } }
     if driven {
         stage.record()
         stage.runner.set_idle_wait_ms(200)

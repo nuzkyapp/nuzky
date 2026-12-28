@@ -341,6 +341,7 @@ priv fn Editor.inner_answered(mut e: Editor, move i: Inner, move answer: nz.app.
         .Stopped => match move answer { .StopRun(s) => { e.set_snap(move s, .Kept); e.page = .Editor; e.launcher_open = false }, .Failed { message } => e.error(message), _ => () }
         .Thumb { asset_id, path } => e.took_thumb(asset_id, path, move answer)
         .Strip { asset_id, path } => e.took_strip(asset_id, path, move answer)
+        .Sample { name } => e.pictures.give(name, if move answer is .StyleSample(p) { move p } else { .None })
         .Wave { key, first, last, generation } => e.took_wave(key, first, last, generation, move answer)
         .Bytes { path } => if answer is .ExportDestination(.Some(at)) { if e.exports.last is .Some(x) && x.export.path == path { e.exports.last = .Some(Exported { bytes: .Some(at.bytes), ..x.clone() }) } }
         .SetAside => if move answer is .SettingsSetAside(said) { for text in said { e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind: .Warning }) } }

@@ -272,7 +272,7 @@ priv fn known(given: Option<str>) -> Option<str> {
 /// Writes through a temporary file beside `path`, so a file there is always whole.
 pub fn publish(path: str, write: (std.os.Fd) -> () fails E) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error, E } {
     let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("A file needs a directory") }
-    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e) }
+    nz.mcp.make_folder_of(path)?
     let part = nz.mcp.join(folder, ".nuzky-part-${nz.model.edit.Ids.new_id()}")
     errdefer nz.mcp.discard(part)
     fill(part, write)?

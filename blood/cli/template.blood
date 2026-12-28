@@ -1,0 +1,73 @@
+/// `nuzky template`: the saved templates, their files, and new projects of them with the shots already filled.
+namespace nz.cli.template
+
+fn run(s: nz.cli.Setup, args: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let words: Vec<str> = []
+    let (replace, off_beat) = (false, false)
+    for arg in args {
+        match arg {
+            "--replace" => { replace = true }
+            "--off-beat" => { off_beat = true }
+            _ => {
+                if arg.starts_with("--") { fail nz.cli.failed("Unknown option $arg\n$USAGE") }
+                words.push(arg.clone())
+            }
+        }
+    }
+    match if words.is_empty() { "" } else { words[0].clone() } {
+        "list" if words.len() == 1 => nz.cli.say_json(nz.mcp.templates.list())?
+        "save" if words.len() == 3 => {
+            let project = s.load(words[1])?
+            let plan = nz.mcp.templates.plan(project)?
+            let info = nz.mcp.templates.save(project, words[2], .None, replace)?
+            for line in plan.left_out { nz.cli.note("Not in the template: $line") }
+            nz.cli.say_json(info)?
+        }
+        "use" if words.len() >= 3 => make(s, words[1], words[2], words.view_of()[3..words.len()], !off_beat)?
+        "export" if words.len() == 3 => {
+            let out = words[2]
+            if nz.mcp.stands(out) { fail nz.cli.failed("$out already exists") }
+            nz.mcp.templates.export(nz.mcp.templates.find(words[1])?.id, out)?
+            nz.cli.note("Wrote $out")
+        }
+        "import" if words.len() == 2 => {
+            let info = nz.mcp.templates.import(words[1])?
+            for line in info.missing { nz.cli.note(line) }
+            nz.cli.say_json(info)?
+        }
+        _ => fail nz.cli.failed(usage())
+    }
+}
+
+/// An empty shot of the new project, with its place in words.
+priv struct Shot { id: str, at: str }
+
+priv fn make(s: nz.cli.Setup, which: str, out: str, files: [str], beat: bool) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (name, timeline) = if which.ends_with(".${nz.mcp.templates.EXTENSION}") {
+        nz.mcp.templates.timeline_in(which)?
+    } else {
+        nz.mcp.templates.timeline(nz.mcp.templates.find(which)?.id)?
+    }
+    let project = nz.mcp.templates.project(name, timeline)?
+    for line in nz.mcp.templates.missing(project) { nz.cli.note(line) }
+    if beat {
+        let (_, song) = nz.mcp.templates.to_beat(mut project, s.cache, { => false })?
+        if song is .Some(song) { nz.cli.note("${song.cuts_moved_to_beat} cuts moved to the beat of ${song.name} (${nz.cli.fixed(song.bpm, 0)} a minute)") }
+    }
+    let shots: Vec<Shot> = []
+    for clip in project.empty_shots() {
+        shots.push(Shot { id: clip.id.clone(), at: "${nz.cli.fixed(clip.duration_us.to_f64() / 1e6, 1)} s at ${nz.cli.fixed(clip.start_us.to_f64() / 1e6, 1)} s" })
+    }
+    if files.len > shots.len() { fail nz.cli.failed("The template has ${shots.len()} shots and ${files.len} files were given") }
+    for i in 0..files.len { fill(mut project, shots[i], files[i])? }
+    for i in files.len..shots.len() { nz.cli.note("Still empty: the shot of ${shots[i].at}") }
+    nz.cli.publish(out, project)?
+    nz.cli.note("Wrote $out")
+}
+
+priv fn fill(mut project: nz.model.Project, shot: Shot, file: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let asset = nz.cli.read_media(file)?
+    let id = asset.id.clone()
+    let _ = project.apply(.AddAssets { assets: [asset] })?
+    let _ = project.apply(.ReplaceClip { clip_id: shot.id.clone(), asset_id: id, source_in_us: .None }) catch { why => fail why.context("The shot of ${shot.at}") }
+}

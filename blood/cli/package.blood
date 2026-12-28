@@ -1,14 +1,28 @@
-/// The `nuzky` command. So far only what puts it into the user's terminal (`crates/cli/src/command.rs`), which Settings › General
-/// uses too.
+/// The `nuzky` command: headless Nuzky, which inspects media, draws frames, exports projects and serves agents. Its package is
+/// the program of a build from source (`blood build nz.cli.main -o nuzky`) and the part of the app that `nuzky-app cli` runs.
+/// `command.blood` puts the command into the user's terminal, which Settings › General does too.
 Package {
     name: "nz.cli"
     version: "0.1.0"
+    entry: "nz.cli.main"
     deps: [
         Dep { name: "nz.agent", allow_ffi: true },
+        Dep { name: "nz.analysis", allow_ffi: true },
         Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.foreign", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.graphics", allow_ffi: true },
+        Dep { name: "nz.interchange" },
+        Dep { name: "nz.mcp", allow_ffi: true },
         Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
         Dep { name: "nz.session", allow_ffi: true },
         Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
         Dep { name: "nz.unicode", caps: [] },
+        Dep { name: "nz.vision", allow_ffi: true },
+        Dep { name: "xml", source: .Blood },
     ]
+    ffi: Ffi {}
 }

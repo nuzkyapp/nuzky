@@ -33,7 +33,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.analysis`, `nz.vision` | The crates of the same name, over the C interfaces of whisper.cpp and ONNX Runtime |
 | `nz.analyze` | `crates/analysis/src/main.rs`, the program `nuzky-analyze` |
 | `nz.agent`, `nz.account` | `crates/agent`; `crates/account`, `crates/oauth` and `crates/chatgpt` |
-| `nz.mcp`, `nz.cli` | The crates of the same name. `nz.cli` has only `command` so far, which puts `nuzky` into the terminal |
+| `nz.mcp`, `nz.cli` | The crates of the same name. `nz.cli.main` is the `nuzky` program of a build from source; in the app `nuzky-app cli` runs the same `nz.cli.run`, which `Contents/Resources/bin/nuzky` starts |
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
 | `nz.nuzky`, `nz.nuzky_dev` | New: the app as it is released, and the one tests drive, which has no window and no sound |
@@ -82,7 +82,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 | `pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due` | Works out the edits of a message when their turn comes, for `edit_from`, `run_in_turn` and `preview` |
 | `pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News)` | Follows what happens: another project, a new revision, playing, a job, an event of the shell |
 | `pub fn key(mut e, a: nz.ui.keys.Action, held: bool) -> bool`, `pub fn escape(mut e) -> bool` | Take a key of the editor while the screen shows |
-| `pub fn wanted(mut e: nz.ui.Editor, picture: str)` | A picture of the screen's own naming is missing; answer with `e.pictures.give`. Every screen hears of every name, so start yours with a prefix |
+| `pub fn wanted(mut e: nz.ui.Editor, picture: str)` | A picture of the screen's own naming is missing; answer with `e.pictures.give`. Every screen hears of every name, so start yours with a prefix. Thumbnails, filmstrips and the samples of text styles (`nz.ui.swatch`) are asked for by the app itself |
 | `pub fn wanted_film(mut e: nz.ui.Editor, film: str)` | The same for the frames of a picture that plays while it is pointed at; answer with `e.pictures.give_film` |
 | `pub fn gathered(mut e: nz.ui.Editor)` | After all the `wanted` of a frame, for a screen that asks for many pictures in one request |
 | `pub fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target>` | Where media dropped at this point of the window goes, None when the point is not this screen's |
@@ -127,6 +127,7 @@ All of them may be combined in a program under GPL-3.0-or-later. The folder of e
 The interface is drawn by Blood's `ui`, without a web view. The program is a small C `main` that loads Nuzky as a library, because a trap in an executable ends the process, while in a library it ends only the call: a job that hits a bug must fail with its message, as it does today, and leave the open project alone. Whatever a file, a model, an agent or a person can cause still has to be a failure and not a trap.
 
 - `scripts/blood-app.sh <package> <folder>` builds a package that exports `nuzky_main` and `nuzky_trapped` with the C program of `blood/app/program` around it. A folder called `*.app` becomes a macOS app that needs nothing outside itself: `scripts/blood-app.sh nz.nuzky <folder>/Nuzky.app --release`. It is signed only ad hoc.
+- `NUZKY_APART=nuzky-blood` before that command makes a copy to try beside the installed Nuzky. `main.c` gives it `NUZKY_DATA_DIR` and `NUZKY_CACHE_DIR` in folders of that name under `~/Library`, turns its updates off, and it does not register `.nuzky` files. The microphone and other permissions are asked for again. A sign-in in the keychain belongs to a data folder, so it has its own.
 - A request of the interface (`nz.app.api.Request`) is a line in `blood/shell/table.blood`. Those `at_once` lists run on the thread of the window in the order they were made, everything else on a thread of its own (`beside.blood`).
 - A job is a variant of `nz.shell.Work` with a line in `App.work` (`blood/shell/work.blood`), started with `App.start_job`, which registers it, reports it, catches its bugs and frees its place. A thread that is no job is an `Errand` (`jobs.blood`). What stops without being a job, such as a download of the sound library, runs in `App.errand` (`panels.blood`). The lock of `App.open` is held for a whole edit and for nothing slow.
 - A layer that leans on layers with state cannot be reached from a thread, wherever it is provided. Its calls take the state with them, as `nz.app.style.Videos` does.

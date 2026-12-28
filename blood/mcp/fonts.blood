@@ -1,35 +1,61 @@
 /// Fonts of text that this computer lacks, so the renderer draws that text in Inter.
 namespace nz.mcp.fonts
 
-/// The fonts of this computer, as a text renderer found them. `share` gives another handle; each is released.
-pub struct Fonts { priv renderer: std.sync.Shared<std.sync.Mutex<nz.text.TextRenderer>> }
+/// The fonts of this computer, as a text renderer finds them when they are first asked for: looking through them takes longer than
+/// everything else a start of the program does. `share` gives another handle; each is released.
+pub struct Fonts {
+    /// None until then, afterwards one.
+    priv renderer: std.sync.Shared<std.sync.Mutex<Vec<nz.text.TextRenderer>>>
+}
 
-/// `main` makes the renderer, since finding fonts reads the environment as no thread can.
-pub fn Fonts.of(move renderer: nz.text.TextRenderer) -> Fonts { Fonts { renderer: std.sync.Shared.new_mutex(move renderer) } }
+pub fn Fonts.new() -> Fonts { Fonts { renderer: std.sync.Shared.new_mutex(std.Vec.new_linear<nz.text.TextRenderer>()) } }
+
+/// The fonts this renderer has.
+pub fn Fonts.of(move renderer: nz.text.TextRenderer) -> Fonts {
+    let held = std.Vec.new_linear<nz.text.TextRenderer>()
+    held.push_linear(move renderer)
+    Fonts { renderer: std.sync.Shared.new_mutex(move held) }
+}
 
 pub fn Fonts.share(f: Fonts) -> Fonts { Fonts { renderer: f.renderer.share() } }
 
 pub fn Fonts.release(move f: Fonts) needs { nz.text.Type } {
     let Fonts { renderer } = move f
-    std.sync.Shared.release_mutex_with(move renderer, { move r => nz.text.TextRenderer.close(move r) })
+    std.sync.Shared.release_mutex_with(move renderer, { move held => std.Vec.drain_with(move held) { move r => nz.text.TextRenderer.close(move r) } })
+}
+
+/// What finding the fonts takes.
+pub bundle Finding = { nz.text.Type, std.sys.Fs, nz.sys.Vars, nz.sys.Machine }
+
+priv fn Fonts.find(f: Fonts) needs { Finding } {
+    f.renderer.with_mutex({ mut held =>
+        if held.len_linear() == 0 { held.push_linear(nz.text.TextRenderer.new(.None, nz.sys.Machine.locale() ?? "")) }
+    })
 }
 
 /// How deep code reaches the fonts. A thread provides `Installed.Over` again, as `nz.mcp.Remembering` shows.
 pub shareable service Installed {
+    /// A handle for another thread, whether they are found yet or not.
     fn fonts() -> Fonts from {}
+    /// The fonts to ask.
+    fn found() -> Fonts from {}
 }
 
-pub layer Installed.Over(move given: Fonts): Installed needs { nz.text.Type } {
+pub layer Installed.Over(move given: Fonts): Installed needs { Finding } {
     let held: Fonts = move given
     defer Fonts.release(move held)
     fn fonts() -> Fonts { held.share() }
+    fn found() -> Fonts {
+        held.find()
+        held.share()
+    }
 }
 
 /// How wide `text` is on one line in `style`, in canvas pixels at scale 1.
 pub fn line_width(text: str, style: nz.model.TextStyle) -> f32 needs { Installed, nz.text.Type } {
-    let fonts = Installed.fonts()
+    let fonts = Installed.found()
     defer Fonts.release(move fonts)
-    fonts.renderer.with_mutex({ mut r => r.line_width(text, style) })
+    fonts.renderer.with_mutex({ mut held => held[0].line_width(text, style) })
 }
 
 priv fn push_family(mut all: Vec<str>, style: nz.model.TextStyle) { if style.font_family is .Some(family) { all.push(family.clone()) } }
@@ -67,9 +93,9 @@ fn missing(move families: Vec<str>) -> Vec<str> needs { Installed, nz.text.Type 
     if families.is_empty() { return families }
     families.sort()
     families.dedup()
-    let fonts = Installed.fonts()
+    let fonts = Installed.found()
     defer Fonts.release(move fonts)
-    fonts.renderer.with_mutex({ mut r => families.retain({ family => !r.has_family(family) }) })
+    fonts.renderer.with_mutex({ mut held => families.retain({ family => !held[0].has_family(family) }) })
     families
 }
 
@@ -80,4 +106,11 @@ fn warnings(move families: Vec<str>) -> Vec<str> needs { Installed, nz.text.Type
         all.push("Font \"$family\" is not installed on this computer; its text is drawn in ${nz.text.DEFAULT_FAMILY}. Install it or pick an installed font.")
     }
     all
+}
+
+/// Every font family text can be drawn in: the bundled ones, then those of this computer.
+fn installed() -> Vec<str> needs { Installed, nz.text.Type } {
+    let fonts = Installed.found()
+    defer Fonts.release(move fonts)
+    fonts.renderer.with_mutex({ mut held => held[0].font_families() })
 }
