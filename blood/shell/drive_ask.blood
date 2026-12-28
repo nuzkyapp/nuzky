@@ -182,6 +182,9 @@ fn request_of(name: str, a: nz.serde.Value) -> nz.app.api.Request fails { nz.mod
         "TemplateAddToStyle" => .TemplateAddToStyle { job_id: given(a, "job_id")?, leave_out: given(a, "leave_out")?, seen: given(a, "seen")? }
         "TemplateForProject" => .TemplateForProject { job_id: given(a, "job_id")?, leave_out: given(a, "leave_out")? }
         "CancelJob" => .CancelJob { id: given(a, "id")? }
+        "OpenExport" => .OpenExport { path: given(a, "path")? }
+        "DuplicateProject" => .DuplicateProject { path: given(a, "path")? }
+        "StopRun" => .StopRun { expected_epoch: given(a, "expected_epoch")?, discard: given(a, "discard")? }
         "ApplyEdits" => .ApplyEdits { cmds: given(a, "cmds")?, coalesce: given(a, "coalesce")?, expected_revision: given(a, "expected_revision")?, expected_speech_layout_key: given(a, "expected_speech_layout_key")?, timeline_id: given(a, "timeline_id")?, expected_epoch: given(a, "expected_epoch")? }
         "ImportMedia" => .ImportMedia { paths: given(a, "paths")?, expected_epoch: given(a, "expected_epoch")? }
         "Undo" => .Undo { expected_epoch: given(a, "expected_epoch")?, steps: given(a, "steps")? }
@@ -200,7 +203,7 @@ priv fn connection(c: nz.app.api.Connection) -> nz.serde.Value {
 /// The open project as a request of a test left it.
 fn changed_by(answer: nz.app.api.Answer) -> Option<nz.session.Snapshot> {
     match answer {
-        .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .Undo(snap) => .Some(snap.clone())
+        .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .StopRun(snap) | .Undo(snap) => .Some(snap.clone())
         .ScreenRecordStop(snap) | .VoiceoverRecordStop(snap) => snap.clone()
         .CutWords(cut) | .RemovePauses(cut) | .RemoveRetakes(cut) => .Some(cut.snapshot.clone())
         .ImportMedia(done) => .Some(done.snapshot.clone())
@@ -223,8 +226,8 @@ fn told_answer(answer: nz.app.api.Answer) -> str {
         | .StartOwnVoice(id) | .VoiceoverOpen(id) | .StartRecap(id) | .StartCaptions(id) | .StartReframe(id) | .StartSplitSound(id)
         | .StartFollow(id) | .StartFaceCheck(id) | .StartSpeechSetup(id) | .StartVisionModels(id) | .StartTranscript(id)
         | .StartStyleLearning(id) | .StartTimelineLearning(id) | .StartTemplateLearning(id) | .StartCoverPick(id) | .StartCoverMask(id)
-        | .StartCoverExport(id) | .TranscriptText(id) | .StartZoomSuggestions(id) | .StartFindReels(id) | .StartMakeReels(id) => nz.mcp.json.text(id)
-        .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .Undo(snap) | .OpenProject(snap) | .NewProjectFromTemplate(snap) => snap.json()
+        | .StartCoverExport(id) | .DuplicateProject(id) | .TranscriptText(id) | .StartZoomSuggestions(id) | .StartFindReels(id) | .StartMakeReels(id) => nz.mcp.json.text(id)
+        .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .StopRun(snap) | .Undo(snap) | .OpenProject(snap) | .NewProjectFromTemplate(snap) => snap.json()
         .ScreenRecordStop(snap) | .VoiceoverRecordStop(snap) => if snap is .Some(s) { s.json() } else { nz.serde.Value.Null }
         .RelinkMedia(it) => nz.serde.Value.List([nz.mcp.json.text(path) for path in it.relinked])
         .PreviewPlugin(it) | .RunPlugin(it) => it.clone()
